@@ -3,6 +3,7 @@
 // text may be copied to (Zalo, Messenger, a browser) also turn a bare domain into a link ("goo.gl/abc", "forms.gle/x", "abc.app", a markdown "[xem](abc.app/x)"). So a word that looks like a domain, or holds a
 // slash (a date aside), or a markdown link, is a link nobody gave unless the source holds the very same word, letter for letter.
 // Pure and linear: anchored tests part by part, never a pattern with a repeated class that a long run of characters from a model could make slow.
+import { safeNormalize } from '../mark-run-cap.ts';
 
 // A date written with slashes ("5/3", "05/03/2026") is a date, not a path.
 const SLASH_DATE = /^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/u;
@@ -11,8 +12,7 @@ const SLASH_DATE = /^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/u;
 // stop (U+FE52) are named so that none depends on that. Characters a renderer or a linkifier ignores are taken out too, so that none can sit inside a link and hide it: the default-ignorable code points (the
 // combining grapheme joiner U+034F, the zero-width characters, soft hyphen, variation selectors, the Hangul fillers) and the Braille blank U+2800.
 export const plainDots = (text: string): string =>
-  text
-    .normalize('NFKC')
+  safeNormalize(text, 'NFKC')
     .replace(/[\u3002\u2024\uFE52\uFF61]/gu, '.')
     .replace(/[\p{Default_Ignorable_Code_Point}\u2800]/gu, '');
 

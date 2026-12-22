@@ -40,6 +40,7 @@ import { agentCommands } from './agents.ts';
 import { channelCommands } from './channels.ts';
 import { extensionCommands } from './extension.ts';
 import { mcpCommands } from './mcp.ts';
+import { partnerConnectCommands } from './partner-connect.ts';
 import { conversationProposalCommands } from './engage-proposals.ts';
 import { buildConversationCommands, conversationCommands } from './conversations.ts';
 import { engageWakeCommands } from './engage-wake.ts';
@@ -1454,6 +1455,7 @@ const otherKernelCommands = [
   ...subjectKeyCommands,
   ...hrMinutesAttachCommands,
   ...orgApiKeyCommands,
+  ...partnerConnectCommands,
   ...coworkerChatCommands,
   syncExternalOrgCommand,
   syncExternalOrgSystemCommand,

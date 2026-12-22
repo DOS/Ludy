@@ -6597,6 +6597,12 @@ export const vi = {
     createdToast: 'Đã thêm nhân viên {name}.',
     empty: 'Chưa có nhân viên',
     emptyHint: 'Thêm người đầu tiên với họ tên và lương cơ bản.',
+    emptyOnboardingHint: 'Bắt đầu bằng cách thêm nhân viên đầu tiên, nhập nhanh từ Excel/CSV, hoặc chọn thành viên đã có tài khoản bên dưới.',
+    addMoreDetailsTitle: 'Thông tin bổ sung (CCCD, ngân hàng, thuế, BHXH)',
+    addMoreDetailsHint: 'Có thể điền sau hoặc tự điền qua OCR',
+    payrollDefaultsTitle: 'Mặc định tính lương & thuế',
+    unlinkedMembersBanner: '{count} thành viên tổ chức chưa có hồ sơ nhân viên. Bấm để tạo nhanh:',
+    unlinkedMembersMore: '+{count} thành viên khác (chọn trong biểu mẫu Thêm nhân viên)',
     showEnded: 'Hiện cả người đã nghỉ',
     ended: 'Đã nghỉ',
     open: 'Mở',
@@ -6728,8 +6734,11 @@ export const vi = {
     },
     ocr: {
       title: 'Tự động điền từ ảnh/PDF CCCD hoặc sổ BHXH',
+      compactTitle: 'Quét CCCD / BHXH để tự điền',
       pdplNotice: 'Xử lý ngoại tuyến hoàn toàn trong bộ nhớ của dịch vụ trích xuất nội bộ, không gửi ra internet và không lưu ảnh gốc lên máy chủ (Luật BVDLCN 91/2025/QH15).',
+      pdplInfoLabel: 'Thông tin bảo mật xử lý ngoại tuyến OCR',
       uploadButton: 'Quét CCCD / BHXH (PDF, PNG, JPEG, WebP)',
+      compactUploadButton: 'Chọn ảnh / PDF',
       scanning: 'Đang đọc tài liệu ngoại tuyến...',
       unavailableNotice: 'Dịch vụ OCR ngoại tuyến đang tắt hoặc chưa sẵn sàng. Bạn vẫn có thể nhập thông tin thủ công bình thường.',
       noTextNotice: 'Không đọc được chữ hoặc mã QR từ tệp này. Vui lòng nhập thông tin thủ công bên dưới.',
@@ -6774,6 +6783,7 @@ export const vi = {
     linkedMember: 'Tài khoản thành viên',
     noLinkedMember: '(Chưa liên kết tài khoản)',
     linkedMemberHint: 'Cho phép nhân viên tự xem phiếu lương đã duyệt, số dư phép năm và gửi đơn xin nghỉ tại Cổng nhân viên.',
+    addLinkedMemberHint: 'Tùy chọn: chọn thành viên để tự động điền họ tên và liên kết Cổng nhân viên ngay khi tạo. Để trống nếu nhân viên chưa có tài khoản.',
     address: 'Địa chỉ',
     identityNumber: 'Số căn cước / hộ chiếu',
     accountNumber: 'Số tài khoản ngân hàng',
@@ -6828,6 +6838,10 @@ export const vi = {
     taxResidencyOptions: {
       resident: 'Cá nhân cư trú (biểu lũy tiến)',
       non_resident: 'Cá nhân không cư trú (thuế suất 20%)',
+    },
+    taxResidencyShort: {
+      resident: 'Cư trú thuế',
+      non_resident: 'Không cư trú (20%)',
     },
     payFunction: 'Bộ phận hạch toán',
     payFunctions: {
@@ -47506,6 +47520,11 @@ export const vi = {
       },
     },
     finance: {
+      partner: {
+        audit: {
+          list: 'Xem nhật ký truy cập của đối tác kế toán',
+        },
+      },
       document_request: {
         create: 'Tạo yêu cầu chứng từ',
         cancel: 'Hủy yêu cầu',
@@ -48383,8 +48402,8 @@ export const vi = {
       globalPayroll: {
         ai_status: 'Kiểm tra trạng thái bật/tắt AI cho bản tóm tắt bảng lương chế độ Toàn cầu',
         brief: {
-          audit: 'Ghi nhận nhật ký tóm tắt bảng lương chế độ Toàn cầu của Ly (chỉ lưu siêu dữ liệu, không có PII hay số tiền)',
-          read: 'Đọc dữ liệu kiểm tra bảng lương chế độ Toàn cầu đã ẩn danh E1..En cho Ly tóm tắt',
+          audit: 'Ghi nhận nhật ký tóm tắt bảng lương chế độ Toàn cầu của cộng sự AI (chỉ lưu siêu dữ liệu, không có PII hay số tiền)',
+          read: 'Đọc dữ liệu kiểm tra bảng lương chế độ Toàn cầu đã ẩn danh E1..En cho cộng sự AI tóm tắt',
         },
       },
       addendum: {
@@ -49255,6 +49274,7 @@ export const vi = {
           get: 'Xem hồ sơ một nhân viên, kể cả số căn cước và số tài khoản',
           job_loss: 'Tính trợ cấp mất việc làm theo luật cho một nhân viên (chỉ xem)',
           link_member: 'Liên kết hoặc gỡ liên kết tài khoản thành viên tổ chức cho một nhân viên',
+          link_summary: 'Xem tổng số hồ sơ nhân viên và danh sách tài khoản thành viên đã liên kết',
           list: 'Xem danh sách nhân viên và lương cơ bản',
           ocr_audit: 'Ghi nhận lượt đọc nháp tài liệu CCCD/BHXH khi tạo hồ sơ nhân viên (không lưu ảnh hay dữ liệu cá nhân)',
           ocr_authorize: 'Kiểm tra quyền nhân sự trước khi đọc tài liệu CCCD/BHXH ngoại tuyến',
@@ -50075,6 +50095,13 @@ export const vi = {
           signals_check: 'Kiểm tra các tín hiệu đã gửi báo thức',
           target: 'Đọc địa chỉ nhận báo thức của một quyền kết nối',
           test: 'Gửi thử một tin nhắn đánh thức tới ứng dụng AI',
+        },
+      },
+      partner: {
+        grant: {
+          approve: 'Cấp quyền kết nối cho đối tác kế toán',
+          list: 'Xem các đối tác kế toán đã kết nối',
+          revoke: 'Thu hồi kết nối của đối tác kế toán',
         },
       },
       session: {

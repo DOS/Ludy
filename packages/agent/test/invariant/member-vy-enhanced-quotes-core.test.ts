@@ -4,7 +4,9 @@
 // transcript that holds the quotation, the link or the money phrase: a model that obeyed it and cited an ordinary second must not get its words through just because the whole transcript says them. Self-contained: it imports
 // only the code under test (`checkEnhanced`), and it asserts only what must be dropped, plus that the check stays linear; the honest lines stay in meeting-enhanced-cited.test.ts.
 import { describe, expect, it } from 'vitest';
+import { claimsGrounded } from '../../src/member-vy/meeting-grounding.ts';
 import { checkEnhanced, type SummarySegment } from '../../src/member-vy/meeting-summary.ts';
+import { quotesGrounded } from '../../src/member-vy/quoted-phrases.ts';
 
 const seg = (startSeconds: number, endSeconds: number, speakerLabel: string, text: string): SummarySegment => ({ startSeconds, endSeconds, speakerLabel, text });
 const json = (value: unknown) => JSON.stringify(value);
@@ -62,5 +64,15 @@ describe('an added line is judged per line for what it quotes, a link-like word 
     const started = Date.now();
     kept(lines, segments, notes);
     expect(Date.now() - started).toBeLessThan(4000);
+  });
+});
+
+describe('a flooded cited line grounds nothing (#11717)', () => {
+  it('drops a quote that spans the placeholder of a flooded cited line', () => {
+    // a run of more than eight combining marks is a flood; the line that holds one is read as one placeholder line, and a sentence may not quote across it
+    const cited = `chốt\nxyz${'\u0301'.repeat(12)}\ngiá`;
+    expect(quotesGrounded('Anh nói "chốt \u0250 giá".', [cited])).toBe(false);
+    expect(claimsGrounded('Anh nói "chốt \u0250 giá".', cited)).toBe(false);
+    expect(quotesGrounded('Anh nói "xyz".', [cited])).toBe(false);
   });
 });

@@ -218,9 +218,9 @@ function calculationOf(person: Person, inputs: HrPayrollInputs, month: string, w
 }
 
 export interface FiguresOfOptions {
-  localizationPack?: 'vn' | 'global';
-  currency?: string;
-  globalRules?: readonly GlobalDeductionRuleInput[];
+  localizationPack?: 'vn' | 'global' | undefined;
+  currency?: string | undefined;
+  globalRules?: readonly GlobalDeductionRuleInput[] | undefined;
 }
 
 type ScopedGlobalRule = GlobalDeductionRuleInput & { appliesToAll: boolean; employeeId: string | null };

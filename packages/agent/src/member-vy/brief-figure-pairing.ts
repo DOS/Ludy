@@ -12,6 +12,7 @@ import { amountPairingGuard } from './amount-pairing.ts';
 import { figuresIn, sameFigure, type Figure } from './meeting-ask.ts';
 import * as base from './brief-count-labels-base.ts';
 import { countsAgreeWith, labelledFactOfTyped, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 // A date as people write it: "2026-12-01", "01/12/2026" or "1/12" (day first, as Vietnamese write it; the year may be left out).
 const DATE = /(?<![\d./-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{1,2}\/\d{1,2})(?![\d/]|-\d)/gu;
@@ -73,7 +74,7 @@ const SKIP = new Set([
 ]);
 
 function subjectTokens(noDaysText: string): Map<string, number> {
-  const normalized = noDaysText.normalize('NFKC');
+  const normalized = safeNormalize(noDaysText, 'NFKC');
   const out = new Map<string, number>();
   let prevWord: string | null = null;
   let prevEnd = 0;
@@ -153,7 +154,7 @@ const HONEST_SHAPES: readonly RegExp[] = [
 export function honestShape(sentenceText: string, citedTexts: readonly string[]): boolean {
   // The labelled facts are counted by the reader's own predicate (the one that gives a text its labels), not by a pattern of the kind: a text the reader labels always counts.
   if (citedTexts.filter((cited) => base.labelledFactOf(withoutDays(cited)) !== null).length !== 1) return false;
-  const text = sentenceText.normalize('NFC').trim().toLowerCase().replace(/[.!?]+$/u, '').replace(/\s+/gu, ' ');
+  const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/[.!?]+$/u, '').replace(/\s+/gu, ' ');
   return HONEST_SHAPES.some((shape) => shape.test(text));
 }
 
@@ -186,7 +187,7 @@ function figuresPaired(sentenceText: string, citedTexts: readonly string[]): boo
     if (!allFigures.some((held) => sameFigure(held, figure))) return false;
   }
 
-  const parts = sentenceText.normalize('NFKC').split(CLAUSE_SEP);
+  const parts = safeNormalize(sentenceText, 'NFKC').split(CLAUSE_SEP);
   let active: { leaders: FactInfo[]; kind: 'figure' | 'date' } | null = null;
 
   for (let i = 0, clauseCount = 0; i < parts.length && clauseCount < MAX_CLAUSES; i += 2, clauseCount += 1) {
@@ -351,7 +352,7 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
     return { noDays, days: daysIn(text), figures, figureCounts: countFigures(figures), tokens: subjectTokens(noDays), swapped: amountPairingGuard(noDays), labelled: labelledFactOfTyped(text, typedPieces?.[index], withoutDays) };
   });
   if (!facts.some((f) => f.labelled !== null)) return true;
-  const parts = spokenCountsAsDigits(sentenceText).normalize('NFKC').split(CLAUSE_SEP);
+  const parts = safeNormalize(spokenCountsAsDigits(sentenceText), 'NFKC').split(CLAUSE_SEP);
   // The last count of the sentence and the labelled facts that judged it: a clause with no figure that holds a qualifier ("2 hóa đơn mở, quá hạn") is a candidate label for that count.
   let previous: { count: SentenceCount; judges: readonly LabelFact[] } | null = null;
   for (let i = 0, clauseCount = 0; i < parts.length && clauseCount < MAX_CLAUSES; i += 2, clauseCount += 1) {
@@ -398,7 +399,7 @@ function countLabelsAgreeBase(sentenceText: string, citedTexts: readonly string[
     return { noDays, days: daysIn(text), figures, figureCounts: countFigures(figures), tokens: subjectTokens(noDays), swapped: amountPairingGuard(noDays), labelled: base.labelledFactOfTyped(text, typedPieces?.[index], withoutDays) };
   });
   if (!facts.some((f) => f.labelled !== null)) return true;
-  const parts = base.spokenCountsAsDigits(sentenceText).normalize('NFKC').split(CLAUSE_SEP);
+  const parts = safeNormalize(base.spokenCountsAsDigits(sentenceText), 'NFKC').split(CLAUSE_SEP);
   // The last count of the sentence and the labelled facts that judged it: a clause with no figure that holds a qualifier ("2 hóa đơn mở, quá hạn") is a candidate label for that count.
   let previous: { count: base.SentenceCount; judges: readonly LabelFactBase[] } | null = null;
   for (let i = 0, clauseCount = 0; i < parts.length && clauseCount < MAX_CLAUSES; i += 2, clauseCount += 1) {

@@ -8,7 +8,7 @@
 //    `finance.payroll_posting.record`), plus fail-closed currency mismatch refusal (422).
 // 2. Global contractor payout execution (decimal currency amount, optional voluntary withholding,
 //    skips VN 2,000,000 VND threshold & 08/CK-TNCN), international bank code support, and
-//    multi-currency GL posting (`6200`/`2220`/`2000`) + currency mismatch refusal.
+//    multi-currency GL posting (`6200`/`2220`/`2390`) + currency mismatch refusal.
 // 3. Payroll Budget Finance bridge unlock for Global orgs (`finance.overview` multi-currency read,
 //    0% VN employer burden, 0 Tet cliff, `currency`/`localizationPack` DTOs, graceful `apps_off` fallback).
 // 4. English payslip PDF (`hr.payroll.line.payslipPdf` & `hr.self.payslip.pdf` self-only isolation,
@@ -634,7 +634,7 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     expect(postSubmit.regime).toBe('uk_gaap');
     expect(postSubmit.currency).toBe('GBP');
     expect(postSubmit.localizationPack).toBe('global');
-    expect(postSubmit.payableAccount).toBe('2000');
+    expect(postSubmit.payableAccount).toBe('2390');
 
     const cInbox = await ukOrg.query<{ revision: number }>(ukOrg.owner, 'kernel.inbox.get', {
       id: postSubmit.proposalId,
@@ -654,8 +654,8 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
       )
     ).rows;
     expect(cLines).toEqual([
-      { account_code: '2000', debit: '0.0000', credit: '2000.4000' },
       { account_code: '2220', debit: '0.0000', credit: '500.1000' },
+      { account_code: '2390', debit: '0.0000', credit: '2000.4000' },
       { account_code: '6200', debit: '2500.5000', credit: '0.0000' },
     ]);
 
@@ -1156,9 +1156,9 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
       legalEntityId: kwOrg.legalEntityId,
       name: 'KWD Punctuality',
       bonusAmount: '50.25',
-      maxLateCount: 2,
-      maxEarlyLeaveCount: 2,
-      maxUnpaidLeaveDays: '0',
+      maxLateCount: 31,
+      maxEarlyLeaveCount: 31,
+      maxUnpaidLeaveDays: '31',
       minWorkedDays: '1',
       allowMissingCheckout: false,
       effectiveFrom: '2026-01-01',

@@ -27,6 +27,7 @@ import {
   zHrEmployeeEnd,
   zHrEmployeeJobLossAsk,
   zHrEmployeeLinkMember,
+  zHrEmployeeLinkSummaryInput,
   zHrEmployeeList,
   zHrEmployeeRef,
   zHrEmployeeSeveranceAsk,
@@ -40,6 +41,7 @@ import {
   type HrEmployeeContractPdf,
   type HrEmployeeErased,
   type HrEmployeeJobLossResult,
+  type HrEmployeeLinkSummary,
   type HrEmployeeSeveranceResult,
   type HrEmployeeSummary,
   type HrEmploymentTerms,
@@ -87,6 +89,7 @@ export const EMPLOYEE_COLUMNS = [
   'home_location_id',
   'allow_cross_branch_shifts',
   'job_title',
+  'user_id',
   'display_name',
   'address',
   'phone',
@@ -446,6 +449,20 @@ export const employeeAdd = defineCommand({
   handler: async (ctx, input): Promise<HrWritten> => {
     const userId = userOf(ctx.actor);
     await requireKnownBankForOrg(ctx, input.bankCode);
+    if (input.userId !== undefined) {
+      const member = await ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select('role')
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', input.userId)
+        .executeTakeFirst();
+      if (!member) {
+        throw new DomainError('HR_MEMBER_NOT_FOUND', 404, 'Không tìm thấy thành viên này trong tổ chức');
+      }
+      if (member.role === 'viewer') {
+        throw new DomainError('HR_MEMBER_ROLE_VIEWER', 422, 'Người xem (viewer) không thể liên kết với hồ sơ nhân viên');
+      }
+    }
     const legalEntityId = await resolveEntity(ctx, input.legalEntityId);
     const dept = input.departmentId === undefined ? null : await resolveDepartment(ctx, input.departmentId, legalEntityId);
     const homeLocation =
@@ -464,35 +481,44 @@ export const employeeAdd = defineCommand({
     const taxSealed = input.taxCode === undefined ? null : await ctx.seal(subject, TAX_CODE_PLACE, input.taxCode);
     const insuranceSealed = input.insuranceNumber === undefined ? null : await ctx.seal(subject, INSURANCE_PLACE, input.insuranceNumber);
     const workPermitSealed = input.workPermitNumber === undefined ? null : await ctx.seal(subject, WORK_PERMIT_PLACE, input.workPermitNumber);
-    await ctx.trx
-      .insertInto('ludy_hr.payroll_employee')
-      .values({
-        org_id: ctx.orgId,
-        id: employeeId,
-        legal_entity_id: legalEntityId,
-        department_id: dept?.id ?? null,
-        home_location_id: homeLocation?.id ?? null,
-        allow_cross_branch_shifts: allowCrossBranchShifts,
-        job_title: input.jobTitle ?? null,
-        display_name: input.displayName,
-        address: input.address ?? null,
-        phone: input.phone ?? null,
-        emergency_contact: input.emergencyContact ?? null,
-        national_id_sealed: identity,
-        bank_account_sealed: account,
-        bank_code: input.bankCode ?? null,
-        birth_date: input.birthDate ?? null,
-        tax_code_sealed: taxSealed,
-        insurance_number_sealed: insuranceSealed,
-        is_foreign: input.isForeign,
-        work_permit_exempt: input.workPermitExempt,
-        work_permit_expires_on: input.workPermitExpiresOn ?? null,
-        work_permit_number_sealed: workPermitSealed,
-        created_by: userId,
-        created_at: ctx.now,
-        updated_at: ctx.now,
-      })
-      .execute();
+    try {
+      await ctx.trx
+        .insertInto('ludy_hr.payroll_employee')
+        .values({
+          org_id: ctx.orgId,
+          id: employeeId,
+          legal_entity_id: legalEntityId,
+          department_id: dept?.id ?? null,
+          home_location_id: homeLocation?.id ?? null,
+          allow_cross_branch_shifts: allowCrossBranchShifts,
+          job_title: input.jobTitle ?? null,
+          user_id: input.userId ?? null,
+          display_name: input.displayName,
+          address: input.address ?? null,
+          phone: input.phone ?? null,
+          emergency_contact: input.emergencyContact ?? null,
+          national_id_sealed: identity,
+          bank_account_sealed: account,
+          bank_code: input.bankCode ?? null,
+          birth_date: input.birthDate ?? null,
+          tax_code_sealed: taxSealed,
+          insurance_number_sealed: insuranceSealed,
+          is_foreign: input.isForeign,
+          work_permit_exempt: input.workPermitExempt,
+          work_permit_expires_on: input.workPermitExpiresOn ?? null,
+          work_permit_number_sealed: workPermitSealed,
+          created_by: userId,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .execute();
+    } catch (error) {
+      const pg = error as { code?: string; constraint?: string };
+      if (pg.code === '23505' && pg.constraint === 'payroll_employee_org_user_uidx') {
+        throw new DomainError('HR_MEMBER_ALREADY_LINKED', 409, 'Thành viên này đã được liên kết với một hồ sơ nhân viên khác');
+      }
+      throw error;
+    }
     const employment = await ctx.trx
       .insertInto('ludy_hr.payroll_employment')
       .values({
@@ -511,6 +537,7 @@ export const employeeAdd = defineCommand({
       legalEntityId,
       departmentId: dept?.id ?? null,
       homeLocationId: homeLocation?.id ?? null,
+      linkedUserId: input.userId ?? null,
       allowCrossBranchShifts,
       hasJobTitle: input.jobTitle !== undefined,
       name: auditValue(EMPLOYEE, 'display_name', input.displayName),
@@ -3020,5 +3047,27 @@ export const employeeContractPdf = defineQuery({
   },
 });
 
+export const employeeLinkSummary = defineQuery({
+  name: 'hr.payroll.employee.link_summary',
+  input: zHrEmployeeLinkSummaryInput,
+  access: MANAGERS,
+  sensitive: true,
+  handler: async (ctx): Promise<HrEmployeeLinkSummary> => {
+    const { rows } = await sql<{ total_count: number; linked_user_ids: string[] }>`
+      SELECT
+        count(*)::int AS total_count,
+        COALESCE(array_agg(user_id) FILTER (WHERE user_id IS NOT NULL), ARRAY[]::uuid[])::text[] AS linked_user_ids
+      FROM ludy_hr.payroll_employee
+      WHERE org_id = ${ctx.orgId}
+        AND ${legalEntityScopeSql('legal_entity_id')}
+    `.execute(ctx.trx);
+    const row = rows[0];
+    return {
+      totalCount: row?.total_count ?? 0,
+      linkedUserIds: row?.linked_user_ids ?? [],
+    };
+  },
+});
+
 export const hrEmployeeCommands = [employeeAdd, employeeEdit, employeeLinkMember, employeeFinalizationSet, employmentAdd, employeeEnd, dependentAdd, dependentEnd, employeeErase];
-export const hrEmployeeQueries = [employeeList, employeeGet, employeeSeverance, employeeJobLoss, employeeContractPdf];
+export const hrEmployeeQueries = [employeeList, employeeLinkSummary, employeeGet, employeeSeverance, employeeJobLoss, employeeContractPdf];

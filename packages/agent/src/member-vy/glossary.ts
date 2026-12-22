@@ -12,6 +12,7 @@
 //
 // No terms, no change: every feature builds the call it always built.
 import { normalizeTerms } from '../injection-guards.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const GLOSSARY_LIMITS = {
   terms: 60,
@@ -100,7 +101,7 @@ export interface SpellGlossaryOptions {
  * left alone where the text has it all in lower case: "AI" must not turn the Vietnamese "ai" (who) into an acronym. A difference in diacritics is never rewritten. Unicode form C in and out.
  */
 export function spellGlossary(text: string, terms: readonly string[], options?: SpellGlossaryOptions): string {
-  const normalized = text.normalize('NFC');
+  const normalized = safeNormalize(text, 'NFC');
   const cjk = options?.cjk ?? false;
   const candidates: Array<{ start: number; end: number; replacement: string; order: number }> = [];
   for (let order = 0; order < terms.length; order += 1) {
@@ -130,12 +131,12 @@ export function spellGlossary(text: string, terms: readonly string[], options?: 
 
 // Case and marks folded away (and the Vietnamese đ with them), the compatibility form so a full-width letter counts as the plain one.
 export function foldForGlossary(text: string): string {
-  return text.normalize('NFKC').normalize('NFD').replace(/\p{M}/gu, '').replace(/[đĐ]/gu, 'd').toLowerCase();
+  return safeNormalize(safeNormalize(text, 'NFKC'), 'NFD').replace(/\p{M}/gu, '').replace(/[đĐ]/gu, 'd').toLowerCase();
 }
 
-// Folds source text while mapping each folded UTF-16 code unit back to its span in source.normalize('NFKC') for short-term case checks.
+// Folds source text while mapping each folded UTF-16 code unit back to its span in safeNormalize(source, 'NFKC') for short-term case checks.
 function foldSourceWithSpans(source: string): { normSource: string; folded: string; origStart: number[]; origEnd: number[] } {
-  const normSource = source.normalize('NFKC');
+  const normSource = safeNormalize(source, 'NFKC');
   let folded = '';
   const origStart: number[] = [];
   const origEnd: number[] = [];
@@ -157,7 +158,7 @@ function foldSourceWithSpans(source: string): { normSource: string; folded: stri
   return { normSource, folded, origStart, origEnd };
 }
 
-const canonicalMarkKey = (text: string): string => text.normalize('NFC').replace(/\s+/gu, ' ').trim().toLocaleLowerCase('vi');
+const canonicalMarkKey = (text: string): string => safeNormalize(text, 'NFC').replace(/\s+/gu, ' ').trim().toLocaleLowerCase('vi');
 
 /** The terms a source text mentions, case and marks folded, whole words only (longest match wins on overlap), in the glossary's order. */
 export function termsInSource(source: string, terms: readonly string[]): string[] {
@@ -203,5 +204,5 @@ export function termsInSource(source: string, terms: readonly string[]): string[
 /** Whether a text writes a term as the glossary does (exactly, as a whole word run, spaces aside). */
 export function writesTerm(text: string, term: string): boolean {
   if (term.trim() === '') return false;
-  return termPattern(term, 'u').test(text.normalize('NFC'));
+  return termPattern(term, 'u').test(safeNormalize(text, 'NFC'));
 }

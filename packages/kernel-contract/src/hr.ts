@@ -208,6 +208,7 @@ export const zHrBankCode = z.string().regex(/^[A-Z0-9]{2,12}$/, 'bank code: 2 to
 
 export const zHrEmployeeAdd = z.strictObject({
   displayName: zName,
+  userId: zId.optional(),
   address: zAddress.optional(),
   phone: zPhone.optional(),
   emergencyContact: zEmergencyContact.optional(),
@@ -317,6 +318,13 @@ export const zHrEmployeeLinkMember = z.strictObject({
   userId: zId.nullable(),
 });
 export type HrEmployeeLinkMember = z.infer<typeof zHrEmployeeLinkMember>;
+
+export const zHrEmployeeLinkSummaryInput = z.strictObject({}).default({});
+export const zHrEmployeeLinkSummary = z.object({
+  totalCount: z.number().int().nonnegative(),
+  linkedUserIds: z.array(zId),
+});
+export type HrEmployeeLinkSummary = z.infer<typeof zHrEmployeeLinkSummary>;
 
 export const zHrEmployeeList = z.strictObject({
   status: z.enum(['active', 'ended', 'all']).default('active'),

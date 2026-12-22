@@ -196,8 +196,20 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/projects/work-order/attachments/:id': { app: 'projects', gate: 'sql', why: '#11080 (graduated from Step 0 #11199: ludy_projects.public_page_org + runtime.appEntitled + work_order_public_delete_attachment gate org_app_on + entitlement -> opaque 404)' },
   // #11285 (Wave 37C Slice 105, graduated from Step 0b #11292): public eSign page engagement telemetry route gated in SQL + resolvePublicToken -> opaque 204/404.
   '/api/public/sign/engagement': { app: 'sign', gate: 'sql', why: '#11285 Wave 37C Slice 105 public page engagement route (resolvePublicToken + ludy_sign.public_record_page_engagement gate org_app_on + entitlement + passcode/OTP -> opaque 204/404)' },
-  // #11699 (Step 0, Refs #11267, ADR-0070): Accounting Partner Connect RFC 9728 protected resource metadata; Slice 1 moves this route from 'pending' to app: 'kernel', gate: 'kernel'.
-  '/.well-known/oauth-protected-resource/partner': { app: 'finance', gate: 'pending', why: '#11699 (Step 0 pre-registration for Accounting Partner Connect RFC 9728 protected resource metadata; Slice 1 moves to app kernel / gate kernel)' },
+  // #11699 (graduated from Step 0 #11706, Refs #11267, ADR-0070): Accounting Partner Connect RFC 9728 protected resource metadata (static OAuth metadata, kernel core).
+  '/.well-known/oauth-protected-resource/partner': { app: 'kernel', gate: 'kernel', why: '#11699 (graduated from Step 0 #11706: static RFC 9728 OAuth protected resource metadata for Accounting Partner Connect; no tenant data)' },
+  // #11760 (Step 0, Refs #11267, ADR-0070): Accounting Partner Connect Slice 2 /partner/v1/* routes; Slice 2 implementation PR graduates these from 'pending' to gate: 'sql'.
+  '/partner/v1/org': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/ledger/trial-balance': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/vouchers': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/bank-lines': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/tax/snapshots': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/sync/delta': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/dossiers': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/document-requests': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/proposals/journal': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/proposals/reconciliation': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/proposals': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

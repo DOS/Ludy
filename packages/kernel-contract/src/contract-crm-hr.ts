@@ -552,6 +552,7 @@ import {
   zHrEmployeeJobLossAsk,
   zHrEmployeeJobLossResult,
   zHrEmployeeLinkMember,
+  zHrEmployeeLinkSummary,
   zHrEmployeeList,
   zHrEmployeeRef,
   zHrEmployeeSeveranceAsk,
@@ -2197,6 +2198,7 @@ export const hrContract = {
   payroll: {
     employees: {
       list: oc.input(zHrEmployeeList).output(z.array(zHrEmployeeSummary)),
+      linkSummary: oc.output(zHrEmployeeLinkSummary),
       get: oc.input(zHrEmployeeRef).output(zHrEmployee),
       add: oc.input(zHrEmployeeAdd).output(zHrWritten),
       edit: oc.input(zHrEmployeeEdit).output(zHrWritten),

@@ -52,6 +52,7 @@ export const KEPT: Readonly<Record<string, string>> = {
   'ludy_finance.tax_filing_receipt': 'archived electronic tax filing receipts (PDF/XML), append-only and kept with the books (Accounting Law 88/2015, Art. 41) (#7930)',
   'ludy_finance.tax_risk_explanation': 'append-only versioned tax risk explanations linked to audit findings, kept with the books (Accounting Law 88/2015, Art. 41) (#8645)',
   'ludy_finance.owner_tax_confirmation': 'append-only 1-page owner tax confirmation brief sign-offs with SHA-256 ledger fingerprint, kept with the books (Accounting Law 88/2015, Art. 41) (#8732)',
+  'ludy_finance.partner_access_audit': 'append-only partner API access audit log recording external accounting partner calls, kept with the books (Accounting Law 88/2015, Art. 41) (#11699)',
   'ludy_finance.period_carry_forward': 'month-end open-item carry-forward snapshots tied to period lock, kept with the books (Accounting Law 88/2015, Art. 41) (#8732)',
   'ludy_finance.channel_order': 'the marketplace orders the stock moves of shipments and returns name, kept with the stock book (#2515)',
   'ludy_finance.channel_order_line': 'the lines of those orders, which the stock moves reference, kept with the stock book (#2515)',
