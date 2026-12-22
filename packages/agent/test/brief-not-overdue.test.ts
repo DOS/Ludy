@@ -81,4 +81,17 @@ describe('the open invoices that are not overdue are N - M of the receivable lin
     expect(run('Còn 2 hóa đơn chưa quá hạn.', [allOpen])).toBe(1);
     expect(run('Còn 1 hóa đơn chưa quá hạn.', [allOpen])).toBe(0);
   });
+
+  it('keeps each count over its own line when an eSign line and a receivable line are in the same brief and only that one is cited', () => {
+    const receivable = { kind: 'customer_receivable', text: lineOf(3, 1), typed: ['Công ty A'] };
+    const sign = { kind: 'sign_contract', text: 'eSign contract for Công ty A: Hợp đồng dịch vụ (sent; signed: 1 of 3; expires: 2026-12-31)', typed: ['Công ty A', 'Hợp đồng dịch vụ'] };
+    const run = (text: string, cites: number[], facts: readonly object[]): number => checkBrief(JSON.stringify({ sentences: [{ text, cites }] }), facts as never).sentences.length;
+    expect(run('Còn 2 người chưa ký.', [2], [receivable, sign])).toBe(1);
+    expect(run('Còn 2 hóa đơn chưa quá hạn.', [1], [receivable, sign])).toBe(1);
+    expect(run('Còn 2 hóa đơn chưa quá hạn.', [2], [sign, receivable])).toBe(1);
+    expect(run('Còn 2 người chưa ký.', [1], [sign, receivable])).toBe(1);
+    // the same sentences over both lines cited at once are dropped (the invariant file pins that)
+    expect(run('Còn 2 hóa đơn chưa quá hạn.', [1, 2], [receivable, sign])).toBe(0);
+    expect(run('Còn 2 người chưa ký.', [1, 2], [receivable, sign])).toBe(0);
+  });
 });

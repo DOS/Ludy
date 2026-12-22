@@ -66,7 +66,7 @@ describe('a count of the invoices that are not overdue that is not N - M of the 
     }
   });
 
-  it('keeps the compound to the one exact sentence "Có M hóa đơn quá hạn, còn lại chưa quá hạn." for the overdue count of the line and a rest', () => {
+  it('drops every form of the compound but the one exact sentence "Có M hóa đơn quá hạn, còn lại chưa quá hạn.", and the exact one when no invoice is left', () => {
     const fact = lineOf(3, 1);
     for (const sentence of [
       'Còn 1 hóa đơn quá hạn, còn lại chưa quá hạn.', 'Có 1 hóa đơn quá hạn và còn lại chưa quá hạn.', 'Có 1 hóa đơn quá hạn, còn lại đều chưa quá hạn.', 'Có 1 hóa đơn quá hạn, 2 chưa quá hạn.', 'Có 1 hóa đơn quá hạn; còn lại chưa quá hạn.',
@@ -138,8 +138,7 @@ describe('only one cited receivable line of the builder carries the count', () =
 describe('the count of the line is appended to the line of its own kind only (the brief), and the features that cite lines a person wrote keep nothing', () => {
   const RECEIVABLE = { kind: 'customer_receivable', text: lineOf(3, 1), typed: ['Công ty A'] };
 
-  it('keeps a true count over a customer_receivable line and drops it over a line of any other kind that spells the same text, in the brief', () => {
-    expect(checkBrief(answer(TRUE_COUNT(3, 1), [1]), [RECEIVABLE]).sentences.length).toBe(1);
+  it('drops a true count over a line of any other kind (or none) that spells the receivable text, in the brief', () => {
     for (const kind of ['decision', 'item', 'deal', 'customer_invoice', 'supplier_bill', 'supplier_payable', 'sign_contract', 'sign_obligation', 'weird', undefined]) {
       expect(checkBrief(answer(TRUE_COUNT(3, 1), [1]), [{ kind, text: RECEIVABLE.text } as never]).sentences.length, String(kind)).toBe(0);
     }
@@ -151,15 +150,12 @@ describe('the count of the line is appended to the line of its own kind only (th
     expect(checkBrief(answer(TRUE_COUNT(3, 1), [2]), [RECEIVABLE, { kind: 'decision', text: 'Decision of the last meeting: giữ hợp đồng' }]).sentences.length).toBe(0);
   });
 
-  it('drops one sentence that would match the signing counts and the not-overdue counts when both kinds of line are cited, and each count goes to its own kind of line', () => {
+  it('drops one sentence that would match the signing counts and the not-overdue counts when both kinds of line are cited, and each count goes to its own kind of line only', () => {
     const sign = { kind: 'sign_contract', text: SIGN, typed: ['Công ty A', 'Hợp đồng dịch vụ'] };
     for (const text of ['Còn 2 người chưa ký.', TRUE_COUNT(3, 1)]) {
       expect(checkBrief(answer(text, [1, 2]), [RECEIVABLE, sign]).sentences.length, text).toBe(0);
       expect(checkBrief(answer(text, [2, 1]), [sign, RECEIVABLE]).sentences.length, text).toBe(0);
     }
-    // each over its own line alone, in the same brief (the other line is not cited)
-    expect(checkBrief(answer('Còn 2 người chưa ký.', [2]), [RECEIVABLE, sign]).sentences.length).toBe(1);
-    expect(checkBrief(answer(TRUE_COUNT(3, 1), [1]), [RECEIVABLE, sign]).sentences.length).toBe(1);
     // a signing sentence over a receivable line and a receivable sentence over an eSign line keep nothing, with the kinds the other way round too
     expect(checkBrief(answer('Còn 2 người chưa ký.', [1]), [{ ...RECEIVABLE, kind: 'sign_contract' }]).sentences.length).toBe(0);
     expect(checkBrief(answer(TRUE_COUNT(3, 1), [1]), [{ ...sign, kind: 'customer_receivable' }]).sentences.length).toBe(0);
