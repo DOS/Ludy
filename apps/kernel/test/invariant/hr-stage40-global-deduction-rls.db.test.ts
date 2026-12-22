@@ -178,7 +178,7 @@ describe.skipIf(!ADMIN)('Stage 40 S40-1 Global Deduction Rules Security Invarian
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     ids = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, ids, { app: 'test-app-pw', worker: 'test-worker-pw' });
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, ids);
 
     const appUrl = new URL(adminUrl);
     appUrl.username = ids.role('app');
