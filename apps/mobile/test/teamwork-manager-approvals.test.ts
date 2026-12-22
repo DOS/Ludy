@@ -562,6 +562,7 @@ function makeCachedSnapshot(
     isManagerScoped: true,
     savedAt: 1_760_000_000_000,
     financeEnabled: true,
+    orgBaseCurrency: 'VND',
     projects: [{ id: PROJECT_1_ID, name: 'Triển khai bán lẻ Q4', status: 'active', currency: 'VND' }],
     truncated: false,
     timesheetsTruncated: false,

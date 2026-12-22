@@ -99,6 +99,7 @@ import {
   removeWorkOrderFromSnapshot,
   requestWorkOrderRevisionOnServer,
   resetExpenseRejectedProposalOnServer,
+  resolveCashAdvanceBookCurrency,
 } from './manager-approvals-model.ts';
 import { ProjectsAlertsView } from './ProjectsAlertsView.tsx';
 import {
@@ -4381,7 +4382,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           acceptedAmount,
           decisionNote,
           createFinancePayableProposal: workOrder.financeEnabled,
-          createVendorPartyIfMissing: workOrder.financeEnabled && workOrder.vendorPartyId === null,
+          createVendorPartyIfMissing:
+            workOrder.financeEnabled &&
+            workOrder.vendorPartyId === null &&
+            workOrder.currency === 'VND',
           isOffline: managerApprovalsOfflineOrReadOnly,
           onKernelError: (err) => void session.reportKernelError(err),
         });
@@ -4672,6 +4676,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           if (outcome.kind === 'mfa') {
             setManagerApprovalsNeedsMfa(true);
             setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (outcome.code === 'PROJECT_CASH_ADVANCE_OVERSPEND_REQUIRES_ALL_RECEIPTS') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.settlementResetWebHint'),
+            });
+            void managerApprovalsQuery.refetch();
           } else if (outcome.kind === 'conflict') {
             setManagerApprovalsFeedback({
               tone: 'warn',
@@ -4767,7 +4777,17 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         });
         return;
       }
-      const bookCurrency = advance.financeAdvanceCurrency ?? 'VND';
+      const bookCurrency = resolveCashAdvanceBookCurrency(
+        advance,
+        managerApprovalsSnapshotRef.current?.orgBaseCurrency ?? null,
+      );
+      if (!bookCurrency) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.cashAdvance.bookCurrencyUnknownHint'),
+        });
+        return;
+      }
       if (advance.currency !== bookCurrency && !pending.total) {
         setManagerApprovalsFeedback({
           tone: 'warn',

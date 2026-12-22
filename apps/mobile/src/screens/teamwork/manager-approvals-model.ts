@@ -192,6 +192,9 @@ export interface ManagerApprovalsClient {
     list: LudyClient['inbox']['list'];
     get?: LudyClient['inbox']['get'];
   };
+  org?: {
+    get: LudyClient['org']['get'];
+  };
 }
 
 export type ManagerApprovalActionOutcome<T> =
@@ -436,20 +439,54 @@ export function decimalMoneyAmountsDiffer(
   return parsedA !== parsedB;
 }
 
+function roundNonNegativeScaledHalfUp(scaled: bigint, decimals: 0 | 2): bigint {
+  if (scaled <= 0n) return 0n;
+  const step = decimals === 0 ? MONEY_SCALE_FACTOR : 100n;
+  const half = step / 2n;
+  return ((scaled + half) / step) * step;
+}
+
 export function computeWorkOrderGrossPreview(
   netAmount: string,
   vatRate: CachedWorkOrderVatRate,
+  currency = 'VND',
 ): { net: string; vat: string; gross: string } {
-  const netScaled = parseDecimalToScaledBigInt(netAmount) ?? 0n;
+  const normalizedCurrency = currency.trim().toUpperCase();
+  const rawNetScaled = parseDecimalToScaledBigInt(netAmount) ?? 0n;
+  const netScaled =
+    normalizedCurrency === 'VND' ? roundNonNegativeScaledHalfUp(rawNetScaled, 0) : rawNetScaled;
   const rateNum =
     vatRate === '5%' ? 5n : vatRate === '8%' ? 8n : vatRate === '10%' ? 10n : 0n;
-  const vatScaled = rateNum === 0n ? 0n : (netScaled * rateNum + 50n) / 100n;
+
+  let vatScaled = 0n;
+  if (rateNum !== 0n && netScaled > 0n) {
+    if (normalizedCurrency === 'VND') {
+      const netWhole = netScaled / MONEY_SCALE_FACTOR;
+      const vatWhole = (netWhole * rateNum + 50n) / 100n;
+      vatScaled = vatWhole * MONEY_SCALE_FACTOR;
+    } else {
+      // netScaled is scaled by 10^4; netScaled * rateNum is scaled by 10^6; round half-up to 2 decimals.
+      const vatCents = (netScaled * rateNum + 5_000n) / 10_000n;
+      vatScaled = vatCents * 100n;
+    }
+  }
   const grossScaled = netScaled + vatScaled;
   return {
     net: formatScaledBigIntToDecimal(netScaled),
     vat: formatScaledBigIntToDecimal(vatScaled),
     gross: formatScaledBigIntToDecimal(grossScaled),
   };
+}
+
+export function resolveCashAdvanceBookCurrency(
+  advance: Pick<CachedManagerApprovalCashAdvance, 'financeAdvanceCurrency'>,
+  orgBaseCurrency: string | null | undefined,
+): string | null {
+  const fromAdvance = advance.financeAdvanceCurrency?.trim().toUpperCase();
+  if (fromAdvance) return fromAdvance;
+  const fromOrg = orgBaseCurrency?.trim().toUpperCase();
+  if (fromOrg) return fromOrg;
+  return null;
 }
 
 export function cashAdvanceHasOverspend(
@@ -588,6 +625,7 @@ export function normalizeManagerApprovalsError(
     code === 'PROJECT_CASH_ADVANCE_NOT_OPEN' ||
     code === 'PROJECT_CASH_ADVANCE_PROPOSAL_ACTIVE' ||
     code === 'PROJECT_CASH_ADVANCE_NO_UNBRIDGED_SETTLEMENTS' ||
+    code === 'PROJECT_CASH_ADVANCE_OVERSPEND_REQUIRES_ALL_RECEIPTS' ||
     code === 'ADVANCE_NOT_OPEN'
   ) {
     return { ok: false, kind: 'conflict', code, message };
@@ -818,6 +856,8 @@ export function cashAdvanceStageLabelKey(stage: CachedCashAdvanceFinanceStage): 
       return 'teamwork.managerApprovals.cashAdvance.stage.settlementReady';
     case 'settlement_pending':
       return 'teamwork.managerApprovals.cashAdvance.stage.settlementPending';
+    case 'settlement_rejected':
+      return 'teamwork.managerApprovals.cashAdvance.stage.settlementRejected';
     default:
       return 'teamwork.managerApprovals.cashAdvance.stage.unbridged';
   }
@@ -1482,6 +1522,7 @@ export async function loadManagerApprovalsFromServer(input: {
         isManagerScoped: true,
         savedAt,
         financeEnabled: true,
+        orgBaseCurrency: null,
         projects: [],
         truncated: false,
         timesheetsTruncated: false,
@@ -1505,8 +1546,8 @@ export async function loadManagerApprovalsFromServer(input: {
   const workOrdersApi = input.client.projects.workOrders;
   const cashAdvancesApi = input.client.projects.cashAdvances;
 
-  // Fan out bounded multi-project reads + pending inbox lookup concurrently in one parallel wave.
-  const [perProjectSettled, inboxSettled] = await Promise.all([
+  // Fan out bounded multi-project reads + pending inbox + org base currency concurrently in one parallel wave.
+  const [perProjectSettled, inboxSettled, orgSettled] = await Promise.all([
     Promise.all(
       selected.map(async (project) => {
         const [timeRes, expRes, autoRes, coRes, woRes, caRes] = await Promise.allSettled([
@@ -1531,6 +1572,7 @@ export async function loadManagerApprovalsFromServer(input: {
       }),
     ),
     Promise.allSettled([input.client.inbox.list({ status: 'pending' })]),
+    Promise.allSettled([input.client.org ? input.client.org.get() : Promise.resolve(null)]),
   ]);
 
   // Escalate auth or MFA errors immediately before aggregating partial state.
@@ -1574,6 +1616,20 @@ export async function loadManagerApprovalsFromServer(input: {
         }
         partialFailureCount += 1;
       }
+    }
+  }
+
+  let orgBaseCurrency: string | null = null;
+  const orgOutcome = orgSettled[0];
+  if (orgOutcome && orgOutcome.status === 'fulfilled' && orgOutcome.value) {
+    const rawBase = orgOutcome.value.baseCurrency;
+    if (typeof rawBase === 'string' && rawBase.trim().length > 0) {
+      orgBaseCurrency = rawBase.trim().toUpperCase();
+    }
+  } else if (orgOutcome && orgOutcome.status === 'rejected') {
+    const mapped = normalizeManagerApprovalsError(orgOutcome.reason, input.onKernelError);
+    if (mapped.kind === 'auth' || mapped.kind === 'mfa') {
+      return mapped;
     }
   }
 
@@ -2092,8 +2148,9 @@ export async function loadManagerApprovalsFromServer(input: {
             advProposalStatus === 'failed' ||
             advProposalStatus === 'cancelled');
 
+        const settlementClaims = live?.settlementClaims ?? [];
         const pendingSettlementClaim =
-          (live?.settlementClaims ?? []).find(
+          settlementClaims.find(
             (claim) =>
               claim.financeClaimProposalId !== null &&
               (claim.financeClaimProposalStatus === 'pending' ||
@@ -2102,6 +2159,18 @@ export async function loadManagerApprovalsFromServer(input: {
           ) ?? null;
         const pendingSettlementProposalId =
           pendingSettlementClaim?.financeClaimProposalId ?? null;
+        const rejectedOrBlockedSettlementClaim =
+          settlementClaims.find(
+            (claim) =>
+              claim.financeClaimStatus === 'draft' ||
+              claim.financeClaimStatus === 'pending_approval' ||
+              claim.financeClaimProposalStatus === 'pending' ||
+              claim.financeClaimProposalStatus === 'approved' ||
+              claim.financeClaimProposalStatus === 'rejected' ||
+              claim.financeClaimProposalStatus === 'cancelled' ||
+              claim.financeClaimProposalStatus === 'failed' ||
+              claim.financeClaimProposalStatus === 'expired',
+          ) ?? null;
 
         let financeStage: CachedCashAdvanceFinanceStage | null = null;
         let pendingInboxProposal: CachedExpensePendingInboxProposal | null = null;
@@ -2115,6 +2184,8 @@ export async function loadManagerApprovalsFromServer(input: {
           financeStage = 'advance_rejected';
         } else if (adv.financeAdvanceId === null && adv.status !== 'settled') {
           financeStage = 'unbridged';
+        } else if (adv.financeAdvanceId !== null && rejectedOrBlockedSettlementClaim !== null) {
+          financeStage = 'settlement_rejected';
         } else if (
           adv.financeAdvanceId !== null &&
           adv.unbridgedReceiptCount > 0 &&
@@ -2151,7 +2222,10 @@ export async function loadManagerApprovalsFromServer(input: {
           financeAdvanceCurrency: live?.financeAdvanceCurrency ?? null,
           financeAdvanceProposalId: advProposalId,
           financeAdvanceProposalStatus: advProposalStatus,
-          financeAdvanceDecisionNote: live?.financeAdvanceDecisionNote ?? null,
+          financeAdvanceDecisionNote:
+            live?.financeAdvanceDecisionNote ??
+            rejectedOrBlockedSettlementClaim?.financeClaimDecisionNote ??
+            null,
           unbridgedReceiptCount: adv.unbridgedReceiptCount,
           unbridgedCashReturnCount: adv.unbridgedCashReturnCount,
           pendingSettlementProposalId,
@@ -2196,6 +2270,7 @@ export async function loadManagerApprovalsFromServer(input: {
       isManagerScoped: true,
       savedAt,
       financeEnabled: !anyFinanceDisabled,
+      orgBaseCurrency,
       projects,
       truncated,
       timesheetsTruncated,

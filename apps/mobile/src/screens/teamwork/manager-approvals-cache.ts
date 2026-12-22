@@ -176,7 +176,8 @@ export type CachedCashAdvanceFinanceStage =
   | 'advance_pending'
   | 'advance_rejected'
   | 'settlement_ready'
-  | 'settlement_pending';
+  | 'settlement_pending'
+  | 'settlement_rejected';
 
 export type CachedCashAdvanceStatus = 'open' | 'partially_settled' | 'settled';
 
@@ -222,6 +223,7 @@ export interface CachedManagerApprovalsSnapshot {
   isManagerScoped: true;
   savedAt: number;
   financeEnabled: boolean;
+  orgBaseCurrency: string | null;
   projects: CachedManagerApprovalProject[];
   truncated: boolean;
   timesheetsTruncated: boolean;
@@ -242,6 +244,7 @@ export interface CachedManagerApprovalsSnapshot {
 export type SaveManagerApprovalsSnapshotInput = Omit<
   CachedManagerApprovalsSnapshot,
   | 'v'
+  | 'orgBaseCurrency'
   | 'changeOrdersTruncated'
   | 'workOrdersTruncated'
   | 'cashAdvancesTruncated'
@@ -252,6 +255,7 @@ export type SaveManagerApprovalsSnapshotInput = Omit<
   Partial<
     Pick<
       CachedManagerApprovalsSnapshot,
+      | 'orgBaseCurrency'
       | 'changeOrdersTruncated'
       | 'workOrdersTruncated'
       | 'cashAdvancesTruncated'
@@ -667,7 +671,8 @@ function isValidCashAdvanceStage(value: unknown): value is CachedCashAdvanceFina
     value === 'advance_pending' ||
     value === 'advance_rejected' ||
     value === 'settlement_ready' ||
-    value === 'settlement_pending'
+    value === 'settlement_pending' ||
+    value === 'settlement_rejected'
   );
 }
 
@@ -796,24 +801,24 @@ export function sanitizeManagerApprovalsSnapshot(
         .filter((a): a is CachedAutomationProposal => a !== null)
         .slice(0, MAX_CACHED_APPROVAL_AUTOMATIONS)
     : [];
-  const changeOrders = Array.isArray(obj.changeOrders)
+  const validChangeOrders = Array.isArray(obj.changeOrders)
     ? obj.changeOrders
         .map(sanitizeChangeOrder)
         .filter((co): co is CachedManagerApprovalChangeOrder => co !== null)
-        .slice(0, MAX_CACHED_APPROVAL_CHANGE_ORDERS)
     : [];
-  const workOrders = Array.isArray(obj.workOrders)
+  const changeOrders = validChangeOrders.slice(0, MAX_CACHED_APPROVAL_CHANGE_ORDERS);
+  const validWorkOrders = Array.isArray(obj.workOrders)
     ? obj.workOrders
         .map(sanitizeWorkOrder)
         .filter((wo): wo is CachedManagerApprovalWorkOrder => wo !== null)
-        .slice(0, MAX_CACHED_APPROVAL_WORK_ORDERS)
     : [];
-  const cashAdvances = Array.isArray(obj.cashAdvances)
+  const workOrders = validWorkOrders.slice(0, MAX_CACHED_APPROVAL_WORK_ORDERS);
+  const validCashAdvances = Array.isArray(obj.cashAdvances)
     ? obj.cashAdvances
         .map(sanitizeCashAdvance)
         .filter((ca): ca is CachedManagerApprovalCashAdvance => ca !== null)
-        .slice(0, MAX_CACHED_APPROVAL_CASH_ADVANCES)
     : [];
+  const cashAdvances = validCashAdvances.slice(0, MAX_CACHED_APPROVAL_CASH_ADVANCES);
 
   return {
     v: 1,
@@ -824,13 +829,21 @@ export function sanitizeManagerApprovalsSnapshot(
     isManagerScoped: true,
     savedAt: obj.savedAt,
     financeEnabled: obj.financeEnabled !== false,
+    orgBaseCurrency: isNonEmptyString(obj.orgBaseCurrency)
+      ? obj.orgBaseCurrency.trim().toUpperCase()
+      : null,
     projects,
     truncated: obj.truncated === true,
     timesheetsTruncated: obj.timesheetsTruncated === true,
     expensesTruncated: obj.expensesTruncated === true,
-    changeOrdersTruncated: obj.changeOrdersTruncated === true,
-    workOrdersTruncated: obj.workOrdersTruncated === true,
-    cashAdvancesTruncated: obj.cashAdvancesTruncated === true,
+    changeOrdersTruncated:
+      obj.changeOrdersTruncated === true ||
+      validChangeOrders.length > MAX_CACHED_APPROVAL_CHANGE_ORDERS,
+    workOrdersTruncated:
+      obj.workOrdersTruncated === true || validWorkOrders.length > MAX_CACHED_APPROVAL_WORK_ORDERS,
+    cashAdvancesTruncated:
+      obj.cashAdvancesTruncated === true ||
+      validCashAdvances.length > MAX_CACHED_APPROVAL_CASH_ADVANCES,
     totalManageableProjects:
       typeof obj.totalManageableProjects === 'number' &&
       Number.isFinite(obj.totalManageableProjects) &&

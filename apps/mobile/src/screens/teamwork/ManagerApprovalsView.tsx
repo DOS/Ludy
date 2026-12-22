@@ -67,6 +67,7 @@ import {
   formatSignedDecimalMoney,
   formatSignedHoursDelta,
   groupSubmittedTimesheets,
+  resolveCashAdvanceBookCurrency,
   sumDecimalMoneyStrings,
   sumMoneyByCurrency,
   summarizeCashAdvancesByCurrency,
@@ -157,7 +158,7 @@ function changeOrderBadgeTone(
 function cashAdvanceStageTone(
   stage: CachedCashAdvanceFinanceStage,
 ): 'info' | 'warn' | 'danger' | 'success' {
-  if (stage === 'advance_rejected') return 'danger';
+  if (stage === 'advance_rejected' || stage === 'settlement_rejected') return 'danger';
   if (stage === 'advance_pending' || stage === 'settlement_pending') return 'warn';
   if (stage === 'settlement_ready') return 'success';
   return 'info';
@@ -503,7 +504,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
     if (props.isOfflineOrReadOnly) return;
     const effectiveAmount = wo.latestClaimedAmount ?? wo.agreedAmount;
     const isMismatch = decimalMoneyAmountsDiffer(wo.latestClaimedAmount, wo.agreedAmount);
-    const preview = computeWorkOrderGrossPreview(effectiveAmount, wo.vatRate);
+    const preview = computeWorkOrderGrossPreview(effectiveAmount, wo.vatRate, wo.currency);
     const netLabel = formatMoney(preview.net, wo.currency, props.locale);
     const vatLabel = formatMoney(preview.vat, wo.currency, props.locale);
     const grossLabel = formatMoney(preview.gross, wo.currency, props.locale);
@@ -515,7 +516,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
         }),
       );
     }
-    if (wo.financeEnabled && wo.vendorPartyId === null) {
+    if (wo.financeEnabled && wo.vendorPartyId === null && wo.currency === 'VND') {
       extraParts.push(t('teamwork.managerApprovals.workOrder.acceptConfirmCreateVendorExtra'));
     }
     Alert.alert(
@@ -568,7 +569,11 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
     mode: 'advance' | 'settlement',
   ) {
     if (props.isOfflineOrReadOnly) return;
-    const bookCurrency = advance.financeAdvanceCurrency ?? 'VND';
+    const bookCurrency = resolveCashAdvanceBookCurrency(
+      advance,
+      props.snapshot?.orgBaseCurrency ?? null,
+    );
+    if (!bookCurrency) return;
     const isForeign = advance.currency !== bookCurrency;
     const hasOverspend = cashAdvanceHasOverspend(advance);
     let exchangeRate: string | undefined;
@@ -597,6 +602,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
         ? t('teamwork.managerApprovals.cashAdvance.proposeAdvanceConfirmBodyFx', {
             amount: formattedAmount,
             rate: exchangeRate,
+            bookCurrency,
             recipient: advance.recipientName,
           })
         : t('teamwork.managerApprovals.cashAdvance.proposeAdvanceConfirmBody', {
@@ -622,6 +628,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
           count: String(advance.unbridgedReceiptCount),
           recipient: advance.recipientName,
           rate: exchangeRate,
+          bookCurrency,
         })
       : t('teamwork.managerApprovals.cashAdvance.proposeSettlementConfirmBody', {
           count: String(advance.unbridgedReceiptCount),
@@ -1707,13 +1714,17 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
     const voucherRejectOpen = caVoucherRejectOpenId === advance.id;
     const voucherRejectError = caVoucherRejectErrorById[advance.id] ?? null;
     const pendingVoucher = advance.pendingInboxProposal;
-    const bookCurrency = advance.financeAdvanceCurrency ?? 'VND';
-    const isForeignCurrency = advance.currency !== bookCurrency;
+    const bookCurrency = resolveCashAdvanceBookCurrency(
+      advance,
+      props.snapshot?.orgBaseCurrency ?? null,
+    );
+    const bookCurrencyUnknown = bookCurrency === null;
+    const isForeignCurrency = bookCurrency !== null && advance.currency !== bookCurrency;
     const hasOverspend = cashAdvanceHasOverspend(advance);
     const missingRecipientParty =
       advance.financeStage === 'unbridged' && advance.recipientPartyId === null;
     const voucherBookFormatted =
-      pendingVoucher && pendingVoucher.total
+      pendingVoucher && pendingVoucher.total && bookCurrency !== null
         ? formatMoney(pendingVoucher.total, bookCurrency, props.locale)
         : null;
     const fxVoucherMissingBookTotal =
@@ -1792,6 +1803,13 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
         {canProposeStage ? (
           advance.financeEnabled ? (
             <View style={{ gap: 8 }}>
+              {bookCurrencyUnknown ? (
+                <Banner tone="warn">
+                  <Body tone="warning">
+                    {t('teamwork.managerApprovals.cashAdvance.bookCurrencyUnknownHint')}
+                  </Body>
+                </Banner>
+              ) : null}
               {missingRecipientParty ? (
                 <Banner tone="warn">
                   <Body tone="warning">
@@ -1799,7 +1817,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                   </Body>
                 </Banner>
               ) : null}
-              {isForeignCurrency && !missingRecipientParty ? (
+              {isForeignCurrency && bookCurrency !== null && !missingRecipientParty ? (
                 <View style={{ gap: 4 }}>
                   <Text style={[styles.meta, { color: palette.muted }]}>
                     {advance.financeStage === 'settlement_ready' && !hasOverspend
@@ -1807,7 +1825,8 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                           bookCurrency,
                           currency: advance.currency,
                         })
-                      : t('teamwork.managerApprovals.expense.fxRateLabel', {
+                      : t('teamwork.managerApprovals.cashAdvance.fxRateRequiredLabel', {
+                          bookCurrency,
                           currency: advance.currency,
                         })}
                   </Text>
@@ -1821,7 +1840,8 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                     }}
                     placeholder={t('teamwork.managerApprovals.expense.fxRatePlaceholder')}
                     placeholderTextColor={palette.muted}
-                    accessibilityLabel={t('teamwork.managerApprovals.expense.fxRateA11y', {
+                    accessibilityLabel={t('teamwork.managerApprovals.cashAdvance.fxRateA11yBook', {
+                      bookCurrency,
                       currency: advance.currency,
                     })}
                     keyboardType="decimal-pad"
@@ -1853,7 +1873,12 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                       { recipient: advance.recipientName },
                     )}
                     busy={busy}
-                    disabled={props.isOfflineOrReadOnly || busy || missingRecipientParty}
+                    disabled={
+                      props.isOfflineOrReadOnly ||
+                      busy ||
+                      missingRecipientParty ||
+                      bookCurrencyUnknown
+                    }
                     onPress={() => confirmProposeCashAdvance(advance, 'advance')}
                   />
                 ) : (
@@ -1868,7 +1893,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                       { recipient: advance.recipientName },
                     )}
                     busy={busy}
-                    disabled={props.isOfflineOrReadOnly || busy}
+                    disabled={props.isOfflineOrReadOnly || busy || bookCurrencyUnknown}
                     onPress={() => confirmProposeCashAdvance(advance, 'settlement')}
                   />
                 )}
@@ -1879,7 +1904,21 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
           )
         ) : (
           <View style={{ gap: 8 }}>
-            {pendingVoucher ? (
+            {advance.financeStage === 'settlement_rejected' ? (
+              <Banner tone="warn">
+                <Body tone="warning">
+                  {t('teamwork.managerApprovals.cashAdvance.settlementResetWebHint')}
+                </Body>
+              </Banner>
+            ) : null}
+
+            {pendingVoucher && bookCurrencyUnknown ? (
+              <Banner tone="warn">
+                <Body tone="warning">
+                  {t('teamwork.managerApprovals.cashAdvance.bookCurrencyUnknownHint')}
+                </Body>
+              </Banner>
+            ) : pendingVoucher ? (
               voucherBookFormatted ? (
                 <Body tone="normal">
                   {t('teamwork.managerApprovals.cashAdvance.voucherSummaryBook', {
@@ -1887,7 +1926,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                     bookAmount: voucherBookFormatted,
                   })}
                 </Body>
-              ) : fxVoucherMissingBookTotal ? (
+              ) : fxVoucherMissingBookTotal && bookCurrency !== null ? (
                 <Body tone="warning">
                   {t('teamwork.managerApprovals.cashAdvance.voucherSummaryMissingBookTotal', {
                     revision: String(pendingVoucher.revision),
@@ -1923,6 +1962,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                     disabled={
                       props.isOfflineOrReadOnly ||
                       busy ||
+                      bookCurrencyUnknown ||
                       fxVoucherMissingBookTotal ||
                       voucherApprovalBlocked
                     }

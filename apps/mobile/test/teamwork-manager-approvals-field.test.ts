@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createStepUpGate, type StepUpGate } from '../src/auth/step-up.ts';
 import { TEAMWORK_MESSAGES_EN, TEAMWORK_MESSAGES_VI } from '../src/screens/teamwork/i18n-teamwork.ts';
 import {
+  MAX_CACHED_APPROVAL_CHANGE_ORDERS,
   MAX_MANAGER_APPROVALS_CACHE_CHUNK_BYTES,
   createTeamworkManagerApprovalsCache,
   sanitizeManagerApprovalsSnapshot,
@@ -47,6 +48,7 @@ import {
   removeChangeOrderFromSnapshot,
   removeWorkOrderFromSnapshot,
   requestWorkOrderRevisionOnServer,
+  resolveCashAdvanceBookCurrency,
   summarizeCashAdvancesByCurrency,
   summarizeChangeOrdersByCurrency,
   summarizeWorkOrdersByCurrency,
@@ -818,6 +820,7 @@ function makeFieldClient(overrides?: {
   >['proposeFinanceSettlement'];
   inboxList?: ManagerApprovalsClient['inbox']['list'];
   inboxGet?: ManagerApprovalsClient['inbox']['get'];
+  orgBaseCurrency?: 'VND' | 'USD' | 'EUR' | null;
 }): ManagerApprovalsClient {
   const defaultProjects: ProjectsListResult['projects'] = overrides?.projects ?? [
     {
@@ -983,6 +986,18 @@ function makeFieldClient(overrides?: {
         (vi.fn(async () => makeInboxPendingVouchers()) as unknown as ManagerApprovalsClient['inbox']['list']),
       ...(overrides?.inboxGet ? { get: overrides.inboxGet } : {}),
     },
+    ...(overrides?.orgBaseCurrency !== null
+      ? {
+          org: {
+            get: vi.fn(async () => ({
+              orgId: ORG_A_ID,
+              slug: 'acme-co',
+              name: 'Acme Co',
+              baseCurrency: overrides?.orgBaseCurrency ?? 'VND',
+            })) as unknown as NonNullable<ManagerApprovalsClient['org']>['get'],
+          },
+        }
+      : {}),
   };
 }
 
@@ -1149,6 +1164,125 @@ describe('Wave 37B Slice 3: multi-project aggregation for change orders, work or
     });
     expect(viewerOutcome).toMatchObject({ ok: false, kind: 'forbidden' });
   });
+
+  it('loads org baseCurrency for USD-book orgs and classifies prior rejected settlement claims as settlement_rejected', async () => {
+    const usdList = makeCashAdvancesList(PROJECT_1_ID);
+    const usdUnbridged = {
+      ...usdList.items[0]!,
+      id: CA_UNBRIDGED_ID,
+      currency: 'USD' as const,
+      amount: '500.0000',
+      openRemainingAmount: '500.0000',
+    };
+    const vndUnbridged = {
+      ...usdList.items[0]!,
+      id: '01950000-0000-7000-8000-000000001398',
+      currency: 'VND' as const,
+      amount: '5000000.0000',
+      openRemainingAmount: '5000000.0000',
+    };
+    const priorRejectedSettle = {
+      ...usdList.items[2]!,
+      id: CA_SETTLE_READY_ID,
+      unbridgedReceiptCount: 2,
+    };
+    const usdClient = makeFieldClient({
+      orgBaseCurrency: 'USD',
+      cashAdvancesList: vi.fn(async ({ projectId }) => ({
+        ...makeCashAdvancesList(projectId),
+        projectCurrency: 'USD' as const,
+        items: [usdUnbridged, vndUnbridged, priorRejectedSettle],
+      })) as unknown as NonNullable<ManagerApprovalsClient['projects']['cashAdvances']>['list'],
+      cashAdvancesLive: vi.fn(async ({ projectId }) => ({
+        projectId,
+        financeEnabled: true,
+        items: [
+          {
+            advanceId: usdUnbridged.id,
+            financeAdvanceId: null,
+            financeAdvanceStatus: null,
+            financeAdvanceAmount: null,
+            financeAdvanceSettledAmount: null,
+            financeAdvanceRemainingAmount: null,
+            financeAdvanceCurrency: null,
+            financeAdvanceProposalId: null,
+            financeAdvanceProposalStatus: null,
+            financeAdvanceDecisionNote: null,
+            financePayoutVoucherId: null,
+            financePayoutJournalEntryId: null,
+            settlementClaims: [],
+          },
+          {
+            advanceId: vndUnbridged.id,
+            financeAdvanceId: null,
+            financeAdvanceStatus: null,
+            financeAdvanceAmount: null,
+            financeAdvanceSettledAmount: null,
+            financeAdvanceRemainingAmount: null,
+            financeAdvanceCurrency: null,
+            financeAdvanceProposalId: null,
+            financeAdvanceProposalStatus: null,
+            financeAdvanceDecisionNote: null,
+            financePayoutVoucherId: null,
+            financePayoutJournalEntryId: null,
+            settlementClaims: [],
+          },
+          {
+            advanceId: priorRejectedSettle.id,
+            financeAdvanceId: FIN_ADV_ID,
+            financeAdvanceStatus: 'disbursed' as const,
+            financeAdvanceAmount: '6000000',
+            financeAdvanceSettledAmount: '0',
+            financeAdvanceRemainingAmount: '6000000',
+            financeAdvanceCurrency: 'USD' as const,
+            financeAdvanceProposalId: null,
+            financeAdvanceProposalStatus: 'executed' as const,
+            financeAdvanceDecisionNote: null,
+            financePayoutVoucherId: null,
+            financePayoutJournalEntryId: null,
+            settlementClaims: [
+              {
+                settlementId: SETTLEMENT_ID,
+                financeClaimId: CLAIM_ID,
+                financeClaimStatus: 'draft' as const,
+                financeClaimProposalId: PROP_REJECTED_ID,
+                financeClaimProposalStatus: 'rejected' as const,
+                financeClaimDecisionNote: 'Cần bổ sung hóa đơn đỏ',
+                settlementJournalEntryId: null,
+                deltaVoucherId: null,
+              },
+            ],
+          },
+        ],
+      })) as unknown as NonNullable<
+        ManagerApprovalsClient['projects']['cashAdvances']
+      >['liveFinanceStatus'],
+    });
+
+    const outcome = await loadManagerApprovalsFromServer({
+      client: usdClient,
+      role: 'owner',
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-us',
+      userId: USER_1_ID,
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.value.orgBaseCurrency).toBe('USD');
+
+    const usdAdv = outcome.value.cashAdvances.find((a) => a.id === usdUnbridged.id);
+    const vndAdv = outcome.value.cashAdvances.find((a) => a.id === vndUnbridged.id);
+    const blockedSettle = outcome.value.cashAdvances.find((a) => a.id === priorRejectedSettle.id);
+
+    expect(resolveCashAdvanceBookCurrency(usdAdv!, outcome.value.orgBaseCurrency)).toBe('USD');
+    expect(usdAdv?.currency).toBe('USD');
+    expect(resolveCashAdvanceBookCurrency(vndAdv!, outcome.value.orgBaseCurrency)).toBe('USD');
+    expect(vndAdv?.currency).toBe('VND');
+    expect(resolveCashAdvanceBookCurrency(usdAdv!, null)).toBeNull();
+    expect(blockedSettle?.financeStage).toBe('settlement_rejected');
+    expect(blockedSettle?.financeAdvanceDecisionNote).toBe('Cần bổ sung hóa đơn đỏ');
+  });
 });
 
 describe('Pure BigInt decimal-string money summaries and delta formatting (zero JS float math)', () => {
@@ -1165,12 +1299,22 @@ describe('Pure BigInt decimal-string money summaries and delta formatting (zero 
     expect(formatSignedDaysDelta(0)).toBe('0');
     expect(decimalMoneyAmountsDiffer('5000000', '5200000')).toBe(true);
     expect(decimalMoneyAmountsDiffer('5000000.00', '5000000')).toBe(false);
-    expect(computeWorkOrderGrossPreview('5000000', '10%')).toEqual({
+    expect(computeWorkOrderGrossPreview('5000000', '10%', 'VND')).toEqual({
       net: '5000000',
       vat: '500000',
       gross: '5500000',
     });
-    expect(computeWorkOrderGrossPreview('5000000', 'KCT')).toEqual({
+    expect(computeWorkOrderGrossPreview('1234567', '8%', 'VND')).toEqual({
+      net: '1234567',
+      vat: '98765',
+      gross: '1333332',
+    });
+    expect(computeWorkOrderGrossPreview('123.4567', '8%', 'USD')).toEqual({
+      net: '123.4567',
+      vat: '9.88',
+      gross: '133.3367',
+    });
+    expect(computeWorkOrderGrossPreview('5000000', 'KCT', 'VND')).toEqual({
       net: '5000000',
       vat: '0',
       gross: '5000000',
@@ -1760,6 +1904,19 @@ describe('Encrypted cache version safety, chunking, snapshot mutations, and i18n
     // Sign-out / org-switch clear wipes storage completely
     await cache.clear();
     expect(store.data.size).toBe(0);
+
+    // Capping > 60 items sets changeOrdersTruncated so offline UI shows truncation banner
+    const overflowCos = Array.from({ length: MAX_CACHED_APPROVAL_CHANGE_ORDERS + 2 }, (_, idx) => ({
+      ...loadedServer.value.changeOrders[0]!,
+      id: `01950000-0000-7000-8000-0000000f${idx.toString(16).padStart(4, '0')}`,
+      code: `CO-${idx + 1}`,
+    }));
+    const capped = sanitizeManagerApprovalsSnapshot({
+      ...loadedServer.value,
+      changeOrders: overflowCos,
+    });
+    expect(capped?.changeOrders).toHaveLength(MAX_CACHED_APPROVAL_CHANGE_ORDERS);
+    expect(capped?.changeOrdersTruncated).toBe(true);
   });
 
   it('maintains VI/EN parity for all new field approval keys with zero em dashes or assistant wording', () => {
