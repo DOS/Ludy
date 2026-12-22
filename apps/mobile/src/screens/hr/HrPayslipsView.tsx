@@ -37,11 +37,19 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import {
   formatDateTimeShort,
-  formatMoney,
   isPositiveMoney,
   isZeroMoney,
   type Locale,
 } from '../approvals/format.ts';
+import {
+  DEFAULT_HR_CURRENCY,
+  DEFAULT_HR_LOCALIZATION_PACK,
+  formatHrMoney,
+  isGlobalHrPack,
+  resolveHrCurrency,
+  resolveHrLocalizationPack,
+  type HrLocalizationPack,
+} from './currency.ts';
 import {
   createPayslipGate,
   purgePayslipQueries,
@@ -66,9 +74,10 @@ import {
   extractPayslipBreakdownView,
   formatSignedPercent,
   formatSignedVndDelta,
+  getVisibleVarianceComponentRows,
   HR_PAYSLIP_DISPUTE_REASON_MAX,
   payslipFailureMessageKey,
-  VARIANCE_COMPONENT_ROWS,
+  resolveGlobalPayslipDeductions,
   varianceDriverMessageKey,
   type HrCoworkerPayslipExplainResult,
   type HrPayslipDetail,
@@ -85,6 +94,8 @@ interface HrPayslipsViewProps {
   orgSlug: string;
   userId: string | null;
   locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
   isActive: boolean;
   isReadOnly: boolean;
   headerContent?: ReactNode;
@@ -243,6 +254,8 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
     orgSlug,
     userId,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
     isActive,
     isReadOnly,
     headerContent,
@@ -890,7 +903,11 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
         >
           <SectionHeading>{t('hr.payslips.gate.title')}</SectionHeading>
           <Body>{t('hr.payslips.gate.lockedPlaceholder')}</Body>
-          <Body tone="muted">{t('hr.payslips.gate.privacyHint')}</Body>
+          <Body tone="muted">
+            {isGlobalHrPack(localizationPack)
+              ? t('hr.payslips.global.gate.privacyHint')
+              : t('hr.payslips.gate.privacyHint')}
+          </Body>
 
           {isReadOnly ? (
             <Banner tone="warn">
@@ -963,6 +980,20 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
   const variance = hubData?.payslipVariance ?? null;
   const pitSummary = hubData?.pitSummary ?? null;
   const aiStatus = aiStatusQuery.data ?? null;
+  const detailCurrency = resolveHrCurrency(activeDetail?.currency, baseCurrency);
+  const detailPack = resolveHrLocalizationPack(activeDetail?.localizationPack, localizationPack);
+  const isGlobalDetail = isGlobalHrPack(detailPack);
+  const screenPack = resolveHrLocalizationPack(
+    activeDetail?.localizationPack ?? variance?.current?.localizationPack,
+    localizationPack,
+  );
+  const isGlobalScreen = isGlobalHrPack(screenPack);
+  const varianceCurrency = resolveHrCurrency(variance?.current?.currency, baseCurrency);
+  const visibleVarianceRows = getVisibleVarianceComponentRows(screenPack);
+  const globalDeductions =
+    activeDetail && breakdown && isGlobalDetail
+      ? resolveGlobalPayslipDeductions(activeDetail, breakdown)
+      : null;
   const signedNetPct = formatSignedPercent(variance?.netChangePct, locale);
   const activeReceiptCanAct =
     activeReceipt?.status === 'published' || activeReceipt?.status === 'viewed';
@@ -994,8 +1025,23 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
 
       <View style={styles.row}>
         <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 180, gap: 2 }}>
-          <SectionHeading>{t('hr.payslips.title')}</SectionHeading>
-          <Body tone="muted">{t('hr.payslips.subtitle')}</Body>
+          <SectionHeading>
+            {isGlobalScreen ? t('hr.payslips.global.title') : t('hr.payslips.title')}
+          </SectionHeading>
+          <Body tone="muted">
+            {isGlobalScreen ? t('hr.payslips.global.subtitle') : t('hr.payslips.subtitle')}
+          </Body>
+          {isGlobalScreen ? (
+            <View style={styles.actionsRow}>
+              <Badge tone="info" label={t('hr.payslips.global.modeBadge')} />
+              <Badge
+                tone="info"
+                label={t('hr.payslips.global.currencyBadge', {
+                  currency: resolveHrCurrency(baseCurrency),
+                })}
+              />
+            </View>
+          ) : null}
         </View>
         <View style={styles.actionsRow}>
           <SecondaryButton label={t('hr.payslips.action.hide')} onPress={handleHidePayslips} />
@@ -1053,6 +1099,10 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
           {payslips.map((item) => {
             const receipt = receiptsByRunId.get(item.runId) ?? null;
             const selected = item.lineId === effectiveLineId;
+            const itemCurrency = resolveHrCurrency(item.currency, baseCurrency);
+            const itemIsGlobal = isGlobalHrPack(
+              resolveHrLocalizationPack(item.localizationPack, localizationPack),
+            );
             return (
               <View
                 key={item.lineId}
@@ -1069,6 +1119,12 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                     {t('hr.payslips.list.monthLabel', { month: item.month })}
                   </Text>
                   <View style={styles.actionsRow}>
+                    {itemIsGlobal ? (
+                      <Badge
+                        tone="info"
+                        label={t('hr.payslips.global.currencyBadge', { currency: itemCurrency })}
+                      />
+                    ) : null}
                     <Badge
                       tone={payslipStatusTone(item.status)}
                       label={t(payslipStatusKey(item.status))}
@@ -1088,7 +1144,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                       {t('hr.payslips.list.grossLabel')}
                     </Text>
                     <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
-                      {formatMoney(item.gross, 'VND', locale)}
+                      {formatHrMoney(item.gross, itemCurrency, locale)}
                     </Text>
                   </View>
                   <View style={{ alignItems: 'flex-end' }}>
@@ -1096,7 +1152,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                       {t('hr.payslips.list.netLabel')}
                     </Text>
                     <Text style={[styles.amount, { color: palette.text }]}>
-                      {formatMoney(item.net, 'VND', locale)}
+                      {formatHrMoney(item.net, itemCurrency, locale)}
                     </Text>
                   </View>
                 </View>
@@ -1154,10 +1210,18 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                     {t('hr.payslips.detail.employee', { name: activeDetail.employeeName })}
                   </Text>
                 </View>
-                <Badge
-                  tone={payslipStatusTone(activeDetail.status)}
-                  label={t(payslipStatusKey(activeDetail.status))}
-                />
+                <View style={styles.actionsRow}>
+                  {isGlobalDetail ? (
+                    <Badge
+                      tone="info"
+                      label={t('hr.payslips.global.currencyBadge', { currency: detailCurrency })}
+                    />
+                  ) : null}
+                  <Badge
+                    tone={payslipStatusTone(activeDetail.status)}
+                    label={t(payslipStatusKey(activeDetail.status))}
+                  />
+                </View>
               </View>
 
               <Text style={[styles.meta, { color: palette.muted, fontWeight: '700' }]}>
@@ -1166,19 +1230,19 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
               <View style={{ gap: 6 }}>
                 <AmountRow
                   label={t('hr.payslips.detail.baseWage')}
-                  value={formatMoney(breakdown.baseWage, 'VND', locale)}
+                  value={formatHrMoney(breakdown.baseWage, detailCurrency, locale)}
                 />
                 {breakdown.allowances.map((a, idx) => (
                   <AmountRow
                     key={`${a.label}-${idx}`}
                     label={a.label}
-                    value={formatMoney(a.paid, 'VND', locale)}
+                    value={formatHrMoney(a.paid, detailCurrency, locale)}
                   />
                 ))}
                 {isPositiveMoney(breakdown.otherRegularPay) ? (
                   <AmountRow
                     label={t('hr.payslips.detail.otherRegularPay')}
-                    value={formatMoney(breakdown.otherRegularPay, 'VND', locale)}
+                    value={formatHrMoney(breakdown.otherRegularPay, detailCurrency, locale)}
                   />
                 ) : null}
                 {breakdown.overtime.map((o, idx) => (
@@ -1188,7 +1252,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                       kind: t(dayKindKey(o.dayKind)),
                       hours: o.hours,
                     })}
-                    value={formatMoney(o.pay, 'VND', locale)}
+                    value={formatHrMoney(o.pay, detailCurrency, locale)}
                   />
                 ))}
                 {breakdown.nightWork ? (
@@ -1196,45 +1260,46 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                     label={t('hr.payslips.detail.nightWork', {
                       hours: breakdown.nightWork.hours,
                     })}
-                    value={formatMoney(breakdown.nightWork.pay, 'VND', locale)}
+                    value={formatHrMoney(breakdown.nightWork.pay, detailCurrency, locale)}
                   />
                 ) : null}
                 <AmountRow
                   label={t('hr.payslips.detail.bonus')}
-                  value={formatMoney(breakdown.bonus, 'VND', locale)}
+                  value={formatHrMoney(breakdown.bonus, detailCurrency, locale)}
                 />
                 {isPositiveMoney(breakdown.retroPay) ? (
                   <AmountRow
                     label={t('hr.payslips.detail.retroPay')}
-                    value={formatMoney(breakdown.retroPay, 'VND', locale)}
+                    value={formatHrMoney(breakdown.retroPay, detailCurrency, locale)}
                   />
                 ) : null}
                 {isPositiveMoney(breakdown.kpiCommission) ? (
                   <AmountRow
                     label={t('hr.payslips.detail.kpiCommission')}
-                    value={formatMoney(breakdown.kpiCommission, 'VND', locale)}
+                    value={formatHrMoney(breakdown.kpiCommission, detailCurrency, locale)}
                   />
                 ) : null}
                 {isPositiveMoney(breakdown.offboardingLeavePayout) ? (
                   <AmountRow
                     label={t('hr.payslips.detail.offboardingLeavePayout')}
-                    value={formatMoney(breakdown.offboardingLeavePayout, 'VND', locale)}
+                    value={formatHrMoney(breakdown.offboardingLeavePayout, detailCurrency, locale)}
                   />
                 ) : null}
                 {isPositiveMoney(breakdown.offboardingSeverance) ? (
                   <AmountRow
                     label={t('hr.payslips.detail.offboardingSeverance')}
-                    value={formatMoney(breakdown.offboardingSeverance, 'VND', locale)}
+                    value={formatHrMoney(breakdown.offboardingSeverance, detailCurrency, locale)}
                   />
                 ) : null}
                 <AmountRow
                   label={t('hr.payslips.detail.gross')}
-                  value={formatMoney(activeDetail.figures.gross, 'VND', locale)}
+                  value={formatHrMoney(activeDetail.figures.gross, detailCurrency, locale)}
                   emphasized
                 />
                 {isPositiveMoney(breakdown.unpaidReduction) ||
-                isPositiveMoney(breakdown.sicknessBhxhReduction) ||
-                isPositiveMoney(breakdown.maternityBhxhReduction) ? (
+                (!isGlobalDetail &&
+                  (isPositiveMoney(breakdown.sicknessBhxhReduction) ||
+                    isPositiveMoney(breakdown.maternityBhxhReduction))) ? (
                   <View
                     style={[
                       styles.banner,
@@ -1252,19 +1317,27 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                     {isPositiveMoney(breakdown.unpaidReduction) ? (
                       <AmountRow
                         label={t('hr.payslips.detail.unpaidReduction')}
-                        value={formatMoney(breakdown.unpaidReduction, 'VND', locale)}
+                        value={formatHrMoney(breakdown.unpaidReduction, detailCurrency, locale)}
                       />
                     ) : null}
-                    {isPositiveMoney(breakdown.sicknessBhxhReduction) ? (
+                    {!isGlobalDetail && isPositiveMoney(breakdown.sicknessBhxhReduction) ? (
                       <AmountRow
                         label={t('hr.payslips.detail.sicknessBhxhReduction')}
-                        value={formatMoney(breakdown.sicknessBhxhReduction, 'VND', locale)}
+                        value={formatHrMoney(
+                          breakdown.sicknessBhxhReduction,
+                          detailCurrency,
+                          locale,
+                        )}
                       />
                     ) : null}
-                    {isPositiveMoney(breakdown.maternityBhxhReduction) ? (
+                    {!isGlobalDetail && isPositiveMoney(breakdown.maternityBhxhReduction) ? (
                       <AmountRow
                         label={t('hr.payslips.detail.maternityBhxhReduction')}
-                        value={formatMoney(breakdown.maternityBhxhReduction, 'VND', locale)}
+                        value={formatHrMoney(
+                          breakdown.maternityBhxhReduction,
+                          detailCurrency,
+                          locale,
+                        )}
                       />
                     ) : null}
                   </View>
@@ -1274,68 +1347,120 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
               <View style={[styles.divider, { backgroundColor: palette.border }]} />
 
               <Text style={[styles.meta, { color: palette.muted, fontWeight: '700' }]}>
-                {t('hr.payslips.detail.deductionsHeading')}
+                {isGlobalDetail
+                  ? t('hr.payslips.global.deductionsHeading')
+                  : t('hr.payslips.detail.deductionsHeading')}
               </Text>
               <View style={{ gap: 6 }}>
-                {breakdown.insuranceFunds.length > 0 ? (
-                  breakdown.insuranceFunds.map((fItem) => (
-                    <AmountRow
-                      key={fItem.fund}
-                      label={t(fundKey(fItem.fund))}
-                      value={formatMoney(fItem.employee, 'VND', locale)}
-                    />
-                  ))
+                {isGlobalDetail && globalDeductions ? (
+                  <>
+                    {globalDeductions.appliedRules.map((rule) => (
+                      <AmountRow
+                        key={`${rule.ruleId}:${rule.code}`}
+                        label={`${rule.label} (${t(`hr.payslips.global.voluntaryRule.${rule.kind}` as MessageKey)})`}
+                        value={formatHrMoney(rule.amount, detailCurrency, locale)}
+                      />
+                    ))}
+                    {!isZeroMoney(globalDeductions.residualWithholding) ? (
+                      <AmountRow
+                        label={t('hr.payslips.global.voluntaryWithholding')}
+                        value={formatHrMoney(
+                          globalDeductions.residualWithholding,
+                          detailCurrency,
+                          locale,
+                        )}
+                      />
+                    ) : null}
+                    {!isZeroMoney(breakdown.deductionAdvance) ? (
+                      <AmountRow
+                        label={t('hr.payslips.detail.advance')}
+                        value={formatHrMoney(breakdown.deductionAdvance, detailCurrency, locale)}
+                      />
+                    ) : null}
+                    {!isZeroMoney(breakdown.deductionDamage) ? (
+                      <AmountRow
+                        label={t('hr.payslips.detail.damage')}
+                        value={formatHrMoney(breakdown.deductionDamage, detailCurrency, locale)}
+                      />
+                    ) : null}
+                    {!isZeroMoney(globalDeductions.residualOtherDeduction) ? (
+                      <AmountRow
+                        label={t('hr.payslips.detail.otherDeduction')}
+                        value={formatHrMoney(
+                          globalDeductions.residualOtherDeduction,
+                          detailCurrency,
+                          locale,
+                        )}
+                      />
+                    ) : null}
+                  </>
                 ) : (
-                  <AmountRow
-                    label={t('hr.payslips.detail.employeeInsuranceTotal')}
-                    value={formatMoney(activeDetail.figures.employeeInsurance, 'VND', locale)}
-                  />
+                  <>
+                    {breakdown.insuranceFunds.length > 0 ? (
+                      breakdown.insuranceFunds.map((fItem) => (
+                        <AmountRow
+                          key={fItem.fund}
+                          label={t(fundKey(fItem.fund))}
+                          value={formatHrMoney(fItem.employee, detailCurrency, locale)}
+                        />
+                      ))
+                    ) : (
+                      <AmountRow
+                        label={t('hr.payslips.detail.employeeInsuranceTotal')}
+                        value={formatHrMoney(
+                          activeDetail.figures.employeeInsurance,
+                          detailCurrency,
+                          locale,
+                        )}
+                      />
+                    )}
+                    <AmountRow
+                      label={t('hr.payslips.detail.pit')}
+                      value={formatHrMoney(activeDetail.figures.pit, detailCurrency, locale)}
+                    />
+                    {!isZeroMoney(breakdown.deductionAdvance) ? (
+                      <AmountRow
+                        label={t('hr.payslips.detail.advance')}
+                        value={formatHrMoney(breakdown.deductionAdvance, detailCurrency, locale)}
+                      />
+                    ) : null}
+                    {!isZeroMoney(breakdown.deductionDamage) ? (
+                      <AmountRow
+                        label={t('hr.payslips.detail.damage')}
+                        value={formatHrMoney(breakdown.deductionDamage, detailCurrency, locale)}
+                      />
+                    ) : null}
+                    {!isZeroMoney(breakdown.deductionOther) ? (
+                      <AmountRow
+                        label={t('hr.payslips.detail.otherDeduction')}
+                        value={formatHrMoney(breakdown.deductionOther, detailCurrency, locale)}
+                      />
+                    ) : null}
+                  </>
                 )}
-                <AmountRow
-                  label={t('hr.payslips.detail.pit')}
-                  value={formatMoney(activeDetail.figures.pit, 'VND', locale)}
-                />
-                {!isZeroMoney(breakdown.deductionAdvance) ? (
-                  <AmountRow
-                    label={t('hr.payslips.detail.advance')}
-                    value={formatMoney(breakdown.deductionAdvance, 'VND', locale)}
-                  />
-                ) : null}
-                {!isZeroMoney(breakdown.deductionDamage) ? (
-                  <AmountRow
-                    label={t('hr.payslips.detail.damage')}
-                    value={formatMoney(breakdown.deductionDamage, 'VND', locale)}
-                  />
-                ) : null}
-                {!isZeroMoney(breakdown.deductionOther) ? (
-                  <AmountRow
-                    label={t('hr.payslips.detail.otherDeduction')}
-                    value={formatMoney(breakdown.deductionOther, 'VND', locale)}
-                  />
-                ) : null}
                 {isPositiveMoney(breakdown.expenseReimbursement) ? (
                   <AmountRow
                     label={t('hr.payslips.detail.expenseReimbursement')}
-                    value={formatMoney(breakdown.expenseReimbursement, 'VND', locale)}
+                    value={formatHrMoney(breakdown.expenseReimbursement, detailCurrency, locale)}
                   />
                 ) : null}
                 <AmountRow
                   label={t('hr.payslips.detail.net')}
-                  value={formatMoney(activeDetail.figures.net, 'VND', locale)}
+                  value={formatHrMoney(activeDetail.figures.net, detailCurrency, locale)}
                   emphasized
                 />
               </View>
 
-              {breakdown.taxMode === 'non_resident_flat' ? (
+              {!isGlobalDetail && breakdown.taxMode === 'non_resident_flat' ? (
                 <Text style={[styles.meta, { color: palette.muted }]}>
                   {t('hr.payslips.detail.taxModeNonResident')}
                 </Text>
               ) : null}
-              {breakdown.insuranceSuspended === 'sickness_leave' ? (
+              {!isGlobalDetail && breakdown.insuranceSuspended === 'sickness_leave' ? (
                 <Text style={[styles.meta, { color: palette.muted }]}>
                   {t('hr.payslips.detail.insuranceSuspendedSickness')}
                 </Text>
-              ) : breakdown.insuranceSuspended === 'maternity_leave' ? (
+              ) : !isGlobalDetail && breakdown.insuranceSuspended === 'maternity_leave' ? (
                 <Text style={[styles.meta, { color: palette.muted }]}>
                   {t('hr.payslips.detail.insuranceSuspendedMaternity')}
                 </Text>
@@ -1347,7 +1472,15 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                 <Text style={[styles.meta, { color: palette.muted, fontWeight: '700' }]}>
                   {t('hr.payslips.explain.heading')}
                 </Text>
-                <Body>{buildDeterministicPayslipSummary(activeDetail, locale, t)}</Body>
+                <Body>
+                  {buildDeterministicPayslipSummary(
+                    activeDetail,
+                    locale,
+                    t,
+                    detailCurrency,
+                    detailPack,
+                  )}
+                </Body>
 
                 <SecondaryButton
                   label={
@@ -1376,7 +1509,11 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                         <Badge tone="info" label={t('hr.payslips.explain.lyDraftBadge')} />
                         <Body>{activePayslipExplain.text}</Body>
                         <Text style={[styles.meta, { color: palette.muted }]}>
-                          {t('hr.payslips.explain.lyDisclaimer')}
+                          {isGlobalDetail
+                            ? t('hr.payslips.global.explain.lyDisclaimer', {
+                                currency: detailCurrency,
+                              })
+                            : t('hr.payslips.explain.lyDisclaimer')}
                         </Text>
                       </>
                     ) : (
@@ -1575,12 +1712,12 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
             </Text>
             <AmountRow
               label={t('hr.payslips.variance.netLabel')}
-              value={formatMoney(variance.current.net, 'VND', locale)}
+              value={formatHrMoney(variance.current.net, varianceCurrency, locale)}
               emphasized
             />
             <AmountRow
               label={t('hr.payslips.variance.grossLabel')}
-              value={formatMoney(variance.current.gross, 'VND', locale)}
+              value={formatHrMoney(variance.current.gross, varianceCurrency, locale)}
             />
             <Body tone="muted">{t('hr.payslips.variance.firstMonthHint')}</Body>
           </View>
@@ -1599,13 +1736,13 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                   {t('hr.payslips.variance.netLabel')}
                 </Text>
                 <Text style={[styles.amount, { color: palette.text }]}>
-                  {formatMoney(variance.current.net, 'VND', locale)}
+                  {formatHrMoney(variance.current.net, varianceCurrency, locale)}
                 </Text>
               </View>
               <View style={styles.row}>
                 <Text style={[styles.meta, { color: palette.muted }]}>
                   {t('hr.payslips.variance.previousPrefix', {
-                    amount: formatMoney(variance.previous.net, 'VND', locale),
+                    amount: formatHrMoney(variance.previous.net, varianceCurrency, locale),
                   })}
                 </Text>
                 <Text
@@ -1622,7 +1759,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                     },
                   ]}
                 >
-                  {formatSignedVndDelta(variance.deltas.net, locale)}
+                  {formatSignedVndDelta(variance.deltas.net, locale, varianceCurrency)}
                 </Text>
               </View>
 
@@ -1631,7 +1768,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                   {t('hr.payslips.variance.grossLabel')}
                 </Text>
                 <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
-                  {`${formatMoney(variance.current.gross, 'VND', locale)} (${formatSignedVndDelta(variance.deltas.gross, locale)})`}
+                  {`${formatHrMoney(variance.current.gross, varianceCurrency, locale)} (${formatSignedVndDelta(variance.deltas.gross, locale, varianceCurrency)})`}
                 </Text>
               </View>
             </View>
@@ -1660,11 +1797,15 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
 
             {varianceExpanded ? (
               <View style={{ gap: 6, paddingTop: 4 }}>
-                {VARIANCE_COMPONENT_ROWS.map((row) => {
+                {visibleVarianceRows.map((row) => {
                   const prevVal = variance.previous![row.key];
                   const currVal = variance.current![row.key];
                   const diffVal = variance.deltas![row.key];
                   const tone = deltaTone(diffVal, row.invertGood);
+                  const rowLabel =
+                    isGlobalScreen && row.key === 'pit'
+                      ? t('hr.payslips.global.variance.components.pit')
+                      : t(`hr.payslips.variance.components.${row.key}` as MessageKey);
                   return (
                     <View
                       key={row.key}
@@ -1687,7 +1828,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                             },
                           ]}
                         >
-                          {t(`hr.payslips.variance.components.${row.key}` as MessageKey)}
+                          {rowLabel}
                         </Text>
                         <Text
                           style={[
@@ -1703,11 +1844,11 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                             },
                           ]}
                         >
-                          {formatSignedVndDelta(diffVal, locale)}
+                          {formatSignedVndDelta(diffVal, locale, varianceCurrency)}
                         </Text>
                       </View>
                       <Text style={[styles.meta, { color: palette.muted }]}>
-                        {`${variance.previous!.month}: ${formatMoney(prevVal, 'VND', locale)} -> ${variance.current!.month}: ${formatMoney(currVal, 'VND', locale)}`}
+                        {`${variance.previous!.month}: ${formatHrMoney(prevVal, varianceCurrency, locale)} -> ${variance.current!.month}: ${formatHrMoney(currVal, varianceCurrency, locale)}`}
                       </Text>
                     </View>
                   );
@@ -1720,7 +1861,14 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
         <View style={[styles.divider, { backgroundColor: palette.border }]} />
 
         <View style={{ gap: 8 }}>
-          <Badge tone="info" label={t('hr.payslips.variance.privacyBadge')} />
+          <Badge
+            tone="info"
+            label={
+              isGlobalScreen
+                ? t('hr.payslips.global.variance.privacyBadge', { currency: varianceCurrency })
+                : t('hr.payslips.variance.privacyBadge')
+            }
+          />
 
           {aiStatus && (aiStatus.aiStopped || aiStatus.aiBudgetSpent) ? (
             <Banner tone="warn">
@@ -1746,7 +1894,9 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
           {varianceExplainError ? (
             <Banner tone="warn">
               <Body tone="warning">{varianceExplainError}</Body>
-              <Body>{buildDeterministicVarianceFallback(variance, taxYear, locale, t)}</Body>
+              <Body>
+                {buildDeterministicVarianceFallback(variance, taxYear, locale, t, varianceCurrency)}
+              </Body>
             </Banner>
           ) : activeVarianceExplain ? (
             <View
@@ -1808,12 +1958,14 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
               ) : null}
 
               <Text style={[styles.meta, { color: palette.muted }]}>
-                {t('hr.payslips.variance.lyDisclaimer')}
+                {isGlobalScreen
+                  ? t('hr.payslips.global.variance.lyDisclaimer', { currency: varianceCurrency })
+                  : t('hr.payslips.variance.lyDisclaimer')}
               </Text>
             </View>
           ) : variance ? (
             <Body tone="muted">
-              {buildDeterministicVarianceFallback(variance, taxYear, locale, t)}
+              {buildDeterministicVarianceFallback(variance, taxYear, locale, t, varianceCurrency)}
             </Body>
           ) : null}
         </View>
@@ -1825,11 +1977,15 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
           { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
         ]}
       >
-        <SectionHeading>{t('hr.payslips.pit.heading')}</SectionHeading>
+        <SectionHeading>
+          {isGlobalScreen ? t('hr.payslips.global.ytd.heading') : t('hr.payslips.pit.heading')}
+        </SectionHeading>
 
         <View style={{ gap: 6 }}>
           <Text style={[styles.meta, { color: palette.muted }]}>
-            {t('hr.payslips.pit.taxYearLabel')}
+            {isGlobalScreen
+              ? t('hr.payslips.global.ytd.yearLabel')
+              : t('hr.payslips.pit.taxYearLabel')}
           </Text>
           <View style={styles.actionsRow}>
             {taxYearChoices.map((y) => (
@@ -1844,80 +2000,117 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
         </View>
 
         {pitSummary ? (
-          <>
-            <View style={styles.actionsRow}>
-              <Badge
-                tone="info"
-                label={t('hr.payslips.pit.approvedMonthsBadge', {
-                  count: String(pitSummary.approvedMonthsCount),
-                })}
-              />
-              {(() => {
-                const eligKey = pitEligibilityKey(pitSummary.eligibilityStatus);
-                return eligKey ? (
-                  <Badge
-                    tone={pitSummary.eligibilityStatus === 'eligible' ? 'success' : 'warn'}
-                    label={t(eligKey)}
-                  />
-                ) : null;
-              })()}
-              <Badge
-                tone={
-                  pitSummary.authorizationStatus === 'authorized'
-                    ? 'success'
-                    : pitSummary.authorizationStatus === 'declined'
-                      ? 'danger'
-                      : 'info'
-                }
-                label={t(pitAuthStatusKey(pitSummary.authorizationStatus))}
-              />
-              <Badge
-                tone={pitSummary.certificate03Issued ? 'success' : 'info'}
-                label={
-                  pitSummary.certificate03Issued
-                    ? pitSummary.certificate03Ref
-                      ? t('hr.payslips.pit.cert03IssuedWithRef', {
-                          ref: pitSummary.certificate03Ref,
-                        })
-                      : t('hr.payslips.pit.cert03Issued')
-                    : t('hr.payslips.pit.cert03Pending')
-                }
-              />
-            </View>
+          isGlobalScreen ? (
+            <>
+              <View style={styles.actionsRow}>
+                <Badge
+                  tone="info"
+                  label={t('hr.payslips.pit.approvedMonthsBadge', {
+                    count: String(pitSummary.approvedMonthsCount),
+                  })}
+                />
+                <Badge
+                  tone="info"
+                  label={t('hr.payslips.global.currencyBadge', { currency: varianceCurrency })}
+                />
+              </View>
 
-            <View style={{ gap: 6 }}>
-              <AmountRow
-                label={t('hr.payslips.pit.grossYtd')}
-                value={formatMoney(pitSummary.grossYtd, 'VND', locale)}
-              />
-              <AmountRow
-                label={t('hr.payslips.pit.insuranceYtd')}
-                value={formatMoney(pitSummary.employeeInsuranceYtd, 'VND', locale)}
-              />
-              <AmountRow
-                label={t('hr.payslips.pit.taxableYtd')}
-                value={formatMoney(pitSummary.taxableIncomeYtd, 'VND', locale)}
-              />
-              <AmountRow
-                label={t('hr.payslips.pit.pitWithheldYtd')}
-                value={formatMoney(pitSummary.pitWithheldYtd, 'VND', locale)}
-              />
-              <AmountRow
-                label={t('hr.payslips.pit.netYtd')}
-                value={formatMoney(pitSummary.netYtd, 'VND', locale)}
-                emphasized
-              />
-            </View>
+              <View style={{ gap: 6 }}>
+                <AmountRow
+                  label={t('hr.payslips.pit.grossYtd')}
+                  value={formatHrMoney(pitSummary.grossYtd, varianceCurrency, locale)}
+                />
+                <AmountRow
+                  label={t('hr.payslips.global.ytd.withholdingYtd')}
+                  value={formatHrMoney(pitSummary.pitWithheldYtd, varianceCurrency, locale)}
+                />
+                <AmountRow
+                  label={t('hr.payslips.pit.netYtd')}
+                  value={formatHrMoney(pitSummary.netYtd, varianceCurrency, locale)}
+                  emphasized
+                />
+              </View>
 
-            <Text style={[styles.meta, { color: palette.muted }]}>
-              {locale === 'vi'
-                ? pitSummary.electronicCertificateNote
-                : t('hr.payslips.pit.electronicCertHelp')}
-            </Text>
-            <Text style={[styles.meta, { color: palette.muted }]}>
-              {locale === 'vi' ? pitSummary.notSentNotice : t('hr.payslips.pit.notSentHelp')}
-            </Text>
-          </>
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {t('hr.payslips.global.ytd.note', { currency: varianceCurrency })}
+              </Text>
+            </>
+          ) : (
+            <>
+              <View style={styles.actionsRow}>
+                <Badge
+                  tone="info"
+                  label={t('hr.payslips.pit.approvedMonthsBadge', {
+                    count: String(pitSummary.approvedMonthsCount),
+                  })}
+                />
+                {(() => {
+                  const eligKey = pitEligibilityKey(pitSummary.eligibilityStatus);
+                  return eligKey ? (
+                    <Badge
+                      tone={pitSummary.eligibilityStatus === 'eligible' ? 'success' : 'warn'}
+                      label={t(eligKey)}
+                    />
+                  ) : null;
+                })()}
+                <Badge
+                  tone={
+                    pitSummary.authorizationStatus === 'authorized'
+                      ? 'success'
+                      : pitSummary.authorizationStatus === 'declined'
+                        ? 'danger'
+                        : 'info'
+                  }
+                  label={t(pitAuthStatusKey(pitSummary.authorizationStatus))}
+                />
+                <Badge
+                  tone={pitSummary.certificate03Issued ? 'success' : 'info'}
+                  label={
+                    pitSummary.certificate03Issued
+                      ? pitSummary.certificate03Ref
+                        ? t('hr.payslips.pit.cert03IssuedWithRef', {
+                            ref: pitSummary.certificate03Ref,
+                          })
+                        : t('hr.payslips.pit.cert03Issued')
+                      : t('hr.payslips.pit.cert03Pending')
+                  }
+                />
+              </View>
+
+              <View style={{ gap: 6 }}>
+                <AmountRow
+                  label={t('hr.payslips.pit.grossYtd')}
+                  value={formatHrMoney(pitSummary.grossYtd, varianceCurrency, locale)}
+                />
+                <AmountRow
+                  label={t('hr.payslips.pit.insuranceYtd')}
+                  value={formatHrMoney(pitSummary.employeeInsuranceYtd, varianceCurrency, locale)}
+                />
+                <AmountRow
+                  label={t('hr.payslips.pit.taxableYtd')}
+                  value={formatHrMoney(pitSummary.taxableIncomeYtd, varianceCurrency, locale)}
+                />
+                <AmountRow
+                  label={t('hr.payslips.pit.pitWithheldYtd')}
+                  value={formatHrMoney(pitSummary.pitWithheldYtd, varianceCurrency, locale)}
+                />
+                <AmountRow
+                  label={t('hr.payslips.pit.netYtd')}
+                  value={formatHrMoney(pitSummary.netYtd, varianceCurrency, locale)}
+                  emphasized
+                />
+              </View>
+
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {locale === 'vi'
+                  ? pitSummary.electronicCertificateNote
+                  : t('hr.payslips.pit.electronicCertHelp')}
+              </Text>
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {locale === 'vi' ? pitSummary.notSentNotice : t('hr.payslips.pit.notSentHelp')}
+              </Text>
+            </>
+          )
         ) : hubQuery.isPending ? (
           <ActivityIndicator accessibilityLabel={t('hr.payslips.loading')} />
         ) : null}

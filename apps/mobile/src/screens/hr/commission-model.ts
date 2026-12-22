@@ -6,9 +6,10 @@
 import type { LudyClient } from '@ludy/client';
 import type { QueryClient } from '@tanstack/react-query';
 import type { MessageKey } from '../../i18n.ts';
-import { formatMoney, type Locale } from '../approvals/format.ts';
+import type { Locale } from '../approvals/format.ts';
 import { readErrorCodeAndStatus } from '../approvals/model.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { formatHrMoney, resolveHrCurrency } from './currency.ts';
 import {
   classifyHrActionError,
   formatDecimalString,
@@ -235,7 +236,7 @@ export function formatCommissionMoney(
   locale: Locale = 'vi',
   currency = 'VND',
 ): string {
-  return formatMoney(raw, currency.trim().toUpperCase() || 'VND', locale);
+  return formatHrMoney(raw, currency, locale);
 }
 
 export function formatCommissionPercent(
@@ -657,15 +658,18 @@ export function buildDeterministicCommissionBrief(params: {
   items: readonly HrCommissionStatementLineView[];
   summary: HrCommissionStatementSummary;
   locale: Locale;
+  currency?: string | null;
   reason?: HrCommissionBriefAiReason;
 }): HrCommissionBriefResult {
   const { legalEntityId, periodMonth, scope, items, summary, locale } = params;
+  const currency = resolveHrCurrency(params.currency);
   const reason: HrCommissionBriefAiReason = params.reason ?? 'off';
   const checks = buildDeterministicCommissionChecks(items);
-  const payableFmt = formatCommissionMoney(summary.payableCommissionVnd, locale);
-  const grossFmt = formatCommissionMoney(summary.grossCommissionVnd, locale);
-  const clawbackFmt = formatCommissionMoney(summary.totalClawbackVnd, locale);
-  const carryoverFmt = formatCommissionMoney(summary.carryoverClawbackVnd, locale);
+  const payableFmt = formatCommissionMoney(summary.payableCommissionVnd, locale, currency);
+  const grossFmt = formatCommissionMoney(summary.grossCommissionVnd, locale, currency);
+  const clawbackFmt = formatCommissionMoney(summary.totalClawbackVnd, locale, currency);
+  const carryoverFmt = formatCommissionMoney(summary.carryoverClawbackVnd, locale, currency);
+  const zeroFmt = formatCommissionMoney('0', locale, currency);
 
   const summaryText =
     locale === 'en'
@@ -681,8 +685,8 @@ export function buildDeterministicCommissionBrief(params: {
   if (summary.art102FloorApplied) {
     highlights.push(
       locale === 'en'
-        ? `Art. 102 0 ₫ floor applied: ${carryoverFmt} clawback carries over without base-salary deduction.`
-        : `Áp dụng sàn 0 ₫ Điều 102 BLLĐ: ${carryoverFmt} thu hồi chuyển kỳ sau, không trừ lương cơ bản.`,
+        ? `Art. 102 ${zeroFmt} floor applied: ${carryoverFmt} clawback carries over without base-salary deduction.`
+        : `Áp dụng sàn ${zeroFmt} Điều 102 BLLĐ: ${carryoverFmt} thu hồi chuyển kỳ sau, không trừ lương cơ bản.`,
     );
   }
   if (highlights.length === 0) {

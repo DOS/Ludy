@@ -178,6 +178,26 @@ export const HR_PAYSLIPS_MESSAGES_VI = {
   'hr.payslips.error.noPayslip': 'Kỳ này chưa có dữ liệu phiếu lương hoàn chỉnh.',
   'hr.payslips.error.rateLimited': 'Bạn thao tác hơi nhanh. Vui lòng thử lại sau ít giây.',
   'hr.payslips.error.disputeRequired': 'Hãy nhập nội dung thắc mắc trước khi gửi.',
+
+  'hr.payslips.global.title': 'Phiếu lương',
+  'hr.payslips.global.subtitle': 'Chỉ hiển thị các kỳ lương đã duyệt hoặc đã chi trả.',
+  'hr.payslips.global.modeBadge': 'Chế độ Toàn cầu',
+  'hr.payslips.global.currencyBadge': 'Tiền tệ: {currency}',
+  'hr.payslips.global.gate.privacyHint': 'Số liệu lương và khấu trừ chỉ hiển thị tạm thời trên màn hình, không lưu vào bộ nhớ thiết bị và tự động khóa lại ngay khi bạn rời mục này hoặc thoát ứng dụng.',
+  'hr.payslips.global.deductionsHeading': 'Khấu trừ tự nguyện',
+  'hr.payslips.global.voluntaryWithholding': 'Khấu trừ thuế tự nguyện',
+  'hr.payslips.global.voluntaryRule.withholding_tax': 'Khấu trừ thuế',
+  'hr.payslips.global.voluntaryRule.benefit_deduction': 'Phúc lợi',
+  'hr.payslips.global.voluntaryRule.other_deduction': 'Khấu trừ tự nguyện',
+  'hr.payslips.global.explain.summary': 'Tổng thu nhập tháng {month} là {gross} (gồm lương cơ bản {baseWage}{extrasNote}). Khấu trừ thuế tự nguyện là {withholding}{deductionsNote}{reimbursementNote}, còn lại thực nhận {net}.',
+  'hr.payslips.global.explain.lyDisclaimer': 'Bản nháp do đồng nghiệp AI Ly tạo chỉ để tham khảo; bạn luôn đối chiếu số tiền {currency} chính thức trước khi xác nhận.',
+  'hr.payslips.global.variance.components.pit': 'Khấu trừ thuế tự nguyện',
+  'hr.payslips.global.variance.privacyBadge': 'Ẩn danh 100%: không gửi họ tên, số giấy tờ hay số tiền {currency} lên AI',
+  'hr.payslips.global.variance.lyDisclaimer': 'Bản nháp của đồng nghiệp AI Ly chỉ mang tính tham khảo; luôn đối chiếu số tiền {currency} chính thức ở bảng trên.',
+  'hr.payslips.global.ytd.heading': 'Tổng hợp thu nhập trong năm',
+  'hr.payslips.global.ytd.yearLabel': 'Năm dương lịch',
+  'hr.payslips.global.ytd.withholdingYtd': 'Khấu trừ thuế tự nguyện năm',
+  'hr.payslips.global.ytd.note': 'Số liệu tổng hợp từ các phiếu lương đã duyệt theo đơn vị {currency}. Kê khai thuế theo luật địa phương nằm ngoài Ludy trong chế độ Toàn cầu.',
 } as const;
 
 type HrPayslipsMessageKey = keyof typeof HR_PAYSLIPS_MESSAGES_VI;
@@ -357,4 +377,29 @@ export const HR_PAYSLIPS_MESSAGES_EN: Record<HrPayslipsMessageKey, string> = {
   'hr.payslips.error.noPayslip': 'Complete payslip figures are not available for this entry.',
   'hr.payslips.error.rateLimited': 'Requests are temporarily rate limited. Try again shortly.',
   'hr.payslips.error.disputeRequired': 'Enter a dispute reason before submitting.',
+
+  'hr.payslips.global.title': 'Payslips',
+  'hr.payslips.global.subtitle': 'Only approved or paid pay runs are visible here.',
+  'hr.payslips.global.modeBadge': 'Global Mode',
+  'hr.payslips.global.currencyBadge': 'Currency: {currency}',
+  'hr.payslips.global.gate.privacyHint': 'Salary and deduction figures stay in memory only, are never stored on device, and re-lock automatically when you leave this tab or switch apps.',
+  'hr.payslips.global.deductionsHeading': 'Voluntary withholdings & deductions',
+  'hr.payslips.global.voluntaryWithholding': 'Voluntary withholding',
+  'hr.payslips.global.voluntaryRule.withholding_tax': 'Withholding',
+  'hr.payslips.global.voluntaryRule.benefit_deduction': 'Benefit',
+  'hr.payslips.global.voluntaryRule.other_deduction': 'Voluntary',
+  'hr.payslips.global.explain.summary': 'Gross pay for {month} is {gross} (base wage {baseWage}{extrasNote}). Voluntary withholding is {withholding}{deductionsNote}{reimbursementNote}, leaving net pay of {net}.',
+  'hr.payslips.global.explain.lyDisclaimer': 'Informational coworker draft only; verify official {currency} amounts before confirming.',
+  'hr.payslips.global.variance.components.pit': 'Voluntary withholding',
+  'hr.payslips.global.variance.privacyBadge': 'Zero PII: no names, IDs, or raw {currency} amounts sent to AI',
+  'hr.payslips.global.variance.lyDisclaimer': 'Ly coworker draft is advisory only; verify official {currency} figures in the breakdown above.',
+  'hr.payslips.global.ytd.heading': 'Year-to-date earnings summary',
+  'hr.payslips.global.ytd.yearLabel': 'Calendar year',
+  'hr.payslips.global.ytd.withholdingYtd': 'Voluntary withholding YTD',
+  'hr.payslips.global.ytd.note': 'Totals reflect approved payslips in {currency}. Statutory tax filing stays outside Ludy in Global Mode.',
 };
+
+export const HR_PAYSLIPS_MESSAGES = {
+  vi: HR_PAYSLIPS_MESSAGES_VI,
+  en: HR_PAYSLIPS_MESSAGES_EN,
+} as const;

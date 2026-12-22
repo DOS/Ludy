@@ -39,6 +39,11 @@ import {
   submitHrCheckIn,
   submitHrCheckOut,
 } from './attendance-actions.ts';
+import {
+  DEFAULT_HR_CURRENCY,
+  DEFAULT_HR_LOCALIZATION_PACK,
+  type HrLocalizationPack,
+} from './currency.ts';
 import { HrAttendanceCorrectionsSection } from './HrAttendanceCorrectionsSection.tsx';
 import { HrSelfAttendancePayCard } from './HrSelfAttendancePayCard.tsx';
 import { HrSelfKioskPinCard } from './HrSelfKioskPinCard.tsx';
@@ -80,6 +85,8 @@ interface HrAttendanceViewProps {
   role: OrgRole;
   employeeLinked: boolean;
   locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
   employeeStatus: HrSelfProfile['status'] | null;
   isActiveTab: boolean;
   isReadOnly: boolean;
@@ -215,6 +222,8 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     role,
     employeeLinked,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
     employeeStatus,
     isActiveTab,
     isReadOnly,
@@ -1506,6 +1515,8 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
             role={role}
             employeeLinked={employeeLinked}
             locale={locale}
+            baseCurrency={baseCurrency}
+            localizationPack={localizationPack}
             month={month}
             isActive={isActiveTab && section === 'checkin'}
             isReadOnly={isReadOnly}

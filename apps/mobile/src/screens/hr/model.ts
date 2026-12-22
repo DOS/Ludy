@@ -19,6 +19,18 @@ export const HR_ATTENDANCE_NOTE_MAX = 500;
 export const HR_ATTENDANCE_QR_TOKEN_MAX = 512;
 export const HR_GEOFENCE_SSID_MAX = 64;
 export const HR_GEOFENCE_BSSID_MAX = 64;
+
+export function hrOrgDetailScopeKey(serverUrl: string, orgSlug: string) {
+  return ['hr', 'org-detail', serverUrl, orgSlug] as const;
+}
+
+export function hrOrgDetailQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+) {
+  return ['hr', 'org-detail', serverUrl, orgSlug, userId ?? ''] as const;
+}
 type HrAttendanceSelfCheckinMethod = 'web' | 'qr';
 
 const VN_OFFSET_MS = 7 * 3_600_000;

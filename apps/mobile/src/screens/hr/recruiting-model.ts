@@ -5,13 +5,14 @@
 
 import { isMfaRequired, isStepUpRequired, type LudyClient } from '@ludy/client';
 import type { MessageKey } from '../../i18n.ts';
-import { formatMoney, type Locale } from '../approvals/format.ts';
+import type { Locale } from '../approvals/format.ts';
 import {
   isAuthBlockingError,
   isLikelyNetworkError,
   readErrorCodeAndStatus,
 } from '../approvals/model.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { formatHrMoney } from './currency.ts';
 
 export type HrRecruitingFollowUpQueueView = Awaited<
   ReturnType<LudyClient['hr']['recruiting']['followUpQueue']>
@@ -829,7 +830,7 @@ export function formatRecruitingWage(
   currency = 'VND',
 ): string {
   if (!raw || !raw.trim()) return '';
-  return formatMoney(raw, currency.trim().toUpperCase() || 'VND', locale);
+  return formatHrMoney(raw, currency, locale);
 }
 
 export function formatOpeningBudgetRange(

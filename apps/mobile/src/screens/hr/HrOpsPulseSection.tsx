@@ -61,6 +61,7 @@ import {
   type OwnerBranchLaborCostSummary,
   type SalaryFreeBranchSummary,
 } from './branch-coverage-model.ts';
+import { DEFAULT_HR_CURRENCY, resolveHrCurrency } from './currency.ts';
 import {
   loadHrOpsActionFeed,
   loadHrOpsExecutiveDashboard,
@@ -113,6 +114,7 @@ export interface HrOpsPulseSectionProps {
   userId: string | null;
   role: OrgRole;
   locale: Locale;
+  baseCurrency?: string;
   canOpenTeam: boolean;
   isActive: boolean;
   isReadOnly: boolean;
@@ -209,8 +211,9 @@ const DepartmentPulseCard = memo(function DepartmentPulseCard(props: {
   dept: HrExecutiveDepartmentSummary;
   months: HrExecutiveWindowMonths;
   locale: Locale;
+  currency: string;
 }) {
-  const { dept, months, locale } = props;
+  const { dept, months, locale, currency } = props;
   const palette = usePalette();
   const deptName =
     dept.departmentId === null ? t('hr.ops.exec.departments.unassigned') : dept.departmentName;
@@ -234,22 +237,22 @@ const DepartmentPulseCard = memo(function DepartmentPulseCard(props: {
 
       <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
         {t('hr.ops.exec.departments.latestCost', {
-          amount: formatExecutiveVnd(dept.latestEmployerCost, locale),
+          amount: formatExecutiveVnd(dept.latestEmployerCost, locale, currency),
         })}
       </Text>
 
       <Text style={[styles.meta, { color: palette.muted }]}>
         {t('hr.ops.exec.departments.latestGrossNet', {
-          gross: formatExecutiveVnd(dept.latestGross, locale),
-          net: formatExecutiveVnd(dept.latestNet, locale),
+          gross: formatExecutiveVnd(dept.latestGross, locale, currency),
+          net: formatExecutiveVnd(dept.latestNet, locale, currency),
         })}
       </Text>
 
       <Text style={[styles.meta, { color: palette.muted }]}>
         {t('hr.ops.exec.departments.windowCost', {
           months: String(months),
-          employer: formatExecutiveVnd(dept.windowEmployerCost, locale),
-          gross: formatExecutiveVnd(dept.windowGross, locale),
+          employer: formatExecutiveVnd(dept.windowEmployerCost, locale, currency),
+          gross: formatExecutiveVnd(dept.windowGross, locale, currency),
         })}
       </Text>
 
@@ -271,6 +274,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     userId,
     role,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
     canOpenTeam,
     isActive,
     isReadOnly,
@@ -279,6 +283,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     onScopeRevoked,
     localAuth = deviceLocalAuth,
   } = props;
+  const currency = resolveHrCurrency(baseCurrency);
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
@@ -938,7 +943,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       setDigestState({
         scopeKey: callDigestScope,
         dataUpdatedAt: snapshotUpdatedAt,
-        data: buildDeterministicExecutiveDigest(execData, locale, fallbackReason),
+        data: buildDeterministicExecutiveDigest(execData, locale, fallbackReason, currency),
       });
     } finally {
       if (mountedRef.current && digestReqRef.current === reqId) {
@@ -955,6 +960,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     client,
     months,
     locale,
+    currency,
     isScopeActive,
     notifyScopeRevokedOnce,
   ]);
@@ -1498,6 +1504,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
                                 {formatBranchLaborVnd(
                                   branchCostData.totals.estimatedTotalLaborCostVnd,
                                   locale,
+                                  currency,
                                 )}
                               </Text>
                               <Text style={[styles.meta, { color: palette.muted }]}>
@@ -1505,10 +1512,12 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
                                   normal: formatBranchLaborVnd(
                                     branchCostData.totals.estimatedNormalCostVnd,
                                     locale,
+                                    currency,
                                   ),
                                   ot: formatBranchLaborVnd(
                                     branchCostData.totals.estimatedOvertimeCostVnd,
                                     locale,
+                                    currency,
                                   ),
                                 })}
                               </Text>
@@ -1540,14 +1549,17 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
                                     total: formatBranchLaborVnd(
                                       branchCost.laborCost.estimatedTotalLaborCostVnd,
                                       locale,
+                                      currency,
                                     ),
                                     normal: formatBranchLaborVnd(
                                       branchCost.laborCost.estimatedNormalCostVnd,
                                       locale,
+                                      currency,
                                     ),
                                     ot: formatBranchLaborVnd(
                                       branchCost.laborCost.estimatedOvertimeCostVnd,
                                       locale,
+                                      currency,
                                     ),
                                   })}`}
                                 </Text>
@@ -1670,7 +1682,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
                 />
               </View>
               <Text style={[styles.amount, { color: palette.text }]}>
-                {formatExecutiveVnd(execData.kpis.payrollEmployerCostTotal, locale)}
+                {formatExecutiveVnd(execData.kpis.payrollEmployerCostTotal, locale, currency)}
               </Text>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {execData.kpis.latestPayrollMonth
@@ -1679,12 +1691,12 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
               </Text>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {t('hr.ops.exec.kpi.payrollGross', {
-                  amount: formatExecutiveVnd(execData.kpis.payrollGrossTotal, locale),
+                  amount: formatExecutiveVnd(execData.kpis.payrollGrossTotal, locale, currency),
                 })}
               </Text>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {t('hr.ops.exec.kpi.payrollNet', {
-                  amount: formatExecutiveVnd(execData.kpis.payrollNetTotal, locale),
+                  amount: formatExecutiveVnd(execData.kpis.payrollNetTotal, locale, currency),
                 })}
               </Text>
             </View>
@@ -1699,7 +1711,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
                 {t('hr.ops.exec.kpi.leave')}
               </Text>
               <Text style={[styles.amount, { color: palette.text }]}>
-                {formatExecutiveVnd(execData.kpis.leaveLiabilityAmount, locale)}
+                {formatExecutiveVnd(execData.kpis.leaveLiabilityAmount, locale, currency)}
               </Text>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {t('hr.ops.exec.kpi.leaveMeta', {
@@ -1729,6 +1741,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
                     dept={dept}
                     months={execData.windowMonths}
                     locale={locale}
+                    currency={currency}
                   />
                 ))
               )}
