@@ -215,7 +215,12 @@ describe('meeting grounding checks', () => {
     expect(numberWordsGrounded('Mua hai kg gạo.', 'Có hai kí ba kí tự.')).toBe(false);
     expect(numberWordsGrounded('Mua hai kg gạo.', 'Có hai ky\u0301 tự.')).toBe(false);
     expect(numberWordsGrounded('Mua hai kg gạo.', 'Có hai \uff4b\u00fd tự.')).toBe(false);
-    expect(numberWordsGrounded('Mua hai kg gạo.', 'Có hai kí ba lạng.')).toBe(true);
+    expect(numberWordsGrounded('Mua hai kg gạo.', 'Có hai kí, ba lạng.')).toBe(true);
+    expect(numberWordsGrounded('Mua hai kg gạo.', 'Có hai kí ba g.')).toBe(false);
+    // the sentence side reads the weight in the wide context of #11528: a weight it says is checked, whatever follows
+    expect(numberWordsGrounded('Mua hai kí cá tươi.', 'Mua ba kí cá tươi.')).toBe(false);
+    expect(numberWordsGrounded('Giao hai kí, 3 người nhận.', 'Giao ba kí, 3 người nhận.')).toBe(false);
+    expect(numberWordsGrounded('Gửi hai kí hàng mẫu.', 'Gửi hàng mẫu.')).toBe(false);
     // the sentence side keeps dev's reading of "ký" (a weight is checked wherever it stands): a wrong "hai ký" is dropped
     expect(numberWordsGrounded('Giao hai ký trước năm giờ.', 'Họp về kế hoạch quý.')).toBe(false);
     expect(numberWordsGrounded('Giao hai ký gạo.', 'Giao ba kg gạo.')).toBe(false);

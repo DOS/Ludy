@@ -75,6 +75,21 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ['Giao hai kg gạo.', "Có hai ký hạt nhân."],
   ['Giao hai kg gạo.', "Có hai ký\nhiệu."],
   ['Giao hai kg gạo.', "Có hai ký\u200b\nhiệu."],
+  // the SENTENCE side keeps the weight reading of #11528 (a wide context): a sentence weight is checked wherever it may be one; only the cited side is narrow (the PO's review of 456b9aa8e)
+  ["Mua hai kí cá tươi.", "Mua ba kí cá tươi."],
+  ["Mua hai kí bò viên.", "Mua ba kí bò viên."],
+  ["Mua hai kí gà ta.", "Mua ba kí gà ta."],
+  ["Mua hai kí hạt điều.", "Mua ba kí hạt điều."],
+  ["Mua hai kí cam sành.", "Mua ba kí cam sành."],
+  ["Mua hai kí than đá.", "Mua ba kí than đá."],
+  ["Mua hai kí giấy A4.", "Mua ba kí giấy A4."],
+  ["Mua hai kí hàng mẫu.", "Mua ba kí hàng mẫu."],
+  ["Mua hai kilô cá tươi.", "Mua ba kilô cá tươi."],
+  ["Giao hai kí, 3 người nhận.", "Giao ba kí, 3 người nhận."],
+  ["Giao hai kí 3 người nhận.", "Giao ba kí 3 người nhận."],
+  ["Gửi hai kí hàng mẫu.", "Gửi hàng mẫu."],
+  ["Mua hai kg gạo.", "Có hai kí ba g."],
+  ["Mua hai kg gạo.", "Hai kí Ba ký"],
   // review of #11567: a masked "ký" must still end a number ("tư" before it is "bốn"), "kí" and "ký" are no subunit, a decomposed or full-width "ký" is read like "ký"
   ["Có hai mươi tư vấn viên.", "Có hai mươi tư ký tự."],
   ["Có hai mươi tư vấn viên.", "Có hai mươi tư ký hiệu."],
@@ -188,6 +203,12 @@ describe('numberWordsGrounded: a number written in Vietnamese words', () => {
     'hai tỉ giá '.repeat(N / 11),
     'ba mươi tư '.repeat(N / 11),
     `sáu${'\u3164'.repeat(N)}phần trăm`,
+    // the weight context of kí and ký (#11537, #11531): a long run of blanks after the word, and many of them
+    `Có hai ký${' '.repeat(N)}z`,
+    `Có hai kí${' '.repeat(N)}z`,
+    `Có hai kilô${' '.repeat(N)}z`,
+    'hai ký '.repeat(N / 7),
+    'hai kí '.repeat(N / 7),
   ];
   it.each(SHAPES.map((text, i) => [`${i} ${JSON.stringify(text.slice(0, 16))}`, text] as const))('stays linear: a text of 400000 characters of the shape %s takes well under a second', (name, text) => {
     const started = performance.now();
