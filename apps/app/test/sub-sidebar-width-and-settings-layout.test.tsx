@@ -119,7 +119,8 @@ describe('Unified desktop sub-sidebar width and Settings non-clipping (#11740)',
         </IntlProvider>
       </QueryClientProvider>,
     );
-    expect(teamworkHtml).toContain('Ghi chú cuộc họp');
+    expect(teamworkHtml).toContain('Cuộc họp');
+    expect(teamworkHtml).toContain('Tùy chỉnh điều hướng');
   });
 
   it('applies single-column min-w-0 grid constraints and text wrapping on /{org}/settings', () => {
@@ -133,10 +134,10 @@ describe('Unified desktop sub-sidebar width and Settings non-clipping (#11740)',
       countryCode: 'VN',
       localizationPack: 'vn',
       baseCurrency: 'VND',
-      members: [{ userId: 'u1', email: 'owner@acme.example', displayName: 'An', role: 'owner' }],
+      members: [{ userId: 'u1', email: 'owner@example.com', displayName: 'An', role: 'owner' }],
       address: 'Tầng 12, Tòa nhà Vietcombank, 198 Trần Quang Khải, Hoàn Kiếm, Hà Nội',
-      contactEmail: 'accounting.department.invoices@acme-enterprise.example.vn',
-      inboundAddress: 'invoices+acme-very-long-organization-slug-example@inbound.ludy.vn',
+      contactEmail: 'accounting.department.invoices@example.com',
+      inboundAddress: 'invoices+acme-very-long-organization-slug-example@example.com',
       inboundDroppedCount: 0,
       taxCode: '0101234567',
       vatFilingPeriod: 'quarter',
