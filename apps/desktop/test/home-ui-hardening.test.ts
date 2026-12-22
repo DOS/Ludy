@@ -3,7 +3,6 @@
 // raw scan cap, grapheme-safe truncation, getter/Proxy-safe IPC snapshots, safe render keys,
 // bounded array loops, malformed keyboard shortcut guards, and focus-restore resilience.
 import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { HomeAgendaPrep, HomeViewState } from '../src/capture/ui/home-model.ts';
@@ -206,7 +205,7 @@ describe('home-ui.ts Unicode/grapheme hygiene and raw scan cap (#11690)', () => 
   it('stays self-contained with zero runtime imports, zero em dashes, and AGPL SPDX header', () => {
     const src = readFileSync(fileURLToPath(new URL('../src/capture/ui/home-ui.ts', import.meta.url)), 'utf8');
     expect(src.split(/\r?\n/)[0]).toBe('// SPDX-License-Identifier: AGPL-3.0-only');
-    expect(stripTypeScriptTypes(src, { mode: 'strip' })).not.toMatch(/^\s*import\b/m);
+    expect(stripTypes(src)).not.toMatch(/^\s*import\b/m);
     expect(src).not.toContain('\u2014');
   });
 

@@ -12,6 +12,9 @@ const extRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = resolve(extRoot, '..', '..');
 const buildScript = resolve(extRoot, 'scripts', 'build.mjs');
 
+// build.mjs is a Node script: it needs stripTypeScriptTypes of node:module, which Bun (the nightly canary, #2872) lacks.
+const describeOnNode = describe.skipIf(Boolean(process.versions.bun));
+
 function runBuild(args: string[], cwd = repoRoot) {
   return spawnSync(process.execPath, [buildScript, ...args], {
     cwd,
@@ -19,7 +22,7 @@ function runBuild(args: string[], cwd = repoRoot) {
   });
 }
 
-describe('extension build script --out safety guard', () => {
+describeOnNode('extension build script --out safety guard', () => {
   it('refuses --out . from repo root and leaves existing files intact', () => {
     const result = runBuild(['--out', '.']);
     expect(result.status).not.toBe(0);
@@ -108,7 +111,7 @@ describe('extension build script --out safety guard', () => {
   });
 });
 
-describe('extension build script stampAddresses', () => {
+describeOnNode('extension build script stampAddresses', () => {
   it('preserves $ replacement patterns in --app-origin and --api-origin hostnames literally', () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'ludy-ext-stamp-'));
     const outDir = join(tempDir, 'dist');
