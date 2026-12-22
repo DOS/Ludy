@@ -403,6 +403,18 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     expect(contractStatusHolds('Hợp đồng bơ đã ký được 1 trên 2 chữ ký.', [contract('Bơ', ONE)])).toBe(true);
   });
 
+  it('reads two named signers, a negator that governs nothing, and "quá hạn"', () => {
+    const people: Fact = { kind: 'decision', text: 'Decision of the last meeting: Bách và Lan theo dõi hợp đồng.' };
+    const two = ['Bách và Lan đã ký hợp đồng.', 'Khách và Bách đã ký hợp đồng.'];
+    all(two, [contract('Bơ', ONE), people], false);
+    all(two, [contract('Bơ', DONE), people], true);
+    all(two, [contract('Bơ', 'in progress; signed: 2 of 3; expires: 2026-12-05'), people], true);
+    all(['Bách đã ký hợp đồng và Lan chưa ký.'], [contract('Bơ', ONE), people], true);
+    all(['Hợp đồng không may đã bị hủy.', 'Hợp đồng không gia hạn đã hết hạn.', 'Hợp đồng bơ quá hạn.', 'Hợp đồng bơ đang quá hạn ký.'], [contract('Bơ', NOBODY)], false);
+    expect(contractStatusHolds('Khách sạn Biển Xanh còn 2 hóa đơn quá hạn và hợp đồng đã ký xong.', [contract('Bơ', DONE)])).toBe(true);
+    all(['Không phải hợp đồng đã hoàn tất.'], [contract('Bơ', NOBODY)], true);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();

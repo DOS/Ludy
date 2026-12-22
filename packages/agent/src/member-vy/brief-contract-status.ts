@@ -63,7 +63,7 @@ const CLAIMS: readonly (readonly [Claim, RegExp])[] = [
   ['signed', re('(?:đã )?(?:được )?ký (?:xong|hết|đủ|đầy đủ|trọn vẹn|thành công)|(?:đã|được) ký|ký rồi|đã (?:có |nhận |thu )?đủ (?:\\S+ )?chữ ký|đã có chữ ký của (?:cả )?(?:hai|các|mọi) (?:bên|người)|đã được(?: (?!(?:gửi|chuyển|đưa|trình|nhắc|mời|để|chờ|đợi)(?!\\p{L}))\\S+){1,4} ký|(?:is|was|been|has|already|now|fully) signed')],
   ['open', re('(?:chờ|đợi)(?: \\S+){0,4} ký|đang (?:(?:được|trong quá trình|(?:ở|trong) (?:bước|giai đoạn)) )?ký|ký dở|dở dang|đang tiến hành(?= ?$| ký)|thiếu (?:\\S+ ){0,2}chữ ký|in progress|(?:awaiting|pending)(?: \\S+){0,2} signatures?')],
   ['cancelled', re('(?:đã|(?<!chuẩn )bị|được)(?: (?!chuẩn(?!\\p{L}))\\S+){0,2} (?:hủy|chấm dứt|từ chối|thu hồi|vô hiệu)|hủy rồi|vô hiệu|(?:hủy|hủy bỏ|chấm dứt|từ chối)(?: ký)? hợp đồng|từ chối ký|(?:is|was|been|has) (?:cancelled|canceled|voided|declined|terminated)')],
-  ['expired', re('(?:đã|(?<!chuẩn )bị) (?:hết|quá)(?: thời)? hạn|(?:hết|quá) hạn(?: ký)? rồi|hết hạn(?: ký)?(?= ?$)|hết hiệu lực|không còn hiệu lực|(?:is|was|been|has|already) expired')],
+  ['expired', re('(?:đã|(?<!chuẩn )bị) (?:hết|quá)(?: thời)? hạn|(?:hết|quá) hạn(?: ký)? rồi|(?:hết|quá) hạn(?: ký)?(?= ?$)|hết hiệu lực|không còn hiệu lực|(?:is|was|been|has|already) expired')],
 ];
 
 // The words the wordings above are made of, and words no title is told apart by: a title or a name made of these only is never taken out of a sentence, and none of them names a contract.
@@ -74,6 +74,8 @@ const STATUS_WORDS: ReadonlySet<string> = new Set(
 
 // The words just before a wording that take it back ("chưa hoàn tất"), put it in the future ("cần hoàn tất", "sắp hết hạn") or in a condition ("sau khi ký xong"; "trong khi" sets no condition).
 const NEGATED = /(?<!\p{L})(?:chưa|không(?! (?:những|chỉ)(?!\p{L}))|chẳng|chả|not(?! only)|never)(?: \S+){0,2} ?$/u;
+// A wording with its own "đã" is taken back only by a word that governs it ("không phải đã hoàn tất"), not by one before it ("không may đã bị hủy").
+const NEGATED_PAST = /(?<!\p{L})(?:chưa|(?:không|chẳng|chả) phải(?: \S+){0,2}|not|never) ?$/u;
 const AHEAD = /(?<!\p{L})(?:sẽ|sắp|cần|phải|để|dự kiến|(?<!(?:dài|ngắn|trung|thời|đúng) )hạn|chờ|đợi|nhằm|muốn|kịp|mong|hãy|nên|gần(?! đây)|chuẩn bị|có thể|tránh|kẻo|will|must|to be)(?: \S+){0,2} ?$/u;
 // "đang hoàn tất", "đang được hoàn tất", "đang trong quá trình hoàn tất": not complete yet, unless it is another thing of the contract that is being completed ("đang hoàn tất thanh toán").
 const UNDER_WAY = /(?<!\p{L})đang(?: (?:được|dần|gấp rút|(?:trong|ở) (?:quá trình|giai đoạn)))* ?$/u;
@@ -166,9 +168,10 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, isName =
       const claim: Claim = wording === 'done' && (SIGNING_AFTER.test(after) || SIGNING_BEFORE.test(before)) ? 'signed' : wording;
       const unfinished = claim === 'done' || claim === 'signed';
       if (wording === 'done' && isOther(before, after)) continue;
+      const negated = match[0].startsWith('chưa ') || (match[0].startsWith('đã ') ? NEGATED_PAST : NEGATED).test(before);
       const underWay = wording === 'done' && !past && match[0].includes('hoàn t') && UNDER_WAY.test(before);
       // "nghĩa vụ thanh toán theo hợp đồng chưa hoàn thành", "... cần hoàn thành trước ...": the obligation is open, not the contract.
-      const unmet = match[0].startsWith('chưa ') || NEGATED.test(before) || underWay || (!past && (AHEAD.test(before) || DEADLINE.test(after)));
+      const unmet = negated || underWay || (!past && (AHEAD.test(before) || DEADLINE.test(after)));
       if (obligation && wording === 'done' && unmet && LATE_SUBJECT.test(before)) continue;
       if (underWay) {
         if (!OTHER_THING.test(after)) claims.push({ claim: 'open', words: match[0] });
@@ -177,8 +180,10 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, isName =
       // "đến 2026-12-05 hết hạn", "2026-12-05 là ngày hết hạn": the date it will expire.
       if (/^hết hạn(?: ký)?$/u.test(match[0]) && DATE_BEFORE.test(before)) continue;
       if (wording === 'expired' && !past && NOT_EXPIRED_YET.test(before)) continue;
+      // "còn 2 hóa đơn quá hạn", "có 3 việc quá hạn": not the contract, unless it is the subject.
+      if (match[0].startsWith('quá hạn') && (before.search(CONTRACT_WORD) < 0 || LATE_SUBJECT.test(before))) continue;
       if (overdue && match[0].includes('quá hạn') && LATE_SUBJECT.test(before)) continue;
-      if (match[0].startsWith('chưa ') || NEGATED.test(before)) {
+      if (negated) {
         if (unfinished) claims.push({ claim: 'open', words: match[0] });
         // "không còn chờ ký": nothing is left to sign.
         else if (claim === 'open' && /(?<!\p{L})(?:không còn|no longer)(?: \S+)? ?$/u.test(before)) claims.push({ claim: 'signed', words: match[0] });
@@ -335,7 +340,11 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
     });
   const overdue = others.some((other) => OVERDUE.test(other.text));
   const obligation = others.some((other) => other.text.startsWith('confirmed obligation'));
-  const oneSide = !SECOND_SIGNER.test(text) && !BOTH_SIGNERS.test(text);
+  // "Bách và Lan đã ký": two names a cited fact holds, right beside the conjunction, are two signers.
+  const people = [...nameWords].filter((word) => word !== '' && !STATUS_WORDS.has(word) && !ADVERBS.has(word)).map(escaped);
+  const person = `(?:${[SIGNER, ...(people.length > 0 ? [`(?<![\\p{L}\\p{N}])(?:${people.join('|')})(?![\\p{L}\\p{N}])`] : [])].join('|')})`;
+  const twoPeople = new RegExp(`${person} (?:và|cùng|với) ${person}(?: (?!(?:ký|chưa|đang|chờ|đợi|và)(?!\\p{L}))\\S+){0,5} ký(?!\\p{L})`, 'u');
+  const twoSigners = SECOND_SIGNER.test(text) || BOTH_SIGNERS.test(text) || twoPeople.test(text);
   let subject: readonly Contract[] | null = others.length === 0 ? contracts : null;
   let every = false;
   let listed: readonly Contract[] = [];
@@ -361,7 +370,7 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
     // An empty clause or an aside ("hợp đồng bơ, và hợp đồng sữa ...") does not end a list.
     // Nor is an opening topic that names none of them ("về hợp đồng, hợp đồng bơ ...") the first item of one.
     listed = PREDICATE.test(clause) ? [] : named.length > 0 ? held : listed;
-    for (const said of claimsOf(clause, { someSigned: held.some((c) => c.signed > 0), oneSide, isName: (word) => nameWords.has(word), isOther, overdue, obligation })) {
+    for (const said of claimsOf(clause, { someSigned: held.some((c) => c.signed > 0), oneSide: !twoSigners || held.some((c) => c.signed > 1), isName: (word) => nameWords.has(word), isOther, overdue, obligation })) {
       if (every && !ONE_OF_THEM.test(clause) ? held.every((c) => supports(c, said.claim)) : held.some((c) => supports(c, said.claim))) continue;
       if (named.length > 0 || inList || !saidElsewhere(clause, said)) return false;
     }
