@@ -65,6 +65,7 @@ export const zHrGlobalDeductionRuleListResult = z.object({
   currency: z.string(),
   localizationPack: zLocalizationPack,
   rules: z.array(zHrGlobalDeductionRuleView),
+  truncated: z.boolean(),
 });
 export type HrGlobalDeductionRuleListResult = z.infer<typeof zHrGlobalDeductionRuleListResult>;
 

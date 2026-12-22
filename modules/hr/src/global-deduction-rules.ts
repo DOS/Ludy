@@ -26,7 +26,7 @@ import {
   payrollCurrencyMinorUnits,
   type GlobalDeductionRuleInput,
 } from '@ludy/l10n-vn';
-import { assertLegalEntityAllowed, MANAGERS, resolveEntity, userOf } from './employees.ts';
+import { assertLegalEntityAllowed, lockEmployeeErasure, MANAGERS, resolveEntity, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
 
 type Trx = QueryContext['trx'];
@@ -272,20 +272,24 @@ export const hrGlobalDeductionRuleList = defineQuery({
       .orderBy('applies_to_all', 'desc')
       .orderBy(sql`pg_catalog.lower(code)`, 'asc')
       .orderBy('id', 'asc')
-      .limit(RULE_LIST_LIMIT)
+      .limit(RULE_LIST_LIMIT + 1)
       .execute();
+
+    const truncated = rows.length > RULE_LIST_LIMIT;
+    const pageRows = truncated ? rows.slice(0, RULE_LIST_LIMIT) : rows;
 
     const empNames = await loadEmployeeNames(
       ctx.trx,
       ctx.orgId,
-      rows.map((r) => r.employee_id),
+      pageRows.map((r) => r.employee_id),
     );
 
     return {
       legalEntityId,
       currency: locale.baseCurrency,
       localizationPack: locale.localizationPack,
-      rules: rows.map((r) => toRuleView(r, empNames)),
+      rules: pageRows.map((r) => toRuleView(r, empNames)),
+      truncated,
     };
   },
 });
@@ -327,6 +331,15 @@ export const hrGlobalDeductionRuleUpsert = defineCommand({
     const uid = userOf(ctx.actor);
 
     const locale = await readOrgLocaleAndCurrency(ctx.trx, ctx.orgId);
+    const appliesToAll = parsed.appliesToAll;
+    const employeeId = appliesToAll ? null : (parsed.employeeId ?? null);
+
+    // Serialize against concurrent `hr.payroll.employee.erase` BEFORE locking any rule row
+    // so lock order matches `hr.payroll.employee.erase` (advisory employee erasure lock -> rule row).
+    if (employeeId !== null) {
+      await lockEmployeeErasure(ctx.trx, ctx.orgId, employeeId);
+    }
+
     let legalEntityId: string;
     let existing: RawGlobalDeductionRuleRow | undefined;
 
@@ -362,9 +375,6 @@ export const hrGlobalDeductionRuleUpsert = defineCommand({
     } else {
       normalizedRatePct = normalizeRatePct(parsed.ratePct!);
     }
-
-    const appliesToAll = parsed.appliesToAll;
-    const employeeId = appliesToAll ? null : (parsed.employeeId ?? null);
 
     if (employeeId !== null) {
       const emp = await ctx.trx

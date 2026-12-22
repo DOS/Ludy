@@ -545,8 +545,12 @@ CREATE TRIGGER a_payroll_employment_money_scale
 ALTER TABLE ludy_hr.payroll_employment ENABLE ALWAYS TRIGGER a_payroll_employment_money_scale;
 
 -- Backfill currency from tenant.base_currency on any existing non-VND rows before
--- installing the immutability triggers. Approved payroll_run rows are protected by
--- frozen_row, so re-enable it immediately within the same transaction when needed.
+-- installing the immutability triggers. Pre-Stage-40 runs/payouts were computed under
+-- Vietnam rules so localization_pack intentionally stays 'vn' on historical rows, while
+-- global orgs are blocked from opening, recalculating, or approving payroll runs (and
+-- creating contractor payouts) until Stage 40 S40-2 wires the global calculators.
+-- Approved payroll_run rows are protected by frozen_row, so re-enable it immediately
+-- within the same transaction when any backfill row exists.
 UPDATE ludy_hr.contractor_payout p
    SET currency = t.base_currency
   FROM ludy_kernel.tenant t

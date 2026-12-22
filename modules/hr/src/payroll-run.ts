@@ -1337,6 +1337,22 @@ export async function loadRun(ctx: Ctx, runId: string) {
 // Commands
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
+async function assertVnPayrollPack(ctx: Ctx): Promise<{ base_currency: string; localization_pack: 'vn' | 'global' }> {
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['base_currency', 'localization_pack'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirstOrThrow();
+  if (tenant.localization_pack === 'global') {
+    throw new DomainError(
+      'HR_GLOBAL_PAYROLL_NOT_ENABLED',
+      422,
+      'Bảng lương chế độ toàn cầu chưa hỗ trợ mở, tính lại hoặc duyệt kỳ lương trong giai đoạn này; sẽ bật sau khi hoàn tất S40-2',
+    );
+  }
+  return tenant;
+}
+
 export const runOpen = defineCommand({
   name: 'hr.payroll.run.open',
   input: zHrRunOpen,
@@ -1359,18 +1375,7 @@ export const runOpen = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     const userId = userOf(ctx.actor);
-    const tenant = await ctx.trx
-      .selectFrom('ludy_kernel.tenant')
-      .select(['base_currency', 'localization_pack'])
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirstOrThrow();
-    if (tenant.localization_pack === 'global') {
-      throw new DomainError(
-        'HR_GLOBAL_PAYROLL_NOT_ENABLED',
-        422,
-        'Bảng lương chế độ toàn cầu chưa hỗ trợ mở kỳ lương trong giai đoạn này; sẽ bật sau khi hoàn tất S40-2',
-      );
-    }
+    const tenant = await assertVnPayrollPack(ctx);
     const entity = input.legalEntityId
       ? await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.legalEntityId).executeTakeFirst()
       : await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('id').where('org_id', '=', ctx.orgId).where('is_default', '=', true).executeTakeFirst();
@@ -1509,6 +1514,7 @@ export const runRecalculate = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     const userId = userOf(ctx.actor);
+    await assertVnPayrollPack(ctx);
     const meta = await loadRunMeta(ctx, input.runId);
     await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
     const run = await loadRun(ctx, input.runId);
@@ -3178,6 +3184,7 @@ export const lineAdjust = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     const userId = userOf(ctx.actor);
+    await assertVnPayrollPack(ctx);
     const meta = await loadRunMeta(ctx, input.runId);
     await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
     const run = await loadRun(ctx, input.runId);
@@ -3377,6 +3384,7 @@ export const runApprove = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     const userId = userOf(ctx.actor);
+    await assertVnPayrollPack(ctx);
     const meta = await loadRunMeta(ctx, input.runId);
     await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
     const run = await loadRun(ctx, input.runId);

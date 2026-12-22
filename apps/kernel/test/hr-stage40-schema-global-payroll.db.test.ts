@@ -308,6 +308,7 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
     const listed = await o.query<HrGlobalDeductionRuleListResult>(o.owner, 'hr.globalDeduction.rule.list', {});
     expect(listed.currency).toBe('USD');
     expect(listed.localizationPack).toBe('global');
+    expect(listed.truncated).toBe(false);
     expect(listed.rules.map((r) => r.code)).toEqual(['FED_TAX', 'HEALTH_PLAN']);
 
     // Archive and recreate same code cleanly.
