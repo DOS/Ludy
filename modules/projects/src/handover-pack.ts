@@ -51,6 +51,7 @@ import { projectsManifest } from './manifest.ts';
 import { loadProjectMilestones } from './milestones.ts';
 import { buildProjectRetainerStatus } from './retainer.ts';
 import { loadProjectsAiMeta } from './roadmap.ts';
+import { loadProjectHandoverSnagsSnapshot } from './snags-warranty.ts';
 import {
   READERS,
   WRITERS,
@@ -600,6 +601,20 @@ function buildClientSummaryMarkdown(snapshot: ProjectHandoverPackSnapshot): stri
     }
   }
 
+  if (snapshot.snags && (snapshot.snags.totalSnags > 0 || snapshot.snags.activeWarrantyCount > 0)) {
+    lines.push('');
+    lines.push('## Danh mục tồn đọng (Snag list) & Bảo hành');
+    if (snapshot.snags.totalSnags > 0) {
+      lines.push(
+        `- Tổng mục tồn đọng: ${snapshot.snags.totalSnags} | Đang mở: ${snapshot.snags.openSnagCount} (nghiêm trọng: ${snapshot.snags.openCriticalSnagCount}) | Đã nghiệm thu đóng: ${snapshot.snags.verifiedSnagCount}.`,
+      );
+    }
+    if (snapshot.snags.activeWarrantyCount > 0) {
+      const endPart = snapshot.snags.latestWarrantyEndOn ? ` (hạn đến ${snapshot.snags.latestWarrantyEndOn})` : '';
+      lines.push(`- Thẻ bảo hành đang hiệu lực: ${snapshot.snags.activeWarrantyCount}${endPart}.`);
+    }
+  }
+
   const raw = lines.join('\n').trim();
   if (raw.length <= PROJECT_PORTAL_UPDATE_BODY_MAX) return raw;
   const suffix = '\n...';
@@ -701,14 +716,16 @@ export const projectHandoverPackGenerateDraft = defineCommand({
     const isManager = canManageProject(ctx.role, userId, project.owner_user_id);
 
     // Parallel zero-N+1 aggregation: 100% deterministic with AI off.
-    const [timeTotals, budgetSummary, marginSummary, retainerStatus, milestones, portalSnapshot] = await Promise.all([
-      loadProjectLoggedTimeTotals(ctx.trx, ctx.orgId, project.id),
-      loadProjectBudgetSummary(ctx.trx, ctx.orgId, project),
-      isManager ? loadProjectMarginSummary(ctx.trx, ctx.orgId, project) : Promise.resolve(null),
-      buildProjectRetainerStatus(ctx.trx, ctx.orgId, project, false),
-      loadProjectMilestones(ctx.trx, ctx.orgId, project.id, false, true),
-      loadPortalSnapshot(ctx.trx, ctx.orgId, project.id, ctx.now, input.portalLinkId),
-    ]);
+    const [timeTotals, budgetSummary, marginSummary, retainerStatus, milestones, portalSnapshot, snagsSnapshot] =
+      await Promise.all([
+        loadProjectLoggedTimeTotals(ctx.trx, ctx.orgId, project.id),
+        loadProjectBudgetSummary(ctx.trx, ctx.orgId, project),
+        isManager ? loadProjectMarginSummary(ctx.trx, ctx.orgId, project) : Promise.resolve(null),
+        buildProjectRetainerStatus(ctx.trx, ctx.orgId, project, false),
+        loadProjectMilestones(ctx.trx, ctx.orgId, project.id, false, true),
+        loadPortalSnapshot(ctx.trx, ctx.orgId, project.id, ctx.now, input.portalLinkId),
+        loadProjectHandoverSnagsSnapshot(ctx.trx, ctx.orgId, project.id),
+      ]);
 
     const totalLoggedHours = minutesToHoursDecimalString(timeTotals.totalMinutes);
     const billableHours = minutesToHoursDecimalString(timeTotals.billableMinutes);
@@ -781,6 +798,7 @@ export const projectHandoverPackGenerateDraft = defineCommand({
       retainer: retainerSnapshot,
       milestones: milestoneSnapshots,
       portal: portalSnapshot,
+      snags: snagsSnapshot,
       // Strictly null for non-managers; managers retain internal margin for private review only (never published to portal).
       internalMargin: isManager ? marginSummary : null,
     };
@@ -823,6 +841,7 @@ export const projectHandoverPackGenerateDraft = defineCommand({
     return {
       pack: toHandoverPackView(inserted, profiles, isManager, new Set()),
       canManage: isManager,
+      openCriticalSnagCount: snagsSnapshot.openCriticalSnagCount,
     };
   },
 });
@@ -1177,6 +1196,15 @@ export const projectHandoverPackPublishToPortal = defineCommand({
       );
     }
 
+    const snagsSnapshot = await loadProjectHandoverSnagsSnapshot(ctx.trx, ctx.orgId, project.id);
+    if (input.requireZeroCriticalSnags === true && snagsSnapshot.openCriticalSnagCount > 0) {
+      throw new DomainError(
+        'HANDOVER_PACK_CRITICAL_SNAGS_OPEN',
+        409,
+        'Dự án vẫn còn mục tồn đọng mức nghiêm trọng chưa được khắc phục và nghiệm thu',
+      );
+    }
+
     const trimmedSummary = existing.client_summary_md.trim();
     if (trimmedSummary === '') {
       throw new DomainError(
@@ -1307,6 +1335,7 @@ export const projectHandoverPackPublishToPortal = defineCommand({
       portalUpdateId: createdUpdate.id,
       portalLinkId: portalLink.id,
       publishedAt: publishedAtIso,
+      openCriticalSnagCount: snagsSnapshot.openCriticalSnagCount,
     };
   },
 });

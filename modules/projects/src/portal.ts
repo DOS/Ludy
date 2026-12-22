@@ -178,6 +178,8 @@ interface PortalLinkRow {
   payment_bank_account_id: string | null;
   show_retainer_statement: boolean;
   allow_handover_csat: boolean;
+  show_warranty_card: boolean;
+  allow_defect_intake: boolean;
   allowed_emails: string[] | null;
   allow_client_feedback: boolean;
   show_due_date: boolean;
@@ -201,6 +203,8 @@ const PORTAL_LINK_SELECT = [
   'payment_bank_account_id',
   'show_retainer_statement',
   'allow_handover_csat',
+  'show_warranty_card',
+  'allow_defect_intake',
   'allowed_emails',
   'allow_client_feedback',
   'show_due_date',
@@ -727,6 +731,8 @@ function mapPortalLink(
     paymentBankAccountId: row.payment_bank_account_id,
     showRetainerStatement: Boolean(row.show_retainer_statement),
     allowHandoverCsat: Boolean(row.allow_handover_csat),
+    showWarrantyCard: Boolean(row.show_warranty_card),
+    allowDefectIntake: Boolean(row.allow_defect_intake),
     allowedEmails: row.allowed_emails,
     allowClientFeedback: row.allow_client_feedback,
     showDueDate: row.show_due_date,
@@ -912,6 +918,8 @@ export const projectPortalLinkCreate = defineCommand({
       'payment_bank_account_id',
       'show_retainer_statement',
       'allow_handover_csat',
+      'show_warranty_card',
+      'allow_defect_intake',
     ]),
   ],
   target: (input) => ({ type: 'projects.project', id: input.projectId }),
@@ -950,6 +958,8 @@ export const projectPortalLinkCreate = defineCommand({
     const paymentBankAccountId = input.paymentBankAccountId ?? null;
     const showRetainerStatement = Boolean(input.showRetainerStatement);
     const allowHandoverCsat = Boolean(input.allowHandoverCsat);
+    const showWarrantyCard = Boolean(input.showWarrantyCard);
+    const allowDefectIntake = Boolean(input.allowDefectIntake);
 
     if (showPaymentStrip || paymentBankAccountId !== null) {
       if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
@@ -963,11 +973,21 @@ export const projectPortalLinkCreate = defineCommand({
         await assertPortalPaymentBankValid(ctx, paymentBankAccountId);
       }
     }
-    if ((showRetainerStatement || allowHandoverCsat) && !canManageProject(ctx.role, userId, project.owner_user_id)) {
+    if (
+      (showRetainerStatement || allowHandoverCsat || showWarrantyCard || allowDefectIntake) &&
+      !canManageProject(ctx.role, userId, project.owner_user_id)
+    ) {
       throw new DomainError(
         'FORBIDDEN',
         403,
-        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được bật bảng giờ gói định kỳ hoặc đánh giá bàn giao',
+        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được bật bảng giờ gói định kỳ, đánh giá bàn giao hoặc bảo hành trên cổng khách hàng',
+      );
+    }
+    if (allowDefectIntake && project.visibility === 'private') {
+      throw new DomainError(
+        'PORTAL_DEFECT_PRIVATE_PROJECT_FORBIDDEN',
+        422,
+        'Không thể bật tiếp nhận yêu cầu bảo hành công khai cho dự án riêng tư',
       );
     }
 
@@ -994,6 +1014,8 @@ export const projectPortalLinkCreate = defineCommand({
         payment_bank_account_id: paymentBankAccountId,
         show_retainer_statement: showRetainerStatement,
         allow_handover_csat: allowHandoverCsat,
+        show_warranty_card: showWarrantyCard,
+        allow_defect_intake: allowDefectIntake,
       })
       .returning(PORTAL_LINK_SELECT)
       .executeTakeFirstOrThrow();
@@ -1015,6 +1037,8 @@ export const projectPortalLinkCreate = defineCommand({
       hasPaymentBankAccount: inserted.payment_bank_account_id !== null,
       showRetainerStatement: inserted.show_retainer_statement,
       allowHandoverCsat: inserted.allow_handover_csat,
+      showWarrantyCard: inserted.show_warranty_card,
+      allowDefectIntake: inserted.allow_defect_intake,
       showDueDate: inserted.show_due_date,
       allowClientFeedback: inserted.allow_client_feedback,
       allowedEmailsCount: allowedEmails?.length ?? 0,
@@ -1077,6 +1101,8 @@ export const projectPortalLinkUpdate = defineCommand({
       'payment_bank_account_id',
       'show_retainer_statement',
       'allow_handover_csat',
+      'show_warranty_card',
+      'allow_defect_intake',
     ]),
   ],
   target: (input) => ({ type: 'projects.portal_link', id: input.portalLinkId }),
@@ -1131,6 +1157,10 @@ export const projectPortalLinkUpdate = defineCommand({
         : existing.show_retainer_statement;
     const nextAllowHandoverCsat =
       input.allowHandoverCsat !== undefined ? input.allowHandoverCsat : existing.allow_handover_csat;
+    const nextShowWarrantyCard =
+      input.showWarrantyCard !== undefined ? input.showWarrantyCard : existing.show_warranty_card;
+    const nextAllowDefectIntake =
+      input.allowDefectIntake !== undefined ? input.allowDefectIntake : existing.allow_defect_intake;
 
     const changingPaymentConfig =
       nextShowPaymentStrip !== existing.show_payment_strip ||
@@ -1155,14 +1185,23 @@ export const projectPortalLinkUpdate = defineCommand({
       await assertPortalPaymentBankValid(ctx, nextPaymentBankAccountId, existing.created_by);
     }
 
-    const changingRetainerOrCsat =
+    const changingRetainerCsatOrWarranty =
       nextShowRetainerStatement !== existing.show_retainer_statement ||
-      nextAllowHandoverCsat !== existing.allow_handover_csat;
-    if (changingRetainerOrCsat && !canManageProject(ctx.role, userId, project.owner_user_id)) {
+      nextAllowHandoverCsat !== existing.allow_handover_csat ||
+      nextShowWarrantyCard !== existing.show_warranty_card ||
+      nextAllowDefectIntake !== existing.allow_defect_intake;
+    if (changingRetainerCsatOrWarranty && !canManageProject(ctx.role, userId, project.owner_user_id)) {
       throw new DomainError(
         'FORBIDDEN',
         403,
-        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được bật bảng giờ gói định kỳ hoặc đánh giá bàn giao',
+        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được bật bảng giờ gói định kỳ, đánh giá bàn giao hoặc bảo hành trên cổng khách hàng',
+      );
+    }
+    if (nextAllowDefectIntake && project.visibility === 'private') {
+      throw new DomainError(
+        'PORTAL_DEFECT_PRIVATE_PROJECT_FORBIDDEN',
+        422,
+        'Không thể bật tiếp nhận yêu cầu bảo hành công khai cho dự án riêng tư',
       );
     }
 
@@ -1183,6 +1222,8 @@ export const projectPortalLinkUpdate = defineCommand({
         payment_bank_account_id: nextPaymentBankAccountId,
         show_retainer_statement: nextShowRetainerStatement,
         allow_handover_csat: nextAllowHandoverCsat,
+        show_warranty_card: nextShowWarrantyCard,
+        allow_defect_intake: nextAllowDefectIntake,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1203,6 +1244,8 @@ export const projectPortalLinkUpdate = defineCommand({
       hasPaymentBankAccount: updated.payment_bank_account_id !== null,
       showRetainerStatement: updated.show_retainer_statement,
       allowHandoverCsat: updated.allow_handover_csat,
+      showWarrantyCard: updated.show_warranty_card,
+      allowDefectIntake: updated.allow_defect_intake,
       showDueDate: updated.show_due_date,
       allowClientFeedback: updated.allow_client_feedback,
       allowedEmailsCount: updated.allowed_emails?.length ?? 0,

@@ -514,10 +514,12 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_meta_field_value': ProjectsProjectMetaFieldValueTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
+  'ludy_projects.project_snag': ProjectsProjectSnagTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
   'ludy_projects.project_task_field_value': ProjectsProjectTaskFieldValueTable;
   'ludy_projects.project_task_label': ProjectsProjectTaskLabelTable;
   'ludy_projects.project_triage_item': ProjectsProjectTriageItemTable;
+  'ludy_projects.project_warranty': ProjectsProjectWarrantyTable;
   'ludy_projects.project_work_order': ProjectsProjectWorkOrderTable;
   'ludy_projects.project_work_order_attachment': ProjectsProjectWorkOrderAttachmentTable;
   'ludy_projects.project_work_order_submission': ProjectsProjectWorkOrderSubmissionTable;
@@ -8592,6 +8594,8 @@ export interface ProjectsPortalLinkTable {
   payment_bank_account_id: string | null;
   show_retainer_statement: Generated<boolean>;
   allow_handover_csat: Generated<boolean>;
+  show_warranty_card: Generated<boolean>;
+  allow_defect_intake: Generated<boolean>;
 }
 
 /** ludy_projects.portal_messaging_settings */
@@ -9318,6 +9322,46 @@ export interface ProjectsProjectSavedViewTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.project_snag */
+export interface ProjectsProjectSnagTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  warranty_id: string | null;
+  portal_link_id: string | null;
+  seq_no: number;
+  code: string;
+  title: string;
+  description: string | null;
+  location: string | null;
+  severity: Generated<string>;
+  status: Generated<string>;
+  origin: Generated<string>;
+  tainted: Generated<boolean>;
+  coverage_verdict: Generated<string>;
+  reporter_name: string | null;
+  reporter_contact: string | null;
+  reporter_email_hash: string | null;
+  assignee_user_id: string | null;
+  linked_task_id: string | null;
+  linked_work_order_id: string | null;
+  due_on: string | null;
+  sla_due_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  photo_storage_key: string | null;
+  photo_filename: string | null;
+  photo_content_type: string | null;
+  photo_size_bytes: string | null;
+  photo_sha256: string | null;
+  resolved_photo_storage_key: string | null;
+  resolution_note: string | null;
+  fixed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  verified_by: string | null;
+  verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project */
 export interface ProjectsProjectTable {
   org_id: string;
@@ -9443,6 +9487,37 @@ export interface ProjectsProjectTriageItemTable {
   sla_due_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   client_notified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   client_notified_by: string | null;
+}
+
+/** ludy_projects.project_warranty */
+export interface ProjectsProjectWarrantyTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  seq_no: number;
+  code: string;
+  title: string;
+  scope_md: string | null;
+  warranty_start_on: string;
+  warranty_end_on: string;
+  sla_response_hours: Generated<number>;
+  sla_resolution_hours: number | null;
+  retention_amount: Generated<string>;
+  retention_currency: Generated<string>;
+  retention_release_due_on: string | null;
+  retention_status: Generated<string>;
+  retention_released_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  retention_milestone_id: string | null;
+  retention_finance_proposal_id: string | null;
+  handover_pack_id: string | null;
+  maintenance_cadence: Generated<string>;
+  maintenance_next_due_on: string | null;
+  maintenance_playbook_id: string | null;
+  status: Generated<string>;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.project_work_order_attachment */
