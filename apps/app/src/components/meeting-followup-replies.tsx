@@ -2,9 +2,9 @@
 // "Khách đã trả lời thư theo dõi" (Meetings #6102 step 1, #6299 step 2): under "Soạn thư cảm ơn", the recorder sees which recipients of the follow-up mail answered it, with the day and a link to the
 // thread in Hộp thư (step 1, code only, zero reply text read). When at least one verified reply exists and Vy + org conversation_setting.auto_draft are enabled (#6299), the recorder may click once to
 // have their own Vy check verified reply bodies per published action item (`confirmed`, `disputed`, `no_word`) with an exact quoted sentence from that verified reply. Read-only, never auto-writes action items.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { FOLLOWUP_REPLY_ITEMS_MAX, FOLLOWUP_REPLY_MESSAGE_CHARS_MAX, type FollowupReplies, type FollowupReplyCheckAnswer, type FollowupReplyStatus } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
@@ -15,6 +15,7 @@ import { conversationInboxInstalled } from './task-conversation-link.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { formatDate } from '../lib/format.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { copyInsightsText } from '../lib/meeting-insights-workbench.ts';
 import {
   FOLLOWUP_RECIPIENT_FILTERS,
@@ -50,10 +51,103 @@ const RUN_CODES = [
 export const followupReplyRunCodeOf = (code: string | null): (typeof RUN_CODES)[number] | 'default' =>
   RUN_CODES.find((c) => c === code) ?? 'default';
 
+// The org's slug as the address bar carries it: anything else makes no Inbox link.
+const ORG_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+// Refusals that say the check is not available any more, so the status that offers the button is read again.
+const TERMINAL_STATUSES: readonly number[] = [403, 404, 409, 422];
+const TERMINAL_CODES: readonly string[] = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'FOLLOWUP_REPLY_AUTO_DRAFT_OFF', 'FOLLOWUP_REPLY_NO_INBOX'];
+
+// Addresses, titles and quotes come from outside (a customer's mail, a model's answer): shown on one line, NFC, without control, direction, zero-width, filler,
+// variation selector or tag characters and without broken surrogates.
+const LINE_BREAKS = /[\t\n\v\f\r\u0085\u2028\u2029]+/gu;
+const UNSEEN = /\p{Cc}|\p{Cf}|\p{Cs}|[\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2065\u2800\u3164\uFFA0]|[\uFE00-\uFE0F]|[\u{E0000}-\u{E0FFF}]/gu;
+
+export function followupReplyText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(LINE_BREAKS, ' ').replace(UNSEEN, '').normalize('NFC').replace(/\s+/gu, ' ').trim();
+}
+
+// An Inbox thread id fit for a link, or null: never one with a space, a control or a direction character in it.
+export function followupThreadId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const id = value.trim();
+  return id !== '' && !/\s/u.test(id) && followupReplyText(id) === id ? id : null;
+}
+
+// A whole count above 0, or 0 for anything that is not one: a note with "NaN" in it is never shown.
+export function followupCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1 ? Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER) : 0;
+}
+
+// The day of a reply, '' when its time is not a real one. The same reading as the counts and the filters, so a row never disagrees with them.
+function replyDay(repliedAt: string | null, locale: Parameters<typeof formatDate>[1]): string {
+  return repliedAt !== null && filterFollowupRecipients([{ repliedAt }], 'replied').length === 1 ? formatDate(repliedAt.trim(), locale) : '';
+}
+
+// Whether an error, or an error it wraps, is one of the terminal refusals above.
+export function isTerminalFollowupError(error: unknown): boolean {
+  let level: unknown[] = [error];
+  for (let depth = 0; depth < 4 && level.length > 0; depth += 1) {
+    const next: unknown[] = [];
+    for (const entry of level) {
+      if (typeof entry !== 'object' || entry === null) continue;
+      try {
+        const { code, status, statusCode, cause, data, error: inner, response } = entry as Record<string, unknown>;
+        if (typeof code === 'string' && TERMINAL_CODES.includes(code)) return true;
+        if ([status, statusCode].some((n) => typeof n === 'number' && TERMINAL_STATUSES.includes(n))) return true;
+        next.push(cause, data, inner, response);
+      } catch {
+        // A field that throws when read tells nothing.
+      }
+    }
+    level = next;
+  }
+  return false;
+}
+
+function readOrgScope(): string {
+  try {
+    return getCurrentOrg() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+const sameId = (a: unknown, b: unknown): boolean => typeof a === 'string' && typeof b === 'string' && a.trim().toLowerCase() === b.trim().toLowerCase();
+
+// The copy feedback with one copy at a time: a click while one is running is ignored. `reset` also frees the lock.
+function useLockedCopy() {
+  const running = useRef<object | null>(null);
+  const copy = useCallback(async (text: string) => {
+    const mine = {};
+    running.current = mine;
+    try {
+      return await copyInsightsText(text);
+    } finally {
+      if (running.current === mine) running.current = null;
+    }
+  }, []);
+  const { state, run: runCopy, reset: resetCopy } = useCopyFeedback(copy);
+  const run = useCallback(
+    (text: string) => {
+      if (running.current === null) runCopy(text);
+    },
+    [runCopy],
+  );
+  const reset = useCallback(() => {
+    running.current = null;
+    resetCopy();
+  }, [resetCopy]);
+  return { state, run, reset };
+}
+
 export function MeetingFollowupReplies({ meetingId }: { meetingId: string }) {
   const replies = useQuery({ ...orpc.meetings.followup.replies.queryOptions({ input: { meetingId } }), ...FRESH });
   // Nothing before it loads, nothing when it fails (the panel is an aid, not a gate), and nothing for a meeting whose follow-up never went out.
   if (replies.isPending || replies.isError || replies.data.recipients.length === 0) return null;
+  // An answer about another meeting is never shown under this one.
+  if (!sameId(replies.data.meetingId, meetingId)) return null;
   return <FollowupRepliesPanel replies={replies.data} />;
 }
 
@@ -61,33 +155,37 @@ export function MeetingFollowupReplies({ meetingId }: { meetingId: string }) {
 function CutNotes({ answer }: { answer: FollowupReplyCheckAnswer }) {
   const t = useTranslations('meetings.followupReplies');
   const f = useFormat();
+  const itemsCut = followupCount(answer.itemsCut);
+  const repliesCut = followupCount(answer.repliesCut);
+  const mailsCut = followupCount(answer.mailsCut);
+  const repliesClipped = followupCount(answer.repliesClipped);
   return (
     <>
-      {answer.itemsCut !== undefined && (
+      {itemsCut > 0 && (
         <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-items-cut">
-          {t('vy.cutItems', { count: answer.itemsCut, max: String(FOLLOWUP_REPLY_ITEMS_MAX) })}
+          {t('vy.cutItems', { count: itemsCut, max: String(FOLLOWUP_REPLY_ITEMS_MAX) })}
         </p>
       )}
-      {answer.repliesCut !== undefined && (
+      {repliesCut > 0 && (
         <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-replies-cut">
-          {t('vy.cutReplies', { count: answer.repliesCut })}
+          {t('vy.cutReplies', { count: repliesCut })}
         </p>
       )}
-      {answer.mailsCut !== undefined && (
+      {mailsCut > 0 && (
         <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-mails-cut">
-          {t('vy.cutMails', { count: answer.mailsCut })}
+          {t('vy.cutMails', { count: mailsCut })}
         </p>
       )}
-      {answer.repliesClipped !== undefined && (
+      {repliesClipped > 0 && (
         <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-replies-clipped">
-          {t('vy.repliesClipped', { count: answer.repliesClipped, max: f.number(FOLLOWUP_REPLY_MESSAGE_CHARS_MAX) })}
+          {t('vy.repliesClipped', { count: repliesClipped, max: f.number(FOLLOWUP_REPLY_MESSAGE_CHARS_MAX) })}
         </p>
       )}
     </>
   );
 }
 
-type VyCheckVars = { meetingId: string; seq: number };
+type VyCheckVars = { meetingId: string; orgScope: string; seq: number };
 
 export function FollowupRepliesPanel({
   replies,
@@ -102,6 +200,7 @@ export function FollowupRepliesPanel({
   const titleId = useId();
   useModulesVersion(); // the apps of the org can change while this screen is open
   const { inboxAccess } = replies;
+  const orgScope = readOrgScope();
   return (
     <section className="space-y-1 text-sm" aria-labelledby={titleId} data-testid="followup-replies">
       <h3 id={titleId} className="text-xs font-medium text-muted-foreground">
@@ -113,40 +212,45 @@ export function FollowupRepliesPanel({
           {t('noAccess')}
         </p>
       ) : (
-        <FollowupRepliesList key={replies.meetingId} replies={replies} initialReplyStatus={initialReplyStatus} initialVyAnswer={initialVyAnswer} />
+        <FollowupRepliesList key={`${orgScope}\0${replies.meetingId}`} orgScope={orgScope} replies={replies} initialReplyStatus={initialReplyStatus} initialVyAnswer={initialVyAnswer} />
       )}
     </section>
   );
 }
 
 function FollowupRepliesList({
+  orgScope,
   replies,
   initialReplyStatus,
   initialVyAnswer,
 }: {
+  orgScope: string;
   replies: FollowupReplies;
   initialReplyStatus?: FollowupReplyStatus | undefined;
   initialVyAnswer?: FollowupReplyCheckAnswer | undefined;
 }) {
   const t = useTranslations('meetings.followupReplies');
+  const queryClient = useQueryClient();
   const { locale } = useLocaleSetting();
   const params = useParams({ strict: false }) as { slug?: unknown } | undefined;
   const rawSlug = typeof params?.slug === 'string' ? params.slug.trim() : '';
-  const inboxSlug = rawSlug.length > 0 ? rawSlug : null;
-  const { recipients, unverified } = replies;
+  const inboxSlug = ORG_SLUG.test(rawSlug) ? rawSlug : null;
+  const { recipients } = replies;
+  const unverified = followupCount(replies.unverified);
   const [recipientFilter, setRecipientFilter] = useState<FollowupRecipientFilter>('all');
   const [vyFilter, setVyFilter] = useState<FollowupVyItemFilter>('all');
   const [latestVyAnswer, setLatestVyAnswer] = useState<FollowupReplyCheckAnswer | undefined>(initialVyAnswer);
   const [vyError, setVyError] = useState<unknown>(null);
   const [vyPending, setVyPending] = useState(false);
   const [statusRetrying, setStatusRetrying] = useState(false);
-  const awaitingCopy = useCopyFeedback(copyInsightsText);
-  const vyCopy = useCopyFeedback(copyInsightsText);
+  const awaitingCopy = useLockedCopy();
+  const vyCopy = useLockedCopy();
   const { reset: resetAwaitingCopy } = awaitingCopy;
   const { reset: resetVyCopy } = vyCopy;
 
-  const meetingIdRef = useRef(replies.meetingId);
-  meetingIdRef.current = replies.meetingId;
+  const scope = `${orgScope}\0${replies.meetingId}`;
+  const activeScopeRef = useRef(scope);
+  activeScopeRef.current = scope;
   const mountedRef = useRef(true);
   const vyInFlightRef = useRef(false);
   const vySeqRef = useRef(0);
@@ -164,14 +268,14 @@ function FollowupRepliesList({
     };
   }, []);
 
-  const prevResetKeyRef = useRef<{ meetingId: string; initialVyAnswer: FollowupReplyCheckAnswer | undefined }>({
-    meetingId: replies.meetingId,
+  const prevResetKeyRef = useRef<{ scope: string; initialVyAnswer: FollowupReplyCheckAnswer | undefined }>({
+    scope,
     initialVyAnswer,
   });
   useEffect(() => {
     const prev = prevResetKeyRef.current;
-    if (prev.meetingId === replies.meetingId && prev.initialVyAnswer === initialVyAnswer) return;
-    prevResetKeyRef.current = { meetingId: replies.meetingId, initialVyAnswer };
+    if (prev.scope === scope && prev.initialVyAnswer === initialVyAnswer) return;
+    prevResetKeyRef.current = { scope, initialVyAnswer };
     vySeqRef.current += 1;
     vyInFlightRef.current = false;
     setVyPending(false);
@@ -179,14 +283,14 @@ function FollowupRepliesList({
     setVyError(null);
     setVyFilter('all');
     resetVyCopy();
-    if (prev.meetingId !== replies.meetingId) {
+    if (prev.scope !== scope) {
       statusRetrySeqRef.current += 1;
       statusRetryInFlightRef.current = false;
       setStatusRetrying(false);
       setRecipientFilter('all');
       resetAwaitingCopy();
     }
-  }, [replies.meetingId, initialVyAnswer, resetVyCopy, resetAwaitingCopy]);
+  }, [scope, initialVyAnswer, resetVyCopy, resetAwaitingCopy]);
 
   const recipientCounts = countFollowupRecipients(recipients);
   const visibleRecipients = filterFollowupRecipients(recipients, recipientFilter);
@@ -215,6 +319,7 @@ function FollowupRepliesList({
       (recipientFilter === 'replied' && prev.replied > 0 && replied === 0)
     ) {
       setRecipientFilter('all');
+      resetAwaitingCopy();
     }
   }, [replied, awaiting, recipientFilter, resetAwaitingCopy, resetVyCopy]);
 
@@ -225,7 +330,7 @@ function FollowupRepliesList({
     retry: false,
   });
   const showStatusError = replied > 0 && initialReplyStatus === undefined && statusQuery.isError;
-  const replyStatus = initialReplyStatus ?? (statusQuery.isError ? undefined : statusQuery.data);
+  const replyStatus = initialReplyStatus ?? (!statusQuery.isError && sameId(statusQuery.data?.meetingId, replies.meetingId) ? statusQuery.data : undefined);
 
   const handleRetryStatus = () => {
     if (statusRetryInFlightRef.current || statusRetrying || statusQuery.isFetching) return;
@@ -246,23 +351,32 @@ function FollowupRepliesList({
     });
   };
 
-  const isCurrentVy = (targetMeetingId: string, seq: number): boolean =>
-    mountedRef.current && targetMeetingId === meetingIdRef.current && seq === vySeqRef.current;
+  // The answer belongs to the meeting and the org on screen now, and to the newest click.
+  const isCurrentVy = (vars: VyCheckVars): boolean =>
+    mountedRef.current && `${vars.orgScope}\0${vars.meetingId}` === activeScopeRef.current && readOrgScope() === vars.orgScope && vars.seq === vySeqRef.current;
+
+  // The run ended in a refusal: whether the button may still be offered is asked again.
+  const refreshStatus = (targetMeetingId: string) => {
+    const { queryKey } = orpc.meetings.followup.replyStatus.queryOptions({ input: { meetingId: targetMeetingId } });
+    void queryClient.invalidateQueries({ queryKey, exact: true });
+  };
 
   const vy = useMutation({
     mutationFn: ({ meetingId }: VyCheckVars) => orpc.meetings.followup.replyCheck.call({ meetingId }),
     onSuccess: (data, vars) => {
-      if (!isCurrentVy(vars.meetingId, vars.seq)) return;
+      if (!isCurrentVy(vars)) return;
       setVyError(null);
       setLatestVyAnswer(data);
       setVyFilter('all');
       resetVyCopy();
+      if (data.state === 'failed') refreshStatus(vars.meetingId);
     },
     onError: (err, vars) => {
-      if (!isCurrentVy(vars.meetingId, vars.seq)) return;
+      if (!isCurrentVy(vars)) return;
       setLatestVyAnswer(undefined);
       setVyError(err ?? new Error());
       resetVyCopy();
+      if (isTerminalFollowupError(err)) refreshStatus(vars.meetingId);
     },
     onSettled: (_data, _err, vars) => {
       if (vars.seq === vySeqRef.current) {
@@ -276,12 +390,30 @@ function FollowupRepliesList({
     if (vyInFlightRef.current || vyPending) return;
     vyInFlightRef.current = true;
     const seq = ++vySeqRef.current;
-    const targetMeetingId = replies.meetingId;
     setVyPending(true);
     setVyFilter('all');
     setVyError(null);
     resetVyCopy();
-    vy.mutate({ meetingId: targetMeetingId, seq });
+    try {
+      vy.mutate({ meetingId: replies.meetingId, orgScope, seq });
+    } catch (err) {
+      vyInFlightRef.current = false;
+      setVyPending(false);
+      setLatestVyAnswer(undefined);
+      setVyError(err ?? new Error());
+    }
+  };
+
+  // The feedback of a copy goes with the list it was made from.
+  const chooseRecipientFilter = (key: FollowupRecipientFilter) => {
+    if (key === recipientFilter) return;
+    setRecipientFilter(key);
+    resetAwaitingCopy();
+  };
+  const chooseVyFilter = (key: FollowupVyItemFilter) => {
+    if (key === vyFilter) return;
+    setVyFilter(key);
+    resetVyCopy();
   };
 
   const vyAnswer = vyError !== null ? undefined : latestVyAnswer;
@@ -302,7 +434,7 @@ function FollowupRepliesList({
               variant={recipientFilter === key ? 'default' : 'outline'}
               aria-pressed={recipientFilter === key}
               className={PHONE_TARGET}
-              onClick={() => setRecipientFilter(key)}
+              onClick={() => chooseRecipientFilter(key)}
               data-testid={`followup-replies-filter-${key}`}
             >
               {`${t(`filter.${key}`)} (${recipientCounts[key]})`}
@@ -339,7 +471,7 @@ function FollowupRepliesList({
             size="sm"
             variant="outline"
             className={PHONE_TARGET}
-            onClick={() => setRecipientFilter('all')}
+            onClick={() => chooseRecipientFilter('all')}
             data-testid="followup-replies-filter-reset"
           >
             {t('filterReset')}
@@ -347,23 +479,27 @@ function FollowupRepliesList({
         </div>
       ) : (
         <ul className="space-y-0.5">
-          {visibleRecipients.map((r) => (
-            <li key={r.address} className="flex flex-wrap items-baseline gap-x-2" data-testid="followup-replies-recipient">
-              <span className="break-all">{r.address}</span>
-              {r.repliedAt === null ? (
-                <span className="text-xs text-muted-foreground">{t('notYet')}</span>
-              ) : (
-                <>
-                  <span className="text-xs text-muted-foreground">{t('repliedOn', { date: formatDate(r.repliedAt, locale) })}</span>
-                  {canOpen && inboxSlug !== null && r.conversationId !== null && (
-                    <Link to="/$slug/social/inbox" params={{ slug: inboxSlug }} search={{ c: r.conversationId }} className={`text-xs text-link underline ${PHONE_TARGET}`} data-testid="followup-replies-open">
-                      {t('open')}
-                    </Link>
-                  )}
-                </>
-              )}
-            </li>
-          ))}
+          {visibleRecipients.map((r, index) => {
+            const day = replyDay(r.repliedAt, locale);
+            const threadId = followupThreadId(r.conversationId);
+            return (
+              <li key={`${r.address}-${index}`} className="flex flex-wrap items-baseline gap-x-2" data-testid="followup-replies-recipient">
+                <span className="break-all">{followupReplyText(r.address)}</span>
+                {day === '' ? (
+                  <span className="text-xs text-muted-foreground">{t('notYet')}</span>
+                ) : (
+                  <>
+                    <span className="text-xs text-muted-foreground">{t('repliedOn', { date: day })}</span>
+                    {canOpen && inboxSlug !== null && threadId !== null && (
+                      <Link to="/$slug/social/inbox" params={{ slug: inboxSlug }} search={{ c: threadId }} className={`text-xs text-link underline ${PHONE_TARGET}`} data-testid="followup-replies-open">
+                        {t('open')}
+                      </Link>
+                    )}
+                  </>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
       {unverified > 0 && (
@@ -443,6 +579,7 @@ function FollowupRepliesList({
           )}
           {vyAnswer?.state === 'checked' && !vyPending && (() => {
             const vyCounts = countFollowupVyItems(vyAnswer.items);
+            const dropped = followupCount(vyAnswer.dropped);
             const visibleVyItems = filterFollowupVyItems(vyAnswer.items, vyFilter);
             return (
               <div className="space-y-2 rounded-md border border-border p-2" data-testid="followup-replies-vy-results">
@@ -464,7 +601,7 @@ function FollowupRepliesList({
                         variant={vyFilter === key ? 'default' : 'outline'}
                         aria-pressed={vyFilter === key}
                         className={PHONE_TARGET}
-                        onClick={() => setVyFilter(key)}
+                        onClick={() => chooseVyFilter(key)}
                         data-testid={`followup-replies-vy-filter-${key}`}
                       >
                         {`${t(`vy.filter.${key}`)} (${vyCounts[key]})`}
@@ -497,9 +634,9 @@ function FollowupRepliesList({
                 <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="followup-replies-vy-copy-status">
                   {vyCopy.state === 'copied' ? t('vy.copySummaryCopied') : vyCopy.state === 'failed' ? t('vy.copySummaryFailed') : ''}
                 </p>
-                {vyAnswer.dropped > 0 && (
+                {dropped > 0 && (
                   <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-dropped">
-                    {t('vy.dropped', { count: vyAnswer.dropped })}
+                    {t('vy.dropped', { count: dropped })}
                   </p>
                 )}
                 <CutNotes answer={vyAnswer} />
@@ -511,7 +648,7 @@ function FollowupRepliesList({
                       size="sm"
                       variant="outline"
                       className={PHONE_TARGET}
-                      onClick={() => setVyFilter('all')}
+                      onClick={() => chooseVyFilter('all')}
                       data-testid="followup-replies-vy-filter-reset"
                     >
                       {t('vy.filterReset')}
@@ -519,28 +656,31 @@ function FollowupRepliesList({
                   </div>
                 ) : (
                   <ul className="space-y-2" data-testid="followup-replies-vy-items">
-                    {visibleVyItems.map((item) => {
+                    {visibleVyItems.map((item, index) => {
                       const variant = item.status === 'confirmed' ? 'success' : item.status === 'disputed' ? 'destructive' : 'outline';
+                      const quote = followupReplyText(item.quote);
+                      const day = replyDay(item.repliedAt, locale);
+                      const threadId = followupThreadId(item.conversationId);
                       return (
-                        <li key={item.itemId} className="space-y-1 text-xs" data-testid="followup-replies-vy-item" data-status={item.status}>
+                        <li key={`${item.itemId}-${index}`} className="space-y-1 text-xs" data-testid="followup-replies-vy-item" data-status={item.status}>
                           <div className="flex flex-wrap items-center gap-2">
                             <Badge variant={variant}>{t(`vy.status.${item.status}`)}</Badge>
-                            <span className="font-medium text-foreground">{item.title}</span>
+                            <span className="font-medium text-foreground">{followupReplyText(item.title)}</span>
                           </div>
-                          {item.quote !== null && (
+                          {quote !== '' && (
                             <blockquote className="border-l-2 border-border pl-2 text-muted-foreground" data-testid="followup-replies-vy-quote">
-                              {item.quote}
+                              {quote}
                             </blockquote>
                           )}
                           {item.address !== null && item.repliedAt !== null && (
                             <div className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
-                              <span className="break-all">{item.address}</span>
-                              <span>{formatDate(item.repliedAt, locale)}</span>
-                              {canOpen && inboxSlug !== null && item.conversationId !== null && (
+                              <span className="break-all">{followupReplyText(item.address)}</span>
+                              {day !== '' && <span>{day}</span>}
+                              {canOpen && inboxSlug !== null && threadId !== null && (
                                 <Link
                                   to="/$slug/social/inbox"
                                   params={{ slug: inboxSlug }}
-                                  search={{ c: item.conversationId }}
+                                  search={{ c: threadId }}
                                   className={`text-link underline ${PHONE_TARGET}`}
                                   data-testid="followup-replies-vy-open"
                                 >
