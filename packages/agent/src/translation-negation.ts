@@ -7,6 +7,7 @@
 // not speak on a sentence with a coordinated negation ("neither ... nor", "không A, không B"), on a bound or a price ("no later than", "không quá", "no fee") or on a question tag.
 // The figures of speech that are not a negation of the meaning are blanked first ("không chỉ ... mà còn", "not only", "whether or not", "không gian").
 // A longer text is compared sentence by sentence when both sides hold the same number of sentences, so one paraphrase does not hide behind a flip somewhere else.
+import { safeNormalize } from './mark-run-cap.ts';
 
 const NO_LETTER_BEFORE = '(?<![\\p{L}\\p{N}_])';
 const NO_LETTER_AFTER = '(?![\\p{L}\\p{N}_])';
@@ -74,7 +75,7 @@ const QUESTION_TAIL = /(?<![\p{L}\p{N}_])(không|chưa)(?:\s+(?:anh|chị|em|ạ
 // Two or more negation words in one sentence that are joined, not stacked: "không A, không B", "không A cũng không B", "neither A nor B".
 const JOINED = /[,;]|(?<![\p{L}\p{N}_])(?:nor|or|and|but|cũng|và|hay|hoặc|nhưng)(?![\p{L}\p{N}_])/iu;
 
-const normalize = (text: string): string => text.normalize('NFC').replace(/[‘’ʼ]/g, "'").toLowerCase();
+const normalize = (text: string): string => safeNormalize(text, 'NFC').replace(/[‘’ʼ]/g, "'").toLowerCase();
 
 function blank(text: string): string {
   let out = text;

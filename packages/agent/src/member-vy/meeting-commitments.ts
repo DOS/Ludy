@@ -25,6 +25,7 @@ import { dayWordsGrounded, digitRunsHeld, everyLineReadsLikeInstruction, linesHe
 import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const COMMITMENT_LIMITS = {
   // Equal to COMMITMENT_SPEAKERS_MAX, COMMITMENT_LINES_MAX and COMMITMENT_TEXT_MAX of the contract (this package cannot import it).
@@ -100,7 +101,7 @@ function jsonObject(raw: string): unknown {
 }
 
 // What the lines are judged by when read joined: the same contact rules each line passed alone, without the allowance of the line a commitment rests on.
-const holdsContactJoined = (text: string): boolean => hasContact(text) || hasObfuscatedContactOrLink(text) || text.includes('@') || /\p{Nd}{8}/u.test(text.normalize('NFKC'));
+const holdsContactJoined = (text: string): boolean => hasContact(text) || hasObfuscatedContactOrLink(text) || text.includes('@') || /\p{Nd}{8}/u.test(safeNormalize(text, 'NFKC'));
 
 /**
  * The checks. `raw` is the model's text; the answer is what survives: the speakers the transcript has, in the order they first speak, each with at most five lines in order of time. A line is dropped
@@ -165,7 +166,7 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
       }
       const kind = (COMMITMENT_KINDS as readonly string[]).includes(line.kind) ? (line.kind as CommitmentKind) : null;
       const text = foldTitleText(line.text);
-      const key = text.normalize('NFKC').toLowerCase();
+      const key = safeNormalize(text, 'NFKC').toLowerCase();
       const into = kept.get(label) ?? { lines: [], seen: new Set<string>() };
       if (
         kind === null ||
@@ -193,7 +194,7 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
         (kind === 'decision' && negationFlippedAgainst(wordsOf.get(label)?.get(line.second as number) ?? '', text)) ||
         // A commitment the cited speaker did not make (#7384): a refusal, a question, a condition, or another speaker's task. Dropped only when every unit of the line that says it reads that way, so "chưa gửi, mai gửi" keeps.
         (kind === 'commitment' && commitmentNotTheirs(wordsOf.get(label)?.get(line.second as number) ?? '', text, label, [...secondsOf.keys()].filter((other) => other !== label), self)) ||
-        /\p{Nd}{8}/u.test(text.normalize('NFKC')) ||
+        /\p{Nd}{8}/u.test(safeNormalize(text, 'NFKC')) ||
         numbersIn(text).some((n) => !bySecond.get(line.second as number)?.has(n)) ||
         // What a figure comparison misses, against the very line the reader opens (#7377, #7378): a person the line does not name ("Lan nhờ anh Hùng gửi" under a line that names no Hùng), a number in words
         // ("ba ngày" kept as "năm ngày") and a weekday or relative date ("thứ Hai" said by another speaker, "hôm nay" kept as "ngày mai"). The speaker's own label may be written, since the card is under it.

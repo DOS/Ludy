@@ -29,6 +29,7 @@ import {
 } from './note-ai.ts';
 import { type BoundPorts } from './ports.ts';
 import { runFeature, type FeatureOutput } from './run-feature.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const NOTE_WIKI_AUDIT_LIMITS = {
   maxDocs: 40,
@@ -200,8 +201,7 @@ function clipText(text: string, maxChars: number): string {
 }
 
 function foldForMatch(text: string): string {
-  return text
-    .normalize('NFD')
+  return safeNormalize(text, 'NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd')
     .toLowerCase();

@@ -16,6 +16,7 @@ import { linkGuardFor } from './link-guard.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { MONTH_NAMES, foldText, isValidCalendarDate, stripTaskProposalControlChars } from './tasks-from-note.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const KICKOFF_FROM_NOTE_LIMITS = {
   maxNameChars: 200,
@@ -721,7 +722,7 @@ function stripUrlsAndLinkTargetsPreservingLines(raw: string): string {
 /** Collects all explicit calendar dates (`YYYY-MM-DD`) grounded in the source note text in O(n) linear time. */
 export function collectExplicitDatesFromNote(sourceText: string): Set<string> {
   const dates = new Set<string>();
-  const withoutLinks = stripUrlsAndLinkTargetsPreservingLines(stripInvisibleFormat(sourceText).normalize('NFKC'));
+  const withoutLinks = stripUrlsAndLinkTargetsPreservingLines(safeNormalize(stripInvisibleFormat(sourceText), 'NFKC'));
   const folded = foldText(withoutLinks);
 
   for (const match of folded.matchAll(/(^|[^\p{L}\d_./-])(\d{4})([./-])(\d{1,2})\3(\d{1,2})(?![\p{L}\d_])(?![./-][\p{L}\d_])/gu)) {
