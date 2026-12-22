@@ -119,6 +119,8 @@ export interface HrBranchPayrollCostPanelProps {
   legalEntityId?: string | undefined;
   /** Optional DOM section id (set to empty string or omit when mounted alongside another instance). */
   sectionId?: string | undefined;
+  /** Optional frozen run currency override when embedded inside a specific payroll run sheet. */
+  currency?: string | undefined;
   /** Optional overrides for SSR/unit testing. */
   dataOverride?: HrBranchPayrollCostResult | undefined;
   errorOverride?: unknown;
@@ -131,12 +133,14 @@ export function HrBranchPayrollCostPanel({
   initialMonth,
   legalEntityId: legalEntityIdProp,
   sectionId = 'hr-payroll-branch-cost',
+  currency,
   dataOverride,
   errorOverride,
   entitiesOverride,
 }: HrBranchPayrollCostPanelProps) {
   const t = useTranslations('hrPayroll.branchCost');
   const f = useFormat();
+  const formatRunMoney = (value: string) => f.money(value, currency);
   const locale = useLocale() === 'en' ? 'en' : 'vi';
 
   const [month, setMonth] = useState(
@@ -382,7 +386,7 @@ export function HrBranchPayrollCostPanel({
                   <StatCard
                     density="compact"
                     label={t('kpiTotalEmployerCost')}
-                    value={<MoneyText>{f.money(data.totals.employerCostVnd)}</MoneyText>}
+                    value={<MoneyText>{formatRunMoney(data.totals.employerCostVnd)}</MoneyText>}
                     hint={
                       data.priorMonth
                         ? t('kpiMomDetail', {
@@ -396,15 +400,15 @@ export function HrBranchPayrollCostPanel({
                   <StatCard
                     density="compact"
                     label={t('kpiGrossNet')}
-                    value={<MoneyText>{f.money(data.totals.grossVnd)}</MoneyText>}
-                    hint={t('kpiNetSub', { amount: f.money(data.totals.netVnd) })}
+                    value={<MoneyText>{formatRunMoney(data.totals.grossVnd)}</MoneyText>}
+                    hint={t('kpiNetSub', { amount: formatRunMoney(data.totals.netVnd) })}
                   />
                   <StatCard
                     density="compact"
                     label={t('kpiBonusAndPerDay')}
-                    value={<MoneyText>{f.money(data.totals.attendanceBonusVnd)}</MoneyText>}
+                    value={<MoneyText>{formatRunMoney(data.totals.attendanceBonusVnd)}</MoneyText>}
                     hint={t('kpiPerDaySub', {
-                      amount: f.money(data.totals.perDayAllowanceVnd),
+                      amount: formatRunMoney(data.totals.perDayAllowanceVnd),
                     })}
                   />
                   <StatCard
@@ -418,7 +422,7 @@ export function HrBranchPayrollCostPanel({
                     hint={
                       hasFloaterActivity
                         ? t('kpiFloaterCost', {
-                            amount: f.money(data.totals.floaterCostBorrowedVnd),
+                            amount: formatRunMoney(data.totals.floaterCostBorrowedVnd),
                           })
                         : t('kpiBranchCount', { count: String(data.branches.length) })
                     }
@@ -461,12 +465,12 @@ export function HrBranchPayrollCostPanel({
                         {f.number(data.totals.employeeCount)}
                       </TableCell>
                       <TableCell data-label={t('colGross')} className={`${NUM} font-semibold`}>
-                        <MoneyText>{f.money(data.totals.grossVnd)}</MoneyText>
+                        <MoneyText>{formatRunMoney(data.totals.grossVnd)}</MoneyText>
                       </TableCell>
                       <TableCell data-label={t('colEmployerStatutory')} className={`${NUM} font-semibold`}>
                         <div className="space-y-0.5 text-right">
                           <MoneyText>
-                            {f.money(
+                            {formatRunMoney(
                               money(data.totals.employerBhxhVnd)
                                 .plus(data.totals.employerBhytVnd)
                                 .plus(data.totals.employerBhtnVnd)
@@ -476,28 +480,28 @@ export function HrBranchPayrollCostPanel({
                           </MoneyText>
                           <p className="text-xs font-normal text-muted-foreground">
                             {t('statutoryBreakdown', {
-                              bhxh: f.money(data.totals.employerBhxhVnd),
-                              bhyt: f.money(data.totals.employerBhytVnd),
-                              bhtn: f.money(data.totals.employerBhtnVnd),
-                              union: f.money(data.totals.employerUnionVnd),
+                              bhxh: formatRunMoney(data.totals.employerBhxhVnd),
+                              bhyt: formatRunMoney(data.totals.employerBhytVnd),
+                              bhtn: formatRunMoney(data.totals.employerBhtnVnd),
+                              union: formatRunMoney(data.totals.employerUnionVnd),
                             })}
                           </p>
                         </div>
                       </TableCell>
                       <TableCell data-label={t('colOvertime')} className={`${NUM} font-semibold`}>
-                        <MoneyText>{f.money(data.totals.overtimeVnd)}</MoneyText>
+                        <MoneyText>{formatRunMoney(data.totals.overtimeVnd)}</MoneyText>
                       </TableCell>
                       <TableCell data-label={t('colAttendanceBonus')} className={`${NUM} font-semibold`}>
-                        <MoneyText>{f.money(data.totals.attendanceBonusVnd)}</MoneyText>
+                        <MoneyText>{formatRunMoney(data.totals.attendanceBonusVnd)}</MoneyText>
                       </TableCell>
                       <TableCell data-label={t('colPerDayAllowances')} className={`${NUM} font-semibold`}>
-                        <MoneyText>{f.money(data.totals.perDayAllowanceVnd)}</MoneyText>
+                        <MoneyText>{formatRunMoney(data.totals.perDayAllowanceVnd)}</MoneyText>
                       </TableCell>
                       <TableCell data-label={t('colNet')} className={`${NUM} font-semibold`}>
-                        <MoneyText>{f.money(data.totals.netVnd)}</MoneyText>
+                        <MoneyText>{formatRunMoney(data.totals.netVnd)}</MoneyText>
                       </TableCell>
                       <TableCell data-label={t('colEmployerCost')} className={`${NUM} font-semibold`}>
-                        <MoneyText>{f.money(data.totals.employerCostVnd)}</MoneyText>
+                        <MoneyText>{formatRunMoney(data.totals.employerCostVnd)}</MoneyText>
                       </TableCell>
                       <TableCell data-label={t('colMomDelta')} className={NUM}>
                         {data.priorMonth ? (
@@ -561,35 +565,35 @@ export function HrBranchPayrollCostPanel({
                           {f.number(row.employeeCount)}
                         </TableCell>
                         <TableCell data-label={t('colGross')} className={NUM}>
-                          <MoneyText>{f.money(row.grossVnd)}</MoneyText>
+                          <MoneyText>{formatRunMoney(row.grossVnd)}</MoneyText>
                         </TableCell>
                         <TableCell data-label={t('colEmployerStatutory')} className={NUM}>
                           <div className="space-y-0.5 text-right">
-                            <MoneyText>{f.money(employerStatutoryTotal)}</MoneyText>
+                            <MoneyText>{formatRunMoney(employerStatutoryTotal)}</MoneyText>
                             <p className="text-xs text-muted-foreground">
                               {t('statutoryBreakdown', {
-                                bhxh: f.money(row.employerBhxhVnd),
-                                bhyt: f.money(row.employerBhytVnd),
-                                bhtn: f.money(row.employerBhtnVnd),
-                                union: f.money(row.employerUnionVnd),
+                                bhxh: formatRunMoney(row.employerBhxhVnd),
+                                bhyt: formatRunMoney(row.employerBhytVnd),
+                                bhtn: formatRunMoney(row.employerBhtnVnd),
+                                union: formatRunMoney(row.employerUnionVnd),
                               })}
                             </p>
                           </div>
                         </TableCell>
                         <TableCell data-label={t('colOvertime')} className={NUM}>
-                          <MoneyText>{f.money(row.overtimeVnd)}</MoneyText>
+                          <MoneyText>{formatRunMoney(row.overtimeVnd)}</MoneyText>
                         </TableCell>
                         <TableCell data-label={t('colAttendanceBonus')} className={NUM}>
-                          <MoneyText>{f.money(row.attendanceBonusVnd)}</MoneyText>
+                          <MoneyText>{formatRunMoney(row.attendanceBonusVnd)}</MoneyText>
                         </TableCell>
                         <TableCell data-label={t('colPerDayAllowances')} className={NUM}>
-                          <MoneyText>{f.money(row.perDayAllowanceVnd)}</MoneyText>
+                          <MoneyText>{formatRunMoney(row.perDayAllowanceVnd)}</MoneyText>
                         </TableCell>
                         <TableCell data-label={t('colNet')} className={NUM}>
-                          <MoneyText>{f.money(row.netVnd)}</MoneyText>
+                          <MoneyText>{formatRunMoney(row.netVnd)}</MoneyText>
                         </TableCell>
                         <TableCell data-label={t('colEmployerCost')} className={`${NUM} font-medium`}>
-                          <MoneyText>{f.money(row.employerCostVnd)}</MoneyText>
+                          <MoneyText>{formatRunMoney(row.employerCostVnd)}</MoneyText>
                         </TableCell>
                         <TableCell data-label={t('colMomDelta')} className={NUM}>
                           {row.momDeltaVnd !== null ? (
@@ -664,7 +668,7 @@ export function HrBranchPayrollCostPanel({
                             {tr.hours}
                           </TableCell>
                           <TableCell data-label={t('floaterColCost')} className={NUM}>
-                            <MoneyText>{f.money(tr.costVnd)}</MoneyText>
+                            <MoneyText>{formatRunMoney(tr.costVnd)}</MoneyText>
                           </TableCell>
                         </TableRow>
                       ))}

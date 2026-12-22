@@ -56,6 +56,7 @@ const RATE_PCT_RE = /^(?:100(?:\.0{1,4})?|\d{1,2}(?:\.\d{1,4})?)$/;
 
 export interface HrGlobalDeductionRuleDraft {
   id?: string | undefined;
+  currency?: string | undefined;
   code: string;
   label: string;
   kind: HrGlobalDeductionRuleKindValue;
@@ -87,6 +88,7 @@ export function draftFromGlobalDeductionRule(
 ): HrGlobalDeductionRuleDraft {
   return {
     id: rule.id,
+    currency: rule.currency,
     code: rule.code,
     label: rule.label,
     kind: rule.kind,
@@ -206,8 +208,9 @@ export function HrGlobalDeductionRulesDrawer({
 
   const data = listOverride ?? listQuery.data;
   const activeCurrency = normalizeHrCurrency(currencyProp ?? data?.currency);
+  const formCurrency = normalizeHrCurrency(draft.id ? (draft.currency ?? activeCurrency) : activeCurrency);
   const hrMoney = useHrMoney(activeCurrency);
-  const minorUnits = hrCurrencyMinorUnits(activeCurrency);
+  const formMinorUnits = hrCurrencyMinorUnits(formCurrency);
 
   const invalidate = async () => {
     await Promise.all([
@@ -259,7 +262,7 @@ export function HrGlobalDeductionRulesDrawer({
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    const built = buildGlobalDeductionRulePayload(draft, activeCurrency, legalEntityId, locale);
+    const built = buildGlobalDeductionRulePayload(draft, formCurrency, legalEntityId, locale);
     if ('errorKey' in built) {
       setValidationErrorKey(built.errorKey);
       return;
@@ -270,7 +273,7 @@ export function HrGlobalDeductionRulesDrawer({
 
   const validationErrorMessage = validationErrorKey
     ? validationErrorKey === 'validation.flatAmount'
-      ? t('validation.flatAmount', { currency: activeCurrency, decimals: String(minorUnits) })
+      ? t('validation.flatAmount', { currency: formCurrency, decimals: String(formMinorUnits) })
       : t(validationErrorKey as never)
     : null;
 
@@ -516,13 +519,13 @@ export function HrGlobalDeductionRulesDrawer({
               {draft.calcMode === 'flat' ? (
                 <div className="space-y-1">
                   <Label htmlFor={`${uid}-flat-amount`}>
-                    {t('flatAmountLabel', { currency: activeCurrency })}
+                    {t('flatAmountLabel', { currency: formCurrency })}
                   </Label>
                   <Input
                     id={`${uid}-flat-amount`}
                     value={draft.flatAmount}
                     inputMode="decimal"
-                    placeholder={minorUnits === 0 ? '5000' : locale === 'vi' ? '150,00' : '150.00'}
+                    placeholder={formMinorUnits === 0 ? '5000' : locale === 'vi' ? '150,00' : '150.00'}
                     aria-invalid={validationErrorKey === 'validation.flatAmount'}
                     aria-describedby={validationErrorKey === 'validation.flatAmount' ? `${uid}-form-error` : undefined}
                     onChange={(e) =>

@@ -35,7 +35,11 @@ import { cn } from '@ludy/ui/lib/utils';
 import { StepUpPrompt } from './two-factor.tsx';
 import { Empty, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
-import { useHrCurrency } from '../lib/hr-currency.ts';
+import {
+  normalizeHrCurrencyInput,
+  sanitizeHrMoneyInput,
+  useHrCurrency,
+} from '../lib/hr-currency.ts';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -160,13 +164,16 @@ export function HrOffboardingPanel({
     onSuccess: () => void refresh(),
   });
 
+  const parsedNewAmount =
+    newAmount.trim() === '' ? '' : normalizeHrCurrencyInput(newAmount, orgCurrency, locale, 2);
+
   const addTaskMut = useMutation({
     mutationFn: () =>
       client.hr.offboarding.addTask({
         employeeId,
         title: newTitle.trim(),
         category: newCategory,
-        settlementAmount: newAmount.trim() ? newAmount.trim() : null,
+        settlementAmount: parsedNewAmount || null,
         dueOn: newDueOn || null,
         note: newNote.trim() || null,
       }),
@@ -270,7 +277,8 @@ export function HrOffboardingPanel({
     },
   });
 
-  const amountValid = newAmount.trim() === '' || HR_OFFBOARDING_AMOUNT_RE.test(newAmount.trim());
+  const amountValid =
+    newAmount.trim() === '' || (parsedNewAmount !== '' && HR_OFFBOARDING_AMOUNT_RE.test(parsedNewAmount));
   const canAddTask = newTitle.trim().length > 0 && amountValid && !addTaskMut.isPending;
 
   const handleAddTask = (ev: FormEvent) => {
@@ -745,7 +753,8 @@ export function HrOffboardingPanel({
                   inputMode="decimal"
                   placeholder="0"
                   value={newAmount}
-                  onChange={(ev) => setNewAmount(ev.target.value)}
+                  aria-invalid={!amountValid || undefined}
+                  onChange={(ev) => setNewAmount(sanitizeHrMoneyInput(ev.target.value))}
                 />
               </div>
             </div>

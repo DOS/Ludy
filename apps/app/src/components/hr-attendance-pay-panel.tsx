@@ -163,6 +163,7 @@ export interface HrAttendancePayPanelProps {
   legalEntityId?: string | undefined;
   month?: string | undefined;
   draft?: boolean | undefined;
+  currency?: string | undefined;
   onSynced?: (() => void | Promise<void>) | undefined;
   policiesOverride?: readonly HrAttendanceBonusPolicyView[] | undefined;
   previewOverride?: HrAttendancePayPreviewResult | null | undefined;
@@ -176,6 +177,7 @@ export function HrAttendancePayPanel({
   legalEntityId,
   month,
   draft,
+  currency: runCurrency,
   onSynced,
   policiesOverride,
   previewOverride,
@@ -830,12 +832,12 @@ export function HrAttendancePayPanel({
                 <StatCard
                   density="compact"
                   label={t('kpiAttendanceBonusTotal')}
-                  value={f.money(preview.totals.computedAttendanceBonusTotal)}
+                  value={f.money(preview.totals.computedAttendanceBonusTotal, runCurrency)}
                 />
                 <StatCard
                   density="compact"
                   label={t('kpiPerDayAllowanceTotal')}
-                  value={f.money(preview.totals.computedPerDayAllowanceTotal)}
+                  value={f.money(preview.totals.computedPerDayAllowanceTotal, runCurrency)}
                   hint={t('kpiMealPitCapHint', { count: String(preview.totals.mealPitCapExceededCount) })}
                 />
                 <StatCard
@@ -911,10 +913,10 @@ export function HrAttendancePayPanel({
                           </div>
                         </TableCell>
                         <TableCell data-label={t('colAttendanceBonus')} className={NUM}>
-                          <div className="font-medium">{f.money(row.computedAttendanceBonus)}</div>
+                          <div className="font-medium">{f.money(row.computedAttendanceBonus, runCurrency)}</div>
                           {!money(row.attendanceBonusDiff).isZero() && (
                             <div className="text-xs text-muted-foreground">
-                              {t('diffLabel', { amount: f.money(row.attendanceBonusDiff) })}
+                              {t('diffLabel', { amount: f.money(row.attendanceBonusDiff, runCurrency) })}
                             </div>
                           )}
                           {row.attendanceBonusManualOverride && (
@@ -924,12 +926,12 @@ export function HrAttendancePayPanel({
                           )}
                         </TableCell>
                         <TableCell data-label={t('colPerDayAllowances')} className={NUM}>
-                          <div className="font-medium">{f.money(row.computedPerDayAllowanceTotal)}</div>
+                          <div className="font-medium">{f.money(row.computedPerDayAllowanceTotal, runCurrency)}</div>
                           {money(row.computedPerDayTaxableTotal).greaterThan(0) && (
                             <div className="text-xs text-muted-foreground">
                               {t('taxSplitCompact', {
-                                exempt: f.money(row.computedPerDayTaxExemptTotal),
-                                taxable: f.money(row.computedPerDayTaxableTotal),
+                                exempt: f.money(row.computedPerDayTaxExemptTotal, runCurrency),
+                                taxable: f.money(row.computedPerDayTaxableTotal, runCurrency),
                               })}
                             </div>
                           )}

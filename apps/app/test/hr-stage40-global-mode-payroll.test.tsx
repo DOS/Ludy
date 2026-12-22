@@ -166,6 +166,9 @@ const { HrAttendancePayPanel } = await import('../src/components/hr-attendance-p
 const { HrSalesCommissionWorkbench } = await import(
   '../src/components/hr-sales-commission-workbench.tsx'
 );
+const { HrContractorPayoutsPanel } = await import(
+  '../src/components/hr-contractor-payouts-panel.tsx'
+);
 const {
   buildAnnualOrgBudgetUpsertInput,
   buildSeedBaselineInput,
@@ -1204,6 +1207,43 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       } finally {
         await domHarness.teardownScopedDom();
       }
+    });
+
+    it('previews Global USD non-resident contractor decimal payouts with 0% default withholding and zero Vietnam 20% PIT', () => {
+      const globalCtvHtml = renderUi(
+        <HrContractorPayoutsPanel
+          contractors={[
+            {
+              id: '00000000-0000-7000-8000-000000008001',
+              legalEntityId: LE_ID,
+              displayName: 'Alex Mercer',
+              contractorCode: 'CTV-US-01',
+              residencyStatus: 'non_resident',
+              hasTaxCode: false,
+              activeCommitmentYears: [],
+              status: 'active',
+              erased: false,
+              bankCode: null,
+              hasAccountNumber: false,
+              createdAt: '2026-12-01T00:00:00Z',
+            } as never,
+          ]}
+          entities={[{ id: LE_ID, name: 'Acme US LLC', isDefault: true } as never]}
+          defaultEntityId={LE_ID}
+          isGlobalPack={true}
+          initialPayoutsOverride={[]}
+          initialFormOpenOverride={true}
+          initialGrossAmountOverride="1500.50"
+        />,
+        { locale: 'en', currency: 'USD' },
+      );
+      expect(globalCtvHtml).toContain('data-testid="hr-ctv-payout-live-preview"');
+      expect(globalCtvHtml).toContain('0%');
+      expect(globalCtvHtml).toContain('$0.00');
+      expect(globalCtvHtml).toContain('$1,500.50');
+      expect(globalCtvHtml).not.toContain('20%');
+      expect(globalCtvHtml).not.toContain('$300');
+      expect(globalCtvHtml).not.toContain('$1,200');
     });
 
     it('enables HrKpiCommissionsPanel submit for valid grouped en and vi amounts and disables invalid vi dot-decimals', async () => {

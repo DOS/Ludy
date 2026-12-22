@@ -429,7 +429,8 @@ export function InputsForm({
   currency?: string | undefined;
 }) {
   const t = useTranslations('hrPayroll');
-  const locale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
+  const liveLocale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
+  const [locale] = useState<Locale>(liveLocale);
   const activeCurrency = useHrCurrency(currencyProp);
   const [initialState] = useState(() => stateOf(line.inputs, locale));
   const [s, setS] = useState(() => initialState);
@@ -1893,7 +1894,7 @@ export function Sheet({
       )}
       {draft && !isGlobalRun && s.lines.length > 0 && <MonthCoworker runId={runId} />}
       <PayrollDiffPanel runId={runId} currency={runCurrency} headingLevel="h3" />
-      <HrPayrollVariancePanel runId={runId} />
+      <HrPayrollVariancePanel runId={runId} currency={runCurrency} />
       <HrPayrollAdjustmentsPanel
         legalEntityId={s.run.legalEntityId}
         month={s.run.month}
@@ -1913,6 +1914,7 @@ export function Sheet({
         legalEntityId={s.run.legalEntityId}
         month={s.run.month}
         draft={draft}
+        currency={runCurrency}
         onSynced={async () => {
           setAccept(false);
           setEditing(null);
@@ -1924,6 +1926,7 @@ export function Sheet({
         runId={runId}
         initialMonth={s.run.month}
         legalEntityId={s.run.legalEntityId}
+        currency={runCurrency}
       />
       {draft && !isGlobalRun && hasPayLines && thirteenthOpen && (
         <ThirteenthMonthPanel
