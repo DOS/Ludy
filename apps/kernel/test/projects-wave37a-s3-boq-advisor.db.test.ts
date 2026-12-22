@@ -434,15 +434,15 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
     // 3. Metered @Vy execution under withAiScope.
     const meteredCalls: string[] = [];
     const testMeter: AiMeter = {
-      check: async (_o, feature) => {
-        meteredCalls.push(`check:${feature}`);
+      admit: async (call) => {
+        meteredCalls.push(`admit:${call.feature}`);
       },
-      record: async (_o, feature) => {
-        meteredCalls.push(`record:${feature}`);
+      record: async (call) => {
+        meteredCalls.push(`record:${call.feature}`);
       },
     };
     const reader = new InboxReader(
-      { baseUrl: 'http://127.0.0.1:0', apiKey: 'test', model: 'stub' },
+      { baseURL: 'http://127.0.0.1:1/v1', apiKey: 'test', model: 'stub' },
       {
         projectBoqAdvisor: async () =>
           metered('projects.boq_advisor', async () => ({
@@ -487,7 +487,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
       },
     );
 
-    const budget = new DraftBudget(20, 60_000, 4);
+    const budget = new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 });
     const aiOut = await prepareProjectBoqAdvisor(
       projectBoqAdvisorAi(reader, budget),
       orgId,
@@ -500,7 +500,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
     expect(aiOut.source).toBe('ai');
     expect(aiOut.aiState).toBe('used');
     expect(aiOut.retagSuggestions.length).toBe(2);
-    expect(meteredCalls).toEqual(['check:projects.boq_advisor', 'record:projects.boq_advisor']);
+    expect(meteredCalls).toEqual(['admit:projects.boq_advisor', 'record:projects.boq_advisor']);
 
     // Pre-check short-circuits (zero meter calls!).
     meteredCalls.length = 0;
@@ -549,7 +549,8 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
     expect(budgetSpentOut.aiState).toBe('budget');
     expect(meteredCalls).toEqual([]);
 
-    const tightBudget = new DraftBudget(0, 60_000, 1);
+    const tightBudget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 1 });
+    tightBudget.take(orgId, owner.userId);
     const busyOut = await prepareProjectBoqAdvisor(
       projectBoqAdvisorAi(reader, tightBudget),
       orgId,
@@ -563,7 +564,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
 
     // Runtime budget exhaustion inside meter degrades cleanly to 'budget'.
     const exhaustMeter: AiMeter = {
-      check: async () => {
+      admit: async () => {
         throw new AiBudgetExhaustedError('module', null);
       },
       record: async () => {},
@@ -581,7 +582,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
 
     // Poisoned AI output degrades fail-closed to 'refused'.
     const poisonedReader = new InboxReader(
-      { baseUrl: 'http://127.0.0.1:0', apiKey: 'test', model: 'stub' },
+      { baseURL: 'http://127.0.0.1:1/v1', apiKey: 'test', model: 'stub' },
       {
         projectBoqAdvisor: async () => ({
           output: {
