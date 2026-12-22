@@ -98,6 +98,8 @@ const MACHINERY = new Set([
   'ludy_kernel.extension_auth_code',
   // #2582: scoped extension tokens (one org, one member, 90 days, hashed). Definer-only, no login role grant.
   'ludy_kernel.extension_token',
+  // #11758 (Pillar 3 External MCP Connectors, Step 0): definer-only CredentialBroker-sealed bearer/OAuth token envelope per external MCP server: reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_kernel.external_mcp_server_secret',
   'ludy_kernel.native_push_sent',
   'ludy_kernel.oauth_state',
   'ludy_kernel.inbound_drop',
@@ -247,6 +249,11 @@ const PENDING_TABLES = new Set<string>([
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
+  // #11758 (Pillar 3 External MCP Connectors, Step 0): org-scoped external Remote MCP server registry, definer-only sealed credentials (MACHINERY), cached tool schemas with per-tool toggles, and human-approved action proposal queue. Land before their tables.
+  'ludy_kernel.external_mcp_action_proposal',
+  'ludy_kernel.external_mcp_server',
+  'ludy_kernel.external_mcp_server_secret',
+  'ludy_kernel.external_mcp_tool',
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
@@ -445,6 +452,9 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.conversation_message', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_note', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_read', () => 'false'], // Per member.
+  ['ludy_kernel.external_mcp_action_proposal', () => 'false'], // External MCP action proposals (#11758); read in user and system contexts only, agent contexts read none.
+  ['ludy_kernel.external_mcp_server', () => 'false'], // Org external Remote MCP servers (#11758); read in user and system contexts only, agent contexts read none.
+  ['ludy_kernel.external_mcp_tool', () => 'false'], // Cached external Remote MCP tool schemas (#11758); read in user and system contexts only, agent contexts read none.
   ['ludy_kernel.file', () => `t.source OPERATOR(pg_catalog.<>) ALL (ARRAY['meeting_audio', 'meeting_video'])`], // Meeting media rows are the meeting's readers' alone (#2874); a member Vy reads one only through its own run's meeting, which the matrix's Vy has none of.
   ['ludy_kernel.idempotency_key', () => 'false'], // Actor-scoped idempotency_key RLS (#5245): member_vy reads only its own run rows, never user:<owner> matrix rows.
   ['ludy_kernel.inbound_message', () => 'false'], // Closed to member_vy by member_vy_sealed_closed (#5540).
@@ -981,6 +991,8 @@ const NO_UPDATE = new Set<string>([
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
 const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
+  'ludy_kernel.external_mcp_server',
+  'ludy_kernel.external_mcp_tool',
   'ludy_projects.portal_csat_rating',
   'ludy_projects.portal_document_request',
   'ludy_projects.portal_notification',
@@ -1047,12 +1059,16 @@ const USER_OWNED_WRITE_TABLES = new Set<string>([
 // Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose rows are org-scoped (no project_id) and writable only by org owner/admin (or system, #9476).
 const ORG_ADMIN_WRITE_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
+  'ludy_kernel.external_mcp_server',
+  'ludy_kernel.external_mcp_tool',
   'ludy_projects.project_meta_field',
   'ludy_social.listening_source',
 ]);
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_crm.enrichment_connector', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_kernel.external_mcp_server', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_kernel.external_mcp_tool', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.portal_csat_rating', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.portal_document_request', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.portal_notification', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1275,6 +1291,19 @@ const channelConnectionRow = (o: { id: string; owner: string }) => ({
   external_account_id: `rls-${tag()}`,
   display_name: 'RLS matrix channel',
   connected_by: o.owner,
+});
+const externalMcpServerRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  name: `RLS External MCP ${tag()}`,
+  server_url: 'https://mcp.example.com/v1',
+  auth_mode: 'bearer',
+  auth_header_name: 'Authorization',
+  masked_token_suffix: '1234',
+  enabled: 'true',
+  status: 'pending',
+  created_by: o.owner,
+  updated_by: o.owner,
 });
 // The org's team chat alert (#863): its kind and alert kinds; the sealed target is in chat_alert_target.
 const chatChannelRow = (o: { id: string; owner: string }) => ({
@@ -7589,6 +7618,61 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       row: { org_id: o.id, key: `rls.matrix:${randomUUID()}`, module: 'social', target: 'sandbox', step: 'publish', retry_safety: 'reconcile_only' },
     }),
   },
+  // #11758 (Step 0): human-approved external MCP write action proposal queue (user/system read & insert/update; DELETE revoked). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.external_mcp_action_proposal': {
+    make: (o) => {
+      const server = externalMcpServerRow(o);
+      return {
+        setup: [{ table: 'ludy_kernel.external_mcp_server', values: server }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          server_id: server.id,
+          tool_name: `write_${tag()}`,
+          arguments: '{}',
+          summary: 'RLS matrix external MCP action proposal',
+          tainted: 'true',
+          status: 'pending',
+          proposed_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
+  },
+  // #11758 (Step 0): org-scoped external Remote MCP server registry (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.external_mcp_server': {
+    make: (o) => ({ row: externalMcpServerRow(o) }),
+  },
+  // #11758 (Step 0): definer-only sealed CredentialBroker envelope per external MCP server (MACHINERY, zero grants to login/tenant roles). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.external_mcp_server_secret': {
+    make: (o) => {
+      const server = externalMcpServerRow(o);
+      return {
+        setup: [{ table: 'ludy_kernel.external_mcp_server', values: server }],
+        row: { org_id: o.id, id: randomUUID(), server_id: server.id, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #11758 (Step 0): cached tool schemas per external MCP server with per-tool enable and access_mode classification (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.external_mcp_tool': {
+    make: (o) => {
+      const server = externalMcpServerRow(o);
+      return {
+        setup: [{ table: 'ludy_kernel.external_mcp_server', values: server }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          server_id: server.id,
+          tool_name: `tool_${tag()}`,
+          description: 'RLS matrix external MCP tool',
+          input_schema: '{}',
+          annotations: '{}',
+          enabled: 'false',
+          access_mode: 'approval_required',
+        },
+      };
+    },
+  },
   'ludy_kernel.extraction': { make: (o) => ({ row: { org_id: o.id, file_id: o.file, method: 'unsupported', status: 'failed' } }) },
   'ludy_kernel.file': {
     make: (o) => {
@@ -13737,6 +13821,8 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...('label' in baseRow ? { label: `RLS label ${tag()}` } : {}),
               ...('key' in baseRow ? { key: `cf_${tag()}` } : {}),
               ...('slug' in baseRow ? { slug: `ch-${tag()}` } : {}),
+              ...('tool_name' in baseRow ? { tool_name: `tool_${tag()}` } : {}),
+              ...('server_url' in baseRow ? { server_url: `https://mcp-${tag()}.example.com/v1` } : {}),
               ...('run_key' in baseRow ? { run_key: `rls-run-${tag()}` } : {}),
               ...('seq_no' in baseRow
                 ? (() => {
