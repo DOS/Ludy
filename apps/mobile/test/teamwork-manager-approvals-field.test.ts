@@ -36,6 +36,7 @@ import {
   formatSignedDaysDelta,
   formatSignedDecimalMoney,
   formatSignedHoursDelta,
+  isManagerApprovalsReadOnly,
   isManagerApprovalStepUpError,
   loadManagerApprovalsFromServer,
   normalizeManagerApprovalsError,
@@ -1725,6 +1726,32 @@ describe('StepUpGate + MFA recovery, idempotency, validation, and offline write 
     expect(client.projects.changeOrders?.recordInternalDecision).not.toHaveBeenCalled();
     expect(client.projects.workOrders?.accept).not.toHaveBeenCalled();
     expect(client.projects.cashAdvances?.proposeFinanceAdvance).not.toHaveBeenCalled();
+
+    // Cached snapshot + pending live query or generic refresh failure must stay strictly read-only
+    expect(isManagerApprovalsReadOnly({ isReadOnly: false, liveOutcome: undefined })).toBe(true);
+    expect(
+      isManagerApprovalsReadOnly({
+        isReadOnly: false,
+        liveOutcome: { ok: false, kind: 'generic', code: null, message: null },
+      }),
+    ).toBe(true);
+    expect(
+      isManagerApprovalsReadOnly({
+        isReadOnly: false,
+        liveOutcome: { ok: false, kind: 'offline', code: null, message: null },
+      }),
+    ).toBe(true);
+    const liveLoaded = await loadManagerApprovalsFromServer({
+      client,
+      role: 'owner',
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+    });
+    expect(liveLoaded.ok).toBe(true);
+    expect(isManagerApprovalsReadOnly({ isReadOnly: false, liveOutcome: liveLoaded })).toBe(false);
+    expect(isManagerApprovalsReadOnly({ isReadOnly: true, liveOutcome: liveLoaded })).toBe(true);
   });
 
   it('validates notes, sends idempotency keys, maps conflict codes, and enforces single-flight lock', async () => {

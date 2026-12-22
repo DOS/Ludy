@@ -428,6 +428,17 @@ export function isManagerApprovalStepUpError(error: unknown): boolean {
   return isMfaRequired(error) || isStepUpRequired(error);
 }
 
+// Writes are permitted only after a successful live server load in the active scope.
+// Hydrated cached snapshots remain strictly read-only while the initial load is pending
+// or after an offline/generic refresh failure.
+export function isManagerApprovalsReadOnly(input: {
+  isReadOnly: boolean;
+  liveOutcome: ManagerApprovalsLoadOutcome | undefined;
+}): boolean {
+  if (input.isReadOnly) return true;
+  return input.liveOutcome?.ok !== true;
+}
+
 export function decimalMoneyAmountsDiffer(
   a: string | null | undefined,
   b: string | null | undefined,

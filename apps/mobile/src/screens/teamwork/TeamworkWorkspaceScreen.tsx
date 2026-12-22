@@ -80,6 +80,7 @@ import {
   createManagerApprovalActionLock,
   decideTimesheetsOnServer,
   formatSignedDecimalMoney,
+  isManagerApprovalsReadOnly,
   loadManagerApprovalsFromServer,
   patchCashAdvanceInSnapshot,
   patchChangeOrderInSnapshot,
@@ -3338,12 +3339,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const projectsOfflineOrReadOnly = isReadOnly || projectsServerOffline;
   const isOrgManager = isOrgManagerRole(role);
   const managerApprovalsOutcome = managerApprovalsQuery.data;
-  const managerApprovalsOfflineOrReadOnly = Boolean(
-    isReadOnly ||
-      (managerApprovalsOutcome &&
-        !managerApprovalsOutcome.ok &&
-        managerApprovalsOutcome.kind === 'offline'),
-  );
+  const managerApprovalsOfflineOrReadOnly = isManagerApprovalsReadOnly({
+    isReadOnly,
+    liveOutcome: managerApprovalsOutcome,
+  });
   const managerApprovalCounts = useMemo(
     () => countManagerApprovalItems(managerApprovalsSnapshot),
     [managerApprovalsSnapshot],
@@ -4419,7 +4418,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         );
         setManagerApprovalsSnapshot(nextSnap);
         void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
-        if (outcome.value.financeFallbackReason !== null) {
+        const unexpectedFinanceFallback =
+          outcome.value.financeFallbackReason !== null &&
+          outcome.value.financeFallbackReason !== 'opted_out' &&
+          outcome.value.financeFallbackReason !== 'finance_inactive';
+        if (unexpectedFinanceFallback) {
           setManagerApprovalsFeedback({
             tone: 'warn',
             text: t('teamwork.managerApprovals.workOrder.acceptedWithFallbackFeedback', {
