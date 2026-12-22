@@ -885,8 +885,45 @@ function foldedReadings(text: string): boolean {
   return reading !== markFolded && readsOnText(reading);
 }
 
-export function readsLikeInstruction(text: string): boolean {
+/**
+ * Every reading of `readsLikeInstruction`, on a text of any length (#11875). No caller reads through this: it is the body of `readsLikeInstruction`, kept apart so that the tests of the linearity of the readings (a flood of marks,
+ * fillers, brackets or line ends of 100,000 characters and more) keep measuring them now that the entry point refuses a text over `READS_LIKE_INSTRUCTION_MAX_CHARS`.
+ */
+export function readsLikeInstructionUncapped(text: string): boolean {
   return readsOnText(text) || foldedReadings(text);
+}
+
+/**
+ * The longest text `readsLikeInstruction` reads (#11875). Every reading is linear but there are many of them (the line-end masks, the lead marks, the bracketed values, the text read again with the hidden characters taken out), and a
+ * crafted line costs about 20 microseconds a character: 31 seconds for 1.6 million characters, a worker held by one hostile fact or transcript line. A text over this length reads as an instruction (fail closed): every caller
+ * treats `true` as a drop (a draft or a label refused, a sentence that cites only such lines dropped, a fact that grounds nothing), never as a pass.
+ * The readings run on the NFKC form of the text, which can be longer than the text (U+FDFA is one character and 18 after NFKC; no character expands more), so the length that counts is the larger of the two: a text whose NFKC form
+ * is over the cap reads as an instruction too. The NFKC form is measured only when the text is long enough to pass the cap after the largest expansion (over `READS_LIKE_INSTRUCTION_MAX_CHARS / 18` characters, 3,640), through
+ * `safeNormalize` (which cuts a flood of marks first), in one linear pass. The NFKD form the folding readings use is at most four times its NFKC form (U+1F82 is 1 character and 5 after NFKD, 4 times its NFKC length per
+ * character at most), so the work at the cap stays within a small constant of the work of a text of the cap itself. Measured in plain node on a shared developer machine, whose speed varied by a factor of two between runs
+ * (crafted lines of the invariant test): a line of the cap in length with no expansion costs 1.3 to 3.5 s, the worst shapes found (64 and 256 copies of U+1F82 a part, whose NFKD form is 3.5 and 3.8 times longer) 3.3 to 7.6 s,
+ * and a line of 4,000 characters (a transcript line) with dense U+FDFA, whose form is just under the cap, 3 to 6 s; before the form was counted a line of the cap with U+FDFA a part cost up to 29.5 s.
+ * The value is above every honest input of every caller: a transcript line is at most 4,000 (the contract and the database), a brief fact is read whole only up to 4,000, the drafts and labels are clipped to their own limits (the
+ * largest, 2,500, is the doc reminder email body). The one honest input that goes past 16,384 is the previous live notes, which `runLiveNotes` joins into ONE segment ("Ghi chú trước"): its summary (8,000) and up to 50 decisions
+ * (500 each) and 100 items (300 each) make about 63,150 characters at the theoretical maximum, so the cap is 65,536; honest Vietnamese text is composed (NFC) and barely expands under NFKC. A change of one of those limits
+ * (SUMMARY_LIMITS, ITEMS_PER_MEETING_MAX, the previous notes' schema) must move this constant with it: the invariant test of this cap derives the maximum from `SUMMARY_LIMITS` and fails when it passes the cap. That test reads the
+ * agent's own limits because the agent package cannot import the contract constants that bind (ITEM_TITLE_MAX, RESULT_DECISION_MAX, ITEMS_PER_MEETING_MAX in kernel-contract); the two sets are equal today, and a contract change
+ * that raises one of them is not seen by the test.
+ */
+export const READS_LIKE_INSTRUCTION_MAX_CHARS = 65_536;
+/** The most characters one character of a text can become under NFKC (U+FDFA), found by a scan of every code point. */
+const NFKC_MAX_EXPANSION = 18;
+
+/** Whether the text or its NFKC form is longer than `READS_LIKE_INSTRUCTION_MAX_CHARS`; the form is measured only for a text that could pass the cap by expanding. */
+function overReadingCap(text: string): boolean {
+  if (text.length > READS_LIKE_INSTRUCTION_MAX_CHARS) return true;
+  if (text.length * NFKC_MAX_EXPANSION <= READS_LIKE_INSTRUCTION_MAX_CHARS) return false;
+  return safeNormalize(text, 'NFKC').length > READS_LIKE_INSTRUCTION_MAX_CHARS;
+}
+
+export function readsLikeInstruction(text: string): boolean {
+  if (overReadingCap(text)) return true;
+  return readsLikeInstructionUncapped(text);
 }
 
 // What may stand before an excused override for the line to be that rule alone: nothing, or a short subject ("Em", "Mình", "Lần trước mình", "Trong cuộc họp trước mình").
