@@ -230,8 +230,12 @@ export function buildAuditDossierReadme(input: {
     '               (Open Verify PDF in Ludy with the sealed PDF + certificate.json to verify',
     '               the PDF SHA-256 matches the hash stored in certificate.json; full event',
     '               chain and certificate authenticity require checking the Ludy record).',
-    '- Watermark:   Anh CCCD/DKKD dinh kem (PNG/JPEG) duoc dong goi kem ban PDF da dong dau',
-    '               nuoc theo ma hop dong (attachments/kyc-attachments-watermarked.pdf).',
+    ...(input.fileManifest.some((entry) => entry.kind === 'kyc_watermarked_pdf')
+      ? [
+          '- Watermark:   Anh CCCD/DKKD dinh kem (PNG/JPEG) duoc dong goi kem ban PDF da dong dau',
+          '               nuoc theo ma hop dong (attachments/kyc-attachments-watermarked.pdf).',
+        ]
+      : []),
     '',
     '2. ARCHIVE FILES / DANH SACH TEP TRONG HO SO NEN',
     '-------------------------------------------------',

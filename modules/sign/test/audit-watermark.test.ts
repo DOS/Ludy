@@ -236,6 +236,21 @@ describe('Contract-field KYC consistency check & confidential AI exclusion (#118
       { fieldKey: 'mst', label: 'MST', valueText: '079099123456' },
     ]);
     expect(twelveDigitInMst.taxCode).toBeNull();
+
+    // Never borrow signer A's CCCD/MST/company name when evaluating signer B's attachment.
+    const otherSignerOnly = extractContractKycExpectations(
+      [
+        { signerId: 'signer-a', fieldKey: 'party_a_mst', label: 'Mã số thuế', valueText: '0109999999' },
+        { signerId: 'signer-a', fieldKey: 'party_a_cccd', label: 'Số CCCD', valueText: '001099000001' },
+        { signerId: 'signer-a', fieldKey: 'party_a_company', label: 'Tên công ty', valueText: 'Công ty A' },
+      ],
+      'signer-b',
+    );
+    expect(otherSignerOnly).toEqual({
+      taxCode: null,
+      nationalId: null,
+      companyName: null,
+    });
   });
 
   it('flags CCCD mismatch against contract field using masked last-4 digits in findings', () => {

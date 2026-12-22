@@ -153,19 +153,20 @@ export function extractContractKycExpectations(
 ): ContractKycExpectations {
   const scopedFields = targetSignerId ? fields.filter((f) => f.signerId === targetSignerId) : fields;
   const scoped = extractExpectationsFromFieldList(scopedFields);
-  const all = targetSignerId ? extractExpectationsFromFieldList(fields) : scoped;
+  // Only fall back to fields that have no assigned signerId (never borrow another signer's identity fields).
+  const unassignedFields = targetSignerId ? fields.filter((f) => !f.signerId) : [];
+  const unassigned = extractExpectationsFromFieldList(unassignedFields);
 
-  const pickSingleOrNull = (primary: Set<string>, fallback: Set<string>): string | null => {
+  const pickFirstOrUnassigned = (primary: Set<string>, fallback: Set<string>): string | null => {
     const firstPrimary = primary.values().next().value;
     if (firstPrimary !== undefined) return firstPrimary;
-    // Only use envelope-wide fallback when unambiguous (exactly one distinct value across the envelope).
     return fallback.size === 1 ? (fallback.values().next().value ?? null) : null;
   };
 
   return {
-    taxCode: pickSingleOrNull(scoped.taxCodes, all.taxCodes),
-    nationalId: pickSingleOrNull(scoped.nationalIds, all.nationalIds),
-    companyName: pickSingleOrNull(scoped.companyNames, all.companyNames),
+    taxCode: pickFirstOrUnassigned(scoped.taxCodes, unassigned.taxCodes),
+    nationalId: pickFirstOrUnassigned(scoped.nationalIds, unassigned.nationalIds),
+    companyName: pickFirstOrUnassigned(scoped.companyNames, unassigned.companyNames),
   };
 }
 
