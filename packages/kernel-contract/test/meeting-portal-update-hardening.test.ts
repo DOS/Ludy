@@ -61,6 +61,7 @@ describe('the contact and amount filter of the client portal draft (#11591)', ()
     'Nghỉ 15.10-20.10.2026',
     'Nghỉ 15.10.2026-20.10.2026',
     'Họp 1.2.2026 3.4.2026',
+    'Chốt 2026-10-15 đồng bộ dữ liệu',
     'Triển khai 20.10-25.10',
     'Nghỉ 30.04-01.05',
     'Làm từ 15-20.10.2026',
@@ -69,6 +70,11 @@ describe('the contact and amount filter of the client portal draft (#11591)', ()
     'Sprint 2026-10-20/2026-10-25',
   ])('keeps the date in %s', (line) => {
     expect(isLeftOut(line)).toBe(false);
+  });
+
+  it.each(['Giá 1.5-2.5 triệu', 'Giảm 5-10.5%', 'Giá 10-12.5 triệu', 'Giá $1.5-2.5', 'USD 1.5-2.5', 'Giá 10.50-12.50 USD'])('does not read the price range in %s as days or times', (line) => {
+    expect(isLeftOut(line)).toBe(true);
+    expect(buildDeterministicPortalUpdateDraft({ ...base, meetingTitle: line }).leftOut).toEqual({ summary: false, title: true, lines: 0 });
   });
 
   it('keeps the word edges of Vietnamese and English, in both spellings', () => {

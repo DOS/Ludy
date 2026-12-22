@@ -149,9 +149,6 @@ const CONTACT_OR_AMOUNT = new RegExp(
     'https?:\\/\\/',
     'www\\.',
     `[${HOST_CHAR}]\\.(?:com|vn|net|org|io|app|ly|me|co)${WORD_END}`,
-    '\\d{6,}',
-    '\\d(?:[ .\\-]?\\d){6,}',
-    '\\d{1,3}(?:[.,]\\d{3})+(?!\\d)',
     '[$€₫]\\s*\\d',
     `${WORD_START}(?:usd|eur|vnd|vnđ)\\s*\\d`,
     `\\d\\s*(?:%|đồng(?!\\s+ý)|dong|đ|₫|vnd|vnđ|usd|eur|k|tr|triệu|tỷ|tỉ|nghìn|ngàn|trăm|million|billion|thousand|bn|đô|dollars?|euro)${WORD_END}`,
@@ -161,6 +158,8 @@ const CONTACT_OR_AMOUNT = new RegExp(
   ].join('|'),
   'iu',
 );
+// Digits alone: a long run such as a phone number, or thousands in groups.
+const BARE_DIGITS = /\d{6,}|\d(?:[ .-]?\d){6,}|\d{1,3}(?:[.,]\d{3})+(?!\d)/u;
 
 // Characters a reader does not see: controls (the ones that are white space stay), format and bidi characters, fillers, variation selectors, tag characters and, under the u flag, a surrogate without its pair.
 const UNSEEN_CHARS = new RegExp(
@@ -215,15 +214,18 @@ function isRangeToken(token: string): boolean {
   return isDateToken(start) || (/^\d{1,2}[./]\d{1,2}$/u.test(start) && isDateToken(`${start}.${year}`));
 }
 
-// A real date or range is not a phone number.
-function withoutDates(text: string): string {
-  return text.replace(DIGIT_RUN, (token) => (isDateToken(token) || isRangeToken(token) ? ' ' : token));
+function withoutTokens(text: string, isToken: (token: string) => boolean): string {
+  return text.replace(DIGIT_RUN, (token) => (isToken(token) ? ' ' : token));
 }
 
 function holdsContactOrAmount(text: string): boolean {
   const seen = text.replace(UNSEEN_CHARS, '');
   // Both forms are read: the compatibility form finds fullwidth digits and letters, but it can also glue letters to a unit (USD followed by a trade mark sign), which the canonical form still shows.
-  return (['NFC', 'NFKC'] as const).some((form) => CONTACT_OR_AMOUNT.test(withoutDates(seen.normalize(form).replace(DIGIT_MARKS, '$1'))));
+  return (['NFC', 'NFKC'] as const).some((form) => {
+    // A real date is neither an amount nor a phone number. A range is only excused from being a phone number: 1.5-2.5 can be two days or a price, and the unit after it tells.
+    const undated = withoutTokens(seen.normalize(form).replace(DIGIT_MARKS, '$1'), isDateToken);
+    return CONTACT_OR_AMOUNT.test(undated) || BARE_DIGITS.test(withoutTokens(undated, isRangeToken));
+  });
 }
 
 // The most of one title, decision or item that is read (UTF-16 units). A longer one was not read to its end, so it is left out.
