@@ -254,6 +254,22 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Nhắc khách: hợp đồng đã hoàn tất.', 'Mục tiêu hợp đồng đã hoàn tất.'], [contract('Bơ', NOBODY)], false);
   });
 
+  it('reads a signature clause that starts with its signer beside any other fact', () => {
+    const decision: Fact = { kind: 'decision', text: 'Decision of the last meeting: Giữ giá bơ, khách đã ký báo giá.' };
+    const signed = ['Hợp đồng bơ: các bên đã ký xong.', 'Hợp đồng bơ đã gửi, khách đã ký xong.', 'Các bên đã ký xong.'];
+    all(signed, [contract('Bơ', NOBODY), decision], false);
+    all(signed, [contract('Bơ', DONE), decision], true);
+    all(['Khách đã ký báo giá, hợp đồng bơ đang chờ ký.'], [contract('Bơ', NOBODY), decision], true);
+  });
+
+  it('does not read an open obligation as an open contract, nor an expiry date before the verb as past', () => {
+    const duty: Fact = { kind: 'sign_obligation', text: `Confirmed obligation for ${PARTY}: Bơ (1 pending obligation; expires: 2027-01-01)`, title: 'Bơ', typed: [PARTY, 'Bơ'] };
+    all(['Nghĩa vụ thanh toán theo hợp đồng chưa hoàn thành.'], [contract('Bơ', DONE), duty], true);
+    all(['Hợp đồng chưa hoàn thành.'], [contract('Bơ', DONE), duty], false);
+    all(['Hợp đồng bơ đến 2026-12-05 hết hạn.', 'Hợp đồng bơ có 2026-12-05 là ngày hết hạn.'], [contract('Bơ', NOBODY)], true);
+    all(['Hợp đồng bơ đến 2026-12-05 đã hết hạn.'], [contract('Bơ', NOBODY)], false);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();
