@@ -9,6 +9,7 @@ export { MCP_LINES_PER_INVOICE, zMcpInvoicesInput } from './mcp.ts';
 export { zMcpOverviewInput } from './mcp-overview.ts';
 export { zMcpCashForecastInput } from './mcp-cash-forecast.ts';
 export { MCP_MARKETPLACE_ORDER_LINES_MAX, zMcpMarketplaceOrderInput, type McpMarketplaceOrder } from './mcp-marketplace-order.ts';
+export { MCP_FINANCE_STOCK_ITEMS_DEFAULT, MCP_FINANCE_STOCK_ITEMS_MAX, mcpFinanceStockItems, zMcpFinanceStockItemsInput, type McpFinanceStockItem, type McpFinanceStockItems } from './mcp-stock-items.ts';
 export { zMcpMonthCloseInput } from './mcp-month-close.ts';
 export { zMcpOpenBalancesInput } from './mcp-open-balances.ts';
 export { zMcpPaymentReminderInput } from './mcp-payment-reminder.ts';

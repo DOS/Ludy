@@ -654,6 +654,7 @@ export const stockItemList = defineQuery({
       .where('i.org_id', '=', ctx.orgId);
     if (input.legalEntityId) query = query.where('i.legal_entity_id', '=', input.legalEntityId);
     if (!input.includeInactive) query = query.where('i.active', '=', true);
+    if (input.ids && input.ids.length > 0) query = query.where('i.id', 'in', input.ids);
     if (input.search) {
       const escaped = input.search.replace(/[\\%_]/g, '\\$&');
       const pattern = `%${escaped}%`;

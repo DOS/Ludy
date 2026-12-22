@@ -1202,6 +1202,8 @@ export const zEngageProposalAbout = z.object({
     'threadLinkState',
     'fillEvidence',
     'suppressionDetector',
+    'itemFiguresCheck',
+    'stockPromiseFlag',
   ]),
   value: z.string(),
 });

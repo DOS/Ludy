@@ -8,6 +8,7 @@ import { hasNamePlaceholder, zApprovedCall, zZaloBroadcastSend } from '@ludy/ker
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { conversationFollowUp, conversationHide, conversationReply, conversationReplyPrivately } from './conversations.ts';
 import { partyFillContact } from './parties.ts';
+import { evaluateReplyItemGrounding } from './reply-item-check.ts';
 import { conversationRequestInfo } from './zalo-share-info.ts';
 
 // Only an approved proposal reaches the handler (the runtime's proposal state gate); the approver is a person, never an agent or a grant.
@@ -28,6 +29,21 @@ export const conversationReplyApproved = defineCommand({
   target: (input) => ({ type: 'kernel.conversation', id: input.payload.conversationId }),
   handler: async (ctx, input) => {
     requireApprover(ctx);
+    const grounding = await evaluateReplyItemGrounding(input.payload.body, input.payload.citedItemIds, ctx.query);
+    if (grounding.blocked) {
+      throw new DomainError(
+        'REPLY_ITEM_CHECK_FAILED',
+        409,
+        grounding.stockPromise !== null
+          ? 'Câu trả lời có cam kết chắc chắn còn hàng; tồn kho chỉ mang tính tạm thời tại thời điểm đọc nên không thể duyệt một chạm'
+          : 'Câu trả lời có số liệu giá hoặc tồn kho không khớp với dữ liệu hàng hóa hiện tại nên không thể duyệt một chạm',
+        {
+          checkStatus: grounding.checkStatus,
+          unmatched: grounding.unmatched,
+          stockPromise: grounding.stockPromise,
+        },
+      );
+    }
     const sent = await ctx.run<{ messageId: string; seq: number }>('kernel.conversation.reply', input.payload);
     ctx.audit({ approved_command: 'kernel.conversation.reply' });
     return sent;
@@ -46,6 +62,21 @@ export const conversationReplyPrivatelyApproved = defineCommand({
   target: (input) => ({ type: 'kernel.conversation_message', id: input.payload.messageId }),
   handler: async (ctx, input) => {
     requireApprover(ctx);
+    const grounding = await evaluateReplyItemGrounding(input.payload.body, undefined, ctx.query);
+    if (grounding.blocked) {
+      throw new DomainError(
+        'REPLY_ITEM_CHECK_FAILED',
+        409,
+        grounding.stockPromise !== null
+          ? 'Câu trả lời có cam kết chắc chắn còn hàng; tồn kho chỉ mang tính tạm thời tại thời điểm đọc nên không thể duyệt một chạm'
+          : 'Câu trả lời có số liệu giá hoặc tồn kho không khớp với dữ liệu hàng hóa hiện tại nên không thể duyệt một chạm',
+        {
+          checkStatus: grounding.checkStatus,
+          unmatched: grounding.unmatched,
+          stockPromise: grounding.stockPromise,
+        },
+      );
+    }
     const sent = await ctx.run<Record<string, unknown>>('kernel.conversation.reply_privately', input.payload);
     ctx.audit({ approved_command: 'kernel.conversation.reply_privately' });
     return sent;

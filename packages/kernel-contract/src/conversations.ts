@@ -967,6 +967,8 @@ export const zConversationReply = z
     draftId: zId.optional(),
     // The saved reply this reply began from: its use count goes up.
     savedReplyId: zId.optional(),
+    // Optional verified stock item IDs read from `ludy_items_list` when an AI coworker drafts a price or stock answer (#6821).
+    citedItemIds: z.array(zId).min(1).max(20).optional(),
     // Bounded client-measured active review/editing time and wall-clock elapsed time (#7951).
     activeMs: z.number().int().min(0).max(CONVERSATION_REPLY_ACTIVE_MS_MAX).optional(),
     elapsedMs: z.number().int().min(0).max(CONVERSATION_REPLY_ELAPSED_MS_MAX).optional(),

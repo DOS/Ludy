@@ -64,7 +64,7 @@ const KIND_KEYS = [
   'ads_schedule_shorten',
   'ads_manage_cancel',
 ] as const;
-const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'topicId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'idempotencyKey', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode', 'email', 'phone', 'broadcastId', 'revision', 'occasion', 'on', 'postIds', 'notes', 'ideas', 'slug', 'durationMin', 'minNoticeMin', 'horizonDays', 'locationKind', 'locationValue', 'description', 'campaignId', 'sequenceId', 'detector', 'name', 'triggerKind', 'triggerConfig', 'stopOnReply', 'stopOnUnsubscribe', 'utmEnabled', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'steps'] as const;
+const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'citedItemIds', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'topicId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'idempotencyKey', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode', 'email', 'phone', 'broadcastId', 'revision', 'occasion', 'on', 'postIds', 'notes', 'ideas', 'slug', 'durationMin', 'minNoticeMin', 'horizonDays', 'locationKind', 'locationValue', 'description', 'campaignId', 'sequenceId', 'detector', 'name', 'triggerKind', 'triggerConfig', 'stopOnReply', 'stopOnUnsubscribe', 'utmEnabled', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'steps'] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ['startsAt', 'at', 'slotAt', 'due', 'sendAt'] as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
@@ -143,6 +143,8 @@ const ABOUT_KEYS = [
   'shareInfoTitle',
   'shareInfoSubtitle',
   'suppressionDetector',
+  'itemFiguresCheck',
+  'stockPromiseFlag',
 ] as const satisfies readonly EngageProposalView['about'][number]['label'][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView['about'][number]['label'] extends (typeof ABOUT_KEYS)[number] ? true : never = true;
@@ -180,6 +182,16 @@ const isFieldKey = (key: string): key is (typeof FIELD_KEYS)[number] => (FIELD_K
 // The primary button of the approval page names the act of each kind (a message, a pickup, a booking), not one verb for all (#8200). A kind without words keeps the generic verb.
 // The note of a reply on a thread that has moved on; the disabled approve button points at it (aria-describedby), so a screen reader says why it is off.
 export const ENGAGE_MOVED_NOTE_ID = 'engage-conversation-moved-note';
+// Red-flag note for ungrounded price/stock figures or stock-availability promises (#6821); referenced by aria-describedby on the disabled Approve button.
+export const ENGAGE_ITEM_FLAG_NOTE_ID = 'engage-item-flag-note';
+
+export function isEngageItemFlagged(about: readonly { label: string; value: string }[]): boolean {
+  return about.some(
+    (a) =>
+      (a.label === 'itemFiguresCheck' && (a.value.startsWith('mismatch:') || a.value === 'missing_source')) ||
+      a.label === 'stockPromiseFlag',
+  );
+}
 
 export const engageApproveKey = (kind: string): 'approveEngage' | `engageApprove.${(typeof KIND_KEYS)[number]}` => {
   const key = kind.replaceAll('.', '_');
@@ -255,6 +267,7 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
   const budgetCurrency = ABOUT_AMOUNT.exec(engage.about.find((a) => a.label === 'launchBudget')?.value ?? '')?.[2] ?? 'VND';
   const hiddenId = (f: { key: string; value: string }): boolean => {
     if (f.key === 'detector' && aboutLabels.has('suppressionDetector')) return true;
+    if (f.key === 'citedItemIds' && isIdList(f.value)) return true;
     if ((OPAQUE_ID_FIELDS as readonly string[]).includes(f.key)) return UUID_TEXT.test(f.value);
     const named = ID_FIELD_ABOUT[f.key];
     if (!named || !named.some((label) => aboutLabels.has(label))) return false;
@@ -293,6 +306,11 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
   const unverifiedPhone = engage.about.some((a) => a.label === 'contactPhoneTrust' && a.value === 'unverified');
   // Only a proposal still waiting can be refused for it: once sent, rejected or closed the thread has moved on by design (the reply itself is the newer message).
   const moved = status === 'pending' && aboutLabels.has('conversationMoved');
+  const itemCheckEntry = engage.about.find((a) => a.label === 'itemFiguresCheck');
+  const itemMismatchTokens = itemCheckEntry?.value.startsWith('mismatch:') ? itemCheckEntry.value.slice('mismatch:'.length).trim() : null;
+  const itemMissingSource = itemCheckEntry?.value === 'missing_source';
+  const stockPromisePhrase = engage.about.find((a) => a.label === 'stockPromiseFlag')?.value ?? null;
+  const itemFlagged = itemMismatchTokens !== null || itemMissingSource || stockPromisePhrase !== null;
   const threadId = engage.fields.find((f) => f.key === 'conversationId' && UUID_TEXT.test(f.value))?.value;
   const shownFields = engage.fields.filter((f) => !hiddenId(f));
   const shownAbout = engage.about.filter(
@@ -301,6 +319,8 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
       a.label !== 'conversationMoved' &&
       a.label !== 'contactEmailTrust' &&
       a.label !== 'contactPhoneTrust' &&
+      a.label !== 'stockPromiseFlag' &&
+      !(a.label === 'itemFiguresCheck' && (a.value.startsWith('mismatch:') || a.value === 'missing_source')) &&
       (ABOUT_KEYS as readonly string[]).includes(a.label),
   );
   // A booking's current time is shown in the reader's own clock beside the instant, like the proposed time below; a state in words.
@@ -348,6 +368,11 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
     }
     if (a.label === 'suppressionDetector' && (a.value === 'keyword' || a.value === 'ai')) {
       return t(`engageAboutValue.suppression_detector_${a.value}`);
+    }
+    if (a.label === 'itemFiguresCheck' && a.value.startsWith('verified:')) {
+      const count = Number(a.value.slice('verified:'.length));
+      if (Number.isInteger(count) && count > 0) return t('engageAboutValue.itemFiguresVerified', { count });
+      return t('engageAboutValue.itemFiguresVerifiedNone');
     }
     if (a.label === 'packPosts') {
       return a.value
@@ -427,6 +452,39 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
           <strong className="font-semibold">{t('engageWarning')}: </strong>
           {t('engageAboutValue.recipientMismatch')}
         </p>
+      )}
+      {itemFlagged && (
+        // Deterministic price/stock figure mismatch or stock-availability promise (#6821): visible red flag blocking one-click approval.
+        <div
+          id={ENGAGE_ITEM_FLAG_NOTE_ID}
+          role="alert"
+          className="space-y-1 rounded-md border border-destructive/60 bg-destructive/10 p-3 text-sm text-foreground"
+          data-testid="engage-item-red-flag"
+        >
+          {itemMismatchTokens !== null && (
+            <p data-testid="engage-item-mismatch-flag">
+              <strong className="font-semibold text-destructive">{t('engageRedFlag')}: </strong>
+              {t('engageAboutValue.itemFiguresMismatch', { tokens: itemMismatchTokens })}
+            </p>
+          )}
+          {itemMissingSource && (
+            <p data-testid="engage-item-missing-source-flag">
+              <strong className="font-semibold text-destructive">{t('engageRedFlag')}: </strong>
+              {t('engageAboutValue.itemFiguresMissingSource')}
+            </p>
+          )}
+          {stockPromisePhrase !== null && (
+            <p data-testid="engage-stock-promise-flag">
+              <strong className="font-semibold text-destructive">{t('engageRedFlag')}: </strong>
+              {t('engageAboutValue.stockPromiseFlag', { phrase: stockPromisePhrase })}
+            </p>
+          )}
+          {threadId && (
+            <Link to="/$slug/social/inbox" params={{ slug }} search={{ c: threadId }} className="inline-flex min-h-11 items-center text-link hover:underline" data-testid="engage-open-thread">
+              {t('engageOpenThread')}
+            </Link>
+          )}
+        </div>
       )}
       {moved && (
         // A newer message arrived after the one the AI read: approving is refused, so the card says so, links the thread and the AI writes a new reply.

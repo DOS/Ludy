@@ -10,6 +10,7 @@ import { money } from '@ludy/l10n-vn';
 import { canonicalPhoneKey, conversationShowsContact } from './parties.ts';
 import { resolvePartyWhatsAppConsents } from './whatsapp-consent.ts';
 import { resolvePartyZnsConsents } from './zns-consent.ts';
+import { evaluateReplyItemGrounding } from './reply-item-check.ts';
 import { zaloShareInfoSettingOf } from './zalo-share-info.ts';
 
 const MAX_FIELDS = 40;
@@ -63,7 +64,7 @@ export async function engageAboutOf(
     case 'kernel.conversation.reply_approved':
     case 'kernel.conversation.reply_privately_approved':
     case 'kernel.conversation.hide_approved':
-      return conversationAbout(trx, orgId, p, command);
+      return conversationAbout(trx, orgId, p, command, query);
     case 'kernel.conversation.follow_up_approved':
       return followUpAbout(trx, orgId, p);
     case 'kernel.conversation.request_info_approved':
@@ -125,7 +126,13 @@ export async function engageAboutOf(
 
 // The thread itself: the channel, the customer's name and what the customer last wrote (or, for hiding, the comment itself; for a private reply, the comment it answers). A reply carries the number of the last message the AI read
 // (`lastSeenSeq`); the approval refuses it when the thread has moved on (CONVERSATION_MOVED), so the card says so beforehand (#8200).
-async function conversationAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>, command = ''): Promise<About> {
+async function conversationAbout(
+  trx: Transaction<Database>,
+  orgId: string,
+  p: Record<string, unknown>,
+  command = '',
+  query?: QueryContext['query'],
+): Promise<About> {
   const messageId = idOf(p.messageId);
   const conversationId = idOf(p.conversationId);
   if (!messageId && !conversationId) return [];
@@ -149,6 +156,23 @@ async function conversationAbout(trx: Transaction<Database>, orgId: string, p: R
   // A private reply answers one comment: the comment itself, so the approver reads which one (a contact can have several threads).
   push(out, command === 'kernel.conversation.reply_privately_approved' ? 'targetComment' : 'customerMessage', row.said, 600);
   if (command === 'kernel.conversation.reply_approved' && typeof p.lastSeenSeq === 'number' && row.last_seq !== null && String(p.lastSeenSeq) !== row.last_seq) push(out, 'conversationMoved', 'yes');
+  if (
+    (command === 'kernel.conversation.reply_approved' || command === 'kernel.conversation.reply_privately_approved') &&
+    typeof p.body === 'string'
+  ) {
+    const citedItemIds = Array.isArray(p.citedItemIds) ? p.citedItemIds.filter((v): v is string => isId(v)) : undefined;
+    const grounding = await evaluateReplyItemGrounding(p.body, citedItemIds, query);
+    if (grounding.checkStatus === 'verified') {
+      push(out, 'itemFiguresCheck', `verified:${grounding.matchedCount}`);
+    } else if (grounding.checkStatus === 'mismatch') {
+      push(out, 'itemFiguresCheck', `mismatch:${grounding.unmatched.slice(0, 6).join(', ')}`);
+    } else if (grounding.checkStatus === 'missing_source') {
+      push(out, 'itemFiguresCheck', 'missing_source');
+    }
+    if (grounding.stockPromise !== null) {
+      push(out, 'stockPromiseFlag', grounding.stockPromise, 120);
+    }
+  }
   return out;
 }
 

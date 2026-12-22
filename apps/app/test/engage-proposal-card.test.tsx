@@ -720,6 +720,57 @@ describe('a reply on a thread that has moved on, and the comment of a private re
     expect(vi).toContain('Ship về Đà Nẵng được không?');
     expect(render('en', 'pending', priv, 'kernel.conversation_reply_privately')).toContain('Comment answered privately');
   });
+
+  it('shows verified item grounding and renders red flags for mismatched figures, missing source, or stock promises (#6821)', () => {
+    const ITEM_ID = '00000000-0000-4000-8000-000000000901';
+    const verified: EngageProposalView = {
+      command: 'kernel.conversation.reply_approved',
+      about: [
+        { label: 'contact', value: 'Anh Minh' },
+        { label: 'customerMessage', value: 'Cà phê còn không, giá bao nhiêu?' },
+        { label: 'itemFiguresCheck', value: 'verified:2' },
+      ],
+      fields: [
+        { key: 'conversationId', value: THREAD, long: false },
+        { key: 'body', value: 'Dạ còn 12 túi, giá 250.000đ ạ', long: false },
+        { key: 'citedItemIds', value: JSON.stringify([ITEM_ID]), long: false },
+        { key: 'lastSeenSeq', value: '1', long: false },
+      ],
+    };
+    for (const [locale, expected] of [['vi', 'Đã khớp 2 số liệu'], ['en', 'Matched 2 figure(s)']] as const) {
+      const html = render(locale, 'pending', verified, 'kernel.conversation_reply');
+      expect(html, locale).toContain(expected);
+      expect(html, locale).not.toContain('engage-item-red-flag');
+      expect(html, locale).not.toContain(ITEM_ID);
+      expect(html, locale).not.toContain('engageAbout');
+    }
+
+    const flagged: EngageProposalView = {
+      command: 'kernel.conversation.reply_approved',
+      about: [
+        { label: 'contact', value: 'Anh Minh' },
+        { label: 'itemFiguresCheck', value: 'mismatch:50, 199.000đ' },
+        { label: 'stockPromiseFlag', value: 'dam bao con hang' },
+      ],
+      fields: [
+        { key: 'conversationId', value: THREAD, long: false },
+        { key: 'body', value: 'Dạ đảm bảo còn hàng 50 túi, giá 199.000đ ạ', long: false },
+        { key: 'lastSeenSeq', value: '1', long: false },
+      ],
+    };
+    for (const [locale, words] of [
+      ['vi', ['Cờ đỏ kiểm tra', '50, 199.000đ', 'dam bao con hang', 'khóa duyệt một chạm']],
+      ['en', ['Red flag', '50, 199.000đ', 'dam bao con hang', 'One-click approval is blocked']],
+    ] as const) {
+      const html = render(locale, 'pending', flagged, 'kernel.conversation_reply');
+      expect(html, locale).toContain('data-testid="engage-item-red-flag"');
+      expect(html, locale).toContain('data-testid="engage-item-mismatch-flag"');
+      expect(html, locale).toContain('data-testid="engage-stock-promise-flag"');
+      expect(html, locale).toContain('role="alert"');
+      for (const w of words) expect(html, `${locale} ${w}`).toContain(w);
+      expect(html, locale).not.toContain('engageAbout');
+    }
+  });
 });
 
 describe('the occasion pack apply card (#8435)', () => {
