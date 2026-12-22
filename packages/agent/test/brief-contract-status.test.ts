@@ -542,6 +542,13 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     );
   });
 
+  it('reads a contract handed over to be signed as unsigned, and a payment to complete as no open contract', () => {
+    const sent = ['Hợp đồng bơ đã được gửi cho khách xem xét và ký.', 'Hợp đồng bơ đã gửi cho khách xem và ký.'];
+    all(sent, [contract('Bơ', NOBODY)], true);
+    all(sent, [contract('Bơ', SENT)], true);
+    all(['Hợp đồng bơ đã hoàn tất, cần nhắc khách hoàn tất thanh toán.', 'Hợp đồng bơ đã hoàn tất, cần giao hàng và hoàn tất thanh toán.'], [contract('Bơ', DONE)], true);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();

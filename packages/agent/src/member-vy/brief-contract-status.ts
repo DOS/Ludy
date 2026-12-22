@@ -126,9 +126,9 @@ const NOT_EXPIRED_YET = /(?<!\p{L})(?:(?:ngày|thời điểm|thời hạn|mốc
 const DATE_FIRST = /^ ?(?:(?:đến|vào|tới) )?(?:ngày )?\uf001 (?:thì )?(?:hợp đồng|[\ue000-\uefff])/u;
 // "cần thống nhất và hoàn tất hợp đồng": what governs the first verb governs a bare one after "và" too, though a clause ends there.
 const GOVERNED_TWO = /(?<!\p{L})(cần|phải|sẽ|sắp|hãy|muốn|nhắc|đề nghị|thúc đẩy)(?!\p{L})([^;!?()\n.,:]*) và (?=(?:hoàn tất|hoàn thành|ký)(?!\p{L}))/gu;
-// "đã rà soát và ký": the "đã" of the first verb is the second one's too.
+// "đã rà soát và ký": the "đã" of the first verb is the second one's too; "đã gửi cho khách xem và ký" hands it over to be signed.
 const PAST_TWO = /(?<!\p{L})đã(?!\p{L})([^;!?()\n.,:]*) và (?=(?:hoàn tất|hoàn thành|ký)(?!\p{L}))/gu;
-const NOT_PAST = /(?<!\p{L})(?:cần|phải|sẽ|sắp|hãy|muốn|nhắc|đề nghị|thúc đẩy|chưa|chờ|đợi|để)(?!\p{L})/u;
+const NOT_PAST = /(?<!\p{L})(?:cần|phải|sẽ|sắp|hãy|muốn|nhắc|đề nghị|thúc đẩy|chưa|chờ|đợi|để|gửi|chuyển|đưa|trình|mời)(?!\p{L})/u;
 // "cần làm: ký xong hợp đồng bơ", "mục tiêu buổi họp: ...": the label says what follows is still to do.
 const TO_DO_LABEL = /((?:^|[.;!?\n] ?)(?:(?:các |những )?việc )?(?:cần làm|mục tiêu|ưu tiên|đề xuất|gợi ý)(?: [^\s.,;:!?()]+){0,4}) ?: ?(?=(?:hoàn tất|hoàn thành|ký)(?!\p{L}))/gu;
 const DATES = /\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{4})?(?!\d)/gu;
@@ -232,7 +232,7 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, onSigner
       }
       if ((CONDITION.test(before) && !((past || (suffered && !AHEAD.test(near))) && AFTER_EVENT.test(before))) || (!past && CONDITION_AFTER.test(after))) continue;
       if ((!past && (AHEAD.test(near) || TO_DO.test(before) || ASKED.test(before))) || (unfinished && !past && DEADLINE.test(after))) {
-        if (unfinished) claims.push({ claim: left, words: match[0], verbFirst });
+        if (unfinished && !(wording === 'done' && OTHER_THING.test(after))) claims.push({ claim: left, words: match[0], verbFirst });
         continue;
       }
       if (past && ASKS_WHETHER.test(after)) continue;
