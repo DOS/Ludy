@@ -313,6 +313,7 @@ export function AccountingOverviewPage() {
           key={`global-finance-setup:${slug}:${entity.legalEntityId ?? 'default'}`}
           isGlobalOrg={isGlobalOrg}
           role={org.data?.role}
+          slug={slug}
           countryCode={org.data?.countryCode}
           legalEntityId={entity.legalEntityId}
           entityKind={chosenKind}

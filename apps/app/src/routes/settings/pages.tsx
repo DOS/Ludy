@@ -9,6 +9,7 @@ import { Input } from '@ludy/ui/components/input';
 import { GlobalFinanceInfoNote } from '../../components/vn-only-guard.tsx';
 import { useLegalEntity } from '../../components/entity-switcher.tsx';
 import { GlobalBooksSettingsCard } from '../../components/finance/global-books-settings-card.tsx';
+import { AccountingPartnerSettingsCard } from '../../components/finance/accounting-partner-settings-card.tsx';
 import { AwayAutoReplyCard } from '../../components/away-auto-reply-card.tsx';
 import { ZaloShareInfoCard } from '../../components/zalo-share-info-card.tsx';
 import { ZaloBroadcastPanel } from '../../components/zalo-broadcast-panel.tsx';
@@ -292,6 +293,7 @@ function GlobalBooksSettingsSlot({
 
 // Kế toán và thuế, with the finance module: the master data the books and the exports read.
 export function SettingsAccountingPage() {
+  const tPartner = useTranslations('accountingPartnerSettings');
   return (
     <SettingsFrame>
       {({ org, canManage }) => {
@@ -342,6 +344,17 @@ export function SettingsAccountingPage() {
             </Card>
             {/* The VAT of marketplace sales (#4303): one closed line until opened, only where marketplace sales can exist. */}
             {!isGlobal && <MarketplaceVatRateCard key={`marketplace-vat-rate:${org.slug}`} role={org.role} />}
+            {/* Accounting Partner Connect (#11761, Refs #11267, ADR-0070): collapsed by default so SettingsAccountingPage stays under 1200 px; opens automatically when linked via #accounting-partner. */}
+            <SettingsSection
+              id="accounting-partner"
+              title={tPartner('title')}
+              cards={[SETTINGS_CARD.accountingPartner]}
+              defaultOpen={false}
+            >
+              <Anchor id={SETTINGS_CARD.accountingPartner}>
+                <AccountingPartnerSettingsCard key={`accounting-partner:${org.slug}`} canManage={canManage} members={org.members} />
+              </Anchor>
+            </SettingsSection>
           </>
         );
       }}
@@ -354,7 +367,18 @@ export function SettingsConnectionsPage() {
   const t = useTranslations('settings');
   const root = useTranslations();
   return (
-    <SettingsFrame>
+    <SettingsFrame
+      actions={({ org }) => (
+        <Link
+          to="/$slug/settings/integrations"
+          params={{ slug: org.slug }}
+          className={buttonVariants({ variant: 'outline', size: 'lg' })}
+          data-testid="settings-integrations-hub-link"
+        >
+          {root('integrationsHub.openHub')}
+        </Link>
+      )}
+    >
       {({ org, canManage, modules }) => (
         <>
           {/* The bank feed (ADR-0039, #2099) and the e-invoice provider (ADR-0044, #2501), each only where the deployment offers one or the org has one connected. */}

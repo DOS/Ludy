@@ -215,6 +215,24 @@ interface Found {
   readonly before?: boolean;
   /** "tổng" on its own: a total of the signers, except where a wording of documents stands beside it and no signing wording does ("tổng 2 hóa đơn" is a total of invoices). */
   readonly weak?: boolean;
+  /** A negator stands right before the wording ("không quá hạn", "chưa quá hạn", "chả quá hạn", "không phải quá hạn"): the count is NOT of that kind (#11695). */
+  readonly negated?: boolean;
+}
+
+// (#11695) A negated qualifier is no qualifier of the count: "Có 1 nghĩa vụ không quá hạn." says that the obligation is NOT overdue, and read as "quá hạn" it passed against a fact that writes 1 overdue. A wording of the list that has a negator right before it, in an allow-list of the
+// negators the tokenizer sees ("không", "ko", "chưa", "chả", "chẳng", "not", "đâu", with one of "phải", "hề", "bị", "được", "có", "còn" between: "không phải quá hạn", "đâu có quá hạn", "không còn quá hạn"), makes the count of no kind of fact (fail closed: the reading is dropped, never kept), in its own window and in any later clause that has no figure. A wording that BEGINS with the negator ("chưa trả" of
+// the unpaid invoices) is the wording itself, never a negation of what follows it.
+const NEGATORS = new Set(['khong', 'ko', 'chua', 'cha', 'chang', 'dau', 'not']);
+const NEGATION_FILLERS = new Set(['phai', 'he', 'bi', 'duoc', 'co', 'con', 'la']);
+function negatedAt(tokens: readonly Token[], at: number): boolean {
+  // Up to two fillers between the negator and the state; "còn" is a word that opens another count (a barrier), but "không còn quá hạn" is a negation of the state: the one filler allowed to be a barrier.
+  for (let k = at - 1; k >= 0 && k >= at - 3; k -= 1) {
+    const token = tokens[k]!;
+    if (token.figure) return false;
+    if (NEGATORS.has(token.text) && !token.barrier) return true;
+    if (!NEGATION_FILLERS.has(token.text) || (token.barrier && token.text !== 'con')) return false;
+  }
+  return false;
 }
 
 // The wordings in a window, which ends at a figure or at the end of the clause.
@@ -226,7 +244,7 @@ function foundIn(tokens: readonly Token[], from: number, to: number, figureAt: n
     const noun = NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '));
     const weak = tokens[at]!.text === 'tong' && tokens[at - 1]?.text !== 'tren';
     const subject = noun ? SUBJECT_OF_NOUN[tokens.slice(at, at + hit.length).map((t) => t.text).join(' ')] : undefined;
-    out.push({ cls: hit.cls, distance: at > figureAt ? at - figureAt : figureAt - (at + hit.length - 1), noun, ...(at < figureAt ? { before: true } : {}), ...(weak ? { weak } : {}), ...(subject !== undefined ? { subject } : {}) });
+    out.push({ cls: hit.cls, distance: at > figureAt ? at - figureAt : figureAt - (at + hit.length - 1), noun, ...(at < figureAt ? { before: true } : {}), ...(weak ? { weak } : {}), ...(subject !== undefined ? { subject } : {}), ...(!noun && negatedAt(tokens, at) ? { negated: true } : {}) });
   }
 }
 
@@ -235,6 +253,25 @@ function foundIn(tokens: readonly Token[], from: number, to: number, figureAt: n
 // candidate: a negation does not end the window. The head noun alone gives a class only when no qualifier is in reach. A window ends at another figure or at the end of the clause, and the stop words "để", "tránh", "nhằm",
 // "nếu", "nhưng", "còn", "và" and "trong đó" put a qualifier of another phrase out of reach. "cả", "đủ", "tất cả" in front of a count of "signed" make it all of them; "cần" in front of a count next to a signing wording
 // is a total ("hợp đồng cần 2 người ký").
+// A whole clause that says only that the contract is signed, in one of three exact wordings: "hợp đồng đã ký xong", "hợp đồng đã ký hết", "hợp đồng ký xong" (#11555). It is about another subject than the count before it (a count of
+// documents is not a count of signers), so it binds no count; whether it is TRUE is for the sentence shape of `honestContractClause`, which needs the eSign line cited. Anything else in the clause (another word, a figure) is no such clause.
+const CONTRACT_SIGNED: ReadonlyArray<readonly string[]> = [['đã', 'ký', 'xong'], ['đã', 'ký', 'hết'], ['ký', 'xong']];
+function contractClauseAt(tokens: readonly Token[], from: number): boolean {
+  let end = tokens.length;
+  while (end > from && /^[.!?]$/u.test(tokens[end - 1]!.raw)) end -= 1;
+  const words = tokens.slice(from, end).map((token) => (token.figure || token.barrier ? '' : safeNormalize(token.raw, 'NFC')));
+  if (words.length < 2 || words[0] !== 'hợp' || words[1] !== 'đồng') return false;
+  const rest = words.slice(2);
+  return CONTRACT_SIGNED.some((phrase) => phrase.length === rest.length && phrase.every((word, k) => rest[k] === word));
+}
+/** Whether a clause is only "hợp đồng đã ký xong" (see `contractClauseAt`), with a connector in front allowed ("nhưng", "còn"). */
+export function isContractClause(clause: string): boolean {
+  const tokens = tokensOf(clause);
+  let start = 0;
+  while (tokens[start] !== undefined && !tokens[start]!.figure && (tokens[start]!.text === 'nhung' || tokens[start]!.text === 'con' || tokens[start]!.text === 'but' || tokens[start]!.text === 'va')) start += 1;
+  return contractClauseAt(tokens, start);
+}
+
 // An orphan qualifier inside the clause: after the count, a "nhưng", "còn", "but" or "trong đó" opens a stretch with no figure of its own up to the end of the clause ("2 hóa đơn mở nhưng quá hạn"); its qualifiers are
 // candidates for the count too (the same rule as the clause of its own, `orphanClassesOf`). A stretch that holds a figure belongs to that figure.
 function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void {
@@ -243,6 +280,8 @@ function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void
   const limit = Math.min(tokens.length, from + 3 * AFTER);
   while (at < limit && tokens[at]!.figure === false && !hard(tokens[at]!) && !(tokens[at]!.text === 'nhung' || tokens[at]!.text === 'con' || tokens[at]!.text === 'but' || (tokens[at]!.text === 'trong' && tokens[at + 1]?.text === 'do'))) at += 1;
   if (at >= limit || tokens[at]!.figure || hard(tokens[at]!)) return;
+  // A stretch that is only "hợp đồng đã ký xong" is about the contract, not about the count before it (#11555).
+  if (contractClauseAt(tokens, at + 1)) return;
   const found: Found[] = [];
   for (let k = at + 1; k < limit; k += 1) {
     const token = tokens[k]!;
@@ -252,7 +291,7 @@ function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void
     if (hit === null) continue;
     const phrase = tokens.slice(k, k + hit.length).map((t) => t.text).join(' ');
     // A head noun of the stretch gives no class, only the kind of fact the count is of ("2 quá hạn nhưng là nghĩa vụ").
-    if (!NOUNS.has(phrase)) found.push({ cls: hit.cls, distance: k - from + 1, noun: false, orphan: true });
+    if (!NOUNS.has(phrase)) found.push({ cls: hit.cls, distance: k - from + 1, noun: false, orphan: true, ...(negatedAt(tokens, k) ? { negated: true } : {}) });
     else found.push({ cls: hit.cls, distance: k - from + 1, noun: true, subject: SUBJECT_OF_NOUN[phrase] as Subject, orphan: true });
   }
   out.push(...found);
@@ -376,6 +415,8 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   if (people && !near && notSignedAfter(tokens, afterFrom + 1)) return { classes: ['blocked'], subjects: [] };
   const titleNoun = (hit: Found): boolean => hit.noun && hit.before === true && people;
   const documentsBeside = own.some((hit) => hit.weak !== true && !signingFamily(hit.cls) && !titleNoun(hit));
+  // (#11695) A negated qualifier anywhere in the window (after the figure, before it or in an orphan stretch): the count is of no kind of fact.
+  if (found.some((hit) => !hit.noun && hit.negated === true)) return { classes: ['blocked'], subjects: [] };
   const ownQualifiers = own.filter((hit) => !hit.noun && !(hit.weak === true && documentsBeside && !signingBeside));
   // Two head nouns of different kinds in one window ("1 nghĩa vụ xuất hóa đơn"): the count is of the noun next to the figure (several at the same distance all stay: fail closed, #11539).
   // Only where every noun stands AFTER the figure: a noun in front ("Hóa đơn có 1 nghĩa vụ quá hạn", "Hóa đơn quá hạn: 1 nghĩa vụ") is a competing subject and keeps the window closed as before.
@@ -430,7 +471,8 @@ export function orphanClassesOf(clause: string): SentenceClass[] {
     if (token.figure || token.text === 'de' || token.text === 'tranh' || token.text === 'nham' || token.text === 'neu') break;
     if (token.barrier) continue;
     const hit = phraseAt(tokens, at);
-    if (hit !== null && !NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '))) classes.add(hit.cls);
+    // (#11695) A negated wording of a clause with no figure blocks the count before it. This runs on EVERY later figure-less clause of the sentence (the caller's `previous` path), so the negation crosses any number of commas, ";", ". ", " và " and newlines, not one.
+    if (hit !== null && !NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '))) classes.add(negatedAt(tokens, at) ? 'blocked' : hit.cls);
   }
   return [...classes];
 }

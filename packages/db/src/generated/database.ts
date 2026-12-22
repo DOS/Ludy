@@ -8154,6 +8154,9 @@ export interface NotesNoteTable {
   verified_by: string | null;
   verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   linked_note_ids: Generated<string[]>;
+  verified_revision: number | null;
+  verified_content_sha256: string | null;
+  verified_signoff_note: string | null;
 }
 
 /** ludy_notes.note_template */

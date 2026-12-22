@@ -26,7 +26,15 @@ export interface SettingsContext {
 // menu is rendered by the shell in the left sidebar (#4499). "Cài đặt lịch hẹn" and "Tạo loại lịch hẹn" on Lịch hẹn, the quote and sales-process links and the like point at a card of a
 // Settings page by its #fragment (#3643). The cards come in as the reads answer (the org, the member, then the cards grow with their own lists), so the jump waits for the card, keeps it at
 // the top while the page settles, and lets go at the first touch, wheel or key of the person, or after five seconds.
-export function SettingsFrame({ title, children }: { title?: string; children: (context: SettingsContext) => ReactNode }) {
+export function SettingsFrame({
+  title,
+  actions,
+  children,
+}: {
+  title?: string;
+  actions?: (context: SettingsContext) => ReactNode;
+  children: (context: SettingsContext) => ReactNode;
+}) {
   // Re-renders when the org's apps change, so the cards of an app that was switched off or on come and go (the shell does not remount this screen: its switches keep their focus).
   useModulesVersion();
   const t = useTranslations('settings');
@@ -61,11 +69,12 @@ export function SettingsFrame({ title, children }: { title?: string; children: (
   if (org.error) return <LoadError error={org.error} refetch={() => org.refetch()} isFetching={org.isFetching} />;
   if (!org.data) return null;
   const canManage = org.data.role === 'owner' || org.data.role === 'admin';
+  const ctx: SettingsContext = { org: org.data, me: me.data, canManage, isOwner: org.data.role === 'owner', modules: installedModules() };
   return (
     <PageCanvas>
-      <PageHeader title={pageTitle} subtitle={org.data.name} />
+      <PageHeader title={pageTitle} subtitle={org.data.name} {...(actions ? { actions: actions(ctx) } : {})} />
       {/* Sibling cards keyed by the org carry a key of their own: with one key shared, React loses a card when a slot before it renders nothing, and the old one stays in the page next to its new copy. */}
-      <div className="grid w-full min-w-0 max-w-4xl grid-cols-1 gap-6 *:min-w-0">{children({ org: org.data, me: me.data, canManage, isOwner: org.data.role === 'owner', modules: installedModules() })}</div>
+      <div className="grid w-full min-w-0 max-w-4xl grid-cols-1 gap-6 *:min-w-0">{children(ctx)}</div>
     </PageCanvas>
   );
 }

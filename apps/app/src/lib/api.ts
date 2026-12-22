@@ -90,7 +90,8 @@ export const queryClient = new QueryClient({
   mutationCache: new MutationCache({ onError }),
   defaultOptions: {
     queries: {
-      staleTime: 10_000,
+      staleTime: 30_000,
+      gcTime: 5 * 60_000,
       refetchOnWindowFocus: true,
       retry: (count, error) => !isUnauthenticated(error) && !isMfaRequired(error) && !isOrgAccessRevoked(error) && count < 1,
     },
