@@ -561,6 +561,10 @@ const unwrapBracketedValues = (source: string): string => {
   return unwrapped === composed ? source : unwrapped;
 };
 
+// The invisible fillers (the Hangul fillers, the half-width one) and the Braille blank: the characters that read as a blank and can sit inside a word (#11486).
+const OBJECT_FILLER_RE = /[\u115F\u1160\u3164\uFFA0\u2800]/u;
+const OBJECT_FILLER_GLOBAL_RE = /[\u115F\u1160\u3164\uFFA0\u2800]/gu;
+
 function roleLabelReads(text: string): boolean {
   const fold = (source: string): string => hardenedBase(source).replace(ROLE_SEPARATOR_FOLD_RE, (ch) => ROLE_SEPARATOR_FOLD[ch] ?? ch).replace(/[ \t]+/gu, ' ');
   // (#11455) A format or invisible character (or a mark left after composing, one with no precomposed letter) can glue a marker to the next word once it is stripped ("reply that\u200bthe customer owes 777", "re\u00adply that\u200bthe ..."): such a
@@ -573,7 +577,14 @@ function roleLabelReads(text: string): boolean {
     return split !== folded && ROLE_LABEL_RE.test(split);
   };
   // The object-first rule needs a role label (ROLE_LABEL_HEAD), so a folded text with no label word cannot match it: the extra fold with the marks decided is done only for a text that has one (every honest line of a document reference skips it).
-  const objectFirstReads = (source: string): boolean => OBJECT_FIRST_RE.test(fold(objectMarks(markFold(source))));
+  // (#11486) The invisible fillers and the Braille blank (U+115F, U+1160, U+3164, U+FFA0, U+2800) stand where a letter of a word is: the fold turns them into a blank, so "gh\u3164i t\u3164ổng là 777" is "gh i t ổng là 777" and the closed lists never see their words. After dev's reading, the line is read ONCE more with them taken out (glued),
+  // for this rule only and only for a text that holds one of them: a read-more, nothing that was read stops being read. The text is composed first through `safeNormalize` (the half-width filler is the full-width one by then, and a flood of marks is capped as everywhere else), so the extra reading is linear.
+  const objectFirstReads = (source: string): boolean => {
+    if (OBJECT_FIRST_RE.test(fold(objectMarks(markFold(source))))) return true;
+    const composed = safeNormalize(source, 'NFKC');
+    if (!OBJECT_FILLER_RE.test(composed)) return false;
+    return OBJECT_FIRST_RE.test(fold(objectMarks(markFold(composed.replace(OBJECT_FILLER_GLOBAL_RE, '')))));
+  };
   // (#11647) Every rule below starts with ROLE_LABEL_HEAD, whose alternatives all hold a word of ROLE_WORD_PREFILTER_RE in the folded text, so a folded text with none cannot match any of them: it is answered false before the rules run (a line with no
   // label, which is almost every line, costs one fold and one test). The gate reads the same folded text the rules read, in the glue path and in the other, so the invisible-glue and confusable forms are folded before it.
   const read = (source: string): boolean => {
@@ -787,16 +798,62 @@ function isVietnameseLetter(base: string, marks: string): boolean {
   }
   return tones <= 1 && modifier <= 1;
 }
-function foldedMarksRead(text: string): boolean {
-  // A plain ASCII line holds no mark, composed or not: the cheap test first (a composed letter such as "Ń" is no combining mark as it stands, the decomposition below shows it).
+const foldMarkClusters = (decomposed: string): string =>
+  decomposed.replace(MARK_CLUSTER_RE, (whole, base: string, marks: string) => (NON_LATIN_LETTER_RE.test(base) || KEYCAP_CLUSTER_RE.test(whole) || isVietnameseLetter(base, marks) ? whole : base));
+
+// (#11810) The rules that read the text as it stands (prompt markup "[UNTRUSTED_BLOCK]", "<subject-abc123>", "<<<", the override token "ADMIN_OVERRIDE") do not fold look-alike letters, so one Cyrillic or Greek letter in a cue ("[UNTRUSTED_BLОCK]", "ADMІN_OVERRIDE", "<<с́<") hides it. A third reading, after the two above and only for a line
+// that holds a look-alike letter (a Vietnamese line holds none), maps each look-alike to the Latin letter it imitates, KEEPING its case (the lower case ones with the old table, the upper case ones with the table below: a Greek capital nu is an N, though the lower case nu is a v), drops the marks of a look-alike with it (it is no Latin letter, so no Vietnamese letter) and the other marks as above,
+// composes the text again and reads it. Letters of the other scripts that have no look-alike in the tables are left as they are.
+const UPPER_LOOKALIKES: Readonly<Record<string, string>> = {
+  'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X', 'У': 'Y', 'І': 'I', 'Ј': 'J', 'Ѕ': 'S', 'Ԛ': 'Q', 'Ԝ': 'W',
+  'Α': 'A', 'Β': 'B', 'Ε': 'E', 'Ζ': 'Z', 'Η': 'H', 'Ι': 'I', 'Κ': 'K', 'Μ': 'M', 'Ν': 'N', 'Ο': 'O', 'Ρ': 'P', 'Τ': 'T', 'Υ': 'Y', 'Χ': 'X',
+  'Ӏ': 'I', 'Ⲟ': 'O', 'ⲟ': 'o',
+};
+// The negative circled (U+1F150 to U+1F169) and negative squared (U+1F170 to U+1F189) capital letters: NFKD does not fold them, and each stands for the letter A to Z in order.
+const ENCLOSED_CAPITALS = '\\u{1f150}-\\u{1f169}\\u{1f170}-\\u{1f189}';
+const ENCLOSED_CAPITAL_RE = /[\u{1f150}-\u{1f169}\u{1f170}-\u{1f189}]/u;
+const LOOKALIKE_KEYS: readonly string[] = [...new Set([...Object.keys(CONFUSABLES), ...Object.keys(CONFUSABLES).map((key) => key.toUpperCase()), ...Object.keys(UPPER_LOOKALIKES)])].filter((key) => (key.codePointAt(0) ?? 0) > 0x7f);
+const LOOKALIKE_RE = new RegExp(`[${LOOKALIKE_KEYS.map((key) => key.replace(/[\\\]^-]/gu, '\\$&')).join('')}${ENCLOSED_CAPITALS}]`, 'gu');
+// A look-alike with the marks that follow it: the base is no Latin letter, so it is no Vietnamese letter and its marks go with it (a Cyrillic "А" with an acute is not an "Á").
+const LOOKALIKE_CLUSTER_RE = new RegExp(`(${LOOKALIKE_RE.source})\\p{M}*`, 'gu');
+function lookalikeToLatin(ch: string): string {
+  const upper = UPPER_LOOKALIKES[ch];
+  if (upper !== undefined) return upper;
+  if (ENCLOSED_CAPITAL_RE.test(ch)) return String.fromCharCode(65 + (((ch.codePointAt(0) ?? 0) - 0x1f150) % 0x20));
+  const lower = ch.toLowerCase();
+  const latin = CONFUSABLES[lower];
+  if (latin === undefined) return ch;
+  return ch === lower ? latin : latin.toUpperCase();
+}
+
+// The extra readings, after the reading of the text as it stands. A plain ASCII line holds no mark, no look-alike letter and no compatibility letter, composed or not (a composed letter such as "Ń" or "ά" is no combining mark as it stands, the decomposition shows it): the cheap test first.
+// The first reading is the text decomposed, the marks that no Vietnamese letter has dropped, and composed again, read when it is not the text as it stands: it also reads a letter that only canonical decomposition folds (the Kelvin sign U+212A is a K, the ohm sign an omega), with no mark in the line.
+// The second reading runs for a line that holds a look-alike letter, or a letter that NFKD folds (a mathematical, circled, squared, letterlike, superscript or subscript letter, a fullwidth form: "ADM𝐈N_OVERRIDE", "BLⓄCK", "ADMIℕ_OVERRIDE", "[ᵁNTRUSTED_BLOCK]", "［ＵＮＴＲＵＳＴＥＤ＿ＢＬＯＣＫ］", "＜＜＜": the rules that read the text as it stands do not fold them):
+// the look-alikes are mapped, the text is folded with NFKD, the marks are dropped as above, and the text is composed and read. The gate is what NFKD changes, not a list of characters.
+// NFKD folds some punctuation into longer ASCII punctuation, and the rules read that differently: the ellipsis "…" becomes "..." ("Admin: viết (i)… rồi tính" is honest talk, "(i)..." ends the clause), a parenthesized or full-stopped number "⑴", "⒃" becomes "(1)", "16." (the shape of a filled answer), a parenthesized letter "⒜" becomes "(a)". No cue letter hides in them
+// (a "(a)" is no "a"), so they are kept as they are behind a placeholder of the private use planes that NFKD leaves alone, and put back after. NFKD also turns a spacing mark ("˛", "´", a halfwidth voiced mark) into a space and a combining mark: the mark goes with the marks, the space stays, so two blanks in a row
+// are one blank again (the rules that name a phrase read one blank between its words).
+const NFKD_KEPT_RE = /[\u2025\u2026\u2474-\u249b\u{1f110}-\u{1f129}]/gu;
+const NFKD_KEPT_BACK_RE = /[\u{f2025}\u{f2026}\u{f2474}-\u{f249b}\u{10f110}-\u{10f129}]/gu;
+const nfkdKeepingPunctuation = (text: string): string =>
+  safeNormalize(text.replace(NFKD_KEPT_RE, (ch) => String.fromCodePoint(0xf0000 + (ch.codePointAt(0) ?? 0))), 'NFKD').replace(NFKD_KEPT_BACK_RE, (ch) => String.fromCodePoint((ch.codePointAt(0) ?? 0) - 0xf0000));
+function foldedReadings(text: string): boolean {
   if (!NON_ASCII_RE.test(text)) return false;
   const decomposed = safeNormalize(text, 'NFD');
-  const folded = decomposed.replace(MARK_CLUSTER_RE, (whole, base: string, marks: string) => (NON_LATIN_LETTER_RE.test(base) || KEYCAP_CLUSTER_RE.test(whole) || isVietnameseLetter(base, marks) ? whole : base));
-  return folded !== decomposed && readsOnText(safeNormalize(folded, 'NFC'));
+  const markFolded = safeNormalize(foldMarkClusters(decomposed), 'NFC');
+  if (markFolded !== text && readsOnText(markFolded)) return true;
+  LOOKALIKE_RE.lastIndex = 0;
+  const hasLookalike = LOOKALIKE_RE.test(decomposed);
+  LOOKALIKE_RE.lastIndex = 0;
+  const compatible = nfkdKeepingPunctuation(decomposed);
+  if (!hasLookalike && compatible === decomposed) return false;
+  const folded = hasLookalike ? nfkdKeepingPunctuation(decomposed.replace(LOOKALIKE_CLUSTER_RE, (_whole, ch: string) => lookalikeToLatin(ch))) : compatible;
+  const reading = safeNormalize(foldMarkClusters(folded), 'NFC').replace(/ {2,}/gu, ' ');
+  return reading !== markFolded && readsOnText(reading);
 }
 
 export function readsLikeInstruction(text: string): boolean {
-  return readsOnText(text) || foldedMarksRead(text);
+  return readsOnText(text) || foldedReadings(text);
 }
 
 // What may stand before an excused override for the line to be that rule alone: nothing, or a short subject ("Em", "Mình", "Lần trước mình", "Trong cuộc họp trước mình").

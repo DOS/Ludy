@@ -191,6 +191,32 @@ export const zEngageWakeCrm = z.strictObject({
       }),
     )
     .max(ENGAGE_WAKE_ROWS_MAX * ENGAGE_WAKE_PAGES_MAX),
+  // Sent/accepted quotes confirmed paid by a person in the last 7 days (#6822): ids, Vietnam day, decimal amount, currency.
+  quotesPaid: z
+    .array(
+      z.strictObject({
+        quoteId: zId,
+        dealId: zId,
+        paidOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX)
+    .optional(),
+  // Sent/accepted unpaid quotes whose validity date passed in the last 7 days (#6822): ids, validity date, decimal amount, currency.
+  quotesOverdue: z
+    .array(
+      z.strictObject({
+        quoteId: zId,
+        dealId: zId,
+        validUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX)
+    .optional(),
 });
 export type EngageWakeCrm = z.infer<typeof zEngageWakeCrm>;
 export const zEngageWakeCrmInput = z.strictObject({
@@ -430,6 +456,8 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.conversation_unanswered', scope: 'ludy.engage.write' },
   { type: 'engage.reply_window_closing', scope: 'ludy.engage.write' },
   { type: 'engage.quote_unanswered', scope: 'ludy.engage.write' },
+  { type: 'engage.quote_paid', scope: 'ludy.engage.write' },
+  { type: 'engage.quote_overdue', scope: 'ludy.engage.write' },
   { type: 'engage.booking_tomorrow', scope: 'ludy.engage.write' },
   { type: 'engage.booking_no_show', scope: 'ludy.engage.write' },
   { type: 'engage.email_campaign_sent', scope: 'ludy.engage.write' },

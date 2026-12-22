@@ -238,5 +238,19 @@ export async function runBankFeedSync(deps: BankFeedSyncDeps, job: BankFeedSyncJ
       if (!pulled.more) break;
     }
   }
+  if (stored > 0 && deps.runtime.installed('crm')) {
+    // Deterministic CRM quote VietQR match staging (#6822): stages `proposed` ONLY (never `paid`),
+    // works with AI off, and never fails the bank-feed sync if CRM is disabled or busy.
+    try {
+      await deps.runtime.execute('crm.quote.sync_payment_matches', {}, options);
+    } catch (error) {
+      if (moduleOffOf(error) === null) {
+        console.warn(
+          `[bank-feed-sync] crm.quote.sync_payment_matches skipped for ${job.orgId.slice(0, 8)}:`,
+          error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+        );
+      }
+    }
+  }
   return { accounts: accounts.length, pages, stored };
 }
