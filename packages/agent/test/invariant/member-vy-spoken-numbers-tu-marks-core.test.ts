@@ -21,6 +21,21 @@ describe('a cited "tư" before a compound is no number, whatever mark stands bet
     expect(tried).toBeGreaterThan(5_000);
   });
 
+  it('drops a sentence that carries "tư" before another noun for a cited compound, marked or not ("Có hai mươi tư khách." for "hai mươi tư vấn viên")', () => {
+    let tried = 0;
+    for (const tens of TENS) for (const compound of COMPOUNDS) for (const mark of ['', ...MARKS]) for (const form of ['NFC', 'NFD'] as const) {
+      const cited = `Có ${tens} tư${mark} ${compound}`.normalize(form);
+      for (const noun of ['khách', 'bạn', 'học viên', 'chuyến xe']) {
+        // the sentence's own "tư" is no number either (no unit follows it): the keys of both would match if they carried only the digit word
+        if (compound.startsWith(noun)) continue;
+        const sentence = `Có ${tens} tư ${noun}.`.normalize(form);
+        tried += 1;
+        expect(numberWordsGrounded(sentence, cited), JSON.stringify([sentence, cited])).toBe(false);
+      }
+    }
+    expect(tried).toBeGreaterThan(5_000);
+  });
+
   it('drops the lines of the issue', () => {
     for (const [sentence, cited] of [
       ['Có hai mươi bốn người.', 'Có hai mươi tư\ufe0f vấn viên.'],

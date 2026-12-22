@@ -25,6 +25,15 @@ describe('a stray mark after a cited "tư" that ends a number keeps it (#11517)'
   });
 });
 
+describe('a sentence that repeats the same compound is still grounded by it (#11517)', () => {
+  it('keeps "Có hai mươi tư khách." for a cited "Có hai mươi tư khách", and "hai mươi tư vấn viên" for the same words, marked or not', () => {
+    for (const mark of ['', ...MARKS]) for (const form of ['NFC', 'NFD'] as const) {
+      expect(numberWordsGrounded('Có hai mươi tư khách.'.normalize(form), `Có hai mươi tư${mark} khách`.normalize(form)), JSON.stringify(mark)).toBe(true);
+      expect(numberWordsGrounded('Có hai mươi tư vấn viên.'.normalize(form), `Có hai mươi tư${mark} vấn viên`.normalize(form)), JSON.stringify(mark)).toBe(true);
+    }
+  });
+});
+
 describe('the cited end test is linear (#11517)', () => {
   it.each([
     ['a row of "tư" and variation selectors', 'hai mươi tư\ufe0f '.repeat(25_000)],
