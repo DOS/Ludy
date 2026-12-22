@@ -258,9 +258,7 @@ const DATE_CUE_BEFORE_DM = new Set(['ngay', 'hom', 'vao', 'truoc', 'den', 'toi',
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 function stripInvisibleAndSelectors(text: string): string {
-  return text
-    .replace(MARK_RUN_CUT_RE, '$1')
-    .normalize('NFC')
+  return safeNormalize(text, 'NFC')
     .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
     .replace(/[\uFE00-\uFE0F]/gu, '')
     .replace(/[\u{E0100}-\u{E01EF}]/gu, '');

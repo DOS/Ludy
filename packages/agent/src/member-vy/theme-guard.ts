@@ -6,7 +6,7 @@
 // Nothing here reads a database, calls a model or keeps state; every function is pure and linear in the length of its text (a bounded look-ahead after each number, a single pass over the words).
 import { hasInvisibleFormat } from '../injection-guards.ts';
 import { NAME_GLUE } from '../name-glue.ts';
-import { MARK_RUN_CUT_RE, safeNormalize } from '../mark-run-cap.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Exact counts
@@ -207,9 +207,7 @@ const isCapitalised = (word: string): boolean => {
   return first !== lowerVi(first) && first === first.toLocaleUpperCase('vi');
 };
 const wordsOf = (value: string): string[] =>
-  value
-    .replace(MARK_RUN_CUT_RE, '$1')
-    .normalize('NFKC')
+  safeNormalize(value, 'NFKC')
     .split(/[^\p{L}\p{N}]+/u)
     .flatMap((word) => word.split(NAME_GLUE))
     .filter((word) => word !== '');

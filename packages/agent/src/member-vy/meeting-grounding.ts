@@ -9,7 +9,7 @@ import { INVISIBLE_FILLER_RE, hasObfuscatedContactOrLink, numberWordsIn, readsLi
 import { quotesGrounded, withoutQuotedPhrases } from './quoted-phrases.ts';
 import { inventsLink } from './link-guard.ts';
 import { contactsIn } from './meeting-translation.ts';
-import { hasMarkFlood, safeNormalize, withoutFloodLines } from '../mark-run-cap.ts';
+import { isFloodSentence, safeNormalize, withoutFloodLines } from '../mark-run-cap.ts';
 
 // Unambiguous grouped currency numbers (e.g., 15.000.000 đ, 15.000.000.000 đ, 150.000.000 ₫) are excluded from phone checks,
 // while dot-grouped phone numbers (090.123.456.789, 84.901.234.567) and spaced phone-prefixed numbers (+84 901.234.567 đ, 090 123.456.789 đ, (84) 901.234.567 đ) remain flagged.
@@ -31,7 +31,7 @@ function maskGroupedAmounts(text: string): string {
  */
 export function hasShownContact(text: string, rawCitedText = ''): boolean {
   // A sentence with a flood of marks (#11717) is refused (read as showing a contact); a cited line with one holds nothing.
-  if (hasMarkFlood(text)) return true;
+  if (isFloodSentence(text)) return true;
   const citedText = withoutFloodLines(rawCitedText);
   const lower = text.toLowerCase();
   if (lower.includes('http://') || lower.includes('https://') || lower.includes('www.')) return true;
@@ -549,7 +549,7 @@ const LINE_BREAK_RE = /[\r\n\u2028\u2029]+/u;
 /** Whether every number a sentence says in words ("hai ngày", "ba mươi triệu", "sáu phần trăm", "twenty") is written the same way in the cited text. Digits are compared elsewhere. */
 export function numberWordsGrounded(text: string, rawCitedText: string): boolean {
   // A sentence with a flood of marks (#11717) is not grounded; a cited line with one holds nothing (capping it could bring a number and its unit closer than the text as written).
-  if (hasMarkFlood(text)) return false;
+  if (isFloodSentence(text)) return false;
   const citedText = withoutFloodLines(rawCitedText);
   // What a sentence puts in quotation marks is checked to be, word for word, in the cited text (`quotesGrounded`), a cut of a number included ("Một trăm chín" out of "một trăm chín mươi"): it is not read again here.
   const said = [...numberWordsIn(oneSpellingText(text)), ...spokenNumbersIn(withoutQuotedPhrases(text))];
@@ -566,7 +566,7 @@ export { dayWordsGrounded, dayWordsIn } from '../day-words.ts';
 
 /** The three claims a digit comparison misses, against the one text a sentence cites: a quotation, a number in words and a weekday or relative date. */
 export function claimsGrounded(text: string, rawCitedText: string): boolean {
-  if (hasMarkFlood(text)) return false;
+  if (isFloodSentence(text)) return false;
   const citedText = withoutFloodLines(rawCitedText);
   return quotesGrounded(text, [citedText]) && numberWordsGrounded(text, citedText) && dayWordsGrounded(text, citedText);
 }

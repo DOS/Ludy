@@ -2,7 +2,7 @@
 // The weekdays and relative dates a text says ("thứ năm", "tuần sau", "tomorrow"), and whether a sentence says no day word that its cited text lacks. Pure string code with no member-Vy name: the member-Vy grounding checks
 // (member-vy/meeting-grounding.ts) and the portal update draft check (meeting-portal-draft-checks.ts) both read day words the same way.
 import { stripStealthControls } from './injection-guards.ts';
-import { hasMarkFlood, safeNormalize, withoutFloodLines } from './mark-run-cap.ts';
+import { isFloodSentence, safeNormalize, withoutFloodLines } from './mark-run-cap.ts';
 
 // A weekday or a relative date as a person says it. The Vietnamese ones are read with their accents where the bare letters mean two things ("thứ tư" is Wednesday, "thứ tự" is an order),
 // and a day word is compared by its letters without accents, so "thứ Sáu" and "thu sau" are one day.
@@ -44,7 +44,7 @@ export function dayWordsIn(text: string): string[] {
 /** Whether every weekday and relative date a sentence says ("thứ năm", "tuần sau", "tomorrow") is also in the cited text. */
 export function dayWordsGrounded(text: string, rawCitedText: string): boolean {
   // A sentence with a flood of marks (#11717) is not grounded; a cited line with one holds nothing.
-  if (hasMarkFlood(text)) return false;
+  if (isFloodSentence(text)) return false;
   const citedText = withoutFloodLines(rawCitedText);
   const said = dayWordsIn(text);
   if (said.length === 0) return true;

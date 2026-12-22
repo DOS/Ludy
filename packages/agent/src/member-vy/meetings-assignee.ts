@@ -10,7 +10,7 @@
 import { privateText, revealPrivateText } from '../private-text.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
-import { MARK_RUN_CUT_RE } from '../mark-run-cap.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const ASSIGNEE_LIMITS = {
   // The most of a said name: a name with a title and a short description ("chị Lan bên kế toán") is a few words. A longer text is not a name (it may be a sentence meant for the model), so it is refused before any call.
@@ -36,9 +36,7 @@ export class AssigneeError extends Error {
 
 // Case and marks folded, đ as d, punctuation as a space: the words of a name as they are compared.
 function words(text: string): string[] {
-  return text
-    .replace(MARK_RUN_CUT_RE, '$1')
-    .normalize('NFD')
+  return safeNormalize(text, 'NFD')
     .replace(/\p{M}+/gu, '')
     .toLowerCase()
     .replace(/đ/g, 'd')

@@ -2,7 +2,7 @@
 // The quoted-phrase check of the member-Vy features that cite lines (#9406): the phrases a sentence puts between quotation marks and whether the cited text holds each of them word for word (case, width and spacing aside).
 // A leaf module: it imports nothing from the member-Vy features, as `cited-lines.ts` and `day-words.ts` do, so that `meeting-summary.ts` (the enhanced notes) can use it without the import cycle through `meeting-grounding.ts`
 // and `meeting-ask.ts`. The code moved here from `meeting-ask.ts` and `meeting-grounding.ts` (`withoutQuotedPhrases` included) unchanged, except that `quotesGrounded` now squashes its texts and hands them to `quotesGroundedIn` (so a caller that checks many lines squashes its texts once); both modules keep exporting the old names.
-import { hasMarkFlood, safeNormalize, withoutFloodLines } from '../mark-run-cap.ts';
+import { isFloodSentence, safeNormalize, withoutFloodLines } from '../mark-run-cap.ts';
 
 // Case, width and spacing never decide whether a quoted phrase is in a line: NFKC, lower case, one space between words. Linear (a split on whitespace, no backtracking pattern).
 export const squashSpaces = (text: string): string => safeNormalize(text, 'NFKC').toLowerCase().split(/\s+/u).filter((w) => w !== '').join(' ');
@@ -66,7 +66,7 @@ export function withoutQuotedPhrases(text: string): string {
 
 /** Whether every phrase a sentence puts in quotation marks is, word for word (case, width and spacing aside), in one of the already squashed texts (`squashSpaces` of each): the caller squashes its texts once. */
 export function quotesGroundedIn(text: string, squashed: readonly string[]): boolean {
-  if (hasMarkFlood(text)) return false;
+  if (isFloodSentence(text)) return false;
   for (const phrase of quotedPhrases(text)) {
     const needle = squashSpaces(phrase);
     if (needle === '' || !squashed.some((line) => line.includes(needle))) return false;
@@ -77,6 +77,6 @@ export function quotesGroundedIn(text: string, squashed: readonly string[]): boo
 /** Whether every phrase a sentence puts in quotation marks is, word for word (case, width and spacing aside), in one of the cited texts. */
 export function quotesGrounded(text: string, cited: readonly string[]): boolean {
   // A sentence with a flood of marks (#11717) is not grounded; a cited line with one holds nothing.
-  if (hasMarkFlood(text)) return false;
+  if (isFloodSentence(text)) return false;
   return quotesGroundedIn(text, cited.map((part) => squashSpaces(withoutFloodLines(part))));
 }

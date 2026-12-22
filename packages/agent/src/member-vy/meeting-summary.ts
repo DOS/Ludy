@@ -29,7 +29,7 @@ import { swappedAmountGuard } from './translation-amounts.ts';
 import { negationGuard } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
-import { MARK_RUN_CUT_RE, safeNormalize, withoutFloodLines } from '../mark-run-cap.ts';
+import { safeNormalize, withoutFloodLines } from '../mark-run-cap.ts';
 
 export const SUMMARY_LIMITS = {
   summaryChars: 8000,
@@ -193,9 +193,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 
 // "Nguyễn Văn Nam" and "nguyen van nam" are one name: no marks, lower case, single spaces (the same fold the module matches an attendee with).
 export function plainName(text: string): string {
-  return text
-    .replace(MARK_RUN_CUT_RE, '$1')
-    .normalize('NFD')
+  return safeNormalize(text, 'NFD')
     .replace(/\p{M}+/gu, '')
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'd')

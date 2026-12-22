@@ -8,13 +8,23 @@ export const MARK_RUN_CAP = 8;
 type NormalizationForm = 'NFC' | 'NFD' | 'NFKC' | 'NFKD';
 
 // More than the cap in a row. `\p{M}{9,}` and its capped twin scan each run once.
-const MARK_FLOOD_RE = /\p{M}{9,}/u;
+// The two half-width voiced sound marks (U+FF9E, U+FF9F) are letters (category Lm) but NFKC turns them into the combining marks U+3099 and U+309A, so a run of them reorders like a run of marks: they count as marks here (a full-range scan found
+// no other character that does).
+const MARK_FLOOD_RE = /[\p{M}\uFF9E\uFF9F]{9,}/u;
 /** The cut of a flood as a global regular expression, for a `.replace(MARK_RUN_CUT_RE, '$1')` step inside a method chain that goes on to `.normalize(...)`. */
-export const MARK_RUN_CUT_RE = /(\p{M}{8})\p{M}+/gu;
+export const MARK_RUN_CUT_RE = /([\p{M}\uFF9E\uFF9F]{8})[\p{M}\uFF9E\uFF9F]+/gu;
 
 /** Whether the text holds a run of combining marks longer than `MARK_RUN_CAP` (never the case in a real letter or word). */
 export function hasMarkFlood(text: string): boolean {
   return MARK_FLOOD_RE.test(text);
+}
+
+/**
+ * Whether a sentence (a text the checks read as a claim) is refused: it holds a flood, or the placeholder that stands for a flooded cited line (a quote could otherwise span the placeholder; the letter is never in an honest
+ * Vietnamese sentence).
+ */
+export function isFloodSentence(text: string): boolean {
+  return MARK_FLOOD_RE.test(text) || text.includes(FLOOD_LINE_PLACEHOLDER);
 }
 
 /** The text with every run of combining marks cut to its first `MARK_RUN_CAP` marks. The same string (not a copy) when no run is longer. */
@@ -24,7 +34,7 @@ export function capMarkRuns(text: string): string {
 
 // A flooded cited line is replaced by this line, and not cut out: a line before it that ends in a weight word is read by what the next line starts with ("hai ký" + a lower case line is no weight), so a cut could make that weight
 // stand. A lower case letter no sentence quotes, says or counts.
-const FLOOD_LINE_PLACEHOLDER = '\u0250';
+export const FLOOD_LINE_PLACEHOLDER = '\u0250';
 
 /**
  * A cited text with every line that holds a flood replaced by a placeholder line (the same string when none does). A flooded line grounds nothing: capping it could bring a number and its unit, or a quote, closer together than the

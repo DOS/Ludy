@@ -12,7 +12,7 @@ import { inventsLink } from './link-guard.ts';
 import { checkCatchUp, CatchUpError } from './meeting-catch-up.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
-import { MARK_RUN_CUT_RE, safeNormalize } from '../mark-run-cap.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 const CHAT_RECAP_LINES_MAX = 6;
 const CHAT_RECAP_SHORT_LINES_MAX = 3;
@@ -38,9 +38,7 @@ export class ChatRecapError extends Error {
 }
 
 const fold = (text: string): string =>
-  text
-    .replace(MARK_RUN_CUT_RE, '$1')
-    .normalize('NFD')
+  safeNormalize(text, 'NFD')
     .replace(/\p{M}/gu, '')
     .replace(/đ/gu, 'd')
     .replace(/Đ/gu, 'D')
