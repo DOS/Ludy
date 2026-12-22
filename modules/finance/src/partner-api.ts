@@ -179,7 +179,7 @@ function committedBeforeInFlight(alias: string) {
 }
 
 const zDeltaCursor = z.strictObject({
-  x: z.string().regex(/^\d{1,20}$/),
+  x: z.string().regex(/^\d{1,10}$/),
   id: z.uuid(),
 });
 
@@ -192,6 +192,10 @@ function decodeDeltaCursor(raw: string): { xid: string; id: string } {
     const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as unknown;
     const result = zDeltaCursor.safeParse(parsed);
     if (!result.success) {
+      throw new DomainError('INVALID_CURSOR', 400, 'Invalid pagination cursor');
+    }
+    const n = Number(result.data.x);
+    if (!Number.isSafeInteger(n) || n < 0 || n > 4_294_967_295) {
       throw new DomainError('INVALID_CURSOR', 400, 'Invalid pagination cursor');
     }
     return { xid: result.data.x, id: result.data.id };
@@ -1369,7 +1373,7 @@ export const partnerJournalProposalCreate = defineCommand({
     };
 
     const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, JOURNAL_VOUCHER_COMMAND);
-    const authorRef = { type: 'system' as const, component: `partner:${grant.grantId}` };
+    const authorRef = { type: 'user' as const, id: ctx.actor.type === 'user' ? ctx.actor.userId : grant.grantId };
 
     const inserted = await ctx.trx
       .insertInto('ludy_kernel.proposal')
@@ -1514,7 +1518,7 @@ export const partnerReconciliationProposalCreate = defineCommand({
     }
     const bankLineDate = String(bankLine.value_date).slice(0, 10);
     const voucherDate = String(voucher.voucher_date).slice(0, 10);
-    if (daysBetweenIsoDates(bankLineDate, voucherDate) > BANK_VOUCHER_LINK_WINDOW_DAYS) {
+    if (Math.abs(daysBetweenIsoDates(bankLineDate, voucherDate)) > BANK_VOUCHER_LINK_WINDOW_DAYS) {
       throw new DomainError(
         'VOUCHER_DATE_OUT_OF_WINDOW',
         422,
@@ -1553,7 +1557,7 @@ export const partnerReconciliationProposalCreate = defineCommand({
     };
 
     const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, 'finance.partner_reconciliation.apply');
-    const authorRef = { type: 'system' as const, component: `partner:${grant.grantId}` };
+    const authorRef = { type: 'user' as const, id: ctx.actor.type === 'user' ? ctx.actor.userId : grant.grantId };
 
     const inserted = await ctx.trx
       .insertInto('ludy_kernel.proposal')
