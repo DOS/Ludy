@@ -174,7 +174,7 @@ const clampNonNegInt = (value: unknown): number =>
 const vnDay = (iso: string): string => {
   if (typeof iso !== 'string') return '';
   const m = ISO_INSTANT_RE.exec(iso);
-  if (m === null) return '';
+  if (m === null || m[1] === undefined || m[2] === undefined || m[3] === undefined) return '';
   const year = Number(m[1]);
   const month = Number(m[2]);
   const day = Number(m[3]);
@@ -214,11 +214,13 @@ const vnDay = (iso: string): string => {
 export type ProjectStatusHold = FactHold;
 
 const safeMeetingsOf = (facts: ProjectStatusFacts | null | undefined): ProjectStatusMeeting[] => {
-  if (typeof facts !== 'object' || facts === null || !Array.isArray(facts.meetings)) return [];
-  const limit = Math.min(facts.meetings.length, PROJECT_STATUS_MEETINGS_MAX);
+  if (typeof facts !== 'object' || facts === null) return [];
+  const rawMeetings = facts.meetings;
+  if (!Array.isArray(rawMeetings)) return [];
+  const limit = Math.min(rawMeetings.length, PROJECT_STATUS_MEETINGS_MAX);
   const out: ProjectStatusMeeting[] = [];
   for (let i = 0; i < limit; i += 1) {
-    const meeting = facts.meetings[i];
+    const meeting = rawMeetings[i];
     if (typeof meeting !== 'object' || meeting === null) continue;
     out.push(meeting);
   }
@@ -227,25 +229,33 @@ const safeMeetingsOf = (facts: ProjectStatusFacts | null | undefined): ProjectSt
 
 // The facts of one meeting that may be given, in the order read (blank ones and ones with a contact detail, alone or across neighbours, left out).
 const eligibleFactsOf = (meeting: ProjectStatusMeeting, hold: ProjectStatusHold): Array<{ kind: ProjectStatusKind; text: string }> => {
-  if (!Array.isArray(meeting.facts) || meeting.facts.length === 0) return [];
-  const limit = Math.min(meeting.facts.length, PROJECT_STATUS_FACTS_PER_MEETING_MAX);
+  const rawFacts = meeting.facts;
+  if (!Array.isArray(rawFacts) || rawFacts.length === 0) return [];
+  const limit = Math.min(rawFacts.length, PROJECT_STATUS_FACTS_PER_MEETING_MAX);
   const entries: Array<{ kind: ProjectStatusKind; text: string } | null> = [];
   const rawTexts: string[] = [];
   for (let i = 0; i < limit; i += 1) {
-    const fact = meeting.facts[i];
-    if (typeof fact !== 'object' || fact === null || typeof fact.text !== 'string' || typeof fact.kind !== 'string' || !VALID_KINDS.has(fact.kind)) {
+    const fact = rawFacts[i];
+    if (typeof fact !== 'object' || fact === null) {
+      entries.push(null);
+      rawTexts.push(null as unknown as string);
+      continue;
+    }
+    const factText = fact.text;
+    const factKind = fact.kind;
+    if (typeof factText !== 'string' || typeof factKind !== 'string' || !VALID_KINDS.has(factKind)) {
       entries.push(null);
       rawTexts.push(null as unknown as string);
     } else {
-      entries.push({ kind: fact.kind as ProjectStatusKind, text: fact.text });
-      rawTexts.push(fact.text);
+      entries.push({ kind: factKind as ProjectStatusKind, text: factText });
+      rawTexts.push(factText);
     }
   }
   const held = factsHeldBack(rawTexts, hold);
   const out: Array<{ kind: ProjectStatusKind; text: string }> = [];
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i];
-    if (entry === null || held[i] === true) continue;
+    if (entry === undefined || entry === null || held[i] === true) continue;
     const text = projectStatusFlat(entry.text);
     if (text !== '') out.push({ kind: entry.kind, text });
   }
@@ -287,11 +297,18 @@ export function projectStatusPointOf(text: string, cites: readonly number[], lin
   if (cleanText === '') return null;
   if (!Array.isArray(cites) || !Array.isArray(lines)) return null;
 
-  const byId = new Map<string, ProjectStatusMeeting>();
+  const byId = new Map<string, ProjectStatusMeetingRef>();
   for (const meeting of safeMeetingsOf(facts)) {
-    const key = canonicalId(meeting.meetingId);
+    const rawId = meeting.meetingId;
+    if (typeof rawId !== 'string') continue;
+    const trimmedId = rawId.trim();
+    const key = trimmedId.toLowerCase();
     if (key === '' || byId.has(key)) continue;
-    byId.set(key, meeting);
+    byId.set(key, {
+      meetingId: trimmedId,
+      title: typeof meeting.title === 'string' ? meeting.title : '',
+      heldAt: typeof meeting.startedAt === 'string' ? meeting.startedAt : '',
+    });
   }
   if (byId.size === 0) return null;
 
@@ -305,14 +322,10 @@ export function projectStatusPointOf(text: string, cites: readonly number[], lin
     if (typeof line !== 'object' || line === null) continue;
     const key = canonicalId(line.meetingId);
     if (key === '' || seen.has(key)) continue;
-    const meeting = byId.get(key);
-    if (meeting === undefined) continue;
+    const ref = byId.get(key);
+    if (ref === undefined) continue;
     seen.add(key);
-    meetings.push({
-      meetingId: meeting.meetingId.trim(),
-      title: typeof meeting.title === 'string' ? meeting.title : '',
-      heldAt: typeof meeting.startedAt === 'string' ? meeting.startedAt : '',
-    });
+    meetings.push(ref);
   }
   if (meetings.length === 0) return null;
   return { text: cleanText, meetings, count: meetings.length };
@@ -351,7 +364,8 @@ export function projectStatusTimeline(facts: ProjectStatusFacts, hold: ProjectSt
  */
 export function projectStatusOpen(facts: ProjectStatusFacts, hold: ProjectStatusHold = {}): ProjectStatusRow[] {
   return safeMeetingsOf(facts).flatMap((meeting) => {
-    const rawOpen = Array.isArray(meeting.open) ? meeting.open : [];
+    const rawOpenProp = meeting.open;
+    const rawOpen = Array.isArray(rawOpenProp) ? rawOpenProp : [];
     const boundedOpen = rawOpen.slice(0, PROJECT_STATUS_OPEN_PER_MEETING_MAX);
     const overflowOpen = rawOpen.length - boundedOpen.length;
     // The same held-set as the facts: an item that holds a contact detail alone, or makes one with its neighbours, or a bare link, is not shown; it is counted in `more`.
@@ -359,7 +373,9 @@ export function projectStatusOpen(facts: ProjectStatusFacts, hold: ProjectStatus
     const shown: string[] = [];
     for (let index = 0; index < boundedOpen.length; index += 1) {
       if (held[index] === true) continue;
-      const flat = projectStatusFlat(boundedOpen[index] as string);
+      const rawItem = boundedOpen[index];
+      if (typeof rawItem !== 'string') continue;
+      const flat = projectStatusFlat(rawItem);
       if (flat !== '') shown.push(flat);
     }
     const openMore = clampNonNegInt(meeting.openMore);

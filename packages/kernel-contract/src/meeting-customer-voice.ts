@@ -141,7 +141,7 @@ const canonicalId = (value: unknown): string => (typeof value === 'string' ? val
 const vnDay = (iso: string): string => {
   if (typeof iso !== 'string') return '';
   const m = ISO_INSTANT_RE.exec(iso);
-  if (m === null) return '';
+  if (m === null || m[1] === undefined || m[2] === undefined || m[3] === undefined) return '';
   const year = Number(m[1]);
   const month = Number(m[2]);
   const day = Number(m[3]);
@@ -181,11 +181,13 @@ const vnDay = (iso: string): string => {
 export type CustomerVoiceHold = FactHold;
 
 const safeMeetingsOf = (facts: CustomerVoiceFacts | null | undefined): CustomerVoiceMeeting[] => {
-  if (typeof facts !== 'object' || facts === null || !Array.isArray(facts.meetings)) return [];
-  const limit = Math.min(facts.meetings.length, CUSTOMER_VOICE_MEETINGS_MAX);
+  if (typeof facts !== 'object' || facts === null) return [];
+  const rawMeetings = facts.meetings;
+  if (!Array.isArray(rawMeetings)) return [];
+  const limit = Math.min(rawMeetings.length, CUSTOMER_VOICE_MEETINGS_MAX);
   const out: CustomerVoiceMeeting[] = [];
   for (let i = 0; i < limit; i += 1) {
-    const meeting = facts.meetings[i];
+    const meeting = rawMeetings[i];
     if (typeof meeting !== 'object' || meeting === null) continue;
     out.push(meeting);
   }
@@ -194,13 +196,16 @@ const safeMeetingsOf = (facts: CustomerVoiceFacts | null | undefined): CustomerV
 
 // The facts of one meeting that may be given, in the order read (blank ones and ones with a contact detail, alone or across neighbours, left out).
 const eligibleFactsOf = (meeting: CustomerVoiceMeeting, hold: CustomerVoiceHold): string[] => {
-  if (!Array.isArray(meeting.facts) || meeting.facts.length === 0) return [];
-  const boundedFacts = meeting.facts.slice(0, CUSTOMER_VOICE_FACTS_PER_MEETING_MAX);
+  const rawFacts = meeting.facts;
+  if (!Array.isArray(rawFacts) || rawFacts.length === 0) return [];
+  const boundedFacts = rawFacts.slice(0, CUSTOMER_VOICE_FACTS_PER_MEETING_MAX);
   const held = factsHeldBack(boundedFacts, hold);
   const out: string[] = [];
   for (let index = 0; index < boundedFacts.length; index += 1) {
     if (held[index] === true) continue;
-    const text = customerVoiceFlat(boundedFacts[index] as string);
+    const rawFact = boundedFacts[index];
+    if (typeof rawFact !== 'string') continue;
+    const text = customerVoiceFlat(rawFact);
     if (text !== '') out.push(text);
   }
   return out;
@@ -241,11 +246,18 @@ export function customerVoiceThemeOf(text: string, cites: readonly number[], lin
   if (cleanText === '') return null;
   if (!Array.isArray(cites) || !Array.isArray(lines)) return null;
 
-  const byId = new Map<string, CustomerVoiceMeeting>();
+  const byId = new Map<string, CustomerVoiceMeetingRef>();
   for (const meeting of safeMeetingsOf(facts)) {
-    const key = canonicalId(meeting.meetingId);
+    const rawId = meeting.meetingId;
+    if (typeof rawId !== 'string') continue;
+    const trimmedId = rawId.trim();
+    const key = trimmedId.toLowerCase();
     if (key === '' || byId.has(key)) continue;
-    byId.set(key, meeting);
+    byId.set(key, {
+      meetingId: trimmedId,
+      title: typeof meeting.title === 'string' ? meeting.title : '',
+      heldAt: typeof meeting.startedAt === 'string' ? meeting.startedAt : '',
+    });
   }
   if (byId.size === 0) return null;
 
@@ -259,14 +271,10 @@ export function customerVoiceThemeOf(text: string, cites: readonly number[], lin
     if (typeof line !== 'object' || line === null) continue;
     const key = canonicalId(line.meetingId);
     if (key === '' || seen.has(key)) continue;
-    const meeting = byId.get(key);
-    if (meeting === undefined) continue;
+    const ref = byId.get(key);
+    if (ref === undefined) continue;
     seen.add(key);
-    meetings.push({
-      meetingId: meeting.meetingId.trim(),
-      title: typeof meeting.title === 'string' ? meeting.title : '',
-      heldAt: typeof meeting.startedAt === 'string' ? meeting.startedAt : '',
-    });
+    meetings.push(ref);
   }
   if (meetings.length === 0) return null;
   return { text: cleanText, meetings, count: meetings.length };
@@ -279,17 +287,20 @@ export function customerVoiceThemeOf(text: string, cites: readonly number[], lin
 export function customerVoiceTerms(facts: CustomerVoiceFacts): CustomerVoiceTermsRow[] {
   const rows: CustomerVoiceTermsRow[] = [];
   for (const meeting of safeMeetingsOf(facts)) {
-    if (!Array.isArray(meeting.hits) || meeting.hits.length === 0) continue;
-    const hitScanLimit = Math.min(meeting.hits.length, CUSTOMER_VOICE_HITS_SCAN_MAX);
+    const rawHits = meeting.hits;
+    if (!Array.isArray(rawHits) || rawHits.length === 0) continue;
+    const hitScanLimit = Math.min(rawHits.length, CUSTOMER_VOICE_HITS_SCAN_MAX);
     const validHits: Array<{ hit: CustomerVoiceHit; index: number }> = [];
     for (let index = 0; index < hitScanLimit; index += 1) {
-      const raw = meeting.hits[index];
+      const raw = rawHits[index];
       if (typeof raw !== 'object' || raw === null) continue;
-      if (typeof raw.term !== 'string' || raw.term.length > CUSTOMER_VOICE_HIT_TERM_MAX || factFlat(raw.term, CUSTOMER_VOICE_HIT_TERM_MAX) === '') continue;
-      if (typeof raw.count !== 'number' || !Number.isFinite(raw.count)) continue;
-      const count = Math.floor(raw.count);
+      const term = raw.term;
+      if (typeof term !== 'string' || term.length > CUSTOMER_VOICE_HIT_TERM_MAX || factFlat(term, CUSTOMER_VOICE_HIT_TERM_MAX) === '') continue;
+      const rawCount = raw.count;
+      if (typeof rawCount !== 'number' || !Number.isFinite(rawCount)) continue;
+      const count = Math.floor(rawCount);
       if (count <= 0) continue;
-      validHits.push({ hit: { term: raw.term, count: Math.min(count, CUSTOMER_VOICE_HIT_COUNT_MAX) }, index });
+      validHits.push({ hit: { term, count: Math.min(count, CUSTOMER_VOICE_HIT_COUNT_MAX) }, index });
     }
     if (validHits.length === 0) continue;
     validHits.sort((a, b) => b.hit.count - a.hit.count || a.index - b.index);
