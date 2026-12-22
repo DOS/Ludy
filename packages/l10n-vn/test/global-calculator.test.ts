@@ -386,4 +386,43 @@ describe('Stage 40 global budget forecast (#11624)', () => {
     expect(ratio.payrollPctOfRevenue).toBe('25.00');
     expect(ratio.exceedsTarget).toBe(false);
   });
+
+  it('refuses negative net pay in calculateGlobalPayroll and empty withholding strings in computeGlobalContractorPayout', () => {
+    expect(() =>
+      calculateGlobalPayroll(
+        { baseWage: '1000.00' },
+        { month: '2026-10', currency: 'USD', standardWorkingDays: '22', unpaidLeaveDays: '22' },
+        [
+          {
+            id: 'r-neg',
+            code: 'BENEFIT',
+            label: 'Flat Benefit',
+            kind: 'benefit_deduction',
+            calcMode: 'flat',
+            flatAmount: '500.00',
+            ratePct: null,
+            currency: 'USD',
+          },
+        ],
+      ),
+    ).toThrow(PayrollRefusedError);
+
+    expect(() =>
+      computeGlobalContractorPayout({
+        currency: 'USD',
+        grossAmount: '1000.00',
+        withholdingMode: 'flat',
+        withholdingFlatAmount: '   ',
+      }),
+    ).toThrow(/withholdingFlatAmount is required/);
+
+    expect(() =>
+      computeGlobalContractorPayout({
+        currency: 'USD',
+        grossAmount: '1000.00',
+        withholdingMode: 'pct_of_gross',
+        withholdingRatePct: '',
+      }),
+    ).toThrow(/withholdingRatePct is required/);
+  });
 });

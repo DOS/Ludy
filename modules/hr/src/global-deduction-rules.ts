@@ -26,12 +26,13 @@ import {
   payrollCurrencyMinorUnits,
   type GlobalDeductionRuleInput,
 } from '@ludy/l10n-vn';
-import { MANAGERS, resolveEntity, userOf } from './employees.ts';
+import { assertLegalEntityAllowed, MANAGERS, resolveEntity, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
 
 type Trx = QueryContext['trx'];
 
 const RULE_LIST_LIMIT = 500;
+const RULE_LOAD_LIMIT = 2000;
 
 const ruleNotFound = () =>
   new DomainError('HR_GLOBAL_DEDUCTION_RULE_NOT_FOUND', 404, 'Không tìm thấy quy tắc khấu trừ này');
@@ -150,15 +151,18 @@ async function loadEmployeeNames(
 }
 
 /**
- * Loads active Global Mode deduction rules for a legal entity (org-wide + employee-scoped),
- * ordered deterministically by `applies_to_all DESC, lower(code) ASC, id ASC`.
+ * Loads active Global Mode deduction rules for a legal entity (org-wide + optional employee-scoped
+ * subset), ordered deterministically by `applies_to_all DESC, lower(code) ASC, id ASC`.
+ * Refuses to silently truncate if the active rule set exceeds `RULE_LOAD_LIMIT`.
  */
 export async function loadActiveGlobalDeductionRules(
   trx: Trx,
   orgId: string,
   legalEntityId: string,
+  employeeIds?: readonly string[],
 ): Promise<Array<GlobalDeductionRuleInput & { appliesToAll: boolean; employeeId: string | null }>> {
-  const rows = await trx
+  const uniqueEmployeeIds = employeeIds ? [...new Set(employeeIds)] : undefined;
+  let query = trx
     .selectFrom('ludy_hr.global_deduction_rule')
     .select([
       'id',
@@ -175,12 +179,32 @@ export async function loadActiveGlobalDeductionRules(
     ])
     .where('org_id', '=', orgId)
     .where('legal_entity_id', '=', legalEntityId)
-    .where('active', '=', true)
+    .where('active', '=', true);
+
+  if (uniqueEmployeeIds !== undefined) {
+    if (uniqueEmployeeIds.length === 0) {
+      query = query.where('applies_to_all', '=', true);
+    } else {
+      query = query.where((eb) =>
+        eb.or([eb('applies_to_all', '=', true), eb('employee_id', 'in', uniqueEmployeeIds)]),
+      );
+    }
+  }
+
+  const rows = await query
     .orderBy('applies_to_all', 'desc')
     .orderBy(sql`pg_catalog.lower(code)`, 'asc')
     .orderBy('id', 'asc')
-    .limit(RULE_LIST_LIMIT)
+    .limit(RULE_LOAD_LIMIT + 1)
     .execute();
+
+  if (rows.length > RULE_LOAD_LIMIT) {
+    throw new DomainError(
+      'HR_GLOBAL_DEDUCTION_RULE_LIMIT_EXCEEDED',
+      422,
+      `Số quy tắc khấu trừ đang hoạt động vượt giới hạn tối đa ${RULE_LOAD_LIMIT} cho một kỳ lương`,
+    );
+  }
 
   return rows.map((r) => ({
     id: r.id,
@@ -208,6 +232,7 @@ export const hrGlobalDeductionRuleList = defineQuery({
       resolveEntity(ctx, parsed.legalEntityId),
       readOrgLocaleAndCurrency(ctx.trx, ctx.orgId),
     ]);
+    await assertLegalEntityAllowed(ctx, legalEntityId);
 
     let q = ctx.trx
       .selectFrom('ludy_hr.global_deduction_rule')
@@ -321,6 +346,7 @@ export const hrGlobalDeductionRuleUpsert = defineCommand({
     } else {
       legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
     }
+    await assertLegalEntityAllowed(ctx, legalEntityId);
 
     const effectiveCurrency = existing ? existing.currency : locale.baseCurrency;
     const minorUnits = payrollCurrencyMinorUnits(effectiveCurrency);

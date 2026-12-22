@@ -146,7 +146,11 @@ export function computeGlobalContractorPayout(input: GlobalContractorPayoutInput
   let pitRate = CONTRACTOR_PIT_RATE_ZERO;
 
   if (mode === 'flat') {
-    if (input.withholdingFlatAmount === undefined || input.withholdingFlatAmount === null) {
+    if (
+      input.withholdingFlatAmount === undefined ||
+      input.withholdingFlatAmount === null ||
+      input.withholdingFlatAmount.trim() === ''
+    ) {
       throw new Error('withholdingFlatAmount is required when withholdingMode is flat');
     }
     const flatRaw = money(input.withholdingFlatAmount);
@@ -161,7 +165,11 @@ export function computeGlobalContractorPayout(input: GlobalContractorPayoutInput
       ? CONTRACTOR_PIT_RATE_ZERO
       : pitAmount.div(gross).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
   } else if (mode === 'pct_of_gross') {
-    if (input.withholdingRatePct === undefined || input.withholdingRatePct === null) {
+    if (
+      input.withholdingRatePct === undefined ||
+      input.withholdingRatePct === null ||
+      input.withholdingRatePct.trim() === ''
+    ) {
       throw new Error('withholdingRatePct is required when withholdingMode is pct_of_gross');
     }
     const ratePct = money(input.withholdingRatePct);

@@ -360,6 +360,9 @@ export function calculateGlobalPayroll(
 
   const deductionsTotal = deductionTotals.advance.plus(deductionTotals.damage).plus(deductionTotals.other);
   const net = gross.minus(pit).minus(deductionsTotal).plus(expenseReimbursement);
+  if (net.lessThan(ZERO)) {
+    throw invalid('net pay cannot be negative after deductions');
+  }
 
   const breakdown: PayrollBreakdown = {
     pay: {

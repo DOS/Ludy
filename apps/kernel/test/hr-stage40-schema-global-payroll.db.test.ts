@@ -488,15 +488,111 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
     expect(remaining.rows[0]?.n).toBe(0);
   });
 
-  it('defaults payroll_run/contractor_payout to VND/vn, enforces locale immutability, and updates payroll_run_totals for global vs vn', async () => {
+  it('enforces LE-scope 403 and rejects cross-LE or erased employeeId in global deduction rule CRUD', async () => {
+    const o = await setupOrg('global-le-scope', {
+      countryCode: 'US',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+    });
+
+    // Add a second legal entity and restrict o.admin's le_scope strictly to the default entity.
+    const secondLeId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.legal_entity (org_id, id, code, legal_name, is_default)
+       VALUES ($1, $2, 'US-SUB', 'US Subsidiary LLC', false)`,
+      [o.orgId, secondLeId],
+    );
+    const secondEmpId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status)
+       VALUES ($1, $2, $3, 'Sub Employee', 'active')`,
+      [o.orgId, secondEmpId, secondLeId],
+    );
+    await adminPool.query(
+      `UPDATE ludy_kernel.tenant_member
+          SET le_scope = ARRAY[$3::text]
+        WHERE org_id = $1 AND user_id = $2`,
+      [o.orgId, o.admin, o.legalEntityId],
+    );
+
+    // LE-scoped admin targeting out-of-scope legalEntityId gets clean 403 FORBIDDEN on both list and upsert.
+    await expect(
+      o.query(o.admin, 'hr.globalDeduction.rule.list', { legalEntityId: secondLeId }),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      o.exec(o.admin, 'hr.globalDeduction.rule.upsert', {
+        legalEntityId: secondLeId,
+        code: 'OUT_OF_SCOPE',
+        label: 'Out of Scope Rule',
+        kind: 'other_deduction',
+        calcMode: 'flat',
+        flatAmount: '50.00',
+        appliesToAll: true,
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    // Cross-LE employeeId rejected cleanly with HR_GLOBAL_DEDUCTION_EMPLOYEE_INVALID.
+    await expect(
+      o.exec(o.owner, 'hr.globalDeduction.rule.upsert', {
+        legalEntityId: o.legalEntityId,
+        code: 'CROSS_LE_EMP',
+        label: 'Cross LE Employee Rule',
+        kind: 'benefit_deduction',
+        calcMode: 'flat',
+        flatAmount: '25.00',
+        appliesToAll: false,
+        employeeId: secondEmpId,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_GLOBAL_DEDUCTION_EMPLOYEE_INVALID', status: 422 });
+  });
+
+  it('defaults payroll_run/contractor_payout to VND/vn, enforces locale immutability, supports multi-currency precision, guards global commands, and updates payroll_run_totals', async () => {
     const vnOrg = await setupOrg('vn-totals');
     const globalOrg = await setupOrg('global-totals', {
       countryCode: 'US',
       localizationPack: 'global',
       baseCurrency: 'USD',
     });
+    const kwdOrg = await setupOrg('kwd-totals', {
+      countryCode: 'KW',
+      localizationPack: 'global',
+      baseCurrency: 'KWD',
+    });
 
-    // Seed an approved VN run with net >= 5,000,000 VND (cashLarge = 1).
+    // Real command check: VN org opens a payroll run cleanly and stamps VND/vn.
+    const openedVn = await vnOrg.exec<{ runId: string }>(vnOrg.owner, 'hr.payroll.run.open', {
+      month: '2026-08',
+    });
+    const openedVnRow = await adminPool.query<{ currency: string; localization_pack: string }>(
+      `SELECT currency, localization_pack FROM ludy_hr.payroll_run WHERE org_id = $1 AND id = $2`,
+      [vnOrg.orgId, openedVn.runId],
+    );
+    expect(openedVnRow.rows[0]).toEqual({ currency: 'VND', localization_pack: 'vn' });
+
+    // Real command check: Global org is cleanly refused on hr.payroll.run.open and hr.contractor.payout.create until S40-2.
+    await expect(
+      globalOrg.exec(globalOrg.owner, 'hr.payroll.run.open', { month: '2026-08' }),
+    ).rejects.toMatchObject({ code: 'HR_GLOBAL_PAYROLL_NOT_ENABLED', status: 422 });
+
+    const globalContractorId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor (org_id, id, legal_entity_id, full_name, residency_status, status)
+       VALUES ($1, $2, $3, 'Global Freelancer', 'resident', 'active')`,
+      [globalOrg.orgId, globalContractorId, globalOrg.legalEntityId],
+    );
+    await expect(
+      globalOrg.exec(globalOrg.owner, 'hr.contractor.payout.create', {
+        contractorId: globalContractorId,
+        payoutDate: '2026-09-15',
+        description: 'Global design sprint',
+        costFunction: 'admin',
+        grossAmount: '1500',
+        paymentMethod: 'bank',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_GLOBAL_PAYROLL_NOT_ENABLED', status: 422 });
+
+    // Seed a VN run (draft -> insert line -> approve) with net >= 5,000,000 VND (cashLarge = 1)
+    // and verify scale-2 formatting ('10000000.00') is preserved.
     const vnRunId = randomUUID();
     const vnEmpTermId = (
       await adminPool.query<{ id: string }>(
@@ -505,8 +601,8 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
       )
     ).rows[0]!.id;
     await adminPool.query(
-      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, approved_by, approved_at, created_by)
-       VALUES ($1, $2, $3, '2026-09', 'approved', 22, $4, now(), $4)`,
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, created_by)
+       VALUES ($1, $2, $3, '2026-09', 'draft', 22, $4)`,
       [vnOrg.orgId, vnRunId, vnOrg.legalEntityId, vnOrg.owner],
     );
     const vnRunCheck = await adminPool.query<{ currency: string; localization_pack: string }>(
@@ -522,6 +618,16 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
                '{"deductions":{"advance":"0","damage":"0","other":"0"},"insurance":{"funds":[]}}'::jsonb)`,
       [vnOrg.orgId, vnRunId, vnOrg.employeeId, vnEmpTermId],
     );
+    const vnLineScale = await adminPool.query<{ gross: string; net: string }>(
+      `SELECT gross::text, net::text FROM ludy_hr.payroll_line WHERE org_id = $1 AND run_id = $2`,
+      [vnOrg.orgId, vnRunId],
+    );
+    expect(vnLineScale.rows[0]).toEqual({ gross: '10000000.00', net: '10000000.00' });
+
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run SET status = 'approved', approved_by = $3, approved_at = now() WHERE org_id = $1 AND id = $2`,
+      [vnOrg.orgId, vnRunId, vnOrg.owner],
+    );
 
     const vnTotals = await withTenantContext(vnOrg.orgId, vnOrg.owner, 'owner', async (client) => {
       const r = await client.query<{ totals: Record<string, unknown> }>(
@@ -533,8 +639,9 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
     expect(vnTotals.currency).toBe('VND');
     expect(vnTotals.localizationPack).toBe('vn');
     expect((vnTotals.counts as Record<string, number>).cashLarge).toBe(1);
+    expect((vnTotals.counts as Record<string, number>).badLines).toBe(0);
 
-    // Seed an approved Global run with currency = 'USD', localization_pack = 'global', net = 6000000 (cashLarge MUST be 0).
+    // Seed a Global USD run (draft -> test locale immutability -> insert line -> approve) with net = 5,500,000 (cashLarge MUST be 0).
     const globalRunId = randomUUID();
     const globalEmpTermId = (
       await adminPool.query<{ id: string }>(
@@ -544,16 +651,34 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
     ).rows[0]!.id;
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_run
-         (org_id, id, legal_entity_id, month, status, working_days, currency, localization_pack, approved_by, approved_at, created_by)
-       VALUES ($1, $2, $3, '2026-09', 'approved', 22, 'USD', 'global', $4, now(), $4)`,
+         (org_id, id, legal_entity_id, month, status, working_days, currency, localization_pack, created_by)
+       VALUES ($1, $2, $3, '2026-09', 'draft', 22, 'USD', 'global', $4)`,
       [globalOrg.orgId, globalRunId, globalOrg.legalEntityId, globalOrg.owner],
     );
+    // Immutability trigger blocks changing currency or localization_pack on even a draft payroll_run.
+    await expect(
+      adminPool.query(`UPDATE ludy_hr.payroll_run SET currency = 'EUR' WHERE org_id = $1 AND id = $2`, [
+        globalOrg.orgId,
+        globalRunId,
+      ]),
+    ).rejects.toThrow(/HR_PAYROLL_LOCALE_IMMUTABLE/);
+    await expect(
+      adminPool.query(`UPDATE ludy_hr.payroll_run SET localization_pack = 'vn' WHERE org_id = $1 AND id = $2`, [
+        globalOrg.orgId,
+        globalRunId,
+      ]),
+    ).rejects.toThrow(/HR_PAYROLL_LOCALE_IMMUTABLE/);
+
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_line
          (org_id, run_id, employee_id, employment_id, kind, status, gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost, breakdown)
        VALUES ($1, $2, $3, $4, 'pay', 'calculated', 6000000.00, 0, 0, 0, 6000000.00, 500000.00, 5500000.00, 6000000.00,
                '{"deductions":{"advance":"0","damage":"0","other":"0"},"insurance":{"funds":[]}}'::jsonb)`,
       [globalOrg.orgId, globalRunId, globalOrg.employeeId, globalEmpTermId],
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run SET status = 'approved', approved_by = $3, approved_at = now() WHERE org_id = $1 AND id = $2`,
+      [globalOrg.orgId, globalRunId, globalOrg.owner],
     );
 
     const globalTotals = await withTenantContext(globalOrg.orgId, globalOrg.owner, 'owner', async (client) => {
@@ -568,11 +693,140 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
     expect((globalTotals.counts as Record<string, number>).cashLarge).toBe(0);
     expect((globalTotals.counts as Record<string, number>).badLines).toBe(0);
 
-    // Immutability trigger blocks changing currency or localization_pack on payroll_run.
+    // KWD 3-decimal round-trip on payroll_employment, payroll_line, and payroll_run_totals (badLines === 0).
+    const kwdTermId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage)
+       VALUES ($1, $2, $3, $4, '2026-09-01', 'indefinite', 'I', 1000.333)`,
+      [kwdOrg.orgId, kwdTermId, kwdOrg.legalEntityId, kwdOrg.employeeId],
+    );
+    const kwdTermRow = await adminPool.query<{ base_wage: string }>(
+      `SELECT base_wage::text FROM ludy_hr.payroll_employment WHERE org_id = $1 AND id = $2`,
+      [kwdOrg.orgId, kwdTermId],
+    );
+    expect(kwdTermRow.rows[0]?.base_wage).toBe('1000.333');
+
+    const kwdRunId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run
+         (org_id, id, legal_entity_id, month, status, working_days, currency, localization_pack, created_by)
+       VALUES ($1, $2, $3, '2026-09', 'draft', 22, 'KWD', 'global', $4)`,
+      [kwdOrg.orgId, kwdRunId, kwdOrg.legalEntityId, kwdOrg.owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_line
+         (org_id, run_id, employee_id, employment_id, kind, status, gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost, breakdown)
+       VALUES ($1, $2, $3, $4, 'pay', 'calculated', 1000.333, 0, 0, 0, 1000.333, 75.025, 925.308, 1000.333,
+               '{"deductions":{"advance":"0","damage":"0","other":"0"},"insurance":{"funds":[]}}'::jsonb)`,
+      [kwdOrg.orgId, kwdRunId, kwdOrg.employeeId, kwdTermId],
+    );
+    const kwdLineRow = await adminPool.query<{ gross: string; pit: string; net: string }>(
+      `SELECT gross::text, pit::text, net::text FROM ludy_hr.payroll_line WHERE org_id = $1 AND run_id = $2`,
+      [kwdOrg.orgId, kwdRunId],
+    );
+    expect(kwdLineRow.rows[0]).toEqual({ gross: '1000.333', pit: '75.025', net: '925.308' });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run SET status = 'approved', approved_by = $3, approved_at = now() WHERE org_id = $1 AND id = $2`,
+      [kwdOrg.orgId, kwdRunId, kwdOrg.owner],
+    );
+    const kwdTotals = await withTenantContext(kwdOrg.orgId, kwdOrg.owner, 'owner', async (client) => {
+      const r = await client.query<{ totals: Record<string, unknown> }>(
+        `SELECT ludy_hr.payroll_run_totals($1::uuid) AS totals`,
+        [kwdRunId],
+      );
+      return r.rows[0]!.totals;
+    });
+    expect(kwdTotals.currency).toBe('KWD');
+    expect(kwdTotals.localizationPack).toBe('global');
+    expect((kwdTotals.counts as Record<string, number>).badLines).toBe(0);
+
+    // contractor_payout defaults (VND/vn), VN pit_rate check, multi-currency USD/KWD precision, and locale immutability.
+    const vnContractorId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor (org_id, id, legal_entity_id, full_name, residency_status, status)
+       VALUES ($1, $2, $3, 'VN Freelancer', 'resident', 'active')`,
+      [vnOrg.orgId, vnContractorId, vnOrg.legalEntityId],
+    );
+    const vnPayoutId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_payout
+         (org_id, id, legal_entity_id, contractor_id, payout_month, payout_date, description, gross_amount, pit_rate, pit_amount, net_amount)
+       VALUES ($1, $2, $3, $4, '2026-09', '2026-09-20', 'VN invoice', 5000000, 0.1, 500000, 4500000)`,
+      [vnOrg.orgId, vnPayoutId, vnOrg.legalEntityId, vnContractorId],
+    );
+    const vnPayoutRow = await adminPool.query<{
+      currency: string;
+      localization_pack: string;
+      gross_amount: string;
+      pit_amount: string;
+      net_amount: string;
+    }>(
+      `SELECT currency, localization_pack, gross_amount::text, pit_amount::text, net_amount::text
+         FROM ludy_hr.contractor_payout WHERE org_id = $1 AND id = $2`,
+      [vnOrg.orgId, vnPayoutId],
+    );
+    expect(vnPayoutRow.rows[0]).toEqual({
+      currency: 'VND',
+      localization_pack: 'vn',
+      gross_amount: '5000000',
+      pit_amount: '500000',
+      net_amount: '4500000',
+    });
+
+    // VN payout still rejects arbitrary pit_rate (0.15).
     await expect(
-      adminPool.query(`UPDATE ludy_hr.payroll_run SET currency = 'EUR' WHERE org_id = $1 AND id = $2`, [
+      adminPool.query(
+        `INSERT INTO ludy_hr.contractor_payout
+           (org_id, id, legal_entity_id, contractor_id, payout_month, payout_date, description, gross_amount, pit_rate, pit_amount, net_amount)
+         VALUES ($1, $2, $3, $4, '2026-09', '2026-09-21', 'Invalid VN rate', 1000000, 0.15, 150000, 850000)`,
+        [vnOrg.orgId, randomUUID(), vnOrg.legalEntityId, vnContractorId],
+      ),
+    ).rejects.toThrow(/contractor_payout_pit_rate_ck/);
+
+    // Global USD contractor payout with fractional amounts and arbitrary pit_rate (0.1021).
+    const usdPayoutId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_payout
+         (org_id, id, legal_entity_id, contractor_id, payout_month, payout_date, description,
+          gross_amount, pit_rate, pit_amount, net_amount, currency, localization_pack)
+       VALUES ($1, $2, $3, $4, '2026-09', '2026-09-20', 'USD design', 1500.50, 0.1021, 150.25, 1350.25, 'USD', 'global')`,
+      [globalOrg.orgId, usdPayoutId, globalOrg.legalEntityId, globalContractorId],
+    );
+    const usdPayoutRow = await adminPool.query<{ gross_amount: string; pit_amount: string; net_amount: string }>(
+      `SELECT gross_amount::text, pit_amount::text, net_amount::text
+         FROM ludy_hr.contractor_payout WHERE org_id = $1 AND id = $2`,
+      [globalOrg.orgId, usdPayoutId],
+    );
+    expect(usdPayoutRow.rows[0]).toEqual({ gross_amount: '1500.50', pit_amount: '150.25', net_amount: '1350.25' });
+
+    // Global KWD 3-decimal contractor payout.
+    const kwdContractorId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor (org_id, id, legal_entity_id, full_name, residency_status, status)
+       VALUES ($1, $2, $3, 'KWD Freelancer', 'resident', 'active')`,
+      [kwdOrg.orgId, kwdContractorId, kwdOrg.legalEntityId],
+    );
+    const kwdPayoutId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_payout
+         (org_id, id, legal_entity_id, contractor_id, payout_month, payout_date, description,
+          gross_amount, pit_rate, pit_amount, net_amount, currency, localization_pack)
+       VALUES ($1, $2, $3, $4, '2026-09', '2026-09-20', 'KWD audit', 1000.333, 0.0750, 75.025, 925.308, 'KWD', 'global')`,
+      [kwdOrg.orgId, kwdPayoutId, kwdOrg.legalEntityId, kwdContractorId],
+    );
+    const kwdPayoutRow = await adminPool.query<{ gross_amount: string; pit_amount: string; net_amount: string }>(
+      `SELECT gross_amount::text, pit_amount::text, net_amount::text
+         FROM ludy_hr.contractor_payout WHERE org_id = $1 AND id = $2`,
+      [kwdOrg.orgId, kwdPayoutId],
+    );
+    expect(kwdPayoutRow.rows[0]).toEqual({ gross_amount: '1000.333', pit_amount: '75.025', net_amount: '925.308' });
+
+    // Locale immutability trigger on contractor_payout.
+    await expect(
+      adminPool.query(`UPDATE ludy_hr.contractor_payout SET currency = 'EUR' WHERE org_id = $1 AND id = $2`, [
         globalOrg.orgId,
-        globalRunId,
+        usdPayoutId,
       ]),
     ).rejects.toThrow(/HR_PAYROLL_LOCALE_IMMUTABLE/);
   });

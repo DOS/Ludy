@@ -51,6 +51,8 @@ const PAYOUT_CREATE_COLUMNS = [
   'split_payment_warning',
   'status',
   'payment_method',
+  'currency',
+  'localization_pack',
   'notes',
   'created_by',
   'created_at',
@@ -122,6 +124,18 @@ export const contractorPayoutCreate = defineCommand({
   writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'contractor_payout', PAYOUT_CREATE_COLUMNS)],
   handler: async (ctx, input): Promise<HrContractorPayoutWriteResult> => {
     const userId = userOf(ctx.actor);
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['base_currency', 'localization_pack'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirstOrThrow();
+    if (tenant.localization_pack === 'global') {
+      throw new DomainError(
+        'HR_GLOBAL_PAYROLL_NOT_ENABLED',
+        422,
+        'Chi trả cộng tác viên chế độ toàn cầu chưa hỗ trợ trong giai đoạn này; sẽ bật sau khi hoàn tất S40-2',
+      );
+    }
     await lockContractorErasure(ctx.trx, ctx.orgId, input.contractorId);
     const contractor = await loadContractorForWrite(ctx, input.contractorId);
     if (contractor.status !== 'active') {
@@ -185,6 +199,8 @@ export const contractorPayoutCreate = defineCommand({
         split_payment_warning: pit.splitPaymentWarning,
         status: 'draft',
         payment_method: input.paymentMethod,
+        currency: tenant.base_currency,
+        localization_pack: tenant.localization_pack,
         notes: input.notes ?? null,
         created_by: userId,
         created_at: ctx.now,

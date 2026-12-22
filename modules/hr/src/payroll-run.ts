@@ -1345,7 +1345,7 @@ export const runOpen = defineCommand({
   access: MANAGERS,
   permission: 'hr.payroll.run',
   writes: [
-    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_run', ['id', 'legal_entity_id', 'month', 'status', 'working_days', 'created_by', 'created_at', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_run', ['id', 'legal_entity_id', 'month', 'status', 'working_days', 'currency', 'localization_pack', 'created_by', 'created_at', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [
       'legal_entity_id', 'run_id', 'employee_id', 'employment_id', 'kind', 'status', 'inputs', 'gross', 'employee_insurance', 'employer_insurance', 'union_fee', 'taxable_income', 'pit', 'net',
       'employer_cost', 'breakdown', 'checks', 'rules_used', 'refusal', 'created_by', 'created_at', 'updated_at',
@@ -1359,6 +1359,18 @@ export const runOpen = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     const userId = userOf(ctx.actor);
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['base_currency', 'localization_pack'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirstOrThrow();
+    if (tenant.localization_pack === 'global') {
+      throw new DomainError(
+        'HR_GLOBAL_PAYROLL_NOT_ENABLED',
+        422,
+        'Bảng lương chế độ toàn cầu chưa hỗ trợ mở kỳ lương trong giai đoạn này; sẽ bật sau khi hoàn tất S40-2',
+      );
+    }
     const entity = input.legalEntityId
       ? await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.legalEntityId).executeTakeFirst()
       : await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('id').where('org_id', '=', ctx.orgId).where('is_default', '=', true).executeTakeFirst();
@@ -1375,7 +1387,17 @@ export const runOpen = defineCommand({
     const workingDays = input.workingDays ?? HR_DEFAULT_WORKING_DAYS;
     const run = await ctx.trx
       .insertInto('ludy_hr.payroll_run')
-      .values({ org_id: ctx.orgId, legal_entity_id: entity.id, month: input.month, working_days: workingDays, created_by: userId, created_at: ctx.now, updated_at: ctx.now })
+      .values({
+        org_id: ctx.orgId,
+        legal_entity_id: entity.id,
+        month: input.month,
+        working_days: workingDays,
+        currency: tenant.base_currency,
+        localization_pack: tenant.localization_pack,
+        created_by: userId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
       .returning('id')
       .executeTakeFirstOrThrow();
     const people = await peopleOf(ctx, entity.id, input.month);

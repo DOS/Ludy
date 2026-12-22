@@ -314,7 +314,9 @@ BEGIN
 END $$;
 
 -- ============================================================================
--- 2. Additive currency and localization_pack columns on payroll_run and contractor_payout
+-- 2. Additive currency and localization_pack columns on payroll_run and contractor_payout,
+--    plus multi-currency precision widening (up to 4 decimals: VND/JPY 0, USD 2, KWD 3, CLF 4)
+--    on contractor_payout, payroll_line, and payroll_employment
 -- ============================================================================
 ALTER TABLE ludy_hr.payroll_run
   ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'VND',
@@ -343,6 +345,237 @@ ALTER TABLE ludy_hr.contractor_payout DROP CONSTRAINT IF EXISTS contractor_payou
 ALTER TABLE ludy_hr.contractor_payout
   ADD CONSTRAINT contractor_payout_localization_pack_ck CHECK (localization_pack IN ('vn', 'global')) NOT VALID;
 ALTER TABLE ludy_hr.contractor_payout VALIDATE CONSTRAINT contractor_payout_localization_pack_ck;
+
+-- Widen contractor_payout amounts from numeric(18,0) to unconstrained numeric (metadata-only,
+-- no table rewrite) with scale <= 4 so existing VN integer rows keep scale-0 formatting ('5000000')
+-- while USD/EUR (2 decimals), KWD/BHD (3 decimals), and CLF (4 decimals) store exact minor units.
+-- ludy:contract adr=0046
+ALTER TABLE ludy_hr.contractor_payout
+  ALTER COLUMN gross_amount TYPE numeric,
+  ALTER COLUMN pit_amount TYPE numeric,
+  ALTER COLUMN net_amount TYPE numeric;
+
+ALTER TABLE ludy_hr.contractor_payout DROP CONSTRAINT IF EXISTS contractor_payout_gross_amount_scale_ck;
+ALTER TABLE ludy_hr.contractor_payout
+  ADD CONSTRAINT contractor_payout_gross_amount_scale_ck CHECK (
+    gross_amount BETWEEN 0 AND 99999999999999.9999 AND pg_catalog.scale(gross_amount) <= 4
+  ) NOT VALID;
+ALTER TABLE ludy_hr.contractor_payout VALIDATE CONSTRAINT contractor_payout_gross_amount_scale_ck;
+
+ALTER TABLE ludy_hr.contractor_payout DROP CONSTRAINT IF EXISTS contractor_payout_pit_amount_scale_ck;
+ALTER TABLE ludy_hr.contractor_payout
+  ADD CONSTRAINT contractor_payout_pit_amount_scale_ck CHECK (
+    pit_amount BETWEEN 0 AND 99999999999999.9999 AND pg_catalog.scale(pit_amount) <= 4
+  ) NOT VALID;
+ALTER TABLE ludy_hr.contractor_payout VALIDATE CONSTRAINT contractor_payout_pit_amount_scale_ck;
+
+ALTER TABLE ludy_hr.contractor_payout DROP CONSTRAINT IF EXISTS contractor_payout_net_amount_scale_ck;
+ALTER TABLE ludy_hr.contractor_payout
+  ADD CONSTRAINT contractor_payout_net_amount_scale_ck CHECK (
+    net_amount BETWEEN 0 AND 99999999999999.9999 AND pg_catalog.scale(net_amount) <= 4
+  ) NOT VALID;
+ALTER TABLE ludy_hr.contractor_payout VALIDATE CONSTRAINT contractor_payout_net_amount_scale_ck;
+
+-- Replace the VN-only pit_rate check (0, 0.1, 0.2) with a localization_pack-aware check
+-- keeping (0, 0.1, 0.2) strictly enforced for 'vn' while allowing [0, 1] for 'global' payouts.
+DO $$
+DECLARE
+  v_con name;
+BEGIN
+  FOR v_con IN
+    SELECT c.conname
+    FROM pg_catalog.pg_constraint c
+    WHERE c.conrelid = 'ludy_hr.contractor_payout'::pg_catalog.regclass
+      AND c.contype = 'c'
+      AND c.conname <> 'contractor_payout_pit_rate_ck'
+      AND pg_catalog.pg_get_constraintdef(c.oid) ~* '\bpit_rate\b'
+  LOOP
+    EXECUTE pg_catalog.format('ALTER TABLE ludy_hr.contractor_payout DROP CONSTRAINT IF EXISTS %I', v_con);
+  END LOOP;
+END $$;
+
+ALTER TABLE ludy_hr.contractor_payout DROP CONSTRAINT IF EXISTS contractor_payout_pit_rate_ck;
+ALTER TABLE ludy_hr.contractor_payout
+  ADD CONSTRAINT contractor_payout_pit_rate_ck CHECK (
+    (localization_pack = 'vn' AND (pit_rate = 0 OR pit_rate = 0.1 OR pit_rate = 0.2))
+    OR (localization_pack = 'global' AND pit_rate >= 0 AND pit_rate <= 1)
+  ) NOT VALID;
+ALTER TABLE ludy_hr.contractor_payout VALIDATE CONSTRAINT contractor_payout_pit_rate_ck;
+
+-- Widen payroll_line and payroll_employment money columns from numeric(20,2) to unconstrained
+-- numeric (metadata-only, no table rewrite) with scale <= 4 so 3-decimal (KWD/BHD) and 4-decimal
+-- (CLF) currencies store exact figures without rounding breaks, while BEFORE triggers keep minimum
+-- scale 2 so existing Vietnam/2-decimal readers continue receiving '15000000.00'.
+-- ludy:contract adr=0046
+ALTER TABLE ludy_hr.payroll_line
+  ALTER COLUMN gross TYPE numeric,
+  ALTER COLUMN employee_insurance TYPE numeric,
+  ALTER COLUMN employer_insurance TYPE numeric,
+  ALTER COLUMN union_fee TYPE numeric,
+  ALTER COLUMN taxable_income TYPE numeric,
+  ALTER COLUMN pit TYPE numeric,
+  ALTER COLUMN net TYPE numeric,
+  ALTER COLUMN employer_cost TYPE numeric;
+
+ALTER TABLE ludy_hr.payroll_line DROP CONSTRAINT IF EXISTS payroll_line_money_scale_ck;
+ALTER TABLE ludy_hr.payroll_line
+  ADD CONSTRAINT payroll_line_money_scale_ck CHECK (
+    (gross IS NULL OR (gross BETWEEN -9999999999999999.9999 AND 9999999999999999.9999 AND pg_catalog.scale(gross) <= 4))
+    AND (employee_insurance IS NULL OR (employee_insurance BETWEEN -9999999999999999.9999 AND 9999999999999999.9999 AND pg_catalog.scale(employee_insurance) <= 4))
+    AND (employer_insurance IS NULL OR (employer_insurance BETWEEN -9999999999999999.9999 AND 9999999999999999.9999 AND pg_catalog.scale(employer_insurance) <= 4))
+    AND (union_fee IS NULL OR (union_fee BETWEEN -9999999999999999.9999 AND 9999999999999999.9999 AND pg_catalog.scale(union_fee) <= 4))
+    AND (taxable_income IS NULL OR (taxable_income BETWEEN -9999999999999999.9999 AND 9999999999999999.9999 AND pg_catalog.scale(taxable_income) <= 4))
+    AND (pit IS NULL OR (pit BETWEEN -9999999999999999.9999 AND 9999999999999999.9999 AND pg_catalog.scale(pit) <= 4))
+    AND (net IS NULL OR (net BETWEEN -9999999999999999.9999 AND 9999999999999999.9999 AND pg_catalog.scale(net) <= 4))
+    AND (employer_cost IS NULL OR (employer_cost BETWEEN -9999999999999999.9999 AND 9999999999999999.9999 AND pg_catalog.scale(employer_cost) <= 4))
+  ) NOT VALID;
+ALTER TABLE ludy_hr.payroll_line VALIDATE CONSTRAINT payroll_line_money_scale_ck;
+
+CREATE OR REPLACE FUNCTION ludy_hr.payroll_line_money_scale_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.gross IS NOT NULL AND pg_catalog.scale(NEW.gross) < 2 THEN
+    NEW.gross := pg_catalog.round(NEW.gross, 2);
+  END IF;
+  IF NEW.employee_insurance IS NOT NULL AND pg_catalog.scale(NEW.employee_insurance) < 2 THEN
+    NEW.employee_insurance := pg_catalog.round(NEW.employee_insurance, 2);
+  END IF;
+  IF NEW.employer_insurance IS NOT NULL AND pg_catalog.scale(NEW.employer_insurance) < 2 THEN
+    NEW.employer_insurance := pg_catalog.round(NEW.employer_insurance, 2);
+  END IF;
+  IF NEW.union_fee IS NOT NULL AND pg_catalog.scale(NEW.union_fee) < 2 THEN
+    NEW.union_fee := pg_catalog.round(NEW.union_fee, 2);
+  END IF;
+  IF NEW.taxable_income IS NOT NULL AND pg_catalog.scale(NEW.taxable_income) < 2 THEN
+    NEW.taxable_income := pg_catalog.round(NEW.taxable_income, 2);
+  END IF;
+  IF NEW.pit IS NOT NULL AND pg_catalog.scale(NEW.pit) < 2 THEN
+    NEW.pit := pg_catalog.round(NEW.pit, 2);
+  END IF;
+  IF NEW.net IS NOT NULL AND pg_catalog.scale(NEW.net) < 2 THEN
+    NEW.net := pg_catalog.round(NEW.net, 2);
+  END IF;
+  IF NEW.employer_cost IS NOT NULL AND pg_catalog.scale(NEW.employer_cost) < 2 THEN
+    NEW.employer_cost := pg_catalog.round(NEW.employer_cost, 2);
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION ludy_hr.payroll_line_money_scale_guard() FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+       OR rolname IN ('supabase_etl_admin', 'supabase_read_only_user')
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_hr.payroll_line_money_scale_guard() FROM %I', v_role);
+  END LOOP;
+END $$;
+
+DROP TRIGGER IF EXISTS a_payroll_line_money_scale ON ludy_hr.payroll_line;
+CREATE TRIGGER a_payroll_line_money_scale
+  BEFORE INSERT OR UPDATE ON ludy_hr.payroll_line
+  FOR EACH ROW EXECUTE FUNCTION ludy_hr.payroll_line_money_scale_guard();
+ALTER TABLE ludy_hr.payroll_line ENABLE ALWAYS TRIGGER a_payroll_line_money_scale;
+
+-- ludy:contract adr=0046
+ALTER TABLE ludy_hr.payroll_employment
+  ALTER COLUMN base_wage TYPE numeric,
+  ALTER COLUMN probation_wage TYPE numeric,
+  ALTER COLUMN hourly_rate TYPE numeric,
+  ALTER COLUMN piece_rate TYPE numeric;
+
+ALTER TABLE ludy_hr.payroll_employment DROP CONSTRAINT IF EXISTS payroll_employment_money_scale_ck;
+ALTER TABLE ludy_hr.payroll_employment
+  ADD CONSTRAINT payroll_employment_money_scale_ck CHECK (
+    (base_wage BETWEEN 0 AND 9999999999999999.9999 AND pg_catalog.scale(base_wage) <= 4)
+    AND (probation_wage IS NULL OR (probation_wage BETWEEN 0 AND 9999999999999999.9999 AND pg_catalog.scale(probation_wage) <= 4))
+    AND (hourly_rate IS NULL OR (hourly_rate BETWEEN 0 AND 9999999999999999.9999 AND pg_catalog.scale(hourly_rate) <= 4))
+    AND (piece_rate IS NULL OR (piece_rate BETWEEN 0 AND 9999999999999999.9999 AND pg_catalog.scale(piece_rate) <= 4))
+  ) NOT VALID;
+ALTER TABLE ludy_hr.payroll_employment VALIDATE CONSTRAINT payroll_employment_money_scale_ck;
+
+CREATE OR REPLACE FUNCTION ludy_hr.payroll_employment_money_scale_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.base_wage IS NOT NULL AND pg_catalog.scale(NEW.base_wage) < 2 THEN
+    NEW.base_wage := pg_catalog.round(NEW.base_wage, 2);
+  END IF;
+  IF NEW.probation_wage IS NOT NULL AND pg_catalog.scale(NEW.probation_wage) < 2 THEN
+    NEW.probation_wage := pg_catalog.round(NEW.probation_wage, 2);
+  END IF;
+  IF NEW.hourly_rate IS NOT NULL AND pg_catalog.scale(NEW.hourly_rate) < 2 THEN
+    NEW.hourly_rate := pg_catalog.round(NEW.hourly_rate, 2);
+  END IF;
+  IF NEW.piece_rate IS NOT NULL AND pg_catalog.scale(NEW.piece_rate) < 2 THEN
+    NEW.piece_rate := pg_catalog.round(NEW.piece_rate, 2);
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION ludy_hr.payroll_employment_money_scale_guard() FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+       OR rolname IN ('supabase_etl_admin', 'supabase_read_only_user')
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_hr.payroll_employment_money_scale_guard() FROM %I', v_role);
+  END LOOP;
+END $$;
+
+DROP TRIGGER IF EXISTS a_payroll_employment_money_scale ON ludy_hr.payroll_employment;
+CREATE TRIGGER a_payroll_employment_money_scale
+  BEFORE INSERT ON ludy_hr.payroll_employment
+  FOR EACH ROW EXECUTE FUNCTION ludy_hr.payroll_employment_money_scale_guard();
+ALTER TABLE ludy_hr.payroll_employment ENABLE ALWAYS TRIGGER a_payroll_employment_money_scale;
+
+-- Backfill currency from tenant.base_currency on any existing non-VND rows before
+-- installing the immutability triggers. Approved payroll_run rows are protected by
+-- frozen_row, so re-enable it immediately within the same transaction when needed.
+UPDATE ludy_hr.contractor_payout p
+   SET currency = t.base_currency
+  FROM ludy_kernel.tenant t
+ WHERE p.org_id = t.org_id
+   AND t.base_currency <> 'VND'
+   AND p.currency = 'VND';
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM ludy_hr.payroll_run r
+    JOIN ludy_kernel.tenant t ON t.org_id = r.org_id
+    WHERE t.base_currency <> 'VND'
+      AND r.currency = 'VND'
+  ) THEN
+    DROP TRIGGER IF EXISTS frozen_row ON ludy_hr.payroll_run;
+    UPDATE ludy_hr.payroll_run r
+       SET currency = t.base_currency
+      FROM ludy_kernel.tenant t
+     WHERE r.org_id = t.org_id
+       AND t.base_currency <> 'VND'
+       AND r.currency = 'VND';
+    CREATE TRIGGER frozen_row
+      BEFORE INSERT OR UPDATE OR DELETE ON ludy_hr.payroll_run
+      FOR EACH ROW EXECUTE FUNCTION ludy_hr.payroll_frozen_guard();
+    ALTER TABLE ludy_hr.payroll_run ENABLE ALWAYS TRIGGER frozen_row;
+  END IF;
+END $$;
 
 CREATE OR REPLACE FUNCTION ludy_hr.payroll_locale_columns_immutable()
 RETURNS trigger

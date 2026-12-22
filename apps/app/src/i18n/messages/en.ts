@@ -43955,6 +43955,8 @@ export const en = {
       HR_GLOBAL_DEDUCTION_RULE_DUPLICATE: 'An active global deduction rule already exists with this code and scope',
       HR_GLOBAL_DEDUCTION_EMPLOYEE_INVALID: 'The selected employee does not exist, was erased, or belongs to another legal entity',
       HR_GLOBAL_DEDUCTION_AMOUNT_PRECISION: 'The fixed deduction amount has more decimal places than the organization currency supports',
+      HR_GLOBAL_DEDUCTION_RULE_LIMIT_EXCEEDED: 'Active global deduction rules exceed the maximum supported per payroll run',
+      HR_GLOBAL_PAYROLL_NOT_ENABLED: 'Global Mode payroll runs and contractor payouts are not yet enabled in this release',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Only a legal entity that is a household business can have a household profile',
       HOUSEHOLD_PROFILE_METHOD: 'The tax group and the personal income tax method do not fit: group 1 has no method, group 2 is a percentage of revenue or income, group 3 is income',
       HOUSEHOLD_PROFILE_DATE: 'The effective date is not valid',
