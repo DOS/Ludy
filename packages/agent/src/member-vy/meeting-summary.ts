@@ -18,13 +18,13 @@ import {
 } from '../injection-guards.ts';
 import { dayWordsIn } from '../day-words.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
-import { nameGuard } from '../added-names.ts';
+import { nameBaseOf, nameGuard } from '../added-names.ts';
 import { CONTIGUOUS_SECONDS, citedLinesAt, citedScopeLines, everyLineEchoes } from './cited-lines.ts';
 import { linkGuardFor } from './link-guard.ts';
 import { amountsIn } from './money-amounts.ts';
 import { quotesGroundedIn, squashSpaces } from './quoted-phrases.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
-import { swappedDateGuard } from '../meeting-translation-dates.ts';
+import { heldDatesOf, swappedDateGuard, swappedDateGuardOver } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
 import { negationGuard } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
@@ -717,6 +717,9 @@ export function checkEnhanced(
   const notesHaveMoneyScaleWords = notes.some((n) => hasUngroundedMoneyOrScaleWords(n));
   const linkLikeAnywhere = linkGuardFor('');
   const speakerLabels = [...new Set(segments.map((s) => s.speakerLabel))];
+  // (#11460) What does not depend on the cited second is read once for all the scopes: the dates and weekdays of the notes, and the words of the notes, the speaker labels and the glossary (a long note text was read again for every cited second).
+  const noteDates = heldDatesOf(noteText);
+  const sharedNames = nameBaseOf([...speakerLabels, ...notes, ...glossary], { prose: true, foldMarks: true });
   const scopes = new Map<number, CitedScope>();
   // (#11291) The scope also holds the same speaker's contiguous neighbour of a cited line when it is no instruction (a turn the transcriber split is cited at its start): the place of each segment is read once.
   const segmentIndex = new Map<SummarySegment, number>(segments.map((s, i) => [s, i]));
@@ -734,8 +737,8 @@ export function checkEnhanced(
       numbers: new Set([...citedTexts.flatMap((t) => numbersIn(t)), ...noteNumbers]),
       numberWords: new Set([...numberWordsIn(citedText), ...noteNumberWords]),
       dayWords: new Set([...dayWordsIn(citedText), ...noteDayWords]),
-      swapped: swappedDateGuard([citedText, noteText].join('\n')),
-      names: nameGuard([...citedTexts, ...speakerLabels, ...notes, ...glossary], { prose: true, foldMarks: true }),
+      swapped: swappedDateGuardOver(noteDates, heldDatesOf(citedText)),
+      names: nameGuard(citedTexts, { prose: true, foldMarks: true }, sharedNames),
       quotesHeld: (text: string): boolean => {
         // The cited lines are squashed once per scope, on its first use; the notes are squashed once for all scopes.
         squashedCited ??= citedTexts.map(squashSpaces);
