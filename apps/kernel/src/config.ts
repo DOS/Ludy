@@ -21,7 +21,9 @@ import {
   TRANSLATION_FLAGGED_TARGETS,
   YOUTUBE_ORG_DAILY_BUDGET_MAX,
   YOUTUBE_ORG_DAILY_BUDGET_UNITS,
+  parseAccountingPartnerDirectory,
   zExtensionId,
+  type AccountingPartnerDirectory,
   type ModuleId,
   type TranslationFlaggedTarget,
 } from '@ludy/kernel-contract';
@@ -1176,6 +1178,7 @@ export type Config = Omit<z.infer<typeof schema>, 'AUTH_ISSUER' | 'AUTH_SESSION_
   EINVOICE_SANDBOX: 'true' | 'false';
   ADS_SANDBOX: 'true' | 'false';
   externalAgentGateway: ExternalAgentHttpConfig | null;
+  accountingPartnerDirectory: AccountingPartnerDirectory;
 };
 
 const RETIRED_MIGRATE_CREDENTIAL_PAIRS: ReadonlyArray<readonly [oldKey: string, newKey: string, localDefault: string | null]> = [
@@ -1249,6 +1252,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   } catch (error) {
     throw new Error(error instanceof Error ? error.message : String(error));
   }
+  const accountingPartnerDirectory = parseAccountingPartnerDirectory(
+    env.ACCOUNTING_PARTNER_DIRECTORY_JSON,
+    (reason) => {
+      console.warn(`[config] ${reason}`);
+    },
+  );
   const config: Config = {
     ...raw,
     AUTH_ISSUER: raw.AUTH_ISSUER,
@@ -1257,6 +1266,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // Same rule as EINVOICE_SANDBOX: compose passes it through empty, so a public URL never inherits a sandbox default.
     ADS_SANDBOX: raw.ADS_SANDBOX ?? (isLocalUrl(raw.PUBLIC_URL) ? 'true' : 'false'),
     externalAgentGateway,
+    accountingPartnerDirectory,
   };
   // #2503: the MISA adapter is built and off. This is the same refusal as einvoiceProvidersOf's, said at start so a deployment never boots with it half on.
   if (config.EINVOICE_PROVIDERS.split(',').some((id) => id.trim() === 'misa') && misaBlockers().length > 0) {

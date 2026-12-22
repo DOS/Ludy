@@ -6,6 +6,7 @@ import type { MessengerChannelView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { partitionChannels } from '../../lib/messenger.ts';
 
@@ -18,6 +19,7 @@ export interface MessengerChannelSidebarProps {
   onOpenCreateChannel: () => void;
   onOpenStartDm: () => void;
   canCreateChannel: boolean;
+  isPending?: boolean | undefined;
 }
 
 export function MessengerChannelSidebar({
@@ -29,8 +31,10 @@ export function MessengerChannelSidebar({
   onOpenCreateChannel,
   onOpenStartDm,
   canCreateChannel,
+  isPending = false,
 }: MessengerChannelSidebarProps) {
   const t = useTranslations('messenger.sidebar');
+  const tc = useTranslations('common');
   const tObj = useTranslations('messenger.objectTypes');
 
   const { channels: teamChannels, dms, objectThreads } = useMemo(
@@ -96,7 +100,7 @@ export function MessengerChannelSidebar({
         />
       </div>
 
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-3">
+      <div className="app-shell-scroll min-h-0 flex-1 space-y-5 overflow-y-auto p-3">
         <section aria-labelledby="messenger-channels-heading" className="space-y-1">
           <div className="flex items-center justify-between px-1">
             <h2
@@ -119,7 +123,14 @@ export function MessengerChannelSidebar({
               </Button>
             ) : null}
           </div>
-          {teamChannels.length === 0 ? (
+          {isPending && channels.length === 0 ? (
+            <div aria-busy="true" data-testid="messenger-channels-skeleton" className="space-y-1.5 px-1 py-1">
+              <span className="sr-only">{tc('loading')}</span>
+              {[0, 1, 2].map((i) => (
+                <Skeleton key={i} className="h-9 w-full rounded-lg" />
+              ))}
+            </div>
+          ) : teamChannels.length === 0 ? (
             <p className="px-2 py-1.5 text-xs text-muted-foreground">{t('emptyChannels')}</p>
           ) : (
             <ul className="space-y-0.5">
@@ -150,7 +161,14 @@ export function MessengerChannelSidebar({
               </Button>
             ) : null}
           </div>
-          {dms.length === 0 ? (
+          {isPending && channels.length === 0 ? (
+            <div aria-busy="true" className="space-y-1.5 px-1 py-1">
+              <span className="sr-only">{tc('loading')}</span>
+              {[0, 1].map((i) => (
+                <Skeleton key={i} className="h-9 w-full rounded-lg" />
+              ))}
+            </div>
+          ) : dms.length === 0 ? (
             <p className="px-2 py-1.5 text-xs text-muted-foreground">{t('emptyDms')}</p>
           ) : (
             <ul className="space-y-0.5">{dms.map((ch) => renderChannelRow(ch, '@'))}</ul>

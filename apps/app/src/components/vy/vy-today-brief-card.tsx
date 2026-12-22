@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Calm, collapsible Claude-Duet-style daily brief card at the top of /$slug/vy (#10889).
 // Works 100% deterministically when AI is off or canUseVy === false, with zero filler copy.
-import { useId, useState, type MouseEvent } from 'react';
+import { useId, type MouseEvent } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import {
@@ -14,6 +14,7 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import { TODAY_ICON } from '../../lib/today.ts';
+import { useVyBriefCollapsed } from '../../lib/shell-cache.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 import { safeTodayItemPath, timeOfDayGreetingKey, topBriefTodayItems } from '../../lib/vy-today.ts';
 import { TodayBrief } from '../today-brief.tsx';
@@ -56,7 +57,7 @@ export function VyTodayBriefCard({
   const tToday = useTranslations('today');
   const f = useFormat();
   const navigate = useNavigate();
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useVyBriefCollapsed();
   const contentId = useId();
 
   const period = timeOfDayGreetingKey(now);
@@ -134,10 +135,12 @@ export function VyTodayBriefCard({
         </div>
       </div>
 
-      <div id={contentId} hidden={collapsed} className="mt-2.5 space-y-2.5">
+      <div id={contentId} hidden={collapsed} className="mt-2.5 min-h-12 space-y-2.5">
         {todayPending ? (
-          <div aria-busy="true" className="h-10 animate-pulse rounded-lg bg-muted/40 motion-reduce:animate-none">
+          <div aria-busy="true" className="space-y-2">
             <span className="sr-only">{t('loading')}</span>
+            <div className="h-4 w-56 max-w-full animate-pulse rounded-md bg-muted/50 motion-reduce:animate-none" />
+            <div className="h-10 w-full animate-pulse rounded-xl bg-muted/40 motion-reduce:animate-none" />
           </div>
         ) : hasLoadError ? (
           <p role="alert" data-testid="vy-brief-error" className="text-sm text-destructive">
