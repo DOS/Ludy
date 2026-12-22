@@ -506,6 +506,13 @@ export function resolveActionFeedNavigation(
       buttonLabelKey: 'hr.ops.feed.actions.openTeam',
     };
   }
+  if (item.id === 'hiring-budget-alert' && item.href.startsWith('/hr/my') && options.canOpenTeam) {
+    return {
+      kind: 'in-app',
+      targetTab: 'team',
+      buttonLabelKey: 'hr.ops.feed.actions.openTeam',
+    };
+  }
   return {
     kind: 'web-only',
     guidanceKey: webGuidanceKeyForHref(item.href),
