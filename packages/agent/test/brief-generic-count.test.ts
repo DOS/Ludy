@@ -48,6 +48,11 @@ describe('the generic count wordings that their own line proves stay kept', () =
     }
   });
 
+  it('keeps a wording whose count phrase (without its verb) a person says plainly in a line that no label reads', () => {
+    for (const form of forms('Có 2 hóa đơn mở.')) expect(briefFiguresPaired(form, [decision('Chốt 2 hóa đơn mở với khách')], undefined, ['decision']), form).toBe(true);
+    for (const form of forms('Còn 1 nghĩa vụ quá hạn.')) expect(briefFiguresPaired(form, [decision('Nhắc 1 nghĩa vụ quá hạn với khách')], undefined, ['decision']), form).toBe(true);
+  });
+
   it('reads the callers that pass no kinds as before (the gate is for the brief path only)', () => {
     expect(briefFiguresPaired('Có 3 hóa đơn mở.', [decision('Có 3 hóa đơn mở')])).toBe(true);
     expect(briefFiguresPaired('Có 5 hóa đơn mở.', [receivable(5, 2)])).toBe(true);

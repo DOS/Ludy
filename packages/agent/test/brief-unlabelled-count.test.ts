@@ -33,9 +33,9 @@ describe('a proven count is kept, a quote of a person is read as before, the res
     expect(checkBrief(answer('Còn 3 hóa đơn chưa quá hạn.', [1]), facts).sentences.length).toBe(0);
   });
 
-  it('leaves the callers that know no kinds as they were, and the generic wordings that quote a person\'s line (#11892 binds the rest to the kind of line)', () => {
-    // a person\'s line that says the generic count words themselves grounds them ("Còn 1 nghĩa vụ quá hạn."); a figure that only stands in a line does not (#11892)
-    expect(briefFiguresPaired('Có 2 hóa đơn mở.', [decision('Chốt 2 hóa đơn mở với khách')], undefined, ['decision'])).toBe(false);
+  it('leaves the generic wordings and the callers that know no kinds as they were', () => {
+    // a person\'s line legitimately grounds the generic count words ("Có 2 hóa đơn mở.", "Còn 1 nghĩa vụ quá hạn.")
+    expect(briefFiguresPaired('Có 2 hóa đơn mở.', [decision('Chốt 2 hóa đơn mở với khách')], undefined, ['decision'])).toBe(true);
     expect(briefFiguresPaired('Còn 1 nghĩa vụ quá hạn.', [decision('Còn 1 nghĩa vụ quá hạn cần nhắc')], undefined, ['decision'])).toBe(true);
     // the other features pass no kinds: the shapes do not apply and neither does this rule
     expect(briefFiguresPaired('Còn 2 hóa đơn chưa quá hạn.', [decision('giữ hợp đồng 2 năm, 2 triệu')])).toBe(true);

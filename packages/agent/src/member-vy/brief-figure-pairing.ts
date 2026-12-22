@@ -434,7 +434,7 @@ function unprovenClaimDrops(sentenceText: string, citedTexts: readonly string[],
 // (#11892) The generic wordings of `honestShape` ("Có 2 hóa đơn mở.", "Còn 1 nghĩa vụ quá hạn.", "Hợp đồng có 1 người đã kí.") are about ONE kind of line each. The count-label reader judges them against whichever labelled line is cited and reads nothing
 // when none is, so a figure that stands in a decision, an item or a bill, or a labelled line of another kind, kept them over a count nobody computed. On the brief path (`kinds` known) such a sentence is dropped unless it has the same two exceptions as the claims above:
 // (a) a line of its own kind is cited and EVERY cited line of that kind gives the verdict of the reader of dev by itself (so the exception only skips this early drop and the later readers decide: it keeps nothing they would not keep; a wording that two kinds can carry is exempt when all the lines of one of its kinds prove it), or
-// (b) no line of its own kind is cited and the sentence is a quote of a cited unlabelled line as `quotesUnlabelledLine` reads one (a person wrote those words, plainly said). The noun of the wording says the kind: an obligation, a signer, an invoice by its state (open or overdue: a customer receivable; unpaid or no state: a customer receivable or a supplier payable).
+// (b) no line of its own kind is cited and the sentence, or its count phrase without the verb ("2 hóa đơn mở" of "Có 2 hóa đơn mở."), is quoted by a cited unlabelled line as `quotesUnlabelledLine` reads one (a person wrote those words, plainly said). The noun of the wording says the kind: an obligation, a signer, an invoice by its state (open or overdue: a customer receivable; unpaid or no state: a customer receivable or a supplier payable).
 function genericClaimKinds(sentenceText: string): readonly string[] | null {
   // Read as the claims above are (#11893): a near variant (closing marks, brackets, a prefix that only says who or when) is the same wording, so it cannot step round the binding.
   if (safeNormalize(sentenceText, 'NFC').replace(/\s+/gu, ' ').trim().length > 240) return null;
@@ -466,7 +466,9 @@ function genericClaimDrops(sentenceText: string, citedTexts: readonly string[], 
       return ofKind.length > 0 && ofKind.every(proves);
     });
   }
-  return !quotesUnlabelledLine(sentenceText, citedTexts);
+  // A person's line says the count phrase without the verb of the sentence ("Chốt 2 hóa đơn mở với khách"): the words after "Có" / "Còn" / "Hợp đồng có", as whole words in a plain clause, ground the sentence as its whole words do (the quote exception of #11891 / #11908, as it is).
+  const phrase = safeNormalize(sentenceText, 'NFC').replace(/^[\s\p{P}]*(?:hợp đồng )?(?:có|còn) /iu, '');
+  return !(quotesUnlabelledLine(sentenceText, citedTexts) || (phrase !== '' && quotesUnlabelledLine(phrase, citedTexts)));
 }
 
 // The signing counts of #11571 / #11539: sentences that count the people who have not signed, which the line never writes (it holds "signed: A of B"): "Còn U người chưa ký.", "Hợp đồng có tổng B người ký (U chưa ký).",

@@ -97,4 +97,15 @@ describe('a generic count wording that no line of its own kind proves is dropped
       for (const form of forms(`Còn ${k} nghĩa vụ quá hạn.`)) expect(briefFiguresPaired(form, [obligation(k + 2, k), obligation(k + 2, k + 1)], undefined, ['sign_obligation', 'sign_obligation']), form).toBe(false);
     }
   });
+
+  it('drops a wording whose count phrase a line says under a negation, a condition or a question, or of another party', () => {
+    for (let k = 1; k <= 9; k += 1) {
+      for (const text of [`Có ${k} hóa đơn mở.`, `Còn ${k} nghĩa vụ quá hạn.`]) {
+        const phrase = text.replace(/^(?:Có|Còn) /u, '').replace(/\.$/u, '');
+        for (const line of [`Không đúng là chốt ${phrase} với khách`, `Nếu chốt ${phrase} thì giảm giá`, `Công ty khác chốt ${phrase}`, `Chốt ${phrase}?`]) {
+          for (const form of forms(text)) expect(briefFiguresPaired(form, [decision(line)], undefined, ['decision']), `${form} | ${line}`).toBe(false);
+        }
+      }
+    }
+  });
 });
