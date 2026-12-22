@@ -56,6 +56,7 @@ import {
   type EmailCampaignCounts,
   type EmailCampaignDetail,
   type EmailCampaignLinkAnalytics,
+  type EmailCampaignLinkBreakdown,
   type EmailCampaignList,
   type EmailCampaignPauseReason,
   type EmailCampaignRecipientStatus,
@@ -75,7 +76,9 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { loadAudienceRow, resolveSubscribedAudienceCandidates } from './audiences.ts';
 import { resolveFrom, type SenderDomainState } from './domain.ts';
 import {
+  buildRankedCampaignLinkBreakdown,
   campaignContentHash,
+  computeLinkClickShare,
   evaluateAbTestWinner,
   evaluateMarketingGuardRates,
   evaluateWarmupScale,
@@ -947,13 +950,18 @@ async function computeCampaignAnalytics(
      LIMIT 200`.execute(ctx.trx);
 
   const agg = mailAggRows[0];
-  const links: EmailCampaignLinkAnalytics[] = linkRows.map((l) => ({
-    id: l.id,
-    revision: Number(l.revision),
-    targetUrl: l.target_url,
-    clickCount: Number(l.click_count ?? '0'),
-    lastClickedAt: l.last_clicked_at ? new Date(l.last_clicked_at).toISOString() : null,
-  }));
+  const totalClicks = Number(clickTotalRows[0]?.total_clicks ?? '0');
+  const links: EmailCampaignLinkAnalytics[] = linkRows.map((l) => {
+    const clickCount = Number(l.click_count ?? '0');
+    return {
+      id: l.id,
+      revision: Number(l.revision),
+      targetUrl: l.target_url,
+      clickCount,
+      clickShare: computeLinkClickShare(clickCount, totalClicks),
+      lastClickedAt: l.last_clicked_at ? new Date(l.last_clicked_at).toISOString() : null,
+    };
+  });
 
   const { rows: replyCountRows } = await sql<{ reply_cnt: string }>`
     SELECT pg_catalog.count(*)::text AS reply_cnt
@@ -1041,7 +1049,7 @@ async function computeCampaignAnalytics(
     replyCount: Number(replyCountRows[0]?.reply_cnt ?? '0'),
     replies,
     clickTrackingEnabled: opts.clickTrackingEnabled,
-    totalClicks: Number(clickTotalRows[0]?.total_clicks ?? '0'),
+    totalClicks,
     openTrackingEnabled: opts.openTrackingEnabled,
     openCount: Math.max(0, Number(opts.openCount ?? 0)),
     links,
@@ -1249,6 +1257,61 @@ export const emailCampaignAnalytics = defineQuery({
       openCount: Number(row.open_count ?? 0),
       abEnabled: row.ab_enabled,
     });
+  },
+});
+
+export const emailCampaignLinkAnalytics = defineQuery({
+  name: 'email.campaign.link_analytics',
+  input: zEmailCampaignGetInput,
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<EmailCampaignLinkBreakdown> => {
+    const campaign = await ctx.trx
+      .selectFrom('ludy_email.campaign')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .executeTakeFirst();
+    if (!campaign) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
+    const setting = await readMarketingSetting(ctx);
+
+    const { rows: clickTotalRows } = await sql<{ total_clicks: string }>`
+      SELECT COALESCE(pg_catalog.sum(click_count), 0)::text AS total_clicks
+        FROM ludy_email.campaign_link
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND campaign_id = ${campaign.id}::uuid`.execute(ctx.trx);
+
+    const { rows: linkRows } = await sql<{
+      target_url: string;
+      click_count: string;
+      last_clicked_at: Date | null;
+    }>`
+      SELECT
+        target_url,
+        COALESCE(pg_catalog.sum(click_count), 0)::text AS click_count,
+        pg_catalog.max(last_clicked_at) AS last_clicked_at
+        FROM ludy_email.campaign_link
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND campaign_id = ${campaign.id}::uuid
+       GROUP BY target_url
+       ORDER BY pg_catalog.sum(click_count) DESC, target_url ASC
+       LIMIT 200`.execute(ctx.trx);
+
+    const totalClicks = Number(clickTotalRows[0]?.total_clicks ?? '0');
+    const links = buildRankedCampaignLinkBreakdown(
+      linkRows.map((row) => ({
+        targetUrl: row.target_url,
+        clickCount: Number(row.click_count ?? '0'),
+        lastClickedAt: row.last_clicked_at ? new Date(row.last_clicked_at).toISOString() : null,
+      })),
+      totalClicks,
+    );
+
+    return {
+      campaignId: campaign.id,
+      clickTrackingEnabled: setting.clickTrackingEnabled,
+      totalClicks,
+      links,
+    };
   },
 });
 
@@ -4519,6 +4582,7 @@ export const campaignQueries = [
   emailCampaignList,
   emailCampaignGet,
   emailCampaignAnalytics,
+  emailCampaignLinkAnalytics,
   emailMarketingStatus,
   emailCampaignRenderContext,
   emailWelcomeRenderContext,

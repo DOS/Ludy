@@ -48,6 +48,11 @@ import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, fetchEmailPreviewTicket, isTrustedEmailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
+import {
+  aggregateRankedCampaignLinks,
+  buildCampaignMetricsCsv,
+  campaignMetricsCsvFilename,
+} from '../lib/email-campaign-csv.ts';
 import { resolveEmailDefaultPack, resolveEmailDefaultSiteUrl } from '../lib/email-defaults.ts';
 import { isSameOrgForCache } from '../lib/optimistic-session.ts';
 import { toast } from '../lib/toast.ts';
@@ -2743,13 +2748,66 @@ export function EmailCampaignsPanel({
                 <div className="space-y-3 border-t border-border pt-3" data-testid="email-campaign-analytics">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="text-sm font-medium text-foreground">{t('analyticsTitle')}</h4>
-                    {!detail.analytics.clickTrackingEnabled &&
-                      !detail.analytics.openTrackingEnabled &&
-                      detail.analytics.totalClicks === 0 &&
-                      detail.analytics.openCount === 0 &&
-                      detail.analytics.links.length === 0 && (
-                        <span className="text-xs text-muted-foreground">{t('analyticsClicksDisabledHint')}</span>
-                      )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!detail.analytics.clickTrackingEnabled &&
+                        !detail.analytics.openTrackingEnabled &&
+                        detail.analytics.totalClicks === 0 &&
+                        detail.analytics.openCount === 0 &&
+                        detail.analytics.links.length === 0 && (
+                          <span className="text-xs text-muted-foreground">{t('analyticsClicksDisabledHint')}</span>
+                        )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className={TOUCH_BUTTON}
+                        data-testid="email-campaign-export-csv-btn"
+                        onClick={() => {
+                          const csv = buildCampaignMetricsCsv(detail, {
+                            sectionCol: t('csv.sectionCol'),
+                            metricCol: t('csv.metricCol'),
+                            valueCol: t('csv.valueCol'),
+                            detailCol: t('csv.detailCol'),
+                            summarySection: t('csv.summarySection'),
+                            campaignName: t('csv.campaignName'),
+                            campaignId: t('csv.campaignId'),
+                            status: t('csv.status'),
+                            sentAt: t('csv.sentAt'),
+                            sent: t('csv.sent'),
+                            delivered: t('analyticsDelivered'),
+                            bounced: t('analyticsBounced'),
+                            hardBounced: t('csv.hardBounced'),
+                            softBounced: t('csv.softBounced'),
+                            complaints: t('analyticsComplaints'),
+                            unsubscribes: t('analyticsUnsubscribes'),
+                            replies: t('analyticsReplies'),
+                            clickTracking: t('csv.clickTracking'),
+                            totalClicks: t('analyticsClicks'),
+                            openTracking: t('csv.openTracking'),
+                            opensDirectional: t('analyticsOpens'),
+                            enabled: t('csv.enabled'),
+                            disabled: t('csv.disabled'),
+                            linksRankCol: t('colLinkRank'),
+                            linksUrlCol: t('colLinkUrl'),
+                            linksClicksCol: t('colLinkClicks'),
+                            linksShareCol: t('colLinkShare'),
+                            linksLastClickedCol: t('colLinkLastClicked'),
+                          });
+                          const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = campaignMetricsCsvFilename(detail.campaign);
+                          document.body.appendChild(a);
+                          a.click();
+                          a.remove();
+                          URL.revokeObjectURL(url);
+                          toast(t('exportCsvToast'));
+                        }}
+                      >
+                        {t('exportCsvButton')}
+                      </Button>
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                     <StatCard
@@ -2824,31 +2882,73 @@ export function EmailCampaignsPanel({
                     </p>
                   )}
 
-                  {detail.analytics.links.length > 0 && (
-                    <Table container={{ className: 'max-h-52 overflow-y-auto' }} className="text-xs">
-                      <TableCaption className="sr-only">{t('analyticsLinksCaption')}</TableCaption>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead scope="col">{t('colLinkUrl')}</TableHead>
-                          <TableHead scope="col">{t('colLinkRevision')}</TableHead>
-                          <TableHead scope="col">{t('colLinkClicks')}</TableHead>
-                          <TableHead scope="col">{t('colLinkLastClicked')}</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {detail.analytics.links.map((link) => (
-                          <TableRow key={link.id}>
-                            <TableCell className="max-w-xs truncate font-mono text-xs">{link.targetUrl}</TableCell>
-                            <TableCell className="text-xs tabular-nums">v{link.revision}</TableCell>
-                            <TableCell className="text-xs font-medium tabular-nums">{link.clickCount}</TableCell>
-                            <TableCell className="text-xs text-muted-foreground">
-                              {link.lastClickedAt ? dateTime(link.lastClickedAt) : '-'}
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  )}
+                  {(() => {
+                    const rankedLinks = aggregateRankedCampaignLinks(detail.analytics.links, detail.analytics.totalClicks);
+                    if (!detail.analytics.clickTrackingEnabled && rankedLinks.length === 0) {
+                      return (
+                        <p
+                          className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+                          role="note"
+                          data-testid="email-campaign-click-tracking-off-notice"
+                        >
+                          {t('analyticsClickTrackingOffNotice')}
+                        </p>
+                      );
+                    }
+                    if (rankedLinks.length === 0) {
+                      return (
+                        <p className="text-xs text-muted-foreground" data-testid="email-campaign-links-empty">
+                          {t('analyticsLinksEmpty')}
+                        </p>
+                      );
+                    }
+                    return (
+                      <div className="space-y-1.5" data-testid="email-campaign-links-breakdown">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h5 className="text-xs font-medium text-foreground">{t('analyticsLinksTitle')}</h5>
+                          <span className="text-xs text-muted-foreground">{t('analyticsLinksZeroPiiNote')}</span>
+                        </div>
+                        <div
+                          tabIndex={0}
+                          role="region"
+                          aria-label={t('analyticsLinksCaption')}
+                          className="max-h-56 overflow-auto rounded-md border border-border"
+                        >
+                          <Table className="text-xs" data-testid="email-campaign-links-table">
+                            <TableCaption className="sr-only">{t('analyticsLinksCaption')}</TableCaption>
+                            <TableHeader>
+                              <TableRow>
+                                <TableHead scope="col">{t('colLinkRank')}</TableHead>
+                                <TableHead scope="col">{t('colLinkUrl')}</TableHead>
+                                <TableHead scope="col">{t('colLinkClicks')}</TableHead>
+                                <TableHead scope="col">{t('colLinkShare')}</TableHead>
+                                <TableHead scope="col">{t('colLinkLastClicked')}</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {rankedLinks.map((link) => (
+                                <TableRow key={link.url} data-testid="email-campaign-link-row">
+                                  <TableCell className="text-xs font-medium text-muted-foreground tabular-nums">
+                                    #{link.rank}
+                                  </TableCell>
+                                  <TableCell className="max-w-xs truncate font-mono text-xs" title={link.url}>
+                                    {link.url}
+                                  </TableCell>
+                                  <TableCell className="text-xs font-medium tabular-nums">{link.totalClicks}</TableCell>
+                                  <TableCell className="text-xs text-muted-foreground tabular-nums">
+                                    {(link.clickShare * 100).toFixed(1)}%
+                                  </TableCell>
+                                  <TableCell className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+                                    {link.lastClickedAt ? dateTime(link.lastClickedAt) : '-'}
+                                  </TableCell>
+                                </TableRow>
+                              ))}
+                            </TableBody>
+                          </Table>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {(detail.analytics.replies?.length ?? 0) > 0 && (
                     <div className="space-y-2 border-t border-border pt-3" data-testid="email-campaign-replies-list">

@@ -1282,9 +1282,29 @@ export const zEmailCampaignLinkAnalytics = z.strictObject({
   revision: z.number().int().min(1),
   targetUrl: z.string(),
   clickCount: z.number().int().min(0),
+  clickShare: z.number().min(0).max(1),
   lastClickedAt: z.iso.datetime({ offset: true }).nullable(),
 });
 export type EmailCampaignLinkAnalytics = z.infer<typeof zEmailCampaignLinkAnalytics>;
+
+export const zEmailCampaignLinkBreakdownItem = z.strictObject({
+  rank: z.number().int().min(1),
+  url: z.string(),
+  totalClicks: z.number().int().min(0),
+  // Zero-PII PDPL click tracking (ludy_email.campaign_link) stores aggregate counts only; never per-recipient clicks.
+  uniqueClicks: z.number().int().min(0).nullable(),
+  clickShare: z.number().min(0).max(1),
+  lastClickedAt: z.iso.datetime({ offset: true }).nullable(),
+});
+export type EmailCampaignLinkBreakdownItem = z.infer<typeof zEmailCampaignLinkBreakdownItem>;
+
+export const zEmailCampaignLinkBreakdown = z.strictObject({
+  campaignId: zId,
+  clickTrackingEnabled: z.boolean(),
+  totalClicks: z.number().int().min(0),
+  links: z.array(zEmailCampaignLinkBreakdownItem),
+});
+export type EmailCampaignLinkBreakdown = z.infer<typeof zEmailCampaignLinkBreakdown>;
 
 export const zEmailCampaignReplyThread = z.strictObject({
   conversationId: zId,
@@ -2808,6 +2828,83 @@ export const zEmailDeliverabilityHealth = z.strictObject({
   domains: z.array(zEmailDeliverabilityDomainItem),
 });
 export type EmailDeliverabilityHealth = z.infer<typeof zEmailDeliverabilityHealth>;
+
+// Org Suppression List Manager (#11818): paginated org-scoped suppression view, manual suppression add,
+// and safe R2 lift strictly limited to manual suppressions (never complaint, hard_bounce, or PDPL erasure).
+export const EMAIL_SUPPRESSION_SCOPES = ['all', 'marketing'] as const;
+export type EmailSuppressionScope = (typeof EMAIL_SUPPRESSION_SCOPES)[number];
+export const EMAIL_SUPPRESSION_REASONS = [
+  'hard_bounce',
+  'complaint',
+  'unsubscribe_all',
+  'manual',
+  'provider',
+  'erasure',
+] as const;
+export type EmailSuppressionReason = (typeof EMAIL_SUPPRESSION_REASONS)[number];
+
+export const EMAIL_SUPPRESSION_DEFAULT_LIMIT = 25 as const;
+export const EMAIL_SUPPRESSION_MAX_LIMIT = 100 as const;
+export const EMAIL_SUPPRESSION_MAX_OFFSET = 5000 as const;
+
+export function canLiftEmailSuppressionReason(reason: EmailSuppressionReason): boolean {
+  return reason === 'manual';
+}
+
+export const zEmailSuppressionListInput = z.strictObject({
+  scope: z.enum(EMAIL_SUPPRESSION_SCOPES).optional(),
+  reason: z.enum(EMAIL_SUPPRESSION_REASONS).optional(),
+  email: z.string().trim().max(320).optional(),
+  limit: z.number().int().min(1).max(EMAIL_SUPPRESSION_MAX_LIMIT).default(EMAIL_SUPPRESSION_DEFAULT_LIMIT),
+  offset: z.number().int().min(0).max(EMAIL_SUPPRESSION_MAX_OFFSET).default(0),
+});
+export type EmailSuppressionListInput = z.infer<typeof zEmailSuppressionListInput>;
+
+export const zEmailSuppressionItem = z.strictObject({
+  id: zId,
+  toHashPrefix: z.string().regex(/^[0-9a-f]{12}$/),
+  maskedEmail: z.string().nullable(),
+  scope: z.enum(EMAIL_SUPPRESSION_SCOPES),
+  reason: z.enum(EMAIL_SUPPRESSION_REASONS),
+  createdAt: z.iso.datetime({ offset: true }),
+  canLift: z.boolean(),
+});
+export type EmailSuppressionItem = z.infer<typeof zEmailSuppressionItem>;
+
+export const zEmailSuppressionListResult = z.strictObject({
+  suppressions: z.array(zEmailSuppressionItem),
+  total: z.number().int().min(0),
+  limit: z.number().int().min(1).max(EMAIL_SUPPRESSION_MAX_LIMIT),
+  offset: z.number().int().min(0).max(EMAIL_SUPPRESSION_MAX_OFFSET),
+});
+export type EmailSuppressionListResult = z.infer<typeof zEmailSuppressionListResult>;
+
+export const zEmailSuppressionAddCall = z.strictObject({
+  email: z.string().trim().min(1).max(320),
+  scope: z.enum(EMAIL_SUPPRESSION_SCOPES).default('marketing'),
+  idempotencyKey: zId,
+});
+export type EmailSuppressionAddCall = z.infer<typeof zEmailSuppressionAddCall>;
+
+export const zEmailSuppressionAddResult = z.strictObject({
+  added: z.boolean(),
+  scope: z.enum(EMAIL_SUPPRESSION_SCOPES),
+});
+export type EmailSuppressionAddResult = z.infer<typeof zEmailSuppressionAddResult>;
+
+export const zEmailSuppressionRemoveCall = z.strictObject({
+  id: zId,
+  reason: z.string().trim().min(3).max(500),
+  idempotencyKey: zId,
+});
+export type EmailSuppressionRemoveCall = z.infer<typeof zEmailSuppressionRemoveCall>;
+
+export const zEmailSuppressionRemoveResult = z.strictObject({
+  id: zId,
+  lifted: z.literal(true),
+  liftedAt: z.iso.datetime({ offset: true }),
+});
+export type EmailSuppressionRemoveResult = z.infer<typeof zEmailSuppressionRemoveResult>;
 
 
 

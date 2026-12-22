@@ -12365,6 +12365,24 @@ export function createRpcHandler(
       campaigns: os.email.campaigns.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.list', input, { actor, orgId }))),
       campaign: os.email.campaign.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.get', input, { actor, orgId }))),
       campaignAnalytics: os.email.campaignAnalytics.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.analytics', input, { actor, orgId }))),
+      campaignLinkAnalytics: os.email.campaignLinkAnalytics.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.campaign.link_analytics', input, { actor, orgId })),
+      ),
+      suppressions: os.email.suppressions.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.suppression.list', input, { actor, orgId })),
+      ),
+      addSuppression: os.email.addSuppression.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.suppression.add', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      removeSuppression: os.email.removeSuppression.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.suppression.remove', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       createCampaign: os.email.createCampaign.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
@@ -12664,6 +12682,14 @@ export function createRpcHandler(
               { retryAfterSeconds: ticket.retryAfterSeconds },
             );
           }
+          const clicksByUrl = new Map<string, number>();
+          if (detail.analytics.clickTrackingEnabled) {
+            for (const link of detail.analytics.links) {
+              if (link.clickCount <= 0) continue;
+              clicksByUrl.set(link.targetUrl, (clicksByUrl.get(link.targetUrl) ?? 0) + link.clickCount);
+            }
+          }
+          const rankedLinkClicks = [...clicksByUrl.values()].sort((a, b) => b - a);
           let summaryResult: Awaited<ReturnType<NonNullable<Pick<EmailWriter, 'summarizeCampaign'>['summarizeCampaign']>>>;
           try {
             summaryResult = await emailWriter.summarizeCampaign({
@@ -12679,6 +12705,12 @@ export function createRpcHandler(
               unsubscribedCount: detail.analytics.unsubscribedCount,
               clickTrackingEnabled: detail.analytics.clickTrackingEnabled,
               totalClicks: detail.analytics.totalClicks,
+              ...(detail.analytics.clickTrackingEnabled && rankedLinkClicks.length > 0
+                ? {
+                    clickedLinksCount: rankedLinkClicks.length,
+                    topLinkClicks: rankedLinkClicks.slice(0, 3),
+                  }
+                : {}),
               openTrackingEnabled: detail.analytics.openTrackingEnabled,
               openCount: detail.analytics.openCount,
               ...(detail.analytics.ab
