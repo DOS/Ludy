@@ -64,22 +64,27 @@ import {
 import { DomainError, defineCommand, defineQuery, type PartnerGrant, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
+import { refuseSecondBadDebtProvision } from './bad-debt-provision-entry.ts';
 import { bankLineStates, bankVoucherType, lockBankLine } from './bank-match.ts';
-import { daysBetweenIsoDates } from './domain/bank-match.ts';
 import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts';
 import { stampBooks } from './books-stamp.ts';
 import { booksOn, regimeOf } from './books.ts';
+import { refuseSecondCarryResult } from './carry-result.ts';
+import { checkCitPriorVoucher, refuseSecondCitEntry } from './cit-proposal.ts';
+import { daysBetweenIsoDates } from './domain/bank-match.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE, journalVoucherTitle, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { canonical } from './domain/money.ts';
 import { addDays } from './domain/payment-reminder.ts';
 import { VAT_OFFSET_KEY_PREFIX } from './domain/vat-offset.ts';
-import { FCT_KEY_PREFIX, fctKeyReserved } from './fct.ts';
-import { checkJournalVoucherLines } from './journal-voucher.ts';
+import { FCT_KEY_PREFIX, fctKeyReserved, refuseSecondFctEntry } from './fct.ts';
+import { refuseSecondFxRevaluation } from './fx-revaluation-entry.ts';
+import { checkJournalVoucherLines, refuseSecondInventoryProvision } from './journal-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { refuseSecondFeeAccrual } from './marketplace-fee-accrual-guard.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
 import { latestRevision, reversedSource } from './source-entry.ts';
-import { vatOffsetKeyReserved } from './vat-offset.ts';
+import { refuseSecondVatOffset, vatOffsetKeyReserved } from './vat-offset.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 const PARTNER_PROPOSAL_FLAG = 'partner_proposal';
@@ -1432,6 +1437,14 @@ export const partnerJournalProposalCreate = defineCommand({
       memo: l.memo.trim(),
     }));
     await checkJournalVoucherLines(ctx, checkedLines, false, { legalEntityId, date: input.entryDate });
+    await refuseSecondFeeAccrual(ctx, legalEntityId, input.description);
+    await refuseSecondCitEntry(ctx, legalEntityId, input.description);
+    await refuseSecondCarryResult(ctx, legalEntityId, input.description);
+    await refuseSecondVatOffset(ctx, legalEntityId, input.description);
+    await refuseSecondFctEntry(ctx, legalEntityId, input.description);
+    await refuseSecondFxRevaluation(ctx, legalEntityId, input.description);
+    await refuseSecondBadDebtProvision(ctx, legalEntityId, input.description);
+    await refuseSecondInventoryProvision(ctx, legalEntityId, input.description, input.entryDate, checkedLines);
 
     const built: JournalVoucherProposal = {
       date: input.entryDate,
@@ -1457,6 +1470,7 @@ export const partnerJournalProposalCreate = defineCommand({
       );
     }
 
+    await checkCitPriorVoucher(ctx, parsedProposal.data);
     const stampedPayload = await stampBooks(ctx, parsedProposal.data);
     const totalAmount = stampedPayload.total;
     const title = journalVoucherTitle(stampedPayload, bookCurrency);
