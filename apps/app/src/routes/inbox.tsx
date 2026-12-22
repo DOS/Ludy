@@ -2,7 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useMemo, useRef, useState, type DragEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ADVANCE_REQUEST_KIND, EXPENSE_CLAIM_KIND, JOURNAL_VOUCHER_KIND } from '@ludy/kernel-contract';
+import { ADVANCE_REFUND_KIND, ADVANCE_REQUEST_KIND, EXPENSE_CLAIM_KIND, JOURNAL_VOUCHER_KIND } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -341,6 +341,7 @@ export function InboxPage() {
         item.kind === VOUCHER_KIND ||
         item.kind === JOURNAL_VOUCHER_KIND ||
         item.kind === ADVANCE_REQUEST_KIND ||
+        item.kind === ADVANCE_REFUND_KIND ||
         item.kind === EXPENSE_CLAIM_KIND,
     )?.name ?? '';
   // J and K (or N and P) move the focus through the list's proposals; Enter opens the focused one as any link does

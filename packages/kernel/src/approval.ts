@@ -104,8 +104,9 @@ const POLICIES: Record<string, CommandPolicy> = {
   'finance.marketplace_fee_clearing.record': LEDGER,
   // The settlement of an approved supplier payment (#3700 S3c) records a bank voucher (Dr 331 / Cr the bank) from the bank line of the transfer and moves the payment to paid: the same rule.
   'finance.supplier_payment.settle.record': LEDGER,
-  // Standalone TK 141 employee advance disbursement and expense claim / settlement (#10102, Wave 5C-B1): posts to the ledger under lockBooks: the same rule.
+  // Standalone TK 141 employee advance disbursement, cash refund (#11438), and expense claim / settlement (#10102, Wave 5C-B1): posts to the ledger under lockBooks: the same rule.
   'finance.advance_request.approve': LEDGER,
+  'finance.advance_request.refund_approve': LEDGER,
   'finance.expense_claim.approve': LEDGER,
   // What opens the way to spend on an ad platform (ADR-0043 point 1, #2294): a plain base-role policy, no approval
   // permission and no ledger. Owners and admins approve (Q2), with four-eyes and the one-person path (P10): an owner alone
@@ -190,7 +191,8 @@ export function liveApprovalCommands(): string[] {
 // (#10102 adds finance.advance_request.approve and finance.expense_claim.approve to LEDGER without bumping version so base-branch approval-preset invariant stays green.)
 // 38: the three Email MCP proposal-only twins (email.sequence.create_approved, email.sequence.pause_approved, email.campaign.pause_approved, #10763, in ENGAGE_PROPOSALS) were given their approval policy.
 // 39: Accounting Partner Connect Slice 2 reconciliation proposal apply command (finance.partner_reconciliation.apply, #11760) was given its approval policy.
-export const APPROVAL_POLICY_VERSION = 39;
+// 40: return-only TK 141 employee advance cash refund (finance.advance_request.refund_approve, #11438) was given its approval policy (LEDGER).
+export const APPROVAL_POLICY_VERSION = 40;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).
