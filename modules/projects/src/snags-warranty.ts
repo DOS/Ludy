@@ -410,14 +410,16 @@ async function assertProjectWarrantyBelongs(
   orgId: string,
   projectId: string,
   warrantyId: string,
+  lockShare = false,
 ): Promise<{ id: string; sla_response_hours: number; status: ProjectWarrantyStatus }> {
-  const found = await trx
+  let q = trx
     .selectFrom('ludy_projects.project_warranty')
     .select(['id', 'sla_response_hours', 'status'])
     .where('org_id', '=', orgId)
     .where('project_id', '=', projectId)
-    .where('id', '=', warrantyId)
-    .executeTakeFirst();
+    .where('id', '=', warrantyId);
+  if (lockShare) q = q.forShare();
+  const found = await q.executeTakeFirst();
   if (!found) throw warrantyNotFound();
   if (found.status === 'voided') {
     throw new DomainError('PROJECT_WARRANTY_VOIDED', 409, 'Phiếu bảo hành này đã bị hủy');
@@ -979,8 +981,15 @@ export const projectSnagUpdate = defineCommand({
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSnagMutateResult> => {
+    const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
+
+    // Canonical lock order (project -> warranty -> snag): lock target warranty FOR SHARE before locking snag FOR UPDATE.
+    const targetWarranty =
+      input.warrantyId !== undefined && input.warrantyId !== null
+        ? await assertProjectWarrantyBelongs(ctx.trx, ctx.orgId, project.id, input.warrantyId, true)
+        : null;
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_snag')
@@ -992,14 +1001,26 @@ export const projectSnagUpdate = defineCommand({
       .executeTakeFirst()) as RawSnagRow | undefined;
     if (!existing) throw snagNotFound();
 
+    if (
+      existing.severity === 'critical' &&
+      input.severity !== undefined &&
+      input.severity !== 'critical' &&
+      !canManageProject(ctx.role, userId, project.owner_user_id)
+    ) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới hạ mức độ của mục lỗi nghiêm trọng',
+      );
+    }
+
     let nextSlaDueAt = existing.sla_due_at;
     if (input.warrantyId !== undefined) {
       if (input.warrantyId === null) {
         nextSlaDueAt = null;
-      } else if (input.warrantyId !== existing.warranty_id) {
-        const war = await assertProjectWarrantyBelongs(ctx.trx, ctx.orgId, project.id, input.warrantyId);
+      } else if (input.warrantyId !== existing.warranty_id && targetWarranty !== null) {
         const baseMs = new Date(existing.created_at).getTime();
-        nextSlaDueAt = new Date(baseMs + war.sla_response_hours * 3_600_000);
+        nextSlaDueAt = new Date(baseMs + targetWarranty.sla_response_hours * 3_600_000);
       }
     }
     if (input.assigneeUserId !== undefined && input.assigneeUserId !== null) {
@@ -1177,19 +1198,24 @@ export const projectSnagDelete = defineCommand({
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_snag')
-      .select(['id', 'code', 'created_by'])
+      .select(['id', 'code', 'severity', 'created_by'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('id', '=', input.snagId)
       .forUpdate()
-      .executeTakeFirst()) as { id: string; code: string; created_by: string | null } | undefined;
+      .executeTakeFirst()) as
+      | { id: string; code: string; severity: ProjectSnagSeverity; created_by: string | null }
+      | undefined;
     if (!existing) throw snagNotFound();
 
-    if (!canManageProject(ctx.role, userId, project.owner_user_id) && existing.created_by !== userId) {
+    const isManager = canManageProject(ctx.role, userId, project.owner_user_id);
+    if (!isManager && (existing.severity === 'critical' || existing.created_by !== userId)) {
       throw new DomainError(
         'FORBIDDEN',
         403,
-        'Chỉ người tạo, người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới xóa được mục lỗi này',
+        existing.severity === 'critical'
+          ? 'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới xóa được mục lỗi nghiêm trọng'
+          : 'Chỉ người tạo, người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới xóa được mục lỗi này',
       );
     }
 
@@ -2261,19 +2287,42 @@ export const projectWarrantyMarkRetentionStatus = defineCommand({
     }
 
     let clearProposalLink = false;
-    if (
-      (input.retentionStatus === 'held' || input.retentionStatus === 'forfeited') &&
-      existing.retention_finance_proposal_id !== null
-    ) {
-      if (await isLinkedRetentionProposalBlocking(ctx, existing.retention_finance_proposal_id)) {
-        throw new DomainError(
-          'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
-          409,
-          'Khoản giữ lại đang có đề xuất Tài chính chờ duyệt hoặc đã thực thi; cần hủy hoặc từ chối đề xuất trước khi đổi trạng thái',
-        );
-      }
-      if (input.retentionStatus === 'held') {
-        clearProposalLink = true;
+    if (existing.retention_finance_proposal_id !== null) {
+      if (input.retentionStatus === 'released') {
+        const latest = await loadLatestProposal(ctx.trx, ctx.orgId, existing.retention_finance_proposal_id);
+        let voided = false;
+        if (latest !== null && latest.status === 'executed' && (await isFinanceActive(ctx))) {
+          try {
+            const lookup = await ctx.query<string[]>('finance.documents.voided_proposals', {
+              proposalIds: [latest.id],
+            });
+            voided =
+              lookup.status === 'ok' &&
+              lookup.value.some((id) => id.toLowerCase() === latest.id.toLowerCase());
+          } catch (err) {
+            if (!(err instanceof DomainError) || (err.status !== 404 && err.status !== 403)) {
+              throw err;
+            }
+          }
+        }
+        if (latest === null || latest.status !== 'executed' || voided) {
+          throw new DomainError(
+            'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
+            409,
+            'Đề xuất Tài chính giải tỏa tiền bảo hành chưa được duyệt và thực thi nên chưa thể đánh dấu đã giải tỏa',
+          );
+        }
+      } else if (input.retentionStatus === 'held' || input.retentionStatus === 'forfeited') {
+        if (await isLinkedRetentionProposalBlocking(ctx, existing.retention_finance_proposal_id)) {
+          throw new DomainError(
+            'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
+            409,
+            'Khoản giữ lại đang có đề xuất Tài chính chờ duyệt hoặc đã thực thi; cần hủy hoặc từ chối đề xuất trước khi đổi trạng thái',
+          );
+        }
+        if (input.retentionStatus === 'held') {
+          clearProposalLink = true;
+        }
       }
     }
 

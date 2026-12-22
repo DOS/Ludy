@@ -360,12 +360,35 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
     expect(fixed.snag.status).toBe('fixed');
     expect(fixed.snag.fixedAt).not.toBeNull();
 
-    // Non-manager cannot verify snag; manager can verify
+    // Non-manager cannot verify, downgrade, mark wont_fix, or delete even their own critical snag
     await expectErrorCode(
       exec(member, 'projects.snag.transition', {
         projectId,
         snagId: created1.snag.id,
         status: 'verified',
+      }),
+      'FORBIDDEN',
+    );
+    await expectErrorCode(
+      exec(member, 'projects.snag.transition', {
+        projectId,
+        snagId: created1.snag.id,
+        status: 'wont_fix',
+      }),
+      'FORBIDDEN',
+    );
+    await expectErrorCode(
+      exec(member, 'projects.snag.update', {
+        projectId,
+        snagId: created1.snag.id,
+        severity: 'minor',
+      }),
+      'FORBIDDEN',
+    );
+    await expectErrorCode(
+      exec(member, 'projects.snag.delete', {
+        projectId,
+        snagId: created1.snag.id,
       }),
       'FORBIDDEN',
     );
@@ -631,8 +654,22 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
       }),
       'PROJECT_WARRANTY_RETENTION_LOCKED',
     );
+    await expectErrorCode(
+      exec(owner, 'projects.warranty.mark_retention_status', {
+        projectId,
+        warrantyId: war2.warranty.id,
+        retentionStatus: 'released',
+      }),
+      'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
+    );
 
-    // Mark retention released -> sets retentionReleasedAt and locks retention amount edits
+    // Once the linked Finance proposal is executed, mark_retention_status('released') succeeds and locks retention edits
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.proposal SET status = 'executed' WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        releaseProp.proposalId,
+      ]),
+    );
     const released = zProjectWarrantyMutateResult.parse(
       await exec<ProjectWarrantyMutateResult>(owner, 'projects.warranty.mark_retention_status', {
         projectId,
