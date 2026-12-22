@@ -184,7 +184,7 @@ suite('crm quote VietQR payment code, deterministic bank-feed proposal, human-on
     workerUrl.username = 'ludy_worker';
     workerUrl.password = 'test-worker-pw';
     workerPool = createPool({ connectionString: workerUrl.toString(), max: 4 });
-    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({ commands, queries });
+    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, mcpEntry: 'worker' }).register({ commands, queries });
   });
 
   afterAll(async () => {
@@ -275,9 +275,9 @@ suite('crm quote VietQR payment code, deterministic bank-feed proposal, human-on
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_finance.payment_collection_intent
-          (org_id, legal_entity_id, provider, reference_kind, reference_id, amount, currency, status, description, virtual_account_number, bank_code, qr_data)
-         VALUES ($1, $2, 'sandbox', 'quote', $3, 3300000, 'VND', 'pending', 'Thu tien bao gia', '8888111222', 'MB', 'SANDBOX-QR-6822')`,
-        [o.orgId, o.legalEntityId, quote.id],
+          (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, currency, status, description, virtual_account_number, bank_code, qr_data)
+         VALUES ($1, $2, $3, 'sandbox', 'quote', $4, 3300000, 'VND', 'pending', 'Thu tien bao gia', '8888111222', 'MB', 'SANDBOX-QR-6822')`,
+        [o.orgId, randomUUID(), o.legalEntityId, quote.id],
       ),
     );
     const proposedDoc = (await quoteView(rt, { token: link.token })) as QuoteDocument;

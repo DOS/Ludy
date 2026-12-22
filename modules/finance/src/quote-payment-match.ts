@@ -214,23 +214,22 @@ export const financeQuotePaymentMatches = defineQuery({
         .where(sql<boolean>`pg_catalog.left(bank_account, 4) <> '1122'`)
         .where(sql<boolean>`amount > 0`)
         .where(sql<boolean>`amount = ANY(${exactTotals}::numeric[])`)
-        .where(sql<boolean>`pg_catalog.upper(description || ' ' || COALESCE(bank_ref, '')) LIKE '%LDYQ%'`)
+        .where(sql<boolean>`pg_catalog.upper(COALESCE(description, '') || ' ' || COALESCE(bank_ref, '')) LIKE '%LDYQ%'`)
         .orderBy('value_date', 'desc')
         .orderBy('id', 'desc')
         .limit(BANK_LINE_MATCH_LIMIT + 1)
         .execute();
 
-      if (lineRows.length <= BANK_LINE_MATCH_LIMIT) {
-        bankLines = lineRows.map((row) => ({
-          id: row.id,
-          legalEntityId: row.legal_entity_id,
-          valueDate: typeof row.value_date === 'string' ? row.value_date.slice(0, 10) : new Date(row.value_date).toISOString().slice(0, 10),
-          amount: money(row.amount).toFixed(),
-          description: row.description,
-          reference: row.bank_ref,
-          ambiguous: row.ambiguous,
-        }));
-      }
+      if (lineRows.length > BANK_LINE_MATCH_LIMIT) return { matches: [] };
+      bankLines = lineRows.map((row) => ({
+        id: row.id,
+        legalEntityId: row.legal_entity_id,
+        valueDate: typeof row.value_date === 'string' ? row.value_date.slice(0, 10) : new Date(row.value_date).toISOString().slice(0, 10),
+        amount: money(row.amount).toFixed(),
+        description: row.description,
+        reference: row.bank_ref,
+        ambiguous: row.ambiguous,
+      }));
     }
 
     const refIds = [...new Set(input.quotes.flatMap((q) => [q.quoteId, q.paymentCode]))];
@@ -247,18 +246,16 @@ export const financeQuotePaymentMatches = defineQuery({
       .limit(PAID_INTENT_MATCH_LIMIT + 1)
       .execute();
 
-    const paidIntents: QuoteMatchPaidIntent[] =
-      intentRows.length <= PAID_INTENT_MATCH_LIMIT
-        ? intentRows.map((row) => ({
-            id: row.id,
-            legalEntityId: row.legal_entity_id,
-            referenceId: row.reference_id,
-            amount: money(row.amount).toFixed(),
-            paidAmount: money(row.paid_amount).toFixed(),
-            currency: row.currency,
-            paidOn: vietnamDayOf(row.paid_at ?? row.created_at),
-          }))
-        : [];
+    if (intentRows.length > PAID_INTENT_MATCH_LIMIT) return { matches: [] };
+    const paidIntents: QuoteMatchPaidIntent[] = intentRows.map((row) => ({
+      id: row.id,
+      legalEntityId: row.legal_entity_id,
+      referenceId: row.reference_id,
+      amount: money(row.amount).toFixed(),
+      paidAmount: money(row.paid_amount).toFixed(),
+      currency: row.currency,
+      paidOn: vietnamDayOf(row.paid_at ?? row.created_at),
+    }));
 
     return { matches: matchQuoteBankCredits(input.quotes, bankLines, paidIntents) };
   },

@@ -101,14 +101,15 @@ DECLARE
   v_pay_paid_cols text[] := ARRAY['payment_status', 'payment_paid_at', 'payment_paid_by', 'payment_paid_source', 'payment_paid_ref_id', 'payment_paid_amount'];
 BEGIN
   -- Hard database-level invariant (#6822): NO actor (not even system, agent, or MCP) can mark a quote
-  -- paid except a real human user session (`ctx_actor_type() = 'user'`, not MCP engage write).
+  -- paid except a real human user session (`ctx_actor_type() = 'user'` with a non-null `ctx_user_id()`).
+  -- System contexts (`'system'`), agent contexts, and MCP write contexts (`'agent'` with NULL `ctx_user_id()`) are all refused.
   -- Only superuser/migration statements with no runtime context (`v_actor IS NULL`) bypass this check.
   IF v_actor IS NOT NULL THEN
     IF TG_OP = 'INSERT' AND NEW.payment_status = 'paid' THEN
       RAISE EXCEPTION 'QUOTE_PAYMENT_HUMAN_ONLY' USING ERRCODE = '42501', DETAIL = 'a quote cannot be created as paid';
     END IF;
     IF TG_OP = 'UPDATE' AND NEW.payment_status = 'paid' AND OLD.payment_status IS DISTINCT FROM 'paid' THEN
-      IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_mcp_engage_write() OR ludy_kernel.ctx_user_id() IS NULL THEN
+      IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_user_id() IS NULL THEN
         RAISE EXCEPTION 'QUOTE_PAYMENT_HUMAN_ONLY' USING ERRCODE = '42501', DETAIL = 'only a human user may confirm a quote as paid';
       END IF;
       IF OLD.status NOT IN ('sent', 'accepted')

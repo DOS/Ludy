@@ -6467,10 +6467,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 });
               }
               // Payment-collection webhook matched to a CRM quote (#6822): stage human-confirmable `proposed` status (runs with AI off).
-              if (row.type === PAYMENT_COLLECTION_RECEIVED_EVENT && row.payload.referenceKind === 'quote' && deps.runtime.installed('crm')) {
+              if (row.type === PAYMENT_COLLECTION_RECEIVED_EVENT && row.payload?.referenceKind === 'quote' && deps.runtime.installed('crm')) {
+                const rawRefId = row.payload?.referenceId;
                 const refId =
-                  typeof row.payload.referenceId === 'string' && row.payload.referenceId.trim().length > 0 && row.payload.referenceId.trim().length <= 128
-                    ? row.payload.referenceId.trim()
+                  typeof rawRefId === 'string' && rawRefId.trim().length > 0 && rawRefId.trim().length <= 128
+                    ? rawRefId.trim()
                     : undefined;
                 await boss.send(
                   QUEUES.notify,

@@ -115,34 +115,35 @@ export function sanitizePublicQuoteVietQr(
 export async function quoteView(runtime: Runtime, body: unknown): Promise<QuoteDocument | null> {
   const input = zView.safeParse(body);
   if (!input.success) return null;
-  const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'quote_link' }, input.data.token);
-  if (!orgId) return null;
-  const financeEntitled =
-    runtime.installed('finance') && (await runtime.appEntitled(orgId, 'finance').catch(() => false));
-  return runtime.orgless(async (db) => {
+  if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'quote_link' }, input.data.token))) return null;
+  const raw = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ page: (QuoteDocument & { paymentCollection?: unknown; vietQr?: unknown }) | null }>`
       SELECT ludy_crm.quote_link_view(${input.data.token}) AS page
     `.execute(db);
-    const raw = rows[0]?.page ?? null;
-    if (!raw) return null;
-    const { paymentCollection: rawPc, vietQr: rawVietQr, ...rest } = raw;
-    if (!financeEntitled) return rest;
-    const rawSanitizedPc = sanitizePublicPaymentCollection(rawPc);
-    const paymentCollection =
-      rest.paymentStatus !== undefined && rest.paymentStatus !== 'unpaid' && rawSanitizedPc?.status === 'pending'
-        ? null
-        : rawSanitizedPc;
-    const vietQr = sanitizePublicQuoteVietQr(rawVietQr, {
-      currency: rest.currency,
-      total: rest.total,
-      paymentStatus: rest.paymentStatus,
-    });
-    return {
-      ...rest,
-      ...(paymentCollection ? { paymentCollection } : {}),
-      ...(vietQr ? { vietQr } : {}),
-    };
+    return rows[0]?.page ?? null;
   });
+  if (!raw) return null;
+  const { paymentCollection: rawPc, vietQr: rawVietQr, ...rest } = raw;
+  if (rawPc === undefined && rawVietQr === undefined) return rest;
+  const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'quote_link' }, input.data.token);
+  const financeEntitled =
+    orgId !== null && runtime.installed('finance') && (await runtime.appEntitled(orgId, 'finance').catch(() => false));
+  if (!financeEntitled) return rest;
+  const rawSanitizedPc = sanitizePublicPaymentCollection(rawPc);
+  const paymentCollection =
+    rest.paymentStatus !== undefined && rest.paymentStatus !== 'unpaid' && rawSanitizedPc?.status === 'pending'
+      ? null
+      : rawSanitizedPc;
+  const vietQr = sanitizePublicQuoteVietQr(rawVietQr, {
+    currency: rest.currency,
+    total: rest.total,
+    paymentStatus: rest.paymentStatus,
+  });
+  return {
+    ...rest,
+    ...(paymentCollection ? { paymentCollection } : {}),
+    ...(vietQr ? { vietQr } : {}),
+  };
 }
 
 // The bytes of a logo file as stored, read once and checked: a PNG or a JPEG of at most the allowed size, checked against its hash, and the content has to be the type the row says.
