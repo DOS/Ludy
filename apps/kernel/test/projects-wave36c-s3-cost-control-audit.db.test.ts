@@ -292,7 +292,7 @@ suite('Projects Wave 36C Slice 3: Deterministic Cost Control & Metered @Vy Audit
     await execFull(orgId, projLead.userId, 'projects.cash_advance.settle_expense', {
       projectId,
       advanceId: advPending.advance.id,
-      category: 'supplies',
+      category: 'equipment',
       title: 'Chi phi van chuyen hoan ung',
       vendorName: 'Xe tai VN',
       incurredOn: today,
@@ -330,7 +330,7 @@ suite('Projects Wave 36C Slice 3: Deterministic Cost Control & Metered @Vy Audit
       'projects.expense.create',
       {
         projectId,
-        category: 'supplies',
+        category: 'equipment',
         title: 'Mua tam mica le cua hang',
         vendorName: 'Mica Saigon',
         incurredOn: yesterday,
@@ -478,7 +478,7 @@ suite('Projects Wave 36C Slice 3: Deterministic Cost Control & Metered @Vy Audit
                 recommendedActions: [
                   {
                     kind: 'follow_up_overdue_advance',
-                    priority: 'high',
+                    priority: 'high' as const,
                     flagCode: 'OVERDUE_CASH_ADVANCE',
                     citedAdvanceIds: [advOverdue.advance.id],
                     citedMaterialIssueIds: [],
@@ -604,7 +604,7 @@ suite('Projects Wave 36C Slice 3: Deterministic Cost Control & Metered @Vy Audit
             recommendedActions: [
               {
                 kind: 'follow_up_overdue_advance',
-                priority: 'high',
+                priority: 'high' as const,
                 flagCode: 'OVERDUE_CASH_ADVANCE',
                 citedAdvanceIds: [advOverdue.advance.id],
                 citedMaterialIssueIds: [],

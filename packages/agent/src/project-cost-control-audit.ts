@@ -1068,7 +1068,7 @@ export function createProjectCostControlAuditGenerator(
   const timeoutMs = config.timeoutMs ?? 60_000;
   const retries = config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries };
   return async ({ system, prompt }) => {
-    const { output, usage } = await metered(PROJECT_COST_CONTROL_AUDIT_OPERATION, () =>
+    const { output, usage } = await metered('projects.cost_control_audit', () =>
       generateText({
         model: chatModel(config),
         output: Output.object({ schema: zProjectCostControlAiOut }),

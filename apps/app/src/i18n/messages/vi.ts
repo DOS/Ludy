@@ -38325,7 +38325,7 @@ export const vi = {
       stateBusy: 'Yêu cầu trước đó đang xử lý hoặc tạm giới hạn tốc độ; hiển thị bản tóm tắt chuẩn.',
       stateRefused: 'Nội dung AI không vượt qua kiểm tra đối soát số liệu nên đã chuyển về bản tóm tắt chuẩn.',
       stateUnavailable: 'Dịch vụ AI tạm thời gián đoạn; hiển thị bản tóm tắt chuẩn từ dữ liệu dự án.',
-      truncatedNotice: 'Danh sách chi tiết và kiểm tra liên kết/đề xuất quét tối đa 200 khoản tạm ứng/vật tư và 50 cặp nghi trùng; tổng số dư tạm ứng mở, quá hạn và vật tư vẫn được tính đủ.',
+      truncatedNotice: 'Quét tối đa 200 khoản tạm ứng/vật tư và 50 cặp nghi trùng; tổng số dư tạm ứng mở, quá hạn và vật tư vẫn tính đủ.',
       financeOffNotice: 'Ứng dụng Tài chính chưa bật cho tổ chức; cảnh báo chưa liên kết TK 141 được tạm bỏ qua.',
       risk: {
         critical: 'Cần xử lý gấp',

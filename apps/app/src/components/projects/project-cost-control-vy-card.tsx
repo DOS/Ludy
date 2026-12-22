@@ -178,13 +178,18 @@ export function ProjectCostControlVyCard({
 
   const runAudit = useMutation(
     orpc.projects.costControl.vyAudit.mutationOptions({
-      onMutate: () => {
+      onMutate: (vars) => {
         const seq = requestSeqRef.current + 1;
         requestSeqRef.current = seq;
+        const summaryKey = orpc.projects.costControl.summary.queryOptions({
+          input: { projectId: vars.projectId, locale: vars.locale ?? locale },
+        }).queryKey;
+        const originSummaryUpdatedAt = queryClient.getQueryState(summaryKey)?.dataUpdatedAt ?? 0;
         return {
           originOrg: captureCurrentOrg(),
           originProjectId: activeProjectIdRef.current,
           originEpoch: getCacheEpoch(queryClient),
+          originSummaryUpdatedAt,
           seq,
         };
       },
@@ -192,6 +197,7 @@ export function ProjectCostControlVyCard({
         const originOrg = context?.originOrg;
         const originProjectId = context?.originProjectId ?? '';
         const originEpoch = context?.originEpoch ?? getCacheEpoch(queryClient);
+        const originSummaryUpdatedAt = context?.originSummaryUpdatedAt ?? 0;
         const seq = context?.seq ?? requestSeqRef.current;
         if (
           requestSeqRef.current !== seq ||
@@ -203,29 +209,31 @@ export function ProjectCostControlVyCard({
         }
         setAudit(res);
         setActionError(null);
-        // Sync live summary cache with the freshly read DB snapshot returned by vyAudit so
-        // KPIs, pills, and tables update immediately and the fresh brief is never marked stale.
-        const summarySnapshot: ProjectCostControlSummaryResult = {
-          projectId: res.projectId,
-          projectName: res.projectName,
-          asOfDate: res.asOfDate,
-          locale: res.locale,
-          financeEnabled: res.financeEnabled,
-          truncated: res.truncated,
-          overallRisk: res.overallRisk,
-          metrics: res.metrics,
-          flags: res.flags,
-          flaggedAdvances: res.flaggedAdvances,
-          flaggedMaterials: res.flaggedMaterials,
-          duplicatePairs: res.duplicatePairs,
-          recommendedActions: res.recommendedActions,
-        };
-        queryClient.setQueryData(
-          orpc.projects.costControl.summary.queryOptions({
-            input: { projectId: res.projectId, locale: res.locale },
-          }).queryKey,
-          summarySnapshot,
-        );
+        // Sync live summary cache with the freshly read DB snapshot returned by vyAudit ONLY
+        // if no fresher summary fetch completed while vyAudit was in flight (prevents reverting
+        // concurrent advance settlements or expense edits made during AI generation).
+        const summaryKey = orpc.projects.costControl.summary.queryOptions({
+          input: { projectId: res.projectId, locale: res.locale },
+        }).queryKey;
+        const currentSummaryUpdatedAt = queryClient.getQueryState(summaryKey)?.dataUpdatedAt ?? 0;
+        if (currentSummaryUpdatedAt === originSummaryUpdatedAt) {
+          const summarySnapshot: ProjectCostControlSummaryResult = {
+            projectId: res.projectId,
+            projectName: res.projectName,
+            asOfDate: res.asOfDate,
+            locale: res.locale,
+            financeEnabled: res.financeEnabled,
+            truncated: res.truncated,
+            overallRisk: res.overallRisk,
+            metrics: res.metrics,
+            flags: res.flags,
+            flaggedAdvances: res.flaggedAdvances,
+            flaggedMaterials: res.flaggedMaterials,
+            duplicatePairs: res.duplicatePairs,
+            recommendedActions: res.recommendedActions,
+          };
+          queryClient.setQueryData(summaryKey, summarySnapshot);
+        }
       },
       onError: (err, _vars, context) => {
         const originOrg = context?.originOrg;

@@ -378,6 +378,7 @@ describe('Wave 36C Slice 3: ProjectCostControlVyCard UI & i18n parity (#11387)',
           projectId={PROJECT_A}
           initialSummary={{
             ...SAMPLE_SUMMARY,
+            locale: 'en',
             overallRisk: 'critical',
             flags: [],
             flaggedAdvances: [],
@@ -519,6 +520,35 @@ describe('Wave 36C Slice 3: ProjectCostControlVyCard UI & i18n parity (#11387)',
         await Promise.resolve();
       });
       expect(container.querySelector('[data-testid="project-cost-control-healthy"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="project-cost-control-vy-stale"]')).not.toBeNull();
+
+      // Concurrent summary update while vyAudit is in flight must NOT be overwritten by older AI snapshot!
+      const deferredConcurrent = createDeferred<ProjectCostControlAuditResult>();
+      state.mutationHandlers.set('projects.costControl.vyAudit', () => deferredConcurrent.promise);
+      const refreshBtn = container.querySelector('[data-testid="project-cost-control-vy-refresh"]');
+      expect(refreshBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(refreshBtn!);
+      });
+      await act(async () => {
+        state.client.setQueryData(
+          ['projects', 'costControl', 'summary', { projectId: PROJECT_B, locale: 'vi' }],
+          {
+            ...updatedSummaryB,
+            metrics: {
+              ...updatedSummaryB.metrics,
+              materialCostAmount: '1234000.0000',
+            },
+          },
+          { updatedAt: Date.now() + 5000 },
+        );
+        await Promise.resolve();
+      });
+      await act(async () => {
+        deferredConcurrent.resolve(liveAuditB);
+        await Promise.resolve();
+      });
+      expect(container.textContent).toContain('1.234.000 VND');
       expect(container.querySelector('[data-testid="project-cost-control-vy-stale"]')).not.toBeNull();
     } finally {
       await domHarness.teardownScopedDom();
