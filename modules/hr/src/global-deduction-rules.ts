@@ -244,6 +244,9 @@ export const hrGlobalDeductionRuleList = defineQuery({
   handler: async (ctx, input: HrGlobalDeductionRuleList): Promise<HrGlobalDeductionRuleListResult> => {
     const parsed = zHrGlobalDeductionRuleList.parse(input);
     userOf(ctx.actor);
+    if (parsed.legalEntityId) {
+      await assertLegalEntityAllowed(ctx, parsed.legalEntityId);
+    }
     const [legalEntityId, locale] = await Promise.all([
       resolveEntity(ctx, parsed.legalEntityId),
       readOrgLocaleAndCurrency(ctx.trx, ctx.orgId),
@@ -358,6 +361,10 @@ export const hrGlobalDeductionRuleUpsert = defineCommand({
 
     let legalEntityId: string;
     let existing: RawGlobalDeductionRuleRow | undefined;
+
+    if (parsed.legalEntityId) {
+      await assertLegalEntityAllowed(ctx, parsed.legalEntityId);
+    }
 
     if (parsed.id) {
       existing = await ctx.trx
