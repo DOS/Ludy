@@ -272,8 +272,15 @@ function findByTestId(node: FakeDomNode, testId: string): FakeDomNode | null {
   return null;
 }
 
+const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
 function clickNode(node: FakeDomNode) {
   node.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+}
+
+function setInputValue(node: FakeDomNode, nextValue: string) {
+  fakeValueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
 
 describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
@@ -501,6 +508,122 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
       root.unmount();
     });
     invalidateSpy.mockRestore();
+  });
+
+  it('normalizes Vietnamese inline starter amounts (500.000 -> 500000), rejects invalid amounts, removes rows, and keeps skipped duplicate codes editable', async () => {
+    dom.installScopedDom();
+    const container = new FakeDomNode('div');
+    const root = createRoot(container as unknown as Element);
+
+    state.mutationHandlers.set('projects.budgetLines.vyAdvise', async () => SAMPLE_STARTER_RESULT);
+    state.mutationHandlers.set('projects.budgetLines.list', async () => ({
+      projectId: PROJECT_A,
+      projectCurrency: 'VND',
+      lines: [],
+      activeCount: 0,
+      canManageProject: true,
+      canWrite: true,
+    }));
+    state.mutationHandlers.set('projects.budgetLines.bulkUpsert', async (input) => {
+      const req = input as { items: unknown[] };
+      return {
+        projectId: PROJECT_A,
+        createdCount: req.items.length,
+        updatedCount: 0,
+        lines: [],
+      };
+    });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <ProjectBoqVyAdvisorCard projectId={PROJECT_A} />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // Run Starter BOQ: initial VND seed must be whole integer string ('60000000', no '.0000').
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-run-starter')!);
+    });
+    const amountInput = findByTestId(container, 'project-boq-vy-starter-amount-BOQ-01');
+    expect(amountInput).not.toBeNull();
+    expect(amountInput!.value).toBe('60000000');
+
+    // Invalid VND decimal ('12.34') must block confirmation and trigger zero bulkUpsert calls.
+    await act(async () => {
+      setInputValue(amountInput!, '12.34');
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-apply-starter')!);
+    });
+    expect(findByTestId(container, 'project-boq-vy-error')).not.toBeNull();
+    expect(findByTestId(container, 'project-boq-vy-confirm-starter')).toBeNull();
+    expect(state.mutationCalls.filter((c) => c.route === 'projects.budgetLines.bulkUpsert')).toEqual(
+      [],
+    );
+
+    // Type Vietnamese thousands-grouped '500.000' and remove BOQ-02 -> confirm payload sends ONLY BOQ-01 with plannedAmount '500000'.
+    await act(async () => {
+      setInputValue(amountInput!, '500.000');
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-remove-BOQ-02')!);
+    });
+    expect(findByTestId(container, 'project-boq-vy-starter-amount-BOQ-02')).toBeNull();
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-apply-starter')!);
+    });
+    const confirmBox = findByTestId(container, 'project-boq-vy-confirm-starter');
+    expect(confirmBox).not.toBeNull();
+    expect(confirmBox!.textContent).toContain('500.000 VND');
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-confirm-starter-btn')!);
+    });
+    const upsertCalls = state.mutationCalls.filter(
+      (c) => c.route === 'projects.budgetLines.bulkUpsert',
+    );
+    expect(upsertCalls.length).toBe(1);
+    const items = (
+      upsertCalls[0]!.input as { items: Array<{ code: string; plannedAmount: string }> }
+    ).items;
+    expect(items).toHaveLength(1);
+    expect(items[0]?.code).toBe('BOQ-01');
+    expect(items[0]?.plannedAmount).toBe('500000');
+
+    // Re-run Starter with BOQ-01 already existing -> BOQ-02 saves, BOQ-01 is skipped, remains editable, and notice names BOQ-01.
+    state.mutationHandlers.set('projects.budgetLines.list', async () => ({
+      projectId: PROJECT_A,
+      projectCurrency: 'VND',
+      lines: [{ id: LINE_1, code: 'BOQ-01' }],
+      activeCount: 1,
+      canManageProject: true,
+      canWrite: true,
+    }));
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-run-starter')!);
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-apply-starter')!);
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-confirm-starter-btn')!);
+    });
+    const notice = findByTestId(container, 'project-boq-vy-applied-notice');
+    expect(notice).not.toBeNull();
+    expect(notice!.textContent).toContain('BOQ-01');
+    // BOQ-01 remains in the editable table so the user can review/edit it, while saved BOQ-02 is removed.
+    expect(findByTestId(container, 'project-boq-vy-starter-amount-BOQ-01')).not.toBeNull();
+    expect(findByTestId(container, 'project-boq-vy-starter-amount-BOQ-02')).toBeNull();
+    expect(findByTestId(container, 'project-boq-vy-apply-starter')?.getAttribute('disabled')).toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
   });
 
   it('tracks partial batchAssign progress when a second target group fails and retries only remaining items', async () => {

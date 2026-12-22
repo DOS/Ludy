@@ -21,7 +21,7 @@ import type {
   ProjectBudgetLineAssignKind,
   ProjectBudgetLineCategoryContract,
 } from '@ludy/kernel-contract';
-import { money } from '@ludy/l10n-vn';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
@@ -42,6 +42,7 @@ import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
 import { formatDecimalMoney } from '../../lib/projects-time.ts';
+import { minorUnitsOf, normalizeAmount } from '../../lib/vouchers.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { ErrorText, RowsSkeleton } from '../ui.tsx';
 
@@ -77,24 +78,75 @@ class PartialBatchAssignError extends Error {
   }
 }
 
-const NON_NEGATIVE_MONEY_4_RE = /^(?:0|[1-9]\d{0,13})(?:\.\d{1,4})?$/;
+const WHOLE_MONEY_RE = /^(?:0|[1-9]\d{0,13})$/;
+const DECIMAL_MONEY_RE = /^(?:0|[1-9]\d{0,13})(?:\.\d{1,4})?$/;
 
-function isAllZeroStarterRows(rows: readonly ProjectBoqAdvisorStarterRow[]): boolean {
-  if (rows.length === 0) return false;
-  return rows.every((row) => {
-    try {
-      return money(row.plannedAmount.trim() || '0').isZero();
-    } catch {
-      return false;
+function formatEditableAmountSeed(
+  raw: string,
+  currency: string,
+  locale: 'vi' | 'en',
+): string {
+  try {
+    const val = money(raw.trim() || '0');
+    const minor = minorUnitsOf(currency);
+    if (minor === 0) {
+      return val.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
     }
-  });
+    const fixed = val.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP).toFixed(minor).replace(/\.?0+$/, '');
+    const normalized = fixed === '' ? '0' : fixed;
+    return locale === 'vi' ? normalized.replace('.', ',') : normalized;
+  } catch {
+    return '0';
+  }
 }
 
-function hasValidStarterRows(rows: readonly ProjectBoqAdvisorStarterRow[]): boolean {
-  if (rows.length === 0) return false;
-  return rows.every(
-    (row) => row.name.trim().length > 0 && NON_NEGATIVE_MONEY_4_RE.test(row.plannedAmount.trim()),
-  );
+function seedEditableStarterRows(
+  rows: readonly ProjectBoqAdvisorStarterRow[],
+  currency: string,
+  locale: 'vi' | 'en',
+): ProjectBoqAdvisorStarterRow[] {
+  return rows.map((row) => ({
+    ...row,
+    plannedAmount: formatEditableAmountSeed(row.plannedAmount, currency, locale),
+  }));
+}
+
+function parseEditablePlannedAmount(
+  raw: string,
+  currency: string,
+  locale: 'vi' | 'en',
+): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const normalized = normalizeAmount(trimmed, currency, locale);
+  if (minorUnitsOf(currency) === 0) {
+    return WHOLE_MONEY_RE.test(normalized) ? normalized : null;
+  }
+  return DECIMAL_MONEY_RE.test(normalized) ? normalized : null;
+}
+
+function computeParsedStarterTotal(
+  rows: readonly ProjectBoqAdvisorStarterRow[],
+  currency: string,
+  locale: 'vi' | 'en',
+): { valid: boolean; total: InstanceType<typeof Decimal>; normalizedAmounts: string[] } {
+  if (rows.length === 0) {
+    return { valid: false, total: new Decimal(0), normalizedAmounts: [] };
+  }
+  let total = new Decimal(0);
+  const normalizedAmounts: string[] = [];
+  for (const row of rows) {
+    if (row.name.trim().length === 0) {
+      return { valid: false, total: new Decimal(0), normalizedAmounts: [] };
+    }
+    const parsed = parseEditablePlannedAmount(row.plannedAmount, currency, locale);
+    if (parsed === null) {
+      return { valid: false, total: new Decimal(0), normalizedAmounts: [] };
+    }
+    normalizedAmounts.push(parsed);
+    total = total.plus(money(parsed));
+  }
+  return { valid: true, total, normalizedAmounts };
 }
 
 function defaultSelectedRetagKeys(
@@ -241,7 +293,14 @@ export function ProjectBoqVyAdvisorCard({
 
   const [result, setResult] = useState<ProjectBoqAdvisorResult | null>(initialResult);
   const [editableStarterRows, setEditableStarterRows] = useState<ProjectBoqAdvisorStarterRow[]>(
-    () => (initialResult ? initialResult.starterRows.map((r) => ({ ...r })) : []),
+    () =>
+      initialResult
+        ? seedEditableStarterRows(
+            initialResult.starterRows,
+            initialResult.metrics.currency,
+            initialResult.locale,
+          )
+        : [],
   );
   const [selectedRetagKeys, setSelectedRetagKeys] = useState<ReadonlySet<string>>(() =>
     initialResult ? defaultSelectedRetagKeys(initialResult.retagSuggestions) : new Set(),
@@ -278,7 +337,9 @@ export function ProjectBoqVyAdvisorCard({
           return;
         }
         setResult(res);
-        setEditableStarterRows(res.starterRows.map((r) => ({ ...r })));
+        setEditableStarterRows(
+          seedEditableStarterRows(res.starterRows, res.metrics.currency, res.locale),
+        );
         setSelectedRetagKeys(defaultSelectedRetagKeys(res.retagSuggestions));
         setActionError(null);
         setAppliedNotice(null);
@@ -305,28 +366,42 @@ export function ProjectBoqVyAdvisorCard({
   );
 
   const saveStarterMutation = useMutation({
-    mutationFn: async (rows: ProjectBoqAdvisorStarterRow[]) => {
+    mutationFn: async (args: { rows: ProjectBoqAdvisorStarterRow[]; normalizedAmounts: string[] }) => {
       const existing = await client.projects.budgetLines.list({ projectId });
       const existingCodes = new Set(existing.lines.map((l) => l.code.trim().toLowerCase()));
-      const freshRows = rows.filter((r) => !existingCodes.has(r.code.trim().toLowerCase()));
-      if (freshRows.length === 0) {
-        return { savedCount: 0, skippedAll: true };
+      const freshEntries: Array<{ row: ProjectBoqAdvisorStarterRow; amount: string }> = [];
+      const skippedCodes: string[] = [];
+      for (let i = 0; i < args.rows.length; i += 1) {
+        const row = args.rows[i]!;
+        const amount = args.normalizedAmounts[i]!;
+        if (existingCodes.has(row.code.trim().toLowerCase())) {
+          skippedCodes.push(row.code);
+        } else {
+          freshEntries.push({ row, amount });
+        }
+      }
+      if (freshEntries.length === 0) {
+        return { savedCount: 0, skippedCodes, savedCodes: [] as string[] };
       }
       const res = await client.projects.budgetLines.bulkUpsert({
         projectId,
         idempotencyKey: crypto.randomUUID(),
-        items: freshRows.map((row) => ({
+        items: freshEntries.map(({ row, amount }) => ({
           code: row.code,
           name: row.name.trim(),
           category: row.category,
           unit: row.unit && row.unit.trim().length > 0 ? row.unit.trim() : null,
-          plannedAmount: row.plannedAmount.trim(),
+          plannedAmount: amount,
           sourceKind: 'template' as const,
           alertThresholdPct: row.alertThresholdPct,
           note: row.rationale,
         })),
       });
-      return { savedCount: res.createdCount + res.updatedCount, skippedAll: false };
+      return {
+        savedCount: res.createdCount + res.updatedCount,
+        skippedCodes,
+        savedCodes: freshEntries.map(({ row }) => row.code),
+      };
     },
     onMutate: () => {
       // Invalidate any stale in-flight advisor run so it cannot overwrite post-save state.
@@ -346,13 +421,24 @@ export function ProjectBoqVyAdvisorCard({
         return;
       }
       setPendingConfirm(null);
-      setStarterSaved(true);
       setActionError(null);
-      setAppliedNotice(
-        res.skippedAll
-          ? t('starterDuplicateSkippedNotice')
-          : t('savedStarterNotice', { count: String(res.savedCount) }),
-      );
+      if (res.skippedCodes.length > 0) {
+        const savedCodeSet = new Set(res.savedCodes);
+        setEditableStarterRows((prev) => prev.filter((r) => !savedCodeSet.has(r.code)));
+        setStarterSaved(false);
+        const codesList = res.skippedCodes.join(', ');
+        setAppliedNotice(
+          res.savedCount === 0
+            ? t('starterDuplicateSkippedNotice', { codes: codesList })
+            : t('savedStarterWithSkippedNotice', {
+                count: String(res.savedCount),
+                codes: codesList,
+              }),
+        );
+        return;
+      }
+      setStarterSaved(true);
+      setAppliedNotice(t('savedStarterNotice', { count: String(res.savedCount) }));
     },
     onError: (err, _vars, context) => {
       if (
@@ -549,18 +635,31 @@ export function ProjectBoqVyAdvisorCard({
     });
   };
 
+  const parsedStarter = computeParsedStarterTotal(editableStarterRows, currency, locale);
+  const formattedStarterTotal = formatMoneyAmount(
+    parsedStarter.total.toFixed(4),
+    currency,
+    locale,
+  );
+
   const handleApplyStarter = () => {
     if (!canWrite || starterSaved || !activeResult || editableStarterRows.length === 0 || isBusy) {
       return;
     }
-    if (!hasValidStarterRows(editableStarterRows)) {
+    if (!parsedStarter.valid) {
       setActionError(t('invalidAmountError'));
       return;
     }
     setActionError(null);
+    const normalizedRows = editableStarterRows.map((row, idx) => ({
+      ...row,
+      name: row.name.trim(),
+      unit: row.unit && row.unit.trim().length > 0 ? row.unit.trim() : null,
+      plannedAmount: parsedStarter.normalizedAmounts[idx]!,
+    }));
     if (onApplyStarterRows) {
-      onApplyStarterRows(editableStarterRows);
-      setAppliedNotice(t('appliedStarterNotice', { count: String(editableStarterRows.length) }));
+      onApplyStarterRows(normalizedRows);
+      setAppliedNotice(t('appliedStarterNotice', { count: String(normalizedRows.length) }));
       return;
     }
     setPendingConfirm('starter');
@@ -570,12 +669,15 @@ export function ProjectBoqVyAdvisorCard({
     if (!canWrite || starterSaved || !activeResult || editableStarterRows.length === 0 || isBusy) {
       return;
     }
-    if (!hasValidStarterRows(editableStarterRows)) {
+    if (!parsedStarter.valid) {
       setActionError(t('invalidAmountError'));
       return;
     }
     setActionError(null);
-    saveStarterMutation.mutate(editableStarterRows);
+    saveStarterMutation.mutate({
+      rows: editableStarterRows,
+      normalizedAmounts: parsedStarter.normalizedAmounts,
+    });
   };
 
   const handleApplyRetag = () => {
@@ -794,11 +896,12 @@ export function ProjectBoqVyAdvisorCard({
                   role="region"
                   aria-label={t('confirmStarterTitle', {
                     count: String(editableStarterRows.length),
+                    total: formattedStarterTotal,
                   })}
                   className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs"
                   data-testid="project-boq-vy-confirm-starter"
                 >
-                  {isAllZeroStarterRows(editableStarterRows) && (
+                  {parsedStarter.valid && parsedStarter.total.isZero() && (
                     <p
                       className="text-warning font-medium"
                       data-testid="project-boq-vy-zero-amount-warning"
@@ -810,6 +913,7 @@ export function ProjectBoqVyAdvisorCard({
                     <span className="font-medium text-foreground">
                       {t('confirmStarterTitle', {
                         count: String(editableStarterRows.length),
+                        total: formattedStarterTotal,
                       })}
                     </span>
                     <div className="flex flex-wrap items-center gap-2">
@@ -887,7 +991,7 @@ export function ProjectBoqVyAdvisorCard({
                             <Input
                               value={row.name}
                               aria-label={t('editNameLabel', { code: row.code })}
-                              className="h-9 min-w-[160px] text-xs"
+                              className="min-h-11 min-w-[160px] text-xs"
                               data-testid={`project-boq-vy-starter-name-${row.code}`}
                               onChange={(e) =>
                                 handleStarterRowChange(row.code, 'name', e.target.value)
@@ -907,7 +1011,7 @@ export function ProjectBoqVyAdvisorCard({
                             <Input
                               value={row.unit ?? ''}
                               aria-label={t('editUnitLabel', { code: row.code })}
-                              className="h-9 w-20 text-xs"
+                              className="min-h-11 w-20 text-xs"
                               data-testid={`project-boq-vy-starter-unit-${row.code}`}
                               onChange={(e) =>
                                 handleStarterRowChange(row.code, 'unit', e.target.value)
@@ -922,7 +1026,7 @@ export function ProjectBoqVyAdvisorCard({
                             <Input
                               value={row.plannedAmount}
                               aria-label={t('editPlannedLabel', { code: row.code })}
-                              className="h-9 w-32 text-right font-mono text-xs tabular-nums"
+                              className="min-h-11 w-32 text-right font-mono text-xs tabular-nums"
                               data-testid={`project-boq-vy-starter-amount-${row.code}`}
                               onChange={(e) =>
                                 handleStarterRowChange(row.code, 'plannedAmount', e.target.value)

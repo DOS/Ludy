@@ -741,6 +741,17 @@ function buildDeterministicStarterRows(args: {
   });
 }
 
+const VI_CATEGORY_LABELS: Record<ProjectBudgetLineCategoryContract, string> = {
+  materials: 'vật tư',
+  subcontractor: 'thầu phụ',
+  labor: 'nhân công',
+  equipment: 'thiết bị',
+  travel: 'đi lại / vận chuyển',
+  software: 'phần mềm',
+  overhead: 'quản lý chung',
+  other: 'chi phí khác',
+};
+
 function buildDeterministicRetagSuggestions(args: {
   locale: 'vi' | 'en';
   budgetLines: readonly ProjectBoqAdvisorLineSnapshot[];
@@ -816,10 +827,11 @@ function buildDeterministicRetagSuggestions(args: {
         categoryMatchesCount === 1 &&
         (item.itemKind === 'material_issue' || item.itemKind === 'work_order'))
         ? 'high'
-        : best.categoryMatched || best.tokenMatches >= 1
+        : best.tokenMatches >= 1 || (best.categoryMatched && categoryMatchesCount === 1)
           ? 'medium'
           : 'low';
 
+    const viCatLabel = VI_CATEGORY_LABELS[best.line.category];
     const reason =
       locale === 'en'
         ? best.categoryMatched && best.tokenMatches >= 1
@@ -830,12 +842,12 @@ function buildDeterministicRetagSuggestions(args: {
               ? `Matches descriptive keywords on BOQ line ${best.line.code}.`
               : `Matches related BOQ category ${best.line.category} under ${best.line.code}.`
         : best.categoryMatched && best.tokenMatches >= 1
-          ? `Khớp nhóm chi phí ${best.line.category} và từ khóa mô tả của hạng mục ${best.line.code}.`
+          ? `Khớp nhóm ${viCatLabel} và từ khóa mô tả của hạng mục ${best.line.code}.`
           : best.categoryMatched
-            ? `Khớp nhóm chi phí ${best.line.category} của hạng mục ${best.line.code}.`
+            ? `Khớp nhóm ${viCatLabel} của hạng mục ${best.line.code}.`
             : best.tokenMatches >= 1
               ? `Khớp từ khóa mô tả với hạng mục dự toán ${best.line.code}.`
-              : `Khớp nhóm chi phí liên quan ${best.line.category} của hạng mục ${best.line.code}.`;
+              : `Khớp nhóm liên quan ${viCatLabel} của hạng mục ${best.line.code}.`;
 
     suggestions.push({
       itemKind: item.itemKind,
