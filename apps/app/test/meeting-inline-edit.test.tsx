@@ -1251,7 +1251,7 @@ describe('MeetingDetailPage manual meeting title rename (issue 9460)', () => {
 
     expect(state.renameCalls).toEqual([{ meetingId: MEETING_ID, title: 'Chốt báo giá Q4' }]);
     const keyStrings = state.invalidatedKeys.map((k) => JSON.stringify(k));
-    expect(keyStrings).toContain('["meetings","get"]');
+    expect(keyStrings).toContain(`["meetings","get",{"meetingId":"${MEETING_ID}"}]`);
     expect(keyStrings).toContain('["meetings","list"]');
     expect(keyStrings).toContain('["meetings","actionItems","openList"]');
     expect(keyStrings).toContain(`["meetings","transcript","redactCandidates",{"meetingId":"${MEETING_ID}"}]`);
