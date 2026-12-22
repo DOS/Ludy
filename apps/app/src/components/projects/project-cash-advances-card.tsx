@@ -252,6 +252,7 @@ export function ProjectCashAdvancesCard({
 
   const [statusFilter, setStatusFilter] = useState<'' | ProjectCashAdvanceStatusContract>('');
   const [extraAdvances, setExtraAdvances] = useState<ProjectCashAdvance[]>([]);
+  const [extraHasMore, setExtraHasMore] = useState<boolean | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<unknown>(null);
   const paginationEpochRef = useRef(0);
@@ -325,6 +326,7 @@ export function ProjectCashAdvancesCard({
   useEffect(() => {
     paginationEpochRef.current += 1;
     setExtraAdvances([]);
+    setExtraHasMore(null);
     setLoadingMore(false);
     setLoadMoreError(null);
     setCreateOpen(false);
@@ -367,7 +369,7 @@ export function ProjectCashAdvancesCard({
     return [...pageOne, ...extraAdvances.filter((a) => !seen.has(a.id))];
   }, [data?.items, extraAdvances]);
   const totalCount = data?.totalCount ?? advances.length;
-  const hasMore = (data?.hasMore ?? false) || advances.length < totalCount;
+  const hasMore = (extraHasMore ?? (data?.hasMore ?? false)) && advances.length < totalCount;
 
   const orgQuery = useQuery({
     ...orpc.org.get.queryOptions(),
@@ -381,7 +383,6 @@ export function ProjectCashAdvancesCard({
     for (const item of advances) {
       if (item.financeAdvanceId !== null || item.financeAdvanceProposalId !== null) {
         ids.push(item.id);
-        if (ids.length >= PROJECT_CASH_ADVANCE_LIVE_STATUS_MAX) break;
       }
     }
     return ids;
@@ -395,9 +396,25 @@ export function ProjectCashAdvancesCard({
     initialLiveFinanceStatus === undefined;
 
   const liveStatusQuery = useQuery<ProjectCashAdvanceLiveFinanceStatusResult>({
-    ...orpc.projects.cashAdvances.liveFinanceStatus.queryOptions({
-      input: { projectId, advanceIds: linkedAdvanceIds },
-    }),
+    queryKey: [
+      ...orpc.projects.cashAdvances.liveFinanceStatus.key(),
+      { projectId, advanceIds: linkedAdvanceIds },
+    ],
+    queryFn: async () => {
+      const merged: ProjectCashAdvanceLiveFinanceStatusItem[] = [];
+      let financeOn = effectiveFinanceEnabled;
+      for (let i = 0; i < linkedAdvanceIds.length; i += PROJECT_CASH_ADVANCE_LIVE_STATUS_MAX) {
+        const chunk = linkedAdvanceIds.slice(i, i + PROJECT_CASH_ADVANCE_LIVE_STATUS_MAX);
+        const res = await queryClient.fetchQuery(
+          orpc.projects.cashAdvances.liveFinanceStatus.queryOptions({
+            input: { projectId, advanceIds: chunk },
+          }),
+        );
+        financeOn = res.financeEnabled;
+        merged.push(...res.items);
+      }
+      return { projectId, financeEnabled: financeOn, items: merged };
+    },
     enabled: liveQueryEnabled,
     ...(initialLiveFinanceStatus !== undefined ? { initialData: initialLiveFinanceStatus } : {}),
     retry: false,
@@ -426,6 +443,7 @@ export function ProjectCashAdvancesCard({
     paginationEpochRef.current += 1;
     setLoadingMore(false);
     setExtraAdvances([]);
+    setExtraHasMore(null);
     setLoadMoreError(null);
   };
 
@@ -456,6 +474,7 @@ export function ProjectCashAdvancesCard({
         return;
       }
       setExtraAdvances((prev) => [...prev, ...nextPage.items]);
+      setExtraHasMore(nextPage.hasMore);
     } catch (err) {
       if (mountedRef.current && paginationEpochRef.current === reqEpoch) {
         setLoadMoreError(err);

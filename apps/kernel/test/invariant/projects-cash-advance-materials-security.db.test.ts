@@ -306,14 +306,23 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
            VALUES ($1, $2, $3, 'notes', 'running', now(), now() + interval '1 hour'${feat.vals})`,
           [orgId, vyRunId, vyAgentId],
         );
+        const defaultLe = await uc.query<{ id: string }>(
+          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid AND is_default LIMIT 1`,
+          [orgId],
+        );
         await uc.query(
           `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, created_by)
            VALUES ($1, $2, 'finance.chief_accountant', 'Org Agent Wave36C', 'org_chart', $3)`,
           [orgId, orgAgentId, owner.id],
         );
         await uc.query(
-          `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, started_at, expires_at${feat.cols})
-           VALUES ($1, $2, $3, 'finance', 'running', now(), now() + interval '1 hour'${feat.vals})`,
+          `INSERT INTO ludy_kernel.position (org_id, title, module, role_key, holder_agent_id, le_scope)
+           VALUES ($1::uuid, 'Wave36C Probe Seat', 'finance', 'finance.chief_accountant', $2::uuid, ARRAY[$3::text])`,
+          [orgId, orgAgentId, defaultLe.rows[0]!.id],
+        );
+        await uc.query(
+          `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, started_at, expires_at)
+           VALUES ($1, $2, $3, 'finance', 'running', now(), now() + interval '1 hour')`,
           [orgId, orgAgentRunId, orgAgentId],
         );
         await uc.query('COMMIT');
