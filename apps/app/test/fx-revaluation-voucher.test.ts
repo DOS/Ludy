@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { JOURNAL_VOUCHER_MAX_LINES, fxRevalKey, parseFxRevalKey, type FxRevaluation, type FxRevaluationRow } from '@ludy/kernel-contract';
 import { FX_DESCRIPTION_MAX, fxRevaluationVoucher, fxVoucherToJournalCopy, postedFxRevaluation } from '../src/lib/fx-revaluation-voucher.ts';
+import { fxBook } from '../src/lib/fx-revaluation.ts';
 
 const P1 = '0190a000-0000-7000-8000-0000000000b1';
 const P2 = '0190a000-0000-7000-8000-0000000000b2';
@@ -335,5 +336,66 @@ describe('fxVoucherToJournalCopy', () => {
     // Counter lines carry neither partyId nor memo.
     expect('memo' in (copy.lines[2] ?? {})).toBe(false);
     expect('partyId' in (copy.lines[2] ?? {})).toBe(false);
+  });
+});
+
+describe('international regimes (us_gaap / uk_gaap / ifrs_sme, #11800)', () => {
+  it('posts 1100/2000 directly to 7050 (FX Gain) and 7150 (FX Loss), fails closed on fractional differences, and enforces party on 1100/2000', () => {
+    const v = view(
+      [
+        row({ account: '1100', side: 'asset', partyId: P1, difference: '50' }),
+        row({ account: '2000', side: 'liability', partyId: P2, difference: '-30' }),
+      ],
+      { regime: 'us_gaap', destination: 'intl_direct', currencies: [{ currency: 'EUR', rate: '1.1' }] },
+    );
+    expect(lines(v)).toEqual([
+      ['1100', P1, '50', ''],
+      ['2000', P2, '', '30'],
+      ['7050', '', '', '50'],
+      ['7150', '', '30', ''],
+    ]);
+    expect(balanced(v)).toBe(true);
+    const built = build(v);
+    expect(built.ok && built.voucher.description).toContain('US GAAP');
+
+    // Fractional differences remain safely blocked while the general journal voucher form is whole-unit only.
+    const fractional = build(
+      view([row({ account: '1100', side: 'asset', partyId: P1, difference: '50.25' })], {
+        regime: 'us_gaap',
+        destination: 'intl_direct',
+      }),
+    );
+    expect(fractional).toEqual({ ok: false, block: 'not_whole' });
+
+    // fxBook preserves dot decimals for USD/EUR/GBP, rejects decimal commas, and strips grouping dots for zero-decimal VND.
+    expect(fxBook('115.50', 'USD')).toBe('115.50');
+    expect(fxBook('115,50', 'USD')).toBeNull();
+    expect(fxBook('1.500.000', 'VND')).toBe('1500000');
+
+    // Missing party on international AR (1100) is blocked.
+    const missingParty = build(
+      view([row({ account: '1100', side: 'asset', partyId: null, difference: '50' })], {
+        regime: 'us_gaap',
+        destination: 'intl_direct',
+      }),
+    );
+    expect(missingParty).toEqual({ ok: false, block: 'party_missing' });
+
+    // postedFxRevaluation recognizes international FX gain/loss lines (7050/7150).
+    expect(
+      postedFxRevaluation(
+        [
+          {
+            id: 'intl-1',
+            description: `${fxRevalKey('2026-12-31')} Year-end FX revaluation (US GAAP)`,
+            sourceType: 'finance.journal_voucher',
+            lines: [{ accountCode: '1100' }, { accountCode: '7050' }],
+            reverses: null,
+            reversedBy: null,
+          },
+        ],
+        '2026-12-31',
+      )?.id,
+    ).toBe('intl-1');
   });
 });

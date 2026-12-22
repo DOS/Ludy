@@ -231,8 +231,8 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   // which declares the external effect (External Email API v1.1 Slice 3, #10370).
   [otherSendKey(`${QUEUES.emailHookSweep} handler`, QUEUES.emailHookDeliver)]: { command: 'email.webhook.create' },
   // The sweep (every minute) hands queued Messenger outbound webhook deliveries to messenger-hook-deliver; each exists only for an endpoint an owner or admin configured through messenger.outgoing_webhook.create,
-  // which declares the external effect (Messenger Pillar 2, #11757).
-  [otherSendKey('messenger-hook-sweep handler', 'messenger-hook-deliver')]: { command: 'messenger.outgoing_webhook.create' },
+  // which declares the external effect (Messenger Pillar 2, #11757, graduated from Step 0 #11777).
+  [otherSendKey(`${QUEUES.messengerHookSweep} handler`, QUEUES.messengerHookDeliver)]: { command: 'messenger.outgoing_webhook.create' },
   // Opt-in BYO CSC Cloud HSM PDF sealing (#11801, #11286): sign-pdf-seal (egress: 'none') delegates CSC-mode envelopes to the dedicated sign-pdf-seal-csc (['tenant_url']) queue; each exists only for a CSC endpoint an owner or admin configured through sign.seal_config.upsert (R2 external).
   [otherSendKey(`${QUEUES.signPdfSeal} handler`, 'sign-pdf-seal-csc')]: { command: 'sign.seal_config.upsert' },
 };
@@ -240,9 +240,8 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
-// Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1 and email-hook-sweep -> email-hook-deliver in #10370 Step 1.
+// Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, and messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1.
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
-  [otherSendKey('messenger-hook-sweep handler', 'messenger-hook-deliver')]: '#11757',
   [otherSendKey(`${QUEUES.signPdfSeal} handler`, 'sign-pdf-seal-csc')]: '#11801',
 };
 

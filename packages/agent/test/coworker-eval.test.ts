@@ -1738,6 +1738,20 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrGlobalPayrollBrief: async () => ({
+      output: {
+        summary:
+          'Payroll run 2026-10 (USD): gross 10000.00 USD, voluntary deductions 1000.00 USD, net 9000.00 USD across 2 employees.',
+        highlights: [
+          'E2 is missing sealed bank payout details before CSV export.',
+          'E1 net pay shifted by 35.00% versus 2026-09 (4000.00 USD to 5400.00 USD).',
+        ],
+        nextActions: [
+          'Owner or admin should verify E1 variance and add payout details for E2 before approving.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

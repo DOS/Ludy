@@ -4,7 +4,9 @@ import {
   type AccountingPartnerDirectory,
   type DocumentRequestMatchCandidatesResult,
   type FinanceBooksHealthResult,
+  type MessengerIncomingWebhookRecord,
   type MessengerMessageSendResult,
+  type MessengerOutgoingWebhookRecord,
   type PartnerAuditListItem,
   type PartnerGrantListItem,
   type PartnerGrantRevokedOutput,
@@ -79,6 +81,11 @@ import { markableDetail, markableListed } from './conversation-sender-mark.ts';
 import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
 import { makeEmailWebhookSecret } from './email-hook.ts';
+import { makeMessengerOutgoingWebhookSecret } from './messenger-hook.ts';
+import {
+  makeMessengerIncomingWebhookCredentials,
+  makeMessengerIncomingWebhookToken,
+} from './messenger-incoming-webhook.ts';
 import { sealSignSmsWebhookSecret } from './sign-messaging.ts';
 import {
   assertSafeCscBaseUrl,
@@ -232,6 +239,11 @@ import {
   hrBudgetAi,
   type HrBudgetBriefPorts,
 } from './hr-budget-ai.ts';
+import {
+  generateHrGlobalPayrollBrief,
+  hrGlobalPayrollAi,
+  type HrGlobalPayrollBriefPorts,
+} from './hr-global-payroll-ai.ts';
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
 import { hrSalaryAdvanceAi, summarizeSelfSalaryAdvance, type HrSalaryAdvancePorts } from './hr-salary-advance-ai.ts';
 import { checkAddendumDraft, checkContractRenewalDraft, hrAddendumAi, type HrAddendumPorts, type HrContractRenewalPorts } from './hr-addendum-ai.ts';
@@ -431,6 +443,7 @@ import type {
   HrStaffExpenseBriefSourceData,
   HrCommissionBriefSourceData,
   HrBudgetBriefSourceData,
+  HrGlobalPayrollBriefSourceData,
 } from '@ludy/mod-hr';
 import { buildEngageInviteDraftResult } from '@ludy/mod-hr';
 import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
@@ -1751,6 +1764,12 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const globalPayrollAi = hrGlobalPayrollAi(
+    conversationReader?.hrGlobalPayrollBrief
+      ? { hrGlobalPayrollBrief: conversationReader.hrGlobalPayrollBrief.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const selfHrAi = hrSelfAi(
     conversationReader && (conversationReader.hrRequestDraft || conversationReader.hrPolicyQa)
       ? {
@@ -2847,6 +2866,14 @@ export function createRpcHandler(
         .aiStopped,
     record: (input) => runtime.execute('hr.budget.brief.audit', input, { actor, orgId }),
   });
+  const hrGlobalPayrollPorts = (orgId: string, actor: UserActor): HrGlobalPayrollBriefPorts => ({
+    read: (input) =>
+      runtime.query<HrGlobalPayrollBriefSourceData>('hr.globalPayroll.brief.read', input, { actor, orgId }),
+    isAiStopped: async () =>
+      (await runtime.query<{ aiStopped: boolean }>('hr.globalPayroll.ai_status', {}, { actor, orgId }))
+        .aiStopped,
+    record: (input) => runtime.execute('hr.globalPayroll.brief.audit', input, { actor, orgId }),
+  });
   const hrSelfAiPorts = (orgId: string, actor: UserActor): HrSelfAiPorts => ({
     readDraftContext: () => runtime.query<HrSelfAiStatusContext>('hr.self.request_draft.context', {}, { actor, orgId }),
     searchPolicyNotes: (input) => runtime.query<HrSelfPolicySearchContext>('hr.self.policy_qa.search', input, { actor, orgId }),
@@ -3732,6 +3759,7 @@ export function createRpcHandler(
         payslips: {
           list: os.hr.self.payslips.list.handler(hrQuery('hr.self.payslips.list')),
           get: os.hr.self.payslips.get.handler(hrQuery('hr.self.payslip.get')),
+          pdf: os.hr.self.payslips.pdf.handler(hrQuery('hr.self.payslip.pdf')),
           receipts: os.hr.self.payslips.receipts.handler(hrQuery('hr.self.payslip_receipt.list')),
           markViewed: os.hr.self.payslips.markViewed.handler(hrCommand('hr.self.payslip.view')),
           confirm: os.hr.self.payslips.confirm.handler(hrCommand('hr.self.payslip.confirm')),
@@ -4755,6 +4783,23 @@ export function createRpcHandler(
         vietqrList: os.hr.payroll.vietqrList.handler(hrQuery('hr.payroll.vietqr.list')),
         // Stage 20 (S20-3, #8139): Zero-PII bank readiness summary for an approved run.
         bankFileSummary: os.hr.payroll.bankFileSummary.handler(hrQuery('hr.payroll.bank_file.summary')),
+        // Stage 40 (S40-2, #11626): Step-up-MFA formula-safe generic CSV bank export (audit-before-decrypt) & Ly Global Mode payroll brief.
+        bankFileExportCsv: os.hr.payroll.bankFileExportCsv.handler(hrQuery('hr.payroll.bank_file.exportCsv')),
+        globalBrief: os.hr.payroll.globalBrief.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            generateHrGlobalPayrollBrief(
+              globalPayrollAi,
+              hrGlobalPayrollPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
+        globalAiStatus: os.hr.payroll.globalAiStatus.handler(hrQuery('hr.globalPayroll.ai_status')),
         // Stage 24 (S24-2, #8528): 1-Click monthly filing pack readiness summary & audited .xlsx export.
         filingPack: {
           summary: os.hr.payroll.filingPack.summary.handler(hrQuery('hr.payroll.filing_pack.summary')),
@@ -4835,6 +4880,7 @@ export function createRpcHandler(
           setInputs: os.hr.payroll.lines.setInputs.handler(hrCommand('hr.payroll.line.inputs.set')),
           adjust: os.hr.payroll.lines.adjust.handler(hrCommand('hr.payroll.line.adjust')),
           payslip: os.hr.payroll.lines.payslip.handler(hrQuery('hr.payroll.line.payslip')),
+          payslipPdf: os.hr.payroll.lines.payslipPdf.handler(hrQuery('hr.payroll.line.payslipPdf')),
         },
         // The coworker's part (#2534, #4445): the stored run is read through the audited sensitive queries in the member's own authority, then the model is asked outside any transaction.
         coworker: {
@@ -9072,13 +9118,15 @@ export function createRpcHandler(
       partnerDirectory: os.financePartnerConnect.partnerDirectory.handler(({ context }) =>
         inFinance(context, async () => readPartnerDirectory()),
       ),
+      // Kernel-level grant listing and revocation must stay accessible even when Finance is disabled
+      // so org owners/admins are never locked out of revoking persistent partner OAuth grants (#11800).
       partnerGrantList: os.financePartnerConnect.partnerGrantList.handler(({ context }) =>
-        inFinance(context, (orgId, actor) =>
+        inOrg(context, (orgId, actor) =>
           runtime.query<PartnerGrantListItem[]>('kernel.partner.grant.list', {}, { actor, orgId }),
         ),
       ),
       partnerGrantRevoke: os.financePartnerConnect.partnerGrantRevoke.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) =>
+        inOrg(context, (orgId, actor) =>
           runtime.execute<PartnerGrantRevokedOutput>('kernel.partner.grant.revoke', input, { actor, orgId }),
         ),
       ),
@@ -17864,6 +17912,116 @@ export function createRpcHandler(
       messageDelete: os.messenger.messageDelete.handler(messengerCommand('messenger.message.delete')),
       reactionToggle: os.messenger.reactionToggle.handler(messengerCommand('messenger.reaction.toggle')),
       readMark: os.messenger.readMark.handler(messengerCommand('messenger.read.mark')),
+      incomingWebhookList: os.messenger.incomingWebhookList.handler(messengerQuery('messenger.incoming_webhook.list')),
+      incomingWebhookCreate: os.messenger.incomingWebhookCreate.handler(({ context, input }) =>
+        inMessenger(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được Incoming Webhook');
+          const webhookId = randomUUID();
+          const minted = makeMessengerIncomingWebhookCredentials();
+          const webhook = await runtime.execute<MessengerIncomingWebhookRecord>(
+            'messenger.incoming_webhook.create',
+            {
+              id: webhookId,
+              channelId: input.channelId,
+              name: input.name,
+              description: input.description,
+              hookKeySha256: minted.hookKeySha256,
+              tokenSha256: minted.tokenSha256,
+              tokenHint: minted.tokenHint,
+            },
+            { actor, orgId },
+          );
+          return {
+            webhook,
+            hookKey: minted.hookKey,
+            hookPath: minted.hookPath,
+            token: minted.token,
+          };
+        }),
+      ),
+      incomingWebhookRotate: os.messenger.incomingWebhookRotate.handler(({ context, input }) =>
+        inMessenger(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xoay được token Incoming Webhook');
+          const minted = makeMessengerIncomingWebhookToken();
+          const webhook = await runtime.execute<MessengerIncomingWebhookRecord>(
+            'messenger.incoming_webhook.rotate',
+            {
+              webhookId: input.webhookId,
+              tokenSha256: minted.tokenSha256,
+              tokenHint: minted.tokenHint,
+            },
+            { actor, orgId },
+          );
+          return { webhook, token: minted.token };
+        }),
+      ),
+      incomingWebhookRevoke: os.messenger.incomingWebhookRevoke.handler(messengerCommand('messenger.incoming_webhook.revoke')),
+      incomingWebhookTest: os.messenger.incomingWebhookTest.handler(messengerCommand('messenger.incoming_webhook.test')),
+      outgoingWebhookList: os.messenger.outgoingWebhookList.handler(messengerQuery('messenger.outgoing_webhook.list')),
+      outgoingWebhookCreate: os.messenger.outgoingWebhookCreate.handler(({ context, input }) =>
+        inMessenger(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được Outgoing Webhook');
+          const broker = channels?.broker;
+          if (!broker || broker.id === 'none') {
+            throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          }
+          await assertWakeHostPublic(input.url, channels?.wakeResolve);
+          const webhookId = randomUUID();
+          const made = makeMessengerOutgoingWebhookSecret(broker, orgId, webhookId);
+          const webhook = await runtime.execute<MessengerOutgoingWebhookRecord>(
+            'messenger.outgoing_webhook.create',
+            {
+              id: webhookId,
+              channelId: input.channelId ?? null,
+              name: input.name,
+              url: input.url,
+              events: input.events,
+              enabled: input.enabled,
+              keyId: made.credential.keyId,
+              secretEnvelope: made.credential.secretEnvelope,
+              secretHint: made.credential.secretHint,
+            },
+            { actor, orgId },
+          );
+          return { webhook, secret: made.secret };
+        }),
+      ),
+      outgoingWebhookUpdate: os.messenger.outgoingWebhookUpdate.handler(({ context, input }) =>
+        inMessenger(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới cập nhật được Outgoing Webhook');
+          await assertWakeHostPublic(input.url, channels?.wakeResolve);
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<MessengerOutgoingWebhookRecord>(
+            'messenger.outgoing_webhook.update',
+            rest,
+            { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+          );
+        }),
+      ),
+      outgoingWebhookRotate: os.messenger.outgoingWebhookRotate.handler(({ context, input }) =>
+        inMessenger(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xoay được khóa bí mật Outgoing Webhook');
+          const broker = channels?.broker;
+          if (!broker || broker.id === 'none') {
+            throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          }
+          const made = makeMessengerOutgoingWebhookSecret(broker, orgId, input.webhookId);
+          const webhook = await runtime.execute<MessengerOutgoingWebhookRecord>(
+            'messenger.outgoing_webhook.rotate',
+            {
+              webhookId: input.webhookId,
+              keyId: made.credential.keyId,
+              secretEnvelope: made.credential.secretEnvelope,
+              secretHint: made.credential.secretHint,
+            },
+            { actor, orgId },
+          );
+          return { webhook, secret: made.secret };
+        }),
+      ),
+      outgoingWebhookDelete: os.messenger.outgoingWebhookDelete.handler(messengerCommand('messenger.outgoing_webhook.delete')),
+      outgoingWebhookPing: os.messenger.outgoingWebhookPing.handler(messengerCommand('messenger.outgoing_webhook.ping')),
+      outgoingWebhookDeliveries: os.messenger.outgoingWebhookDeliveries.handler(messengerQuery('messenger.outgoing_webhook.deliveries')),
     },
   });
 

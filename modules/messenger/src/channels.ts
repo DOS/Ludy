@@ -22,6 +22,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { messengerManifest } from './manifest.ts';
+import { enqueueMessengerOutgoingWebhookEvent } from './webhooks.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const PARTICIPANTS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -295,6 +296,16 @@ export const messengerChannelCreate = defineCommand({
       'role',
       'added_by',
     ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'outgoing_webhook_delivery', [
+      'org_id',
+      'id',
+      'webhook_id',
+      'channel_id',
+      'message_id',
+      'event_type',
+      'status',
+      'payload_json',
+    ]),
   ],
   handler: async (ctx, input): Promise<MessengerChannelView> => {
     if (ctx.actor.type !== 'user') {
@@ -371,6 +382,14 @@ export const messengerChannelCreate = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', channelId)
       .executeTakeFirstOrThrow()) as ChannelRow;
+
+    if (row.kind === 'public' || row.kind === 'private') {
+      await enqueueMessengerOutgoingWebhookEvent(ctx, {
+        eventType: 'channel.created',
+        channelId: row.id,
+        occurredAt: row.created_at,
+      });
+    }
 
     ctx.audit({
       channelId,
@@ -537,6 +556,16 @@ export const messengerDmOpen = defineCommand({
       'role',
       'added_by',
     ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'outgoing_webhook_delivery', [
+      'org_id',
+      'id',
+      'webhook_id',
+      'channel_id',
+      'message_id',
+      'event_type',
+      'status',
+      'payload_json',
+    ]),
   ],
   handler: async (ctx, input): Promise<MessengerChannelView> => {
     if (ctx.actor.type !== 'user') {
@@ -690,6 +719,16 @@ export const messengerMemberAdd = defineCommand({
       'user_id',
       'role',
       'added_by',
+    ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'outgoing_webhook_delivery', [
+      'org_id',
+      'id',
+      'webhook_id',
+      'channel_id',
+      'message_id',
+      'event_type',
+      'status',
+      'payload_json',
     ]),
   ],
   handler: async (ctx, input): Promise<MessengerChannelMemberView> => {

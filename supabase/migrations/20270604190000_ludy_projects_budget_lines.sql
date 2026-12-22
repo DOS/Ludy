@@ -370,7 +370,7 @@ CREATE INDEX IF NOT EXISTS project_cash_advance_budget_line_idx
 -- ---------------------------------------------------------------------------
 -- 5. Restate ludy_kernel.org_purge(integer) to purge ludy_projects.project_budget_line
 -- ---------------------------------------------------------------------------
--- migration-lint: cross-module #11763 org_purge restates the full cross-module table list from 20270604160000_ludy_kernel_partner_connect.sql to delete ludy_projects.project_budget_line after expenses/materials/work orders/cash advances and before project_change_order/project_milestone/project
+-- migration-lint: cross-module #11763 org_purge restates the full cross-module table list from 20270604190000_ludy_messenger_apps_webhooks.sql to delete ludy_projects.project_budget_line after expenses/materials/work orders/cash advances and before project_change_order/project_milestone/project
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -410,7 +410,7 @@ DECLARE
     'ludy_email.sequence_enrollment', 'ludy_email.sequence_step', 'ludy_email.sequence',
     'ludy_email.signup_form', 'ludy_email.topic',
     'ludy_email.template_version', 'ludy_email.template', 'ludy_email.dkim_key', 'ludy_email.sender_domain',
-    'ludy_messenger.read_cursor', 'ludy_messenger.message_reaction', 'ludy_messenger.message', 'ludy_messenger.channel_member', 'ludy_messenger.channel',
+    'ludy_messenger.outgoing_webhook_delivery', 'ludy_messenger.outgoing_webhook', 'ludy_messenger.incoming_webhook', 'ludy_messenger.read_cursor', 'ludy_messenger.message_reaction', 'ludy_messenger.message', 'ludy_messenger.channel_member', 'ludy_messenger.channel',
     'ludy_analytics.anomaly_alert', 'ludy_analytics.query_usage_daily', 'ludy_analytics.saved_view', 'ludy_analytics.cohort_retention_daily', 'ludy_analytics.metric_daily', 'ludy_analytics.data_source',
     'ludy_kernel.contact_point',
     'ludy_kernel.api_key',

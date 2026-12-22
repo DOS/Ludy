@@ -63,28 +63,7 @@ interface PendingEntry {
 // #11080 (Projects Wave 36A follow-up, graduated from Step 0 #11199): ludy_projects.work_order_public_delete_attachment graduated to CHECKED below.
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #11285 (eSign Wave 37C Slice 105): ludy_sign.public_record_page_engagement(text,integer,integer) graduated to CHECKED below.
-  {
-    fn: 'ludy_messenger.incoming_webhook_resolve(text)',
-    app: 'messenger',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'messenger-incoming-webhook.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11757 (Messenger Pillar 2 incoming webhook lookup checking org_app_on, Step 1 pending)',
-    expires: '2027-06-30',
-  },
-  {
-    fn: 'ludy_messenger.incoming_webhook_post(uuid,uuid,uuid,text,text,jsonb,text)',
-    app: 'messenger',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'messenger-incoming-webhook.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11757 (Messenger Pillar 2 incoming webhook app message post checking org_app_on, Step 1 pending)',
-    expires: '2027-06-30',
-  },
+  // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): ludy_messenger.incoming_webhook_{resolve,post} graduated to CHECKED below.
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -92,72 +71,12 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
 // not gate on org_app_on on purpose (a stream that ended must end its capture even when the app was switched off meanwhile, a keeping duty). They write org rows, so the promotion target is CHECKED (which
 // verifies the org_app_on claim in the SQL body) for ring and launch claim; the date is the longest this may stay pending.
 const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, launch route not built yet)', expires: '2027-01-31' };
-const MESSENGER_WEBHOOK_PENDING: PendingEntry = { reason: '#11757 (Messenger Pillar 2 incoming and outgoing webhooks, Step 1 pending)', expires: '2027-06-30' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   // #10094 (Stage 38B S38B-1): all 8 ludy_hr sealed rotating QR & kiosk PIN definers graduated to EXEMPT below.
   // #10370 (External Email API v1.1 Slice 3): all 8 ludy_email.webhook_* sealed definers graduated to EXEMPT below.
   // #11135 (Stage 39D S39D-1, Step 0 #11143 -> S39D-1): ludy_hr.manager_headcount_budget_slots(uuid,integer) graduated to EXEMPT below.
   // #11552 (Step 0 #11563 -> Step 1): ludy_sign.ca_connection_update_session_cas(uuid,text,text,text,text,text) graduated to EXEMPT below.
-  [
-    'ludy_messenger.incoming_webhook_list(uuid)',
-    'sealed-context owner/admin definer listing channel-scoped incoming webhook metadata (never returning token hashes) after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.incoming_webhook_create(uuid,uuid,text,text,text,text,text)',
-    'sealed-context owner/admin definer creating a channel-scoped incoming webhook storing SHA-256 hook key and token hashes only after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.incoming_webhook_rotate(uuid,text,text)',
-    'sealed-context owner/admin definer rotating an incoming webhook token hash with 24h dual-token grace after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.incoming_webhook_revoke(uuid)',
-    'sealed-context owner/admin definer revoking an incoming webhook and clearing grace-window hashes after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_list(uuid)',
-    'sealed-context owner/admin definer listing outgoing webhook metadata (never returning sealed envelopes) after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_create(uuid,uuid,text,text,text[],boolean,text,text,text)',
-    'sealed-context owner/admin definer creating an outgoing webhook with CredentialBroker-sealed HMAC secret envelope after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_update(uuid,text,text,text[],boolean)',
-    'sealed-context owner/admin definer updating an outgoing webhook endpoint URL, event list, or enabled flag after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_rotate(uuid,text,text,text)',
-    'sealed-context owner/admin definer rotating an outgoing webhook sealed HMAC secret with 24h grace window after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_delete(uuid)',
-    'sealed-context owner/admin definer deleting an outgoing webhook endpoint after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_ping(uuid)',
-    'sealed-context owner/admin definer enqueueing a rate-limited ping delivery for an outgoing webhook after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_deliveries_list(uuid,integer,text)',
-    'sealed-context owner/admin definer listing outgoing webhook delivery metadata after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_enqueue_event(text,uuid,uuid,text,text,boolean,timestamp with time zone)',
-    'sealed-context definer enqueueing safe metadata-only outgoing webhook deliveries for matching Messenger events after Runtime enforces MODULE_OFF (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
+  // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): all 12 ludy_messenger.*_webhook_* sealed definers graduated to EXEMPT below.
   [
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
@@ -416,6 +335,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_finance.document_request_public_record_upload(text,uuid,text,text,integer,text,text,text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.balance_confirmation_public_view(text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'balance-confirm-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.balance_confirmation_public_respond(text,text,text,text,numeric)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'balance-confirm-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_messenger.incoming_webhook_resolve(text)', app: 'messenger', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'messenger-incoming-webhook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_messenger.incoming_webhook_post(uuid,uuid,uuid,text,text,jsonb,text)', app: 'messenger', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'messenger-incoming-webhook.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.
@@ -902,6 +823,18 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.api_key_rotate(uuid,uuid,text,text,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and human user actor with ctx_agent_id IS NULL); atomically mints a replacement org API key inheriting scopes and applies immediate or 24h/72h grace expiry to the source key only through authenticated kernel.api_key.rotate command (#10876)'],
   ['ludy_email.api_daily_usage_today()', 'sealed-context definer (requires ctx_org_id and ctx_user_id); returns integer count of today API sends only after Runtime enforces MODULE_OFF and entitlement (#10368)'],
   ['ludy_email.api_guard_resume(timestamp with time zone)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and human user actor with ctx_agent_id IS NULL); clears api_guard_paused_at and resets api_guard_resumed_at only after Runtime enforces MODULE_OFF and entitlement via email.api_guard.resume (#10875)'],
+  ['ludy_messenger.incoming_webhook_list(uuid)', 'sealed-context owner/admin definer listing channel-scoped incoming webhook metadata (never returning token hashes) after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.incoming_webhook_create(uuid,uuid,text,text,text,text,text)', 'sealed-context owner/admin definer creating a channel-scoped incoming webhook storing SHA-256 hook key and token hashes only after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.incoming_webhook_rotate(uuid,text,text)', 'sealed-context owner/admin definer rotating an incoming webhook token hash with 24h dual-token grace after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.incoming_webhook_revoke(uuid)', 'sealed-context owner/admin definer revoking an incoming webhook and clearing grace-window hashes after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_list(uuid)', 'sealed-context owner/admin definer listing outgoing webhook metadata (never returning sealed envelopes) after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_create(uuid,uuid,text,text,text[],boolean,text,text,text)', 'sealed-context owner/admin definer creating an outgoing webhook with CredentialBroker-sealed HMAC secret envelope after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_update(uuid,text,text,text[],boolean)', 'sealed-context owner/admin definer updating an outgoing webhook endpoint URL, event list, or enabled flag after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_rotate(uuid,text,text,text)', 'sealed-context owner/admin definer rotating an outgoing webhook sealed HMAC secret with 24h grace window after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_delete(uuid)', 'sealed-context owner/admin definer deleting an outgoing webhook endpoint after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_ping(uuid)', 'sealed-context owner/admin definer enqueueing a rate-limited ping delivery for an outgoing webhook after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_deliveries_list(uuid,integer,text)', 'sealed-context owner/admin definer listing outgoing webhook delivery metadata after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_enqueue_event(text,uuid,uuid,text,text,boolean,timestamp with time zone)', 'sealed-context definer enforcing ctx_org_id, ctx_actor_type, and channel access to enqueue safe metadata-only outgoing webhook deliveries after Runtime enforces MODULE_OFF (#11757)'],
 ];
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

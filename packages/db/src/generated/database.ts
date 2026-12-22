@@ -8021,6 +8021,8 @@ export interface MessengerMessageTable {
   deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  app_name: string | null;
+  app_card: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_messenger.read_cursor */

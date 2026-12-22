@@ -10,6 +10,7 @@ export const HR_WATCH_ID_PREFIX = 'hr-watch:';
 
 const READY_FOR_REVIEW = new Set<HrActionFeedItem['category']>([
   'draft_payroll_runs',
+  'global_payroll_draft_open',
   'open_appraisal_cycles',
   'pli_01_window',
   'kiosk_anomaly_review',
@@ -42,7 +43,8 @@ export function hrWatchStatus(
     item.category === 'kiosk_offline_pending' ||
     item.category === 'staff_expense_pending' ||
     item.category === 'commission_pending_approval' ||
-    item.category === 'commission_clawback_review'
+    item.category === 'commission_clawback_review' ||
+    item.category === 'global_payroll_missing_payout_details'
   ) {
     return 'needsInput';
   }
@@ -103,6 +105,9 @@ export function hrWatchHref(item: Pick<HrActionFeedItem, 'href' | 'tabHint'>): s
   }
   if (base === '/hr/payroll' && item.tabHint === 'budget') {
     return safeHrHref('/hr/payroll?tab=budget');
+  }
+  if (base === '/hr/payroll' && item.tabHint === 'global_close') {
+    return safeHrHref('/hr/payroll?tab=global_close');
   }
   if (base === '/hr/recruiting' && (item.tabHint === 'headcount_slots' || item.tabHint === 'budget')) {
     return safeHrHref('/hr/recruiting?tab=headcount_slots');

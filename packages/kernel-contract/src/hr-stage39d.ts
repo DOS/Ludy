@@ -4,7 +4,7 @@
 // and salary-isolated manager headcount slot visibility.
 import { z } from 'zod';
 import { zHrMonth } from './hr-payroll.ts';
-import { zId } from './schemas.ts';
+import { zId, zLocalizationPack } from './schemas.ts';
 
 export const HR_BUDGET_SCOPE_TYPE_VALUES = ['org', 'department', 'work_location'] as const;
 export type HrBudgetScopeTypeValue = (typeof HR_BUDGET_SCOPE_TYPE_VALUES)[number];
@@ -69,6 +69,8 @@ export type HrBudgetPlanList = z.infer<typeof zHrBudgetPlanList>;
 export const zHrBudgetPlanListResult = z.object({
   legalEntityId: zId,
   fiscalYear: zHrFiscalYear,
+  currency: z.string().optional(),
+  localizationPack: zLocalizationPack.optional(),
   plans: z.array(zHrBudgetPlanView),
 });
 export type HrBudgetPlanListResult = z.infer<typeof zHrBudgetPlanListResult>;
@@ -116,6 +118,8 @@ export type HrBudgetPlanSeedBaseline = z.infer<typeof zHrBudgetPlanSeedBaseline>
 export const zHrBudgetPlanSeedBaselineResult = z.object({
   legalEntityId: zId,
   fiscalYear: zHrFiscalYear,
+  currency: z.string().optional(),
+  localizationPack: zLocalizationPack.optional(),
   sourceKind: z.enum(HR_BUDGET_BASELINE_SOURCE_VALUES),
   sourcePayrollRunMonth: zHrMonth.nullable(),
   baselineMonthlyCapVnd: z.string(),
@@ -435,6 +439,8 @@ export const zHrBudgetForecastResult = z.object({
   fiscalYear: zHrFiscalYear,
   startMonth: zHrMonth,
   horizonMonths: zHrBudgetHorizonMonths,
+  currency: z.string().optional(),
+  localizationPack: zLocalizationPack.optional(),
   revenueBridge: zHrBudgetRevenueBridge,
   currentMonthVariance: zHrBudgetScopeVariance,
   departmentSplits: z.array(zHrBudgetScopeVariance),
@@ -479,6 +485,8 @@ export type HrBudgetSimulateHire = z.input<typeof zHrBudgetSimulateHire>;
 export const zHrBudgetSimulateHireResult = z.object({
   legalEntityId: zId,
   month: zHrMonth,
+  currency: z.string().optional(),
+  localizationPack: zLocalizationPack.optional(),
   scopeType: z.enum(HR_BUDGET_SCOPE_TYPE_VALUES),
   cashReserveSource: z.enum(HR_BUDGET_CASH_RESERVE_SOURCE_VALUES),
   cashReserveVnd: z.string().nullable(),

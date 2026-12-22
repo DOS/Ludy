@@ -354,6 +354,10 @@ export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
       return 'hr.ops.feed.items.payroll-budget-overrun';
     case 'hiring-budget-alert':
       return 'hr.ops.feed.items.hiring-budget-alert';
+    case 'global-payroll-draft-open':
+      return 'hr.ops.feed.items.global-payroll-draft-open';
+    case 'global-payroll-missing-payout-details':
+      return 'hr.ops.feed.items.global-payroll-missing-payout-details';
   }
 }
 
@@ -419,6 +423,10 @@ export function actionFeedBriefMessageKey(key: HrActionFeedBriefKey): MessageKey
       return 'hr.ops.feed.brief.payrollBudgetOverrun';
     case 'hiringBudgetAlert':
       return 'hr.ops.feed.brief.hiringBudgetAlert';
+    case 'globalPayrollDraftOpen':
+      return 'hr.ops.feed.brief.globalPayrollDraftOpen';
+    case 'globalPayrollMissingPayoutDetails':
+      return 'hr.ops.feed.brief.globalPayrollMissingPayoutDetails';
   }
 }
 

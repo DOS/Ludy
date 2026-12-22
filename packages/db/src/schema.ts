@@ -4645,7 +4645,7 @@ export const MESSENGER_OBJECT_TYPES = [
 export type MessengerObjectType = (typeof MESSENGER_OBJECT_TYPES)[number];
 export const MESSENGER_CHANNEL_MEMBER_ROLES = ['owner', 'member'] as const;
 export type MessengerChannelMemberRole = (typeof MESSENGER_CHANNEL_MEMBER_ROLES)[number];
-export const MESSENGER_MESSAGE_SENDER_KINDS = ['user', 'vy', 'system'] as const;
+export const MESSENGER_MESSAGE_SENDER_KINDS = ['user', 'vy', 'system', 'app'] as const;
 export type MessengerMessageSenderKind = (typeof MESSENGER_MESSAGE_SENDER_KINDS)[number];
 
 export type MessengerChannelTable = Refine<

@@ -211,6 +211,13 @@ import {
   runEmailHookSweep,
   type EmailHookJob,
 } from './email-hook.ts';
+import {
+  MESSENGER_HOOK_SWEEP_CRON,
+  MESSENGER_HOOK_SWEEP_EXPIRE_SECONDS,
+  runMessengerHookDelivery,
+  runMessengerHookSweep,
+  type MessengerHookJob,
+} from './messenger-hook.ts';
 import { runSignSmsDelivery, type SignMessagingDeliverJob } from './sign-messaging.ts';
 import type { SignMessagingDeliveryReadResult } from '@ludy/mod-sign';
 import {
@@ -3046,6 +3053,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.schedule(QUEUES.emailHookSweep, EMAIL_HOOK_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: EMAIL_HOOK_SWEEP_EXPIRE_SECONDS });
   } else {
     await dropCron(QUEUES.emailHookSweep);
+  }
+  // Outbound Messenger Pillar 2 webhooks (#11757): a sweep every minute hands queued deliveries to messenger-hook-deliver, and one job per delivery posts signed safe metadata
+  // to the endpoint an owner or admin configured through messenger.outgoing_webhook.create (messenger-hook.ts, using postSigned of mcp-wake.ts). Without a credential key no secret can be opened, so neither runs.
+  if (deps.runtime.installed('messenger') && wakeBroker && wakeBroker.id !== 'none') {
+    await boss.work<MessengerHookJob>(QUEUES.messengerHookDeliver, { batchSize: 1, includeMetadata: true }, async ([job]) => {
+      if (!job) return;
+      await runMessengerHookDelivery({ runtime: deps.runtime, broker: wakeBroker }, job.data, { retryCount: job.retryCount, retryLimit: WAKE_RETRY_LIMIT });
+    });
+    await boss.work(QUEUES.messengerHookSweep, { batchSize: 1 }, async () => {
+      const done = await runMessengerHookSweep({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        send: (job: MessengerHookJob) =>
+          boss.send(QUEUES.messengerHookDeliver, job, { singletonKey: jobKey(job.orgId, QUEUES.messengerHookDeliver, job.id), retryLimit: WAKE_RETRY_LIMIT, retryDelay: WAKE_RETRY_DELAY_SECONDS, retryBackoff: true, expireInSeconds: WAKE_JOB_EXPIRE_SECONDS }),
+      });
+      if (done.handedOver + done.expired + done.failures > 0) console.log(`[messenger-hook-sweep] handed over ${done.handedOver}, expired ${done.expired}, failures ${done.failures}`);
+    });
+    await boss.schedule(QUEUES.messengerHookSweep, MESSENGER_HOOK_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: MESSENGER_HOOK_SWEEP_EXPIRE_SECONDS });
+  } else {
+    await dropCron(QUEUES.messengerHookSweep);
   }
 
   // Opt-in BYO Zalo ZNS & SMS OTP / signer push delivery (eSign Wave 35B Slice 102, #10247, Gap A10):

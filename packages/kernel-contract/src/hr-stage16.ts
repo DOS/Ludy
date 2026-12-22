@@ -11,7 +11,7 @@ import {
   zHrTaxCode,
 } from './hr.ts';
 import { zHrMonth } from './hr-payroll.ts';
-import { zId, zLocalDate } from './schemas.ts';
+import { zId, zLocalDate, zLocalizationPack } from './schemas.ts';
 
 export const HR_CONTRACTOR_RESIDENCY_STATUSES = ['resident', 'non_resident'] as const;
 export type HrContractorResidencyStatus = (typeof HR_CONTRACTOR_RESIDENCY_STATUSES)[number];
@@ -191,8 +191,18 @@ export const HR_CONTRACTOR_PIT_RATE_NON_RESIDENT = '0.2000' as const;
 export const HR_CONTRACTOR_POSTING_PAYABLES = ['3388', '1121', '1111'] as const;
 export type HrContractorPostingPayable = (typeof HR_CONTRACTOR_POSTING_PAYABLES)[number];
 
-export const HR_CONTRACTOR_POSTING_REGIMES = ['tt133', 'tt99'] as const;
+export const HR_CONTRACTOR_POSTING_REGIMES = [
+  'tt133',
+  'tt99',
+  'us_gaap',
+  'uk_gaap',
+  'ifrs_sme',
+] as const;
 export type HrContractorPostingRegime = (typeof HR_CONTRACTOR_POSTING_REGIMES)[number];
+
+export const HR_GLOBAL_CONTRACTOR_WITHHOLDING_MODES = ['none', 'flat', 'pct_of_gross'] as const;
+export type HrGlobalContractorWithholdingMode =
+  (typeof HR_GLOBAL_CONTRACTOR_WITHHOLDING_MODES)[number];
 
 export const HR_CONTRACTOR_VIETQR_STATUSES = [
   'ready',
@@ -206,7 +216,19 @@ export type HrContractorVietQrStatus = (typeof HR_CONTRACTOR_VIETQR_STATUSES)[nu
 export const HR_CONTRACTOR_POSTING_REGULATORY_NOTE =
   'Non-authoritative accounting map pending formal Circular 133/2016 and Circular 99/2025 confirmation (#2535). Human approval in Inbox is required before posting to the general ledger.';
 
-const zContractorVndAmount = z.string().trim().regex(/^[1-9]\d{0,14}$/, 'positive whole VND amount');
+const zContractorGrossAmount = z
+  .string()
+  .trim()
+  .regex(/^(?:0\.\d{1,4}|[1-9]\d{0,14}(?:\.\d{1,4})?)$/, 'positive decimal amount')
+  .refine((v) => /[1-9]/.test(v), 'positive decimal amount');
+const zContractorNonNegativeMoney = z
+  .string()
+  .trim()
+  .regex(/^\d{1,14}(?:\.\d{1,4})?$/, 'non-negative decimal amount');
+const zContractorRatePct = z
+  .string()
+  .trim()
+  .regex(/^(?:100(?:\.0{1,4})?|\d{1,2}(?:\.\d{1,4})?)$/, 'percentage between 0 and 100');
 const zContractorPayoutDescription = z.string().trim().min(1).max(300).refine(noNul, 'no NUL character');
 
 export const zHrContractorPayoutCreate = z.strictObject({
@@ -214,8 +236,11 @@ export const zHrContractorPayoutCreate = z.strictObject({
   payoutDate: zLocalDate,
   description: zContractorPayoutDescription,
   costFunction: z.enum(HR_PAY_FUNCTIONS).default('admin'),
-  grossAmount: zContractorVndAmount,
+  grossAmount: zContractorGrossAmount,
   paymentMethod: z.enum(HR_CONTRACTOR_PAYOUT_PAYMENT_METHODS).default('bank'),
+  withholdingMode: z.enum(HR_GLOBAL_CONTRACTOR_WITHHOLDING_MODES).optional(),
+  withholdingFlatAmount: zContractorNonNegativeMoney.nullable().optional(),
+  withholdingRatePct: zContractorRatePct.nullable().optional(),
   notes: zContractorNotes.nullable().optional(),
 });
 export type HrContractorPayoutCreate = z.input<typeof zHrContractorPayoutCreate>;
@@ -281,6 +306,8 @@ export const zHrContractorPayoutSummary = z.strictObject({
   exemptionCommitmentId: zId.nullable(),
   splitPaymentWarning: z.boolean(),
   status: z.enum(HR_CONTRACTOR_PAYOUT_STATUSES),
+  currency: z.string().optional(),
+  localizationPack: zLocalizationPack.optional(),
   approvedBy: zId.nullable(),
   approvedAt: z.string().nullable(),
   paidOn: zLocalDate.nullable(),
@@ -296,6 +323,8 @@ export const zHrContractorPayoutWriteResult = z.strictObject({
   payoutId: zId,
   contractorId: zId,
   status: z.enum(HR_CONTRACTOR_PAYOUT_STATUSES),
+  currency: z.string().optional(),
+  localizationPack: zLocalizationPack.optional(),
   pitRate: z.string(),
   pitAmount: z.string(),
   netAmount: z.string(),
@@ -344,6 +373,8 @@ export const zHrContractorPostingResult = z.strictObject({
   payoutMonth: zHrMonth,
   postingDate: zLocalDate,
   regime: z.enum(HR_CONTRACTOR_POSTING_REGIMES),
+  currency: z.string().optional(),
+  localizationPack: zLocalizationPack.optional(),
   payableAccount: z.string(),
   payoutCount: z.number().int().positive(),
   grossTotal: z.string(),

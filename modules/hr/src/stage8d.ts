@@ -64,7 +64,9 @@ import {
 import {
   calculateSeveranceAllowance,
   countCompletedCalendarMonths,
+  formatPayrollAmount,
   money,
+  payrollCurrencyMinorUnits,
   sum,
   toMoney,
   type LeaveEntry,
@@ -97,7 +99,15 @@ import {
   renderOffboardingMinutesPdf,
 } from './offboarding-pdf.ts';
 import { isoDate as iso, monthEnd, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
-import { LINE_UPDATE_COLUMNS, figuresOf, parseInputs, peopleOf, type Person } from './payroll-run.ts';
+import {
+  LINE_UPDATE_COLUMNS,
+  figuresOf,
+  loadGlobalRulesForRun,
+  parseInputs,
+  peopleOf,
+  rulesForEmployee,
+  type Person,
+} from './payroll-run.ts';
 
 const OWNERS = ['owner'] as const;
 const APPROVED_PAYROLL_STATUSES = ['approved', 'paid', 'closed'] as const;
@@ -738,6 +748,8 @@ export function computeOffboardingSettlementFromData(opts: {
   verifiedPayrollMonths?: Iterable<string> | undefined;
   hasUnverifiedPriorSettlement?: boolean | undefined;
   settlementTasks?: readonly { note: string | null }[] | undefined;
+  localizationPack?: 'vn' | 'global' | undefined;
+  minorUnits?: number | undefined;
 }): HrOffboardingSettlementPreview {
   const { hireDate, asOfDate } = resolveOffboardingAsOfDate(
     opts.termsAsc,
@@ -806,12 +818,32 @@ export function computeOffboardingSettlementFromData(opts: {
   const unusedLeave = rawRemaining.gt(0) ? rawRemaining : money('0');
   const unusedLeaveDays = unusedLeave.isInteger() ? unusedLeave.toFixed(0) : unusedLeave.toDecimalPlaces(2).toFixed();
 
+  const minorUnits = opts.minorUnits ?? 0;
+  const fmtAmt = (v: ReturnType<typeof money>) =>
+    minorUnits > 0 ? formatPayrollAmount(v, minorUnits) : toMoney(v);
   const currentTerm = termsInForceForMonth(opts.termsAsc, asOfDate.slice(0, 7)) ?? firstTerm;
   const rawDailyWage = money(currentTerm.base_wage).div(26);
-  const dailyWageDec = rawDailyWage.toDecimalPlaces(0);
-  const leavePayoutDec = rawDailyWage.mul(unusedLeave).toDecimalPlaces(0);
-  const dailyBaseWage = toMoney(dailyWageDec);
-  const estimatedLeavePayoutAmount = toMoney(leavePayoutDec);
+  const dailyWageDec = rawDailyWage.toDecimalPlaces(minorUnits);
+  const leavePayoutDec = rawDailyWage.mul(unusedLeave).toDecimalPlaces(minorUnits);
+  const dailyBaseWage = fmtAmt(dailyWageDec);
+  const estimatedLeavePayoutAmount = fmtAmt(leavePayoutDec);
+
+  if (opts.localizationPack === 'global') {
+    return {
+      asOfDate,
+      hireDate,
+      unusedLeaveDays,
+      dailyBaseWage,
+      estimatedLeavePayoutAmount,
+      severanceEligible: false,
+      severanceReason: 'not_applicable',
+      severanceAmount: '0',
+      totalEstimatedSettlementAmount: estimatedLeavePayoutAmount,
+      unemploymentInsuredMonths: 0,
+      priorSettledMonths: 0,
+      severanceInputsIncomplete: false,
+    };
+  }
 
   const totalWorkedMonths = countCompletedCalendarMonths(hireDate, asOfDate);
   const wageMonthsCount = totalWorkedMonths >= 6 ? 6 : Math.max(1, totalWorkedMonths);
@@ -919,10 +951,11 @@ async function computeOffboardingSettlement(
   const hireMonth = hireDate.slice(0, 7);
   const asOfMonth = asOfDate.slice(0, 7);
 
-  const [leaveRows, frozenByEmp, settlementTasks]: [
+  const [leaveRows, frozenByEmp, settlementTasks, tenantLocale]: [
     Array<{ month: string; kind: LeaveEntry['kind']; days: string; approved: boolean }>,
     Map<string, FrozenPayLine[]>,
     Array<{ note: string | null }>,
+    { base_currency: string; localization_pack: 'vn' | 'global' } | undefined,
   ] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_leave_entry')
@@ -942,7 +975,14 @@ async function computeOffboardingSettlement(
       .orderBy('created_at', 'asc')
       .orderBy('id', 'asc')
       .execute(),
+    ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['base_currency', 'localization_pack'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst(),
   ]);
+  const localizationPack: 'vn' | 'global' = tenantLocale?.localization_pack === 'global' ? 'global' : 'vn';
+  const minorUnits = payrollCurrencyMinorUnits(tenantLocale?.base_currency ?? 'VND');
 
   return computeOffboardingSettlementFromData({
     termsAsc,
@@ -953,6 +993,8 @@ async function computeOffboardingSettlement(
     terminationReason,
     today,
     settlementTasks,
+    localizationPack,
+    minorUnits,
   });
 }
 
@@ -2224,7 +2266,27 @@ export async function persistSettlementInputsToDraftPayLine(
     offboardingLeavePayout: opts.offboardingLeavePayout,
     offboardingSeverance: opts.offboardingSeverance,
   });
-  const figures = figuresOf(calcPerson, nextInputs, opts.month, opts.workingDays);
+  const runMeta = await ctx.trx
+    .selectFrom('ludy_hr.payroll_line as l')
+    .innerJoin('ludy_hr.payroll_run as r', (j) =>
+      j.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'),
+    )
+    .select(['r.legal_entity_id', 'r.currency', 'r.localization_pack'])
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.id', '=', opts.lineId)
+    .executeTakeFirst();
+  const localizationPack: 'vn' | 'global' = runMeta?.localization_pack === 'global' ? 'global' : 'vn';
+  const currency = runMeta?.currency ?? 'VND';
+  const globalRules = await loadGlobalRulesForRun(
+    ctx,
+    { legal_entity_id: runMeta?.legal_entity_id ?? opts.legalEntityId, localization_pack: localizationPack },
+    [opts.employeeId],
+  );
+  const figures = figuresOf(calcPerson, nextInputs, opts.month, opts.workingDays, {
+    localizationPack,
+    currency,
+    globalRules: rulesForEmployee(globalRules, opts.employeeId),
+  });
   if (figures.status === 'refused') {
     throw new DomainError(
       'HR_OFFBOARDING_PAYROLL_LINE_REFUSED',

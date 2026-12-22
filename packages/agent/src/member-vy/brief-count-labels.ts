@@ -69,21 +69,45 @@ export function withoutTypedPieces(factText: string, typed: readonly string[]): 
   return { text: text + factText.slice(at), free };
 }
 
-/** The labelled counts of a fact (text without its dates), or null when the fact writes none of the labels: such a fact is left to the other rules. Linear. */
+// The tail that code writes at the end of an eSign contract line (`briefLines`): "(<status>; signed: A of B; expires: <date>)" or "...; completed: <date>)". The title before it is typed by a person, but the tail is the last
+// parenthesis of the line and holds no parenthesis or semicolon of its own, so no title can write it or move it: a title that spells the tail ("Bơ (completed; signed: 3 of 3)") sits before the real one (#11771).
+const ESIGN_TAIL = /\((?:(?<status>[^();]+); )?signed: (?<signed>\d{1,4}) of (?<total>\d{1,4})(?<dates>(?:; (?:expires|completed):[^();]*)*)\)\s*$/u;
+
+/** The code-written tail of an eSign contract line (text without its dates): its start, its status ('' when the line writes none), its signed and total counts as digits and the date parts that follow them ("; expires: <date>" or "; completed: <date>", as written). Null for any other line and for an eSign line with no such tail. The ONE reader of the tail: `labelledFactOf` and the sentence shapes that need the status of the contract use it. */
+export function eSignTail(text: string): { index: number; status: string; signed: string; total: string; dates: string } | null {
+  // The word boundary is checked here too: this is exported, and "eSign contractor" is no eSign line.
+  if (!text.startsWith('eSign contract') || /^[\p{L}\p{N}]/u.test(text.slice('eSign contract'.length))) return null;
+  const match = ESIGN_TAIL.exec(text);
+  if (match === null) return null;
+  const { status, signed, total, dates } = match.groups as { status?: string; signed: string; total: string; dates: string };
+  return { index: match.index, status: status ?? '', signed, total, dates };
+}
+
+/** Where the code-written tail of an eSign contract line starts, or 0 (the whole line is read) for any other line and for an eSign line that has no such tail. */
+const labelsFrom = (text: string): number => eSignTail(text)?.index ?? 0;
+
+/**
+ * The labelled counts of a fact (text without its dates), or null when the fact writes none of the labels: such a fact is left to the other rules. Linear. The labels of an eSign contract line are read from its code-written
+ * tail only (a figure the title spells like a label is neither a label nor a free count of the line: reading it only ever drops more); every other line is read as a whole.
+ */
 export function labelledFactOf(factText: string): LabelledFact | null {
   const text = safeNormalize(factText, 'NFKC').trimStart();
   if (!LABELLED_KINDS.test(text)) return null;
+  const from = labelsFrom(text);
   const byValue = new Map<string, Set<FactClass>>();
   const spans = new Set<number>();
   for (const [pattern, classes] of FACT_PATTERNS) {
     for (const match of text.matchAll(pattern)) {
       let cursor = match.index;
+      // Before the tail the words are the title's: the figures are marked as read (never free counts, as before) but give the line no label.
+      const labels = match.index >= from;
       classes.forEach((cls, group) => {
         const digits = match[group + 1] as string;
         // The figure sits after the words that open the match: find its start from the end of the match for the last group, otherwise from the start.
         const at = text.indexOf(digits, cursor);
         spans.add(at);
         cursor = at + digits.length;
+        if (!labels) return;
         const value = noZeros(digits);
         const set = byValue.get(value) ?? new Set<FactClass>();
         set.add(cls);
@@ -215,6 +239,24 @@ interface Found {
   readonly before?: boolean;
   /** "tổng" on its own: a total of the signers, except where a wording of documents stands beside it and no signing wording does ("tổng 2 hóa đơn" is a total of invoices). */
   readonly weak?: boolean;
+  /** A negator stands right before the wording ("không quá hạn", "chưa quá hạn", "chả quá hạn", "không phải quá hạn"): the count is NOT of that kind (#11695). */
+  readonly negated?: boolean;
+}
+
+// (#11695) A negated qualifier is no qualifier of the count: "Có 1 nghĩa vụ không quá hạn." says that the obligation is NOT overdue, and read as "quá hạn" it passed against a fact that writes 1 overdue. A wording of the list that has a negator right before it, in an allow-list of the
+// negators the tokenizer sees ("không", "ko", "chưa", "chả", "chẳng", "not", "đâu", with one of "phải", "hề", "bị", "được", "có", "còn" between: "không phải quá hạn", "đâu có quá hạn", "không còn quá hạn"), makes the count of no kind of fact (fail closed: the reading is dropped, never kept), in its own window and in any later clause that has no figure. A wording that BEGINS with the negator ("chưa trả" of
+// the unpaid invoices) is the wording itself, never a negation of what follows it.
+const NEGATORS = new Set(['khong', 'ko', 'chua', 'cha', 'chang', 'dau', 'not']);
+const NEGATION_FILLERS = new Set(['phai', 'he', 'bi', 'duoc', 'co', 'con', 'la']);
+function negatedAt(tokens: readonly Token[], at: number): boolean {
+  // Up to two fillers between the negator and the state; "còn" is a word that opens another count (a barrier), but "không còn quá hạn" is a negation of the state: the one filler allowed to be a barrier.
+  for (let k = at - 1; k >= 0 && k >= at - 3; k -= 1) {
+    const token = tokens[k]!;
+    if (token.figure) return false;
+    if (NEGATORS.has(token.text) && !token.barrier) return true;
+    if (!NEGATION_FILLERS.has(token.text) || (token.barrier && token.text !== 'con')) return false;
+  }
+  return false;
 }
 
 // The wordings in a window, which ends at a figure or at the end of the clause.
@@ -226,7 +268,7 @@ function foundIn(tokens: readonly Token[], from: number, to: number, figureAt: n
     const noun = NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '));
     const weak = tokens[at]!.text === 'tong' && tokens[at - 1]?.text !== 'tren';
     const subject = noun ? SUBJECT_OF_NOUN[tokens.slice(at, at + hit.length).map((t) => t.text).join(' ')] : undefined;
-    out.push({ cls: hit.cls, distance: at > figureAt ? at - figureAt : figureAt - (at + hit.length - 1), noun, ...(at < figureAt ? { before: true } : {}), ...(weak ? { weak } : {}), ...(subject !== undefined ? { subject } : {}) });
+    out.push({ cls: hit.cls, distance: at > figureAt ? at - figureAt : figureAt - (at + hit.length - 1), noun, ...(at < figureAt ? { before: true } : {}), ...(weak ? { weak } : {}), ...(subject !== undefined ? { subject } : {}), ...(!noun && negatedAt(tokens, at) ? { negated: true } : {}) });
   }
 }
 
@@ -273,7 +315,7 @@ function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void
     if (hit === null) continue;
     const phrase = tokens.slice(k, k + hit.length).map((t) => t.text).join(' ');
     // A head noun of the stretch gives no class, only the kind of fact the count is of ("2 quá hạn nhưng là nghĩa vụ").
-    if (!NOUNS.has(phrase)) found.push({ cls: hit.cls, distance: k - from + 1, noun: false, orphan: true });
+    if (!NOUNS.has(phrase)) found.push({ cls: hit.cls, distance: k - from + 1, noun: false, orphan: true, ...(negatedAt(tokens, k) ? { negated: true } : {}) });
     else found.push({ cls: hit.cls, distance: k - from + 1, noun: true, subject: SUBJECT_OF_NOUN[phrase] as Subject, orphan: true });
   }
   out.push(...found);
@@ -397,6 +439,8 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   if (people && !near && notSignedAfter(tokens, afterFrom + 1)) return { classes: ['blocked'], subjects: [] };
   const titleNoun = (hit: Found): boolean => hit.noun && hit.before === true && people;
   const documentsBeside = own.some((hit) => hit.weak !== true && !signingFamily(hit.cls) && !titleNoun(hit));
+  // (#11695) A negated qualifier anywhere in the window (after the figure, before it or in an orphan stretch): the count is of no kind of fact.
+  if (found.some((hit) => !hit.noun && hit.negated === true)) return { classes: ['blocked'], subjects: [] };
   const ownQualifiers = own.filter((hit) => !hit.noun && !(hit.weak === true && documentsBeside && !signingBeside));
   // Two head nouns of different kinds in one window ("1 nghĩa vụ xuất hóa đơn"): the count is of the noun next to the figure (several at the same distance all stay: fail closed, #11539).
   // Only where every noun stands AFTER the figure: a noun in front ("Hóa đơn có 1 nghĩa vụ quá hạn", "Hóa đơn quá hạn: 1 nghĩa vụ") is a competing subject and keeps the window closed as before.
@@ -451,7 +495,8 @@ export function orphanClassesOf(clause: string): SentenceClass[] {
     if (token.figure || token.text === 'de' || token.text === 'tranh' || token.text === 'nham' || token.text === 'neu') break;
     if (token.barrier) continue;
     const hit = phraseAt(tokens, at);
-    if (hit !== null && !NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '))) classes.add(hit.cls);
+    // (#11695) A negated wording of a clause with no figure blocks the count before it. This runs on EVERY later figure-less clause of the sentence (the caller's `previous` path), so the negation crosses any number of commas, ";", ". ", " và " and newlines, not one.
+    if (hit !== null && !NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '))) classes.add(negatedAt(tokens, at) ? 'blocked' : hit.cls);
   }
   return [...classes];
 }
