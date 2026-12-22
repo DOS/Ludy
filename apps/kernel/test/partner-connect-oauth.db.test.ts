@@ -462,7 +462,13 @@ suite('Accounting Partner Connect Slice 1 OAuth 2.1, isolation, revoke and audit
     expect(verified.rows[0]?.expires_at).not.toBeNull();
 
     // 1-click instant revoke invalidates unexpired access token and refresh token immediately.
-    const ownerActor = { type: 'user' as const, userId: claims!.userId, aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) };
+    const ownerActor = {
+      type: 'user' as const,
+      userId: claims!.userId,
+      sessionId: accounts.get('ownerA')!.session,
+      aal: 'aal2' as const,
+      mfaAt: Math.floor(Date.now() / 1000),
+    };
     const revoked = await sharedRuntime.execute(
       'kernel.partner.grant.revoke',
       { grantId: claims!.grantId },
@@ -605,7 +611,13 @@ suite('Accounting Partner Connect Slice 1 OAuth 2.1, isolation, revoke and audit
     ).rejects.toThrow(/PARTNER_AUDIT_INVALID/);
 
     // Owner A sees the audit row; Owner B sees zero rows (RLS isolation).
-    const ownerAActor = { type: 'user' as const, userId: claims!.userId, aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) };
+    const ownerAActor = {
+      type: 'user' as const,
+      userId: claims!.userId,
+      sessionId: accounts.get('ownerA')!.session,
+      aal: 'aal2' as const,
+      mfaAt: Math.floor(Date.now() / 1000),
+    };
     const orgARows = await sharedRuntime.query<Array<{ id: string; endpoint: string }>>(
       'finance.partner.audit.list',
       { grantId: claims!.grantId },
@@ -616,7 +628,13 @@ suite('Accounting Partner Connect Slice 1 OAuth 2.1, isolation, revoke and audit
     const ownerBId = (
       await admin((c) => c.query<{ user_id: string }>(`SELECT user_id FROM ludy_kernel.tenant_member WHERE org_id = $1 AND role = 'owner' LIMIT 1`, [orgB.orgId]))
     ).rows[0]!.user_id;
-    const ownerBActor = { type: 'user' as const, userId: ownerBId, aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) };
+    const ownerBActor = {
+      type: 'user' as const,
+      userId: ownerBId,
+      sessionId: accounts.get('ownerB')!.session,
+      aal: 'aal2' as const,
+      mfaAt: Math.floor(Date.now() / 1000),
+    };
     const orgBRows = await sharedRuntime.query<Array<{ id: string }>>(
       'finance.partner.audit.list',
       {},
