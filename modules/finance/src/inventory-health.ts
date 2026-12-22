@@ -54,6 +54,7 @@ import { readStockCostingMethod } from './stock-costing.ts';
 import {
   closedMonths,
   costOf,
+  resolvePriorMoveUnitCosts,
   type ClosedMonths,
   type StockCostMoveRow,
 } from './stock-report.ts';
@@ -664,6 +665,11 @@ export async function financeInventoryHealthWorkbench(
     ? (closed.methodByEntity.get(entity) ?? policyMethod)
     : policyMethod;
 
+  const priorCostsByItem =
+    !exactClosedAsOf && closedMeta.snapshotMonth !== null
+      ? await resolvePriorMoveUnitCosts(ctx, openMoves, bookCurrency)
+      : new Map<string, Map<string, string>>();
+
   const movesByItem = new Map<string, StockCostMoveRow[]>();
   for (const m of openMoves) {
     const bucket = movesByItem.get(m.item_id);
@@ -723,11 +729,13 @@ export async function financeInventoryHealthWorkbench(
       }
     }
 
+    const priorForItem = priorCostsByItem.get(item.id);
     const res = monthFiguresWithLayers(ownMoves, asOfMonth, {
       scale: 4,
       method: effectiveMethod,
       ...(opening ? { opening } : {}),
       ...(openingLayers ? { openingLayers } : {}),
+      ...(priorForItem && priorForItem.size > 0 ? { priorMoveUnitCosts: priorForItem } : {}),
     });
 
     const asOfUnpriced =
@@ -747,6 +755,7 @@ export async function financeInventoryHealthWorkbench(
           includeLayers: false,
           ...(opening ? { opening } : {}),
           ...(openingLayers ? { openingLayers } : {}),
+          ...(priorForItem && priorForItem.size > 0 ? { priorMoveUnitCosts: priorForItem } : {}),
         });
         for (const uMonth of unclosedMonths) {
           if (!itemMoveMonths.has(uMonth)) continue;

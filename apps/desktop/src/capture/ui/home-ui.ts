@@ -10,6 +10,7 @@ import type {
   HomeRecentMeetingStatus,
   HomeRecentStatusBucket,
   HomeRecentStatusCounts,
+  HomeSanitizedRecentMeeting,
   HomeUpcomingCountdown,
   HomeUpcomingEvent,
   HomeViewState,
@@ -47,19 +48,199 @@ const MAX_PREP_TEXT_CHARS = 140;
 const MAX_DATE_STR_CHARS = 64;
 const MAX_DUE_DATE_CHARS = 32;
 const MAX_SHORT_DATE_FALLBACK_CHARS = 16;
+export const MAX_RAW_TEXT_SCAN = 16_384;
+export const MAX_RENDER_SCAN = 64;
+const MAX_SERIALIZE_DEPTH = 16;
+const MAX_SERIALIZE_NODES = 2_048;
 const DEFAULT_UPCOMING_TITLE = 'Sự kiện lịch';
 const DEFAULT_RECENT_TITLE = 'Cuộc họp';
 const UPDATER_OFF_PREFIX = 'Tự cập nhật: tắt';
 const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
+// Strip C0/C1 controls, Unicode format chars (\p{Cf}) except emoji ZWJ (\u200D), Braille blank (U+2800),
+// Mongolian Free Variation Selectors (U+180B..U+180D), and invisible filler/tag chars (#11690).
 const CONTROL_AND_INVISIBLE_RE =
-  /(?:[\p{Cc}\u00AD\u061C\u115F\u1160\u180E\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2069\u3164\uFEFF\uFFA0\u{E0000}-\u{E007F}]|\u034F|\u17B4|\u17B5)+/gu;
+  /(?:(?!\u200D)[\p{Cc}\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180E\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}])+/gu;
+// Preserve ZWJ (\u200D) only inside valid emoji pictographic sequences; strip edge, repeated, and non-emoji ZWJ.
+const NON_EMOJI_ZWJ_RE =
+  /(?<!\p{Extended_Pictographic}[\p{Emoji_Modifier}\uFE0F]?)\u200D|\u200D(?!\p{Extended_Pictographic})/gu;
+const VARIATION_SELECTOR_ONLY_RE = /^(?:[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]|\s)+$/u;
+const FALLBACK_CLUSTER_EXTEND_RE = /\p{Mn}|\p{Mc}|\p{Me}|\p{Emoji_Modifier}|[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]|\u200D/u;
+const REGIONAL_INDICATOR_RE = /[\u{1F1E6}-\u{1F1FF}]/u;
 const MINUTE_MS = 60_000;
 const IMMINENT_BEFORE_MS = 5 * 60 * 1000;
 const IMMINENT_AFTER_MS = 2 * 60 * 1000;
 const MAX_COUNTDOWN_TICK_MS = 2_147_483_647;
 export const HOME_COUNTDOWN_TICK_MS = 30_000;
 
-// Self-contained Vietnam UTC+7 overdue, prep-copy, sanitization & countdown helpers so home-ui.js has zero runtime imports under ludy-desktop://ui/ (#9717/#9855/#10302/#10743).
+const VALID_TRAY_ICONS: ReadonlySet<string> = new Set([
+  'signed-out',
+  'signed-in',
+  'recording',
+  'paused',
+  'update',
+  'error',
+]);
+const VALID_ACTION_TONES: ReadonlySet<string> = new Set(['primary', 'danger', 'secondary']);
+const VALID_COUNTDOWN_KINDS: ReadonlySet<string> = new Set(['in-progress', 'imminent', 'upcoming']);
+const VALID_COUNTDOWN_TONES: ReadonlySet<string> = new Set(['ok', 'warn', 'info']);
+const VALID_MAC_MIC_STATUSES: ReadonlySet<string> = new Set([
+  'granted',
+  'denied',
+  'restricted',
+  'not-determined',
+  'unknown',
+]);
+
+let cachedSegmenterCtor: unknown;
+let cachedSegmenter: Intl.Segmenter | null = null;
+
+function getGraphemeSegmenterLocal(): Intl.Segmenter | null {
+  const ctor: unknown = typeof Intl !== 'undefined' ? (Intl as { Segmenter?: unknown }).Segmenter : undefined;
+  if (typeof ctor !== 'function') return null;
+  if (cachedSegmenter !== null && cachedSegmenterCtor === ctor) return cachedSegmenter;
+  try {
+    const SegmenterCtor = ctor as typeof Intl.Segmenter;
+    cachedSegmenter = new SegmenterCtor(undefined, { granularity: 'grapheme' });
+    cachedSegmenterCtor = ctor;
+    return cachedSegmenter;
+  } catch {
+    return null;
+  }
+}
+
+export function safeRead<T>(reader: () => T, fallback: T): T {
+  try {
+    return reader();
+  } catch {
+    return fallback;
+  }
+}
+
+function safeProp(obj: unknown, key: string): unknown {
+  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
+  return safeRead(() => (obj as Record<string, unknown>)[key], undefined);
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  return safeRead(() => !Array.isArray(value), false);
+}
+
+function safeReadArrayItems(value: unknown, maxScan = MAX_RENDER_SCAN): unknown[] {
+  if (!safeRead(() => Array.isArray(value), false)) return [];
+  const arr = value as readonly unknown[];
+  const rawLen = safeRead(() => arr.length, 0);
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) return [];
+  const limit = Math.min(Math.floor(rawLen), maxScan);
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    out.push(safeRead(() => arr[i], undefined));
+  }
+  return out;
+}
+
+function safeFocus(target: { focus?: unknown } | null | undefined): void {
+  if (!target || typeof target !== 'object') return;
+  const focusFn = safeProp(target, 'focus');
+  if (typeof focusFn !== 'function') return;
+  try {
+    (focusFn as () => void).call(target);
+  } catch {
+    // Ignore detached or cross-realm focus errors.
+  }
+}
+
+export function safeStringifyKey(value: unknown): string {
+  const ancestors = new Set<object>();
+  let remaining = MAX_SERIALIZE_NODES;
+
+  const encode = (current: unknown, depth: number): string => {
+    if (remaining <= 0) return '[Truncated]';
+    remaining -= 1;
+
+    if (current === null) return 'null';
+    const kind = typeof current;
+    if (kind === 'undefined') return 'undefined';
+    if (kind === 'boolean') return current ? 'true' : 'false';
+    if (kind === 'number') {
+      if (Number.isNaN(current)) return 'NaN';
+      if (current === Number.POSITIVE_INFINITY) return 'Infinity';
+      if (current === Number.NEGATIVE_INFINITY) return '-Infinity';
+      return Object.is(current, -0) ? '-0' : String(current);
+    }
+    if (kind === 'bigint') return `BigInt(${(current as bigint).toString()})`;
+    if (kind === 'string') return JSON.stringify(sliceUtf16PrefixLocal(current as string, MAX_RAW_TEXT_SCAN));
+    if (kind === 'symbol') return `Symbol(${JSON.stringify(safeRead(() => String(current), ''))})`;
+    if (kind === 'function') return '[Function]';
+
+    if (depth >= MAX_SERIALIZE_DEPTH) return '[MaxDepth]';
+    const obj = current as object;
+    if (ancestors.has(obj)) return '[Circular]';
+    ancestors.add(obj);
+    try {
+      const isArr = safeRead(() => Array.isArray(obj), false);
+      if (isArr) {
+        const arr = obj as readonly unknown[];
+        const len = safeRead(() => arr.length, -1);
+        if (typeof len !== 'number' || !Number.isFinite(len) || len < 0) return '[UnreadableArray]';
+        const capped = Math.min(Math.floor(len), MAX_RENDER_SCAN);
+        const parts: string[] = [];
+        for (let i = 0; i < capped; i += 1) {
+          let item: unknown;
+          let ok = true;
+          try {
+            item = arr[i];
+          } catch {
+            ok = false;
+          }
+          parts.push(ok ? encode(item, depth + 1) : '[Throws]');
+        }
+        if (len > capped) parts.push(`[+${len - capped}]`);
+        return `[${parts.join(',')}]`;
+      }
+
+      const keys = safeRead(() => Object.keys(obj), null);
+      if (keys === null) return '[UnreadableObject]';
+      keys.sort();
+      const cappedKeys = keys.slice(0, MAX_RENDER_SCAN);
+      const entries: string[] = [];
+      for (const key of cappedKeys) {
+        let propVal: unknown;
+        let ok = true;
+        try {
+          propVal = (obj as Record<string, unknown>)[key];
+        } catch {
+          ok = false;
+        }
+        if (ok && propVal === undefined) continue;
+        entries.push(`${JSON.stringify(key)}:${ok ? encode(propVal, depth + 1) : '[Throws]'}`);
+      }
+      if (keys.length > cappedKeys.length) {
+        entries.push(`__truncatedKeys:${keys.length - cappedKeys.length}`);
+      }
+      return `{${entries.join(',')}}`;
+    } finally {
+      ancestors.delete(obj);
+    }
+  };
+
+  return safeRead(() => encode(value, 0), '[Unserializable]');
+}
+
+// Self-contained Vietnam UTC+7 overdue, prep-copy, sanitization & countdown helpers so home-ui.js has zero runtime imports under ludy-desktop://ui/ (#9717/#9855/#10302/#10743/#11690).
+function sliceUtf16PrefixLocal(raw: string, maxUnits: number): string {
+  if (raw.length <= maxUnits) return raw;
+  let end = maxUnits;
+  const lastCode = raw.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    const nextCode = raw.charCodeAt(end);
+    if (nextCode >= 0xdc00 && nextCode <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return raw.slice(0, end);
+}
+
 function stripLoneSurrogatesLocal(raw: string): string {
   let out = '';
   for (let i = 0; i < raw.length; i += 1) {
@@ -80,25 +261,101 @@ function stripLoneSurrogatesLocal(raw: string): string {
   return out;
 }
 
-function stripEdgeZwjLocal(text: string): string {
-  return text.replace(/\u200D+/g, (match, offset: number, full: string) => {
-    if (offset === 0 || offset + match.length === full.length) return '';
-    return /\s/.test(full[offset - 1]!) || /\s/.test(full[offset + match.length]!) ? '' : match;
-  });
+function countCodePointsLocal(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+function truncateGraphemeSafeLocal(normalized: string, limit: number): string {
+  if (normalized.length === 0 || limit <= 0) return '';
+  if (normalized.length <= limit) return normalized;
+
+  const segmenter = getGraphemeSegmenterLocal();
+  if (segmenter) {
+    try {
+      let out = '';
+      let used = 0;
+      let truncated = false;
+      for (const { segment } of segmenter.segment(normalized)) {
+        const remaining = limit - used;
+        if (segment.length > remaining * 2) {
+          truncated = true;
+          break;
+        }
+        const segCp = countCodePointsLocal(segment);
+        if (segCp > remaining) {
+          truncated = true;
+          break;
+        }
+        out += segment;
+        used += segCp;
+      }
+      if (!truncated) return normalized;
+      const finalText = stripLoneSurrogatesLocal(out).replace(NON_EMOJI_ZWJ_RE, '').trim();
+      return finalText.length === 0 || VARIATION_SELECTOR_ONLY_RE.test(finalText) ? '' : finalText;
+    } catch {
+      // Fall through to cluster-aware code-point fallback if Intl.Segmenter.segment throws.
+    }
+  }
+
+  const codePoints = Array.from(normalized);
+  if (codePoints.length <= limit) return normalized;
+  let out = '';
+  let used = 0;
+  let i = 0;
+  while (i < codePoints.length) {
+    const first = codePoints[i];
+    if (first === undefined) break;
+    let end = i + 1;
+    if (REGIONAL_INDICATOR_RE.test(first)) {
+      const next = codePoints[end];
+      if (next !== undefined && REGIONAL_INDICATOR_RE.test(next)) {
+        end += 1;
+      }
+    }
+    while (end < codePoints.length) {
+      const next = codePoints[end];
+      if (next === undefined || !FALLBACK_CLUSTER_EXTEND_RE.test(next)) break;
+      end += 1;
+      if (next === '\u200D' && end < codePoints.length) {
+        end += 1;
+      }
+    }
+    const clusterLen = end - i;
+    if (used + clusterLen > limit) break;
+    for (let j = i; j < end; j += 1) {
+      out += codePoints[j] ?? '';
+    }
+    used += clusterLen;
+    i = end;
+  }
+  const finalText = stripLoneSurrogatesLocal(out).replace(NON_EMOJI_ZWJ_RE, '').trim();
+  return finalText.length === 0 || VARIATION_SELECTOR_ONLY_RE.test(finalText) ? '' : finalText;
 }
 
 export function cleanInlineTextLocal(raw: string, max: number): string {
-  if (typeof raw !== 'string' || !Number.isFinite(max) || max <= 0) return '';
+  if (typeof raw !== 'string' || typeof max !== 'number' || !Number.isFinite(max) || max <= 0) return '';
   const limit = Math.floor(max);
   if (limit <= 0) return '';
-  const cleaned = stripLoneSurrogatesLocal(raw)
+  const boundedRaw = sliceUtf16PrefixLocal(raw, MAX_RAW_TEXT_SCAN);
+  const collapsed = stripLoneSurrogatesLocal(boundedRaw)
     .replace(CONTROL_WHITESPACE_RE, ' ')
-    .replace(CONTROL_AND_INVISIBLE_RE, '');
-  const collapsed = stripEdgeZwjLocal(cleaned).replace(/\s+/g, ' ').trim();
-  if (collapsed.length === 0) return '';
+    .replace(CONTROL_AND_INVISIBLE_RE, '')
+    .replace(NON_EMOJI_ZWJ_RE, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (collapsed.length === 0 || VARIATION_SELECTOR_ONLY_RE.test(collapsed)) return '';
   const normalized = collapsed.normalize('NFC');
-  const bounded = normalized.length > limit * 2 ? normalized.slice(0, limit * 2) : normalized;
-  return stripEdgeZwjLocal(stripLoneSurrogatesLocal(Array.from(bounded).slice(0, limit).join(''))).trim();
+  if (normalized.length === 0 || VARIATION_SELECTOR_ONLY_RE.test(normalized)) return '';
+  return truncateGraphemeSafeLocal(normalized, limit);
 }
 
 function isValidCalendarDateLocal(year: number, month: number, day: number): boolean {
@@ -149,9 +406,11 @@ export function parseStrictIsoMsLocal(raw: string): number | null {
 
 /** Drops non-actionable updater-off developer lines from the Home status list when other status info exists. */
 export function visibleHomeStatusLines(lines: readonly string[]): string[] {
-  if (!Array.isArray(lines)) return [];
+  const rawLines = safeReadArrayItems(lines, MAX_RENDER_SCAN);
+  if (rawLines.length === 0) return [];
   const cleaned: string[] = [];
-  for (const line of lines) {
+  for (const line of rawLines) {
+    if (typeof line !== 'string') continue;
     const safe = cleanInlineTextLocal(line, MAX_STATUS_LINE_CHARS);
     if (safe !== '') cleaned.push(safe);
   }
@@ -242,15 +501,23 @@ function renderButtons(
   prevKey: string | null,
   doc: Pick<Document, 'createElement' | 'activeElement'>,
 ): string {
-  const nextKey = JSON.stringify(items);
+  const safeItems = Array.isArray(items) ? items.slice(0, MAX_RENDER_SCAN) : [];
+  const nextKey = safeStringifyKey(safeItems);
   if (nextKey === prevKey) return prevKey;
 
-  const active = doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null;
-  const focusedActionId = active && container.contains(active) ? (active.dataset?.actionId ?? null) : null;
+  const active = safeRead(
+    () => doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null,
+    null,
+  );
+  const focusedActionId =
+    active && safeRead(() => container.contains(active), false)
+      ? safeRead(() => active.dataset?.actionId ?? null, null)
+      : null;
 
   container.textContent = '';
   let refocusTarget: HTMLButtonElement | null = null;
-  for (const item of items) {
+  for (const item of safeItems) {
+    if (!item || typeof item !== 'object') continue;
     const btn = doc.createElement('button');
     btn.type = 'button';
     btn.textContent = cleanInlineTextLocal(item.label, MAX_ACTION_LABEL_CHARS);
@@ -266,8 +533,8 @@ function renderButtons(
       refocusTarget = btn;
     }
   }
-  container.classList.toggle('hidden', items.length === 0);
-  refocusTarget?.focus();
+  container.classList.toggle('hidden', safeItems.length === 0);
+  safeFocus(refocusTarget);
   return nextKey;
 }
 
@@ -340,36 +607,37 @@ function formatHomePrepForCopyLocal(prep: HomeAgendaPrep, nowMs: number | undefi
   const sections: string[] = [prevDate ? `Chuẩn bị họp: ${title} (${prevDate})` : `Chuẩn bị họp: ${title}`];
 
   const actionLines: string[] = [];
-  if (Array.isArray(prep.openActions)) {
-    for (const action of prep.openActions) {
-      if (actionLines.length >= MAX_PREP_DISPLAY_ITEMS) break;
-      if (!action || typeof action !== 'object') continue;
-      const actionTitle = cleanInlineTextLocal(action.title, MAX_PREP_TEXT_CHARS);
-      if (!actionTitle) continue;
-      const cleanedDueDate =
-        typeof action.dueDate === 'string' ? cleanInlineTextLocal(action.dueDate, MAX_DUE_DATE_CHARS) : '';
-      const dueLabel = cleanedDueDate ? formatVietnamDisplayDateLocal(cleanedDueDate) : '';
-      const overdue = isPrepActionOverdueForUi(
-        { dueDate: cleanedDueDate || null, overdue: action.overdue },
-        nowMs,
-      );
-      const metaParts: string[] = [];
-      if (dueLabel) metaParts.push(`Hạn ${dueLabel}`);
-      if (overdue) metaParts.push('Quá hạn');
-      actionLines.push(metaParts.length > 0 ? `- ${actionTitle} (${metaParts.join(', ')})` : `- ${actionTitle}`);
-    }
+  for (const action of safeReadArrayItems(safeProp(prep, 'openActions'), MAX_RENDER_SCAN)) {
+    if (actionLines.length >= MAX_PREP_DISPLAY_ITEMS) break;
+    if (!isObjectRecord(action)) continue;
+    const rawActionTitle = safeProp(action, 'title');
+    if (typeof rawActionTitle !== 'string') continue;
+    const actionTitle = cleanInlineTextLocal(rawActionTitle, MAX_PREP_TEXT_CHARS);
+    if (!actionTitle) continue;
+    const rawDueDate = safeProp(action, 'dueDate');
+    const cleanedDueDate =
+      typeof rawDueDate === 'string' ? cleanInlineTextLocal(rawDueDate, MAX_DUE_DATE_CHARS) : '';
+    const dueLabel = cleanedDueDate ? formatVietnamDisplayDateLocal(cleanedDueDate) : '';
+    const rawOverdue = safeProp(action, 'overdue');
+    const overdue = isPrepActionOverdueForUi(
+      { dueDate: cleanedDueDate || null, overdue: rawOverdue === true },
+      nowMs,
+    );
+    const metaParts: string[] = [];
+    if (dueLabel) metaParts.push(`Hạn ${dueLabel}`);
+    if (overdue) metaParts.push('Quá hạn');
+    actionLines.push(metaParts.length > 0 ? `- ${actionTitle} (${metaParts.join(', ')})` : `- ${actionTitle}`);
   }
   if (actionLines.length > 0) {
     sections.push(`Việc còn dở:\n${actionLines.join('\n')}`);
   }
 
   const decisionLines: string[] = [];
-  if (Array.isArray(prep.decisions)) {
-    for (const d of prep.decisions) {
-      if (decisionLines.length >= MAX_PREP_DISPLAY_ITEMS) break;
-      const cleaned = cleanInlineTextLocal(d, MAX_PREP_TEXT_CHARS);
-      if (cleaned !== '') decisionLines.push(`- ${cleaned}`);
-    }
+  for (const d of safeReadArrayItems(safeProp(prep, 'decisions'), MAX_RENDER_SCAN)) {
+    if (decisionLines.length >= MAX_PREP_DISPLAY_ITEMS) break;
+    if (typeof d !== 'string') continue;
+    const cleaned = cleanInlineTextLocal(d, MAX_PREP_TEXT_CHARS);
+    if (cleaned !== '') decisionLines.push(`- ${cleaned}`);
   }
   if (decisionLines.length > 0) {
     sections.push(`Quyết định buổi trước:\n${decisionLines.join('\n')}`);
@@ -440,12 +708,16 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   const el = target as {
     tagName?: unknown;
     isContentEditable?: unknown;
-    getAttribute?: (name: string) => string | null;
+    getAttribute?: unknown;
   };
-  if (el.isContentEditable === true) return true;
-  const contentEditable = el.getAttribute?.('contenteditable');
-  if (contentEditable === '' || contentEditable === 'true' || contentEditable === 'plaintext-only') return true;
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (safeRead(() => el.isContentEditable === true, false)) return true;
+  const contentEditable = safeRead(() => {
+    const getAttr = el.getAttribute;
+    return typeof getAttr === 'function' ? (getAttr as (name: string) => unknown).call(el, 'contenteditable') : null;
+  }, null);
+  const normalizedCe = typeof contentEditable === 'string' ? contentEditable.toLowerCase() : null;
+  if (normalizedCe === '' || normalizedCe === 'true' || normalizedCe === 'plaintext-only') return true;
+  const tag = safeRead(() => (typeof el.tagName === 'string' ? el.tagName.toUpperCase() : ''), '');
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
@@ -454,7 +726,7 @@ function execCommandCopyFallback(text: string): boolean {
   if (!doc || typeof doc.createElement !== 'function' || typeof doc.execCommand !== 'function' || !doc.body) {
     return false;
   }
-  const prevActive = doc.activeElement as { focus?: () => void } | null;
+  const prevActive = safeRead(() => doc.activeElement as { focus?: () => void } | null, null);
   const textarea = doc.createElement('textarea');
   textarea.value = text;
   textarea.className = 'visually-hidden';
@@ -469,12 +741,14 @@ function execCommandCopyFallback(text: string): boolean {
   } catch {
     return false;
   } finally {
-    if (typeof textarea.remove === 'function') {
-      textarea.remove();
-    } else {
-      doc.body.removeChild?.(textarea);
-    }
-    prevActive?.focus?.();
+    safeRead(() => {
+      if (typeof textarea.remove === 'function') {
+        textarea.remove();
+      } else {
+        doc.body.removeChild?.(textarea);
+      }
+    }, undefined);
+    safeFocus(prevActive);
   }
 }
 
@@ -535,6 +809,50 @@ export function formatShortDate(raw: string): string {
   return cleanInlineTextLocal(cleaned, MAX_SHORT_DATE_FALLBACK_CHARS);
 }
 
+function snapshotBoundedString(value: unknown): string | null {
+  return typeof value === 'string' ? sliceUtf16PrefixLocal(value, MAX_RAW_TEXT_SCAN) : null;
+}
+
+function snapshotPrep(rawPrep: unknown): HomeAgendaPrep | undefined {
+  if (!isObjectRecord(rawPrep)) return undefined;
+  const rawAgendaId = snapshotBoundedString(safeProp(rawPrep, 'agendaId'));
+  const rawPrevMeetingId = snapshotBoundedString(safeProp(rawPrep, 'previousMeetingId'));
+  const rawPrevTitle = snapshotBoundedString(safeProp(rawPrep, 'previousMeetingTitle'));
+  const rawPrevDate = snapshotBoundedString(safeProp(rawPrep, 'previousMeetingDate'));
+  const decisions: string[] = [];
+  for (const item of safeReadArrayItems(safeProp(rawPrep, 'decisions'), MAX_RENDER_SCAN)) {
+    if (decisions.length >= MAX_PREP_DISPLAY_ITEMS) break;
+    const bounded = snapshotBoundedString(item);
+    if (bounded === null) continue;
+    if (cleanInlineTextLocal(bounded, MAX_PREP_TEXT_CHARS) !== '') {
+      decisions.push(bounded);
+    }
+  }
+  const openActions: HomeAgendaPrepActionItem[] = [];
+  for (const item of safeReadArrayItems(safeProp(rawPrep, 'openActions'), MAX_RENDER_SCAN)) {
+    if (openActions.length >= MAX_PREP_DISPLAY_ITEMS) break;
+    if (!isObjectRecord(item)) continue;
+    const boundedTitle = snapshotBoundedString(safeProp(item, 'title'));
+    if (boundedTitle === null || cleanInlineTextLocal(boundedTitle, MAX_PREP_TEXT_CHARS) === '') continue;
+    const boundedDueDate = snapshotBoundedString(safeProp(item, 'dueDate'));
+    const rawOverdue = safeProp(item, 'overdue');
+    const entry: HomeAgendaPrepActionItem = {
+      title: boundedTitle,
+      dueDate: boundedDueDate,
+      ...(rawOverdue === true ? { overdue: true } : rawOverdue === false ? { overdue: false } : {}),
+    };
+    openActions.push(entry);
+  }
+  return {
+    agendaId: rawAgendaId ?? '',
+    previousMeetingId: rawPrevMeetingId ?? '',
+    previousMeetingTitle: rawPrevTitle ?? '',
+    previousMeetingDate: rawPrevDate ?? '',
+    decisions,
+    openActions,
+  };
+}
+
 export function buildPrepCard(
   prep: HomeAgendaPrep,
   collapsedAgendaIds: Set<string>,
@@ -543,16 +861,24 @@ export function buildPrepCard(
   nowOrMs: number | (() => number) = () => Date.now(),
   onCopyPrep?: (text: string) => Promise<void>,
 ): HTMLElement {
-  const getNow = typeof nowOrMs === 'function' ? nowOrMs : () => nowOrMs;
+  const safePrep: HomeAgendaPrep = snapshotPrep(prep) ?? {
+    agendaId: '',
+    previousMeetingId: '',
+    previousMeetingTitle: '',
+    previousMeetingDate: '',
+    decisions: [],
+    openActions: [],
+  };
+  const getNow = typeof nowOrMs === 'function' ? () => safeRead(() => nowOrMs(), Number.NaN) : () => nowOrMs;
   const renderNowMs = getNow();
   const card = doc.createElement('div');
   card.className = 'home-prep-card';
-  card.dataset.agendaId = prep.agendaId;
+  card.dataset.agendaId = safePrep.agendaId;
 
-  const isCollapsed = collapsedAgendaIds.has(prep.agendaId);
-  const safePrevTitle = cleanInlineTextLocal(prep.previousMeetingTitle, MAX_PREP_TEXT_CHARS) || DEFAULT_RECENT_TITLE;
+  const isCollapsed = collapsedAgendaIds.has(safePrep.agendaId);
+  const safePrevTitle = cleanInlineTextLocal(safePrep.previousMeetingTitle, MAX_PREP_TEXT_CHARS) || DEFAULT_RECENT_TITLE;
   const visibleActions: Array<{ action: HomeAgendaPrepActionItem; title: string; overdue: boolean }> = [];
-  for (const action of Array.isArray(prep.openActions) ? prep.openActions : []) {
+  for (const action of safePrep.openActions) {
     if (visibleActions.length >= MAX_PREP_DISPLAY_ITEMS) break;
     if (!action || typeof action !== 'object') continue;
     const title = cleanInlineTextLocal(action.title, MAX_PREP_TEXT_CHARS);
@@ -564,7 +890,7 @@ export function buildPrepCard(
     });
   }
   const visibleDecisions: string[] = [];
-  for (const decision of Array.isArray(prep.decisions) ? prep.decisions : []) {
+  for (const decision of safePrep.decisions) {
     if (visibleDecisions.length >= MAX_PREP_DISPLAY_ITEMS) break;
     const title = cleanInlineTextLocal(decision, MAX_PREP_TEXT_CHARS);
     if (title) visibleDecisions.push(title);
@@ -575,7 +901,7 @@ export function buildPrepCard(
   const toggle = doc.createElement('button');
   toggle.type = 'button';
   toggle.className = 'home-prep-toggle';
-  toggle.dataset.prepToggleId = prep.agendaId;
+  toggle.dataset.prepToggleId = safePrep.agendaId;
   toggle.setAttribute?.('aria-expanded', isCollapsed ? 'false' : 'true');
 
   const toggleLabel = doc.createElement('span');
@@ -583,7 +909,7 @@ export function buildPrepCard(
   toggleLabel.textContent = 'Chuẩn bị họp';
   toggle.appendChild(toggleLabel);
 
-  const prevDate = formatShortDate(prep.previousMeetingDate);
+  const prevDate = formatShortDate(safePrep.previousMeetingDate);
   const prevMeta = doc.createElement('span');
   prevMeta.className = 'home-prep-meta';
   prevMeta.textContent = prevDate ? `${safePrevTitle} · ${prevDate}` : safePrevTitle;
@@ -616,9 +942,9 @@ export function buildPrepCard(
   body.classList.toggle('hidden', isCollapsed);
 
   toggle.addEventListener('click', () => {
-    const nextCollapsed = !collapsedAgendaIds.has(prep.agendaId);
-    if (nextCollapsed) collapsedAgendaIds.add(prep.agendaId);
-    else collapsedAgendaIds.delete(prep.agendaId);
+    const nextCollapsed = !collapsedAgendaIds.has(safePrep.agendaId);
+    if (nextCollapsed) collapsedAgendaIds.add(safePrep.agendaId);
+    else collapsedAgendaIds.delete(safePrep.agendaId);
     toggle.setAttribute?.('aria-expanded', nextCollapsed ? 'false' : 'true');
     body.classList.toggle('hidden', nextCollapsed);
     if (collapsedSummary) {
@@ -708,17 +1034,17 @@ export function buildPrepCard(
   copyBtn.type = 'button';
   copyBtn.className = 'home-inline-btn home-prep-copy';
   copyBtn.textContent = 'Sao chép chuẩn bị';
-  copyBtn.dataset.prepCopyId = prep.agendaId;
+  copyBtn.dataset.prepCopyId = safePrep.agendaId;
   copyBtn.setAttribute?.('aria-label', `Sao chép chuẩn bị: ${safePrevTitle}`);
 
   const openBtn = doc.createElement('button');
   openBtn.type = 'button';
   openBtn.className = 'home-inline-btn home-prep-open';
   openBtn.textContent = 'Mở trên Ludy';
-  openBtn.dataset.prepMeetingId = prep.previousMeetingId;
+  openBtn.dataset.prepMeetingId = safePrep.previousMeetingId;
   openBtn.setAttribute?.('aria-label', `Mở trên Ludy: ${safePrevTitle}`);
   openBtn.addEventListener('click', () => {
-    onOpenPrepMeeting?.(prep.previousMeetingId);
+    onOpenPrepMeeting?.(safePrep.previousMeetingId);
   });
 
   const copyStatus = doc.createElement('p');
@@ -731,7 +1057,7 @@ export function buildPrepCard(
   let copyOpSeq = 0;
   copyBtn.addEventListener('click', () => {
     if (copyInFlight || copyBtn.disabled) return;
-    const hadFocus = doc.activeElement === copyBtn;
+    const hadFocus = safeRead(() => doc.activeElement === copyBtn, false);
     copyInFlight = true;
     copyBtn.disabled = true;
     copyBtn.setAttribute?.('aria-busy', 'true');
@@ -739,7 +1065,7 @@ export function buildPrepCard(
     const write = onCopyPrep ?? defaultCopyPrepText;
     let copyPromise: Promise<void>;
     try {
-      const text = formatHomePrepForCopyLocal(prep, getNow());
+      const text = formatHomePrepForCopyLocal(safePrep, getNow());
       copyPromise = Promise.resolve(write(text));
     } catch (err) {
       copyPromise = Promise.reject(err);
@@ -754,9 +1080,10 @@ export function buildPrepCard(
         } else {
           copyBtn.setAttribute?.('aria-busy', 'false');
         }
-        const docBody = (doc as { body?: unknown }).body;
-        if (hadFocus && (doc.activeElement === null || doc.activeElement === docBody)) {
-          copyBtn.focus?.();
+        const docBody = safeRead(() => (doc as { body?: unknown }).body, undefined);
+        const currentActive = safeRead(() => doc.activeElement, null);
+        if (hadFocus && (currentActive === null || currentActive === docBody)) {
+          safeFocus(copyBtn);
         }
       }
       if (copyStatus.isConnected !== false) {
@@ -862,22 +1189,26 @@ function renderUpcoming(
     return prev ?? { key: '', vnDay: null, rows: [] };
   }
 
-  const hasPrep = state.upcomingEvents.some((ev) => ev.prep !== undefined);
+  const upcomingEvents = Array.isArray(state.upcomingEvents) ? state.upcomingEvents.slice(0, MAX_RENDER_SCAN) : [];
+  const hasPrep = upcomingEvents.some((ev) => Boolean(ev && typeof ev === 'object' && ev.prep !== undefined));
   const vnDay = hasPrep ? vietnamDateKeyLocal(nowMs) : null;
-  const nextKey = JSON.stringify({
+  const nextKey = safeStringifyKey({
     agendaEnabled: state.agendaEnabled,
     canRecord: state.canRecord,
-    upcomingEvents: state.upcomingEvents,
     ...(hasPrep ? { vnDay } : {}),
+    upcomingEvents,
   });
   if (prev && nextKey === prev.key) return prev;
 
-  const active = doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null;
-  const inList = Boolean(active && list.contains(active));
-  const focusedEventId = inList ? (active?.dataset?.eventId ?? null) : null;
-  const focusedPrepToggleId = inList ? (active?.dataset?.prepToggleId ?? null) : null;
-  const focusedPrepCopyId = inList ? (active?.dataset?.prepCopyId ?? null) : null;
-  const focusedPrepMeetingId = inList ? (active?.dataset?.prepMeetingId ?? null) : null;
+  const active = safeRead(
+    () => doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null,
+    null,
+  );
+  const inList = Boolean(active && safeRead(() => list.contains(active), false));
+  const focusedEventId = inList ? safeRead(() => active?.dataset?.eventId ?? null, null) : null;
+  const focusedPrepToggleId = inList ? safeRead(() => active?.dataset?.prepToggleId ?? null, null) : null;
+  const focusedPrepCopyId = inList ? safeRead(() => active?.dataset?.prepCopyId ?? null, null) : null;
+  const focusedPrepMeetingId = inList ? safeRead(() => active?.dataset?.prepMeetingId ?? null, null) : null;
 
   section.classList.toggle('hidden', !state.agendaEnabled);
   list.textContent = '';
@@ -886,12 +1217,13 @@ function renderUpcoming(
     return { key: nextKey, vnDay, rows: [] };
   }
 
-  const isEmpty = state.upcomingEvents.length === 0;
+  const isEmpty = upcomingEvents.length === 0;
   elements.upcomingEmpty?.classList.toggle('hidden', !isEmpty);
   let refocusTarget: HTMLElement | null = null;
   const rows: UpcomingRowHandle[] = [];
 
-  for (const ev of state.upcomingEvents) {
+  for (const ev of upcomingEvents) {
+    if (!ev || typeof ev !== 'object') continue;
     const li = doc.createElement('li');
     li.className = 'home-upcoming-item';
 
@@ -950,7 +1282,7 @@ function renderUpcoming(
       event: ev,
       titleRow,
       titleEl: title,
-      badgeKey: JSON.stringify({ countdown, imminent }),
+      badgeKey: safeStringifyKey({ countdown, imminent }),
     });
 
     if (focusedEventId !== null && ev.id === focusedEventId && state.canRecord) {
@@ -958,7 +1290,7 @@ function renderUpcoming(
     }
   }
 
-  refocusTarget?.focus();
+  safeFocus(refocusTarget);
   return { key: nextKey, vnDay, rows };
 }
 
@@ -1053,29 +1385,38 @@ function renderRecentMeetings(
   const emptyEl = elements.recentEmpty;
   if (!section || !list) return prevKey ?? '';
 
-  const nextKey = JSON.stringify({ items, activeFilter: safeFilter });
+  const safeItems = Array.isArray(items) ? items.slice(0, MAX_RENDER_SCAN) : [];
+  const nextKey = safeStringifyKey({ items: safeItems, activeFilter: safeFilter });
   if (nextKey === prevKey) return prevKey;
 
-  const active = doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null;
+  const active = safeRead(
+    () => doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null,
+    null,
+  );
   const focusedFilterId =
-    active && filtersBox && filtersBox.contains(active) ? (active.dataset?.recentFilter ?? null) : null;
-  const focusedMeetingId = active && list.contains(active) ? (active.dataset?.meetingId ?? null) : null;
+    active && filtersBox && safeRead(() => filtersBox.contains(active), false)
+      ? safeRead(() => active.dataset?.recentFilter ?? null, null)
+      : null;
+  const focusedMeetingId =
+    active && safeRead(() => list.contains(active), false)
+      ? safeRead(() => active.dataset?.meetingId ?? null, null)
+      : null;
 
-  section.classList.toggle('hidden', items.length === 0);
+  section.classList.toggle('hidden', safeItems.length === 0);
   list.textContent = '';
   if (filtersBox) {
     filtersBox.textContent = '';
-    filtersBox.classList.toggle('hidden', items.length === 0);
+    filtersBox.classList.toggle('hidden', safeItems.length === 0);
   }
   if (emptyEl) {
     emptyEl.textContent = '';
     emptyEl.classList.toggle('hidden', true);
   }
-  if (items.length === 0) return nextKey;
+  if (safeItems.length === 0) return nextKey;
 
   let refocusFilterTarget: HTMLButtonElement | null = null;
   if (filtersBox) {
-    const counts = recentStatusCounts(items);
+    const counts = recentStatusCounts(safeItems);
     for (let idx = 0; idx < RECENT_FILTER_SPECS.length; idx += 1) {
       const spec = RECENT_FILTER_SPECS[idx]!;
       const count = counts[spec.id];
@@ -1109,18 +1450,19 @@ function renderRecentMeetings(
     }
   }
 
-  const visibleItems = filterRecentByStatus(items, safeFilter);
+  const visibleItems = filterRecentByStatus(safeItems, safeFilter);
   if (visibleItems.length === 0) {
     if (emptyEl) {
       emptyEl.textContent = RECENT_FILTER_EMPTY_TEXT[safeFilter];
       emptyEl.classList.toggle('hidden', false);
     }
-    refocusFilterTarget?.focus();
+    safeFocus(refocusFilterTarget);
     return nextKey;
   }
 
   let refocusTarget: HTMLButtonElement | null = null;
   for (const item of visibleItems) {
+    if (!item || typeof item !== 'object') continue;
     const li = doc.createElement('li');
     li.className = 'home-recent-item';
 
@@ -1175,7 +1517,7 @@ function renderRecentMeetings(
     }
   }
 
-  (refocusFilterTarget ?? refocusTarget)?.focus();
+  safeFocus(refocusFilterTarget ?? refocusTarget);
   return nextKey;
 }
 
@@ -1267,11 +1609,17 @@ function renderMacPermissions(
   const list = elements.macPermsList;
   if (!section || !list) return prevKey ?? '';
 
-  const nextKey = JSON.stringify(perms);
+  const nextKey = safeStringifyKey(perms);
   if (nextKey === prevKey) return prevKey;
 
-  const active = doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null;
-  const focusedPermAction = active && list.contains(active) ? (active.dataset?.permAction ?? null) : null;
+  const active = safeRead(
+    () => doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null,
+    null,
+  );
+  const focusedPermAction =
+    active && safeRead(() => list.contains(active), false)
+      ? safeRead(() => active.dataset?.permAction ?? null, null)
+      : null;
 
   section.classList.toggle('hidden', perms === null);
   list.textContent = '';
@@ -1322,7 +1670,7 @@ function renderMacPermissions(
     list.appendChild(li);
   }
 
-  refocusTarget?.focus();
+  safeFocus(refocusTarget);
   return nextKey;
 }
 
@@ -1339,8 +1687,9 @@ export interface HomeApplier {
 const SIGNED_IN_ORG_RE = /^Đã đăng nhập \((.+?)\)(?:,|$)/;
 
 function extractSignedInOrg(statusLines: readonly string[]): string | null {
-  if (!Array.isArray(statusLines)) return null;
-  for (const line of statusLines) {
+  const rawLines = safeReadArrayItems(statusLines, MAX_RENDER_SCAN);
+  for (const line of rawLines) {
+    if (typeof line !== 'string') continue;
     const normalized = cleanInlineTextLocal(line, MAX_STATUS_LINE_CHARS);
     if (!normalized) continue;
     const match = SIGNED_IN_ORG_RE.exec(normalized);
@@ -1373,6 +1722,145 @@ function isDisconnectedHomeState(state: HomeViewState): boolean {
     }
   }
   return false;
+}
+
+function snapshotActions(rawList: unknown): HomeAction[] {
+  const out: HomeAction[] = [];
+  for (const item of safeReadArrayItems(rawList, MAX_RENDER_SCAN)) {
+    if (!isObjectRecord(item)) continue;
+    const rawId = snapshotBoundedString(safeProp(item, 'id'));
+    const rawLabel = snapshotBoundedString(safeProp(item, 'label'));
+    if (rawId === null || rawId.length === 0 || rawLabel === null) continue;
+    const rawTone = safeProp(item, 'tone');
+    const tone = (
+      typeof rawTone === 'string' && VALID_ACTION_TONES.has(rawTone) ? rawTone : 'secondary'
+    ) as HomeAction['tone'];
+    out.push({
+      id: rawId as HomeAction['id'],
+      label: rawLabel,
+      enabled: safeProp(item, 'enabled') === true,
+      tone,
+    });
+  }
+  return out;
+}
+
+function snapshotCountdown(rawCountdown: unknown): HomeUpcomingCountdown | undefined {
+  if (!isObjectRecord(rawCountdown)) return undefined;
+  const rawKind = safeProp(rawCountdown, 'kind');
+  const rawLabel = snapshotBoundedString(safeProp(rawCountdown, 'label'));
+  const rawTone = safeProp(rawCountdown, 'tone');
+  if (
+    typeof rawKind !== 'string' ||
+    !VALID_COUNTDOWN_KINDS.has(rawKind) ||
+    rawLabel === null ||
+    typeof rawTone !== 'string' ||
+    !VALID_COUNTDOWN_TONES.has(rawTone)
+  ) {
+    return undefined;
+  }
+  return {
+    kind: rawKind as HomeUpcomingCountdown['kind'],
+    label: rawLabel,
+    tone: rawTone as HomeUpcomingCountdown['tone'],
+  };
+}
+
+function snapshotUpcomingEvents(rawList: unknown): HomeUpcomingEvent[] {
+  const out: HomeUpcomingEvent[] = [];
+  for (const item of safeReadArrayItems(rawList, MAX_RENDER_SCAN)) {
+    if (!isObjectRecord(item)) continue;
+    const rawId = snapshotBoundedString(safeProp(item, 'id'));
+    if (rawId === null || rawId.length === 0) continue;
+    const rawTitle = snapshotBoundedString(safeProp(item, 'title'));
+    const rawStartsAt = snapshotBoundedString(safeProp(item, 'startsAt'));
+    const rawEndsAt = snapshotBoundedString(safeProp(item, 'endsAt'));
+    const rawJoinHost = snapshotBoundedString(safeProp(item, 'joinHost'));
+    const rawImminent = safeProp(item, 'imminent');
+    const countdown = snapshotCountdown(safeProp(item, 'countdown'));
+    const prep = snapshotPrep(safeProp(item, 'prep'));
+    out.push({
+      id: rawId,
+      title: rawTitle ?? '',
+      startsAt: rawStartsAt ?? '',
+      endsAt: rawEndsAt ?? '',
+      joinHost: rawJoinHost,
+      ...(rawImminent === true ? { imminent: true } : {}),
+      ...(countdown !== undefined ? { countdown } : {}),
+      ...(prep !== undefined ? { prep } : {}),
+    });
+  }
+  return out;
+}
+
+function snapshotRecentMeetings(rawList: unknown): HomeSanitizedRecentMeeting[] {
+  const out: HomeSanitizedRecentMeeting[] = [];
+  for (const item of safeReadArrayItems(rawList, MAX_RENDER_SCAN)) {
+    if (!isObjectRecord(item)) continue;
+    const rawMeetingId = snapshotBoundedString(safeProp(item, 'meetingId'));
+    if (rawMeetingId === null || rawMeetingId.length === 0) continue;
+    const rawTitle = snapshotBoundedString(safeProp(item, 'title'));
+    const rawRecordedAtMs = safeProp(item, 'recordedAtMs');
+    const rawLengthSeconds = safeProp(item, 'lengthSeconds');
+    const rawStatus = safeProp(item, 'status');
+    const status: HomeRecentMeetingStatus =
+      typeof rawStatus === 'string' && Object.hasOwn(RECENT_STATUS_SPECS, rawStatus)
+        ? (rawStatus as HomeRecentMeetingStatus)
+        : 'uploaded';
+    out.push({
+      meetingId: rawMeetingId,
+      title: rawTitle ?? '',
+      recordedAtMs:
+        typeof rawRecordedAtMs === 'number' && Number.isFinite(rawRecordedAtMs) ? rawRecordedAtMs : 0,
+      lengthSeconds:
+        typeof rawLengthSeconds === 'number' && Number.isFinite(rawLengthSeconds) ? rawLengthSeconds : 0,
+      status,
+    });
+  }
+  return out;
+}
+
+function snapshotMacPermissions(rawPerms: unknown): HomeMacPermissions | null {
+  if (!isObjectRecord(rawPerms)) return null;
+  const rawMic = safeProp(rawPerms, 'microphone');
+  const rawCoreAudio = safeProp(rawPerms, 'coreAudioSupported');
+  const rawHelper = safeProp(rawPerms, 'helperInstalled');
+  const hasValidShape =
+    typeof rawMic === 'string' || typeof rawCoreAudio === 'boolean' || typeof rawHelper === 'boolean';
+  if (!hasValidShape) return null;
+  const microphone = (
+    typeof rawMic === 'string' && VALID_MAC_MIC_STATUSES.has(rawMic) ? rawMic : 'unknown'
+  ) as HomeMacPermissions['microphone'];
+  return {
+    microphone,
+    coreAudioSupported: rawCoreAudio === true,
+    helperInstalled: rawHelper === true,
+  };
+}
+
+function snapshotHomeViewState(raw: unknown): HomeViewState | null {
+  if (!isObjectRecord(raw)) return null;
+  const rawIcon = safeProp(raw, 'icon');
+  const icon = (
+    typeof rawIcon === 'string' && VALID_TRAY_ICONS.has(rawIcon) ? rawIcon : 'signed-out'
+  ) as HomeViewState['icon'];
+  const statusLines: string[] = [];
+  for (const line of safeReadArrayItems(safeProp(raw, 'statusLines'), MAX_RENDER_SCAN)) {
+    const bounded = snapshotBoundedString(line);
+    if (bounded !== null) statusLines.push(bounded);
+  }
+  return {
+    icon,
+    statusLines,
+    primaryActions: snapshotActions(safeProp(raw, 'primaryActions')),
+    secondaryActions: snapshotActions(safeProp(raw, 'secondaryActions')),
+    agendaEnabled: safeProp(raw, 'agendaEnabled') === true,
+    upcomingEvents: snapshotUpcomingEvents(safeProp(raw, 'upcomingEvents')),
+    recentMeetings: snapshotRecentMeetings(safeProp(raw, 'recentMeetings')),
+    recentRefreshing: safeProp(raw, 'recentRefreshing') === true,
+    canRecord: safeProp(raw, 'canRecord') === true,
+    macPermissions: snapshotMacPermissions(safeProp(raw, 'macPermissions')),
+  };
 }
 
 export function createHomeApplier(
@@ -1410,7 +1898,8 @@ export function createHomeApplier(
     );
   };
 
-  const apply = ((state: HomeViewState | null): void => {
+  const apply = ((rawState: HomeViewState | null): void => {
+    const state = snapshotHomeViewState(rawState);
     if (!state) return;
     latestState = state;
     const disconnected = isDisconnectedHomeState(state);
@@ -1449,7 +1938,7 @@ export function createHomeApplier(
       elements.statusSection.setAttribute('aria-live', state.icon === 'recording' ? 'off' : 'polite');
     }
     const statusLines = visibleHomeStatusLines(state.statusLines);
-    const nextStatusKey = JSON.stringify(statusLines);
+    const nextStatusKey = safeStringifyKey(statusLines);
     if (nextStatusKey !== prevStatusKey) {
       prevStatusKey = nextStatusKey;
       elements.statusList.textContent = '';
@@ -1472,11 +1961,11 @@ export function createHomeApplier(
       collapsedAgendaIds,
       prevUpcoming,
       doc,
-      now(),
+      safeRead(() => now(), Number.NaN),
       now,
     );
-    latestRecentItems = state.recentMeetings ?? [];
-    latestRecentRefreshing = Boolean(state.recentRefreshing);
+    latestRecentItems = state.recentMeetings;
+    latestRecentRefreshing = state.recentRefreshing;
     if (latestRecentItems.length === 0) activeRecentFilter = 'all';
     prevRecentKey = renderRecentMeetings(
       elements,
@@ -1497,7 +1986,7 @@ export function createHomeApplier(
     if (!prevUpcoming || prevUpcoming.rows.length === 0) return false;
 
     const hasExplicitNow = tickNowMs !== undefined;
-    const effectiveNowMs = hasExplicitNow ? tickNowMs : now();
+    const effectiveNowMs = hasExplicitNow ? tickNowMs : safeRead(() => now(), Number.NaN);
     if (typeof effectiveNowMs !== 'number' || !Number.isFinite(effectiveNowMs)) return false;
     const prepClock: number | (() => number) = hasExplicitNow ? effectiveNowMs : now;
 
@@ -1507,12 +1996,14 @@ export function createHomeApplier(
       const updatedState: HomeViewState = {
         ...latestState,
         upcomingEvents: latestState.upcomingEvents.map((ev) => {
+          const { imminent: _imminent, countdown: _countdown, prep, ...rest } = ev;
           const countdown = formatUpcomingCountdownLocal(ev.startsAt, ev.endsAt, effectiveNowMs);
           const imminent = isImminentLocal(ev.startsAt, effectiveNowMs);
           return {
-            ...ev,
-            ...(imminent ? { imminent: true } : { imminent: undefined }),
-            ...(countdown ? { countdown } : { countdown: undefined }),
+            ...rest,
+            ...(imminent ? { imminent: true } : {}),
+            ...(countdown ? { countdown } : {}),
+            ...(prep !== undefined ? { prep } : {}),
           };
         }),
       };
@@ -1536,7 +2027,7 @@ export function createHomeApplier(
     for (const row of prevUpcoming.rows) {
       const countdown = formatUpcomingCountdownLocal(row.event.startsAt, row.event.endsAt, effectiveNowMs);
       const imminent = isImminentLocal(row.event.startsAt, effectiveNowMs);
-      const nextBadgeKey = JSON.stringify({ countdown, imminent });
+      const nextBadgeKey = safeStringifyKey({ countdown, imminent });
       if (nextBadgeKey === row.badgeKey) continue;
       row.badgeKey = nextBadgeKey;
       row.titleRow.textContent = '';
@@ -1689,34 +2180,42 @@ export interface HomeKeyboardShortcutOptions {
 /** Wires Desktop Home keyboard triage shortcuts outside editable fields: Cmd/Ctrl+R or F5 refresh, 1-4 recent filter pills (#9855). */
 export function bindHomeKeyboardShortcuts(options: HomeKeyboardShortcutOptions): () => void {
   return options.addKeydownListener((event) => {
-    if (
-      event.defaultPrevented ||
-      event.isComposing ||
-      event.keyCode === 229 ||
-      event.key === 'Process' ||
-      event.repeat
-    ) {
+    if (!event || typeof event !== 'object') return;
+    const defaultPrevented = safeRead(() => Boolean(event.defaultPrevented), false);
+    const isComposing = safeRead(() => Boolean(event.isComposing), false);
+    const keyCode = safeRead(() => event.keyCode, undefined);
+    const repeat = safeRead(() => Boolean(event.repeat), false);
+    const key = safeRead(() => event.key, undefined);
+    if (typeof key !== 'string') return;
+    if (defaultPrevented || isComposing || keyCode === 229 || key === 'Process' || repeat) {
       return;
     }
-    if (isEditableKeyboardTarget(event.target ?? null)) return;
+    const target = safeRead(() => event.target ?? null, null);
+    if (isEditableKeyboardTarget(target)) return;
+
+    const ctrlKey = safeRead(() => Boolean(event.ctrlKey), false);
+    const metaKey = safeRead(() => Boolean(event.metaKey), false);
+    const altKey = safeRead(() => Boolean(event.altKey), false);
+    const shiftKey = safeRead(() => Boolean(event.shiftKey), false);
 
     const isRefresh =
-      (event.key === 'F5' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) ||
-      ((event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        event.key.toLowerCase() === 'r');
+      (key === 'F5' && !ctrlKey && !metaKey && !altKey && !shiftKey) ||
+      ((metaKey || ctrlKey) && !altKey && !shiftKey && key.toLowerCase() === 'r');
     if (isRefresh) {
-      event.preventDefault();
-      options.onRefresh();
+      safeRead(() => {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+      }, undefined);
+      safeRead(() => options.onRefresh(), undefined);
       return;
     }
 
-    if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
-      const filter = resolveHomeRecentFilterKeyLocal(event.key);
-      if (filter !== null && options.isFilterBarVisible()) {
-        event.preventDefault();
-        options.onSelectFilter(filter);
+    if (!ctrlKey && !metaKey && !altKey && !shiftKey) {
+      const filter = resolveHomeRecentFilterKeyLocal(key);
+      if (filter !== null && safeRead(() => Boolean(options.isFilterBarVisible()), false)) {
+        safeRead(() => {
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+        }, undefined);
+        safeRead(() => options.onSelectFilter(filter), undefined);
       }
     }
   });
@@ -1775,15 +2274,23 @@ export function bindDisclosureToggle(opts: DisclosureElements): DisclosureToggle
 
 export function bootHomeUi(): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
-  const bridge = (window as unknown as { ludyDesktopBridge?: HomeBridge }).ludyDesktopBridge;
-  if (
-    !bridge ||
-    typeof bridge !== 'object' ||
-    typeof bridge.onHomeState !== 'function' ||
-    typeof bridge.homeInit !== 'function'
-  ) {
+  const rawBridge = safeRead(
+    () => (window as unknown as { ludyDesktopBridge?: unknown }).ludyDesktopBridge,
+    undefined,
+  );
+  if (!rawBridge || typeof rawBridge !== 'object') {
     return;
   }
+  const onHomeStateFn = safeProp(rawBridge, 'onHomeState');
+  const homeInitFn = safeProp(rawBridge, 'homeInit');
+  if (typeof onHomeStateFn !== 'function' || typeof homeInitFn !== 'function') {
+    return;
+  }
+  const invokeBridge = (method: keyof HomeBridge, ...args: unknown[]): Promise<unknown> | undefined => {
+    const fn = safeProp(rawBridge, method);
+    if (typeof fn !== 'function') return undefined;
+    return (fn as (...callArgs: unknown[]) => Promise<unknown> | undefined).apply(rawBridge, args);
+  };
 
   const heading = document.getElementById('home-heading');
   const dot = document.getElementById('home-dot');
@@ -1868,22 +2375,22 @@ export function bootHomeUi(): void {
     },
     {
       onAction: (id) => {
-        runGuardedIpc(`action:${id}`, () => bridge.homeAction(id));
+        runGuardedIpc(`action:${id}`, () => invokeBridge('homeAction', id));
       },
       onRecordEvent: (eventId) => {
-        runGuardedIpc(`record-event:${eventId}`, () => bridge.homeRecordEvent(eventId));
+        runGuardedIpc(`record-event:${eventId}`, () => invokeBridge('homeRecordEvent', eventId));
       },
       onOpenPrepMeeting: (meetingId) => {
-        runGuardedIpc(`open-prep:${meetingId}`, () => bridge.homeOpenPrepMeeting?.(meetingId));
+        runGuardedIpc(`open-prep:${meetingId}`, () => invokeBridge('homeOpenPrepMeeting', meetingId));
       },
       onOpenRecentMeeting: (meetingId) => {
-        runGuardedIpc(`open-recent:${meetingId}`, () => bridge.homeOpenRecentMeeting(meetingId));
+        runGuardedIpc(`open-recent:${meetingId}`, () => invokeBridge('homeOpenRecentMeeting', meetingId));
       },
       onRequestMacMic: () => {
-        runGuardedIpc('request-mac-mic', () => bridge.homeRequestMacMic());
+        runGuardedIpc('request-mac-mic', () => invokeBridge('homeRequestMacMic'));
       },
       onOpenMacSettings: (target) => {
-        runGuardedIpc(`open-mac-settings:${target}`, () => bridge.homeOpenMacSettings(target));
+        runGuardedIpc(`open-mac-settings:${target}`, () => invokeBridge('homeOpenMacSettings', target));
       },
     },
     document,
@@ -1891,15 +2398,15 @@ export function bootHomeUi(): void {
 
   const onUpcomingRefreshClick = (): void => {
     if (!applyState.isAgendaEnabled()) return;
-    runGuardedIpc('refresh-agenda', () => bridge.homeRefreshAgenda());
+    runGuardedIpc('refresh-agenda', () => invokeBridge('homeRefreshAgenda'));
   };
   const onRecentRefreshClick = (): void => {
     if (!applyState.hasRecentMeetings()) return;
     if (recentRefresh?.getAttribute?.('aria-disabled') === 'true') return;
-    runGuardedIpc('refresh-recent', () => bridge.homeRefreshRecent?.());
+    runGuardedIpc('refresh-recent', () => invokeBridge('homeRefreshRecent'));
   };
   const onPermsRefreshClick = (): void => {
-    runGuardedIpc('refresh-permissions', () => bridge.homeRefreshPermissions());
+    runGuardedIpc('refresh-permissions', () => invokeBridge('homeRefreshPermissions'));
   };
   upcomingRefresh?.addEventListener('click', onUpcomingRefreshClick);
   recentRefresh?.addEventListener('click', onRecentRefreshClick);
@@ -1944,10 +2451,10 @@ export function bootHomeUi(): void {
     onRefresh: () => {
       if (!applyState.isSignedIn()) return;
       if (applyState.isAgendaEnabled()) {
-        runGuardedIpc('refresh-agenda', () => bridge.homeRefreshAgenda());
+        runGuardedIpc('refresh-agenda', () => invokeBridge('homeRefreshAgenda'));
       }
       if (applyState.hasRecentMeetings() && recentRefresh?.getAttribute?.('aria-disabled') !== 'true') {
-        runGuardedIpc('refresh-recent', () => bridge.homeRefreshRecent?.());
+        runGuardedIpc('refresh-recent', () => invokeBridge('homeRefreshRecent'));
       }
     },
     onSelectFilter: (filter) => {
@@ -1962,10 +2469,10 @@ export function bootHomeUi(): void {
   const focusHeadingOnce = (): void => {
     if (didInitialFocus) return;
     didInitialFocus = true;
-    const active = document.activeElement;
-    const docBody = (document as { body?: unknown }).body;
+    const active = safeRead(() => document.activeElement, null);
+    const docBody = safeRead(() => (document as { body?: unknown }).body, undefined);
     if (active === null || active === undefined || active === docBody) {
-      heading?.focus?.();
+      safeFocus(heading);
     }
   };
 
@@ -2005,11 +2512,15 @@ export function bootHomeUi(): void {
   };
 
   try {
-    disposeHomeState = bridge.onHomeState((state) => {
-      if (disposed || !state || typeof state !== 'object') return;
+    disposeHomeState = (onHomeStateFn as HomeBridge['onHomeState']).call(rawBridge, (state) => {
+      if (disposed || !isObjectRecord(state)) return;
       receivedPushedState = true;
-      applyState(state);
-      countdownTicker.sync();
+      try {
+        applyState(state);
+        countdownTicker.sync();
+      } catch {
+        // Keep pushed state listener resilient against unexpected DOM/IPC errors.
+      }
       focusHeadingOnce();
     });
   } catch {
@@ -2019,7 +2530,7 @@ export function bootHomeUi(): void {
 
   let initPromise: Promise<HomeViewState | null>;
   try {
-    initPromise = Promise.resolve(bridge.homeInit());
+    initPromise = Promise.resolve((homeInitFn as HomeBridge['homeInit']).call(rawBridge));
   } catch {
     cleanup();
     return;
@@ -2030,17 +2541,22 @@ export function bootHomeUi(): void {
 
   void initPromise
     .then((state) => {
-      if (disposed || receivedPushedState || !state || typeof state !== 'object') return;
-      applyState(state);
-      countdownTicker.sync();
+      if (disposed || receivedPushedState || !isObjectRecord(state)) return;
+      try {
+        applyState(state);
+        countdownTicker.sync();
+      } catch {
+        // Keep homeInit handler resilient against unexpected DOM/IPC errors.
+      }
       focusHeadingOnce();
     })
     .catch(() => undefined);
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => bootHomeUi(), { once: true });
+  const readyState = safeRead(() => document.readyState, 'complete');
+  if (readyState === 'loading') {
+    safeRead(() => document.addEventListener('DOMContentLoaded', () => bootHomeUi(), { once: true }), undefined);
   } else {
     bootHomeUi();
   }
