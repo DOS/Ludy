@@ -90,7 +90,7 @@ const UNAMBIGUOUS_STOCK_PROMISE_PATTERNS: readonly RegExp[] = [
     `\\b(?:dam\\s+bao|cam\\s+ket|chac\\s+chan|bao\\s+dam|khang\\s+dinh)\\s+${RECIPIENT_GAP_FOLDED}(?:(?:la|rang)\\s+)?(?:van\\s+|se\\s+|luon\\s+)?(?:con\\s+(?:(?:hang|so\\s+luong)\\b|${SAN_STOCK_WORD_FOLDED}|${NON_DURATION_QTY_FOLDED})|(?:co\\s+du|co|du)\\s+(?:(?:hang|so\\s+luong)\\b|${SAN_STOCK_WORD_FOLDED}|${NON_DURATION_QTY_FOLDED}))`,
     'gi',
   ),
-  /\bluon\s+(?:con|co\s+san|co\s+du)\s+(?:hang|so\s+luong)\b/gi,
+  /\bluon\s+(?:con|co|san|co\s+san|co\s+du)\s+(?:hang|so\s+luong)\b/gi,
   /\bbao\s+con\s+hang\b/gi,
   /\b100%\s*(?:con|co\s+san|co\s+du)\s+hang\b/gi,
   /\b(?:con\s+hang|co\s+hang|co\s+san(?:\s+hang)?|co\s+du\s+hang|san\s+hang|in\s+stock)\s+100%(?![\p{L}\p{N}_])/giu,
@@ -102,9 +102,9 @@ const UNAMBIGUOUS_STOCK_PROMISE_PATTERNS: readonly RegExp[] = [
 
 // Clause-level bidirectional promise detection (catches subjects between verb and availability such as
 // "Dạ đảm bảo bên em còn hàng ạ", "Đảm bảo bên em có hàng", "Chắc chắn Cà phê Arabica 500g còn hàng ạ",
-// and reversed "Còn hàng chắc chắn ạ"). `100%` is matched only adjacent to availability phrases above so
-// phrases like "100% nguyên chất, còn hàng" are not falsely flagged.
-const PROMISE_VERB_IN_CLAUSE_RE = /\b(?:dam\s+bao|cam\s+ket|chac\s+chan|bao\s+dam|khang\s+dinh|guaranteed|definitely|certainly)\b/gi;
+// "We guarantee this coffee is in stock", and reversed "Còn hàng chắc chắn ạ"). `100%` is matched only adjacent
+// to availability phrases above so phrases like "100% nguyên chất, còn hàng" are not falsely flagged.
+const PROMISE_VERB_IN_CLAUSE_RE = /\b(?:dam\s+bao|cam\s+ket|chac\s+chan|bao\s+dam|khang\s+dinh|guaranteed|guarantee|promise|assure|definitely|certainly|always)\b/gi;
 const AVAILABILITY_IN_CLAUSE_RE = new RegExp(
   `\\b(?:con\\s+hang\\b|co\\s+hang\\b|co\\s+${SAN_STOCK_WORD_FOLDED}(?:\\s+hang\\b)?|co\\s+du\\s+hang\\b|san\\s+hang\\b|in\\s+stock\\b|on\\s+hand\\b|con\\s+${NON_DURATION_QTY_FOLDED})`,
   'gi',
@@ -258,12 +258,15 @@ const NON_UNIT_FOLLOW_WORDS = new Set([
 const DISCOUNT_CUE_BEFORE_RE =
   /(?:giảm(?:\s+giá)?|giam(?:\s+gia)?|chiết\s+khấu|chiet\s+khau|sale|off|discount|ưu\s+đãi|uu\s+dai|khuyến\s+mãi|khuyen\s+mai)\s*(?:tới|toi|đến|den|lên\s+đến|len\s+den|thêm|them|ngay|còn|con|up\s+to)?\s*$/iu;
 
-const PRICE_CONTEXT_BEFORE_RE = /(?:giá(?:\s+bán|\s+hiện\s+tại|\s+gần\s+nhất|\s+niêm\s+yết)?|gia(?:\s+ban|\s+hien\s+tai|\s+gan\s+nhat)?|đơn\s+giá|don\s+gia|price|unit\s+price)\s*(?:là|la|khoảng|khoang|tầm|tam|từ|tu|:)?\s*$/iu;
+const PRICE_CONTEXT_BEFORE_RE = /(?:giá(?:\s+bán|\s+hiện\s+tại|\s+gần\s+nhất|\s+niêm\s+yết)?|gia(?:\s+ban|\s+hien\s+tai|\s+gan\s+nhat)?|đơn\s+giá|don\s+gia|price|unit\s+price)\s*(?:là|la|chỉ|chi|khoảng|khoang|tầm|tam|từ|tu|:)?\s*$/iu;
 const STOCK_CONTEXT_BEFORE_RE = /(?:hiện\s+còn|hien\s+con|đang\s+còn|dang\s+con|còn\s+lại|con\s+lai|còn|con|tồn\s+kho|ton\s+kho|tồn|ton|sẵn|san|in\s+stock|on\s+hand|kho\s+còn|kho\s+con)\s*(?:khoảng|khoang|tầm|tam|từ|tu|:)?\s*$/iu;
-// Customer order/purchase quantity cues ("Anh đặt 2 túi...", "Shop đã nhận đơn 2 hộp...") that represent
-// order quantities rather than on-hand stock counts unless a stock cue sits directly before the number.
+// Explicit customer order/purchase/confirmation cues ("Anh đặt 2 túi...", "Anh mua 2 túi...", "Shop đã nhận đơn 2 hộp...")
+// ONLY: seller fulfillment verbs (`giao`, `ship`, `gửi`) are excluded so seller supply claims ("bên em giao 500 cái")
+// are still verified against on-hand stock.
 const ORDER_QTY_BEFORE_RE =
-  /(?<![\p{L}\p{N}_])(?:đặt|dat|lấy|lay|mua|order|đơn|don|giao|ship|gửi|gui|nhận\s+đơn|nhan\s+don|chốt|chot)(?:\s+(?:thêm|them|cho|hàng|hang|anh|chị|chi|bạn|ban|em)){0,2}\s*$/iu;
+  /(?<![\p{L}\p{N}_])(?:đặt|dat|lấy|lay|mua|order|chốt|chot|nhận\s+đơn|nhan\s+don|xác\s+nhận\s+đơn|xac\s+nhan\s+don|đơn\s+hàng|don\s+hang|đơn|don)(?:\s+(?:thêm|them|cho|hàng|hang|anh|chị|chi|bạn|ban|em)){0,2}\s*$/iu;
+const COMPOUND_MONEY_SUFFIX_RE = /^(k|m|b|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty)(đ|₫|d|đồng|dong|vnđ|vnd|usd|eur|\$)$/iu;
+const MONEY_LIKE_UNRECOGNIZED_SUFFIX_RE = /(?:vnđ|vnd|usd|eur|đồng|dong|đ|₫|\$|triệu|trieu|nghìn|nghin|ngàn|ngan)/iu;
 // Trailing number-word or compound-digit modifiers right after a price or stock figure ("1 triệu rưỡi",
 // "1 triệu hai trăm nghìn", "1 triệu 5", "2 chục túi") that change the numeric value and must not verify on the prefix alone.
 const TRAILING_PRICE_MODIFIER_RE =
@@ -697,10 +700,20 @@ function matchesPriceOnItem(
   candidates: readonly string[],
   explicitCurrency: 'VND' | 'USD' | 'EUR' | null,
   explicitUnit: string | null,
+  orderQtyMultiplier?: { qty: Decimal; unit: string | null } | null,
 ): boolean {
   if (item.lastSoldPrice === null) return false;
   if (!unitMatchesItem(item, explicitUnit)) return false;
-  const expected = canonicalNumber(item.lastSoldPrice);
+  let expectedRaw = item.lastSoldPrice;
+  if (orderQtyMultiplier && !orderQtyMultiplier.qty.eq(1) && explicitUnit === null) {
+    if (!unitMatchesItem(item, orderQtyMultiplier.unit)) return false;
+    try {
+      expectedRaw = orderQtyMultiplier.qty.times(new Decimal(item.lastSoldPrice)).toFixed();
+    } catch {
+      return false;
+    }
+  }
+  const expected = canonicalNumber(expectedRaw);
   if (expected === null || !candidates.includes(expected)) return false;
   if (explicitCurrency !== null) {
     const itemCur = item.currency?.trim().toUpperCase() ?? null;
@@ -727,7 +740,7 @@ interface ExtractedFigure {
   raw: string;
   start: number;
   end: number;
-  kind: 'price' | 'stock' | 'in_stock_claim' | 'bare' | 'unrecognized';
+  kind: 'price' | 'stock' | 'order_qty' | 'in_stock_claim' | 'bare' | 'unrecognized';
   candidates: string[];
   explicitCurrency: 'VND' | 'USD' | 'EUR' | null;
   explicitUnit: string | null;
@@ -835,13 +848,20 @@ function extractFiguresFromClause(
     const nextWordLower = nextWord?.toLowerCase();
     const nextWordFolded = nextWord ? foldDiacritics(nextWord).toLowerCase() : undefined;
 
-    // 1. Price token: currency prefix, money/multiplier suffix, or VND/USD/EUR currency suffix (including `₫`).
+    // 1. Price token: currency prefix, money/multiplier suffix, compound `<multiplier><currency>` suffix (`199kđ`,
+    // `199kvnd`, `199trđ`, `199nghìnđồng`), or VND/USD/EUR currency suffix (including `₫`).
     // Single-letter `m` when an item is sold in meters (`unit: 'm'`) is a stock quantity, not millions.
     const isMeterItemUnit = attached !== undefined && suffixLower === 'm' && (itemUnits.has('m') || itemUnitsFolded.has('m'));
-    const mulScale = suffixLower && !isMeterItemUnit ? MULTIPLIER_SCALE[suffixLower] : undefined;
+    const compoundMoneyMatch = suffixLower ? COMPOUND_MONEY_SUFFIX_RE.exec(suffixLower) : null;
+    const mulScale = compoundMoneyMatch?.[1]
+      ? MULTIPLIER_SCALE[compoundMoneyMatch[1].toLowerCase()]
+      : suffixLower && !isMeterItemUnit
+        ? MULTIPLIER_SCALE[suffixLower]
+        : undefined;
     const isCurrencySuffix =
-      suffixLower !== undefined &&
-      (VND_CURRENCY_SUFFIXES.has(suffixLower) || suffixLower === 'usd' || suffixLower === 'eur' || suffixLower === '$');
+      compoundMoneyMatch !== null ||
+      (suffixLower !== undefined &&
+        (VND_CURRENCY_SUFFIXES.has(suffixLower) || suffixLower === 'usd' || suffixLower === 'eur' || suffixLower === '$'));
     if (prefix !== undefined || mulScale !== undefined || isCurrencySuffix) {
       // Fail closed if followed by a trailing number modifier ("1 triệu rưỡi", "1 triệu hai trăm nghìn", "1 triệu 5").
       if (perUnitAfter === null && TRAILING_PRICE_MODIFIER_RE.test(afterWithoutTrailingCur)) {
@@ -860,7 +880,10 @@ function extractFiguresFromClause(
         });
         continue;
       }
-      const explicitCurrency = currencyOfTag(prefix) ?? currencyOfTag(suffix) ?? trailingCurrency;
+      const explicitCurrency =
+        currencyOfTag(prefix) ??
+        (compoundMoneyMatch ? currencyOfTag(compoundMoneyMatch[2]) ?? currencyOfTag(compoundMoneyMatch[1]) : currencyOfTag(suffix)) ??
+        trailingCurrency;
       const base = tokenCandidates(numPart);
       const candidates = mulScale
         ? [...new Set(base.map((c) => canonicalNumber(new Decimal(c).times(mulScale).toFixed())).filter((v): v is string => v !== null))]
@@ -896,6 +919,19 @@ function extractFiguresFromClause(
       const candidates = tokenCandidates(numPart);
       if (isItemUnit || QUANTITY_UNITS.has(suffixLower) || QUANTITY_UNITS.has(suffixFolded)) {
         if (!STOCK_CONTEXT_BEFORE_RE.test(before) && ORDER_QTY_BEFORE_RE.test(before)) {
+          out.push({
+            raw,
+            start: idx,
+            end,
+            kind: 'order_qty',
+            candidates,
+            explicitCurrency: null,
+            explicitUnit: attached.trim(),
+            nonItemMoneyKind: 'none',
+            thousandsGrouped,
+            largeBareNumber: false,
+            cueDriven: false,
+          });
           continue;
         }
         out.push({
@@ -913,7 +949,8 @@ function extractFiguresFromClause(
         });
       } else {
         const isDiscountPercent = suffixLower === '%' && DISCOUNT_CUE_BEFORE_RE.test(before);
-        const cueBefore = PRICE_CONTEXT_BEFORE_RE.test(before) || STOCK_CONTEXT_BEFORE_RE.test(before) || isDiscountPercent;
+        const looksMoneySuffix = MONEY_LIKE_UNRECOGNIZED_SUFFIX_RE.test(suffixLower);
+        const cueBefore = PRICE_CONTEXT_BEFORE_RE.test(before) || STOCK_CONTEXT_BEFORE_RE.test(before) || isDiscountPercent || looksMoneySuffix;
         out.push({
           raw,
           start: idx,
@@ -993,8 +1030,23 @@ function extractFiguresFromClause(
         cueDriven: true,
       });
     } else if (isStockBefore || isUnitAfter) {
-      // Skip customer order quantities ("Anh đặt 2 túi...", "Shop đã nhận đơn 2 hộp...") unless a stock cue precedes the number.
+      // Customer order quantities ("Anh đặt 2 túi...", "Anh mua 2 túi...", "Shop đã nhận đơn 2 hộp...") are kept as
+      // `order_qty` context so a subsequent non-per-unit total price must equal `qty × lastSoldPrice`, instead of
+      // being checked as an inventory on-hand count.
       if (!isStockBefore && isUnitAfter && ORDER_QTY_BEFORE_RE.test(before)) {
+        out.push({
+          raw,
+          start: idx,
+          end,
+          kind: 'order_qty',
+          candidates,
+          explicitCurrency: null,
+          explicitUnit: nextWord ?? null,
+          nonItemMoneyKind: 'none',
+          thousandsGrouped,
+          largeBareNumber: false,
+          cueDriven: false,
+        });
         continue;
       }
       // After a stock cue, any non-particle word following the number (e.g. `kiện`, `lốc`, `két`, `vỉ`, `tạ`, `tấn`,
@@ -1160,17 +1212,23 @@ function extractFiguresFromClause(
   return out;
 }
 
-function figureMatchesTargets(fig: ExtractedFigure, targets: readonly VerifiedReplyItemSource[]): boolean {
-  if (targets.length === 0 || fig.kind === 'unrecognized') return false;
+function figureMatchesTargets(
+  fig: ExtractedFigure,
+  targets: readonly VerifiedReplyItemSource[],
+  orderQtyMultiplier?: { qty: Decimal; unit: string | null } | null,
+): boolean {
+  if (targets.length === 0 || fig.kind === 'unrecognized' || fig.kind === 'order_qty') return false;
   if (fig.kind === 'in_stock_claim') {
     return targets.every(isPositiveStock);
   }
   const checkOne = (item: VerifiedReplyItemSource): boolean => {
-    if (fig.kind === 'price') return matchesPriceOnItem(item, fig.candidates, fig.explicitCurrency, fig.explicitUnit);
+    if (fig.kind === 'price') {
+      return matchesPriceOnItem(item, fig.candidates, fig.explicitCurrency, fig.explicitUnit, orderQtyMultiplier);
+    }
     if (fig.kind === 'stock') return matchesStockOnItem(item, fig.candidates, fig.explicitUnit);
     return (
       matchesStockOnItem(item, fig.candidates, fig.explicitUnit) ||
-      matchesPriceOnItem(item, fig.candidates, fig.explicitCurrency, fig.explicitUnit)
+      matchesPriceOnItem(item, fig.candidates, fig.explicitCurrency, fig.explicitUnit, orderQtyMultiplier)
     );
   };
   return targets.length === 1 ? checkOne(targets[0]!) : targets.every(checkOne);
@@ -1194,14 +1252,16 @@ function meaningfulContextWords(clause: string): Set<string> {
 interface SavedReplyPriceEntry {
   candidates: Set<string>;
   currency: 'VND' | 'USD' | 'EUR' | null;
+  explicitUnitFolded: string | null;
   contextWords: Set<string>;
   itemIds: Set<string>;
 }
 
 /**
  * Extracts verified PRICE-only figures from the server-loaded saved reply, keyed by numeric value, currency,
- * resolved catalog item mentions, and clause context words. Stock counts, in-stock claims, and percentages ("Giảm 10%")
- * are never exempted, and a saved reply about one catalog item can never exempt a different catalog item's price.
+ * explicit unit, resolved catalog item mentions, and clause context words. Stock counts, in-stock claims, and
+ * percentages ("Giảm 10%") are never exempted, and a saved reply about one catalog item or unit can never exempt
+ * a different catalog item's or unit's price.
  */
 function collectSavedReplyPrices(
   savedReplyBody: string | null | undefined,
@@ -1219,6 +1279,7 @@ function collectSavedReplyPrices(
       entries.push({
         candidates: new Set(fig.candidates),
         currency: fig.explicitCurrency,
+        explicitUnitFolded: fig.explicitUnit ? foldDiacritics(fig.explicitUnit).trim().toLowerCase() : null,
         contextWords,
         itemIds,
       });
@@ -1237,10 +1298,19 @@ function isExemptBySavedReply(
   if (!savedPrices || savedPrices.length === 0) return false;
   if (fig.kind !== 'price' && !(fig.kind === 'bare' && (fig.thousandsGrouped || fig.largeBareNumber))) return false;
 
+  const figUnitFolded = fig.explicitUnit ? foldDiacritics(fig.explicitUnit).trim().toLowerCase() : null;
   const targetIds = new Set(boundTargets.map((t) => t.id));
   for (const saved of savedPrices) {
     if (!fig.candidates.some((c) => saved.candidates.has(c))) continue;
     if (saved.currency !== null && fig.explicitCurrency !== null && saved.currency !== fig.explicitCurrency) continue;
+
+    // Enforce explicit unit equality so a saved reply quoting "/gói" can never exempt a draft quoting "/thùng".
+    if (saved.explicitUnitFolded !== null && figUnitFolded !== null) {
+      if (saved.explicitUnitFolded !== figUnitFolded) continue;
+    } else if (saved.explicitUnitFolded !== null || figUnitFolded !== null) {
+      const onlyUnit = saved.explicitUnitFolded ?? figUnitFolded!;
+      if (boundTargets.length === 0 || !boundTargets.every((t) => unitMatchesItem(t, onlyUnit))) continue;
+    }
 
     if (targetIds.size > 0) {
       // A figure bound to catalog item(s) may ONLY be exempted if the saved-reply clause names the EXACT same catalog item(s).
@@ -1331,6 +1401,7 @@ export function checkReplyItemFigures(
     let mentionCursor = 0;
     let lastMentionEnd = -1;
     let sawFigureSinceLastMention = true;
+    let clauseOrderQty: { qty: Decimal; unit: string | null } | null = null;
 
     for (const fig of figures) {
       // Advance item mentions that appear before this figure in the clause.
@@ -1345,10 +1416,28 @@ export function checkReplyItemFigures(
         } else {
           // New subject (first mention in clause, after a previous figure, or separated by non-conjunction text).
           currentTargets = [m.item];
+          if (sawFigureSinceLastMention && lastMentionEnd >= 0) {
+            clauseOrderQty = null;
+          }
         }
         lastMentionEnd = m.end;
         sawFigureSinceLastMention = false;
         mentionCursor += 1;
+      }
+
+      if (fig.kind === 'order_qty') {
+        const firstCand = fig.candidates[0];
+        if (firstCand) {
+          try {
+            const parsed = new Decimal(firstCand);
+            if (parsed.gt(0)) {
+              clauseOrderQty = { qty: parsed, unit: fig.explicitUnit };
+            }
+          } catch {
+            // ignore non-decimal order qty
+          }
+        }
+        continue;
       }
 
       // If a quantity/stock figure, qualitative in-stock claim, or price figure appears immediately BEFORE an item mention
@@ -1392,7 +1481,7 @@ export function checkReplyItemFigures(
 
       checkedCount += 1;
       sawFigureSinceLastMention = true;
-      if (figureMatchesTargets(fig, figTargets)) {
+      if (figureMatchesTargets(fig, figTargets, clauseOrderQty)) {
         matched.push(fig.raw);
       } else if (!seenUnmatched.has(fig.raw)) {
         seenUnmatched.add(fig.raw);

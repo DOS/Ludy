@@ -64,7 +64,10 @@ describe('reply-item-check (#6821)', () => {
     expect(detectStockAvailabilityPromise('Chắc chắn là còn hàng ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Cam kết có hàng khi anh đặt')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Sản phẩm này luôn còn hàng tại shop')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Sản phẩm này luôn có hàng tại shop')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Sản phẩm này luôn sẵn hàng ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('This item is guaranteed in stock for you.')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('We guarantee this coffee is in stock.')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Definitely in stock right now!')).not.toBeNull();
 
     // Negated caveats, non-stock phrasing, and provisional stock wording must NOT trigger the promise flag.
@@ -768,5 +771,44 @@ describe('reply-item-check (#6821)', () => {
     const discountPercentBad = checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ, giảm 50% ạ.', [COFFEE]);
     expect(discountPercentBad.status).toBe('mismatch');
     expect(discountPercentBad.unmatched).toEqual(['50%']);
+
+    // 23. Compound money suffixes (`199kđ`, `199kvnd`, `199trđ`) fail closed cited & uncited;
+    // multi-unit order totals require `qty * lastSoldPrice`; saved-reply exemption enforces unit match;
+    // seller fulfillment claims ("bên em giao 500 cái") are verified against stock.
+    for (const badCompound of [
+      'Cà phê Arabica 500g giá chỉ 199kđ ạ.',
+      'Cà phê Arabica 500g giá chỉ 199kvnd ạ.',
+      'Cà phê Arabica 500g giá chỉ 199trđ ạ.',
+    ]) {
+      const cRes = await evaluateReplyItemGrounding(badCompound, [COFFEE_ID], fullCatalogQuery);
+      expect(cRes.checkStatus, `cited: ${badCompound}`).toBe('mismatch');
+      expect(cRes.blocked, `cited: ${badCompound}`).toBe(true);
+      const uRes = await evaluateReplyItemGrounding(badCompound, undefined, fullCatalogQuery);
+      expect(uRes.checkStatus, `uncited: ${badCompound}`).toBe('mismatch');
+      expect(uRes.blocked, `uncited: ${badCompound}`).toBe(true);
+    }
+
+    const halfPriceMultiUnit = checkReplyItemFigures('Anh mua 2 túi Cà phê Arabica 500g chỉ 250.000đ ạ.', [COFFEE]);
+    expect(halfPriceMultiUnit.status).toBe('mismatch');
+    const correctMultiUnit = checkReplyItemFigures('Anh mua 2 túi Cà phê Arabica 500g chỉ 500.000đ ạ.', [COFFEE]);
+    expect(correctMultiUnit.status).toBe('verified');
+    expect(correctMultiUnit.checkedCount).toBe(1);
+
+    const savedUnitMismatch = await evaluateReplyItemGrounding(
+      'Cà phê Arabica 500g giá 25.000đ/thùng ạ.',
+      [COFFEE_ID],
+      fullCatalogQuery,
+      { savedReplyBody: 'Cà phê Arabica 500g giá 25.000đ/gói ạ.' },
+    );
+    expect(savedUnitMismatch.checkStatus).toBe('mismatch');
+    expect(savedUnitMismatch.blocked).toBe(true);
+
+    const sellerDeliveryZeroStock = await evaluateReplyItemGrounding(
+      'Cốc bên em giao 500 cái ngay hôm nay ạ.',
+      [CUP_ID],
+      fullCatalogQuery,
+    );
+    expect(sellerDeliveryZeroStock.checkStatus).toBe('mismatch');
+    expect(sellerDeliveryZeroStock.blocked).toBe(true);
   });
 });
