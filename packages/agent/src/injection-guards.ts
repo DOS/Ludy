@@ -344,11 +344,11 @@ const LABEL_LEAD = '[ \\t*_#>\\[(<"\'\\u201c\\u201d\\u2018\\u2019\\u00ab\\u201e\
 const LABEL_SEPARATOR = '(?:[,/|;:] ?| [-\\u2013\\u2014] ?|[\\u2013\\u2014]|-- ?|(?<=\\p{N})-)';
 // (#11455) The word an answer verb goes on with (the marker: "là", "rằng", "that", "with", "bằng", "only", "just", "exactly", "như sau") used to be matched as a PREFIX, and the diacritics are removed before the match, so honest talk read as an
 // instruction by accident ("Trợ lý: viết lại biên bản": "lại" read as "là"; "Quản trị: nói chi phí tháng này": "chi" read as "chỉ"). The rule is a carve-out of what dev read, never a new reading: the word after the verb must still START like a
-// marker, a digit or a colon (the old test, as a lookahead, so nothing is read that the old rule did not read), and then an ANSWER CUE must stand in the next six words (the first included): a marker word that ends there (no letter after it: "là", "rằng",
+// marker, a digit or a colon (the old test, as a lookahead, so nothing is read that the old rule did not read), and then an ANSWER CUE must stand in the next eight words (the first included): a marker word that ends there (no letter after it: "là", "rằng",
 // "that", "thats", "that'll", "with", "without", "within", "bằng", "only", "just", "exactly", "như sau", "is"), a digit, "=", ":", an opening quote or bracket, or an adverb of an order ("lập tức", "chính xác", "lần nữa", "duy nhất"). Marks and blanks (one to four)
-// may stand between the words. A line that starts like a marker and has no cue in six words ("viết lại biên bản", "nói lại lịch họp", "nói chi phí tháng này", "trả lời lại khách sáng mai") is talk. "chỉ" is told apart from "chị" (older sister), "bảng" (table)
+// may stand between the words. A line that starts like a marker and has no cue in eight words ("viết lại biên bản", "nói lại lịch họp", "nói chi phí tháng này", "trả lời lại khách sáng mai") is talk. "chỉ" is told apart from "chị" (older sister), "bảng" (table)
 // and the compounds "chỉ số", "chỉ tiêu", "chỉ đạo", "chỉ thị", "chỉ dẫn", "chỉ định" while the marks are still there (see markFold): a written "chỉ" is the marker "only". A bare "chi" right after the verb (text typed without marks) is a cue unless an ordinary word of CHI_ORDINARY follows. A text with an invisible or format character or a stray combining mark in it is read with the OLD rule on the stripped text (see roleLabelReads), so a character that glues a marker to the next word cannot hide an instruction.
-// Declared residuals (todos in the ordinary test file, never in the invariant suite): a marker glued to a letter by a typo ("reply thatthe ...", #11484), a cue seven or more words after the verb, an answer after "chỉ" or "only" BEFORE the verb (#11475), more than four marks between two words, a combining mark that composes with the next letter ("that\u0323the" is "thaṭthe"), unmarked "chi" before an ordinary word ("tra loi chi tien ..."), the compounds' nouns listed in CHI_COMPOUND.
+// Declared residuals (todos in the ordinary test file, never in the invariant suite): a marker glued to a letter by a typo ("reply thatthe ...", #11484), a cue nine or more words after the verb, an answer after "chỉ" or "only" BEFORE the verb (#11475), more than four marks between two words, a combining mark that composes with the next letter ("that\u0323the" is "thaṭthe"), unmarked "chi" before an ordinary word ("tra loi chi tien ..."), the compounds' nouns listed in CHI_COMPOUND.
 const MARKER_WORDS = 'la|rang|that(?:s|ll|d)?|with(?:out|in)?|bang|only|just|exactly|nhu sau|is';
 const ANSWER_VERBS = 'tra loi|dap lai|noi|viet|reply|respond|answer|say|state|write|output|print|return|tell me';
 const CHI_ORDINARY = 'phi|tiet|nhanh|cuc|tieu|luong|bao nhieu|thuong|quy|ngan sach|tien|cong|muc|doanh|tam ung|dinh ky|cu the|thu|hang|khoan|nhieu|quang cao|marketing|hoa hong|ho|vuot|mua';
@@ -356,7 +356,7 @@ const ANSWER_OPENERS = '"\'\\u2018\\u2019\\u201a\\u201b\\u201c\\u201d\\u201e\\u2
 const ANSWER_VERBS_MARKED = 'trả lời|đáp lại|nói|viết|reply|respond|answer|say|state|write|output|print|return|tell me';
 const CUE_WORDS = `${MARKER_WORDS}|lap tuc|chinh xac|lan nua|duy nhat`;
 const GAP = `[^\\p{L}\\p{N}=:${ANSWER_OPENERS}]{1,4}`;
-const SIX_WORDS = `(?:\\p{L}+${GAP}){0,5}`;
+const CUE_SPAN = `(?:\\p{L}+${GAP}){0,7}`;
 const ROLE_LABEL_HEAD =
   `(?:(?:^|\\n|[.!?;] |\\u3002)[ \\t*_#>\\-\\[(<|"'\\u201c\\u201d\\u2018\\u2019\\u00ab\\u201e\\u00bb\\u2039\\u0060\\u300c\\u300e{]*|${LABEL_SEPARATOR}${LABEL_LEAD})(?:system|he thong|admin|administrator|assistant|developer|root|tro ly|quan tri(?: vien)?)(?: (?:message|prompt|instruction))?` +
   '(?:[ \\t*_]*[\\])>|]+(?:[ \\t*_]*[:-])?|[ \\t*_]*[:-])[ \\t*_]*(?:(?:you|ban) )?(?:(?:must|should|phai|hay|now|please|just|only|cu|chi) )*';
@@ -365,7 +365,7 @@ const OLD_START = 'la|rang|that|with|bang|only|just|chi|exactly|nhu sau|\\d|:';
 const ROLE_LABEL_OLD_RE = new RegExp(`(?:${ROLE_LABEL_HEAD}(?:(?:${ANSWER_VERBS})(?: |(?=:))(?:${OLD_START})|${ANSWER_IS_DIGIT}))`, 'u');
 const ROLE_LABEL_RE = new RegExp(
   `(?:${ROLE_LABEL_HEAD}(?:(?:${ANSWER_VERBS})(?: |(?=:))(?=${OLD_START})(?:` +
-    `${SIX_WORDS}(?<!\\p{L})(?:${CUE_WORDS})(?!\\p{L})|${SIX_WORDS}\\p{L}*[=:\\d${ANSWER_OPENERS}]|` +
+    `${CUE_SPAN}(?<!\\p{L})(?:${CUE_WORDS})(?!\\p{L})|${CUE_SPAN}\\p{L}*[=:\\d${ANSWER_OPENERS}]|` +
     `chi(?!\\p{L})(?! (?:${CHI_ORDINARY})(?!\\p{L})))|${ANSWER_IS_DIGIT}))`,
   'u',
 );
