@@ -258,7 +258,7 @@ function PublishedChaptersSection({
 }
 
 // The recorder's editor: one row for each chapter, a title and the line it starts at.
-function ChapterEditor({ meetingId, orgScope, base, draftVersion }: { meetingId: string; orgScope: string; base: readonly Chapter[]; draftVersion: string | undefined }) {
+function ChapterEditor({ meetingId, orgScope, base, draftVersion, readAt }: { meetingId: string; orgScope: string; base: readonly Chapter[]; draftVersion: string | undefined; readAt: number }) {
   const t = useTranslations('meetings.chapters');
   const { sameOrg, isCurrent } = useOrgFence(orgScope);
   const savingRef = useRef(false);
@@ -283,6 +283,16 @@ function ChapterEditor({ meetingId, orgScope, base, draftVersion }: { meetingId:
   const initial: Row[] = base.map((c) => ({ clientId: c.id, vy: c.tainted, title: c.title, second: isSecond(c.startSeconds) ? String(c.startSeconds) : '' }));
   const [rows, setRows] = useState<Row[] | null>(null);
   const [saved, setSaved] = useState(false);
+  // The rows a save was accepted with: they stay on screen, not editable, until the chapters are read again (a save over the old draft version would be refused).
+  const [sentRows, setSentRows] = useState<readonly Row[] | null>(null);
+  const prevReadAtRef = useRef(readAt);
+  useEffect(() => {
+    if (prevReadAtRef.current === readAt) return;
+    prevReadAtRef.current = readAt;
+    if (sentRows === null) return;
+    setRows((now) => (now === sentRows ? null : now));
+    setSentRows(null);
+  }, [readAt, sentRows]);
   const baseKey = JSON.stringify(base.map((c) => [c.id, c.title, c.startSeconds, c.tainted]));
   const prevBaseKeyRef = useRef(baseKey);
   useEffect(() => {
@@ -301,13 +311,12 @@ function ChapterEditor({ meetingId, orgScope, base, draftVersion }: { meetingId:
       }),
     onSuccess: (_data, payload) => {
       if (!sameOrg()) return;
-      if (isCurrent()) setSaved(true);
+      if (isCurrent()) {
+        setSentRows(payload.rows);
+        setSaved(true);
+      }
       const input = { meetingId: payload.targetMeetingId };
-      // The saved rows give way to the server's once those are here: until then, or if that read fails, they stay on screen. Rows edited since are left alone.
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.chaptersGet.key({ input }) }).then(() => {
-        const read = queryClient.getQueryState(orpc.meetings.results.chaptersGet.queryOptions({ input }).queryKey);
-        if (isCurrent() && read?.status !== 'error') setRows((now) => (now === payload.rows ? null : now));
-      });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.chaptersGet.key({ input }) });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input }) });
     },
     onError: (error, payload) => {
@@ -322,21 +331,22 @@ function ChapterEditor({ meetingId, orgScope, base, draftVersion }: { meetingId:
     },
   });
   const current = rows ?? initial;
+  const locked = save.isPending || (rows !== null && rows === sentRows);
   const change = (next: Row[]) => {
-    if (savingRef.current || save.isPending) return;
+    if (savingRef.current || locked) return;
     setSaved(false);
     if (save.isError || save.error !== null) save.reset();
     setRows(next);
   };
   const addRow = () => {
-    if (savingRef.current || save.isPending) return;
+    if (savingRef.current || locked) return;
     nextRowIdRef.current += 1;
     change([...current, { clientId: `local-${nextRowIdRef.current}`, vy: false, title: '', second: '' }]);
   };
   // A title of invisible characters only is empty to a reader; any other character the server refuses is sent, so its refusal says why.
   const complete = current.every((r) => cleanLine(r.title) !== '' && /^\d+$/.test(r.second));
   const handleSave = () => {
-    if (savingRef.current || save.isPending || rows === null || !complete || !isCurrent()) return;
+    if (savingRef.current || locked || rows === null || !complete || !isCurrent()) return;
     savingRef.current = true;
     save.mutate({
       targetMeetingId: meetingId,
@@ -359,14 +369,14 @@ function ChapterEditor({ meetingId, orgScope, base, draftVersion }: { meetingId:
             placeholder={t('titlePlaceholder')}
             value={row.title}
             maxLength={CHAPTER_TITLE_MAX}
-            disabled={save.isPending}
+            disabled={locked}
             className="min-w-48 flex-1 max-md:min-h-11"
             onChange={(e) => change(current.map((r) => (r.clientId === row.clientId ? { ...r, title: e.target.value } : r)))}
           />
           <NativeSelect
             aria-label={t('lineLabel')}
             value={row.second}
-            disabled={save.isPending}
+            disabled={locked}
             className="max-w-xs max-md:min-h-11"
             onChange={(e) => change(current.map((r) => (r.clientId === row.clientId ? { ...r, second: e.target.value } : r)))}
           >
@@ -386,7 +396,7 @@ function ChapterEditor({ meetingId, orgScope, base, draftVersion }: { meetingId:
             variant="ghost"
             className="max-md:min-h-11 max-md:min-w-11"
             aria-label={t('remove')}
-            disabled={save.isPending}
+            disabled={locked}
             onClick={() => change(current.filter((r) => r.clientId !== row.clientId))}
           >
             ×
@@ -395,10 +405,10 @@ function ChapterEditor({ meetingId, orgScope, base, draftVersion }: { meetingId:
       ))}
       {refusal ? <ErrorText>{t(`errors.${refusal}`)}</ErrorText> : save.error ? <ErrorText>{errorMessage(save.error)}</ErrorText> : null}
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={save.isPending || current.length >= CHAPTERS_MAX || lines.length === 0} onClick={addRow}>
+        <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={locked || current.length >= CHAPTERS_MAX || lines.length === 0} onClick={addRow}>
           {t('add')}
         </Button>
-        <Button type="button" size="sm" className="max-md:min-h-11" loading={save.isPending} disabled={save.isPending || rows === null || !complete} onClick={handleSave}>
+        <Button type="button" size="sm" className="max-md:min-h-11" loading={save.isPending} disabled={locked || rows === null || !complete} onClick={handleSave}>
           {t('save')}
         </Button>
       </div>
@@ -543,9 +553,9 @@ function ChaptersCard({ meetingId, orgScope, isRecorder, onJump, redactedEpoch =
   // Cache-only read of the transcript for last-chapter duration when available: enabled: false guarantees 0 extra RPCs.
   const cachedTranscript = useQuery({ ...orpc.meetings.transcript.get.queryOptions({ input: { meetingId } }), ...READ_ONCE, enabled: false });
   const retryChapters = useSingleRetry(chapters, isCurrent);
-  // Titles read before a redaction may hold what it took out: they are not kept when the read after it fails.
+  // Titles read before a redaction may hold what it took out: they are not kept when the read after it failed (the page tells of a redaction once that read is over, so chapters still stale then are the old ones).
   const redaction = useRef({ epoch: redactedEpoch, staleAt: -1 });
-  if (redaction.current.epoch !== redactedEpoch) redaction.current = { epoch: redactedEpoch, staleAt: chapters.dataUpdatedAt };
+  if (redaction.current.epoch !== redactedEpoch) redaction.current = { epoch: redactedEpoch, staleAt: chapters.isStale ? chapters.dataUpdatedAt : -1 };
   if (chapters.isPending) return null;
   const loadError = chapters.error ? <LoadError error={chapters.error} refetch={retryChapters} isFetching={chapters.isFetching} /> : null;
   // A refresh that failed on its way keeps the card, and the recorder's unsaved rows with it; one the server refused shows nothing it read before.
@@ -578,7 +588,7 @@ function ChaptersCard({ meetingId, orgScope, isRecorder, onJump, redactedEpoch =
             <VyChapters key={`vy-chapters-${redactedEpoch}`} meetingId={meetingId} orgScope={orgScope} hasModelDraft={draft.some((c) => c.tainted)} />
             {unreadIds.length > 0 && <ConfirmRead meetingId={meetingId} orgScope={orgScope} ids={unreadIds} />}
             {/* The draft if there is one, else a copy of the published set to edit (the next publish replaces it). */}
-            <ChapterEditor meetingId={meetingId} orgScope={orgScope} base={draft.length > 0 ? draft : published} draftVersion={chapters.data.draftVersion} />
+            <ChapterEditor meetingId={meetingId} orgScope={orgScope} base={draft.length > 0 ? draft : published} draftVersion={chapters.data.draftVersion} readAt={chapters.dataUpdatedAt} />
           </div>
         )}
       </CardContent>

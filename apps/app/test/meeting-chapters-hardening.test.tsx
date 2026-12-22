@@ -392,11 +392,15 @@ describe('a refresh that fails after a change', () => {
     await run(() => click(button(container, t.save)));
     expect(container.textContent).toContain(t.saved);
     expect(titleInput(container)?.value).toBe('Saved title');
+    // A save over the old draft version would be refused, so nothing is editable until the read works.
+    expect(titleInput(container)?.disabled).toBe(true);
+    expect(button(container, t.save).disabled).toBe(true);
 
     title = 'Title from the server';
     state.handlers[GET] = good;
     await run(() => click(byId(container, 'load-error-retry')));
     expect(titleInput(container)?.value).toBe('Title from the server');
+    expect(titleInput(container)?.disabled).toBe(false);
   });
 
   it('does not keep the titles read before a redaction', async () => {
@@ -407,8 +411,8 @@ describe('a refresh that fails after a change', () => {
     await render();
     expect(container.textContent).toContain('Secret name');
     state.handlers[GET] = () => Promise.reject(new Error('down'));
-    await render(1);
     await run(() => void state.client.invalidateQueries({ queryKey: [...GET.split('.'), { meetingId: 'm1' }] }));
+    await render(1);
     expect(byId(container, 'load-error')).not.toBeNull();
     expect(container.textContent).not.toContain('Secret name');
 
@@ -416,6 +420,20 @@ describe('a refresh that fails after a change', () => {
     state.handlers[GET] = good;
     await run(() => click(byId(container, 'load-error-retry')));
     expect(byId(container, 'chapter-list')?.textContent).toContain('Clean title');
+  });
+
+  it('keeps the rows typed after a redaction whose read worked', async () => {
+    serve(() => answer({ draft: [chapter('c1', 'Clean title', 0)] }));
+    const { container, render } = mount();
+    await render();
+    const refresh = () => run(() => void state.client.invalidateQueries({ queryKey: [...GET.split('.'), { meetingId: 'm1' }] }));
+    await refresh();
+    await render(1);
+    await run(() => type(titleInput(container), 'Typed after'));
+    state.handlers[GET] = () => Promise.reject(new Error('down'));
+    await refresh();
+    expect(byId(container, 'load-error')).not.toBeNull();
+    expect(titleInput(container)?.value).toBe('Typed after');
   });
 });
 
