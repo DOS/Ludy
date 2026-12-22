@@ -62,7 +62,7 @@ const CLAIMS: readonly (readonly [Claim, RegExp])[] = [
   // "đã được hai bên ký" is a signature; "đã được gửi cho khách ký" is not.
   ['signed', re('(?:đã )?(?:được )?ký (?:xong|hết|đủ|đầy đủ|trọn vẹn|thành công)|(?:đã|được) ký|ký rồi|đã (?:có |nhận |thu )?đủ (?:\\S+ )?chữ ký|đã có chữ ký của (?:cả )?(?:hai|các|mọi) (?:bên|người)|đã được(?: (?!(?:gửi|chuyển|đưa|trình|nhắc|mời|để|chờ|đợi)(?!\\p{L}))\\S+){1,4} ký|(?:is|was|been|has|already|now|fully) signed')],
   ['open', re('(?:chờ|đợi)(?: \\S+){0,4} ký|đang (?:(?:được|trong quá trình|(?:ở|trong) (?:bước|giai đoạn)) )?ký|ký dở|dở dang|đang tiến hành(?= ?$| ký)|thiếu (?:\\S+ ){0,2}chữ ký|in progress|(?:awaiting|pending)(?: \\S+){0,2} signatures?')],
-  ['cancelled', re('(?:đã|(?<!chuẩn )bị|được)(?: (?!chuẩn(?!\\p{L}))\\S+){0,2} (?:hủy|chấm dứt|từ chối|thu hồi|vô hiệu)|hủy rồi|vô hiệu|(?:hủy|hủy bỏ|chấm dứt|từ chối)(?: ký)? hợp đồng|từ chối ký|(?:is|was|been|has) (?:cancelled|canceled|voided|declined|terminated)')],
+  ['cancelled', re('(?:đã|(?<!chuẩn )bị|được)(?: (?!(?:chuẩn|đề nghị|yêu cầu|muốn|định|dọa|đòi|xin|hỏi|bàn|thảo luận|xem xét|cân nhắc)(?!\\p{L}))\\S+){0,2} (?:hủy|chấm dứt|từ chối|thu hồi|vô hiệu)|hủy rồi|vô hiệu|(?:hủy|hủy bỏ|chấm dứt|từ chối)(?: ký)? hợp đồng|từ chối ký|(?:is|was|been|has) (?:cancelled|canceled|voided|declined|terminated)')],
   ['expired', re('(?:đã|(?<!chuẩn )bị) (?:hết|quá)(?: thời)? hạn|(?:hết|quá) hạn(?: ký)? rồi|(?:hết|quá) hạn(?: ký)?(?= ?$)|hết hiệu lực|không còn hiệu lực|(?:is|was|been|has|already) expired')],
 ];
 
@@ -82,6 +82,9 @@ const UNDER_WAY = /(?<!\p{L})đang(?: (?:được|dần|gấp rút|(?:trong|ở)
 const OTHER_THING = /^ (?:(?:nốt|các|những|việc|phần|thủ tục|hồ sơ) )*(?:thanh toán|giao hàng|bàn giao|nghiệm thu|báo giá|nghĩa vụ|hóa đơn|triển khai)(?!\p{L})/u;
 // A reminder, a goal or a question ("nhắc khách hoàn tất ký hợp đồng", "mục tiêu là hoàn tất"), in closed shapes only: "như đã nhắc" and "đã sớm hoàn tất" are none.
 const TO_DO = /^ ?(?:(?:cần|nên|hãy) )?(?:nhắc|đề nghị) (?:khách(?: hàng)?|đối tác|hai bên|các bên) (?:sớm )?$|(?<!\p{L})mục tiêu (?:(?:cuộc họp|buổi họp|của \S+|lần này) ){0,2}là (?:sớm )?$|(?<!\p{L})(?:theo dõi|thúc đẩy|hỗ trợ) việc $|(?<!\p{L})để (?:khách(?: hàng)?|đối tác|hai bên|các bên) sớm $|(?<!\p{L})hỏi (?:khách(?: hàng)?|đối tác) về việc $/u;
+// Where the words that govern a wording start again: after a causal "nên" ("đã ký xong nên hợp đồng có hiệu lực"), and for "bị hủy" and "bị hết hạn" after another verb too ("chưa ký nên bị hủy", "đang chờ ký bị hủy").
+const CAUSAL = /(?<!\p{L})nên (?=(?:hợp đồng|khách|đối tác|hai bên|các bên|bên|đã|đang|chưa|bị|vẫn|có hiệu lực)(?!\p{L})|[\ue000-\uf000])/gu;
+const OTHER_VERB = /(?<!\p{L})(?:nên|vì|do|ký(?: (?:xong|kết))?|hoàn tất|hoàn thành|thanh toán|trả lời|phản hồi|gia hạn) /gu;
 const CONDITION = /(?<!\p{L})(?:nếu|(?<!trong )khi(?! (?:đó|ấy|này)(?!\p{L}))|if|when|once|until|after|before)(?: \S+){0,3} ?$|(?<!\p{L})(?:nếu|(?<!trong )khi(?! (?:đó|ấy|này)(?!\p{L}))) .* thì /u;
 // "sau khi họp hợp đồng đã hoàn tất": the event is over and the contract starts the main clause; "sau khi hợp đồng đã hoàn tất" is still a condition.
 const AFTER_EVENT = /(?<!\p{L})sau khi (?:(?!(?:cả|hai|các|mọi|toàn|tất|nào|những|hợp)(?!\p{L}))[^\s\ue000-\uefff]+ ){1,3}(?:hợp đồng|[\ue000-\uefff])/u;
@@ -92,7 +95,7 @@ const PAST_BEFORE = /(?<!\p{L})(?:đã|vừa)(?: (?:chính thức|kịp(?: thờ
 // "0 trên 2 người đã ký": a count before the verb, which the count labels check too.
 const COUNT_BEFORE = /(?<!\d)\d+ trên \d+ (?:người|bên|chữ ký)(?: đã)? $/u;
 // "phí hủy hợp đồng", "điều khoản chấm dứt hợp đồng", "khách dọa hủy hợp đồng": talk of a cancellation, not one.
-const CANCEL_TALK = /(?<!\p{L})(?:phí|điều khoản|quyền|dọa|đòi|định|việc|thủ tục|nguy cơ|rủi ro|về)(?: \S+)? ?$/u;
+const CANCEL_TALK = /(?<!\p{L})(?:phí|điều khoản|quyền|đề nghị|yêu cầu|muốn|định|dọa|đòi|xin|hỏi|bàn|thảo luận|xem xét|cân nhắc|việc|thủ tục|nguy cơ|rủi ro|về)(?: \S+)? ?$/u;
 const COUNTED = /^(?: được)?[ :]*\d/u;
 // "hoàn tất việc ký" and "phần chữ ký của khách đã hoàn tất" speak of signatures, not of the contract.
 const SIGNING_AFTER = /^ (?:(?:việc|phần|thủ tục|quá trình) )?(?:chữ )?ký(?!\p{L})/u;
@@ -170,10 +173,14 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, isName =
       // What is left to do: a signature ("đang chờ ký", "chưa ký xong"), which no contract with every signature waits for, or the rest ("chưa hoàn tất").
       const left: Claim = claim === 'signed' || (claim === 'open' && /ký|signature/u.test(match[0])) ? 'missing' : 'open';
       if (wording === 'done' && isOther(before, after)) continue;
-      const negated = match[0].startsWith('chưa ') || (match[0].startsWith('đã ') ? NEGATED_PAST : NEGATED).test(before);
+      const suffered = /^bị /u.test(match[0]);
+      const cut = [...clause.slice(0, match.index + match[0].length).matchAll(CAUSAL), ...(suffered ? before.matchAll(OTHER_VERB) : [])].reduce((end, m) => (m.index + m[0].length <= match.index ? Math.max(end, m.index + m[0].length) : end), 0);
+      // The words that may govern the wording.
+      const near = before.slice(cut);
+      const negated = match[0].startsWith('chưa ') || (match[0].startsWith('đã ') ? NEGATED_PAST : NEGATED).test(near);
       const underWay = wording === 'done' && !past && match[0].includes('hoàn t') && UNDER_WAY.test(before);
       // "nghĩa vụ thanh toán theo hợp đồng chưa hoàn thành", "... cần hoàn thành trước ...": the obligation is open, not the contract.
-      const unmet = negated || underWay || (!past && (AHEAD.test(before) || DEADLINE.test(after)));
+      const unmet = negated || underWay || (!past && (AHEAD.test(near) || DEADLINE.test(after)));
       if (obligation && wording === 'done' && unmet && LATE_SUBJECT.test(before)) continue;
       if (underWay) {
         if (!OTHER_THING.test(after)) claims.push({ claim: left, words: match[0] });
@@ -195,8 +202,8 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, isName =
         claims.push({ claim: left, words: match[0] });
         continue;
       }
-      if ((CONDITION.test(before) && !(past && AFTER_EVENT.test(before))) || (!past && CONDITION_AFTER.test(after))) continue;
-      if ((!past && (AHEAD.test(before) || TO_DO.test(before))) || (unfinished && !past && DEADLINE.test(after))) {
+      if ((CONDITION.test(before) && !((past || (suffered && !AHEAD.test(near))) && AFTER_EVENT.test(before))) || (!past && CONDITION_AFTER.test(after))) continue;
+      if ((!past && (AHEAD.test(near) || TO_DO.test(before))) || (unfinished && !past && DEADLINE.test(after))) {
         if (unfinished) claims.push({ claim: left, words: match[0] });
         continue;
       }

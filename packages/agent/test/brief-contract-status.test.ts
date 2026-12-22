@@ -423,6 +423,13 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Hợp đồng chưa hoàn tất.', 'Hợp đồng đã ký xong nhưng chưa hoàn tất.'], [contract('Bơ', EVERYBODY)], true);
   });
 
+  it('reads a consequence and a cancellation after another verb, and a request to cancel as none', () => {
+    all(['Khách không trả lời nên hợp đồng bị hủy.', 'Hợp đồng bơ chưa ký nên bị hủy.', 'Hợp đồng bơ đang chờ ký bị hủy.', 'Sau khi họp hợp đồng bị hủy.'], [contract('Bơ', NOBODY)], false);
+    all(['Hai bên đã ký xong nên hợp đồng có hiệu lực.'], [contract('Bơ', EVERYBODY)], false);
+    all(['Hai bên đã ký xong nên hợp đồng có hiệu lực.'], [contract('Bơ', DONE)], true);
+    all(['Khách đã đề nghị hủy hợp đồng.', 'Hợp đồng chưa ký nên có thể bị hủy.', 'Hợp đồng không bị hủy.', 'Hai bên nên hoàn tất hợp đồng bơ.', 'Sau khi họp hợp đồng có thể bị hủy.'], [contract('Bơ', NOBODY)], true);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();
