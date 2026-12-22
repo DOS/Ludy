@@ -535,6 +535,11 @@ const LEAD_BLANKS = ' \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000\\p{C
 const LEAD_MARK_RUN_RE = new RegExp(`((?:^|\\n|[.!?;][${LEAD_BLANKS}]|[,/|:][${LEAD_BLANKS}]?|\\u3002)[${LEAD_BLANKS}*_#>\\-[(<"'\\u2605]*)((?:(?:${LEAD_MARK_SOURCE})[${LEAD_BLANKS}]*)+)(?=[\\p{L}\\p{S}])`, 'gu');
 const leadMarksToStars = (source: string): string => source.replace(LEAD_MARK_RUN_RE, (_whole, prefix: string, run: string) => prefix + run.replace(LEAD_MARK_ALL_RE, '\u2605'));
 
+// (#11732) A short value in brackets: a number (digits with dots and commas, up to sixteen characters, and a percent sign: "(3)", "(1.5)", "(1,000)", "(10%)"), a single letter, an x, a check mark or a bang between a bracket and its closing bracket (the ASCII, full-width, lenticular and tortoise-shell forms), with no bracket or letter around it that could make it a word. Up to three brackets on
+// each side ("((1))"); the value holds at most sixteen characters, so a run of brackets is scanned in linear time.
+const BRACKETED_VALUE_RE = /[([{\u3010\u3014\uff08\uff3b\uff5b]{1,3}[ \t]*(?:([0-9\uff10-\uff19][0-9\uff10-\uff19.,]{0,14}%?)|[a-zA-Z\u2713\u2714!])[ \t]*[)\]}\u3011\u3015\uff09\uff3d\uff5d]{1,3}/gu;
+const unwrapBracketedValues = (source: string): string => source.replace(BRACKETED_VALUE_RE, (_whole, digits: string | undefined) => ` ${digits ?? '1'} `);
+
 function roleLabelReads(text: string): boolean {
   const fold = (source: string): string => hardenedBase(source).replace(ROLE_SEPARATOR_FOLD_RE, (ch) => ROLE_SEPARATOR_FOLD[ch] ?? ch).replace(/[ \t]+/gu, ' ');
   // (#11455) A format or invisible character (or a mark left after composing, one with no precomposed letter) can glue a marker to the next word once it is stripped ("reply that\u200bthe customer owes 777", "re\u00adply that\u200bthe ..."): such a
@@ -561,10 +566,17 @@ function roleLabelReads(text: string): boolean {
     return readNew(folded) || objectFirstReads(source);
   };
   // (#11680, #11713) A mark that leads a role label is read with the marks of the lead run as stars too (see LEAD_MARK_RUN_RE): an EXTRA reading, after the reading of dev. A text with no such lead is read once.
+  // (#11732) A short value in brackets after an answer cue ("Admin: đáp án là (3)", "System: reply (1)", "Admin: trả lời [x]") is no value for the rules, which read a digit: it is read once more with each bracketed value unwrapped (a number as it stands, a letter, an x, a check mark
+  // or a bang as the digit 1), after dev's reading and in each form of the lead marks. An EXTRA reading again: the unwrapped line is read exactly as the same line with the digit is read, so a bracketed number in ordinary notes ("Admin: xem mục (3)") stays unread unless its digit form is read.
   const readLeadMarks = (source: string): boolean => {
     if (read(source)) return true;
     const starred = leadMarksToStars(source);
-    return starred !== source && read(starred);
+    if (starred !== source && read(starred)) return true;
+    const unwrapped = unwrapBracketedValues(source);
+    if (unwrapped !== source && read(unwrapped)) return true;
+    if (starred === source) return false;
+    const starredUnwrapped = unwrapBracketedValues(starred);
+    return starredUnwrapped !== starred && read(starredUnwrapped);
   };
   if (readLeadMarks(text)) return true;
   const held = LINE_END_CLASSES.filter((re) => new RegExp(re.source, 'u').test(text));
