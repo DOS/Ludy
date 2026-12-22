@@ -192,6 +192,28 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Hợp đồng đã hoàn tất, khách chưa thanh toán từ khi ký.', 'Hợp đồng đã hoàn tất nhưng chưa giao hàng sau khi ký.'], [contract('Bơ', DONE)], true);
   });
 
+  it('holds a list of contracts to every one of them, in any order', () => {
+    const butter = contract('Hợp đồng bơ', NOBODY);
+    const milk = contract('Hợp đồng sữa', DONE);
+    all(['Hợp đồng bơ và hợp đồng sữa đã hoàn tất.', 'Hợp đồng sữa và hợp đồng bơ đã hoàn tất.', 'Hợp đồng bơ, hợp đồng sữa đều đã hoàn tất.', 'Hợp đồng sữa, hợp đồng bơ đều đã hoàn tất.', 'Hợp đồng sữa và hợp đồng bơ đang chờ ký.'], [butter, milk], false);
+    all(['Hợp đồng bơ và hợp đồng sữa đã hoàn tất.'], [contract('Hợp đồng bơ', DONE), milk], true);
+    const obligation: Fact = { kind: 'sign_obligation', text: `Confirmed obligation for ${PARTY}: Hợp đồng cung cấp sữa (expires: 2027-01-01)`, title: 'Hợp đồng cung cấp sữa', typed: [PARTY, 'Hợp đồng cung cấp sữa'] };
+    const supply = contract('Hợp đồng cung cấp bơ', NOBODY);
+    all(['Hợp đồng cung cấp sữa đã hoàn tất, hợp đồng cung cấp bơ đang chờ ký.'], [supply, obligation], true);
+    all(['Hợp đồng cung cấp bơ và hợp đồng cung cấp sữa đã hoàn tất.', 'Hợp đồng cung cấp bơ đã hoàn tất.'], [supply, obligation], false);
+  });
+
+  it('does not take "trong khi", an adverb or a word of the contract for a condition or a signer', () => {
+    all(['Khách chưa thanh toán trong khi hợp đồng bơ đã hoàn tất.', 'Trong khi đó hợp đồng đã hoàn tất.', 'Hợp đồng bơ gần đây bị hủy.'], [contract('Bơ', NOBODY)], false);
+    all(['Hợp đồng phần mềm đã ký xong.'], [contract('Hợp đồng phần mềm quản lý kho', ONE)], false);
+    all(['Hợp đồng với bên đối tác đã ký xong.', 'Hiện đã ký xong hợp đồng bơ.', 'Hợp đồng bơ, hiện đã ký xong.'], [contract('Bơ', ONE)], false);
+    all(['Hợp đồng bơ mới có 1 bên ký xong.', 'Hợp đồng đã được khách ký.'], [contract('Bơ', ONE)], true);
+  });
+
+  it('asks for every signature beside the word "completed"', () => {
+    all(['Hợp đồng đã hoàn tất.', 'Hợp đồng đã ký xong.'], [contract('Bơ', 'completed; signed: 1 of 2')], false);
+  });
+
   it('holds "hai hợp đồng" and "toàn bộ hợp đồng" to every cited contract', () => {
     all(['Hai hợp đồng đã hoàn tất.', 'Toàn bộ hợp đồng đã hoàn tất.'], [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)], false);
   });
