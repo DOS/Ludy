@@ -119,6 +119,8 @@ export const financeManifest = defineModule({
       org_account: columns(['org_id', 'id', 'code', 'name', 'parent_code', 'root_code', 'active', 'created_by', 'created_at', 'updated_by', 'updated_at']),
       // Append-only 1-page owner tax confirmation brief sign-offs (#8732, BRIEF-1): PII-free snapshot + SHA-256 fingerprints kept with the books.
       owner_tax_confirmation: columns(['org_id', 'id', 'legal_entity_id', 'period', 'ledger_fingerprint', 'brief_sha256', 'brief_snapshot', 'confirmed_by', 'confirmed_at', 'risk_level']),
+      // Append-only tenant-isolated partner API access audit log (#11699, ADR-0070): structured endpoint, scope, status, and opaque request_ref only.
+      partner_access_audit: columns(['org_id', 'id', 'grant_id', 'client_id', 'scope_used', 'http_method', 'endpoint', 'http_status', 'request_ref', 'created_at']),
       // Tingee payment collection and Virtual Accounts (VA) foundation (#9532): collection intents, VA assignments, and webhook event log.
       payment_collection_intent: columns(['org_id', 'id', 'provider', 'reference_kind', 'reference_id', 'party_id', 'amount', 'currency', 'status', 'provider_intent_id', 'payment_url', 'qr_data', 'bank_code', 'expires_at', 'paid_at', 'cancelled_at', 'created_by', 'created_at', 'updated_at', 'legal_entity_id', 'paid_amount'], { virtual_account_number: 'payment', description: 'pii' }),
       payment_collection_webhook_event: columns(['org_id', 'id', 'provider', 'external_tx_id', 'intent_id', 'va_assignment_id', 'reference_id', 'amount', 'currency', 'paid_at', 'signature_sha512', 'processing_status', 'proposal_id', 'received_at', 'legal_entity_id'], { account_number: 'payment', raw_payload: 'pii' }),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 3a HR departments workflow (#3412), PDPL erasure, and Phase 7 non-admin department & wage-rollup isolation E2E (#3439).
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expandAddEmployeeMoreDetails, pickAddEmployeeBank } from '../lib/hr-add-form.ts';
 import { createOrg, newEmail, signInNewUser, storedSession } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openSettingsTab } from '../lib/settings.ts';
@@ -152,11 +153,11 @@ test('Stage 3a departments owner workflow, zero-setup default, and PDPL erasure 
     await expect(form.locator('#hr-add-function')).toHaveValue('sales');
 
     await form.getByTestId('hr-add-job-title').fill(salesJobTitle);
+    await expandAddEmployeeMoreDetails(form);
     await form.getByLabel('Địa chỉ').fill('25 Lê Lợi, Quận 1, TP.HCM');
     await form.getByLabel('Số căn cước / hộ chiếu').fill('001090000003');
     await form.getByLabel('Số tài khoản ngân hàng').fill('001100000003');
-    await form.getByLabel('Tìm ngân hàng').fill('ngoai thuong');
-    await form.getByLabel('Ngân hàng', { exact: true }).selectOption('VCB');
+    await pickAddEmployeeBank(page, form, 'ngoai thuong', 'VCB');
     await form.getByLabel('Ngày sinh').fill('1993-03-10');
     await form.getByLabel('Mã số thuế cá nhân').fill('8123456789');
     await form.getByLabel('Số sổ BHXH').fill('7305186294');

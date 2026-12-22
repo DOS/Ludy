@@ -3,6 +3,7 @@
 // RPCs, xlsx exports, global search, and Coworker Ly (#3430, payroll plan section 6.6, crove-os-kernel Phase 7).
 import { expect, test, type APIRequestContext, type Download, type Page } from '@playwright/test';
 import ExcelJS from 'exceljs';
+import { expandAddEmployeeMoreDetails, pickAddEmployeeBank } from '../lib/hr-add-form.ts';
 import { createOrg, newEmail, signInNewUser, storedSession } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openSettingsTab } from '../lib/settings.ts';
@@ -117,11 +118,11 @@ test('Stage 1 (#2540) and Stage 2 (#2541) owner workflow completes with AI off',
     await page.getByTestId('hr-employee-new').click();
     const form = page.getByTestId('hr-employee-form');
     await form.getByLabel('Họ và tên').fill(employeeName);
+    await expandAddEmployeeMoreDetails(form);
     await form.getByLabel('Địa chỉ').fill('12 Nguyễn Huệ, Quận 1, TP.HCM');
     await form.getByLabel('Số căn cước / hộ chiếu').fill('001090000001');
     await form.getByLabel('Số tài khoản ngân hàng').fill('001100000001');
-    await form.getByLabel('Tìm ngân hàng').fill('ngoai thuong');
-    await form.getByLabel('Ngân hàng', { exact: true }).selectOption('VCB');
+    await pickAddEmployeeBank(page, form, 'ngoai thuong', 'VCB');
     await form.getByLabel('Ngày sinh').fill('1992-08-15');
     await form.getByLabel('Mã số thuế cá nhân').fill('8123456789');
     await form.getByLabel('Số sổ BHXH').fill('7305186294');
@@ -336,10 +337,10 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
   await page.getByTestId('hr-employee-new').click();
   const form = page.getByTestId('hr-employee-form');
   await form.getByLabel('Họ và tên').fill(employeeName);
+  await expandAddEmployeeMoreDetails(form);
   await form.getByLabel('Số căn cước / hộ chiếu').fill(identityNumber);
   await form.getByLabel('Số tài khoản ngân hàng').fill(accountNumber);
-  await form.getByLabel('Tìm ngân hàng').fill('ngoai thuong');
-  await form.getByLabel('Ngân hàng', { exact: true }).selectOption('VCB');
+  await pickAddEmployeeBank(page, form, 'ngoai thuong', 'VCB');
   await form.getByLabel('Ngày sinh').fill('1991-04-20');
   await form.getByLabel('Mã số thuế cá nhân').fill('8123456789');
   await form.getByLabel('Số sổ BHXH').fill('7305186294');

@@ -64,6 +64,23 @@ export type Refine<Table, R extends Refinement<Table, R, ByTrigger>, ByTrigger e
 };
 type Tables<R extends { [K in keyof R]: K extends keyof G.Database ? unknown : 'not a table of the generated Database' }> = R;
 
+export const PARTNER_ACCESS_AUDIT_SCOPES = [
+  'finance:partner:read',
+  'finance:partner:dossier',
+  'finance:partner:doc-request',
+  'finance:partner:propose',
+] as const;
+export type PartnerAccessAuditScope = (typeof PARTNER_ACCESS_AUDIT_SCOPES)[number];
+export const PARTNER_ACCESS_AUDIT_HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
+export type PartnerAccessAuditHttpMethod = (typeof PARTNER_ACCESS_AUDIT_HTTP_METHODS)[number];
+export type PartnerAccessAuditTable = Refine<
+  G.FinancePartnerAccessAuditTable,
+  {
+    scope_used: ColumnType<PartnerAccessAuditScope | null, PartnerAccessAuditScope | null, never>;
+    http_method: ColumnType<PartnerAccessAuditHttpMethod, PartnerAccessAuditHttpMethod, never>;
+  }
+>;
+
 export const MEMBER_ROLES = ['owner', 'admin', 'member', 'viewer'] as const;
 export type MemberRole = (typeof MEMBER_ROLES)[number];
 export const ACTOR_TYPES = ['user', 'system', 'agent'] as const;
@@ -5032,6 +5049,7 @@ type Refined = Tables<{
   'ludy_finance.tax_filing_receipt': TaxFilingReceiptTable;
   'ludy_finance.tax_risk_explanation': TaxRiskExplanationTable;
   'ludy_finance.owner_tax_confirmation': OwnerTaxConfirmationTable;
+  'ludy_finance.partner_access_audit': PartnerAccessAuditTable;
   'ludy_finance.period_carry_forward': PeriodCarryForwardTable;
   'ludy_finance.vat_return_filed': VatReturnFiledTable;
   'ludy_finance.journal_voucher': JournalVoucherTable;

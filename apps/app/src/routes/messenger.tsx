@@ -21,6 +21,7 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { MessengerChannelSidebar } from '../components/messenger/channel-sidebar.tsx';
+import { DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS } from '../lib/sidebar-rail.ts';
 import { CreateChannelDialog } from '../components/messenger/create-channel-dialog.tsx';
 import { MessengerComposer } from '../components/messenger/message-composer.tsx';
 import { MessengerMessageItem } from '../components/messenger/message-item.tsx';
@@ -509,7 +510,8 @@ export function MessengerPage() {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div
           className={cn(
-            'min-h-0 w-full shrink-0 lg:block lg:w-72',
+            'min-h-0 w-full shrink-0 lg:block',
+            DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS,
             effectiveMobilePane === 'channels' ? 'block' : 'hidden',
           )}
         >
