@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A bank chosen from the list kept as data in @ludy/l10n-vn (#2897): a search box that narrows the list (code, short name or full name, any case, no diacritics needed) and the select the person picks
 // from. The value is the bank's code or '' for none. The bank already chosen stays in the select while the search hides it, so a search never changes the value by itself.
-import { useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { VN_BANKS, bankByCode, searchBanks, type VnBank } from '@ludy/l10n-vn';
 import { Input } from '@ludy/ui/components/input';
@@ -33,35 +33,51 @@ export function BankSelect({
   const t = useTranslations('hrEmployees');
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const optionRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const hits = searchBanks(query);
   const chosen = value === '' ? undefined : (bankByCode(value) ?? undefined);
   const placeholderLabel = emptyLabel ?? t('bankChoose');
+  const clampedIndex = hits.length === 0 || activeIndex < 0 ? -1 : Math.min(activeIndex, hits.length - 1);
+
+  useEffect(() => {
+    if (variant !== 'combobox' || !open || clampedIndex < 0) return;
+    const activeBank = hits[clampedIndex];
+    if (!activeBank) return;
+    optionRefs.current.get(activeBank.code)?.scrollIntoView?.({ block: 'nearest' });
+  }, [variant, open, clampedIndex, hits]);
 
   if (variant === 'combobox') {
     const listboxId = `${id}-listbox`;
-    const clampedIndex = hits.length === 0 ? -1 : Math.min(activeIndex, hits.length - 1);
-    const selectCode = (code: string) => {
-      onChange(code);
+    const initialActiveIndexFor = (searchText: string): number => {
+      const list = searchBanks(searchText);
+      if (searchText.trim() !== '') return list.length > 0 ? 0 : -1;
+      return value ? list.findIndex((bank) => bank.code === value) : -1;
+    };
+    const closePopover = () => {
       setOpen(false);
       setQuery('');
-      setActiveIndex(0);
+      setActiveIndex(-1);
+    };
+    const selectCode = (code: string) => {
+      onChange(code);
+      closePopover();
     };
     const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        setOpen(false);
+        closePopover();
         return;
       }
       if (event.key === 'ArrowDown') {
         event.preventDefault();
-        if (hits.length > 0) setActiveIndex((idx) => Math.min(idx + 1, hits.length - 1));
+        if (hits.length > 0) setActiveIndex((idx) => (idx < 0 ? 0 : Math.min(idx + 1, hits.length - 1)));
         return;
       }
       if (event.key === 'ArrowUp') {
         event.preventDefault();
-        if (hits.length > 0) setActiveIndex((idx) => Math.max(idx - 1, 0));
+        if (hits.length > 0) setActiveIndex((idx) => (idx < 0 ? hits.length - 1 : Math.max(idx - 1, 0)));
         return;
       }
       if (event.key === 'Enter') {
@@ -76,10 +92,12 @@ export function BankSelect({
       <Popover
         open={open}
         onOpenChange={(next) => {
-          setOpen(next);
-          if (!next) {
+          if (next) {
+            setOpen(true);
             setQuery('');
-            setActiveIndex(0);
+            setActiveIndex(initialActiveIndexFor(''));
+          } else {
+            closePopover();
           }
         }}
       >
@@ -134,8 +152,9 @@ export function BankSelect({
                   clampedIndex >= 0 && hits[clampedIndex] ? `${id}-opt-${hits[clampedIndex].code}` : undefined
                 }
                 onChange={(e) => {
-                  setQuery(e.target.value);
-                  setActiveIndex(0);
+                  const nextQuery = e.target.value;
+                  setQuery(nextQuery);
+                  setActiveIndex(initialActiveIndexFor(nextQuery));
                 }}
                 onKeyDown={handleSearchKeyDown}
                 data-testid="hr-bank-search"
@@ -169,6 +188,10 @@ export function BankSelect({
                   <button
                     key={bank.code}
                     id={`${id}-opt-${bank.code}`}
+                    ref={(node) => {
+                      if (node) optionRefs.current.set(bank.code, node);
+                      else optionRefs.current.delete(bank.code);
+                    }}
                     type="button"
                     role="option"
                     aria-selected={selected}

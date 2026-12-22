@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { HrEmployee, HrWritten } from '@ludy/kernel-contract';
+import type { HrEmployee, HrEmployeeLinkSummary, HrWritten } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
 import { createSessionStatusSource } from '../src/sessions.ts';
@@ -186,6 +186,19 @@ suite('HR hr.payroll.employee.add atomic optional org-member link (#11743)', () 
     for (const row of okRows) {
       expect(row.detail.name).toEqual({ redacted: 'pii' });
     }
+
+    // Verify hr.payroll.employee.link_summary covers active + ended employees across all statuses.
+    const summaryBeforeEnd = await org.query<HrEmployeeLinkSummary>(org.owner, 'hr.payroll.employee.link_summary', {});
+    expect(summaryBeforeEnd.totalCount).toBe(4);
+    expect(new Set(summaryBeforeEnd.linkedUserIds)).toEqual(new Set([org.member, org.admin, org.owner]));
+
+    await org.exec<HrWritten>(org.owner, 'hr.payroll.employee.end', {
+      employeeId: memberEmp.employeeId,
+      endedOn: '2026-07-01',
+    });
+    const summaryAfterEnd = await org.query<HrEmployeeLinkSummary>(org.owner, 'hr.payroll.employee.link_summary', {});
+    expect(summaryAfterEnd.totalCount).toBe(4);
+    expect(summaryAfterEnd.linkedUserIds).toContain(org.member);
   });
 
   it('fails closed and rolls back completely on cross-org, nonexistent, viewer, and already-linked userId', async () => {
@@ -256,5 +269,12 @@ suite('HR hr.payroll.employee.add atomic optional org-member link (#11743)', () 
     ).rejects.toMatchObject({ status: 403 });
     expect(await orgA.countEmployees()).toBe(1);
     expect(await orgA.countEmployments()).toBe(1);
+
+    await expect(
+      orgA.query<HrEmployeeLinkSummary>(orgA.member, 'hr.payroll.employee.link_summary', {}),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      orgA.query<HrEmployeeLinkSummary>(orgA.viewer, 'hr.payroll.employee.link_summary', {}),
+    ).rejects.toMatchObject({ status: 403 });
   });
 });

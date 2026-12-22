@@ -589,6 +589,7 @@ export function AddForm({
   entities,
   members = [],
   linkedUserIds,
+  memberLinksLoaded = true,
   initialMember = null,
   inSheet = false,
   nameInputRef,
@@ -599,6 +600,7 @@ export function AddForm({
   entities?: readonly LegalEntity[] | undefined;
   members?: readonly OrgMemberOption[] | undefined;
   linkedUserIds?: ReadonlySet<string> | undefined;
+  memberLinksLoaded?: boolean | undefined;
   initialMember?: OrgMemberOption | null | undefined;
   inSheet?: boolean | undefined;
   nameInputRef?: Ref<HTMLInputElement> | undefined;
@@ -616,9 +618,11 @@ export function AddForm({
   });
   const entityList = entities ?? entitiesQuery.data ?? [];
   const defaultEntityId = entityList.find((x) => x.isDefault)?.id ?? entityList[0]?.id ?? '';
-  const selectableMembers = members.filter(
-    (m) => m.role !== 'viewer' && (!linkedUserIds?.has(m.userId) || m.userId === initialMember?.userId),
-  );
+  const selectableMembers = memberLinksLoaded
+    ? members.filter(
+        (m) => m.role !== 'viewer' && (!linkedUserIds?.has(m.userId) || m.userId === initialMember?.userId),
+      )
+    : [];
   const memberOptions =
     initialMember && !selectableMembers.some((m) => m.userId === initialMember.userId)
       ? [initialMember, ...selectableMembers]
@@ -1647,6 +1651,13 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     }),
     ...ONCE,
   });
+  // Org-wide, all-status employee count + linked user IDs (uncapped, ignores directory filters) so the
+  // quick-add banner, AddForm member picker, and 0-employee onboarding never disagree with the DB unique index.
+  const linkSummaryQuery = useQuery({
+    ...orpc.hr.payroll.employees.linkSummary.queryOptions(),
+    ...ONCE,
+    enabled: manager,
+  });
   // Unfiltered active employee roster for Approvals tab workbenches so Directory tab filters
   // never hide employees from commission manual entry or employee-scoped commission plans.
   const commissionEmployeesQuery = useQuery({
@@ -1968,19 +1979,20 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     setRenewalTarget(mode ? { employeeId, mode } : { employeeId });
   };
   const activeEmployeeCount = allRows.filter((r) => r.status === 'active').length;
-  const linkedUserIds = new Set(
-    allRows
-      .filter((r) => r.linkedUserId !== null)
-      .map((r) => r.linkedUserId as string),
-  );
-  const unlinkedMembers = members.filter((m) => m.role !== 'viewer' && !linkedUserIds.has(m.userId));
-  const canShowUnlinkedBanner =
-    manager &&
-    !list.isPending &&
-    !list.error &&
-    visibleDepartmentFilter === '' &&
-    focusFilter === '' &&
-    unlinkedMembers.length > 0;
+  const linkSummary =
+    linkSummaryQuery.data &&
+    typeof linkSummaryQuery.data === 'object' &&
+    !Array.isArray(linkSummaryQuery.data) &&
+    typeof linkSummaryQuery.data.totalCount === 'number' &&
+    Array.isArray(linkSummaryQuery.data.linkedUserIds)
+      ? linkSummaryQuery.data
+      : null;
+  const linkedUserIdsReady = !manager || linkSummary !== null;
+  const linkedUserIds = new Set<string>(linkSummary ? linkSummary.linkedUserIds : []);
+  const unlinkedMembers = linkedUserIdsReady
+    ? members.filter((m) => m.role !== 'viewer' && !linkedUserIds.has(m.userId))
+    : [];
+  const canShowUnlinkedBanner = manager && linkedUserIdsReady && unlinkedMembers.length > 0;
   const isTrueZeroEmpty =
     !list.isPending &&
     !list.error &&
@@ -1988,7 +2000,8 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     visibleDepartmentFilter === '' &&
     focusFilter === '' &&
     !showEnded &&
-    pinnedEmployeeId === null;
+    pinnedEmployeeId === null &&
+    (!manager || (linkSummary !== null && linkSummary.totalCount === 0));
   const renderUnlinkedMembersBanner = () => (
     <div
       className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5 text-xs"
@@ -2524,6 +2537,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               entities={entities}
               members={members}
               linkedUserIds={linkedUserIds}
+              memberLinksLoaded={linkedUserIdsReady}
               initialMember={addInitialMember}
               onClose={closeAddSheet}
               onSaved={() => {

@@ -49250,6 +49250,7 @@ export const vi = {
           get: 'Xem hồ sơ một nhân viên, kể cả số căn cước và số tài khoản',
           job_loss: 'Tính trợ cấp mất việc làm theo luật cho một nhân viên (chỉ xem)',
           link_member: 'Liên kết hoặc gỡ liên kết tài khoản thành viên tổ chức cho một nhân viên',
+          link_summary: 'Xem tổng số hồ sơ nhân viên và danh sách tài khoản thành viên đã liên kết',
           list: 'Xem danh sách nhân viên và lương cơ bản',
           ocr_audit: 'Ghi nhận lượt đọc nháp tài liệu CCCD/BHXH khi tạo hồ sơ nhân viên (không lưu ảnh hay dữ liệu cá nhân)',
           ocr_authorize: 'Kiểm tra quyền nhân sự trước khi đọc tài liệu CCCD/BHXH ngoại tuyến',

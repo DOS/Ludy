@@ -319,6 +319,13 @@ export const zHrEmployeeLinkMember = z.strictObject({
 });
 export type HrEmployeeLinkMember = z.infer<typeof zHrEmployeeLinkMember>;
 
+export const zHrEmployeeLinkSummaryInput = z.strictObject({}).default({});
+export const zHrEmployeeLinkSummary = z.object({
+  totalCount: z.number().int().nonnegative(),
+  linkedUserIds: z.array(zId),
+});
+export type HrEmployeeLinkSummary = z.infer<typeof zHrEmployeeLinkSummary>;
+
 export const zHrEmployeeList = z.strictObject({
   status: z.enum(['active', 'ended', 'all']).default('active'),
   departmentId: zId.optional(),

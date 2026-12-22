@@ -27,6 +27,7 @@ import {
   zHrEmployeeEnd,
   zHrEmployeeJobLossAsk,
   zHrEmployeeLinkMember,
+  zHrEmployeeLinkSummaryInput,
   zHrEmployeeList,
   zHrEmployeeRef,
   zHrEmployeeSeveranceAsk,
@@ -40,6 +41,7 @@ import {
   type HrEmployeeContractPdf,
   type HrEmployeeErased,
   type HrEmployeeJobLossResult,
+  type HrEmployeeLinkSummary,
   type HrEmployeeSeveranceResult,
   type HrEmployeeSummary,
   type HrEmploymentTerms,
@@ -3032,5 +3034,26 @@ export const employeeContractPdf = defineQuery({
   },
 });
 
+export const employeeLinkSummary = defineQuery({
+  name: 'hr.payroll.employee.link_summary',
+  input: zHrEmployeeLinkSummaryInput,
+  access: MANAGERS,
+  sensitive: true,
+  handler: async (ctx): Promise<HrEmployeeLinkSummary> => {
+    const { rows } = await sql<{ total_count: number; linked_user_ids: string[] }>`
+      SELECT
+        count(*) FILTER (WHERE ${legalEntityScopeSql('legal_entity_id')})::int AS total_count,
+        COALESCE(array_agg(user_id) FILTER (WHERE user_id IS NOT NULL), ARRAY[]::uuid[])::text[] AS linked_user_ids
+      FROM ludy_hr.payroll_employee
+      WHERE org_id = ${ctx.orgId}
+    `.execute(ctx.trx);
+    const row = rows[0];
+    return {
+      totalCount: row?.total_count ?? 0,
+      linkedUserIds: row?.linked_user_ids ?? [],
+    };
+  },
+});
+
 export const hrEmployeeCommands = [employeeAdd, employeeEdit, employeeLinkMember, employeeFinalizationSet, employmentAdd, employeeEnd, dependentAdd, dependentEnd, employeeErase];
-export const hrEmployeeQueries = [employeeList, employeeGet, employeeSeverance, employeeJobLoss, employeeContractPdf];
+export const hrEmployeeQueries = [employeeList, employeeLinkSummary, employeeGet, employeeSeverance, employeeJobLoss, employeeContractPdf];

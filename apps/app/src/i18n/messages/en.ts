@@ -49226,6 +49226,7 @@ export const en = {
           get: 'Open one employee, with the identity number and the account number',
           job_loss: 'Calculate statutory job-loss allowance for an employee (read-only)',
           link_member: 'Link or unlink an organization member account on an employee record',
+          link_summary: 'Read total employee count and linked organization member IDs across all statuses',
           list: 'List the employees and their base wage',
           ocr_audit: 'Record an in-memory CCCD/BHXH OCR draft run for employee onboarding (metadata only, zero raw image or PII)',
           ocr_authorize: 'Verify payroll/HR access before offline CCCD/BHXH OCR autofill',

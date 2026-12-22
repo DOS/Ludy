@@ -500,6 +500,21 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
     initialTab: 'directory' | 'records' | 'approvals' | 'settings' = 'directory',
     employees: HrEmployeeSummary[] = [SAMPLE_SUMMARY],
     members: Array<{ userId: string; displayName: string | null; email: string; role: string }> = [],
+    options?: {
+      linkSummary?: { totalCount: number; linkedUserIds: string[] } | null;
+      departments?: Array<{
+        id: string;
+        legalEntityId: string;
+        name: string;
+        code: string | null;
+        payFunction: 'admin' | 'sales' | 'production' | 'overhead' | 'construction';
+        managerUserId: string | null;
+        managerName: string | null;
+        archivedAt: string | null;
+        activeEmployees: number;
+        activeBaseWageTotal: string;
+      }>;
+    },
   ) {
     if (!savedLocation) {
       savedLocation = {
@@ -517,8 +532,17 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
     cache.current.setQueryData(['org', 'get'], { orgId: '00000000-0000-7000-8000-000000000001', role: 'owner', name: 'Công ty TNHH Ludy', members });
     cache.current.setQueryData(['org', 'apps'], { apps: [] });
     cache.current.setQueryData(['legalEntities', 'list'], [SAMPLE_ENTITY]);
-    cache.current.setQueryData(['hr', 'departments', 'list', { includeArchived: false }], []);
+    cache.current.setQueryData(['hr', 'departments', 'list', { includeArchived: false }], options?.departments ?? []);
     cache.current.setQueryData(['hr', 'payroll', 'employees', 'list', { status: 'active', limit: 200 }], employees);
+    if (options?.linkSummary !== null) {
+      cache.current.setQueryData(
+        ['hr', 'payroll', 'employees', 'linkSummary'],
+        options?.linkSummary ?? {
+          totalCount: employees.length,
+          linkedUserIds: employees.filter((e) => e.linkedUserId !== null).map((e) => e.linkedUserId as string),
+        },
+      );
+    }
     cache.current.setQueryData(['hr', 'payroll', 'employees', 'get', { employeeId: EMP_ID }], SAMPLE_DETAIL);
 
     const container = new FakeDomNode(1, 'div');
@@ -892,5 +916,88 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
     expect(freshDetails.hasAttribute('open')).toBe(true);
     expect(freshSheet.querySelector('#hr-add-name')?.value).toBe('Nguyễn Văn OCR');
     expect(freshSheet.querySelector('#hr-add-identity')?.value).toBe('079091001234');
+  });
+
+  it('excludes members linked to ended employees and keeps offboarding panels visible when only ended employees exist (#11743)', async () => {
+    const endedMember = {
+      userId: '00000000-0000-7000-8000-000000000721',
+      displayName: 'Nguyễn Đã Nghỉ',
+      email: 'ended@example.com',
+      role: 'member',
+    };
+    const freeMember = {
+      userId: '00000000-0000-7000-8000-000000000722',
+      displayName: 'Trần Chưa Gắn',
+      email: 'free@example.com',
+      role: 'member',
+    };
+    // Active directory list is empty, but server linkSummary shows 1 ended employee still holding endedMember.userId.
+    const { container } = await mountPage('directory', [], [endedMember, freeMember], {
+      linkSummary: { totalCount: 1, linkedUserIds: [endedMember.userId] },
+    });
+
+    // Not true 0-employee org: StatStrip and offboarding panels remain visible.
+    expect(container.querySelector('[data-testid="hr-employees-stat-strip"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="hr-offboarding-pack-card"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="hr-offboarding-hub-panel"]')).toBeTruthy();
+
+    // Ended member must NOT appear in quick-add banner or AddForm member picker; free member DOES appear.
+    expect(container.querySelector(`[data-testid="hr-quick-add-member-${endedMember.userId}"]`)).toBeNull();
+    expect(container.querySelector(`[data-testid="hr-quick-add-member-${freeMember.userId}"]`)).toBeTruthy();
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="hr-employee-new"]')!);
+    });
+    const sheetForm = container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-form"]')!;
+    const memberSelect = sheetForm.querySelector('[data-testid="hr-add-linked-member"]')!;
+    expect(memberSelect.textContent).toContain('Trần Chưa Gắn');
+    expect(memberSelect.textContent).not.toContain('Nguyễn Đã Nghỉ');
+  });
+
+  it('excludes already-linked members from other departments when opening AddForm with a department filter active (#11743)', async () => {
+    const deptAId = '00000000-0000-7000-8000-000000000801';
+    const linkedOtherDept = {
+      userId: '00000000-0000-7000-8000-000000000731',
+      displayName: 'Lê Phòng Khác',
+      email: 'other@example.com',
+      role: 'member',
+    };
+    const freeMember = {
+      userId: '00000000-0000-7000-8000-000000000732',
+      displayName: 'Võ Mới Vào',
+      email: 'newcomer@example.com',
+      role: 'member',
+    };
+    const { container } = await mountPage('directory', [SAMPLE_SUMMARY], [linkedOtherDept, freeMember], {
+      departments: [
+        {
+          id: deptAId,
+          legalEntityId: ENTITY_ID,
+          name: 'Kinh doanh',
+          code: 'KD',
+          payFunction: 'sales',
+          managerUserId: null,
+          managerName: null,
+          archivedAt: null,
+          activeEmployees: 0,
+          activeBaseWageTotal: '0',
+        },
+      ],
+      linkSummary: { totalCount: 2, linkedUserIds: [linkedOtherDept.userId] },
+    });
+
+    const deptFilter = container.querySelector('[data-testid="hr-employee-dept-filter"]')!;
+    await act(async () => {
+      valueSetter.call(deptFilter, deptAId);
+      deptFilter.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="hr-employee-new"]')!);
+    });
+    const sheetForm = container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-form"]')!;
+    const memberSelect = sheetForm.querySelector('[data-testid="hr-add-linked-member"]')!;
+    expect(memberSelect.textContent).toContain('Võ Mới Vào');
+    expect(memberSelect.textContent).not.toContain('Lê Phòng Khác');
   });
 });

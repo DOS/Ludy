@@ -158,7 +158,7 @@ describe('BankSelect combobox variant (#11743)', () => {
     expect(onChange).toHaveBeenCalledWith('VCB');
     expect(container.querySelector('[data-testid="hr-bank-search"]')).toBeNull();
 
-    // Reopen, test Enter selects active match, and Escape closes popover without propagating.
+    // Reopen, test Enter selects active match, and Escape closes popover while resetting search query.
     await act(async () => {
       trigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
@@ -179,8 +179,54 @@ describe('BankSelect combobox variant (#11743)', () => {
     });
     const escSearch = container.querySelector('[data-testid="hr-bank-search"]')!;
     await act(async () => {
+      escSearch.type = 'text';
+      valueSetter.call(escSearch, 'mb');
+      escSearch.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+    });
+    await act(async () => {
       escSearch.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, cancelable: true });
     });
     expect(container.querySelector('[data-testid="hr-bank-search"]')).toBeNull();
+
+    // Reopening after Escape has cleared query, and pressing Enter without ArrowDown/typing does not select a bank when value="".
+    onChange.mockClear();
+    await act(async () => {
+      trigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const cleanSearch = container.querySelector('[data-testid="hr-bank-search"]')!;
+    expect(cleanSearch.value).toBe('');
+    await act(async () => {
+      cleanSearch.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true, cancelable: true });
+    });
+    expect(onChange).not.toHaveBeenCalled();
+
+    // ArrowDown highlights first option and calls scrollIntoView({ block: 'nearest' }).
+    const firstOpt = container.querySelector('[role="option"][id^="hr-add-bank-opt-"]')!;
+    const scrollSpy = vi.fn();
+    (firstOpt as unknown as { scrollIntoView?: (arg?: unknown) => void }).scrollIntoView = scrollSpy;
+    await act(async () => {
+      cleanSearch.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
+    });
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' });
+
+    // When a bank is already chosen, reopening and pressing Enter keeps the chosen bank (never silently picking index 0).
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="UTC">
+          <BankSelect id="hr-add-bank" variant="combobox" value="VCB" onChange={onChange} />
+        </IntlProvider>,
+      );
+    });
+    await act(async () => {
+      trigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      trigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const chosenSearch = container.querySelector('[data-testid="hr-bank-search"]')!;
+    await act(async () => {
+      chosenSearch.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true, cancelable: true });
+    });
+    expect(onChange).toHaveBeenCalledWith('VCB');
   });
 });
