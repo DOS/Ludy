@@ -8008,6 +8008,8 @@ export interface MessengerMessageTable {
   parent_message_id: string | null;
   sender_kind: Generated<string>;
   author_user_id: string | null;
+  app_name: string | null;
+  app_card: ColumnType<unknown | null, string | null | undefined, string | null>;
   body: string;
   mentions: ColumnType<unknown, string | undefined, string>;
   mentions_vy: Generated<boolean>;
