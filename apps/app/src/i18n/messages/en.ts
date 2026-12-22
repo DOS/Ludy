@@ -31037,6 +31037,30 @@ export const en = {
     copyDiscoveryUrl: 'Copy discovery URL',
     copied: 'Copied',
   },
+  accountingPartnerDiscovery: {
+    badge: 'Optional partner',
+    reviewPartners: 'Review partners',
+    dismiss: 'Dismiss',
+    dismissLabel: 'Dismiss accounting partner suggestion',
+    oauthSafetyNote: '1-click OAuth 2.1 consent with instant revoke in Settings.',
+    featuredSingle: 'Featured partner: {name}',
+    featuredWithMore: 'Featured partner: {name} (+{otherCount, number} more)',
+    availableCount: '{count, plural, one {# partner available} other {# partners available}}',
+    touchpoints: {
+      setup: {
+        title: 'Want an accounting partner to review your setup?',
+        body: 'Connect an external accounting partner to review your chart of accounts and ongoing bookkeeping without sharing your login.',
+      },
+      monthEnd: {
+        title: 'Want an accounting partner for month-end close?',
+        body: 'Grant scoped, time-limited OAuth 2.1 access so an external accountant can review your books and help close the month.',
+      },
+      dossier: {
+        title: 'Need an accounting partner to review your tax-audit dossier?',
+        body: 'Share read-only access to your 5-folder dossier and trial balance roll-forward with a verified accounting partner.',
+      },
+    },
+  },
   // Settings "Apps & Modules" (ADR-0053, #3312): toggle switchable modules grouped by parent App.
   orgApps: {
     title: 'Apps & Modules',
