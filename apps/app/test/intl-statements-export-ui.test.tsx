@@ -19,6 +19,9 @@ vi.mock('../src/lib/api.ts', () => ({
       get: {
         queryOptions: () => ({ queryKey: ['chart'], queryFn: async () => ({ agents: [] }) }),
       },
+      templates: {
+        queryOptions: () => ({ queryKey: ['chart', 'templates'], queryFn: async () => [] }),
+      },
     },
   },
   errorMessage: (e: unknown) => String(e),
