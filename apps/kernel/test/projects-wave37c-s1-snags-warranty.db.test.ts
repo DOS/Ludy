@@ -248,6 +248,7 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
       store,
       authenticate: createAuthenticator(config, db),
       pool: appPool,
+      aiEnabled: false,
     });
 
     owner = await createPerson('owner');
@@ -265,7 +266,7 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
       name: 'Cong ty TNHH Khach Hang ABC',
       taxCode: '0319876543',
       address: '123 Le Loi, Quan 1, TP.HCM',
-      email: 'khachhang@abc.vn',
+      email: 'khachhang@example.com',
     });
     clientPartyId = party.partyId;
 
@@ -638,7 +639,7 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
 
     // Request Finance retention release proposal (human approval gate; never auto-posts)
     const releaseProp = zProjectWarrantyRequestRetentionReleaseResult.parse(
-      await exec<ProjectWarrantyRequestRetentionReleaseResult>(owner, 'projects.warranty.request_retention_release', {
+      await exec<ProjectWarrantyRequestRetentionReleaseResult>(projOwner, 'projects.warranty.request_retention_release', {
         projectId,
         warrantyId: war2.warranty.id,
         voucherDate: isoDayOffset(0),
@@ -730,25 +731,25 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
         releaseProp.proposalId,
       ]),
     );
-    const approvedRelease = await rt.execute<{ result: { journalEntryId: string } }>(
+    const approvedRelease = await rt.execute<{ voucherId: string; journalEntryId: string; code: string }>(
       'kernel.proposal.approve',
-      { proposalId: releaseProp.proposalId },
+      { id: releaseProp.proposalId, revision: 1 },
       { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
     );
-    expect(approvedRelease.result.journalEntryId).toBeTruthy();
+    expect(approvedRelease.journalEntryId).toBeTruthy();
 
     // Reverse the posted journal entry via Finance approval flow
-    const revProp = await exec<{ proposalId: string }>(owner, 'kernel.proposal.request', {
+    const revProp = await exec<{ proposalId: string }>(projOwner, 'kernel.proposal.request', {
       command: 'finance.journal.reverse',
       input: {
-        entryId: approvedRelease.result.journalEntryId,
+        entryId: approvedRelease.journalEntryId,
         entryDate: isoDayOffset(0),
         reason: 'Đảo bút toán giải tỏa tiền giữ lại bảo hành để hạch toán lại',
       },
     });
     await rt.execute(
       'kernel.proposal.approve',
-      { proposalId: revProp.proposalId },
+      { id: revProp.proposalId, revision: 1 },
       { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
     );
 
@@ -773,7 +774,7 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
 
     // Re-propose, approve/execute, and mark released -> locks retention amount edits
     const releaseProp2 = zProjectWarrantyRequestRetentionReleaseResult.parse(
-      await exec<ProjectWarrantyRequestRetentionReleaseResult>(owner, 'projects.warranty.request_retention_release', {
+      await exec<ProjectWarrantyRequestRetentionReleaseResult>(projOwner, 'projects.warranty.request_retention_release', {
         projectId,
         warrantyId: war2.warranty.id,
         voucherDate: isoDayOffset(0),
@@ -781,7 +782,7 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
     );
     await rt.execute(
       'kernel.proposal.approve',
-      { proposalId: releaseProp2.proposalId },
+      { id: releaseProp2.proposalId, revision: 1 },
       { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
     );
     const released = zProjectWarrantyMutateResult.parse(
@@ -967,7 +968,7 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
     expect(disabledResp.status).toBe(403);
 
     // 3. Opt-in OTP-gated link with showWarrantyCard = true & allowDefectIntake = true
-    const clientEmail = 'khachhang@abc.vn';
+    const clientEmail = 'khachhang@example.com';
     const openToken = randomBytes(32).toString('base64url');
     const createdLink = await exec<ProjectPortalLinkMutateResult>(projOwner, 'projects.portal.link.create', {
       projectId,

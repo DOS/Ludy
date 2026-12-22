@@ -403,7 +403,7 @@ suite('invariant (#11829): Wave 37C project_warranty & project_snag RLS, RBAC, t
           orgId,
           snag.snag.id,
           photoKey1,
-          `anh-${pdplEmail}.png`,
+          `anh (${pdplEmail}).png`,
           'a'.repeat(64),
           `Xu ly xong cho ${pdplEmail}`,
           reporterHash,

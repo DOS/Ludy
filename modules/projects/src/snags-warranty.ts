@@ -52,6 +52,7 @@ import {
   type ProjectWarrantySpawnMaintenanceTaskResult,
   type ProjectWarrantyStatus,
   type ProjectWarrantySummaryResult,
+  type SopPlaybookRunNowResult,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
@@ -1879,6 +1880,8 @@ export const projectWarrantyUpdate = defineCommand({
       'note',
       'updated_at',
     ]),
+    // Voiding a warranty clears warranty-derived sla_due_at on its snags so Today SLA-breach alerts stop firing.
+    tableWrite(TABLES, 'ludy_projects', 'project_snag', ['sla_due_at', 'updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectWarrantyMutateResult> => {
@@ -2026,6 +2029,19 @@ export const projectWarrantyUpdate = defineCommand({
       .where('id', '=', existing.id)
       .returning(WARRANTY_SELECT_COLS)
       .executeTakeFirstOrThrow()) as RawWarrantyRow;
+
+    if (input.status === 'voided') {
+      await ctx.trx
+        .updateTable('ludy_projects.project_snag')
+        .set({
+          sla_due_at: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('warranty_id', '=', existing.id)
+        .execute();
+    }
 
     const snagCounts = await loadOpenSnagCountByWarranty(ctx.trx, ctx.orgId, project.id);
 
@@ -2491,25 +2507,31 @@ export const projectWarrantySpawnMaintenanceTask = defineCommand({
     if (input.runPlaybook && initialWarranty.maintenance_playbook_id !== null) {
       await assertSopPlaybookUsable(ctx.trx, ctx.orgId, initialProject.id, initialWarranty.maintenance_playbook_id);
       const runKey = `warranty:${initialWarranty.id}:${baseDateOn}`.slice(0, 80);
-      const runRes = await ctx.run<{
-        run: { id: string; targetProjectId?: string | null };
-        taskIds: string[];
-      }>('projects.sop_playbook.run_now', {
+      const milestoneName = sliceUtf16Safe(`Bảo trì ${initialWarranty.code} (${baseDateOn})`, 120);
+      const playbookRes = await ctx.run<SopPlaybookRunNowResult>('projects.sop_playbook.run_now', {
         playbookId: initialWarranty.maintenance_playbook_id,
         runKey,
         baseDateOn,
+        milestoneName,
         targetProjectId: initialProject.id,
       });
-      if (runRes.run.targetProjectId !== undefined && runRes.run.targetProjectId !== initialProject.id) {
+      if (playbookRes.targetProjectId !== initialProject.id) {
         throw new DomainError(
           'PROJECT_SOP_PLAYBOOK_RUN_CONFLICT',
           409,
           'Lần chạy quy trình bảo trì đã thuộc về một dự án khác',
         );
       }
+      const persistedRun = await ctx.trx
+        .selectFrom('ludy_projects.sop_playbook_run')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('playbook_id', '=', initialWarranty.maintenance_playbook_id)
+        .where('run_key', '=', runKey)
+        .executeTakeFirst();
       spawnedMode = 'playbook';
-      playbookRunId = runRes.run.id;
-      taskId = runRes.taskIds[0] ?? null;
+      playbookRunId = persistedRun?.id ?? null;
+      taskId = playbookRes.taskIds[0] ?? null;
     } else {
       const taskTitle = sliceUtf16Safe(
         input.title ?? `[Bảo trì định kỳ ${initialWarranty.code}] ${initialWarranty.title} (${baseDateOn})`,

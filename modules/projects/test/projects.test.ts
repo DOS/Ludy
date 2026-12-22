@@ -270,7 +270,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_meta_field', table: 'project_meta_field', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_meta_field_value', table: 'project_meta_field_value', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_saved_view', table: 'project_saved_view', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_snag', table: 'project_snag', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_warranty', table: 'project_warranty', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_work_order', table: 'project_work_order', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_work_order_attachment', table: 'project_work_order_attachment', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_work_order_submission', table: 'project_work_order_submission', legalEntityScoped: false, audit: 'command' },
@@ -785,10 +787,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.roadmap.board.update' ||
         command.name === 'projects.change_order.apply' ||
         command.name === 'projects.material.issue' ||
-        command.name === 'projects.material.return' ||
-        command.name === 'projects.snag.link_task' ||
-        command.name === 'projects.warranty.request_retention_release' ||
-        command.name === 'projects.warranty.spawn_maintenance_task'
+        command.name === 'projects.material.return'
       ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('internal');
