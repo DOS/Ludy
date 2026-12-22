@@ -16727,6 +16727,9 @@ export function createRpcHandler(
             if (!conn || conn.provider !== 'misa_wesign') {
               throw new DomainError('SIGN_CA_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối MISA eSign');
             }
+            if (conn.status !== 'active') {
+              throw new DomainError('SIGN_CA_CONNECTION_DISABLED', 409, 'Kết nối MISA eSign đang tắt');
+            }
             const broker = channels?.broker;
             if (!broker || broker.id === 'none') {
               throw new DomainError(
@@ -16756,43 +16759,28 @@ export function createRpcHandler(
               input.otp,
               input.challengeId ? { challengeId: input.challengeId } : {},
             );
-            let recordedState = verified.state;
-            if (verified.state === 'works' && verified.updatedSecret) {
-              // Optimistic concurrency guard: only persist sessionToken if the stored secret was not rotated mid-flight.
-              const latestSecret = await runtime.query<SealedCaConnectionSecret>(
-                'sign.ca.connection.secret',
-                { connectionId: conn.id },
-                { actor: { type: 'system', component: 'sign.ca.verify_misa_otp' }, orgId },
-              );
-              if (
-                latestSecret.keyId === sealedSecret.keyId &&
-                latestSecret.secretEnvelope === sealedSecret.secretEnvelope
-              ) {
-                const resealed = broker.seal(verified.updatedSecret, {
-                  orgId,
-                  provider: 'sign_ca:misa_wesign',
-                  externalAccountId: conn.id,
-                });
-                await runtime.execute<SignCaConnectionRecord>(
-                  'sign.ca.connection.save',
-                  {
-                    id: conn.id,
-                    provider: 'misa_wesign',
-                    label: conn.label,
-                    certRef: conn.certRef,
-                    status: conn.status,
-                    keyId: resealed.keyId,
-                    secretEnvelope: resealed.envelope.toString('base64'),
-                  },
-                  { actor, orgId },
-                );
-              } else {
-                recordedState = 'signing_needs_person';
-              }
-            }
+            const resealed =
+              verified.state === 'works' && verified.updatedSecret
+                ? broker.seal(verified.updatedSecret, {
+                    orgId,
+                    provider: 'sign_ca:misa_wesign',
+                    externalAccountId: conn.id,
+                  })
+                : null;
             return runtime.execute<SignCaConnectionRecord>(
-              'sign.ca.connection.record_test',
-              { connectionId: conn.id, state: recordedState },
+              'sign.ca.connection.apply_otp_verification',
+              {
+                connectionId: conn.id,
+                expectedKeyId: sealedSecret.keyId,
+                expectedSecretEnvelope: sealedSecret.secretEnvelope,
+                ...(resealed
+                  ? {
+                      newKeyId: resealed.keyId,
+                      newSecretEnvelope: resealed.envelope.toString('base64'),
+                    }
+                  : {}),
+                testState: verified.state,
+              },
               { actor, orgId },
             );
           }),

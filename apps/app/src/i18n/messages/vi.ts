@@ -45834,6 +45834,8 @@ export const vi = {
       SIGN_TEMPLATE_NOT_FOUND: 'Không tìm thấy mẫu tài liệu ký kết này',
       SIGN_TEMPLATE_NOT_INSPECTED: 'Tệp PDF nguồn cần kiểm tra đạt trước khi kích hoạt mẫu',
       SIGN_UNKNOWN_ROLE_KEY: 'Mã vai trò người nhận không tồn tại trong mẫu tài liệu',
+      SIGN_CA_CONNECTION_CONFLICT: 'Thông tin kết nối nhà cung cấp chữ ký số đã thay đổi trong lúc xác thực. Hãy tải lại cài đặt và thử lại',
+      SIGN_CA_CONNECTION_DISABLED: 'Kết nối nhà cung cấp chữ ký số này đang tắt',
       SIGN_CA_CONNECTION_NOT_FOUND: 'Không tìm thấy kết nối nhà cung cấp chữ ký số này',
       SIGN_CA_CREDENTIALS_REQUIRED: 'Vui lòng nhập đầy đủ thông tin xác thực của nhà cung cấp chữ ký số đã chọn',
       SIGN_CA_NOT_CONFIGURED: 'Hãy cấu hình và bật ít nhất một kết nối chữ ký số trong mục Cài đặt CA trước',
