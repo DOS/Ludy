@@ -263,6 +263,12 @@ describe('next meeting', () => {
     await expect(nextMeetingStatus.handler(next({ facts: [{ ...facts, text_day: '2026-12-21' }], now: BEFORE_MIDNIGHT }).queryCtx, { meetingId: MEETING_ID })).resolves.toMatchObject({ meetingId: MEETING_ID });
   });
 
+  it('shows dots for an item whose title has nothing visible and whose "when" words name the meeting', async () => {
+    const status = await nextMeetingStatus.handler(next({ items: [{ ...item, title: ZERO_WIDTH, when_drafted: 'họp lại thứ Năm' }] }).queryCtx, { meetingId: MEETING_ID });
+    expect(status.candidates).toEqual([{ day: DAY, itemTitle: '...', added: false }]);
+    expect(status.agenda).toEqual([]);
+  });
+
   it('adds one block, and finds it again by its exact start in a bounded read', async () => {
     const first = next();
     await expect(nextMeetingConfirm.handler(first.commandCtx, input)).resolves.toMatchObject({ eventId: EVENT_ID, startsAt: START.toISOString(), endsAt: END.toISOString(), alreadyAdded: false });
