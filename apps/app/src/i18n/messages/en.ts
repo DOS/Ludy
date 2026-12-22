@@ -45942,6 +45942,7 @@ export const en = {
       PROJECT_BUDGET_LINES_MAX: 'This project has reached the maximum of 200 active budget lines.',
       PROJECT_BUDGET_LINE_ARCHIVED: 'Archived budget lines cannot be assigned or adjusted.',
       PROJECT_BUDGET_LINE_CODE_DUPLICATE: 'A budget line with this code already exists in the project.',
+      PROJECT_BUDGET_LINE_CURRENCY_MISMATCH: 'Project currency changed after this BOQ proposal was generated. Re-run before saving.',
       PROJECT_BUDGET_LINE_DUPLICATE_CODE_IN_BATCH: 'Duplicate budget line codes were found in the same batch.',
       PROJECT_BUDGET_LINE_INVALID_AMOUNT: 'Budget line amount is invalid or exceeds the allowed range.',
       PROJECT_BUDGET_LINE_INVALID_QUANTITY: 'Budget line quantity must be greater than zero and within the allowed range.',

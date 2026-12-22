@@ -45967,6 +45967,7 @@ export const vi = {
       PROJECT_BUDGET_LINES_MAX: 'Dự án đã đạt giới hạn tối đa 200 hạng mục dự toán đang hoạt động',
       PROJECT_BUDGET_LINE_ARCHIVED: 'Hạng mục dự toán đã lưu trữ nên không thể gán hoặc điều chỉnh',
       PROJECT_BUDGET_LINE_CODE_DUPLICATE: 'Mã hạng mục dự toán này đã tồn tại trong dự án',
+      PROJECT_BUDGET_LINE_CURRENCY_MISMATCH: 'Tiền tệ dự án đã thay đổi sau khi tạo đề xuất BOQ. Hãy chạy lại đề xuất trước khi lưu',
       PROJECT_BUDGET_LINE_DUPLICATE_CODE_IN_BATCH: 'Danh sách nhập có mã hạng mục dự toán bị trùng lặp',
       PROJECT_BUDGET_LINE_INVALID_AMOUNT: 'Giá trị dự toán của hạng mục không hợp lệ hoặc vượt giới hạn cho phép',
       PROJECT_BUDGET_LINE_INVALID_QUANTITY: 'Khối lượng dự toán của hạng mục phải lớn hơn 0 và nằm trong giới hạn cho phép',

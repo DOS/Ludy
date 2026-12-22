@@ -90,9 +90,9 @@ function formatEditableAmountSeed(
     const val = money(raw.trim() || '0');
     const minor = minorUnitsOf(currency);
     if (minor === 0) {
-      return val.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
+      return val.toDecimalPlaces(0, Decimal.ROUND_DOWN).toFixed(0);
     }
-    const fixed = val.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP).toFixed(minor).replace(/\.?0+$/, '');
+    const fixed = val.toDecimalPlaces(minor, Decimal.ROUND_DOWN).toFixed(minor).replace(/\.?0+$/, '');
     const normalized = fixed === '' ? '0' : fixed;
     return locale === 'vi' ? normalized.replace('.', ',') : normalized;
   } catch {

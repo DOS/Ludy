@@ -618,9 +618,9 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
     expect(findByTestId(container, 'project-boq-vy-starter-amount-BOQ-02')).toBeNull();
     expect(findByTestId(container, 'project-boq-vy-apply-starter')?.getAttribute('disabled')).toBeNull();
 
-    // Server currency mismatch (PROJECT_CURRENCY_MISMATCH) surfaces error without marking saved.
+    // Server currency mismatch (PROJECT_BUDGET_LINE_CURRENCY_MISMATCH) surfaces error without marking saved.
     state.mutationHandlers.set('projects.budgetLines.bulkUpsert', async () => {
-      throw new Error('PROJECT_CURRENCY_MISMATCH');
+      throw new Error('PROJECT_BUDGET_LINE_CURRENCY_MISMATCH');
     });
     await act(async () => {
       clickNode(findByTestId(container, 'project-boq-vy-apply-starter')!);
@@ -629,7 +629,7 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
       clickNode(findByTestId(container, 'project-boq-vy-confirm-starter-btn')!);
     });
     expect(findByTestId(container, 'project-boq-vy-error')?.textContent).toContain(
-      'PROJECT_CURRENCY_MISMATCH',
+      'PROJECT_BUDGET_LINE_CURRENCY_MISMATCH',
     );
 
     await act(async () => {

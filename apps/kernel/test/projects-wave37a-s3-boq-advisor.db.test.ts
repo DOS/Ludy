@@ -722,7 +722,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
           },
         ],
       }),
-    ).rejects.toMatchObject({ code: 'PROJECT_CURRENCY_MISMATCH', status: 409 });
+    ).rejects.toMatchObject({ code: 'PROJECT_BUDGET_LINE_CURRENCY_MISMATCH', status: 409 });
 
     const afterMismatch = await query<{ lines: unknown[] }>(orgId, ownerId, 'projects.budget_line.list', {
       projectId,

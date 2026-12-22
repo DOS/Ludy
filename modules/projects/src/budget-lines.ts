@@ -1489,7 +1489,7 @@ export const projectBudgetLineBulkUpsert = defineCommand({
       input.expectedCurrency !== project.budget_currency
     ) {
       throw new DomainError(
-        'PROJECT_CURRENCY_MISMATCH',
+        'PROJECT_BUDGET_LINE_CURRENCY_MISMATCH',
         409,
         `Tiền tệ dự án đã đổi sang ${project.budget_currency}, khác với đề xuất ${input.expectedCurrency}. Hãy chạy lại đề xuất trước khi lưu`,
       );
@@ -1583,7 +1583,7 @@ export const projectBudgetLineBulkUpsert = defineCommand({
         }
         if (onConflict === 'error') {
           throw new DomainError(
-            'PROJECT_BUDGET_LINE_CODE_CONFLICT',
+            'PROJECT_BUDGET_LINE_CODE_DUPLICATE',
             409,
             `Hạng mục dự toán "${match.code}" đã tồn tại trong dự án`,
           );
