@@ -164,7 +164,7 @@ vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>();
   return {
     ...actual,
-    memo: (<T,>(component: T): T => component) as typeof actual.memo,
+    memo: (<T,>(component: T): T => component) as unknown as typeof actual.memo,
     useState: (<S,>(initialState?: S | (() => S)) => {
       if (!hookDriver.inTargetComponent) {
         const value =
@@ -196,7 +196,7 @@ vi.mock('react', async (importOriginal) => {
         hookDriver.refs.push({ current: initialValue });
       }
       return hookDriver.refs[idx] as { current: T };
-    }) as typeof actual.useRef,
+    }) as unknown as typeof actual.useRef,
     useMemo: (<T,>(factory: () => T, deps: readonly unknown[] | undefined) => {
       if (!hookDriver.inTargetComponent) {
         return factory();
@@ -221,7 +221,7 @@ vi.mock('react', async (importOriginal) => {
         return fn;
       }
       return existing.value as T;
-    }) as typeof actual.useCallback,
+    }) as unknown as typeof actual.useCallback,
     useEffect: ((effect: () => Cleanup, deps?: readonly unknown[]) => {
       if (!hookDriver.inTargetComponent) return;
       const idx = hookDriver.effectCursor++;
@@ -668,10 +668,24 @@ describe('Req 1: Strict userId & render-time session binding + fenced onKernelEr
     renderView(defaultProps());
     expect(queryHarness.registered?.enabled).toBe(false);
 
-    runtimeHarness.sessionState = { status: 'signed-out' };
+    runtimeHarness.sessionState = { status: 'signed-out', notice: null };
     resetHooks();
     renderView(defaultProps());
     expect(queryHarness.registered?.enabled).toBe(false);
+  });
+
+  it('reacts to session.subscribe sign-out by disabling queries and purging the active scope cache', () => {
+    const keyOrgA = ['meetings', 'decisions', SERVER, ORG_A, USER_1, '', '', '', ''] as const;
+    queryHarness.qc.setQueryData(keyOrgA, makeInfiniteData([makeDecisionPage()]));
+    renderView(defaultProps());
+    expect(queryHarness.registered?.enabled).toBe(true);
+    expect(queryHarness.qc.getQueryData(keyOrgA)).toBeDefined();
+
+    runtimeHarness.sessionState = { status: 'signed-out', notice: null };
+    runtimeHarness.emitSessionChange();
+    renderView(defaultProps());
+    expect(queryHarness.registered?.enabled).toBe(false);
+    expect(queryHarness.qc.getQueryData(keyOrgA)).toBeUndefined();
   });
 
   it('fences onKernelError behind !signal.aborted and same tenant/user/epoch/mount and throws tagged stale-session error on drift', async () => {
@@ -852,8 +866,9 @@ describe('Req 2: Scope/epoch cache purge & complete revocation purge (#11677)', 
     expect(queryHarness.qc.getQueryData(keyOtherServer)).toBeDefined();
     expect(onScopeRevoked).toHaveBeenCalledTimes(1);
     expect(onScopeRevoked).toHaveBeenCalledWith('module-disabled');
-    // Stale rows are hidden immediately on revocation
+    // Stale rows are hidden immediately on revocation and query stays disabled to prevent refetch loops
     expect(getFlatListProps(revokedTree).data).toEqual([]);
+    expect(queryHarness.registered?.enabled).toBe(false);
   });
 });
 

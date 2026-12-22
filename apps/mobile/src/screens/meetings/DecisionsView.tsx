@@ -385,8 +385,9 @@ export function DecisionsView(props: DecisionsViewProps) {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [refetchBusy, setRefetchBusy] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [revokedReason, setRevokedReason] = useState<'module-disabled' | 'auth' | null>(null);
   // Session state is not reactive: re-render on session transitions so `isBoundSessionActive`
-  // and `decisionsQuery.enabled` stay synced with user binding changes.
+  // and `decisionsQuery.enabled` stay synced with session status and org/user changes.
   const [, setSessionTick] = useState(0);
 
   const currentScope = `${serverUrl}\0${orgSlug}\0${normalizedUserId}`;
@@ -482,6 +483,7 @@ export function DecisionsView(props: DecisionsViewProps) {
     observedEpochRef.current = meetingsCache.epoch();
     debouncerRef.current.cancel();
     revokedErrRef.current = null;
+    setRevokedReason(null);
     resetActionGuards();
     resetBusyState();
     resetLocalFilters();
@@ -498,6 +500,7 @@ export function DecisionsView(props: DecisionsViewProps) {
       observedEpochRef.current = liveEpoch;
       debouncerRef.current.cancel();
       revokedErrRef.current = null;
+      setRevokedReason(null);
       resetActionGuards();
       resetBusyState();
       resetLocalFilters();
@@ -512,6 +515,7 @@ export function DecisionsView(props: DecisionsViewProps) {
     if (!canView || !hasBoundUser) {
       debouncerRef.current.cancel();
       revokedErrRef.current = null;
+      setRevokedReason(null);
       resetActionGuards();
       resetBusyState();
       resetLocalFilters();
@@ -554,10 +558,11 @@ export function DecisionsView(props: DecisionsViewProps) {
           });
         }
         if (mountedRef.current) {
+          setRevokedReason(null);
           resetBusyState();
           resetLocalFilters();
         }
-      } else if (cur.readOnly) {
+      } else if (cur.status === 'active' && cur.readOnly) {
         resetActionGuards();
         if (mountedRef.current) {
           resetBusyState();
@@ -649,7 +654,7 @@ export function DecisionsView(props: DecisionsViewProps) {
     },
     getNextPageParam: (lastPage, _allPages, lastPageParam) =>
       nextDecisionsOffset(lastPageParam, lastPage),
-    enabled: canView && isBoundSessionActive && isActiveTab,
+    enabled: canView && isBoundSessionActive && isActiveTab && revokedReason === null,
     retry: false,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
@@ -671,6 +676,7 @@ export function DecisionsView(props: DecisionsViewProps) {
       }
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
+        setRevokedReason(err.reason);
         debouncerRef.current.cancel();
         resetActionGuards();
         resetBusyState();
@@ -775,6 +781,7 @@ export function DecisionsView(props: DecisionsViewProps) {
         !mountedRef.current ||
         !canView ||
         !isBoundSessionActive ||
+        revokedReason !== null ||
         openMeetingTapLockedRef.current ||
         !isSameTenantMountedEpoch(currentScope, observedEpochRef.current)
       ) {
@@ -814,7 +821,7 @@ export function DecisionsView(props: DecisionsViewProps) {
         }
       }
     },
-    [canView, isBoundSessionActive, currentScope, serverUrl, orgSlug, userId, isReadOnly],
+    [canView, isBoundSessionActive, revokedReason, currentScope, serverUrl, orgSlug, userId, isReadOnly],
   );
 
   async function handleRefetch(): Promise<void> {
@@ -822,6 +829,7 @@ export function DecisionsView(props: DecisionsViewProps) {
       !mountedRef.current ||
       !canView ||
       !isBoundSessionActive ||
+      revokedReason !== null ||
       refetchInFlightRef.current ||
       decisionsQuery.isFetching ||
       !isSameTenantMountedEpoch(currentScope, observedEpochRef.current)
@@ -851,6 +859,7 @@ export function DecisionsView(props: DecisionsViewProps) {
       !mountedRef.current ||
       !canView ||
       !isBoundSessionActive ||
+      revokedReason !== null ||
       !decisionsQuery.hasNextPage ||
       loadMoreInFlightRef.current ||
       refetchInFlightRef.current ||
@@ -901,10 +910,10 @@ export function DecisionsView(props: DecisionsViewProps) {
   const showQueryError = activeError !== null;
   const errorReason = activeError?.reason ?? null;
   const retryAfterSeconds = clampDecisionsRetryAfterSeconds(activeError?.retryAfterSeconds);
-  const isRevokedError = isRevocationReason(errorReason ?? undefined);
+  const isRevokedError = revokedReason !== null || isRevocationReason(errorReason ?? undefined);
   const effectiveOffline = isReadOnly || errorReason === 'offline';
   const hasLoadedData = Boolean(decisionsQuery.data && rows.length > 0);
-  const fatalError = showQueryError && (!hasLoadedData || isRevokedError);
+  const fatalError = (showQueryError && (!hasLoadedData || isRevokedError)) || revokedReason !== null;
   const retryBusy = refetchBusy || decisionsQuery.isFetching;
   const loadMoreBusy = loadingMore || decisionsQuery.isFetchingNextPage;
 
