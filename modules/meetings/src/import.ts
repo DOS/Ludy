@@ -16,6 +16,7 @@ import { INVISIBLE_PATTERN, MEETING_PLATFORM_TRANSCRIPT_PROVIDERS, meetingPlatfo
 import { DomainError, defineCommand, newStagingKey, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
 import { createMeetingRow } from './meeting-core.ts';
+import { lockDyBundleMeeting, lockFollowup } from './followup-erase.ts';
 import { lockMeetingMedia } from './media-record.ts';
 import { dayText, vnDay } from './retention.ts';
 import { meetingImportTranscriptFile, meetingTranscriptAttachFile } from './transcript-file.ts';
@@ -246,8 +247,10 @@ async function lockImportMeeting(
 // record it, so every row of it), and a meeting that is not theirs or not there is not "empty" for them. The row is locked for the rest of the transaction first: a child row (a note, a link, an
 // agenda link) takes a key-share lock on it, so one added in another tab waits until this command ends instead of slipping in between the check and the delete.
 async function isEmptyOwnMeeting(trx: Trx, orgId: string, userId: string, meetingId: string): Promise<boolean> {
-  // The media lock before the row, as every writer of a meeting's media and the delete that follows take them, so none of them deadlocks with this.
+  // Every lock of the delete that follows, in its order and before the row (followup-erase.ts), so a media writer, a send, a link or a redaction of the meeting cannot deadlock with this.
   await lockMeetingMedia({ trx, orgId }, meetingId);
+  await lockFollowup({ trx, orgId }, meetingId);
+  await lockDyBundleMeeting(trx, orgId, meetingId, 'write');
   const row = await trx
     .selectFrom('ludy_meetings.meeting')
     .select(['recorder_user_id', 'created_at', 'updated_at'])
