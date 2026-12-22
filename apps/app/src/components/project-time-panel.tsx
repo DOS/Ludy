@@ -30,6 +30,7 @@ import { DateInput } from './date-input.tsx';
 import { completedTasksOfBoard } from './project-acceptance-sign-handoff.tsx';
 import type { MilestoneBillingDrawerProject } from './projects/milestone-billing-drawer.tsx';
 import { ProjectBudgetSection } from './projects/project-budget-card.tsx';
+import { ProjectBudgetLinesCard } from './projects/project-budget-lines-card.tsx';
 import { ProjectChangeOrdersPanel } from './projects/project-change-orders-panel.tsx';
 import { ProjectExpenseVyAuditorCard } from './projects/project-expense-vy-auditor-card.tsx';
 import { ProjectCostControlVyCard } from './projects/project-cost-control-vy-card.tsx';
@@ -1841,6 +1842,15 @@ export function ProjectTimeTab({
             defaultHourlyCostRate={summary.defaultHourlyCostRate}
             canManage={effectiveCanWrite && summary.canManageProject}
             canViewFinancials={summary.canManageProject}
+          />
+
+          <ProjectBudgetLinesCard
+            slug={slug}
+            projectId={projectId}
+            project={project}
+            canManage={effectiveCanWrite && summary.canManageProject}
+            canView={summary.canManageProject}
+            projectCurrency={summary.projectCurrency}
           />
 
           <ProjectWorkOrdersCard

@@ -13,12 +13,15 @@ import {
   PROJECT_MATERIAL_UNIT_MAX,
   isCalendarDate,
   type ProjectBudgetCurrency,
+  type ProjectBudgetLine,
   type ProjectMaterialFinanceCatalogResult,
   type ProjectMaterialGetResult,
   type ProjectMaterialIssue,
   type ProjectMaterialListResult,
   type ProjectMaterialReturnKindContract,
   type ProjectMaterialStatusContract,
+  type ProjectMaterialSyncCursor,
+  type ProjectMaterialSyncFinanceCostsResult,
   type ProjectStatus,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
@@ -46,6 +49,7 @@ import { useFinanceAppEnabled } from '../project-acceptance-sign-handoff.tsx';
 import { ErrorText, RowsSkeleton, focusFirstInvalid } from '../ui.tsx';
 
 const ZERO = new Decimal(0);
+const MAX_MATERIAL_SYNC_BATCHES = 50;
 const POSITIVE_QTY_6_RE =
   /^(?:0\.(?:[1-9]\d{0,5}|0[1-9]\d{0,4}|00[1-9]\d{0,3}|000[1-9]\d{0,2}|0000[1-9]\d?|00000[1-9])|[1-9]\d{0,13}(?:\.\d{1,6})?)$/;
 const NON_NEGATIVE_COST_4_RE = /^(?:0|[1-9]\d{0,13})(?:\.\d{1,4})?$/;
@@ -61,6 +65,93 @@ function todayLocalIsoDate(): string {
 function invalidateMaterialQueries() {
   void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
   void queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX });
+}
+
+export interface MaterialFinanceCostSyncLoopResult {
+  batches: number;
+  checkedCount: number;
+  processedCount: number;
+  updatedCount: number;
+  finalizedCount: number;
+  stillProvisionalCount: number;
+  remainingProvisionalCount: number;
+  stoppedEarly: boolean;
+}
+
+export async function runMaterialFinanceCostSyncLoop(
+  invokeBatch: (input: {
+    projectId: string;
+    cursor?: ProjectMaterialSyncCursor;
+    exchangeRate?: string;
+    idempotencyKey: string;
+  }) => Promise<ProjectMaterialSyncFinanceCostsResult>,
+  params: {
+    projectId: string;
+    exchangeRate?: string | undefined;
+    isCancelled?: () => boolean;
+    maxBatches?: number;
+  },
+): Promise<MaterialFinanceCostSyncLoopResult> {
+  const maxBatches = params.maxBatches ?? MAX_MATERIAL_SYNC_BATCHES;
+  let cursor: ProjectMaterialSyncCursor | undefined;
+  let prevCursorKey: string | null = null;
+  let batches = 0;
+  let checkedCount = 0;
+  let processedCount = 0;
+  let updatedCount = 0;
+  let finalizedCount = 0;
+  let stillProvisionalCount = 0;
+  let remainingProvisionalCount = 0;
+  let stoppedEarly = false;
+
+  while (batches < maxBatches) {
+    if (params.isCancelled?.()) {
+      stoppedEarly = true;
+      break;
+    }
+    const res = await invokeBatch({
+      projectId: params.projectId,
+      ...(cursor !== undefined ? { cursor } : {}),
+      ...(params.exchangeRate !== undefined ? { exchangeRate: params.exchangeRate } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    });
+    batches += 1;
+    checkedCount += res.checkedCount;
+    processedCount += res.processedCount;
+    updatedCount += res.updatedCount;
+    finalizedCount += res.finalizedCount;
+    stillProvisionalCount += res.stillProvisionalCount;
+    remainingProvisionalCount = res.remainingProvisionalCount;
+
+    if (params.isCancelled?.()) {
+      stoppedEarly = true;
+      break;
+    }
+    if (!res.hasMore || res.nextCursor === null) {
+      break;
+    }
+    const nextKey = `${res.nextCursor.issuedOn}:${res.nextCursor.id}`;
+    if (nextKey === prevCursorKey) {
+      stoppedEarly = true;
+      break;
+    }
+    prevCursorKey = nextKey;
+    cursor = res.nextCursor;
+    if (batches >= maxBatches) {
+      stoppedEarly = true;
+    }
+  }
+
+  return {
+    batches,
+    checkedCount,
+    processedCount,
+    updatedCount,
+    finalizedCount,
+    stillProvisionalCount,
+    remainingProvisionalCount,
+    stoppedEarly,
+  };
 }
 
 function statusBadgeVariant(
@@ -86,6 +177,7 @@ export interface ProjectMaterialsCardProps {
   canView?: boolean | undefined;
   projectCurrency?: ProjectBudgetCurrency | undefined;
   financeEnabled?: boolean | undefined;
+  budgetLines?: readonly ProjectBudgetLine[] | undefined;
   initialListData?: ProjectMaterialListResult | undefined;
   initialCatalogData?: ProjectMaterialFinanceCatalogResult | undefined;
 }
@@ -94,6 +186,7 @@ type IssueFormMode = 'manual' | 'finance_stock' | 'link_move';
 
 interface IssueDraft {
   mode: IssueFormMode;
+  budgetLineId: string;
   itemCode: string;
   itemName: string;
   unit: string;
@@ -108,6 +201,7 @@ interface IssueDraft {
 }
 
 interface EditManualDraft {
+  budgetLineId: string;
   itemCode: string;
   itemName: string;
   unit: string;
@@ -196,6 +290,7 @@ export function ProjectMaterialsCard({
   canView = canManage,
   projectCurrency = 'VND',
   financeEnabled,
+  budgetLines,
   initialListData,
   initialCatalogData,
 }: ProjectMaterialsCardProps) {
@@ -220,6 +315,7 @@ export function ProjectMaterialsCard({
   const [issueOpen, setIssueOpen] = useState(false);
   const [issueDraft, setIssueDraft] = useState<IssueDraft>(() => ({
     mode: 'manual',
+    budgetLineId: '',
     itemCode: '',
     itemName: '',
     unit: '',
@@ -238,6 +334,7 @@ export function ProjectMaterialsCard({
 
   const [editingTarget, setEditingTarget] = useState<ProjectMaterialIssue | null>(null);
   const [editDraft, setEditDraft] = useState<EditManualDraft>({
+    budgetLineId: '',
     itemCode: '',
     itemName: '',
     unit: '',
@@ -266,6 +363,7 @@ export function ProjectMaterialsCard({
   const [syncRateInput, setSyncRateInput] = useState('');
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [syncingCosts, setSyncingCosts] = useState(false);
   const [catalogSearch, setCatalogSearch] = useState('');
   const [debouncedCatalogSearch, setDebouncedCatalogSearch] = useState('');
   const [expandedHistoryIds, setExpandedHistoryIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -322,6 +420,41 @@ export function ProjectMaterialsCard({
     ...(initialListData !== undefined ? { initialData: initialListData } : {}),
     placeholderData: createOrgScopedKeepPreviousData(queryClient, resolvedSlug, () => readLiveOrgSlug()),
   });
+
+  const budgetLinesQuery = useQuery({
+    ...orpc.projects.budgetLines.list.queryOptions({
+      input: { projectId, includeArchived: true },
+    }),
+    enabled: canView && projectId !== '' && budgetLines === undefined,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const resolvedBudgetLines = useMemo<readonly ProjectBudgetLine[]>(
+    () =>
+      budgetLines ??
+      (Array.isArray(budgetLinesQuery.data?.lines) ? budgetLinesQuery.data.lines : []),
+    [budgetLines, budgetLinesQuery.data?.lines],
+  );
+  const budgetLineById = useMemo(() => {
+    const map = new Map<string, ProjectBudgetLine>();
+    for (const line of resolvedBudgetLines) map.set(line.id, line);
+    return map;
+  }, [resolvedBudgetLines]);
+  const selectableIssueBudgetLines = useMemo(
+    () =>
+      resolvedBudgetLines.filter(
+        (line) => line.status !== 'archived' || line.id === issueDraft.budgetLineId,
+      ),
+    [resolvedBudgetLines, issueDraft.budgetLineId],
+  );
+  const selectableEditBudgetLines = useMemo(
+    () =>
+      resolvedBudgetLines.filter(
+        (line) => line.status !== 'archived' || line.id === editDraft.budgetLineId,
+      ),
+    [resolvedBudgetLines, editDraft.budgetLineId],
+  );
 
   const data = listQuery.data ?? initialListData;
   const summary = data?.summary;
@@ -490,6 +623,7 @@ export function ProjectMaterialsCard({
         {
           projectId,
           sourceKind: 'manual',
+          ...(issueDraft.budgetLineId !== '' ? { budgetLineId: issueDraft.budgetLineId } : {}),
           ...(issueDraft.itemCode.trim() !== '' ? { itemCode: issueDraft.itemCode.trim() } : {}),
           itemName,
           unit,
@@ -508,6 +642,7 @@ export function ProjectMaterialsCard({
               resetPagination();
               setIssueDraft((prev) => ({
                 ...prev,
+                budgetLineId: '',
                 itemCode: '',
                 itemName: '',
                 unit: '',
@@ -561,6 +696,7 @@ export function ProjectMaterialsCard({
         {
           projectId,
           sourceKind: 'finance_stock',
+          ...(issueDraft.budgetLineId !== '' ? { budgetLineId: issueDraft.budgetLineId } : {}),
           financeStockItemId: issueDraft.financeStockItemId,
           ...(issueDraft.warehouseId !== '' ? { financeWarehouseId: issueDraft.warehouseId } : {}),
           issuedOn,
@@ -578,6 +714,7 @@ export function ProjectMaterialsCard({
               resetPagination();
               setIssueDraft((prev) => ({
                 ...prev,
+                budgetLineId: '',
                 quantity: '',
                 financeStockMoveId: '',
                 note: '',
@@ -616,6 +753,7 @@ export function ProjectMaterialsCard({
     linkMoveMutation.mutate(
       {
         projectId,
+        ...(issueDraft.budgetLineId !== '' ? { budgetLineId: issueDraft.budgetLineId } : {}),
         financeStockItemId: issueDraft.financeStockItemId,
         financeStockMoveId: issueDraft.financeStockMoveId,
         ...(parsedRate !== undefined ? { exchangeRate: parsedRate } : {}),
@@ -631,6 +769,7 @@ export function ProjectMaterialsCard({
             resetPagination();
             setIssueDraft((prev) => ({
               ...prev,
+              budgetLineId: '',
               financeStockMoveId: '',
               note: '',
             }));
@@ -687,6 +826,7 @@ export function ProjectMaterialsCard({
       {
         projectId,
         issueId: editingTarget.id,
+        budgetLineId: editDraft.budgetLineId === '' ? null : editDraft.budgetLineId,
         itemCode: editDraft.itemCode.trim() === '' ? null : editDraft.itemCode.trim(),
         itemName,
         unit,
@@ -770,42 +910,43 @@ export function ProjectMaterialsCard({
     );
   };
 
-  const runSyncFinanceCosts = (exchangeRate?: string) => {
-    if (!effectiveCanManage || syncCostsMutation.isPending) return;
+  const runSyncFinanceCosts = async (exchangeRate?: string) => {
+    if (!effectiveCanManage || syncingCosts || syncCostsMutation.isPending) return;
     setSyncError(null);
     setSyncNotice(null);
+    setSyncingCosts(true);
     const originEpoch = getCacheEpoch(queryClient);
     const originLiveOrg = captureCurrentOrg();
+    const isCancelled = () =>
+      !mountedRef.current ||
+      getCacheEpoch(queryClient) !== originEpoch ||
+      !isSameOrgContext(originLiveOrg);
 
-    syncCostsMutation.mutate(
-      {
-        projectId,
-        ...(exchangeRate !== undefined ? { exchangeRate } : {}),
-        idempotencyKey: crypto.randomUUID(),
-      },
-      {
-        onSuccess: (res) => {
-          if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
-          if (mountedRef.current) {
-            setSyncRateOpen(false);
-            setSyncRateInput('');
-            setSyncNotice(
-              t('syncCostsDoneNotice', {
-                updated: String(res.updatedCount),
-                finalized: String(res.finalizedCount),
-              }),
-            );
-            resetPagination();
-          }
-          invalidateMaterialQueries();
-        },
-        onError: (err) => {
-          if (mountedRef.current) {
-            setSyncError(errorMessage(err));
-          }
-        },
-      },
-    );
+    try {
+      const res = await runMaterialFinanceCostSyncLoop(
+        (batchInput) => syncCostsMutation.mutateAsync(batchInput),
+        { projectId, exchangeRate, isCancelled },
+      );
+      if (isCancelled()) return;
+      setSyncRateOpen(false);
+      setSyncRateInput('');
+      setSyncNotice(
+        t('syncCostsDoneNotice', {
+          updated: String(res.updatedCount),
+          finalized: String(res.finalizedCount),
+        }),
+      );
+      resetPagination();
+      invalidateMaterialQueries();
+    } catch (err) {
+      if (mountedRef.current) {
+        setSyncError(errorMessage(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSyncingCosts(false);
+      }
+    }
   };
 
   const handleSyncButtonClick = () => {
@@ -814,7 +955,7 @@ export function ProjectMaterialsCard({
       setSyncError(null);
       return;
     }
-    runSyncFinanceCosts();
+    void runSyncFinanceCosts();
   };
 
   const handleSyncRateSubmit = (event: FormEvent) => {
@@ -824,7 +965,7 @@ export function ProjectMaterialsCard({
       setSyncError(t('exchangeRateInvalidError'));
       return;
     }
-    runSyncFinanceCosts(normalized);
+    void runSyncFinanceCosts(normalized);
   };
 
   return (
@@ -872,11 +1013,11 @@ export function ProjectMaterialsCard({
               variant="outline"
               size="sm"
               className="min-h-11 text-xs md:min-h-8"
-              loading={syncCostsMutation.isPending}
+              loading={syncingCosts || syncCostsMutation.isPending}
               onClick={handleSyncButtonClick}
               data-testid="materials-sync-costs-btn"
             >
-              {syncCostsMutation.isPending ? t('syncingCostsBtn') : t('syncCostsBtn')}
+              {syncingCosts || syncCostsMutation.isPending ? t('syncingCostsBtn') : t('syncCostsBtn')}
             </Button>
           )}
 
@@ -988,7 +1129,7 @@ export function ProjectMaterialsCard({
                 className="min-h-11 w-44 text-xs tabular-nums"
               />
             </div>
-            <Button type="submit" size="sm" className="min-h-11 text-xs" loading={syncCostsMutation.isPending}>
+            <Button type="submit" size="sm" className="min-h-11 text-xs" loading={syncingCosts || syncCostsMutation.isPending}>
               {t('confirmSyncCostsBtn')}
             </Button>
             <Button
@@ -1439,6 +1580,31 @@ export function ProjectMaterialsCard({
             </div>
           )}
 
+          {(selectableIssueBudgetLines.length > 0 || issueDraft.budgetLineId !== '') && (
+            <div className="space-y-1">
+              <Label htmlFor={`${idPrefix}-issue-budget-line`} className="text-xs">
+                {t('budgetLineLabel')}
+              </Label>
+              <NativeSelect
+                id={`${idPrefix}-issue-budget-line`}
+                value={issueDraft.budgetLineId}
+                onChange={(e) => {
+                  issueIdempotencyRef.current.rotate();
+                  setIssueDraft((prev) => ({ ...prev, budgetLineId: e.target.value }));
+                }}
+                className="w-full text-xs [&>select]:min-h-11"
+                data-testid="material-issue-budget-line-select"
+              >
+                <NativeSelectOption value="">{t('budgetLineNoneOption')}</NativeSelectOption>
+                {selectableIssueBudgetLines.map((line) => (
+                  <NativeSelectOption key={line.id} value={line.id}>
+                    {line.code} - {line.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+
           <div className="space-y-1">
             <Label htmlFor={`${idPrefix}-note`} className="text-xs">
               {t('noteLabel')}
@@ -1597,6 +1763,31 @@ export function ProjectMaterialsCard({
                 }}
               />
             </div>
+            {(selectableEditBudgetLines.length > 0 || editDraft.budgetLineId !== '') && (
+              <div className="space-y-1 sm:col-span-2 lg:col-span-3">
+                <Label htmlFor={`${idPrefix}-edit-budget-line`} className="text-xs">
+                  {t('budgetLineLabel')}
+                </Label>
+                <NativeSelect
+                  id={`${idPrefix}-edit-budget-line`}
+                  value={editDraft.budgetLineId}
+                  onChange={(e) => {
+                    setEditError(null);
+                    editIdempotencyRef.current.rotate();
+                    setEditDraft((prev) => ({ ...prev, budgetLineId: e.target.value }));
+                  }}
+                  className="w-full text-xs [&>select]:min-h-11"
+                  data-testid="material-edit-budget-line-select"
+                >
+                  <NativeSelectOption value="">{t('budgetLineNoneOption')}</NativeSelectOption>
+                  {selectableEditBudgetLines.map((line) => (
+                    <NativeSelectOption key={line.id} value={line.id}>
+                      {line.code} - {line.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
             <div className="space-y-1 sm:col-span-2 lg:col-span-3">
               <Label htmlFor={`${idPrefix}-edit-note`} className="text-xs">
                 {t('noteLabel')}
@@ -1846,6 +2037,20 @@ export function ProjectMaterialsCard({
                       <Badge variant="outline" className="h-5 px-1.5 text-xs">
                         {t(`sources.${item.sourceKind}`)}
                       </Badge>
+                      {item.budgetLineId !== null && (
+                        <Badge
+                          variant="secondary"
+                          className="h-5 px-1.5 font-mono text-xs"
+                          title={
+                            budgetLineById.has(item.budgetLineId)
+                              ? `${budgetLineById.get(item.budgetLineId)!.code} - ${budgetLineById.get(item.budgetLineId)!.name}`
+                              : undefined
+                          }
+                          data-testid={`material-budget-line-badge-${item.id}`}
+                        >
+                          {budgetLineById.get(item.budgetLineId)?.code ?? t('budgetLineLinkedFallback')}
+                        </Badge>
+                      )}
                       {item.unitCostProvisional && hasRemaining && item.status !== 'voided' && (
                         <Badge
                           variant="warning"
@@ -1929,6 +2134,7 @@ export function ProjectMaterialsCard({
                             editIdempotencyRef.current.rotate();
                             setEditingTarget(item);
                             setEditDraft({
+                              budgetLineId: item.budgetLineId ?? '',
                               itemCode: item.itemCode ?? '',
                               itemName: item.itemName,
                               unit: item.unit,

@@ -8,6 +8,10 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { Decimal, money } from '@ludy/l10n-vn';
 import {
+  PROJECT_BUDGET_LINE_CATEGORIES_CONTRACT,
+  PROJECT_BUDGET_LINE_CODE_MAX,
+  PROJECT_BUDGET_LINE_NAME_MAX,
+  PROJECT_BUDGET_LINE_UNIT_MAX,
   PROJECT_CHANGE_ORDER_AMOUNT_DELTA_MAX_ABS,
   PROJECT_CHANGE_ORDER_DECIDED_BY_NAME_MAX,
   PROJECT_CHANGE_ORDER_DECISION_NOTE_MAX,
@@ -20,6 +24,9 @@ import {
   PROJECT_MILESTONE_NAME_MAX,
   isCalendarDate,
   type ProjectBudgetCurrency,
+  type ProjectBudgetLine,
+  type ProjectBudgetLineCategoryContract,
+  type ProjectChangeOrderBudgetLineAction,
   type ProjectChangeOrderDecision,
   type ProjectChangeOrderInternalApprovedVia,
   type ProjectChangeOrderItem,
@@ -992,6 +999,7 @@ export interface ProjectChangeOrderApplyDialogProps {
   currentBudgetAmount: string | null;
   currentBudgetHours: string | null;
   changeOrder: ProjectChangeOrderItem | null;
+  budgetLines?: readonly ProjectBudgetLine[] | undefined;
   onApplied?: ((code: string) => void) | undefined;
 }
 
@@ -1003,9 +1011,11 @@ export function ProjectChangeOrderApplyDialog({
   currentBudgetAmount,
   currentBudgetHours,
   changeOrder,
+  budgetLines,
   onApplied,
 }: ProjectChangeOrderApplyDialogProps) {
   const t = useTranslations('projects.changeOrders');
+  const tBudgetLines = useTranslations('projects.budgetLines');
   const locale = useLocale() as Locale;
   const f = useFormat();
   const idPrefix = useId();
@@ -1016,7 +1026,29 @@ export function ProjectChangeOrderApplyDialog({
   const [milestoneName, setMilestoneName] = useState('');
   const [milestoneTargetOn, setMilestoneTargetOn] = useState('');
   const [milestoneBillingDueOn, setMilestoneBillingDueOn] = useState('');
+  const [budgetLineMode, setBudgetLineMode] = useState<'none' | 'create_new' | 'adjust_existing'>('none');
+  const [targetBudgetLineId, setTargetBudgetLineId] = useState('');
+  const [newBudgetLineCode, setNewBudgetLineCode] = useState('');
+  const [newBudgetLineName, setNewBudgetLineName] = useState('');
+  const [newBudgetLineCategory, setNewBudgetLineCategory] = useState<ProjectBudgetLineCategoryContract>('other');
+  const [newBudgetLineUnit, setNewBudgetLineUnit] = useState('');
   const [fieldError, setFieldError] = useState<string | null>(null);
+
+  const budgetLinesQuery = useQuery({
+    ...orpc.projects.budgetLines.list.queryOptions({
+      input: { projectId: project.id, includeArchived: false },
+    }),
+    enabled: open && changeOrder !== null && budgetLines === undefined,
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const activeBudgetLines = useMemo<readonly ProjectBudgetLine[]>(() => {
+    const source =
+      budgetLines ??
+      (Array.isArray(budgetLinesQuery.data?.lines) ? budgetLinesQuery.data.lines : []);
+    return source.filter((line) => line.status === 'active');
+  }, [budgetLines, budgetLinesQuery.data?.lines]);
 
   const applyMutation = useMutation(
     orpc.projects.changeOrders.apply.mutationOptions({}),
@@ -1031,6 +1063,12 @@ export function ProjectChangeOrderApplyDialog({
     setMilestoneName('');
     setMilestoneTargetOn('');
     setMilestoneBillingDueOn('');
+    setBudgetLineMode('none');
+    setTargetBudgetLineId('');
+    setNewBudgetLineCode('');
+    setNewBudgetLineName('');
+    setNewBudgetLineCategory('other');
+    setNewBudgetLineUnit('');
     setFieldError(null);
     resetApply();
   }, [open, changeOrder?.id, resetApply]);
@@ -1046,6 +1084,37 @@ export function ProjectChangeOrderApplyDialog({
     });
   }, [changeOrder, currentBudgetAmount, currentBudgetHours, project.targetOn, applyScheduleDelta]);
 
+  const canCreateNewBudgetLine = useMemo(() => {
+    if (!changeOrder || changeOrder.amountDelta === null) return false;
+    try {
+      return !money(changeOrder.amountDelta).isNegative();
+    } catch {
+      return false;
+    }
+  }, [changeOrder]);
+
+  const selectedBudgetLine = useMemo(
+    () => activeBudgetLines.find((line) => line.id === targetBudgetLineId) ?? null,
+    [activeBudgetLines, targetBudgetLineId],
+  );
+
+  const adjustedBudgetLinePreview = useMemo(() => {
+    if (budgetLineMode !== 'adjust_existing' || !selectedBudgetLine || !changeOrder) return null;
+    try {
+      const delta = money(changeOrder.amountDelta ?? '0');
+      const next = money(selectedBudgetLine.revisedAmount).plus(delta);
+      return {
+        before: selectedBudgetLine.revisedAmount,
+        after: next.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4),
+        wouldBeNegative: next.isNegative(),
+      };
+    } catch {
+      return null;
+    }
+  }, [budgetLineMode, selectedBudgetLine, changeOrder]);
+
+  const wouldBeNegativeLineBudget = adjustedBudgetLinePreview?.wouldBeNegative === true;
+
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!changeOrder || !preview) return;
@@ -1054,9 +1123,33 @@ export function ProjectChangeOrderApplyDialog({
       preview.wouldBeNegativeBudget ||
       preview.wouldBeNegativeHours ||
       preview.wouldExceedBudgetMax ||
-      preview.wouldExceedHoursMax
+      preview.wouldExceedHoursMax ||
+      wouldBeNegativeLineBudget
     ) {
       return;
+    }
+
+    let budgetLineAction: ProjectChangeOrderBudgetLineAction | undefined;
+    if (budgetLineMode === 'adjust_existing') {
+      if (targetBudgetLineId === '') {
+        setFieldError(t('applyDialog.budgetLineRequiredError'));
+        return;
+      }
+      budgetLineAction = {
+        mode: 'adjust_existing',
+        budgetLineId: targetBudgetLineId,
+      };
+    } else if (budgetLineMode === 'create_new' && canCreateNewBudgetLine) {
+      const trimmedCode = newBudgetLineCode.trim();
+      const trimmedName = newBudgetLineName.trim();
+      const trimmedUnit = newBudgetLineUnit.trim();
+      budgetLineAction = {
+        mode: 'create_new',
+        ...(trimmedCode !== '' ? { code: trimmedCode } : {}),
+        ...(trimmedName !== '' ? { name: trimmedName } : {}),
+        category: newBudgetLineCategory,
+        ...(trimmedUnit !== '' ? { unit: trimmedUnit } : {}),
+      };
     }
 
     const trimmedTarget = milestoneTargetOn.trim();
@@ -1090,6 +1183,7 @@ export function ProjectChangeOrderApplyDialog({
         ...(shouldCreateMilestone && trimmedMilestoneName ? { milestoneName: trimmedMilestoneName } : {}),
         ...(shouldCreateMilestone && trimmedTarget ? { milestoneTargetOn: trimmedTarget } : {}),
         ...(shouldCreateMilestone && trimmedDue ? { milestoneBillingDueOn: trimmedDue } : {}),
+        ...(budgetLineAction !== undefined ? { budgetLineAction } : {}),
         idempotencyKey: idempotencyRef.current.current(),
       },
       {
@@ -1291,6 +1385,174 @@ export function ProjectChangeOrderApplyDialog({
               </div>
             )}
 
+            {(canCreateNewBudgetLine || activeBudgetLines.length > 0) && (
+              <div
+                className="space-y-3 rounded-lg border border-border bg-muted/20 p-3"
+                data-testid="change-order-apply-budget-line-section"
+              >
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${idPrefix}-boq-mode`} className="text-xs">
+                    {t('applyDialog.budgetLineActionLabel')}
+                  </Label>
+                  <NativeSelect
+                    id={`${idPrefix}-boq-mode`}
+                    value={budgetLineMode}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as 'none' | 'create_new' | 'adjust_existing';
+                      setBudgetLineMode(nextMode);
+                      setFieldError(null);
+                      idempotencyRef.current.rotate();
+                    }}
+                    className="w-full text-xs [&>select]:min-h-11"
+                    data-testid="change-order-apply-budget-line-mode"
+                  >
+                    <NativeSelectOption value="none">
+                      {t('applyDialog.budgetLineActionNone')}
+                    </NativeSelectOption>
+                    {canCreateNewBudgetLine && (
+                      <NativeSelectOption value="create_new">
+                        {t('applyDialog.budgetLineActionCreateNew')}
+                      </NativeSelectOption>
+                    )}
+                    {activeBudgetLines.length > 0 && (
+                      <NativeSelectOption value="adjust_existing">
+                        {t('applyDialog.budgetLineActionAdjustExisting')}
+                      </NativeSelectOption>
+                    )}
+                  </NativeSelect>
+                </div>
+
+                {budgetLineMode === 'create_new' && canCreateNewBudgetLine && (
+                  <div className="grid gap-3 border-t border-border pt-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor={`${idPrefix}-boq-code`} className="text-xs">
+                        {t('applyDialog.budgetLineCodeLabel')}
+                      </Label>
+                      <Input
+                        id={`${idPrefix}-boq-code`}
+                        maxLength={PROJECT_BUDGET_LINE_CODE_MAX}
+                        value={newBudgetLineCode}
+                        placeholder={changeOrder.code}
+                        onChange={(e) => {
+                          setNewBudgetLineCode(e.target.value);
+                          idempotencyRef.current.rotate();
+                        }}
+                        className="min-h-11 text-xs"
+                        data-testid="change-order-apply-budget-line-code"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={`${idPrefix}-boq-category`} className="text-xs">
+                        {t('applyDialog.budgetLineCategoryLabel')}
+                      </Label>
+                      <NativeSelect
+                        id={`${idPrefix}-boq-category`}
+                        value={newBudgetLineCategory}
+                        onChange={(e) => {
+                          setNewBudgetLineCategory(e.target.value as ProjectBudgetLineCategoryContract);
+                          idempotencyRef.current.rotate();
+                        }}
+                        className="w-full text-xs [&>select]:min-h-11"
+                        data-testid="change-order-apply-budget-line-category"
+                      >
+                        {PROJECT_BUDGET_LINE_CATEGORIES_CONTRACT.map((cat) => (
+                          <NativeSelectOption key={cat} value={cat}>
+                            {tBudgetLines(`categories.${cat}`)}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <Label htmlFor={`${idPrefix}-boq-name`} className="text-xs">
+                        {t('applyDialog.budgetLineNameLabel')}
+                      </Label>
+                      <Input
+                        id={`${idPrefix}-boq-name`}
+                        maxLength={PROJECT_BUDGET_LINE_NAME_MAX}
+                        value={newBudgetLineName}
+                        placeholder={`${changeOrder.code}: ${changeOrder.title}`}
+                        onChange={(e) => {
+                          setNewBudgetLineName(e.target.value);
+                          idempotencyRef.current.rotate();
+                        }}
+                        className="min-h-11 text-xs"
+                        data-testid="change-order-apply-budget-line-name"
+                      />
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <Label htmlFor={`${idPrefix}-boq-unit`} className="text-xs">
+                        {t('applyDialog.budgetLineUnitLabel')}
+                      </Label>
+                      <Input
+                        id={`${idPrefix}-boq-unit`}
+                        maxLength={PROJECT_BUDGET_LINE_UNIT_MAX}
+                        value={newBudgetLineUnit}
+                        onChange={(e) => {
+                          setNewBudgetLineUnit(e.target.value);
+                          idempotencyRef.current.rotate();
+                        }}
+                        className="min-h-11 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {budgetLineMode === 'adjust_existing' && activeBudgetLines.length > 0 && (
+                  <div className="space-y-2 border-t border-border pt-3">
+                    <div className="space-y-1">
+                      <Label htmlFor={`${idPrefix}-boq-target`} className="text-xs">
+                        {t('applyDialog.budgetLineSelectLabel')}
+                      </Label>
+                      <NativeSelect
+                        id={`${idPrefix}-boq-target`}
+                        value={targetBudgetLineId}
+                        onChange={(e) => {
+                          setTargetBudgetLineId(e.target.value);
+                          setFieldError(null);
+                          idempotencyRef.current.rotate();
+                        }}
+                        className="w-full text-xs [&>select]:min-h-11"
+                        data-testid="change-order-apply-budget-line-select"
+                      >
+                        <NativeSelectOption value="">
+                          {t('applyDialog.budgetLineSelectPlaceholder')}
+                        </NativeSelectOption>
+                        {activeBudgetLines.map((line) => (
+                          <NativeSelectOption key={line.id} value={line.id}>
+                            {line.code} - {line.name} ({f.money(line.revisedAmount, line.currency)})
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </div>
+
+                    {adjustedBudgetLinePreview && (
+                      <p
+                        className={`text-xs tabular-nums ${
+                          adjustedBudgetLinePreview.wouldBeNegative
+                            ? 'text-destructive'
+                            : 'text-muted-foreground'
+                        }`}
+                        data-testid="change-order-apply-budget-line-preview"
+                      >
+                        {t('applyDialog.budgetLineAdjustPreview', {
+                          before: f.money(adjustedBudgetLinePreview.before, currency),
+                          after: f.money(adjustedBudgetLinePreview.after, currency),
+                        })}
+                      </p>
+                    )}
+
+                    {wouldBeNegativeLineBudget && (
+                      <Alert variant="destructive">
+                        <AlertDescription className="text-xs">
+                          {t('applyDialog.negativeBudgetLineWarning')}
+                        </AlertDescription>
+                      </Alert>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {fieldError && <ErrorText>{fieldError}</ErrorText>}
             {applyMutation.error && <ErrorText>{errorMessage(applyMutation.error)}</ErrorText>}
 
@@ -1311,7 +1573,8 @@ export function ProjectChangeOrderApplyDialog({
                   preview.wouldBeNegativeBudget ||
                   preview.wouldBeNegativeHours ||
                   preview.wouldExceedBudgetMax ||
-                  preview.wouldExceedHoursMax
+                  preview.wouldExceedHoursMax ||
+                  wouldBeNegativeLineBudget
                 }
                 loading={applyMutation.isPending}
                 data-testid="change-order-apply-confirm"
