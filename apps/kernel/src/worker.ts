@@ -171,6 +171,7 @@ import {
   isSignTemplateInspectJob,
   runSignCaReconcileJob,
   runSignPdfInspectJob,
+  runSignPdfSealCscJob,
   runSignPdfSealJob,
   sweepSignBlobs,
   sweepSignCleanup,
@@ -803,6 +804,19 @@ async function enqueueSignSeal(boss: JobSender, orgId: string, envelopeId: strin
     { orgId, envelopeId } satisfies SignEnvelopeJob,
     {
       singletonKey: jobKey(orgId, QUEUES.signPdfSeal, envelopeId),
+      retryLimit: SIGN_JOB_RETRY_LIMIT,
+      retryDelay: 20,
+      retryBackoff: true,
+    },
+  );
+}
+
+async function enqueueSignSealCsc(boss: JobSender, orgId: string, envelopeId: string): Promise<void> {
+  await boss.send(
+    QUEUES.signPdfSealCsc,
+    { orgId, envelopeId } satisfies SignEnvelopeJob,
+    {
+      singletonKey: jobKey(orgId, QUEUES.signPdfSealCsc, envelopeId),
       retryLimit: SIGN_JOB_RETRY_LIMIT,
       retryDelay: 20,
       retryBackoff: true,
@@ -2599,12 +2613,44 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
             extract: deps.extract,
             broker: deps.channels?.broker,
             finalAttempt,
+            enqueueCscSeal: (orgId, envelopeId) => enqueueSignSealCsc(boss, orgId, envelopeId),
             ...(sealPublicUrl ? { publicUrl: sealPublicUrl } : {}),
           },
           job.data,
         );
         if (done.status !== 'skipped') {
           console.log(`[sign-seal] ${job.data.envelopeId.slice(0, 8)}: ${done.status}`);
+        }
+      },
+    );
+    await boss.work<SignEnvelopeJob>(
+      QUEUES.signPdfSealCsc,
+      {
+        batchSize: 1,
+        localConcurrency: signConcurrency,
+        pollingIntervalSeconds: EXTRACT_POLL_SECONDS,
+        includeMetadata: true,
+      },
+      async ([job]) => {
+        if (!job) return;
+        const sealPublicUrl = deps.appUrl ?? deps.publicUrl;
+        const jobMeta = job as { retryCount?: number; retryLimit?: number };
+        const retryLimit = typeof jobMeta.retryLimit === 'number' ? jobMeta.retryLimit : SIGN_JOB_RETRY_LIMIT;
+        const finalAttempt = typeof jobMeta.retryCount === 'number' && jobMeta.retryCount >= retryLimit;
+        const done = await runSignPdfSealCscJob(
+          {
+            workerDb: deps.workerDb,
+            runtime: deps.runtime,
+            store: deps.store,
+            extract: deps.extract,
+            broker: deps.channels?.broker,
+            finalAttempt,
+            ...(sealPublicUrl ? { publicUrl: sealPublicUrl } : {}),
+          },
+          job.data,
+        );
+        if (done.status !== 'skipped') {
+          console.log(`[sign-seal-csc] ${job.data.envelopeId.slice(0, 8)}: ${done.status}`);
         }
       },
     );

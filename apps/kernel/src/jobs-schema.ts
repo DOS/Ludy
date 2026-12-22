@@ -188,6 +188,8 @@ export const QUEUES = {
   // Created by the eSign core migration (20270104060000): PDF inspection, sealing, overdue expiration, and OTP/token cleanup (#3323).
   signPdfInspect: 'sign-pdf-inspect',
   signPdfSeal: 'sign-pdf-seal',
+  // Created by the eSign CSC seal queue migration (20270604200000): dedicated opt-in BYO CSC Cloud HSM sealing queue (#11801, #11286).
+  signPdfSealCsc: 'sign-pdf-seal-csc',
   signCaReconcile: 'sign-ca-reconcile',
   signExpireSweep: 'sign-expire-sweep',
   signCleanup: 'sign-cleanup',
@@ -420,8 +422,11 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The calendar adapters (channels.calendars: provider:channel for OAuth, tenant_url for CalDAV): the provider's events are written through them.
   [QUEUES.calendarWriteback]: ['provider:channel', 'tenant_url'],
   // eSign jobs talk only to internal crove-extract/DB or pinned CA adapters in @ludy/sign (#3323, #11286).
+  // sign-pdf-seal stays strictly offline ('none': $0 self-signed + local PKCS#12) and delegates CSC-mode envelopes to sign-pdf-seal-csc (#11801).
   [QUEUES.signPdfInspect]: 'none',
   [QUEUES.signPdfSeal]: 'none',
+  // Opt-in BYO CSC Cloud HSM PDF sealing (#11801, #11286): calls tenant-configured CSC signHash URL via egressFetch (['tenant_url']).
+  [QUEUES.signPdfSealCsc]: ['tenant_url'],
   [QUEUES.signCaReconcile]: 'none',
   [QUEUES.signExpireSweep]: 'none',
   [QUEUES.signCleanup]: 'none',
@@ -482,6 +487,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.meetingsImport]: 'stately',
   [QUEUES.signPdfInspect]: 'exclusive',
   [QUEUES.signPdfSeal]: 'exclusive',
+  [QUEUES.signPdfSealCsc]: 'exclusive',
   [QUEUES.signCaReconcile]: 'exclusive',
   [QUEUES.signBulkDispatch]: 'exclusive',
   [QUEUES.signHookDeliver]: 'stately',
