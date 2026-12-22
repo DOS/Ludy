@@ -570,8 +570,12 @@ export function NoteGovernanceTable({
                             )}
                           </div>
                         ) : needsSopReapproval(note) ? (
-                          <Badge variant="warning" className="gap-1" data-testid={`governance-needs-reapproval-${note.id}`}>
-                            <ProjectIcon name="alertTriangle" className="size-3 shrink-0" />
+                          <Badge
+                            variant="outline"
+                            className="gap-1 border-warning/50 bg-background text-foreground"
+                            data-testid={`governance-needs-reapproval-${note.id}`}
+                          >
+                            <ProjectIcon name="alertTriangle" className="size-3 shrink-0 text-warning" />
                             <span>{t('sop.needsReapproval')}</span>
                           </Badge>
                         ) : (
@@ -728,7 +732,7 @@ export function NoteGovernanceTable({
                   </div>
 
                   <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border/60 pt-2.5 text-xs">
-                    <div>
+                    <div className="min-w-0">
                       <dt className="text-muted-foreground">{t('governance.columns.reviewDue')}</dt>
                       <dd
                         className={cn(
@@ -739,12 +743,16 @@ export function NoteGovernanceTable({
                         {note.reviewDueOn ? f.date(note.reviewDueOn) : t('governance.noReviewDue')}
                       </dd>
                     </div>
-                    <div>
+                    <div className="min-w-0">
+                      <dt className="text-muted-foreground">{t('governance.columns.updatedAt')}</dt>
+                      <dd className="mt-0.5 text-foreground tabular-nums">{f.date(note.updatedAt)}</dd>
+                    </div>
+                    <div className="col-span-2 min-w-0">
                       <dt className="text-muted-foreground">{t('governance.columns.verifiedBy')}</dt>
                       <dd className="mt-0.5 space-y-1 text-foreground">
                         {note.verifiedAt ? (
                           <>
-                            <p>{note.verifiedByName ?? f.date(note.verifiedAt)}</p>
+                            <p className="truncate">{note.verifiedByName ?? f.date(note.verifiedAt)}</p>
                             <NoteSopSignoffStamp note={note} compact />
                             {note.verifiedSignoffNote && (
                               <p
@@ -756,18 +764,18 @@ export function NoteGovernanceTable({
                             )}
                           </>
                         ) : needsSopReapproval(note) ? (
-                          <Badge variant="warning" className="gap-1" data-testid={`governance-mobile-needs-reapproval-${note.id}`}>
-                            <ProjectIcon name="alertTriangle" className="size-3 shrink-0" />
+                          <Badge
+                            variant="outline"
+                            className="gap-1 border-warning/50 bg-background text-foreground"
+                            data-testid={`governance-mobile-needs-reapproval-${note.id}`}
+                          >
+                            <ProjectIcon name="alertTriangle" className="size-3 shrink-0 text-warning" />
                             <span>{t('sop.needsReapproval')}</span>
                           </Badge>
                         ) : (
                           <span>{t('governance.unverified')}</span>
                         )}
                       </dd>
-                    </div>
-                    <div>
-                      <dt className="text-muted-foreground">{t('governance.columns.updatedAt')}</dt>
-                      <dd className="mt-0.5 text-foreground tabular-nums">{f.date(note.updatedAt)}</dd>
                     </div>
                     {showAckColumn && row.ackSummary && (
                       <div data-testid={`governance-mobile-ack-${note.id}`}>

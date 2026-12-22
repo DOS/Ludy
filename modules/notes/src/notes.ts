@@ -573,7 +573,7 @@ export const noteCreate = defineCommand({
     const verifiedContentSha256 =
       docKind === 'sop' && sopStatus === 'active' ? computeSopContentSha256(input.title, input.body) : null;
     const linkedNoteIds = await resolveWikilinkNoteIds(ctx.trx, ctx.orgId, null, input.visibility, input.body);
-    let row: { id: string; visibility: NoteVisibility; revision: number };
+    let row: { id: string; visibility: NoteVisibility; revision: number; verified_content_sha256: string | null };
     try {
       row = await ctx.trx
         .insertInto('ludy_notes.note')
@@ -600,7 +600,7 @@ export const noteCreate = defineCommand({
           created_at: ctx.now,
           updated_at: ctx.now,
         })
-        .returning(['id', 'visibility', 'revision'])
+        .returning(['id', 'visibility', 'revision', 'verified_content_sha256'])
         .executeTakeFirstOrThrow();
     } catch (err) {
       rethrowNotebookConstraintError(err);
@@ -621,7 +621,7 @@ export const noteCreate = defineCommand({
               ? {
                   verifiedBy: userId,
                   verifiedRevision,
-                  verifiedContentSha256,
+                  verifiedContentSha256: row.verified_content_sha256,
                   hasSignoffNote: false,
                 }
               : {}),
@@ -921,7 +921,7 @@ export const noteSetSopStatus = defineCommand({
       ...(verificationChanged ? CLEAR_SOP_VERIFICATION_CHANGED : []),
     ];
 
-    let row: { id: string; revision: number };
+    let row: { id: string; revision: number; verified_content_sha256: string | null };
     try {
       row = await ctx.trx
         .updateTable('ludy_notes.note')
@@ -940,7 +940,7 @@ export const noteSetSopStatus = defineCommand({
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.noteId)
-        .returning(['id', 'revision'])
+        .returning(['id', 'revision', 'verified_content_sha256'])
         .executeTakeFirstOrThrow();
     } catch (err) {
       rethrowNotebookConstraintError(err);
@@ -958,7 +958,7 @@ export const noteSetSopStatus = defineCommand({
         ? {
             verifiedBy: userId,
             verifiedRevision: nextVerifiedRevision,
-            verifiedContentSha256: nextVerifiedContentSha256,
+            verifiedContentSha256: row.verified_content_sha256,
             hasSignoffNote: nextVerifiedSignoffNote !== null,
           }
         : {}),

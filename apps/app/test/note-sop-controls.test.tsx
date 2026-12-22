@@ -87,6 +87,8 @@ vi.mock('@ludy/ui/components/popover', async () => {
 
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
@@ -140,6 +142,7 @@ function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
 }
 
 function setInputValue(node: FakeDomNode, value: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
   const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
   setter?.call(node, value);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
@@ -307,6 +310,8 @@ describe('NoteSopControlBar interactive sign-off flows (#11751)', () => {
 
   function mountBar(node: ReactNode) {
     const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -378,6 +383,9 @@ describe('NoteSopControlBar interactive sign-off flows (#11751)', () => {
       reviewDueOn: '2027-06-20',
       signoffNote: 'Chốt áp dụng toàn công ty',
     });
+
+    // Preserves typed signoffNote while verifiedAt has not changed (e.g. if mutation failed/conflicted).
+    expect(noteInput!.value).toBe('  Chốt áp dụng toàn công ty  ');
   });
 
   it('keeps full VI and EN i18n parity for new SOP sign-off keys', () => {

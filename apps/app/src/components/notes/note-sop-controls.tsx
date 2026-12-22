@@ -56,12 +56,12 @@ export function NoteSopSignoffStamp({
       data-testid="note-sop-signoff-stamp"
       data-verified-revision={String(note.verifiedRevision)}
       className={cn(
-        'gap-1 border-success/35 bg-success/10 font-mono text-xs text-success tabular-nums',
+        'h-auto max-w-full gap-1 border-success/35 bg-success/10 py-0.5 font-mono text-xs whitespace-normal break-words text-success tabular-nums',
         compact && 'px-1.5 py-0',
       )}
     >
       <ProjectIcon name="check" className="size-3 shrink-0" />
-      <span>{t('sop.signoffStamp', { rev: String(note.verifiedRevision), sha: shortSha })}</span>
+      <span className="min-w-0">{t('sop.signoffStamp', { rev: String(note.verifiedRevision), sha: shortSha })}</span>
       <span className="sr-only"> ({t('sop.signoffStampTitle', { sha: note.verifiedContentSha256 ?? shortSha })})</span>
     </Badge>
   );
@@ -101,7 +101,7 @@ export function NoteSopManagePanel({
   onUpdateSop,
 }: {
   note: Pick<NoteSummary, 'sopStatus' | 'reviewDueOn' | 'reviewOverdue'> &
-    Partial<Pick<NoteSummary, 'revision' | 'verifiedSignoffNote'>>;
+    Partial<Pick<NoteSummary, 'revision' | 'verifiedAt' | 'verifiedRevision' | 'verifiedSignoffNote'>>;
   pending: boolean;
   disabled: boolean;
   todayIso: string;
@@ -110,6 +110,14 @@ export function NoteSopManagePanel({
   const t = useTranslations('notes');
   const fieldId = useId();
   const [signoffNote, setSignoffNote] = useState('');
+  const [lastVerifiedAt, setLastVerifiedAt] = useState(note.verifiedAt ?? null);
+  const currentVerifiedAt = note.verifiedAt ?? null;
+  if (currentVerifiedAt !== lastVerifiedAt) {
+    setLastVerifiedAt(currentVerifiedAt);
+    if (currentVerifiedAt !== null) {
+      setSignoffNote('');
+    }
+  }
   const busy = disabled || pending;
   const status = note.sopStatus ?? 'draft';
   const nextVerifyReviewDate =
@@ -235,7 +243,6 @@ export function NoteSopManagePanel({
           disabled={busy}
           onClick={() => {
             const trimmed = signoffNote.trim();
-            setSignoffNote('');
             onUpdateSop({
               docKind: 'sop',
               sopStatus: 'active',
@@ -332,14 +339,22 @@ export function NoteSopControlBar({
       data-testid="note-sop-control-bar"
       className={cn(
         'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs',
-        note.reviewOverdue || reapprovalNeeded ? 'border-warning/40 bg-warning/10' : 'border-border/80 bg-muted/25',
+        note.reviewOverdue
+          ? 'border-warning/40 bg-warning/10'
+          : reapprovalNeeded
+            ? 'border-warning/50 bg-muted/25'
+            : 'border-border/80 bg-muted/25',
       )}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
         <NoteSopBadge note={note} />
         {reapprovalNeeded && (
-          <Badge variant="warning" className="gap-1" data-testid="note-sop-needs-reapproval-badge">
-            <ProjectIcon name="alertTriangle" className="size-3 shrink-0" />
+          <Badge
+            variant="outline"
+            className="gap-1 border-warning/50 bg-background text-foreground"
+            data-testid="note-sop-needs-reapproval-badge"
+          >
+            <ProjectIcon name="alertTriangle" className="size-3 shrink-0 text-warning" />
             <span>{t('sop.needsReapproval')}</span>
           </Badge>
         )}

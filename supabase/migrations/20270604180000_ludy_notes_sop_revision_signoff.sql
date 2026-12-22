@@ -53,6 +53,24 @@ DECLARE
   v_ctx_org uuid := ludy_kernel.ctx_org_id();
   v_ctx_user uuid := ludy_kernel.ctx_user_id();
 BEGIN
+  -- Tamper-evidence at DB trigger level (#11751): any change to title or body of a verified SOP
+  -- atomically clears all 5 verification columns so verified content can never drift from its SHA-256 stamp.
+  IF OLD.doc_kind = 'sop'
+     AND (NEW.title IS DISTINCT FROM OLD.title OR NEW.body IS DISTINCT FROM OLD.body)
+     AND (
+       NEW.verified_by IS NOT NULL
+       OR NEW.verified_at IS NOT NULL
+       OR NEW.verified_revision IS NOT NULL
+       OR NEW.verified_content_sha256 IS NOT NULL
+       OR NEW.verified_signoff_note IS NOT NULL
+     ) THEN
+    NEW.verified_by := NULL;
+    NEW.verified_at := NULL;
+    NEW.verified_revision := NULL;
+    NEW.verified_content_sha256 := NULL;
+    NEW.verified_signoff_note := NULL;
+  END IF;
+
   -- Backwards-compatible cascade for legacy 2-column clears (deploy overlap or SQL clearing only verified_at):
   -- when an existing verified_at transitions to NULL and none of the 3 new stamp columns was explicitly modified,
   -- atomically clear all 3 stamp columns so the row stays consistent and satisfies note_sop_signoff_ck.
@@ -123,7 +141,7 @@ REVOKE ALL ON FUNCTION ludy_notes.note_sop_guard() FROM PUBLIC, ludy_tenant, lud
 DROP TRIGGER IF EXISTS b_note_sop_guard ON ludy_notes.note;
 CREATE TRIGGER b_note_sop_guard
   BEFORE UPDATE OF doc_kind, sop_status, review_due_on, verified_by, verified_at,
-    verified_revision, verified_content_sha256, verified_signoff_note
+    verified_revision, verified_content_sha256, verified_signoff_note, title, body
   ON ludy_notes.note
   FOR EACH ROW EXECUTE FUNCTION ludy_notes.note_sop_guard();
 

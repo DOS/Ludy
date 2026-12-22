@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Wave 37D Slice 2 (Refs #11751): PostgreSQL 17 integration, trigger security, CHECK constraint,
-// collaborator content-edit trust-downgrade (#8870), PDPL personal-data find/erase, and PII audit
-// redaction tests for tamper-evident SOP revision sign-off stamps
-// (`verified_revision`, `verified_content_sha256`, `verified_signoff_note`).
+// Wave 37D Slice 2 (Refs #11751): PostgreSQL 17 product-flow and PDPL personal-data find/erase
+// tests for tamper-evident SOP revision sign-off stamps (`verified_revision`,
+// `verified_content_sha256`, `verified_signoff_note`).
+// Security/RBAC/trigger/CHECK/cross-org invariants live in `test/invariant/sop-signoff-security.db.test.ts`.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -17,25 +17,17 @@ import {
   type NoteVersion,
   type NoteWritten,
 } from '@ludy/kernel-contract';
-import { DomainError, Runtime, mintContextToken } from '@ludy/kernel-runtime';
+import { Runtime } from '@ludy/kernel-runtime';
 import { computeSopContentSha256, notesCommands, notesManifest, notesQueries } from '../src/index.ts';
 
 type Pool = ReturnType<typeof createPool>;
-type QueryClient = Awaited<ReturnType<Pool['connect']>>;
+interface QueryClient {
+  query: Pool['query'];
+}
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
-
-function contextToken(userId: string, orgId: string): string {
-  return mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
-    userId,
-    orgId,
-    sessionId: null,
-    aal: 'aal1',
-    mfaAt: null,
-  });
-}
 
 describe('SOP sign-off contract & digest unit checks (#11751)', () => {
   it('produces deterministic domain-separated 64-hex SHA-256 digests without title/body boundary ambiguity', () => {
@@ -99,7 +91,7 @@ describe('SOP sign-off contract & digest unit checks (#11751)', () => {
   });
 });
 
-suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on PG17', () => {
+suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off product & PDPL flows on PG17', () => {
   const dbName = `ludy_test_notes_sop_signoff_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminPool: Pool | undefined;
   let appPool: Pool | undefined;
@@ -124,39 +116,6 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
     }
   }
 
-  async function inUserSql<T>(orgId: string, userId: string, fn: (c: QueryClient) => Promise<T>): Promise<T> {
-    const client = await appPool!.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]);
-      return await fn(client);
-    } finally {
-      await client.query('ROLLBACK').catch(() => {});
-      client.release();
-    }
-  }
-
-  const outcome = <T>(p: Promise<T>) =>
-    p.then(
-      (value) => ({ ok: true as const, value }),
-      (error: { code?: string; constraint?: string; message?: string }) => ({
-        ok: false as const,
-        code: error.code ?? '',
-        constraint: error.constraint ?? '',
-        message: error.message ?? '',
-      }),
-    );
-
-  async function catchDomain(fn: () => Promise<unknown>): Promise<{ code: string; status: number }> {
-    try {
-      await fn();
-      throw new Error('Expected DomainError');
-    } catch (error) {
-      if (error instanceof DomainError) return { code: error.code, status: error.status };
-      throw error;
-    }
-  }
-
   async function seedOrg() {
     const tag = randomUUID().slice(0, 8);
     const makeUser = (roleTag: string, displayName: string) =>
@@ -171,10 +130,8 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
     const adminUser = await makeUser('admin', 'Chị Quản trị');
     const author = await makeUser('author', 'An Tác giả');
     const collaborator = await makeUser('collab', 'Minh Cộng tác');
-    const outsider = await makeUser('outsider', 'Người Ngoài');
 
     const { orgId } = await createOrg(rt, asUser(owner), `Signoff Org ${tag}`);
-    const { orgId: otherOrgId } = await createOrg(rt, asUser(outsider), `Other Signoff Org ${tag}`);
 
     await withAdmin(async (c) => {
       await c.query(
@@ -189,7 +146,7 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
     const query = <O>(userId: string, name: string, input: unknown = {}, targetOrgId = orgId) =>
       rt.query<O>(name, input, { actor: asUser(userId), orgId: targetOrgId });
 
-    return { orgId, otherOrgId, owner, adminUser, author, collaborator, outsider, exec, query };
+    return { orgId, owner, adminUser, author, collaborator, exec, query };
   }
 
   beforeAll(async () => {
@@ -299,7 +256,39 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
     expect(auditSerialized).not.toContain('0901234567');
     expect(auditSerialized).not.toContain(piiSignoffNote);
 
-    // 2. Metadata-only reviewDueOn update preserves the tamper-evident stamp and satisfies verified_revision <= revision.
+    // 2. Direct create as active SOP stamps revision 1 + SHA-256 and logs audit proof.
+    const activeCreated = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
+      title: 'SOP Tạo trực tiếp',
+      body: 'Nội dung áp dụng ngay.',
+      visibility: 'org',
+      docKind: 'sop',
+      sopStatus: 'active',
+    });
+    const activeExpectedSha = computeSopContentSha256('SOP Tạo trực tiếp', 'Nội dung áp dụng ngay.');
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: activeCreated.noteId })).toMatchObject({
+      verifiedBy: o.author,
+      verifiedRevision: 1,
+      verifiedContentSha256: activeExpectedSha,
+      verifiedSignoffNote: null,
+    });
+    const createAudit = await withAdmin(async (c) =>
+      (
+        await c.query<{ detail: Record<string, unknown> }>(
+          `SELECT detail FROM ludy_kernel.audit_event
+            WHERE org_id = $1 AND command = 'notes.note.create' AND detail->>'noteId' = $2
+            ORDER BY occurred_at DESC LIMIT 1`,
+          [o.orgId, activeCreated.noteId],
+        )
+      ).rows[0]?.detail,
+    );
+    expect(createAudit).toMatchObject({
+      verifiedBy: o.author,
+      verifiedRevision: 1,
+      verifiedContentSha256: activeExpectedSha,
+      hasSignoffNote: false,
+    });
+
+    // 3. Metadata-only reviewDueOn update preserves the tamper-evident stamp and satisfies verified_revision <= revision.
     const dueUpdated = await o.exec<NoteWritten>(o.adminUser, 'notes.note.set_sop_status', {
       noteId: created.noteId,
       expectedRevision: signed.revision,
@@ -315,7 +304,7 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
       verifiedSignoffNote: piiSignoffNote,
     });
 
-    // 3. Wiki collaborator edits body (#8870): succeeds and atomically clears all 5 verification columns.
+    // 4. Wiki collaborator edits body (#8870): succeeds and atomically clears all 5 verification columns.
     const collabEdit = await o.exec<NoteWritten>(o.collaborator, 'notes.note.update', {
       noteId: created.noteId,
       revision: dueUpdated.revision,
@@ -356,7 +345,7 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
       ]),
     });
 
-    // 4. Re-sign then restore an older version -> clears all 5 columns.
+    // 5. Re-sign then restore an older version -> clears all 5 columns.
     const resigned = await o.exec<NoteWritten>(o.owner, 'notes.note.set_sop_status', {
       noteId: created.noteId,
       expectedRevision: collabEdit.revision,
@@ -385,7 +374,7 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
       verifiedSignoffNote: null,
     });
 
-    // 5. Re-sign then accept a Vy summary -> clears all 5 columns.
+    // 6. Re-sign then accept a Vy summary -> clears all 5 columns.
     const resigned2 = await o.exec<NoteWritten>(o.adminUser, 'notes.note.set_sop_status', {
       noteId: created.noteId,
       expectedRevision: restored.revision,
@@ -409,7 +398,7 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
       tainted: true,
     });
 
-    // 6. Demoting a signed SOP to plain note clears all 5 columns and passes CHECK constraints.
+    // 7. Demoting a signed SOP to plain note clears all 5 columns and passes CHECK constraints.
     const resigned3 = await o.exec<NoteWritten>(o.owner, 'notes.note.set_sop_status', {
       noteId: created.noteId,
       expectedRevision: accepted.revision,
@@ -431,175 +420,6 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
       verifiedContentSha256: null,
       verifiedSignoffNote: null,
     });
-  });
-
-  it('blocks non-author/non-admin forgery at DB trigger level, preserves legacy 2-column clear cascade, enforces CHECK invariants, and isolates orgs', async () => {
-    const o = await seedOrg();
-    const sop = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
-      title: 'SOP Bảo mật dữ liệu',
-      body: 'Không chia sẻ mật khẩu qua chat.',
-      visibility: 'org',
-      editableByOrg: true,
-      docKind: 'sop',
-      sopStatus: 'active',
-    });
-
-    // Direct create as active SOP stamps revision 1 + SHA-256 automatically and records audit proof.
-    const initial = await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId });
-    const expectedSha = computeSopContentSha256('SOP Bảo mật dữ liệu', 'Không chia sẻ mật khẩu qua chat.');
-    expect(initial).toMatchObject({
-      verifiedBy: o.author,
-      verifiedRevision: 1,
-      verifiedContentSha256: expectedSha,
-      verifiedSignoffNote: null,
-    });
-    const createAudit = await withAdmin(async (c) =>
-      (
-        await c.query<{ detail: Record<string, unknown> }>(
-          `SELECT detail FROM ludy_kernel.audit_event
-            WHERE org_id = $1 AND command = 'notes.note.create' AND target_id = $2
-            ORDER BY occurred_at DESC LIMIT 1`,
-          [o.orgId, sop.noteId],
-        )
-      ).rows[0]?.detail,
-    );
-    expect(createAudit).toMatchObject({
-      verifiedBy: o.author,
-      verifiedRevision: 1,
-      verifiedContentSha256: expectedSha,
-      hasSignoffNote: false,
-    });
-
-    // Non-author, non-admin wiki collaborator cannot call set_sop_status.
-    expect(
-      await catchDomain(() =>
-        o.exec(o.collaborator, 'notes.note.set_sop_status', {
-          noteId: sop.noteId,
-          expectedRevision: sop.revision,
-          docKind: 'sop',
-          sopStatus: 'active',
-          signoffNote: 'Giả mạo chữ ký',
-        }),
-      ),
-    ).toMatchObject({ code: 'NOTE_AUTHOR_ONLY', status: 403 });
-
-    // Cross-org outsider sees NOTE_NOT_FOUND.
-    expect(
-      await catchDomain(() =>
-        o.exec(
-          o.outsider,
-          'notes.note.set_sop_status',
-          { noteId: sop.noteId, expectedRevision: sop.revision, docKind: 'sop', sopStatus: 'active' },
-          o.otherOrgId,
-        ),
-      ),
-    ).toMatchObject({ code: 'NOTE_NOT_FOUND', status: 404 });
-
-    // Raw SQL forgery attempts by wiki collaborator are blocked by b_note_sop_guard trigger (42501).
-    const forgeSha = await outcome(
-      inUserSql(o.orgId, o.collaborator, (c) =>
-        c.query(`UPDATE ludy_notes.note SET verified_content_sha256 = $2 WHERE id = $1`, [sop.noteId, 'a'.repeat(64)]),
-      ),
-    );
-    expect(forgeSha).toMatchObject({ ok: false, code: '42501' });
-    if (!forgeSha.ok) expect(forgeSha.message).toContain('NOTES_SOP_AUTHOR_OR_MANAGER_ONLY');
-
-    const forgeNote = await outcome(
-      inUserSql(o.orgId, o.collaborator, (c) =>
-        c.query(`UPDATE ludy_notes.note SET verified_signoff_note = 'Giả mạo' WHERE id = $1`, [sop.noteId]),
-      ),
-    );
-    expect(forgeNote).toMatchObject({ ok: false, code: '42501' });
-    if (!forgeNote.ok) expect(forgeNote.message).toContain('NOTES_SOP_AUTHOR_OR_MANAGER_ONLY');
-
-    // Admin signs off with a note so collaborator tests run on a fully stamped row.
-    const adminSigned = await o.exec<NoteWritten>(o.adminUser, 'notes.note.set_sop_status', {
-      noteId: sop.noteId,
-      expectedRevision: sop.revision,
-      docKind: 'sop',
-      sopStatus: 'active',
-      signoffNote: 'Ghi chú thật của quản trị viên',
-    });
-
-    // Partial clear by collaborator (leaving verified_by/verified_at non-null) is blocked!
-    const partialClear = await outcome(
-      inUserSql(o.orgId, o.collaborator, (c) =>
-        c.query(`UPDATE ludy_notes.note SET verified_signoff_note = NULL WHERE id = $1`, [sop.noteId]),
-      ),
-    );
-    expect(partialClear).toMatchObject({ ok: false, code: '42501' });
-    if (!partialClear.ok) expect(partialClear.message).toContain('NOTES_SOP_AUTHOR_OR_MANAGER_ONLY');
-
-    const forgeRevBump = await outcome(
-      inUserSql(o.orgId, o.collaborator, (c) =>
-        c.query(`UPDATE ludy_notes.note SET verified_revision = $2 WHERE id = $1`, [sop.noteId, adminSigned.revision]),
-      ),
-    );
-    expect(forgeRevBump).toMatchObject({ ok: false, code: '42501' });
-    if (!forgeRevBump.ok) expect(forgeRevBump.message).toContain('NOTES_SOP_AUTHOR_OR_MANAGER_ONLY');
-
-    // Legacy 2-column clear (`verified_by = NULL, verified_at = NULL`) cascades all 3 new stamp columns to NULL.
-    const legacyTwoColClear = await outcome(
-      inUserSql(o.orgId, o.collaborator, async (c) => {
-        const res = await c.query<{
-          verified_revision: number | null;
-          verified_content_sha256: string | null;
-          verified_signoff_note: string | null;
-        }>(
-          `UPDATE ludy_notes.note
-              SET verified_by = NULL, verified_at = NULL
-            WHERE id = $1
-            RETURNING verified_revision, verified_content_sha256, verified_signoff_note`,
-          [sop.noteId],
-        );
-        return res.rows[0];
-      }),
-    );
-    expect(legacyTwoColClear).toMatchObject({
-      ok: true,
-      value: { verified_revision: null, verified_content_sha256: null, verified_signoff_note: null },
-    });
-
-    // CHECK constraint `note_sop_signoff_ck` blocks invalid values even for authorized writers.
-    const badRev = await outcome(
-      inUserSql(o.orgId, o.author, (c) =>
-        c.query(`UPDATE ludy_notes.note SET verified_revision = revision + 5 WHERE id = $1`, [sop.noteId]),
-      ),
-    );
-    expect(badRev).toMatchObject({ ok: false, code: '23514', constraint: 'note_sop_signoff_ck' });
-
-    const badSha = await outcome(
-      inUserSql(o.orgId, o.author, (c) =>
-        c.query(`UPDATE ludy_notes.note SET verified_content_sha256 = 'NOT-HEX' WHERE id = $1`, [sop.noteId]),
-      ),
-    );
-    expect(badSha).toMatchObject({ ok: false, code: '23514', constraint: 'note_sop_signoff_ck' });
-
-    const badNoteLen = await outcome(
-      inUserSql(o.orgId, o.author, (c) =>
-        c.query(`UPDATE ludy_notes.note SET verified_signoff_note = $2 WHERE id = $1`, [sop.noteId, 'x'.repeat(301)]),
-      ),
-    );
-    expect(badNoteLen).toMatchObject({ ok: false, code: '23514', constraint: 'note_sop_signoff_ck' });
-
-    const halfStamp = await outcome(
-      inUserSql(o.orgId, o.author, (c) =>
-        c.query(`UPDATE ludy_notes.note SET verified_content_sha256 = NULL WHERE id = $1`, [sop.noteId]),
-      ),
-    );
-    expect(halfStamp).toMatchObject({ ok: false, code: '23514', constraint: 'note_sop_signoff_ck' });
-
-    const stampWithoutVerifiedAt = await outcome(
-      inUserSql(o.orgId, o.author, (c) =>
-        c.query(
-          `UPDATE ludy_notes.note
-              SET verified_at = NULL, verified_revision = 1, verified_content_sha256 = $2
-            WHERE id = $1`,
-          [sop.noteId, 'b'.repeat(64)],
-        ),
-      ),
-    );
-    expect(stampWithoutVerifiedAt).toMatchObject({ ok: false, code: '23514', constraint: 'note_sop_signoff_ck' });
   });
 
   it('supports PDPL find and erase on verified_signoff_note and clears sign-off stamps when erasure redacts SOP body', async () => {
