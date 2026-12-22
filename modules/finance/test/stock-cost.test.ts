@@ -855,5 +855,35 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
     expect(fifoShortfallReturns?.figures).toMatchObject({ outQuantity: '0', outValue: '0', closingQuantity: '2', closingValue: '201' });
     expect(fifoShortfallReturns?.returnMoveRecords?.get('sf-ret-1')).toEqual({ linkedId: 'sf-out', quantity: '1', value: '101' });
     expect(fifoShortfallReturns?.returnMoveRecords?.get('sf-ret-2')).toEqual({ linkedId: 'sf-out', quantity: '1', value: '100' });
+
+    // 12) Voiding a prior FIFO return when stock on hand only partially covers the void (shortfall)
+    //     deducts the full voided return from returnTracking so a subsequent replacement return is priced at 101, never 201.
+    const voidWithShortfall = monthFiguresWithMoveCosts(
+      [
+        { id: 'm3-void', date: '2026-12-02', quantity: '-2', value: null, sourceType: 'reversal', reversesMoveId: 'm2-ret-all' },
+        { id: 'm3-buy', date: '2026-12-05', quantity: '1', value: '900' },
+        { id: 'm3-ret-rep', date: '2026-12-10', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+      ],
+      '2026-12',
+      {
+        method: 'fifo',
+        scale: 0,
+        opening: { quantity: '1', value: '900' },
+        openingLayers: [{ sourceDate: '2026-11-20', sourceMoveId: 'm2-p', remainingQuantity: '1', unitCost: '900', remainingValue: '900' }],
+        priorMoveUnitCosts: new Map([['m1-out', '100.5']]),
+        priorMoveReturns: new Map([
+          [
+            'm1-out',
+            {
+              returnedQuantity: '2',
+              returnedValue: '201',
+              priorMoves: [{ moveId: 'm2-ret-all', quantity: '2', value: '201' }],
+            },
+          ],
+        ]),
+      },
+    );
+    expect(voidWithShortfall?.returnMoveRecords?.get('m3-ret-rep')).toEqual({ linkedId: 'm1-out', quantity: '1', value: '101' });
+    expect(voidWithShortfall?.figures).toMatchObject({ closingQuantity: '1', closingValue: '101' });
   });
 });

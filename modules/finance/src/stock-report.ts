@@ -369,9 +369,9 @@ async function computeClosedMonthMoveUnitCosts(
       }
     }
 
-    const matched = chosen && (!closedSnap || snapshotMatchesFigures(closedSnap, chosen.figures));
-    const costs = matched ? chosen.moveUnitCosts : new Map<string, string>();
-    const retRecs = matched && chosen.returnMoveRecords ? chosen.returnMoveRecords : new Map();
+    const matched = chosen && (!closedSnap || snapshotMatchesFigures(closedSnap, chosen.figures)) ? chosen : null;
+    const costs = matched ? matched.moveUnitCosts : new Map<string, string>();
+    const retRecs = matched?.returnMoveRecords ?? new Map();
     memo.closedMoveCosts.set(cacheKey, costs);
     memo.closedReturnRecords.set(cacheKey, retRecs);
     out.set(itemId, costs);

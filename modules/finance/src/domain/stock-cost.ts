@@ -288,13 +288,17 @@ function priceLinkedReturn(
   return returnVal;
 }
 
-function undoLinkedReturn(tracking: ReturnTracking, reversedMoveId: string, reversedQty: Dec, reversedVal: Dec): void {
+function undoLinkedReturn(tracking: ReturnTracking, reversedMoveId: string, reversedQty: Dec): void {
   const rec = tracking.byReturnMove.get(reversedMoveId);
   if (!rec) return;
+  const deductQty = Decimal.min(rec.qty, reversedQty);
+  const deductVal = deductQty.equals(rec.qty)
+    ? rec.val
+    : rec.qty.greaterThan(0)
+      ? rec.val.times(deductQty).dividedBy(rec.qty)
+      : money(0);
   const state = tracking.byTarget.get(rec.linkedId);
   if (state) {
-    const deductQty = Decimal.min(rec.qty, reversedQty);
-    const deductVal = deductQty.equals(rec.qty) ? rec.val : Decimal.min(rec.val, reversedVal);
     const nextQty = Decimal.max(money(0), state.qty.minus(deductQty));
     const nextVal = Decimal.max(money(0), state.val.minus(deductVal));
     if (nextQty.isZero()) {
@@ -306,8 +310,8 @@ function undoLinkedReturn(tracking: ReturnTracking, reversedMoveId: string, reve
   if (reversedQty.greaterThanOrEqualTo(rec.qty)) {
     tracking.byReturnMove.delete(reversedMoveId);
   } else {
-    rec.qty = rec.qty.minus(reversedQty);
-    rec.val = Decimal.max(money(0), rec.val.minus(reversedVal));
+    rec.qty = rec.qty.minus(deductQty);
+    rec.val = Decimal.max(money(0), rec.val.minus(deductVal));
   }
 }
 
@@ -533,7 +537,7 @@ function foldMonthWeightedAverage(
       const commitLinkedReturnTracking = () => {
         if (legacyPerReturnRounding) return;
         for (const v of priorVoidsToUndo) {
-          undoLinkedReturn(returnTracking, v.reversedMoveId, v.qty, v.val);
+          undoLinkedReturn(returnTracking, v.reversedMoveId, v.qty);
         }
         let runningUnrounded = money(0);
         let runningRounded = money(0);
@@ -850,7 +854,7 @@ function foldMonthMovingAverage(
             : issueQty.times(unitCost).toDecimalPlaces(scale);
         if (move.id) moveUnitCosts.set(move.id, unitCost);
         if (move.reversesMoveId) {
-          undoLinkedReturn(returnTracking, move.reversesMoveId, issueQty, moveOutVal);
+          undoLinkedReturn(returnTracking, move.reversesMoveId, issueQty);
         }
         if (move.reversesMoveId && sameMonthPriorReturnIds.has(move.reversesMoveId)) {
           priorReturnQty = priorReturnQty.minus(issueQty);
@@ -1178,7 +1182,7 @@ function foldMonthFifo(
         cost = cost.plus(extra.cost);
       }
       if (move.reversesMoveId) {
-        undoLinkedReturn(returnTracking, move.reversesMoveId, consumedQty, cost);
+        undoLinkedReturn(returnTracking, move.reversesMoveId, issueQty);
       }
       if (move.reversesMoveId && sameMonthPriorReturnIds.has(move.reversesMoveId)) {
         priorReturnQty = priorReturnQty.minus(consumedQty);
