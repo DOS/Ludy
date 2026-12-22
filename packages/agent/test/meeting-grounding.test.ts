@@ -130,6 +130,9 @@ describe('meeting grounding checks', () => {
     expect(numberWordsGrounded('Cần hai tỷ để mua máy.', 'Cần hai tỉ để mua máy.')).toBe(true);
     expect(numberWordsGrounded('Ngân sách ba mươi tỷ.', 'Ngân sách ba mươi tỉ của năm nay.')).toBe(true);
     expect(numberWordsGrounded('Chi hai tỷ cho thiết bị.', 'Chi hai tỉ vào thiết bị.')).toBe(true);
+    // a digit and "tỉ rưỡi" copied as it stands is still kept (the cited text is read as written as well as with the function-word rule)
+    expect(numberWordsGrounded('Doanh thu 5 tỉ rưỡi.', 'Doanh thu 5 tỉ rưỡi.')).toBe(true);
+    expect(numberWordsGrounded('Doanh thu 2 tỉ rưỡi đồng.', 'Doanh thu 2 tỉ rưỡi đồng.')).toBe(true);
     // other numbers, and "tỉ" in front of a word that starts a ratio compound, are not tied
     expect(numberWordsGrounded('Chi ba tỷ cho thiết bị.', 'Chi hai tỉ cho thiết bị.')).toBe(false);
     expect(numberWordsGrounded('Doanh thu năm tỷ.', 'Thứ năm tỉ giá tăng mạnh.')).toBe(false);
