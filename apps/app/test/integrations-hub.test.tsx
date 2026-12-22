@@ -53,8 +53,6 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     queryClient: state.qc,
     errorMessage: (e: unknown) => String(e),
-    apiErrorFromResponse: async () => new Error('api error'),
-    requestHeaders: () => ({}),
   };
 });
 
@@ -96,11 +94,14 @@ function renderHub(opts: {
     baseCurrency: 'VND',
   });
   qc.setQueryData(['channels', 'list'], [
-    { id: 'ch-1', provider: 'zalo', status: 'active' },
-    { id: 'ch-2', provider: 'facebook', status: 'active' },
+    { id: 'ch-1', provider: 'zalo_oa', status: 'active' },
+    { id: 'ch-2', provider: 'facebook_page', status: 'active' },
   ]);
+  qc.setQueryData(['email', 'webhooks', 'list'], { items: [{ id: 'wh-1', enabled: true }] });
+  qc.setQueryData(['ads', 'accounts'], [{ id: 'ad-1', connectionStatus: 'active' }]);
   qc.setQueryData(['calendar', 'connections'], [{ id: 'cal-1', status: 'active' }]);
   qc.setQueryData(['bankFeeds', 'connections'], [{ id: 'bf-1', status: 'active' }]);
+  qc.setQueryData(['org', 'apiKeys', 'list'], { items: [{ id: 'k-1', revokedAt: null }] });
   qc.setQueryData(['mcp', 'grant', 'list'], []);
   if (opts.externalAgentEnabled) {
     qc.setQueryData(['external-connectors', ORG_ID], {

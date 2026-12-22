@@ -370,11 +370,13 @@ export function SettingsConnectionsPage() {
     <SettingsFrame>
       {({ org, canManage, modules }) => (
         <>
-          {/* Unified Integrations Hub & DOS Claw Connectors bridge (#11756). */}
-          <Card padding="md" className="flex-row flex-wrap items-center justify-between gap-3" data-testid="settings-integrations-hub-card">
-            <div className="min-w-0 flex-1 space-y-1">
+          {/* Unified Integrations Hub (#11756); compact padding keeps Connections under the 1200 px budget and avoids naming Cloud-only connectors in self-host mode. */}
+          <Card padding="sm" className="flex-row flex-wrap items-center justify-between gap-3" data-testid="settings-integrations-hub-card">
+            <div className="min-w-0 flex-1 space-y-0.5">
               <h2 className="text-sm font-semibold text-foreground">{root('integrationsHub.title')}</h2>
-              <p className="text-sm text-subtle-foreground">{root('integrationsHub.settingsCardHint')}</p>
+              <p className="text-sm text-subtle-foreground">
+                {getConfig().externalAgentEnabled ? root('integrationsHub.settingsCardHintCloud') : root('integrationsHub.settingsCardHint')}
+              </p>
             </div>
             <Link
               to="/$slug/settings/integrations"

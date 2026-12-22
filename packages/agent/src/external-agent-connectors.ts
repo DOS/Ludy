@@ -27,8 +27,11 @@ const JWT_CLIENT_ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:j
 const TOKEN_REFRESH_SKEW_MS = 30_000;
 const MAX_TOKEN_TTL_SECONDS = 86_400;
 const MAX_HTTP_ERROR_BODY_BYTES = 65_536;
+const MAX_CONNECTORS_RESPONSE_BYTES = 524_288;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_CONNECTORS_LIST = 200;
+const MAX_CONNECTORS_INPUT_ITEMS = 500;
+const VALID_CONNECTOR_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const P256_CURVES = new Set(['prime256v1', 'secp256r1', 'P-256']);
 const VALID_STATUSES = new Set<string>(EXTERNAL_CONNECTOR_STATUSES);
@@ -159,11 +162,11 @@ function readOptionalString(record: Record<string, unknown>, ...keys: string[]):
 function parseConnectorItem(raw: unknown): ExternalConnectorView | null {
   if (!isRecord(raw)) return null;
   const idRaw = readOptionalString(raw, 'id', 'connector_id', 'connectorId', 'slug');
-  if (!idRaw) return null;
-  const id = stripStealthControls(idRaw).slice(0, 64);
-  if (id === '' || hasAsciiControlChars(id)) return null;
+  if (!idRaw || !VALID_CONNECTOR_ID_RE.test(idRaw)) return null;
+  const id = idRaw;
 
-  const slug = stripStealthControls(readOptionalString(raw, 'slug') ?? id).slice(0, 64);
+  const slugRaw = readOptionalString(raw, 'slug');
+  const slug = slugRaw && VALID_CONNECTOR_ID_RE.test(slugRaw) ? slugRaw : id;
   const name = stripStealthControls(readOptionalString(raw, 'name', 'display_name', 'displayName') ?? slug).slice(0, 120);
   const category = stripStealthControls(readOptionalString(raw, 'category') ?? 'general').slice(0, 64);
   const descriptionRaw = readOptionalString(raw, 'description');
@@ -249,9 +252,15 @@ async function readHttpError(response: Response): Promise<ExternalAgentHttpError
 }
 
 async function readJsonObject(response: Response, label: string): Promise<Record<string, unknown>> {
+  const text = await readBoundedText(response, MAX_CONNECTORS_RESPONSE_BYTES + 1);
+  if (Buffer.byteLength(text, 'utf8') > MAX_CONNECTORS_RESPONSE_BYTES) {
+    throw new ExternalAgentHttpError(502, `${label} response exceeded ${MAX_CONNECTORS_RESPONSE_BYTES} byte limit`, {
+      retryable: false,
+    });
+  }
   let payload: unknown;
   try {
-    payload = await response.json();
+    payload = JSON.parse(text);
   } catch {
     throw new ExternalAgentHttpError(response.status, `${label} returned malformed JSON`, { retryable: false });
   }
@@ -353,6 +362,7 @@ export function createExternalAgentConnectorsHttpClient(
     body?: unknown,
     signal?: AbortSignal,
     allowStatus?: number,
+    allowEmptySuccess = false,
   ): Promise<Record<string, unknown> | null> {
     const token = await getAccessToken(signal);
     const response = await fetchImpl(`${gatewayUrl}${path}`, {
@@ -374,6 +384,10 @@ export function createExternalAgentConnectorsHttpClient(
       if (response.status === 401) cached = null;
       throw await readHttpError(response);
     }
+    if (allowEmptySuccess && (response.status === 204 || response.status === 205)) {
+      await response.body?.cancel().catch(() => undefined);
+      return null;
+    }
     return readJsonObject(response, 'Connectors endpoint');
   }
 
@@ -387,9 +401,10 @@ export function createExternalAgentConnectorsHttpClient(
           ? raw.data
           : [];
       const items: ExternalConnectorView[] = [];
-      for (const entry of listRaw) {
+      const scanLimit = Math.min(listRaw.length, MAX_CONNECTORS_INPUT_ITEMS);
+      for (let i = 0; i < scanLimit; i += 1) {
         if (items.length >= MAX_CONNECTORS_LIST) break;
-        const parsed = parseConnectorItem(entry);
+        const parsed = parseConnectorItem(listRaw[i]);
         if (parsed) items.push(parsed);
       }
       return items;
@@ -420,7 +435,7 @@ export function createExternalAgentConnectorsHttpClient(
     async disconnect(input: DisconnectExternalConnectorInput): Promise<DisconnectExternalConnectorResult> {
       const orgSegment = encodePathSegment(input.orgId, 'orgId');
       const connectorSegment = encodePathSegment(input.connectorId, 'connectorId');
-      await requestJson('DELETE', `/v1/apps/orgs/${orgSegment}/connectors/${connectorSegment}`, undefined, input.signal, 404);
+      await requestJson('DELETE', `/v1/apps/orgs/${orgSegment}/connectors/${connectorSegment}`, undefined, input.signal, 404, true);
       return { connectorId: input.connectorId.trim(), disconnected: true };
     },
 

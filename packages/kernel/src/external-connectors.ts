@@ -34,12 +34,12 @@ export const externalConnectorPreflight = defineQuery({
     requireUser(ctx);
     const row = await ctx.trx
       .selectFrom('ludy_kernel.org_coworker_entitlement')
-      .select(['status', 'external_agent_id'])
+      .select(['status', 'external_agent_id', 'external_grant_id'])
       .where('org_id', '=', ctx.orgId)
       .where('coworker_key', '=', 'gm')
       .executeTakeFirst();
     return {
-      vyActive: row?.status === 'active' && Boolean(row.external_agent_id),
+      vyActive: row?.status === 'active' && Boolean(row.external_agent_id) && Boolean(row.external_grant_id),
       externalAgentId: row?.external_agent_id ?? null,
     };
   },

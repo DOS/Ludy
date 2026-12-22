@@ -31,7 +31,19 @@ import {
 } from '../lib/integrations-hub.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
-const MESSAGING_PROVIDERS = new Set(['zalo', 'messenger', 'telegram', 'whatsapp', 'email', 'line']);
+const MESSAGING_PROVIDERS = new Set(['zalo_oa', 'zalo', 'messenger', 'telegram', 'whatsapp', 'email', 'line', 'tiktok_shop', 'bio_inquiry']);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+function isSafeOAuthRedirectUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.username !== '' || parsed.password !== '') return false;
+    if (parsed.protocol === 'https:') return true;
+    return parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
 
 function isActiveStatus(status: string | null | undefined): boolean {
   return status === 'active' || status === 'connected';
@@ -60,7 +72,7 @@ function ExternalConnectorCard({
     },
     onSuccess: (res) => {
       setActionError(null);
-      if (typeof window !== 'undefined' && res.authorizationUrl) {
+      if (typeof window !== 'undefined' && res.authorizationUrl && isSafeOAuthRedirectUrl(res.authorizationUrl)) {
         window.location.assign(res.authorizationUrl);
       }
     },
@@ -315,7 +327,11 @@ export function SettingsIntegrationsHubPage() {
   });
   const bankFeedsQuery = useQuery({
     ...orpc.bankFeeds.connections.queryOptions(),
-    enabled: Boolean(org.data) && hasFinance,
+    enabled: Boolean(org.data) && hasFinance && canManage,
+  });
+  const orgApiKeysQuery = useQuery({
+    ...orpc.org.apiKeys.list.queryOptions({ input: {} }),
+    enabled: Boolean(org.data) && canManage,
   });
   const einvoiceQuery = useQuery({
     ...orpc.einvoice.connections.list.queryOptions(),
@@ -346,15 +362,16 @@ export function SettingsIntegrationsHubPage() {
       isGlobalPack: globalPack,
       counts: {
         messagingChannels: messagingCount,
-        emailWebhooks: (emailWebhooksQuery.data?.items ?? []).filter((w) => w.status === 'active').length,
+        emailWebhooks: (emailWebhooksQuery.data?.items ?? []).filter((w) => w.enabled).length,
         calendars: (calendarsQuery.data ?? []).filter((c) => isActiveStatus(c.status)).length,
         meetingPlatforms: (meetingPlatformsQuery.data ?? []).filter((m) => isActiveStatus(m.status)).length,
         socialChannels: socialCount,
-        adAccounts: (adsAccountsQuery.data ?? []).filter((a) => isActiveStatus(a.status)).length,
+        adAccounts: (adsAccountsQuery.data ?? []).filter((a) => isActiveStatus(a.connectionStatus)).length,
         marketplaces: (marketplaceQuery.data ?? []).filter((m) => isActiveStatus(m.status)).length,
         bankFeeds: (bankFeedsQuery.data ?? []).filter((b) => isActiveStatus(b.status)).length,
         einvoice: (einvoiceQuery.data ?? []).filter((e) => isActiveStatus(e.status)).length,
         misaAmis: (misaAmisQuery.data ?? []).filter((m) => isActiveStatus(m.status)).length,
+        apiKeys: (orgApiKeysQuery.data?.items ?? []).filter((k) => k.revokedAt === null).length,
         mcpGrants: (mcpGrantsQuery.data ?? []).filter((g) => g.revokedAt === null && new Date(g.expiresAt).getTime() > now).length,
       },
     });
@@ -371,6 +388,7 @@ export function SettingsIntegrationsHubPage() {
     bankFeedsQuery.data,
     einvoiceQuery.data,
     misaAmisQuery.data,
+    orgApiKeysQuery.data,
     mcpGrantsQuery.data,
   ]);
 
@@ -428,15 +446,14 @@ export function SettingsIntegrationsHubPage() {
         </div>
 
         <div
-          role="tablist"
+          role="group"
           aria-label={t('categoryFilterLabel')}
           className="flex flex-wrap gap-2"
           data-testid="integrations-hub-categories"
         >
           <Button
             type="button"
-            role="tab"
-            aria-selected={selectedCategory === 'all'}
+            aria-pressed={selectedCategory === 'all'}
             variant={selectedCategory === 'all' ? 'default' : 'outline'}
             size="sm"
             className="min-h-11"
@@ -451,8 +468,7 @@ export function SettingsIntegrationsHubPage() {
               <Button
                 key={category}
                 type="button"
-                role="tab"
-                aria-selected={selectedCategory === category}
+                aria-pressed={selectedCategory === category}
                 variant={selectedCategory === category ? 'default' : 'outline'}
                 size="sm"
                 className="min-h-11"

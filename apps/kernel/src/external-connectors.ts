@@ -218,16 +218,16 @@ export function mountExternalConnectorRoutes(
       if (!enabled) {
         throw new ExternalAgentNotConfiguredError();
       }
-      await runtime.execute(
-        'kernel.external_connector.disconnect',
-        { connectorId },
-        { actor, orgId },
-      );
       const result = await externalAgentConnectors.disconnect({
         orgId,
         connectorId,
         signal: c.req.raw.signal,
       });
+      await runtime.execute(
+        'kernel.external_connector.disconnect',
+        { connectorId },
+        { actor, orgId },
+      );
       return c.json(result);
     } catch (error) {
       return problem(c, mapConnectorError(error));

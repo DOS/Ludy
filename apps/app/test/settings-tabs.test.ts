@@ -75,7 +75,7 @@ describe('the sidebar menu of Settings (#4499)', () => {
     // ALL_NAV keeps all installed Settings routes discoverable in Ctrl K.
     const paletteFor = (modules: string[]) => installedItems(modules, ALL_NAV).filter((item) => item.to.startsWith('/$slug/settings')).map((item) => item.to.replace('/$slug/', ''));
     // The three merged pages keep their addresses and their names in Ctrl K (they redirect to the page that holds their cards).
-    expect(paletteFor(['kernel'])).toEqual(['settings', 'settings/members', 'settings/apps', 'settings/bookings', 'settings/sales', 'settings/notifications', 'settings/security', 'settings/data']);
+    expect(paletteFor(['kernel'])).toEqual(['settings', 'settings/members', 'settings/apps', 'settings/bookings', 'settings/sales', 'settings/integrations', 'settings/notifications', 'settings/security', 'settings/data']);
     expect(paletteFor(['kernel', 'crm'])).toContain('settings/quotes');
   });
 

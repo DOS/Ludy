@@ -23184,7 +23184,8 @@ export const en = {
   integrationsHub: {
     title: 'Integrations Hub',
     subtitle: 'Discover, connect, and manage all native apps and external connectors for your organization in one place.',
-    settingsCardHint: 'View live status across all native integrations (Zalo, calendars, ads, marketplaces, banks, GitHub, MCP) and DOS Claw Connectors.',
+    settingsCardHint: 'View live status across all native integrations (Zalo, calendars, ads, marketplaces, banks, GitHub, MCP) in one place.',
+    settingsCardHintCloud: 'View live status across all native integrations (Zalo, calendars, ads, marketplaces, banks, GitHub, MCP) and DOS Claw Connectors.',
     openHub: 'Open Integrations Hub',
     backToConnections: 'Back to Connections',
     nativeHeading: 'Native {brand} integrations',

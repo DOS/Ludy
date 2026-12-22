@@ -4,7 +4,8 @@
 // role gating, and standalone self-host fallback (zero external calls when unconfigured).
 import { apiUrl } from './api-base.ts';
 import { accessToken } from './auth.ts';
-import { apiErrorFromResponse, requestHeaders } from './api.ts';
+import { apiErrorFromResponse } from './errors.ts';
+import { requestHeaders } from './org-access.ts';
 
 export const INTEGRATION_CATEGORIES = [
   'communication',

@@ -5,6 +5,11 @@ import {
   NOOP_EXTERNAL_AGENT_CONNECTORS_PORT,
   type ExternalAgentConnectorsPort,
 } from '@ludy/agent';
+import {
+  externalConnectorConnectStart,
+  externalConnectorDisconnect,
+  externalConnectorPreflight,
+} from '@ludy/kernel';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import type { AuthUser } from '../src/auth.ts';
 import type { Config } from '../src/config.ts';
@@ -16,7 +21,14 @@ const USER_ID = '22222222-2222-4222-8222-222222222222';
 const TEST_CONFIG = {
   PUBLIC_URL: 'https://api.example.test',
   APP_URL: 'https://app.example.test',
+  APP_URL_ALIASES: [],
+  CORS_ALLOWED_ORIGINS: [],
 } as unknown as Config;
+
+interface MockRuntime {
+  query: (name: string, input: unknown, opts: unknown) => Promise<unknown>;
+  execute: (name: string, input: unknown, opts: unknown) => Promise<unknown>;
+}
 
 function problem(c: Context, error: unknown): Response {
   if (error instanceof DomainError) {
@@ -27,7 +39,7 @@ function problem(c: Context, error: unknown): Response {
 
 function buildTestApp(opts: {
   user?: Partial<AuthUser>;
-  runtime: Pick<Runtime, 'query' | 'execute'>;
+  runtime: MockRuntime;
   externalAgentConnectors: ExternalAgentConnectorsPort;
 }) {
   const app = new Hono<{ Variables: { user: AuthUser } }>();
@@ -81,6 +93,10 @@ describe('mountExternalConnectorRoutes (#11756)', () => {
   });
 
   it('enforces owner/admin role and tenancy via Runtime before calling the gateway', async () => {
+    expect(externalConnectorPreflight.access).toEqual(['owner', 'admin']);
+    expect(externalConnectorConnectStart.access).toEqual(['owner', 'admin']);
+    expect(externalConnectorDisconnect.access).toEqual(['owner', 'admin']);
+
     const query = vi.fn(async () => {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên mới quản lý được kết nối này');
     });
@@ -92,9 +108,24 @@ describe('mountExternalConnectorRoutes (#11756)', () => {
     };
     const app = buildTestApp({ runtime: { query, execute }, externalAgentConnectors: port });
 
-    const res = await app.request(`https://api.example.test/api/orgs/${ORG_ID}/external-connectors`);
-    expect(res.status).toBe(403);
+    const getRes = await app.request(`https://api.example.test/api/orgs/${ORG_ID}/external-connectors`);
+    expect(getRes.status).toBe(403);
     expect(port.listConnectors).not.toHaveBeenCalled();
+
+    const postRes = await app.request(`https://api.example.test/api/orgs/${ORG_ID}/external-connectors/slack/connect`, {
+      method: 'POST',
+      headers: { origin: 'https://app.example.test', 'content-type': 'application/json' },
+      body: JSON.stringify({ redirectUri: 'https://app.example.test/acme/settings/integrations' }),
+    });
+    expect(postRes.status).toBe(403);
+    expect(port.startConnect).not.toHaveBeenCalled();
+
+    const delRes = await app.request(`https://api.example.test/api/orgs/${ORG_ID}/external-connectors/slack`, {
+      method: 'DELETE',
+      headers: { origin: 'https://app.example.test' },
+    });
+    expect(delRes.status).toBe(403);
+    expect(port.disconnect).not.toHaveBeenCalled();
   });
 
   it('rejects extension tokens and foreign redirectUri origins', async () => {

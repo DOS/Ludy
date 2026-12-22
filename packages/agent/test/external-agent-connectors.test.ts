@@ -71,6 +71,12 @@ describe('createExternalAgentConnectorsHttpClient', () => {
               category: 'communication',
               status: 'unknown-status',
             },
+            {
+              id: 'INVALID UPPERCASE ID',
+              name: 'Should Be Skipped',
+              category: 'general',
+              status: 'connected',
+            },
           ],
         });
       }
@@ -78,6 +84,9 @@ describe('createExternalAgentConnectorsHttpClient', () => {
         return jsonResponse({ authorization_url: 'https://oauth.example.test/authorize?client_id=1', state: 'st-1' });
       }
       if (url === 'https://gateway.example.test/v1/apps/orgs/org-1/connectors/slack' && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url === 'https://gateway.example.test/v1/apps/orgs/org-1/connectors/hubspot' && init?.method === 'DELETE') {
         return new Response(null, { status: 404 });
       }
       return new Response('not found', { status: 404 });
@@ -108,6 +117,9 @@ describe('createExternalAgentConnectorsHttpClient', () => {
 
     const disc = await client.disconnect({ orgId: 'org-1', connectorId: 'slack' });
     expect(disc).toEqual({ connectorId: 'slack', disconnected: true });
+
+    const disc404 = await client.disconnect({ orgId: 'org-1', connectorId: 'hubspot' });
+    expect(disc404).toEqual({ connectorId: 'hubspot', disconnected: true });
 
     // Token was cached across all three calls.
     const tokenCalls = fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/oauth/token'));

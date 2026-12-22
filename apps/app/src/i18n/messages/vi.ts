@@ -23205,7 +23205,8 @@ export const vi = {
   integrationsHub: {
     title: 'Trung tâm tích hợp',
     subtitle: 'Khám phá, kết nối và quản lý toàn bộ ứng dụng tích hợp của tổ chức tại một nơi.',
-    settingsCardHint: 'Xem trạng thái kết nối toàn bộ ứng dụng (Zalo, lịch, quảng cáo, sàn TMĐT, ngân hàng, GitHub, MCP) và DOS Claw Connectors.',
+    settingsCardHint: 'Xem trạng thái kết nối toàn bộ ứng dụng tích hợp (Zalo, lịch, quảng cáo, sàn TMĐT, ngân hàng, GitHub, MCP) tại một nơi.',
+    settingsCardHintCloud: 'Xem trạng thái kết nối toàn bộ ứng dụng (Zalo, lịch, quảng cáo, sàn TMĐT, ngân hàng, GitHub, MCP) và DOS Claw Connectors.',
     openHub: 'Mở trung tâm tích hợp',
     backToConnections: 'Về Kết nối',
     nativeHeading: 'Tích hợp gốc trên {brand}',
