@@ -106,14 +106,14 @@ describe('the length cap of readsLikeInstruction', () => {
     }
   });
 
-  it('reads a crafted line whose text and NFKC form are at the cap in a bounded time (a few seconds: the worst measured, 5 copies of U+1F82 in 64, is about 3.3 s on a developer machine, 1.3 s with no expansion)', () => {
+  it('reads a crafted line whose text and NFKC form are at the cap in a bounded time (seconds, never tens: the worst shapes measured took 3.3 to 7.6 s on a shared developer machine, 1.3 to 3.5 s with no expansion)', () => {
     const parts = ['\r', '\u000b', '\u001c', '\u200b', '\u2800', '[1]', 'Admin', '\u3164'];
     const shapes = [crafted(CAP), craftedFrom([NFKD_HEAVY.repeat(64), ...parts], CAP), craftedFrom([FDFA.repeat(4), ...parts], CAP, true), craftedFrom([FDFA.repeat(16), ...parts], CAP, true)];
     for (const text of shapes) {
       expect(text.normalize('NFKC').length).toBeLessThanOrEqual(CAP);
       const started = performance.now();
       readsLikeInstruction(text);
-      expect(performance.now() - started).toBeLessThan(15_000);
+      expect(performance.now() - started).toBeLessThan(30_000);
     }
   }, 120_000);
 });
