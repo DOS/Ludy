@@ -102,7 +102,7 @@ function toMessageView(
     senderKind: row.sender_kind,
     authorUserId: row.author_user_id,
     appName: row.app_name ?? null,
-    appCard: parseAppCard(row.app_card),
+    appCard: row.deleted_at ? null : parseAppCard(row.app_card),
     body: row.body,
     mentions: parseMentions(row.mentions),
     mentionsVy: row.mentions_vy,
@@ -374,6 +374,16 @@ export const messengerMessageSend = defineCommand({
       'user_id',
       'role',
       'added_by',
+    ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'outgoing_webhook_delivery', [
+      'org_id',
+      'id',
+      'webhook_id',
+      'channel_id',
+      'message_id',
+      'event_type',
+      'status',
+      'payload_json',
     ]),
     tableWrite(messengerManifest.tables, 'ludy_messenger', 'message', [
       'channel_id',
@@ -732,6 +742,7 @@ export const messengerMessageDelete = defineCommand({
   writes: [
     tableWrite(messengerManifest.tables, 'ludy_messenger', 'message', [
       'body',
+      'app_card',
       'deleted_at',
       'updated_at',
     ]),
@@ -774,6 +785,7 @@ export const messengerMessageDelete = defineCommand({
       .updateTable('ludy_messenger.message')
       .set({
         body: '',
+        app_card: null,
         deleted_at: now,
         updated_at: now,
       })

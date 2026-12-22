@@ -8008,8 +8008,6 @@ export interface MessengerMessageTable {
   parent_message_id: string | null;
   sender_kind: Generated<string>;
   author_user_id: string | null;
-  app_name: string | null;
-  app_card: ColumnType<unknown | null, string | null | undefined, string | null>;
   body: string;
   mentions: ColumnType<unknown, string | undefined, string>;
   mentions_vy: Generated<boolean>;
@@ -8022,6 +8020,8 @@ export interface MessengerMessageTable {
   deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  app_name: string | null;
+  app_card: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_messenger.read_cursor */

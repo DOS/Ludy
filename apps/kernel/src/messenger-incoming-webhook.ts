@@ -184,8 +184,11 @@ export async function handleMessengerIncomingWebhook(
   if (!appOn) {
     return { status: 401, body: { code: 'UNAUTHORIZED' } };
   }
-  if (deps.billing && !(await entitledTo(deps.billing, 'messenger', resolved.org_id))) {
-    return { status: 401, body: { code: 'UNAUTHORIZED' } };
+  if (deps.billing) {
+    const entitlements = await deps.billing.entitlements(resolved.org_id);
+    if (!entitledTo(entitlements, 'messenger')) {
+      return { status: 401, body: { code: 'UNAUTHORIZED' } };
+    }
   }
 
   const nowMs = (deps.now ?? Date.now)();
@@ -203,10 +206,15 @@ export async function handleMessengerIncomingWebhook(
   }
 
   const headerKey = request.idempotencyKeyHeader?.trim();
-  const idempotencyKey =
+  const rawIdempotencyKey =
     (headerKey && headerKey.length <= 128 ? headerKey : undefined) ?? payload.idempotencyKey ?? null;
+  // Namespace idempotency key per webhook ID so two integrations in one channel never collide.
+  const idempotencyKey = rawIdempotencyKey ? sha256HexUtf8(`${resolved.id}:${rawIdempotencyKey}`) : null;
   const bodyText = payload.text ?? payload.card?.title ?? resolved.name;
   const cardJson = payload.card ? JSON.stringify(payload.card) : null;
+  if (cardJson !== null && Buffer.byteLength(cardJson, 'utf8') > 16_384) {
+    return { status: 400, body: { code: 'INVALID_PAYLOAD', message: 'App card exceeds maximum size (16 KB)' } };
+  }
 
   const posted = await deps.runtime.orgless(async (trx) => {
     const { rows } = await sql<{ id: string; channel_id: string; deduplicated: boolean }>`

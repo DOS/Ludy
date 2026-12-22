@@ -4,12 +4,11 @@
 // and Outgoing Webhooks (SSRF-safe HTTPS endpoints, HMAC-SHA256 secret reveal/rotation, test ping, deliveries).
 // Works completely with AI off.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import {
-  MESSENGER_OUTGOING_WEBHOOK_EVENT_TYPES,
-  type MessengerChannelView,
-  type MessengerOutgoingWebhookEventType,
+import type {
+  MessengerChannelView,
+  MessengerOutgoingWebhookEventType,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -21,7 +20,13 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { ErrorText } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { serverOrigin } from '../../lib/api-base.ts';
 import { toast } from '../../lib/toast.ts';
+
+const CHANNEL_SCOPED_OUTGOING_EVENTS: readonly MessengerOutgoingWebhookEventType[] = [
+  'message.created',
+  'message.card_posted',
+];
 
 export interface MessengerWebhooksPanelProps {
   open: boolean;
@@ -58,6 +63,14 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
     secret: string;
   } | null>(null);
 
+  // Never keep one-time revealed secrets in component state across dialog close or channel switch.
+  useEffect(() => {
+    if (!open) {
+      setRevealedIncoming(null);
+      setRevealedOutgoing(null);
+    }
+  }, [open, channel.id]);
+
   const incomingQuery = useQuery({
     ...orpc.messenger.incomingWebhookList.queryOptions({ input: { channelId: channel.id } }),
     enabled: open,
@@ -89,7 +102,7 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
   const createIncoming = useMutation(
     orpc.messenger.incomingWebhookCreate.mutationOptions({
       onSuccess: async (res) => {
-        const origin = typeof window !== 'undefined' ? window.location.origin : '';
+        const origin = serverOrigin();
         setRevealedIncoming({
           name: res.webhook.name,
           hookUrl: `${origin}${res.hookPath}`,
@@ -100,6 +113,7 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
         toast(t('incoming.createdToast', { name: res.webhook.name }), 'success');
         await invalidateWebhooks();
       },
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
@@ -114,6 +128,7 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
         toast(t('incoming.rotatedToast', { name: res.webhook.name }), 'success');
         await invalidateWebhooks();
       },
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
@@ -123,6 +138,7 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
         toast(t('incoming.revokedToast', { name: res.name }), 'success');
         await invalidateWebhooks();
       },
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
@@ -132,6 +148,7 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
         toast(t('incoming.testSentToast'), 'success');
         await invalidateWebhooks();
       },
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
@@ -144,6 +161,7 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
         toast(t('outgoing.createdToast', { name: res.webhook.name }), 'success');
         await invalidateWebhooks();
       },
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
@@ -154,6 +172,7 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
         toast(t('outgoing.rotatedToast', { name: res.webhook.name }), 'success');
         await invalidateWebhooks();
       },
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
@@ -163,6 +182,7 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
         toast(t('outgoing.deletedToast'), 'success');
         await invalidateWebhooks();
       },
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
@@ -172,6 +192,7 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
         toast(t('outgoing.pingQueuedToast'), 'success');
         await invalidateWebhooks();
       },
+      onError: (err) => toast(errorMessage(err), 'error'),
     }),
   );
 
@@ -426,7 +447,7 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
               <fieldset className="space-y-1.5">
                 <legend className="text-xs font-medium text-muted-foreground">{t('outgoing.eventsLabel')}</legend>
                 <div className="flex flex-wrap gap-3">
-                  {MESSENGER_OUTGOING_WEBHOOK_EVENT_TYPES.map((ev) => (
+                  {CHANNEL_SCOPED_OUTGOING_EVENTS.map((ev) => (
                     <label key={ev} className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs md:min-h-7">
                       <Checkbox
                         checked={outgoingEvents.includes(ev)}

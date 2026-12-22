@@ -130,6 +130,7 @@ export function MessengerPage() {
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [startDmOpen, setStartDmOpen] = useState(false);
   const [webhooksOpen, setWebhooksOpen] = useState(false);
+  const [composerPrefill, setComposerPrefill] = useState<{ text: string; seq: number } | null>(null);
   const [taskDialogMessage, setTaskDialogMessage] = useState<MessengerMessageView | null>(null);
   const [saveNoteState, setSaveNoteState] = useState<{ open: boolean; rootMessageId?: string | undefined }>({
     open: false,
@@ -752,14 +753,8 @@ export function MessengerPage() {
                             }
                             onAppCardReplyPrompt={(promptText) => {
                               if (!activeChannel || !canSend) return;
-                              void sendMessage.mutateAsync({
-                                channelId: activeChannel.id,
-                                body: promptText,
-                                clientIdempotencyKey:
-                                  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-                                    ? crypto.randomUUID()
-                                    : `card-${Date.now()}`,
-                              });
+                              // Prefill composer so the member explicitly reviews and sends untrusted card prompt text.
+                              setComposerPrefill((prev) => ({ text: promptText, seq: (prev?.seq ?? 0) + 1 }));
                             }}
                           />
                         ))}
@@ -778,6 +773,7 @@ export function MessengerPage() {
                 aiStatus={aiAvailability.status}
                 disabled={!canSend}
                 sending={sendMessage.isPending}
+                prefillDraft={composerPrefill}
                 onSend={(body) =>
                   sendMessage.mutateAsync({
                     channelId: activeChannel.id,

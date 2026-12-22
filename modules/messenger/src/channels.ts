@@ -296,6 +296,16 @@ export const messengerChannelCreate = defineCommand({
       'role',
       'added_by',
     ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'outgoing_webhook_delivery', [
+      'org_id',
+      'id',
+      'webhook_id',
+      'channel_id',
+      'message_id',
+      'event_type',
+      'status',
+      'payload_json',
+    ]),
   ],
   handler: async (ctx, input): Promise<MessengerChannelView> => {
     if (ctx.actor.type !== 'user') {
@@ -546,6 +556,16 @@ export const messengerDmOpen = defineCommand({
       'role',
       'added_by',
     ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'outgoing_webhook_delivery', [
+      'org_id',
+      'id',
+      'webhook_id',
+      'channel_id',
+      'message_id',
+      'event_type',
+      'status',
+      'payload_json',
+    ]),
   ],
   handler: async (ctx, input): Promise<MessengerChannelView> => {
     if (ctx.actor.type !== 'user') {
@@ -699,6 +719,16 @@ export const messengerMemberAdd = defineCommand({
       'user_id',
       'role',
       'added_by',
+    ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'outgoing_webhook_delivery', [
+      'org_id',
+      'id',
+      'webhook_id',
+      'channel_id',
+      'message_id',
+      'event_type',
+      'status',
+      'payload_json',
     ]),
   ],
   handler: async (ctx, input): Promise<MessengerChannelMemberView> => {

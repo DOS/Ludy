@@ -88,28 +88,33 @@ export const zMessengerAppCardAction = z
   });
 export type MessengerAppCardAction = z.infer<typeof zMessengerAppCardAction>;
 
-export const zMessengerAppCard = z.strictObject({
-  title: zSafeText(160),
-  subtitle: zSafeText(240).optional(),
-  status: zMessengerAppCardStatus.default('info'),
-  statusLabel: zSafeText(40).optional(),
-  fields: z.array(zMessengerAppCardField).max(10).default([]),
-  actions: z.array(zMessengerAppCardAction).max(4).default([]),
-  footer: zSafeText(160).optional(),
-});
+export const zMessengerAppCard = z
+  .strictObject({
+    title: zSafeText(160),
+    subtitle: zSafeText(240).optional(),
+    status: zMessengerAppCardStatus.default('info'),
+    statusLabel: zSafeText(40).optional(),
+    fields: z.array(zMessengerAppCardField).max(10).default([]),
+    actions: z.array(zMessengerAppCardAction).max(4).default([]),
+    footer: zSafeText(160).optional(),
+  })
+  .refine((card) => new TextEncoder().encode(JSON.stringify(card)).byteLength <= 15_000, {
+    message: 'App card serialized payload exceeds maximum size',
+  });
 export type MessengerAppCard = z.infer<typeof zMessengerAppCard>;
 
 /**
- * Formats an App Card into a plain-text summary for Vy (gm) channel context (never raw HTML or URLs).
+ * Formats an App Card into a single-line plain-text summary for Vy (gm) channel context (never raw HTML, newlines, or URLs).
  */
 export function summarizeAppCardForVy(appName: string | null, card: MessengerAppCard): string {
+  const flat = (value: string) => sanitizeAppCardText(value).replace(/\s+/g, ' ').trim();
   const parts: string[] = [];
-  const prefix = appName ? `[App: ${sanitizeAppCardText(appName)}]` : '[App Card]';
-  const statusTag = card.statusLabel ? `(${card.statusLabel})` : `(${card.status})`;
-  parts.push(`${prefix} ${card.title} ${statusTag}`);
-  if (card.subtitle) parts.push(card.subtitle);
+  const prefix = appName ? `[App: ${flat(appName)}]` : '[App Card]';
+  const statusTag = card.statusLabel ? `(${flat(card.statusLabel)})` : `(${card.status})`;
+  parts.push(`${prefix} ${flat(card.title)} ${statusTag}`);
+  if (card.subtitle) parts.push(flat(card.subtitle));
   for (const field of card.fields.slice(0, 6)) {
-    parts.push(`${field.label}: ${field.value}`);
+    parts.push(`${flat(field.label)}: ${flat(field.value)}`);
   }
   return parts.join(' | ').slice(0, 800);
 }

@@ -2,7 +2,7 @@
 // Message composer with @Vy inline mention trigger for Ludy Messenger (#9639, Refs #9274).
 // Strictly enforces DESIGN.md 1.1: Vy is the ONLY conversational AI in Messenger.
 // Wired to real org permissions (useOrgPermissions) and AI budget meter (useAiAvailability).
-import { useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -25,6 +25,7 @@ export interface MessengerComposerProps {
   disabled?: boolean;
   sending?: boolean;
   onSend: (body: string) => void | Promise<unknown>;
+  prefillDraft?: { text: string; seq: number } | null;
   testIdPrefix?: string;
 }
 
@@ -39,11 +40,18 @@ export function MessengerComposer({
   disabled = false,
   sending = false,
   onSend,
+  prefillDraft = null,
   testIdPrefix = 'messenger-composer',
 }: MessengerComposerProps) {
   const t = useTranslations('messenger.composer');
   const [draft, setDraft] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!prefillDraft) return;
+    setDraft(prefillDraft.text);
+    textareaRef.current?.focus();
+  }, [prefillDraft]);
 
   const vyStatus = resolveMessengerVyStatus({ canUseVy, permissionsLoaded, aiStatus });
   const vyEnabled = vyStatus === 'ready';

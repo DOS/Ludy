@@ -332,6 +332,16 @@ const incomingWebhookTest = defineCommand({
       'message_count',
       'updated_at',
     ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'outgoing_webhook_delivery', [
+      'org_id',
+      'id',
+      'webhook_id',
+      'channel_id',
+      'message_id',
+      'event_type',
+      'status',
+      'payload_json',
+    ]),
   ],
   handler: async (ctx, input): Promise<{ message: MessengerMessageView }> => {
     assertWebhookAdminUser(ctx, 'test an incoming webhook');

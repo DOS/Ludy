@@ -131,19 +131,31 @@ export async function dispatchMessengerVyMention(
 
   let cardContextLines: string[] = [];
   try {
-    const recent = await opts.runtime.query<MessengerMessageListResult>(
-      'messenger.message.list',
-      {
-        channelId: opts.channelId,
-        ...(opts.parentMessageId ? { parentMessageId: opts.parentMessageId } : {}),
-        limit: 10,
-      },
-      { actor: opts.actor, orgId: opts.orgId },
-    );
-    cardContextLines = recent.items
-      .filter((m) => m.senderKind === 'app' && m.appCard !== null && m.deletedAt === null)
+    const [recent, parentMsg] = await Promise.all([
+      opts.runtime.query<MessengerMessageListResult>(
+        'messenger.message.list',
+        {
+          channelId: opts.channelId,
+          ...(opts.parentMessageId ? { parentMessageId: opts.parentMessageId } : {}),
+          limit: 10,
+        },
+        { actor: opts.actor, orgId: opts.orgId },
+      ),
+      opts.parentMessageId
+        ? opts.runtime
+            .query<MessengerMessageView>(
+              'messenger.message.get',
+              { channelId: opts.channelId, messageId: opts.parentMessageId },
+              { actor: opts.actor, orgId: opts.orgId },
+            )
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const candidates = parentMsg ? [parentMsg, ...recent.items] : recent.items;
+    cardContextLines = candidates
+      .filter((m) => m.senderKind === 'app' && m.appCard != null && m.deletedAt === null)
       .slice(0, 5)
-      .map((m) => summarizeAppCardForVy(m.appName, m.appCard!));
+      .map((m) => summarizeAppCardForVy(m.appName ?? null, m.appCard!));
   } catch {
     // Non-fatal: continue with direct user prompt if recent card context cannot be fetched.
   }

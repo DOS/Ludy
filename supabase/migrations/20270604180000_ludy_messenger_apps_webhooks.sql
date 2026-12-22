@@ -47,7 +47,7 @@ BEGIN
      OR NEW.parent_message_id IS DISTINCT FROM OLD.parent_message_id
      OR NEW.sender_kind IS DISTINCT FROM OLD.sender_kind
      OR NEW.app_name IS DISTINCT FROM OLD.app_name
-     OR NEW.app_card IS DISTINCT FROM OLD.app_card
+     OR (NEW.app_card IS DISTINCT FROM OLD.app_card AND NOT (NEW.deleted_at IS NOT NULL AND NEW.app_card IS NULL))
      OR NEW.created_at IS DISTINCT FROM OLD.created_at
      OR (NEW.author_user_id IS DISTINCT FROM OLD.author_user_id AND NEW.author_user_id IS NOT NULL)
      OR (NEW.approval_id IS DISTINCT FROM OLD.approval_id AND NEW.approval_id IS NOT NULL) THEN
@@ -245,6 +245,8 @@ CREATE INDEX IF NOT EXISTS outgoing_webhook_delivery_open_idx
   WHERE status = 'queued';
 CREATE INDEX IF NOT EXISTS outgoing_webhook_delivery_webhook_idx
   ON ludy_messenger.outgoing_webhook_delivery (org_id, webhook_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS outgoing_webhook_delivery_org_created_idx
+  ON ludy_messenger.outgoing_webhook_delivery (org_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS outgoing_webhook_delivery_channel_idx
   ON ludy_messenger.outgoing_webhook_delivery (org_id, channel_id)
   WHERE channel_id IS NOT NULL;
@@ -515,28 +517,30 @@ BEGIN
   RETURNING ludy_messenger.message.id, ludy_messenger.message.channel_id, ludy_messenger.message.created_at, ludy_messenger.message.updated_at
   INTO v_inserted;
 
-  IF NOT FOUND AND p_idempotency_key IS NOT NULL THEN
-    SELECT m.id, m.channel_id, m.created_at, m.updated_at
-    INTO v_existing
-    FROM ludy_messenger.message m
-    WHERE m.org_id = p_org_id
-      AND m.channel_id = p_channel_id
-      AND m.sender_kind = 'app'
-      AND m.client_idempotency_key = p_idempotency_key
-    LIMIT 1;
-    IF FOUND THEN
-      RETURN QUERY SELECT v_existing.id, v_existing.channel_id, true, v_existing.created_at, v_existing.updated_at;
-      RETURN;
+  IF NOT FOUND THEN
+    IF p_idempotency_key IS NOT NULL THEN
+      SELECT m.id, m.channel_id, m.created_at, m.updated_at
+      INTO v_existing
+      FROM ludy_messenger.message m
+      WHERE m.org_id = p_org_id
+        AND m.channel_id = p_channel_id
+        AND m.sender_kind = 'app'
+        AND m.client_idempotency_key = p_idempotency_key
+      LIMIT 1;
+      IF FOUND THEN
+        RETURN QUERY SELECT v_existing.id, v_existing.channel_id, true, v_existing.created_at, v_existing.updated_at;
+        RETURN;
+      END IF;
     END IF;
     RETURN;
   END IF;
 
-  UPDATE ludy_messenger.incoming_webhook
+  UPDATE ludy_messenger.incoming_webhook w
      SET last_used_at = v_now,
-         message_count = message_count + 1,
+         message_count = w.message_count + 1,
          updated_at = v_now
-   WHERE org_id = p_org_id
-     AND id = p_webhook_id;
+   WHERE w.org_id = p_org_id
+     AND w.id = p_webhook_id;
 
   -- Enqueue matching outgoing webhook deliveries for message.card_posted / message.created (non-DM only).
   v_event_type := CASE WHEN p_app_card IS NOT NULL THEN 'message.card_posted' ELSE 'message.created' END;
@@ -612,6 +616,7 @@ BEGIN
       FROM ludy_messenger.incoming_webhook w
       WHERE w.org_id = v_org
         AND (p_channel_id IS NULL OR w.channel_id = p_channel_id)
+        AND ludy_messenger.can_access_channel(v_org, w.channel_id)
     ),
     '[]'::jsonb
   );
@@ -646,7 +651,8 @@ BEGIN
   FROM ludy_messenger.channel c
   WHERE c.org_id = v_org
     AND c.id = p_channel_id
-    AND c.archived_at IS NULL;
+    AND c.archived_at IS NULL
+    AND ludy_messenger.can_access_channel(v_org, c.id);
   IF v_kind IS NULL THEN
     RAISE EXCEPTION 'MESSENGER_CHANNEL_NOT_FOUND' USING ERRCODE = 'P0002';
   END IF;
@@ -708,7 +714,9 @@ BEGIN
 
   SELECT * INTO v_row
   FROM ludy_messenger.incoming_webhook w
-  WHERE w.org_id = v_org AND w.id = p_id
+  WHERE w.org_id = v_org
+    AND w.id = p_id
+    AND ludy_messenger.can_access_channel(v_org, w.channel_id)
   FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'MESSENGER_INCOMING_WEBHOOK_NOT_FOUND' USING ERRCODE = 'P0002';
@@ -744,13 +752,15 @@ DECLARE
 BEGIN
   PERFORM ludy_messenger.webhook_admin_caller();
 
-  UPDATE ludy_messenger.incoming_webhook
+  UPDATE ludy_messenger.incoming_webhook w
      SET enabled = false,
-         revoked_at = COALESCE(revoked_at, v_now),
+         revoked_at = COALESCE(w.revoked_at, v_now),
          previous_token_sha256 = NULL,
          previous_expires_at = NULL,
          updated_at = v_now
-   WHERE org_id = v_org AND id = p_id
+   WHERE w.org_id = v_org
+     AND w.id = p_id
+     AND ludy_messenger.can_access_channel(v_org, w.channel_id)
   RETURNING * INTO v_row;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'MESSENGER_INCOMING_WEBHOOK_NOT_FOUND' USING ERRCODE = 'P0002';
@@ -781,6 +791,7 @@ BEGIN
       FROM ludy_messenger.outgoing_webhook w
       WHERE w.org_id = v_org
         AND (p_channel_id IS NULL OR w.channel_id = p_channel_id OR w.channel_id IS NULL)
+        AND (w.channel_id IS NULL OR ludy_messenger.can_access_channel(v_org, w.channel_id))
     ),
     '[]'::jsonb
   );
@@ -816,7 +827,10 @@ BEGIN
   IF p_channel_id IS NOT NULL THEN
     SELECT c.kind INTO v_kind
     FROM ludy_messenger.channel c
-    WHERE c.org_id = v_org AND c.id = p_channel_id AND c.archived_at IS NULL;
+    WHERE c.org_id = v_org
+      AND c.id = p_channel_id
+      AND c.archived_at IS NULL
+      AND ludy_messenger.can_access_channel(v_org, c.id);
     IF v_kind IS NULL THEN
       RAISE EXCEPTION 'MESSENGER_CHANNEL_NOT_FOUND' USING ERRCODE = 'P0002';
     END IF;
@@ -888,16 +902,18 @@ BEGIN
   PERFORM ludy_messenger.webhook_admin_caller();
 
   BEGIN
-    UPDATE ludy_messenger.outgoing_webhook
+    UPDATE ludy_messenger.outgoing_webhook w
        SET name = p_name,
            url = p_url,
            events = p_events,
            enabled = p_enabled,
-           paused_reason = CASE WHEN p_enabled THEN NULL ELSE paused_reason END,
-           failing_since = CASE WHEN p_enabled THEN NULL ELSE failing_since END,
-           consecutive_failures = CASE WHEN p_enabled THEN 0 ELSE consecutive_failures END,
+           paused_reason = CASE WHEN p_enabled THEN NULL ELSE w.paused_reason END,
+           failing_since = CASE WHEN p_enabled THEN NULL ELSE w.failing_since END,
+           consecutive_failures = CASE WHEN p_enabled THEN 0 ELSE w.consecutive_failures END,
            updated_at = v_now
-     WHERE org_id = v_org AND id = p_id
+     WHERE w.org_id = v_org
+       AND w.id = p_id
+       AND (w.channel_id IS NULL OR ludy_messenger.can_access_channel(v_org, w.channel_id))
     RETURNING * INTO v_row;
   EXCEPTION WHEN check_violation THEN
     RAISE EXCEPTION 'MESSENGER_OUTGOING_WEBHOOK_INVALID' USING ERRCODE = '22023';
@@ -907,6 +923,7 @@ BEGIN
     RAISE EXCEPTION 'MESSENGER_OUTGOING_WEBHOOK_NOT_FOUND' USING ERRCODE = 'P0002';
   END IF;
 
+  -- Drop stale queued deliveries if disabled, or for events no longer subscribed.
   IF NOT p_enabled THEN
     UPDATE ludy_messenger.outgoing_webhook_delivery
        SET status = 'dropped',
@@ -914,6 +931,15 @@ BEGIN
      WHERE org_id = v_org
        AND webhook_id = p_id
        AND status = 'queued';
+  ELSE
+    UPDATE ludy_messenger.outgoing_webhook_delivery
+       SET status = 'dropped',
+           payload_json = NULL
+     WHERE org_id = v_org
+       AND webhook_id = p_id
+       AND status = 'queued'
+       AND event_type <> 'ping'
+       AND NOT (event_type = ANY(p_events));
   END IF;
 
   RETURN ludy_messenger.outgoing_webhook_json(v_row);
@@ -939,15 +965,17 @@ DECLARE
 BEGIN
   PERFORM ludy_messenger.webhook_admin_caller();
 
-  UPDATE ludy_messenger.outgoing_webhook
-     SET previous_key_id = key_id,
-         previous_secret_envelope = secret_envelope,
+  UPDATE ludy_messenger.outgoing_webhook w
+     SET previous_key_id = w.key_id,
+         previous_secret_envelope = w.secret_envelope,
          previous_expires_at = v_now + interval '24 hours',
          key_id = p_key_id,
          secret_envelope = p_secret_envelope,
          secret_hint = p_secret_hint,
          updated_at = v_now
-   WHERE org_id = v_org AND id = p_id
+   WHERE w.org_id = v_org
+     AND w.id = p_id
+     AND (w.channel_id IS NULL OR ludy_messenger.can_access_channel(v_org, w.channel_id))
   RETURNING * INTO v_row;
 
   IF NOT FOUND THEN
@@ -971,8 +999,10 @@ DECLARE
 BEGIN
   PERFORM ludy_messenger.webhook_admin_caller();
 
-  DELETE FROM ludy_messenger.outgoing_webhook
-   WHERE org_id = v_org AND id = p_id;
+  DELETE FROM ludy_messenger.outgoing_webhook w
+   WHERE w.org_id = v_org
+     AND w.id = p_id
+     AND (w.channel_id IS NULL OR ludy_messenger.can_access_channel(v_org, w.channel_id));
   GET DIAGNOSTICS v_deleted = ROW_COUNT;
 
   IF v_deleted = 0 THEN
@@ -1003,7 +1033,9 @@ BEGIN
 
   SELECT w.enabled INTO v_enabled
   FROM ludy_messenger.outgoing_webhook w
-  WHERE w.org_id = v_org AND w.id = p_id
+  WHERE w.org_id = v_org
+    AND w.id = p_id
+    AND (w.channel_id IS NULL OR ludy_messenger.can_access_channel(v_org, w.channel_id))
   FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'MESSENGER_OUTGOING_WEBHOOK_NOT_FOUND' USING ERRCODE = 'P0002';
@@ -1236,8 +1268,10 @@ AS $$
   WHERE d.status = 'queued'
     AND (
       d.created_at < pg_catalog.now() - interval '8 hours'
-      OR d.handed_at IS NULL
-      OR d.handed_at < pg_catalog.now() - interval '10 minutes'
+      OR (
+        ludy_kernel.org_app_on(d.org_id, 'messenger')
+        AND (d.handed_at IS NULL OR d.handed_at < pg_catalog.now() - interval '10 minutes')
+      )
     )
   ORDER BY d.created_at ASC, d.id ASC
   LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 200), 500));
@@ -2024,6 +2058,7 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
+    -- migration-lint: cross-module #11757 restated org_purge EXECUTE matrix: revoke from non-owner roles
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;
