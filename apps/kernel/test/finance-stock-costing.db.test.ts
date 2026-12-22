@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { StockCostingView, StockPeriod, StockReportRow } from '@ludy/kernel-contract';
+import type { StockCard, StockCostingView, StockPeriod, StockReportRow } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { buildStockWorkbook, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -259,6 +259,99 @@ suite('stock costing methods (#7039)', () => {
     expect(bytes.byteLength).toBeGreaterThan(100);
     expect(bytes[0]).toBe(0x50);
     expect(bytes[1]).toBe(0x4b);
+  });
+
+  it('returns exact per-move FIFO unitCost on open/closed stock cards and closes cross-period returns after an exhausted closed month (#11700)', async () => {
+    const o = await org();
+    await execute<StockCostingView>(o, 'finance.stock_costing.set', { fiscalYear: 2026, method: 'fifo' });
+    const item = await makeItem(o, 'FIFO-M11700');
+
+    // Month 1 (2026-01): buy 10 @ 100,000 (1,000,000) and buy 10 @ 150,000 (1,500,000).
+    // Two distinct outbound moves exhaust stock: moveA draws 10 @ 100,000; moveB draws 10 @ 150,000.
+    await valuedMove(o, item, '2026-01-02', '10', '1000000');
+    await valuedMove(o, item, '2026-01-04', '10', '1500000');
+    const moveA = await outMove(o, item, '2026-01-10', '10');
+    const moveB = await outMove(o, item, '2026-01-12', '10');
+
+    // Open-month stock card carries monthly average 125,000 AND exact per-move FIFO unit costs 100,000 / 150,000.
+    const openCard = await query<StockCard>(o, 'finance.stock.card', { itemId: item, month: '2026-01' });
+    expect(openCard.provisional).toBe(true);
+    expect(openCard.unitCost).toBe('125000');
+    expect(openCard.moves.find((m) => m.id === moveA)?.unitCost).toBe('100000');
+    expect(openCard.moves.find((m) => m.id === moveB)?.unitCost).toBe('150000');
+
+    // Close Month 1 (closing_quantity = 0, exhausted stock).
+    const { proposalId: prop1 } = await askClose(o, '2026-01');
+    await approveClose(o, prop1);
+
+    // Closed-month stock card STILL exposes exact per-move FIFO unit costs (100,000 / 150,000), not blended 125,000.
+    const closedCard = await query<StockCard>(o, 'finance.stock.card', { itemId: item, month: '2026-01' });
+    expect(closedCard.provisional).toBe(false);
+    expect(closedCard.unitCost).toBe('125000');
+    expect(closedCard.closingQuantity).toBe('0');
+    expect(closedCard.moves.find((m) => m.id === moveA)?.unitCost).toBe('100000');
+    expect(closedCard.moves.find((m) => m.id === moveB)?.unitCost).toBe('150000');
+
+    // Month 2 (2026-02): prior month exhausted stock and closed with 0 on hand.
+    // Reversing moveA in Month 2 returns 10 units priced at moveA's exact 100,000 FIFO cost (not 125,000 and no STOCK_CLOSE_UNPRICED).
+    const [revA] = await rows<{ id: string }>(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-02-05', '10', 'reversal', $3) RETURNING id::text AS id",
+      [o.orgId, item, moveA],
+    );
+    const report2 = await query<StockReportRow[]>(o, 'finance.stock.report', { month: '2026-02', legalEntityId: o.entityId });
+    expect(report2.find((r) => r.itemId === item)).toMatchObject({
+      openingQuantity: '0',
+      openingValue: '0',
+      outQuantity: '-10',
+      outValue: '-1000000',
+      closingQuantity: '10',
+      closingValue: '1000000',
+      unitCost: '100000',
+    });
+
+    const { proposalId: prop2 } = await askClose(o, '2026-02');
+    const closed2 = await approveClose(o, prop2);
+    const gl2 = await rows<{ account_code: string; debit: string; credit: string }>(
+      'SELECT account_code, debit::bigint::text AS debit, credit::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY account_code',
+      [o.orgId, closed2.journalEntryId],
+    );
+    expect(gl2).toEqual([
+      { account_code: '156', debit: '1000000', credit: '0' },
+      { account_code: '632', debit: '0', credit: '1000000' },
+    ]);
+    const layers2 = await rows<{ source_move_id: string | null; remaining_quantity: string; remaining_value: string }>(
+      'SELECT source_move_id::text AS source_move_id, remaining_quantity::text AS remaining_quantity, remaining_value::text AS remaining_value FROM ludy_finance.stock_period_layer WHERE org_id = $1 AND period_id = $2',
+      [o.orgId, closed2.periodId],
+    );
+    expect(layers2).toHaveLength(1);
+    expect(layers2[0]?.source_move_id).toBe(revA?.id);
+    expect(Number(layers2[0]?.remaining_quantity)).toBe(10);
+    expect(Number(layers2[0]?.remaining_value)).toBe(1000000);
+
+    // Same cross-period return after exhausted closed month under monthly_weighted_average (sale_return).
+    const oWavg = await org();
+    const wItem = await makeItem(oWavg, 'WAVG-M11700');
+    await valuedMove(oWavg, wItem, '2026-01-02', '10', '1000000');
+    const [saleMove] = await rows<{ id: string }>(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, crm_order_id, crm_order_line_no) VALUES ($1, $2, '2026-01-10', '-10', 'crm_order_line', $3, 1) RETURNING id::text AS id",
+      [oWavg.orgId, wItem, randomUUID()],
+    );
+    const { proposalId: wProp1 } = await askClose(oWavg, '2026-01');
+    await approveClose(oWavg, wProp1);
+    await rows(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, return_of_move_id) VALUES ($1, $2, '2026-02-05', '4', 'sale_return', $3)",
+      [oWavg.orgId, wItem, saleMove?.id],
+    );
+    const { proposalId: wProp2 } = await askClose(oWavg, '2026-02');
+    const wClosed2 = await approveClose(oWavg, wProp2);
+    const wGl2 = await rows<{ account_code: string; debit: string; credit: string }>(
+      'SELECT account_code, debit::bigint::text AS debit, credit::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY account_code',
+      [oWavg.orgId, wClosed2.journalEntryId],
+    );
+    expect(wGl2).toEqual([
+      { account_code: '156', debit: '400000', credit: '0' },
+      { account_code: '632', debit: '0', credit: '400000' },
+    ]);
   });
 
   it('enforces cross-org tenant isolation on legalEntityId', async () => {

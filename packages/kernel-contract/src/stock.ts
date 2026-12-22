@@ -317,6 +317,8 @@ export const zStockCard = z.object({
       quantity: z.string(),
       // What came in with it (a purchase line's amount), when it brought value.
       value: z.string().nullable(),
+      // Computed per-move unit cost (to 6 decimals) for unvalued moves priced by the entity's costing method (e.g. exact FIFO layer cost per issue).
+      unitCost: z.string().nullable().optional(),
       balance: z.string(),
       documentId: zId.nullable(),
       lineNo: z.number().int().nullable(),

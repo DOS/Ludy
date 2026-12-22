@@ -28,6 +28,8 @@ export interface CloseItem {
   opening?: OpeningBalance | undefined;
   // Remaining FIFO layers from the last closed month, when closing under 'fifo'.
   openingLayers?: readonly FifoLayer[] | undefined;
+  // Closed-period unit costs of earlier moves referenced by returns/reversals in `moves`.
+  priorMoveUnitCosts?: ReadonlyMap<string, string> | undefined;
 }
 
 export interface CloseItemFigures extends MonthFigures {
@@ -82,6 +84,9 @@ export function closeMonth(
       method,
       ...(item.opening ? { opening: item.opening } : {}),
       ...(item.openingLayers ? { openingLayers: item.openingLayers } : {}),
+      ...(item.priorMoveUnitCosts && item.priorMoveUnitCosts.size > 0
+        ? { priorMoveUnitCosts: item.priorMoveUnitCosts }
+        : {}),
     });
     if (res === null) continue;
     if (res.unpricedMove) unpricedIds.add(item.itemId);

@@ -139,4 +139,60 @@ describe('the cost of a closed month', () => {
       { account: '632', debit: '1000000', credit: '0' },
     ]);
   });
+
+  it('closes month 2 cleanly after an exhausted closed month 1 when returning against a prior move (#11700)', () => {
+    const priorMoveUnitCosts = new Map<string, string>([['m1-out-a', '100000']]);
+    const retMove = {
+      id: 'm2-ret-a',
+      date: '2026-11-05',
+      quantity: '4',
+      value: null,
+      sourceType: 'manual_return',
+      returnOfMoveId: 'm1-out-a',
+    };
+
+    for (const method of ['monthly_weighted_average', 'moving_average', 'fifo'] as const) {
+      const closed = closeMonth(
+        [item('A', [retMove], { opening: { quantity: '0', value: '0' }, priorMoveUnitCosts })],
+        '2026-11',
+        method,
+      );
+      expect(closed.unpriced).toEqual([]);
+      expect(closed.negative).toEqual([]);
+      expect(closed.lines).toEqual([
+        { account: '156', debit: '400000', credit: '0' },
+        { account: '632', debit: '0', credit: '400000' },
+      ]);
+      expect(closed.items[0]).toMatchObject({
+        outQuantity: '-4',
+        outValue: '-400000',
+        closingQuantity: '4',
+        closingValue: '400000',
+        unitCost: '100000',
+      });
+
+      // Returning 4 and re-issuing all 4 in the same month closes empty with zero unpriced items.
+      const netZero = closeMonth(
+        [
+          item(
+            'A',
+            [retMove, { id: 'm2-out-b', date: '2026-11-10', quantity: '-4', value: null }],
+            { opening: { quantity: '0', value: '0' }, priorMoveUnitCosts },
+          ),
+        ],
+        '2026-11',
+        method,
+      );
+      expect(netZero.unpriced).toEqual([]);
+      expect(netZero.lines).toEqual([]);
+
+      // Unlinked manual positive move with zero opening still triggers unpriced.
+      const unlinked = closeMonth(
+        [item('A', [{ id: 'm2-loose', date: '2026-11-05', quantity: '4', value: null }], { opening: { quantity: '0', value: '0' } })],
+        '2026-11',
+        method,
+      );
+      expect(unlinked.unpriced).toHaveLength(1);
+    }
+  });
 });
