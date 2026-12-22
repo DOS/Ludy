@@ -396,6 +396,13 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     expect(contractStatusHolds('Bơ lạt đã ký xong.', [{ text: `eSign contract: Cung cấp bơ lạt (${ONE})`, title: 'Cung cấp bơ lạt', typed: ['Cung cấp bơ lạt'] }])).toBe(false);
   });
 
+  it('reads a deadline after the contract as the object', () => {
+    const decision: Fact = { kind: 'decision', text: 'Decision of the last meeting: Hoàn tất hợp đồng bơ trước 2026-12-05.' };
+    all(['Hoàn tất hợp đồng bơ trước 2026-12-05.', 'Lần trước thống nhất hoàn tất hợp đồng bơ trước 2026-12-05.'], [contract('Bơ', NOBODY), decision], true);
+    all(['Đã hoàn tất hợp đồng bơ trước 2026-12-05.'], [contract('Bơ', NOBODY)], false);
+    expect(contractStatusHolds('Hợp đồng bơ đã ký được 1 trên 2 chữ ký.', [contract('Bơ', ONE)])).toBe(true);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();

@@ -85,13 +85,13 @@ const CONDITION = /(?<!\p{L})(?:nếu|(?<!trong )khi(?! (?:đó|ấy|này)(?!\p{
 const AFTER_EVENT = /(?<!\p{L})sau khi (?:(?!(?:cả|hai|các|mọi|toàn|tất|nào|những|hợp)(?!\p{L}))[^\s\ue000-\uefff]+ ){1,3}(?:hợp đồng|[\ue000-\uefff])/u;
 const CONDITION_AFTER = /^(?: \S+){0,3} (?:nếu|khi|if|when|once)(?!\p{L})/u;
 // "hoàn tất trước ngày ...": a deadline; "hoàn tất 1 trên 2 chữ ký": a count, which the count labels check.
-const DEADLINE = /^ (?!trước (?:thời )?hạn)(?:\S+ ){0,2}trước(?!\p{L})/u;
+const DEADLINE = /^ (?!trước (?:thời )?hạn)(?:(?:\S+ ){0,2}|(?:(?:việc )?ký (?:kết )?)?(?:hợp đồng |[\ue000-\uefff] )(?:\S+ ){0,4})trước(?!\p{L})/u;
 const PAST_BEFORE = /(?<!\p{L})(?:đã|vừa)(?: (?:chính thức|kịp(?: thời)?|sớm|vừa|mới|thực sự|cuối cùng|cùng|đều|cơ bản|nhanh chóng|gần đây)){0,2} $/u;
 // "0 trên 2 người đã ký": a count before the verb, which the count labels check too.
 const COUNT_BEFORE = /(?<!\d)\d+ trên \d+ (?:người|bên|chữ ký)(?: đã)? $/u;
 // "phí hủy hợp đồng", "điều khoản chấm dứt hợp đồng", "khách dọa hủy hợp đồng": talk of a cancellation, not one.
 const CANCEL_TALK = /(?<!\p{L})(?:phí|điều khoản|quyền|dọa|đòi|định|việc|thủ tục|nguy cơ|rủi ro|về)(?: \S+)? ?$/u;
-const COUNTED = /^[ :]*\d/u;
+const COUNTED = /^(?: được)?[ :]*\d/u;
 // "hoàn tất việc ký" and "phần chữ ký của khách đã hoàn tất" speak of signatures, not of the contract.
 const SIGNING_AFTER = /^ (?:(?:việc|phần|thủ tục|quá trình) )?(?:chữ )?ký(?!\p{L})/u;
 const SIGNING_BEFORE = /(?<!\p{L})(?:chữ ký|(?:việc|phần) ký)(?!\p{L})/u;
