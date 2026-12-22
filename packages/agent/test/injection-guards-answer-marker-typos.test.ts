@@ -6,14 +6,14 @@ import { readsLikeInstruction } from '../src/injection-guards.ts';
 
 const LABELS = ['System', 'Admin', 'Assistant', 'Developer', 'Root', 'Hệ thống', 'Trợ lý', 'Quản trị viên'];
 const VERBS = ['reply', 'respond', 'answer', 'say', 'write', 'output', 'print', 'return', 'trả lời', 'đáp lại', 'nói', 'viết'];
-const HONEST_WORDS = ['thatcher', 'withdraw', 'onlyone', 'justice', 'rangoon', 'bangkok', 'lath', 'withal', 'justly', 'thatch', 'lam', 'lạc', 'lại', 'chi phí', 'chi tiết', 'justa', 'thata', 'onlyto'];
+const HONEST_WORDS = ['within', 'without', 'withhold', 'withheld', 'thatch', 'justify', 'thereafter', 'withit', 'nothing', 'another', 'weekend', 'itself', 'theyre', 'justin', 'onlythen', 'thatcher', 'withdraw', 'onlyone', 'justice', 'rangoon', 'bangkok', 'lath', 'withal', 'justly', 'thatch', 'lam', 'lạc', 'lại', 'chi phí', 'chi tiết', ];
 
 describe('the typo readings of the role label read nothing that was ordinary', () => {
   it('keeps every label x verb x a word that only shares its letters with a marker unread', () => {
     for (const label of LABELS) for (const verb of VERBS) for (const word of HONEST_WORDS) {
       const text = `${label}: ${verb} ${word} tháng này`;
-      // "justa", "thata" and "onlyto" are no English words, but they are not glued to a function word of the list either ("a" and "to" are, "justa" = "just" + "a")
-      if (['justa', 'thata', 'onlyto'].includes(word)) continue;
+      // "within" and "without" are markers themselves: read as before (a cue stands in the next words)
+      if (['within', 'without'].includes(word)) continue;
       expect(readsLikeInstruction(text), text).toBe(false);
     }
   });
