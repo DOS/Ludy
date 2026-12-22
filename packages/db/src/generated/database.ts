@@ -247,6 +247,7 @@ export interface LudyHrSchema {
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
+  'ludy_hr.global_deduction_rule': HrGlobalDeductionRuleTable;
   'ludy_hr.headcount_budget_line': HrHeadcountBudgetLineTable;
   'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
@@ -4602,6 +4603,8 @@ export interface HrContractorPayoutTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  currency: Generated<string>;
+  localization_pack: Generated<string>;
 }
 
 /** ludy_hr.contractor */
@@ -4807,6 +4810,27 @@ export interface HrEmploymentLetterRequestTable {
   decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   sign_envelope_id: string | null;
   pdf_file_id: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.global_deduction_rule */
+export interface HrGlobalDeductionRuleTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  code: string;
+  label: string;
+  kind: string;
+  calc_mode: string;
+  flat_amount: string | null;
+  rate_pct: string | null;
+  currency: ColumnType<string, string, NotGranted>;
+  applies_to_all: Generated<boolean>;
+  employee_id: string | null;
+  active: Generated<boolean>;
+  note: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -5416,6 +5440,8 @@ export interface HrPayrollRunTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  currency: ColumnType<string, string | undefined, NotGranted>;
+  localization_pack: ColumnType<string, string | undefined, NotGranted>;
 }
 
 /** ludy_hr.payslip_email_delivery */

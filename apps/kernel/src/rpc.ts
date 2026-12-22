@@ -4333,6 +4333,13 @@ export function createRpcHandler(
         ),
         aiStatus: os.hr.budget.aiStatus.handler(hrQuery('hr.budget.ai_status')),
       },
+      globalDeduction: {
+        rule: {
+          list: os.hr.globalDeduction.rule.list.handler(hrQuery('hr.globalDeduction.rule.list')),
+          upsert: os.hr.globalDeduction.rule.upsert.handler(hrCommand('hr.globalDeduction.rule.upsert')),
+          archive: os.hr.globalDeduction.rule.archive.handler(hrCommand('hr.globalDeduction.rule.archive')),
+        },
+      },
       probation: {
         preview: os.hr.probation.preview.handler(hrQuery('hr.probation.preview')),
         draftSummary: os.hr.probation.draftSummary.handler(({ context, input }) =>

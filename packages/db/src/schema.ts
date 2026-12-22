@@ -2907,6 +2907,7 @@ export type HrContractorPayoutTable = Refine<
     cost_function: Generated<(typeof HR_PAY_FUNCTIONS)[number]>;
     status: Generated<HrContractorPayoutStatus>;
     payment_method: Generated<HrContractorPaymentMethod>;
+    localization_pack: Generated<LocalizationPack>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -3203,7 +3204,26 @@ export type HrRecordMinutesTable = Refine<
   },
   'legal_entity_id'
 >;
-export type HrPayrollRunTable = Refine<G.HrPayrollRunTable, { status: Generated<(typeof HR_RUN_STATUSES)[number]> }>;
+export const HR_GLOBAL_DEDUCTION_RULE_KINDS = ['withholding_tax', 'benefit_deduction', 'other_deduction'] as const;
+export type HrGlobalDeductionRuleKind = (typeof HR_GLOBAL_DEDUCTION_RULE_KINDS)[number];
+export const HR_GLOBAL_DEDUCTION_CALC_MODES = ['flat', 'pct_of_gross'] as const;
+export type HrGlobalDeductionCalcMode = (typeof HR_GLOBAL_DEDUCTION_CALC_MODES)[number];
+export type HrGlobalDeductionRuleTable = Refine<
+  G.HrGlobalDeductionRuleTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    kind: HrGlobalDeductionRuleKind;
+    calc_mode: HrGlobalDeductionCalcMode;
+  },
+  'legal_entity_id'
+>;
+export type HrPayrollRunTable = Refine<
+  G.HrPayrollRunTable,
+  {
+    status: Generated<(typeof HR_RUN_STATUSES)[number]>;
+    localization_pack: ColumnType<LocalizationPack, LocalizationPack | undefined, G.NotGranted>;
+  }
+>;
 export type HrPayrollLineTable = Refine<
   G.HrPayrollLineTable,
   { kind: ColumnType<(typeof HR_LINE_KINDS)[number], (typeof HR_LINE_KINDS)[number] | undefined, never>; status: Generated<(typeof HR_LINE_STATUSES)[number]> }
@@ -4698,6 +4718,7 @@ type Refined = Tables<{
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
+  'ludy_hr.global_deduction_rule': HrGlobalDeductionRuleTable;
   'ludy_hr.headcount_budget_line': HrHeadcountBudgetLineTable;
   'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
