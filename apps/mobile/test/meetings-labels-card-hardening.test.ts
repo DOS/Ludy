@@ -1113,6 +1113,116 @@ describe('MeetingLabelsCard behavioral hardening (#11693)', () => {
     runtimeHarness.boundUserId = null;
     (staleRetryBtn!.props['onPress'] as () => void)();
     expect(refetch).toHaveBeenCalledTimes(1);
+
+    // 4. Stale retry completion after scope return (M1 -> M2 -> M1) cannot unlock a newer retry
+    runtimeHarness.boundUserId = USER_1;
+    const retry1 = createDeferred<void>();
+    const retry2 = createDeferred<void>();
+    const scopedRefetch = vi
+      .fn()
+      .mockReturnValueOnce(retry1.promise)
+      .mockReturnValueOnce(retry2.promise);
+    queryHarness.state = {
+      ...queryHarness.state,
+      data: undefined,
+      isError: true,
+      isFetching: false,
+      error: new Error('transient-error'),
+      refetch: scopedRefetch,
+    };
+    const propsM1 = makeProps({ meetingId: MEETING_1 });
+    const propsM2 = makeProps({ meetingId: MEETING_2 });
+    tree = driver.render(propsM1);
+    (
+      findButtonByLabel(tree, stubComponents.SecondaryButton, t('meetings.detail.labels.retry'))!
+        .props['onPress'] as () => void
+    )();
+    tree = driver.flushDirty();
+    expect(scopedRefetch).toHaveBeenCalledTimes(1);
+
+    // Switch M1 -> M2 -> M1 (resets retryingRef + bumps retrySeqRef) and start retry2
+    driver.render(propsM2);
+    tree = driver.render(propsM1);
+    (
+      findButtonByLabel(tree, stubComponents.SecondaryButton, t('meetings.detail.labels.retry'))!
+        .props['onPress'] as () => void
+    )();
+    tree = driver.flushDirty();
+    expect(scopedRefetch).toHaveBeenCalledTimes(2);
+
+    // Resolving stale retry1 must NOT unlock retry2
+    retry1.resolve();
+    tree = await driver.settle();
+    const stillRetrying = findButtonByLabel(
+      tree,
+      stubComponents.SecondaryButton,
+      t('meetings.detail.labels.retry'),
+    );
+    expect(stillRetrying?.props['busy']).toBe(true);
+    expect(stillRetrying?.props['disabled']).toBe(true);
+    (stillRetrying!.props['onPress'] as () => void)();
+    expect(scopedRefetch).toHaveBeenCalledTimes(2);
+
+    // Resolving retry2 unlocks cleanly
+    retry2.resolve();
+    tree = await driver.settle();
+    expect(
+      findButtonByLabel(tree, stubComponents.SecondaryButton, t('meetings.detail.labels.retry'))
+        ?.props['busy'],
+    ).toBe(false);
+  });
+
+  it('preserves emoji variation selectors on quick-pick submit and contract-aligned duplicate checks', async () => {
+    const heartPlain = '\u2764 VIP';
+    const heartEmoji = '\u2764\ufe0f VIP';
+    const liveWithPlainHeart: MeetingLabelItem[] = [{ id: LABEL_1, label: heartPlain }];
+    queryHarness.qc.setQueryData(labelsKey(), liveWithPlainHeart);
+    queryHarness.qc.setQueryData(['meetings', 'list', SERVER, ORG_A, USER_1, ''], {
+      pages: [[makeMeetingListItem(MEETING_2, 'M2', [heartEmoji])]],
+      pageParams: [null],
+    });
+    queryHarness.state = {
+      ...queryHarness.state,
+      data: liveWithPlainHeart,
+    };
+
+    const driver = createCardDriver();
+    activeDriver = driver;
+    let tree = driver.render(makeProps());
+
+    // Typing heartEmoji when meeting only has heartPlain is NOT a false duplicate per contract labelKey
+    (findTextInput(tree)!.props['onChangeText'] as (v: string) => void)(heartEmoji);
+    tree = driver.flushDirty();
+    expect(
+      findButtonByLabel(tree, stubComponents.PrimaryButton, t('meetings.detail.labels.addButton'))
+        ?.props['disabled'],
+    ).toBe(false);
+    expect(
+      findBodyText(tree, t('meetings.detail.labels.duplicateNotice', { label: heartPlain })),
+    ).toBe(false);
+
+    // Tapping quick-pick chip for heartEmoji submits the exact value with U+FE0F intact
+    const chip = findPressableByA11yLabel(
+      tree,
+      t('meetings.detail.labels.quickPickA11y', { label: heartPlain }),
+    );
+    expect(chip).toBeDefined();
+    actionsMock.addMeetingLabel.mockResolvedValueOnce({
+      ok: true,
+      value: { meetingId: MEETING_1, labelId: LABEL_2, label: heartEmoji, created: true },
+    });
+    (chip!.props['onPress'] as () => void)();
+    await driver.settle();
+
+    expect(actionsMock.addMeetingLabel).toHaveBeenCalledTimes(1);
+    expect(actionsMock.addMeetingLabel.mock.calls[0]?.[1]).toMatchObject({
+      meetingId: MEETING_1,
+      label: heartEmoji,
+    });
+    expect(queryHarness.qc.getQueryData<MeetingLabelItem[]>(labelsKey())).toEqual([
+      { id: LABEL_1, label: heartPlain },
+      { id: LABEL_2, label: heartEmoji },
+    ]);
   });
 
   it('sanitizes liveLabels, initialLabels, quick-picks, Alert, feedback toasts, and invisible-only drafts safely', async () => {

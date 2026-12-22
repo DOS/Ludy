@@ -31,6 +31,7 @@ import {
   hasDuplicateMeetingLabel,
   MEETING_LABEL_LENGTH_MAX,
   MEETING_LABELS_MAX,
+  meetingLabelKey,
   meetingLabelProblemKey,
   safeMeetingErrorKey,
   updateMeetingLabelsInCaches,
@@ -400,7 +401,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
   const canDisplayLabels = isReadOnly ? isSessionScopeMatched : isLiveBoundSession;
   const rawLiveLabels = canDisplayLabels ? labelsQuery.data : undefined;
   const liveLabels = useMemo<MeetingLabelItem[] | undefined>(() => {
-    if (!rawLiveLabels) return undefined;
+    if (!Array.isArray(rawLiveLabels)) return undefined;
     const out: MeetingLabelItem[] = [];
     const seenIds = new Set<string>();
     for (const entry of rawLiveLabels) {
@@ -415,6 +416,37 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     }
     return out;
   }, [rawLiveLabels]);
+
+  const rawLabelsForComparison = useMemo<MeetingLabelItem[]>(() => {
+    if (!canDisplayLabels) return [];
+    if (Array.isArray(rawLiveLabels)) {
+      const out: MeetingLabelItem[] = [];
+      const seenIds = new Set<string>();
+      for (const entry of rawLiveLabels) {
+        if (!entry || typeof entry.id !== 'string') continue;
+        const idKey = entry.id.trim().toLowerCase();
+        if (idKey.length === 0 || seenIds.has(idKey)) continue;
+        if (sanitizeMeetingLabelDisplay(entry.label).length === 0) continue;
+        seenIds.add(idKey);
+        out.push({ id: entry.id, label: cleanMeetingLabelText(entry.label) });
+        if (out.length >= MEETING_LABELS_MAX) break;
+      }
+      return out;
+    }
+    const out: MeetingLabelItem[] = [];
+    const seenKeys = new Set<string>();
+    for (let idx = 0; idx < initialLabels.length; idx += 1) {
+      const raw = initialLabels[idx];
+      if (typeof raw !== 'string' || sanitizeMeetingLabelDisplay(raw).length === 0) continue;
+      const cleaned = cleanMeetingLabelText(raw);
+      const key = meetingLabelKey(cleaned);
+      if (key.length === 0 || seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      out.push({ id: `cached-${idx}`, label: cleaned });
+      if (out.length >= MEETING_LABELS_MAX) break;
+    }
+    return out;
+  }, [canDisplayLabels, rawLiveLabels, initialLabels]);
 
   const displayLabels = useMemo<MeetingLabelItem[]>(() => {
     if (!canDisplayLabels) return [];
@@ -433,7 +465,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     return out;
   }, [canDisplayLabels, liveLabels, initialLabels]);
 
-  const orgQuickPickLabels = useMemo(() => {
+  const orgQuickPickLabels = useMemo<Array<{ value: string; display: string }>>(() => {
     if (!canManage || isReadOnly || !isLiveBoundSession) return [];
     const listQueries = qc.getQueriesData<InfiniteData<MeetingListItem[]>>({
       queryKey: ['meetings', 'list', serverUrl, orgSlug, userId ?? ''],
@@ -453,22 +485,34 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     }
     const rawQuickPicks = collectKnownOrgLabels({
       meetings,
-      currentLabels: displayLabels,
+      currentLabels: rawLabelsForComparison,
     });
-    const excluded = new Set(displayLabels.map((item) => item.label.toLowerCase()));
-    const seen = new Set<string>();
-    const out: string[] = [];
+    const excludedKeys = new Set(
+      rawLabelsForComparison.map((item) => meetingLabelKey(item.label)),
+    );
+    const seenDisplay = new Set<string>();
+    const out: Array<{ value: string; display: string }> = [];
     for (const candidate of rawQuickPicks) {
-      const safeLabel = sanitizeMeetingLabelDisplay(candidate);
-      if (safeLabel.length === 0) continue;
-      if (validateMeetingLabel(safeLabel) !== null) continue;
-      const key = safeLabel.toLowerCase();
-      if (excluded.has(key) || seen.has(key)) continue;
-      seen.add(key);
-      out.push(safeLabel);
+      const safeDisplay = sanitizeMeetingLabelDisplay(candidate);
+      if (safeDisplay.length === 0) continue;
+      const contractKey = meetingLabelKey(candidate);
+      if (contractKey.length === 0 || excludedKeys.has(contractKey)) continue;
+      const displayKey = safeDisplay.toLowerCase();
+      if (seenDisplay.has(displayKey)) continue;
+      seenDisplay.add(displayKey);
+      out.push({ value: candidate, display: safeDisplay });
     }
     return out;
-  }, [canManage, isReadOnly, isLiveBoundSession, qc, serverUrl, orgSlug, userId, displayLabels]);
+  }, [
+    canManage,
+    isReadOnly,
+    isLiveBoundSession,
+    qc,
+    serverUrl,
+    orgSlug,
+    userId,
+    rawLabelsForComparison,
+  ]);
 
   const atLimit = displayLabels.length >= MEETING_LABELS_MAX;
   const cleanedDraft = cleanMeetingLabelText(draftText);
@@ -478,8 +522,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
   const isDuplicateDraft =
     hasDraftContent &&
     validationProblem === null &&
-    (hasDuplicateMeetingLabel(displayLabels, cleanedDraft) ||
-      hasDuplicateMeetingLabel(displayLabels, visibleDraft));
+    hasDuplicateMeetingLabel(rawLabelsForComparison, cleanedDraft);
 
   const anyBusy = addingLabel || removingLabelId !== null;
   const actionsDisabled =
@@ -500,7 +543,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     ) {
       return;
     }
-    const activeScope = scopeRef.current;
+    const activeScope = currentScope;
     const startEpoch = meetingsCache.epoch();
     if (!isSameTenantEpoch(activeScope, startEpoch)) {
       return;
@@ -559,10 +602,11 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     }
 
     const startEpoch = meetingsCache.epoch();
-    const activeScope = scopeRef.current;
+    const activeScope = currentScope;
     if (!isSameTenantEpoch(activeScope, startEpoch)) return;
     const seq = ++requestSeqRef.current;
-    const existing = qc.getQueryData<MeetingLabelItem[]>(labelsQueryKey) ?? liveLabels ?? [];
+    const existing =
+      qc.getQueryData<MeetingLabelItem[]>(labelsQueryKey) ?? rawLabelsForComparison;
     actingRef.current = true;
     setAddingLabel(true);
     setFeedback(null);
@@ -607,11 +651,17 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
 
       const safeOutcomeLabel =
         sanitizeMeetingLabelDisplay(outcome.value.label) || sanitizeMeetingLabelDisplay(rawLabel);
+      const cacheOutcomeLabel =
+        validateMeetingLabel(outcome.value.label) === null
+          ? cleanMeetingLabelText(outcome.value.label)
+          : safeOutcomeLabel;
+      const addedIdKey = outcome.value.labelId.trim().toLowerCase();
       const latest = qc.getQueryData<MeetingLabelItem[]>(labelsQueryKey) ?? existing;
       const nextLabels: MeetingLabelItem[] =
-        safeOutcomeLabel.length === 0 || latest.some((item) => item.id === outcome.value.labelId)
+        safeOutcomeLabel.length === 0 ||
+        latest.some((item) => item.id.trim().toLowerCase() === addedIdKey)
           ? latest
-          : [...latest, { id: outcome.value.labelId, label: safeOutcomeLabel }].slice(
+          : [...latest, { id: outcome.value.labelId, label: cacheOutcomeLabel }].slice(
               0,
               MEETING_LABELS_MAX,
             );
@@ -748,7 +798,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     ) {
       return;
     }
-    const targetScope = scopeRef.current;
+    const targetScope = currentScope;
     const startEpoch = meetingsCache.epoch();
     if (!current.isSameTenantEpoch(targetScope, startEpoch)) {
       return;
@@ -860,7 +910,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
           labelsQuery.error?.reason !== 'not-found' ? (
             <View style={{ gap: 8 }}>
               <View accessibilityRole="alert" accessibilityLiveRegion="polite">
-                <Banner tone="danger">
+                <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="polite">
                   <Body tone="danger">
                     {labelsQuery.error?.reason
                       ? formatOutcomeError({
@@ -991,7 +1041,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
 
               {validationProblem !== null ? (
                 <View accessibilityRole="alert" accessibilityLiveRegion="polite">
-                  <Banner tone="danger">
+                  <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="polite">
                     <Body tone="danger">
                       {t(meetingLabelProblemKey(validationProblem), {
                         max: String(MEETING_LABEL_LENGTH_MAX),
@@ -1032,14 +1082,16 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
                     {t('meetings.detail.labels.quickPickHeading')}
                   </Text>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                    {orgQuickPickLabels.map((label) => (
+                    {orgQuickPickLabels.map((chip) => (
                       <Pressable
-                        key={label}
+                        key={chip.value}
                         accessibilityRole="button"
-                        accessibilityLabel={t('meetings.detail.labels.quickPickA11y', { label })}
+                        accessibilityLabel={t('meetings.detail.labels.quickPickA11y', {
+                          label: chip.display,
+                        })}
                         accessibilityState={{ disabled: actionsDisabled || anyBusy }}
                         disabled={actionsDisabled || anyBusy}
-                        onPress={() => void handleAddLabel(label, { clearDraft: false })}
+                        onPress={() => void handleAddLabel(chip.value, { clearDraft: false })}
                         style={{
                           minHeight: 48,
                           paddingHorizontal: 14,
@@ -1053,7 +1105,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
                         }}
                       >
                         <Text style={{ fontSize: 14, fontWeight: '600', color: palette.text }}>
-                          {`+ ${label}`}
+                          {`+ ${chip.display}`}
                         </Text>
                       </Pressable>
                     ))}
@@ -1068,7 +1120,11 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
               accessibilityRole={feedback.tone === 'danger' ? 'alert' : undefined}
               accessibilityLiveRegion="polite"
             >
-              <Banner tone={feedback.tone}>
+              <Banner
+                tone={feedback.tone}
+                accessibilityRole={feedback.tone === 'danger' ? 'alert' : 'summary'}
+                accessibilityLiveRegion="polite"
+              >
                 <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
               </Banner>
             </View>
