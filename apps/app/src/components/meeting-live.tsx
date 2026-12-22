@@ -21,6 +21,7 @@ import {
   formatLiveTranscriptPlainText,
   formatRunningVyNotesPlainText,
 } from '../lib/meeting-record-workbench.ts';
+import { readLiveOrgSlug } from '../lib/notes-cache-guard.ts';
 import { copyPlainText } from '../lib/open-actions-filters.ts';
 
 // The cadence of the status poll and of the tick, in milliseconds, and of the running notes (ADR-0052: every five minutes, or on the recorder's click).
@@ -107,12 +108,34 @@ export function assembleView(state: LiveAssembleState): AssembleView {
   return 'none';
 }
 
-// Merges newly polled live lines by seq so afterSeq polling appends incrementally without duplicates.
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+
+// A length or a position in seconds as the clock shows it; a value that is no time reads as the start.
+const safeClock = (seconds: number): string => clock(Number.isFinite(seconds) && seconds >= 0 ? seconds : 0);
+
+const LINE_BREAKS = /[\t\n\v\f\r\u0085\u2028\u2029]+/gu;
+// Controls, lone surrogates and the direction marks that can show a text in another order than it was said. Joiners stay: some emoji and scripts need them.
+const UNSAFE_CHARS = /[\p{Cc}\p{Cs}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
+
+/** A live line as it is shown: on one line, without control or direction characters, one form per letter (NFC). */
+export function liveLineText(text: unknown): string {
+  return typeof text === 'string' ? text.replace(LINE_BREAKS, ' ').replace(UNSAFE_CHARS, '').normalize('NFC') : '';
+}
+
+/** The missing pieces as the message names them, the first 20 in full; null when none is missing. */
+export function liveGaps(missing: readonly number[]): { count: string; list: string } | null {
+  const numbers = Array.isArray(missing) ? missing.filter(isCount) : [];
+  if (numbers.length === 0) return null;
+  return { count: String(numbers.length), list: numbers.slice(0, 20).join(', ') + (numbers.length > 20 ? ', ...' : '') };
+}
+
+// Merges newly polled live lines by seq so afterSeq polling appends incrementally without duplicates. A line without a usable seq has no place in the order and is dropped.
 export function mergeLiveLines(existing: readonly LiveLine[], incoming: readonly LiveLine[]): LiveLine[] {
-  if (incoming.length === 0) return existing.slice();
   const bySeq = new Map<number, LiveLine>();
-  for (const line of existing) bySeq.set(line.seq, line);
-  for (const line of incoming) bySeq.set(line.seq, line);
+  for (const lines of [existing, incoming]) {
+    if (!Array.isArray(lines)) continue;
+    for (const line of lines as readonly LiveLine[]) if (isCount(line?.seq)) bySeq.set(line.seq, line);
+  }
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
 }
 
@@ -131,36 +154,42 @@ function contiguousLiveSeq(lines: readonly LiveLine[], floor: number | null): nu
 
 export function MeetingLive({ meetingId, liveNotes, isRecorder }: { meetingId: string; liveNotes: boolean; isRecorder: boolean }) {
   if (!liveNotes || !isRecorder) return null;
-  return <LivePane key={meetingId} meetingId={meetingId} />;
+  // Another meeting or org is a new pane: its cursor, errors, search, timers and locks start over, and what is still in flight for the old one finds no state to write to.
+  const orgScope = readOrgScope();
+  const scopeKey = `${orgScope}:${meetingId}`;
+  return <LivePane key={scopeKey} meetingId={meetingId} orgScope={orgScope} scopeKey={scopeKey} />;
 }
 
-function LivePane({ meetingId }: { meetingId: string }) {
+function readOrgScope(): string {
+  return (readLiveOrgSlug() ?? '').trim();
+}
+
+function LivePane({ meetingId, orgScope, scopeKey }: { meetingId: string; orgScope: string; scopeKey: string }) {
   const t = useTranslations('meetings.live');
   const common = useTranslations('common');
   const locale = resolveQuickTitleLocale(useLocale());
   const [searchQuery, setSearchQuery] = useState('');
   const [lastActionError, setLastActionError] = useState<unknown>(null);
   const [copyFeedback, setCopyFeedback] = useState<{ target: 'transcript' | 'notes'; state: 'copied' | 'failed' } | null>(null);
-  const copyMountedRef = useRef(true);
+  const mountedRef = useRef(true);
   const copySeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const actionSeqRef = useRef(0);
   const lastErrorRef = useRef<{ seq: number; source: 'tick' | 'action' } | null>(null);
-  const cursorRef = useRef<{ meetingId: string; lines: LiveLine[]; lastSeq: number | null }>({
-    meetingId,
-    lines: [],
-    lastSeq: null,
-  });
-  const activeMeetingIdRef = useRef<string | null>(meetingId);
+  const cursorRef = useRef<{ lines: LiveLine[]; lastSeq: number | null }>({ lines: [], lastSeq: null });
   const tickInFlightRef = useRef(false);
   const tickStartedAtSeqRef = useRef(0);
   const notesInFlightRef = useRef(false);
   const notesStartedAtSeqRef = useRef(0);
-  const startInFlightRef = useRef(false);
-  const stopInFlightRef = useRef(false);
-  const assembleInFlightRef = useRef(false);
+  // Start, stop and join exclude each other from the click itself: `isPending` is true only after the next render. Released once, when the request settled.
+  const actionInFlightRef = useRef<'start' | 'stop' | 'assemble' | null>(null);
+  const retryInFlightRef = useRef(false);
   const gateRef = useRef<ReturnType<typeof createTickGate> | null>(null);
   const notesGateRef = useRef<ReturnType<typeof createTickGate> | null>(null);
+
+  // The API names the org at the time of the call, so an answer is checked against the org now, not only against the pane still being there.
+  const sameOrg = useCallback(() => readOrgScope() === orgScope, [orgScope]);
+  const isCurrent = useCallback(() => mountedRef.current && sameOrg(), [sameOrg]);
 
   const recordActionError = useCallback((err: unknown, source: 'tick' | 'action') => {
     lastErrorRef.current = { seq: ++actionSeqRef.current, source };
@@ -179,35 +208,9 @@ function LivePane({ meetingId }: { meetingId: string }) {
   }, []);
 
   useEffect(() => {
-    activeMeetingIdRef.current = meetingId;
-    cursorRef.current = { meetingId, lines: [], lastSeq: null };
-    tickInFlightRef.current = false;
-    notesInFlightRef.current = false;
-    startInFlightRef.current = false;
-    stopInFlightRef.current = false;
-    assembleInFlightRef.current = false;
-    gateRef.current = null;
-    notesGateRef.current = null;
-    actionSeqRef.current += 1;
-    lastErrorRef.current = null;
-    setLastActionError(null);
-    setSearchQuery('');
-    copySeqRef.current += 1;
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
-    setCopyFeedback(null);
+    mountedRef.current = true;
     return () => {
-      if (activeMeetingIdRef.current === meetingId) {
-        activeMeetingIdRef.current = null;
-      }
-    };
-  }, [meetingId]);
-  useEffect(() => {
-    copyMountedRef.current = true;
-    return () => {
-      copyMountedRef.current = false;
+      mountedRef.current = false;
       copySeqRef.current += 1;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
@@ -224,197 +227,127 @@ function LivePane({ meetingId }: { meetingId: string }) {
     ...baseQuery,
     queryFn: async ({ signal }) => {
       const startedAtSeq = actionSeqRef.current;
-      const sameMeeting = cursorRef.current.meetingId === meetingId;
-      const afterSeq = sameMeeting ? cursorRef.current.lastSeq : null;
-      const prevLines = sameMeeting ? cursorRef.current.lines : [];
+      const { lastSeq: afterSeq, lines: prevLines } = cursorRef.current;
       const next = await orpc.meetings.liveStatus.call(afterSeq === null ? { meetingId } : { meetingId, afterSeq }, { signal });
-      const lines = afterSeq === null ? next.lines : mergeLiveLines(prevLines, next.lines);
-      const lastSeq = next.nextAfterSeq !== undefined ? next.nextAfterSeq : contiguousLiveSeq(lines, afterSeq);
-      if (!signal.aborted && activeMeetingIdRef.current === meetingId) {
-        cursorRef.current = { meetingId, lines, lastSeq };
+      const lines = mergeLiveLines(afterSeq === null ? [] : prevLines, next.lines);
+      const lastSeq = next.nextAfterSeq === null || isCount(next.nextAfterSeq) ? next.nextAfterSeq : contiguousLiveSeq(lines, afterSeq);
+      if (!signal.aborted && isCurrent()) {
+        cursorRef.current = { lines, lastSeq };
         clearActionErrorStartedAt(startedAtSeq, 'tick');
       }
       return { ...next, lines };
     },
     refetchInterval: (q) => (q.state.data && liveActive(q.state.data) ? LIVE_POLL_MS : false),
   });
+  // Every refresh names this meeting, so it is right after the pane is gone too; in another org there is nothing of this meeting to refresh.
   const refresh = useCallback(() => {
+    if (!sameOrg()) return;
     void queryClient.invalidateQueries({ queryKey: orpc.meetings.liveStatus.key({ input: { meetingId } }) });
-  }, [meetingId]);
+  }, [meetingId, sameOrg]);
   const tick = useMutation({
-    mutationFn: async () => {
-      let ran = false;
-      try {
-        ran = await (gateRef.current ??= createTickGate()).run(() => orpc.meetings.liveTick.call({ meetingId }));
-        return ran;
-      } catch (err) {
-        tickInFlightRef.current = false;
-        throw err;
-      } finally {
-        if (ran) tickInFlightRef.current = false;
-      }
-    },
+    mutationFn: () => (gateRef.current ??= createTickGate()).run(() => orpc.meetings.liveTick.call({ meetingId })),
     onSuccess: (ran) => {
       if (!ran) return;
-      if (activeMeetingIdRef.current === meetingId) {
-        clearActionErrorStartedAt(tickStartedAtSeqRef.current, 'tick');
-      }
+      if (isCurrent()) clearActionErrorStartedAt(tickStartedAtSeqRef.current, 'tick');
       refresh();
     },
     onError: (err) => {
-      if (activeMeetingIdRef.current !== meetingId) return;
-      recordActionError(err, 'tick');
+      if (isCurrent()) recordActionError(err, 'tick');
     },
-    onSettled: (ran, err) => {
-      if (err || ran) tickInFlightRef.current = false;
+    onSettled: () => {
+      tickInFlightRef.current = false;
     },
   });
   // The running notes are a call of their own, one at a time like the tick: the draft they write shows in the meeting's results, so those are refetched too.
   const notes = useMutation({
-    mutationFn: async () => {
-      let ran = false;
-      try {
-        ran = await (notesGateRef.current ??= createTickGate()).run(() => orpc.meetings.liveNotes.call({ meetingId }));
-        return ran;
-      } catch (err) {
-        notesInFlightRef.current = false;
-        throw err;
-      } finally {
-        if (ran) notesInFlightRef.current = false;
-      }
-    },
+    mutationFn: () => (notesGateRef.current ??= createTickGate()).run(() => orpc.meetings.liveNotes.call({ meetingId })),
     onSuccess: (ran) => {
       if (!ran) return;
-      if (activeMeetingIdRef.current === meetingId) {
-        clearActionErrorStartedAt(notesStartedAtSeqRef.current);
-      }
+      if (isCurrent()) clearActionErrorStartedAt(notesStartedAtSeqRef.current);
       refresh();
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.get.key({ input: { meetingId } }) });
+      if (sameOrg()) void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.get.key({ input: { meetingId } }) });
     },
     onError: (err) => {
-      if (activeMeetingIdRef.current !== meetingId) return;
-      recordActionError(err, 'action');
+      if (isCurrent()) recordActionError(err, 'action');
     },
-    onSettled: (ran, err) => {
-      if (err || ran) notesInFlightRef.current = false;
+    onSettled: () => {
+      notesInFlightRef.current = false;
     },
   });
+  const onActionSuccess = () => {
+    if (isCurrent()) clearActionError();
+    refresh();
+  };
+  const onActionError = (err: unknown) => {
+    if (isCurrent()) recordActionError(err, 'action');
+  };
+  const releaseAction = () => {
+    actionInFlightRef.current = null;
+  };
   // The recorder's click joins the live pieces into the recording (#3126): the page then shows the recording, and the pane the result.
   const assemble = useMutation({
-    mutationFn: async () => {
-      try {
-        return await assembleLivePieces(meetingId);
-      } finally {
-        assembleInFlightRef.current = false;
-      }
-    },
+    mutationFn: () => assembleLivePieces(meetingId),
     onSuccess: () => {
-      if (activeMeetingIdRef.current === meetingId) {
-        clearActionError();
-      }
-      refresh();
+      onActionSuccess();
+      if (!sameOrg()) return;
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key({ input: { meetingId } }) });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
     },
-    onError: (err) => {
-      if (activeMeetingIdRef.current !== meetingId) return;
-      recordActionError(err, 'action');
-    },
-    onSettled: () => {
-      assembleInFlightRef.current = false;
-    },
+    onError: onActionError,
+    onSettled: releaseAction,
   });
   const start = useMutation({
-    mutationFn: async () => {
-      try {
-        return await orpc.meetings.liveStart.call({ meetingId });
-      } finally {
-        startInFlightRef.current = false;
-      }
-    },
-    onSuccess: () => {
-      if (activeMeetingIdRef.current === meetingId) {
-        clearActionError();
-      }
-      refresh();
-    },
-    onError: (err) => {
-      if (activeMeetingIdRef.current !== meetingId) return;
-      recordActionError(err, 'action');
-    },
-    onSettled: () => {
-      startInFlightRef.current = false;
-    },
+    mutationFn: () => orpc.meetings.liveStart.call({ meetingId }),
+    onSuccess: onActionSuccess,
+    onError: onActionError,
+    onSettled: releaseAction,
   });
   const stop = useMutation({
-    mutationFn: async () => {
-      try {
-        return await orpc.meetings.liveStop.call({ meetingId });
-      } finally {
-        stopInFlightRef.current = false;
-      }
-    },
-    onSuccess: () => {
-      if (activeMeetingIdRef.current === meetingId) {
-        clearActionError();
-      }
-      refresh();
-    },
-    onError: (err) => {
-      if (activeMeetingIdRef.current !== meetingId) return;
-      recordActionError(err, 'action');
-    },
-    onSettled: () => {
-      stopInFlightRef.current = false;
-    },
+    mutationFn: () => orpc.meetings.liveStop.call({ meetingId }),
+    onSuccess: onActionSuccess,
+    onError: onActionError,
+    onSettled: releaseAction,
   });
 
   const triggerTick = useCallback(() => {
-    if (tickInFlightRef.current || tick.isPending) return;
+    if (tickInFlightRef.current || !isCurrent()) return;
     tickStartedAtSeqRef.current = actionSeqRef.current;
     tickInFlightRef.current = true;
     tick.mutate();
-  }, [tick.isPending, tick.mutate]);
+  }, [isCurrent, tick.mutate]);
 
   const triggerNotes = useCallback(
     (clearExistingError: boolean) => {
-      if (notesInFlightRef.current || notes.isPending || stopInFlightRef.current || stop.isPending) return;
+      // Joining the pieces does not hold the notes back; starting or stopping does.
+      if (notesInFlightRef.current || actionInFlightRef.current === 'start' || actionInFlightRef.current === 'stop' || !isCurrent()) return;
       if (clearExistingError) clearActionError();
       notesStartedAtSeqRef.current = actionSeqRef.current;
       notesInFlightRef.current = true;
       notes.mutate();
     },
-    [clearActionError, notes.isPending, notes.mutate, stop.isPending],
+    [clearActionError, isCurrent, notes.mutate],
   );
 
-  const triggerStart = useCallback(() => {
-    if (startInFlightRef.current || start.isPending) return;
+  const triggerAction = (action: 'start' | 'stop' | 'assemble', mutate: () => void) => {
+    if (actionInFlightRef.current !== null || (action === 'stop' && notesInFlightRef.current) || !isCurrent()) return;
     clearActionError();
-    startInFlightRef.current = true;
-    start.mutate();
-  }, [clearActionError, start.isPending, start.mutate]);
+    actionInFlightRef.current = action;
+    mutate();
+  };
 
-  const triggerStop = useCallback(() => {
-    if (stopInFlightRef.current || stop.isPending || notesInFlightRef.current || notes.isPending) return;
-    clearActionError();
-    stopInFlightRef.current = true;
-    stop.mutate();
-  }, [clearActionError, notes.isPending, stop.isPending, stop.mutate]);
-
-  const triggerAssemble = useCallback(() => {
-    if (assembleInFlightRef.current || assemble.isPending) return;
-    clearActionError();
-    assembleInFlightRef.current = true;
-    assemble.mutate();
-  }, [assemble.isPending, assemble.mutate, clearActionError]);
+  const triggerRetry = () => {
+    if (retryInFlightRef.current || status.isFetching || !isCurrent()) return;
+    retryInFlightRef.current = true;
+    void status.refetch().finally(() => {
+      retryInFlightRef.current = false;
+    });
+  };
 
   const data = status.data;
   const active = data ? liveActive(data) : false;
   const rawLines = data?.lines;
-  const filteredLines = useMemo(
-    () => (rawLines ? filterLiveTranscriptLines(rawLines, searchQuery) : []),
-    [rawLines, searchQuery],
-  );
+  const shownLines = useMemo(() => (rawLines ?? []).map((line) => ({ ...line, text: liveLineText(line.text) })), [rawLines]);
+  const filteredLines = useMemo(() => filterLiveTranscriptLines(shownLines, searchQuery), [shownLines, searchQuery]);
   const transcriptCopyText = useMemo(
     () => formatLiveTranscriptPlainText(filteredLines),
     [filteredLines],
@@ -430,9 +363,14 @@ function LivePane({ meetingId }: { meetingId: string }) {
     if (text === '') return;
     const seq = ++copySeqRef.current;
     void (async () => {
-      const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
-      const ok = await copyPlainText(text, clipboard);
-      if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+      let ok = false;
+      try {
+        // Reading the clipboard itself throws in some embedded browsers.
+        ok = await copyPlainText(text, typeof navigator === 'undefined' ? undefined : navigator.clipboard);
+      } catch {
+        ok = false;
+      }
+      if (!isCurrent() || copySeqRef.current !== seq) return;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -440,7 +378,7 @@ function LivePane({ meetingId }: { meetingId: string }) {
       if (ok) {
         setCopyFeedback({ target, state: 'copied' });
         copyTimerRef.current = setTimeout(() => {
-          if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+          if (!mountedRef.current || copySeqRef.current !== seq) return;
           setCopyFeedback(null);
           copyTimerRef.current = null;
         }, COPY_RESET_MS);
@@ -463,7 +401,7 @@ function LivePane({ meetingId }: { meetingId: string }) {
       clearInterval(id);
       clearInterval(notesId);
     };
-  }, [active]);
+  }, [active, scopeKey]);
 
   if (!data) {
     if (!status.error) return null;
@@ -481,10 +419,9 @@ function LivePane({ meetingId }: { meetingId: string }) {
             type="button"
             size="sm"
             variant="outline"
+            className="max-md:min-h-11"
             loading={status.isFetching}
-            onClick={() => {
-              if (!status.isFetching) void status.refetch();
-            }}
+            onClick={triggerRetry}
             data-testid="live-retry"
           >
             {common('retry')}
@@ -496,7 +433,8 @@ function LivePane({ meetingId }: { meetingId: string }) {
   const notice = liveNotice(data);
   const error = status.error ?? lastActionError;
   const view = assembleView(data.assemble);
-  const gaps = (missing: number[]) => ({ count: String(missing.length), list: missing.slice(0, 20).join(', ') + (missing.length > 20 ? ', ...' : '') });
+  const offerGaps = liveGaps(data.assemble.missing);
+  const doneGaps = assemble.data ? liveGaps(assemble.data.missing) : null;
   return (
     <Card data-testid="live-pane">
       <CardHeader>
@@ -508,7 +446,7 @@ function LivePane({ meetingId }: { meetingId: string }) {
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
         {notice && (
-          <div role="status" className="space-y-1" data-testid="live-notice">
+          <div role="status" aria-live="polite" className="space-y-1" data-testid="live-notice">
             <p className="font-medium">{t(notice.key)}</p>
             {notice.code && <p className="text-xs text-muted-foreground">{t(`codes.${liveFailureCodeOf(notice.code)}`)}</p>}
             <p className="text-xs text-muted-foreground">{t('recordingContinues')}</p>
@@ -519,7 +457,15 @@ function LivePane({ meetingId }: { meetingId: string }) {
         {data.enabled && (
           <div className="flex flex-wrap gap-2">
             {(data.state === 'off' || data.state === 'stopped') && (
-              <Button type="button" size="sm" loading={start.isPending} onClick={triggerStart} data-testid="live-start">
+              <Button
+                type="button"
+                size="sm"
+                className="max-md:min-h-11"
+                loading={start.isPending}
+                disabled={assemble.isPending}
+                onClick={() => triggerAction('start', start.mutate)}
+                data-testid="live-start"
+              >
                 {t('start')}
               </Button>
             )}
@@ -529,6 +475,7 @@ function LivePane({ meetingId }: { meetingId: string }) {
                   type="button"
                   size="sm"
                   variant="outline"
+                  className="max-md:min-h-11"
                   loading={notes.isPending}
                   disabled={stop.isPending}
                   onClick={() => triggerNotes(true)}
@@ -540,9 +487,10 @@ function LivePane({ meetingId }: { meetingId: string }) {
                   type="button"
                   size="sm"
                   variant="outline"
+                  className="max-md:min-h-11"
                   loading={stop.isPending}
-                  disabled={notes.isPending}
-                  onClick={triggerStop}
+                  disabled={notes.isPending || assemble.isPending}
+                  onClick={() => triggerAction('stop', stop.mutate)}
                   data-testid="live-stop"
                 >
                   {t('stop')}
@@ -552,19 +500,27 @@ function LivePane({ meetingId }: { meetingId: string }) {
           </div>
         )}
         {(view !== 'none' || assemble.data) && (
-          <div role="status" className="space-y-2 rounded-md border p-3" data-testid="live-assemble">
+          <div role="status" aria-live="polite" className="space-y-2 rounded-md border p-3" data-testid="live-assemble">
             <p className="font-medium">{t('assemble.title')}</p>
             {assemble.data ? (
               <>
-                <p>{t('assemble.done', { pieces: String(assemble.data.pieces), length: clock(assemble.data.lengthSeconds) })}</p>
-                {assemble.data.missing.length > 0 && <p data-testid="live-assemble-gaps">{t('assemble.doneGaps', gaps(assemble.data.missing))}</p>}
+                <p>{t('assemble.done', { pieces: String(assemble.data.pieces), length: safeClock(assemble.data.lengthSeconds) })}</p>
+                {doneGaps && <p data-testid="live-assemble-gaps">{t('assemble.doneGaps', doneGaps)}</p>}
               </>
             ) : view === 'offer' ? (
               <>
                 <p>{t('assemble.offer', { pieces: String(data.assemble.pieces) })}</p>
-                {data.assemble.missing.length > 0 && <p data-testid="live-assemble-gaps">{t('assemble.gaps', gaps(data.assemble.missing))}</p>}
+                {offerGaps && <p data-testid="live-assemble-gaps">{t('assemble.gaps', offerGaps)}</p>}
                 <p className="text-xs text-muted-foreground">{t('assemble.lateUpload')}</p>
-                <Button type="button" size="sm" loading={assemble.isPending} onClick={triggerAssemble} data-testid="live-assemble-button">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="max-md:min-h-11"
+                  loading={assemble.isPending}
+                  disabled={start.isPending || stop.isPending}
+                  onClick={() => triggerAction('assemble', assemble.mutate)}
+                  data-testid="live-assemble-button"
+                >
                   {t('assemble.button')}
                 </Button>
               </>
@@ -671,8 +627,8 @@ function LivePane({ meetingId }: { meetingId: string }) {
               <ul className="divide-y" data-testid="live-lines">
                 {filteredLines.map((line) => (
                   <li key={line.id} className="space-y-1 py-2" data-testid="live-line">
-                    <span className="font-mono text-xs text-muted-foreground" title={t('lineTime', { start: clock(line.startSeconds), end: clock(line.endSeconds) })}>
-                      {clock(line.startSeconds)}
+                    <span className="font-mono text-xs text-muted-foreground" title={t('lineTime', { start: safeClock(line.startSeconds), end: safeClock(line.endSeconds) })}>
+                      {safeClock(line.startSeconds)}
                     </span>
                     <p>{line.text}</p>
                   </li>
