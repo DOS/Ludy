@@ -21,6 +21,7 @@ export * from './eval.ts';
 export * from './external-agent-connectors.ts';
 export * from './external-agent-http.ts';
 export * from './external-agent-port.ts';
+export * from './external-mcp-client.ts';
 export * from './inbox.ts';
 export * from './reminder.ts';
 export * from './followup.ts';

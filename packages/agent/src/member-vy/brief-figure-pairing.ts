@@ -11,7 +11,7 @@
 import { amountPairingGuard } from './amount-pairing.ts';
 import { figuresIn, sameFigure, type Figure } from './meeting-ask.ts';
 import * as base from './brief-count-labels-base.ts';
-import { countsAgreeWith, eSignTail, isContractClause, labelledFactOfTyped, withoutTypedPieces, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
+import { countsAgreeWith, eSignTail, isContractClause, labelledFactOfTyped, withoutTypedPieces, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, typedTitlesOf, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
 import { safeNormalize } from '../mark-run-cap.ts';
 
 // A date as people write it: "2026-12-01", "01/12/2026" or "1/12" (day first, as Vietnamese write it; the year may be left out).
@@ -166,15 +166,16 @@ export function honestShape(sentenceText: string, citedTexts: readonly string[])
 // N unpaid bills[; since <date>]"). Both spellings of "hóa"/"hoá" are read, and the STATE word is required: a bare "Tổng N hóa đơn" may be read as all invoices, paid ones included, which the brief does not know. The sentence
 // is for EXACTLY ONE cited labelled fact, and it is a fact of the kind the shape names ("khách" binds to a customer receivable only, "nhà cung cấp" to a supplier payable only; an eSign line or an obligation never holds either).
 // The sentence has no name (a name prefix is the business of a later shape), and N is read from the words code wrote: the name is taken out first when its typed piece is passed, and without the piece a name with a figure or
-// a separator in it is no fact of this shape (fail closed), so no name can write the count.
+// a separator in it is no fact of this shape (fail closed), so no name can write the count. The count label must also be the LAST one: what follows it is only the parts code writes after it
+// (never another label or totals), so a name that spells totals and a label ("X: 5 VND; 3 open invoices; Y") is followed by the real label and the line is no fact of this shape (review of #11811).
 const FACT_TOTALS: ReadonlyArray<{ readonly sentence: RegExp; readonly line: RegExp }> = [
   {
     sentence: /^(?:khách (?:có|còn) )?tổng (?<n>\d{1,4}) h(?:óa|oá) đơn mở$/u,
-    line: /^Customer receivable(?: for\s*[^:;()\d]{0,100})?: [^;]*(?:; \+\d{1,4} other currenc(?:y|ies))?; (?<n>\d{1,4}) open invoices?(?:; |$)/u,
+    line: /^Customer receivable(?: for\s*[^:;()\d]{0,100})?: [^;]*(?:; \+\d{1,4} other currenc(?:y|ies))?; (?<n>\d{1,4}) open invoices?(?:; (?:\d{1,4} overdue|overdue: [^;]*|oldest overdue due: [^;]*|last paid: [^;]*))*$/u,
   },
   {
     sentence: /^(?:nhà cung cấp (?:có|còn) (?:tổng )?|tổng )(?<n>\d{1,4}) h(?:óa|oá) đơn chưa (?:trả|thanh toán)$/u,
-    line: /^Supplier payable(?: for\s*[^:;()\d]{0,100})?: [^;]*(?:; \+\d{1,4} other currenc(?:y|ies))?; (?<n>\d{1,4}) unpaid bills?(?:; |$)/u,
+    line: /^Supplier payable(?: for\s*[^:;()\d]{0,100})?: [^;]*(?:; \+\d{1,4} other currenc(?:y|ies))?; (?<n>\d{1,4}) unpaid bills?(?:; since [^;]*)?$/u,
   },
 ];
 export function honestFactTotal(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
@@ -422,6 +423,8 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
   });
   if (!facts.some((f) => f.labelled !== null)) return true;
   const parts = safeNormalize(spokenCountsAsDigits(sentenceText), 'NFKC').split(CLAUSE_SEP);
+  // The TITLES a person typed in the cited facts (not a party's name): the only things a clause can quote as written (a title head and a number that begin a clause are a title quoted, #11547).
+  const quotes = citedTexts.flatMap((text, k) => typedTitlesOf(text, typedPieces?.[k]));
   // The last count of the sentence and the labelled facts that judged it: a clause with no figure that holds a qualifier ("2 hóa đơn mở, quá hạn") is a candidate label for that count.
   let previous: { count: SentenceCount; judges: readonly LabelFact[] } | null = null;
   for (let i = 0, clauseCount = 0; i < parts.length && clauseCount < MAX_CLAUSES; i += 2, clauseCount += 1) {
@@ -449,7 +452,7 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
     // The noun next to a figure may stand for the count (#11539) only in a plain window, with nothing after the clause but one "." or "!" ("?" is a question, no claim; a newline, a bracket, another mark or another clause closes the window).
     const after = parts.slice(i + 1);
     const restEmpty = after.length === 0 || (after.length <= 2 && ['.', '!'].includes((after[0] ?? '').trim()) && (after[1] ?? '').trim() === '');
-    const counts = sentenceCountsOf(clauseNoDays, restEmpty);
+    const counts = sentenceCountsOf(clauseNoDays, restEmpty, quotes);
     if (counts.length === 0) continue;
     const leaders = sureLeaders(clauseNoDays, clauseFigures, clauseDays, holders, facts);
     const named = leaders === null ? [] : labelledHolders.filter((h) => leaders.includes(h));

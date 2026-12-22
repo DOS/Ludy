@@ -42,6 +42,8 @@ export const AI_FEATURES = {
   'today.weekly': 'kernel',
   // Interactive coworker chat routed through an external agent gateway (#5681, #5673): counts against kernel budget and requires withAiScope.
   'kernel.coworker_chat': 'kernel',
+  // Pillar 3 External MCP Connectors read-only tool invocation by Vy (gm) (#11758): counts against kernel budget and requires withAiScope.
+  'kernel.external_mcp_tool': 'kernel',
   // The AI coworker's campaign drafts for running ads (W1b, #2295): the creative part only, never money.
   'ads.campaign_draft': 'ads',
   // The Inbox's suggestions (CV3, #2306): the intent of a conversation, and which contact a customer most likely is.

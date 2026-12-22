@@ -57,6 +57,7 @@ export const SETTINGS_CARD = {
   signSettings: 'sign-settings',
   orgApiKeys: 'org-api-keys',
   emailWebhooks: 'email-webhooks',
+  externalMcpConnectors: 'external-mcp-connectors',
   accountingPartner: 'accounting-partner',
 } as const;
 
@@ -85,6 +86,7 @@ export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
   [SETTINGS_CARD.signSettings]: 'connections',
   [SETTINGS_CARD.orgApiKeys]: 'connections',
   [SETTINGS_CARD.emailWebhooks]: 'connections',
+  [SETTINGS_CARD.externalMcpConnectors]: 'connections',
   [SETTINGS_CARD.accountingPartner]: 'accounting',
 };
 
