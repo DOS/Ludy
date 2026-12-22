@@ -5,13 +5,19 @@ import { describe, expect, it } from 'vitest';
 import { briefFiguresPaired } from '../src/member-vy/brief-figure-pairing.ts';
 import { orphanClassesOf, sentenceCountsOf } from '../src/member-vy/brief-count-labels.ts';
 
+// (#11852) The shapes of the brief keep a sentence only for a caller that passes the kind `briefLines` gave each cited fact (the brief and the digest). These helpers pass what the builder would give a line that opens with these words.
+const KIND_OF_PREFIX: ReadonlyArray<readonly [string, string]> = [['Customer receivable', 'customer_receivable'], ['Supplier payable', 'supplier_payable'], ['eSign contract', 'sign_contract'], ['Confirmed obligation', 'sign_obligation'], ['Decision', 'decision']];
+const kindsOf = (facts: readonly string[]): string[] => facts.map((fact) => KIND_OF_PREFIX.find(([prefix]) => fact.startsWith(prefix))?.[1] ?? 'item');
+const paired = (text: string, facts: readonly string[], typed?: ReadonlyArray<readonly string[] | undefined>): boolean => briefFiguresPaired(text, facts, typed, kindsOf(facts));
+
+
 const OBLIGATION = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; 1 pending obligation (1 overdue); Giao bơ due 2026-12-01)';
 const RECEIVABLE = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 1 open invoice; 1 overdue; overdue: 8.000.000 VND; oldest overdue due: 2026-10-30';
 
 describe('a sentence with no negator reads as before', () => {
   it('keeps the plain wordings of one head noun', () => {
-    for (const line of ['Có 1 nghĩa vụ quá hạn.', 'Còn 1 nghĩa vụ quá hạn.', 'Hiện có 1 nghĩa vụ quá hạn.']) for (const form of [line, line.normalize('NFD')]) expect(briefFiguresPaired(form, [OBLIGATION]), form).toBe(true);
-    for (const line of ['Có 1 hóa đơn mở.', 'Có 1 hóa đơn quá hạn.', 'Có 1 hóa đơn chưa trả.', 'Có 1 hóa đơn chưa trả quá hạn.', 'Có 1 hóa đơn chưa trả, quá hạn.']) for (const form of [line, line.normalize('NFD')]) expect(briefFiguresPaired(form, [RECEIVABLE]), form).toBe(true);
+    for (const line of ['Có 1 nghĩa vụ quá hạn.', 'Còn 1 nghĩa vụ quá hạn.', 'Hiện có 1 nghĩa vụ quá hạn.']) for (const form of [line, line.normalize('NFD')]) expect(paired(form, [OBLIGATION]), form).toBe(true);
+    for (const line of ['Có 1 hóa đơn mở.', 'Có 1 hóa đơn quá hạn.', 'Có 1 hóa đơn chưa trả.', 'Có 1 hóa đơn chưa trả quá hạn.', 'Có 1 hóa đơn chưa trả, quá hạn.']) for (const form of [line, line.normalize('NFD')]) expect(paired(form, [RECEIVABLE]), form).toBe(true);
   });
 
   it('reads "chưa trả" as the state of the unpaid invoices, never as a negator of "trả"', () => {
@@ -34,14 +40,14 @@ describe('a sentence with no negator reads as before', () => {
   it('keeps what is no negation: "Không, có 2 hóa đơn quá hạn.", "Chưa, có 2 ...", a name that folds to "hông", a thousands "k" and a count after a stop', () => {
     const RECEIVABLES = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 2 open invoices; 2 overdue; overdue: 8.000.000 VND; oldest overdue due: 2026-10-30';
     for (const line of ['Không, có 2 hóa đơn quá hạn.', 'Chưa, có 2 hóa đơn quá hạn.', 'Không. Có 2 hóa đơn quá hạn.', 'Không; còn 2 hóa đơn quá hạn.', 'Khách hàng Hồng có 2 hóa đơn quá hạn.', 'Có 2 hóa đơn của chị Hồng quá hạn.', 'Có 2 hóa đơn quá hạn.', 'Có 2 hóa đơn ok quá hạn.']) for (const form of [line, line.normalize('NFD')]) {
-      expect(briefFiguresPaired(form, [RECEIVABLES]), form).toBe(true);
+      expect(paired(form, [RECEIVABLES]), form).toBe(true);
     }
     // a word that folds to a negator but is not one as written, in front of the figure and in front of the state: "đầu", "Khổng", "Chùa", the names "Hong" and "K"
     for (const line of ['Từ đầu có 2 hóa đơn quá hạn.', 'Ngay từ đầu còn 2 hóa đơn quá hạn.', 'Anh Khổng có 2 hóa đơn quá hạn.', 'Chùa có 2 hóa đơn quá hạn.', 'Cha có 2 hóa đơn quá hạn.', 'Chị Hong có 2 hóa đơn quá hạn.', 'Nguyen Thi Hong còn 2 hóa đơn quá hạn.', 'Khách K có 2 hóa đơn quá hạn.', 'Có 2 hóa đơn của Hong quá hạn.']) {
-      for (const form of [line, line.normalize('NFD')]) expect(briefFiguresPaired(form, [RECEIVABLES]), form).toBe(true);
+      for (const form of [line, line.normalize('NFD')]) expect(paired(form, [RECEIVABLES]), form).toBe(true);
     }
     // a count of people is not read by the rule in front of the figure
-    for (const line of ['Hợp đồng chưa có 2 người ký.', 'Hợp đồng chưa có 2 đối tác ký.', 'Hợp đồng chưa có 2 thành viên ký.', 'Hợp đồng chưa có 2 vị ký.', 'Hợp đồng chưa có 2 bên ký.']) {
+    for (const line of ['Hợp đồng chưa có 2 người ký.', 'Hợp đồng chưa có 2 đối tác ký.', 'Hợp đồng chưa có 2 thành viên ký.', 'Hợp đồng chưa có 2 vị ký.', 'Hợp đồng chưa có 2 bên ký.', 'Hợp đồng chưa có 2 người đã ký.', 'Hợp đồng chưa có 2 bên đã ký xong.', 'Hợp đồng chưa có 2 chữ ký.', 'Hợp đồng chưa có 2 đối tác đã ký.', 'Hợp đồng chưa có 2 vị đã ký.', 'Hợp đồng chưa có 2 đối tác cùng ký.', 'Hợp đồng chưa có 2 thành viên đều đã ký.', 'Hợp đồng chưa có 2 đối tác sẽ ký.', 'Hợp đồng chưa có 2 vị phải ký.', 'Hợp đồng chưa có 2 thành viên cần ký.', 'Hợp đồng chưa có 2 vị đã đều ký.']) {
       expect(blocked(line), line).toBe(false);
     }
     // "k" is no negator after a figure (thousands), after "ok" or before a figure or a unit; "chưa từng" or "k" with no state after it is no negation of one

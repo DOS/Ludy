@@ -469,4 +469,33 @@ describe('Engage wake feed helpers', () => {
     expect(wakeAmount('1234567890123456789')).toBeNull();
     expect(wakeAmount('không phải số')).toBeNull();
   });
+
+  it('turns quote paid and overdue CRM wake facts into zero-PII engage.quote_paid and engage.quote_overdue events (#6822)', () => {
+    const [paidQuoteId, overdueQuoteId, dealId] = [randomUUID(), randomUUID(), randomUUID()];
+    const items = crmItems({
+      quoteSteps: [],
+      bookingsTomorrow: [],
+      bookingsNoShow: [],
+      quietCustomers: [],
+      quotesPaid: [{ quoteId: paidQuoteId, dealId, paidOn: '2026-12-18', amount: '3300000.0000', currency: 'VND' }],
+      quotesOverdue: [{ quoteId: overdueQuoteId, dealId, validUntil: '2026-12-15', amount: '1250.50', currency: 'USD' }],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.quote_paid',
+        key: `engage_quote_paid:${paidQuoteId}:2026-12-18`,
+        data: { quote_id: paidQuoteId, deal_id: dealId, paid_on: '2026-12-18', amount: '3300000', currency: 'vnd' },
+      },
+      {
+        type: 'engage.quote_overdue',
+        key: `engage_quote_overdue:${overdueQuoteId}:2026-12-15`,
+        data: { quote_id: overdueQuoteId, deal_id: dealId, valid_until: '2026-12-15', amount: '1250.5', currency: 'usd' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+  });
 });

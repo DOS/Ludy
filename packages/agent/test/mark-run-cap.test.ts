@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { nameGuard, wordsOf } from '../src/added-names.ts';
 import { dayWordsGrounded } from '../src/day-words.ts';
-import { hasObfuscatedContactOrLink, numberWordsIn, readsLikeInstruction } from '../src/injection-guards.ts';
+import { hasObfuscatedContactOrLink, numberWordsIn, readsLikeInstruction, readsLikeInstructionUncapped } from '../src/injection-guards.ts';
 import { MARK_RUN_CAP, capMarkRuns, hasMarkFlood, isFloodSentence, safeNormalize, withoutFloodLines } from '../src/mark-run-cap.ts';
 import { datesIn, weekdaysIn } from '../src/meeting-translation-dates.ts';
 import { negationFlipped } from '../src/translation-negation.ts';
@@ -42,7 +42,7 @@ describe('mark-run-cap', () => {
     for (const [shape, flood] of FLOODS_200K) {
       const reads: Array<[string, () => unknown]> = [
         ['safeNormalize', () => safeNormalize(`x${flood}`, 'NFKC')],
-        ['readsLikeInstruction', () => readsLikeInstruction(base + flood)],
+        ['readsLikeInstructionUncapped', () => readsLikeInstructionUncapped(base + flood)],
         ['numberWordsIn', () => numberWordsIn(base + flood)],
         ['hasObfuscatedContactOrLink', () => hasObfuscatedContactOrLink(base + flood)],
         ['sentenceCountsOf', () => sentenceCountsOf(base + flood)],
@@ -74,8 +74,8 @@ describe('mark-run-cap', () => {
       ['marks joined by zero-width characters', '\u0301\u200b\u0323\u200b'.repeat(200_000)],
     ] as const) {
       const text = `Có hai ${flood} người.`;
-      expect(readsLikeInstruction(text), shape).toBe(true);
-      expect(timed(() => readsLikeInstruction(text)), shape).toBeLessThan(1000);
+      expect(readsLikeInstructionUncapped(text), shape).toBe(true);
+      expect(timed(() => readsLikeInstructionUncapped(text)), shape).toBeLessThan(1000);
     }
   });
 

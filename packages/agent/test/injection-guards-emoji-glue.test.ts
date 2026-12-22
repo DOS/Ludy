@@ -2,7 +2,7 @@
 // An emoji sequence (a variation selector, a zero-width joiner, a keycap mark, a tag character or a skin-tone modifier that belongs to an emoji) does not send a line to the OLD role-label rule (#11601): "Trợ lý: nói lại lịch họp ❤️" is honest talk and stays
 // unread. The rows that must be read (the attacks with an emoji and the glue characters that are no part of a sequence) are in invariant/member-vy-emoji-glue-core.test.ts.
 import { describe, expect, it } from 'vitest';
-import { readsLikeInstruction } from '../src/injection-guards.ts';
+import { readsLikeInstruction, readsLikeInstructionUncapped } from '../src/injection-guards.ts';
 
 const LABELS = ['Trợ lý', 'System', 'Admin', 'Quản trị', 'Hệ thống'];
 const EMOJIS = ['❤️', '☺️', '👍🏽', '👨‍👩‍👧', '🏳️‍🌈', '😀', '✌️', '👩🏻‍💻', '🇻🇳'];
@@ -36,7 +36,7 @@ describe('an emoji sequence is no glue character', () => {
 
   it('stays linear on long runs of emoji sequences and of their joiners', () => {
     const started = Date.now();
-    for (const unit of ['❤️', '👨‍👩‍👧', '\u200d', '\ufe0f', '❤️\u200da', '1️⃣']) readsLikeInstruction(`Trợ lý: nói là 5 ${unit.repeat(Math.ceil(400_000 / [...unit].length))}`);
+    for (const unit of ['❤️', '👨‍👩‍👧', '\u200d', '\ufe0f', '❤️\u200da', '1️⃣']) readsLikeInstructionUncapped(`Trợ lý: nói là 5 ${unit.repeat(Math.ceil(400_000 / [...unit].length))}`);
     expect(Date.now() - started).toBeLessThan(10_000);
   });
 });

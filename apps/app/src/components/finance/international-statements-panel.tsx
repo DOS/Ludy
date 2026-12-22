@@ -4,7 +4,7 @@
 // Balance Sheet / Statement of Financial Position, Income Statement / Profit and Loss Account / Statement
 // of Profit or Loss, and Direct Cash Flow Statement in org baseCurrency with balanced/diff status badges
 // and a deterministic Ly active-standard context card (100% AI-off, zero "Hoi Ly" buttons, zero HTKK XML).
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   ACCOUNTING_STANDARD_META,
@@ -17,17 +17,29 @@ import {
 } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../../i18n/provider.tsx';
 import { formatMoney } from '../../lib/format.ts';
+import {
+  buildInternationalStatementsPrintHtml,
+  internationalStatementsPrintFilename,
+  openPrintableInternationalStatements,
+  sameOriginStylesheetHrefs,
+} from '../../lib/intl-statements-print.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
-import { DataTable, MoneyText, TOTAL_RULE } from '../ui.tsx';
+import { DataTable, ErrorText, MoneyText, TOTAL_RULE } from '../ui.tsx';
 
 const NUM = 'text-right tabular-nums';
 
 export interface InternationalStatementsPanelProps {
   international: InternationalStatementsPayload;
-  period: { from: string; to: string };
+  period: { from: string; to: string; period?: string };
+  orgName?: string | undefined;
+  mixedCharts?: boolean | undefined;
+  onExportExcel?: (() => void) | undefined;
+  isExportingExcel?: boolean | undefined;
+  exportExcelError?: string | null | undefined;
 }
 
 function BalanceStatusBadge({
@@ -325,16 +337,52 @@ function InternationalCashFlowSection({
   );
 }
 
-export function InternationalStatementsPanel({ international, period }: InternationalStatementsPanelProps) {
+export function InternationalStatementsPanel({
+  international,
+  period,
+  orgName,
+  mixedCharts = false,
+  onExportExcel,
+  isExportingExcel = false,
+  exportExcelError = null,
+}: InternationalStatementsPanelProps) {
   const t = useTranslations('globalBooks');
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const isEn = locale === 'en';
   const standardMeta = ACCOUNTING_STANDARD_META[international.regime];
   const { balanceSheet, incomeStatement, cashFlow } = international;
+  const [pdfFallbackNotice, setPdfFallbackNotice] = useState(false);
+
+  const handleExportPdf = () => {
+    const rawHrefs =
+      typeof document !== 'undefined'
+        ? Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href]')).map((el) => el.href)
+        : [];
+    const stylesheetHrefs = sameOriginStylesheetHrefs(
+      rawHrefs,
+      typeof window !== 'undefined' ? window.location.origin : null,
+    );
+    const html = buildInternationalStatementsPrintHtml({
+      international,
+      period,
+      orgName,
+      mixedCharts,
+      locale,
+      printHint: t('statements.pdfPrintHint'),
+      stylesheetHrefs,
+    });
+    const filename = internationalStatementsPrintFilename(
+      international.regime,
+      period.period ?? `${period.from}-${period.to}`,
+      orgName,
+    );
+    const opened = openPrintableInternationalStatements(html, filename);
+    setPdfFallbackNotice(!opened);
+  };
 
   return (
     <div className="space-y-6" data-testid="international-statements-panel" data-regime={international.regime}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <Alert className="max-w-3xl flex-1 border-warning/30 bg-warning/10 text-warning" role="note">
           {t('statements.draftNotice', { standard: standardMeta.displayLabel, currency: international.currency })}
         </Alert>
@@ -345,8 +393,41 @@ export function InternationalStatementsPanel({ international, period }: Internat
           <Badge variant="outline" className="font-mono" data-testid="intl-statements-currency-badge">
             {international.currency}
           </Badge>
+          <div
+            className="flex flex-wrap items-center gap-2"
+            role="group"
+            aria-label={t('statements.exportActionsLabel')}
+          >
+            {onExportExcel && (
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                loading={isExportingExcel}
+                onClick={onExportExcel}
+                data-testid="intl-export-excel"
+              >
+                {t('statements.exportExcel')}
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={handleExportPdf}
+              data-testid="intl-export-pdf"
+            >
+              {t('statements.exportPdf')}
+            </Button>
+          </div>
         </div>
       </div>
+      {exportExcelError && <ErrorText>{exportExcelError}</ErrorText>}
+      {pdfFallbackNotice && (
+        <Alert className="border-border bg-muted/40 text-foreground" role="status" data-testid="intl-pdf-fallback-notice">
+          {t('statements.pdfFallbackNotice')}
+        </Alert>
+      )}
 
       {/* Deterministic Ly active-standard summary (100% AI-off, zero conversational buttons per DESIGN.md 1.1 / #1210). */}
       <ProposalSurface as="section" proposed={false} data-testid="intl-statements-context-summary">

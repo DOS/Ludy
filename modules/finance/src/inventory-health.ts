@@ -54,7 +54,7 @@ import { readStockCostingMethod } from './stock-costing.ts';
 import {
   closedMonths,
   costOf,
-  resolvePriorMoveUnitCosts,
+  resolvePriorMoveContext,
   type ClosedMonths,
   type StockCostMoveRow,
 } from './stock-report.ts';
@@ -665,10 +665,10 @@ export async function financeInventoryHealthWorkbench(
     ? (closed.methodByEntity.get(entity) ?? policyMethod)
     : policyMethod;
 
-  const priorCostsByItem =
+  const priorCtx =
     !exactClosedAsOf && closedMeta.snapshotMonth !== null
-      ? await resolvePriorMoveUnitCosts(ctx, openMoves, bookCurrency)
-      : new Map<string, Map<string, string>>();
+      ? await resolvePriorMoveContext(ctx, openMoves, bookCurrency)
+      : { unitCostsByItem: new Map(), returnsByItem: new Map() };
 
   const movesByItem = new Map<string, StockCostMoveRow[]>();
   for (const m of openMoves) {
@@ -729,13 +729,15 @@ export async function financeInventoryHealthWorkbench(
       }
     }
 
-    const priorForItem = priorCostsByItem.get(item.id);
+    const priorForItem = priorCtx.unitCostsByItem.get(item.id);
+    const priorReturnsForItem = priorCtx.returnsByItem.get(item.id);
     const res = monthFiguresWithLayers(ownMoves, asOfMonth, {
       scale: 4,
       method: effectiveMethod,
       ...(opening ? { opening } : {}),
       ...(openingLayers ? { openingLayers } : {}),
       ...(priorForItem && priorForItem.size > 0 ? { priorMoveUnitCosts: priorForItem } : {}),
+      ...(priorReturnsForItem && priorReturnsForItem.size > 0 ? { priorMoveReturns: priorReturnsForItem } : {}),
     });
 
     const asOfUnpriced =
@@ -756,6 +758,7 @@ export async function financeInventoryHealthWorkbench(
           ...(opening ? { opening } : {}),
           ...(openingLayers ? { openingLayers } : {}),
           ...(priorForItem && priorForItem.size > 0 ? { priorMoveUnitCosts: priorForItem } : {}),
+          ...(priorReturnsForItem && priorReturnsForItem.size > 0 ? { priorMoveReturns: priorReturnsForItem } : {}),
         });
         for (const uMonth of unclosedMonths) {
           if (!itemMoveMonths.has(uMonth)) continue;

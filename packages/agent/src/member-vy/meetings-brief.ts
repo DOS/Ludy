@@ -9,7 +9,7 @@
 // string between tags named with a random value of the run, and nothing in the answer is acted on).
 // Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that).
 import { privateText, revealPrivateText } from '../private-text.ts';
-import { briefFiguresPaired } from './brief-figure-pairing.ts';
+import { briefFiguresPaired, receivableNotOverdueOf, signingCountsOf } from './brief-figure-pairing.ts';
 import { AskError, ASK_LIMITS, checkAnswer, checkSentenceBase, type AskLine, type CheckedAnswer, type CheckedSentence } from './meeting-ask.ts';
 import { readsLikeInstruction } from '../injection-guards.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
@@ -55,7 +55,7 @@ export class BriefError extends Error {
  * (12 January, not 1 December); the figures left once the dates are taken out of the sentence must be written in a
  * cited fact once its dates are taken out too; and each clause's figures and dates must stay with the fact they belong to.
  */
-function figuresHold(sentence: CheckedSentence, groundedIn: (n: number) => string, facts: readonly { text: string; typed?: readonly string[] | undefined }[]): boolean {
+function figuresHold(sentence: CheckedSentence, groundedIn: (n: number) => string, facts: readonly { text: string; typed?: readonly string[] | undefined; kind?: string | undefined }[]): boolean {
   // The typed pieces of a fact are pieces of its own text: a fact that grounds a different text (an instruction-like one) has none to take out.
   return briefFiguresPaired(
     sentence.text,
@@ -64,6 +64,8 @@ function figuresHold(sentence: CheckedSentence, groundedIn: (n: number) => strin
       const fact = facts[n - 1] as { text: string; typed?: readonly string[] | undefined };
       return groundedIn(n) === fact.text ? fact.typed : undefined;
     }),
+    // The kind of each cited fact (the builder's own, passed by the ports): the signing-count shapes bind to a line of kind "sign_contract" only.
+    sentence.cites.map((n) => (facts[n - 1] as { kind?: string | undefined }).kind),
   );
 }
 
@@ -164,13 +166,56 @@ function groundingText(fact: BriefCheckedFact): string {
 }
 
 /**
+ * The facts as `checkSentenceBase` reads them for one sentence (#11571, #11848): when the sentence is one of the signing-count shapes of `signingCountsOf` ("Còn 2 người chưa ký." for an eSign line of "signed: 1 of 3"), the ONE cited
+ * eSign line gets the count of people who have not signed, which the sentence writes and the line does not (it is the line's total minus its signed; only a fact of `kind` "sign_contract"), appended as code text ("; not signed: 2"), so the figure check of the base finds
+ * it. Only that one figure is added: the sentence is exactly the words of the shape (digits and the fixed words of `SIGNING_SHAPES`), the added words are neither a name nor a quote nor a link, and every other check of the base
+ * (stealth controls, markup, quoted phrases, names, links, contacts, money words) runs as before. The original facts are what `figuresHold`, the instruction check and every other reader of the facts see, and the
+ * customer-voice, project-status and open-focus readers call `checkSentenceBase` on the original facts (a stricter verdict: their cited facts can be lines a person wrote).
+ * A sentence of the not-overdue shapes of `receivableNotOverdueOf` (#11848: "Còn 2 hóa đơn chưa quá hạn." for a receivable line of "3 open invoices; 1 overdue") gets the same for the ONE cited receivable line (kind `customer_receivable` only): "; not overdue: 2" is appended as code text.
+ */
+function withDerivedCounts(entry: unknown, facts: readonly BriefCheckedFact[]): readonly BriefCheckedFact[] {
+  if (typeof entry !== 'object' || entry === null) return facts;
+  const { text, cites } = entry as { text?: unknown; cites?: unknown };
+  if (typeof text !== 'string' || !Array.isArray(cites)) return facts;
+  // The citations `checkSentenceBase` keeps: whole numbers that name a fact, once each, at most ASK_LIMITS.citations.
+  const kept: number[] = [];
+  for (const raw of cites as unknown[]) {
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > facts.length || kept.includes(raw)) continue;
+    kept.push(raw);
+    if (kept.length >= ASK_LIMITS.citations) break;
+  }
+  const cited = kept.map((n) => facts[n - 1] as BriefCheckedFact);
+  const texts = cited.map((fact) => fact.text);
+  const kinds = cited.map((fact) => fact.kind);
+  let out = facts;
+  const append = (derivedAt: number, kind: 'sign_contract' | 'customer_receivable', words: string): void => {
+    const index = (kept[derivedAt] as number) - 1;
+    // Only a fact that the brief's own builder wrote as a line of that kind (`kind` is what `briefLines` gives it: the ports pass it through): `checkDigest` and other callers of `checkBrief` cite facts a person typed (a decision that spells
+    // an eSign tail or a receivable total), and a fact with no kind is no line of the builder either (fails closed). Each count is appended to its own kind of line only.
+    if ((facts[index] as BriefCheckedFact).kind !== kind) return;
+    out = out.map((fact, at) => (at === index ? { ...fact, text: `${fact.text}; ${words}` } : fact));
+  };
+  const signing = signingCountsOf(text, texts, kinds);
+  if (signing !== null) append(signing.at, 'sign_contract', `not signed: ${signing.unsigned}`);
+  // (#11848) The count of open invoices that are not overdue (N - M of the builder's receivable line) is written by the sentence and not by the line, the same way. The typed pieces of the line are the ones `figuresHold` passes.
+  const notOverdue = receivableNotOverdueOf(
+    text,
+    texts,
+    cited.map((fact) => fact.typed),
+    kinds,
+  );
+  if (notOverdue !== null && notOverdue.notOverdue !== null) append(notOverdue.at, 'customer_receivable', `not overdue: ${notOverdue.notOverdue}`);
+  return out;
+}
+
+/**
  * `checkSentenceBase` and, on top of it (#9388, the pattern of #9283, widened by #9400), the cited facts read as instructions: a sentence whose every cited fact, of any kind, reads like an instruction to the model
  * (`factReadsAsInstruction`: an override of the question or the rules that goes on to say what to answer, a prompt-override directive, a role label, prompt markup) is the model restating an injected fact, and is dropped,
  * whatever it says: a fact that reads like an instruction supports nothing, and its figures and names are grounded in that very fact, so no other check sees it. One that cites an ordinary fact as well stays (a known gap; the
  * figures, dates and numbers in words it takes from the injected fact are refused by `groundingText`). An honest fact such as "Đừng bỏ qua quy tắc hai người ký" is not an instruction (the allow list of #9308).
  */
 function checkBriefSentence(entry: unknown, facts: readonly BriefCheckedFact[], context: readonly string[] = []): CheckedSentence | null {
-  const checked = checkSentenceBase(entry, facts, context);
+  const checked = checkSentenceBase(entry, withDerivedCounts(entry, facts), context);
   if (checked === null) return null;
   if (checked.cites.every((n) => factReadsAsInstruction(facts[n - 1] as BriefCheckedFact))) return null;
   return checked;

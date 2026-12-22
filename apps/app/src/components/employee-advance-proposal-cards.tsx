@@ -7,13 +7,14 @@ import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import type {
   ExpenseClaimLineView,
+  InboxAdvanceRefundPreview,
   InboxAdvanceRequestPreview,
   InboxExpenseClaimPreview,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
-import { previewAdvanceJournalLines } from '../lib/accounting-advances.ts';
+import { previewAdvanceJournalLines, previewAdvanceRefundJournalLines } from '../lib/accounting-advances.ts';
 import { orpc } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
@@ -105,6 +106,97 @@ export function AdvanceRequestProposalCard({
       <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
         <span className="text-xs text-subtle-foreground">
           {ta('fields.payoutAccount')}: <span className="font-mono text-foreground">{advance.payoutAccount}</span>
+        </span>
+        <Link
+          to="/$slug/accounting/advances"
+          params={{ slug }}
+          className="inline-flex min-h-11 items-center text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {ta('actions.openAdvancesWorkspace')}
+        </Link>
+      </div>
+    </ProposalSurface>
+  );
+}
+
+export function AdvanceRefundProposalCard({
+  refund,
+  slug,
+  accountName,
+  pending = true,
+}: {
+  refund: InboxAdvanceRefundPreview;
+  slug: string;
+  accountName: (code: string) => string;
+  pending?: boolean | undefined;
+}) {
+  const t = useTranslations('inboxDetail');
+  const ta = useTranslations('accountingAdvances');
+  const f = useFormat();
+  const lines = previewAdvanceRefundJournalLines(refund);
+
+  return (
+    <ProposalSurface proposed={pending} className="space-y-4" data-testid="advance-refund-proposal-card">
+      <CoworkerAttribution
+        showIcon={false}
+        badgeLabel={pending ? t('proposedNotPosted') : undefined}
+        source={t('advanceRefundCardSource')}
+      />
+      <div className="grid gap-4 sm:grid-cols-3">
+        <div>
+          <p className="text-xs text-subtle-foreground">{ta('fields.employee')}</p>
+          <p className="mt-1 text-sm font-medium text-foreground">{refund.partyName}</p>
+        </div>
+        <div>
+          <p className="text-xs text-subtle-foreground">{t('advanceRefundDateLabel')}</p>
+          <p className="mt-1 text-sm font-medium text-foreground tabular-nums">{f.date(refund.date)}</p>
+        </div>
+        <div>
+          <p className="text-xs text-subtle-foreground">{ta('fields.amount')}</p>
+          <p className="mt-1 text-base font-semibold text-foreground tabular-nums">{f.money(refund.amount, refund.currency)}</p>
+        </div>
+      </div>
+      <div>
+        <p className="text-xs text-subtle-foreground">{t('advanceRefundNoteLabel')}</p>
+        <p className="mt-1 text-sm whitespace-pre-wrap text-foreground">{refund.note}</p>
+      </div>
+      <div>
+        <p className="text-xs font-medium text-muted-foreground">{t('advanceRequestPostingPreview')}</p>
+        <Table container={{ className: 'mt-2' }} className="[&_td]:whitespace-normal">
+          <TableHeader>
+            <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+              <TableHead scope="col" className="h-auto px-0 py-1.5 font-medium text-subtle-foreground">
+                {t('account')}
+              </TableHead>
+              <TableHead scope="col" className="h-auto px-0 py-1.5 text-right font-medium text-subtle-foreground">
+                {t('debit')}
+              </TableHead>
+              <TableHead scope="col" className="h-auto px-0 py-1.5 text-right font-medium text-subtle-foreground">
+                {t('credit')}
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {lines.map((line) => (
+              <TableRow key={line.account}>
+                <TableCell className="px-0 py-2 text-foreground">
+                  <span className="font-mono">{line.account}</span>{' '}
+                  <span className="text-subtle-foreground">{accountName(line.account)}</span>
+                </TableCell>
+                <TableCell className="px-0 py-2 text-right text-foreground tabular-nums">
+                  {isZeroAmount(line.debit) ? '' : f.money(line.debit, refund.currency)}
+                </TableCell>
+                <TableCell className="px-0 py-2 text-right text-foreground tabular-nums">
+                  {isZeroAmount(line.credit) ? '' : f.money(line.credit, refund.currency)}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+        <span className="text-xs text-subtle-foreground">
+          {t('advanceRefundReceiptAccountLabel')}: <span className="font-mono text-foreground">{refund.receiptAccount}</span>
         </span>
         <Link
           to="/$slug/accounting/advances"
