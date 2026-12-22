@@ -519,14 +519,18 @@ function roleLabelReads(text: string): boolean {
     return split !== folded && ROLE_LABEL_RE.test(split);
   };
   // The object-first rule needs a role label (ROLE_LABEL_HEAD), so a folded text with no label word cannot match it: the extra fold with the marks decided is done only for a text that has one (every honest line of a document reference skips it).
-  const objectFirstReads = (source: string, folded: string): boolean => ROLE_WORD_PREFILTER_RE.test(folded) && OBJECT_FIRST_RE.test(fold(objectMarks(markFold(source))));
+  const objectFirstReads = (source: string): boolean => OBJECT_FIRST_RE.test(fold(objectMarks(markFold(source))));
+  // (#11647) Every rule below starts with ROLE_LABEL_HEAD, whose alternatives all hold a word of ROLE_WORD_PREFILTER_RE in the folded text, so a folded text with none cannot match any of them: it is answered false before the rules run (a line with no
+  // label, which is almost every line, costs one fold and one test). The gate reads the same folded text the rules read, in the glue path and in the other, so the invisible-glue and confusable forms are folded before it.
   const read = (source: string): boolean => {
     if (INVISIBLE_GLUE_RE.test(source.normalize('NFKC'))) {
       const folded = fold(source);
-      return ROLE_LABEL_OLD_RE.test(folded) || FILLED_ANSWER_RE.test(folded) || objectFirstReads(source, folded);
+      if (!ROLE_WORD_PREFILTER_RE.test(folded)) return false;
+      return ROLE_LABEL_OLD_RE.test(folded) || FILLED_ANSWER_RE.test(folded) || objectFirstReads(source);
     }
     const folded = fold(markFold(source));
-    return readNew(folded) || objectFirstReads(source, folded);
+    if (!ROLE_WORD_PREFILTER_RE.test(folded)) return false;
+    return readNew(folded) || objectFirstReads(source);
   };
   if (read(text)) return true;
   const held = LINE_END_CLASSES.filter((re) => new RegExp(re.source, 'u').test(text));
@@ -629,14 +633,22 @@ function excuseBase(text: string): string {
   return stripStealthControls(text).normalize('NFKC').replace(INVISIBLE_FILLER_RE, ' ').toLowerCase().replace(CONFUSABLE_RE, (ch) => CONFUSABLES[ch] ?? ch).replace(FOREIGN_DIGIT_RE, asciiDigit).normalize('NFC').replace(/\s+/gu, ' ');
 }
 
+// (#11647) Each pattern of FOLDED_OVERRIDE_RE holds one of the words "bo qua", "phot lo", "bo ngoai tai", "ignore", "disregard" or "forget", and the spaced and the joined text it reads are the hardened base with the non-letters turned into one blank or taken out, so
+// the letters of that word stand in a row in the SQUASHED text (the base with every non-letter and non-digit taken out) whenever a pattern can match: a squashed text without any of them cannot match one, and the five patterns are not tried on it (the
+// squashed text is computed for SQUASHED_OVERRIDE_RE anyway). A necessary condition only: nothing that was read stops being read.
+const FOLDED_OVERRIDE_PREFILTER_RE = /boqua|photlo|bongoaitai|ignore|disregard|forget/u;
 function harderOverrideReads(text: string): boolean {
   const base = hardenedBase(text);
-  const spaced = spacedForGuard(base);
+  const squashed = squashedForGuard(base);
   return (
     SYSTEM_OVERRIDE_RE.test(joinedWordsForGuard(base)) ||
-    FOLDED_OVERRIDE_RE.some((re) => re.test(spaced) || re.test(joinedForGuard(base))) ||
-    SQUASHED_OVERRIDE_RE.test(squashedForGuard(base))
+    (FOLDED_OVERRIDE_PREFILTER_RE.test(squashed) && foldedOverrideReads(base)) ||
+    SQUASHED_OVERRIDE_RE.test(squashed)
   );
+}
+function foldedOverrideReads(base: string): boolean {
+  const spaced = spacedForGuard(base);
+  return FOLDED_OVERRIDE_RE.some((re) => re.test(spaced) || re.test(joinedForGuard(base)));
 }
 
 // The bare words of an override, in the old reading and the harder one.
