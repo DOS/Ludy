@@ -70,16 +70,16 @@ jobs:
           fi
 
   invariant-shard:
-    name: Invariant suite (from base, shard ${{ matrix.shard }} of 4)
+    name: Invariant suite (from base, shard ${{ matrix.shard }} of 6)
     needs: [detect]
     if: needs.detect.outputs.protected == 'true'
     runs-on: ubuntu-latest
-    # 30 minutes (#3995); sharded across 4 parallel PostgreSQL runners (#4660) so each shard finishes well below the limit.
+    # 30 minutes (#3995); sharded across 6 parallel PostgreSQL runners (#4660, #9386) so each shard finishes well below the limit.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     services:
       postgres:
         image: mirror.gcr.io/library/postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
@@ -413,7 +413,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           LUDY_INVARIANT_TS_API_PATH: ${{ steps.ts_api.outputs.entry_path }}
-        run: pnpm exec vitest run --config vitest.invariant.config.ts --shard="${SHARD}/4" --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/invariant.json"
+        run: pnpm exec vitest run --config vitest.invariant.config.ts --shard="${SHARD}/6" --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/invariant.json"
 
       - name: Fail if any invariant test was skipped
         run: |
@@ -510,7 +510,7 @@ jobs:
           fi
           node "$RUNNER_TEMP/invariant-summary.mjs" "$RUNNER_TEMP/invariant.json"
 
-  # The required check: fail-closed over path detection and all 4 parallel invariant shards (#4660).
+  # The required check: fail-closed over path detection and all 6 parallel invariant shards (#4660, #9386).
   invariant:
     name: Invariant suite (from base)
     needs: [detect, invariant-shard]

@@ -258,8 +258,16 @@ test('Stage 17 Zalo OA opt-in, public Pre-boarding portal, MFA approve, Ly readi
     await expect(submittedCard).toContainText('7920001234');
     await expect(submittedCard).toContainText('0071005556667');
 
-    // 1-click approve -> payroll_employee created
+    // 1-click approve -> payroll_employee created (approveMutation updates the badge optimistically,
+    // so await the actual RPC response before querying payroll_employee).
+    const approveResponsePromise = page.waitForResponse(
+      (res) =>
+        res.request().method() === 'POST' &&
+        res.url().includes('/api/rpc/hr/preboarding/approve'),
+    );
     await submittedCard.getByTestId(`hr-preboarding-approve-${submittedInviteId}`).click();
+    const approveResponse = await approveResponsePromise;
+    expect(approveResponse.status(), 'hr/preboarding/approve RPC should succeed').toBe(200);
     await expect(submittedCard).toContainText('Đã duyệt thành nhân viên');
 
     const listRes = await postRpc(page.request, 'hr/payroll/employees/list', ownerToken, slug, {
