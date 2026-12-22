@@ -4,7 +4,8 @@
 // they do), chooses the org and answers; the page asks the server for the client's details and sends the answer, and the server says where the browser goes
 // next (the client's redirect address with its one-time code, or the refusal).
 // The provider's interaction ids: 43 URL-safe characters; kept loose enough to follow a library change, tight enough to be a path segment.
-import type { TodayCoworkers } from '@ludy/kernel-contract';
+import type { PartnerDuration, PartnerScope, TodayCoworkers } from '@ludy/kernel-contract';
+import { PARTNER_BASELINE_SCOPE, PARTNER_SCOPE_IDS } from '@ludy/kernel-contract';
 import { promoteMigratedItem, readLegacyAwareItem, removeMigratedItem, writeMigratedItem } from './storage-migrate.ts';
 
 const UID = /^[A-Za-z0-9_-]{16,128}$/;
@@ -60,11 +61,79 @@ export function forgetInteraction(): void {
 }
 
 // What the server tells the consent page about the request.
-export interface ConsentDetails {
+export interface McpConsentDetails {
+  resourceKind?: 'mcp' | undefined;
   client: { id: string; name: string; logoUri: string | null; redirectHost: string; selfDeclared: boolean };
   scopes: string[];
   expiresInDays: number;
   orgs: Array<{ orgId: string; slug: string; name: string; role: string; memberGrants: boolean; coworkers?: TodayCoworkers | undefined }>;
+}
+
+export interface PartnerConsentDirectoryCard {
+  id: string;
+  name: string;
+  tagline: string;
+  description: string;
+  logoUrl: string;
+  websiteUrl: string;
+  privacyUrl: string;
+  supportUrl: string;
+  recommendedScopes: PartnerScope[];
+  defaultDuration: PartnerDuration;
+  recommended: boolean;
+}
+
+export interface PartnerConsentDetails {
+  resourceKind: 'partner';
+  client: { id: string; name: string; logoUri: string | null; redirectHost: string; selfDeclared: boolean };
+  directoryPartner?: PartnerConsentDirectoryCard | null | undefined;
+  scopes: PartnerScope[];
+  durations: readonly PartnerDuration[];
+  orgs: Array<{ orgId: string; slug: string; name: string; role: string }>;
+}
+
+export type ConsentDetails = McpConsentDetails | PartnerConsentDetails;
+
+export function isPartnerConsentDetails(details: ConsentDetails | undefined | null): details is PartnerConsentDetails {
+  return details?.resourceKind === 'partner';
+}
+
+export const PARTNER_CONSENT_STEPS = ['org', 'scopes', 'duration', 'review'] as const;
+export type PartnerConsentStep = (typeof PARTNER_CONSENT_STEPS)[number];
+
+export const PARTNER_OPTIONAL_SCOPE_IDS = [
+  'finance:partner:dossier',
+  'finance:partner:doc-request',
+  'finance:partner:propose',
+] as const satisfies readonly PartnerScope[];
+
+// Builds a validated partner consent POST payload: baseline read scope is always included,
+// optional scopes are intersected with what the client actually requested, and ordering follows PARTNER_SCOPE_IDS.
+export function buildPartnerConsentPayload(params: {
+  orgId: string;
+  optionalScopes: readonly PartnerScope[];
+  askedScopes: readonly PartnerScope[];
+  duration: PartnerDuration;
+}): {
+  decision: 'approve';
+  orgId: string;
+  partnerScopes: PartnerScope[];
+  duration: PartnerDuration;
+} {
+  const asked = new Set<PartnerScope>(params.askedScopes);
+  const selected = new Set<PartnerScope>([PARTNER_BASELINE_SCOPE]);
+  for (const scope of params.optionalScopes) {
+    if (asked.has(scope)) {
+      selected.add(scope);
+    }
+  }
+  const partnerScopes = PARTNER_SCOPE_IDS.filter((scope) => selected.has(scope));
+  return {
+    decision: 'approve',
+    orgId: params.orgId,
+    partnerScopes,
+    duration: params.duration,
+  };
 }
 
 // Where the browser may be sent after an answer: the server's resume address on this origin. Anything else is refused.

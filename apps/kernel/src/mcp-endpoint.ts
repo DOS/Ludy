@@ -516,6 +516,9 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
   // AUTH_ALLOWED_EMAILS for an MCP grant, which carries no email (issue #3223); null while the list is unset.
   const accountAccess = createAccountEmailAccess(config.AUTH_ALLOWED_EMAILS);
 
+  const findDirectoryPartner = (clientId: string) =>
+    config.accountingPartnerDirectory?.partners.find((entry) => entry.oauthClientId === clientId) ?? null;
+
   const tooMany = tooManyRequests;
 
   const protectedResourceMetadata = (c: Context) => {
@@ -556,15 +559,35 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
       const partnerMode = isPartnerInteraction(interaction.params, oauth.partnerResource);
       if (partnerMode) {
         const orgs = (await runtime.forUser(actorOf(user), (db) => myOrgs(db, user.userId))).filter((o) => o.role === 'owner' || o.role === 'admin');
+        const directoryPartner = findDirectoryPartner(client.clientId);
         return c.json({
           resourceKind: 'partner' as const,
           client: {
             id: client.clientId,
-            name: typeof client.clientName === 'string' && client.clientName.trim() !== '' ? client.clientName : client.clientId,
-            logoUri: typeof client.logoUri === 'string' && client.logoUri.startsWith('https://') ? client.logoUri : null,
+            name: directoryPartner ? directoryPartner.name : typeof client.clientName === 'string' && client.clientName.trim() !== '' ? client.clientName : client.clientId,
+            logoUri: directoryPartner
+              ? directoryPartner.logoUrl
+              : typeof client.logoUri === 'string' && client.logoUri.startsWith('https://')
+                ? client.logoUri
+                : null,
             redirectHost: redirect.host,
-            selfDeclared: true,
+            selfDeclared: directoryPartner === null,
           },
+          directoryPartner: directoryPartner
+            ? {
+                id: directoryPartner.id,
+                name: directoryPartner.name,
+                tagline: directoryPartner.tagline,
+                description: directoryPartner.description,
+                logoUrl: directoryPartner.logoUrl,
+                websiteUrl: directoryPartner.websiteUrl,
+                privacyUrl: directoryPartner.privacyUrl,
+                supportUrl: directoryPartner.supportUrl,
+                recommendedScopes: directoryPartner.recommendedScopes,
+                defaultDuration: directoryPartner.defaultDuration,
+                recommended: directoryPartner.recommended,
+              }
+            : null,
           scopes: askedPartnerScopes(interaction.params.scope),
           durations: ['30d', 'continuous'] as const,
           orgs: orgs.map((o) => ({ orgId: o.orgId, slug: o.slug, name: o.name, role: o.role })),
@@ -688,15 +711,20 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
             grant.rejectResourceScope(oauth.partnerResource, scope);
           }
         }
+        const directoryPartner = findDirectoryPartner(clientId);
         const oauthGrantId = await grant.save();
         try {
           await runtime.execute(
             'kernel.partner.grant.approve',
             {
               clientId,
-              clientName: typeof client.clientName === 'string' && client.clientName.trim() !== '' ? client.clientName.trim().slice(0, 120) : clientId.slice(0, 120),
-              // ADR-0070 §2: directory_partner_id is derived server-side from ACCOUNTING_PARTNER_DIRECTORY_JSON (Slice 3), never trusted from the client body.
-              directoryPartnerId: null,
+              clientName: directoryPartner
+                ? directoryPartner.name.slice(0, 120)
+                : typeof client.clientName === 'string' && client.clientName.trim() !== ''
+                  ? client.clientName.trim().slice(0, 120)
+                  : clientId.slice(0, 120),
+              // ADR-0070 §2: directory_partner_id is derived server-side from ACCOUNTING_PARTNER_DIRECTORY_JSON, never trusted from the client body.
+              directoryPartnerId: directoryPartner ? directoryPartner.id : null,
               scopes: uniqueScopes,
               oauthGrantId,
               duration: parsed.data.duration,

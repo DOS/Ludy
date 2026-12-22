@@ -4,7 +4,14 @@
 // what the connection may read, and answers. An owner or admin may answer for the company or for themself; a member or viewer only for themself, and only where an owner turned that on. The client never sees a password or a session: it gets a one-time
 // code, which it trades for its own tokens. No AI takes part on this page.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { COWORKER_ROSTER, NAMED_COWORKER_KEYS, type GrantCoworkerKey } from '@ludy/kernel-contract';
+import {
+  COWORKER_ROSTER,
+  NAMED_COWORKER_KEYS,
+  PARTNER_BASELINE_SCOPE,
+  type GrantCoworkerKey,
+  type PartnerDuration,
+  type PartnerScope,
+} from '@ludy/kernel-contract';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
@@ -13,10 +20,21 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Stepper } from '@ludy/ui/components/stepper';
+import { StepUpPrompt } from '../components/two-factor.tsx';
 import { UnifiedConnectShell } from '../components/unified-connect-shell.tsx';
 import { ErrorText, Spinner } from '../components/ui.tsx';
-import { apiFetch, errorMessage } from '../lib/api.ts';
-import { forgetInteraction, safeResume, type ConsentDetails } from '../lib/oauth-consent.ts';
+import { apiFetch, errorMessage, isStepUpRequired } from '../lib/api.ts';
+import {
+  PARTNER_CONSENT_STEPS,
+  PARTNER_OPTIONAL_SCOPE_IDS,
+  buildPartnerConsentPayload,
+  forgetInteraction,
+  isPartnerConsentDetails,
+  safeResume,
+  type ConsentDetails,
+  type PartnerConsentDetails,
+} from '../lib/oauth-consent.ts';
 
 // The write scopes a client may ask for, each a choice the person ticks (ADR-0051 decision 11, #3858): the scope id, its message keys and its test id. Listed in the order of MCP_WRITE_SCOPE_IDS.
 const WRITE_OPTIONS = [
@@ -25,6 +43,317 @@ const WRITE_OPTIONS = [
   { scope: 'ludy.ads.draft', option: 'adsOption', detail: 'scope.ads', testId: 'oauth-consent-ads' },
   { scope: 'ludy.notes.draft_write', option: 'notesDraftOption', detail: 'scope.notesDraft', testId: 'oauth-consent-notes-draft' },
 ] as const;
+
+const PARTNER_SCOPE_KEY: Record<PartnerScope, 'read' | 'dossier' | 'docRequest' | 'propose'> = {
+  'finance:partner:read': 'read',
+  'finance:partner:dossier': 'dossier',
+  'finance:partner:doc-request': 'docRequest',
+  'finance:partner:propose': 'propose',
+};
+
+// 4-step OAuth 2.1 consent flow for Accounting Partner Connect (ADR-0070 Section 4, #11761):
+// Step 1: Select legal entity (owner/admin only) -> Step 2: Granular scopes -> Step 3: Duration -> Step 4: Review & Confirm (with MFA step-up).
+function PartnerOauthConsentFlow({ uid, data }: { uid: string; data: PartnerConsentDetails }) {
+  const t = useTranslations('oauthConsent.partner');
+  const [stepIndex, setStepIndex] = useState(0);
+  const [chosenOrgId, setChosenOrgId] = useState<string | null>(data.orgs.length === 1 ? (data.orgs[0]?.orgId ?? null) : null);
+  const [selectedOptionalScopes, setSelectedOptionalScopes] = useState<readonly PartnerScope[]>([]);
+  const defaultDuration: PartnerDuration = data.durations.includes('30d') ? '30d' : (data.durations[0] ?? '30d');
+  const [duration, setDuration] = useState<PartnerDuration>(defaultDuration);
+
+  const selectedOrg = data.orgs.find((o) => o.orgId === chosenOrgId) ?? (data.orgs.length === 1 ? data.orgs[0] : undefined);
+  const askedOptionalScopes = PARTNER_OPTIONAL_SCOPE_IDS.filter((scope) => data.scopes.includes(scope));
+  const toggleOptionalScope = (scope: PartnerScope, checked: boolean) =>
+    setSelectedOptionalScopes((current) => (checked ? [...current.filter((item) => item !== scope), scope] : current.filter((item) => item !== scope)));
+
+  const answer = useMutation({
+    mutationFn: async (decision: 'approve' | 'deny') => {
+      const payload =
+        decision === 'approve' && selectedOrg
+          ? buildPartnerConsentPayload({
+              orgId: selectedOrg.orgId,
+              optionalScopes: selectedOptionalScopes,
+              askedScopes: data.scopes,
+              duration,
+            })
+          : { decision: 'deny' as const };
+      const response = await apiFetch(`/oauth/interaction/${encodeURIComponent(uid)}/consent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const body = (await response.json()) as { redirectTo?: string };
+      return safeResume(body.redirectTo ?? '', window.location.origin);
+    },
+    onSuccess: (resume) => {
+      forgetInteraction();
+      if (resume) window.location.assign(resume);
+    },
+  });
+
+  const steps = PARTNER_CONSENT_STEPS.map((id, idx) => ({
+    id,
+    label: t(`steps.${id}`),
+    disabled: idx > stepIndex && !selectedOrg,
+  }));
+
+  const approvedScopes: PartnerScope[] = selectedOrg
+    ? buildPartnerConsentPayload({
+        orgId: selectedOrg.orgId,
+        optionalScopes: selectedOptionalScopes,
+        askedScopes: data.scopes,
+        duration,
+      }).partnerScopes
+    : [PARTNER_BASELINE_SCOPE];
+
+  const needsStepUp = answer.error !== null && isStepUpRequired(answer.error);
+
+  return (
+    <UnifiedConnectShell
+      title={t('title')}
+      clientLabel={t('clientBadge')}
+      subtitle={data.orgs.length > 0 ? t('intro', { client: data.client.name }) : undefined}
+      testId="partner-oauth-consent"
+    >
+      {data.orgs.length === 0 ? (
+        <ErrorText>{t('noOrg')}</ErrorText>
+      ) : (
+        <div className="space-y-4">
+          <div className="space-y-1.5 rounded-lg border bg-muted/20 p-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              {data.client.logoUri && (
+                <img src={data.client.logoUri} alt="" aria-hidden="true" className="size-7 rounded border bg-background object-contain p-0.5" />
+              )}
+              <span className="text-sm font-medium text-foreground">{data.client.name}</span>
+              <Badge variant={data.directoryPartner ? 'secondary' : 'outline'}>
+                {data.directoryPartner ? t('verifiedBadge') : data.client.redirectHost}
+              </Badge>
+            </div>
+            {data.directoryPartner ? (
+              <p className="text-subtle-foreground">{data.directoryPartner.tagline}</p>
+            ) : (
+              <p className="break-all text-subtle-foreground">{t('selfDeclared', { host: data.client.redirectHost })}</p>
+            )}
+          </div>
+
+          <Stepper
+            steps={steps}
+            currentStep={stepIndex}
+            ariaLabel={t('stepperLabel')}
+            completedLabel={t('completedLabel')}
+            onStepClick={(idx) => {
+              if (idx <= stepIndex || selectedOrg) setStepIndex(idx);
+            }}
+            data-testid="partner-oauth-stepper"
+          />
+
+          {stepIndex === 0 && (
+            <fieldset className="space-y-2.5" data-testid="partner-oauth-step-org">
+              <legend className="text-sm font-medium text-foreground">{t('step1Legend')}</legend>
+              <p className="text-xs text-subtle-foreground">{t('step1Hint')}</p>
+              {data.orgs.map((orgItem) => (
+                <label
+                  key={orgItem.orgId}
+                  className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border p-3 text-sm text-foreground max-md:min-h-11"
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <input
+                      type="radio"
+                      name="partner-org"
+                      value={orgItem.orgId}
+                      checked={selectedOrg?.orgId === orgItem.orgId}
+                      onChange={() => setChosenOrgId(orgItem.orgId)}
+                    />
+                    <span className="truncate font-medium">{orgItem.name}</span>
+                  </span>
+                  <Badge variant="outline">{orgItem.role === 'owner' ? t('roleOwner') : t('roleAdmin')}</Badge>
+                </label>
+              ))}
+            </fieldset>
+          )}
+
+          {stepIndex === 1 && (
+            <fieldset className="space-y-2.5" data-testid="partner-oauth-step-scopes">
+              <legend className="text-sm font-medium text-foreground">{t('step2Legend')}</legend>
+              <p className="text-xs text-subtle-foreground">{t('step2Hint')}</p>
+              <div className="rounded-lg border p-3 text-sm" data-testid="partner-oauth-scope-read">
+                <label className="flex items-start gap-2.5 max-md:min-h-11">
+                  <Checkbox className="mt-0.5" checked disabled aria-label={t('scopes.read.title')} />
+                  <span className="space-y-1">
+                    <span className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-foreground">{t('scopes.read.title')}</span>
+                      <Badge variant="secondary">{t('requiredBadge')}</Badge>
+                    </span>
+                    <span className="block text-xs text-subtle-foreground">{t('scopes.read.description')}</span>
+                  </span>
+                </label>
+              </div>
+              {askedOptionalScopes.map((scope) => {
+                const key = PARTNER_SCOPE_KEY[scope];
+                const isChecked = selectedOptionalScopes.includes(scope);
+                return (
+                  <div key={scope} className="rounded-lg border p-3 text-sm" data-testid={`partner-oauth-scope-${key}`}>
+                    <label className="flex cursor-pointer items-start gap-2.5 max-md:min-h-11">
+                      <Checkbox
+                        className="mt-0.5"
+                        checked={isChecked}
+                        onCheckedChange={(checked) => toggleOptionalScope(scope, checked === true)}
+                      />
+                      <span className="space-y-1">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-foreground">{t(`scopes.${key}.title`)}</span>
+                          <Badge variant="outline">{t('optionalBadge')}</Badge>
+                        </span>
+                        <span className="block text-xs text-subtle-foreground">{t(`scopes.${key}.description`)}</span>
+                      </span>
+                    </label>
+                  </div>
+                );
+              })}
+            </fieldset>
+          )}
+
+          {stepIndex === 2 && (
+            <fieldset className="space-y-2.5" data-testid="partner-oauth-step-duration">
+              <legend className="text-sm font-medium text-foreground">{t('step3Legend')}</legend>
+              <p className="text-xs text-subtle-foreground">{t('step3Hint')}</p>
+              {data.durations.includes('30d') && (
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-sm max-md:min-h-11" data-testid="partner-oauth-duration-30d">
+                  <input
+                    type="radio"
+                    name="partner-duration"
+                    value="30d"
+                    checked={duration === '30d'}
+                    onChange={() => setDuration('30d')}
+                    className="mt-1"
+                  />
+                  <span className="space-y-1">
+                    <span className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-foreground">{t('duration30dTitle')}</span>
+                      <Badge variant="secondary">{t('duration30dBadge')}</Badge>
+                    </span>
+                    <span className="block text-xs text-subtle-foreground">{t('duration30dDesc')}</span>
+                  </span>
+                </label>
+              )}
+              {data.durations.includes('continuous') && (
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-sm max-md:min-h-11" data-testid="partner-oauth-duration-continuous">
+                  <input
+                    type="radio"
+                    name="partner-duration"
+                    value="continuous"
+                    checked={duration === 'continuous'}
+                    onChange={() => setDuration('continuous')}
+                    className="mt-1"
+                  />
+                  <span className="space-y-1">
+                    <span className="block font-medium text-foreground">{t('durationContinuousTitle')}</span>
+                    <span className="block text-xs text-subtle-foreground">{t('durationContinuousDesc')}</span>
+                  </span>
+                </label>
+              )}
+            </fieldset>
+          )}
+
+          {stepIndex === 3 && (
+            <div className="space-y-3" data-testid="partner-oauth-step-review">
+              <h2 className="text-sm font-medium text-foreground">{t('step4Title')}</h2>
+              <dl className="space-y-2 rounded-lg border p-3.5 text-sm">
+                <div className="flex flex-wrap justify-between gap-2">
+                  <dt className="text-subtle-foreground">{t('summaryPartner')}</dt>
+                  <dd className="font-medium text-foreground">{data.client.name}</dd>
+                </div>
+                <div className="flex flex-wrap justify-between gap-2">
+                  <dt className="text-subtle-foreground">{t('summaryRedirect')}</dt>
+                  <dd className="break-all font-mono text-xs text-foreground">{data.client.redirectHost}</dd>
+                </div>
+                <div className="flex flex-wrap justify-between gap-2">
+                  <dt className="text-subtle-foreground">{t('summaryOrg')}</dt>
+                  <dd className="font-medium text-foreground">{selectedOrg?.name ?? ''}</dd>
+                </div>
+                <div className="flex flex-wrap justify-between gap-2">
+                  <dt className="text-subtle-foreground">{t('summaryDuration')}</dt>
+                  <dd className="font-medium text-foreground">
+                    {duration === '30d' ? t('duration30dTitle') : t('durationContinuousTitle')}
+                  </dd>
+                </div>
+                <div className="space-y-1.5 border-t pt-2">
+                  <dt className="text-subtle-foreground">{t('summaryScopes')}</dt>
+                  <dd className="flex flex-wrap gap-1.5">
+                    {approvedScopes.map((scope) => (
+                      <Badge key={scope} variant="outline">
+                        {t(`scopes.${PARTNER_SCOPE_KEY[scope]}.title`)}
+                      </Badge>
+                    ))}
+                  </dd>
+                </div>
+              </dl>
+              {needsStepUp && (
+                <StepUpPrompt
+                  action={t('stepUpAction')}
+                  onVerified={() => answer.mutate('approve')}
+                  onCancel={() => answer.reset()}
+                />
+              )}
+              {answer.error && !needsStepUp && <ErrorText>{errorMessage(answer.error)}</ErrorText>}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap gap-2">
+              {stepIndex > 0 && (
+                <Button
+                  type="button"
+                  size="lg"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  disabled={answer.isPending}
+                  onClick={() => setStepIndex((prev) => Math.max(0, prev - 1))}
+                >
+                  {t('back')}
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="lg"
+                variant="outline"
+                className="max-md:min-h-11"
+                disabled={answer.isPending}
+                onClick={() => answer.mutate('deny')}
+              >
+                {t('deny')}
+              </Button>
+            </div>
+            {stepIndex < PARTNER_CONSENT_STEPS.length - 1 ? (
+              <Button
+                type="button"
+                size="lg"
+                className="max-md:min-h-11"
+                disabled={!selectedOrg}
+                data-testid="partner-oauth-next"
+                onClick={() => setStepIndex((prev) => Math.min(PARTNER_CONSENT_STEPS.length - 1, prev + 1))}
+              >
+                {t('next')}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="lg"
+                className="max-md:min-h-11"
+                loading={answer.isPending && answer.variables === 'approve'}
+                disabled={!selectedOrg || answer.isPending}
+                data-testid="partner-oauth-approve"
+                onClick={() => answer.mutate('approve')}
+              >
+                {t('approve')}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+    </UnifiedConnectShell>
+  );
+}
 
 export function OauthConsentPage({ uid }: { uid: string }) {
   const t = useTranslations('oauthConsent');
@@ -37,7 +366,8 @@ export function OauthConsentPage({ uid }: { uid: string }) {
   const [chosenKind, setChosenKind] = useState<'company' | 'member'>('company');
   // Optional org coworker link chosen strictly by the consenting owner or admin on a company grant (#8293); off by default.
   const [coworker, setCoworker] = useState<GrantCoworkerKey | ''>('');
-  const orgs = details.data?.orgs ?? [];
+  const mcpDetails = details.data && !isPartnerConsentDetails(details.data) ? details.data : undefined;
+  const orgs = mcpDetails?.orgs ?? [];
   const org = orgs.find((o) => o.orgId === chosen) ?? (orgs.length === 1 ? orgs[0] : undefined);
   // A member or viewer can only connect for themself; an owner or admin picks.
   const privileged = org?.role === 'owner' || org?.role === 'admin';
@@ -45,13 +375,13 @@ export function OauthConsentPage({ uid }: { uid: string }) {
   // A write scope (Social drafts #3227; Engage and Ads per line, #3858) is a choice, off by default: offered only when the client asked for it, and only for the company (a member grant never carries a write).
   // Each can be ticked or unticked on its own; the grant holds exactly the ticked ones.
   const [ticked, setTicked] = useState<readonly string[]>([]);
-  const askedWrites = WRITE_OPTIONS.filter((option) => details.data?.scopes.includes(option.scope) === true);
+  const askedWrites = WRITE_OPTIONS.filter((option) => mcpDetails?.scopes.includes(option.scope) === true);
   const offeredWrites = org !== undefined && kind === 'company' ? askedWrites : [];
   const writesOn = offeredWrites.filter((option) => ticked.includes(option.scope));
   const toggle = (scope: string, on: boolean) => setTicked((current) => (on ? [...current.filter((s) => s !== scope), scope] : current.filter((s) => s !== scope)));
   // The member private read scope (#7647): offered as its own unticked checkbox ONLY for a member grant when the client asked for `ludy.member.read`, never for a company grant.
   const [memberReadTicked, setMemberReadTicked] = useState(false);
-  const askedMemberRead = details.data?.scopes.includes('ludy.member.read') === true;
+  const askedMemberRead = mcpDetails?.scopes.includes('ludy.member.read') === true;
   const offeredMemberRead = org !== undefined && kind === 'member' && askedMemberRead;
   const memberReadOn = offeredMemberRead && memberReadTicked;
 
@@ -82,11 +412,15 @@ export function OauthConsentPage({ uid }: { uid: string }) {
     },
   });
 
+  if (isPartnerConsentDetails(details.data)) {
+    return <PartnerOauthConsentFlow uid={uid} data={details.data} />;
+  }
+
   return (
     <UnifiedConnectShell
       title={t('title')}
       clientLabel={t('clientBadge')}
-      subtitle={details.data && orgs.length > 0 ? t('intro', { client: details.data.client.name }) : undefined}
+      subtitle={mcpDetails && orgs.length > 0 ? t('intro', { client: mcpDetails.client.name }) : undefined}
       testId="oauth-consent"
     >
       {details.isPending && (
@@ -95,10 +429,10 @@ export function OauthConsentPage({ uid }: { uid: string }) {
         </div>
       )}
       {details.error && <ErrorText>{t('lost')}</ErrorText>}
-      {details.data && orgs.length === 0 && <ErrorText>{t('noOrg')}</ErrorText>}
-      {details.data && orgs.length > 0 && (
+      {mcpDetails && orgs.length === 0 && <ErrorText>{t('noOrg')}</ErrorText>}
+      {mcpDetails && orgs.length > 0 && (
         <>
-          <p className="break-all text-xs text-subtle-foreground">{t('selfDeclared', { host: details.data.client.redirectHost })}</p>
+          <p className="break-all text-xs text-subtle-foreground">{t('selfDeclared', { host: mcpDetails.client.redirectHost })}</p>
             <fieldset className="space-y-2">
               <legend className="text-sm font-medium text-foreground">{t('chooseOrg')}</legend>
               {orgs.map((o) => (
@@ -203,7 +537,7 @@ export function OauthConsentPage({ uid }: { uid: string }) {
             )}
             {org && (
               <div className="space-y-2">
-                <p className="text-sm font-medium text-foreground">{t(writesOn.length > 0 ? 'allowWrite' : 'allow', { client: details.data.client.name, org: org.name })}</p>
+                <p className="text-sm font-medium text-foreground">{t(writesOn.length > 0 ? 'allowWrite' : 'allow', { client: mcpDetails.client.name, org: org.name })}</p>
                 <div className="flex flex-wrap items-center gap-1.5" data-testid="oauth-consent-badges">
                   <Badge variant="outline">{t(kind === 'member' ? 'badgeMember' : 'badgeCompany')}</Badge>
                   {memberReadOn && (
@@ -228,7 +562,7 @@ export function OauthConsentPage({ uid }: { uid: string }) {
               {kind === 'company' && <li data-testid="oauth-consent-meetings">{t('scopeBullets.meetings')}</li>}
               <li data-testid="oauth-consent-engage-reads">{kind === 'company' ? t('scopeBullets.engageReads') : t('scopeBullets.engageReadsMember', { org: org?.name ?? '' })}</li>
               <li>{t(writesOn.length > 0 ? 'limitsWrite' : 'limits')}</li>
-              <li>{t('revokeHint', { days: details.data.expiresInDays })}</li>
+              <li>{t('revokeHint', { days: mcpDetails.expiresInDays })}</li>
             </ul>
             <DisclosureCard title={t('scopeDetailsTitle')} data-testid="oauth-consent-full-disclosure">
               <ul className="list-disc space-y-2 pl-5 text-xs text-muted-foreground">

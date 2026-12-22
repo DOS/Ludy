@@ -9,6 +9,7 @@ import { Input } from '@ludy/ui/components/input';
 import { GlobalFinanceInfoNote } from '../../components/vn-only-guard.tsx';
 import { useLegalEntity } from '../../components/entity-switcher.tsx';
 import { GlobalBooksSettingsCard } from '../../components/finance/global-books-settings-card.tsx';
+import { AccountingPartnerSettingsCard } from '../../components/finance/accounting-partner-settings-card.tsx';
 import { AwayAutoReplyCard } from '../../components/away-auto-reply-card.tsx';
 import { ZaloShareInfoCard } from '../../components/zalo-share-info-card.tsx';
 import { ZaloBroadcastPanel } from '../../components/zalo-broadcast-panel.tsx';
@@ -342,6 +343,10 @@ export function SettingsAccountingPage() {
             </Card>
             {/* The VAT of marketplace sales (#4303): one closed line until opened, only where marketplace sales can exist. */}
             {!isGlobal && <MarketplaceVatRateCard key={`marketplace-vat-rate:${org.slug}`} role={org.role} />}
+            {/* Accounting Partner Connect (#11761, Refs #11267, ADR-0070): OAuth 2.1 partner grants, 1-click revoke, audit log, and optional configured directory. */}
+            <Anchor id={SETTINGS_CARD.accountingPartner}>
+              <AccountingPartnerSettingsCard key={`accounting-partner:${org.slug}`} canManage={canManage} members={org.members} />
+            </Anchor>
           </>
         );
       }}
