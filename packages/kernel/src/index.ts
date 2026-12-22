@@ -166,3 +166,13 @@ export {
 export { lockChartChanges } from './task-reroute.ts';
 export { type ZaloBroadcastBeginResult } from './zalo-broadcast.ts';
 export { wakeCandidateThreads } from './engage-wake.ts';
+export {
+  EXTERNAL_CONNECTOR_ID_RE,
+  externalConnectorCommands,
+  externalConnectorConnectStart,
+  externalConnectorDisconnect,
+  externalConnectorPreflight,
+  externalConnectorQueries,
+  zExternalConnectorId,
+  type ExternalConnectorPreflightResult,
+} from './external-connectors.ts';
