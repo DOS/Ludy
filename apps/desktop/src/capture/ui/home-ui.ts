@@ -58,6 +58,60 @@ const IMMINENT_BEFORE_MS = 5 * 60 * 1000;
 const IMMINENT_AFTER_MS = 2 * 60 * 1000;
 const MAX_COUNTDOWN_TICK_MS = 2_147_483_647;
 export const HOME_COUNTDOWN_TICK_MS = 30_000;
+export const MAX_UPCOMING_EVENTS = 50;
+export const MAX_RECENT_MEETINGS = 50;
+export const MAX_ACTIONS = 16;
+export const MAX_STATUS_LINES = 16;
+export const MAX_COLLAPSED_AGENDA_IDS = 100;
+const DOM_ID_UNSAFE_CHARS_RE = /[^A-Za-z0-9_-]+/g;
+const MAX_DOM_ID_SUFFIX_CHARS = 64;
+let unserializableKeySeq = 0;
+
+function isPlainRecordLocal(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** JSON render key that never throws (circular refs, BigInt): falls back to a unique token so the section re-renders. */
+export function safeRenderKeyLocal(value: unknown): string {
+  try {
+    const out = JSON.stringify(value);
+    return typeof out === 'string' ? out : 'undefined';
+  } catch {
+    unserializableKeySeq += 1;
+    return `\u0000unserializable:${unserializableKeySeq}`;
+  }
+}
+
+function pad2Local(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** Deterministic Vietnam UTC+7 clock parts used when Intl/ICU formatting throws. */
+function vietnamClockPartsLocal(ms: number): { day: string; month: string; hour: string; minute: string } | null {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null;
+  const vn = new Date(ms + VIETNAM_UTC_OFFSET_MS);
+  if (Number.isNaN(vn.getTime())) return null;
+  return {
+    day: pad2Local(vn.getUTCDate()),
+    month: pad2Local(vn.getUTCMonth() + 1),
+    hour: pad2Local(vn.getUTCHours()),
+    minute: pad2Local(vn.getUTCMinutes()),
+  };
+}
+
+function isNonBlankDomIdLocal(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '' && !/\s/.test(value);
+}
+
+function safeDomIdSuffixLocal(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const readable = raw.replace(DOM_ID_UNSAFE_CHARS_RE, '-').replace(/^-+|-+$/g, '').slice(0, MAX_DOM_ID_SUFFIX_CHARS);
+  if (!readable) return '';
+  // Short hash of the raw id keeps ids distinct when sanitizing or truncation would collide (a/b vs a-b).
+  let hash = 5381;
+  for (let i = 0; i < raw.length; i += 1) hash = ((hash * 33) ^ raw.charCodeAt(i)) >>> 0;
+  return `${readable}-${hash.toString(36)}`;
+}
 
 // Self-contained Vietnam UTC+7 overdue, prep-copy, sanitization & countdown helpers so home-ui.js has zero runtime imports under ludy-desktop://ui/ (#9717/#9855/#10302/#10743).
 function stripLoneSurrogatesLocal(raw: string): string {
@@ -179,6 +233,8 @@ export interface HomeDomElements {
 
 export interface HomeCallbacks {
   onAction: (id: string) => void;
+  /** Called once when the account disconnects or the signed-in org switches, so callers drop stale per-session state. */
+  onSessionReset?: () => void;
   onRecordEvent?: (eventId: string) => void;
   onOpenPrepMeeting?: (meetingId: string) => void;
   onCopyPrep?: (text: string) => Promise<void>;
@@ -190,7 +246,12 @@ export interface HomeCallbacks {
 function formatClock(iso: string): string {
   const ms = parseStrictIsoMsLocal(iso);
   if (ms === null) return '';
-  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  try {
+    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    const parts = vietnamClockPartsLocal(ms);
+    return parts ? `${parts.hour}:${parts.minute}` : '';
+  }
 }
 
 function formatEventMeta(event: HomeUpcomingEvent): string {
@@ -220,14 +281,19 @@ function formatRecentMeta(item: HomeRecentMeeting): string {
   if (typeof item.recordedAtMs === 'number' && Number.isFinite(item.recordedAtMs) && item.recordedAtMs > 0) {
     const date = new Date(item.recordedAtMs);
     if (!Number.isNaN(date.getTime())) {
-      parts.push(
-        date.toLocaleString([], {
+      let formatted = '';
+      try {
+        formatted = date.toLocaleString([], {
           day: '2-digit',
           month: '2-digit',
           hour: '2-digit',
           minute: '2-digit',
-        }),
-      );
+        });
+      } catch {
+        const vn = vietnamClockPartsLocal(item.recordedAtMs);
+        formatted = vn ? `${vn.day}/${vn.month} ${vn.hour}:${vn.minute}` : '';
+      }
+      if (formatted) parts.push(formatted);
     }
   }
   const duration = formatDurationVi(item.lengthSeconds);
@@ -242,7 +308,8 @@ function renderButtons(
   prevKey: string | null,
   doc: Pick<Document, 'createElement' | 'activeElement'>,
 ): string {
-  const nextKey = JSON.stringify(items);
+  const safeItems = Array.isArray(items) ? items.filter((item) => isPlainRecordLocal(item)).slice(0, MAX_ACTIONS) : [];
+  const nextKey = safeRenderKeyLocal(safeItems);
   if (nextKey === prevKey) return prevKey;
 
   const active = doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null;
@@ -250,7 +317,7 @@ function renderButtons(
 
   container.textContent = '';
   let refocusTarget: HTMLButtonElement | null = null;
-  for (const item of items) {
+  for (const item of safeItems) {
     const btn = doc.createElement('button');
     btn.type = 'button';
     btn.textContent = cleanInlineTextLocal(item.label, MAX_ACTION_LABEL_CHARS);
@@ -266,7 +333,7 @@ function renderButtons(
       refocusTarget = btn;
     }
   }
-  container.classList.toggle('hidden', items.length === 0);
+  container.classList.toggle('hidden', safeItems.length === 0);
   refocusTarget?.focus();
   return nextKey;
 }
@@ -544,9 +611,13 @@ export function buildPrepCard(
   onCopyPrep?: (text: string) => Promise<void>,
 ): HTMLElement {
   const getNow = typeof nowOrMs === 'function' ? nowOrMs : () => nowOrMs;
-  const renderNowMs = getNow();
   const card = doc.createElement('div');
   card.className = 'home-prep-card';
+  if (!isPlainRecordLocal(prep)) {
+    card.classList.toggle('hidden', true);
+    return card;
+  }
+  const renderNowMs = getNow();
   card.dataset.agendaId = prep.agendaId;
 
   const isCollapsed = collapsedAgendaIds.has(prep.agendaId);
@@ -614,13 +685,44 @@ export function buildPrepCard(
   const body = doc.createElement('div');
   body.className = 'home-prep-body';
   body.classList.toggle('hidden', isCollapsed);
+  const bodyIdSuffix = safeDomIdSuffixLocal(prep.agendaId);
+  if (bodyIdSuffix) {
+    body.id = `home-prep-body-${bodyIdSuffix}`;
+    toggle.setAttribute?.('aria-controls', body.id);
+  }
+  const syncPrepBodyA11y = (collapsed: boolean): void => {
+    if (collapsed) {
+      body.setAttribute?.('aria-hidden', 'true');
+      body.setAttribute?.('inert', '');
+    } else {
+      body.removeAttribute?.('aria-hidden');
+      body.removeAttribute?.('inert');
+    }
+  };
+  if (isCollapsed) syncPrepBodyA11y(true);
 
   toggle.addEventListener('click', () => {
     const nextCollapsed = !collapsedAgendaIds.has(prep.agendaId);
-    if (nextCollapsed) collapsedAgendaIds.add(prep.agendaId);
-    else collapsedAgendaIds.delete(prep.agendaId);
+    if (nextCollapsed) {
+      collapsedAgendaIds.delete(prep.agendaId);
+      while (collapsedAgendaIds.size >= MAX_COLLAPSED_AGENDA_IDS) {
+        const oldest = collapsedAgendaIds.values().next();
+        if (oldest.done) break;
+        collapsedAgendaIds.delete(oldest.value);
+      }
+      collapsedAgendaIds.add(prep.agendaId);
+    } else {
+      collapsedAgendaIds.delete(prep.agendaId);
+    }
+    if (nextCollapsed) {
+      const active = doc.activeElement as Node | null;
+      if (active && active !== (toggle as unknown) && typeof body.contains === 'function' && body.contains(active)) {
+        toggle.focus?.();
+      }
+    }
     toggle.setAttribute?.('aria-expanded', nextCollapsed ? 'false' : 'true');
     body.classList.toggle('hidden', nextCollapsed);
+    syncPrepBodyA11y(nextCollapsed);
     if (collapsedSummary) {
       collapsedSummary.classList.toggle('hidden', !nextCollapsed);
       prevMeta.classList.toggle('hidden', nextCollapsed);
@@ -730,6 +832,8 @@ export function buildPrepCard(
   let copyInFlight = false;
   let copyOpSeq = 0;
   copyBtn.addEventListener('click', () => {
+    // A detached button belongs to a stale render: never write its old prep text to the clipboard.
+    if (copyBtn.isConnected === false) return;
     if (copyInFlight || copyBtn.disabled) return;
     const hadFocus = doc.activeElement === copyBtn;
     copyInFlight = true;
@@ -864,7 +968,7 @@ function renderUpcoming(
 
   const hasPrep = state.upcomingEvents.some((ev) => ev.prep !== undefined);
   const vnDay = hasPrep ? vietnamDateKeyLocal(nowMs) : null;
-  const nextKey = JSON.stringify({
+  const nextKey = safeRenderKeyLocal({
     agendaEnabled: state.agendaEnabled,
     canRecord: state.canRecord,
     upcomingEvents: state.upcomingEvents,
@@ -933,7 +1037,7 @@ function renderUpcoming(
 
     li.appendChild(meta);
     li.appendChild(btn);
-    if (ev.prep) {
+    if (isPlainRecordLocal(ev.prep)) {
       const prepCard = buildPrepCard(ev.prep, collapsedAgendaIds, onOpenPrepMeeting, doc, prepClock, onCopyPrep);
       li.appendChild(prepCard);
       if (refocusTarget === null && focusedPrepToggleId !== null && ev.prep.agendaId === focusedPrepToggleId) {
@@ -950,7 +1054,7 @@ function renderUpcoming(
       event: ev,
       titleRow,
       titleEl: title,
-      badgeKey: JSON.stringify({ countdown, imminent }),
+      badgeKey: safeRenderKeyLocal({ countdown, imminent }),
     });
 
     if (focusedEventId !== null && ev.id === focusedEventId && state.canRecord) {
@@ -1053,7 +1157,7 @@ function renderRecentMeetings(
   const emptyEl = elements.recentEmpty;
   if (!section || !list) return prevKey ?? '';
 
-  const nextKey = JSON.stringify({ items, activeFilter: safeFilter });
+  const nextKey = safeRenderKeyLocal({ items, activeFilter: safeFilter });
   if (nextKey === prevKey) return prevKey;
 
   const active = doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null;
@@ -1267,7 +1371,7 @@ function renderMacPermissions(
   const list = elements.macPermsList;
   if (!section || !list) return prevKey ?? '';
 
-  const nextKey = JSON.stringify(perms);
+  const nextKey = safeRenderKeyLocal(perms);
   if (nextKey === prevKey) return prevKey;
 
   const active = doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null;
@@ -1375,6 +1479,31 @@ function isDisconnectedHomeState(state: HomeViewState): boolean {
   return false;
 }
 
+function boundedRecordArrayLocal<T>(raw: unknown, max: number): T[] {
+  if (!Array.isArray(raw)) return [];
+  const out: T[] = [];
+  for (const item of raw) {
+    if (out.length >= max) break;
+    if (isPlainRecordLocal(item)) out.push(item as T);
+  }
+  return out;
+}
+
+/** Rejects non-object IPC payloads and normalizes list fields to bounded arrays so partial states never crash a render. */
+export function normalizeHomeViewStateLocal(raw: unknown): HomeViewState | null {
+  if (!isPlainRecordLocal(raw)) return null;
+  const state = raw as unknown as HomeViewState;
+  return {
+    ...state,
+    statusLines: Array.isArray(state.statusLines) ? state.statusLines.slice(0, MAX_STATUS_LINES * 4) : [],
+    primaryActions: boundedRecordArrayLocal<HomeAction>(state.primaryActions, MAX_ACTIONS),
+    secondaryActions: boundedRecordArrayLocal<HomeAction>(state.secondaryActions, MAX_ACTIONS),
+    upcomingEvents: boundedRecordArrayLocal<HomeUpcomingEvent>(state.upcomingEvents, MAX_UPCOMING_EVENTS),
+    recentMeetings: boundedRecordArrayLocal<HomeViewState['recentMeetings'][number]>(state.recentMeetings, MAX_RECENT_MEETINGS),
+    macPermissions: isPlainRecordLocal(state.macPermissions) ? (state.macPermissions as HomeMacPermissions) : null,
+  };
+}
+
 export function createHomeApplier(
   elements: HomeDomElements,
   handlers: ((id: string) => void) | HomeCallbacks,
@@ -1393,7 +1522,22 @@ export function createHomeApplier(
   let latestRecentItems: readonly HomeRecentMeeting[] = [];
   let latestRecentRefreshing = false;
   let lastSignedInOrg: string | null = null;
+  let lastWasDisconnected = false;
   const collapsedAgendaIds = new Set<string>();
+
+  const resetSessionRender = (): void => {
+    prevStatusKey = null;
+    prevPrimaryKey = null;
+    prevSecondaryKey = null;
+    prevUpcoming = null;
+    prevRecentKey = null;
+    prevMacPermsKey = null;
+    try {
+      callbacks.onSessionReset?.();
+    } catch {
+      // A failing reset hook must not stop the render.
+    }
+  };
 
   const onSelectRecentFilter = (nextFilter: HomeRecentFilterId): void => {
     if (!isValidRecentFilterId(nextFilter) || nextFilter === activeRecentFilter) return;
@@ -1410,7 +1554,8 @@ export function createHomeApplier(
     );
   };
 
-  const apply = ((state: HomeViewState | null): void => {
+  const apply = ((rawState: HomeViewState | null): void => {
+    const state = normalizeHomeViewStateLocal(rawState);
     if (!state) return;
     latestState = state;
     const disconnected = isDisconnectedHomeState(state);
@@ -1422,21 +1567,23 @@ export function createHomeApplier(
       activeRecentFilter = 'all';
       collapsedAgendaIds.clear();
       prevUpcoming = null;
+      if (!lastWasDisconnected) resetSessionRender();
     } else if (switchedAccount) {
       lastSignedInOrg = nextOrg;
       activeRecentFilter = 'all';
       collapsedAgendaIds.clear();
-      prevUpcoming = null;
+      resetSessionRender();
     } else if (nextOrg !== null) {
       lastSignedInOrg = nextOrg;
     }
+    lastWasDisconnected = disconnected;
 
     if (!state.agendaEnabled) {
       collapsedAgendaIds.clear();
     } else if (collapsedAgendaIds.size > 0) {
       const activeAgendaIds = new Set<string>();
       for (const ev of state.upcomingEvents) {
-        if (ev.prep) activeAgendaIds.add(ev.prep.agendaId);
+        if (isPlainRecordLocal(ev.prep)) activeAgendaIds.add(ev.prep.agendaId);
       }
       for (const id of collapsedAgendaIds) {
         if (!activeAgendaIds.has(id)) collapsedAgendaIds.delete(id);
@@ -1448,8 +1595,8 @@ export function createHomeApplier(
     if (elements.statusSection) {
       elements.statusSection.setAttribute('aria-live', state.icon === 'recording' ? 'off' : 'polite');
     }
-    const statusLines = visibleHomeStatusLines(state.statusLines);
-    const nextStatusKey = JSON.stringify(statusLines);
+    const statusLines = visibleHomeStatusLines(state.statusLines).slice(0, MAX_STATUS_LINES);
+    const nextStatusKey = safeRenderKeyLocal(statusLines);
     if (nextStatusKey !== prevStatusKey) {
       prevStatusKey = nextStatusKey;
       elements.statusList.textContent = '';
@@ -1536,7 +1683,7 @@ export function createHomeApplier(
     for (const row of prevUpcoming.rows) {
       const countdown = formatUpcomingCountdownLocal(row.event.startsAt, row.event.endsAt, effectiveNowMs);
       const imminent = isImminentLocal(row.event.startsAt, effectiveNowMs);
-      const nextBadgeKey = JSON.stringify({ countdown, imminent });
+      const nextBadgeKey = safeRenderKeyLocal({ countdown, imminent });
       if (nextBadgeKey === row.badgeKey) continue;
       row.badgeKey = nextBadgeKey;
       row.titleRow.textContent = '';
@@ -1596,10 +1743,31 @@ export function createVisibilityCountdownTicker(options: CountdownTickerOptions)
   let timerId: ReturnType<typeof setInterval> | null = null;
   let disposed = false;
 
+  // A throwing predicate counts as hidden / no upcoming so the ticker stops instead of leaking.
+  const isHiddenSafely = (): boolean => {
+    try {
+      return Boolean(options.isHidden());
+    } catch {
+      return true;
+    }
+  };
+  const hasUpcomingSafely = (): boolean => {
+    try {
+      return Boolean(options.hasUpcoming());
+    } catch {
+      return false;
+    }
+  };
+
   const stop = (): void => {
     if (timerId !== null) {
-      clearIntervalFn(timerId);
+      const id = timerId;
       timerId = null;
+      try {
+        clearIntervalFn(id);
+      } catch {
+        // Interval cleanup is best effort; the handle is already dropped.
+      }
     }
   };
 
@@ -1614,7 +1782,7 @@ export function createVisibilityCountdownTicker(options: CountdownTickerOptions)
   const start = (): void => {
     if (disposed || timerId !== null) return;
     const id = setIntervalFn(() => {
-      if (disposed || options.isHidden() || !options.hasUpcoming()) {
+      if (disposed || isHiddenSafely() || !hasUpcomingSafely()) {
         stop();
         return;
       }
@@ -1628,7 +1796,7 @@ export function createVisibilityCountdownTicker(options: CountdownTickerOptions)
 
   const sync = (): void => {
     if (disposed) return;
-    if (!options.isHidden() && options.hasUpcoming()) {
+    if (!isHiddenSafely() && hasUpcomingSafely()) {
       start();
     } else {
       stop();
@@ -1637,11 +1805,11 @@ export function createVisibilityCountdownTicker(options: CountdownTickerOptions)
 
   const onVisibilityChange = (): void => {
     if (disposed) return;
-    if (options.isHidden()) {
+    if (isHiddenSafely()) {
       stop();
-    } else if (options.hasUpcoming()) {
+    } else if (hasUpcomingSafely()) {
       runTickSafely();
-      if (!disposed && !options.isHidden() && options.hasUpcoming()) {
+      if (!disposed && !isHiddenSafely() && hasUpcomingSafely()) {
         start();
       }
     } else {
@@ -1657,7 +1825,11 @@ export function createVisibilityCountdownTicker(options: CountdownTickerOptions)
       if (disposed) return;
       disposed = true;
       stop();
-      removeVisibilityListener();
+      try {
+        if (typeof removeVisibilityListener === 'function') removeVisibilityListener();
+      } catch {
+        // Listener removal is best effort so dispose always completes.
+      }
     },
     isRunning() {
       return timerId !== null;
@@ -1689,6 +1861,7 @@ export interface HomeKeyboardShortcutOptions {
 /** Wires Desktop Home keyboard triage shortcuts outside editable fields: Cmd/Ctrl+R or F5 refresh, 1-4 recent filter pills (#9855). */
 export function bindHomeKeyboardShortcuts(options: HomeKeyboardShortcutOptions): () => void {
   return options.addKeydownListener((event) => {
+    if (!event || typeof event !== 'object' || typeof event.key !== 'string') return;
     if (
       event.defaultPrevented ||
       event.isComposing ||
@@ -1708,15 +1881,30 @@ export function bindHomeKeyboardShortcuts(options: HomeKeyboardShortcutOptions):
         event.key.toLowerCase() === 'r');
     if (isRefresh) {
       event.preventDefault();
-      options.onRefresh();
+      try {
+        options.onRefresh();
+      } catch {
+        // A failing refresh must not surface as an uncaught keydown error.
+      }
       return;
     }
 
     if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
       const filter = resolveHomeRecentFilterKeyLocal(event.key);
-      if (filter !== null && options.isFilterBarVisible()) {
+      if (filter === null) return;
+      let visible = false;
+      try {
+        visible = options.isFilterBarVisible();
+      } catch {
+        visible = false;
+      }
+      if (visible) {
         event.preventDefault();
-        options.onSelectFilter(filter);
+        try {
+          options.onSelectFilter(filter);
+        } catch {
+          // A failing filter switch must not surface as an uncaught keydown error.
+        }
       }
     }
   });
@@ -1729,13 +1917,18 @@ export interface DisclosureElements {
     getAttribute(name: string): string | null;
     addEventListener(type: string, cb: () => void): void;
     removeEventListener?(type: string, cb: () => void): void;
+    focus?(): void;
   };
   readonly body: {
     setAttribute(name: string, value: string): void;
     removeAttribute(name: string): void;
     dataset?: Record<string, string | undefined>;
+    id?: string;
+    contains?(node: unknown): boolean;
   };
   readonly label: string;
+  /** Returns the focused element; defaults to the global document's activeElement. */
+  readonly getActiveElement?: () => unknown;
 }
 
 export interface DisclosureToggleHandle {
@@ -1748,15 +1941,42 @@ export function bindDisclosureToggle(opts: DisclosureElements): DisclosureToggle
   const { toggle, body, label } = opts;
   let isOpen = toggle.getAttribute('aria-expanded') !== 'false';
   let disposed = false;
+  if (isNonBlankDomIdLocal(body.id) && !isNonBlankDomIdLocal(toggle.getAttribute('aria-controls'))) {
+    toggle.setAttribute('aria-controls', body.id);
+  }
+  const readActiveElement = (): unknown => {
+    try {
+      if (typeof opts.getActiveElement === 'function') return opts.getActiveElement();
+      return typeof document !== 'undefined' ? document.activeElement : null;
+    } catch {
+      return null;
+    }
+  };
+  const rescueFocusFromBody = (): void => {
+    const active = readActiveElement();
+    if (!active || active === (toggle as unknown) || typeof body.contains !== 'function') return;
+    try {
+      if (body.contains(active)) toggle.focus?.();
+    } catch {
+      // Focus rescue is best effort.
+    }
+  };
   const apply = ((next = !isOpen): boolean => {
+    if (disposed) return isOpen;
+    if (!next) rescueFocusFromBody();
     isOpen = next;
     toggle.setAttribute('aria-expanded', next ? 'true' : 'false');
     toggle.textContent = next ? 'Thu gọn' : 'Mở rộng';
     toggle.setAttribute('aria-label', `${next ? 'Thu gọn' : 'Mở rộng'} ${label}`);
     if (body.dataset) body.dataset.open = next ? 'true' : 'false';
     else body.setAttribute('data-open', next ? 'true' : 'false');
-    if (next) body.removeAttribute('inert');
-    else body.setAttribute('inert', '');
+    if (next) {
+      body.removeAttribute('inert');
+      body.removeAttribute('aria-hidden');
+    } else {
+      body.setAttribute('inert', '');
+      body.setAttribute('aria-hidden', 'true');
+    }
     return isOpen;
   }) as DisclosureToggleHandle;
   const onClick = (): void => {
@@ -1772,6 +1992,9 @@ export function bindDisclosureToggle(opts: DisclosureElements): DisclosureToggle
   toggle.addEventListener('click', onClick);
   return apply;
 }
+
+const activeHomeDisposersByWindow = new WeakMap<object, () => void>();
+const activeHomeDisposersByDocument = new WeakMap<object, () => void>();
 
 export function bootHomeUi(): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -1811,6 +2034,26 @@ export function bootHomeUi(): void {
   const macPermsBody = document.getElementById('home-mac-perms-body');
   if (!statusList || !primaryBox || !secondaryBox) return;
 
+  // Double-boot guard: dispose any prior instance bound to this window/document before binding new listeners.
+  const winObj = window as unknown as object;
+  const docObj = document as unknown as object;
+  const prevWinDispose = activeHomeDisposersByWindow.get(winObj);
+  if (prevWinDispose) {
+    try {
+      prevWinDispose();
+    } catch {
+      // Ignore teardown errors from any prior instance.
+    }
+  }
+  const prevDocDispose = activeHomeDisposersByDocument.get(docObj);
+  if (prevDocDispose && prevDocDispose !== prevWinDispose) {
+    try {
+      prevDocDispose();
+    } catch {
+      // Ignore teardown errors from any prior instance.
+    }
+  }
+
   const disclosureDisposers: Array<() => void> = [];
   if (upcomingToggle && upcomingBody) {
     const handle = bindDisclosureToggle({ toggle: upcomingToggle, body: upcomingBody, label: 'Cuộc họp sắp tới' });
@@ -1826,25 +2069,32 @@ export function bootHomeUi(): void {
   }
 
   let disposed = false;
-  const inFlightIpc = new Set<string>();
+  // Each in-flight entry carries a token so a stale settle (after a session reset) never clears a newer call's lock.
+  const inFlightIpc = new Map<string, number>();
+  let ipcTokenSeq = 0;
+  const releaseIpc = (key: string, token: number): void => {
+    if (inFlightIpc.get(key) === token) inFlightIpc.delete(key);
+  };
   const runGuardedIpc = (key: string, invoke: () => Promise<unknown> | undefined): void => {
     if (disposed || inFlightIpc.has(key)) return;
-    inFlightIpc.add(key);
+    ipcTokenSeq += 1;
+    const token = ipcTokenSeq;
+    inFlightIpc.set(key, token);
     let pending: Promise<unknown> | undefined;
     try {
       pending = invoke();
     } catch {
-      inFlightIpc.delete(key);
+      releaseIpc(key, token);
       return;
     }
     if (!pending || typeof pending.then !== 'function') {
-      inFlightIpc.delete(key);
+      releaseIpc(key, token);
       return;
     }
     void Promise.resolve(pending)
       .catch(() => undefined)
       .finally(() => {
-        inFlightIpc.delete(key);
+        releaseIpc(key, token);
       });
   };
 
@@ -1869,6 +2119,9 @@ export function bootHomeUi(): void {
     {
       onAction: (id) => {
         runGuardedIpc(`action:${id}`, () => bridge.homeAction(id));
+      },
+      onSessionReset: () => {
+        inFlightIpc.clear();
       },
       onRecordEvent: (eventId) => {
         runGuardedIpc(`record-event:${eventId}`, () => bridge.homeRecordEvent(eventId));
@@ -1973,6 +2226,8 @@ export function bootHomeUi(): void {
     if (disposed) return;
     disposed = true;
     inFlightIpc.clear();
+    if (activeHomeDisposersByWindow.get(winObj) === cleanup) activeHomeDisposersByWindow.delete(winObj);
+    if (activeHomeDisposersByDocument.get(docObj) === cleanup) activeHomeDisposersByDocument.delete(docObj);
     window.removeEventListener?.('beforeunload', cleanup);
     window.removeEventListener?.('pagehide', cleanup);
     upcomingRefresh?.removeEventListener?.('click', onUpcomingRefreshClick);
@@ -2004,9 +2259,12 @@ export function bootHomeUi(): void {
     }
   };
 
+  activeHomeDisposersByWindow.set(winObj, cleanup);
+  activeHomeDisposersByDocument.set(docObj, cleanup);
+
   try {
     disposeHomeState = bridge.onHomeState((state) => {
-      if (disposed || !state || typeof state !== 'object') return;
+      if (disposed || !state || typeof state !== 'object' || Array.isArray(state)) return;
       receivedPushedState = true;
       applyState(state);
       countdownTicker.sync();
@@ -2030,7 +2288,7 @@ export function bootHomeUi(): void {
 
   void initPromise
     .then((state) => {
-      if (disposed || receivedPushedState || !state || typeof state !== 'object') return;
+      if (disposed || receivedPushedState || !state || typeof state !== 'object' || Array.isArray(state)) return;
       applyState(state);
       countdownTicker.sync();
       focusHeadingOnce();
