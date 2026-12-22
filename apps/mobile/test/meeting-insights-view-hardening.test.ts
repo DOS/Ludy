@@ -800,7 +800,7 @@ describe('MeetingInsightsView hardening (#11577, Wave 106)', () => {
   it('stamps query errors with scope/epoch/isStaleSession, suppresses stale-session danger banners, and gates revocation useEffect on active scope/epoch', async () => {
     expect(isStaleInsightsSessionError({ isStaleSession: true })).toBe(true);
     expect(isStaleInsightsSessionError({ message: 'stale-session' })).toBe(true);
-    expect(isStaleInsightsSessionError({ message: 'stale-session', reason: 'network' })).toBe(false);
+    expect(isStaleInsightsSessionError({ message: 'stale-session', reason: 'offline' })).toBe(false);
     expect(isStaleInsightsSessionError({ message: 'auth', reason: 'auth' })).toBe(false);
     expect(isStaleInsightsSessionError(null)).toBe(false);
 
