@@ -12,6 +12,7 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { setCurrentOrg } from '../src/lib/http-fetch.ts';
 import type { SlotConflictSummary } from '../src/lib/meeting-timebox-suggest.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -272,6 +273,7 @@ describe('MeetingActionTimebox hardening (#11424)', () => {
   });
 
   afterEach(async () => {
+    setCurrentOrg(null);
     vi.restoreAllMocks();
     await domHarness.teardownScopedDom();
     vi.useRealTimers();
@@ -304,6 +306,13 @@ describe('MeetingActionTimebox hardening (#11424)', () => {
           clickNode(find(testId));
           await flushMicrotasks();
         });
+      },
+      unmount: async () => {
+        await act(async () => {
+          root.unmount();
+          await flushMicrotasks();
+        });
+        domHarness.setMountedRoot(null);
       },
       pickDate: async (day: string) => {
         await act(async () => {
@@ -388,6 +397,24 @@ describe('MeetingActionTimebox hardening (#11424)', () => {
     await view.render(null, 'org-b');
     await settle(() => created.resolve(CREATED));
     expect(mockState.timeblock).not.toHaveBeenCalled();
+  });
+
+  it('stops at the first step when the org switch left the page', async () => {
+    const created = makeDeferred<TodoFromMeetingActionItemsResult>();
+    mockState.fromMeetingActionItem.mockReturnValueOnce(created.promise);
+    setCurrentOrg('org-a');
+    const view = mount();
+    await view.render(null);
+    await view.click('timebox-action-item-trigger');
+    await view.click('timebox-action-item-confirm');
+    expect(mockState.fromMeetingActionItem).toHaveBeenCalledTimes(1);
+
+    await view.unmount();
+    setCurrentOrg('org-b');
+    const invalidate = vi.spyOn(mockState.client, 'invalidateQueries');
+    await settle(() => created.resolve(CREATED));
+    expect(mockState.timeblock).not.toHaveBeenCalled();
+    expect(invalidate).not.toHaveBeenCalled();
   });
 
   it('disables Confirm for an impossible date and survives one saved on the to-do', async () => {
@@ -490,8 +517,8 @@ describe('MeetingActionTimebox hardening (#11424)', () => {
     await view.render(savedTodo());
     await view.click('timebox-action-item-badge');
     const warning = view.find('timebox-conflict-warning');
-    expect(warning?.getAttribute('role')).toBe('status');
-    expect(warning?.getAttribute('aria-live')).toBe('polite');
+    expect(warning?.parentNode?.getAttribute('role')).toBe('status');
+    expect(warning?.parentNode?.getAttribute('aria-live')).toBe('polite');
     expect(warning?.textContent).toContain('(Qu\u1ed1c kh\u00e1nh)');
   });
 });

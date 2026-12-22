@@ -24,6 +24,7 @@ import { TimeInput } from './time-input.tsx';
 import { ErrorText, retryFocus, retryLoad } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isModuleOff } from '../lib/errors.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import {
   MEETING_TIMEBOX_DURATION_PRESETS,
   describeSlotConflicts,
@@ -450,7 +451,9 @@ export function MeetingActionTimebox({
     mountedRef.current && scopeRef.current === vars.scope && actionEpochRef.current === vars.epoch;
 
   // The caches belong to the org on screen: an answer for the org the user has left must not refetch this one's.
-  const isCurrentOrg = (vars: { readonly slug: string }): boolean => slugRef.current === vars.slug;
+  // An org switch usually leaves the page, so the prop never changes: the org the requests carry decides then.
+  const isCurrentOrg = (vars: { readonly slug: string }): boolean =>
+    slugRef.current === vars.slug && (vars.slug === '' || (getCurrentOrg() ?? vars.slug) === vars.slug);
 
   const scheduleMutation = useMutation({
     mutationFn: async (vars: ScheduleMutationVars) => {
@@ -889,16 +892,17 @@ export function MeetingActionTimebox({
             />
           )}
 
-          {hasConflictWarning && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs text-warning"
-              data-testid="timebox-conflict-warning"
-            >
-              {t('conflictWarningPrefix')} {conflictLabels.join(', ')}.
-            </div>
-          )}
+          {/* Always mounted: a live region that arrives together with its text is often not read out. */}
+          <div role="status" aria-live="polite" className={hasConflictWarning ? undefined : 'sr-only'}>
+            {hasConflictWarning && (
+              <div
+                className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs text-warning"
+                data-testid="timebox-conflict-warning"
+              >
+                {t('conflictWarningPrefix')} {conflictLabels.join(', ')}.
+              </div>
+            )}
+          </div>
 
           {activeError !== null && (
             <ErrorText>{errorMessage(activeError)}</ErrorText>
