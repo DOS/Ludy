@@ -528,7 +528,7 @@ function txtDrafts(lines: string[]): { drafts: Draft[]; estimated: boolean } {
 }
 
 // The finished lines: the end of a line with no end of its own is the start of the next later line, else its start plus its estimated length, and never past a day.
-export function parseTranscriptFile(format: TranscriptFileFormat, raw: string, options: { defaultSpeaker?: string } = {}): ParsedTranscriptFile {
+export function parseTranscriptFile(format: TranscriptFileFormat, raw: string, options: { defaultSpeaker?: string | undefined } = {}): ParsedTranscriptFile {
   if (!isTranscriptFileFormat(format)) throw new TranscriptFileError('NOT_TEXT');
   let rawDefaultSpeaker: string | undefined;
   if (options !== undefined) {
