@@ -1365,7 +1365,7 @@ export function DealQuotes({
             canEdit={canEdit}
             sent={sentFor?.quoteId === opened.data.id ? sentFor : null}
             fallbackCurrency={dealCurrency}
-            orgBaseCurrency={orgBaseCurrency}
+            orgBaseCurrency={org.data?.baseCurrency}
             isGlobal={isGlobalOrg}
             signEnabled={signEnabled}
             signEnvelope={quotes.data ? (signEnvelopesPending ? null : (signEnvelopeByQuote.get(opened.data.id) ?? null)) : undefined}

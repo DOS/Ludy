@@ -228,12 +228,15 @@ const HSPACE = String.raw`[^\S\n]`;
 // Matches standard numbers ("49.99", "1,250.50", "1.250,50", "120k") AND space-grouped thousands ("1 250 000")
 // matching einvoice-draft's figuresOfText grouping rule.
 const CURRENCY_SPAN_NUM = String.raw`(?:\d{1,3}(?:[ \u00A0\u202F\u2009]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*)(?:${HSPACE}*(?:tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan)(?![\p{L}])\d*)?`;
+const QUANTITY_OR_TIME_UNIT = String.raw`(?:am|pm|seats?|users?|licenses?|units?|boxes?|pcs?|pieces?|items?|months?|weeks?|days?|hours?|hrs?|years?|people|members?|accounts?|sessions?|kg|g|ml|l|cm|mm|m)\b`;
+const NUM_END = String.raw`(?!\d|[.,]\d|[ \u00A0\u202F\u2009]\d{3}(?!\d)|${HSPACE}*(?:tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan)(?![\p{L}]))`;
 const ANY_SUFFIX_MARKER = String.raw`(?:${ISO_ALT})(?![\p{L}])|(?:${SUFFIX_SYMBOL_ALT})(?!\d)|(?:${CURRENCY_WORD_ALT})(?![\p{L}])`;
 // Suffix-tagged ranges ("2500-3000 EUR", "2500 or 3000 EUR").
-const RANGE_NUM_LIST = String.raw`${CURRENCY_SPAN_NUM}(?:${HSPACE}*(?:-|–|to|or|\/)${HSPACE}*${CURRENCY_SPAN_NUM})*`;
-// Prefix-tagged ranges ("€2500-3000", "EUR 2500 or 3000") stop before any trailing number that carries its own currency suffix
-// so "$2500 or 2300 EUR" or "USD 250 / 230 EUR" never pulls the foreign amount into the prefix currency.
-const PREFIX_RANGE_NUM_LIST = String.raw`${CURRENCY_SPAN_NUM}(?:${HSPACE}*(?:-|–|to|or|\/)${HSPACE}*${CURRENCY_SPAN_NUM}(?!${HSPACE}*(?:${ANY_SUFFIX_MARKER})))*`;
+const RANGE_NUM_LIST = String.raw`${CURRENCY_SPAN_NUM}${NUM_END}(?:${HSPACE}*(?:-|–|to|or|\/)${HSPACE}*${CURRENCY_SPAN_NUM}${NUM_END})*`;
+// Prefix-tagged ranges ("€2500-3000", "EUR 2500 or 3000") require complete numbers (NUM_END) and stop before any trailing
+// number that carries its own currency suffix or a quantity/time/percent unit, so "$2,500 or 2,300 EUR",
+// "$250/10 users", and "$50 - 2 seats" never backtrack or pull foreign/quantity numbers into the prefix currency.
+const PREFIX_RANGE_NUM_LIST = String.raw`${CURRENCY_SPAN_NUM}${NUM_END}(?:${HSPACE}*(?:-|–|to|or|\/)${HSPACE}*${CURRENCY_SPAN_NUM}${NUM_END}(?!${HSPACE}*(?:${ANY_SUFFIX_MARKER}))(?!${HSPACE}*${QUANTITY_OR_TIME_UNIT})(?!${HSPACE}*%))*`;
 const EXTRACT_SPAN_NUM_RE = new RegExp(CURRENCY_SPAN_NUM, 'giu');
 
 // Case-sensitive Malaysian Ringgit / Indonesian Rupiah prefixes ("RM 250", "Rp 50,000") handled only when not
@@ -281,7 +284,6 @@ const CURRENCY_TAGGED_AMOUNT = new RegExp(
 // (excluding bare "for" which commonly introduces quantities like "quote for 10 seats"), complete numeric token boundaries
 // (including negative lookahead for ",\d" and "%" so rejected comma-grouped numbers never backtrack to a prefix),
 // and reject trailing quantity/time units.
-const QUANTITY_OR_TIME_UNIT = String.raw`(?:am|pm|seats?|users?|licenses?|units?|boxes?|pcs?|pieces?|items?|months?|weeks?|days?|hours?|hrs?|years?|people|members?|accounts?|sessions?|kg|g|ml|l|cm|mm|m)\b`;
 const CONTEXTUAL_PRICE_PATTERNS: readonly RegExp[] = [
   new RegExp(
     String.raw`(?:@|\bat\b|\bprice\b|\brate\b|\bcost\b)${HSPACE}*[:=]?${HSPACE}*(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)(?!\d)(?!\.\d)(?!,\d)(?!:\d)(?!${HSPACE}*%)(?!${HSPACE}*${QUANTITY_OR_TIME_UNIT})`,
@@ -379,12 +381,20 @@ function scanCurrencyAmounts(
     if (groups.tsNum !== undefined && groups.tsSym !== undefined) {
       return decide(groups.tsNum, markerMatchesCurrency(groups.tsSym, 'sym', targetCurrency));
     }
+    const isHighDenomTarget = targetCurrency === 'VND' || targetCurrency === 'KRW' || targetCurrency === 'JPY';
     if (groups.asNum1 !== undefined && groups.asNum2 !== undefined) {
-      // Ambiguous "<num> <sym> <num>" (spaces on both sides or neither): strip both on foreign and fail closed on target.
+      // On high-denomination currencies (VND/KRW/JPY), keep matching target-currency spans so figuresOfText's >= 1000 filter
+      // still grounds the price (e.g. "120000 ₫ 10 hộp") while excluding small quantities.
+      const sym = groups.asSym1 ?? groups.asSym2;
+      if (isHighDenomTarget && sym !== undefined && markerMatchesCurrency(sym, 'sym', targetCurrency)) {
+        return null;
+      }
       return { kind: 'strip' };
     }
     if (groups.aiNum1 !== undefined && groups.aiIso !== undefined && groups.aiNum2 !== undefined) {
-      // Ambiguous "<num> <ISO> <num>" (spaces on both sides): strip both on foreign and fail closed on target so quantities never ground as prices.
+      if (isHighDenomTarget && markerMatchesCurrency(groups.aiIso, 'iso', targetCurrency)) {
+        return null;
+      }
       return { kind: 'strip' };
     }
     if (groups.iIso !== undefined && groups.iNum !== undefined) {
