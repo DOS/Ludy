@@ -1,4 +1,5 @@
 import { mcpFinanceQueries } from './mcp.ts';
+import { financePartnerQueries } from './partner-connect.ts';
 import { booksHealthQueries } from './books-health.ts';
 import { adInvoicePostingStatus } from './ad-invoice-posting.ts';
 import { financeOverdueReceivablesSignals } from './signals-overdue-receivables.ts';
@@ -955,6 +956,7 @@ export const financeQueries: FinanceQueryList = [
   financeInventoryHealthWorkbenchQuery,
   financeTaxCalendarHubQuery,
   financeFixedAssetCapitalizationGuardQuery,
+  ...financePartnerQueries,
   printPayload,
 ];
 export {

@@ -7,7 +7,7 @@
 //                                 as the description of that task, and closes the stale-deal reminder
 // The model never writes the day: it is the parsed date of the action item the next step is about.
 import { z } from 'zod';
-import { FOLLOWUP_NOTE_STATES, followupNoteProblem, type FollowupTextProblem } from './meeting-followup.ts';
+import { FOLLOWUP_NOTE_STATES, followupClean, followupNoteProblem, type FollowupTextProblem } from './meeting-followup.ts';
 import { ITEM_TITLE_MAX, zMeetingRef } from './meetings.ts';
 import { zId } from './schemas.ts';
 
@@ -18,11 +18,40 @@ export const DEAL_UPDATE_ACTIVITY_KIND = 'crm.deal.meeting_update';
 
 const lengthOf = (text: string): number => Array.from(text).length;
 
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/u;
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+
+function isValidGregorianDay(value: string): boolean {
+  if (!ISO_DAY_RE.test(value)) return false;
+  const year = Number(value.slice(0, 4));
+  const month = Number(value.slice(5, 7));
+  const day = Number(value.slice(8, 10));
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1) return false;
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const maxDay = month === 2 && isLeap ? 29 : (MONTH_DAYS[month - 1] as number);
+  return day <= maxDay;
+}
+
+const zGregorianDay = z.string().regex(ISO_DAY_RE).refine(isValidGregorianDay, { message: 'Invalid calendar day' });
+
+function isValidMinutesKey(value: string): boolean {
+  if (value.trim() === '') return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029) return false;
+  }
+  return followupClean(value, true) !== '';
+}
+
 /** Why a next step or a note typed or edited by the recorder may not be saved, or null (the text is the cleaned one, one line). The checks the follow-up note has, with the bounds of a deal update. */
 export function dealUpdateTextProblem(clean: string, max: number): FollowupTextProblem | null {
-  if (clean === '') return 'EMPTY';
-  if (lengthOf(clean) > max) return 'TOO_LONG';
-  return followupNoteProblem(clean);
+  if (typeof clean !== 'string') return 'EMPTY';
+  const normalized = followupClean(clean, true);
+  if (normalized === '') return 'EMPTY';
+  if (typeof max !== 'number' || !Number.isFinite(max)) return 'TOO_LONG';
+  const limit = Math.floor(max);
+  if (limit <= 0 || lengthOf(normalized) > limit) return 'TOO_LONG';
+  return followupNoteProblem(normalized);
 }
 
 export const DEAL_UPDATE_STATUS_REASONS = ['off', 'forbidden', 'paused', 'budget', 'not_recorder', 'no_crm', 'no_deal', 'no_minutes', 'deal_closed'] as const;
@@ -45,9 +74,9 @@ export const zDealUpdateAsk = zMeetingRef;
 export type DealUpdateAsk = z.infer<typeof zDealUpdateAsk>;
 
 export const zDealUpdateNextStep = z.strictObject({
-  text: z.string(),
+  text: z.string().max(DEAL_UPDATE_STEP_MAX * 4),
   // A calendar day (YYYY-MM-DD) the meeting itself wrote for the action item, or null.
-  dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u).nullable(),
+  dueOn: zGregorianDay.nullable(),
 });
 export type DealUpdateNextStep = z.infer<typeof zDealUpdateNextStep>;
 // The step as Vy proposes it: the same, with the title of the action item the day comes from (null when there is no day), so the card shows which item the date is taken from (#7185). Confirm never takes it back.
@@ -66,10 +95,16 @@ export const zDealUpdateAnswer = z.strictObject({
 });
 export type DealUpdateAnswer = z.infer<typeof zDealUpdateAnswer>;
 
+// Confirm input accepts shape-only YYYY-MM-DD on dueOn so meetings.deal_update.confirm can return the localized DEAL_UPDATE_DATE_INVALID error after isValidCalendarDay rejects impossible dates, while still bounding text length.
+const zDealUpdateConfirmNextStep = z.strictObject({
+  text: z.string().max(DEAL_UPDATE_STEP_MAX * 4),
+  dueOn: z.string().regex(ISO_DAY_RE).nullable(),
+});
+
 export const zDealUpdateConfirm = zMeetingRef.extend({
   dealId: zId,
-  minutesKey: z.string().min(1).max(80),
-  nextStep: zDealUpdateNextStep.nullable(),
+  minutesKey: z.string().min(1).max(80).refine(isValidMinutesKey, { message: 'Invalid minutes key' }),
+  nextStep: zDealUpdateConfirmNextStep.nullable(),
   note: z.string().max(DEAL_UPDATE_NOTE_MAX * 4).nullable(),
   // The recorder's tick that the next step and the note will be read by the whole organization although the meeting is for attendees only. Needed only then (#6109); the server decides, not the card.
   orgVisibleAck: z.boolean().optional(),
