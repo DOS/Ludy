@@ -318,6 +318,15 @@ interface Around {
 function classAround(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false): SentenceClass[] {
   return around(tokens, i, afterFrom, quantifier, near).classes;
 }
+// A negator in the stretch after the figure, up to the end of the clause: "không", "chẳng", "ko", and "chưa" in front of "quá" ("chưa quá hạn"; "chưa trả" is a wording of the list, not a negator).
+function negatedWindow(tokens: readonly Token[], i: number, afterFrom: number): boolean {
+  for (let k = afterFrom; k < Math.min(tokens.length, afterFrom + AFTER); k += 1) {
+    const word = tokens[k]!;
+    if (word.figure || word.barrier) return false;
+    if (word.text === 'khong' || word.text === 'chang' || word.text === 'ko' || (word.text === 'chua' && tokens[k + 1]?.text === 'qua')) return true;
+  }
+  return false;
+}
 function around(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false): Around {
   const found: Found[] = [];
   foundIn(tokens, afterFrom, afterFrom + (near ? AFTER_WORD : AFTER) - 1, i, found);
@@ -343,9 +352,12 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   const documentsBeside = own.some((hit) => hit.weak !== true && !signingFamily(hit.cls) && !titleNoun(hit));
   const ownQualifiers = own.filter((hit) => !hit.noun && !(hit.weak === true && documentsBeside && !signingBeside));
   // Two head nouns of different kinds in one window ("1 nghĩa vụ xuất hóa đơn"): the count is of the noun next to the figure (several at the same distance all stay: fail closed, #11539).
+  // Only where every noun stands AFTER the figure: a noun in front ("Hóa đơn có 1 nghĩa vụ quá hạn", "Hóa đơn quá hạn: 1 nghĩa vụ") is a competing subject and keeps the window closed as before.
   const nounHits = own.filter((hit) => hit.noun);
+  // And only where no negator stands in the window ("1 nghĩa vụ xuất hóa đơn không quá hạn"): dev reads a negated qualifier as the qualifier, so those sentences stay dropped as they are today.
+  const nounBefore = nounHits.some((hit) => hit.before === true) || negatedWindow(tokens, i, afterFrom);
   const nearestNoun = Math.min(...nounHits.map((hit) => hit.distance));
-  const ownNouns = (new Set(nounHits.map((hit) => hit.cls)).size > 1 ? nounHits.filter((hit) => hit.distance === nearestNoun) : nounHits).map((hit) => hit.cls);
+  const ownNouns = (!nounBefore && new Set(nounHits.map((hit) => hit.cls)).size > 1 ? nounHits.filter((hit) => hit.distance === nearestNoun) : nounHits).map((hit) => hit.cls);
   const orphans = found.filter((hit) => hit.orphan === true && !hit.noun).map((hit) => hit.cls);
   // The head nouns of an orphan stretch say what the count is of too, whatever the count is about (a count of signers is no count of obligations).
   const orphanSubjects = found.filter((hit) => hit.orphan === true && hit.subject !== undefined).map((hit) => hit.subject as Subject);
@@ -364,7 +376,8 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   const ownSubjectHits = own.filter((hit) => hit.subject !== undefined && !(titleNoun(hit) && signingOnly));
   const nearestSubject = Math.min(...ownSubjectHits.map((hit) => hit.distance));
   const ownSubjects = new Set(ownSubjectHits.map((hit) => hit.subject as Subject));
-  let subjects = [...new Set([...(ownSubjects.size > 1 ? ownSubjectHits.filter((hit) => hit.distance === nearestSubject) : ownSubjectHits).map((hit) => hit.subject as Subject), ...orphanSubjects])];
+  const subjectBefore = ownSubjectHits.some((hit) => hit.before === true) || negatedWindow(tokens, i, afterFrom);
+  let subjects = [...new Set([...(!subjectBefore && ownSubjects.size > 1 ? ownSubjectHits.filter((hit) => hit.distance === nearestSubject) : ownSubjectHits).map((hit) => hit.subject as Subject), ...orphanSubjects])];
   const signing = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'signing' || cls === 'all_signed';
   if (quantifier && [...classes].some(signing) && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) {
     classes.delete('signed');
