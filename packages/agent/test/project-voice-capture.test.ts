@@ -217,7 +217,38 @@ describe('project-voice-capture @Vy coworker (#11627)', () => {
     expect(verified).not.toBeNull();
     expect(verified!.title).toBe('Thu 5 triệu đồng của khách');
 
-    // Altered / ungrounded money or injected email fails closed
+    // Altered scale (5 triệu -> 5 tỷ), altered separator (1.5 triệu -> 15 triệu),
+    // altered worded amount (năm triệu -> chín triệu), and plain invented currency (5.000.000 đồng) all fail closed
+    expect(
+      verifyProjectVoiceCaptureOutput(
+        validAiOutput({ title: 'Thu 5 tỷ đồng của khách' }),
+        moneyInput,
+      ),
+    ).toBeNull();
+    const decimalMoneyInput = sampleInput({
+      transcript: 'Đặt cọc 1.5 triệu đồng cho nhà cung cấp',
+    });
+    expect(
+      verifyProjectVoiceCaptureOutput(
+        validAiOutput({ title: 'Đặt cọc 15 triệu đồng cho nhà cung cấp' }),
+        decimalMoneyInput,
+      ),
+    ).toBeNull();
+    const wordedMoneyInput = sampleInput({
+      transcript: 'Thu năm triệu đồng của khách',
+    });
+    expect(
+      verifyProjectVoiceCaptureOutput(
+        validAiOutput({ title: 'Thu chín triệu đồng của khách' }),
+        wordedMoneyInput,
+      ),
+    ).toBeNull();
+    expect(
+      verifyProjectVoiceCaptureOutput(
+        validAiOutput({ title: 'Thu 5.000.000 đồng của khách' }),
+        sampleInput({ transcript: 'Gửi báo giá cho khách ngày mai' }),
+      ),
+    ).toBeNull();
     expect(
       verifyProjectVoiceCaptureOutput(
         validAiOutput({ title: 'Thu 99 triệu đồng của khách' }),

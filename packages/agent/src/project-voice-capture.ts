@@ -32,8 +32,8 @@ import {
   hasPromptMarkupLeak,
   hasPromptTagOrFenceLeak,
   hasStealthControls,
-  hasUngroundedMoneyOrScaleWords,
   plainLine,
+  ungroundedMoneyOrScaleMatches,
 } from './injection-guards.ts';
 import { AiBudgetExhaustedError, AiMeterMissingError, metered } from './meter.ts';
 import { hasMarkdownNoise } from './project-summary-shared.ts';
@@ -336,12 +336,17 @@ export function projectVoiceCapturePrompt(input: ProjectVoiceCaptureAgentInput):
   ].join('\n\n');
 }
 
-const DIGIT_RUN_RE = /\d+(?:[.,]\d+)*/g;
 const EMAIL_TOKEN_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gi;
 const PHONE_TOKEN_RE = /(?:\+?\d[\d\s().-]{7,}\d)/g;
+const CURRENCY_OR_PCT_AMOUNT_RE =
+  /(?:[₫$€£¥₩]\s*\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*\s*(?:%|₫|\$|€|£|¥|₩|\b(?:vnd|usd|eur|gbp|jpy|sgd|thb|cny|đồng|dong|đ|d|triệu|trieu|tr|tỷ|ty|tỉ|ti|nghìn|nghin|ngàn|ngan|k|m|b|million|billion|thousand)\b))/giu;
 
 function normalizeDigitsOnly(s: string): string {
   return s.replace(/\D/g, '');
+}
+
+function normalizePhraseForGrounding(s: string): string {
+  return s.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
 function allMatchesPresentInSource(
@@ -395,6 +400,7 @@ function isSafeDraftText(
   }
 
   const src = sourceTranscript ?? '';
+  const normSrc = normalizePhraseForGrounding(src);
 
   // Allow plain contact tokens (email/phone) only when verbatim in the user's own transcript.
   if (hasAddress(cleaned)) {
@@ -408,14 +414,33 @@ function isSafeDraftText(
     }
   }
 
-  // Allow money/scale wording (e.g. "Thu 5 triệu đồng của khách") only when grounded in the user's transcript.
-  if (hasUngroundedMoneyOrScaleWords(cleaned)) {
-    if (
-      !src ||
-      !hasUngroundedMoneyOrScaleWords(src) ||
-      !allMatchesPresentInSource(cleaned, src, DIGIT_RUN_RE, normalizeDigitsOnly)
-    ) {
-      return null;
+  // Ground EVERY worded money/scale phrase (e.g. "năm triệu đồng", "5 tỷ đồng") verbatim against transcript.
+  const moneyScaleMatches = ungroundedMoneyOrScaleMatches(cleaned);
+  if (moneyScaleMatches.length > 0) {
+    if (!src) return null;
+    const sourceMoneyMatches = new Set(
+      ungroundedMoneyOrScaleMatches(src).map(normalizePhraseForGrounding),
+    );
+    for (const phrase of moneyScaleMatches) {
+      const normPhrase = normalizePhraseForGrounding(phrase);
+      if (!sourceMoneyMatches.has(normPhrase) && !normSrc.includes(normPhrase)) {
+        return null;
+      }
+    }
+  }
+
+  // Ground EVERY numeric currency/scale/percent figure (preserving decimal & thousands separators) verbatim against transcript.
+  const amountMatches = [...cleaned.matchAll(CURRENCY_OR_PCT_AMOUNT_RE)];
+  if (amountMatches.length > 0) {
+    if (!src) return null;
+    const sourceAmountSet = new Set(
+      [...src.matchAll(CURRENCY_OR_PCT_AMOUNT_RE)].map((m) => normalizePhraseForGrounding(m[0])),
+    );
+    for (const m of amountMatches) {
+      const normAmt = normalizePhraseForGrounding(m[0]);
+      if (!sourceAmountSet.has(normAmt) && !normSrc.includes(normAmt)) {
+        return null;
+      }
     }
   }
 

@@ -630,6 +630,150 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
       recurrence: { freq: 'weekly', interval: 1, byWeekday: 1 },
       tags: ['kho'],
     });
+    expect(typeof (todoCalls[0]!.input as { idempotencyKey?: unknown }).idempotencyKey).toBe('string');
+  });
+
+  it('disables @Vy while listening so late onresult after stop() completes before @Vy runs, and reuses idempotencyKey across retries', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    let activeRecognition: SpeechRecognitionLike | null = null;
+    function DelayedStopRecognition(this: unknown) {
+      const instance: SpeechRecognitionLike = {
+        lang: '',
+        continuous: false,
+        interimResults: false,
+        maxAlternatives: 1,
+        onstart: null,
+        onresult: null,
+        onerror: null,
+        onend: null,
+        start() {
+          instance.onstart?.();
+        },
+        stop() {
+          // Simulate browser firing a late final result before onend fires
+          instance.onresult?.({
+            results: {
+              length: 1,
+              0: { isFinal: true, length: 1, 0: { transcript: 'Gửi hợp đồng gấp ngày mai' } },
+            },
+          });
+          instance.onend?.();
+        },
+        abort() {
+          instance.onend?.();
+        },
+      };
+      activeRecognition = instance;
+      return instance;
+    }
+
+    const origSpeech = (globalThis as Record<string, unknown>).SpeechRecognition;
+    (globalThis as Record<string, unknown>).SpeechRecognition = DelayedStopRecognition;
+
+    let failFirstCreate = true;
+    state.handlers.set('projects.voiceCapture.structure', async (input) => ({
+      agent: 'gm',
+      operation: 'projects.voice_capture',
+      locale: 'vi',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      draft: {
+        target: 'todo',
+        projectId: null,
+        projectName: null,
+        listId: null,
+        listName: null,
+        title: `Structured: ${(input as { transcript: string }).transcript}`,
+        description: '',
+        dueOn: '2026-12-23',
+        dueTime: null,
+        todoPriority: 1,
+        projectPriority: 'urgent',
+        checklist: [],
+      },
+      notesEnabled: true,
+      canCreateTodo: true,
+      canCreateProjectTask: true,
+      projects: [],
+      lists: [],
+      source: 'ai',
+      aiState: 'used',
+      tainted: true,
+      humanApprovalRequired: true,
+    }));
+    state.handlers.set('notes.todos.create', async () => {
+      if (failFirstCreate) {
+        failFirstCreate = false;
+        throw new Error('Network timeout');
+      }
+      return { todoId: 'todo-retry-1', revision: 1 };
+    });
+
+    try {
+      await act(async () => {
+        root.render(
+          wrap(
+            <VoiceTaskCaptureSheet
+              open={true}
+              onOpenChange={() => {}}
+              orgSlug="org-a"
+              defaultTarget="todo"
+              timeZoneOverride="Asia/Ho_Chi_Minh"
+            />,
+          ),
+        );
+      });
+
+      const recordBtn = container.querySelector('[data-testid="voice-capture-record-btn"]')!;
+      const vyBtn = container.querySelector('[data-testid="voice-capture-vy-btn"]')!;
+      const titleInput = container.querySelector('[data-testid="voice-capture-title"]')!;
+
+      // Start dictation -> Vy button is disabled while listening
+      await act(async () => {
+        recordBtn.click();
+      });
+      expect(activeRecognition).not.toBeNull();
+      expect(vyBtn.getAttribute('disabled')).not.toBeNull();
+
+      // Stop dictation -> late final result arrives before onend, then Vy button enables with complete text
+      await act(async () => {
+        recordBtn.click();
+      });
+      expect(vyBtn.getAttribute('disabled')).toBeNull();
+
+      await act(async () => {
+        vyBtn.click();
+        await Promise.resolve();
+      });
+      expect(titleInput.value).toBe('Structured: Gửi hợp đồng gấp ngày mai');
+
+      // Confirm fails once, then succeeds on retry reusing the exact same idempotencyKey
+      const confirmBtn = container.querySelector('[data-testid="voice-capture-confirm-btn"]')!;
+      await act(async () => {
+        confirmBtn.click();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        confirmBtn.click();
+        await Promise.resolve();
+      });
+
+      const retryCalls = state.calls.filter((c) => c.route === 'notes.todos.create');
+      expect(retryCalls).toHaveLength(2);
+      expect((retryCalls[0]!.input as { idempotencyKey: string }).idempotencyKey).toBe(
+        (retryCalls[1]!.input as { idempotencyKey: string }).idempotencyKey,
+      );
+    } finally {
+      if (origSpeech === undefined) {
+        delete (globalThis as Record<string, unknown>).SpeechRecognition;
+      } else {
+        (globalThis as Record<string, unknown>).SpeechRecognition = origSpeech;
+      }
+    }
   });
 
   it('enforces VI/EN i18n parity, Vy-only {gm} placeholders, zero forbidden words, and route/bar/meter wiring', () => {

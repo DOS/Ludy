@@ -86,6 +86,18 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
     expect(notUrgent.projectPriority).toBe('low');
     expect(notUrgent.todoPriority).toBe(4);
 
+    // Negated urgent & high phrases must not produce urgent/high or leave dangling "không"/"chưa"/"not"
+    for (const phrase of [
+      'Gửi báo cáo không khẩn cấp',
+      'Kiểm tra kho chưa gấp',
+      'Sắp xếp tài liệu không quan trọng',
+      'Review archive not important',
+    ]) {
+      const neg = parseVoiceTaskTranscript(phrase, { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh' });
+      expect(neg.projectPriority, phrase).toBe('low');
+      expect(neg.title.toLowerCase(), phrase).not.toMatch(/\b(?:không|chưa|not)\s*$/u);
+    }
+
     // English "gap" must not be misparsed as Vietnamese "gấp"
     const enGap = parseVoiceTaskTranscript('Review cash gap report tomorrow', {
       now: NOW_VN,
@@ -95,6 +107,27 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
     expect(enGap.hasExplicitPriority).toBe(false);
     expect(enGap.projectPriority).toBe('none');
     expect(enGap.title).toContain('cash gap');
+  });
+
+  it('preserves grouped numbers, decimal dots, and Vietnamese decimal commas inside checklist steps', () => {
+    const numberedMoney = parseVoiceTaskTranscript(
+      'Thu tiền dự án gồm các bước 1. 1.500.000 đồng tiền cọc 2. 2.5 tấn cát giao công trình',
+      { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
+    );
+    expect(numberedMoney.checklist).toEqual([
+      '1.500.000 đồng tiền cọc',
+      '2.5 tấn cát giao công trình',
+    ]);
+
+    const commaDecimal = parseVoiceTaskTranscript(
+      'Xử lý đơn gồm các bước: đặt cọc 1,5 triệu, kiểm tra 1,500,000 VND, giao hàng',
+      { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
+    );
+    expect(commaDecimal.checklist).toEqual([
+      'đặt cọc 1,5 triệu',
+      'kiểm tra 1,500,000 VND',
+      'giao hàng',
+    ]);
   });
 
   it('supports diacritic-free Vietnamese cues, bullet lists, and Vietnam timezone day rollover', () => {

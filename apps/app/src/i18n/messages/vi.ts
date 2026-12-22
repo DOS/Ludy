@@ -38652,6 +38652,7 @@ export const vi = {
       recurrenceDaily: 'Lặp hằng ngày',
       recurrenceWeekly: 'Lặp hằng tuần',
       recurrenceMonthly: 'Lặp hằng tháng',
+      clearRecurrenceAria: 'Bỏ lịch lặp lại',
       vyStructureBtn: 'Nhờ {gm} tách gọn',
       vyStructuring: '{gm} đang tách việc...',
       manualConfirmHint: 'Không tự động tạo việc cho đến khi bạn xác nhận.',

@@ -38628,6 +38628,7 @@ export const en = {
       recurrenceDaily: 'Repeats daily',
       recurrenceWeekly: 'Repeats weekly',
       recurrenceMonthly: 'Repeats monthly',
+      clearRecurrenceAria: 'Remove recurrence',
       vyStructureBtn: 'Let {gm} structure',
       vyStructuring: '{gm} is structuring...',
       manualConfirmHint: 'Nothing is created until you tap Confirm.',

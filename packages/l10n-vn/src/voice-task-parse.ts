@@ -134,14 +134,14 @@ function normalizeTranscript(raw: string): string {
     .trim();
 }
 
-function dedupeChecklist(items: readonly string[]): string[] {
+function dedupeChecklist(items: readonly string[], stripLeadingMarker = true): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const item of items) {
-    const cleaned = cleanTextFragment(
-      item.replace(/^(?:(?:bước|buoc|step)\s*\d+\s*[:.)-]?|\d+\s*[.)]|[-*•])\s*/iu, ''),
-      VOICE_TASK_CHECKLIST_ITEM_MAX,
-    );
+    const withoutMarker = stripLeadingMarker
+      ? item.replace(/^(?:(?:bước|buoc|step)\s*\d+\s*[:.)-]?(?=\s|$)|\d+\s*[.)](?=\s|$)|[-*•](?=\s|$))\s*/iu, '')
+      : item;
+    const cleaned = cleanTextFragment(withoutMarker, VOICE_TASK_CHECKLIST_ITEM_MAX);
     if (!cleaned) continue;
     const key = foldVn(cleaned);
     if (seen.has(key)) continue;
@@ -169,7 +169,7 @@ function splitChecklistBody(body: string, explicitCue: boolean): string[] {
       const seg = trimmed.slice(start, end).trim();
       if (seg) parts.push(seg);
     }
-    return dedupeChecklist(parts);
+    return dedupeChecklist(parts, false);
   }
 
   // 2. Multiline bullet/dash lines
@@ -178,26 +178,26 @@ function splitChecklistBody(body: string, explicitCue: boolean): string[] {
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
   if (lines.length >= 2) {
-    const bulletLines = lines.filter((line) => /^(?:[-*•]|\d+[.)]|(?:bước|buoc|step)\s*\d+)/iu.test(line));
+    const bulletLines = lines.filter((line) => /^(?:[-*•]\s+|\d+[.)]\s+|(?:bước|buoc|step)\s*\d+)/iu.test(line));
     if (explicitCue || bulletLines.length >= 2) {
-      return dedupeChecklist(lines);
+      return dedupeChecklist(lines, true);
     }
   }
 
-  // 3. Explicit cue followed by semicolon / comma / "và" / "and" separated items
+  // 3. Explicit cue followed by semicolon / comma (never inside decimals/thousands) / "và" / "and" separated items
   if (explicitCue) {
     if (trimmed.includes(';')) {
-      return dedupeChecklist(trimmed.split(';'));
+      return dedupeChecklist(trimmed.split(';'), true);
     }
     const commaParts = trimmed
-      .split(/\s*,\s*|\s+(?:và|va|and)\s+/iu)
+      .split(/\s*(?:(?<!\d),|,(?!\d))\s*|\s+(?:và|va|and)\s+/iu)
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
     if (commaParts.length >= 2) {
-      return dedupeChecklist(commaParts);
+      return dedupeChecklist(commaParts, true);
     }
     if (lines.length === 1 && lines[0]) {
-      return dedupeChecklist([lines[0]]);
+      return dedupeChecklist([lines[0]], true);
     }
   }
 
@@ -395,12 +395,22 @@ const VN_ASCII_GAP_RULE: PriorityRule = {
 
 function extractSpokenPriority(text: string, locale?: 'vi' | 'en'): PriorityExtraction | null {
   const nfc = text.normalize('NFC');
-  // Avoid matching "không gấp" as urgent "gấp": test "không gấp" before standalone "gấp".
-  const notUrgentRe =
-    /(?:^|(?<=[\s,.;:(]))(?:không\s+gấp|khong\s+gap|not\s+urgent)(?=$|[\s,.;:!?)])/iu;
-  const notUrgentMatch = notUrgentRe.exec(nfc);
+  // Avoid matching negated urgent/high phrases ("không gấp", "chưa gấp", "không khẩn cấp", "không quan trọng", "not urgent", "not important").
+  const negatedPriorityRe =
+    locale === 'en'
+      ? /(?:^|(?<=[\s,.;:(]))(?:không|khong|chưa|chua|not)\s+(?:rất\s+|rat\s+)?(?:gấp|khẩn\s+cấp|khan\s+cap|urgent(?:\s+priority)?|quan\s+trọng|quan\s+trong|important|ưu\s+tiên\s+cao|uu\s+tien\s+cao|high\s+priority)(?=$|[\s,.;:!?)])/iu
+      : /(?:^|(?<=[\s,.;:(]))(?:không|khong|chưa|chua|not)\s+(?:rất\s+|rat\s+)?(?:gấp|gap|khẩn\s+cấp|khan\s+cap|urgent(?:\s+priority)?|quan\s+trọng|quan\s+trong|important|ưu\s+tiên\s+cao|uu\s+tien\s+cao|high\s+priority)(?=$|[\s,.;:!?)])/iu;
+  const notUrgentMatch = negatedPriorityRe.exec(nfc);
   if (notUrgentMatch) {
-    const cleaned = `${nfc.slice(0, notUrgentMatch.index)} ${nfc.slice(notUrgentMatch.index + notUrgentMatch[0].length)}`
+    const start = notUrgentMatch.index;
+    const end = start + notUrgentMatch[0].length;
+    const before = nfc.slice(0, start);
+    const after = nfc.slice(end);
+    const cleaned = (
+      before.endsWith('(') && after.startsWith(')')
+        ? `${before.slice(0, -1)} ${after.slice(1)}`
+        : `${before} ${after}`
+    )
       .replace(/\s+/g, ' ')
       .trim();
     return {
