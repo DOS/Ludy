@@ -8,7 +8,14 @@
 //   - Expiry classification (<= 30d warning) & deterministic Vy Vietnamese/English explainer (100% AI-off parity)
 import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { CredentialVault, EgressError, MemoryBlobStore, generateVaultKey, parseVaultKey } from '@ludy/kernel-runtime';
+import {
+  CredentialVault,
+  EgressError,
+  fileKey,
+  generateVaultKey,
+  parseVaultKey,
+  type BlobStore,
+} from '@ludy/kernel-runtime';
 import { buildDeterministicSealExplanation, classifySealCertExpiry, computeSigningEventHash } from '@ludy/mod-sign';
 import { cmsHasCadesSignedAttrs, isCmsSignedDataDer, preparePadesSignedAttrs } from '@ludy/sign';
 import {
@@ -337,7 +344,8 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
     const orgId = '01900000-0000-7000-8000-0000000000cc';
     const envelopeId = '01900000-0000-7000-8000-0000000000dd';
     const vault = new CredentialVault([parseVaultKey(generateVaultKey())]);
-    const { certPem } = generateSelfSignedCertPair(180);
+    const { certPem, privateKeyPem } = generateSelfSignedCertPair(180);
+    const certMeta = parseAndValidateSealCertPem(certPem);
     const sealedCred = sealOrgSealCredential(
       vault,
       orgId,
@@ -345,11 +353,35 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
       { mode: 'csc', cscApiSecret: 'csc-worker-secret', certPem },
       '0001',
     );
-    const store = new MemoryBlobStore();
+    const blobs = new Map<string, Uint8Array>();
+    const store: BlobStore = {
+      async put(key, bytes) {
+        const copy = Uint8Array.from(bytes);
+        blobs.set(key, copy);
+        return `content:${createHash('sha256').update(copy).digest('hex')}`;
+      },
+      async get(key) {
+        const found = blobs.get(key);
+        if (!found) throw new Error(`blob not found: ${key}`);
+        return Uint8Array.from(found);
+      },
+      async delete(key) {
+        blobs.delete(key);
+      },
+    };
     const sourcePdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n', 'ascii');
     const sourceSha256 = createHash('sha256').update(sourcePdf).digest('hex');
-    const sourceKey = `org/${orgId}/files/${sourceSha256}`;
-    const sourcePut = await store.put(sourceKey, sourcePdf, 'application/pdf');
+    const sourceKey = fileKey(orgId, sourceSha256);
+    const sourceGeneration = await store.put(sourceKey, sourcePdf, 'application/pdf');
+    // Placeholder and final CMS-embedded PDFs share the same ByteRange slices [0..8] + [12..20]
+    // while differing in the embedded signature slot [8..12] so ByteRange digest verification passes.
+    const prepPdf = Buffer.from('%PDF-1.40000\n%%EOF!\n', 'ascii');
+    const cmsEmbeddedPdf = Buffer.from('%PDF-1.4ABCD\n%%EOF!\n', 'ascii');
+    const cmsEmbeddedSha256 = createHash('sha256').update(cmsEmbeddedPdf).digest('hex');
+    const prepDigestSha256 = createHash('sha256')
+      .update(prepPdf.subarray(0, 8))
+      .update(prepPdf.subarray(12, 20))
+      .digest('hex');
 
     const completedAtIso = '2027-06-01T00:00:00.000Z';
     const eventHash = computeSigningEventHash({
@@ -378,7 +410,7 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
         sealStatus: 'pending',
         pageCount: 1,
         sourceStorageKey: sourceKey,
-        sourceGeneration: sourcePut.generation,
+        sourceGeneration,
         sourceSha256,
         completedAtIso,
       },
@@ -417,8 +449,9 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
       certValidUntil: new Date(Date.now() + 90 * 86_400_000).toISOString(),
     };
 
-    const executedCommands: string[] = [];
+    const executedCommands: Array<{ name: string; input: Record<string, unknown> }> = [];
     const extractCalls: string[] = [];
+    let embedCallCount = 0;
     const makeDeps = (overrides: Partial<SignWorkerDeps> = {}): SignWorkerDeps => ({
       workerDb: {} as SignWorkerDeps['workerDb'],
       runtime: {
@@ -428,8 +461,8 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
           if (name === 'sign.seal_config.system_get') return cscConfig;
           return null;
         },
-        execute: async (name: string) => {
-          executedCommands.push(name);
+        execute: async (name: string, input: Record<string, unknown>) => {
+          executedCommands.push({ name, input });
           if (name === 'kernel.file.ingest') return { fileId: `file-${executedCommands.length}` };
           return {};
         },
@@ -442,7 +475,9 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
             return { ok: true, sealedPdfBase64: sourcePdf.toString('base64') };
           }
           if (kind === 'pdf_embed_cms') {
-            return { ok: true, pdfBase64: sourcePdf.toString('base64'), byteRange: [0, 4, 4, 4] as const };
+            embedCallCount += 1;
+            const outPdf = embedCallCount % 2 === 1 ? prepPdf : cmsEmbeddedPdf;
+            return { ok: true, pdfBase64: outPdf.toString('base64'), byteRange: [0, 8, 12, 8] as const };
           }
           return { ok: false, code: 'unsupported', message: 'unexpected' };
         },
@@ -471,6 +506,7 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
 
     // 3. sign-pdf-seal-csc rethrows transient 503 when finalAttempt is false (for pg-boss retry).
     let cscAttempts = 0;
+    embedCallCount = 0;
     await expect(
       runSignPdfSealCscJob(
         makeDeps({
@@ -487,6 +523,7 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
     expect(executedCommands).toEqual([]);
 
     // 4. On finalAttempt: true, transient 503 falls back cleanly to $0 self-signed seal and completes.
+    embedCallCount = 0;
     const fallbackRes = await runSignPdfSealCscJob(
       makeDeps({
         finalAttempt: true,
@@ -495,7 +532,43 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
       { orgId, envelopeId },
     );
     expect(fallbackRes.status).toBe('sealed');
-    expect(executedCommands).toContain('sign.envelope.seal_complete');
+    expect(executedCommands.some((c) => c.name === 'sign.envelope.seal_complete')).toBe(true);
+    const fallbackIngest = executedCommands.find(
+      (c) => c.name === 'kernel.file.ingest' && c.input.source === 'sign_sealed',
+    );
+    expect(fallbackIngest?.input.sha256).toBe(sourceSha256);
+
+    // 5. Happy path: valid CSC HSM signature embeds CMS (2 pdf_embed_cms calls) and ingests the CMS-sealed PDF.
+    executedCommands.length = 0;
+    extractCalls.length = 0;
+    embedCallCount = 0;
+    const prepared = preparePadesSignedAttrs({
+      digestSha256: prepDigestSha256,
+      certificateChainDer: certMeta.chainDer,
+    });
+    const canonicalSet = Uint8Array.from(prepared.signedAttrsDer);
+    canonicalSet[0] = 0x31;
+    const happyRes = await runSignPdfSealCscJob(
+      makeDeps({
+        finalAttempt: false,
+        cscFetchImpl: async (_url, init) => {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { hash: string[] };
+          expect(Buffer.from(body.hash[0]!, 'base64').toString('hex')).toBe(prepared.signedAttrsSetSha256);
+          const sig = cryptoSign('sha256', Buffer.from(canonicalSet), privateKeyPem);
+          return new Response(JSON.stringify({ signatures: [sig.toString('base64')] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+      }),
+      { orgId, envelopeId },
+    );
+    expect(happyRes.status).toBe('sealed');
+    expect(extractCalls.filter((k) => k === 'pdf_embed_cms')).toHaveLength(2);
+    const happyIngest = executedCommands.find(
+      (c) => c.name === 'kernel.file.ingest' && c.input.source === 'sign_sealed',
+    );
+    expect(happyIngest?.input.sha256).toBe(cmsEmbeddedSha256);
   });
 
   it('classifies expiry <= 30 days as expiring_soon and provides 100% deterministic Vietnamese explainer', () => {
