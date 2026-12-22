@@ -606,6 +606,53 @@ describe('checkQuoteLines', () => {
         { description: 'Bánh A qty', unit: 'hộp', quantity: '10', unitPrice: null, priceFrom: null, vatRate: null },
       ],
     });
+
+    // Dollar ranges with trailing non-USD currency ("$2500-3000 CAD", "$100-150 CAD", "$250 Canadian dollars") reject on USD
+    // while lowercase text touching "$" ("10x$50", "at$75") still grounds as USD.
+    const dollarRangesAndTextTouch = checkQuoteLines(
+      { ...usdBase, messages: ['$2500-3000 CAD, $100-150 CAD, $250 Canadian dollars, 10x$50, at$75'] },
+      {
+        lines: [
+          line({ description: 'CAD low', unit: 'pkg', quantity: '1', unitPrice: '2500', vatRate: '0%' }),
+          line({ description: 'CAD small', unit: 'pkg', quantity: '1', unitPrice: '100', vatRate: '0%' }),
+          line({ description: 'CAD words', unit: 'pkg', quantity: '1', unitPrice: '250', vatRate: '0%' }),
+          line({ description: 'Lowercase x touch', unit: 'unit', quantity: '10', unitPrice: '50', vatRate: '0%' }),
+          line({ description: 'Lowercase at touch', unit: 'unit', quantity: '1', unitPrice: '75', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(dollarRangesAndTextTouch).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'CAD low', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'CAD small', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'CAD words', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Lowercase x touch', unit: 'unit', quantity: '10', unitPrice: '50', priceFrom: 'message', vatRate: '0%' },
+        { description: 'Lowercase at touch', unit: 'unit', quantity: '1', unitPrice: '75', priceFrom: 'message', vatRate: '0%' },
+      ],
+    });
+
+    // Adjacent target VND + foreign USD amounts ("62500000 VND 2500 USD", "62500000 ₫ 2500 USD") ground VND and strip foreign USD.
+    const vndFollowedByForeign = checkQuoteLines(
+      { ...REQUEST, dealAmount: null, earlier: [], messages: ['62500000 VND 2500 USD', '48000000 ₫ 1800 USD'] },
+      {
+        lines: [
+          line({ description: 'Gói A', unit: 'gói', quantity: '1', unitPrice: '62500000' }),
+          line({ description: 'Gói A foreign', unit: 'gói', quantity: '1', unitPrice: '2500' }),
+          line({ description: 'Gói B', unit: 'gói', quantity: '1', unitPrice: '48000000' }),
+          line({ description: 'Gói B foreign', unit: 'gói', quantity: '1', unitPrice: '1800' }),
+        ],
+      },
+    );
+    expect(vndFollowedByForeign).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Gói A', unit: 'gói', quantity: '1', unitPrice: '62500000', priceFrom: 'message', vatRate: null },
+        { description: 'Gói A foreign', unit: 'gói', quantity: '1', unitPrice: null, priceFrom: null, vatRate: null },
+        { description: 'Gói B', unit: 'gói', quantity: '1', unitPrice: '48000000', priceFrom: 'message', vatRate: null },
+        { description: 'Gói B foreign', unit: 'gói', quantity: '1', unitPrice: null, priceFrom: null, vatRate: null },
+      ],
+    });
   });
 });
 
