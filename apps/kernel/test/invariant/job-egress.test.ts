@@ -233,6 +233,8 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   // The sweep (every minute) hands queued Messenger outbound webhook deliveries to messenger-hook-deliver; each exists only for an endpoint an owner or admin configured through messenger.outgoing_webhook.create,
   // which declares the external effect (Messenger Pillar 2, #11757).
   [otherSendKey('messenger-hook-sweep handler', 'messenger-hook-deliver')]: { command: 'messenger.outgoing_webhook.create' },
+  // Opt-in BYO CSC Cloud HSM PDF sealing (#11801, #11286): sign-pdf-seal (egress: 'none') delegates CSC-mode envelopes to the dedicated sign-pdf-seal-csc (['tenant_url']) queue; each exists only for a CSC endpoint an owner or admin configured through sign.seal_config.upsert (R2 external).
+  [otherSendKey(`${QUEUES.signPdfSeal} handler`, 'sign-pdf-seal-csc')]: { command: 'sign.seal_config.upsert' },
 };
 
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
@@ -241,6 +243,7 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1 and email-hook-sweep -> email-hook-deliver in #10370 Step 1.
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
   [otherSendKey('messenger-hook-sweep handler', 'messenger-hook-deliver')]: '#11757',
+  [otherSendKey(`${QUEUES.signPdfSeal} handler`, 'sign-pdf-seal-csc')]: '#11801',
 };
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
