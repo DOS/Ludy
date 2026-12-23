@@ -461,6 +461,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_external_mcp_connectors.sql',
       // #11763 (Projects Wave 37A Slice 1): org_purge restates the full table list adding ludy_projects.project_budget_line after expenses/materials/work orders/cash advances and before change_order/milestone/project, preserving the meetings translation policy intact.
       'ludy_projects_budget_lines.sql',
+      // #11829 (Projects Wave 37C Slice 1): org_purge restates the full table list adding ludy_projects.project_snag and ludy_projects.project_warranty ahead of work orders/portal_link/project and unioning snag photo storage keys, preserving the meetings translation policy intact.
+      'ludy_projects_snags_warranty_retention.sql',
       // #11871 (eSign Wave 38B Slice 108): org_purge restates the full table list adding ludy_sign.envelope_change_request ahead of ludy_sign.signer and ludy_sign.envelope, preserving the meetings translation policy intact.
       'ludy_sign_envelope_change_request.sql',
     ]);

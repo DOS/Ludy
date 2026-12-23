@@ -35,6 +35,7 @@ import {
   PORTAL_SESSION_HEADER,
   PORTAL_TOKEN_HEADER,
   PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES,
+  PROJECT_SNAG_PHOTO_MAX_BYTES,
   PROJECT_PORTAL_TOKEN_PATTERN,
   NOTE_SHARE_PAGE_PREFIX,
   PROJECT_INTAKE_PAGE_PREFIX,
@@ -464,6 +465,12 @@ import {
   PORTAL_PUBLIC_CHANGE_ORDER_TOKEN_DECIDES_PER_MINUTE,
   PORTAL_PUBLIC_CSAT_SUBMITS_PER_MINUTE,
   PORTAL_PUBLIC_CSAT_TOKEN_SUBMITS_PER_MINUTE,
+  PORTAL_PUBLIC_DEFECT_PHOTO_TOKEN_UPLOADS_PER_MINUTE,
+  PORTAL_PUBLIC_DEFECT_PHOTO_UPLOAD_MAX_CONCURRENT,
+  PORTAL_PUBLIC_DEFECT_PHOTO_UPLOAD_PER_IP_CONCURRENT,
+  PORTAL_PUBLIC_DEFECT_PHOTO_UPLOADS_PER_MINUTE,
+  PORTAL_PUBLIC_DEFECT_SUBMITS_PER_MINUTE,
+  PORTAL_PUBLIC_DEFECT_TOKEN_SUBMITS_PER_MINUTE,
   PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE,
   PORTAL_PUBLIC_DOC_REQUEST_TOKEN_UPLOADS_PER_MINUTE,
   PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT,
@@ -481,6 +488,8 @@ import {
   handleProjectPortalDocumentRequestDownload,
   portalChangeOrderDecide,
   portalCsatSubmit,
+  portalDefectPhotoUpload,
+  portalDefectSubmit,
   portalDeliverableDownload,
   portalDocumentRequestUpload,
   portalFeedbackSubmit,
@@ -1006,6 +1015,11 @@ export interface HttpDeps {
     changeOrderTokenDecides: RateLimiter;
     csatSubmit: RateLimiter;
     csatTokenSubmit: RateLimiter;
+    defectSubmit: RateLimiter;
+    defectTokenSubmit: RateLimiter;
+    defectPhotoUploads: RateLimiter;
+    defectPhotoTokenUploads: RateLimiter;
+    defectPhotoUploadSlots: ConcurrencyLimiter;
     intakeViews: RateLimiter;
     intakeSubmits: RateLimiter;
     intakeFormSubmits: RateLimiter;
@@ -5348,6 +5362,24 @@ export function createHttpApp(deps: HttpDeps) {
     const portalCsatTokenSubmitLimit =
       deps.portalLimits?.csatTokenSubmit ??
       new RateLimiter({ perMinute: PORTAL_PUBLIC_CSAT_TOKEN_SUBMITS_PER_MINUTE });
+    const portalDefectSubmitLimit =
+      deps.portalLimits?.defectSubmit ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_DEFECT_SUBMITS_PER_MINUTE });
+    const portalDefectTokenSubmitLimit =
+      deps.portalLimits?.defectTokenSubmit ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_DEFECT_TOKEN_SUBMITS_PER_MINUTE });
+    const portalDefectPhotoUploadLimit =
+      deps.portalLimits?.defectPhotoUploads ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_DEFECT_PHOTO_UPLOADS_PER_MINUTE });
+    const portalDefectPhotoTokenUploadLimit =
+      deps.portalLimits?.defectPhotoTokenUploads ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_DEFECT_PHOTO_TOKEN_UPLOADS_PER_MINUTE });
+    const portalDefectPhotoUploadSlots =
+      deps.portalLimits?.defectPhotoUploadSlots ??
+      new ConcurrencyLimiter({
+        total: PORTAL_PUBLIC_DEFECT_PHOTO_UPLOAD_MAX_CONCURRENT,
+        perKey: PORTAL_PUBLIC_DEFECT_PHOTO_UPLOAD_PER_IP_CONCURRENT,
+      });
     const intakeViewLimit =
       deps.portalLimits?.intakeViews ?? new RateLimiter({ perMinute: PROJECT_INTAKE_VIEWS_PER_MINUTE });
     const intakeSubmitLimit =
@@ -5839,6 +5871,217 @@ export function createHttpApp(deps: HttpDeps) {
           if (res.status === 'forbidden') return c.json({ code: res.code, message: res.message }, 403);
           if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
           if (res.status === 'limit_reached') return c.json({ code: res.code, message: res.message }, 422);
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Public Client Portal post-handover warranty defect intake (#11829, Wave 37C Slice 1):
+    // 256-bit capability token strictly in x-portal-token header (never URL query), per-IP +
+    // per-token-hash rate limits BEFORE bodyLimit(8192), optional OTP session, tainted = true only.
+    const portalDefectPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (!PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+        return portalOpaqueInvalid(c);
+      }
+      const decision = portalDefectTokenSubmitLimit.take(sha256Hex(headerToken));
+      if (!decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+            retryAfterSeconds: decision.retryAfterSeconds,
+          },
+          429,
+        );
+      }
+      await next();
+    };
+
+    app.post(
+      '/api/projects/portal/defect',
+      portalEdgeGuard(portalDefectSubmitLimit),
+      portalDefectPreBodyTokenGuard,
+      portalBodyLimit(32768),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await portalDefectSubmit(
+            runtime,
+            headerToken,
+            rawBody,
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'forbidden') return c.json({ code: res.code, message: res.message }, 403);
+          if (res.status === 'warranty_not_found') return c.json({ code: res.code, message: res.message }, 404);
+          if (res.status === 'limit_reached') return c.json({ code: res.code, message: res.message }, 422);
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Public Client Portal warranty defect photo upload (#11829, Wave 37C Slice 1):
+    // token in x-portal-token header or multipart form field (never URL query), per-IP + per-token
+    // rate limits and concurrency cap BEFORE bodyLimit, 4-MIME image/PDF magic-byte allowlist, 10 MiB cap.
+    const portalDefectPhotoPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (headerToken.length > 0) {
+        if (!PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+          return portalOpaqueInvalid(c);
+        }
+        const decision = portalDefectPhotoTokenUploadLimit.take(sha256Hex(headerToken));
+        if (!decision.allowed) {
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json(
+            {
+              code: 'RATE_LIMITED',
+              message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+              retryAfterSeconds: decision.retryAfterSeconds,
+            },
+            429,
+          );
+        }
+      }
+      await next();
+    };
+
+    const portalDefectPhotoUploadConcurrencyGuard: MiddlewareHandler = async (c, next) => {
+      const slotKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const release = portalDefectPhotoUploadSlots.tryAcquire(slotKey);
+      if (!release) {
+        c.header('retry-after', '5');
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Hệ thống đang xử lý quá nhiều tệp tải lên cùng lúc, vui lòng thử lại sau',
+            retryAfterSeconds: 5,
+          },
+          429,
+        );
+      }
+      try {
+        await next();
+      } finally {
+        release();
+      }
+    };
+
+    const parsePortalDefectPhotoUploadBody = async (
+      c: Context,
+      headerToken: string,
+    ): Promise<
+      | { status: 'invalid' }
+      | {
+          status: 'ok';
+          token: string;
+          snagId: unknown;
+          filename: unknown;
+          declaredType: string | null;
+          bytes: Uint8Array | null;
+          oversize: boolean;
+          tooManyFiles: boolean;
+        }
+    > => {
+      const form = await c.req.parseBody({ all: true }).catch(() => null);
+      if (!form) return { status: 'invalid' };
+      let formToken = '';
+      if (form.token !== undefined) {
+        if (typeof form.token !== 'string') return { status: 'invalid' };
+        formToken = form.token.trim();
+      }
+      if (headerToken.length > 0 && formToken.length > 0 && headerToken !== formToken) {
+        return { status: 'invalid' };
+      }
+      const token = headerToken.length > 0 ? headerToken : formToken;
+      if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
+        return { status: 'invalid' };
+      }
+      if (Array.isArray(form.snagId)) {
+        return { status: 'invalid' };
+      }
+      const snagId = form.snagId;
+      const file = form.file;
+      const tooManyFiles = Array.isArray(file);
+      let filename: unknown = null;
+      let declaredType: string | null = null;
+      let bytes: Uint8Array | null = null;
+      let oversize = false;
+      if (!tooManyFiles && file instanceof File) {
+        filename = file.name;
+        declaredType = file.type || null;
+        if (file.size > PROJECT_SNAG_PHOTO_MAX_BYTES) {
+          oversize = true;
+        } else {
+          bytes = new Uint8Array(await file.arrayBuffer());
+        }
+      }
+      return {
+        status: 'ok',
+        token,
+        snagId,
+        filename,
+        declaredType,
+        bytes,
+        oversize,
+        tooManyFiles,
+      };
+    };
+
+    app.post(
+      '/api/projects/portal/defect/photo',
+      portalEdgeGuard(portalDefectPhotoUploadLimit),
+      portalDefectPhotoPreBodyTokenGuard,
+      portalDefectPhotoUploadConcurrencyGuard,
+      portalBodyLimit(PROJECT_SNAG_PHOTO_MAX_BYTES + 256 * 1024),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+          const headerTokenAlreadyCharged =
+            headerToken.length > 0 && PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken);
+          const parsed = await parsePortalDefectPhotoUploadBody(c, headerToken);
+          if (parsed.status === 'invalid') return portalOpaqueInvalid(c);
+          const res = await portalDefectPhotoUpload(
+            runtime,
+            store,
+            {
+              token: parsed.token,
+              snagId: parsed.snagId,
+              filename: parsed.filename,
+              declaredType: parsed.declaredType,
+              bytes: parsed.bytes,
+              oversize: parsed.oversize,
+              tooManyFiles: parsed.tooManyFiles,
+            },
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+            headerTokenAlreadyCharged
+              ? undefined
+              : (tokenHash) => portalDefectPhotoTokenUploadLimit.take(tokenHash),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'forbidden') return c.json({ code: res.code, message: res.message }, 403);
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
           if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
           return c.json(res.result, 201);
         } catch (error) {

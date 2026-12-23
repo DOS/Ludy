@@ -67,6 +67,16 @@ import {
   PROJECT_CASH_ADVANCE_SETTLEMENT_NOTE_MAX,
   PROJECT_BUDGET_LINE_NAME_MAX,
   PROJECT_BUDGET_LINE_NOTE_MAX,
+  PROJECT_SNAG_DESCRIPTION_MAX,
+  PROJECT_SNAG_LOCATION_MAX,
+  PROJECT_SNAG_PHOTO_FILENAME_MAX,
+  PROJECT_SNAG_REPORTER_CONTACT_MAX,
+  PROJECT_SNAG_REPORTER_NAME_MAX,
+  PROJECT_SNAG_RESOLUTION_NOTE_MAX,
+  PROJECT_SNAG_TITLE_MAX,
+  PROJECT_WARRANTY_NOTE_MAX,
+  PROJECT_WARRANTY_SCOPE_MD_MAX,
+  PROJECT_WARRANTY_TITLE_MAX,
   PROJECT_MATERIAL_ITEM_NAME_MAX,
   PROJECT_MATERIAL_NOTE_MAX,
   PROJECT_MATERIAL_RETURN_NOTE_MAX,
@@ -1870,6 +1880,61 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Optional note on a project BOQ budget line (#11763) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_warranty.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'User-entered title on a project warranty record (#11829) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_warranty.scope_md': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional scope markdown on a project warranty record (#11829) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_warranty.note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional internal note on a project warranty record (#11829) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_snag.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Title on a project snag or warranty defect (#11829) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_snag.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional description on a project snag or warranty defect (#11829) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_snag.location': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional site location on a project snag or warranty defect (#11829) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_snag.reporter_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Reporter display name on a project snag or portal warranty defect (#11829); mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_snag.reporter_contact': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional reporter contact string on a project snag or portal warranty defect (#11829); mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_snag.reporter_email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Server-keyed HMAC-SHA256 hash when OTP-verified on a portal warranty defect without storing an address (#11829)',
+  },
+  'ludy_projects.project_snag.photo_filename': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Uploaded defect photo filename (#11829) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_snag.resolution_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional resolution note on a project snag or warranty defect (#11829) which may mention a person; mentions are replaced with a redaction marker',
   },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
@@ -5341,6 +5406,16 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_material_return.return_note',
   'ludy_projects.project_budget_line.name',
   'ludy_projects.project_budget_line.note',
+  'ludy_projects.project_warranty.title',
+  'ludy_projects.project_warranty.scope_md',
+  'ludy_projects.project_warranty.note',
+  'ludy_projects.project_snag.title',
+  'ludy_projects.project_snag.description',
+  'ludy_projects.project_snag.location',
+  'ludy_projects.project_snag.reporter_name',
+  'ludy_projects.project_snag.reporter_contact',
+  'ludy_projects.project_snag.photo_filename',
+  'ludy_projects.project_snag.resolution_note',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -8205,6 +8280,140 @@ export const personalDataErase = defineCommand({
                    (o.note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.note'))}, false)) AS note`.execute(ctx.trx);
       add('ludy_projects.project_budget_line.name', budgetLineRows.filter((r) => r.name).length);
       add('ludy_projects.project_budget_line.note', budgetLineRows.filter((r) => r.note).length);
+
+      // Project Warranties & Retention (#11829, Wave 37C Slice 1): redact free-text title, scope_md, and note columns.
+      const warrantyTitleMatch = freeTextMatch(probe, sql.ref('pw.title'));
+      const warrantyScopeMatch = freeTextMatch(probe, sql.ref('pw.scope_md'));
+      const warrantyNoteMatch = freeTextMatch(probe, sql.ref('pw.note'));
+      const { rows: warrantyRows } = await sql<{ title: boolean; scope_md: boolean; note: boolean }>`
+        UPDATE ludy_projects.project_warranty pw
+           SET title = CASE
+                         WHEN ${warrantyTitleMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pw.title'), REDACTED_MARK)}, ${PROJECT_WARRANTY_TITLE_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE pw.title
+                       END,
+               scope_md = CASE
+                            WHEN pw.scope_md IS NOT NULL AND ${warrantyScopeMatch}
+                              THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pw.scope_md'), REDACTED_MARK)}, ${PROJECT_WARRANTY_SCOPE_MD_MAX}::int)
+                            ELSE pw.scope_md
+                          END,
+               note = CASE
+                        WHEN pw.note IS NOT NULL AND ${warrantyNoteMatch}
+                          THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pw.note'), REDACTED_MARK)}, ${PROJECT_WARRANTY_NOTE_MAX}::int)
+                        ELSE pw.note
+                      END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_warranty o
+         WHERE o.org_id = pw.org_id AND o.id = pw.id AND pw.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${warrantyTitleMatch}
+             OR (pw.scope_md IS NOT NULL AND coalesce(${warrantyScopeMatch}, false))
+             OR (pw.note IS NOT NULL AND coalesce(${warrantyNoteMatch}, false))
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   (o.scope_md IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.scope_md'))}, false)) AS scope_md,
+                   (o.note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.note'))}, false)) AS note`.execute(ctx.trx);
+      add('ludy_projects.project_warranty.title', warrantyRows.filter((r) => r.title).length);
+      add('ludy_projects.project_warranty.scope_md', warrantyRows.filter((r) => r.scope_md).length);
+      add('ludy_projects.project_warranty.note', warrantyRows.filter((r) => r.note).length);
+
+      // Project Snags & Portal Defect Tickets (#11829, Wave 37C Slice 1): redact free-text columns.
+      const snagTitleMatch = freeTextMatch(probe, sql.ref('ps.title'));
+      const snagDescMatch = freeTextMatch(probe, sql.ref('ps.description'));
+      const snagLocMatch = freeTextMatch(probe, sql.ref('ps.location'));
+      const snagReporterNameMatch = freeTextMatch(probe, sql.ref('ps.reporter_name'));
+      const snagReporterContactMatch = freeTextMatch(probe, sql.ref('ps.reporter_contact'));
+      const snagPhotoFilenameMatch = freeTextMatch(probe, sql.ref('ps.photo_filename'));
+      const snagResolutionNoteMatch = freeTextMatch(probe, sql.ref('ps.resolution_note'));
+      const { rows: snagRows } = await sql<{
+        title: boolean;
+        description: boolean;
+        location: boolean;
+        reporter_name: boolean;
+        reporter_contact: boolean;
+        photo_filename: boolean;
+        resolution_note: boolean;
+      }>`
+        UPDATE ludy_projects.project_snag ps
+           SET title = CASE
+                         WHEN ${snagTitleMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ps.title'), REDACTED_MARK)}, ${PROJECT_SNAG_TITLE_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE ps.title
+                       END,
+               description = CASE
+                               WHEN ps.description IS NOT NULL AND ${snagDescMatch}
+                                 THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ps.description'), REDACTED_MARK)}, ${PROJECT_SNAG_DESCRIPTION_MAX}::int)
+                               ELSE ps.description
+                             END,
+               location = CASE
+                            WHEN ps.location IS NOT NULL AND ${snagLocMatch}
+                              THEN COALESCE(
+                                NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ps.location'), REDACTED_MARK)}, ${PROJECT_SNAG_LOCATION_MAX}::int)), ''),
+                                ${REDACTED_MARK}
+                              )
+                            ELSE ps.location
+                          END,
+               reporter_name = CASE
+                                 WHEN ps.reporter_name IS NOT NULL AND ${snagReporterNameMatch}
+                                   THEN COALESCE(
+                                     NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ps.reporter_name'), REDACTED_MARK)}, ${PROJECT_SNAG_REPORTER_NAME_MAX}::int)), ''),
+                                     ${REDACTED_MARK}
+                                   )
+                                 ELSE ps.reporter_name
+                               END,
+               reporter_contact = CASE
+                                    WHEN ps.reporter_contact IS NOT NULL AND ${snagReporterContactMatch}
+                                      THEN COALESCE(
+                                        NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ps.reporter_contact'), REDACTED_MARK)}, ${PROJECT_SNAG_REPORTER_CONTACT_MAX}::int)), ''),
+                                        ${REDACTED_MARK}
+                                      )
+                                    ELSE ps.reporter_contact
+                                  END,
+               photo_filename = CASE
+                                  WHEN ps.photo_filename IS NOT NULL AND ${snagPhotoFilenameMatch}
+                                    THEN COALESCE(
+                                      NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ps.photo_filename'), REDACTED_MARK)}, ${PROJECT_SNAG_PHOTO_FILENAME_MAX}::int)), ''),
+                                      ${REDACTED_MARK}
+                                    )
+                                  ELSE ps.photo_filename
+                                END,
+               resolution_note = CASE
+                                   WHEN ps.resolution_note IS NOT NULL AND ${snagResolutionNoteMatch}
+                                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ps.resolution_note'), REDACTED_MARK)}, ${PROJECT_SNAG_RESOLUTION_NOTE_MAX}::int)
+                                   ELSE ps.resolution_note
+                                 END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_snag o
+         WHERE o.org_id = ps.org_id AND o.id = ps.id AND ps.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${snagTitleMatch}
+             OR (ps.description IS NOT NULL AND coalesce(${snagDescMatch}, false))
+             OR (ps.location IS NOT NULL AND coalesce(${snagLocMatch}, false))
+             OR (ps.reporter_name IS NOT NULL AND coalesce(${snagReporterNameMatch}, false))
+             OR (ps.reporter_contact IS NOT NULL AND coalesce(${snagReporterContactMatch}, false))
+             OR (ps.photo_filename IS NOT NULL AND coalesce(${snagPhotoFilenameMatch}, false))
+             OR (ps.resolution_note IS NOT NULL AND coalesce(${snagResolutionNoteMatch}, false))
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   (o.description IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.description'))}, false)) AS description,
+                   (o.location IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.location'))}, false)) AS location,
+                   (o.reporter_name IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.reporter_name'))}, false)) AS reporter_name,
+                   (o.reporter_contact IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.reporter_contact'))}, false)) AS reporter_contact,
+                   (o.photo_filename IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.photo_filename'))}, false)) AS photo_filename,
+                   (o.resolution_note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.resolution_note'))}, false)) AS resolution_note`.execute(ctx.trx);
+      add('ludy_projects.project_snag.title', snagRows.filter((r) => r.title).length);
+      add('ludy_projects.project_snag.description', snagRows.filter((r) => r.description).length);
+      add('ludy_projects.project_snag.location', snagRows.filter((r) => r.location).length);
+      add('ludy_projects.project_snag.reporter_name', snagRows.filter((r) => r.reporter_name).length);
+      add('ludy_projects.project_snag.reporter_contact', snagRows.filter((r) => r.reporter_contact).length);
+      add('ludy_projects.project_snag.photo_filename', snagRows.filter((r) => r.photo_filename).length);
+      add('ludy_projects.project_snag.resolution_note', snagRows.filter((r) => r.resolution_note).length);
 
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));

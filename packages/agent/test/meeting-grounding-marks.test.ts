@@ -37,12 +37,14 @@ describe('a stray mark does not change a number that the unmarked text grounds',
 });
 
 describe('the second reading is only for a text that has a stray mark, and costs a linear time', () => {
-  it('runs the mark-aware reading only behind the stray-mark test (a text with no mark is read once, as before)', () => {
+  it('runs the second and third readings only behind the stray-mark test (a text with no mark is read once, as before)', () => {
     const source = readFileSync(new URL('../src/member-vy/meeting-grounding.ts', import.meta.url), 'utf8');
     const code = source.split('\n').filter((line) => !line.trimStart().startsWith('//')).join('\n');
-    expect(code.match(/groundedWith\(true\)/gu)?.length).toBe(1);
-    expect(/\|\| groundedWith\(true\)/u.test(code)).toBe(true);
-    expect(/!\(hasStrayMark\(sentence\) \|\| hasStrayMark\(citedText\)\) \|\|/u.test(code)).toBe(true);
+    // the plain reading, then the stray-mark test returns before the mark-aware reading and the reading of the texts with the marks taken out
+    expect(code.match(/groundedOn\(text, citedText, true\)/gu)?.length).toBe(1);
+    expect(code.match(/groundedOn\(withoutStrayMarks\(text\), withoutStrayMarks\(citedText\), false\)/gu)?.length).toBe(1);
+    expect(/if \(!\(hasStrayMark\(withoutQuotedPhrases\(text\)\) \|\| hasStrayMark\(citedText\)\)\) return true;/u.test(code)).toBe(true);
+    expect(code.indexOf('return true;\n  if (!groundedOn(text, citedText, true))')).toBeGreaterThan(code.indexOf('hasStrayMark(withoutQuotedPhrases(text))'));
   });
 
   it('reads 200,000 marks on each side in a bounded time (the same order as the text without the second reading)', () => {
@@ -55,10 +57,4 @@ describe('the second reading is only for a text that has a stray mark, and costs
       expect(performance.now() - started, JSON.stringify(mark)).toBeLessThan(20_000);
     }
   });
-});
-
-// Left as found, not part of #11907 / #11903 (the PO asked for them to stay out of this change):
-describe('the stray-mark cases that stay open', () => {
-  it.todo('(#11922) drops "Có hai mươi tư\ufe0f ngày." for a cited "Có hai mươi bốn người.": a mark on the sentence side before a unit tail hides the unit from the comparison of `numberWordsIn`');
-  it.todo('(#11899) drops "Có hai mươi bốn người." for a cited "Có hai mươi tư\ufe0f tư nhân.": a mark between two number words splits the cited run');
 });
