@@ -593,7 +593,7 @@ export const projectByParty = defineQuery({
 async function lookupLiveSuppressionByEmail(
   ctx: QueryContext,
   emailNorm: string,
-): Promise<{ scope: 'all' | 'marketing'; reason: string } | null> {
+): Promise<{ scope: 'all' | 'marketing' | 'followup'; reason: string } | null> {
   const hash = await mailAddressHash(ctx, emailNorm);
   const rows = await ctx.trx
     .selectFrom('ludy_kernel.mail_suppression')
@@ -603,7 +603,7 @@ async function lookupLiveSuppressionByEmail(
     .where('lifted_at', 'is', null)
     .execute();
 
-  let picked: { scope: 'all' | 'marketing'; reason: string } | null = null;
+  let picked: { scope: 'all' | 'marketing' | 'followup'; reason: string } | null = null;
   for (const row of rows) {
     if (row.scope !== 'all' && row.scope !== 'marketing') continue;
     if (!picked) {
@@ -701,7 +701,7 @@ export const projectHandoverEmailEnrollOptions = defineQuery({
           const resolvedEmail = normalizePartyEmail(cp?.value_norm ?? canonicalParty.email);
 
           let suppressed = false;
-          let suppressionScope: 'all' | 'marketing' | null = null;
+          let suppressionScope: 'all' | 'marketing' | 'followup' | null = null;
           let suppressionReason: string | null = null;
 
           if (resolvedEmail !== null) {

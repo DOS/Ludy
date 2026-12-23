@@ -2837,6 +2837,7 @@ export const vi = {
         projects_work_order_submitted: 'Nhà thầu phụ vừa nộp bàn giao lệnh giao việc',
         projects_portal_reminder_pending: 'Nhắc nhở cổng khách hàng chờ duyệt gửi',
         meetings_series_open_items: 'Việc còn dở từ cuộc họp trước',
+        meetings_followup_stop: 'Có thư trả lời xin dừng thư theo dõi',
         meetings_summary_ready: 'Bản nháp biên bản đã sẵn sàng',
         meetings_morning: 'Lịch họp hôm nay',
         meetings_weekly: 'Các cuộc họp tuần qua',
@@ -2988,6 +2989,7 @@ export const vi = {
       projects_work_order_submitted: 'Nhà thầu phụ nộp bàn giao lệnh giao việc mới',
       projects_portal_reminder_pending: 'Có nháp nhắc nhở hạng mục quá hạn trên cổng khách hàng chờ bạn duyệt gửi',
       meetings_series_open_items: 'Việc còn dở từ buổi họp trước của chuỗi cuộc họp',
+      meetings_followup_stop: 'Có người trả lời thư theo dõi tôi đã gửi và xin dừng nhận thư',
       meetings_summary_ready: 'Bản nháp biên bản của cuộc họp tôi ghi đã sẵn sàng (gửi cả qua email và thông báo đẩy; tắt ở đây là tắt cả ba)',
       meetings_tracker_alert: 'Từ khóa tôi theo dõi có trong bản ghi một cuộc họp mới mà tôi đọc được, nếu tôi đã bật báo từ khóa (gửi cả qua email và thông báo đẩy; tắt ở đây là tắt cả ba)',
       meetings_morning: 'Các cuộc họp hôm nay của tôi, nếu tôi đã bật thông báo buổi sáng (gửi cả qua email và thông báo đẩy; tắt ở đây là tắt cả ba)',
@@ -3098,6 +3100,8 @@ export const vi = {
       projects_work_order_submitted: 'Nhà thầu phụ vừa nộp bàn giao vòng {round} cho một lệnh giao việc. Mở dự án để kiểm tra và duyệt.',
       projects_portal_reminder_pending: 'Có {count, plural, other {# nhắc nhở}} cổng khách hàng chờ duyệt gửi. Mở dự án để kiểm tra và gửi.',
       series_open_items: 'Sắp họp tiếp: bạn còn {count, plural, other {# việc}} dở từ buổi họp trước. Mở buổi họp trước để xem.',
+      followup_stop_applied: 'Có người trả lời thư theo dõi của bạn và xin dừng nhận thư. Thư theo dõi tới địa chỉ đó đã được dừng. Mở thư trả lời để xem.',
+      followup_stop_unverified: 'Thư trả lời thư theo dõi của bạn có vẻ xin dừng nhưng chưa xác minh được người gửi, nên chưa dừng. Hãy tự chặn địa chỉ nếu đúng.',
       summary_ready: 'Bản nháp biên bản của cuộc họp bạn ghi đã sẵn sàng. Mở cuộc họp để xem và chỉnh.',
       tracker_alert: 'Trong bản ghi một cuộc họp mới: {words}. Mở cuộc họp để đọc.',
       tracker_alert_plain: 'Từ khóa bạn theo dõi có trong bản ghi một cuộc họp mới. Mở cuộc họp để đọc.',
@@ -25798,6 +25802,7 @@ export const vi = {
       scope: {
         marketing: 'Chỉ tiếp thị',
         all: 'Mọi loại email',
+        followup: 'Chỉ thư theo dõi sau cuộc họp',
       },
       reason: {
         manual: 'Thêm thủ công',
@@ -53332,6 +53337,7 @@ export const vi = {
           record: 'Ghi kết quả gửi thư trong hàng đợi',
         },
         suppressed_parties: 'Kiểm tra danh sách khách hàng đã chặn hoặc hủy nhận email',
+        reply_stop: 'Dừng thư theo dõi tới địa chỉ đã trả lời xin dừng (hệ thống)',
         record_direct: 'Ghi kết quả gửi thư ngay',
         roadmap_shipped: {
           queue: 'Xếp email thông báo tính năng mới trên lộ trình vào hàng đợi (hệ thống)',

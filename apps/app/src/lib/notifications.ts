@@ -29,9 +29,10 @@ export const NOTIFICATION_KINDS = {
     'projects.work_order_submitted',
     'projects.portal_reminder_pending',
   ],
+  // A reply to the recorder's follow-up email that asked to stop it (#12178): applied, or read and not applied so the address is added by hand; it holds the outcome only and opens the Inbox thread of the reply.
   // About 30 minutes before the next meeting of a series: how many of my items from the previous meeting are still open (#3542). It holds a count and the previous meeting, no title.
   // And the recorder's "minutes draft ready" notice (#3730): it holds no text of the draft, and the same switch turns off its email. And the opt-in "meetings today" notice (#3955): a count and a link, no title; the same switch turns off its email.
-  meetings: ['meetings.series_open_items', 'meetings.summary_ready', 'meetings.morning', 'meetings.weekly', 'meetings.tracker_alert'],
+  meetings: ['meetings.series_open_items', 'meetings.followup_stop', 'meetings.summary_ready', 'meetings.morning', 'meetings.weekly', 'meetings.tracker_alert'],
   // Pre-send internal approval workflow notices for eSign (#6346, #6347): zero free-text detail ({ round }).
   sign: ['sign.approval_requested', 'sign.approval_approved', 'sign.approval_changes_requested', 'sign.scheduled_send_failed'],
   // Stage 37 S37-1 (#9727): strictly content-free PDPL-safe native HR notifications (zero VND amounts, zero PII).
@@ -224,7 +225,8 @@ export function notificationTarget(item: {
     case 'kernel.task_assigned':
     case 'kernel.task_rerouted':
       return item.subjectId ? { to: 'task', id: item.subjectId } : { to: 'tasks' };
-    // The thread that needs an answer opens in the Inbox, else the Inbox's New tab.
+    // The thread that needs an answer opens in the Inbox, else the Inbox's New tab; so does the reply that asked to stop a follow-up email (#12178).
+    case 'meetings.followup_stop':
     case 'kernel.conversation_new':
       return item.subjectId ? { to: 'conversation', id: item.subjectId } : { to: 'conversations' };
     case 'finance.bank_attention':
