@@ -162,17 +162,19 @@ function formatDecimal4(value: InstanceType<typeof Decimal>): string {
   return value.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
 }
 
-function resolveCurrency(
-  projectCurrency: string | null | undefined,
-  warrantyCurrency: ProjectWarrantyCurrency | null | undefined,
-): ProjectWarrantyCurrency {
-  if (warrantyCurrency === 'VND' || warrantyCurrency === 'USD' || warrantyCurrency === 'EUR') {
-    return warrantyCurrency;
-  }
+function resolveCurrency(projectCurrency: string | null | undefined): ProjectWarrantyCurrency {
   if (projectCurrency === 'VND' || projectCurrency === 'USD' || projectCurrency === 'EUR') {
     return projectCurrency;
   }
   return 'VND';
+}
+
+function toVnLocalDate(value: Date | string): string {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return toDateString(value);
+  const vnMs = date.getTime() + 7 * 60 * 60 * 1000;
+  const d = new Date(vnMs);
+  return `${String(d.getUTCFullYear()).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 }
 
 export interface ProjectWarrantyAdvisorSnagSnapshot {
@@ -190,6 +192,7 @@ export interface ProjectWarrantyAdvisorSnagSnapshot {
   assigneeUserId: string | null;
   linkedWorkOrderId: string | null;
   dueOn: string | null;
+  reportedOn: string;
   slaBreached: boolean;
   resolutionNote: string | null;
 }
@@ -259,6 +262,7 @@ interface RawSnagAdvisorRow {
   due_on: Date | string | null;
   sla_due_at: Date | string | null;
   resolution_note: string | null;
+  created_at: Date | string;
 }
 
 interface RawWarrantyAdvisorRow {
@@ -295,49 +299,50 @@ function hasOutOfScopeSignal(foldedText: string): boolean {
 function buildDeterministicRationale(args: {
   locale: 'vi' | 'en';
   snagCode: string;
+  reportedOn: string;
   verdict: ProjectWarrantyAdvisorVerdict;
   matchedWarranty: ProjectWarrantyAdvisorWarrantySnapshot | null;
   flags: readonly ProjectWarrantyAdvisorFlagCode[];
 }): string {
-  const { locale, snagCode, verdict, matchedWarranty, flags } = args;
+  const { locale, snagCode, reportedOn, verdict, matchedWarranty, flags } = args;
   const hasOutOfScope = flags.includes('OUT_OF_SCOPE_SIGNAL');
   const hasSlaBreach = flags.includes('SLA_BREACHED');
 
   if (locale === 'en') {
     if (verdict === 'in_warranty' && matchedWarranty) {
       const slaNote = hasSlaBreach ? ' Response SLA is currently overdue.' : '';
-      return `Defect ${snagCode} falls within active warranty ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}) with no out-of-scope damage signal.${slaNote}`;
+      return `Defect ${snagCode} (reported ${reportedOn}) falls within warranty ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}) with no out-of-scope damage signal.${slaNote}`;
     }
     if (verdict === 'out_of_warranty') {
       if (matchedWarranty && matchedWarranty.expiredAsOfToday) {
-        return `Defect ${snagCode} falls outside warranty ${matchedWarranty.code}, which ended on ${matchedWarranty.warrantyEndOn}. Paid remediation requires written client approval.`;
+        return `Defect ${snagCode} (reported ${reportedOn}) falls after warranty ${matchedWarranty.code} ended on ${matchedWarranty.warrantyEndOn}. Paid remediation requires written client approval.`;
       }
       if (matchedWarranty && (matchedWarranty.status === 'voided' || matchedWarranty.status === 'closed')) {
         return `Defect ${snagCode} references warranty ${matchedWarranty.code} with status ${matchedWarranty.status}; no active coverage applies.`;
       }
-      return `Project has no active warranty covering defect ${snagCode} as of today. Paid remediation requires a client-approved quote or change order.`;
+      return `Project has no warranty covering defect ${snagCode} as of report date ${reportedOn}. Paid remediation requires a client-approved quote or change order.`;
     }
     if (matchedWarranty && hasOutOfScope) {
-      return `Defect ${snagCode} is within warranty ${matchedWarranty.code} window (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}), but contains potential out-of-scope damage signals requiring on-site inspection before confirming coverage.`;
+      return `Defect ${snagCode} (reported ${reportedOn}) is within warranty ${matchedWarranty.code} window (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}), but contains potential out-of-scope damage signals requiring on-site inspection before confirming coverage.`;
     }
     return `Defect ${snagCode} requires on-site technical inspection to confirm warranty eligibility against project scope before dispatching paid work.`;
   }
 
   if (verdict === 'in_warranty' && matchedWarranty) {
     const slaNote = hasSlaBreach ? ' Hiện đã quá hạn SLA phản hồi và cần ưu tiên xử lý.' : '';
-    return `Lỗi ${snagCode} nằm trong thời hạn phiếu bảo hành ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) và chưa ghi nhận dấu hiệu hư hỏng ngoài phạm vi.${slaNote}`;
+    return `Lỗi ${snagCode} (ghi nhận ngày ${reportedOn}) nằm trong thời hạn phiếu bảo hành ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) và chưa ghi nhận dấu hiệu hư hỏng ngoài phạm vi.${slaNote}`;
   }
   if (verdict === 'out_of_warranty') {
     if (matchedWarranty && matchedWarranty.expiredAsOfToday) {
-      return `Lỗi ${snagCode} phát sinh sau ngày hết hạn ${matchedWarranty.warrantyEndOn} của phiếu bảo hành ${matchedWarranty.code}. Hạng mục khắc phục có phí cần khách hàng xác nhận trước khi thực hiện.`;
+      return `Lỗi ${snagCode} (ghi nhận ngày ${reportedOn}) phát sinh sau ngày hết hạn ${matchedWarranty.warrantyEndOn} của phiếu bảo hành ${matchedWarranty.code}. Hạng mục khắc phục có phí cần khách hàng xác nhận trước khi thực hiện.`;
     }
     if (matchedWarranty && (matchedWarranty.status === 'voided' || matchedWarranty.status === 'closed')) {
       return `Phiếu bảo hành ${matchedWarranty.code} gắn với lỗi ${snagCode} hiện ở trạng thái đã đóng hoặc hủy, không còn hiệu lực bảo hành miễn phí.`;
     }
-    return `Dự án chưa có phiếu bảo hành còn hiệu lực cho lỗi ${snagCode} tại thời điểm hiện tại. Cần lập báo giá phát sinh để khách hàng phê duyệt trước khi thi công.`;
+    return `Dự án chưa có phiếu bảo hành còn hiệu lực cho lỗi ${snagCode} tại ngày ghi nhận ${reportedOn}. Cần lập báo giá phát sinh để khách hàng phê duyệt trước khi thi công.`;
   }
   if (matchedWarranty && hasOutOfScope) {
-    return `Lỗi ${snagCode} còn trong thời hạn phiếu ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) nhưng có dấu hiệu hư hỏng ngoài phạm vi bảo hành; cần kiểm tra thực tế trước khi kết luận.`;
+    return `Lỗi ${snagCode} (ghi nhận ngày ${reportedOn}) nằm trong thời hạn phiếu ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) nhưng có dấu hiệu hư hỏng ngoài phạm vi bảo hành; cần kiểm tra thực tế trước khi kết luận.`;
   }
   return `Lỗi ${snagCode} cần kỹ thuật kiểm tra thực tế và đối chiếu phạm vi nghiệm thu trước khi xác nhận bảo hành hay báo giá phát sinh.`;
 }
@@ -526,7 +531,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
       SELECT
         id, code, title, description, location, severity, status, origin, tainted,
         coverage_verdict, warranty_id, reporter_name, reporter_contact,
-        assignee_user_id, linked_work_order_id, due_on, sla_due_at, resolution_note
+        assignee_user_id, linked_work_order_id, due_on, sla_due_at, resolution_note, created_at
       FROM ludy_projects.project_snag
       WHERE org_id = ${ctx.orgId}
         AND project_id = ${input.projectId}
@@ -576,6 +581,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
     ]);
 
     const asOfDate = aiMeta.todayVn;
+    const reportedOn = toVnLocalDate(snagRow.created_at);
 
     const dynamicRedactTokens: string[] = [];
     if (snagRow.reporter_name) dynamicRedactTokens.push(snagRow.reporter_name);
@@ -617,6 +623,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
       assigneeUserId: snagRow.assignee_user_id,
       linkedWorkOrderId: snagRow.linked_work_order_id,
       dueOn: snagRow.due_on ? toDateString(snagRow.due_on) : null,
+      reportedOn,
       slaBreached,
       resolutionNote: cleanResolutionNote,
     };
@@ -624,9 +631,12 @@ export const projectWarrantyAdvisorSource = defineQuery({
     const warranties: ProjectWarrantyAdvisorWarrantySnapshot[] = warrantiesResult.rows.map((row) => {
       const startOn = toDateString(row.warranty_start_on);
       const endOn = toDateString(row.warranty_end_on);
-      const expiredAsOfToday = row.status === 'expired' || asOfDate > endOn;
+      const isClosedOrVoided = row.status === 'voided' || row.status === 'closed';
+      // Judge warranty coverage by the date the defect was reported (not assessment day),
+      // so a defect reported before expiry remains eligible even if assessed after expiry.
       const inDateWindow =
-        row.status === 'active' && asOfDate >= startOn && asOfDate <= endOn;
+        !isClosedOrVoided && reportedOn >= startOn && reportedOn <= endOn;
+      const expiredAsOfToday = !isClosedOrVoided && reportedOn > endOn;
       return {
         id: row.id,
         code: row.code,
@@ -817,10 +827,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
         };
       });
 
-    const matchedRawWarranty = matchedWarranty
-      ? warrantiesResult.rows.find((w) => w.id === matchedWarranty.id)
-      : undefined;
-    const currency = resolveCurrency(project.budget_currency, matchedRawWarranty?.retention_currency);
+    const currency = resolveCurrency(project.budget_currency);
     const hourlyRate = project.default_hourly_cost_rate
       ? formatDecimal4(money(project.default_hourly_cost_rate))
       : null;
@@ -828,6 +835,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
     const deterministicCoverageRationale = buildDeterministicRationale({
       locale,
       snagCode: snag.code,
+      reportedOn,
       verdict: deterministicCoverageVerdict,
       matchedWarranty,
       flags,

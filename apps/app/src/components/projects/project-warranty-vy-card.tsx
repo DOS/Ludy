@@ -26,6 +26,8 @@ import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Input } from '@ludy/ui/components/input';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import {
   Table,
@@ -79,12 +81,13 @@ export interface ProjectWarrantyVyCardProps {
 
 function mapAdvisorVerdictToSnagVerdict(
   result: ProjectWarrantyAdvisorResult,
-): ProjectSnagCoverageVerdict {
+): ProjectSnagCoverageVerdict | null {
   if (result.coverageVerdict === 'in_warranty') return 'covered';
   if (result.coverageVerdict === 'out_of_warranty') {
     return result.outOfWarrantyQuoteLines.length > 0 ? 'billable_change' : 'out_of_scope';
   }
-  return 'unassessed';
+  // needs_inspection requires on-site verification and must not overwrite an existing decision.
+  return null;
 }
 
 function verdictBadgeVariant(
@@ -126,21 +129,20 @@ function sumQuoteLinesDecimal(lines: readonly ProjectWarrantyAdvisorQuoteLine[])
   return acc.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
 }
 
-function buildChangeOrderDescription(
+// Client-safe scope summary for Change Order descriptions (portal-visible):
+// strictly excludes internal hourly cost rates, unit prices, and internal rationale.
+function buildClientSafeChangeOrderDescription(
   result: ProjectWarrantyAdvisorResult,
   snagTitle: string | undefined,
 ): string {
-  const header = snagTitle
-    ? `${result.snagCode}: ${snagTitle}`
-    : `${result.snagCode}`;
+  const header = snagTitle ? `${result.snagCode}: ${snagTitle}` : result.snagCode;
   const lineSummary = result.outOfWarrantyQuoteLines
-    .map(
-      (line, idx) =>
-        `${idx + 1}. ${line.description} (${line.quantity} ${line.unit} x ${line.estimatedUnitPrice} = ${line.estimatedTotal} ${result.currency})`,
-    )
+    .map((line, idx) => `${idx + 1}. ${line.description} (${line.quantity} ${line.unit})`)
     .join('\n');
-  return [header, result.coverageRationale, lineSummary].filter(Boolean).join('\n\n').slice(0, 3800);
+  return [header, lineSummary].filter(Boolean).join('\n\n').slice(0, 3800);
 }
+
+const VALID_BILLABLE_AMOUNT_RE = /^\d{1,14}(?:\.\d{1,2})?$/;
 
 function newIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -169,9 +171,11 @@ export function ProjectWarrantyVyCard({
   const [confirmApplyVerdict, setConfirmApplyVerdict] = useState<ProjectSnagCoverageVerdict | null>(
     null,
   );
+  const [alsoLinkWarranty, setAlsoLinkWarranty] = useState(false);
   const [confirmAssignMember, setConfirmAssignMember] =
     useState<ProjectWarrantyAdvisorDispatchRecommendation | null>(null);
   const [confirmCreateChangeOrder, setConfirmCreateChangeOrder] = useState(false);
+  const [billableAmountInput, setBillableAmountInput] = useState('');
   const [copiedReply, setCopiedReply] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -202,8 +206,10 @@ export function ProjectWarrantyVyCard({
           seq: nextSeq,
         };
         setConfirmApplyVerdict(null);
+        setAlsoLinkWarranty(false);
         setConfirmAssignMember(null);
         setConfirmCreateChangeOrder(false);
+        setBillableAmountInput('');
         setActionNotice(null);
         setActionError(null);
         return {
@@ -249,13 +255,13 @@ export function ProjectWarrantyVyCard({
   const applyVerdictMutation = useMutation({
     mutationFn: async (payload: {
       coverageVerdict: ProjectSnagCoverageVerdict;
-      warrantyId: string | null;
+      warrantyId?: string | undefined;
     }) => {
       return client.projects.snags.update({
         projectId,
         snagId,
         coverageVerdict: payload.coverageVerdict,
-        warrantyId: payload.warrantyId,
+        ...(payload.warrantyId ? { warrantyId: payload.warrantyId } : {}),
         idempotencyKey: newIdempotencyKey(),
       });
     },
@@ -263,6 +269,7 @@ export function ProjectWarrantyVyCard({
     onSuccess: async (_data, _vars, ctx) => {
       if (isStaleWriteContext(ctx)) return;
       setConfirmApplyVerdict(null);
+      setAlsoLinkWarranty(false);
       setActionError(null);
       setActionNotice(t('appliedVerdictToast'));
       await queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -299,15 +306,17 @@ export function ProjectWarrantyVyCard({
   });
 
   const createChangeOrderMutation = useMutation({
-    mutationFn: async (activeResult: ProjectWarrantyAdvisorResult) => {
-      const amountDelta = sumQuoteLinesDecimal(activeResult.outOfWarrantyQuoteLines);
-      const title = t('changeOrderDraftTitle', { code: activeResult.snagCode }).slice(0, 180);
-      const description = buildChangeOrderDescription(activeResult, snagTitle);
+    mutationFn: async (payload: {
+      activeResult: ProjectWarrantyAdvisorResult;
+      billableAmount: string;
+    }) => {
+      const title = t('changeOrderDraftTitle', { code: payload.activeResult.snagCode }).slice(0, 180);
+      const description = buildClientSafeChangeOrderDescription(payload.activeResult, snagTitle);
       return client.projects.changeOrders.create({
         projectId,
         title,
         description,
-        amountDelta,
+        amountDelta: payload.billableAmount,
         idempotencyKey: newIdempotencyKey(),
       });
     },
@@ -315,6 +324,7 @@ export function ProjectWarrantyVyCard({
     onSuccess: async (_data, _vars, ctx) => {
       if (isStaleWriteContext(ctx)) return;
       setConfirmCreateChangeOrder(false);
+      setBillableAmountInput('');
       setActionError(null);
       setActionNotice(t('changeOrderDraftCreatedToast'));
       await queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -345,8 +355,10 @@ export function ProjectWarrantyVyCard({
     resetMutationsRef.current();
     setResult(initialResult ?? null);
     setConfirmApplyVerdict(null);
+    setAlsoLinkWarranty(false);
     setConfirmAssignMember(null);
     setConfirmCreateChangeOrder(false);
+    setBillableAmountInput('');
     setCopiedReply(false);
     setActionNotice(null);
     setActionError(null);
@@ -364,6 +376,7 @@ export function ProjectWarrantyVyCard({
   const handleApplyVerdictClick = () => {
     if (!result) return;
     const mapped = mapAdvisorVerdictToSnagVerdict(result);
+    if (!mapped) return;
     if (onApplyCoverageVerdict) {
       onApplyCoverageVerdict({
         snagId: result.snagId,
@@ -375,6 +388,7 @@ export function ProjectWarrantyVyCard({
       return;
     }
     setConfirmApplyVerdict(mapped);
+    setAlsoLinkWarranty(false);
     setActionNotice(null);
     setActionError(null);
   };
@@ -415,22 +429,46 @@ export function ProjectWarrantyVyCard({
     if (!result || result.outOfWarrantyQuoteLines.length === 0) return;
     setActionNotice(null);
     setActionError(null);
-    const amountDelta = sumQuoteLinesDecimal(result.outOfWarrantyQuoteLines);
     const title = t('changeOrderDraftTitle', { code: result.snagCode }).slice(0, 180);
-    const description = buildChangeOrderDescription(result, snagTitle);
+    const description = buildClientSafeChangeOrderDescription(result, snagTitle);
     if (onPrefillChangeOrder) {
+      // Leave billable amount empty so the manager sets a client-facing rate instead of billing internal cost.
       onPrefillChangeOrder({
         snagId: result.snagId,
         title,
         description,
-        amountDelta,
+        amountDelta: '',
         lines: result.outOfWarrantyQuoteLines,
         result,
       });
       setActionNotice(t('changeOrderPrefilledToast'));
       return;
     }
+    setBillableAmountInput('');
     setConfirmCreateChangeOrder(true);
+  };
+
+  const handleConfirmCreateChangeOrder = () => {
+    if (!result) return;
+    const trimmed = billableAmountInput.trim();
+    if (!VALID_BILLABLE_AMOUNT_RE.test(trimmed)) {
+      setActionError(t('billableAmountInvalid'));
+      return;
+    }
+    let normalized: string;
+    try {
+      const dec = money(trimmed);
+      if (dec.lessThanOrEqualTo(0)) {
+        setActionError(t('billableAmountInvalid'));
+        return;
+      }
+      normalized = dec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+    } catch {
+      setActionError(t('billableAmountInvalid'));
+      return;
+    }
+    setActionError(null);
+    createChangeOrderMutation.mutate({ activeResult: result, billableAmount: normalized });
   };
 
   const aiStateLabel = (state: ProjectWarrantyAdvisorAiState): string => {
@@ -592,13 +630,25 @@ export function ProjectWarrantyVyCard({
                   size="sm"
                   variant="outline"
                   className="min-h-11"
-                  disabled={disabled || applyVerdictMutation.isPending}
+                  disabled={
+                    disabled ||
+                    applyVerdictMutation.isPending ||
+                    mapAdvisorVerdictToSnagVerdict(result) === null
+                  }
                   onClick={handleApplyVerdictClick}
                   data-testid="warranty-vy-apply-verdict-btn"
                 >
                   {t('applyVerdictBtn')}
                 </Button>
               </div>
+              {mapAdvisorVerdictToSnagVerdict(result) === null ? (
+                <p
+                  className="text-xs text-muted-foreground"
+                  data-testid="warranty-vy-needs-inspection-note"
+                >
+                  {t('needsInspectionApplyDisabledNote')}
+                </p>
+              ) : null}
 
               <p className="text-sm text-foreground" data-testid="warranty-vy-rationale">
                 {result.coverageRationale}
@@ -624,41 +674,62 @@ export function ProjectWarrantyVyCard({
 
               {confirmApplyVerdict ? (
                 <div
-                  className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 p-2.5"
+                  className="mt-2 space-y-2 rounded-md border border-border bg-muted/40 p-2.5"
                   data-testid="warranty-vy-confirm-verdict-bar"
                 >
-                  <span className="text-xs text-foreground">
-                    {t('confirmApplyVerdictPrompt', {
-                      verdict: t(`snagVerdicts.${confirmApplyVerdict}`),
-                    })}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="default"
-                      className="min-h-11"
-                      disabled={applyVerdictMutation.isPending}
-                      onClick={() =>
-                        applyVerdictMutation.mutate({
-                          coverageVerdict: confirmApplyVerdict,
-                          warrantyId: result.matchedWarrantyId,
-                        })
-                      }
-                      data-testid="warranty-vy-confirm-verdict-submit"
-                    >
-                      {applyVerdictMutation.isPending ? t('savingBtn') : t('confirmBtn')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="min-h-11"
-                      onClick={() => setConfirmApplyVerdict(null)}
-                    >
-                      {t('cancelBtn')}
-                    </Button>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-foreground">
+                      {t('confirmApplyVerdictPrompt', {
+                        verdict: t(`snagVerdicts.${confirmApplyVerdict}`),
+                      })}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="default"
+                        className="min-h-11"
+                        disabled={applyVerdictMutation.isPending}
+                        onClick={() =>
+                          applyVerdictMutation.mutate({
+                            coverageVerdict: confirmApplyVerdict,
+                            ...(alsoLinkWarranty && result.matchedWarrantyId
+                              ? { warrantyId: result.matchedWarrantyId }
+                              : {}),
+                          })
+                        }
+                        data-testid="warranty-vy-confirm-verdict-submit"
+                      >
+                        {applyVerdictMutation.isPending ? t('savingBtn') : t('confirmBtn')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="min-h-11"
+                        onClick={() => {
+                          setConfirmApplyVerdict(null);
+                          setAlsoLinkWarranty(false);
+                        }}
+                      >
+                        {t('cancelBtn')}
+                      </Button>
+                    </div>
                   </div>
+                  {result.matchedWarrantyId && result.matchedWarrantyCode ? (
+                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <Checkbox
+                        checked={alsoLinkWarranty}
+                        onCheckedChange={(checked) => setAlsoLinkWarranty(Boolean(checked))}
+                        data-testid="warranty-vy-also-link-warranty-checkbox"
+                      />
+                      <span>
+                        {t('confirmAlsoLinkWarrantyLabel', {
+                          code: result.matchedWarrantyCode,
+                        })}
+                      </span>
+                    </label>
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -842,20 +913,35 @@ export function ProjectWarrantyVyCard({
 
                 {confirmCreateChangeOrder ? (
                   <div
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 p-2.5"
+                    className="space-y-2 rounded-md border border-border bg-muted/40 p-2.5"
                     data-testid="warranty-vy-confirm-co-bar"
                   >
-                    <span className="text-xs text-foreground">
+                    <p className="text-xs text-foreground">
                       {t('confirmChangeOrderPrompt', { code: result.snagCode })}
-                    </span>
-                    <div className="flex items-center gap-2">
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {t('billableAmountReferenceHint')}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        type="text"
+                        inputMode="decimal"
+                        value={billableAmountInput}
+                        onChange={(e) => setBillableAmountInput(e.target.value)}
+                        placeholder={t('billableAmountPlaceholder', {
+                          currency: result.currency,
+                        })}
+                        aria-label={t('billableAmountLabel', { currency: result.currency })}
+                        className="min-h-11 w-48"
+                        data-testid="warranty-vy-billable-amount-input"
+                      />
                       <Button
                         type="button"
                         size="sm"
                         variant="default"
                         className="min-h-11"
                         disabled={createChangeOrderMutation.isPending}
-                        onClick={() => createChangeOrderMutation.mutate(result)}
+                        onClick={handleConfirmCreateChangeOrder}
                         data-testid="warranty-vy-confirm-co-submit"
                       >
                         {createChangeOrderMutation.isPending ? t('savingBtn') : t('confirmBtn')}
@@ -865,7 +951,10 @@ export function ProjectWarrantyVyCard({
                         size="sm"
                         variant="ghost"
                         className="min-h-11"
-                        onClick={() => setConfirmCreateChangeOrder(false)}
+                        onClick={() => {
+                          setConfirmCreateChangeOrder(false);
+                          setBillableAmountInput('');
+                        }}
                       >
                         {t('cancelBtn')}
                       </Button>

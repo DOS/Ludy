@@ -102,6 +102,27 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Checkbox: ({
+      checked,
+      onCheckedChange,
+      ...rest
+    }: Record<string, unknown> & {
+      checked?: boolean;
+      onCheckedChange?: (next: boolean) => void;
+    }) =>
+      h('button', {
+        type: 'button',
+        role: 'checkbox',
+        'aria-checked': String(Boolean(checked)),
+        onClick: () => onCheckedChange?.(!checked),
+        ...rest,
+      }),
+  };
+});
+
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
 (globalThis.document as unknown as Record<string, unknown>).oninput = null;
@@ -209,8 +230,16 @@ function collectText(node: FakeDomNode): string {
   return node.textContent;
 }
 
+const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
 function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+function setInputValue(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  fakeValueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
 
 describe('ProjectWarrantyVyCard (#11969, Wave 37C Slice 3)', () => {
@@ -380,13 +409,16 @@ describe('ProjectWarrantyVyCard (#11969, Wave 37C Slice 3)', () => {
     expect(copiedTexts).toHaveLength(1);
     expect(copiedTexts[0]).toContain('SNAG-001');
 
-    // 1-click Prefill Change Order -> invokes parent callback with decimal amountDelta
+    // 1-click Prefill Change Order -> invokes parent callback with empty billable amountDelta and client-safe description
     const coBtn = findByTestId(container, 'warranty-vy-prefill-co-btn');
     await act(async () => {
       clickNode(coBtn!);
     });
     expect(prefilledCos).toHaveLength(1);
-    expect((prefilledCos[0] as { amountDelta: string }).amountDelta).toBe('1000000.00');
+    const prefilledCo = prefilledCos[0] as { amountDelta: string; description: string };
+    expect(prefilledCo.amountDelta).toBe('');
+    expect(prefilledCo.description).not.toContain('500000');
+    expect(prefilledCo.description).not.toContain('1000000');
 
     // Staleness fence: switch snagId while a request is in flight -> old response discarded
     const deferredStale = createDeferred<ProjectWarrantyAdvisorResult>();
@@ -431,5 +463,119 @@ describe('ProjectWarrantyVyCard (#11969, Wave 37C Slice 3)', () => {
         delete (globalThis as unknown as Record<string, unknown>).navigator;
       }
     }
+  });
+
+  it('guards standalone mutations: disables apply on needs_inspection, makes warranty relink opt-in, and requires explicit billable amount for Change Order', async () => {
+    harness.installScopedDom();
+    const container = globalThis.document.createElement('div') as unknown as FakeDomNode;
+    globalThis.document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+
+    const renderStandalone = async (initialResult: ProjectWarrantyAdvisorResult) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.client}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <ProjectWarrantyVyCard
+                projectId={PROJECT_A}
+                snagId={SNAG_A}
+                snagCode="SNAG-001"
+                snagTitle="Ro ri van nuoc"
+                initialResult={initialResult}
+              />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+    };
+
+    // 1. needs_inspection disables Apply verdict so existing snag verdict is never overwritten
+    await renderStandalone(
+      makeOutOfWarrantyResult({
+        coverageVerdict: 'needs_inspection',
+      }),
+    );
+    const disabledApplyBtn = findByTestId(container, 'warranty-vy-apply-verdict-btn');
+    expect(disabledApplyBtn).not.toBeNull();
+    expect(disabledApplyBtn?.disabled).toBe(true);
+    expect(findByTestId(container, 'warranty-vy-needs-inspection-note')).not.toBeNull();
+
+    // 2. Standalone Apply verdict omits warrantyId by default; opt-in checkbox includes warrantyId
+    await renderStandalone(makeOutOfWarrantyResult());
+    const applyBtn = findByTestId(container, 'warranty-vy-apply-verdict-btn');
+    expect(applyBtn?.disabled).toBe(false);
+    await act(async () => {
+      clickNode(applyBtn!);
+    });
+    expect(findByTestId(container, 'warranty-vy-confirm-verdict-bar')).not.toBeNull();
+    const confirmVerdictBtn = findByTestId(container, 'warranty-vy-confirm-verdict-submit');
+    await act(async () => {
+      clickNode(confirmVerdictBtn!);
+      await Promise.resolve();
+    });
+    const firstUpdateCall = state.mutationCalls.find((c) => c.route === 'projects.snags.update');
+    expect(firstUpdateCall).toBeDefined();
+    expect(firstUpdateCall?.input).toMatchObject({
+      projectId: PROJECT_A,
+      snagId: SNAG_A,
+      coverageVerdict: 'billable_change',
+    });
+    expect('warrantyId' in (firstUpdateCall!.input as Record<string, unknown>)).toBe(false);
+
+    // Re-open confirmation and opt in to linking the matched warranty
+    state.mutationCalls = [];
+    await act(async () => {
+      clickNode(findByTestId(container, 'warranty-vy-apply-verdict-btn')!);
+    });
+    const linkCheckbox = findByTestId(container, 'warranty-vy-also-link-warranty-checkbox');
+    expect(linkCheckbox).not.toBeNull();
+    await act(async () => {
+      clickNode(linkCheckbox!);
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'warranty-vy-confirm-verdict-submit')!);
+      await Promise.resolve();
+    });
+    const secondUpdateCall = state.mutationCalls.find((c) => c.route === 'projects.snags.update');
+    expect(secondUpdateCall?.input).toMatchObject({
+      projectId: PROJECT_A,
+      snagId: SNAG_A,
+      coverageVerdict: 'billable_change',
+      warrantyId: WAR_1,
+    });
+
+    // 3. Standalone Change Order requires explicit manager-entered billable amount and omits internal cost from description
+    state.mutationCalls = [];
+    await act(async () => {
+      clickNode(findByTestId(container, 'warranty-vy-prefill-co-btn')!);
+    });
+    expect(findByTestId(container, 'warranty-vy-confirm-co-bar')).not.toBeNull();
+    // Submitting with empty amount fails validation without calling backend
+    await act(async () => {
+      clickNode(findByTestId(container, 'warranty-vy-confirm-co-submit')!);
+      await Promise.resolve();
+    });
+    expect(state.mutationCalls.filter((c) => c.route === 'projects.changeOrders.create')).toHaveLength(0);
+
+    // Enter valid client-facing billable amount and confirm
+    const amountInput = findByTestId(container, 'warranty-vy-billable-amount-input');
+    expect(amountInput).not.toBeNull();
+    await act(async () => {
+      setInputValue(amountInput!, '1500000');
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'warranty-vy-confirm-co-submit')!);
+      await Promise.resolve();
+    });
+    const coCreateCall = state.mutationCalls.find((c) => c.route === 'projects.changeOrders.create');
+    expect(coCreateCall).toBeDefined();
+    const coInput = coCreateCall?.input as { amountDelta: string; description: string };
+    expect(coInput.amountDelta).toBe('1500000.00');
+    expect(coInput.description).not.toContain('500000');
+    expect(coInput.description).not.toContain('1000000');
+
+    await act(async () => {
+      root.unmount();
+    });
   });
 });

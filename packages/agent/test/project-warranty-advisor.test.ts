@@ -433,6 +433,99 @@ describe('project-warranty-advisor (#11969, Wave 37C Slice 3)', () => {
         taintedSnagInput,
       ),
     ).toBeNull();
+
+    // Client reply draft MUST NOT leak internal hourly cost rate or internal quote totals
+    for (const leakedDraft of [
+      'Cảm ơn Quý khách đã phản hồi sự cố SNAG-001. Đơn giá nội bộ 500.000 VND mỗi giờ.',
+      'Cảm ơn Quý khách đã phản hồi sự cố SNAG-001. Chi phí ước tính 1.000.000 VND.',
+    ]) {
+      expect(
+        verifyProjectWarrantyAdvisorOutput(
+          {
+            ...baseOut,
+            outOfWarrantyQuoteLines: [
+              {
+                ...baseOut.outOfWarrantyQuoteLines[0]!,
+                estimatedUnitPrice: '500000.0000',
+                estimatedTotal: '1000000.0000',
+              },
+            ],
+            clientReplyDraft: leakedDraft,
+          },
+          ratedOutInput,
+        ),
+        leakedDraft,
+      ).toBeNull();
+    }
+  });
+
+  it('enforces deterministic-checks-decide lock on coverageVerdict and matchedWarrantyId while allowing conservative downgrade', () => {
+    const inWarrantyInput = makeInWarrantyInput();
+
+    // Flipping deterministic in_warranty -> out_of_warranty is refused
+    expect(
+      verifyProjectWarrantyAdvisorOutput(
+        {
+          ...makeValidInWarrantyModelOutput(),
+          coverageVerdict: 'out_of_warranty',
+        },
+        inWarrantyInput,
+      ),
+    ).toBeNull();
+
+    // Conservative downgrade in_warranty -> needs_inspection (with no quote lines) is allowed
+    const downgraded = verifyProjectWarrantyAdvisorOutput(
+      {
+        ...makeValidInWarrantyModelOutput(),
+        coverageVerdict: 'needs_inspection',
+        outOfWarrantyQuoteLines: [],
+      },
+      inWarrantyInput,
+    );
+    expect(downgraded).not.toBeNull();
+    expect(downgraded?.coverageVerdict).toBe('needs_inspection');
+
+    // Swapping matchedWarrantyId to another active warranty or null is refused
+    const WAR_ALT = '01900000-0000-7000-8000-000000000703';
+    const multiWarrantyInput = makeInWarrantyInput({
+      warranties: [
+        ...inWarrantyInput.warranties,
+        {
+          ...inWarrantyInput.warranties[0]!,
+          id: WAR_ALT,
+          code: 'WAR-003',
+          title: 'Bao hanh phu kien',
+        },
+      ],
+    });
+    expect(
+      verifyProjectWarrantyAdvisorOutput(
+        { ...makeValidInWarrantyModelOutput(), matchedWarrantyId: WAR_ALT },
+        multiWarrantyInput,
+      ),
+    ).toBeNull();
+    expect(
+      verifyProjectWarrantyAdvisorOutput(
+        { ...makeValidInWarrantyModelOutput(), matchedWarrantyId: null },
+        multiWarrantyInput,
+      ),
+    ).toBeNull();
+
+    // Flipping deterministic needs_inspection (with OUT_OF_SCOPE_SIGNAL) -> in_warranty is refused
+    const outOfScopeInput = makeInWarrantyInput({
+      verifiedFlagCodes: ['WITHIN_WARRANTY_WINDOW', 'OUT_OF_SCOPE_SIGNAL'],
+      deterministicCoverageVerdict: 'needs_inspection',
+    });
+    expect(
+      verifyProjectWarrantyAdvisorOutput(
+        {
+          ...makeValidInWarrantyModelOutput(),
+          coverageVerdict: 'in_warranty',
+          verifiedFlagCodes: ['WITHIN_WARRANTY_WINDOW', 'OUT_OF_SCOPE_SIGNAL'],
+        },
+        outOfScopeInput,
+      ),
+    ).toBeNull();
   });
 
   it('degrades deterministically for off, budget, refused, and unavailable; propagates AiMeterMissingError', async () => {

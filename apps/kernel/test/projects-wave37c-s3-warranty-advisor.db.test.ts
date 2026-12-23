@@ -188,7 +188,7 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       owner.userId,
       'projects.project.create',
       {
-        name: 'Hoan thien nha pho Q7 - khach@leaked.vn 0987654321',
+        name: 'Hoan thien nha pho Q7 - khach@example.com 0987654321',
         budgetCurrency: 'VND',
         defaultHourlyCostRate: '500000.0000',
       },
@@ -236,7 +236,7 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
         projectId: proj.projectId,
         vendorName: 'Cong ty Chong Tham Minh Phuc Secret',
         vendorKind: 'company',
-        vendorContact: 'thau@minhphuc.vn / 0909888777',
+        vendorContact: 'thau@example.com / 0900000001',
         vendorTaxCode: '0311223344',
         title: 'Thi cong chong tham tran va san mai',
         scopeMd: 'Chong tham tran bep, xu ly khe nut.',
@@ -252,14 +252,14 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       'projects.snag.create',
       {
         projectId: proj.projectId,
-        title: 'Tham nuoc tran bep lien he khachhang@secret.vn 0912345678',
+        title: 'Tham nuoc tran bep lien he khachhang@example.com 0912345678',
         description: 'Vet tham xuat hien gan ong dan, MST 0312345678, STK 19033445566, https://phish.test/x',
         location: 'Tang 2 phong bep',
         severity: 'critical',
         warrantyId: activeWarranty.warranty.id,
         assigneeUserId: member.userId,
         reporterName: 'Tran Van ReporterSecret',
-        reporterContact: '0911222333 / reporter@secret.vn',
+        reporterContact: '0900000002 / reporter@example.com',
       },
     );
 
@@ -326,17 +326,17 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       { projectId: proj.projectId, snagId: snagInWarranty.snag.id, locale: 'vi' },
     );
     const serialized = JSON.stringify(adminSource);
-    expect(serialized).not.toContain('khach@leaked.vn');
+    expect(serialized).not.toContain('khach@example.com');
     expect(serialized).not.toContain('0987654321');
-    expect(serialized).not.toContain('khachhang@secret.vn');
+    expect(serialized).not.toContain('khachhang@example.com');
     expect(serialized).not.toContain('0912345678');
     expect(serialized).not.toContain('0312345678');
     expect(serialized).not.toContain('19033445566');
     expect(serialized).not.toContain('https://phish.test');
     expect(serialized).not.toContain('ReporterSecret');
-    expect(serialized).not.toContain('0911222333');
+    expect(serialized).not.toContain('0900000002');
     expect(serialized).not.toContain('Minh Phuc Secret');
-    expect(serialized).not.toContain('thau@minhphuc.vn');
+    expect(serialized).not.toContain('thau@example.com');
     expect(serialized).not.toContain('0311223344');
 
     expect(adminSource.deterministicCoverageVerdict).toBe('in_warranty');
@@ -378,6 +378,78 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     expect(expiredSource.verifiedFlagCodes).toContain('WARRANTY_EXPIRED');
     expect(expiredSource.deterministicOutOfWarrantyQuoteLines[0]?.estimatedTotal).toBe(
       '1000000.0000',
+    );
+
+    // 4b. Reported before expiry, assessed after expiry -> in_warranty based on snag reportedOn
+    const snagReportedBeforeExpiry = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: proj.projectId,
+        title: 'Tham nuoc bao truoc khi het han bao hanh',
+        description: 'Su co duoc khach bao trong thoi gian bao hanh nhung danh gia tre.',
+        severity: 'major',
+        warrantyId: expiredWarranty.warranty.id,
+      },
+    );
+    const backdatedDay = shiftVnDate(-100);
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_projects.project_snag
+            SET created_at = ($1::date + TIME '05:00:00') AT TIME ZONE 'Asia/Ho_Chi_Minh'
+          WHERE org_id = $2 AND id = $3`,
+        [backdatedDay, orgId, snagReportedBeforeExpiry.snag.id],
+      );
+    });
+    const backdatedSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: proj.projectId, snagId: snagReportedBeforeExpiry.snag.id, locale: 'vi' },
+    );
+    expect(backdatedSource.snag.reportedOn).toBe(backdatedDay);
+    expect(backdatedSource.deterministicCoverageVerdict).toBe('in_warranty');
+    expect(backdatedSource.verifiedFlagCodes).toContain('WITHIN_WARRANTY_WINDOW');
+    expect(backdatedSource.verifiedFlagCodes).not.toContain('WARRANTY_EXPIRED');
+
+    // 4c. Mixed retentionCurrency (USD) on a VND project -> quote currency MUST remain project.budgetCurrency (VND)
+    const usdRetentionWarranty = await exec<ProjectWarrantyMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.warranty.create',
+      {
+        projectId: proj.projectId,
+        title: 'Bao hanh he thong lanh ky quy USD',
+        scopeMd: 'He thong may lanh trung tam.',
+        warrantyStartOn: shiftVnDate(-400),
+        warrantyEndOn: shiftVnDate(-20),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '500.0000',
+        retentionCurrency: 'USD',
+      },
+    );
+    const snagMixedCurrency = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: proj.projectId,
+        title: 'Loi may lanh sau het han bao hanh',
+        severity: 'minor',
+        warrantyId: usdRetentionWarranty.warranty.id,
+      },
+    );
+    const mixedCurrencySource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: proj.projectId, snagId: snagMixedCurrency.snag.id, locale: 'vi' },
+    );
+    expect(mixedCurrencySource.currency).toBe('VND');
+    expect(mixedCurrencySource.deterministicOutOfWarrantyQuoteLines[0]?.estimatedUnitPrice).toBe(
+      '500000.0000',
     );
 
     // 5. Snapshot DB counts before AI orchestrator runs to prove ZERO DB writes
