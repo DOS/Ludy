@@ -362,6 +362,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.member_coworker_thread': KernelMemberCoworkerThreadTable;
   'ludy_kernel.member_home_layout': KernelMemberHomeLayoutTable;
   'ludy_kernel.member_invite': KernelMemberInviteTable;
+  'ludy_kernel.member_nav_prefs': KernelMemberNavPrefsTable;
   'ludy_kernel.member_permission_override': KernelMemberPermissionOverrideTable;
   'ludy_kernel.member_vy_memory': KernelMemberVyMemoryTable;
   'ludy_kernel.member_vy_result': KernelMemberVyResultTable;
@@ -7075,6 +7076,15 @@ export interface KernelMemberInviteTable {
   legal_entity_ids: ColumnType<string[] | null, string[] | null, NotGranted>;
   role_key: ColumnType<string | null, string | null, NotGranted>;
   role_scope: ColumnType<string | null, never, NotGranted>;
+}
+
+/** ludy_kernel.member_nav_prefs */
+export interface KernelMemberNavPrefsTable {
+  id: ColumnType<string, string | undefined, NotGranted>;
+  org_id: ColumnType<string, string, NotGranted>;
+  user_id: ColumnType<string, string, NotGranted>;
+  pinned_paths: Generated<string[]>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.member_permission_override */
