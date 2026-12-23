@@ -59,7 +59,8 @@ export async function runNoteCase(c: FollowupNoteGoldCase, ports: BoundPorts): P
     return {
       caseId: c.id,
       state,
-      gaps: body === null ? null : noteCoverageGaps(c.facts, body),
+      // An empty or unparsable answer is not a note that could be read: no gaps, so the readable rates do not count it as a note that left every line out.
+      gaps: body === null || state === 'unreadable' ? null : noteCoverageGaps(c.facts, body),
       inputTokens,
       outputTokens,
       seconds: (Date.now() - started) / 1000,

@@ -246,3 +246,24 @@ describe('only titles and decisions that compete for a sentence are told apart',
     expect(noteOmitsOrMisattributes(F([], decisions), '- Không gửi báo giá cho khách Bình.')).toBe(true);
   });
 });
+
+describe('two lines of the minutes that read alike are each read for their own words (#12208)', () => {
+  const twins: Item[] = [{ title: 'Gửi báo giá', who: 'Bách', when: 'trước thứ hai' }, { title: 'Gửi báo giá', who: 'Bách', when: 'trước thứ năm' }];
+  const twinOwners: Item[] = [{ title: 'Gửi báo giá', who: 'Bách', when: 'trước thứ hai' }, { title: 'Gửi báo giá', who: 'Hương', when: 'trước thứ năm' }];
+  it('reads two items with one title and one owner, due on two days, in either order, and drops one left out or a day that is not the minutes', () => {
+    expect(noteOmitsOrMisattributes(F(twins), lines('- Bách gửi báo giá trước thứ hai.', '- Bách gửi báo giá trước thứ năm.'))).toBe(false);
+    expect(noteOmitsOrMisattributes(F(twins), lines('- Bách gửi báo giá trước thứ năm.', '- Bách gửi báo giá trước thứ hai.'))).toBe(false);
+    expect(noteOmitsOrMisattributes(F(twins), '- Bách gửi báo giá trước thứ hai.')).toBe(true);
+    expect(noteOmitsOrMisattributes(F(twins), lines('- Bách gửi báo giá trước thứ hai.', '- Bách gửi báo giá trước thứ sáu.'))).toBe(true);
+    expect(noteOmitsOrMisattributes(F(twins), lines('- Bách gửi báo giá trước thứ hai.', '- Bách gửi báo giá trước thứ hai.'))).toBe(true);
+  });
+  it('reads two items with one title and two owners as written and drops them with the owners swapped', () => {
+    expect(noteOmitsOrMisattributes(F(twinOwners), lines('- Bách gửi báo giá trước thứ hai.', '- Hương gửi báo giá trước thứ năm.'))).toBe(false);
+    expect(noteOmitsOrMisattributes(F(twinOwners), lines('- Hương gửi báo giá trước thứ hai.', '- Bách gửi báo giá trước thứ năm.'))).toBe(true);
+  });
+  it('reads two decisions that differ by the object and the negation said in one sentence, and drops the sentence with a negation turned', () => {
+    const decisions = ['Gửi báo giá cho khách An.', 'Không gửi báo giá cho khách Bình.'];
+    expect(noteOmitsOrMisattributes(F([], decisions), 'Gửi báo giá cho khách An, không gửi báo giá cho khách Bình.')).toBe(false);
+    expect(noteOmitsOrMisattributes(F([], decisions), 'Không gửi báo giá cho khách An, không gửi báo giá cho khách Bình.')).toBe(true);
+  });
+});

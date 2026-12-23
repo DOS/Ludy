@@ -705,7 +705,14 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
       gaps.decisionsMissing += 1;
       return;
     }
-    if (about.some((at) => followupNoteFlipsNegation(decision.text, (units[at] as NoteUnit).text))) flippedLines.add(`d:${d}`);
+    // A clause that a closer decision shares more words with belongs to that decision ("Gửi báo giá cho khách An, không gửi báo giá cho khách Bình." says two decisions in one sentence).
+    const flips = (at: number): boolean =>
+      followupNoteFlipsNegation(
+        decision.text,
+        (units[at] as NoteUnit).text,
+        (decisionCandidates[at] as number[]).filter((e) => e !== d && decisionsCompete(d, e)).map((e) => (decisions[e] as MinutesLine).text),
+      );
+    if (about.some(flips)) flippedLines.add(`d:${d}`);
   });
   items.forEach((item, n) => {
     const me = said[n] as SaidItem;
@@ -714,7 +721,14 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
       gaps.itemsMissing += 1;
       return;
     }
-    if (saying.some((at) => followupNoteFlipsNegation([item.who, item.title, item.when].join(' '), (units[at] as NoteUnit).text))) flippedLines.add(`i:${n}`);
+    const itemText = (m: number): string => [(items[m] as (typeof items)[number]).who, (items[m] as (typeof items)[number]).title, (items[m] as (typeof items)[number]).when].join(' ');
+    const itemFlips = (at: number): boolean =>
+      followupNoteFlipsNegation(
+        itemText(n),
+        (units[at] as NoteUnit).text,
+        (candidates[at] as number[]).filter((m) => m !== n && compete(n, m)).map(itemText),
+      );
+    if (saying.some(itemFlips)) flippedLines.add(`i:${n}`);
     const placed = saying.filter((at) => unitHasOwner(units[at] as NoteUnit, me) && unitHasWhen(units[at] as NoteUnit, me));
     if (placed.length === 0) {
       gaps.itemsMisplaced += 1;
@@ -723,8 +737,11 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
     // A sentence that says the item again (a takeaway paragraph, a reminder) may leave out its owner or its day, but must not carry a wrong one: another item's day without its own day, or another item's
     // owner without its own owner (unless that owner's own item is said in the same sentence). A correct line does not excuse a wrong one beside it.
     const foreignOwner = (w: string): boolean => owners.has(w) && !(owners.get(w) as Set<string>).has(ids[n] as string) && !me.title.has(w) && !me.distinguishing.includes(w);
+    // Items that read the same (one title, as with "Gửi báo giá" due on two days): a sentence that places such an item under its own owner and day is its line, not a wrong line of this one.
+    const twins = said.flatMap((other, m) => (m !== n && other.title.size === me.title.size && [...other.title].every((w) => me.title.has(w)) ? [m] : []));
     const wrongBeside = saying.some((at) => {
       const u = units[at] as NoteUnit;
+      if (twins.some((m) => (saidBy[m] as number[]).includes(at) && unitHasOwner(u, said[m] as SaidItem) && unitHasWhen(u, said[m] as SaidItem))) return false;
       const foreignDay =
         u.days.some((d) => allDayKeys.has(`${d.m}-${d.d}`) && !me.dates.some((k) => sameDay(d, k))) || [...allDayWords].some((w) => !me.dayWords.includes(w) && dayPlaces(u.unified, w).length > 0);
       if (foreignDay && !unitHasWhen(u, me)) return true;

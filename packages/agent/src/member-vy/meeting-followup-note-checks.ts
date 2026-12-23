@@ -27,6 +27,6 @@ export function followupNoteAddsName(source: string, body: string, names: readon
  * Whether the note turns around a negation of the minutes (one dropped or one added): each clause of the note against the clause of the minutes it shares the most words with. Silent when it cannot tell.
  * The minutes are not compared line by line against the note: a neutral line ("Họp với khách về báo giá") shares words with a faithful negated clause of the note and would read as a flip.
  */
-export function followupNoteFlipsNegation(source: string, body: string): boolean {
-  return negationFlippedAgainst(sentencesOf(source).join('\n'), body);
+export function followupNoteFlipsNegation(source: string, body: string, rivals: readonly string[] = []): boolean {
+  return negationFlippedAgainst(sentencesOf(source).join('\n'), body, rivals.map((rival) => sentencesOf(rival).join('\n')));
 }
