@@ -9,6 +9,7 @@
 // string between tags named with a random value of the run, and nothing in the answer is acted on).
 // Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that).
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { contractStatusHolds } from './brief-contract-status.ts';
 import { briefFiguresPaired, receivableNotOverdueOf, signingCountsOf } from './brief-figure-pairing.ts';
 import { AskError, ASK_LIMITS, checkAnswer, checkSentenceBase, type AskLine, type CheckedAnswer, type CheckedSentence } from './meeting-ask.ts';
 import { readsLikeInstruction } from '../injection-guards.ts';
@@ -77,6 +78,20 @@ function figuresHold(sentence: CheckedSentence, groundedIn: (n: number) => strin
 function wordsHold(sentence: CheckedSentence, groundedIn: (n: number) => string, pageWords: string): boolean {
   const cited = [...sentence.cites.map(groundedIn), pageWords].join('\n');
   return numberWordsGrounded(sentence.text, cited) && dayWordsGrounded(sentence.text, cited);
+}
+
+/**
+ * Whether the status a kept sentence gives an eSign contract ("đã hoàn tất", "đang chờ ký", "đã hết hạn") is the one code wrote in the cited contract line (#11775). A contract line is read whole, since its status sits in the
+ * tail code wrote, which an instruction in the title does not change; any other fact supports a status only with the text it may ground.
+ */
+function statusHolds(sentence: CheckedSentence, groundedIn: (n: number) => string, facts: readonly BriefCheckedFact[]): boolean {
+  return contractStatusHolds(
+    sentence.text,
+    sentence.cites.map((n) => {
+      const fact = facts[n - 1] as BriefCheckedFact;
+      return fact.text.startsWith('eSign contract') ? { text: fact.text, title: fact.title, typed: fact.typed } : { text: groundedIn(n), title: fact.title };
+    }),
+  );
 }
 
 // `kind` is any string a caller holds (a fact read from JSON has no narrower type): the check knows the kinds it reads and treats every other as a record.
@@ -234,14 +249,14 @@ export function checkBrief(raw: string, facts: readonly BriefCheckedFact[], opti
     if (error instanceof AskError) throw new BriefError('BRIEF_UNPARSABLE');
     throw error;
   }
-  // A sentence over the bound, or with a date, a figure, a number in words or a day word the cited facts do not write (an instruction-like field of a fact writes none, #9400), is dropped and counted like the ones the checks above dropped.
+  // A sentence over the bound, or with a date, a figure, a number in words or a day word the cited facts do not write (an instruction-like field of a fact writes none, #9400), or with a status of an eSign contract that is not the cited line's (#11775), is dropped and counted like the ones the checks above dropped.
   const honest = new Map<number, string>();
   const groundedIn = (n: number): string => {
     let text = honest.get(n);
     if (text === undefined) honest.set(n, (text = groundingText(facts[n - 1] as BriefCheckedFact)));
     return text;
   };
-  const sound = checked.sentences.filter((s) => s.text.length <= BRIEF_LIMITS.sentenceChars && figuresHold(s, groundedIn, facts) && wordsHold(s, groundedIn, options.pageWords ?? ''));
+  const sound = checked.sentences.filter((s) => s.text.length <= BRIEF_LIMITS.sentenceChars && figuresHold(s, groundedIn, facts) && wordsHold(s, groundedIn, options.pageWords ?? '') && statusHolds(s, groundedIn, facts));
   const kept = sound.slice(0, BRIEF_LIMITS.sentences);
   return { sentences: kept, dropped: Math.min(checked.dropped + (checked.sentences.length - kept.length), ASK_LIMITS.droppedMax) };
 }

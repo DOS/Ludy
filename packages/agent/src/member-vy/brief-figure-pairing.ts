@@ -144,7 +144,7 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
   if (!figuresPaired(sentenceText, citedTexts)) return false;
   // An exact shape bound to ONE cited receivable (#11571): it carries its own binding to the fact and reads the count from the words code wrote, so it does not need the reading of the count labels.
   if (honestFactTotal(sentenceText, citedTexts, typedPieces, kinds)) return true;
-  if (!countLabelsAgree(sentenceText, citedTexts, typedPieces)) return false;
+  if (!countLabelsAgree(sentenceText, citedTexts, typedPieces, kinds === undefined)) return false;
   // The readings of #11388 may keep, beyond what the count-label reader of dev keeps, only the exact shapes of `honestShape`; everywhere else the verdict is also the one of dev's reader (drops only, by construction).
   return honestShape(sentenceText, citedTexts, kinds) || honestContractClause(sentenceText, citedTexts, kinds) || countLabelsAgreeBase(sentenceText, citedTexts, typedPieces);
 }
@@ -159,6 +159,16 @@ const BUILDER_KIND_OF_LABEL: ReadonlyArray<readonly [RegExp, string]> = [
   [/^eSign contract(?![\p{L}\p{N}])/u, 'sign_contract'],
   [/^Confirmed obligation(?![\p{L}\p{N}])/u, 'sign_obligation'],
 ];
+// (#11771) Whether a cited text OPENS with the words of a line `briefLines` builds ("Supplier payable for ...", "Confirmed obligation for ..."), read more broadly than `LABELLED_KINDS` reads it, because the answer is a drop: after NFKC, in
+// any case, with a lead of blanks, bullets, quotes, brackets, list numbers, dates, hidden characters and marks skipped and any hidden character or run of blanks inside the words ignored. The dates are taken out and the lead is skipped
+// over the WHOLE text first (as the reader of dev does, `withoutDays` then `trimStart`: a lead of any length, a date written with a "/" goes first), and only then are the first 160 characters looked at. Every step is a linear scan.
+const BUILDER_OPENING_RE = /^(?:customer\s*receivable|supplier\s*payable|esign\s*contract|confirmed\s*obligation)(?![\p{L}\p{N}])/u;
+const BUILDER_OPENING_LEAD_RE = /^[\s\p{Cf}\p{Cc}\p{M}\u00a0\u2800\u115f\u1160\u3164\uffa0*>"'`()[\]{}<|#\-\u2022\u00b7\u25aa\u2023\u25e6\u201c\u201d\u2018\u2019\u2013\u2014\d./]+/u;
+function opensWithBuilderLabel(text: string): boolean {
+  const lead = safeNormalize(withoutDays(text), 'NFKC').replace(BUILDER_OPENING_LEAD_RE, '');
+  const head = lead.slice(0, 160).replace(/[\p{Cf}\p{Cc}\u2800\u115f\u1160\u3164\uffa0]/gu, ' ').toLowerCase();
+  return BUILDER_OPENING_RE.test(head.replace(/\p{M}/gu, ''));
+}
 export function builtByBriefLines(citedText: string, kind: string | undefined): boolean {
   if (kind === undefined) return false;
   const text = safeNormalize(citedText, 'NFKC').trimStart();
@@ -301,35 +311,114 @@ export const honestNotOverdue = (sentenceText: string, citedTexts: readonly stri
 // an invoice number "5 open invoices") is not judged against the labelled counts, so the same wording was kept over a count no line of the builder gives. On the brief path (`kinds` known) such a claim that no shape proves is therefore dropped, with two cases kept as
 // dev has them: (a) no labelled line of the wording's own kind is cited AND (b) the sentence is an exact normalised quote of a cited unlabelled line (a person wrote those words, the sentence repeats them: the reader of dev decides). A claim that contradicts a cited
 // labelled line of its own kind always drops. The generic wordings of `honestShape` ("Có 2 hóa đơn mở.") are not claims here: a person's line legitimately grounds those words, and the reader of dev judges them against the labelled lines.
-type CodeCountClaim = { readonly kinds: readonly string[] };
+// (#11893) What counts as the claim, and as a quote of a person's line, is read a little wider than the exact wordings, and only so as to drop more. (1) A near variant of a claim wording is a claim too: the same words with closing marks ("!!", "..", "…", "?", ";", a full-width
+// stop), wrapped in brackets or quotes or after a list mark, with a prefix that only says who or when ("Khách còn…", "Hiện còn…", "Tổng cộng…"), with full-width characters (NFKC) or with a stray combining mark left after composition, and "mở và chưa quá hạn" for "mở, chưa quá hạn". A variant is
+// proved or dropped as its plain form is (`CodeCountClaim.reading`); it is never kept by this reader, so a variant that a labelled line proves still goes on to the readers of dev, and one that no labelled line proves is dropped unless it is a quote. A count in words ("hai hóa đơn") is not read.
+// (2) A quote is no quote when the cited line puts the words under a negation or a condition (in the clause before them: "Không đúng là còn 2 …", "Nếu còn 2 … thì …", "Công ty khác còn 2 …"), when a consequence word or a question follows them in the same clause
+// ("… thì giảm giá", "…?"), or when a combining mark follows them (a letter that is not the last one of its word).
+type CodeCountClaim = { readonly kinds: readonly string[]; readonly reading: string };
 const CODE_COUNT_CLAIMS: ReadonlyArray<{ readonly sentence: RegExp; readonly kinds: readonly string[] }> = [
   ...NOT_OVERDUE_SHAPES.map(({ shape }) => ({ sentence: shape, kinds: ['customer_receivable'] as readonly string[] })),
   { sentence: FACT_TOTALS[0]!.sentence, kinds: ['customer_receivable'] },
   { sentence: FACT_TOTALS[1]!.sentence, kinds: ['supplier_payable'] },
 ];
 const SIGNING_CLAIM_KINDS: readonly string[] = ['sign_contract'];
-const normalisedClaim = (text: string): string => safeNormalize(text, 'NFC').trim().toLowerCase().replace(/\s+/gu, ' ').replace(/ ?[.!]?$/u, '');
+const CLAIM_WRAPS: ReadonlyArray<readonly [string, string]> = [['(', ')'], ['[', ']'], ['"', '"'], ['\u201c', '\u201d'], ['\u00ab', '\u00bb'], ["'", "'"]];
+const CLAIM_PREFIX = /^(?:hiện tại|hiện nay|hiện|khách|tổng cộng|nhìn chung) /u;
+// The sentence with its marks and wrapping taken off (NFKC or NFC, lower case, one blank between words): the words a person would be said to have written.
+function peelClaim(text: string, form: 'NFC' | 'NFKC' = 'NFKC'): string {
+  let peeled = safeNormalize(text, form).toLowerCase().replace(/\s+/gu, ' ').trim();
+  for (let round = 0; round < 8; round += 1) {
+    const before = peeled;
+    peeled = peeled.replace(/^[\s\-\u2013\u2014*\u2022>\u00b7]+/u, '').replace(/[\s.!?;:\u2026,\u3001\u3002]+$/u, '');
+    const wrap = CLAIM_WRAPS.find(([open, close]) => peeled.length >= 2 && peeled.startsWith(open) && peeled.endsWith(close));
+    if (wrap !== undefined) peeled = peeled.slice(wrap[0].length, peeled.length - wrap[1].length);
+    if (peeled === before) break;
+  }
+  return peeled;
+}
+const withAlias = (form: string): string =>
+  form.replace(/(h(?:óa|oá) đơn mở) và (chưa quá hạn)$/u, '$1 $2').replace(/(open invoices?),? and (not overdue)$/u, '$1, $2');
+// The plain forms a peeled sentence may be read as: without a stray combining mark, "tổng cộng" for "tổng", then without each prefix in turn, each with the alias of the "mở và chưa quá hạn" wording.
+function claimReadings(peeled: string): string[] {
+  const readings: string[] = [];
+  const add = (form: string): void => {
+    if (!readings.includes(form)) readings.push(form);
+  };
+  for (const start of [peeled, peeled.replace(/tổng cộng(?= \d)/gu, 'tổng')]) {
+    let form = start.replace(/\p{M}/gu, '');
+    for (let depth = 0; depth < 3; depth += 1) {
+      add(form);
+      add(withAlias(form));
+      const next = form.replace(CLAIM_PREFIX, '');
+      if (next === form) break;
+      form = next;
+    }
+  }
+  return readings;
+}
 // The quote is compared with both spellings of "hóa"/"hoá" read as one, as the shapes read them (the claim wordings take either).
 const foldTone = (text: string): string => text.replace(/o\u00e1/gu, '\u00f3a');
 function codeCountClaim(sentenceText: string): CodeCountClaim | null {
-  const text = normalisedClaim(sentenceText);
-  for (const { sentence, kinds } of CODE_COUNT_CLAIMS) if (sentence.test(text)) return { kinds };
-  for (const shape of SIGNING_SHAPES) if (shape.test(text)) return { kinds: SIGNING_CLAIM_KINDS };
+  // A claim wording is short: a long text is no claim (and is not read, which bounds the work). The length is that of the text after NFC with its blanks collapsed and trimmed (the reading of dev, `checkSentenceBase`), so padding with any blank cannot hide a claim.
+  if (safeNormalize(sentenceText, 'NFC').replace(/\s+/gu, ' ').trim().length > 240) return null;
+  const quote = peelClaim(sentenceText);
+  if (quote === '') return null;
+  for (const reading of claimReadings(quote)) {
+    for (const { sentence, kinds } of CODE_COUNT_CLAIMS) if (sentence.test(reading)) return { kinds, reading };
+    for (const shape of SIGNING_SHAPES) if (shape.test(reading)) return { kinds: SIGNING_CLAIM_KINDS, reading };
+  }
   return null;
 }
-// Whether the whole normalised sentence is written in a cited line that no label reads (a decision, an item, a deal, an invoice, a bill: the words of a person or of a line with no count label), as a run of whole words.
+const claimWord = (alternatives: string): RegExp => new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(?:${alternatives})(?![\\p{L}\\p{N}\\p{M}])`, 'u');
+// A word before the quote, in its clause, that makes it a thing said under a negation, a condition, a doubt or of another party; a word after it that makes it the condition of a consequence or a question.
+const QUOTE_NEGATED_BEFORE = claimWord(
+  "không|chẳng|chả|đừng|chưa chắc|chưa rõ|chưa hẳn|chưa biết|chưa xác nhận|nếu|giả sử|giả như|giả dụ|trừ khi|hễ|miễn là|liệu|khác|sai|nhầm|not|no|never|if|unless|whether|other|wrong|cannot|\\p{L}+n['\u2019]t",
+);
+const QUOTE_CONSEQUENCE_AFTER = claimWord('thì|then|hay không|phải không|đúng không|or not');
+// A clause ends at a stop, a comma, a semicolon, a colon, a mark of question or exclamation, a bracket or a bar (a decimal point or comma between two digits is none).
+const CLAUSE_END = /(?<![\p{N}])[,.]|[,.](?![\p{N}])|[;:!?\u2026\u3002\uff0c\uff1b\uff01\uff1f()[\]{}|]/gu;
+// How far from the quote a word is looked for in its clause: a clause longer than this is read by its last (before) and first (after) characters only, which bounds the work for each quote whatever the line.
+const CLAUSE_WINDOW = 200;
+// Whether the quote at `at` in the line is said plainly: the clause before it holds no negation or condition, the clause after it no consequence word and no question, and no combining mark follows it. `ends` are the clause ends of the whole line in
+// order (read once for the line), `from` is where to look for the first one that is not before `at`: the pointer only moves forward with the quote, so the line is read once.
+function quotedPlainly(line: string, ends: ReadonlyArray<{ readonly at: number; readonly length: number }>, state: { before: number; after: number }, at: number, quote: string): boolean {
+  while (state.before < ends.length && ends[state.before]!.at + ends[state.before]!.length <= at) state.before += 1;
+  const clauseStart = state.before === 0 ? 0 : ends[state.before - 1]!.at + ends[state.before - 1]!.length;
+  if (QUOTE_NEGATED_BEFORE.test(line.slice(Math.max(clauseStart, at - CLAUSE_WINDOW), at))) return false;
+  const quoteEnd = at + quote.length;
+  state.after = Math.max(state.after, state.before);
+  while (state.after < ends.length && ends[state.after]!.at < quoteEnd) state.after += 1;
+  const end = state.after < ends.length ? ends[state.after]! : null;
+  const clause = line.slice(quoteEnd, Math.min(end === null ? line.length : end.at, quoteEnd + CLAUSE_WINDOW));
+  if (QUOTE_CONSEQUENCE_AFTER.test(clause)) return false;
+  return end === null || (line[end.at] !== '?' && line[end.at] !== '\uff1f');
+}
+const WORD_OR_MARK = /[\p{L}\p{N}\p{M}]/u;
+// Whether `quote` is a run of whole words of `line` that the line says plainly.
+function quotedIn(line: string, quote: string): boolean {
+  let at = line.indexOf(quote);
+  if (at === -1) return false;
+  const ends = [...line.matchAll(CLAUSE_END)].map((found) => ({ at: found.index ?? 0, length: found[0].length }));
+  const state = { before: 0, after: 0 };
+  for (; at !== -1; at = line.indexOf(quote, at + 1)) {
+    const before = at === 0 ? '' : (line[at - 1] as string);
+    const after = line[at + quote.length] ?? '';
+    if (!WORD_OR_MARK.test(before) && !WORD_OR_MARK.test(after) && quotedPlainly(line, ends, state, at, quote)) return true;
+  }
+  return false;
+}
+// Whether the whole sentence (its words, marks off) is written in a cited line that no label reads (a decision, an item, a deal, an invoice, a bill: the words of a person or of a line with no count label), as a run of whole words that the line says plainly.
+// The words are compared as dev compared them (NFC on both sides); a sentence that holds a compatibility character (a full-width digit) is also compared with the line in NFKC, which is how a person who wrote the same full-width words is quoted. A plain sentence is never
+// compared with a line in NFKC (a full-width line would then quote an ASCII sentence that dev drops).
 function quotesUnlabelledLine(sentenceText: string, citedTexts: readonly string[]): boolean {
-  const quote = foldTone(normalisedClaim(sentenceText));
-  if (quote === '') return false;
+  const exact = foldTone(peelClaim(sentenceText, 'NFC'));
+  const compat = foldTone(peelClaim(sentenceText, 'NFKC'));
+  if (exact === '' && compat === '') return false;
   return citedTexts.some((cited) => {
     if (base.labelledFactOf(withoutDays(cited)) !== null) return false;
-    const line = foldTone(safeNormalize(cited, 'NFC').toLowerCase().replace(/\s+/gu, ' '));
-    for (let at = line.indexOf(quote); at !== -1; at = line.indexOf(quote, at + 1)) {
-      const before = at === 0 ? '' : (line[at - 1] as string);
-      const after = line[at + quote.length] ?? '';
-      if (!/[\p{L}\p{N}]/u.test(before) && !/[\p{L}\p{N}]/u.test(after)) return true;
-    }
-    return false;
+    if (exact !== '' && quotedIn(foldTone(safeNormalize(cited, 'NFC').toLowerCase().replace(/\s+/gu, ' ')), exact)) return true;
+    return compat !== '' && compat !== exact && quotedIn(foldTone(safeNormalize(cited, 'NFKC').toLowerCase().replace(/\s+/gu, ' ')), compat);
   });
 }
 // A claim that no shape proved: dropped unless it cites no labelled line of its own kind and quotes an unlabelled line.
@@ -344,7 +433,7 @@ function unprovenClaimDrops(sentenceText: string, citedTexts: readonly string[],
       const alone = [citedTexts[at] as string];
       const pieces = [typedPieces?.[at]];
       const kind = [kinds[at]];
-      return honestNotOverdue(sentenceText, alone, pieces, kind) || honestFactTotal(sentenceText, alone, pieces, kind) || honestSigningCounts(sentenceText, alone, kind);
+      return honestNotOverdue(claim.reading, alone, pieces, kind) || honestFactTotal(claim.reading, alone, pieces, kind) || honestSigningCounts(claim.reading, alone, kind);
     });
   }
   return !quotesUnlabelledLine(sentenceText, citedTexts);
@@ -566,6 +655,8 @@ function figuresPaired(sentenceText: string, citedTexts: readonly string[]): boo
 // ---- the count labels (#9403): a second pass, on the facts that write labelled counts. See brief-count-labels.ts.
 interface LabelFact extends FactInfo {
   labelled: LabelledFact | null;
+  // (#11771) The line opens like a line of the builder and the caller gave neither typed pieces nor kinds (a caller that gives kinds is the brief, which gives its typed pieces): a name or a title a person typed in it could spell a label, so its counts are no proof of a label.
+  spoofable: boolean;
 }
 interface LabelFactBase extends FactInfo {
   labelled: base.LabelledFact | null;
@@ -608,13 +699,13 @@ function sureLeaders(clauseNoDays: string, clauseFigures: readonly Figure[], cla
  * Whether the counts of a sentence are the counts that the labelled facts it cites give to those labels. Only adds drops. A count in words next to a wording of the labels is read as a digit here (and only here). A clause is judged
  * against the labelled facts that hold it: the ones its leader is sure of when there is such a leader, every one of them otherwise; a fact that is not labelled does not excuse them.
  */
-function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
+function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], typedPieces: ReadonlyArray<readonly string[] | undefined> | undefined, unknownCaller: boolean): boolean {
   const facts: LabelFact[] = citedTexts.map((text, index) => {
     const noDays = withoutDays(text);
     const figures = figuresIn(noDays);
-    return { noDays, days: daysIn(text), figures, figureCounts: countFigures(figures), tokens: subjectTokens(noDays), swapped: amountPairingGuard(noDays), labelled: labelledFactOfTyped(text, typedPieces?.[index], withoutDays) };
+    return { noDays, days: daysIn(text), figures, figureCounts: countFigures(figures), tokens: subjectTokens(noDays), swapped: amountPairingGuard(noDays), labelled: labelledFactOfTyped(text, typedPieces?.[index], withoutDays), spoofable: unknownCaller && typedPieces === undefined && opensWithBuilderLabel(text) };
   });
-  if (!facts.some((f) => f.labelled !== null)) return true;
+  if (!facts.some((f) => f.labelled !== null || f.spoofable)) return true;
   const parts = safeNormalize(spokenCountsAsDigits(sentenceText), 'NFKC').split(CLAUSE_SEP);
   // The TITLES a person typed in the cited facts (not a party's name): the only things a clause can quote as written (a title head and a number that begin a clause are a title quoted, #11547).
   const quotes = citedTexts.flatMap((text, k) => typedTitlesOf(text, typedPieces?.[k]));
@@ -641,10 +732,12 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
     // A clause that the figure rules passed as written and that no fact holds now: a count in words that no fact writes.
     if (holders.length === 0) return false;
     const labelledHolders = holders.filter((h) => h.labelled !== null);
-    if (labelledHolders.length === 0) continue;
     // The noun next to a figure may stand for the count (#11539) only in a plain window, with nothing after the clause but one "." or "!" ("?" is a question, no claim; a newline, a bracket, another mark or another clause closes the window).
     const after = parts.slice(i + 1);
     const restEmpty = after.length === 0 || (after.length <= 2 && ['.', '!'].includes((after[0] ?? '').trim()) && (after[1] ?? '').trim() === '');
+    // (#11771) A count that a line of the builder holds with no typed pieces given: the line's typed parts are unknown, so what labels its counts cannot be told from a name or a title (fail closed: only ever a drop).
+    if (holders.some((h) => h.spoofable) && sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause).length > 0) return false;
+    if (labelledHolders.length === 0) continue;
     // The title is compared with the clause AS WRITTEN, dates in place (`clause`), against the title as typed: a date taken out of either side would shrink the title to a shorter head and a paraphrase could read as the quote (#11547).
     const counts = sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause);
     if (counts.length === 0) continue;
