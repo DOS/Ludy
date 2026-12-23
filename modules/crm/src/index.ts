@@ -101,6 +101,7 @@ export {
 } from './shipping.ts';
 import { eventTypeCommands, eventTypeQueries } from './event-types.ts';
 import { importCommands, importQueries } from './import.ts';
+import { crmItemsLastSoldPrices } from './item-prices.ts';
 import { mcpCrmQueries } from './mcp.ts';
 import { mcpCrmWriteCommands } from './mcp-write.ts';
 import { nextStepCommands, nextStepQueries } from './next-steps.ts';
@@ -146,6 +147,7 @@ export * from './agent.ts';
 export * from './booking-feed.ts';
 export * from './contacts.ts';
 export * from './mcp.ts';
+export { CRM_ITEM_PRICES_BATCH_MAX, crmItemsLastSoldPrices, loadLastSoldPrices, zCrmItemsLastSoldPricesInput, type ItemPriceRef, type LastSoldPrice } from './item-prices.ts';
 export {
   buildUnverifiedAndQuestions,
   companyDossierAccess,
@@ -338,5 +340,5 @@ import { quietCustomerCommands } from './quiet-customers.ts';
 import { quoteStockCatalogQueries } from './quote-stock-catalog.ts';
 
 export const crmCommands = [...crmEngageProposalCommands, ...activityCommands, ...eventTypeCommands, ...bookingCommands, ...bookingZnsCommands, ...orderZnsCommands, ...whatsappTemplateCommands, ...shippingCommands, ...bookingFeedCommands, ...companyDossierCommands, ...contactBulkCommands, ...pipelineCommands, ...dealCommands, ...dealBulkCommands, ...dealImportCommands, ...dealMeetingUpdateCommands, ...dyBundleCommands, ...preMeetingBriefCommands, ...quietCustomerCommands, ...repStyleCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePaymentCommands, ...quotePresetCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands, ...dueBackCommands, ...enrichmentCommands, ...enrichmentSignatureCommands, ...enrichmentConnectorCommands, ...enrichmentBatchCommands, ...targetCommands];
-export const crmQueries = [...activityQueries, ...eventTypeQueries, ...bookingQueries, ...bookingZnsQueries, ...orderZnsQueries, ...whatsappTemplateQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...companyDossierQueries, ...coworkerTelemetryQueries, ...pipelineQueries, ...dealQueries, ...dealAnalyticsQueries, ...dealForecastQueries, ...dyBundleGateQueries, ...dyBundleQueries, ...preMeetingBriefQueries, ...repStyleQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, ...nextStepQueries, ...attentionQueries, ...quoteQueries, ...quotePresetQueries, ...quoteStockCatalogQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...dueBackQueries, ...reviewAskQueries, ...bookingPrepQueries, ...salesWeekQueries, ...enrichmentQueries, ...enrichmentSignatureQueries, ...enrichmentConnectorQueries, ...enrichmentBatchQueries, ...hygieneQueries, ...targetQueries];
+export const crmQueries = [...activityQueries, ...eventTypeQueries, ...bookingQueries, ...bookingZnsQueries, ...orderZnsQueries, ...whatsappTemplateQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...companyDossierQueries, ...coworkerTelemetryQueries, ...pipelineQueries, ...dealQueries, ...dealAnalyticsQueries, ...dealForecastQueries, ...dyBundleGateQueries, ...dyBundleQueries, ...preMeetingBriefQueries, ...repStyleQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, crmItemsLastSoldPrices, ...nextStepQueries, ...attentionQueries, ...quoteQueries, ...quotePresetQueries, ...quoteStockCatalogQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...dueBackQueries, ...reviewAskQueries, ...bookingPrepQueries, ...salesWeekQueries, ...enrichmentQueries, ...enrichmentSignatureQueries, ...enrichmentConnectorQueries, ...enrichmentBatchQueries, ...hygieneQueries, ...targetQueries];
 export { crmManifest } from './manifest.ts';

@@ -70,7 +70,6 @@ export const vi = {
       system: 'Theo hệ thống',
       light: 'Sáng',
       dark: 'Tối',
-
   },
     orgLeft: 'Chủ sở hữu tổ chức {org} đã thu hồi phiên đăng nhập này trong tổ chức đó, nên bạn đã rời khỏi tổ chức. Các tổ chức khác của bạn vẫn dùng bình thường.',
     peek: {
@@ -401,6 +400,7 @@ export const vi = {
     adsFigures: 'Số liệu',
     tabsLabel: 'Các thẻ của màn hình',
     bell: 'Thông báo',
+    inboxRail: 'Inbox',
     // The app switcher (#1528): a short name under each icon, the full one above the app's menu.
     // The short names are product names, the same in every language (#11989). `modules` repeats the ones of the one-module apps.
     apps: {
@@ -23607,7 +23607,6 @@ export const vi = {
     s2eNoAccounts: 'Không có số dư hay phát sinh tiền mặt, tiền gửi ngân hàng trong kỳ này.',
     unmappedGroupName: 'Chưa xếp nhóm',
     groupNames: { materials_goods: 'Nguyên liệu, vật liệu, hàng hóa', wages_insurance: 'Tiền lương, tiền công, bảo hiểm', depreciation: 'Khấu hao tài sản cố định', outside_services: 'Dịch vụ thuê ngoài', interest: 'Lãi vay', other: 'Chi phí khác' },
-
   },
   minutesTemplates: {
     title: 'Mẫu biên bản của công ty',
@@ -24577,7 +24576,6 @@ export const vi = {
       emptyHint: 'Kết nối ở màn Quảng cáo, số liệu sẽ hiện ở đây.',
     },
   },
-
   // Email (#540, email plan 3.4): the sender domains an org sends from.
   email: {
     title: 'Email Marketing',
@@ -27167,7 +27165,7 @@ export const vi = {
   memberRoles: {
     roles: {
       finance: {
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' }, chief_accountant: 'Kế toán trưởng', accountant: 'Kế toán viên', viewer: 'Xem số liệu kế toán', entity_chief_accountant: 'Kế toán trưởng của pháp nhân' },
+        chief_accountant: 'Kế toán trưởng', accountant: 'Kế toán viên', viewer: 'Xem số liệu kế toán', entity_chief_accountant: 'Kế toán trưởng của pháp nhân' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Nhân viên kinh doanh' },
       desk: { agent: 'Chăm sóc khách hàng' },
@@ -27176,7 +27174,6 @@ export const vi = {
     },
     hints: {
       finance: {
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
         chief_accountant: 'Duyệt các đề xuất ghi sổ, mở khóa tháng đã khóa sổ và đánh dấu đã nộp tờ khai GTGT, như chủ sở hữu.',
         accountant: 'Cho biết thành viên làm kế toán. Chưa thêm quyền nào ngoài quyền của vai trò cơ bản, trừ quyền làm việc với Vy nếu chủ sở hữu không từ chối.',
         viewer: 'Cho biết thành viên chỉ theo dõi số liệu kế toán. Chưa thêm quyền nào ngoài quyền của vai trò cơ bản.',
@@ -29647,6 +29644,76 @@ export const vi = {
     },
   },
   inbox: {
+    unified: {
+      workspaceTitle: 'Ludy Inbox',
+      workspaceSubtitle: 'Hộp thư hành động hợp nhất',
+      sidebarLabel: 'Danh mục Ludy Inbox',
+      categoriesLabel: 'Bộ lọc hộp thư',
+      shortcutsHeading: 'Chứng từ',
+      categories: {
+        all: 'Tất cả',
+        approvals: 'Chờ duyệt',
+        social: 'Hội thoại',
+        email: 'Email',
+        'quotes-esign': 'Báo giá & eSign',
+      },
+      badges: {
+        social: 'Hội thoại',
+        attention: 'Cần xử lý',
+        review: 'Chờ duyệt bài',
+        esign: 'eSign',
+      },
+      allStream: {
+        title: 'Luồng công việc đa kênh cần xử lý',
+        subtitle: 'Tin nhắn khách hàng, cảnh báo Email, Báo giá và eSign mới nhất.',
+        count: '{count, number} mục',
+      },
+      social: {
+        title: 'Hộp thư & Bài đăng',
+        subtitle: 'Bình luận, tin nhắn, bài chờ duyệt và kênh cần xử lý.',
+        openFull: 'Mở toàn bộ Hộp thư khách hàng',
+        conversationsHeading: 'Hội thoại mới',
+        attentionHeading: 'Kênh và bài đăng cần xử lý',
+        reviewsHeading: 'Bài đăng chờ duyệt',
+        postNeedsAttention: 'Bài đăng cần kiểm tra lại',
+        postNeedsAttentionHint: 'Đăng bài gặp lỗi hoặc cần kết nối lại kênh.',
+        emptyTitle: 'Chưa có mục hội thoại hay bài đăng nào cần xử lý',
+        emptyHint: 'Hội thoại mới và cảnh báo kênh sẽ hiển thị tại đây.',
+      },
+      email: {
+        title: 'Hộp thư Email',
+        subtitle: 'Phản hồi chiến dịch và cảnh báo gửi nhận Email.',
+        openFull: 'Mở trang Email',
+        repliesHeading: 'Phản hồi từ khách hàng',
+        alertsHeading: 'Cảnh báo gửi thư',
+        emptyTitle: 'Không có cảnh báo hay phản hồi Email mới',
+        emptyHint: 'Thư trả lại, lỗi gửi hoặc phản hồi khách hàng sẽ xuất hiện tại đây.',
+        managersOnlyHint: 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được cảnh báo gửi nhận Email.',
+        statuses: {
+          bounced: 'Bị trả lại',
+          complained: 'Báo spam',
+          failed: 'Gửi lỗi',
+        },
+      },
+      quotesEsign: {
+        title: 'Báo giá & eSign',
+        subtitle: 'Báo giá bị từ chối hoặc đang chờ phản hồi và hồ sơ ký điện tử cần theo dõi.',
+        openQuotes: 'Mở Báo giá',
+        openEsign: 'Mở eSign',
+        quotesHeading: 'Báo giá CRM cần xử lý',
+        esignHeading: 'Hồ sơ eSign cần theo dõi',
+        quoteDeclined: 'Khách từ chối',
+        quoteSent: 'Đã gửi khách',
+        esignReviewHint: 'Mở hồ sơ để xem yêu cầu sửa điều khoản hoặc tiến độ ký.',
+        emptyTitle: 'Chưa có Báo giá hay hồ sơ eSign cần xử lý',
+        emptyHint: 'Báo giá khách từ chối và hồ sơ eSign cần phản hồi sẽ hiển thị tại đây.',
+        signStatuses: {
+          sent: 'Đã gửi ký',
+          in_progress: 'Đang ký',
+          declined: 'Từ chối ký',
+        },
+      },
+    },
     listShortcuts: 'Phím tắt: J hoặc N sang đề xuất tiếp theo · K hoặc P về đề xuất trước · Enter mở đề xuất đang chọn',
     clearFilter: 'Xóa bộ lọc',
     signatureAllTitle: 'Chữ ký số chưa được xác minh',
@@ -30474,6 +30541,8 @@ export const vi = {
       citationState: 'Tin nhắn của khách mà AI dẫn ra',
       recipientMismatch: 'Gửi tới địa chỉ khác',
       conversationMoved: 'Hội thoại đã có tin mới',
+      itemFiguresCheck: 'Đối chiếu giá và tồn kho',
+      stockPromiseFlag: 'Cam kết chắc chắn còn hàng',
       targetComment: 'Bình luận được trả lời riêng',
       noticeType: 'Loại thông báo',
       znsConsent: 'Đồng ý nhận Zalo của khách',
@@ -30563,6 +30632,13 @@ export const vi = {
       fill_evidence_missing: 'Không xuất hiện trong hội thoại: duyệt sẽ bị từ chối',
       fill_evidence_thread_missing: 'Không tìm thấy hội thoại: duyệt sẽ bị từ chối',
       conversationMoved: 'Có tin mới sau tin AI đã đọc nên duyệt sẽ bị từ chối. Hãy đọc tin mới, rồi trả lời hoặc nhờ AI soạn đề xuất mới.',
+      itemFiguresVerified: 'Đã khớp {count} số liệu với tồn kho hiện tại và giá bán gần nhất (tồn kho chỉ mang tính tạm thời lúc đọc).',
+      itemFiguresVerifiedWithItems: 'Đã khớp {count} số liệu ({items}) với tồn kho hiện tại và giá bán gần nhất (tồn kho là tạm thời lúc đọc).',
+      itemFiguresNoFigures: 'Không có số liệu giá hoặc tồn kho nào được đối chiếu trong bản nháp này.',
+      itemFiguresNoFiguresWithItems: 'Không có số liệu giá hoặc tồn kho nào được đối chiếu cho hàng hóa trích dẫn ({items}).',
+      itemFiguresMismatch: 'Số liệu chưa khớp nguồn ({tokens}) với tồn kho hiện tại hoặc giá bán gần nhất. Đã khóa duyệt một chạm.',
+      itemFiguresMissingSource: 'Không đối chiếu được hàng hóa trích dẫn từ dữ liệu kho Kế toán hiện tại. Đã khóa duyệt một chạm.',
+      stockPromiseFlag: 'Bản nháp có cam kết chắc chắn còn hàng ("{phrase}"). Tồn kho chỉ là tạm thời lúc đọc; đã khóa duyệt một chạm.',
       slot_campaign: 'Cả chiến dịch',
       slot_ad_set: 'Nhóm quảng cáo',
       slot_ad_1: 'Quảng cáo 1',
@@ -30595,6 +30671,7 @@ export const vi = {
     engageCoworkerBadge: 'Đề xuất từ đồng nghiệp AI',
     engageSubtitle: 'Đồng nghiệp AI của bạn đề nghị làm việc này. Chưa có gì xảy ra cho tới khi bạn duyệt; không ghi gì vào sổ sách.',
     engageWarning: 'Cảnh báo',
+    engageRedFlag: 'Cờ đỏ kiểm tra',
     engageOpenThread: 'Mở cuộc trò chuyện',
     engageApprove: {
       kernel_conversation_reply: 'Gửi trả lời',
@@ -30706,6 +30783,7 @@ export const vi = {
       lastSeenSeq: 'Tin nhắn cuối mà AI đã đọc (số thứ tự)',
       draftId: 'Bản nháp',
       savedReplyId: 'Mẫu trả lời',
+      citedItemIds: 'Hàng hóa trích dẫn',
       messageId: 'Tin nhắn',
       hidden: 'Việc làm với bình luận',
       quoteId: 'Báo giá',
@@ -31113,7 +31191,6 @@ export const vi = {
         session: { revoke: 'Đã đăng xuất một phiên đăng nhập' },
       },
       finance: {
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
         journal: { reverse: 'Đã đảo một bút toán' },
         journal_voucher: {
         record: 'Đã ghi sổ một phiếu kế toán' },
@@ -31167,7 +31244,6 @@ export const vi = {
         calendar_connection: 'Kết nối lịch',
       },
       finance: {
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
         document: 'Chứng từ',
         purchase_document: 'Hóa đơn mua vào',
         journal_entry: 'Bút toán',
@@ -32348,6 +32424,7 @@ export const vi = {
       projects_work_order_audit: 'Soạn yêu cầu thầu phụ và kiểm toán bàn giao dự án cùng {gm}',
       projects_cost_control_audit: 'Kiểm soát tạm ứng TK 141, chi phí vật tư và cảnh báo vượt ngân sách cùng {gm}',
       projects_boq_advisor: 'Gợi ý khởi tạo dự toán BOQ, giải thích chênh lệch và phân bổ chi phí cùng {gm}',
+      projects_warranty_advisor: 'Đánh giá phạm vi bảo hành, gợi ý điều phối và dự toán phát sinh ngoài bảo hành cùng {gm}',
       projects_import_assist: 'Gợi ý ghép cột, chuẩn hóa trạng thái và rà soát tệp nhập dự án cùng {gm}',
       projects_voice_capture: 'Tách nhanh việc cần làm từ giọng nói cùng {gm}',
       projects_sop_advisor: 'Phân tích điểm nghẽn quy trình SOP và đề xuất tối ưu với {gm}',
@@ -40368,6 +40445,92 @@ export const vi = {
       projectRequiredError: 'Hãy chọn dự án trước khi tạo công việc dự án.',
       offlineError: 'Đang ngoại tuyến. Bản nháp vẫn được giữ nguyên trên màn hình, hãy thử lại khi có mạng.',
     },
+    warrantyVyAdvisor: {
+      title: 'Tư vấn phạm vi bảo hành, điều phối & báo giá phát sinh cùng {gm}',
+      subtitle: 'Đối chiếu phiếu bảo hành, gợi ý nhân sự hoặc thầu phụ xử lý, soạn nháp phản hồi khách hàng và dự toán ngoài bảo hành.',
+      adviseBtn: '@{gm} đánh giá bảo hành & điều phối',
+      refreshBtn: 'Đánh giá lại',
+      loadingBtn: '{gm} đang đối chiếu bảo hành...',
+      idleHint: 'Không tốn hạn mức AI khi mở màn hình. Nhấn nút để {gm} đối chiếu phiếu bảo hành, gợi ý điều phối và soạn nháp phản hồi.',
+      surfaceTitle: 'Đề xuất xử lý lỗi {code} từ {gm}',
+      badgeAi: '{gm} AI',
+      badgeDeterministic: 'Đối chiếu quy tắc (không dùng AI)',
+      humanApprovalNote: 'Đề xuất chỉ đọc, không tự sửa kết luận, không tự gửi khách hàng hay tự lập phụ lục; quản lý rà soát và xác nhận trước khi áp dụng.',
+      verdictHeading: 'Kết luận phạm vi bảo hành:',
+      applyVerdictBtn: 'Áp dụng kết luận',
+      needsInspectionApplyDisabledNote: 'Cần kiểm tra thực tế trước khi cập nhật kết luận bảo hành để không ghi đè quyết định hiện có.',
+      confirmApplyVerdictPrompt: 'Xác nhận cập nhật trạng thái phạm vi lỗi thành "{verdict}" (giữ nguyên liên kết phiếu bảo hành hiện tại)?',
+      confirmAlsoLinkWarrantyLabel: 'Đồng thời gắn phiếu bảo hành {code} (sẽ tính lại hạn SLA của mục lỗi)',
+      appliedVerdictToast: 'Đã cập nhật kết luận bảo hành cho mục lỗi.',
+      appliedVerdictCallbackToast: 'Đã chuyển kết luận bảo hành sang biểu mẫu xác nhận.',
+      dispatchHeading: 'Gợi ý điều phối xử lý',
+      dispatchEmpty: 'Chưa có ứng viên điều phối phù hợp trong dự án; quản lý có thể chọn nhân sự thủ công.',
+      dispatchKinds: {
+        member: 'Nội bộ',
+        subcontractor: 'Thầu phụ',
+      },
+      priorities: {
+        high: 'Ưu tiên cao',
+        medium: 'Trung bình',
+        low: 'Thấp',
+      },
+      prefillWorkOrderBtn: 'Điền sẵn lệnh thầu phụ',
+      workOrderAlreadyLinkedHint: 'Mục lỗi này đã có lệnh thầu phụ đang hoạt động; hãy hủy lệnh hiện tại trước khi điều phối lệnh mới.',
+      assignMemberBtn: 'Giao người xử lý',
+      workOrderPrefilledToast: 'Đã điền sẵn thông tin gợi ý vào biểu mẫu lệnh thầu phụ để quản lý rà soát.',
+      workOrderManualHint: 'Gợi ý điều phối {label}. Mở hộp thoại lệnh thầu phụ để rà soát và xác nhận giao việc.',
+      confirmAssignMemberPrompt: 'Xác nhận giao mục lỗi này cho {label}?',
+      assignedMemberToast: 'Đã cập nhật người phụ trách xử lý mục lỗi.',
+      clientReplyHeading: 'Bản nháp phản hồi khách hàng',
+      copyReplyBtn: 'Sao chép bản nháp',
+      copiedReplyBtn: 'Đã sao chép',
+      copiedReplyToast: 'Đã sao chép bản nháp phản hồi vào bộ nhớ tạm.',
+      copyReplyFailed: 'Không thể sao chép tự động; hãy bôi đen và sao chép trực tiếp.',
+      clientReplyNoAutoSendNote: 'Hệ thống không tự động gửi tin nhắn hay email; quản lý kiểm tra nội dung trước khi gửi cho khách hàng.',
+      quoteHeading: 'Dự toán nháp ngoài bảo hành / phát sinh',
+      quoteEstimatedTotal: 'Tổng tạm tính: {amount}',
+      quoteTableRegionLabel: 'Bảng dự toán nháp ngoài bảo hành',
+      prefillChangeOrderBtn: 'Lập nháp phụ lục phát sinh',
+      changeOrderDraftTitle: 'Phụ lục khắc phục ngoài bảo hành ({code})',
+      changeOrderPrefilledToast: 'Đã điền sẵn dòng dự toán vào biểu mẫu phụ lục phát sinh để quản lý rà soát.',
+      confirmChangeOrderPrompt: 'Xác nhận tạo bản nháp phụ lục phát sinh (chưa gửi khách) cho lỗi {code}?',
+      billableAmountReferenceHint: 'Bảng trên chỉ dùng đơn giá vốn nội bộ để tham khảo; hãy nhập số tiền báo giá cho khách hàng (mô tả gửi khách không chứa đơn giá vốn).',
+      billableAmountLabel: 'Số tiền báo giá khách hàng ({currency})',
+      billableAmountPlaceholder: 'Nhập số tiền ({currency})',
+      billableAmountInvalid: 'Hãy nhập số tiền báo giá hợp lệ lớn hơn 0 trước khi tạo bản nháp phụ lục.',
+      changeOrderDraftCreatedToast: 'Đã tạo bản nháp phụ lục phát sinh; cần quản lý rà soát và duyệt gửi.',
+      quoteCols: {
+        description: 'Hạng mục',
+        unit: 'ĐVT',
+        quantity: 'SL',
+        unitPrice: 'Đơn giá tạm tính',
+        total: 'Thành tiền',
+      },
+      verdicts: {
+        in_warranty: 'Trong phạm vi bảo hành',
+        out_of_warranty: 'Ngoài phạm vi bảo hành',
+        needs_inspection: 'Cần kiểm tra thực tế',
+      },
+      snagVerdicts: {
+        unassessed: 'Chưa đánh giá',
+        covered: 'Thuộc bảo hành',
+        out_of_scope: 'Ngoài phạm vi',
+        billable_change: 'Phát sinh tính phí',
+      },
+      flags: {
+        WITHIN_WARRANTY_WINDOW: 'Còn hạn bảo hành',
+        WARRANTY_EXPIRED: 'Hết hạn bảo hành',
+        WARRANTY_VOIDED_OR_CLOSED: 'Phiếu đã đóng / hủy',
+        NO_ACTIVE_WARRANTY: 'Chưa có phiếu hiệu lực',
+        OUT_OF_SCOPE_SIGNAL: 'Dấu hiệu ngoài phạm vi',
+        SLA_BREACHED: 'Quá hạn SLA',
+        CRITICAL_DEFECT: 'Lỗi nghiêm trọng',
+        PORTAL_TAINTED_DEFECT: 'Gửi từ cổng khách hàng',
+      },
+      confirmBtn: 'Xác nhận',
+      cancelBtn: 'Hủy',
+      savingBtn: 'Đang lưu...',
+    },
     boqVyAdvisor: {
       title: 'Tư vấn khởi tạo BOQ & phân tích chênh lệch cùng {gm}',
       subtitle: 'Gợi ý BOQ khởi tạo, giải thích chênh lệch và phân bổ chi phí.',
@@ -40926,7 +41089,6 @@ export const vi = {
       dismissBtn: 'Hủy',
       stagedToast: 'Đã điền gợi ý từ {gm} vào thanh chọn hàng loạt. Hãy kiểm tra và bấm Áp dụng khi sẵn sàng.',
     },
-
   },
   tasks: {
     title: 'Việc nhóm',
@@ -46209,7 +46371,6 @@ export const vi = {
       HOUSEHOLD_RATE_MISSING: 'Chưa có tỷ lệ thuế cho một ngành nghề trong hồ sơ',
       HOUSEHOLD_SPLIT_INVALID: 'Cách chia doanh thu theo ngành nghề chưa hợp lệ: mỗi ngành một lần, không âm, tổng không vượt doanh thu trên sổ cái, và hộ chỉ có một ngành thì không cần chia',
       HOUSEHOLD_DEDUCTION_INVALID: 'Cách phân bổ mức trừ doanh thu miễn thuế TNCN chưa hợp lệ: mỗi ngành một lần, không âm, không vượt doanh thu dương lũy kế của ngành và tổng không vượt ngưỡng miễn thuế của năm',
-
       NOTE_NOT_FOUND: 'Không tìm thấy ghi chú này',
       NOTE_AUTHOR_ONLY: 'Chỉ người viết ghi chú mới làm được việc này; với ghi chú dùng chung, chủ sở hữu và quản trị viên được ghim, lưu trữ hoặc xóa',
       NOTE_IN_TRASH: 'Ghi chú đang ở thùng rác; hãy khôi phục trước',
@@ -47839,6 +48000,7 @@ export const vi = {
       CONVERSATION_MOVED: 'Hội thoại vừa có tin mới, hãy đọc lại trước khi trả lời',
       AVAILABILITY_PAST: 'Giờ quay lại phải ở tương lai',
       REPLY_NOT_SUPPORTED: 'Kênh này chưa hỗ trợ trả lời tại đây',
+      REPLY_ITEM_CHECK_FAILED: 'Số liệu giá hoặc tồn kho chưa khớp dữ liệu hàng hóa hiện tại hoặc có cam kết chắc chắn còn hàng',
       REPLY_PLACEHOLDER: 'Câu trả lời còn chỗ trống tên khách chưa điền, hãy sửa lại trước khi gửi',
       REPLY_TOO_LONG: 'Câu trả lời dài hơn giới hạn của kênh này',
       REPLY_WINDOW_CLOSED: 'Đã quá thời gian nền tảng cho phép trả lời cuộc trò chuyện này',
@@ -49009,6 +49171,9 @@ export const vi = {
       },
     },
     crm: {
+      items: {
+        last_sold_prices: 'Đọc giá bán gần nhất',
+      },
       booking: {
         brief_target: 'Kiểm tra quyền xem dữ kiện trước cuộc họp của một lịch hẹn',
         cancel: 'Hủy lịch hẹn',
@@ -49374,6 +49539,7 @@ export const vi = {
         summary: 'Xem tổng kết số liệu bán hàng theo tuần (thứ Hai đến Chủ nhật)',
       },
       mcp: {
+        items_list: 'Đọc danh sách hàng hóa, giá bán và tồn kho cho AI',
         deal_create: 'Cho ứng dụng AI tạo một deal bán hàng',
         deal_context: 'Cho ứng dụng AI công ty xem chi tiết deal, khách hàng, báo giá và hội thoại gần đây',
         deal_move: 'Cho ứng dụng AI chuyển một deal sang giai đoạn khác',
@@ -49417,6 +49583,7 @@ export const vi = {
       },
     },
     finance: {
+      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
       partner: {
         audit: {
           list: 'Xem nhật ký truy cập của đối tác kế toán',
@@ -49509,7 +49676,6 @@ export const vi = {
       ad_invoice: {
         posting_status: 'Xem trạng thái hạch toán của các hóa đơn quảng cáo',
       },
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
       sales_order: {
         period_activity: 'Đọc danh sách đơn hàng bán phát sinh hóa đơn hoặc thu tiền công nợ 131 trong kỳ',
         settlement: 'Xem chi tiết đơn hàng bán, các chứng từ thanh toán và số tiền còn thiếu',
@@ -49517,25 +49683,9 @@ export const vi = {
       customer: {
         brief_summary: 'Đọc công nợ phải thu và 3 hóa đơn bán ra gần nhất của khách hàng',
       },
-
-
-
-
-
-
-
-
-
       party: {
-
-
-
-
         balance_confirmation: 'Tạo biên bản đối chiếu công nợ với một khách hàng hoặc nhà cung cấp',
-
-
         invoice_summary: 'Đọc số hóa đơn mở, số tiền quá hạn và ngày hóa đơn, thanh toán gần nhất của khách hàng',
-
       },
       supplier: {
         brief_summary: 'Đọc công nợ phải trả và 3 hóa đơn mua vào gần nhất của nhà cung cấp',
@@ -50122,6 +50272,7 @@ export const vi = {
         list: 'Xem pháp nhân cho màn hình kế toán',
       },
       mcp: {
+        stock_items: 'Đọc tồn kho (nội bộ)',
         cash_forecast: 'Cho ứng dụng AI xem dự báo dòng tiền 30, 60 và 90 ngày',
         invoices: 'Cho ứng dụng AI xem danh sách hóa đơn đã ghi sổ',
         marketplace_order: 'Cho ứng dụng AI xem trạng thái và dòng hàng của một đơn sàn liên kết',
@@ -53353,6 +53504,7 @@ export const vi = {
         list: 'Xem danh sách mẫu dự án',
       },
       warranty: {
+        advisor_source: 'Tổng hợp dữ liệu lỗi, phiếu bảo hành và ứng viên điều phối đã lược bỏ PII cho tư vấn bảo hành',
         create: 'Tạo phiếu bảo hành và khoản tiền giữ lại sau bàn giao',
         delete: 'Xóa phiếu bảo hành của dự án',
         list: 'Xem danh sách phiếu bảo hành và tiền giữ lại của dự án',
@@ -63852,5 +64004,4 @@ export const vi = {
     },
   },
 } as const;
-
 export type Messages = typeof vi;

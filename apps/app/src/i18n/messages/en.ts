@@ -1,6 +1,5 @@
 import type { ArgumentMismatches, AssertNone, CatalogShape } from '../catalog.ts';
 import type { Messages } from './vi.ts';
-
 // English messages. Checked against the Vietnamese catalog: a missing or extra key, or a message whose ICU arguments
 // or tags differ from the Vietnamese one, fails the typecheck.
 export const en = {
@@ -52,7 +51,6 @@ export const en = {
       system: 'Match the system',
       light: 'Light',
       dark: 'Dark',
-
   },
     orgLeft: 'The owner of {org} revoked this session in that organization, so you have left it. Your other organizations still work.',
     peek: {
@@ -380,6 +378,7 @@ export const en = {
     adsFigures: 'Figures',
     tabsLabel: 'Tabs of this screen',
     bell: 'Alerts',
+    inboxRail: 'Inbox',
     // The app switcher (#1528): a short name under each icon, the full one above the app's menu.
     // The short names are product names, the same in every language (#11989). `modules` repeats the ones of the one-module apps.
     apps: {
@@ -23586,7 +23585,6 @@ export const en = {
     s2eNoAccounts: 'No cash or bank balance or movement in this period.',
     unmappedGroupName: 'No group yet',
     groupNames: { materials_goods: 'Materials and goods', wages_insurance: 'Wages and insurance', depreciation: 'Depreciation', outside_services: 'Outside services', interest: 'Interest', other: 'Other expenses' },
-
   },
   minutesTemplates: {
     title: 'Company minutes templates',
@@ -24556,7 +24554,6 @@ export const en = {
       emptyHint: 'Connect one on the Ads screen and its figures will show here.',
     },
   },
-
   // Email (#540, email plan 3.4): the sender domains an org sends from.
   email: {
     title: 'Email Marketing',
@@ -27148,7 +27145,7 @@ export const en = {
   memberRoles: {
     roles: {
       finance: {
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' }, chief_accountant: 'Chief accountant', accountant: 'Accountant', viewer: 'Accounting viewer', entity_chief_accountant: 'Entity chief accountant' },
+        chief_accountant: 'Chief accountant', accountant: 'Accountant', viewer: 'Accounting viewer', entity_chief_accountant: 'Entity chief accountant' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Sales' },
       desk: { agent: 'Customer support' },
@@ -27157,7 +27154,6 @@ export const en = {
     },
     hints: {
       finance: {
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
         chief_accountant: 'Approves posting proposals, unlocks locked months and marks VAT returns filed, as an owner does.',
         accountant: 'Says the member keeps the books. Adds no permission beyond the base role yet, except working with Vy, unless an owner denies it.',
         viewer: 'Says the member only follows the accounting figures. Adds no permission beyond the base role yet.',
@@ -29627,6 +29623,76 @@ export const en = {
     },
   },
   inbox: {
+    unified: {
+      workspaceTitle: 'Ludy Inbox',
+      workspaceSubtitle: 'Unified action inbox',
+      sidebarLabel: 'Ludy Inbox categories',
+      categoriesLabel: 'Inbox filters',
+      shortcutsHeading: 'Documents',
+      categories: {
+        all: 'All',
+        approvals: 'Approvals',
+        social: 'Social',
+        email: 'Email',
+        'quotes-esign': 'Quotes & eSign',
+      },
+      badges: {
+        social: 'Social',
+        attention: 'Needs attention',
+        review: 'Review',
+        esign: 'eSign',
+      },
+      allStream: {
+        title: 'Cross-channel triage stream',
+        subtitle: 'Latest customer conversations, Email alerts, Quotes, and eSign threads.',
+        count: '{count, plural, one {# item} other {# items}}',
+      },
+      social: {
+        title: 'Social Inbox',
+        subtitle: 'Incoming comments, DMs, posts awaiting review, and channel alerts.',
+        openFull: 'Open full Social Inbox',
+        conversationsHeading: 'New conversations',
+        attentionHeading: 'Channels and posts needing attention',
+        reviewsHeading: 'Posts awaiting review',
+        postNeedsAttention: 'Post needs attention',
+        postNeedsAttentionHint: 'Publishing failed or the channel needs reconnection.',
+        emptyTitle: 'No Social items need attention',
+        emptyHint: 'New customer conversations and channel alerts will appear here.',
+      },
+      email: {
+        title: 'Email Inbox',
+        subtitle: 'Campaign replies and email deliverability alerts.',
+        openFull: 'Open Email',
+        repliesHeading: 'Customer replies',
+        alertsHeading: 'Deliverability alerts',
+        emptyTitle: 'No Email replies or alerts',
+        emptyHint: 'Bounced, failed, or replied campaign emails will appear here.',
+        managersOnlyHint: 'Only owners and admins can view Email deliverability alerts.',
+        statuses: {
+          bounced: 'Bounced',
+          complained: 'Spam complaint',
+          failed: 'Failed',
+        },
+      },
+      quotesEsign: {
+        title: 'Quotes & eSign',
+        subtitle: 'Declined or open CRM quotes and eSign envelopes needing review.',
+        openQuotes: 'Open Quotes',
+        openEsign: 'Open eSign',
+        quotesHeading: 'CRM quotes needing follow-up',
+        esignHeading: 'eSign envelopes needing attention',
+        quoteDeclined: 'Declined',
+        quoteSent: 'Sent',
+        esignReviewHint: 'Open envelope to review counterparty clause change-requests or signer progress.',
+        emptyTitle: 'No Quotes or eSign items need attention',
+        emptyHint: 'Declined quotes and eSign envelopes awaiting action will appear here.',
+        signStatuses: {
+          sent: 'Sent',
+          in_progress: 'In progress',
+          declined: 'Declined',
+        },
+      },
+    },
     listShortcuts: 'Shortcuts: J or N next proposal · K or P previous one · Enter opens the selected one',
     clearFilter: 'Clear filter',
     signatureAllTitle: 'Unverified digital signatures',
@@ -30455,6 +30521,8 @@ export const en = {
       citationState: 'Customer message the AI cites',
       recipientMismatch: 'Send to a different address',
       conversationMoved: 'Conversation has new messages',
+      itemFiguresCheck: 'Item price and stock check',
+      stockPromiseFlag: 'Stock availability promise',
       targetComment: 'Comment answered privately',
       noticeType: 'Notice type',
       znsConsent: 'Customer Zalo consent',
@@ -30544,6 +30612,13 @@ export const en = {
       fill_evidence_missing: 'Not found in the conversation: approving will be refused',
       fill_evidence_thread_missing: 'Conversation not found: approving will be refused',
       conversationMoved: 'A newer message came after the one the AI read, so approving is refused. Read it, then reply or ask the AI for a new one.',
+      itemFiguresVerified: 'Matched {count} figure(s) against current stock and last sold price (on-hand stock is provisional now).',
+      itemFiguresVerifiedWithItems: 'Matched {count} figure(s) ({items}) against current stock and last sold price (on-hand stock is provisional now).',
+      itemFiguresNoFigures: 'No price or stock figures were checked in this draft.',
+      itemFiguresNoFiguresWithItems: 'No price or stock figures were checked for the cited items ({items}).',
+      itemFiguresMismatch: 'Unmatched figures ({tokens}) do not match current stock or last sold price. One-click approval is blocked.',
+      itemFiguresMissingSource: 'Cited items could not be verified from current Accounting stock records. One-click approval is blocked.',
+      stockPromiseFlag: 'Draft promises guaranteed stock ("{phrase}"). Stock is provisional on hand now; one-click approval is blocked.',
       slot_campaign: 'The whole campaign',
       slot_ad_set: 'The ad set',
       slot_ad_1: 'Ad 1',
@@ -30576,6 +30651,7 @@ export const en = {
     engageCoworkerBadge: 'AI coworker proposal',
     engageSubtitle: 'Your AI coworker asks to do this. Nothing happens until you approve; it posts nothing to the books.',
     engageWarning: 'Warning',
+    engageRedFlag: 'Red flag',
     engageOpenThread: 'Open the conversation',
     engageApprove: {
       kernel_conversation_reply: 'Send reply',
@@ -30687,6 +30763,7 @@ export const en = {
       lastSeenSeq: 'Last message the AI read (number)',
       draftId: 'Draft',
       savedReplyId: 'Saved reply',
+      citedItemIds: 'Cited items',
       messageId: 'Message',
       hidden: 'What to do with the comment',
       quoteId: 'Quote',
@@ -31093,7 +31170,6 @@ export const en = {
         session: { revoke: 'Signed out a session' },
       },
       finance: {
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
         journal: { reverse: 'Reversed a journal entry' },
         journal_voucher: {
         record: 'Posted an accounting voucher' },
@@ -31147,7 +31223,6 @@ export const en = {
         calendar_connection: 'Calendar connection',
       },
       finance: {
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
         document: 'Document',
         purchase_document: 'Purchase invoice',
         journal_entry: 'Journal entry',
@@ -32325,6 +32400,7 @@ export const en = {
       projects_work_order_audit: 'Drafting subcontractor briefs and auditing work order deliveries with {gm}',
       projects_cost_control_audit: 'Auditing TK 141 cash advances, material costs, and budget overrun exposure with {gm}',
       projects_boq_advisor: 'Proposing starter BOQ budget lines, variance explanations, and batch re-tagging with {gm}',
+      projects_warranty_advisor: 'Evaluating warranty coverage, dispatch options, and out-of-warranty quote skeletons with {gm}',
       projects_import_assist: 'Suggesting smart column and status mappings for project imports with {gm}',
       projects_voice_capture: 'Structuring voice-to-task captures with {gm}',
       projects_sop_advisor: 'Analyzing SOP playbook bottlenecks and proposing SOP improvements with {gm}',
@@ -40344,6 +40420,92 @@ export const en = {
       projectRequiredError: 'Select a project before creating a project task.',
       offlineError: 'You are offline. Your draft stays intact here; try again once reconnected.',
     },
+    warrantyVyAdvisor: {
+      title: 'Warranty coverage, dispatch & out-of-warranty quote advisor with {gm}',
+      subtitle: 'Check warranty eligibility, suggest internal or subcontractor dispatch, draft client replies, and build out-of-warranty quote lines.',
+      adviseBtn: '@{gm} advise coverage & dispatch',
+      refreshBtn: 'Re-run check',
+      loadingBtn: '{gm} is checking warranty coverage...',
+      idleHint: 'Zero AI spend on load. Click to let {gm} check warranty coverage, suggest dispatch candidates, and draft a client reply.',
+      surfaceTitle: 'Warranty & dispatch proposal for {code} by {gm}',
+      badgeAi: '{gm} AI',
+      badgeDeterministic: 'Rule-based check (no AI)',
+      humanApprovalNote: 'Read-only proposal: nothing is updated, sent, or billed automatically; a manager reviews and confirms every action.',
+      verdictHeading: 'Coverage verdict:',
+      applyVerdictBtn: 'Apply coverage verdict',
+      needsInspectionApplyDisabledNote: 'On-site inspection is required before updating coverage verdict so existing decisions are not overwritten.',
+      confirmApplyVerdictPrompt: 'Confirm updating defect coverage verdict to "{verdict}" (keeps existing warranty link unchanged)?',
+      confirmAlsoLinkWarrantyLabel: 'Also link warranty {code} (recalculates defect SLA deadline)',
+      appliedVerdictToast: 'Updated coverage verdict on this defect.',
+      appliedVerdictCallbackToast: 'Loaded coverage verdict for manager confirmation.',
+      dispatchHeading: 'Dispatch recommendations',
+      dispatchEmpty: 'No matching project member or prior subcontractor found; assign manually.',
+      dispatchKinds: {
+        member: 'Internal',
+        subcontractor: 'Subcontractor',
+      },
+      priorities: {
+        high: 'High priority',
+        medium: 'Medium',
+        low: 'Low',
+      },
+      prefillWorkOrderBtn: 'Prefill Work Order',
+      workOrderAlreadyLinkedHint: 'This defect already has an active Work Order; cancel the current order before dispatching a new one.',
+      assignMemberBtn: 'Assign member',
+      workOrderPrefilledToast: 'Prefilled subcontractor Work Order form for manager review.',
+      workOrderManualHint: 'Suggested {label}. Open the Work Order dialog to review and confirm dispatch.',
+      confirmAssignMemberPrompt: 'Confirm assigning this defect to {label}?',
+      assignedMemberToast: 'Assigned defect to the selected team member.',
+      clientReplyHeading: 'Client reply draft',
+      copyReplyBtn: 'Copy reply draft',
+      copiedReplyBtn: 'Copied',
+      copiedReplyToast: 'Copied client reply draft to clipboard.',
+      copyReplyFailed: 'Unable to copy automatically; please select and copy the text manually.',
+      clientReplyNoAutoSendNote: 'Messages are never sent automatically; review and send through your chosen channel.',
+      quoteHeading: 'Out-of-warranty quote / change order skeleton',
+      quoteEstimatedTotal: 'Estimated total: {amount}',
+      quoteTableRegionLabel: 'Out-of-warranty quote skeleton table',
+      prefillChangeOrderBtn: 'Prefill Change Order',
+      changeOrderDraftTitle: 'Out-of-warranty remediation ({code})',
+      changeOrderPrefilledToast: 'Prefilled Change Order form with quote lines for manager review.',
+      confirmChangeOrderPrompt: 'Confirm creating a draft Change Order (not sent to client) for defect {code}?',
+      billableAmountReferenceHint: 'Table figures reflect internal cost estimates for reference only; enter the client-facing billable amount (internal rates are omitted from the description).',
+      billableAmountLabel: 'Client billable amount ({currency})',
+      billableAmountPlaceholder: 'Enter amount ({currency})',
+      billableAmountInvalid: 'Enter a valid billable amount greater than 0 before creating the draft Change Order.',
+      changeOrderDraftCreatedToast: 'Created draft Change Order; review and approve before sharing.',
+      quoteCols: {
+        description: 'Line item',
+        unit: 'Unit',
+        quantity: 'Qty',
+        unitPrice: 'Est. unit price',
+        total: 'Est. total',
+      },
+      verdicts: {
+        in_warranty: 'In warranty',
+        out_of_warranty: 'Out of warranty',
+        needs_inspection: 'Needs inspection',
+      },
+      snagVerdicts: {
+        unassessed: 'Unassessed',
+        covered: 'Covered',
+        out_of_scope: 'Out of scope',
+        billable_change: 'Billable change',
+      },
+      flags: {
+        WITHIN_WARRANTY_WINDOW: 'Within warranty window',
+        WARRANTY_EXPIRED: 'Warranty expired',
+        WARRANTY_VOIDED_OR_CLOSED: 'Warranty closed / voided',
+        NO_ACTIVE_WARRANTY: 'No active warranty',
+        OUT_OF_SCOPE_SIGNAL: 'Out-of-scope signal',
+        SLA_BREACHED: 'SLA breached',
+        CRITICAL_DEFECT: 'Critical defect',
+        PORTAL_TAINTED_DEFECT: 'Portal-submitted defect',
+      },
+      confirmBtn: 'Confirm',
+      cancelBtn: 'Cancel',
+      savingBtn: 'Saving...',
+    },
     boqVyAdvisor: {
       title: 'BOQ starter & variance advisor with {gm}',
       subtitle: 'Draft starter BOQ lines, explain variance, and suggest batch re-tagging.',
@@ -40902,7 +41064,6 @@ export const en = {
       dismissBtn: 'Cancel',
       stagedToast: 'Staged {gm} proposal into the bulk bar. Review and click Apply when ready.',
     },
-
   },
   tasks: {
     title: 'Team tasks',
@@ -46184,7 +46345,6 @@ export const en = {
       HOUSEHOLD_RATE_MISSING: 'There is no tax percentage for one of the trades in the profile',
       HOUSEHOLD_SPLIT_INVALID: 'The split of revenue by trade does not fit: each trade once, none negative, together no more than the ledger revenue, and nothing to split for a single trade',
       HOUSEHOLD_DEDUCTION_INVALID: 'The PIT threshold deduction allocation is not valid: each trade once, none negative, each no more than that trade\'s positive year-to-date revenue, and together no more than the yearly threshold',
-
       NOTE_NOT_FOUND: 'This note was not found.',
       NOTE_AUTHOR_ONLY: 'Only the author can do this; owners and admins may also pin, archive or delete a shared note.',
       NOTE_IN_TRASH: 'This note is in the trash; restore it first.',
@@ -47814,6 +47974,7 @@ export const en = {
       CONVERSATION_MOVED: 'The conversation has a new message, read it before you reply',
       AVAILABILITY_PAST: 'The time you are back must be in the future',
       REPLY_NOT_SUPPORTED: 'This channel does not support replies here yet',
+      REPLY_ITEM_CHECK_FAILED: 'Price or stock figures did not match current item records or promised guaranteed stock',
       REPLY_PLACEHOLDER: 'The reply still has an unfilled customer-name placeholder, fix it before sending',
       REPLY_TOO_LONG: 'The reply is longer than this channel allows',
       REPLY_WINDOW_CLOSED: 'The platform no longer allows a reply to this conversation',
@@ -48984,6 +49145,9 @@ export const en = {
       },
     },
     crm: {
+      items: {
+        last_sold_prices: 'Read last sold prices',
+      },
       booking: {
         brief_target: 'Check whether you may read the pre-meeting facts for a booking',
         cancel: 'Cancel a booking',
@@ -49349,6 +49513,7 @@ export const en = {
         summary: 'View the weekly sales summary (Monday to Sunday)',
       },
       mcp: {
+        items_list: 'Read items, prices and stock for AI',
         deal_create: 'Lets a connected AI app create a sales deal',
         deal_context: 'Let a company AI app read combined deal, contact, quote, and thread context',
         deal_move: 'Lets a connected AI app move a deal to another stage',
@@ -49392,6 +49557,7 @@ export const en = {
       },
     },
     finance: {
+      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
       partner: {
         audit: {
           list: 'View accounting partner access audit log',
@@ -49484,36 +49650,18 @@ export const en = {
       ad_invoice: {
         posting_status: 'Read the posting status of ad invoices',
       },
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
       sales_order: {
         period_activity: 'Read sales orders with sales invoice or AR 131 receipt activity in a period',
         settlement: 'Read sales order details, payment documents, and remaining amount',
       },
-
       customer: {
         brief_summary: "Read a customer's open/overdue receivables and last 3 sales invoices",
       },
       party: {
         balance_confirmation: 'Generate a balance confirmation letter for a customer or supplier',
-
-
-
-
-
-
-
-
-
         invoice_summary: 'Read a customer\'s open invoice count, overdue amount, and latest invoice and payment dates',
-
       },
-
       supplier: {
-
-
-
-
-
         brief_summary: "Read a supplier's unpaid payables and last 3 purchase bills",
       },
       expense_variance: 'View the expense lines that moved in a month against last month and the 3-month average',
@@ -50098,6 +50246,7 @@ export const en = {
         list: 'List legal entities for the finance screens',
       },
       mcp: {
+        stock_items: 'Read stock on hand (internal)',
         cash_forecast: 'Let an AI app read the 30, 60 and 90-day cash forecast',
         invoices: 'Show an AI app the list of recorded invoices',
         marketplace_order: 'Let an AI app read the status and item lines of one linked marketplace order',
@@ -53329,6 +53478,7 @@ export const en = {
         list: 'List project templates',
       },
       warranty: {
+        advisor_source: 'Gather PII-stripped defect, warranty, and dispatch candidate inputs for warranty advisor',
         create: 'Create a post-handover project warranty and retention record',
         delete: 'Delete a project warranty record',
         list: 'List project warranties and retention holdbacks',
@@ -63848,7 +63998,6 @@ export const en = {
     },
   },
 } as const satisfies CatalogShape<Messages>;
-
 // Names every English message whose arguments differ from the Vietnamese one. The check runs over the sections of the catalog in five groups, by the first letter of the section's name, because one assertion over the whole
 // catalog reached TypeScript's limit on instantiations (TS2589, "excessively deep") once the catalog grew past it, and each statement gets its own budget. The last group takes every section the letter groups
 // leave out, so a section is checked whatever it is called. A message missing from English is still reported by `satisfies CatalogShape<Messages>` above.

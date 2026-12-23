@@ -14,7 +14,7 @@ import { nameGuard } from '../added-names.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
 import type { BoundPorts } from './ports.ts';
-import { dayWordsGrounded, digitRunsHeld, everyLineReadsLikeInstruction, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
+import { anyLineReadsLikeInstruction, dayWordsGrounded, digitRunsHeld, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -95,7 +95,7 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
   if (!isRecord(root) || !Array.isArray(root.points)) throw new OpenPointsError('OPEN_POINTS_UNPARSABLE');
   // The whole seconds a transcript line starts at, and the figures that very line says (a figure in a point must be one the line the reader opens says, not one said anywhere in the meeting).
   const figuresAt = new Map<number, Set<string>>();
-  // Each line that starts at that second, alone: a point resting on lines that all read like an instruction to the model repeats an injected line (#9323).
+  // Each line that starts at that second, alone: a point resting on a second where ANY line reads like an instruction to the model repeats an injected line (#9323).
   const partsAt = new Map<number, string[]>();
   for (const s of segments) {
     const second = wholeSecond(s.startSeconds);
@@ -106,6 +106,15 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
     for (const n of numbersIn(s.text)) figures.add(n);
     figuresAt.set(second, figures);
   }
+  // The verdict of "ANY line at this whole second reads like an instruction", computed once per second: a model may cite the same second for many points, and a pile of segments in one second would otherwise be read again for each (#9323).
+  const echoVerdict = new Map<number, boolean>();
+  const echoesAt = (second: number): boolean => {
+    const known = echoVerdict.get(second);
+    if (known !== undefined) return known;
+    const verdict = anyLineReadsLikeInstruction(partsAt.get(second) ?? []);
+    echoVerdict.set(second, verdict);
+    return verdict;
+  };
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n'));
   // A date with day and month swapped, or a weekday nobody said (#7180): the figures are a set per line, so "5/3" passes when the line says "3/5".
   const swappedDate = swappedDateGuard(segments.map((s) => s.text).join('\n'));
@@ -141,8 +150,8 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
       hasPromptMarkupLeak(point.text) ||
       hasPromptMarkupLeak(text) ||
       hasAutonomousActionDirective(text) ||
-      // A line that only repeats an instruction the transcript holds for the model (#9323): the line it cites reads like an order to Vy, so it cannot back a point.
-      everyLineReadsLikeInstruction(partsAt.get(point.second) ?? []) ||
+      // A line that repeats an instruction the transcript holds for the model (#9323): a line at the cited second reads like an order to Vy, so the second cannot back a point, whatever ordinary line stands beside it.
+      echoesAt(point.second) ||
       (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
       text.includes('@') ||
       /\p{Nd}{8}/u.test(safeNormalize(text, 'NFKC')) ||
