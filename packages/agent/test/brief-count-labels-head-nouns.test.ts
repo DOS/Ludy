@@ -72,6 +72,9 @@ describe('"công nợ" and "chứng từ" in a following clause are no head noun
       ['Còn 1 nghĩa vụ quá hạn, nên đối chiếu công nợ.', 'Đối chiếu công nợ', 1, 1],
       ['Còn 2 nghĩa vụ chờ, chứng từ đã gửi.', 'Chứng từ đã gửi', 2, 1],
       ['Hợp đồng còn 1 nghĩa vụ quá hạn và thiếu chứng từ.', 'Thiếu chứng từ', 1, 1],
+      ['Còn 1 việc chờ, cần gửi chứng từ.', 'Gửi chứng từ', 1, 0],
+      ['Còn 1 việc chờ; cần đối chiếu công nợ.', 'Đối chiếu công nợ', 1, 0],
+      ['Có 1 nghĩa vụ chờ, đã gửi chứng từ.', 'Gửi chứng từ', 1, 0],
     ];
     for (const [text, task, pending, overdue] of rows) for (const form of both(text)) expect(paired(form, [OBLIGATION(pending, overdue, task)]), form).toBe(true);
   });
@@ -84,6 +87,16 @@ describe('"công nợ" and "chứng từ" in a following clause are no head noun
       ['Còn 1 quá hạn trong đó chứng từ đã gửi.', 'Chứng từ đã gửi'],
     ];
     for (const [text, task] of rows) for (const form of both(text)) expect(paired(form, [OBLIGATION(1, 1, task)]), form).toBe(true);
+  });
+});
+
+// (the strict design of #12022) A soft noun counts only after a figure written as a DIGIT: a count in words ("hai", "cả ba") before it is read as on dev, which reads it as the digit with the wording of its window.
+describe('"công nợ" and "chứng từ" after a count written in words are read as on dev', () => {
+  it('keeps the counts in words that the obligation or the receivable holds, as on dev', () => {
+    for (const noun of ['công nợ', 'chứng từ']) {
+      for (const opener of ['Còn', 'Có', 'Hiện còn', 'Chỉ còn']) for (const word of ['hai', 'cả hai']) for (const text of both(`${opener} ${word} ${noun} quá hạn.`)) expect(paired(text, [OBLIGATION(3, 2)]), text).toBe(true);
+      for (const text of both(`Còn ba ${noun} mở.`)) expect(paired(text, [RECEIVABLE(3, 1)]), text).toBe(true);
+    }
   });
 });
 

@@ -498,7 +498,7 @@ function plainNounWindow(tokens: readonly Token[], from: number, restEmpty: bool
   }
   return true;
 }
-function around(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false, restEmpty = false): Around {
+function around(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false, restEmpty = false, noSoft = false): Around {
   const found: Found[] = [];
   foundIn(tokens, afterFrom, afterFrom + (near ? AFTER_WORD : AFTER) - 1, i, found);
   let from = Math.max(0, i - (near ? BEFORE_WORD : BEFORE));
@@ -515,7 +515,7 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   for (let n = found.length - 1; n >= 0; n -= 1) if (found[n]!.soft === true && (found[n]!.before === true || found[n]!.distance !== 1)) found.splice(n, 1);
   // A soft head noun is read only in a window of qualifiers of its own kind ("quá hạn", "mở"): next to another head noun ("nghĩa vụ gửi chứng từ"), next to a wording that is of the other kind ("việc chờ gửi chứng từ": the pending tasks of an obligation) or where a digit
   // word is only being read as a count (`near`: "chứng từ sau buổi họp" is no "chứng từ 6"), it is no head noun and the window is read as on dev.
-  if (near || found.some((hit) => hit.soft !== true && (hit.noun || (hit.cls !== 'overdue' && hit.cls !== 'open_docs')))) for (let n = found.length - 1; n >= 0; n -= 1) if (found[n]!.soft === true) found.splice(n, 1);
+  if (near || noSoft || found.some((hit) => hit.soft !== true && (hit.noun || (hit.cls !== 'overdue' && hit.cls !== 'open_docs')))) for (let n = found.length - 1; n >= 0; n -= 1) if (found[n]!.soft === true) found.splice(n, 1);
   // The wordings of the window itself: "tổng" alone is no word of signing unless a signing wording stands beside it, and an orphan stretch counts only where it is about what the window is about.
   const own = found.filter((hit) => hit.orphan !== true);
   const signingFamily = (cls: SentenceClass): boolean => domainOf(cls) === 'signing';
@@ -656,7 +656,7 @@ function quotesTitle(clauseText: string, quotes: readonly string[]): boolean {
 }
 
 /** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. `clauseWithDays`: the same clause with its dates in place, the only text a title quote is compared with (the title as typed keeps its dates, so a date is never taken out of one side only). `restEmpty`: no other clause follows it in the sentence (see `plainNounWindow`). Linear in the clause. */
-export function sentenceCountsOf(clause: string, restEmpty = false, quotes: readonly string[] = [], clauseWithDays: string = clause): SentenceCount[] {
+export function sentenceCountsOf(clause: string, restEmpty = false, quotes: readonly string[] = [], clauseWithDays: string = clause, noSoft = false): SentenceCount[] {
   const text = safeNormalize(clause, 'NFKC');
   const tokens = tokensOf(clause);
   const out: SentenceCount[] = [];
@@ -667,7 +667,7 @@ export function sentenceCountsOf(clause: string, restEmpty = false, quotes: read
     for (const connector of FRACTION_CONNECTORS) {
       const next = i + 1 + connector.length;
       if (connector.every((word, k) => tokens[i + 1 + k] !== undefined && !tokens[i + 1 + k]!.figure && !tokens[i + 1 + k]!.barrier && tokens[i + 1 + k]!.text === word) && tokens[next]?.count === true) {
-        const found = around(tokens, i, next + 1, false);
+        const found = around(tokens, i, next + 1, false, false, false, noSoft);
         const classes = found.classes;
         const family = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'all_signed' || cls === 'signers' || cls === 'signing';
         const pair = classes.some(family);
@@ -683,7 +683,7 @@ export function sentenceCountsOf(clause: string, restEmpty = false, quotes: read
     }
     // The raw text from the end of the figure to the end of the clause holds only letters, blanks and one trailing "." or "!" (a symbol makes no token: "quá hạn ✗" is no plain window; a question is no claim).
     const plainText = restEmpty && /^[\p{L}\p{M}\s]*[.!]?\s*$/u.test(text.slice(tokens[i]!.end));
-    const found = around(tokens, i, i + 1, true, false, plainText);
+    const found = around(tokens, i, i + 1, true, false, plainText, noSoft);
     const unlisted = found.classes.length === 0;
     out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !(afterTitleHead(tokens, i) && quotesTitle(clauseWithDays, quotes)) ? { people: true as const } : {}) });
   });
@@ -750,6 +750,23 @@ export function spokenCountsAsDigits(text: string): string {
   }
   pieces.push(read.slice(at));
   return pieces.join('');
+}
+
+/**
+ * Whether a clause writes a count in WORDS right before "công nợ" or "chứng từ" ("hai công nợ quá hạn", "cả ba chứng từ mở"). Those two nouns are read as head nouns only after a count written as a digit (see `SOFT_NOUNS`), so the clause
+ * is read as on dev: `noSoft` of `sentenceCountsOf`. Linear.
+ */
+export function spokenBeforeSoftNoun(clause: string): boolean {
+  const tokens = tokensOf(clause);
+  for (let k = 0; k + 2 < tokens.length; k += 1) {
+    const word = tokens[k]!;
+    if (word.figure || word.barrier || DIGIT_WORDS[word.text] === undefined) continue;
+    const first = tokens[k + 1]!;
+    const second = tokens[k + 2]!;
+    if (first.figure || first.barrier || second.figure || second.barrier) continue;
+    if (SOFT_NOUNS.has(`${first.text} ${second.text}`)) return true;
+  }
+  return false;
 }
 
 const COMPATIBLE: Readonly<Record<SentenceClass, readonly FactClass[]>> = {
