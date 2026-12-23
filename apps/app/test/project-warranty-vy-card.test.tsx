@@ -76,7 +76,7 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'queryOptions') {
           return (opts: Record<string, unknown> = {}) => ({
             ...opts,
-            queryKey: path,
+            queryKey: [path],
             queryFn: () => Promise.resolve({}),
           });
         }
@@ -86,7 +86,7 @@ vi.mock('../src/lib/api.ts', async () => {
             mutationFn: (vars: unknown) => invoke(path.join('.'), vars),
           });
         }
-        if (prop === 'key') return () => path;
+        if (prop === 'key') return () => [path];
         return node([...path, prop]);
       },
     });
@@ -500,7 +500,12 @@ describe('ProjectWarrantyVyCard (#11969, Wave 37C Slice 3)', () => {
     expect(disabledApplyBtn?.disabled).toBe(true);
     expect(findByTestId(container, 'warranty-vy-needs-inspection-note')).not.toBeNull();
 
-    // 2. Standalone Apply verdict omits warrantyId by default and hides relink checkbox on expired/voided warranties
+    // 2. Standalone Apply verdict omits warrantyId by default, hides relink checkbox on expired/voided warranties,
+    // and invalidates real oRPC-shaped [['projects', ...], { input }] cache entries via orpc.projects.key()
+    const seededOrpcKey = [['projects', 'snags', 'list'], { input: { projectId: PROJECT_A } }] as const;
+    state.client.setQueryData(seededOrpcKey, { items: [] });
+    expect(state.client.getQueryState(seededOrpcKey)?.isInvalidated).toBe(false);
+
     await renderStandalone(makeOutOfWarrantyResult());
     const applyBtn = findByTestId(container, 'warranty-vy-apply-verdict-btn');
     expect(applyBtn?.disabled).toBe(false);
@@ -514,6 +519,7 @@ describe('ProjectWarrantyVyCard (#11969, Wave 37C Slice 3)', () => {
       clickNode(confirmVerdictBtn!);
       await Promise.resolve();
     });
+    expect(state.client.getQueryState(seededOrpcKey)?.isInvalidated).toBe(true);
     const firstUpdateCall = state.mutationCalls.find((c) => c.route === 'projects.snags.update');
     expect(firstUpdateCall).toBeDefined();
     expect(firstUpdateCall?.input).toMatchObject({

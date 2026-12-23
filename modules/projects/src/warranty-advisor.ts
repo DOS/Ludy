@@ -55,7 +55,7 @@ const INTL_PHONE_RE =
   /(?<![\p{L}\p{N}])(?:\+\d{1,3}[\s.-]?(?:\(\d{1,4}\)[\s.-]?)?\d(?:[\s.-]?\d){6,13}|\(\d{2,4}\)[\s.-]?\d{3,4}[\s.-]?\d{3,4}|\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b)(?![\p{L}\p{N}])/gu;
 const STANDALONE_LEADING_ZERO_TAX_RE = /(?<![\p{L}\p{N}.-])0\d{9}(?![\p{L}\p{N}-]|\.\d)/gu;
 const PERSON_LABEL_RE =
-  /(?<![\p{L}\p{N}])(?:người\s+nhận|nguoi\s+nhan|người\s+liên\s+hệ|nguoi\s+lien\s+he|liên\s+hệ|lien\s+he|người\s+báo|nguoi\s+bao|khách\s+hàng|khach\s+hang|contact|reporter|recipient|assignee)\s*[:-]\s*[\p{Lu}][\p{L}]+(?:\s+[\p{Lu}][\p{L}]+){1,3}/giu;
+  /(?<![\p{L}\p{N}])(?:[Nn]gười\s+[Nn]hận|[Nn]guoi\s+[Nn]han|[Nn]gười\s+[Ll]iên\s+[Hh]ệ|[Nn]guoi\s+[Ll]ien\s+[Hh]e|[Ll]iên\s+[Hh]ệ|[Ll]ien\s+[Hh]e|[Nn]gười\s+[Bb]áo|[Nn]guoi\s+[Bb]ao|[Kk]hách\s+[Hh]àng|[Kk]hach\s+[Hh]ang|[Cc]ontact|[Rr]eporter|[Rr]ecipient|[Aa]ssignee)\s*[:-]\s*[\p{Lu}][\p{L}]+(?:\s+[\p{Lu}][\p{L}]+){1,3}/gu;
 const HONORIFIC_PERSON_RE =
   /(?<![\p{L}\p{N}])(?:Mr\.?|Mrs\.?|Ms\.?|Dr\.?|Anh|Chị|Chi(?!\s+Ph[íi](?![\p{L}]))|Ông|Ong|Bà|Ba|anh|chị|chi(?!\s+ph[íi](?![\p{L}]))|ông|ong|bà|ba)\s+[\p{Lu}][\p{L}]+(?:\s+[\p{Lu}][\p{L}]+){1,3}/gu;
 const VN_FULL_NAME_RE =
@@ -140,11 +140,23 @@ const WARRANTY_EXCLUSION_BLOCK_RE =
 const WARRANTY_EXCLUSION_CLAUSE_RE =
   /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?:exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))[^.;!\r\n]*/giu;
 
-function stripWarrantyExclusionClauses(rawScope: string): string {
-  return rawScope
-    .normalize('NFC')
-    .replace(WARRANTY_EXCLUSION_BLOCK_RE, '\n')
-    .replace(WARRANTY_EXCLUSION_CLAUSE_RE, ' ');
+function splitWarrantyScopeClauses(rawScope: string): {
+  positiveScope: string;
+  excludedScope: string;
+} {
+  const excludedParts: string[] = [];
+  const afterBlocks = rawScope.normalize('NFC').replace(WARRANTY_EXCLUSION_BLOCK_RE, (match) => {
+    excludedParts.push(match);
+    return '\n';
+  });
+  const positiveScope = afterBlocks.replace(WARRANTY_EXCLUSION_CLAUSE_RE, (match) => {
+    excludedParts.push(match);
+    return ' ';
+  });
+  return {
+    positiveScope,
+    excludedScope: excludedParts.join(' '),
+  };
 }
 
 function escapeRegExp(literal: string): string {
@@ -756,6 +768,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
     };
 
     const warrantyFullTokensById = new Map<string, Set<string>>();
+    const warrantyExcludedTokensById = new Map<string, Set<string>>();
     const warranties: ProjectWarrantyAdvisorWarrantySnapshot[] = warrantiesResult.rows.map((row) => {
       const startOn = toDateString(row.warranty_start_on);
       const endOn = toDateString(row.warranty_end_on);
@@ -766,16 +779,31 @@ export const projectWarrantyAdvisorSource = defineQuery({
         !isClosedOrVoided && reportedOn >= startOn && reportedOn <= endOn;
       const expiredAsOfToday = !isClosedOrVoided && reportedOn > endOn;
       const cleanTitle = stripWarrantyAdvisorPii(row.title, 160, dynamicRedactTokens) || row.code;
-      // Strip exclusion blocks/clauses from raw scope_md BEFORE stripWarrantyAdvisorPii flattens
-      // newlines so multi-line exclusion headings + bullets are dropped cleanly without eating
-      // covered lines that follow, while exposing a bounded 400-char summary to the LLM.
+      // Split exclusion blocks/clauses from raw scope_md BEFORE stripWarrantyAdvisorPii flattens
+      // newlines so multi-line exclusion headings + bullets are separated cleanly:
+      // positive tokens drive scope matching, and exclusion-specific tokens force needs_inspection
+      // if matched by a defect (even when linked or sharing a generic trade word like "điện").
       const fullStrippedScope = stripWarrantyAdvisorPii(row.scope_md, 8000, dynamicRedactTokens);
+      const { positiveScope, excludedScope } = splitWarrantyScopeClauses(row.scope_md ?? '');
       const positiveScopeForTokens = stripWarrantyAdvisorPii(
-        stripWarrantyExclusionClauses(row.scope_md ?? ''),
+        positiveScope,
         8000,
         dynamicRedactTokens,
       );
-      warrantyFullTokensById.set(row.id, tokenizeKeywords(`${cleanTitle} ${positiveScopeForTokens}`));
+      const excludedScopeForTokens = stripWarrantyAdvisorPii(
+        excludedScope,
+        8000,
+        dynamicRedactTokens,
+      );
+      const positiveTokens = tokenizeKeywords(`${cleanTitle} ${positiveScopeForTokens}`);
+      const excludedTokens = new Set<string>();
+      for (const tok of tokenizeKeywords(excludedScopeForTokens)) {
+        if (!positiveTokens.has(tok)) {
+          excludedTokens.add(tok);
+        }
+      }
+      warrantyFullTokensById.set(row.id, positiveTokens);
+      warrantyExcludedTokensById.set(row.id, excludedTokens);
       return {
         id: row.id,
         code: row.code,
@@ -915,7 +943,14 @@ export const projectWarrantyAdvisorSource = defineQuery({
     if (!anyActiveInWindow) {
       flags.push('NO_ACTIVE_WARRANTY');
     }
-    if (hasOutOfScopeSignal(rawSnagFieldsForScopeCheck)) {
+    const matchedWarrantyExclusionOverlap = Boolean(
+      matchedWarranty?.inDateWindow &&
+        tokenOverlapScore(
+          snagTokens,
+          warrantyExcludedTokensById.get(matchedWarranty.id) ?? new Set<string>(),
+        ) > 0,
+    );
+    if (hasOutOfScopeSignal(rawSnagFieldsForScopeCheck) || matchedWarrantyExclusionOverlap) {
       flags.push('OUT_OF_SCOPE_SIGNAL');
     }
     if (snag.slaBreached) {

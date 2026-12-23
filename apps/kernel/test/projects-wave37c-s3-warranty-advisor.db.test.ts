@@ -182,6 +182,19 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     expect(boundaryRedacted).not.toContain('Sơn');
     expect(boundaryRedacted).not.toContain('Lan');
 
+    // PERSON_LABEL_RE must strip capitalized names after "Khách hàng:" while keeping lowercase defect prose
+    const personLabelKept = stripWarrantyAdvisorPii(
+      'Khách hàng: tường phòng khách bị nứt sau bàn giao',
+      200,
+    );
+    expect(personLabelKept).toContain('tường phòng khách bị nứt');
+    const personLabelStripped = stripWarrantyAdvisorPii(
+      'Khách hàng: Nguyễn Văn An phản ánh tường bị nứt',
+      200,
+    );
+    expect(personLabelStripped).not.toContain('Nguyễn Văn An');
+    expect(personLabelStripped).toContain('tường bị nứt');
+
     const owner = await person('owner');
     const admin = await person('admin');
     const member = await person('member');
@@ -671,17 +684,22 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
         budgetCurrency: 'VND',
       },
     );
-    await exec<ProjectWarrantyMutateResult>(orgId, owner.userId, 'projects.warranty.create', {
-      projectId: exclusionProj.projectId,
-      title: 'Bảo hành hệ thống điện',
-      scopeMd: 'Hệ thống dây dẫn điện âm tường, không bao gồm bóng đèn và hao mòn tự nhiên.',
-      warrantyStartOn: shiftVnDate(-30),
-      warrantyEndOn: shiftVnDate(180),
-      slaResponseHours: 24,
-      slaResolutionHours: 72,
-      retentionAmount: '0.0000',
-      retentionCurrency: 'VND',
-    });
+    const exclusionWarranty = await exec<ProjectWarrantyMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.warranty.create',
+      {
+        projectId: exclusionProj.projectId,
+        title: 'Bảo hành hệ thống điện',
+        scopeMd: 'Hệ thống dây dẫn điện âm tường, không bao gồm bóng đèn và hao mòn tự nhiên.',
+        warrantyStartOn: shiftVnDate(-30),
+        warrantyEndOn: shiftVnDate(180),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '0.0000',
+        retentionCurrency: 'VND',
+      },
+    );
     const snagNegationOnly = await exec<ProjectSnagMutateResult>(
       orgId,
       owner.userId,
@@ -717,6 +735,56 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       { projectId: exclusionProj.projectId, snagId: snagExcludedItem.snag.id, locale: 'vi' },
     );
     expect(excludedItemSource.deterministicCoverageVerdict).toBe('needs_inspection');
+    expect(excludedItemSource.verifiedFlagCodes).toContain('OUT_OF_SCOPE_SIGNAL');
+
+    // Excluded item sharing a generic positive trade word ("điện") MUST still force needs_inspection
+    // for BOTH unlinked and explicitly linked defects
+    const snagExcludedSharedTradeUnlinked = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: exclusionProj.projectId,
+        title: 'Bóng đèn điện hỏng tại hành lang tầng 2',
+        severity: 'minor',
+      },
+    );
+    const excludedSharedUnlinkedSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      {
+        projectId: exclusionProj.projectId,
+        snagId: snagExcludedSharedTradeUnlinked.snag.id,
+        locale: 'vi',
+      },
+    );
+    expect(excludedSharedUnlinkedSource.deterministicCoverageVerdict).toBe('needs_inspection');
+    expect(excludedSharedUnlinkedSource.verifiedFlagCodes).toContain('OUT_OF_SCOPE_SIGNAL');
+
+    const snagExcludedSharedTradeLinked = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: exclusionProj.projectId,
+        title: 'Bóng đèn điện hỏng tại phòng họp',
+        severity: 'minor',
+        warrantyId: exclusionWarranty.warranty.id,
+      },
+    );
+    const excludedSharedLinkedSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      {
+        projectId: exclusionProj.projectId,
+        snagId: snagExcludedSharedTradeLinked.snag.id,
+        locale: 'vi',
+      },
+    );
+    expect(excludedSharedLinkedSource.deterministicCoverageVerdict).toBe('needs_inspection');
+    expect(excludedSharedLinkedSource.verifiedFlagCodes).toContain('OUT_OF_SCOPE_SIGNAL');
 
     // 4l. Multi-line scope_md exclusion heading + bullets drops excluded bullets while keeping
     // covered items on subsequent lines intact

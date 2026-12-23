@@ -282,7 +282,7 @@ export function ProjectWarrantyVyCard({
       setAlsoLinkWarranty(false);
       setActionError(null);
       setActionNotice(t('appliedVerdictToast'));
-      await queryClient.invalidateQueries({ queryKey: ['projects'] });
+      await queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
       onApplied?.();
     },
     onError: (err, _vars, ctx) => {
@@ -306,7 +306,7 @@ export function ProjectWarrantyVyCard({
       setConfirmAssignMember(null);
       setActionError(null);
       setActionNotice(t('assignedMemberToast'));
-      await queryClient.invalidateQueries({ queryKey: ['projects'] });
+      await queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
       onApplied?.();
     },
     onError: (err, _vars, ctx) => {
@@ -339,7 +339,7 @@ export function ProjectWarrantyVyCard({
       setChangeOrderIdemKey(null);
       setActionError(null);
       setActionNotice(t('changeOrderDraftCreatedToast'));
-      await queryClient.invalidateQueries({ queryKey: ['projects'] });
+      await queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
       onApplied?.();
     },
     onError: (err, _vars, ctx) => {
