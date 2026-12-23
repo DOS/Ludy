@@ -390,49 +390,48 @@ function estimatePdfPageCount(bytes: Uint8Array): number {
   const latin1 = buf.toString('latin1');
   let best = scanPdfPageCountInText(latin1);
 
-  // Also inspect bounded FlateDecode /Type /ObjStm streams for PDF 1.5+ compressed page trees.
-  if (best <= 1) {
-    let pos = 0;
-    let hits = 0;
-    let scanned = 0;
-    while (pos < latin1.length && hits < PDF_MAX_TYPE_HITS && scanned < PDF_MAX_OBJ_STREAMS) {
-      const idx = latin1.indexOf('/Type', pos);
-      if (idx === -1) break;
-      pos = idx + 5;
-      hits += 1;
+  // Also inspect bounded FlateDecode /Type /ObjStm streams for PDF 1.5+ compressed page trees
+  // (including hybrid PDFs that mix uncompressed /Page objects with a compressed /Pages tree).
+  let pos = 0;
+  let hits = 0;
+  let scanned = 0;
+  while (pos < latin1.length && hits < PDF_MAX_TYPE_HITS && scanned < PDF_MAX_OBJ_STREAMS) {
+    const idx = latin1.indexOf('/Type', pos);
+    if (idx === -1) break;
+    pos = idx + 5;
+    hits += 1;
 
-      if (pos < latin1.length && isPdfIdentChar(latin1.charCodeAt(pos))) continue;
-      const next = skipPdfWhitespace(latin1, pos, Math.min(latin1.length, pos + 64));
-      if (!latin1.startsWith('/ObjStm', next)) continue;
-      const after = next + 7;
-      if (after < latin1.length && isPdfIdentChar(latin1.charCodeAt(after))) continue;
+    if (pos < latin1.length && isPdfIdentChar(latin1.charCodeAt(pos))) continue;
+    const next = skipPdfWhitespace(latin1, pos, Math.min(latin1.length, pos + 64));
+    if (!latin1.startsWith('/ObjStm', next)) continue;
+    const after = next + 7;
+    if (after < latin1.length && isPdfIdentChar(latin1.charCodeAt(after))) continue;
 
-      const bounds = findEnclosingDictBounds(latin1, idx);
-      if (!bounds) continue;
+    const bounds = findEnclosingDictBounds(latin1, idx);
+    if (!bounds) continue;
 
-      const streamKeywordPos = skipPdfWhitespace(latin1, bounds.end, Math.min(latin1.length, bounds.end + 64));
-      if (!latin1.startsWith('stream', streamKeywordPos)) continue;
-      let streamStart = streamKeywordPos + 6;
-      if (latin1.charCodeAt(streamStart) === 0x0d && latin1.charCodeAt(streamStart + 1) === 0x0a) {
-        streamStart += 2;
-      } else if (latin1.charCodeAt(streamStart) === 0x0a) {
-        streamStart += 1;
-      } else {
-        continue;
-      }
+    const streamKeywordPos = skipPdfWhitespace(latin1, bounds.end, Math.min(latin1.length, bounds.end + 64));
+    if (!latin1.startsWith('stream', streamKeywordPos)) continue;
+    let streamStart = streamKeywordPos + 6;
+    if (latin1.charCodeAt(streamStart) === 0x0d && latin1.charCodeAt(streamStart + 1) === 0x0a) {
+      streamStart += 2;
+    } else if (latin1.charCodeAt(streamStart) === 0x0a) {
+      streamStart += 1;
+    } else {
+      continue;
+    }
 
-      scanned += 1;
-      const streamEnd = latin1.indexOf('endstream', streamStart);
-      if (streamEnd <= streamStart) continue;
-      pos = streamEnd + 9;
-      const slice = buf.subarray(streamStart, streamEnd);
-      try {
-        const inflated = inflateSync(slice, { maxOutputLength: PDF_MAX_INFLATE_BYTES }).toString('latin1');
-        const found = scanPdfPageCountInText(inflated);
-        if (found > best) best = found;
-      } catch {
-        // Ignore non-deflate or malformed compressed object streams.
-      }
+    scanned += 1;
+    const streamEnd = latin1.indexOf('endstream', streamStart);
+    if (streamEnd <= streamStart) continue;
+    pos = streamEnd + 9;
+    const slice = buf.subarray(streamStart, streamEnd);
+    try {
+      const inflated = inflateSync(slice, { maxOutputLength: PDF_MAX_INFLATE_BYTES }).toString('latin1');
+      const found = scanPdfPageCountInText(inflated);
+      if (found > best) best = found;
+    } catch {
+      // Ignore non-deflate or malformed compressed object streams.
     }
   }
 

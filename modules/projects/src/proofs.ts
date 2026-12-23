@@ -246,7 +246,7 @@ function sliceUtf16Safe(value: string, maxLen: number): string {
 }
 
 function normalizePercentCoord(raw: string): string {
-  let dec: Decimal;
+  let dec: InstanceType<typeof Decimal>;
   try {
     dec = new Decimal(raw.trim());
   } catch {
@@ -775,6 +775,7 @@ export const projectProofUpdate = defineCommand({
       'decided_by_name',
       'decided_by_email_hash',
       'decided_at',
+      'tainted',
       'updated_at',
     ]),
   ],
@@ -811,16 +812,17 @@ export const projectProofUpdate = defineCommand({
         'Cần tải lên ít nhất một phiên bản tệp trước khi chia sẻ hoặc chuyển sang chờ duyệt',
       );
     }
-    if (input.status === 'draft' && input.portalVisible === true) {
+    const finalStatus = input.status ?? existing.status;
+    if (finalStatus === 'draft' && input.portalVisible === true) {
       throw new DomainError(
         'VALIDATION',
         422,
-        'Không thể bật hiển thị cổng khách hàng khi đưa bản duyệt về trạng thái nháp',
+        'Không thể bật hiển thị cổng khách hàng khi bản duyệt ở trạng thái nháp',
       );
     }
 
     const nextPortalVisible =
-      input.status === 'draft' ? false : input.portalVisible !== undefined ? input.portalVisible : undefined;
+      finalStatus === 'draft' ? false : input.portalVisible !== undefined ? input.portalVisible : undefined;
 
     const clearingChangesDecision =
       input.status !== undefined &&
@@ -847,6 +849,7 @@ export const projectProofUpdate = defineCommand({
               decided_by_name: null,
               decided_by_email_hash: null,
               decided_at: null,
+              tainted: false,
             }
           : {}),
         updated_at: ctx.now,
@@ -941,6 +944,7 @@ export const projectProofRevisionAdd = defineCommand({
       'decided_by_name',
       'decided_by_email_hash',
       'decided_at',
+      'tainted',
       'updated_at',
     ]),
   ],
@@ -1028,6 +1032,7 @@ export const projectProofRevisionAdd = defineCommand({
         decided_by_name: null,
         decided_by_email_hash: null,
         decided_at: null,
+        tainted: false,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1423,7 +1428,7 @@ export const projectProofPinLinkTask = defineCommand({
       }
     }
 
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, createdTaintedTask ? true : 'share');
     assertNotArchived(project);
     if (createdTaintedTask) {
       const columns = await loadProjectColumns(ctx.trx, ctx.orgId, project.id, false);
@@ -1443,6 +1448,11 @@ export const projectProofPinLinkTask = defineCommand({
           created_at: ctx.now,
         })
         .execute();
+      await ctx.emit('projects.task.created', {
+        projectId: project.id,
+        taskId: resolvedTaskId,
+        via: 'projects.proof_pin',
+      });
     }
     const proof = (await ctx.trx
       .selectFrom('ludy_projects.project_deliverable_proof')
@@ -1534,6 +1544,7 @@ export const projectProofDecide = defineCommand({
       'decided_by_name',
       'decided_by_email_hash',
       'decided_at',
+      'tainted',
       'updated_at',
     ]),
   ],
@@ -1594,6 +1605,7 @@ export const projectProofDecide = defineCommand({
         decided_by_name: decidedByName,
         decided_by_email_hash: null,
         decided_at: ctx.now,
+        tainted: false,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)

@@ -503,6 +503,42 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
     const elapsedMs = Date.now() - t0;
     expect(advUpload.status).toBe(201);
     expect(elapsedMs).toBeLessThan(1500);
+
+    // Hybrid PDF (2 uncompressed /Page objects + compressed /ObjStm /Count 3) returns 3 pages
+    const hybridCompressedBody = deflateSync(Buffer.from('10 0\n<< /Type /Pages /Count 3 >>', 'latin1'));
+    const hybridPdf = Buffer.concat([
+      Buffer.from(
+        `%PDF-1.5\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Type /Page >> endobj\n3 0 obj << /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode /Length ${hybridCompressedBody.length} >>\nstream\n`,
+        'latin1',
+      ),
+      hybridCompressedBody,
+      Buffer.from('\nendstream\nendobj\n%%EOF', 'latin1'),
+    ]);
+    const hybridUpload = await uploadRevision(
+      owner,
+      projectId,
+      advProof.proof.id,
+      hybridPdf,
+      'hybrid.pdf',
+      'application/pdf',
+    );
+    expect(hybridUpload.status).toBe(201);
+    expect(zProjectProofRevisionUploadResult.parse(hybridUpload.body).revision.pageCount).toBe(3);
+
+    // Turning proof back to draft clears portalVisible; omitting status on an existing draft still blocks portalVisible: true
+    await exec(owner, 'projects.proof.update', {
+      projectId,
+      proofId: advProof.proof.id,
+      status: 'draft',
+    });
+    await expectErrorCode(
+      exec(owner, 'projects.proof.update', {
+        projectId,
+        proofId: advProof.proof.id,
+        portalVisible: true,
+      }),
+      'VALIDATION',
+    );
     await exec(owner, 'projects.proof.archive', { projectId, proofId: advProof.proof.id });
 
     // Invalid pin pageNo (> pageCount) rejected
@@ -849,6 +885,28 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
     expect(approved.proof.status).toBe('approved');
     expect(approved.proof.decisionRevisionId).toBe(rev3.id);
 
+    // Portal pin & decisions write system audit_event and outbox_event rows
+    const portalAuditAndOutbox = await admin(async (c) => {
+      const audits = await c.query<{ command: string }>(
+        `SELECT command FROM ludy_kernel.audit_event
+          WHERE org_id = $1 AND command IN ('projects.proof.portal_pin_create', 'projects.proof.portal_decide')`,
+        [orgId],
+      );
+      const outbox = await c.query<{ type: string }>(
+        `SELECT type FROM ludy_kernel.outbox_event
+          WHERE org_id = $1 AND type IN ('projects.proof.pin_created', 'projects.proof.decided')`,
+        [orgId],
+      );
+      return {
+        auditCommands: audits.rows.map((r) => r.command),
+        outboxTypes: outbox.rows.map((r) => r.type),
+      };
+    });
+    expect(portalAuditAndOutbox.auditCommands).toContain('projects.proof.portal_pin_create');
+    expect(portalAuditAndOutbox.auditCommands).toContain('projects.proof.portal_decide');
+    expect(portalAuditAndOutbox.outboxTypes).toContain('projects.proof.pin_created');
+    expect(portalAuditAndOutbox.outboxTypes).toContain('projects.proof.decided');
+
     // Verify internal decisionNote is masked (null) in portalView, while portal decisionNote remains visible
     const internalNoteProof = zProjectProofMutateResult.parse(
       await exec<ProjectProofMutateResult>(owner, 'projects.proof.create', {
@@ -987,7 +1045,7 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
           projectId,
           pdplProof.id,
           PNG_BYTES,
-          `${pdplEmail}-v1.png`,
+          `brief ${pdplEmail} v1.png`,
           'image/png',
           `Ghi chu ${pdplEmail}`,
         )

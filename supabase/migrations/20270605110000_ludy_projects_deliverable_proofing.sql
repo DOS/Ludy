@@ -672,6 +672,8 @@ DECLARE
   v_x_pct numeric(7, 4);
   v_y_pct numeric(7, 4);
   v_inserted ludy_projects.project_deliverable_proof_pin;
+  v_input_sha256 text;
+  v_event_id uuid;
   v_now timestamptz := pg_catalog.now();
 BEGIN
   IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$'
@@ -934,6 +936,70 @@ BEGIN
   )
   RETURNING * INTO v_inserted;
 
+  v_input_sha256 := pg_catalog.encode(
+    pg_catalog.sha256(
+      pg_catalog.convert_to(
+        v_proof.id::text || ':' || v_rev.id::text || ':' || v_inserted.id::text || ':' || v_inserted.pin_no::text,
+        'UTF8'
+      )
+    ),
+    'hex'
+  );
+
+  INSERT INTO ludy_kernel.audit_event (
+    org_id,
+    actor_type,
+    actor_id,
+    command,
+    command_id,
+    outcome,
+    target_type,
+    target_id,
+    input_sha256,
+    detail
+  ) VALUES (
+    v_link.org_id,
+    'system',
+    NULL,
+    'projects.proof.portal_pin_create',
+    ludy_kernel.uuid_v7(),
+    'ok',
+    'projects.project',
+    v_link.project_id,
+    v_input_sha256,
+    pg_catalog.jsonb_build_object(
+      'actor', 'projects.portal_link',
+      'portalLinkId', v_link.id,
+      'projectId', v_link.project_id,
+      'proofId', v_proof.id,
+      'revisionId', v_rev.id,
+      'pinId', v_inserted.id,
+      'pinNo', v_inserted.pin_no,
+      'pageNo', v_inserted.page_no,
+      'tainted', true
+    )
+  );
+
+  INSERT INTO ludy_kernel.outbox_event (org_id, type, payload, actor_type)
+  VALUES (
+    v_link.org_id,
+    'projects.proof.pin_created',
+    pg_catalog.jsonb_build_object(
+      'projectId', v_link.project_id,
+      'proofId', v_proof.id,
+      'revisionId', v_rev.id,
+      'pinId', v_inserted.id,
+      'tainted', true
+    ),
+    'system'
+  )
+  RETURNING id INTO v_event_id;
+
+  INSERT INTO ludy_kernel.outbox_pending (org_id, event_id)
+  VALUES (v_link.org_id, v_event_id);
+
+  PERFORM pg_catalog.pg_notify('ludy_outbox', '');
+
   RETURN pg_catalog.jsonb_build_object(
     'orgId', v_link.org_id,
     'status', 'ok',
@@ -1005,6 +1071,8 @@ DECLARE
   v_updated ludy_projects.project_deliverable_proof;
   v_name text;
   v_note text;
+  v_input_sha256 text;
+  v_event_id uuid;
   v_now timestamptz := pg_catalog.now();
 BEGIN
   IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$'
@@ -1196,6 +1264,75 @@ BEGIN
    WHERE pf.org_id = v_proof.org_id
      AND pf.id = v_proof.id
   RETURNING pf.* INTO v_updated;
+
+  v_input_sha256 := pg_catalog.encode(
+    pg_catalog.sha256(
+      pg_catalog.convert_to(
+        v_updated.id::text || ':' || v_rev.id::text || ':' || p_decision || ':' || pg_catalog.extract(epoch FROM v_now)::text,
+        'UTF8'
+      )
+    ),
+    'hex'
+  );
+
+  INSERT INTO ludy_kernel.audit_event (
+    org_id,
+    actor_type,
+    actor_id,
+    command,
+    command_id,
+    outcome,
+    target_type,
+    target_id,
+    input_sha256,
+    detail
+  ) VALUES (
+    v_link.org_id,
+    'system',
+    NULL,
+    'projects.proof.portal_decide',
+    ludy_kernel.uuid_v7(),
+    'ok',
+    'projects.project',
+    v_link.project_id,
+    v_input_sha256,
+    pg_catalog.jsonb_build_object(
+      'actor', 'projects.portal_link',
+      'portalLinkId', v_link.id,
+      'projectId', v_link.project_id,
+      'proofId', v_updated.id,
+      'code', v_updated.code,
+      'revisionId', v_rev.id,
+      'decision', p_decision,
+      'decidedVia', 'portal',
+      'previousDecision', v_proof.decision,
+      'previousDecisionRevisionId', v_proof.decision_revision_id,
+      'previousDecidedVia', v_proof.decided_via,
+      'tainted', true
+    )
+  );
+
+  INSERT INTO ludy_kernel.outbox_event (org_id, type, payload, actor_type)
+  VALUES (
+    v_link.org_id,
+    'projects.proof.decided',
+    pg_catalog.jsonb_build_object(
+      'projectId', v_link.project_id,
+      'proofId', v_updated.id,
+      'code', v_updated.code,
+      'revisionId', v_rev.id,
+      'decision', p_decision,
+      'decidedVia', 'portal',
+      'tainted', true
+    ),
+    'system'
+  )
+  RETURNING id INTO v_event_id;
+
+  INSERT INTO ludy_kernel.outbox_pending (org_id, event_id)
+  VALUES (v_link.org_id, v_event_id);
+
+  PERFORM pg_catalog.pg_notify('ludy_outbox', '');
 
   RETURN pg_catalog.jsonb_build_object(
     'orgId', v_link.org_id,
