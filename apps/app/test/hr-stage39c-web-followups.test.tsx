@@ -607,11 +607,12 @@ describe('HR Stage 39C Web UI review follow-ups (#11102)', () => {
       />,
       'vi',
     );
-    // Ly brief button is disabled in all-months view
+    // Ly brief button is disabled in all-months view and shows month-required hint
     const briefBtnMatch = allMonthsHtml.match(
       /<button[^>]*data-testid="hr-commission-ly-brief-btn"[^>]*>/,
     );
-    expect(briefBtnMatch?.[0]).toContain('disabled');
+    expect(briefBtnMatch?.[0]).toMatch(/\sdisabled(?:=""|(?=\s|>))/);
+    expect(allMonthsHtml).toContain('data-testid="hr-commission-ly-brief-month-hint"');
     // lyBrief.periodMonth badge is rendered clearly
     expect(allMonthsHtml).toContain('data-testid="hr-commission-ly-brief-period-badge"');
     expect(allMonthsHtml).toContain('>2026-12<');
@@ -637,7 +638,8 @@ describe('HR Stage 39C Web UI review follow-ups (#11102)', () => {
     const singleBriefBtn = singleMonthHtml.match(
       /<button[^>]*data-testid="hr-commission-ly-brief-btn"[^>]*>/,
     );
-    expect(singleBriefBtn?.[0]).not.toContain('disabled');
+    expect(singleBriefBtn?.[0]).not.toMatch(/\sdisabled(?:=""|(?=\s|>))/);
+    expect(singleMonthHtml).not.toContain('data-testid="hr-commission-ly-brief-month-hint"');
     const marginBadgeSingleMonth = singleMonthHtml.match(
       /<span[^>]*data-testid="hr-commission-check-margin"[^>]*>/,
     );

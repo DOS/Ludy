@@ -746,6 +746,7 @@ export function HrSalesCommissionWorkbench({
   const prevDepartmentRef = useRef<string>(departmentFilter);
   const prevAttrScopeRef = useRef<string>(`${attrPlanId}|${attrBasisOverride}`);
   const scrolledOnReadyRef = useRef<boolean>(false);
+  const lastFocusedOriginKeyRef = useRef<string | null>(null);
 
   // Reset transient state cleanly when switching legal entity.
   useEffect(() => {
@@ -1574,7 +1575,14 @@ export function HrSalesCommissionWorkbench({
   };
 
   useEffect(() => {
-    if (!inspectedOriginTarget || inspectedOriginFromTable) return;
+    if (!inspectedOriginTarget) {
+      lastFocusedOriginKeyRef.current = null;
+      return;
+    }
+    const focusKey = `${inspectedOriginTarget.clawbackLineId}:${inspectedOriginTarget.originalLineId}`;
+    if (lastFocusedOriginKeyRef.current === focusKey) return;
+    lastFocusedOriginKeyRef.current = focusKey;
+    if (inspectedOriginFromTable) return;
     if (typeof document === 'undefined') return;
     const drawerEl = document.getElementById('hr-commission-origin-detail-drawer');
     if (!drawerEl) return;
@@ -1739,7 +1747,7 @@ export function HrSalesCommissionWorkbench({
               className={PHONE_TARGET}
               loading={lyBriefMut.isPending}
               disabled={!validMonth || lyBriefMut.isPending}
-              title={!validMonth ? t('lyBriefMonthRequiredHint') : undefined}
+              aria-describedby={!validMonth ? 'hr-commission-ly-brief-month-hint' : undefined}
               onClick={() => {
                 if (!validMonth) return;
                 lyBriefMut.mutate();
@@ -1751,6 +1759,16 @@ export function HrSalesCommissionWorkbench({
           )}
         </div>
       </div>
+
+      {isVndOrg && !validMonth && (
+        <p
+          id="hr-commission-ly-brief-month-hint"
+          className="text-xs text-muted-foreground"
+          data-testid="hr-commission-ly-brief-month-hint"
+        >
+          {t('lyBriefMonthRequiredHint')}
+        </p>
+      )}
 
       {!isVndOrg && (
         <div
