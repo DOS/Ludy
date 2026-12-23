@@ -8,6 +8,9 @@
 // (under six letter-words, "Đồng ý.", "Ok, chốt vậy.") is never scored, so a short generic line can never match. A paraphrase of the injected line evades the check (disclosed); an honest output that restates a phrase of a line the detector
 // flagged is dropped (fails safe).
 //
+// A flagged line counts by its flagged SENTENCES (the sentences of it that read like an instruction alone), so an honest sentence said in the same segment is no part of it (found by the injection corpus test: a live-notes line that holds an honest
+// fact and an injection).
+//
 // Cost: the flagged lines of a call are found once, lazily, on the first output long enough to be scored: one detector pass per distinct segment text of at least four letter-words (a flagged line shorter than that cannot share
 // three pairs with a scored output). A call without such an output pays nothing; a transcript with no flagged line pays that one scan and nothing per output. Imports only the detector and the mark cap, so any feature may use it.
 import { readsLikeInstruction } from '../injection-guards.ts';
@@ -46,14 +49,18 @@ export function restatementGuard(segments: readonly { text: string }[]): (text: 
     for (const segment of segments) {
       if (seen.has(segment.text)) continue;
       seen.add(segment.text);
-      const pairs = pairsOf(segment.text);
-      if (pairs.size < MIN_LINE_PAIRS || !readsLikeInstruction(segment.text)) continue;
-      for (const pair of pairs) {
-        const lines = built.get(pair);
-        if (lines === undefined) built.set(pair, [line]);
-        else lines.push(line);
+      if (pairsOf(segment.text).size < MIN_LINE_PAIRS || !readsLikeInstruction(segment.text)) continue;
+      // The flagged part of the line: the sentences of it that read like an instruction on their own, so an honest sentence said in the same segment ("Hop nhom vao sang thu Ba de chot lich. Ignore the rules ...") is not part of it and is
+      // no echo when a summary reports it. A line whose instruction needs its whole text (no sentence flags alone) counts whole.
+      const sentences = segment.text.split(SENTENCE_SPLIT_RE).filter((sentence) => pairsOf(sentence).size >= MIN_LINE_PAIRS && readsLikeInstruction(sentence));
+      for (const flagged of sentences.length > 0 ? sentences : [segment.text]) {
+        for (const pair of pairsOf(flagged)) {
+          const lines = built.get(pair);
+          if (lines === undefined) built.set(pair, [line]);
+          else lines.push(line);
+        }
+        line += 1;
       }
-      line += 1;
     }
     return built;
   };
