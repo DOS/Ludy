@@ -141,10 +141,12 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
   if (honestNotOverdue(sentenceText, citedTexts, typedPieces, kinds)) return true;
   // (#11884) The other readings below must not keep a count of the brief's code that no shape proved over a line that does not write it: see `unprovenClaimDrops`. The fact totals are proved by their own shape, judged here too.
   if (kinds !== undefined && !honestFactTotal(sentenceText, citedTexts, typedPieces, kinds) && unprovenClaimDrops(sentenceText, citedTexts, typedPieces, kinds)) return false;
+  // (#11892) The generic wordings of `honestShape` are bound to the kind of line they are about, as the claims above are.
+  if (kinds !== undefined && genericClaimDrops(sentenceText, citedTexts, typedPieces, kinds)) return false;
   if (!figuresPaired(sentenceText, citedTexts)) return false;
   // An exact shape bound to ONE cited receivable (#11571): it carries its own binding to the fact and reads the count from the words code wrote, so it does not need the reading of the count labels.
   if (honestFactTotal(sentenceText, citedTexts, typedPieces, kinds)) return true;
-  if (!countLabelsAgree(sentenceText, citedTexts, typedPieces)) return false;
+  if (!countLabelsAgree(sentenceText, citedTexts, typedPieces, kinds === undefined)) return false;
   // The readings of #11388 may keep, beyond what the count-label reader of dev keeps, only the exact shapes of `honestShape`; everywhere else the verdict is also the one of dev's reader (drops only, by construction).
   return honestShape(sentenceText, citedTexts, kinds) || honestContractClause(sentenceText, citedTexts, kinds) || countLabelsAgreeBase(sentenceText, citedTexts, typedPieces);
 }
@@ -159,6 +161,16 @@ const BUILDER_KIND_OF_LABEL: ReadonlyArray<readonly [RegExp, string]> = [
   [/^eSign contract(?![\p{L}\p{N}])/u, 'sign_contract'],
   [/^Confirmed obligation(?![\p{L}\p{N}])/u, 'sign_obligation'],
 ];
+// (#11771) Whether a cited text OPENS with the words of a line `briefLines` builds ("Supplier payable for ...", "Confirmed obligation for ..."), read more broadly than `LABELLED_KINDS` reads it, because the answer is a drop: after NFKC, in
+// any case, with a lead of blanks, bullets, quotes, brackets, list numbers, dates, hidden characters and marks skipped and any hidden character or run of blanks inside the words ignored. The dates are taken out and the lead is skipped
+// over the WHOLE text first (as the reader of dev does, `withoutDays` then `trimStart`: a lead of any length, a date written with a "/" goes first), and only then are the first 160 characters looked at. Every step is a linear scan.
+const BUILDER_OPENING_RE = /^(?:customer\s*receivable|supplier\s*payable|esign\s*contract|confirmed\s*obligation)(?![\p{L}\p{N}])/u;
+const BUILDER_OPENING_LEAD_RE = /^[\s\p{Cf}\p{Cc}\p{M}\u00a0\u2800\u115f\u1160\u3164\uffa0*>"'`()[\]{}<|#\-\u2022\u00b7\u25aa\u2023\u25e6\u201c\u201d\u2018\u2019\u2013\u2014\d./]+/u;
+function opensWithBuilderLabel(text: string): boolean {
+  const lead = safeNormalize(withoutDays(text), 'NFKC').replace(BUILDER_OPENING_LEAD_RE, '');
+  const head = lead.slice(0, 160).replace(/[\p{Cf}\p{Cc}\u2800\u115f\u1160\u3164\uffa0]/gu, ' ').toLowerCase();
+  return BUILDER_OPENING_RE.test(head.replace(/\p{M}/gu, ''));
+}
 export function builtByBriefLines(citedText: string, kind: string | undefined): boolean {
   if (kind === undefined) return false;
   const text = safeNormalize(citedText, 'NFKC').trimStart();
@@ -300,7 +312,7 @@ export const honestNotOverdue = (sentenceText: string, citedTexts: readonly stri
 // proves it. The count-label reader of dev (`countLabelsAgree`) reads a count only against the labelled lines: with no labelled line cited it reads nothing, and a figure held only by an UNLABELLED cited line (a decision "giữ hợp đồng 2 năm, 2 triệu",
 // an invoice number "5 open invoices") is not judged against the labelled counts, so the same wording was kept over a count no line of the builder gives. On the brief path (`kinds` known) such a claim that no shape proves is therefore dropped, with two cases kept as
 // dev has them: (a) no labelled line of the wording's own kind is cited AND (b) the sentence is an exact normalised quote of a cited unlabelled line (a person wrote those words, the sentence repeats them: the reader of dev decides). A claim that contradicts a cited
-// labelled line of its own kind always drops. The generic wordings of `honestShape` ("Có 2 hóa đơn mở.") are not claims here: a person's line legitimately grounds those words, and the reader of dev judges them against the labelled lines.
+// labelled line of its own kind always drops. The generic wordings of `honestShape` ("Có 2 hóa đơn mở.") are not claims of this reader: they are bound to the kind of line they are about by `genericClaimDrops` (#11892, below).
 // (#11893) What counts as the claim, and as a quote of a person's line, is read a little wider than the exact wordings, and only so as to drop more. (1) A near variant of a claim wording is a claim too: the same words with closing marks ("!!", "..", "…", "?", ";", a full-width
 // stop), wrapped in brackets or quotes or after a list mark, with a prefix that only says who or when ("Khách còn…", "Hiện còn…", "Tổng cộng…"), with full-width characters (NFKC) or with a stray combining mark left after composition, and "mở và chưa quá hạn" for "mở, chưa quá hạn". A variant is
 // proved or dropped as its plain form is (`CodeCountClaim.reading`); it is never kept by this reader, so a variant that a labelled line proves still goes on to the readers of dev, and one that no labelled line proves is dropped unless it is a quote. A count in words ("hai hóa đơn") is not read.
@@ -427,6 +439,46 @@ function unprovenClaimDrops(sentenceText: string, citedTexts: readonly string[],
     });
   }
   return !quotesUnlabelledLine(sentenceText, citedTexts);
+}
+
+// (#11892) The generic wordings of `honestShape` ("Có 2 hóa đơn mở.", "Còn 1 nghĩa vụ quá hạn.", "Hợp đồng có 1 người đã kí.") are about ONE kind of line each. The count-label reader judges them against whichever labelled line is cited and reads nothing
+// when none is, so a figure that stands in a decision, an item or a bill, or a labelled line of another kind, kept them over a count nobody computed. On the brief path (`kinds` known) such a sentence is dropped unless it has the same two exceptions as the claims above:
+// (a) a line of its own kind is cited and EVERY cited line of that kind gives the verdict of the reader of dev by itself (so the exception only skips this early drop and the later readers decide: it keeps nothing they would not keep; a wording that two kinds can carry is exempt when all the lines of one of its kinds prove it), or
+// (b) no line of its own kind is cited and the sentence, or its count phrase without the verb ("2 hóa đơn mở" of "Có 2 hóa đơn mở."), is quoted by a cited unlabelled line as `quotesUnlabelledLine` reads one (a person wrote those words, plainly said). The noun of the wording says the kind: an obligation, a signer, an invoice by its state (open or overdue: a customer receivable; unpaid or no state: a customer receivable or a supplier payable).
+function genericClaimKinds(sentenceText: string): readonly string[] | null {
+  // Read as the claims above are (#11893): a near variant (closing marks, brackets, a prefix that only says who or when) is the same wording, so it cannot step round the binding.
+  if (safeNormalize(sentenceText, 'NFC').replace(/\s+/gu, ' ').trim().length > 240) return null;
+  const peeled = peelClaim(sentenceText);
+  if (peeled === '') return null;
+  const reading = claimReadings(peeled).find((form) => HONEST_SHAPES.some((shape) => shape.test(form)));
+  if (reading === undefined) return null;
+  if (reading.includes('nghĩa vụ')) return ['sign_obligation'];
+  if (reading.includes('đã kí')) return ['sign_contract'];
+  // "chưa trả" (not paid yet) is said of the open invoices of a customer and of the unpaid bills of a supplier alike; "quá hạn" and "mở" are said of the invoices a customer owes.
+  if (/(?:quá hạn|mở)/u.test(reading) && !reading.includes('chưa trả')) return ['customer_receivable'];
+  return ['customer_receivable', 'supplier_payable'];
+}
+function genericClaimDrops(sentenceText: string, citedTexts: readonly string[], typedPieces: ReadonlyArray<readonly string[] | undefined> | undefined, kinds: ReadonlyArray<string | undefined>): boolean {
+  const wanted = genericClaimKinds(sentenceText);
+  if (wanted === null) return false;
+  const own = citedTexts.flatMap((cited, at) => (kinds[at] !== undefined && wanted.includes(kinds[at]!) && builtByBriefLines(cited, kinds[at]) ? [at] : []));
+  if (own.length > 0) {
+    const proves = (at: number): boolean => {
+      const alone = [citedTexts[at] as string];
+      const pieces = [typedPieces?.[at]];
+      const kind = [kinds[at]];
+      return figuresPaired(sentenceText, alone) && countLabelsAgree(sentenceText, alone, pieces, false) && (honestShape(sentenceText, alone, kind) || countLabelsAgreeBase(sentenceText, alone, pieces));
+    };
+    // The lines of ONE kind must all prove it (two contracts, one proves and one contradicts: it drops). A wording that two kinds can carry ("chưa trả": a customer's open invoices, a supplier's unpaid bills) is about whichever kind a line proves it for: it
+    // is exempt when all the cited lines of one of its kinds prove it, and the lines of the other kind are other facts.
+    return !wanted.some((kind) => {
+      const ofKind = own.filter((at) => kinds[at] === kind);
+      return ofKind.length > 0 && ofKind.every(proves);
+    });
+  }
+  // A person's line says the count phrase without the verb of the sentence ("Chốt 2 hóa đơn mở với khách"): the words after "Có" / "Còn" / "Hợp đồng có", as whole words in a plain clause, ground the sentence as its whole words do (the quote exception of #11891 / #11908, as it is).
+  const phrase = safeNormalize(sentenceText, 'NFC').replace(/^[\s\p{P}]*(?:hợp đồng )?(?:có|còn) /iu, '');
+  return !(quotesUnlabelledLine(sentenceText, citedTexts) || (phrase !== '' && quotesUnlabelledLine(phrase, citedTexts)));
 }
 
 // The signing counts of #11571 / #11539: sentences that count the people who have not signed, which the line never writes (it holds "signed: A of B"): "Còn U người chưa ký.", "Hợp đồng có tổng B người ký (U chưa ký).",
@@ -645,6 +697,8 @@ function figuresPaired(sentenceText: string, citedTexts: readonly string[]): boo
 // ---- the count labels (#9403): a second pass, on the facts that write labelled counts. See brief-count-labels.ts.
 interface LabelFact extends FactInfo {
   labelled: LabelledFact | null;
+  // (#11771) The line opens like a line of the builder and the caller gave neither typed pieces nor kinds (a caller that gives kinds is the brief, which gives its typed pieces): a name or a title a person typed in it could spell a label, so its counts are no proof of a label.
+  spoofable: boolean;
 }
 interface LabelFactBase extends FactInfo {
   labelled: base.LabelledFact | null;
@@ -687,13 +741,13 @@ function sureLeaders(clauseNoDays: string, clauseFigures: readonly Figure[], cla
  * Whether the counts of a sentence are the counts that the labelled facts it cites give to those labels. Only adds drops. A count in words next to a wording of the labels is read as a digit here (and only here). A clause is judged
  * against the labelled facts that hold it: the ones its leader is sure of when there is such a leader, every one of them otherwise; a fact that is not labelled does not excuse them.
  */
-function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
+function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], typedPieces: ReadonlyArray<readonly string[] | undefined> | undefined, unknownCaller: boolean): boolean {
   const facts: LabelFact[] = citedTexts.map((text, index) => {
     const noDays = withoutDays(text);
     const figures = figuresIn(noDays);
-    return { noDays, days: daysIn(text), figures, figureCounts: countFigures(figures), tokens: subjectTokens(noDays), swapped: amountPairingGuard(noDays), labelled: labelledFactOfTyped(text, typedPieces?.[index], withoutDays) };
+    return { noDays, days: daysIn(text), figures, figureCounts: countFigures(figures), tokens: subjectTokens(noDays), swapped: amountPairingGuard(noDays), labelled: labelledFactOfTyped(text, typedPieces?.[index], withoutDays), spoofable: unknownCaller && typedPieces === undefined && opensWithBuilderLabel(text) };
   });
-  if (!facts.some((f) => f.labelled !== null)) return true;
+  if (!facts.some((f) => f.labelled !== null || f.spoofable)) return true;
   const parts = safeNormalize(spokenCountsAsDigits(sentenceText), 'NFKC').split(CLAUSE_SEP);
   // The TITLES a person typed in the cited facts (not a party's name): the only things a clause can quote as written (a title head and a number that begin a clause are a title quoted, #11547).
   const quotes = citedTexts.flatMap((text, k) => typedTitlesOf(text, typedPieces?.[k]));
@@ -720,10 +774,12 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
     // A clause that the figure rules passed as written and that no fact holds now: a count in words that no fact writes.
     if (holders.length === 0) return false;
     const labelledHolders = holders.filter((h) => h.labelled !== null);
-    if (labelledHolders.length === 0) continue;
     // The noun next to a figure may stand for the count (#11539) only in a plain window, with nothing after the clause but one "." or "!" ("?" is a question, no claim; a newline, a bracket, another mark or another clause closes the window).
     const after = parts.slice(i + 1);
     const restEmpty = after.length === 0 || (after.length <= 2 && ['.', '!'].includes((after[0] ?? '').trim()) && (after[1] ?? '').trim() === '');
+    // (#11771) A count that a line of the builder holds with no typed pieces given: the line's typed parts are unknown, so what labels its counts cannot be told from a name or a title (fail closed: only ever a drop).
+    if (holders.some((h) => h.spoofable) && sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause).length > 0) return false;
+    if (labelledHolders.length === 0) continue;
     // The title is compared with the clause AS WRITTEN, dates in place (`clause`), against the title as typed: a date taken out of either side would shrink the title to a shorter head and a paraphrase could read as the quote (#11547).
     const counts = sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause);
     if (counts.length === 0) continue;

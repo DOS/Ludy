@@ -41,6 +41,7 @@ import { SignSealConfigCard } from '../components/sign/sign-seal-config-card.tsx
 import { SignSettingsReadinessBar } from '../components/sign/sign-settings-readiness-bar.tsx';
 import { SignaturePadModal } from '../components/sign/signature-pad-modal.tsx';
 import { SignWebhooksSection } from '../components/sign/sign-webhooks-card.tsx';
+import { SignDeveloperQuickstartCard } from '../components/sign-developer-quickstart.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { Empty, ErrorText, ListSkeleton, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -633,6 +634,7 @@ export function SignSettingsView({
                           <Button
                             type="button"
                             size="sm"
+                            className="min-h-11 sm:min-h-8"
                             loading={isBusy}
                             disabled={
                               !settings.brokerAvailable ||
@@ -656,6 +658,7 @@ export function SignSettingsView({
                               type="button"
                               size="sm"
                               variant="outline"
+                              className="min-h-11 sm:min-h-8"
                               loading={isBusy}
                               onClick={() => onDisableConnection?.(conn.id, provider)}
                             >
@@ -680,7 +683,7 @@ export function SignSettingsView({
                                 inputMode="numeric"
                                 autoComplete="one-time-code"
                                 maxLength={16}
-                                className="min-h-11 w-40"
+                                className="min-h-11 w-full sm:w-40"
                                 placeholder={t('misaOtpPlaceholder')}
                                 value={misaOtpCode}
                                 onChange={(e) => setMisaOtpCode(e.target.value)}
@@ -689,7 +692,7 @@ export function SignSettingsView({
                               <Button
                                 type="button"
                                 size="sm"
-                                className="min-h-11"
+                                className="min-h-11 w-full sm:w-auto"
                                 loading={isBusy}
                                 disabled={misaOtpCode.trim().length < 4}
                                 onClick={() => {
@@ -2547,8 +2550,9 @@ export function SignSettingsPage() {
         </TabsContent>
 
         <TabsContent value="settings-api-keys" keepMounted>
-          <section id="settings-api-keys" className="scroll-mt-20">
+          <section id="settings-api-keys" className="scroll-mt-20 space-y-6">
             <SignApiKeysSection slug={slug} role={orgQuery.data?.role} />
+            <SignDeveloperQuickstartCard orgSlug={slug} />
           </section>
         </TabsContent>
 

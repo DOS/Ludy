@@ -87,6 +87,7 @@ function makeOverview(overrides: Partial<EmailApiUsageOverviewResult> = {}): Ema
     counts: {
       total: 15,
       queued: 2,
+      scheduled: 0,
       sending: 1,
       sent: 3,
       delivered: 6,
@@ -95,6 +96,7 @@ function makeOverview(overrides: Partial<EmailApiUsageOverviewResult> = {}): Ema
       failed: 1,
       suppressed: 1,
       ambiguous: 0,
+      cancelled: 0,
     },
     filteredTotal: 15,
     messages: [
@@ -219,6 +221,7 @@ describe('EmailApiUsagePanel (#10559)', () => {
       counts: {
         total: 4,
         queued: 1,
+        scheduled: 0,
         sending: 0,
         sent: 1,
         delivered: 2,
@@ -227,6 +230,7 @@ describe('EmailApiUsagePanel (#10559)', () => {
         failed: 0,
         suppressed: 0,
         ambiguous: 0,
+        cancelled: 0,
       },
       filteredTotal: 4,
     });
