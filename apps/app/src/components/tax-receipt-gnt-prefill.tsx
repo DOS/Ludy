@@ -100,7 +100,8 @@ export function GntReceiptAutoPrefill({
   const [parsing, setParsing] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
 
-  // Cancel any in-flight parse when the active organization, legal entity, or period changes.
+  // Cancel any in-flight parse when the active organization, legal entity, or period changes,
+  // or when the parent form takes a newer file from its own input (both reach us through resetKey).
   useEffect(() => {
     pickSeqRef.current += 1;
     setParsing(false);
