@@ -56,6 +56,7 @@ import {
   canAccessMeetingMinutesEnvelopeRow,
 } from './meeting-visibility.ts';
 import { trimDepositDecimalString } from './deposit.ts';
+import { extractPricingTableDealValue } from './pulse.ts';
 import { signManifest } from './manifest.ts';
 import { resolvePrimaryEnvelopeDocMap, resolvePrimaryEnvelopeDocMeta, type SignCommandList, type SignQueryList } from './shared.ts';
 
@@ -1609,6 +1610,7 @@ async function loadMonthlyValueRollup(
   const [
     signedRows,
     awaitingInstallmentRows,
+    awaitingPricingRows,
     pendingDepositRows,
     pendingInstallmentRows,
     excludedHrRow,
@@ -1650,6 +1652,29 @@ async function loadMonthlyValueRollup(
       .where('e.status', 'in', ['sent', 'in_progress'])
       .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
       .groupBy(sql`COALESCE(NULLIF(UPPER(TRIM(i.currency)), ''), 'VND')`)
+      .execute(),
+    // Pricing-table fallback for in-flight envelopes without an installment schedule (never double-counted).
+    // Deposit-only envelopes are intentionally omitted from contract value because deposits are partial percentages.
+    ctx.trx
+      .selectFrom('ludy_sign.field as f')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'f.org_id').onRef('e.id', '=', 'f.envelope_id'),
+      )
+      .select(['f.envelope_id', 'f.value_text', 'f.options_json'])
+      .where('f.org_id', '=', ctx.orgId)
+      .where('f.field_type', '=', 'pricing_table')
+      .where('e.status', 'in', ['sent', 'in_progress'])
+      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+      .where(
+        sql<boolean>`NOT EXISTS (
+          SELECT 1
+          FROM ludy_sign.envelope_installment AS si
+          WHERE si.org_id = f.org_id
+            AND si.envelope_id = f.envelope_id
+            AND si.status IN ('pending', 'paid')
+            AND si.amount > 0
+        )`,
+      )
       .execute(),
     ctx.trx
       .selectFrom('ludy_sign.envelope_deposit as d')
@@ -1741,6 +1766,25 @@ async function loadMonthlyValueRollup(
     } catch {
       // Ignore malformed rows defensively.
     }
+  }
+  const pricingMaxByEnvelope = new Map<string, InstanceType<typeof Decimal>>();
+  for (const row of awaitingPricingRows) {
+    const val = extractPricingTableDealValue(row.value_text, row.options_json);
+    if (!val) continue;
+    try {
+      const dec = new Decimal(val);
+      if (!dec.isFinite() || dec.lte(0)) continue;
+      const prev = pricingMaxByEnvelope.get(row.envelope_id);
+      if (!prev || dec.gt(prev)) {
+        pricingMaxByEnvelope.set(row.envelope_id, dec);
+      }
+    } catch {
+      // Ignore malformed pricing tables defensively.
+    }
+  }
+  for (const dec of pricingMaxByEnvelope.values()) {
+    addMonthlyBucket(awaitingMap, 'VND', dec, 1);
+    awaitingSignatureCount += 1;
   }
 
   const depositMap = new Map<string, { sum: InstanceType<typeof Decimal>; count: number }>();

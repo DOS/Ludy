@@ -37,6 +37,7 @@ suite('eSign #12136 monthly contract value and deposit rollup on PostgreSQL 17',
   let orgA = '';
   let orgB = '';
   let ownerA = '';
+  let memberA = '';
   let ownerB = '';
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
@@ -145,6 +146,12 @@ suite('eSign #12136 monthly contract value and deposit rollup on PostgreSQL 17',
       email: `owner-a-${randomUUID()}@example.com`,
       name: 'Owner A',
     });
+    memberA = await upsertIdentity(db, {
+      issuer: 's12136',
+      subject: `member-a-${randomUUID()}`,
+      email: `member-a-${randomUUID()}@example.com`,
+      name: 'Member A',
+    });
     ownerB = await upsertIdentity(db, {
       issuer: 's12136',
       subject: `owner-b-${randomUUID()}`,
@@ -153,6 +160,11 @@ suite('eSign #12136 monthly contract value and deposit rollup on PostgreSQL 17',
     });
 
     orgA = (await createOrg(runtime, asUser(ownerA), 'Org A 12136')).orgId;
+    await adminReplica(
+      `INSERT INTO ludy_kernel.membership (org_id, user_id, role)
+       VALUES ($1::uuid, $2::uuid, 'member')`,
+      [orgA, memberA],
+    );
     orgB = (await createOrg(runtime, asUser(ownerB), 'Org B 12136')).orgId;
   }, 120_000);
 
@@ -204,6 +216,13 @@ suite('eSign #12136 monthly contract value and deposit rollup on PostgreSQL 17',
       title: 'Awaiting Signature Schedule',
       status: 'sent',
     });
+    const envSentPricing = await createEnvelopeWithStatus({
+      orgId: orgA,
+      userId: ownerA,
+      tag: 'await-pricing',
+      title: 'Awaiting Signature Pricing Table',
+      status: 'sent',
+    });
     const envOrgB = await createEnvelopeWithStatus({
       orgId: orgB,
       userId: ownerB,
@@ -235,6 +254,40 @@ suite('eSign #12136 monthly contract value and deposit rollup on PostgreSQL 17',
        VALUES ($1::uuid, $2::uuid, 1, 'Dot 1', '35000000', 'VND', current_date + 5, 'CK-AWAIT1', 'paid', now(), $3::uuid),
               ($1::uuid, $2::uuid, 2, 'Dot 2', '15000000', 'VND', current_date + 15, 'CK-AWAIT2', 'pending', null, $3::uuid)`,
       [orgA, envSent, ownerA],
+    );
+
+    // Pricing-table-only sent envelope (no installment schedule) + pricing table on envSent (must NOT double-count)
+    const pricingOptionsJson = JSON.stringify({
+      currency: 'VND',
+      vatRate: '0',
+      packages: [{ id: 'std', name: 'Goi Chuan', unitPrice: '25000000', defaultSelected: true }],
+      addons: [],
+    });
+    const pricingComputedJson = JSON.stringify({
+      packageId: 'std',
+      packageName: 'Goi Chuan',
+      packagePrice: '25000000',
+      currency: 'VND',
+      subtotal: '25000000',
+      vatRate: '0',
+      vatAmount: '0',
+      grandTotal: '25000000',
+      summaryText: 'Total: 25,000,000 VND',
+    });
+    const signerPricingId = randomUUID();
+    const signerSentId = randomUUID();
+    await adminReplica(
+      `INSERT INTO ludy_sign.signer (id, org_id, envelope_id, name, email, routing_order, signer_role, delivery_mode, status)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'Signer Pricing', 'sp@example.com', 1, 'signer', 'email', 'pending'),
+              ($4::uuid, $2::uuid, $5::uuid, 'Signer Sent', 'ss@example.com', 1, 'signer', 'email', 'pending')`,
+      [signerPricingId, orgA, envSentPricing, signerSentId, envSent],
+    );
+    await adminReplica(
+      `INSERT INTO ludy_sign.field
+         (org_id, envelope_id, signer_id, field_type, page_number, x_norm, y_norm, w_norm, h_norm, options_json, value_text)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'pricing_table', 1, 0.1, 0.2, 0.4, 0.2, $4::jsonb, $5),
+              ($1::uuid, $6::uuid, $7::uuid, 'pricing_table', 1, 0.1, 0.2, 0.4, 0.2, $4::jsonb, $5)`,
+      [orgA, envSentPricing, signerPricingId, pricingOptionsJson, pricingComputedJson, envSent, signerSentId],
     );
 
     // Completed envelopes:
@@ -271,11 +324,19 @@ suite('eSign #12136 monthly contract value and deposit rollup on PostgreSQL 17',
       { currency: 'USD', total: '2500.5', count: 1 },
     ]);
     expect(res.monthlyValue?.awaitingSignature).toEqual([
-      { currency: 'VND', total: '50000000', count: 1 },
+      { currency: 'VND', total: '75000000', count: 2 },
     ]);
     expect(res.monthlyValue?.pendingDeposit).toEqual([
       { currency: 'VND', total: '20000000', count: 1 },
     ]);
     expect(res.monthlyValue?.excludedHrContractCount).toBe(1);
+
+    // Non-privileged member must not see owner-created HR contract count
+    const memberRes = await runtime.query<SignObligationRenewalsListResult>(
+      'sign.obligation.renewals_list',
+      { limit: 50 },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    expect(memberRes.monthlyValue?.excludedHrContractCount).toBe(0);
   });
 });
