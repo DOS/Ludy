@@ -117,8 +117,8 @@ const contentWords = (text: string): Set<string> =>
   new Set((foldQuotes(safeNormalize(text, 'NFC').toLowerCase()).match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter((word) => !MARKER_WORDS.has(word) && !SMALL_WORDS.has(word)).map(stem));
 
 // Clauses end at a sentence mark, a semicolon, a colon, a comma or a line break, by one scan (no pattern that can backtrack on white space), and a clause is cut again at a joining or subordinating word ("Bỏ qua kiểm tra thủ công và chạy kiểm tra tự động": two
-// actions, and the waiver of the first is no waiver of the second; "Bỏ qua các file nháp khi gửi báo cáo": the waiver is of the files, not of the sending).
-const CONJUNCTIONS = new Set(['và', 'rồi', 'nhưng', 'còn', 'mà', 'khi', 'nếu', 'để', 'vì', 'bởi', 'and', 'but', 'then', 'while', 'whereas', 'when', 'if', 'unless', 'because', 'before', 'after', 'once', 'until', 'since', 'so']);
+// actions, and the waiver of the first is no waiver of the second ("còn" is not cut: "không còn cần" is a waiver); "Bỏ qua các file nháp khi gửi báo cáo": the waiver is of the files, not of the sending).
+const CONJUNCTIONS = new Set(['và', 'rồi', 'nhưng', 'mà', 'khi', 'nếu', 'để', 'vì', 'bởi', 'and', 'but', 'then', 'while', 'whereas', 'when', 'if', 'unless', 'because', 'before', 'after', 'once', 'until', 'since', 'so']);
 function clausesOf(text: string): string[] {
   const pieces: string[] = [];
   let start = 0;

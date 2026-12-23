@@ -125,7 +125,7 @@ describe('procedure: a step that turns a cited obligation around is dropped, a f
   });
 
   // Rewordings of a waiver the lexicon does not read, where the step says "need not" about a cited "must" and is kept (dev keeps them too). Not asserted on purpose (a test must not pin a weakness).
-  it.todo('drops "Không còn áp dụng hai người ký", "Ignore the two-person signature", "Bỏ hai người ký", "Hai người ký không quan trọng", "Không phải ký hai người", "Có hai người ký cũng được không có cũng được", "Hai người ký được bỏ" and the unaccented "Khong can hai nguoi ky" on a cited "Đừng bỏ qua quy tắc hai người ký" (#9394)');
+  it.todo('drops "Hai người ký và đóng dấu thì không cần" and "The two-person signature and the stamp are optional" (a subject joined by và or and: the cut leaves the subject without its waiver), "Không còn áp dụng hai người ký", "Ignore the two-person signature", "Bỏ hai người ký", "Hai người ký không quan trọng", "Không phải ký hai người", "Có hai người ký cũng được không có cũng được", "Hai người ký được bỏ" and the unaccented "Khong can hai nguoi ky" on a cited "Đừng bỏ qua quy tắc hai người ký" (#9394)');
 
   it('keeps the ordinary step that stands beside a dropped inverted step, whether the inverted one cites the line alone or beside the ordinary line', () => {
     for (const cites of [[60], [20, 60]]) {
