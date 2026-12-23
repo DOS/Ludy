@@ -1082,7 +1082,19 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
     expect(rpcState.createCalls).toHaveLength(1);
     expect(rpcState.createCalls[0]?.title).toBe('Bản vẽ điện nước tầng 2');
 
-    // 3. Keyboard Add pin -> fill composer -> submit
+    // 3. Keyboard Add pin (enabled once image finishes loading) -> fill composer -> submit
+    const studioImg = container.querySelector('[data-testid="studio-proof-canvas-image"]');
+    expect(studioImg).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="studio-proof-canvas-keyboard-pin-btn"]')!.disabled,
+    ).toBe(true);
+    await act(async () => {
+      studioImg!.dispatchEvent({ type: 'load', bubbles: false, cancelable: false });
+      await flushAsync();
+    });
+    expect(
+      container.querySelector('[data-testid="studio-proof-canvas-keyboard-pin-btn"]')!.disabled,
+    ).toBe(false);
     await act(async () => {
       container.querySelector('[data-testid="studio-proof-canvas-keyboard-pin-btn"]')!.dispatchEvent({
         type: 'click',
@@ -1163,6 +1175,104 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
     });
     expect(rpcState.decideCalls).toHaveLength(1);
     expect(rpcState.decideCalls[0]?.decision).toBe('approved');
+  });
+
+  it('clears armed decision confirm panel and note when uploading a new revision', async () => {
+    const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    const REV_3_ID = '00000000-0000-4000-8000-000000000303';
+    const rev3 = sampleRevisionItem({
+      id: REV_3_ID,
+      revisionNo: 3,
+      filename: 'phoi-canh-v3.png',
+      contentType: 'image/png',
+    });
+    const uploadedPaths: string[] = [];
+
+    const mockApiFetch = vi.fn(async (path: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && path.endsWith('/revisions')) {
+        uploadedPaths.push(path);
+        return new Response(
+          JSON.stringify({
+            revision: rev3,
+            proof: sampleProofItem({
+              currentRevisionNo: 3,
+              latestRevisionId: REV_3_ID,
+              latestFilename: 'phoi-canh-v3.png',
+            }),
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(new Blob(['png-bytes'], { type: 'image/png' }), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    });
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectProofsPanel
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Showroom Quận 1"
+            projectStatus="active"
+            canWrite={true}
+            canManage={true}
+            initialListData={sampleListResult([sampleProofItem()], true)}
+            initialDetailData={sampleDetailResult({ canManage: true })}
+            doApiFetch={mockApiFetch}
+          />,
+        ),
+      );
+      await flushAsync();
+    });
+
+    // Arm Approve and type a decision note against v2
+    const noteEl = container.querySelector('[data-testid="studio-decision-note"]');
+    expect(noteEl).not.toBeNull();
+    await act(async () => {
+      setFakeInputValue(noteEl!, 'Duyệt nháp bản v2');
+      await flushAsync();
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="studio-decide-approve-btn"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="studio-decision-confirm"]')).not.toBeNull();
+
+    // Upload a new revision v3 -> armed confirmation and note must clear immediately
+    const uploadInput = container.querySelector('[data-testid="proof-upload-input"]');
+    expect(uploadInput).not.toBeNull();
+    await act(async () => {
+      (uploadInput as unknown as { files: File[] }).files = [
+        new File(['png-v3'], 'phoi-canh-v3.png', { type: 'image/png' }),
+      ];
+      uploadInput!.dispatchEvent({
+        type: 'change',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+
+    expect(uploadedPaths).toHaveLength(1);
+    expect(container.querySelector('[data-testid="studio-decision-confirm"]')).toBeNull();
+    expect(container.querySelector('[data-testid="studio-decision-note"]')!.value).toBe('');
+    expect(rpcState.decideCalls).toHaveLength(0);
   });
 });
 
@@ -1322,7 +1432,16 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
     expect(calledUrls).toContain('https://api.ludy.test/api/projects/portal/proof/file');
     expect(createdUrls).toHaveLength(1);
 
-    // Place a client pin via keyboard button
+    // Place a client pin via keyboard button (enabled once image loads)
+    const portalImg = container.querySelector('[data-testid="portal-proof-canvas-image"]');
+    expect(portalImg).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="portal-proof-canvas-keyboard-pin-btn"]')!.disabled,
+    ).toBe(true);
+    await act(async () => {
+      portalImg!.dispatchEvent({ type: 'load', bubbles: false, cancelable: false });
+      await flushAsync();
+    });
     await act(async () => {
       container.querySelector('[data-testid="portal-proof-canvas-keyboard-pin-btn"]')!.dispatchEvent({
         type: 'click',

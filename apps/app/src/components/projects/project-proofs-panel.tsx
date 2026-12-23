@@ -410,6 +410,8 @@ export function ProjectProofsPanel({
   const activeObjectUrlRef = useRef<string | null>(null);
   const selectedProofIdRef = useRef<string | null>(selectedProofId);
   selectedProofIdRef.current = selectedProofId;
+  const selectedRevisionIdRef = useRef<string | null>(selectedRevisionId);
+  selectedRevisionIdRef.current = selectedRevisionId;
   const pendingProofIdRef = useRef<string | null>(null);
   const pendingRevisionIdRef = useRef<string | null>(null);
   const jumpToLatestFromRef = useRef<{ proofId: string; revisionId: string } | null>(null);
@@ -673,7 +675,10 @@ export function ProjectProofsPanel({
     orpc.projects.proofs.pinCreate.mutationOptions({
       onSuccess: (res, vars) => {
         toast(t('toasts.pinCreated', { pinNo: String(res.pin.pinNo) }), 'success');
-        if (vars.proofId === selectedProofIdRef.current) {
+        if (
+          vars.proofId === selectedProofIdRef.current &&
+          vars.revisionId === selectedRevisionIdRef.current
+        ) {
           setDraftPin(null);
           setPinBody('');
           setPinError(null);
@@ -682,7 +687,10 @@ export function ProjectProofsPanel({
         reloadAll();
       },
       onError: (err, vars) => {
-        if (vars.proofId === selectedProofIdRef.current) {
+        if (
+          vars.proofId === selectedProofIdRef.current &&
+          vars.revisionId === selectedRevisionIdRef.current
+        ) {
           setPinError(errorMessage(err));
         }
       },
@@ -793,9 +801,16 @@ export function ProjectProofsPanel({
       if (selectedProofIdRef.current === targetProofId) {
         setUploadNotes('');
         pendingRevisionIdRef.current = res.revision.id;
+        jumpToLatestFromRef.current = null;
         setSelectedRevisionId(res.revision.id);
         setActivePage(1);
         setDraftPin(null);
+        setSelectedPinId(null);
+        setPinBody('');
+        setPinError(null);
+        setPendingDecision(null);
+        setDecisionNote('');
+        setDecisionError(null);
       }
       toast(t('toasts.revisionUploaded', { rev: String(res.revision.revisionNo) }), 'success');
       reloadAll();

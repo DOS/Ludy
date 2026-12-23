@@ -167,6 +167,8 @@ export function PortalProofingSection({
   activeTokenRef.current = token;
   const selectedProofIdRef = useRef(selectedProofId);
   selectedProofIdRef.current = selectedProofId;
+  const selectedRevisionIdRef = useRef(selectedRevisionId);
+  selectedRevisionIdRef.current = selectedRevisionId;
   const onOtpRequiredRef = useRef(onOtpRequired);
   onOtpRequiredRef.current = onOtpRequired;
   const onInvalidLinkRef = useRef(onInvalidLink);
@@ -193,10 +195,12 @@ export function PortalProofingSection({
     setLocalDecisionByProof({});
     setDraftPin(null);
     setPinBody('');
+    setPinSubmitting(false);
     setPinError(null);
     setPinSuccess(null);
     setPendingDecision(null);
     setDecisionNote('');
+    setDecisionSubmitting(false);
     setDecisionError(null);
     setDecisionSuccess(null);
   }, [token]);
@@ -469,7 +473,10 @@ export function PortalProofingSection({
           [submittedRevisionId]: [...(prev[submittedRevisionId] ?? []), res.pin],
         }));
         onPinCreated?.(submittedProofId, res.pin);
-        if (selectedProofIdRef.current === submittedProofId) {
+        if (
+          selectedProofIdRef.current === submittedProofId &&
+          selectedRevisionIdRef.current === submittedRevisionId
+        ) {
           setDraftPin(null);
           setPinBody('');
           setSelectedPinId(res.pin.id);
@@ -477,7 +484,12 @@ export function PortalProofingSection({
         }
         return;
       }
-      if (selectedProofIdRef.current !== submittedProofId) return;
+      if (
+        selectedProofIdRef.current !== submittedProofId ||
+        selectedRevisionIdRef.current !== submittedRevisionId
+      ) {
+        return;
+      }
       if (res.kind === 'otpRequired') {
         setPinError(t('errors.otpRequired'));
         onOtpRequired?.();
@@ -512,7 +524,8 @@ export function PortalProofingSection({
       if (
         !mountedRef.current ||
         activeTokenRef.current !== capturedToken ||
-        selectedProofIdRef.current !== submittedProofId
+        selectedProofIdRef.current !== submittedProofId ||
+        selectedRevisionIdRef.current !== submittedRevisionId
       ) {
         return;
       }
@@ -614,7 +627,8 @@ export function PortalProofingSection({
       if (
         !mountedRef.current ||
         activeTokenRef.current !== capturedToken ||
-        selectedProofIdRef.current !== submittedProofId
+        selectedProofIdRef.current !== submittedProofId ||
+        selectedRevisionIdRef.current !== submittedRevisionId
       ) {
         return;
       }

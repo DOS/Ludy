@@ -254,6 +254,7 @@ export function ProjectProofCanvas({
         rect,
       );
       if (!coords) return;
+      focusDraftPinRef.current = false;
       onPlacePin({ pageNo: clampedPage, xPct: coords.xPct, yPct: coords.yPct });
     },
     [canPlaceOnCurrentPage, isVisualReady, clampedPage, onPlacePin],
@@ -379,8 +380,14 @@ export function ProjectProofCanvas({
               variant="outline"
               size="sm"
               className="min-h-11 md:min-h-8"
+              disabled={!isVisualReady}
               onClick={() => {
-                focusDraftPinRef.current = true;
+                if (draftPinButtonRef.current) {
+                  focusDraftPinRef.current = false;
+                  draftPinButtonRef.current.focus();
+                } else {
+                  focusDraftPinRef.current = true;
+                }
                 onPlacePin({ pageNo: clampedPage, xPct: '50.0000', yPct: '50.0000' });
               }}
               data-testid={`${testIdPrefix}-keyboard-pin-btn`}
