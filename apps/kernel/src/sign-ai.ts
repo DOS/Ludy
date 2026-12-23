@@ -2248,6 +2248,13 @@ export async function prefillSignTemplateVariables(
         { quoteId: input.crmQuoteId },
         { actor, orgId },
       );
+      // The document made from these lines is a standalone envelope, so a draft discounted above the org's threshold is held here (#11936); an owner or an admin sends any discount.
+      if (quote.discountApproval && quote.discountApproval.state !== 'approved') {
+        const { role } = await runtime.query<{ role: string }>('kernel.org.get', {}, { actor, orgId });
+        if (role !== 'owner' && role !== 'admin') {
+          throw new DomainError('QUOTE_DISCOUNT_APPROVAL_REQUIRED', 403, 'Giảm giá của báo giá vượt ngưỡng; cần chủ sở hữu hoặc quản trị viên duyệt trước khi gửi');
+        }
+      }
       crmQuote = {
         id: quote.id,
         number: quote.number,

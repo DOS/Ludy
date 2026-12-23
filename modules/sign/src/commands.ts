@@ -3341,6 +3341,8 @@ const envelopeDuplicate = defineCommand({
         'HR contract and meeting minutes envelopes cannot be duplicated',
       );
     }
+    // The copy is standalone: it no longer names the quote, so its discount is checked here (#11936).
+    if (source.source_kind === 'crm_quote' && source.source_id) await assertQuoteDiscountApproved(ctx, source.source_id, userId);
 
     const sourceDocs = await ctx.trx
       .selectFrom('ludy_sign.envelope_document')
