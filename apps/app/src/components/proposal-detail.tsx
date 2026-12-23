@@ -930,9 +930,26 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   };
   useReviewShortcuts(handlers);
 
-  if (detail.isLoading) return <ProposalSkeleton />;
-  if (detail.error) return <ErrorText>{errorMessage(detail.error)}</ErrorText>;
-  if (!item) return null;
+  // (#12077) The page is never without its one h1: while the proposal loads, when it fails and when it is not there, the screen is named for assistive technology (and the 360px axe walk, page-has-heading-one); the
+  // proposal's own header below is the h1 once it is loaded. Embedded in the Inbox it is an h2 under that page's own h1, so only the page mode names itself here.
+  const screenName = mode === 'page' ? <h1 className="sr-only">{ti('title')}</h1> : null;
+  if (detail.isLoading) {
+    return (
+      <>
+        {screenName}
+        <ProposalSkeleton />
+      </>
+    );
+  }
+  if (detail.error) {
+    return (
+      <>
+        {screenName}
+        <ErrorText>{errorMessage(detail.error)}</ErrorText>
+      </>
+    );
+  }
+  if (!item) return screenName;
   // A foreign-currency invoice converted at a rate is shown in the org book currency, its amounts as booked (#918, #11184).
   const foreign = payload?.invoice.foreign ?? null;
   const currency = foreign ? bookCurrency : (payload?.invoice.currency ?? bookCurrency);
