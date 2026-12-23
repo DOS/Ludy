@@ -63,7 +63,22 @@ const ORDER_SUMMARY_KEYS = [
   'version',
 ].sort();
 
+// #12303 (Wave E1 Step 0): closed paymentStatus enum pre-registered for Step 1 graduation into ORDER_SUMMARY_KEYS.
+const ORDER_SUMMARY_KEYS_PENDING = ['paymentStatus'] as const;
+const ORDER_PAYMENT_STATUSES = new Set(['unpaid', 'proposed', 'paid']);
+
 const ORDER_FULL_KEYS = [...ORDER_SUMMARY_KEYS, 'acceptedVia', 'buyer', 'cancelReason', 'deliveries', 'lines', 'znsNoticeConsent', 'znsSends'].sort();
+
+function expectPendingOrderPaymentStatus(record: Record<string, unknown>, baseKeys: readonly string[], label: string): boolean {
+  const keys = Object.keys(record);
+  const pendingSet = new Set<string>(ORDER_SUMMARY_KEYS_PENDING);
+  expect(keys.filter((k) => !pendingSet.has(k)).sort(), label).toEqual(baseKeys);
+  expect(keys.filter((k) => !baseKeys.includes(k) && !pendingSet.has(k)), label).toEqual([]);
+  const hasPaymentStatus = Object.hasOwn(record, 'paymentStatus');
+  if (!hasPaymentStatus) return false;
+  expect(typeof record.paymentStatus === 'string' && ORDER_PAYMENT_STATUSES.has(record.paymentStatus), label).toBe(true);
+  return true;
+}
 const ZNS_SEND_KEYS = ['createdAt', 'lead', 'noticeType', 'settledAt', 'status'].sort();
 const ZNS_SEND_NOTICE_TYPES = new Set(['order_confirmed', 'order_shipped', 'order_delivered']);
 const ZNS_SEND_LEADS = new Set(['auto', 'one_off']);
@@ -428,8 +443,12 @@ suite('the CRM sales order MCP reads (#6707)', () => {
 
     it('returns exact summary keys, decimal-string money, plainLine scrubbed text, and never leaks PII or internal fields', async () => {
       const listed = await listOrders('owner', 'company');
+      let seenPending: boolean | null = null;
       for (const o of listed.orders) {
-        expect(Object.keys(o).sort(), o.id).toEqual(ORDER_SUMMARY_KEYS);
+        const hasPending = expectPendingOrderPaymentStatus(o as unknown as Record<string, unknown>, ORDER_SUMMARY_KEYS, o.id);
+        if (seenPending === null) seenPending = hasPending;
+        else expect(hasPending, `${o.id}: cross-element pending paymentStatus consistency`).toBe(seenPending);
+        if (hasPending) expect((o as unknown as Record<string, unknown>).paymentStatus, o.id).toBe('unpaid');
         expect(o.conversationId, o.id).toBeNull();
         expect(o.sourceChannel, o.id).toBeNull();
         expect(o.orderDate, o.id).toMatch(DAY_RE);
@@ -552,7 +571,8 @@ suite('the CRM sales order MCP reads (#6707)', () => {
   describe('crm.mcp.sales_order', () => {
     it('reads a confirmed business order with buyer, lines, deliveries (including reversed), scrubbed text, and zero forbidden fields', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o1 });
-      expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      const hasPendingO1 = expectPendingOrderPaymentStatus(full as unknown as Record<string, unknown>, ORDER_FULL_KEYS, 'o1');
+      if (hasPendingO1) expect((full as unknown as Record<string, unknown>).paymentStatus).toBe('unpaid');
       expect(full.conversationId).toBeNull();
       expect(full.sourceChannel).toBeNull();
       expectZnsSends(full);
@@ -633,7 +653,8 @@ suite('the CRM sales order MCP reads (#6707)', () => {
 
     it('reads a cancelled consumer order with consumer buyer kind, acceptedVia, and scrubbed cancelReason', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o2 });
-      expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      const hasPendingO2 = expectPendingOrderPaymentStatus(full as unknown as Record<string, unknown>, ORDER_FULL_KEYS, 'o2');
+      if (hasPendingO2) expect((full as unknown as Record<string, unknown>).paymentStatus).toBe('unpaid');
       expect(full.conversationId).toBeNull();
       expect(full.sourceChannel).toBeNull();
       expectZnsSends(full);
@@ -742,7 +763,8 @@ suite('the CRM sales order MCP reads (#6707)', () => {
       );
       try {
         const full = await getOrder('owner', 'company', { orderId: order.o1 });
-        expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+        const hasPendingZns = expectPendingOrderPaymentStatus(full as unknown as Record<string, unknown>, ORDER_FULL_KEYS, 'o1 zns');
+        if (hasPendingZns) expect((full as unknown as Record<string, unknown>).paymentStatus).toBe('unpaid');
         expect(full.conversationId).toBeNull();
         expect(full.sourceChannel).toBeNull();
         expectZnsSends(full);

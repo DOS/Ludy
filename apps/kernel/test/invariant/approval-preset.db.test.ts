@@ -325,6 +325,7 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 40 (#11438, graduated from step 0 #11834): Finance staff advance refund approval (`finance.advance_request.refund_approve`).
     // 41 (#12121, graduated from step 0 #12139): the proposal-only twin that creates a direct Sales Order from an Inbox conversation (`crm.sales_order.create_direct_approved`).
     // 42 (#12122, graduated from step 0 #12140): the proposal-only twin for Dy to propose filling CRM custom field values on a contact, company, or deal (`crm.custom_field.fill_approved`).
+    // 43 (#12303, Wave E1 step 0): the proposal-only twin for Dy to propose sending a Sales Order payment/tracking link reminder in Inbox (`crm.sales_order.send_payment_link_approved`); exact conditional pin: 42 until registered, 43 once registered, then pinned strictly to 43 in Step 1.
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
@@ -342,7 +343,8 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'finance.advance_request.refund_approve')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.create_direct_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.custom_field.fill_approved')).toBe(true);
-    const expectedPolicyVersion = 42;
+    const hasOrderPaymentLinkProposal = registeredPolicies.some((p) => p.command === 'crm.sales_order.send_payment_link_approved');
+    const expectedPolicyVersion = 42 + Number(hasOrderPaymentLinkProposal);
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
