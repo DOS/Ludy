@@ -15,7 +15,7 @@ import {
   HR_PREBOARDING_REQUESTABLE_FIELDS,
   HR_RELATIONS,
   tableWrite,
-  vietnamDay,
+  vietnamDayOf,
   zHrPreboardingInviteApprove,
   zHrPreboardingInviteCreate,
   zHrPreboardingInviteList,
@@ -849,7 +849,7 @@ export async function syncVnPreboardingDependents(
   for (const d of existingDeps) {
     recordSeen(baseKey(d.display_name, d.relation), toIsoDate(d.birth_date));
   }
-  const registeredOn = toIsoDate(params.expectedStartDate) ?? vietnamDay(ctx.now);
+  const registeredOn = toIsoDate(params.expectedStartDate) ?? vietnamDayOf(ctx.now);
   let dependentsCreated = 0;
   for (const dep of submittedDependents) {
     const cleanName = dep.fullName.trim();
@@ -1099,15 +1099,16 @@ export const preboardingInviteApprove = defineCommand({
         .execute();
     }
 
-    const dependentsCreated = fieldAllowed('dependents')
-      ? await syncVnPreboardingDependents(ctx, {
-          legalEntityId: existing.legal_entity_id,
-          employeeId,
-          dependentsJson: existing.dependents_json,
-          expectedStartDate: existing.expected_start_date,
-          actorUserId,
-        })
-      : 0;
+    let dependentsCreated = 0;
+    if (fieldAllowed('dependents')) {
+      dependentsCreated = await syncVnPreboardingDependents(ctx, {
+        legalEntityId: existing.legal_entity_id,
+        employeeId,
+        dependentsJson: existing.dependents_json,
+        expectedStartDate: existing.expected_start_date,
+        actorUserId,
+      });
+    }
     if (dependentsCreated > 0) {
       changed.push('dependents');
     }

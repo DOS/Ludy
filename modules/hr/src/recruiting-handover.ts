@@ -285,6 +285,7 @@ export async function syncPreboardingEmployeeForHire(
     hasExplicitJobTitle: boolean;
     candidateDisplayName: string;
     candidatePhone: string | null;
+    effectiveFrom: string;
     userId: string;
   },
 ): Promise<{
@@ -513,7 +514,7 @@ export async function syncPreboardingEmployeeForHire(
           legalEntityId: params.legalEntityId,
           employeeId,
           dependentsJson: invite.dependents_json,
-          expectedStartDate: invite.expected_start_date,
+          expectedStartDate: invite.expected_start_date ?? params.effectiveFrom,
           actorUserId: params.userId,
         })
       : 0;

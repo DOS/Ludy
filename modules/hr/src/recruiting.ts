@@ -2315,6 +2315,7 @@ export const candidateHire = defineCommand({
         hasExplicitJobTitle: input.jobTitle !== undefined,
         candidateDisplayName: existing.display_name,
         candidatePhone: existing.phone,
+        effectiveFrom,
         userId,
       });
       employeeId = synced.employeeId;

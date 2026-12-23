@@ -53,7 +53,6 @@ import {
   type HrPreboardingAiPorts,
 } from '../src/hr-preboarding-ai.ts';
 import { createHttpApp } from '../src/http.ts';
-import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -184,7 +183,6 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
     pool = createPool({ connectionString: appUrl, max: 6 });
     rt = new Runtime(createDb(pool), {
       manifests: TEST_MANIFESTS,
-      sessions: createSessionStatusSource('off'),
       subjectVault,
       readAuditKey: randomBytes(32),
       stepUp: 'required',
@@ -444,6 +442,45 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       ),
     );
     expect(candDepsAfterHire.rows).toHaveLength(0);
+
+    // Backdated direct hire with null expected_start_date uses hire effectiveFrom for dependent registered_on
+    const backCand = await vn.exec<{ candidateId: string }>(vn.owner, 'hr.recruiting.candidate.add', {
+      displayName: 'Tran Van Nhan Viec Som',
+      agreedWage: '17000000',
+      plannedStartOn: '2026-01-15',
+    });
+    const backInv = await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
+      candidateId: backCand.candidateId,
+      displayName: 'Tran Van Nhan Viec Som',
+      inviteKind: 'candidate',
+    });
+    const backSub = await vnHttp.request('/api/hr/preboarding/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: backInv.token,
+        displayName: 'Tran Van Nhan Viec Som',
+        pdplConsentAccepted: true,
+        dependents: [{ fullName: 'Tran Be Thang Mot', relationship: 'child', birthDate: '2021-03-03' }],
+      }),
+    });
+    expect(backSub.status).toBe(200);
+    const backHired = await vn.exec<{ employeeId: string }>(vn.owner, 'hr.recruiting.candidate.hire', {
+      candidateId: backCand.candidateId,
+      effectiveFrom: '2026-01-15',
+      allowDirectHire: true,
+    });
+    const backDep = await withAdmin((c) =>
+      c.query<{ registered_on: Date | string }>(
+        `SELECT registered_on FROM ludy_hr.payroll_dependent
+          WHERE org_id = $1 AND employee_id = $2 AND display_name = 'Tran Be Thang Mot'`,
+        [vn.orgId, backHired.employeeId],
+      ),
+    );
+    expect(backDep.rows).toHaveLength(1);
+    const regOn = backDep.rows[0]!.registered_on;
+    const regIso = typeof regOn === 'string' ? regOn.slice(0, 10) : regOn.toISOString().slice(0, 10);
+    expect(regIso).toBe('2026-01-15');
 
     // Global org must NEVER auto-create VN payroll_dependent rows even if dependents_json were populated
     const gl = await setupOrg({ global: true });
@@ -991,6 +1028,11 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       href: '/hr/employees?missing=payroll_blocking',
       severity: 'warn',
     });
+    // Parity check: Ly onboarding_payroll_blockers count matches Vy watch count
+    const vnLySource = await vn.query<HrPreboardingAiSource>(vn.admin, 'hr.preboarding.ai_readiness_source', {
+      language: 'vi',
+    });
+    expect(vnLySource.counts.onboardingPayrollBlockersCount).toBe(1);
     expect(vnFeedOwner.items.find((i) => i.id === 'hr-self-onboarding-pending-review')).toMatchObject({
       category: 'self_onboarding_pending_review',
       bucket: 'attention',
