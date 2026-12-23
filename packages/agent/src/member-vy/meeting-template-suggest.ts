@@ -9,7 +9,7 @@ import { nameGuard } from '../added-names.ts';
 import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
-import { anyLineReadsLikeInstruction, dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
+import { anyLineReadsLikeInstruction, dayWordsGrounded, numberWordsGrounded, quotesGrounded } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -115,6 +115,8 @@ export function checkTemplateSuggestion(raw: string, segments: readonly SummaryS
     numbersIn(text).some((n) => !figures.has(n)) ||
     // A person nobody named in the cited line, a number in words it writes another way, a weekday or relative day it does not say (the same checks as the other Vy cards, #7377, #7378).
     nameGuard([citedText], { prose: true, foldMarks: true })(text) ||
+    // A phrase the reason puts in quotation marks is, word for word, in the cited line (#9396): the number check skips what is quoted.
+    !quotesGrounded(text, [citedText]) ||
     !numberWordsGrounded(text, citedText) ||
     !dayWordsGrounded(text, citedText)
   ) {

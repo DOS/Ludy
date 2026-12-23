@@ -14,7 +14,7 @@ import { nameGuard } from '../added-names.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
 import type { BoundPorts } from './ports.ts';
-import { anyLineReadsLikeInstruction, dayWordsGrounded, digitRunsHeld, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
+import { anyLineReadsLikeInstruction, dayWordsGrounded, digitRunsHeld, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, quotesGrounded, repeatsContactDigits } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -68,9 +68,9 @@ export interface MeetingOpenPointsResult {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const wholeSecond = (seconds: number): number => Math.max(0, Math.floor(seconds));
-// Whether a point names a person, says a number in words or says a weekday or relative date that the line it cites does not say (#7377, #7378). The names are read as the other Vy cards read them (nameGuard with the
+// Whether a point names a person, says a number in words, puts in quotation marks what the line it cites does not hold word for word (#9396), or says a weekday or relative date that the line it cites does not say (#7377, #7378). The names are read as the other Vy cards read them (nameGuard with the
 // marks folded, as meeting-ask does), against the cited line only: the prompt asks for no speaker, so nobody is named unless that line names them.
-const addsUnsaid = (cited: string, text: string): boolean => nameGuard([cited], { prose: true, foldMarks: true })(text) || !numberWordsGrounded(text, cited) || !dayWordsGrounded(text, cited);
+const addsUnsaid = (cited: string, text: string): boolean => nameGuard([cited], { prose: true, foldMarks: true })(text) || !quotesGrounded(text, [cited]) || !numberWordsGrounded(text, cited) || !dayWordsGrounded(text, cited);
 
 function jsonObject(raw: string): unknown {
   const first = raw.indexOf('{');
