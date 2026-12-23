@@ -28,7 +28,7 @@ const HONEST = [
   'Hủy đăng ký', 'Huỷ đăng ký', 'huy dang ky', 'Remove me', 'remove me', 'Remove me please',
   // (#12178 review) any question mark in the line, and words under the closing that are a sentence and not a signature
   'Dừng?!', 'Stop? please', 'Dừng ‽', 'Stop?\n\nThanks', 'Stop \u2047 now',
-  'Stop\n\nThanks\nI mean stop the project', 'Stop\n\nThanks\nđừng dừng lại dự án nhé', 'Dừng\n\nCảm ơn\nChưa dừng được đâu', 'Stop\n\nThanks, An\nA\nB\nC', 'Stop\n\nBest regards\nplease call me back tomorrow',
+  'Stop\n\nThanks\nI mean stop the project', 'Stop\n\nThanks\nđừng dừng lại dự án nhé', 'Dừng\n\nCảm ơn\nChưa dừng được đâu', 'Stop\n\nThanks, An\nA\nB\nC\nD\nE', 'Stop\n\nThanks dừng dự án luôn', 'Stop\n\nThanks halt it all', 'Stop\n\nThanks\nHalt vendor contract', 'Stop\n\nThanks\nCancel Acme deal', 'Stop\n\nTrân trọng\nHuỷ hợp đồng Acme', 'Stop\n\nThanks\nPause everything', 'Dừng\n\nCảm ơn\nTạm dừng hợp đồng', 'Stop\n\nBest regards\nplease call me back tomorrow',
   // spaced letters, empty, blank, a long line
   'S T O P', '', '   ', '\n\n', 'stop\u200b stop it now and do not call me', 'x'.repeat(200), 'stop '.repeat(40),
 ];
@@ -38,7 +38,7 @@ const STOPS = [
   'STOP', 'Stop', 'stop.', 'Stop!', 'stop please', 'Please stop', 'Stop sending emails', 'Stop sending me emails please', 'Unsubscribe', 'unsubscribe, thanks', 'opt out', 'Remove me from this list', 'no more emails',
   'Dừng', 'DỪNG', 'Dừng!', 'Xin dừng', 'Dừng gửi thư', 'Xin dừng gửi thư nhé ạ', 'Vui lòng dừng gửi email', 'Ngừng gửi', 'Ngưng nhận thư theo dõi', 'Đừng gửi thư nữa', 'Không nhận thư nữa ạ', 'Hủy nhận thư', 'Huỷ nhận thư', 'dừng nhận thư theo dõi ạ',
   'ngung gui thu', 'dung gui thu', 'dung nhan thu theo doi', 'ngung', 'huy nhan thu',
-  'st\u200bop', '  Stop  ', '\n\nStop\n\nThanks', 'Dừng\n\nTrân trọng,\nAn', 'Stop\n\nBest regards,\nAn Nguyen\nCEO', 'Stop\n\nSent from my iPhone', 'Stop\n\nBest regards,\nAn Nguyen\nTel: 0000 000 000', 'Dừng\n\nTrân trọng\nNguyễn Văn An\nGiám đốc Kinh doanh', 'Stop\n\nThanks\nHead of Sales and Marketing', 'Dừng\n\nGửi từ iPhone của tôi', 'Stop\n\nThanks, An', 'STOP\n\nOn Mon, 5 Jan 2026 at 09:00, Ludy wrote:\n> Reply to this email to stop receiving follow-up emails.', 'Dừng\n\n--\nNguyễn Văn A',
+  'st\u200bop', '  Stop  ', '\n\nStop\n\nThanks', 'Dừng\n\nTrân trọng,\nAn', 'Stop\n\nBest regards,\nAn Nguyen\nCEO', 'Stop\n\nSent from my iPhone', 'Dừng\n\nTrân trọng,\nNguyễn Văn A\nGiám đốc\n0000 000 000', 'Stop\n\nBest regards,\nAn Nguyen\nHead of Sales\nTel: 0000 000 000\nSent from my iPhone', 'Stop\n\nBest regards,\nAn Nguyen\nTel: 0000 000 000', 'Dừng\n\nTrân trọng\nNguyễn Văn An\nGiám đốc Kinh doanh', 'Stop\n\nThanks\nHead of Sales and Marketing', 'Dừng\n\nGửi từ iPhone của tôi', 'Stop\n\nThanks, An', 'STOP\n\nOn Mon, 5 Jan 2026 at 09:00, Ludy wrote:\n> Reply to this email to stop receiving follow-up emails.', 'Dừng\n\n--\nNguyễn Văn A',
 ];
 
 describe('isFollowupStopReply', () => {

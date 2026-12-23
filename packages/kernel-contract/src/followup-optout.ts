@@ -109,21 +109,29 @@ export const FOLLOWUP_STOP_LINE_MAX = 80;
 // What may follow the stop line, after a blank line: a polite closing or a mail client's signature line ("Thanks,", "Trân trọng", "Sent from my iPhone"), then at most a few short lines (a name, a title). Anything else is a
 // second sentence, so the reply is a message and no stop ("Dừng" then "lại dự án nhé", "Stop" then "the project now"). Compared folded (no accents), lower case, no punctuation.
 const CLOSINGS = ['thanks', 'thank you', 'thx', 'tks', 'cam on', 'xin cam on', 'tran trong', 'tran trong cam on', 'best regards', 'kind regards', 'regards', 'best', 'sincerely', 'cheers', 'sent from', 'get outlook', 'gui tu'];
-const SIGNATURE_LINES_MAX = 3;
+const SIGNATURE_LINES_MAX = 5;
 const SIGNATURE_LINE_MAX = 60;
 
 // A closing word, then at most a name or a device after it ("thanks an", "best regards nguyen van a", "sent from my iphone"): a longer line is a sentence.
 const CLOSING_TAIL_WORDS_MAX = 4;
+// The closings that name a device or a mail client ("sent from my iphone", "gửi từ iPhone của tôi"): their tail is words of a sentence by nature ("my", "tôi"), so it is not read against the sentence words.
+const DEVICE_CLOSINGS = new Set(['sent from', 'get outlook', 'gui tu']);
 function closing(line: string): boolean {
   const folded = fold(key(line));
-  return CLOSINGS.some((word) => folded === word || (folded.startsWith(`${word} `) && folded.slice(word.length + 1).split(' ').length <= CLOSING_TAIL_WORDS_MAX));
+  return CLOSINGS.some((word) => {
+    if (folded === word) return true;
+    if (!folded.startsWith(`${word} `)) return false;
+    const tail = folded.slice(word.length + 1).split(' ');
+    // A name or a short thanks after the closing word, never a sentence ("thanks dừng dự án luôn", "thanks halt it all").
+    return tail.length <= CLOSING_TAIL_WORDS_MAX && (DEVICE_CLOSINGS.has(word) || !tail.some((w) => SENTENCE_WORDS.has(w)));
+  });
 }
 
 // Words that make a line a sentence and not a name or a title (folded: no accents, lower case): pronouns, negations, requests, and the words of a stop or of a project talk. A name line that holds one is no signature, so a short
 // second sentence under a closing ("Thanks" then "stop the project") stops nothing. A real name that holds one ("Dũng") is a miss, never a false stop. The check does not read capitals: a reply typed in upper or lower case reads the same.
 const SENTENCE_WORDS = new Set([
   'i', 'me', 'my', 'we', 'you', 'your', 'the', 'is', 'are', 'was', 'be', 'to', 'it', 'this', 'that', 'please', 'pls', 'plz', 'stop', 'mean', 'call', 'back', 'not', 'no', 'do', 'dont', 'cant', 'can', 'will', 'want', 'need', 'but', 'now', 'today', 'tomorrow', 'project', 'unsubscribe', 'remove',
-  'dung', 'ngung', 'khong', 'chua', 'hay', 'toi', 'minh', 'xin', 'muon', 'nhe', 'nha', 'duoc', 'du', 'lai', 'gui', 'nhan', 'thu', 'viec', 'cho', 'dau', 'roi', 'va',
+  'halt', 'cancel', 'pause', 'terminate', 'suspend', 'abort', 'quit', 'revoke', 'withdraw', 'delete', 'kill', 'end', 'huy', 'dung', 'ngung', 'khong', 'chua', 'hay', 'toi', 'minh', 'xin', 'muon', 'nhe', 'nha', 'duoc', 'du', 'lai', 'gui', 'nhan', 'thu', 'viec', 'cho', 'dau', 'roi', 'va',
 ]);
 const PHONE_LINE = /^(?:(?:tel|phone|mobile|zalo|sđt|đt|dt)\s*[:.]?\s*)?\+?[\d\s().-]{6,20}$/iu;
 const NAME_WORDS_MAX = 5;
@@ -155,7 +163,7 @@ export function isFollowupStopReply(body: string): boolean {
   const next = rest.findIndex((line) => line.trim() !== '');
   if (next >= 0) {
     const tail = rest.slice(next).filter((line) => line.trim() !== '');
-    // The next words come after a blank line, open with a closing, and every line of them is a closing, a name, a title, a phone or a device line (at most three): a second sentence is no signature.
+    // The next words come after a blank line, open with a closing, and every line of them is a closing, a name, a title, a phone or a device line (at most five): a second sentence is no signature.
     if (next === 0 || !closing(rest[next] as string) || tail.length > SIGNATURE_LINES_MAX || !tail.every(signatureLine)) return false;
   }
   let phrase = key(first);
