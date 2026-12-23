@@ -19,12 +19,13 @@ import {
   PORTAL_TOKEN_HEADER,
   PROJECT_PROOF_REVISION_MAX_BYTES,
   type ProjectPortalPublicProof,
-  type ProjectPortalPublicView,
+  type ProjectPortalPublicViewOpen,
   type ProjectProofDetail,
   type ProjectProofItem,
   type ProjectProofListResult,
   type ProjectProofPinItem,
   type ProjectProofRevisionItem,
+  type ProjectProofSummary,
 } from '@ludy/kernel-contract';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -186,25 +187,29 @@ vi.mock('../src/lib/api.ts', async () => {
               mutationFn: async (input: Record<string, unknown>) => {
                 if (fullPath === 'projects.proofs.create') {
                   rpcState.createCalls.push(input);
-                  return {
-                    proof: sampleProofItem({
-                      id: PROOF_2_ID,
-                      code: 'PRF-002',
-                      title: String(input.title ?? 'New proof'),
-                    }),
-                  };
+                  const created = sampleProofItem({
+                    id: PROOF_2_ID,
+                    seqNo: 2,
+                    code: 'PRF-002',
+                    title: String(input.title ?? 'New proof'),
+                  });
+                  return { proof: created, summary: sampleSummary([created]) };
                 }
                 if (fullPath === 'projects.proofs.update') {
                   rpcState.updateCalls.push(input);
-                  return {
-                    proof: sampleProofItem({
-                      portalVisible: Boolean(input.portalVisible),
-                    }),
-                  };
+                  const updated = sampleProofItem({
+                    portalVisible: Boolean(input.portalVisible),
+                  });
+                  return { proof: updated, summary: sampleSummary([updated]) };
                 }
                 if (fullPath === 'projects.proofs.archive') {
                   rpcState.archiveCalls.push(input);
-                  return { archived: true, proofId: String(input.proofId ?? PROOF_1_ID) };
+                  const archived = sampleProofItem({
+                    id: String(input.proofId ?? PROOF_1_ID),
+                    status: 'archived',
+                    archivedAt: '2026-12-23T01:00:00Z',
+                  });
+                  return { archived: true as const, proof: archived, summary: sampleSummary([archived]) };
                 }
                 if (fullPath === 'projects.proofs.pinCreate') {
                   rpcState.pinCreateCalls.push(input);
@@ -240,16 +245,15 @@ vi.mock('../src/lib/api.ts', async () => {
                 }
                 if (fullPath === 'projects.proofs.decide') {
                   rpcState.decideCalls.push(input);
-                  return {
-                    proof: sampleProofItem({
-                      status:
-                        input.decision === 'approved' ? 'approved' : 'changes_requested',
-                      decision:
-                        input.decision === 'approved' ? 'approved' : 'changes_requested',
-                      decidedVia: 'internal',
-                      decidedByName: 'Minh PM',
-                    }),
-                  };
+                  const decided = sampleProofItem({
+                    status:
+                      input.decision === 'approved' ? 'approved' : 'changes_requested',
+                    decision:
+                      input.decision === 'approved' ? 'approved' : 'changes_requested',
+                    decidedVia: 'internal',
+                    decidedByName: 'Minh PM',
+                  });
+                  return { proof: decided, summary: sampleSummary([decided]) };
                 }
                 return {};
               },
@@ -321,6 +325,19 @@ async function flushAsync(turns = 6): Promise<void> {
   }
 }
 
+function sampleSummary(items: ProjectProofItem[] = [sampleProofItem()]): ProjectProofSummary {
+  return {
+    total: items.length,
+    draft: items.filter((p) => p.status === 'draft').length,
+    inReview: items.filter((p) => p.status === 'in_review').length,
+    changesRequested: items.filter((p) => p.status === 'changes_requested').length,
+    approved: items.filter((p) => p.status === 'approved').length,
+    archived: items.filter((p) => p.status === 'archived').length,
+    portalVisibleCount: items.filter((p) => p.portalVisible).length,
+    openPinCount: items.reduce((sum, p) => sum + p.openPinCount, 0),
+  };
+}
+
 function sampleProofItem(overrides: Partial<ProjectProofItem> = {}): ProjectProofItem {
   return {
     id: PROOF_1_ID,
@@ -334,8 +351,11 @@ function sampleProofItem(overrides: Partial<ProjectProofItem> = {}): ProjectProo
     portalVisible: true,
     currentRevisionNo: 2,
     revisionCount: 2,
-    pinCount: 2,
     openPinCount: 1,
+    totalPinCount: 2,
+    latestRevisionId: REV_2_ID,
+    latestFilename: 'facade-v2.png',
+    latestContentType: 'image/png',
     decision: null,
     decisionRevisionId: null,
     decisionNote: null,
@@ -344,6 +364,7 @@ function sampleProofItem(overrides: Partial<ProjectProofItem> = {}): ProjectProo
     decidedByName: null,
     decidedAt: null,
     tainted: false,
+    archivedAt: null,
     createdBy: USER_1_ID,
     createdByName: 'Minh PM',
     createdAt: '2026-12-20T08:00:00Z',
@@ -357,14 +378,13 @@ function sampleRevisionItem(
 ): ProjectProofRevisionItem {
   return {
     id: REV_2_ID,
+    projectId: PROJECT_ID,
     proofId: PROOF_1_ID,
     revisionNo: 2,
     filename: 'facade-v2.png',
     contentType: 'image/png',
     sizeBytes: 1_240_000,
     sha256: 'a'.repeat(64),
-    widthPx: 1920,
-    heightPx: 1080,
     pageCount: 1,
     notes: 'Chỉnh màu đèn hắt mặt tiền',
     uploadedBy: USER_1_ID,
@@ -377,6 +397,7 @@ function sampleRevisionItem(
 function samplePinItem(overrides: Partial<ProjectProofPinItem> = {}): ProjectProofPinItem {
   return {
     id: PIN_1_ID,
+    projectId: PROJECT_ID,
     proofId: PROOF_1_ID,
     revisionId: REV_2_ID,
     pinNo: 1,
@@ -385,13 +406,14 @@ function samplePinItem(overrides: Partial<ProjectProofPinItem> = {}): ProjectPro
     yPct: '61.5000',
     body: 'Giảm độ sáng biển hiệu góc phải 20%.',
     authorKind: 'client',
-    authorUserId: null,
     authorName: 'Chị Lan (Khách hàng)',
     status: 'open',
-    tainted: true,
-    linkedTaskId: null,
     resolvedBy: null,
+    resolvedByName: null,
     resolvedAt: null,
+    linkedTaskId: null,
+    tainted: true,
+    createdBy: null,
     createdAt: '2026-12-22T10:00:00Z',
     updatedAt: '2026-12-22T10:00:00Z',
     ...overrides,
@@ -406,18 +428,8 @@ function sampleListResult(
     projectId: PROJECT_ID,
     items,
     total: items.length,
-    canWrite: true,
+    summary: sampleSummary(items),
     canManage,
-    summary: {
-      total: items.length,
-      draft: items.filter((p) => p.status === 'draft').length,
-      inReview: items.filter((p) => p.status === 'in_review').length,
-      changesRequested: items.filter((p) => p.status === 'changes_requested').length,
-      approved: items.filter((p) => p.status === 'approved').length,
-      archived: items.filter((p) => p.status === 'archived').length,
-      portalVisibleCount: items.filter((p) => p.portalVisible).length,
-      openPinCount: items.reduce((sum, p) => sum + p.openPinCount, 0),
-    },
   };
 }
 
@@ -437,10 +449,13 @@ function sampleDetailResult(overrides: Partial<ProjectProofDetail> = {}): Projec
         authorName: 'Minh PM',
         tainted: false,
         status: 'resolved',
+        resolvedBy: USER_1_ID,
+        resolvedByName: 'Minh PM',
+        resolvedAt: '2026-12-22T11:00:00Z',
+        createdBy: USER_1_ID,
         body: 'Đã cập nhật kích thước cửa chính.',
       }),
     ],
-    canWrite: true,
     canManage: true,
     ...overrides,
   };
@@ -452,6 +467,7 @@ function samplePortalProof(
   return {
     id: PROOF_1_ID,
     code: 'PRF-001',
+    seqNo: 1,
     title: 'Phối cảnh 3D mặt tiền tầng 1',
     description: 'Bản phối cảnh gửi khách hàng nghiệm thu.',
     deliverableKind: 'design',
@@ -464,6 +480,7 @@ function samplePortalProof(
     decidedByName: null,
     decidedAt: null,
     tainted: false,
+    createdAt: '2026-12-20T08:00:00Z',
     updatedAt: '2026-12-22T09:30:00Z',
     revisions: [
       {
@@ -472,8 +489,6 @@ function samplePortalProof(
         filename: 'facade-v2.png',
         contentType: 'image/png',
         sizeBytes: 1_240_000,
-        widthPx: 1920,
-        heightPx: 1080,
         pageCount: 1,
         notes: 'Phiên bản cập nhật đèn hắt',
         createdAt: '2026-12-22T09:00:00Z',
@@ -490,6 +505,7 @@ function samplePortalProof(
             authorName: 'Chị Lan',
             status: 'open',
             tainted: true,
+            resolvedAt: null,
             createdAt: '2026-12-22T10:00:00Z',
           },
         ],
@@ -500,8 +516,6 @@ function samplePortalProof(
         filename: 'facade-v1.png',
         contentType: 'image/png',
         sizeBytes: 1_100_000,
-        widthPx: 1920,
-        heightPx: 1080,
         pageCount: 1,
         notes: null,
         createdAt: '2026-12-20T09:00:00Z',
@@ -514,45 +528,22 @@ function samplePortalProof(
 
 function samplePortalView(
   proofs: ProjectPortalPublicProof[] = [samplePortalProof()],
-): ProjectPortalPublicView {
+): ProjectPortalPublicViewOpen {
   return {
-    orgName: 'Studio Kiến Trúc ABC',
-    projectName: 'Showroom Quận 1',
-    projectDescription: 'Thiết kế và thi công showroom.',
-    projectStatus: 'active',
-    linkLabel: 'Khách hàng Showroom Q1',
-    showMilestones: true,
-    showTasks: false,
-    showUpdates: false,
-    showDeliverables: false,
+    requiresEmailOtp: false,
+    org: 'Studio Kiến Trúc ABC',
+    brand: null,
+    portalLabel: 'Khách hàng Showroom Q1',
+    expiresAt: '2027-01-31T00:00:00Z',
+    showDueDate: true,
     allowClientFeedback: true,
-    showChangeOrders: false,
-    showPaymentStrip: false,
-    showWarrantyCard: false,
     allowDefectIntake: false,
-    allowProofFeedback: true,
-    progressPct: 65,
-    openCount: 4,
-    completedCount: 8,
-    milestones: [],
     tasks: [],
+    milestones: [],
     updates: [],
-    deliverables: [],
     feedback: [],
-    changeOrders: [],
-    paymentStrip: null,
-    handoverCsat: null,
-    wikiPages: [],
-    documentRequests: [],
-    warrantyCard: null,
-    defectTickets: [],
-    retainerStatement: null,
+    deliverables: [],
     proofs,
-    brand: {
-      accentColor: null,
-      logoUrl: null,
-      welcomeNote: null,
-    },
   };
 }
 
@@ -660,11 +651,11 @@ describe('Wave 38A Slice 2: authenticated & public portal proofing API helpers',
       },
       create: async (input) => {
         calls.push(`create:${Boolean(input.idempotencyKey)}`);
-        return { proof: sampleProofItem() };
+        return { proof: sampleProofItem(), summary: sampleSummary() };
       },
       update: async (input) => {
         calls.push(`update:${Boolean(input.idempotencyKey)}`);
-        return { proof: sampleProofItem() };
+        return { proof: sampleProofItem(), summary: sampleSummary() };
       },
       pinCreate: async (input) => {
         calls.push(`pinCreate:${Boolean(input.idempotencyKey)}`);
@@ -680,11 +671,11 @@ describe('Wave 38A Slice 2: authenticated & public portal proofing API helpers',
       },
       decide: async (input) => {
         calls.push(`decide:${Boolean(input.idempotencyKey)}`);
-        return { proof: sampleProofItem({ status: 'approved', decision: 'approved' }) };
+        return { proof: sampleProofItem({ status: 'approved', decision: 'approved' }), summary: sampleSummary() };
       },
       archive: async (input) => {
         calls.push(`archive:${Boolean(input.idempotencyKey)}`);
-        return { archived: true, proofId: PROOF_1_ID };
+        return { archived: true as const, proof: sampleProofItem({ status: 'archived' }), summary: sampleSummary() };
       },
     };
 
@@ -848,6 +839,7 @@ describe('Wave 38A Slice 2: authenticated & public portal proofing API helpers',
               authorName: 'Chị Lan',
               status: 'open',
               tainted: true,
+              resolvedAt: null,
               createdAt: '2026-12-23T01:00:00Z',
             },
           }),
@@ -1185,22 +1177,17 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
 
   it('never leaks internal decisionNote on Client Portal and mounts inside PublicPortalView', () => {
     const internalNoteSecret = 'INTERNAL_MARGIN_NOTE_DO_NOT_SHOW';
+    const viewWithProof = samplePortalView([
+      samplePortalProof({
+        status: 'changes_requested',
+        decision: 'changes_requested',
+        decidedVia: 'internal',
+        decidedByName: 'Minh PM',
+        decisionNote: internalNoteSecret,
+      }),
+    ]);
     const html = renderToStaticMarkup(
-      wrap(
-        'vi',
-        <PublicPortalView
-          token={PORTAL_TOKEN}
-          view={samplePortalView([
-            samplePortalProof({
-              status: 'changes_requested',
-              decision: 'changes_requested',
-              decidedVia: 'internal',
-              decidedByName: 'Minh PM',
-              decisionNote: internalNoteSecret,
-            }),
-          ])}
-        />,
-      ),
+      wrap('vi', <PublicPortalView token={PORTAL_TOKEN} state={{ kind: 'ok', view: viewWithProof }} />),
     );
 
     expect(html).toContain('data-testid="client-portal-proofing-section"');
@@ -1210,7 +1197,10 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
 
     // Empty proofs omits the section
     const emptyHtml = renderToStaticMarkup(
-      wrap('vi', <PublicPortalView token={PORTAL_TOKEN} view={samplePortalView([])} />),
+      wrap(
+        'vi',
+        <PublicPortalView token={PORTAL_TOKEN} state={{ kind: 'ok', view: samplePortalView([]) }} />,
+      ),
     );
     expect(emptyHtml).not.toContain('data-testid="client-portal-proofing-section"');
   });
@@ -1255,6 +1245,7 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
               authorName: 'Chị Lan',
               status: 'open',
               tainted: true,
+              resolvedAt: null,
               createdAt: '2026-12-23T02:00:00Z',
             },
           }),
@@ -1266,6 +1257,7 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
           JSON.stringify({
             proof: {
               id: PROOF_1_ID,
+              code: 'PRF-001',
               status: 'approved',
               decision: 'approved',
               decisionRevisionId: REV_2_ID,
@@ -1437,17 +1429,17 @@ describe('Wave 38A Slice 2: i18n parity, error codes, and UI guardrails', () => 
 
   it('keeps all 11 PROJECT_PROOF_* kernel error codes registered and zero em dashes in new source files', () => {
     const expectedCodes = [
-      'PROJECT_PROOF_NOT_FOUND',
-      'PROJECT_PROOF_REVISION_NOT_FOUND',
-      'PROJECT_PROOF_PIN_NOT_FOUND',
-      'PROJECT_PROOF_ARCHIVED',
+      'PROJECT_PROOFS_MAX',
       'PROJECT_PROOF_ALREADY_APPROVED',
+      'PROJECT_PROOF_ARCHIVED',
+      'PROJECT_PROOF_NOT_FOUND',
       'PROJECT_PROOF_NO_REVISION',
-      'PROJECT_PROOF_REVISION_STALE',
-      'PROJECT_PROOF_REVISIONS_MAX',
       'PROJECT_PROOF_PINS_MAX',
-      'PROJECT_PROOF_PAGE_OUT_OF_RANGE',
-      'PROJECT_PROOF_PIN_ALREADY_LINKED',
+      'PROJECT_PROOF_PIN_NOT_FOUND',
+      'PROJECT_PROOF_PIN_TASK_ALREADY_LINKED',
+      'PROJECT_PROOF_REVISIONS_MAX',
+      'PROJECT_PROOF_REVISION_NOT_FOUND',
+      'PROJECT_PROOF_REVISION_STALE',
     ];
     for (const code of expectedCodes) {
       expect(KERNEL_ERROR_CODES.has(code)).toBe(true);

@@ -137,6 +137,12 @@ export function PortalProofingSection({
   const activeObjectUrlRef = useRef<string | null>(null);
   const activeTokenRef = useRef(token);
   activeTokenRef.current = token;
+  const onOtpRequiredRef = useRef(onOtpRequired);
+  onOtpRequiredRef.current = onOtpRequired;
+  const onInvalidLinkRef = useRef(onInvalidLink);
+  onInvalidLinkRef.current = onInvalidLink;
+  const tRef = useRef(t);
+  tRef.current = t;
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -169,6 +175,15 @@ export function PortalProofingSection({
     if (!base) return null;
     const override = localDecisionByProof[base.id];
     if (!override) return base;
+    // Drop local optimistic decision as soon as server data is equal or newer.
+    const baseTime = Date.parse(base.updatedAt);
+    const overrideTime = Date.parse(override.updatedAt);
+    if (!Number.isNaN(baseTime) && !Number.isNaN(overrideTime) && baseTime >= overrideTime) {
+      return base;
+    }
+    if (base.updatedAt >= override.updatedAt) {
+      return base;
+    }
     return {
       ...base,
       status: override.status,
@@ -267,9 +282,9 @@ export function PortalProofingSection({
             url: null,
             blob: null,
             loading: false,
-            error: t('errors.otpRequired'),
+            error: tRef.current('errors.otpRequired'),
           });
-          onOtpRequired?.();
+          onOtpRequiredRef.current?.();
           return;
         }
         if (res.kind === 'invalidLink') {
@@ -278,9 +293,9 @@ export function PortalProofingSection({
             url: null,
             blob: null,
             loading: false,
-            error: t('errors.invalidLink'),
+            error: tRef.current('errors.invalidLink'),
           });
-          onInvalidLink?.();
+          onInvalidLinkRef.current?.();
           return;
         }
         if (res.kind === 'rateLimited') {
@@ -289,7 +304,7 @@ export function PortalProofingSection({
             url: null,
             blob: null,
             loading: false,
-            error: t('errors.rateLimited'),
+            error: tRef.current('errors.rateLimited'),
           });
           return;
         }
@@ -299,7 +314,7 @@ export function PortalProofingSection({
             url: null,
             blob: null,
             loading: false,
-            error: t('errors.unsupportedType'),
+            error: tRef.current('errors.unsupportedType'),
           });
           return;
         }
@@ -308,7 +323,7 @@ export function PortalProofingSection({
           url: null,
           blob: null,
           loading: false,
-          error: publicErrorMessage(res.code ? { code: res.code } : null, t('errors.loadFailed')),
+          error: publicErrorMessage(res.code ? { code: res.code } : null, tRef.current('errors.loadFailed')),
         });
       })
       .catch((err: unknown) => {
@@ -322,7 +337,7 @@ export function PortalProofingSection({
           url: null,
           blob: null,
           loading: false,
-          error: publicErrorMessage(err, t('errors.loadFailed')),
+          error: publicErrorMessage(err, tRef.current('errors.loadFailed')),
         });
       });
 
@@ -334,16 +349,17 @@ export function PortalProofingSection({
         activeObjectUrlRef.current = null;
       }
     };
-  }, [activeRevision?.id, token, doFetch, blobReloadTick, onOtpRequired, onInvalidLink, t]);
+  }, [activeRevision?.id, token, doFetch, blobReloadTick]);
 
   const mergedRevisionPins = useMemo(() => {
     if (!activeRevision) return [];
     const byId = new Map<string, ProjectPortalPublicProofPin>();
-    for (const pin of activeRevision.pins) {
-      byId.set(pin.id, pin);
-    }
     const local = localPinsByRevision[activeRevision.id] ?? [];
     for (const pin of local) {
+      byId.set(pin.id, pin);
+    }
+    // Server pins always win so status changes (e.g. staff resolving a pin) are reflected.
+    for (const pin of activeRevision.pins) {
       byId.set(pin.id, pin);
     }
     return [...byId.values()]
@@ -753,6 +769,7 @@ export function PortalProofingSection({
               <div className="min-w-0 space-y-3">
                 <ProjectProofCanvas
                   revision={activeRevision}
+                  blob={blobState.blob}
                   blobUrl={blobState.url}
                   loading={blobState.loading}
                   error={blobState.error}
@@ -1003,44 +1020,44 @@ export function PortalProofingSection({
                     {mergedRevisionPins.map((pin) => {
                       const isSelected = pin.id === selectedPinId;
                       return (
-                        <button
-                          key={pin.id}
-                          type="button"
-                          role="listitem"
-                          onClick={() => {
-                            setSelectedPinId(pin.id);
-                            if (pin.pageNo !== activePage) {
-                              setActivePage(pin.pageNo);
-                            }
-                          }}
-                          data-testid={`portal-proof-pin-item-${pin.pinNo}`}
-                          className={cn(
-                            'flex min-h-11 w-full flex-col gap-1 rounded-md border p-2.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                            isSelected
-                              ? 'border-primary bg-primary/5'
-                              : 'border-border bg-card hover:bg-accent/50',
-                          )}
-                        >
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Badge variant="outline" className="font-mono text-xs tabular-nums">
-                              #{pin.pinNo}
-                            </Badge>
-                            <Badge variant={proofPinStatusBadgeVariant(pin.status)}>
-                              {t(`pinStatus.${pin.status}`)}
-                            </Badge>
-                            {activeRevision.pageCount > 1 && (
-                              <span className="text-xs text-muted-foreground tabular-nums">
-                                {t('pageTag', { page: String(pin.pageNo) })}
-                              </span>
+                        <div key={pin.id} role="listitem">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedPinId(pin.id);
+                              if (pin.pageNo !== activePage) {
+                                setActivePage(pin.pageNo);
+                              }
+                            }}
+                            data-testid={`portal-proof-pin-item-${pin.pinNo}`}
+                            className={cn(
+                              'flex min-h-11 w-full flex-col gap-1 rounded-md border p-2.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                              isSelected
+                                ? 'border-primary bg-primary/5'
+                                : 'border-border bg-card hover:bg-accent/50',
                             )}
-                          </div>
-                          <p className="break-words text-xs text-foreground whitespace-pre-wrap">
-                            {pin.body}
-                          </p>
-                          <p className="text-xs text-muted-foreground">
-                            {pin.authorName} · {formatDay(pin.createdAt)}
-                          </p>
-                        </button>
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant="outline" className="font-mono text-xs tabular-nums">
+                                #{pin.pinNo}
+                              </Badge>
+                              <Badge variant={proofPinStatusBadgeVariant(pin.status)}>
+                                {t(`pinStatus.${pin.status}`)}
+                              </Badge>
+                              {activeRevision.pageCount > 1 && (
+                                <span className="text-xs text-muted-foreground tabular-nums">
+                                  {t('pageTag', { page: String(pin.pageNo) })}
+                                </span>
+                              )}
+                            </div>
+                            <p className="break-words text-xs text-foreground whitespace-pre-wrap">
+                              {pin.body}
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              {pin.authorName} · {formatDay(pin.createdAt)}
+                            </p>
+                          </button>
+                        </div>
                       );
                     })}
                   </div>

@@ -399,8 +399,12 @@ export function ProjectProofsPanel({
   });
   const [blobReloadTick, setBlobReloadTick] = useState(0);
   const activeObjectUrlRef = useRef<string | null>(null);
+  const pendingProofIdRef = useRef<string | null>(null);
+  const pendingRevisionIdRef = useRef<string | null>(null);
 
   useEffect(() => {
+    pendingProofIdRef.current = null;
+    pendingRevisionIdRef.current = null;
     setStatusFilter('all');
     setKindFilter('all');
     setSelectedProofId(initialDetailData?.proof.id ?? initialListData?.items[0]?.id ?? null);
@@ -410,11 +414,26 @@ export function ProjectProofsPanel({
     setDraftPin(null);
     setPinBody('');
     setPinError(null);
+    setUploadNotes('');
     setUploadError(null);
     setDecisionNote('');
     setPendingDecision(null);
     setDecisionError(null);
   }, [slug, projectId, initialDetailData, initialListData]);
+
+  // Always clear per-proof draft/decision state whenever the active proof changes.
+  useEffect(() => {
+    setActivePage(1);
+    setSelectedPinId(null);
+    setDraftPin(null);
+    setPinBody('');
+    setPinError(null);
+    setUploadNotes('');
+    setUploadError(null);
+    setPendingDecision(null);
+    setDecisionNote('');
+    setDecisionError(null);
+  }, [selectedProofId]);
 
   const listInput = useMemo(
     () => ({
@@ -449,6 +468,13 @@ export function ProjectProofsPanel({
 
   useEffect(() => {
     if (filteredProofs.length === 0) return;
+    if (pendingProofIdRef.current && filteredProofs.some((item) => item.id === pendingProofIdRef.current)) {
+      pendingProofIdRef.current = null;
+      return;
+    }
+    if (pendingProofIdRef.current && selectedProofId === pendingProofIdRef.current) {
+      return;
+    }
     if (!selectedProofId || !filteredProofs.some((item) => item.id === selectedProofId)) {
       setSelectedProofId(filteredProofs[0]?.id ?? null);
     }
@@ -480,6 +506,17 @@ export function ProjectProofsPanel({
   }, [revisions, selectedRevisionId]);
 
   useEffect(() => {
+    if (pendingRevisionIdRef.current && revisions.some((r) => r.id === pendingRevisionIdRef.current)) {
+      const targetId = pendingRevisionIdRef.current;
+      pendingRevisionIdRef.current = null;
+      if (selectedRevisionId !== targetId) {
+        setSelectedRevisionId(targetId);
+      }
+      return;
+    }
+    if (pendingRevisionIdRef.current && selectedRevisionId === pendingRevisionIdRef.current) {
+      return;
+    }
     if (!activeRevision) {
       setSelectedRevisionId(null);
       setActivePage(1);
@@ -491,7 +528,7 @@ export function ProjectProofsPanel({
       setDraftPin(null);
       setSelectedPinId(null);
     }
-  }, [activeRevision, selectedRevisionId]);
+  }, [revisions, activeRevision, selectedRevisionId]);
 
   // Load authenticated revision blob via fetch + URL.createObjectURL with strict cleanup.
   useEffect(() => {
@@ -697,6 +734,7 @@ export function ProjectProofsPanel({
         doApiFetch,
       });
       setUploadNotes('');
+      pendingRevisionIdRef.current = res.revision.id;
       setSelectedRevisionId(res.revision.id);
       setActivePage(1);
       setDraftPin(null);
@@ -976,46 +1014,55 @@ export function ProjectProofsPanel({
             {filteredProofs.map((item) => {
               const isSelected = item.id === selectedProofId;
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="listitem"
-                  aria-current={isSelected ? 'true' : undefined}
-                  onClick={() => {
-                    setSelectedProofId(item.id);
-                    setSelectedRevisionId(null);
-                    setActivePage(1);
-                    setSelectedPinId(null);
-                    setDraftPin(null);
-                  }}
-                  data-testid={`proof-list-item-${item.id}`}
-                  className={cn(
-                    'flex min-h-11 w-full flex-col gap-1.5 rounded-lg border p-3 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                    isSelected
-                      ? 'border-primary bg-primary/5'
-                      : 'border-border bg-card hover:bg-accent/50',
-                  )}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <Badge variant="outline" className="font-mono text-xs">
-                      {item.code}
-                    </Badge>
-                    <Badge variant={proofStatusBadgeVariant(item.status)}>
-                      {t(`status.${item.status}`)}
-                    </Badge>
-                  </div>
-                  <p className="line-clamp-2 text-sm font-medium text-foreground">{item.title}</p>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
-                    <span>{t(`kinds.${item.deliverableKind}`)}</span>
-                    <span>· {t('listMeta.revisions', { count: String(item.revisionCount) })}</span>
-                    <span>· {t('listMeta.openPins', { count: String(item.openPinCount) })}</span>
-                    {item.portalVisible && (
-                      <Badge variant="outline" className="text-xs">
-                        {t('badges.portalVisible')}
-                      </Badge>
+                <div key={item.id} role="listitem">
+                  <button
+                    type="button"
+                    aria-current={isSelected ? 'true' : undefined}
+                    onClick={() => {
+                      pendingProofIdRef.current = null;
+                      pendingRevisionIdRef.current = null;
+                      setSelectedProofId(item.id);
+                      setSelectedRevisionId(null);
+                      setActivePage(1);
+                      setSelectedPinId(null);
+                      setDraftPin(null);
+                      setPinBody('');
+                      setPinError(null);
+                      setPendingDecision(null);
+                      setDecisionNote('');
+                      setDecisionError(null);
+                      setUploadNotes('');
+                      setUploadError(null);
+                    }}
+                    data-testid={`proof-list-item-${item.id}`}
+                    className={cn(
+                      'flex min-h-11 w-full flex-col gap-1.5 rounded-lg border p-3 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                      isSelected
+                        ? 'border-primary bg-primary/5'
+                        : 'border-border bg-card hover:bg-accent/50',
                     )}
-                  </div>
-                </button>
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge variant="outline" className="font-mono text-xs">
+                        {item.code}
+                      </Badge>
+                      <Badge variant={proofStatusBadgeVariant(item.status)}>
+                        {t(`status.${item.status}`)}
+                      </Badge>
+                    </div>
+                    <p className="line-clamp-2 text-sm font-medium text-foreground">{item.title}</p>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
+                      <span>{t(`kinds.${item.deliverableKind}`)}</span>
+                      <span>· {t('listMeta.revisions', { count: String(item.revisionCount) })}</span>
+                      <span>· {t('listMeta.openPins', { count: String(item.openPinCount) })}</span>
+                      {item.portalVisible && (
+                        <Badge variant="outline" className="text-xs">
+                          {t('badges.portalVisible')}
+                        </Badge>
+                      )}
+                    </div>
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -1104,6 +1151,7 @@ export function ProjectProofsPanel({
                                   variant={isCurrent ? 'default' : 'outline'}
                                   className="min-h-11 font-mono md:min-h-8"
                                   onClick={() => {
+                                    pendingRevisionIdRef.current = null;
                                     setSelectedRevisionId(rev.id);
                                     setActivePage(1);
                                     setSelectedPinId(null);
@@ -1264,6 +1312,7 @@ export function ProjectProofsPanel({
                     <div className="min-w-0 space-y-3">
                       <ProjectProofCanvas
                         revision={activeRevision}
+                        blob={blobState.blob}
                         blobUrl={blobState.url}
                         loading={blobState.loading}
                         error={blobState.error}
@@ -1632,6 +1681,8 @@ export function ProjectProofsPanel({
             if (!open) setMetadataDialog(null);
           }}
           onSaved={(saved) => {
+            pendingProofIdRef.current = saved.id;
+            pendingRevisionIdRef.current = null;
             setSelectedProofId(saved.id);
             reloadAll();
           }}
