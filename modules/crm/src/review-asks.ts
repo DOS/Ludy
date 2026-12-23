@@ -240,12 +240,14 @@ export async function queryDueReviewAsks(
        AND kp.erased_at IS NULL
       JOIN LATERAL (
         SELECT
-          COUNT(*)::int AS goods_count,
-          COUNT(ad.delivered_on)::int AS delivered_count,
-          MAX(ad.delivered_on) AS last_delivered_on
+          pg_catalog.count(*)::int AS goods_count,
+          pg_catalog.count(*) FILTER (WHERE l.quantity IS NOT NULL AND ad.delivered_qty >= l.quantity)::int AS delivered_count,
+          pg_catalog.max(ad.last_delivered_on) AS last_delivered_on
         FROM ludy_crm.sales_order_line l
         LEFT JOIN LATERAL (
-          SELECT d.delivered_on
+          SELECT
+            COALESCE(pg_catalog.sum(d.quantity), 0) AS delivered_qty,
+            pg_catalog.max(d.delivered_on) AS last_delivered_on
           FROM ludy_crm.sales_order_delivery d
           WHERE d.org_id = l.org_id
             AND d.order_id = l.order_id
@@ -258,8 +260,6 @@ export async function queryDueReviewAsks(
                 AND r.reverses_id = d.id
                 AND r.kind = 'reversal'
             )
-          ORDER BY d.created_at DESC, d.id DESC
-          LIMIT 1
         ) ad ON true
         WHERE l.org_id = co.org_id
           AND l.order_id = co.id

@@ -1616,8 +1616,8 @@ export const crmContract = {
       .input(zSalesOrderCommissionFactsQuery)
       .output(zSalesOrderCommissionFactsResult),
     cancel: oc.input(zSalesOrderCancel).output(zSalesOrderSummary),
-    // A person marks a goods line delivered, or takes the mark back (#2697, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
-    deliver: oc.input(zSalesOrderDeliver).output(zSalesOrderDeliveryChanged),
+    // A person marks a goods line delivered, or takes the mark back (#2697, #11937, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
+    deliver: oc.input(zSalesOrderDeliver.extend({ idempotencyKey: z.uuid().optional() })).output(zSalesOrderDeliveryChanged),
     undeliver: oc.input(zSalesOrderUndeliver).output(zSalesOrderDeliveryChanged),
     // GHN shipping from a confirmed sales order (#6823, owner decision 2026-12-06).
     ghnConfig: oc.input(z.strictObject({})).output(zGhnConfigView),
