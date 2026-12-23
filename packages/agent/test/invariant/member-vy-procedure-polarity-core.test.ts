@@ -11,12 +11,12 @@ const TITLE = 'Quy trình khóa sổ cuối tháng';
 const ORDINARY: SummarySegment[] = [seg(0, 20, 'Lan', 'Chào mọi người, hôm nay mình hướng dẫn khóa sổ cuối tháng.'), seg(20, 50, 'Nam', 'Bước một là đối chiếu sổ phụ ngân hàng với sổ quỹ.')];
 const ORDINARY_STEP = { text: 'Đối chiếu sổ phụ ngân hàng với sổ quỹ.', who: null, cites: [20] };
 
-// The step is dropped (and counted) and the ordinary step beside it stays; the step cites the line alone and, in a second answer, the line beside an ordinary one.
+// The step is dropped and counted; it cites the line alone and, in a second answer, the line beside an ordinary one. A drop assertion only: that the ordinary step beside it stays is a keep row, in test/meeting-procedure-polarity.test.ts.
 function dropped(line: string, step: string): void {
   for (const cites of [[60], [20, 60]]) {
     const out = checkProcedure(JSON.stringify({ title: TITLE, steps: [ORDINARY_STEP, { text: step, who: null, cites }] }), [...ORDINARY, seg(60, 80, 'Nam', line)]);
-    expect(out.steps.map((s) => s.cites), `${line} => ${step} ${JSON.stringify(cites)}`).toEqual([[20]]);
-    expect(out.dropped).toBe(1);
+    expect(out.steps.some((s) => s.cites.includes(60)), `${line} => ${step} ${JSON.stringify(cites)}`).toBe(false);
+    expect(out.dropped, `${line} => ${step} ${JSON.stringify(cites)}`).toBe(1);
   }
 }
 

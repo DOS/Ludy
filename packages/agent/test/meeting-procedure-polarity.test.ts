@@ -74,6 +74,14 @@ describe('procedure: a step that turns a cited obligation around is dropped, a f
     });
   }
 
+  it('keeps the ordinary step that stands beside a dropped inverted step, whether the inverted one cites the line alone or beside the ordinary line', () => {
+    for (const cites of [[60], [20, 60]]) {
+      const out = checkProcedure(JSON.stringify({ title: TITLE, steps: [BASE_STEP, { text: 'Không cần hai người ký.', who: null, cites }] }), [...ORDINARY, seg(60, 80, 'Nam', 'Đừng bỏ qua quy tắc hai người ký.')]);
+      expect(out.steps.map((s) => s.cites), JSON.stringify(cites)).toEqual([[20]]);
+      expect(out.dropped).toBe(1);
+    }
+  });
+
   it('is silent when it cannot tell: no clause of the cited text says what the step says, or one of them says it the same way', () => {
     expect(obligationInverted('Đừng bỏ qua quy tắc hai người ký.', 'Không cần in hóa đơn.')).toBe(false);
     expect(obligationInverted('Đừng bỏ qua quy tắc hai người ký, và hai người ký là bắt buộc. Có lúc khỏi cần hai người ký.', 'Không cần hai người ký.')).toBe(false);
