@@ -54987,7 +54987,7 @@ export const vi = {
     saveAsTemplate: {
       menuTrigger: 'Lưu thành mẫu...',
       oneClickButton: 'Lưu thành mẫu dùng lại',
-      oneClickSavedToast: 'Đã lưu thành mẫu dùng lại (đã xóa toàn bộ thông tin người ký).',
+      oneClickSavedToast: 'Đã lưu thành mẫu dùng lại (đã xóa thông tin người ký, giá trị đã điền và chữ ký).',
       title: 'Lưu hợp đồng thành mẫu',
       description: 'Tạo mẫu mới từ hợp đồng đã gửi để lần sau dùng lại, không phải dựng lại tài liệu và ô ký.',
       defaultTitle: '{title} (mẫu)',

@@ -6123,6 +6123,7 @@ export const templateCreateFromEnvelope = defineCommand({
         'retained_reader_ids',
         'routing_mode',
         'allow_delegation',
+        'pending_merge_values_json',
         'source_file_id',
         'source_storage_key',
         'source_generation',
@@ -6166,10 +6167,39 @@ export const templateCreateFromEnvelope = defineCommand({
       );
     }
 
+    if (env.pending_merge_values_json !== null) {
+      throw new DomainError(
+        'SIGN_DOCX_MERGE_PENDING',
+        409,
+        'Envelope Word merge is still in progress; duplicate the source template instead',
+      );
+    }
+
+    const createdEvt = await ctx.trx
+      .selectFrom('ludy_sign.signing_event')
+      .select(['payload_json'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', env.id)
+      .where('event_type', '=', 'envelope_created')
+      .orderBy('seq', 'asc')
+      .limit(1)
+      .executeTakeFirst();
+    const createdPayload = createdEvt?.payload_json as { pendingDocxMerge?: unknown } | null | undefined;
+    if (createdPayload?.pendingDocxMerge === true) {
+      throw new DomainError(
+        'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
+        409,
+        'Envelopes generated from Word merge templates contain filled counterparty values in the PDF; duplicate the source template instead',
+      );
+    }
+
+    const roleLabelStyle: SignTemplateRoleLabelStyle = input.roleLabelStyle ?? 'party_vi';
+    // Never echo env.title by default because envelope titles frequently include counterparty names.
     const resolvedTitle =
       input.title?.trim() ||
-      env.title.trim().slice(0, 300) ||
-      'Mẫu ký dùng lại';
+      (roleLabelStyle === 'signer_en' ? 'Reusable signing template' : 'Mẫu ký dùng lại');
+    const neutralDocTitle = (docIndex: number): string =>
+      roleLabelStyle === 'signer_en' ? `Document ${docIndex}` : `Tài liệu ${docIndex}`;
 
     interface ClonedDocSeed {
       docIndex: number;
@@ -6253,7 +6283,7 @@ export const templateCreateFromEnvelope = defineCommand({
         }
         docSeeds.push({
           docIndex,
-          title: ed.title,
+          title: neutralDocTitle(docIndex),
           fileId: ed.file_id,
           storageKey: ed.storage_key,
           generation: ed.generation,
@@ -6301,10 +6331,17 @@ export const templateCreateFromEnvelope = defineCommand({
         allPassed = false;
       } else {
         totalPages = reused.pageCount;
+        if (totalPages > SIGN_MAX_PAGES) {
+          throw new DomainError(
+            'SIGN_PAGE_LIMIT_EXCEEDED',
+            422,
+            `Total template pages (${totalPages}) exceed ${SIGN_MAX_PAGES} page limit`,
+          );
+        }
       }
       docSeeds.push({
         docIndex: 1,
-        title: resolvedTitle,
+        title: neutralDocTitle(1),
         fileId: baseFile.id,
         storageKey: baseFile.storage_key,
         generation: baseFile.generation,
@@ -6403,7 +6440,6 @@ export const templateCreateFromEnvelope = defineCommand({
       .forShare()
       .execute();
 
-    const roleLabelStyle: SignTemplateRoleLabelStyle = input.roleLabelStyle ?? 'party_vi';
     const signerToTemplateRole = new Map<string, { id: string; signerRole: string; routingOrder: number }>();
     let rolesCount = 0;
     let fieldsCount = 0;
@@ -6504,32 +6540,52 @@ export const templateCreateFromEnvelope = defineCommand({
         const clonedValidation = parseFieldValidation(f.validation_json);
         return [
           {
-            org_id: ctx.orgId,
-            template_id: tpl.id,
-            template_role_id: mappedRole.id,
-            doc_index: targetDocIndex,
-            field_key: f.field_key ?? null,
-            field_type: f.field_type,
-            page_number: f.page_number,
-            x_norm: String(f.x_norm),
-            y_norm: String(f.y_norm),
-            w_norm: String(f.w_norm),
-            h_norm: String(f.h_norm),
-            label: f.label,
-            required: f.required,
-            font_size_pt: f.font_size_pt,
-            options_json: serializeFieldOptionsForType(f.field_type, clonedOptions),
-            condition_json: serializeFieldCondition(f.field_type, clonedCondition),
-            formula_json: serializeFieldFormula(f.field_type, clonedFormula),
-            validation_json: serializeFieldValidation(f.field_type, clonedValidation),
-            created_at: ctx.now,
-            updated_at: ctx.now,
+            row: {
+              org_id: ctx.orgId,
+              template_id: tpl.id,
+              template_role_id: mappedRole.id,
+              doc_index: targetDocIndex,
+              field_key: f.field_key ?? null,
+              field_type: f.field_type,
+              page_number: f.page_number,
+              x_norm: String(f.x_norm),
+              y_norm: String(f.y_norm),
+              w_norm: String(f.w_norm),
+              h_norm: String(f.h_norm),
+              label: f.label,
+              required: f.required,
+              font_size_pt: f.font_size_pt,
+              options_json: serializeFieldOptionsForType(f.field_type, clonedOptions),
+              condition_json: serializeFieldCondition(f.field_type, clonedCondition),
+              formula_json: serializeFieldFormula(f.field_type, clonedFormula),
+              validation_json: serializeFieldValidation(f.field_type, clonedValidation),
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            },
+            logicNode: {
+              fieldKey: f.field_key ?? null,
+              fieldType: f.field_type,
+              ownerId: mappedRole.id,
+              routingOrder: mappedRole.routingOrder,
+              condition: clonedCondition,
+              formula: clonedFormula,
+            },
           },
         ];
       });
 
       if (clonedFields.length > 0) {
-        await ctx.trx.insertInto('ludy_sign.template_field').values(clonedFields).execute();
+        const logicCheck = validateSignFieldLogicGraph(
+          clonedFields.map((item) => item.logicNode),
+          { routingMode },
+        );
+        if (!logicCheck.ok) {
+          throw new DomainError('SIGN_INVALID_FIELD', 422, logicCheck.errors[0] ?? 'Invalid field logic');
+        }
+        await ctx.trx
+          .insertInto('ludy_sign.template_field')
+          .values(clonedFields.map((item) => item.row))
+          .execute();
         fieldsCount = clonedFields.length;
       }
     }

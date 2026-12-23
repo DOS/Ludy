@@ -1207,32 +1207,6 @@ export function SignEnvelopeDetailPage() {
     onError: (err) => toast(errorMessage(err), 'error'),
   });
 
-  const saveReusableTemplateMutation = useMutation({
-    mutationFn: () =>
-      signApi.createTemplateFromEnvelope({
-        envelopeId: id,
-        roleLabelStyle: locale.startsWith('en') ? 'signer_en' : 'party_vi',
-      }),
-    onSuccess: async (res) => {
-      await queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
-      toast(t('saveAsTemplate.oneClickSavedToast'), 'success', {
-        action: {
-          label: t('saveAsTemplate.openTemplateAction'),
-          run: () => {
-            if (slug) {
-              void navigate({
-                to: '/$slug/sign/templates',
-                params: { slug },
-                search: { template: res.templateId },
-              });
-            }
-          },
-        },
-      });
-    },
-    onError: (err) => toast(errorMessage(err), 'error'),
-  });
-
   useEffect(() => {
     fieldsEditRevRef.current = 0;
     metaEditRevRef.current = 0;
@@ -1803,6 +1777,36 @@ export function SignEnvelopeDetailPage() {
       await saveFieldsMutation.mutateAsync(draftFields);
     }
   };
+
+  const saveReusableTemplateMutation = useMutation({
+    mutationFn: async () => {
+      if (isDraft) {
+        await saveUnsavedDraftChanges();
+      }
+      return signApi.createTemplateFromEnvelope({
+        envelopeId: id,
+        roleLabelStyle: locale.startsWith('en') ? 'signer_en' : 'party_vi',
+      });
+    },
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
+      toast(t('saveAsTemplate.oneClickSavedToast'), 'success', {
+        action: {
+          label: t('saveAsTemplate.openTemplateAction'),
+          run: () => {
+            if (slug) {
+              void navigate({
+                to: '/$slug/sign/templates',
+                params: { slug },
+                search: { template: res.templateId },
+              });
+            }
+          },
+        },
+      });
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
 
   const sendMutation = useMutation({
     mutationFn: async () => {
@@ -3366,9 +3370,13 @@ export function SignEnvelopeDetailPage() {
               <Button
                 type="button"
                 variant="outline"
-                className="min-h-11 sm:min-h-9"
+                className="max-md:min-h-11"
                 loading={saveReusableTemplateMutation.isPending}
-                disabled={saveReusableTemplateMutation.isPending}
+                disabled={
+                  saveReusableTemplateMutation.isPending ||
+                  saveFieldsMutation.isPending ||
+                  updateMetaMutation.isPending
+                }
                 onClick={() => saveReusableTemplateMutation.mutate()}
                 data-testid="sign-save-reusable-template-btn"
               >

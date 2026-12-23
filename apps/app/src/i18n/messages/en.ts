@@ -54961,7 +54961,7 @@ export const en = {
     saveAsTemplate: {
       menuTrigger: 'Save as template...',
       oneClickButton: 'Save as reusable template',
-      oneClickSavedToast: 'Saved as reusable template (all signer personal data stripped).',
+      oneClickSavedToast: 'Saved as reusable template (signer details, filled values, and signatures stripped).',
       title: 'Save this contract as a template',
       description: 'Create a new template from a contract you already sent, so next time you skip rebuilding the documents and fields.',
       defaultTitle: '{title} (template)',

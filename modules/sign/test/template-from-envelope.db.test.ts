@@ -222,7 +222,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
     const env = await runtime.execute<{ envelopeId: string }>(
       'sign.envelope.create',
       {
-        title: 'Hop dong dich vu thiet ke',
+        title: 'Hop dong dich vu thiet ke - Tran Thi Secret',
         subject: 'Moi anh Nguyen Van Secret ky hop dong',
         message: 'Lien he 0909123456 hoac secret@counterparty.vn',
         sourceKind: 'standalone',
@@ -373,7 +373,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
       { actor: asUser(memberA), orgId: orgA },
     );
 
-    expect(created.title).toBe('Hop dong dich vu thiet ke');
+    expect(created.title).toBe('Mẫu ký dùng lại');
     expect(created.status).toBe('active');
     expect(created.inspectStatus).toBe('passed');
     expect(created.rolesCount).toBe(2);
@@ -561,6 +561,47 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
         { actor: asUser(ownerA), orgId: orgA },
       ),
     ).rejects.toMatchObject({ code: 'SIGN_ENVELOPE_NOT_ACTIVE', status: 409 });
+  });
+
+  it('refuses pending and completed Word-merged envelopes so filled merge values never leak into org templates', async () => {
+    const pdf = await ingestPdf(ownerA, orgA, 'merged-word-env');
+    const pendingMergeEnv = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      { title: 'Merged Draft', sourceKind: 'standalone', sourceFileId: pdf.fileId, routingMode: 'parallel' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await adminPool!.query(
+      `UPDATE ludy_sign.envelope
+         SET pending_merge_values_json = '{"customer_name":"Nguyen Van Merge"}'::jsonb
+       WHERE org_id = $1::uuid AND id = $2::uuid`,
+      [orgA, pendingMergeEnv.envelopeId],
+    );
+    await expect(
+      runtime.execute(
+        'sign.template.create_from_envelope',
+        { envelopeId: pendingMergeEnv.envelopeId },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_DOCX_MERGE_PENDING', status: 409 });
+
+    // Clear pending_merge_values_json and mark envelope_created event as pendingDocxMerge = true (completed merge).
+    await adminPool!.query(
+      `UPDATE ludy_sign.envelope SET pending_merge_values_json = NULL WHERE org_id = $1::uuid AND id = $2::uuid`,
+      [orgA, pendingMergeEnv.envelopeId],
+    );
+    await adminPool!.query(
+      `UPDATE ludy_sign.signing_event
+         SET payload_json = jsonb_set(COALESCE(payload_json, '{}'::jsonb), '{pendingDocxMerge}', 'true'::jsonb)
+       WHERE org_id = $1::uuid AND envelope_id = $2::uuid AND event_type = 'envelope_created'`,
+      [orgA, pendingMergeEnv.envelopeId],
+    );
+    await expect(
+      runtime.execute(
+        'sign.template.create_from_envelope',
+        { envelopeId: pendingMergeEnv.envelopeId },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
   });
 
   it('enforces hr_contract and meeting_minutes confidentiality boundaries without existence leaks', async () => {
