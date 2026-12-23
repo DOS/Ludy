@@ -518,6 +518,14 @@ function seedRichPublishedCache(options: { includeSecondaryHandoffs?: boolean } 
     state.client.setQueryData(['meetings', 'links', 'list', { meetingId: MEETING_ID }], [
       { id: 'lnk-1', kind: 'party', targetId: PARTY_ID, label: 'Công ty Minh Anh' },
     ]);
+    state.client.setQueryData(['crm', 'contacts', 'conversations', { partyId: PARTY_ID }], [
+      {
+        id: 'conv-zalo-1',
+        kind: 'direct',
+        channel: { provider: 'zalo_oa' },
+        lastMessageAt: '2026-12-20T03:00:00.000Z',
+      },
+    ]);
     state.client.setQueryData(['meetings', 'minutesHr', 'list', { meetingId: MEETING_ID }], {
       enabled: true,
       legalSignOffReady: true,
@@ -1100,13 +1108,170 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
     expect(container.querySelector('[data-testid="post-hub-all-done"]')).not.toBeNull();
     expect(state.invalidatedKeys.some((key) => JSON.stringify(key).includes('replies'))).toBe(true);
 
-    // Header trigger reflects 0 remaining (all done) as well.
+    // Header trigger reflects 0 remaining (all done) as well, and sticky flags survive MutationCache GC.
+    await act(async () => {
+      state.client.getMutationCache().clear();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="post-hub-all-done"]')).not.toBeNull();
+
     const hubTrigger = container.querySelector('[data-testid="post-meeting-hub-trigger"]');
     await act(async () => {
       clickNode(hubTrigger);
     });
     const hubSheet = container.querySelector('[data-testid="post-meeting-hub-sheet"]');
     expect(hubSheet?.querySelector('[data-testid="post-hub-all-done"]')).not.toBeNull();
+  });
+
+  it('keeps draft, voided, expired, declined, and stale eSign envelopes pending and marks active sent/in_progress/completed envelopes done', () => {
+    state.modules = ['kernel', 'meetings', 'notes', 'sign'];
+    const signInfo = {
+      startedAt: '2026-12-20T02:00:00.000Z',
+      createdAt: '2026-12-20T02:00:00.000Z',
+      endedAt: '2026-12-20T02:45:00.000Z',
+      recorderUserId: RECORDER_ID,
+      companyName: 'Acme VN',
+      orgMembers: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@acme.vn' }],
+      canEdit: true,
+    };
+
+    const renderWithEnvelope = (status: string, stale: boolean) => {
+      state.client.clear();
+      seedRichPublishedCache({ includeSecondaryHandoffs: false });
+      state.client.setQueryData(
+        ['meetings', 'results', 'get', { meetingId: MEETING_ID }],
+        makePublishedResults({
+          items: [makeActionItem(CLEAN_ITEM_ID, { status: 'accepted', clean: false })],
+        }),
+      );
+      state.client.setQueryData(['notes', 'meetingHandoffState', { meetingId: MEETING_ID }], {
+        summaryNoteId: 'note-saved-1',
+        summaryNoteRevision: 1,
+        summaryNoteDocKind: 'note',
+        summaryNoteSopStatus: null,
+        summaryNoteReviewDueOn: null,
+        actionItemTodos: [],
+      });
+      state.client.setQueryData(['meetings', 'followup', 'replies', { meetingId: MEETING_ID }], {
+        recipients: [{ email: 'client@acme.vn', repliedAt: '2026-12-21T02:00:00.000Z' }],
+      });
+      state.client.setQueryData(['meetings', 'minutesLink', 'list', { meetingId: MEETING_ID }], {
+        enabled: true,
+        items: [{ id: 'ml-1', state: 'live' }],
+      });
+      state.client.setQueryData(['meetings', 'minutesEsign', 'get'], { enabled: true });
+      state.client.setQueryData(
+        ['sign', 'envelope', 'by_source', { sourceKind: 'meeting_minutes', sourceIds: [MEETING_ID] }],
+        {
+          items: [
+            {
+              id: 'env-1',
+              sourceId: MEETING_ID,
+              status,
+              stale,
+              title: 'Biên bản họp',
+              createdAt: '2026-12-20T03:00:00.000Z',
+            },
+          ],
+        },
+      );
+
+      return renderToStaticMarkup(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+            <MeetingResults
+              meetingId={MEETING_ID}
+              slug="acme"
+              visibility="attendees"
+              title="Họp chốt kế hoạch quý 1"
+              readers={[RECORDER_ID]}
+              signInfo={signInfo}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    };
+
+    for (const [status, stale] of [
+      ['draft', false],
+      ['voided', false],
+      ['expired', false],
+      ['declined', false],
+      ['sent', true],
+      ['completed', true],
+    ] as const) {
+      const html = renderWithEnvelope(status, stale);
+      expect(html).not.toContain('data-testid="post-hub-all-done"');
+      expect(html).toContain('data-testid="post-hub-action-minutes_esign"');
+    }
+
+    for (const status of ['sent', 'in_progress', 'completed'] as const) {
+      const html = renderWithEnvelope(status, false);
+      expect(html).toContain('data-testid="post-hub-all-done"');
+    }
+  });
+
+  it('omits zalo_send when linked CRM parties have no direct Zalo OA thread and marks multi-party pay_promise done once one overdue party is paused', () => {
+    state.modules = ['kernel', 'meetings', 'notes', 'crm', 'social', 'finance'];
+    seedRichPublishedCache({ includeSecondaryHandoffs: false });
+    state.client.setQueryData(
+      ['meetings', 'results', 'get', { meetingId: MEETING_ID }],
+      makePublishedResults({
+        items: [makeActionItem(CLEAN_ITEM_ID, { status: 'accepted', clean: false })],
+      }),
+    );
+    state.client.setQueryData(['notes', 'meetingHandoffState', { meetingId: MEETING_ID }], {
+      summaryNoteId: 'note-saved-1',
+      summaryNoteRevision: 1,
+      summaryNoteDocKind: 'note',
+      summaryNoteSopStatus: null,
+      summaryNoteReviewDueOn: null,
+      actionItemTodos: [],
+    });
+    state.client.setQueryData(['meetings', 'followup', 'replies', { meetingId: MEETING_ID }], {
+      recipients: [{ email: 'client@acme.vn', repliedAt: '2026-12-21T02:00:00.000Z' }],
+    });
+    state.client.setQueryData(['meetings', 'minutesLink', 'list', { meetingId: MEETING_ID }], {
+      enabled: true,
+      items: [{ id: 'ml-1', state: 'live' }],
+    });
+    // Linked party exists, but has NO direct zalo_oa conversations.
+    state.client.setQueryData(['meetings', 'links', 'list', { meetingId: MEETING_ID }], [
+      { id: 'lnk-1', kind: 'party', targetId: PARTY_ID, label: 'Công ty Minh Anh' },
+    ]);
+    state.client.setQueryData(['crm', 'contacts', 'conversations', { partyId: PARTY_ID }], []);
+    // Two overdue parties linked, and recorder paused one of them through promisedOn.
+    state.client.setQueryData(['meetings', 'payPromise', 'check', { meetingId: MEETING_ID }], {
+      meetingId: MEETING_ID,
+      parties: [
+        { partyId: PARTY_ID, name: 'Công ty Minh Anh', pausedUntil: '2026-12-30' },
+        { partyId: 'ffffffff-ffff-4fff-8fff-ffffffffffff', name: 'Công ty An Khang', pausedUntil: null },
+      ],
+      proposal: {
+        promisedOn: '2026-12-30',
+        citedLine: 'Khách hẹn thanh toán trước 30/12',
+        sourceKind: 'decision',
+        sourceIndex: 0,
+        itemId: null,
+      },
+    });
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={state.client}>
+        <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+          <MeetingResults
+            meetingId={MEETING_ID}
+            slug="acme"
+            visibility="attendees"
+            title="Họp chốt kế hoạch quý 1"
+            readers={[RECORDER_ID]}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(html).not.toContain('data-testid="post-hub-review-zalo_send"');
+    expect(html).toContain('data-testid="post-hub-all-done"');
   });
 
   it('omits header PostMeetingHubTrigger when the hub model is empty', async () => {

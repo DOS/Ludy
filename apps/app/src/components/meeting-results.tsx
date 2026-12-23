@@ -2,7 +2,7 @@
 // The summary, the decisions and the action items of a meeting on its page (#2580, M6 part A). The recorder types a summary and items as a draft only they
 // see, and one click shares them with the meeting's readers; a reader sees what was shared and makes a team task from an item: they confirm the title, pick the
 // date and the seat. Nothing here needs AI; the work Vy does for this screen arrives in a later step and lands in these same drafts.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -30,7 +30,7 @@ import {
 import { useMinutesEsign } from './minutes-esign.tsx';
 import { MeetingDecisionConflict } from './meeting-decision-conflict.tsx';
 import { DraftRedactionDialog, RedactionNudge, useRedactCandidatesQuery } from './meeting-redaction.tsx';
-import { MeetingZalo } from './meeting-zalo.tsx';
+import { MeetingZalo, dedupeZaloPartyIds, zaloThreadsOf } from './meeting-zalo.tsx';
 import { MeetingPayPromise } from './meeting-pay-promise.tsx';
 import { MeetingReminder } from './meeting-reminder.tsx';
 import { MeetingChatPost } from './meeting-chat.tsx';
@@ -1931,7 +1931,28 @@ export interface PostMeetingHubDataResult {
   unsavedEligibleTodoItems: readonly ActionItemView[];
   hasPayPromiseCard: boolean;
   hasSignModule: boolean;
+  hasEsignCard: boolean;
   hasHrCard: boolean;
+}
+
+interface PostHubCompletedFlags {
+  dealUpdated: boolean;
+  portalUpdated: boolean;
+  followupSent: boolean;
+  payPromisePausedUntil: string | null;
+}
+
+const EMPTY_POST_HUB_COMPLETED: PostHubCompletedFlags = {
+  dealUpdated: false,
+  portalUpdated: false,
+  followupSent: false,
+  payPromisePausedUntil: null,
+};
+
+const ESIGN_NON_SENT_STATUSES = new Set<string>(['draft', 'voided', 'expired', 'declined']);
+
+function postHubCompletedKey(meetingId: string) {
+  return ['meetings', 'postHub', 'completed', meetingId] as const;
 }
 
 const POST_HUB_ZALO_HANDLED_KEY = 'meetings.postHub.zaloHandled' as const;
@@ -2073,26 +2094,34 @@ export function usePostMeetingHubData({
   }, [isRecorder, hasPublishedAny, meetingId]);
 
   // Track in-session completion of Tier 2 handoff mutations (deal confirm, portal draft save,
-  // follow-up email send) via TanStack Query's shared MutationCache so both inline and header hubs
-  // immediately reflect completion and refresh follow-up replies without altering child card APIs.
-  const [completedMutations, setCompletedMutations] = useState<{
-    dealUpdated: boolean;
-    portalUpdated: boolean;
-    followupSent: boolean;
-  }>({ dealUpdated: false, portalUpdated: false, followupSent: false });
+  // follow-up email send, payment reminder pause) via TanStack Query's shared MutationCache and
+  // persist per-meeting flags in queryClient cache so completion stays sticky across MutationCache GC,
+  // tab switches, and both inline and header hubs without altering child card APIs.
+  const completedKey = useMemo(() => postHubCompletedKey(meetingId), [meetingId]);
+  const completedQuery = useQuery<PostHubCompletedFlags>({
+    queryKey: completedKey,
+    queryFn: () => EMPTY_POST_HUB_COMPLETED,
+    enabled: false,
+    gcTime: Infinity,
+    staleTime: Infinity,
+  });
+  const completedMutations = completedQuery.data ?? EMPTY_POST_HUB_COMPLETED;
+  const payPromisePartyIdsKey = (payPromiseQuery.data?.parties ?? []).map((party) => party.partyId).join(',');
   useEffect(() => {
-    setCompletedMutations({ dealUpdated: false, portalUpdated: false, followupSent: false });
     if (typeof queryClient.getMutationCache !== 'function') return;
     const mutationCache = queryClient.getMutationCache();
+    const payPromisePartyIds = new Set(payPromisePartyIdsKey ? payPromisePartyIdsKey.split(',') : []);
     let invalidatedFollowupReplies = false;
     const scanMutations = () => {
       let dealUpdated = false;
       let portalUpdated = false;
       let followupSent = false;
+      let payPromisePausedUntil: string | null = null;
       for (const mutation of mutationCache.getAll()) {
         if (mutation.state.status !== 'success') continue;
         const vars = mutation.state.variables as Record<string, unknown> | undefined;
         const data = mutation.state.data as Record<string, unknown> | undefined;
+        const context = mutation.state.context as Record<string, unknown> | undefined;
         if (!vars || typeof vars !== 'object') continue;
         if (
           vars.meetingId === meetingId &&
@@ -2116,6 +2145,23 @@ export function usePostMeetingHubData({
         ) {
           followupSent = true;
         }
+        if (
+          typeof vars.partyId === 'string' &&
+          vars.keepLongerPausedUntil === true &&
+          typeof vars.pausedUntil === 'string' &&
+          vars.pausedUntil.trim() !== '' &&
+          (typeof context?.targetMeetingId === 'string'
+            ? context.targetMeetingId === meetingId
+            : payPromisePartyIds.has(vars.partyId))
+        ) {
+          const effectiveUntil =
+            typeof data?.pausedUntil === 'string' && data.pausedUntil > vars.pausedUntil
+              ? data.pausedUntil
+              : vars.pausedUntil;
+          if (payPromisePausedUntil === null || effectiveUntil > payPromisePausedUntil) {
+            payPromisePausedUntil = effectiveUntil;
+          }
+        }
       }
       if (followupSent && !invalidatedFollowupReplies) {
         invalidatedFollowupReplies = true;
@@ -2123,13 +2169,32 @@ export function usePostMeetingHubData({
           queryKey: orpc.meetings.followup.replies.key({ input: { meetingId } }),
         });
       }
-      setCompletedMutations((prev) =>
-        prev.dealUpdated === dealUpdated &&
-        prev.portalUpdated === portalUpdated &&
-        prev.followupSent === followupSent
-          ? prev
-          : { dealUpdated, portalUpdated, followupSent },
-      );
+      if (dealUpdated || portalUpdated || followupSent || payPromisePausedUntil !== null) {
+        queryClient.setQueryData<PostHubCompletedFlags>(completedKey, (prev) => {
+          const base = prev ?? EMPTY_POST_HUB_COMPLETED;
+          const nextPausedUntil =
+            payPromisePausedUntil !== null &&
+            (base.payPromisePausedUntil === null || payPromisePausedUntil > base.payPromisePausedUntil)
+              ? payPromisePausedUntil
+              : base.payPromisePausedUntil;
+          const next: PostHubCompletedFlags = {
+            dealUpdated: base.dealUpdated || dealUpdated,
+            portalUpdated: base.portalUpdated || portalUpdated,
+            followupSent: base.followupSent || followupSent,
+            payPromisePausedUntil: nextPausedUntil,
+          };
+          if (
+            prev !== undefined &&
+            next.dealUpdated === base.dealUpdated &&
+            next.portalUpdated === base.portalUpdated &&
+            next.followupSent === base.followupSent &&
+            next.payPromisePausedUntil === base.payPromisePausedUntil
+          ) {
+            return prev;
+          }
+          return next;
+        });
+      }
     };
     scanMutations();
     return mutationCache.subscribe((event) => {
@@ -2137,7 +2202,7 @@ export function usePostMeetingHubData({
         scanMutations();
       }
     });
-  }, [meetingId]);
+  }, [meetingId, completedKey, payPromisePartyIdsKey]);
   const followupRepliesQuery = useQuery({
     ...orpc.meetings.followup.replies.queryOptions({ input: { meetingId } }),
     enabled: false,
@@ -2216,12 +2281,16 @@ export function usePostMeetingHubData({
   const payPromiseData = payPromiseQuery.data;
   const payPromiseParties = payPromiseData?.parties ?? [];
   const payPromiseProposal = payPromiseData?.proposal ?? null;
+  // PayPromiseCard pauses one chosen overdue party at a time, so either a recorded pause mutation
+  // for this meeting or any overdue party already paused through promisedOn marks the handoff done.
   const payPromiseHandled = Boolean(
     payPromiseProposal !== null &&
       payPromiseParties.length > 0 &&
-      payPromiseParties.every(
-        (party) => party.pausedUntil !== null && party.pausedUntil >= payPromiseProposal.promisedOn,
-      ),
+      ((completedMutations.payPromisePausedUntil !== null &&
+        completedMutations.payPromisePausedUntil >= payPromiseProposal.promisedOn) ||
+        payPromiseParties.some(
+          (party) => party.pausedUntil !== null && party.pausedUntil >= payPromiseProposal.promisedOn,
+        )),
   );
   const hasPayPromise = Boolean(
     payPromiseParties.length > 0 && payPromiseProposal !== null && !payPromiseHandled,
@@ -2239,13 +2308,27 @@ export function usePostMeetingHubData({
     Boolean(followupRepliesQuery.data && followupRepliesQuery.data.recipients.length > 0);
 
   const hasZaloModules = modules.includes('crm') && modules.includes('social');
+  const zaloPartyIds = useMemo(
+    () =>
+      isRecorder && hasPublishedAny && title.trim() !== '' && hasZaloModules
+        ? dedupeZaloPartyIds(meetingLinksQuery.data)
+        : [],
+    [isRecorder, hasPublishedAny, title, hasZaloModules, meetingLinksQuery.data],
+  );
+  const zaloConversationQueries = useQueries({
+    queries: zaloPartyIds.map((partyId) => ({
+      ...orpc.crm.contacts.conversations.queryOptions({ input: { partyId } }),
+      enabled: false,
+    })),
+  });
+  const zaloThreads = zaloThreadsOf(zaloConversationQueries.map((q) => q.data));
   const zaloSent = zaloHandledQuery.data === true;
   const canZaloSend = Boolean(
     isRecorder &&
       hasPublishedAny &&
       title.trim() !== '' &&
       hasZaloModules &&
-      meetingLinksQuery.data?.some((link) => link.kind === 'party'),
+      zaloThreads.length > 0,
   );
 
   const chatPosted = chatCacheState.hasSent;
@@ -2260,8 +2343,12 @@ export function usePostMeetingHubData({
   const minutesLinkCount = (minutesLinkData?.items ?? []).filter((item) => item.state === 'live').length;
 
   const hasSignModule = modules.includes('sign');
+  const latestEsignEnvelope =
+    signEnvelopeQuery.data?.items.find((item) => item.sourceId === meetingId) ?? null;
   const esignSent = Boolean(
-    signEnvelopeQuery.data?.items.some((item) => item.sourceId === meetingId),
+    latestEsignEnvelope &&
+      latestEsignEnvelope.stale !== true &&
+      !ESIGN_NON_SENT_STATUSES.has(latestEsignEnvelope.status),
   );
   const effectiveCanEditEsign = canEditEsign ?? canCreateMeetingMinutesEnvelope(orgRole, isRecorder);
   const minutesEsignEnabled = Boolean(
@@ -2270,6 +2357,13 @@ export function usePostMeetingHubData({
       hasPublishedAny &&
       hasSignModule &&
       (effectiveCanEditEsign || esignSent),
+  );
+  const hasEsignCard = Boolean(
+    hasSignInfo &&
+      minutesEsignOn &&
+      hasPublishedAny &&
+      hasSignModule &&
+      (effectiveCanEditEsign || latestEsignEnvelope !== null),
   );
 
   const isManager = orgRole === 'owner' || orgRole === 'admin';
@@ -2368,7 +2462,7 @@ export function usePostMeetingHubData({
     ],
   );
 
-  return { input, unsavedEligibleTodoItems, hasPayPromiseCard, hasSignModule, hasHrCard };
+  return { input, unsavedEligibleTodoItems, hasPayPromiseCard, hasSignModule, hasEsignCard, hasHrCard };
 }
 
 export interface UsePostMeetingHubBatchCallbacksOptions {
@@ -2712,6 +2806,7 @@ function MeetingResultsPanel({
     input: postHubInput,
     unsavedEligibleTodoItems,
     hasPayPromiseCard,
+    hasEsignCard,
     hasHrCard,
   } = usePostMeetingHubData({
     meetingId,
@@ -2908,6 +3003,7 @@ function MeetingResultsPanel({
     (published !== null && (isRecorder || hasRecapContent));
   const hasVisibleGovernance =
     postHubInput.minutesEsignEnabled ||
+    hasEsignCard ||
     postHubInput.hrAttachEnabled ||
     postHubInput.hrAttached ||
     hasHrCard ||
