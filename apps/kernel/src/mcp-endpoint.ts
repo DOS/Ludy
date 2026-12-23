@@ -725,6 +725,11 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
           }
         }
         const directoryPartner = findDirectoryPartner(clientId);
+        // ADR-0070 §2 (#11955): fail closed if the client supplies a directoryPartnerId that does not match
+        // the server-resolved directory entry for this OAuth clientId (or references an unknown directory partner).
+        if (parsed.data.directoryPartnerId != null && parsed.data.directoryPartnerId !== (directoryPartner?.id ?? null)) {
+          throw new DomainError('INVALID', 422, 'Mã đối tác kế toán không khớp với ứng dụng đang yêu cầu kết nối');
+        }
         const oauthGrantId = await grant.save();
         try {
           await runtime.execute(
@@ -755,6 +760,9 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
       // A write scope (#3227 for Social drafts; per line in #3858: Engage and Ads) is a choice the person makes here, off by default: it is held only when the client asked for it and the person ticked it, and only
       // by a company grant (an owner's or admin's, for the company), so a member grant never carries a write. `draft` (the old one-box form) means the Social draft scope. The database refuses the rest again
       // (a CHECK and the grant definer), and nothing a scope names runs until its command and sealed context exist.
+      if (parsed.data.directoryPartnerId != null) {
+        throw new DomainError('INVALID', 422, 'Mã đối tác kế toán chỉ áp dụng cho kết nối đối tác kế toán');
+      }
       const ticked = new Set<McpWriteScopeId>([...parsed.data.writes, ...(parsed.data.draft ? [MCP_DRAFT_SCOPE] : [])]);
       if (ticked.size > 0 && (!asked.has(MCP_SCOPE) || parsed.data.kind !== 'company' || [...ticked].some((scope) => !asked.has(scope)))) {
         throw new DomainError('INVALID', 422, 'Ứng dụng này không xin quyền ghi đã chọn, hoặc quyền ghi chỉ cấp được cho tổ chức, không cấp được cho riêng bạn');

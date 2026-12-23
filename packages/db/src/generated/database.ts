@@ -546,6 +546,7 @@ export interface LudySignSchema {
   'ludy_sign.envelope': SignEnvelopeTable;
   'ludy_sign.envelope_anchor_receipt': SignEnvelopeAnchorReceiptTable;
   'ludy_sign.envelope_approval_step': SignEnvelopeApprovalStepTable;
+  'ludy_sign.envelope_change_request': SignEnvelopeChangeRequestTable;
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
@@ -9980,6 +9981,25 @@ export interface SignEnvelopeApprovalStepTable {
   decision_note: string | null;
   decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   decided_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.envelope_change_request */
+export interface SignEnvelopeChangeRequestTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  signer_id: string;
+  page_number: number;
+  clause_excerpt: Generated<string>;
+  comment: string;
+  author_label: Generated<string>;
+  signer_identity_hash: string | null;
+  author_email_hash: string | null;
+  status: Generated<string>;
+  resolved_by: string | null;
+  resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

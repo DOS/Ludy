@@ -26,6 +26,7 @@ import {
   CeremonyCommentsDrawer,
   CeremonyCommentsTrigger,
 } from '../components/sign/ceremony-comments-drawer.tsx';
+import { CeremonyChangeRequestModal } from '../components/sign/ceremony-change-request-modal.tsx';
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
 import {
   getBrandedCtaAttributes,
@@ -2214,6 +2215,7 @@ export function SignCeremonyPage() {
             submitting={submitting}
             submitError={submitError}
             declineOpen={declineOpen}
+            signingToken={token}
             declineReason={declineReason}
             declining={declining}
             declineError={declineError}
@@ -2483,6 +2485,7 @@ export interface SignCeremonyReadyViewProps {
   onConsentChange: (checked: boolean) => void;
   onSubmit: () => void;
   onDeclineOpenChange: (open: boolean) => void;
+  signingToken?: string | null | undefined;
   onDeclineReasonChange: (reason: string) => void;
   onDeclineSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
   onDelegateOpenChange?: (open: boolean) => void;
@@ -2601,6 +2604,8 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const common = useTranslations('common');
   const [mobileTermsOpen, setMobileTermsOpen] = useState(false);
   const [draftPreviewOpen, setDraftPreviewOpen] = useState(false);
+  const [changeRequestOpen, setChangeRequestOpen] = useState(false);
+  const tChangeRequests = useTranslations('sign.changeRequests');
   const [imageErrors, setImageErrors] = useState<Record<string, string | null>>({});
   const [imageProcessingId, setImageProcessingId] = useState<string | null>(null);
 
@@ -4337,6 +4342,17 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
               >
                 {t(isApproverCeremony ? 'approverDeclineButton' : 'declineButton')}
               </Button>
+              {props.signingToken && !isInPerson ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() => setChangeRequestOpen(true)}
+                  data-testid="ceremony-change-request-btn"
+                >
+                  {tChangeRequests('triggerButton')}
+                </Button>
+              ) : null}
               {canDelegateCeremony ? (
                 <Button
                   type="button"
@@ -4549,6 +4565,27 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           );
         })()
       ) : null}
+
+      {props.signingToken && !isInPerson ? (() => {
+        let priorPages = 0;
+        let totalPages = 0;
+        for (const doc of packetDocuments) {
+          const docPages = Math.max(1, doc.pageCount ?? 1);
+          if (doc.docIndex < activeDoc.docIndex) {
+            priorPages += docPages;
+          }
+          totalPages += docPages;
+        }
+        return (
+          <CeremonyChangeRequestModal
+            open={changeRequestOpen}
+            onOpenChange={setChangeRequestOpen}
+            token={props.signingToken}
+            currentPage={priorPages + Math.max(1, props.pageNumber)}
+            pageCount={Math.max(1, totalPages)}
+          />
+        );
+      })() : null}
 
       <Dialog open={props.declineOpen} onOpenChange={props.onDeclineOpenChange}>
         <DialogContent className="sm:max-w-md" variant="destructive" closeLabel={common('close')}>

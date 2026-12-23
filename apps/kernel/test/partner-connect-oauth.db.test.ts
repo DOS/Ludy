@@ -411,7 +411,6 @@ suite('Accounting Partner Connect Slice 1 OAuth 2.1, isolation, revoke and audit
       requestedScope: 'finance:partner:read finance:partner:dossier finance:partner:propose',
       approvedScopes: ['finance:partner:read', 'finance:partner:dossier'],
       duration: '30d',
-      directoryPartnerId: 'example-cpa-vn',
     });
 
     expect(conn.detailsStatus).toBe(200);
@@ -450,7 +449,7 @@ suite('Accounting Partner Connect Slice 1 OAuth 2.1, isolation, revoke and audit
     // Browser Supabase JWT is refused by partner verifier.
     expect(await sharedOauth.verifyPartnerAccessToken(await jwt('ownerA'))).toBeNull();
 
-    // Live DB verify + check succeed before revoke; client-supplied directoryPartnerId is ignored (always null until Slice 3).
+    // Live DB verify + check succeed before revoke; directory_partner_id is null when no directory partner matches clientId.
     const verified = await sharedRuntime.orgless((db) =>
       sql<{ grant_id: string; org_id: string; directory_partner_id: string | null; expires_at: Date | null }>`
         SELECT grant_id, org_id, directory_partner_id, expires_at FROM ludy_kernel.partner_grant_verify(${claims!.grantId}::uuid, ${conn.clientId}::text)

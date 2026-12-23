@@ -2413,6 +2413,31 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'hashed',
     reason: 'Keyed SHA-256 hash of signer IP address recorded on post-sign deposit transfer notice without storing raw IP',
   },
+  'ludy_sign.envelope_change_request.clause_excerpt': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Contract clause excerpt cited in counterparty pre-sign change request; purged on org deletion',
+  },
+  'ludy_sign.envelope_change_request.comment': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Counterparty pre-sign clause change request note retained with envelope history; purged on org deletion',
+  },
+  'ludy_sign.envelope_change_request.author_label': {
+    kind: 'name',
+    handling: 'keep_record',
+    reason: 'Author display label snapshot recorded on counterparty pre-sign change request; purged on org deletion',
+  },
+  'ludy_sign.envelope_change_request.signer_identity_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Keyed SHA-256 identity epoch digest binding pre-sign change requests to a single recipient identity',
+  },
+  'ludy_sign.envelope_change_request.author_email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped SHA-256 hash of signer email enabling PDPL erasure across delegation',
+  },
   'ludy_sign.envelope_comment.quote_excerpt': {
     kind: 'free_text',
     handling: 'keep_record',
@@ -6850,6 +6875,7 @@ export const personalDataErase = defineCommand({
         delegatedEmails?: number;
         delegationReasons?: number;
         comments?: number;
+        changeRequests?: number;
         fixedRoles?: number;
         templateApprovers?: number;
         approvalDecisionNotes?: number;
@@ -6874,6 +6900,7 @@ export const personalDataErase = defineCommand({
       add('ludy_sign.signer.delegated_from_email', erasedSign.delegatedEmails ?? 0);
       add('ludy_sign.signer.delegation_reason', erasedSign.delegationReasons ?? 0);
       add('ludy_sign.envelope_comment.body', erasedSign.comments ?? 0);
+      add('ludy_sign.envelope_change_request.comment', erasedSign.changeRequests ?? 0);
       add('ludy_sign.template_role.fixed_user_id', erasedSign.fixedRoles ?? 0);
       add('ludy_sign.template_approver.approver_user_id', erasedSign.templateApprovers ?? 0);
       add('ludy_sign.envelope_approval_step.decision_note', erasedSign.approvalDecisionNotes ?? 0);

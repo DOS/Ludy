@@ -4460,6 +4460,13 @@ export const SIGN_COMMENT_AUTHOR_TYPES = ['signer', 'member'] as const;
 export type SignCommentAuthorType = (typeof SIGN_COMMENT_AUTHOR_TYPES)[number];
 export const SIGN_COMMENT_STATUSES = ['open', 'answered', 'resolved'] as const;
 export type SignCommentStatus = (typeof SIGN_COMMENT_STATUSES)[number];
+
+export const SIGN_CHANGE_REQUEST_STATUSES = ['open', 'addressed', 'dismissed'] as const;
+export type SignChangeRequestStatus = (typeof SIGN_CHANGE_REQUEST_STATUSES)[number];
+
+export interface SignEnvelopeChangeRequestTable extends Omit<G.SignEnvelopeChangeRequestTable, 'status'> {
+  status: Generated<SignChangeRequestStatus>;
+}
 export const SIGN_DEPOSIT_AMOUNT_MODES = ['fixed', 'formula'] as const;
 export type SignDepositAmountMode = (typeof SIGN_DEPOSIT_AMOUNT_MODES)[number];
 export const SIGN_APPROVAL_MODES = ['sequential', 'all', 'any'] as const;
@@ -5034,6 +5041,7 @@ type Refined = Tables<{
   'ludy_sign.envelope': SignEnvelopeTable;
   'ludy_sign.envelope_anchor_receipt': SignEnvelopeAnchorReceiptTable;
   'ludy_sign.envelope_approval_step': SignEnvelopeApprovalStepTable;
+  'ludy_sign.envelope_change_request': SignEnvelopeChangeRequestTable;
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
