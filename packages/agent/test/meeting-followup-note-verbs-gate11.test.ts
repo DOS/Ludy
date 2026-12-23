@@ -102,6 +102,42 @@ describe('"yet to" forms of one verb are one thing, and nothing else changes (#1
       expect(followupNoteTurnsVerb(`We have yet to cancel ${o}.`, note), note).toBe(false);
     }
   });
+  it('keeps the old verdict for an order and a passive: "Do not yet cancel X", "Don\'t cancel X yet", "Do NOT", "DON\'T", "Don\u2019t", "Never yet", "We do not cancel X yet", "yet to be denied" against "not yet denied" (the third Codex review of #12275)', () => {
+    // An order has no subject to skip: against a subjectless pending form it is a flip, as on dev, in both directions.
+    const orders = [
+      `Do not yet cancel ${o}.`,
+      `Don't yet cancel ${o}.`,
+      `Do not cancel ${o} yet.`,
+      `Don't cancel ${o} yet.`,
+      `Do NOT cancel ${o} yet.`,
+      `DON'T cancel ${o} yet.`,
+      `Don\u2019t cancel ${o} yet.`,
+      `Don\u2019t yet cancel ${o}.`,
+      `Never yet cancel ${o}.`,
+    ];
+    for (const note of orders) {
+      expect(followupNoteTurnsVerb(`Have yet to cancel ${o}.`, note), note).toBe(true);
+      expect(followupNoteTurnsVerb(note, `Have yet to cancel ${o}.`), note).toBe(true);
+    }
+    // A present "do" is no pending aux after a subject either: "We do not cancel X yet" is a flip against every form of the decision with a subject, as on dev.
+    for (const decision of [`We still have to cancel ${o}.`, `We have yet to cancel ${o}.`, `We are still to cancel ${o}.`]) {
+      for (const note of [`We do not cancel ${o} yet.`, `We do not yet cancel ${o}.`, `We don't cancel ${o} yet.`, `We don't yet cancel ${o}.`]) {
+        expect(followupNoteTurnsVerb(decision, note), `${decision} | ${note}`).toBe(true);
+        expect(followupNoteTurnsVerb(note, decision), `${note} | ${decision}`).toBe(true);
+      }
+    }
+    // "yet to be denied" says we are the object of the refusal; "not yet denied" says we have not refused: "be" is not skipped, so the passive is no pending form of "deny".
+    const passives = [`We have yet to be denied ${o}.`, `We still have to be denied ${o}.`, `We are still to be denied ${o}.`];
+    const actives = [`We have not yet denied ${o}.`, `We did not deny ${o} yet.`, `We haven't denied ${o} yet.`];
+    for (const passive of passives) {
+      for (const active of actives) {
+        expect(followupNoteTurnsVerb(passive, active), `${passive} | ${active}`).toBe(true);
+        expect(followupNoteTurnsVerb(active, passive), `${active} | ${passive}`).toBe(true);
+      }
+    }
+    // A clause with an elided subject ("Have not yet cancelled X", "Did not cancel X yet") is still a pending form.
+    for (const note of [`Have not yet cancelled ${o}.`, `Did not cancel ${o} yet.`, `Haven't cancelled ${o} yet.`]) expect(followupNoteTurnsVerb(`We have yet to cancel ${o}.`, note), note).toBe(false);
+  });
   it('needs the forms to say the same verb: "yet to approve" against "yet to reject", and a "yet" elsewhere is no pending form', () => {
     expect(followupNoteTurnsVerb(`We have yet to approve ${o}.`, `We have yet to reject ${o}.`)).toBe(true);
     expect(followupNoteTurnsVerb(`We have not yet approved ${o}.`, `We have not yet rejected ${o}.`)).toBe(true);
