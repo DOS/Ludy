@@ -321,27 +321,23 @@ function parseDecimalSafe(raw: string | null | undefined): InstanceType<typeof D
 }
 
 export function isFixedAssetDisposalPending(
-  asset: Pick<FixedAsset, 'kind' | 'ended' | 'disposal'>,
+  asset: Pick<FixedAsset, 'kind' | 'disposal'>,
 ): boolean {
-  return (
-    asset.ended !== null &&
-    asset.kind === 'fixed_asset' &&
-    (asset.disposal === 'waiting' || asset.disposal === 'can_propose')
-  );
+  return asset.kind === 'fixed_asset' && asset.disposal === 'waiting';
 }
 
 export function isFixedAssetFullyDepreciated(
-  asset: Pick<FixedAsset, 'ended' | 'remaining'>,
+  asset: Pick<FixedAsset, 'kind' | 'ended' | 'remaining' | 'disposal'>,
 ): boolean {
-  if (asset.ended !== null) return false;
+  if (asset.ended !== null || isFixedAssetDisposalPending(asset)) return false;
   const remaining = parseDecimalSafe(asset.remaining);
   return remaining !== null && remaining.lessThanOrEqualTo(0);
 }
 
 export function isFixedAssetActive(
-  asset: Pick<FixedAsset, 'ended' | 'remaining'>,
+  asset: Pick<FixedAsset, 'kind' | 'ended' | 'remaining' | 'disposal'>,
 ): boolean {
-  if (asset.ended !== null) return false;
+  if (asset.ended !== null || isFixedAssetDisposalPending(asset)) return false;
   const remaining = parseDecimalSafe(asset.remaining);
   return remaining === null || remaining.greaterThan(0);
 }
@@ -359,18 +355,8 @@ export function matchesFixedAssetStatus(
   asset: Pick<FixedAsset, 'kind' | 'ended' | 'remaining' | 'disposal'>,
   status: FixedAssetStatusFilter,
 ): boolean {
-  switch (status) {
-    case 'all':
-      return true;
-    case 'active':
-      return isFixedAssetActive(asset);
-    case 'fully_depreciated':
-      return isFixedAssetFullyDepreciated(asset);
-    case 'ended':
-      return asset.ended !== null;
-    case 'disposal_pending':
-      return isFixedAssetDisposalPending(asset);
-  }
+  if (status === 'all') return true;
+  return deriveFixedAssetStatus(asset) === status;
 }
 
 /**
@@ -441,31 +427,19 @@ export function filterFixedAssets<T extends FilterableFixedAsset>(
 export function countFixedAssetsByStatus(
   assets: readonly Pick<FixedAsset, 'kind' | 'ended' | 'remaining' | 'disposal'>[],
 ): FixedAssetStatusCounts {
-  let active = 0;
-  let fullyDepreciated = 0;
-  let ended = 0;
-  let disposalPending = 0;
+  const counts: FixedAssetStatusCounts = {
+    all: assets.length,
+    active: 0,
+    fully_depreciated: 0,
+    ended: 0,
+    disposal_pending: 0,
+  };
 
   for (const asset of assets) {
-    if (asset.ended !== null) {
-      ended += 1;
-      if (isFixedAssetDisposalPending(asset)) {
-        disposalPending += 1;
-      }
-    } else if (isFixedAssetFullyDepreciated(asset)) {
-      fullyDepreciated += 1;
-    } else {
-      active += 1;
-    }
+    counts[deriveFixedAssetStatus(asset)] += 1;
   }
 
-  return {
-    all: assets.length,
-    active,
-    fully_depreciated: fullyDepreciated,
-    ended,
-    disposal_pending: disposalPending,
-  };
+  return counts;
 }
 
 function canonicalAmount(value: InstanceType<typeof Decimal>): string {

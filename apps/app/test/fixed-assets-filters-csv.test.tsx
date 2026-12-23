@@ -191,6 +191,15 @@ describe('Fixed Assets search, lifecycle status filters, and decimal.js filtered
     ended: { month: '2026-08', reason: 'Thanh lý cho đối tác' },
     disposal: 'done',
   });
+  const deferredDisposalWaitingAsset = makeAsset({
+    id: '0190a000-0000-7000-8000-000000000007',
+    name: 'Máy phát điện dự phòng',
+    cost: '150000000',
+    posted: '50000000',
+    remaining: '100000000',
+    ended: null,
+    disposal: 'waiting',
+  });
   const disposalWaitingAsset = makeAsset({
     id: '0190a000-0000-7000-8000-000000000004',
     name: 'Xe tải giao hàng',
@@ -200,7 +209,7 @@ describe('Fixed Assets search, lifecycle status filters, and decimal.js filtered
     ended: { month: '2026-09', reason: 'Nhượng bán xe cũ' },
     disposal: 'waiting',
   });
-  const disposalCanProposeAsset = makeAsset({
+  const endedCanProposeAsset = makeAsset({
     id: '0190a000-0000-7000-8000-000000000005',
     name: 'Máy nén khí trục vít',
     cost: '90000000',
@@ -226,12 +235,13 @@ describe('Fixed Assets search, lifecycle status filters, and decimal.js filtered
     activeAsset,
     fullyDepreciatedPrepaid,
     endedDoneAsset,
+    deferredDisposalWaitingAsset,
     disposalWaitingAsset,
-    disposalCanProposeAsset,
+    endedCanProposeAsset,
     endedPrepaid,
   ];
 
-  it('classifies lifecycle statuses accurately and counts each bucket', () => {
+  it('classifies lifecycle statuses accurately including deferred disposal (ended: null, disposal: waiting) and counts each disjoint bucket', () => {
     expect(isFixedAssetActive(activeAsset)).toBe(true);
     expect(isFixedAssetFullyDepreciated(activeAsset)).toBe(false);
     expect(deriveFixedAssetStatus(activeAsset)).toBe('active');
@@ -243,20 +253,27 @@ describe('Fixed Assets search, lifecycle status filters, and decimal.js filtered
     expect(deriveFixedAssetStatus(endedDoneAsset)).toBe('ended');
     expect(isFixedAssetDisposalPending(endedDoneAsset)).toBe(false);
 
+    // Deferred disposal (#8506): open asset with pending disposal voucher awaits approval.
+    expect(isFixedAssetDisposalPending(deferredDisposalWaitingAsset)).toBe(true);
+    expect(isFixedAssetActive(deferredDisposalWaitingAsset)).toBe(false);
+    expect(isFixedAssetFullyDepreciated(deferredDisposalWaitingAsset)).toBe(false);
+    expect(deriveFixedAssetStatus(deferredDisposalWaitingAsset)).toBe('disposal_pending');
+
     expect(isFixedAssetDisposalPending(disposalWaitingAsset)).toBe(true);
     expect(deriveFixedAssetStatus(disposalWaitingAsset)).toBe('disposal_pending');
 
-    expect(isFixedAssetDisposalPending(disposalCanProposeAsset)).toBe(true);
-    expect(deriveFixedAssetStatus(disposalCanProposeAsset)).toBe('disposal_pending');
+    // Stopped asset without an active disposal proposal (can_propose) stays in ended, not disposal_pending.
+    expect(isFixedAssetDisposalPending(endedCanProposeAsset)).toBe(false);
+    expect(deriveFixedAssetStatus(endedCanProposeAsset)).toBe('ended');
 
     expect(isFixedAssetDisposalPending(endedPrepaid)).toBe(false);
     expect(deriveFixedAssetStatus(endedPrepaid)).toBe('ended');
 
     expect(countFixedAssetsByStatus(register)).toEqual({
-      all: 6,
+      all: 7,
       active: 1,
       fully_depreciated: 1,
-      ended: 4,
+      ended: 3,
       disposal_pending: 2,
     });
   });
@@ -266,7 +283,7 @@ describe('Fixed Assets search, lifecycle status filters, and decimal.js filtered
     expect(matchesFixedAssetSearch(activeAsset, 'dong co 6274')).toBe(true);
     expect(matchesFixedAssetSearch(activeAsset, '2111 2141')).toBe(true);
     expect(matchesFixedAssetSearch(fullyDepreciatedPrepaid, 'phan mem 242')).toBe(true);
-    expect(matchesFixedAssetSearch(disposalCanProposeAsset, 'hong khong sua')).toBe(true);
+    expect(matchesFixedAssetSearch(endedCanProposeAsset, 'hong khong sua')).toBe(true);
     // Exact full UUID lookup matches, while partial hex/numeric UUID substrings must not pollute results.
     expect(matchesFixedAssetSearch(endedDoneAsset, endedDoneAsset.id)).toBe(true);
     expect(matchesFixedAssetSearch(endedDoneAsset, '000000000003')).toBe(false);
@@ -283,16 +300,19 @@ describe('Fixed Assets search, lifecycle status filters, and decimal.js filtered
   });
 
   it('composes kind tab, lifecycle status, and search query cleanly', () => {
-    expect(filterFixedAssets(register, { tab: 'all', status: 'all', query: '' })).toHaveLength(6);
+    expect(filterFixedAssets(register, { tab: 'all', status: 'all', query: '' })).toHaveLength(7);
     expect(filterFixedAssets(register, { tab: 'prepaid', status: 'fully_depreciated' }).map((a) => a.id)).toEqual([
       fullyDepreciatedPrepaid.id,
     ]);
     expect(filterFixedAssets(register, { tab: 'fixed_asset', status: 'disposal_pending' }).map((a) => a.id)).toEqual([
+      deferredDisposalWaitingAsset.id,
       disposalWaitingAsset.id,
-      disposalCanProposeAsset.id,
     ]);
-    expect(filterFixedAssets(register, { tab: 'all', status: 'ended', query: 'nhuong ban' }).map((a) => a.id)).toEqual([
-      disposalWaitingAsset.id,
+    expect(filterFixedAssets(register, { tab: 'fixed_asset', status: 'active' }).map((a) => a.id)).toEqual([
+      activeAsset.id,
+    ]);
+    expect(filterFixedAssets(register, { tab: 'all', status: 'ended', query: 'hong khong sua' }).map((a) => a.id)).toEqual([
+      endedCanProposeAsset.id,
     ]);
     expect(filterFixedAssets(register, { tab: 'prepaid', status: 'disposal_pending' })).toEqual([]);
   });
@@ -393,6 +413,20 @@ describe('Formula-safe UTF-8 BOM RFC-4180 CRLF CSV export for Fixed Assets (#123
         ended: { month: '2026-08', reason: '\u200B+Sold, "as-is"' },
         disposal: 'none',
       }),
+      makeAsset({
+        id: '0190a000-0000-7000-8000-0000000000d9',
+        name: 'Server Rack B',
+        kind: 'fixed_asset',
+        assetAccount: '1500',
+        accumulatedAccount: '1510',
+        expenseAccount: '6200',
+        cost: '5000.00',
+        broughtForward: null,
+        posted: '1000.00',
+        remaining: '4000.00',
+        ended: null,
+        disposal: 'waiting',
+      }),
     ];
 
     const csv = buildFixedAssetsCsv({
@@ -417,13 +451,16 @@ describe('Formula-safe UTF-8 BOM RFC-4180 CRLF CSV export for Fixed Assets (#123
     expect(csv.startsWith(FIXED_ASSETS_CSV_UTF8_BOM)).toBe(true);
     expect(csv.endsWith('\r\n')).toBe(true);
     const lines = csv.slice(1).split('\r\n').filter(Boolean);
-    expect(lines).toHaveLength(2);
+    expect(lines).toHaveLength(3);
     expect(lines[0]).toContain('Depreciated / amortized');
     expect(lines[0]).not.toMatch(/\b(?:211|213|214|242)\b/);
     expect(lines[1]).toContain('"\'=HYPERLINK(""https://evil.example"")"');
     expect(lines[1]).toContain('Prepaid expense');
     expect(lines[1]).toContain(',1200.5,200,300.25,700.25,USD,2026-08,');
     expect(lines[1]).toContain('"\'\u200B+Sold, ""as-is"""');
+    // Deferred disposal (ended: null, disposal: waiting) exports Disposal pending status and disposal cell.
+    expect(lines[2]).toContain('Server Rack B,Fixed asset,Disposal pending,1500,1510,6200,');
+    expect(lines[2]).toContain(',5000,,1000,4000,USD,,,Disposal voucher awaiting approval');
   });
 
   it('sanitizes download filenames and defers URL.revokeObjectURL cleanup', () => {
@@ -507,7 +544,7 @@ describe('FixedAssetsPage SSR: filters, Global parity, motion, table region, and
     queryState.data['fixedAssets.list'] = [
       makeAsset({ id: 'a1', name: 'Máy cắt CNC', remaining: '30000000', ended: null, disposal: 'none' }),
       makeAsset({ id: 'a2', name: 'Phần mềm', kind: 'prepaid_cost', assetAccount: '242', accumulatedAccount: null, remaining: '0', ended: null, disposal: 'none' }),
-      makeAsset({ id: 'a3', name: 'Xe tải', remaining: '10000000', ended: { month: '2026-09', reason: 'Thanh lý' }, disposal: 'waiting' }),
+      makeAsset({ id: 'a3', name: 'Xe tải', remaining: '10000000', ended: null, disposal: 'waiting' }),
     ];
 
     const html = await renderInOrg(<FixedAssetsPage />, '/vn-demo/fixed-assets', 'vi', 'VND');
@@ -526,6 +563,7 @@ describe('FixedAssetsPage SSR: filters, Global parity, motion, table region, and
     expect(html).toContain('accounting-table-region accounting-stacked-cv');
     expect(html).toContain('data-testid="asset-fully-depreciated-badge"');
     expect(html).toContain('data-testid="asset-disposal-pending-badge"');
+    expect(html).toContain('data-disposal="waiting"');
     expect(html).toMatch(/class="[^"]*\bmax-md:min-h-11\b[^"]*"[^>]*data-testid="end-asset-action"|data-testid="end-asset-action"[^>]*class="[^"]*\bmax-md:min-h-11\b/);
   });
 

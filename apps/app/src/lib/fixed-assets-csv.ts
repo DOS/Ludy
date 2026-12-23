@@ -136,10 +136,10 @@ function formatNonNegativeIntCell(value: number): string {
 }
 
 function resolveDisposalLabel(
-  row: Pick<FixedAsset, 'kind' | 'ended' | 'disposal'>,
+  row: Pick<FixedAsset, 'kind' | 'disposal'>,
   labels: FixedAssetsCsvLabels['disposalStates'],
 ): string {
-  if (!row.ended || row.kind !== 'fixed_asset' || row.disposal === 'none') {
+  if (row.kind !== 'fixed_asset' || row.disposal === 'none') {
     return '';
   }
   return labels[row.disposal] ?? row.disposal;

@@ -1243,7 +1243,7 @@ export function FixedAssetsPage() {
                           {t('repropose')}
                         </Button>
                       )}
-                      {a.ended && a.kind === 'fixed_asset' && (a.disposal === 'waiting' || a.disposal === 'done' || a.disposal === 'not_tracked') && (
+                      {a.kind === 'fixed_asset' && (a.disposal === 'waiting' || (a.ended && (a.disposal === 'done' || a.disposal === 'not_tracked'))) && (
                         <div className="mt-1 text-xs text-muted-foreground" data-testid="disposal-status" data-disposal={a.disposal}>
                           {t(`disposalStatus.${a.disposal}`)}
                         </div>
