@@ -6,25 +6,24 @@ import { briefFiguresPaired } from '../src/member-vy/brief-figure-pairing.ts';
 
 const RECEIVABLE = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 5 open invoices; 2 overdue; overdue: 8.000.000 VND; oldest overdue due: 2026-10-30; last paid: 2026-09-15';
 const SIGN = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)';
-const KIND = { [RECEIVABLE]: 'customer_receivable', [SIGN]: 'sign_contract' } as const;
 const BOUND_MS = 3000;
 const repeated = (unit: string, size: number): string => `${Array.from({ length: Math.floor(size / (unit.length + 1)) }, () => unit).join(' ')}.`;
 
 describe('one long clause of counts in words is read in linear time', () => {
   it('reads a clause of 200,000 and 400,000 characters with a stop word after each count once, with a bound for every case', () => {
-    const cases: ReadonlyArray<readonly [string, string]> = [
-      ['còn hai công nợ quá hạn', RECEIVABLE],
-      ['còn hai hóa đơn quá hạn', RECEIVABLE],
-      ['hai hóa đơn nhưng quá hạn', RECEIVABLE],
-      ['hai hóa đơn mở trong đó ba quá hạn', RECEIVABLE],
-      ['hai hóa đơn but quá hạn hợp đồng đã ký xong', RECEIVABLE],
-      ['ba người nhưng đã ký', SIGN],
-      ['cả hai người đã ký', SIGN],
+    const cases: ReadonlyArray<readonly [string, string, string]> = [
+      ['còn hai công nợ quá hạn', RECEIVABLE, 'customer_receivable'],
+      ['còn hai hóa đơn quá hạn', RECEIVABLE, 'customer_receivable'],
+      ['hai hóa đơn nhưng quá hạn', RECEIVABLE, 'customer_receivable'],
+      ['hai hóa đơn mở trong đó ba quá hạn', RECEIVABLE, 'customer_receivable'],
+      ['hai hóa đơn but quá hạn hợp đồng đã ký xong', RECEIVABLE, 'customer_receivable'],
+      ['ba người nhưng đã ký', SIGN, 'sign_contract'],
+      ['cả hai người đã ký', SIGN, 'sign_contract'],
     ];
     for (const size of [200_000, 400_000]) {
-      for (const [unit, fact] of cases) {
+      for (const [unit, fact, kind] of cases) {
         const started = performance.now();
-        briefFiguresPaired(repeated(unit, size), [fact], undefined, [KIND[fact]]);
+        briefFiguresPaired(repeated(unit, size), [fact], undefined, [kind]);
         expect(performance.now() - started, `${size} ${unit}`).toBeLessThan(BOUND_MS);
       }
     }
