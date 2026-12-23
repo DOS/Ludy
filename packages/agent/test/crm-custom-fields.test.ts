@@ -141,7 +141,7 @@ describe('CRM custom fields Dy auto-fill suggestions (#12122)', () => {
     expect(verified).toEqual([]);
   });
 
-  it('builds deterministic suggestions without AI and skips human-verified fields', () => {
+  it('builds deterministic suggestions without AI, skips human-verified fields, and skips ambiguous select labels', () => {
     const input = makeInput({
       values: [{ fieldId: ID_SELECT, value: 'zalo_oa', humanVerifiedAt: '2026-12-18T00:00:00.000Z' }],
     });
@@ -149,6 +149,33 @@ describe('CRM custom fields Dy auto-fill suggestions (#12122)', () => {
     expect(det.some((s) => s.fieldId === ID_SELECT)).toBe(false);
     // Date and boolean or select should be deterministically extractable from explicit label/value patterns.
     expect(det.every((s) => s.citation.length > 0)).toBe(true);
+
+    // Duplicate select labels (different keys sharing the same label) must not guess the first option by order.
+    const ambiguousInput = makeInput({
+      definitions: [
+        {
+          id: ID_SELECT,
+          entityType: 'contact',
+          key: 'hang_khach',
+          name: 'Hạng khách',
+          fieldType: 'select',
+          dataClass: 'internal',
+          options: [
+            { key: 'vip_north', label: 'VIP' },
+            { key: 'vip_south', label: 'VIP' },
+          ],
+        },
+      ],
+      snippets: [
+        {
+          sourceKind: 'note',
+          sourceId: null,
+          occurredAt: null,
+          text: 'Khách thuộc nhóm VIP cần chăm sóc riêng.',
+        },
+      ],
+    });
+    expect(buildDeterministicCrmCustomFieldSuggestions(ambiguousInput)).toEqual([]);
   });
 
   it('handles no_fields, no_context, ai_off, budget_exhausted, provider_unavailable, and metered AI success', async () => {

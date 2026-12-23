@@ -375,33 +375,38 @@ export function buildDeterministicCrmCustomFieldSuggestions(
     if (existing && existing.value !== null) continue;
 
     if (def.fieldType === 'select' && def.options && def.options.length > 0) {
-      let matched: {
-        key: string;
-        citation: string;
-        sourceKind: CrmCustomFieldAgentSourceKind;
-        sourceId: string | null;
-      } | null = null;
+      const matchedByKey = new Map<
+        string,
+        {
+          key: string;
+          citation: string;
+          sourceKind: CrmCustomFieldAgentSourceKind;
+          sourceId: string | null;
+        }
+      >();
       for (const snippet of input.snippets) {
         const cleanSnippet = plainLine(snippet.text, 400);
         const lowered = foldNorm(cleanSnippet);
         for (const opt of def.options) {
           const labelNorm = foldNorm(opt.label);
           if (labelNorm.length >= 3 && containsWholeToken(lowered, labelNorm)) {
-            const idx = lowered.indexOf(labelNorm);
-            const quote = cleanSnippet
-              .slice(Math.max(0, idx - 20), Math.min(cleanSnippet.length, idx + opt.label.length + 30))
-              .trim();
-            matched = {
-              key: opt.key,
-              citation: quote || opt.label,
-              sourceKind: snippet.sourceKind,
-              sourceId: snippet.sourceId,
-            };
-            break;
+            if (!matchedByKey.has(opt.key)) {
+              const idx = lowered.indexOf(labelNorm);
+              const quote = cleanSnippet
+                .slice(Math.max(0, idx - 20), Math.min(cleanSnippet.length, idx + opt.label.length + 30))
+                .trim();
+              matchedByKey.set(opt.key, {
+                key: opt.key,
+                citation: quote || opt.label,
+                sourceKind: snippet.sourceKind,
+                sourceId: snippet.sourceId,
+              });
+            }
           }
         }
-        if (matched) break;
+        if (matchedByKey.size > 1) break;
       }
+      const matched = matchedByKey.size === 1 ? [...matchedByKey.values()][0] ?? null : null;
       if (matched) {
         out.push({
           fieldId: def.id,

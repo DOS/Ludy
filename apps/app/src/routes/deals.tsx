@@ -706,7 +706,7 @@ export function DealsPage() {
                 pipelines={activePipelines}
                 members={members}
                 orgSlug={slug}
-                hasCustomFields={dealCustomFields.length > 0}
+                hasCustomFields={!dealCustomFieldsQuery.isSuccess || dealCustomFields.length > 0}
                 onClearSelection={() => setSelectedIds(new Set())}
               />
               <DataTable head={head} numeric={[4]} stacked>

@@ -356,6 +356,7 @@ export function ContactBulkBar({
             entityIds: entityIds.slice(i, i + CHUNK),
           });
           if (i === 0 && Array.isArray(batch?.definitions)) definitions = batch.definitions;
+          if (definitions.length === 0) break;
           if (batch?.byEntityId && typeof batch.byEntityId === 'object') {
             Object.assign(byEntityId, batch.byEntityId);
           }

@@ -371,7 +371,8 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             >;
           }
         | undefined;
-      if (customFields.length > 0 && collected.length > 0) {
+      const shouldFetchCustomFields = !customFieldsQuery.isSuccess || customFields.length > 0;
+      if (shouldFetchCustomFields && collected.length > 0) {
         const mergedValues: Record<
           string,
           Awaited<ReturnType<typeof orgClient.crm.crmCustomFields.valuesBatch>>['byEntityId'][string]
@@ -385,6 +386,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
           });
           if (exportRunIdRef.current !== runId) return;
           if (Array.isArray(batch?.definitions)) defsSnapshot = batch.definitions;
+          if (defsSnapshot.length === 0) break;
           if (batch?.byEntityId && typeof batch.byEntityId === 'object') {
             Object.assign(mergedValues, batch.byEntityId);
           }
@@ -806,7 +808,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             members={members}
             orgSlug={slug}
             baseCurrency={baseCurrency}
-            hasCustomFields={customFields.length > 0}
+            hasCustomFields={!customFieldsQuery.isSuccess || customFields.length > 0}
             onClearSelection={() => setSelectedIds(new Set())}
           />
           {contacts.isPending && rows.length === 0 ? (
