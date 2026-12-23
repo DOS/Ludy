@@ -2066,13 +2066,41 @@ export const selfCommissionStatementList = defineQuery({
       baseQuery = baseQuery.where('status', '=', input.status);
     }
 
-    const [rows, summaryBuckets] = await Promise.all([
-      baseQuery
+    let pageQuery = baseQuery;
+    if (input.cursor !== undefined) {
+      // Keyset cursor comparison in PostgreSQL using the stored microsecond timestamptz so lines
+      // created within the same millisecond paginate deterministically without gaps or duplicates.
+      // Scoped to the caller's own (org_id, employee_id, optional period_month) so foreign or
+      // cross-period cursor UUIDs fail closed to an empty page without leaking existence.
+      pageQuery = pageQuery.where(
+        input.periodMonth
+          ? sql<boolean>`EXISTS (
+              SELECT 1
+                FROM ludy_hr.commission_statement_line cur
+               WHERE cur.org_id = ${ctx.orgId}::uuid
+                 AND cur.employee_id = ${emp.id}::uuid
+                 AND cur.period_month = ${input.periodMonth}
+                 AND cur.id = ${input.cursor}::uuid
+                 AND (ludy_hr.commission_statement_line.period_month, ludy_hr.commission_statement_line.created_at, ludy_hr.commission_statement_line.id) < (cur.period_month, cur.created_at, cur.id)
+            )`
+          : sql<boolean>`EXISTS (
+              SELECT 1
+                FROM ludy_hr.commission_statement_line cur
+               WHERE cur.org_id = ${ctx.orgId}::uuid
+                 AND cur.employee_id = ${emp.id}::uuid
+                 AND cur.id = ${input.cursor}::uuid
+                 AND (ludy_hr.commission_statement_line.period_month, ludy_hr.commission_statement_line.created_at, ludy_hr.commission_statement_line.id) < (cur.period_month, cur.created_at, cur.id)
+            )`,
+      );
+    }
+
+    const [fetchedRows, summaryBuckets] = await Promise.all([
+      pageQuery
         .selectAll()
         .orderBy('period_month', 'desc')
         .orderBy('created_at', 'desc')
         .orderBy('id', 'desc')
-        .limit(input.limit)
+        .limit(input.limit + 1)
         .execute(),
       baseQuery
         .select([
@@ -2098,6 +2126,10 @@ export const selfCommissionStatementList = defineQuery({
         .groupBy(['employee_id', 'period_month'])
         .execute(),
     ]);
+
+    const hasMore = fetchedRows.length > input.limit;
+    const rows = hasMore ? fetchedRows.slice(0, input.limit) : fetchedRows;
+    const nextCursor = hasMore && rows.length > 0 ? rows[rows.length - 1]!.id : null;
 
     const refDate = input.periodMonth ? `${input.periodMonth}-01` : iso(new Date());
     const activePlanRow = await resolveApplicableActivePlan(
@@ -2138,6 +2170,8 @@ export const selfCommissionStatementList = defineQuery({
       activePlan: activePlanRow ? toPlanView(activePlanRow, deptNames, selfNameMap) : null,
       summary: computeStatementSummaryFromBuckets(summaryBuckets),
       items: rows.map((r) => toLineView(r, selfNameMap, deptNames, planNames)),
+      hasMore,
+      nextCursor,
     };
   },
 });
