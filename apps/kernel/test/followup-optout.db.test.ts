@@ -400,7 +400,7 @@ suite('the opt-out of the follow-up email by reply (#12178)', () => {
       const own = await deliver(raw({ from: `Nội bộ <noi-bo@${DOMAIN}>`, messageId: `<e2e-${randomUUID()}@mau.test>`, inReplyTo: mail.header, body: 'STOP' }));
       expect(own).toMatchObject({ conversation: 'ignored' });
       // A command that throws is swallowed: the reply is stored, the answer says it failed, and the job does not fail (so it is not retried).
-      const failing = { execute: async (name: string, ...rest: unknown[]) => (name === 'kernel.mail.reply_stop' ? Promise.reject(new Error('boom')) : (worker.execute as (n: string, ...r: unknown[]) => Promise<unknown>)(name, ...rest)) } as unknown as Runtime;
+      const failing = new Proxy(worker, { get: (target, key) => (key === 'execute' ? async (name: string, ...rest: unknown[]) => (name === 'kernel.mail.reply_stop' ? Promise.reject(new Error('boom')) : (target.execute as (n: string, ...r: unknown[]) => Promise<unknown>).call(target, name, ...rest)) : typeof target[key as keyof Runtime] === 'function' ? (target[key as keyof Runtime] as (...a: unknown[]) => unknown).bind(target) : target[key as keyof Runtime]) }) as Runtime;
       const ok = await seedMail(orgId, 'loi@mau.test');
       expect(await deliver(raw({ from: 'Khách <loi@mau.test>', messageId: `<e2e-${randomUUID()}@mau.test>`, inReplyTo: ok.header, body: 'STOP' }), { runtime: failing })).toMatchObject({ conversation: 'stored', followupStop: 'failed' });
       expect(await suppressions('loi@mau.test')).toEqual([]);
