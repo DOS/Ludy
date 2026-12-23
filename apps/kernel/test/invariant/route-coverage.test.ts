@@ -288,6 +288,18 @@ const PUBLIC: Record<string, string> = {
 const PENDING: Record<string, string> = {
   '/webhooks/mail/org/:provider/:webhookKey':
     'per-org BYO email provider signed delivery webhook (#11940, Step 0): validates provider allowlist (resend|ses|postmark) and 32-hex webhookKey before per-IP rate limit and 512 KiB body cap, sets Cache-Control: no-store, gates via ludy_email.provider_account_webhook_lookup (org_app_on(email) + active tenant + webhook_configured = true) + runtime.appOn(..., email) + entitledTo(..., email) -> opaque 404, verifies provider signature/auth with CredentialBroker-sealed per-org webhook secret before JSON.parse, and enqueues events strictly bound to the authenticated org_id via ludy_email.provider_event_enqueue',
+  '/api/projects/portal/proof/file':
+    'public Projects client portal visual proof revision binary fetch (#12078, Wave 38A Slice 1, Batch 93 main Step 0): POST JSON with 43-char 256-bit capability token in x-portal-token header or body (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when allowed_emails is set, per-IP and per-token-hash rate limits plus bounded concurrency before bodyLimit, verifies portal_visible = true and non-archived proof ownership via ludy_projects.portal_proof_file, and streams isolated BlobStore bytes with attachment CSP, nosniff, no-store, no-referrer, and noindex headers',
+  '/api/projects/portal/proof/pin':
+    'public Projects client portal visual proof coordinate pin creation (#12078, Wave 38A Slice 1, Batch 93 main Step 0): POST JSON with 43-char 256-bit capability token in x-portal-token header or body (never URL), zero CAPTCHA (#203), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when allowed_emails is set, per-IP + pre-body per-token-hash rate limits before portalBodyLimit, and writes exclusively via ludy_projects.portal_proof_pin_create with tainted = true and bounded pin caps',
+  '/api/projects/portal/proof/decide':
+    'public Projects client portal visual proof revision approval or changes-requested decision (#12078, Wave 38A Slice 1, Batch 93 main Step 0): POST JSON with 43-char 256-bit capability token in x-portal-token header or body (never URL), zero CAPTCHA (#203), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when allowed_emails is set, per-IP + pre-body per-token-hash rate limits before portalBodyLimit, binds decision to exact revisionId, and writes exclusively via ludy_projects.portal_proof_decide with tainted = true',
+  '/p/:slug':
+    'public one-page campaign landing page (#12123, Wave D3 Step 0): validates slug before per-IP rate limit, sets strict CSP, no-store, no-referrer, and nosniff headers, gates via publicPageAllowed (org_app_on(social) + billing entitlement) and ludy_social.landing_page_view -> uniform opaque 404 for unknown, draft, archived, or off-org pages, and renders strictly escaped campaign copy and lead form',
+  '/p/:slug/submit':
+    'public one-page campaign landing page lead submission (#12123, Wave D3 Step 0): validates slug before per-IP/per-slug rate limits and bounded body cap, sets Cache-Control: no-store, checks honeypot, optional Turnstile when configured, required PDPL consent, and publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, records PII-free attribution/consent in ludy_social.landing_page_submission via ludy_social.landing_page_submit, and parks tainted lead payload in conversation_inbound_pending for worker Runtime.execute() CRM deal, optional opt-in email sequence, and Dy lead wake processing',
+  '/p/:slug/img/:file':
+    'public one-page campaign landing page hero image (#12123, Wave D3 Step 0): validates slug and UUID before per-IP rate limit, gates via publicPageAllowed (org_app_on(social) + billing entitlement) and ludy_social.landing_page_file -> uniform opaque 404, and streams only the published page hero media blob with nosniff and safe headers',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -419,6 +431,30 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     expect(registered.length).toBeGreaterThanOrEqual(1);
     for (const route of registered) {
       expect(route.method, `/api/projects/work-order/attachments/:id must be DELETE-only, found ${route.method}`).toBe('DELETE');
+    }
+  });
+
+  it('keeps /api/projects/portal/proof/* routes POST-only once registered (#12051)', () => {
+    const proofPaths = new Set([
+      '/api/projects/portal/proof/file',
+      '/api/projects/portal/proof/pin',
+      '/api/projects/portal/proof/decide',
+    ]);
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => proofPaths.has(r.path));
+    if (registered.length > 0) expect(registered.length).toBe(3);
+    for (const route of registered) {
+      expect(route.method, `${route.path} must be POST-only, found ${route.method}`).toBe('POST');
+    }
+  });
+
+  it('keeps /p/:slug and /p/:slug/img/:file GET-only and /p/:slug/submit POST-only once registered (#12123)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 })));
+    for (const route of registered) {
+      if (route.path === '/p/:slug' || route.path === '/p/:slug/img/:file') {
+        expect(['GET', 'HEAD'], `${route.path} must be GET-only, found ${route.method}`).toContain(route.method);
+      } else if (route.path === '/p/:slug/submit') {
+        expect(route.method, `/p/:slug/submit must be POST-only, found ${route.method}`).toBe('POST');
+      }
     }
   });
 

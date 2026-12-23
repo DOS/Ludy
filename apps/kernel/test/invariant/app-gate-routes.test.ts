@@ -224,6 +224,14 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/public/sign/change-request': { app: 'sign', gate: 'sql', why: '#11871 Wave 38B Slice 108 public clause change-request route (resolvePublicToken + ludy_sign.public_submit_change_request gate org_app_on + entitlement + passcode/OTP -> opaque 404)' },
   // #11940 (Wave C5b per-org BYO email provider accounts, Step 0): pending Step 1 PR moves /webhooks/mail/org/:provider/:webhookKey from 'pending' to 'sql'.
   '/webhooks/mail/org/:provider/:webhookKey': { app: 'email', gate: 'pending', why: '#11940 Step 0 pending per-org BYO email provider signed webhook route (ludy_email.provider_account_webhook_lookup + ludy_email.provider_event_enqueue + runtime.appOn(..., email) + entitledTo(..., email) gate org_app_on + entitlement -> opaque 404)' },
+  // #12078 (Projects Wave 38A Slice 1, Batch 93 main Step 0): Client Portal visual proofing routes gated in SQL + publicPageAllowed -> opaque 404.
+  '/api/projects/portal/proof/file': { app: 'projects', gate: 'pending', why: '#12078 (Wave 38A Slice 1, Batch 93 main Step 0: ludy_projects.public_page_org + runtime.appEntitled + portal_proof_file gate org_app_on + entitlement -> opaque 404)' },
+  '/api/projects/portal/proof/pin': { app: 'projects', gate: 'pending', why: '#12078 (Wave 38A Slice 1, Batch 93 main Step 0: ludy_projects.public_page_org + runtime.appEntitled + portal_proof_pin_create gate org_app_on + entitlement -> opaque 404)' },
+  '/api/projects/portal/proof/decide': { app: 'projects', gate: 'pending', why: '#12078 (Wave 38A Slice 1, Batch 93 main Step 0: ludy_projects.public_page_org + runtime.appEntitled + portal_proof_decide gate org_app_on + entitlement -> opaque 404)' },
+  // #12123 (Wave D3 Step 0, Batch 93 main Step 0): pending Step 1 PR moves these 3 campaign landing page routes from 'pending' to 'sql'.
+  '/p/:slug': { app: 'social', gate: 'pending', why: '#12123 (Wave D3 Step 0: ludy_social.public_page_org + runtime.appEntitled + landing_page_view gate org_app_on + entitlement -> opaque 404)' },
+  '/p/:slug/submit': { app: 'social', gate: 'pending', why: '#12123 (Wave D3 Step 0: ludy_social.public_page_org + runtime.appEntitled + landing_page_submit gate org_app_on + entitlement -> opaque 404)' },
+  '/p/:slug/img/:file': { app: 'social', gate: 'pending', why: '#12123 (Wave D3 Step 0: ludy_social.public_page_org + runtime.appEntitled + landing_page_file gate org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
