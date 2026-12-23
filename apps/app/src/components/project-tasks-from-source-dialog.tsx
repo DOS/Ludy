@@ -85,6 +85,8 @@ export function ProjectTasksFromSourceDialog({
   projectId,
   projectName,
   disabled = false,
+  initialTab,
+  initialSourceId,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -92,6 +94,8 @@ export function ProjectTasksFromSourceDialog({
   projectId: string;
   projectName: string;
   disabled?: boolean;
+  initialTab?: SourceTabKind | undefined;
+  initialSourceId?: string | undefined;
 }) {
   const t = useTranslations('projects.tasksFromSource');
   const tc = useTranslations('common');
@@ -116,6 +120,8 @@ export function ProjectTasksFromSourceDialog({
           slug={slug}
           projectId={projectId}
           disabled={disabled}
+          initialTab={initialTab}
+          initialSourceId={initialSourceId}
         />
       </DialogContent>
     </Dialog>
@@ -136,12 +142,16 @@ export function ProjectTasksFromSourceBody({
   slug,
   projectId,
   disabled = false,
+  initialTab,
+  initialSourceId,
 }: {
   open: boolean;
   onClose: () => void;
   slug: string;
   projectId: string;
   disabled?: boolean;
+  initialTab?: SourceTabKind | undefined;
+  initialSourceId?: string | undefined;
 }) {
   const t = useTranslations('projects.tasksFromSource');
   const tc = useTranslations('common');
@@ -152,8 +162,10 @@ export function ProjectTasksFromSourceBody({
   const hasNotes = notesInstalled();
   const hasMeetings = meetingsInstalled();
 
-  const [tab, setTab] = useState<SourceTabKind>(() => defaultSourceTab({ notes: hasNotes, meetings: hasMeetings }));
-  const [selectedSourceId, setSelectedSourceId] = useState('');
+  const normalizedInitialSourceId = typeof initialSourceId === 'string' ? initialSourceId.trim() : '';
+  const resolvedInitialTab = initialTab ?? defaultSourceTab({ notes: hasNotes, meetings: hasMeetings });
+  const [tab, setTab] = useState<SourceTabKind>(resolvedInitialTab);
+  const [selectedSourceId, setSelectedSourceId] = useState(() => normalizedInitialSourceId);
   const [convSearch, setConvSearch] = useState('');
   const [extraConversations, setExtraConversations] = useState<ConversationSummary[]>([]);
   const [convMoreOverride, setConvMoreOverride] = useState<boolean | null>(null);
@@ -162,6 +174,11 @@ export function ProjectTasksFromSourceBody({
   const [validationError, setValidationError] = useState<string | null>(null);
   const confirmKeyRef = useRef<BatchIdempotencyState | null>(null);
   const loadMoreEpochRef = useRef(0);
+  const pendingInitialSourceRef = useRef<{ tab: SourceTabKind; sourceId: string } | null>(
+    normalizedInitialSourceId !== '' ? { tab: resolvedInitialTab, sourceId: normalizedInitialSourceId } : null,
+  );
+  const wasOpenRef = useRef(open);
+  const lastInitialTargetKeyRef = useRef(`${initialTab ?? ''}\u0000${normalizedInitialSourceId}`);
 
   const trimmedConvSearch = convSearch.trim();
   const currentConvSearchRef = useRef(trimmedConvSearch);
@@ -247,26 +264,63 @@ export function ProjectTasksFromSourceBody({
     setValidationError(null);
   };
 
+  const listLoading =
+    (tab === 'note' && hasNotes && (mineNotesQuery.isPending || sharedNotesQuery.isPending)) ||
+    (tab === 'meeting' && hasMeetings && meetingsQuery.isPending) ||
+    (tab === 'conversation' && conversationsQuery.isPending);
+
   useEffect(() => {
+    const targetKey = `${initialTab ?? ''}\u0000${normalizedInitialSourceId}`;
     if (!open) {
+      wasOpenRef.current = false;
+      lastInitialTargetKeyRef.current = targetKey;
+      pendingInitialSourceRef.current = null;
       loadMoreEpochRef.current += 1;
       resetProposalState();
       setSelectedSourceId('');
       setConvSearch('');
       setExtraConversations([]);
       setConvMoreOverride(null);
+      return;
     }
-  }, [open]);
+    const justOpened = !wasOpenRef.current;
+    const targetChanged = lastInitialTargetKeyRef.current !== targetKey;
+    wasOpenRef.current = true;
+    lastInitialTargetKeyRef.current = targetKey;
+    if (justOpened || targetChanged) {
+      const nextTab = initialTab ?? defaultSourceTab({ notes: hasNotes, meetings: hasMeetings });
+      loadMoreEpochRef.current += 1;
+      setTab(nextTab);
+      pendingInitialSourceRef.current =
+        normalizedInitialSourceId !== '' ? { tab: nextTab, sourceId: normalizedInitialSourceId } : null;
+      setSelectedSourceId(normalizedInitialSourceId);
+      setConvSearch('');
+      setExtraConversations([]);
+      setConvMoreOverride(null);
+      resetProposalState();
+    }
+  }, [open, initialTab, normalizedInitialSourceId, hasNotes, hasMeetings]);
 
   useEffect(() => {
+    if (!open || listLoading) return;
+    const pending = pendingInitialSourceRef.current;
+    if (pending !== null && pending.tab !== tab) return;
     if (sourceOptions.length === 0) {
+      pendingInitialSourceRef.current = null;
       if (selectedSourceId !== '') setSelectedSourceId('');
       return;
+    }
+    if (pending !== null) {
+      pendingInitialSourceRef.current = null;
+      if (sourceOptions.some((opt) => opt.id === pending.sourceId)) {
+        if (selectedSourceId !== pending.sourceId) setSelectedSourceId(pending.sourceId);
+        return;
+      }
     }
     if (!sourceOptions.some((opt) => opt.id === selectedSourceId)) {
       setSelectedSourceId(sourceOptions[0]!.id);
     }
-  }, [sourceOptions, selectedSourceId]);
+  }, [open, tab, listLoading, sourceOptions, selectedSourceId]);
 
   const moduleOff = isModuleOffError(statusQuery.error);
   const loadError = statusQuery.error && !moduleOff ? statusQuery.error : null;
@@ -277,11 +331,6 @@ export function ProjectTasksFromSourceBody({
   const resetOnLabel = statusQuery.data?.resetOn ? f.date(statusQuery.data.resetOn) : null;
   const blockedText =
     blocked === null ? null : blocked === 'budget' ? (resetOnLabel ? t('blocked.budget', { resetOn: resetOnLabel }) : t('blocked.budgetNoDate')) : t(`blocked.${blocked}`);
-
-  const listLoading =
-    (tab === 'note' && hasNotes && (mineNotesQuery.isPending || sharedNotesQuery.isPending)) ||
-    (tab === 'meeting' && hasMeetings && meetingsQuery.isPending) ||
-    (tab === 'conversation' && conversationsQuery.isPending);
 
   const listError =
     (tab === 'note' ? (mineNotesQuery.error ?? sharedNotesQuery.error) : null) ||
@@ -387,6 +436,7 @@ export function ProjectTasksFromSourceBody({
   const handleSelectTab = (next: SourceTabKind) => {
     if (busy || next === tab) return;
     loadMoreEpochRef.current += 1;
+    pendingInitialSourceRef.current = null;
     setTab(next);
     setSelectedSourceId('');
     setConvSearch('');
@@ -533,6 +583,7 @@ export function ProjectTasksFromSourceBody({
                           value={selectedSourceId}
                           disabled={busy}
                           onChange={(e) => {
+                            pendingInitialSourceRef.current = null;
                             setSelectedSourceId(e.target.value);
                             resetProposalState();
                           }}
