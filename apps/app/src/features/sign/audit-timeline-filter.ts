@@ -119,8 +119,9 @@ const SUMMARY_CATEGORY_LABELS: Record<AuditTimelineLocale, Record<AuditTimelineC
 
 const SECRET_FRAGMENT_PATTERNS: readonly RegExp[] = [
   /\b(?:bearer)\s+[A-Za-z0-9._~+/-]+=*/gi,
-  /\b(?:token|access_token|refresh_token|sign_token|secret|otp|otp_code|passcode|pin|pin_code)\s*[:=]\s*[^\s,;]+/gi,
-  /\/-\/sign(?:\/d)?[#/][A-Za-z0-9._~-]+/gi,
+  /\b(?:token|access_token|refresh_token|sign_token|secret)\s*[:=]\s*[^\s,;]+/gi,
+  /\b(?:otp|otp_code|passcode|pin|pin_code)\s*[:=]\s*\d{4,12}\b/gi,
+  /\/-\/sign(?:\/d)?(?:\?[^\s#]*)?[#/][A-Za-z0-9._~-]+/gi,
 ];
 
 const SEALED_SHA_SHORT_LENGTH = 12;

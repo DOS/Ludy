@@ -230,12 +230,15 @@ describe('audit-timeline-filter pure helpers (#12291)', () => {
     expect(summary).not.toContain('\u2014');
   });
 
-  it('sanitizes control characters and redacts accidental token/OTP/PIN fragments in text', () => {
+  it('sanitizes control characters and redacts accidental token/OTP/PIN fragments without corrupting Vietnamese battery titles', () => {
     expect(
       sanitizeAuditSummaryText(
-        'Line1\nFake #99 | token=abc123 otp:654321 pin=1234 Bearer eyJabc /-/sign/secretTok /-/sign#fragTok /-/sign/d#directTok',
+        'Line1\nFake #99 | token=abc123 otp:654321 pin=1234 Bearer eyJabc /-/sign/secretTok /-/sign#fragTok /-/sign?in_person=1#kioskTok /-/sign/d#directTok',
       ),
-    ).toBe('Line1 Fake #99 | [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]');
+    ).toBe(
+      'Line1 Fake #99 | [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]',
+    );
+    expect(sanitizeAuditSummaryText('Hợp đồng mua pin: Lithium 48V')).toBe('Hợp đồng mua pin: Lithium 48V');
     expect(formatSealedShaShortCode(SAMPLE_SEALED_SHA)).toBe('a1b2c3d4e5f6');
     expect(formatSealedShaShortCode('not-hex!')).toBeNull();
     expect(formatSealedShaShortCode(null)).toBeNull();
