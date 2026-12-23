@@ -12,6 +12,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
+  SALES_ORDER_LINE_DELIVERIES_MAX,
   vietnamToday,
   type Deal,
   type PipelineStage,
@@ -316,6 +317,7 @@ suite('crm sales order delivery on PostgreSQL (#2697)', () => {
       delivery: { id: b1.delivery.id, lineNo: 1, quantity: '40', deliveredOn: vietnamToday(), reversed: true },
       deliveredQuantity: '35',
       remainingQuantity: '65',
+      everFullyDelivered: false,
     });
     // Cannot reverse the same batch twice.
     await expect(undeliver(o, o.member, order.id, 1, { deliveryId: b1.delivery.id })).rejects.toMatchObject({ code: 'ORDER_LINE_DELIVERY_REVERSED', status: 409 });
@@ -345,6 +347,53 @@ suite('crm sales order delivery on PostgreSQL (#2697)', () => {
     expect(redelivered.deliveredQuantity).toBe('2');
     expect(redelivered.remainingQuantity).toBe('0');
     expect(await rows(o.orgId, singleOrder.id)).toHaveLength(3);
+  });
+
+  it('remembers on the server that a line was fully delivered, so the last reversal says so whatever the browser saw (#12061)', async () => {
+    const o = await org();
+    const order = await acceptedOrder(o, [item({ quantity: '10' }), item({ description: 'Gói hóa đơn', quantity: '10' }), { kind: 'text', description: 'Giao trong 3 ngày' }]);
+    const read = async () => (await o.query<SalesOrder>(o.viewer, 'crm.sales_order.get', { orderId: order.id })).deliveryTotals;
+    const none = { deliveredQuantity: '0', remainingQuantity: '10', reversedQuantity: '0', deliveryCount: 0, everFullyDelivered: false };
+    expect(await read()).toEqual([{ lineNo: 1, ...none }, { lineNo: 2, ...none }]);
+
+    const b1 = await deliver(o, o.member, order.id, 1, { quantity: '4' });
+    expect((await read())[0]).toMatchObject({ deliveredQuantity: '4', remainingQuantity: '6', everFullyDelivered: false });
+    const b2 = await deliver(o, o.member, order.id, 1, { quantity: '6' });
+    expect((await read())[0]).toMatchObject({ deliveredQuantity: '10', remainingQuantity: '0', everFullyDelivered: true });
+    expect(await undeliver(o, o.member, order.id, 1, { deliveryId: b1.delivery.id })).toMatchObject({ deliveredQuantity: '6', remainingQuantity: '4', everFullyDelivered: true });
+    expect(await undeliver(o, o.member, order.id, 1, { deliveryId: b2.delivery.id })).toMatchObject({ deliveredQuantity: '0', remainingQuantity: '10', everFullyDelivered: true });
+    expect(await read()).toEqual([
+      { lineNo: 1, deliveredQuantity: '0', remainingQuantity: '10', reversedQuantity: '10', deliveryCount: 2, everFullyDelivered: true },
+      { lineNo: 2, ...none },
+    ]);
+
+    // Line 2: batches that add up to more than the line, but never all active at once, are not a full delivery.
+    for (const quantity of ['6', '6']) {
+      const batch = await deliver(o, o.member, order.id, 2, { quantity });
+      expect(await undeliver(o, o.member, order.id, 2, { deliveryId: batch.delivery.id })).toMatchObject({ deliveredQuantity: '0', everFullyDelivered: false });
+    }
+    expect((await read())[1]).toEqual({ lineNo: 2, deliveredQuantity: '0', remainingQuantity: '10', reversedQuantity: '12', deliveryCount: 2, everFullyDelivered: false });
+  });
+
+  it('lists a bounded number of batches per line, active ones first, while the totals count them all (#12061)', async () => {
+    const o = await org();
+    const order = await acceptedOrder(o, [item({ quantity: '100' })]);
+    const first = await deliver(o, o.member, order.id, 1, { quantity: '0.1' });
+    const extra = 3;
+    for (let i = 0; i < SALES_ORDER_LINE_DELIVERIES_MAX + extra; i += 1) {
+      const batch = await deliver(o, o.member, order.id, 1, { quantity: '0.2' });
+      await undeliver(o, o.member, order.id, 1, { deliveryId: batch.delivery.id });
+    }
+    const last = await deliver(o, o.member, order.id, 1, { quantity: '0.3' });
+    const got = await o.query<SalesOrder>(o.viewer, 'crm.sales_order.get', { orderId: order.id });
+    expect(got.deliveries).toHaveLength(SALES_ORDER_LINE_DELIVERIES_MAX);
+    // The oldest batch is still active, so it is listed (and first, being the oldest); only reversed ones are left out.
+    expect(got.deliveries[0]).toEqual({ id: first.delivery.id, lineNo: 1, quantity: '0.1', deliveredOn: vietnamToday(), reversed: false });
+    expect(got.deliveries.at(-1)).toEqual({ id: last.delivery.id, lineNo: 1, quantity: '0.3', deliveredOn: vietnamToday(), reversed: false });
+    expect(got.deliveries.filter((d) => !d.reversed)).toHaveLength(2);
+    expect(got.deliveryTotals).toEqual([
+      { lineNo: 1, deliveredQuantity: '0.4', remainingQuantity: '99.6', reversedQuantity: '4.6', deliveryCount: SALES_ORDER_LINE_DELIVERIES_MAX + extra + 2, everFullyDelivered: false },
+    ]);
   });
 
   it('does not cancel an order with any active partial or full delivery, and a cancelled order takes no delivery', async () => {

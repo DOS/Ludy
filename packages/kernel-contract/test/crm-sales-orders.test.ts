@@ -67,6 +67,7 @@ describe('quote acceptance inputs', () => {
         cancelReason: null,
         lines: [],
         deliveries: [],
+        deliveryTotals: [{ lineNo: 1, deliveredQuantity: '4', remainingQuantity: '6', reversedQuantity: '0', deliveryCount: 1, everFullyDelivered: false }],
       }).success,
     ).toBe(true);
   });

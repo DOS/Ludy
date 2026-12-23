@@ -247,6 +247,7 @@ describe('buildSalesOrderPdfBytes (#5964)', () => {
         },
       ],
       deliveries: [],
+      deliveryTotals: [],
     };
     expect(buildSalesOrderFilename(order.number, order.id)).toBe('SO-2026-001.pdf');
     const bytes = buildSalesOrderPdfBytes(order);
@@ -518,6 +519,7 @@ describe('Slice 7c-1 SSR UI components (#5964)', () => {
       cancelReason: 'Khach doi ke hoach',
       lines: [],
       deliveries: [],
+      deliveryTotals: [],
     };
     const orderEnvelope = {
       id: '01900000-0000-7000-8000-000000000314',

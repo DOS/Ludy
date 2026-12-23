@@ -151,7 +151,7 @@ vi.mock('../src/lib/api.ts', async () => {
                   }
                   return testState.settlementResult;
                 }
-                if (route === 'crm.salesOrders.get') return { lines: [], deliveries: [] };
+                if (route === 'crm.salesOrders.get') return { lines: [], deliveries: [], deliveryTotals: [] };
                 if (route === 'crm.salesOrders.handoff') return { lines: [] };
                 if (route === 'einvoice.drafts.orderLines') return { orders: [] };
                 if (route === 'sign.app.status') return { enabled: false };

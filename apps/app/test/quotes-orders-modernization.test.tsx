@@ -122,6 +122,7 @@ vi.mock('../src/lib/api.ts', async () => {
                       },
                     ],
                     deliveries: [],
+                    deliveryTotals: [],
                   };
                 }
                 if (route === 'crm.salesOrders.handoff') {

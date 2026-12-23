@@ -30,6 +30,7 @@ const testState = vi.hoisted(() => ({
   stockError: null as unknown,
   stockStatus: 'moved' as 'moved' | 'already_moved' | 'returned' | 'already_returned' | 'service',
   stockGate: null as Promise<void> | null,
+  everFullyDelivered: null as boolean | null,
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -51,6 +52,7 @@ vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   const { describeError } = await import('../src/lib/errors.ts');
   const { activeLocale, translator } = await import('../src/i18n/runtime.ts');
+  const { deliveryTotalsOf } = await import('./order-delivery-totals.ts');
   testState.queryClient = new QC({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -75,6 +77,7 @@ vi.mock('../src/lib/api.ts', async () => {
       },
     ],
     deliveries: testState.deliveries.map((d) => ({ ...d })),
+    deliveryTotals: deliveryTotalsOf([{ lineNo: 1, kind: 'item', quantity: '2' }], testState.deliveries),
   });
 
   const makeApi = (path: string[]): unknown =>
@@ -130,6 +133,7 @@ vi.mock('../src/lib/api.ts', async () => {
                     delivery: { ...target },
                     deliveredQuantity: activeAfter.toFixed(),
                     remainingQuantity: (rem.lessThan(0) ? money('0') : rem).toFixed(),
+                    everFullyDelivered: testState.everFullyDelivered ?? deliveryTotalsOf([{ lineNo: 1, kind: 'item', quantity: '2' }], testState.deliveries)[0]!.everFullyDelivered,
                   };
                 }
                 return {};
@@ -247,6 +251,7 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
     testState.stockError = null;
     testState.stockStatus = 'moved';
     testState.stockGate = null;
+    testState.everFullyDelivered = null;
   });
 
   afterEach(async () => {
@@ -612,6 +617,35 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
     await waitUntil(() => returnedContainer.querySelector('[data-testid="order-delivery-stock-already-returned"]') !== null, 'already_returned manual warning shown');
     expect(returnedContainer.querySelector('[data-testid="order-delivery-stock-already-returned"]')?.textContent).toContain(en.quotes.orders.delivery.stockAlreadyReturnedManual);
     expect(returnedContainer.querySelector('[data-testid="order-delivery-stock-open"]')).not.toBeNull();
+  });
+
+  it('returns whole-line stock when the last batch is taken back after a page reload between two reversals (#12061)', async () => {
+    const batch = (n: number, quantity: string, reversed: boolean): MockDelivery => ({ id: `00000000-0000-4000-8000-0000000009${n}0`, lineNo: 1, quantity, deliveredOn: '2026-11-29', reversed });
+    // The first batch was taken back before this page was opened: the browser has never seen the line fully delivered.
+    testState.deliveries = [batch(1, '0.8', true), batch(2, '1.2', false)];
+    testState.stockStatus = 'returned';
+    const container = await mountPanel('en');
+    await waitUntil(() => container.querySelector('[data-testid="order-delivery-undo"]') !== null, 'last active batch listed');
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="order-delivery-undo"]')!);
+      await flushAsync();
+    });
+    await waitUntil(() => testState.stockCalls.length === 1, 'stock return sent');
+    expect(testState.stockCalls[0]).toMatchObject({ lineNo: 1, action: 'return' });
+  });
+
+  it('does not ask for a stock return when the line was never fully delivered (#12061)', async () => {
+    testState.deliveries = [{ id: '00000000-0000-4000-8000-000000000910', lineNo: 1, quantity: '0.8', deliveredOn: '2026-11-29', reversed: false }];
+    testState.everFullyDelivered = false;
+    const container = await mountPanel('en');
+    await waitUntil(() => container.querySelector('[data-testid="order-delivery-undo"]') !== null, 'partial batch listed');
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="order-delivery-undo"]')!);
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="order-delivery-undo"]') === null, 'partial batch taken back');
+    expect(testState.undeliverCalls).toHaveLength(1);
+    expect(testState.stockCalls).toEqual([]);
   });
 
   async function startPendingStockDelivery(includeExternalSibling = false) {

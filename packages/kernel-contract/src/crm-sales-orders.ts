@@ -87,12 +87,27 @@ export const zSalesOrderDelivery = z.strictObject({
   reversed: z.boolean(),
 });
 export type SalesOrderDelivery = z.infer<typeof zSalesOrderDelivery>;
+// The order read lists at most this many delivery batches per line: the batches still active first, then the newest. Every quantity is in `deliveryTotals`, never a sum of the listed batches.
+export const SALES_ORDER_LINE_DELIVERIES_MAX = 20;
+// What one goods line's whole delivery history adds up to, computed by the database (#12061). `everFullyDelivered`: the active quantity reached the ordered quantity at some moment, even
+// if batches were taken back since. The screen records the whole-line stock-out only at that moment, so a line that never got there has no stock to return.
+export const zSalesOrderDeliveryTotals = z.strictObject({
+  lineNo: z.number().int(),
+  deliveredQuantity: z.string(),
+  remainingQuantity: z.string(),
+  reversedQuantity: z.string(),
+  deliveryCount: z.number().int(),
+  everFullyDelivered: z.boolean(),
+});
+export type SalesOrderDeliveryTotals = z.infer<typeof zSalesOrderDeliveryTotals>;
 export const zSalesOrderDeliveryChanged = z.strictObject({
   orderId: z.string(),
   lineNo: z.number().int(),
   delivery: zSalesOrderDelivery,
   deliveredQuantity: z.string(),
   remainingQuantity: z.string(),
+  // Set by `crm.sales_order.undeliver` only: see zSalesOrderDeliveryTotals.
+  everFullyDelivered: z.boolean().optional(),
 });
 export type SalesOrderDeliveryChanged = z.infer<typeof zSalesOrderDeliveryChanged>;
 export const zSalesOrderListQuery = z.strictObject({
@@ -144,8 +159,10 @@ export const zSalesOrder = zSalesOrderSummary.extend({
   acceptedVia: z.enum(QUOTE_ACCEPTED_VIA).nullable(),
   cancelReason: z.string().nullable(),
   lines: z.array(zQuoteLine),
-  // The lines delivered so far (a line with no row here is not delivered); a reversed one stays listed, marked, so the screen can say it was taken back.
+  // The delivery batches, at most SALES_ORDER_LINE_DELIVERIES_MAX per line; a reversed one is marked, so the screen can say it was taken back.
   deliveries: z.array(zSalesOrderDelivery),
+  // One entry per goods line, delivered or not, over its whole history.
+  deliveryTotals: z.array(zSalesOrderDeliveryTotals),
 });
 export type SalesOrder = z.infer<typeof zSalesOrder>;
 export const zSalesOrderPage = z.strictObject({ items: z.array(zSalesOrderSummary), next: z.strictObject({ createdAt: z.string(), id: z.string() }).nullable() });

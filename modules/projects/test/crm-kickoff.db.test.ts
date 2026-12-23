@@ -422,6 +422,7 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
       cancelReason: params.status === 'cancelled' ? 'Khach doi ke hoach' : null,
       lines: params.quote.lines,
       deliveries: [],
+      deliveryTotals: [],
     };
     salesOrderStore.set(id, { orgId: params.orgId, order });
     return order;

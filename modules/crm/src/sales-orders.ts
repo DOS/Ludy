@@ -14,6 +14,7 @@ import {
   CRM_QUOTE_SELF_ACCEPTED_EVENT,
   CRM_SALES_ORDER_COMMISSION_FACTS_MAX,
   CURRENCY_MINOR_UNITS,
+  SALES_ORDER_LINE_DELIVERIES_MAX,
   SALES_ORDER_PAGE_SIZE,
   vietnamToday,
   zId,
@@ -38,6 +39,7 @@ import {
   type SalesOrderCommissionFactsResult,
   type SalesOrderDelivery,
   type SalesOrderDeliveryChanged,
+  type SalesOrderDeliveryTotals,
   type SalesOrderHandoff,
   type SalesOrderPage,
   type SalesOrderStatus,
@@ -935,7 +937,8 @@ export async function loadLines(ctx: Reader, orderId: string) {
   }));
 }
 
-// The deliveries of an order's lines, ordered by line and creation time: id, line number, decimal quantity, day delivered, and whether reversed.
+// Every delivery of an order's lines, ordered by line and creation time: id, line number, decimal quantity, day delivered, and whether reversed. Only the MCP read still uses this
+// unbounded list, because it adds up the quantities itself; the order read uses the two bounded reads below (#12061).
 export async function loadDeliveries(ctx: Reader, orderId: string): Promise<SalesOrderDelivery[]> {
   const rows = await ctx.trx
     .selectFrom('ludy_crm.sales_order_delivery as d')
@@ -957,6 +960,102 @@ export async function loadDeliveries(ctx: Reader, orderId: string): Promise<Sale
   }));
 }
 
+// The delivery batches the order read lists: per line, the active ones first and then the newest, at most SALES_ORDER_LINE_DELIVERIES_MAX, returned oldest first. Taking a batch back
+// makes room for the next active one, so every active batch can be reached.
+async function loadRecentDeliveries(ctx: Reader, orderId: string): Promise<SalesOrderDelivery[]> {
+  const { rows } = await sql<{ id: string; line_no: number; quantity: string; delivered_on: string | null; reversed: boolean }>`
+    SELECT ranked.id, ranked.line_no, ranked.quantity::text AS quantity, pg_catalog.to_char(ranked.delivered_on, 'YYYY-MM-DD') AS delivered_on, ranked.reversed
+    FROM (
+      SELECT d.id, d.line_no, d.quantity, d.delivered_on, d.created_at, r.id IS NOT NULL AS reversed,
+             pg_catalog.row_number() OVER (PARTITION BY d.line_no ORDER BY (r.id IS NOT NULL), d.created_at DESC, d.id DESC) AS batch_rank
+      FROM ludy_crm.sales_order_delivery d
+      LEFT JOIN ludy_crm.sales_order_delivery r
+        ON r.org_id = d.org_id AND r.reverses_id = d.id AND r.kind = 'reversal'
+      WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.order_id = ${orderId}::uuid
+        AND d.kind = 'delivery'
+    ) ranked
+    WHERE ranked.batch_rank <= ${SALES_ORDER_LINE_DELIVERIES_MAX}
+    ORDER BY ranked.line_no, ranked.created_at, ranked.id
+  `.execute(ctx.trx);
+  return rows.map((r) => ({
+    id: r.id,
+    lineNo: r.line_no,
+    quantity: money(r.quantity).toFixed(),
+    deliveredOn: r.delivered_on ?? '',
+    reversed: r.reversed,
+  }));
+}
+
+// What each goods line's whole delivery history adds up to, one row per goods line. `peak` is the highest the active quantity ever was: the running sum of deliveries less reversals in
+// the order they were written (a tie counts the delivery first).
+async function loadDeliveryTotals(ctx: Reader, orderId: string, lineNo?: number): Promise<SalesOrderDeliveryTotals[]> {
+  const { rows } = await sql<{ line_no: number; ordered: string; delivered: string; reversed: string; delivery_count: number; peak: string }>`
+    SELECT l.line_no,
+           l.quantity::text AS ordered,
+           (COALESCE(h.delivered_total, 0) - COALESCE(h.reversed_total, 0))::text AS delivered,
+           COALESCE(h.reversed_total, 0)::text AS reversed,
+           COALESCE(h.delivery_count, 0)::int AS delivery_count,
+           COALESCE(h.peak, 0)::text AS peak
+    FROM ludy_crm.sales_order_line l
+    LEFT JOIN (
+      SELECT e.line_no,
+             pg_catalog.sum(e.quantity) FILTER (WHERE e.kind = 'delivery') AS delivered_total,
+             pg_catalog.sum(e.quantity) FILTER (WHERE e.kind = 'reversal') AS reversed_total,
+             pg_catalog.count(*) FILTER (WHERE e.kind = 'delivery') AS delivery_count,
+             pg_catalog.max(e.running) AS peak
+      FROM (
+        SELECT d.line_no, d.kind, d.quantity,
+               pg_catalog.sum(CASE WHEN d.kind = 'delivery' THEN d.quantity ELSE -d.quantity END)
+                 OVER (PARTITION BY d.line_no ORDER BY d.created_at, d.kind, d.id ROWS UNBOUNDED PRECEDING) AS running
+        FROM ludy_crm.sales_order_delivery d
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.order_id = ${orderId}::uuid
+          ${lineNo === undefined ? sql`` : sql`AND d.line_no = ${lineNo}::smallint`}
+      ) e
+      GROUP BY e.line_no
+    ) h ON h.line_no = l.line_no
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.order_id = ${orderId}::uuid
+      AND l.kind = 'item'
+      AND l.quantity IS NOT NULL
+      ${lineNo === undefined ? sql`` : sql`AND l.line_no = ${lineNo}::smallint`}
+    ORDER BY l.line_no
+  `.execute(ctx.trx);
+  return rows.map((r) => {
+    const ordered = money(r.ordered);
+    const delivered = money(r.delivered);
+    return {
+      lineNo: r.line_no,
+      deliveredQuantity: delivered.toFixed(),
+      remainingQuantity: Decimal.max(money('0'), ordered.minus(delivered)).toFixed(),
+      reversedQuantity: money(r.reversed).toFixed(),
+      deliveryCount: r.delivery_count,
+      everFullyDelivered: ordered.greaterThan(0) && money(r.peak).greaterThanOrEqualTo(ordered),
+    };
+  });
+}
+
+async function hasActiveDelivery(ctx: Reader, orderId: string): Promise<boolean> {
+  const { rows } = await sql<{ active: boolean }>`
+    SELECT EXISTS (
+      SELECT 1
+      FROM ludy_crm.sales_order_delivery d
+      WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.order_id = ${orderId}::uuid
+        AND d.kind = 'delivery'
+        AND NOT EXISTS (
+          SELECT 1
+          FROM ludy_crm.sales_order_delivery r
+          WHERE r.org_id = d.org_id
+            AND r.reverses_id = d.id
+            AND r.kind = 'reversal'
+        )
+    ) AS active
+  `.execute(ctx.trx);
+  return rows[0]?.active === true;
+}
+
 async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrder> {
   const row = await base(ctx).where('o.id', '=', orderId).executeTakeFirst();
   if (!row) throw orderNotFound();
@@ -974,7 +1073,8 @@ async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrder> {
     acceptedVia: (row.accepted_via as QuoteAcceptedVia | null) ?? null,
     cancelReason: extra.cancel_reason,
     lines: await loadLines(ctx, orderId),
-    deliveries: await loadDeliveries(ctx, orderId),
+    deliveries: await loadRecentDeliveries(ctx, orderId),
+    deliveryTotals: await loadDeliveryTotals(ctx, orderId),
   };
 }
 
@@ -1126,7 +1226,7 @@ export const salesOrderCancel = defineCommand({
     if (order.status !== 'confirmed') throw new DomainError('ORDER_ALREADY_CANCELLED', 409, 'Đơn hàng này đã hủy');
     if (order.version !== input.version) throw new DomainError('STALE_VERSION', 409, 'Đơn hàng này vừa được người khác sửa; hãy mở lại để xem bản mới');
     // A delivery nobody took back means goods left: the order is kept (the database guard says the same).
-    if ((await loadDeliveries(ctx, order.id)).some((d) => !d.reversed)) throw new DomainError('ORDER_DELIVERED', 409, 'Đơn hàng đã giao hàng nên không hủy được');
+    if (await hasActiveDelivery(ctx, order.id)) throw new DomainError('ORDER_DELIVERED', 409, 'Đơn hàng đã giao hàng nên không hủy được');
     await assertOrderNotInvoiced(ctx, order.id);
     await ctx.trx
       .updateTable('ludy_crm.sales_order')
@@ -1319,7 +1419,7 @@ export const salesOrderUndeliver = defineCommand({
   target: (input) => ({ type: 'crm.sales_order', id: input.orderId }),
   handler: async (ctx, input): Promise<SalesOrderDeliveryChanged> => {
     const userId = userOf(ctx.actor);
-    const { order, lineQuantity } = await lockedGoodsLine(ctx, input.orderId, input.lineNo);
+    const { order } = await lockedGoodsLine(ctx, input.orderId, input.lineNo);
     let target: { id: string; quantity: DecimalValue; deliveredOn: string };
     if (input.deliveryId !== undefined) {
       const targetId = input.deliveryId.toLowerCase();
@@ -1405,16 +1505,17 @@ export const salesOrderUndeliver = defineCommand({
       }
       throw error;
     }
-    const newDelivered = await activeLineDeliveredQty(ctx, input.orderId, input.lineNo);
-    const newRemaining = Decimal.max(money('0'), lineQuantity.minus(newDelivered));
+    const [totals] = await loadDeliveryTotals(ctx, input.orderId, input.lineNo);
+    if (!totals) throw new DomainError('ORDER_LINE_NOT_FOUND', 404, 'Đơn hàng không có dòng này');
     ctx.audit({ orderId: input.orderId, lineNo: input.lineNo, deliveryId: target.id, partyId: order.party_id });
     await ctx.activity('kernel.party', order.party_id, 'order.delivery_reversed', 'Hoàn giao một dòng đơn hàng');
     return {
       orderId: input.orderId,
       lineNo: input.lineNo,
       delivery: { id: target.id, lineNo: input.lineNo, quantity: qtyText, deliveredOn: target.deliveredOn, reversed: true },
-      deliveredQuantity: newDelivered.toFixed(),
-      remainingQuantity: newRemaining.toFixed(),
+      deliveredQuantity: totals.deliveredQuantity,
+      remainingQuantity: totals.remainingQuantity,
+      everFullyDelivered: totals.everFullyDelivered,
     };
   },
 });
