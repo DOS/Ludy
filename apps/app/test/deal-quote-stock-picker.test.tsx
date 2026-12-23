@@ -313,12 +313,13 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
 
   it('supports keyboard ArrowDown + Enter selection without submitting parent form', async () => {
     setActiveLocale('en');
-    setCatalogData('VND', {
-      financeEnabled: true,
-      orgBaseCurrency: 'VND',
-      items: [ITEM_1, ITEM_2],
-      hasMore: false,
-    });
+    testState.stockCatalogFetcher = () =>
+      Promise.resolve({
+        financeEnabled: true,
+        orgBaseCurrency: 'VND',
+        items: [ITEM_1, ITEM_2],
+        hasMore: false,
+      });
     const { container, root } = mountScoped();
     const onInsert = vi.fn();
 
@@ -333,6 +334,7 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
       await flushAsync();
     });
 
+    expect(container.querySelectorAll('[data-testid="quote-stock-picker-option"]')).toHaveLength(2);
     const input = container.querySelector('[data-testid="quote-stock-picker-search"]');
     expect(input).not.toBeNull();
 
