@@ -257,6 +257,10 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
+  // #12306 (Wave E4, Step 0): org-scoped deterministic Inbox FAQ auto-reply rules, per-conversation/rule cooldown hit log, and tainted Uy/Dy repeated-question suggestions (user/system read; owner/admin or system write). Land before their migration.
+  'ludy_kernel.conversation_faq_hit',
+  'ludy_kernel.conversation_faq_rule',
+  'ludy_kernel.conversation_faq_suggestion',
   // #12196 (Phase A2, Step 0 #12197 -> Step 1): ludy_kernel.member_nav_prefs graduated to active RLS checks.
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): external_mcp_action_proposal, external_mcp_server, external_mcp_server_secret (MACHINERY), and external_mcp_tool graduated to active RLS checks.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
@@ -454,6 +458,9 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.conversation_attachment', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_composing', () => 'false'], // Per member.
   ['ludy_kernel.conversation_draft', () => 'false'], // Per member.
+  ['ludy_kernel.conversation_faq_hit', () => 'false'], // Inbox FAQ auto-reply cooldown log (#12306); read in user and system contexts only, agent contexts read none.
+  ['ludy_kernel.conversation_faq_rule', () => 'false'], // Inbox owner-approved fixed FAQ auto-reply rules (#12306); read in user and system contexts only, agent contexts read none.
+  ['ludy_kernel.conversation_faq_suggestion', () => 'false'], // Inbox Uy/Dy weekly repeated-question FAQ suggestions (#12306); read in user and system contexts only, agent contexts read none.
   ['ludy_kernel.conversation_identity', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_message', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_note', () => 'false'], // Reads through its conversation.
@@ -1006,6 +1013,9 @@ const NO_UPDATE = new Set<string>([
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
 const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
+  'ludy_kernel.conversation_faq_hit',
+  'ludy_kernel.conversation_faq_rule',
+  'ludy_kernel.conversation_faq_suggestion',
   'ludy_kernel.conversation_routing_cursor',
   'ludy_kernel.conversation_routing_rule',
   'ludy_kernel.external_mcp_server',
@@ -1082,6 +1092,9 @@ const USER_OWNED_WRITE_TABLES = new Set<string>([
 // Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose rows are org-scoped (no project_id) and writable only by org owner/admin (or system, #9476).
 const ORG_ADMIN_WRITE_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
+  'ludy_kernel.conversation_faq_hit',
+  'ludy_kernel.conversation_faq_rule',
+  'ludy_kernel.conversation_faq_suggestion',
   'ludy_kernel.conversation_routing_cursor',
   'ludy_kernel.conversation_routing_rule',
   'ludy_kernel.external_mcp_server',
@@ -1092,6 +1105,9 @@ const ORG_ADMIN_WRITE_TABLES = new Set<string>([
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_crm.enrichment_connector', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_kernel.conversation_faq_hit', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_kernel.conversation_faq_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_kernel.conversation_faq_suggestion', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.conversation_routing_cursor', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.conversation_routing_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.external_mcp_server', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -7688,6 +7704,79 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #12306 (Wave E4, Step 0): per-conversation/rule FAQ auto-reply firing log for 24h per-rule and global cooldown guards (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.conversation_faq_hit': {
+    make: (o) => {
+      const connection = channelConnectionRow(o);
+      const thread = randomUUID();
+      const ruleId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'direct', external_thread_id: `rls-${tag()}` } },
+          {
+            table: 'ludy_kernel.conversation_faq_rule',
+            values: {
+              org_id: o.id,
+              id: ruleId,
+              name: `FAQ rule ${tag()}`,
+              priority: 100,
+              enabled: 'false',
+              match_mode: 'contains',
+              keywords: '{gia}',
+              reply_text: 'Shop se gui bang gia ngay.',
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          conversation_id: thread,
+          rule_id: ruleId,
+        },
+      };
+    },
+  },
+  // #12306 (Wave E4, Step 0): org-scoped deterministic owner-approved fixed FAQ auto-reply rules (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.conversation_faq_rule': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `FAQ rule ${tag()}`,
+        priority: 100,
+        enabled: 'false',
+        match_mode: 'contains',
+        keywords: '{gia,"bao nhieu"}',
+        reply_text: 'Cam on ban da nhan tin. Shop se gui bang gia ngay.',
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+  },
+  // #12306 (Wave E4, Step 0): org-scoped tainted Uy/Dy weekly repeated-question FAQ suggestions awaiting owner/admin review (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.conversation_faq_suggestion': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        coworker: 'uy',
+        source: 'deterministic',
+        cluster_key: `cluster-${tag()}`,
+        title: `Repeated question ${tag()}`,
+        sample_count: 3,
+        keywords: '{"phi ship","giao hang"}',
+        match_mode: 'contains',
+        draft_reply_text: 'Phi giao hang noi thanh tu 20.000d.',
+        tainted: 'true',
+        status: 'pending',
+        window_start: '2026-12-01T00:00:00Z',
+        window_end: '2026-12-08T00:00:00Z',
+      },
+    }),
+  },
   // Who wrote: the platform's id for the person, once per provider; a party is linked by a person, never by the intake.
   'ludy_kernel.conversation_identity': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), provider: 'sandbox', external_user_id: `rls-${tag()}`, display_name: 'RLS matrix commenter' } }),
@@ -14202,6 +14291,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...('tool_name' in baseRow ? { tool_name: `tool_${tag()}` } : {}),
               ...('server_url' in baseRow ? { server_url: `https://mcp-${tag()}.example.com/v1` } : {}),
               ...('run_key' in baseRow ? { run_key: `rls-run-${tag()}` } : {}),
+              ...('cluster_key' in baseRow ? { cluster_key: `cluster-${tag()}` } : {}),
               ...('seq_no' in baseRow
                 ? (() => {
                     const nextSeq = ++freshSeqNo;
