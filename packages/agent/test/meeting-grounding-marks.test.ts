@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What stays grounded after #11907 / #11903: a stray mark is read as a part of the word it follows, so the text without the mark and the text with it say the same. A sentence that repeats the same words as its cited text (marked or not) is still grounded,
 // a cited "tư" or "tỉ" that ends a number with a mark behind it still grounds "bốn" or "tỷ", and a cited year ("ba tỷ năm nay") still grounds "ba tỷ" when no mark is in it. Self-contained: it imports only the code under test.
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { numberWordsGrounded } from '../src/member-vy/meeting-grounding.ts';
 
@@ -31,6 +32,27 @@ describe('a stray mark does not change a number that the unmarked text grounds',
     for (const form of ['NFC', 'NFD'] as const) {
       expect(numberWordsGrounded('Có ba tỷ.'.normalize(form), 'Có ba tỷ năm nay.'.normalize(form))).toBe(true);
       expect(numberWordsGrounded('Có ba tỷ năm trăm.'.normalize(form), 'Có ba tỷ năm trăm.'.normalize(form))).toBe(true);
+    }
+  });
+});
+
+describe('the second reading is only for a text that has a stray mark, and costs a linear time', () => {
+  it('runs the mark-aware reading only behind the stray-mark test (a text with no mark is read once, as before)', () => {
+    const source = readFileSync(new URL('../src/member-vy/meeting-grounding.ts', import.meta.url), 'utf8');
+    const code = source.split('\n').filter((line) => !line.trimStart().startsWith('//')).join('\n');
+    expect(code.match(/groundedWith\(true\)/gu)?.length).toBe(1);
+    expect(/\|\| groundedWith\(true\)/u.test(code)).toBe(true);
+    expect(/!\(hasStrayMark\(sentence\) \|\| hasStrayMark\(citedText\)\) \|\|/u.test(code)).toBe(true);
+  });
+
+  it('reads 200,000 marks on each side in a bounded time (the same order as the text without the second reading)', () => {
+    for (const mark of ['\ufe0f', '\u0308', '\u034f']) {
+      const flood = mark.repeat(200_000);
+      const started = performance.now();
+      numberWordsGrounded(`Có hai mươi tư${flood} vấn viên.`, `Có hai mươi tư${flood} vấn viên.`);
+      numberWordsGrounded('Có ba tỷ năm.', `Có ba tỷ năm${flood} nay.`);
+      numberWordsGrounded(`Có ba tỷ năm${flood} nay.`, `Có ba tỷ năm${flood} nay.`);
+      expect(performance.now() - started, JSON.stringify(mark)).toBeLessThan(20_000);
     }
   });
 });
