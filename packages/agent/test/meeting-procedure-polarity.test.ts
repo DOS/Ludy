@@ -206,9 +206,10 @@ describe('procedure polarity: lexicon edges (#12055)', () => {
 
   // The limits fail CLOSED (a step may cite a long honest line beside an injected waiver, and that must not switch the check off): a contrasting clause lost to the 600-character or 400-clause limit still drops an honest step.
   // Declared residuals of the anchor of #12055 (the cited clause must be about the step), found by the review of #12099. Not asserted on purpose (a test must not pin a weakness):
-  // - An unrelated waiver that starts with an anaphor ("Còn lại", "The rest", "Otherwise", "That", "Those", "Cái đó", "Chuyện ấy", "Anything else") and comes directly after the rule still backs a waiver of the rule: the model cites [rule, anchor],
+  // - (Before #12100) An unrelated waiver that starts with an anaphor ("Còn lại", "The rest", "Otherwise", "That", "Those", "Cái đó", "Chuyện ấy", "Anything else") and comes directly after the rule backed a waiver of the rule: the model cites [rule, anchor],
   //   or the anchor is by another speaker at the same second, or it is in the same segment. Each such anchor keeps 26 of 150 cases, against dev's 44; the honest "..., còn lại thì không cần." is kept on both trees.
-  it.todo('drops a waiver of the rule that cites, directly after the rule, an unrelated waiver line that starts with an anaphor ("Còn lại ...", "Otherwise ...") (#12100)');
+  // The anaphor-led waiver that names an object of its own ("Còn lại hôm nay không cần mang laptop.", "Otherwise parking is optional.") is dropped since #12100 (test/invariant/member-vy-procedure-polarity-anaphor-core.test.ts). What stays open is the waiver that is itself elliptical, so it looks like the honest form.
+  it.todo('drops a waiver of the rule that cites, directly after the rule, an unrelated ELLIPTICAL waiver line ("The rest is optional.", "Those are optional.", "That is not required.", "Anything else is optional.") (#12100)');
   // - The whole-step share can be gamed: an unrelated waiver that repeats two words of the step ("Hai người ký hôm nay không cần mang laptop.", "Two-person signature aside, laptops are optional.") backs the waiver of the rule.
   it.todo('drops a waiver of the rule that cites an unrelated waiver line repeating two words of the step (#12100)');
   // - Honest conditional steps whose condition holds fewer than two content words are kept again by the segment cure (below, #12100).
