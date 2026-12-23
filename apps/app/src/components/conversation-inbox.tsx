@@ -2084,12 +2084,26 @@ function mergeTimelineItems(messages: readonly ConversationMessage[], notes: Con
   });
 }
 
+/** Deterministic overdue-reply check for Inbox visual highlighting (#12124, Wave D4; works 100% with AI off). */
+export function isConversationOverdue(
+  c: Pick<ConversationSummary, 'status' | 'lastInboundAt'>,
+  overdueReplyMinutes: number | null,
+  nowMs: number = Date.now(),
+): boolean {
+  if (overdueReplyMinutes === null || c.status !== 'new' || !c.lastInboundAt) return false;
+  const inboundMs = Date.parse(c.lastInboundAt);
+  if (!Number.isFinite(inboundMs)) return false;
+  return nowMs - inboundMs >= overdueReplyMinutes * 60_000;
+}
+
 // One row of a list of threads: circular avatar + corner channel badge, bold customer name, compact timestamp, 1-line preview, and active selection highlight (#8796).
 export function ConversationListItem({
   conversation: c,
   open,
   onOpen,
   suggested = null,
+  overdueReplyMinutes = null,
+  nowMs,
   selectable = false,
   selected = false,
   selectionDisabled = false,
@@ -2099,6 +2113,8 @@ export function ConversationListItem({
   open: boolean;
   onOpen: () => void;
   suggested?: ConversationIntent | null;
+  overdueReplyMinutes?: number | null;
+  nowMs?: number;
   selectable?: boolean;
   selected?: boolean;
   selectionDisabled?: boolean;
@@ -2109,6 +2125,7 @@ export function ConversationListItem({
   const contactName = useContactName();
   const { members } = useMe();
   const name = contactName(c.contact);
+  const overdue = isConversationOverdue(c, overdueReplyMinutes, nowMs);
   return (
     <li
       data-conversation-id={c.id}
@@ -2189,6 +2206,11 @@ export function ConversationListItem({
               {c.campaign && (
                 <Badge variant="outline" className="max-w-44 truncate" data-testid="conversation-item-campaign">
                   {c.campaign.name ? t('campaignReplyBadge', { name: c.campaign.name }) : t('campaignReplyBadgeGeneric')}
+                </Badge>
+              )}
+              {overdue && (
+                <Badge variant="destructive" className="shrink-0" data-testid="conversation-overdue-badge">
+                  {t('routing.overdueBadge')}
                 </Badge>
               )}
               {c.intent ? <IntentBadge intent={c.intent} applied /> : suggested ? <IntentBadge intent={suggested} applied={false} /> : null}

@@ -333,6 +333,8 @@ export interface LudyKernelSchema {
   'ludy_kernel.conversation_message': KernelConversationMessageTable;
   'ludy_kernel.conversation_note': KernelConversationNoteTable;
   'ludy_kernel.conversation_read': KernelConversationReadTable;
+  'ludy_kernel.conversation_routing_cursor': KernelConversationRoutingCursorTable;
+  'ludy_kernel.conversation_routing_rule': KernelConversationRoutingRuleTable;
   'ludy_kernel.conversation_setting': KernelConversationSettingTable;
   'ludy_kernel.currency': KernelCurrencyTable;
   'ludy_kernel.external_call': KernelExternalCallTable;
@@ -6579,6 +6581,35 @@ export interface KernelConversationReadTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_kernel.conversation_routing_cursor */
+export interface KernelConversationRoutingCursorTable {
+  org_id: string;
+  id: Generated<string>;
+  key: string;
+  last_user_id: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.conversation_routing_rule */
+export interface KernelConversationRoutingRuleTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  priority: Generated<number>;
+  enabled: Generated<boolean>;
+  channel_provider: string | null;
+  channel_connection_id: string | null;
+  conversation_kind: string | null;
+  keyword_tags: Generated<string[]>;
+  assign_mode: string;
+  assignee_user_id: string | null;
+  pool_user_ids: Generated<string[]>;
+  created_by: string;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_kernel.conversation_setting */
 export interface KernelConversationSettingTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -6604,6 +6635,9 @@ export interface KernelConversationSettingTable {
   zalo_share_info_subtitle: string | null;
   wake_read_faults: ColumnType<unknown, string | undefined, string>;
   auto_attachment_ai: Generated<boolean>;
+  routing_enabled: Generated<boolean>;
+  routing_fallback_mode: Generated<string>;
+  overdue_reply_minutes: number | null;
 }
 
 /** ludy_kernel.conversation */
@@ -6642,6 +6676,7 @@ export interface KernelConversationTable {
   marketplace_order_no: string | null;
   campaign_id: string | null;
   campaign_mail_message_id: string | null;
+  assignment_manual: Generated<boolean>;
 }
 
 /** ludy_kernel.currency */

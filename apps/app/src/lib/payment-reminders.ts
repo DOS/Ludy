@@ -48,7 +48,9 @@ export function resolveDraftStage(draft: Pick<PaymentReminderDraft, 'stage' | 'i
 export function resolveEffectiveChannel(
   draft: Pick<PaymentReminderDraft, 'defaultChannel' | 'zaloAvailable'>,
   chosen: ReminderChannel | undefined,
+  isGlobal: boolean = false,
 ): ReminderChannel {
+  if (isGlobal) return 'email';
   const candidate = chosen ?? draft.defaultChannel ?? 'email';
   if (candidate === 'zalo_oa' && draft.zaloAvailable !== true) return 'email';
   return candidate;
@@ -221,7 +223,9 @@ export type PaymentReminderExportStatus = 'ready' | 'repeat_guard';
 export function resolveCustomerDefaultChannel(
   customer: Pick<PaymentReminderCustomer, 'email' | 'zaloAvailable'>,
   orgDefaultChannel?: ReminderChannel | undefined,
+  isGlobal: boolean = false,
 ): PaymentReminderExportChannel {
+  if (isGlobal) return customer.email !== null ? 'email' : 'none';
   if (orgDefaultChannel === 'zalo_oa' && customer.zaloAvailable === true) return 'zalo_oa';
   if (customer.email !== null) return 'email';
   if (customer.zaloAvailable === true) return 'zalo_oa';
@@ -299,6 +303,7 @@ export interface BuildPaymentRemindersCsvInput {
   currency: string;
   today: string;
   defaultChannel?: ReminderChannel | undefined;
+  isGlobal?: boolean | undefined;
   headers: PaymentRemindersCsvHeaders;
   labels?: PaymentRemindersCsvLabels | undefined;
 }
@@ -347,7 +352,7 @@ export function buildPaymentRemindersCsv(input: BuildPaymentRemindersCsvInput): 
   for (const customer of input.customers) {
     const stage = resolveCustomerStage(customer);
     const bucket = classifyReminderAgingBucket(customer);
-    const channel = resolveCustomerDefaultChannel(customer, input.defaultChannel);
+    const channel = resolveCustomerDefaultChannel(customer, input.defaultChannel, input.isGlobal);
     const status: PaymentReminderExportStatus = isWithinRepeatGuard(customer.lastReminder?.at, input.today)
       ? 'repeat_guard'
       : 'ready';

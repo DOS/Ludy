@@ -20,6 +20,11 @@ import { ProofreadChangedError, proofreadChanges } from './proofread.ts';
 import { SUMMARY_MAX, SummaryFigureError, summaryAsk, summaryNumbersOutside, type SummaryRequest } from './summary.ts';
 import { triageSocialListeningWithUy, type SocialListeningAiTriageCheckResult, type SocialListeningAiTriageInput } from './social-listening.ts';
 import {
+  analyzeInboxBottlenecksWithUy,
+  type InboxBottleneckDigestCheckResult,
+  type InboxBottleneckDigestInput,
+} from './inbox-routing-digest.ts';
+import {
   suggestSocialLabels,
   type SocialLabelSuggestGenerator,
   type SocialLabelSuggestInput,
@@ -517,6 +522,11 @@ export class SocialWriter {
   // social.listening_triage, fail-closed on prompt injection or unsafe outputs.
   triageListening(input: SocialListeningAiTriageInput): Promise<SocialListeningAiTriageCheckResult> {
     return triageSocialListeningWithUy(this.aiConfig, input);
+  }
+
+  // Uy's PII-free Inbox workload bottleneck digest & human-approved routing proposals (#12124, Wave D4).
+  analyzeInboxBottlenecks(input: InboxBottleneckDigestInput): Promise<InboxBottleneckDigestCheckResult> {
+    return analyzeInboxBottlenecksWithUy(this.aiConfig, input);
   }
 
   // Uy's optional label suggestions for a draft or existing post (#10318): strictly outside DB transactions, metered
