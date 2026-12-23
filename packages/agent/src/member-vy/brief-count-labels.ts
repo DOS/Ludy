@@ -699,26 +699,23 @@ function farSubjectsBefore(tokens: readonly Token[], text: string, i: number): S
   if (!NOUNS.has(phrase)) return [];
   // (2) only blanks between two words of the stretch, and only words of the closed list.
   for (let k = start; k < i; k += 1) if (!/^\s*$/u.test(text.slice(tokens[k]!.end, tokens[k + 1]!.start))) return [];
-  let afterKind = false;
   for (let k = at + hit.length; k < i; ) {
     const token = tokens[k]!;
-    const wasKind = afterKind;
-    afterKind = false;
     const adverb = FAR_ADVERBS.find((words) => wordsAt(tokens, k, words));
     const kind = FAR_PARTY_KINDS.find((words) => wordsAt(tokens, k, words));
     const verb = FAR_CON_PAIRS.find((words) => wordsAt(tokens, k, words));
     if (adverb !== undefined) k += adverb.length;
     else if (verb !== undefined) k += verb.length;
-    else if (kind !== undefined) { k += kind.length; afterKind = true; }
+    else if (kind !== undefined) k += kind.length;
     else if (FAR_WORDS.has(token.text)) k += 1;
-    else if (/^\p{Lu}/u.test(text.slice(token.start, token.end)) && (/\p{Ll}/u.test(text.slice(token.start, token.end)) || wasKind) && phraseAt(tokens, k) === null) k += 1;
+    else if (/^\p{Lu}/u.test(text.slice(token.start, token.end)) && phraseAt(tokens, k) === null) k += 1;
     else return [];
   }
   return [SUBJECT_OF_NOUN[phrase] as Subject];
 }
 
 /** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. `clauseWithDays`: the same clause with its dates in place, the only text a title quote is compared with (the title as typed keeps its dates, so a date is never taken out of one side only). `restEmpty`: no other clause follows it in the sentence (see `plainNounWindow`). Linear in the clause. */
-export function sentenceCountsOf(clause: string, restEmpty = false, quotes: readonly string[] = [], clauseWithDays: string = clause, noSoft = false): SentenceCount[] {
+export function sentenceCountsOf(clause: string, restEmpty = false, quotes: readonly string[] = [], clauseWithDays: string = clause, noSoft = false, noFar = false): SentenceCount[] {
   const text = safeNormalize(clause, 'NFKC');
   const tokens = tokensOf(clause);
   const out: SentenceCount[] = [];
@@ -748,7 +745,7 @@ export function sentenceCountsOf(clause: string, restEmpty = false, quotes: read
     const found = around(tokens, i, i + 1, true, false, plainText, noSoft);
     const unlisted = found.classes.length === 0;
     // A count of a listed class of documents with no head noun in its window takes the head noun that stands earlier in its clause (never a count of signers, a count of people or a reading that fails closed).
-    const far = !unlisted && found.subjects.length === 0 && found.classes.every((cls) => FAR_CLASSES.has(cls)) && !peopleWordAfterFigure(tokens, i + 1) ? farSubjectsBefore(tokens, text, i) : [];
+    const far = !unlisted && !noFar && found.subjects.length === 0 && found.classes.every((cls) => FAR_CLASSES.has(cls)) && !peopleWordAfterFigure(tokens, i + 1) ? farSubjectsBefore(tokens, text, i) : [];
     out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: far.length > 0 ? far : found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !(afterTitleHead(tokens, i) && quotesTitle(clauseWithDays, quotes)) ? { people: true as const } : {}) });
   });
   return out;

@@ -976,14 +976,16 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
     if (holders.length === 0) return false;
     const labelledHolders = holders.filter((h) => h.labelled !== null);
     const noSoft = written.length !== parts.length || spokenBeforeSoftNoun(written[i] ?? '');
+    // (#12080) A clause that follows "và" or "and" may continue a list of nouns whose head is in the clause before ("Nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn."): its first noun is not the only head noun of the count, so the far noun is not read there.
+    const afterAnd = i > 0 && /^\s(?:và|and)\s$/iu.test(parts[i - 1] ?? '');
     // The noun next to a figure may stand for the count (#11539) only in a plain window, with nothing after the clause but one "." or "!" ("?" is a question, no claim; a newline, a bracket, another mark or another clause closes the window).
     const after = parts.slice(i + 1);
     const restEmpty = after.length === 0 || (after.length <= 2 && ['.', '!'].includes((after[0] ?? '').trim()) && (after[1] ?? '').trim() === '');
     // (#11771) A count that a line of the builder holds with no typed pieces given: the line's typed parts are unknown, so what labels its counts cannot be told from a name or a title (fail closed: only ever a drop).
-    if (holders.some((h) => h.spoofable) && sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause, noSoft).length > 0) return false;
+    if (holders.some((h) => h.spoofable) && sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause, noSoft, afterAnd).length > 0) return false;
     if (labelledHolders.length === 0) continue;
     // The title is compared with the clause AS WRITTEN, dates in place (`clause`), against the title as typed: a date taken out of either side would shrink the title to a shorter head and a paraphrase could read as the quote (#11547).
-    const counts = sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause, noSoft);
+    const counts = sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause, noSoft, afterAnd);
     if (counts.length === 0) continue;
     const leaders = sureLeaders(clauseNoDays, clauseFigures, clauseDays, holders, facts);
     const named = leaders === null ? [] : labelledHolders.filter((h) => leaders.includes(h));
