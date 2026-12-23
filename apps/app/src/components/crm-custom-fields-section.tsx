@@ -9,7 +9,7 @@ import { useTranslations } from 'use-intl';
 import {
   CRM_CUSTOM_FIELD_TEXT_MAX,
   isCalendarDate,
-  parseCustomFieldCsvCell,
+  parseCustomFieldManualInput,
   type CrmCustomFieldDefinition,
   type CrmCustomFieldEntityType,
   type CrmCustomFieldScalarValue,
@@ -168,14 +168,14 @@ export function CrmCustomFieldsSection({
         continue;
       }
       if (def.fieldType === 'number') {
-        const parsed = parseCustomFieldCsvCell(def, raw);
+        const parsed = parseCustomFieldManualInput(def, raw);
         if (!parsed.ok) {
           nextErrors[def.id] = t('detail.invalidNumber');
           continue;
         }
         payload.push({ fieldId: def.id, value: parsed.value });
       } else if (def.fieldType === 'decimal') {
-        const parsed = parseCustomFieldCsvCell(def, raw);
+        const parsed = parseCustomFieldManualInput(def, raw);
         if (!parsed.ok) {
           nextErrors[def.id] = t('detail.invalidDecimal');
           continue;

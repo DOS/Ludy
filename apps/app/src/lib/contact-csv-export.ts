@@ -12,7 +12,7 @@ import {
   type PartyLifecycleStage,
   type TargetAccountTier,
 } from '@ludy/kernel-contract';
-import { DEAL_CSV_UTF8_BOM, escapeCsvCell, neutralizeCsvFormula } from './deal-csv-export.ts';
+import { DEAL_CSV_UTF8_BOM, escapeCsvCell, escapeCustomFieldCsvCell, neutralizeCsvFormula } from './deal-csv-export.ts';
 
 export const CONTACT_CSV_UTF8_BOM = DEAL_CSV_UTF8_BOM;
 export const CONTACT_CSV_FILTERED_MAX = 5000;
@@ -124,8 +124,8 @@ export function buildContactsCsv(
       }),
     );
 
-    const rowCells = [
-      ...(mode === 'companies'
+    const baseCells =
+      mode === 'companies'
         ? [
             contact.name,
             contact.taxCode ?? '',
@@ -156,11 +156,12 @@ export function buildContactsCsv(
             currency,
             archivedLabel,
             createdDate,
-          ]),
-      ...cfCells,
-    ];
+          ];
 
-    lines.push(rowCells.map(escapeCsvCell).join(','));
+    lines.push([
+      ...baseCells.map(escapeCsvCell),
+      ...cfCells.map((cell, i) => escapeCustomFieldCsvCell(cfDefs[i]!, cell)),
+    ].join(','));
   }
 
   return `${CONTACT_CSV_UTF8_BOM}${lines.join('\r\n')}`;

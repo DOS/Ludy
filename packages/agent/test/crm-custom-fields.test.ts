@@ -6,7 +6,9 @@
 // - Deterministic AI-off, budget-exhausted, and provider-unavailable fallbacks (always tainted: true).
 import { describe, expect, it, vi } from 'vitest';
 import {
+  formatCustomFieldExportValue,
   parseCustomFieldCsvCell,
+  parseCustomFieldManualInput,
   validateCustomFieldValue,
   zCrmCustomFieldFillProposal,
   zCrmCustomFieldValueItem,
@@ -205,12 +207,53 @@ describe('CRM custom fields Dy auto-fill suggestions (#12122)', () => {
     expect(onUsage).toHaveBeenCalledWith({ inputTokens: 120, outputTokens: 35 });
   });
 
-  it('rejects ambiguous single-group dot-thousands decimals in CSV import and blank strings in fill proposals', () => {
+  it('enforces unambiguous CSV/XLSX numeric parsing, manual input parsing, export round-tripping, and exact numeric grounding', () => {
     const decimalDef = { fieldType: 'decimal' as const, options: null };
-    expect(parseCustomFieldCsvCell(decimalDef, '1.500')).toEqual({ ok: false, code: 'ambiguous_decimal' });
-    expect(parseCustomFieldCsvCell(decimalDef, '1,500')).toEqual({ ok: true, value: '1500' });
-    expect(parseCustomFieldCsvCell(decimalDef, '12.500,50')).toEqual({ ok: true, value: '12500.5' });
+    const numberDef = { fieldType: 'number' as const, options: null };
+
+    // Decimal CSV parsing: leading-zero decimals stay unambiguous; single-group [1-9]d{0,2}[.,]d{3} is rejected.
+    expect(parseCustomFieldCsvCell(decimalDef, '0,125')).toEqual({ ok: true, value: '0.125' });
+    expect(parseCustomFieldCsvCell(decimalDef, '-0,125')).toEqual({ ok: true, value: '-0.125' });
     expect(parseCustomFieldCsvCell(decimalDef, '0.125')).toEqual({ ok: true, value: '0.125' });
+    expect(parseCustomFieldCsvCell(decimalDef, '1.500')).toEqual({ ok: false, code: 'ambiguous_decimal' });
+    expect(parseCustomFieldCsvCell(decimalDef, '1,500')).toEqual({ ok: false, code: 'ambiguous_decimal' });
+    expect(parseCustomFieldCsvCell(decimalDef, '2.125')).toEqual({ ok: false, code: 'ambiguous_decimal' });
+    expect(parseCustomFieldCsvCell(decimalDef, '2,125')).toEqual({ ok: false, code: 'ambiguous_decimal' });
+    expect(parseCustomFieldCsvCell(decimalDef, '12.500,50')).toEqual({ ok: true, value: '12500.5' });
+    expect(parseCustomFieldCsvCell(decimalDef, '1,234,567')).toEqual({ ok: true, value: '1234567' });
+    expect(parseCustomFieldCsvCell(decimalDef, '1,500.50')).toEqual({ ok: true, value: '1500.5' });
+    expect(parseCustomFieldCsvCell(decimalDef, '2.1250')).toEqual({ ok: true, value: '2.125' });
+    // Native XLSX numeric cells bypass locale grouping and validate canonically.
+    expect(parseCustomFieldCsvCell(decimalDef, '2.125', { numericCell: true })).toEqual({ ok: true, value: '2.125' });
+    expect(parseCustomFieldCsvCell(numberDef, '1.125', { numericCell: true })).toEqual({ ok: false, code: 'invalid_number' });
+    // Integer CSV parsing rejects leading-zero decimals instead of turning them into integers.
+    expect(parseCustomFieldCsvCell(numberDef, '0.125')).toEqual({ ok: false, code: 'invalid_number' });
+    expect(parseCustomFieldCsvCell(numberDef, '0,125')).toEqual({ ok: false, code: 'invalid_number' });
+    expect(parseCustomFieldCsvCell(numberDef, '1,500')).toEqual({ ok: true, value: '1500' });
+    expect(parseCustomFieldCsvCell(numberDef, '1.500')).toEqual({ ok: true, value: '1500' });
+
+    // Manual input accepts canonical 3-decimal dot values like `2.125`, and CSV export emits `2.1250` for lossless round-trip.
+    expect(parseCustomFieldManualInput(decimalDef, '2.125')).toEqual({ ok: true, value: '2.125' });
+    expect(parseCustomFieldManualInput(decimalDef, '0,125')).toEqual({ ok: true, value: '0.125' });
+    expect(parseCustomFieldManualInput(decimalDef, '1.500.000')).toEqual({ ok: true, value: '1500000' });
+    expect(formatCustomFieldExportValue(decimalDef, '2.125')).toBe('2.1250');
+    expect(parseCustomFieldCsvCell(decimalDef, formatCustomFieldExportValue(decimalDef, '2.125'))).toEqual({
+      ok: true,
+      value: '2.125',
+    });
+
+    // Exact numeric grounding rejects substring matches (`5` in `2025`), sign flips (`-15` vs `15`), and shifted decimals (`1.5` vs `15`).
+    const weakNumericInput = makeInput({
+      snippets: [
+        { sourceKind: 'note', sourceId: null, occurredAt: null, text: 'Kế hoạch năm 2025 có 15 nhân sự tại văn phòng' },
+      ],
+    });
+    const wrongNumbers = verifyCrmCustomFieldSuggestions(weakNumericInput, [
+      { fieldId: ID_NUMBER, value: '5', citation: 'năm 2025', sourceIndex: 0, confidence: 'high' },
+      { fieldId: ID_DECIMAL, value: '1.5', citation: 'có 15 nhân sự', sourceIndex: 0, confidence: 'high' },
+      { fieldId: ID_NUMBER, value: '-15', citation: 'có 15 nhân sự', sourceIndex: 0, confidence: 'high' },
+    ]);
+    expect(wrongNumbers).toEqual([]);
 
     const blankProposal = zCrmCustomFieldFillProposal.safeParse({
       entityType: 'contact',

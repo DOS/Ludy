@@ -232,6 +232,52 @@ function isCitationGrounded(citation: string, snippetText: string): boolean {
   return cleanSnippet.includes(cleanCitation);
 }
 
+function canonicalInteger(raw: string): string | null {
+  if (!NUMBER_RE.test(raw)) return null;
+  const neg = raw.startsWith('-');
+  const digits = (neg ? raw.slice(1) : raw).replace(/^0+(?=\d)/, '');
+  return digits === '0' ? '0' : `${neg ? '-' : ''}${digits}`;
+}
+
+function canonicalDecimal(raw: string): string | null {
+  if (!DECIMAL_RE.test(raw)) return null;
+  const neg = raw.startsWith('-');
+  const unsigned = neg ? raw.slice(1) : raw;
+  const [rawInt, rawFrac] = unsigned.split('.');
+  const intPart = (rawInt ?? '0').replace(/^0+(?=\d)/, '');
+  const fracPart = rawFrac ? rawFrac.replace(/0+$/, '') : '';
+  const body = fracPart.length > 0 ? `${intPart}.${fracPart}` : intPart;
+  return body === '0' ? '0' : `${neg ? '-' : ''}${body}`;
+}
+
+function normalizeCitationNumericTokens(rawTok: string, isDecimal: boolean): string[] {
+  const candidates: string[] = [];
+  const push = (val: string | null) => {
+    if (val !== null && !candidates.includes(val)) candidates.push(val);
+  };
+  if (!isDecimal) {
+    if (/^-?[1-9]\d{0,2}(?:,\d{3})+$/.test(rawTok)) push(canonicalInteger(rawTok.replace(/,/g, '')));
+    else if (/^-?[1-9]\d{0,2}(?:\.\d{3})+$/.test(rawTok)) push(canonicalInteger(rawTok.replace(/\./g, '')));
+    else push(canonicalInteger(rawTok));
+    return candidates;
+  }
+  if (/^-?[1-9]\d{0,2}[.,]\d{3}$/.test(rawTok)) {
+    push(canonicalDecimal(rawTok.replace(/[.,]/g, '')));
+    push(canonicalDecimal(rawTok.replace(',', '.')));
+  } else if (/^-?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d{1,4})?$/.test(rawTok)) {
+    push(canonicalDecimal(rawTok.replace(/,/g, '')));
+  } else if (/^-?[1-9]\d{0,2}(?:\.\d{3})+,\d{1,4}$/.test(rawTok)) {
+    push(canonicalDecimal(rawTok.replace(/\./g, '').replace(',', '.')));
+  } else if (/^-?[1-9]\d{0,2}(?:\.\d{3}){2,}$/.test(rawTok)) {
+    push(canonicalDecimal(rawTok.replace(/\./g, '')));
+  } else if (/^-?\d+,\d{1,4}$/.test(rawTok)) {
+    push(canonicalDecimal(rawTok.replace(',', '.')));
+  } else {
+    push(canonicalDecimal(rawTok));
+  }
+  return candidates;
+}
+
 function isValueGroundedInCitation(
   def: CrmCustomFieldAgentDefinition,
   normalized: string | boolean,
@@ -240,9 +286,13 @@ function isValueGroundedInCitation(
   const citeFold = foldNorm(citation);
   if (def.fieldType === 'number' || def.fieldType === 'decimal') {
     if (typeof normalized !== 'string') return false;
-    const rawDigits = normalized.replace(/[^0-9]/g, '');
-    const citeDigits = citation.replace(/[.,\s]/g, '');
-    return rawDigits.length > 0 && citeDigits.includes(rawDigits);
+    const isDecimal = def.fieldType === 'decimal';
+    const expected = isDecimal ? canonicalDecimal(normalized) : canonicalInteger(normalized);
+    if (expected === null) return false;
+    // Extract whole numeric tokens (never matching digit substrings like `5` inside `2025`, and respecting unary `-`
+    // and decimal separators) and compare canonical values for exact equality.
+    const tokens = citation.match(/(?<![0-9])(?:(?<![0-9A-Za-z])-)?\d+(?:[.,]\d+)*/g) ?? [];
+    return tokens.some((tok) => normalizeCitationNumericTokens(tok, isDecimal).includes(expected));
   }
   if (def.fieldType === 'date') {
     if (typeof normalized !== 'string') return false;

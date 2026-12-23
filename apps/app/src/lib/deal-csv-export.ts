@@ -18,6 +18,16 @@ import { money, toMoney } from '@ludy/l10n-vn';
 export const DEAL_CSV_UTF8_BOM = '\uFEFF';
 
 const FORMULA_INJECTION_PREFIX = /^[=+\-@\t\r]/;
+const PLAIN_SIGNED_NUMBER = /^-?\d+(?:\.\d+)?$/;
+
+export function escapeCustomFieldCsvCell(def: Pick<CrmCustomFieldDefinition, 'fieldType'>, raw: string): string {
+  // Plain signed numeric values (e.g. -5, -12.34, -2.1250) on number/decimal custom fields are not spreadsheet
+  // formulas and are exported without a leading apostrophe so exported CSVs round-trip cleanly on re-import.
+  if ((def.fieldType === 'number' || def.fieldType === 'decimal') && PLAIN_SIGNED_NUMBER.test(raw)) {
+    return `"${raw}"`;
+  }
+  return escapeCsvCell(raw);
+}
 
 export interface DealCsvMember {
   userId: string;
@@ -106,7 +116,7 @@ export function buildDealsCsv(
         ...(customFields?.noLabel ? { falseLabel: customFields.noLabel } : {}),
       }),
     );
-    const rowCells = [
+    const baseCells = [
       deal.title,
       deal.partyName,
       stageName,
@@ -118,9 +128,11 @@ export function buildDealsCsv(
       deal.lostReason ?? '',
       deal.closedAt ? vietnamDate(deal.closedAt) : '',
       vietnamDate(deal.createdAt),
-      ...cfCells,
     ];
-    lines.push(rowCells.map(escapeCsvCell).join(','));
+    lines.push([
+      ...baseCells.map(escapeCsvCell),
+      ...cfCells.map((cell, i) => escapeCustomFieldCsvCell(cfDefs[i]!, cell)),
+    ].join(','));
   }
 
   return `${DEAL_CSV_UTF8_BOM}${lines.join('\r\n')}`;

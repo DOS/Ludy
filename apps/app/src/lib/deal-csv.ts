@@ -6,6 +6,7 @@ import {
   DEAL_IMPORT_MAX_BYTES,
   DEAL_IMPORT_MAX_ROWS,
   DEAL_TITLE_MAX,
+  formatCustomFieldExportValue,
   isCalendarDate,
   parseCustomFieldCsvCell,
   zDealAmount,
@@ -387,6 +388,7 @@ export function previewDealCsvRows(
   baseCurrency = 'VND',
   customFieldMapping?: readonly (string | null)[],
   customFieldDefs?: readonly CrmCustomFieldDefinition[],
+  numeric?: readonly (readonly boolean[])[],
 ): DealCsvPreviewSummary {
   const resolveStage = buildStageLookup(stages);
   const defById = new Map((customFieldDefs ?? []).map((d) => [d.id, d]));
@@ -458,11 +460,17 @@ export function previewDealCsvRows(
           if (def) {
             // Validate the full cell without truncating: invalid cells (including text_too_long > 500 chars) are
             // surfaced in the preview warning and omitted from the payload instead of being silently clipped.
-            const parsedCf = parseCustomFieldCsvCell(def, cellVal);
+            const numericCell = numeric?.[idx]?.[colIdx] === true;
+            const parsedCf = parseCustomFieldCsvCell(def, cellVal, { numericCell });
             if (!parsedCf.ok) {
               customFieldWarnings.push({ rowNo, fieldId: cfKey, fieldName: def.name, code: parsedCf.code });
             } else if (parsedCf.value !== null) {
-              customFields[cfKey] = cellVal;
+              customFields[cfKey] =
+                def.fieldType === 'decimal'
+                  ? formatCustomFieldExportValue(def, parsedCf.value)
+                  : def.fieldType === 'number'
+                    ? String(parsedCf.value)
+                    : cellVal;
             }
           } else if (cellVal.length <= 500 && !cellVal.includes('\u0000')) {
             customFields[cfKey] = cellVal;

@@ -3,7 +3,7 @@
 // Renders nothing when the organization has no active custom fields for the entity type, keeping default screens uncluttered.
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { CrmCustomFieldDefinition, FilterCondition } from '@ludy/kernel-contract';
+import { parseCustomFieldManualInput, type CrmCustomFieldDefinition, type FilterCondition } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -54,21 +54,36 @@ export function CrmCustomFieldFilterControls({
 
   const effectiveOp = allowedOps.includes(op) ? op : allowedOps[0]!;
 
-  const canAdd =
-    selectedDef !== null &&
-    (effectiveOp === 'is_empty' ||
-      (selectedDef.fieldType === 'boolean' ? val === 'true' || val === 'false' : val.trim() !== ''));
+  const normalizedFilterValue = (() => {
+    if (!selectedDef || effectiveOp === 'is_empty') return { ok: true as const, value: null as string | boolean | null };
+    if (selectedDef.fieldType === 'boolean') {
+      return val === 'true' || val === 'false'
+        ? { ok: true as const, value: val === 'true' }
+        : { ok: false as const };
+    }
+    const trimmed = val.trim();
+    if (trimmed === '') return { ok: false as const };
+    if (selectedDef.fieldType === 'number' || selectedDef.fieldType === 'decimal' || selectedDef.fieldType === 'date') {
+      const parsed = parseCustomFieldManualInput(selectedDef, trimmed);
+      return parsed.ok && parsed.value !== null
+        ? { ok: true as const, value: parsed.value }
+        : { ok: false as const };
+    }
+    return { ok: true as const, value: trimmed };
+  })();
+
+  const canAdd = selectedDef !== null && normalizedFilterValue.ok;
 
   const handleAdd = () => {
-    if (!selectedDef || !canAdd) return;
+    if (!selectedDef || !normalizedFilterValue.ok) return;
     const field = `cf:${selectedDef.id}`;
     let condition: FilterCondition;
     if (effectiveOp === 'is_empty') {
       condition = { field, op: 'is_empty' };
     } else if (selectedDef.fieldType === 'boolean') {
-      condition = { field, op: 'is', value: val === 'true' };
+      condition = { field, op: 'is', value: normalizedFilterValue.value === true };
     } else {
-      condition = { field, op: effectiveOp, value: val.trim() };
+      condition = { field, op: effectiveOp, value: String(normalizedFilterValue.value ?? '') };
     }
     const filtered = rest.filter((c) => c.field !== field);
     onChange([...filtered, condition]);

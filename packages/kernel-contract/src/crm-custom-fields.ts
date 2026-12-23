@@ -372,10 +372,13 @@ export function validateCustomFieldValue(
   }
 }
 
-// Parse a raw CSV cell string into a typed custom field scalar value (matches select by key or case-insensitive label).
+// Parse a raw CSV/XLSX cell string into a typed custom field scalar value (matches select by key or case-insensitive label).
+// Pass `{ numericCell: true }` when the cell originated from a native XLSX numeric cell so dot decimals like `1.125`
+// are validated directly without applying thousands-grouping heuristics.
 export function parseCustomFieldCsvCell(
   def: Pick<CrmCustomFieldDefinition, 'fieldType' | 'options'>,
   rawCell: string,
+  opts?: { numericCell?: boolean },
 ): { ok: true; value: CrmCustomFieldScalarValue } | { ok: false; code: string } {
   const trimmed = rawCell.normalize('NFC').trim();
   if (!trimmed) return { ok: true, value: null };
@@ -386,10 +389,15 @@ export function parseCustomFieldCsvCell(
     }
     case 'number': {
       const noSpaces = trimmed.replace(/\s+/g, '');
-      // Accept plain integers or unambiguous thousands-grouped integers (e.g. 1,500 or 1.500), never decimals like 1,5.
-      const cleaned = /^-?\d{1,3}(?:,\d{3})+$/.test(noSpaces)
+      if (opts?.numericCell) {
+        const checked = validateCustomFieldValue(def, noSpaces);
+        return checked.ok ? { ok: true, value: checked.normalized } : checked;
+      }
+      // Accept plain integers or unambiguous thousands-grouped integers with a non-zero leading group
+      // (e.g. 1,500 or 1.500), never decimals like 0.125, 0,125, or 1,5.
+      const cleaned = /^-?[1-9]\d{0,2}(?:,\d{3})+$/.test(noSpaces)
         ? noSpaces.replace(/,/g, '')
-        : /^-?\d{1,3}(?:\.\d{3})+$/.test(noSpaces)
+        : /^-?[1-9]\d{0,2}(?:\.\d{3})+$/.test(noSpaces)
           ? noSpaces.replace(/\./g, '')
           : noSpaces;
       const checked = validateCustomFieldValue(def, cleaned);
@@ -397,19 +405,27 @@ export function parseCustomFieldCsvCell(
     }
     case 'decimal': {
       const noSpaces = trimmed.replace(/\s+/g, '');
-      // Reject ambiguous single-group dot-thousands like `1.500` (Vietnamese files mean 1500, while canonical decimal means 1.5);
-      // leading-zero decimals like `0.125` stay unambiguous.
-      if (/^-?[1-9]\d{0,2}\.\d{3}$/.test(noSpaces)) {
+      if (opts?.numericCell) {
+        const checked = validateCustomFieldValue(def, noSpaces);
+        return checked.ok ? { ok: true, value: checked.normalized } : checked;
+      }
+      // Reject ambiguous single-group 3-digit separator with non-zero leading group (`1.500`, `2.125`, `1,500`, `2,125`):
+      // depending on locale, a single separator followed by 3 digits may mean thousands or 3 decimal places.
+      // Leading-zero decimals (`0.125`, `0,125`, `-0,125`) and 4-decimal forms (`2.1250`) stay unambiguous.
+      if (/^-?[1-9]\d{0,2}[.,]\d{3}$/.test(noSpaces)) {
         return { ok: false, code: 'ambiguous_decimal' };
       }
-      // Accept canonical decimal strings (12500.50, 0.125), comma-grouped thousands with optional dot decimal (1,500 or 12,500.50),
-      // or unambiguous Vietnamese comma decimal (12500,5 or 12.500,50).
+      // Accept canonical decimal strings (12500.50, 0.125, 2.1250), multi-group comma thousands or comma thousands with
+      // dot decimal (1,234,567 or 1,500.50), dot thousands with comma decimal (12.500,50), or unambiguous Vietnamese
+      // comma decimal (0,125, -0,125, 12500,5).
       let cleaned = noSpaces;
-      if (/^-?\d{1,3}(?:,\d{3})+(?:\.\d{1,4})?$/.test(noSpaces)) {
+      if (/^-?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d{1,4})?$/.test(noSpaces)) {
         cleaned = noSpaces.replace(/,/g, '');
-      } else if (/^-?\d{1,3}(?:\.\d{3})+,\d{1,4}$/.test(noSpaces)) {
+      } else if (/^-?[1-9]\d{0,2}(?:\.\d{3})+,\d{1,4}$/.test(noSpaces)) {
         cleaned = noSpaces.replace(/\./g, '').replace(',', '.');
-      } else if (/^-?\d+,\d{1,4}$/.test(noSpaces) && !/^-?\d{1,3},\d{3}$/.test(noSpaces)) {
+      } else if (/^-?[1-9]\d{0,2}(?:\.\d{3}){2,}$/.test(noSpaces)) {
+        cleaned = noSpaces.replace(/\./g, '');
+      } else if (/^-?\d+,\d{1,4}$/.test(noSpaces)) {
         cleaned = noSpaces.replace(',', '.');
       }
       const checked = validateCustomFieldValue(def, cleaned);
@@ -432,13 +448,33 @@ export function parseCustomFieldCsvCell(
       return { ok: false, code: 'invalid_boolean' };
     }
     case 'select': {
-      const opts = def.options ?? [];
+      const optsList = def.options ?? [];
       const lower = trimmed.toLowerCase();
-      const matched = opts.find((o) => o.key === trimmed || o.key.toLowerCase() === lower || o.label.toLowerCase() === lower);
+      const matched = optsList.find((o) => o.key === trimmed || o.key.toLowerCase() === lower || o.label.toLowerCase() === lower);
       if (!matched) return { ok: false, code: 'invalid_option' };
       return { ok: true, value: matched.key };
     }
   }
+}
+
+// Parse manual UI input (detail editor and Saved View filters): accepts canonical dot decimals including 3-decimal
+// values like `2.125`, Vietnamese comma decimals like `0,125` or `1,5`, and multi-group thousands like `1.500.000`,
+// while still rejecting ambiguous single-group `1,500` on decimal fields and rejecting fractional values on integer fields.
+export function parseCustomFieldManualInput(
+  def: Pick<CrmCustomFieldDefinition, 'fieldType' | 'options'>,
+  rawInput: string,
+): { ok: true; value: CrmCustomFieldScalarValue } | { ok: false; code: string } {
+  const trimmed = rawInput.normalize('NFC').trim();
+  if (!trimmed) return { ok: true, value: null };
+  if (def.fieldType === 'decimal') {
+    const noSpaces = trimmed.replace(/\s+/g, '');
+    if (/^-?\d+(?:\.\d{1,4})?$/.test(noSpaces)) {
+      const checked = validateCustomFieldValue(def, noSpaces);
+      return checked.ok ? { ok: true, value: checked.normalized } : checked;
+    }
+    return parseCustomFieldCsvCell(def, trimmed);
+  }
+  return parseCustomFieldCsvCell(def, trimmed);
 }
 
 export function formatCustomFieldExportValue(
@@ -457,6 +493,10 @@ export function formatCustomFieldExportValue(
   if (def.fieldType === 'select' && typeof value === 'string') {
     const opt = (def.options ?? []).find((o) => o.key === value);
     return opt ? opt.label : value;
+  }
+  if (def.fieldType === 'decimal' && typeof value === 'string' && /^-?[1-9]\d{0,2}\.\d{3}$/.test(value)) {
+    // Emit 4 decimal digits (e.g. `2.1250`) so re-importing the CSV never triggers single-group dot ambiguity.
+    return `${value}0`;
   }
   return String(value);
 }

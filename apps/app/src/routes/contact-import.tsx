@@ -10,6 +10,7 @@ import {
   IMPORT_MAX_ROWS,
   IMPORT_PREVIEW_PAGE,
   IMPORT_TAX_LOOKUP_MAX_ROWS,
+  formatCustomFieldExportValue,
   parseCustomFieldCsvCell,
   type ImportCommitted,
   type ImportCompanyState,
@@ -534,7 +535,8 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
           warnings.push({ rowNo: rowIdx + 1, fieldId: cfId, code: 'unknown_or_mismatched_field' });
           return;
         }
-        const parsed = parseCustomFieldCsvCell(def, val);
+        const numericCell = csv.numeric?.[rowIdx]?.[colIdx] === true;
+        const parsed = parseCustomFieldCsvCell(def, val, { numericCell });
         if (!parsed.ok) warnings.push({ rowNo: rowIdx + 1, fieldId: cfId, code: parsed.code });
       });
     });
@@ -968,9 +970,14 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
                         const def = defById.get(fieldId);
                         if (!def) return null;
                         // Validate full cell (never silently truncate > 500 chars); invalid cells are warned in preview and omitted.
-                        const parsed = parseCustomFieldCsvCell(def, rawVal);
+                        const numericCell = csv.numeric?.[rowIdx]?.[colIdx] === true;
+                        const parsed = parseCustomFieldCsvCell(def, rawVal, { numericCell });
                         if (!parsed.ok || parsed.value === null) return null;
                         hasAny = true;
+                        // Emit unambiguous canonical value for decimal/number cells (e.g. XLSX 2.125 -> 2.1250) so
+                        // server-side CSV validation preserves the exact parsed value without locale ambiguity.
+                        if (def.fieldType === 'decimal') return formatCustomFieldExportValue(def, parsed.value);
+                        if (def.fieldType === 'number') return String(parsed.value);
                         return rawVal;
                       });
                       if (hasAny) cfRows.push({ rowNo: rowIdx + 1, values });

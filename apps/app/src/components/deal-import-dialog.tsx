@@ -279,7 +279,7 @@ function DealImportDialogBody({
 
   const preview = useMemo(() => {
     if (!parsed) return null;
-    return previewDealCsvRows(parsed.rows, mapping, effectiveStages, baseCurrency, customFieldMapping, dealCustomFields);
+    return previewDealCsvRows(parsed.rows, mapping, effectiveStages, baseCurrency, customFieldMapping, dealCustomFields, parsed.numeric);
   }, [parsed, mapping, effectiveStages, baseCurrency, customFieldMapping, dealCustomFields]);
 
   const fieldLabel = (field: DealImportField): string => t(`importCsv.fields.${field}`);
