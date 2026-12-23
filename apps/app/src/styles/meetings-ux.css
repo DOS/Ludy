@@ -286,3 +286,47 @@
     linear-gradient(to var(--meetings-fade-dir), var(--foreground), transparent) var(--meetings-fade-start-pos) 0 / var(--meetings-fade-start) 100% no-repeat no-clip,
     linear-gradient(to var(--meetings-fade-dir), transparent, var(--foreground)) var(--meetings-fade-end-pos) 0 / var(--meetings-fade-end) 100% no-repeat no-clip;
 }
+
+/* Calm utility strip container and Post-Meeting Attention Strip (#11993). */
+.meetings-page-root .meetings-utility-strip {
+  border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
+  border-radius: var(--radius-lg);
+  background-color: color-mix(in oklab, var(--muted) 28%, transparent);
+  padding: 0.625rem 0.75rem;
+}
+
+.meetings-page-root .meetings-attention-bar {
+  border: 1px solid color-mix(in oklab, var(--border) 85%, transparent);
+  border-radius: var(--radius-lg);
+  background-color: color-mix(in oklab, var(--muted) 35%, var(--card));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .meetings-page-root .meetings-attention-bar {
+    transition:
+      opacity 160ms ease-out,
+      transform 160ms ease-out,
+      border-color 150ms ease-out;
+  }
+
+  .meetings-page-root .meetings-attention-link,
+  .meetings-page-root .meetings-attention-pill {
+    transition:
+      background-color 150ms ease-out,
+      border-color 150ms ease-out;
+  }
+
+  @starting-style {
+    .meetings-page-root .meetings-attention-bar {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .meetings-page-root .meetings-attention-link:hover,
+  .meetings-page-root .meetings-attention-pill:hover:not(:disabled) {
+    border-color: color-mix(in oklab, var(--primary) 35%, var(--border));
+  }
+}
