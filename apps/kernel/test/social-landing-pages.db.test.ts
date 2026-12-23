@@ -850,6 +850,13 @@ suite('campaign landing pages end-to-end CRM + Email DOI + Dy wake (#12123)', ()
         title: 'Chiến dịch định tuyến',
         headline: 'Tư vấn bán hàng',
         ctaLabel: 'Đăng ký',
+        formFields: {
+          name: 'required',
+          phone: 'required',
+          email: 'optional',
+          company: 'optional',
+          note: 'optional',
+        },
       },
       { actor: asUser(o.owner), orgId: o.orgId },
     );
