@@ -16,8 +16,15 @@
 //   node tools/deploy/vercel-prebuilt.mjs pack --app <app> --archive <file.tar.gz>
 //   node tools/deploy/vercel-prebuilt.mjs validate-deploy --app <app> --ref <branch> --sha <sha> --archive <file>
 //        [--github-output <file>]
-// Environment: VERCEL_PREBUILT_PROJECTS_JSON (all), VERCEL_PREBUILT_BETA_ENABLED / VERCEL_PREBUILT_PROD_ENABLED (plan),
-// VERCEL_PUBLIC_ENV_JSON (prepare-build). The repository root is the working directory.
+//   node tools/deploy/vercel-prebuilt.mjs check-order --app <app> --ref <branch> --sha <sha> --target <t>
+//        [--host <host>] [--event <event>] [--github-output <file>] [--step-summary <file>]
+//   node tools/deploy/vercel-prebuilt.mjs record-deploy --app <app> --ref <branch> --sha <sha> --target <t>
+//        [--url <url>] [--host <host>]
+//   node tools/deploy/vercel-prebuilt.mjs check-freshness --app <app> --branch <branch> --host <host>
+//        [--max-lag-seconds <n>] [--step-summary <file>]
+// Environment: VERCEL_PREBUILT_PROJECTS_JSON (all except pack/check-freshness), VERCEL_PREBUILT_BETA_ENABLED /
+// VERCEL_PREBUILT_PROD_ENABLED (plan), VERCEL_PUBLIC_ENV_JSON (prepare-build), VERCEL_TOKEN (check-order),
+// GITHUB_TOKEN / GITHUB_REPOSITORY (plan, check-order, record-deploy, check-freshness). The repository root is cwd.
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
@@ -40,6 +47,7 @@ import { createGzip, gunzipSync } from 'node:zlib';
 
 export const ZERO_SHA = '0'.repeat(40);
 const SHA_RE = /^[0-9a-f]{40}$/;
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const TEAM_RE = /^team_[A-Za-z0-9]{8,64}$/;
 const PROJECT_RE = /^prj_[A-Za-z0-9]{8,64}$/;
 const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
@@ -205,6 +213,14 @@ export function environmentFor(target) {
   return target === 'production' ? 'vercel-production' : 'vercel-beta';
 }
 
+export function deploymentTask(app, target) {
+  return `deploy:vercel-prebuilt:${app}:${target}`;
+}
+
+export function branchFromRef(ref) {
+  return ref.startsWith('refs/heads/') ? ref.slice(11) : null;
+}
+
 function specMatches(spec, file) {
   if (spec.endsWith('/**')) return file === spec.slice(0, -3) || file.startsWith(spec.slice(0, -2));
   if (spec.includes('*')) {
@@ -223,12 +239,30 @@ export function appsTouchedBy(files, candidates) {
   return candidates.filter((spec) => files.some((f) => spec.watch.some((w) => specMatches(w, f))));
 }
 
+function ensureCommitPresent(sha) {
+  if (!SHA_RE.test(sha)) return false;
+  try {
+    execFileSync('git', ['cat-file', '-e', `${sha}^{commit}`], { stdio: 'ignore' });
+    return true;
+  } catch {
+    try {
+      execFileSync('git', ['fetch', '--no-tags', '--depth=1', 'origin', sha], { stdio: 'ignore' });
+      execFileSync('git', ['cat-file', '-e', `${sha}^{commit}`], { stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 function changedFiles(before, sha) {
   try {
     let base = '';
     if (before && before !== ZERO_SHA && SHA_RE.test(before)) base = before;
     else if (SHA_RE.test(sha)) base = `${sha}^`;
     if (!base) return null;
+    if (base === sha) return [];
+    if (SHA_RE.test(base) && !ensureCommitPresent(base)) return null;
     execFileSync('git', ['cat-file', '-e', `${base}^{commit}`], { stdio: 'ignore' });
     const out = execFileSync('git', ['diff', '--name-only', '--no-renames', '-z', base, sha], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
     return out.split('\0').filter(Boolean);
@@ -239,16 +273,67 @@ function changedFiles(before, sha) {
 
 // Which apps to build and which of them to deploy. A deploy needs the branch to map to a target for that app and the
 // opt-in switch of that target on; anything else is built only (a dry run), never deployed.
-export function plan({ event, ref, sha, before = '', apps = 'all', buildOnly = 'false', force = 'false', betaEnabled = 'false', prodEnabled = 'false', projects, files }) {
+// When `lastDeployedShas` is provided (keyed by app name: 40-char SHA, null when no prior deploy is recorded, or
+// undefined when lookup failed), each app is diffed against its own last successfully deployed commit so a failed or
+// skipped deploy is never forgotten on a subsequent unrelated push (#11932).
+export function plan({
+  event,
+  ref,
+  sha,
+  before = '',
+  apps = 'all',
+  buildOnly = 'false',
+  force = 'false',
+  betaEnabled = 'false',
+  prodEnabled = 'false',
+  projects,
+  files,
+  lastDeployedShas,
+  changedFilesFor = changedFiles,
+}) {
   if (!SHA_RE.test(sha)) refuse(`not a commit sha: ${JSON.stringify(sha)}`);
   const dryRun = parseBool(buildOnly);
   let selected = parseApps(apps);
   // A move of `release` is a new backend release: the app is rebuilt whatever changed, so its bundle's build id
   // (VITE_BUILD) matches the API's /version.
-  if (!(event === 'workflow_dispatch' && parseBool(force)) && ref !== 'refs/heads/release') {
-    const changed = files === undefined ? changedFiles(before, sha) : files;
-    if (changed === null) console.error('::warning::could not read the pushed diff; building every selected app');
-    else selected = appsTouchedBy(changed, selected);
+  const filterByDiff = !(event === 'workflow_dispatch' && parseBool(force)) && ref !== 'refs/heads/release';
+  if (filterByDiff) {
+    if (files !== undefined) {
+      if (files === null) console.error('::warning::could not read the pushed diff; building every selected app');
+      else selected = appsTouchedBy(files, selected);
+    } else {
+      /** @type {Map<string, string[] | null>} */
+      const diffCache = new Map();
+      const diffFrom = (base) => {
+        const key = base || '__parent__';
+        if (!diffCache.has(key)) diffCache.set(key, changedFilesFor(base, sha));
+        return diffCache.get(key) ?? null;
+      };
+      selected = selected.filter((spec) => {
+        if (!targetFor(spec, ref) && event !== 'workflow_dispatch') return false;
+        const hasEntry = lastDeployedShas !== undefined && Object.hasOwn(lastDeployedShas, spec.name);
+        const lastSha = hasEntry ? lastDeployedShas[spec.name] : null;
+        if (hasEntry && lastSha === undefined) {
+          console.error(`::warning::could not look up last successful deploy for ${spec.name}; building it`);
+          return true;
+        }
+        if (typeof lastSha === 'string' && SHA_RE.test(lastSha)) {
+          if (lastSha === sha) return false;
+          const changed = diffFrom(lastSha);
+          if (changed === null) {
+            console.error(`::warning::could not diff ${spec.name} against last deployed commit ${lastSha}; building it`);
+            return true;
+          }
+          return appsTouchedBy(changed, [spec]).length > 0;
+        }
+        const changed = diffFrom(before);
+        if (changed === null) {
+          console.error(`::warning::could not read the pushed diff for ${spec.name}; building it`);
+          return true;
+        }
+        return appsTouchedBy(changed, [spec]).length > 0;
+      });
+    }
   }
   const enabled = { preview: parseBool(betaEnabled), production: parseBool(prodEnabled) };
   const entries = [];
@@ -268,6 +353,107 @@ export function plan({ event, ref, sha, before = '', apps = 'all', buildOnly = '
     deploy_matrix: JSON.stringify({ include: deploys }),
     has_builds: entries.length ? 'true' : 'false',
     has_deploys: deploys.length ? 'true' : 'false',
+  };
+}
+
+// Pure ancestor-guard decision (#11932): never overwrite a newer live commit with an older ancestor commit.
+// `relation` is GitHub Compare API's status for `sha...liveSha` (where base=sha, head=liveSha):
+// - 'ahead':     liveSha is strictly ahead of sha => sha is a strict ancestor of liveSha => skip
+// - 'identical': liveSha === sha                  => skip on push, allow on workflow_dispatch (`allowSameSha`)
+// - 'behind':    liveSha is behind sha            => sha is newer than liveSha => deploy
+// - 'diverged':  branches diverged                => deploy
+// - 'unknown':   liveSha not found in repo (404)  => deploy
+export function decideDeployOrder({ sha, liveSha, relation, allowSameSha = false }) {
+  if (!SHA_RE.test(sha)) refuse(`not a commit sha: ${JSON.stringify(sha)}`);
+  if (!liveSha) return { deploy: true, reason: 'no-live-deployment' };
+  if (!SHA_RE.test(liveSha)) refuse(`live commit is not a sha: ${JSON.stringify(liveSha)}`);
+  if (liveSha === sha || relation === 'identical') {
+    return allowSameSha ? { deploy: true, reason: 'same-sha-allowed' } : { deploy: false, reason: 'already-live' };
+  }
+  if (relation === 'ahead') return { deploy: false, reason: 'ancestor-of-live' };
+  if (relation === 'behind') return { deploy: true, reason: 'newer-than-live' };
+  if (relation === 'diverged') return { deploy: true, reason: 'diverged-from-live' };
+  if (relation === 'unknown') return { deploy: true, reason: 'live-commit-unknown' };
+  return refuse(`unexpected commit comparison relation: ${JSON.stringify(relation)}`);
+}
+
+// Pure freshness evaluation for a web/app target (#11932): fails when the live host is unreachable, the latest
+// completed push deploy failed (without a newer successful manual recovery), or an undeployed change touching the app
+// has been waiting longer than `maxLagSeconds` (default 2 hours).
+export function evaluateFreshness({
+  app,
+  branch,
+  host,
+  httpOk,
+  httpStatus = 0,
+  latestPushRun = null,
+  latestDispatchSuccessAt = null,
+  deployedSha = null,
+  branchHeadSha = '',
+  undeployedFiles = null,
+  oldestUndeployedTouchAgeSeconds = null,
+  tooFarBehind = false,
+  maxLagSeconds = 7200,
+}) {
+  const spec = parseApps(app)[0];
+  if (!httpOk) {
+    return {
+      ok: false,
+      reason: 'host-unreachable',
+      message: `${host} returned HTTP ${httpStatus || 'error'} (expected 2xx)`,
+    };
+  }
+  if (latestPushRun && latestPushRun.conclusion && latestPushRun.conclusion !== 'success') {
+    const pushTime = latestPushRun.updatedAt ? Date.parse(latestPushRun.updatedAt) : Number.NaN;
+    const recoveryTime = latestDispatchSuccessAt ? Date.parse(latestDispatchSuccessAt) : Number.NaN;
+    const recoveredByDispatch = Number.isFinite(pushTime) && Number.isFinite(recoveryTime) && recoveryTime > pushTime;
+    if (!recoveredByDispatch) {
+      return {
+        ok: false,
+        reason: 'latest-deploy-failed',
+        message: `deploy-vercel-prebuilt latest push run on ${branch} concluded with ${latestPushRun.conclusion} (${latestPushRun.htmlUrl || `run ${latestPushRun.id}`})`,
+      };
+    }
+  }
+  if (!deployedSha) {
+    return {
+      ok: true,
+      reason: 'no-deployment-recorded-yet',
+      message: `${host} is reachable (HTTP ${httpStatus}); no recorded prebuilt deployment yet for ${spec.name} on ${branch}`,
+    };
+  }
+  if (branchHeadSha && deployedSha === branchHeadSha) {
+    return {
+      ok: true,
+      reason: 'up-to-date',
+      message: `${host} (${spec.name}) is up to date with ${branch} HEAD ${branchHeadSha.slice(0, 8)}`,
+    };
+  }
+  if (tooFarBehind) {
+    return {
+      ok: false,
+      reason: 'stale-deployment',
+      message: `${host} (${spec.name}) at ${deployedSha.slice(0, 8)} is too far behind ${branch} HEAD ${branchHeadSha.slice(0, 8)}`,
+    };
+  }
+  if (Array.isArray(undeployedFiles) && appsTouchedBy(undeployedFiles, [spec]).length === 0) {
+    return {
+      ok: true,
+      reason: 'no-app-changes',
+      message: `${host} (${spec.name}) at ${deployedSha.slice(0, 8)} has no undeployed changes on ${branch}`,
+    };
+  }
+  if (oldestUndeployedTouchAgeSeconds !== null && oldestUndeployedTouchAgeSeconds > maxLagSeconds) {
+    return {
+      ok: false,
+      reason: 'stale-deployment',
+      message: `${host} (${spec.name}) at ${deployedSha.slice(0, 8)} lags ${branch} by ${oldestUndeployedTouchAgeSeconds}s (> ${maxLagSeconds}s)`,
+    };
+  }
+  return {
+    ok: true,
+    reason: 'within-grace-window',
+    message: `${host} (${spec.name}) at ${deployedSha.slice(0, 8)} is within ${maxLagSeconds}s grace window of ${branch}`,
   };
 }
 
@@ -665,6 +851,293 @@ export function validateDeploy({ root, app, ref, sha, archive, projects }) {
   };
 }
 
+// ---- GitHub & Vercel API helpers for deploy ordering, deployment state and freshness (#11932) ----
+
+async function sleep(ms) {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function validateRepo(repo) {
+  if (!REPO_RE.test(repo ?? '')) refuse(`invalid GITHUB_REPOSITORY: ${JSON.stringify(repo)}`);
+  return repo;
+}
+
+async function fetchJsonWithRetry(url, options = {}, { allowNotFound = false, failOnAuth = false } = {}) {
+  let lastError;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const res = await fetch(url, { ...options, signal: AbortSignal.timeout(15_000) });
+      if (allowNotFound && res.status === 404) return { status: 404, data: null };
+      if (failOnAuth && (res.status === 401 || res.status === 403)) {
+        const text = await res.text().catch(() => '');
+        throw new Error(`authentication rejected (HTTP ${res.status}): ${text.slice(0, 200)}`);
+      }
+      if (res.ok) {
+        const data = res.status === 204 ? null : await res.json();
+        return { status: res.status, data };
+      }
+      const text = await res.text().catch(() => '');
+      const retryable = res.status === 429 || res.status >= 500;
+      lastError = new Error(`HTTP ${res.status} from ${url.split('?')[0]}: ${text.slice(0, 200)}`);
+      if (!retryable || attempt === 3) throw lastError;
+    } catch (error) {
+      lastError = error;
+      if (attempt === 3 || (error instanceof Error && error.message.startsWith('authentication rejected'))) throw error;
+    }
+    await sleep(500 * attempt);
+  }
+  throw lastError;
+}
+
+async function githubApi(repo, apiPath, { token, method = 'GET', body, allowNotFound = false } = {}) {
+  validateRepo(repo);
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'User-Agent': 'ludy-vercel-prebuilt',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(body ? { 'Content-Type': 'application/json' } : {}),
+  };
+  return fetchJsonWithRetry(
+    `https://api.github.com/repos/${repo}${apiPath}`,
+    { method, headers, ...(body ? { body: JSON.stringify(body) } : {}) },
+    { allowNotFound },
+  );
+}
+
+export async function findLastDeployedSha({ repo, token, app, target }) {
+  const env = environmentFor(target);
+  const task = deploymentTask(app, target);
+  const { data: deployments } = await githubApi(
+    repo,
+    `/deployments?environment=${encodeURIComponent(env)}&task=${encodeURIComponent(task)}&per_page=10`,
+    { token },
+  );
+  if (!Array.isArray(deployments)) return null;
+  for (const dep of deployments) {
+    if (!dep || typeof dep.id !== 'number') continue;
+    const { data: statuses } = await githubApi(repo, `/deployments/${dep.id}/statuses?per_page=5`, { token });
+    if (!Array.isArray(statuses) || statuses[0]?.state !== 'success') continue;
+    const payloadSha = typeof dep.payload?.sha === 'string' ? dep.payload.sha : '';
+    if (SHA_RE.test(payloadSha)) return payloadSha;
+    if (typeof dep.sha === 'string' && SHA_RE.test(dep.sha)) return dep.sha;
+  }
+  return null;
+}
+
+async function fetchLiveVercelSha({ token, orgId, projectId, target, host }) {
+  if (!token) refuse('VERCEL_TOKEN is not set');
+  const headers = { Authorization: `Bearer ${token}`, 'User-Agent': 'ludy-vercel-prebuilt' };
+  if (host) {
+    if (!HOST_RE.test(host)) refuse(`not a host name: ${JSON.stringify(host)}`);
+    const { status, data } = await fetchJsonWithRetry(
+      `https://api.vercel.com/v13/deployments/${encodeURIComponent(host)}?teamId=${encodeURIComponent(orgId)}`,
+      { headers },
+      { allowNotFound: true, failOnAuth: true },
+    );
+    if (status === 404 || !data || typeof data !== 'object') return null;
+    if (data.projectId && data.projectId !== projectId) return null;
+    const sha = data.meta?.githubCommitSha;
+    return typeof sha === 'string' && SHA_RE.test(sha) ? sha : null;
+  }
+  if (target === 'production') {
+    const { data } = await fetchJsonWithRetry(
+      `https://api.vercel.com/v6/deployments?projectId=${encodeURIComponent(projectId)}&teamId=${encodeURIComponent(orgId)}&target=production&state=READY&limit=1`,
+      { headers },
+      { failOnAuth: true },
+    );
+    const sha = data?.deployments?.[0]?.meta?.githubCommitSha;
+    return typeof sha === 'string' && SHA_RE.test(sha) ? sha : null;
+  }
+  return null;
+}
+
+async function compareCommitsGithub({ repo, token, baseSha, headSha }) {
+  const { status, data } = await githubApi(repo, `/compare/${baseSha}...${headSha}`, { token, allowNotFound: true });
+  if (status === 404 || !data || typeof data.status !== 'string') return 'unknown';
+  return data.status;
+}
+
+async function checkOrder({ app, ref, sha, target, host, event, projects, repo, githubToken, vercelToken, stepSummary }) {
+  const spec = parseApps(app)[0];
+  if (targetFor(spec, ref) !== target) refuse(`${spec.name} cannot deploy to ${target} from ${ref}`);
+  if (!SHA_RE.test(sha)) refuse(`not a commit sha: ${JSON.stringify(sha)}`);
+  const project = projectOf(projects, spec);
+  let liveSha = await fetchLiveVercelSha({ token: vercelToken, orgId: projects.orgId, projectId: project.projectId, target, host });
+  if (!liveSha && repo && githubToken) {
+    liveSha = await findLastDeployedSha({ repo, token: githubToken, app: spec.name, target });
+  }
+  let relation = 'unknown';
+  if (liveSha && liveSha !== sha && repo && githubToken) {
+    relation = await compareCommitsGithub({ repo, token: githubToken, baseSha: sha, headSha: liveSha });
+  } else if (liveSha === sha) {
+    relation = 'identical';
+  }
+  const decision = decideDeployOrder({ sha, liveSha, relation, allowSameSha: event === 'workflow_dispatch' });
+  if (!decision.deploy) {
+    const msg = `Skipping deploy of ${spec.name} (${target}) at ${sha.slice(0, 8)}: ${decision.reason} (live commit ${liveSha?.slice(0, 8) ?? 'unknown'})`;
+    console.error(`::notice::${msg}`);
+    if (stepSummary) {
+      appendFileSync(stepSummary, `### ${spec.name} (${target}) - skipped\n- ${msg}\n`);
+    }
+  }
+  return {
+    should_deploy: decision.deploy ? 'true' : 'false',
+    skip_reason: decision.deploy ? '' : decision.reason,
+    live_sha: liveSha ?? '',
+  };
+}
+
+async function recordDeploy({ app, ref, sha, target, url, host, repo, token }) {
+  const spec = parseApps(app)[0];
+  if (targetFor(spec, ref) !== target) refuse(`${spec.name} cannot deploy to ${target} from ${ref}`);
+  if (!SHA_RE.test(sha)) refuse(`not a commit sha: ${JSON.stringify(sha)}`);
+  const branch = branchFromRef(ref);
+  if (!branch) refuse(`ref is not a branch: ${JSON.stringify(ref)}`);
+  const env = environmentFor(target);
+  const task = deploymentTask(spec.name, target);
+  const shortSha = sha.slice(0, 8);
+  const { data: dep } = await githubApi(repo, '/deployments', {
+    token,
+    method: 'POST',
+    body: {
+      ref: branch,
+      task,
+      environment: env,
+      auto_merge: false,
+      required_contexts: [],
+      payload: { app: spec.name, target, sha, ref, host: host || '', url: url || '' },
+      description: `Prebuilt Vercel deploy (${spec.name}, ${target}) at ${shortSha}`,
+    },
+  });
+  const serverUrl = process.env.GITHUB_SERVER_URL || 'https://github.com';
+  const runId = process.env.GITHUB_RUN_ID || '';
+  const statusBody = {
+    state: 'success',
+    environment: env,
+    description: `Deployed ${spec.name} (${target}) at ${shortSha}`,
+    ...(host && HOST_RE.test(host) ? { environment_url: `https://${host}` } : {}),
+    ...(runId ? { log_url: `${serverUrl}/${repo}/actions/runs/${runId}` } : {}),
+  };
+  await githubApi(repo, `/deployments/${dep.id}/statuses`, { token, method: 'POST', body: statusBody });
+  return { deployment_id: dep.id, sha, app: spec.name, target, environment: env };
+}
+
+async function checkFreshness({ app, branch, host, maxLagSeconds, repo, token, stepSummary }) {
+  const spec = parseApps(app)[0];
+  const ref = `refs/heads/${branch}`;
+  const target = targetFor(spec, ref);
+  if (!target) refuse(`${spec.name} does not deploy from ${ref}`);
+  if (!HOST_RE.test(host)) refuse(`not a host name: ${JSON.stringify(host)}`);
+
+  let httpOk = false;
+  let httpStatus = 0;
+  try {
+    const res = await fetch(`https://${host}/`, {
+      method: 'GET',
+      redirect: 'follow',
+      headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache', 'User-Agent': 'ludy-freshness-check' },
+      signal: AbortSignal.timeout(15_000),
+    });
+    httpStatus = res.status;
+    httpOk = res.ok;
+  } catch {
+    httpOk = false;
+    httpStatus = 0;
+  }
+
+  let latestPushRun = null;
+  let latestDispatchSuccessAt = null;
+  if (repo && token) {
+    const { data: runsData } = await githubApi(
+      repo,
+      `/actions/workflows/deploy-vercel-prebuilt.yml/runs?branch=${encodeURIComponent(branch)}&status=completed&per_page=10`,
+      { token },
+    );
+    const runs = Array.isArray(runsData?.workflow_runs) ? runsData.workflow_runs : [];
+    const pushRun = runs.find((r) => r.event === 'push');
+    if (pushRun) {
+      latestPushRun = { id: pushRun.id, conclusion: pushRun.conclusion, htmlUrl: pushRun.html_url, updatedAt: pushRun.updated_at };
+    }
+    const dispatchSuccess = runs.find((r) => r.event === 'workflow_dispatch' && r.conclusion === 'success');
+    if (dispatchSuccess) latestDispatchSuccessAt = dispatchSuccess.updated_at;
+  }
+
+  const deployedSha = repo && token ? await findLastDeployedSha({ repo, token, app: spec.name, target }) : null;
+  let branchHeadSha = '';
+  let undeployedFiles = null;
+  let oldestUndeployedTouchAgeSeconds = null;
+  let tooFarBehind = false;
+
+  if (deployedSha && repo && token) {
+    const { data: branchCommit } = await githubApi(repo, `/commits/${encodeURIComponent(branch)}`, { token });
+    branchHeadSha = typeof branchCommit?.sha === 'string' ? branchCommit.sha : '';
+    if (branchHeadSha && branchHeadSha !== deployedSha) {
+      const { status, data: cmp } = await githubApi(repo, `/compare/${deployedSha}...${branchHeadSha}`, { token, allowNotFound: true });
+      if (status === 404 || !cmp) {
+        tooFarBehind = true;
+      } else if (cmp.status === 'ahead' || cmp.status === 'diverged') {
+        const files = Array.isArray(cmp.files) ? cmp.files.map((f) => f.filename).filter(Boolean) : [];
+        undeployedFiles = files;
+        const commits = Array.isArray(cmp.commits) ? cmp.commits : [];
+        const now = Date.now();
+        if (appsTouchedBy(files, [spec]).length > 0) {
+          if (commits.length === 0 || (typeof cmp.total_commits === 'number' && cmp.total_commits > commits.length)) {
+            tooFarBehind = true;
+          } else {
+            const oldestEpoch = Date.parse(commits[0]?.commit?.committer?.date || commits[0]?.commit?.author?.date || '');
+            const oldestAge = Number.isFinite(oldestEpoch) ? Math.max(0, Math.floor((now - oldestEpoch) / 1000)) : 0;
+            if (oldestAge <= maxLagSeconds) {
+              oldestUndeployedTouchAgeSeconds = oldestAge;
+            } else {
+              // Find the oldest commit in the range that actually touched this app's watched paths.
+              for (const c of commits.slice(0, 30)) {
+                const epoch = Date.parse(c?.commit?.committer?.date || c?.commit?.author?.date || '');
+                const age = Number.isFinite(epoch) ? Math.max(0, Math.floor((now - epoch) / 1000)) : 0;
+                if (age <= maxLagSeconds) {
+                  oldestUndeployedTouchAgeSeconds = age;
+                  break;
+                }
+                const { data: detail } = await githubApi(repo, `/commits/${c.sha}`, { token });
+                const commitFiles = Array.isArray(detail?.files) ? detail.files.map((f) => f.filename).filter(Boolean) : [];
+                if (appsTouchedBy(commitFiles, [spec]).length > 0) {
+                  oldestUndeployedTouchAgeSeconds = age;
+                  break;
+                }
+              }
+              if (oldestUndeployedTouchAgeSeconds === null) oldestUndeployedTouchAgeSeconds = oldestAge;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const result = evaluateFreshness({
+    app: spec.name,
+    branch,
+    host,
+    httpOk,
+    httpStatus,
+    latestPushRun,
+    latestDispatchSuccessAt,
+    deployedSha,
+    branchHeadSha,
+    undeployedFiles,
+    oldestUndeployedTouchAgeSeconds,
+    tooFarBehind,
+    maxLagSeconds,
+  });
+
+  if (stepSummary) {
+    appendFileSync(
+      stepSummary,
+      `### ${host} (${spec.name} on \`${branch}\`): ${result.ok ? 'OK' : 'FAIL'}\n- ${result.message}\n`,
+    );
+  }
+  return result;
+}
+
 function args(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i += 1) {
@@ -682,19 +1155,42 @@ async function main(argv) {
   const [command, ...rest] = argv;
   const a = args(rest);
   const root = process.cwd();
-  const projects = command === 'pack' ? null : parseProjects(process.env.VERCEL_PREBUILT_PROJECTS_JSON);
+  const needsProjects = !['pack', 'record-deploy', 'check-freshness'].includes(command ?? '');
+  const projects = needsProjects ? parseProjects(process.env.VERCEL_PREBUILT_PROJECTS_JSON) : null;
   if (command === 'plan') {
+    const event = process.env.GITHUB_EVENT_NAME ?? 'workflow_dispatch';
+    const ref = a.ref ?? '';
+    const appsArg = a.apps ?? 'all';
+    const force = a.force ?? 'false';
+    const repo = process.env.GITHUB_REPOSITORY ?? '';
+    const token = process.env.GITHUB_TOKEN ?? '';
+    /** @type {Record<string, string | null | undefined> | undefined} */
+    let lastDeployedShas;
+    if (repo && token && !(event === 'workflow_dispatch' && parseBool(force)) && ref !== 'refs/heads/release') {
+      lastDeployedShas = {};
+      for (const spec of parseApps(appsArg)) {
+        const target = targetFor(spec, ref);
+        if (!target) continue;
+        try {
+          lastDeployedShas[spec.name] = await findLastDeployedSha({ repo, token, app: spec.name, target });
+        } catch (error) {
+          console.error(`::warning::could not query last successful deploy for ${spec.name} (${target}): ${error instanceof Error ? error.message : String(error)}`);
+          lastDeployedShas[spec.name] = undefined;
+        }
+      }
+    }
     const outputs = plan({
-      event: process.env.GITHUB_EVENT_NAME ?? 'workflow_dispatch',
-      ref: a.ref ?? '',
+      event,
+      ref,
       sha: a.sha ?? '',
       before: a.before ?? '',
-      apps: a.apps ?? 'all',
+      apps: appsArg,
       buildOnly: a['build-only'] ?? 'false',
-      force: a.force ?? 'false',
+      force,
       betaEnabled: process.env.VERCEL_PREBUILT_BETA_ENABLED ?? 'false',
       prodEnabled: process.env.VERCEL_PREBUILT_PROD_ENABLED ?? 'false',
       projects,
+      lastDeployedShas,
     });
     appendKv(a['github-output'], outputs);
     console.log(JSON.stringify(outputs));
@@ -717,6 +1213,51 @@ async function main(argv) {
     const outputs = validateDeploy({ root, app: a.app, ref: a.ref ?? '', sha: a.sha ?? '', archive: path.resolve(a.archive ?? ''), projects });
     appendKv(a['github-output'], outputs);
     console.log(JSON.stringify(outputs));
+  } else if (command === 'check-order') {
+    const outputs = await checkOrder({
+      app: a.app,
+      ref: a.ref ?? '',
+      sha: a.sha ?? '',
+      target: a.target ?? '',
+      host: a.host ?? '',
+      event: a.event ?? process.env.GITHUB_EVENT_NAME ?? 'push',
+      projects,
+      repo: process.env.GITHUB_REPOSITORY ?? '',
+      githubToken: process.env.GITHUB_TOKEN ?? '',
+      vercelToken: process.env.VERCEL_TOKEN ?? '',
+      stepSummary: a['step-summary'] ?? process.env.GITHUB_STEP_SUMMARY ?? '',
+    });
+    appendKv(a['github-output'], outputs);
+    console.log(JSON.stringify(outputs));
+  } else if (command === 'record-deploy') {
+    const out = await recordDeploy({
+      app: a.app,
+      ref: a.ref ?? '',
+      sha: a.sha ?? '',
+      target: a.target ?? '',
+      url: a.url ?? '',
+      host: a.host ?? '',
+      repo: process.env.GITHUB_REPOSITORY ?? '',
+      token: process.env.GITHUB_TOKEN ?? '',
+    });
+    console.log(JSON.stringify(out));
+  } else if (command === 'check-freshness') {
+    const maxLag = Number.parseInt(a['max-lag-seconds'] ?? '7200', 10);
+    if (!Number.isSafeInteger(maxLag) || maxLag <= 0) refuse(`invalid max-lag-seconds: ${a['max-lag-seconds']}`);
+    const result = await checkFreshness({
+      app: a.app,
+      branch: a.branch ?? '',
+      host: a.host ?? '',
+      maxLagSeconds: maxLag,
+      repo: process.env.GITHUB_REPOSITORY ?? '',
+      token: process.env.GITHUB_TOKEN ?? '',
+      stepSummary: a['step-summary'] ?? process.env.GITHUB_STEP_SUMMARY ?? '',
+    });
+    console.log(JSON.stringify(result));
+    if (!result.ok) {
+      console.error(`::error::${result.message}`);
+      process.exit(1);
+    }
   } else {
     refuse(`unknown command ${command ?? '(none)'}`);
   }
