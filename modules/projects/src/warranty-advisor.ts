@@ -61,7 +61,40 @@ const HONORIFIC_PERSON_RE =
 const VN_FULL_NAME_RE =
   /(?<![\p{L}\p{N}])(?:Nguyễn|Nguyen|Trần|Tran|Lê|Le|Phạm|Pham|Hoàng|Hoang|Huỳnh|Huynh|Phan|Vũ|Vu|Võ|Vo|Đặng|Dang|Bùi|Bui|Đỗ|Do|Hồ|Ho|Ngô|Ngo|Dương|Duong|Lý|Ly)\s+[\p{Lu}][\p{L}]+(?:\s+[\p{Lu}][\p{L}]+){1,2}(?![\p{L}\p{N}])/gu;
 
-const OUT_OF_SCOPE_PATTERNS = [
+const VI_DIACRITIC_RE =
+  /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i;
+
+const OUT_OF_SCOPE_EN_PATTERNS = [
+  /\bout\s+of\s+scope\b/i,
+  /\bmisuse\b/i,
+  /\baccidental\s+damage\b/i,
+  /\bwater\s+damage\b/i,
+  /\bunauthorized\b/i,
+  /\bthird[\s-]+party\b/i,
+  /\bnormal\s+wear\b/i,
+  /\balteration\b/i,
+  /\bimpact\s+damage\b/i,
+  /\bforce\s+majeure\b/i,
+  /\bexcluded\b/i,
+];
+
+const OUT_OF_SCOPE_VI_ACCENTED_PATTERNS = [
+  /(?<![\p{L}\p{N}])ngoài\s+phạm\s+vi(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])tự\s+ý(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])tự\s+sửa(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])tự\s+tháo(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])va\s+đập(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])rơi\s+vỡ(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])ngập\s+nước(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])thiên\s+tai(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])cháy\s+nổ(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])hao\s+mòn\s+tự\s+nhiên(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])bên\s+thứ\s+ba(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])lỗi\s+người\s+dùng(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])không\s+thuộc\s+bảo\s+hành(?![\p{L}\p{N}])/iu,
+];
+
+const OUT_OF_SCOPE_VI_FOLDED_PATTERNS = [
   /\bngoai\s+pham\s+vi\b/i,
   /\btu\s+y\b/i,
   /\btu\s+sua\b/i,
@@ -75,17 +108,6 @@ const OUT_OF_SCOPE_PATTERNS = [
   /\bben\s+thu\s+ba\b/i,
   /\bloi\s+nguoi\s+dung\b/i,
   /\bkhong\s+thuoc\s+bao\s+hanh\b/i,
-  /\bout\s+of\s+scope\b/i,
-  /\bmisuse\b/i,
-  /\baccidental\s+damage\b/i,
-  /\bwater\s+damage\b/i,
-  /\bunauthorized\b/i,
-  /\bthird[\s-]+party\b/i,
-  /\bnormal\s+wear\b/i,
-  /\balteration\b/i,
-  /\bimpact\s+damage\b/i,
-  /\bforce\s+majeure\b/i,
-  /\bexcluded\b/i,
 ];
 
 const STOP_WORDS = new Set([
@@ -147,7 +169,14 @@ export function stripWarrantyAdvisorPii(
     for (const token of extraRedactTokens) {
       const trimmed = token.trim();
       if (trimmed.length < 3) continue;
-      text = text.replace(new RegExp(escapeRegExp(trimmed), 'gi'), ' ');
+      // Single-word tokens (e.g. a Vietnamese given name like "Sơn" or "Lan") are matched
+      // case-sensitively on Unicode word boundaries so ordinary lowercase words ("sơn", "lan can") stay intact.
+      const isSingleWord = !/[\s@./:]/.test(trimmed);
+      const flags = isSingleWord ? 'gu' : 'giu';
+      text = text.replace(
+        new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(trimmed)}(?![\\p{L}\\p{N}])`, flags),
+        ' ',
+      );
     }
   }
 
@@ -292,8 +321,19 @@ interface RawWorkOrderCandidateRow {
   status: string;
 }
 
-function hasOutOfScopeSignal(foldedText: string): boolean {
-  return OUT_OF_SCOPE_PATTERNS.some((re) => re.test(foldedText));
+function fieldHasOutOfScopeSignal(rawField: string | null | undefined): boolean {
+  if (!rawField) return false;
+  const nfc = rawField.normalize('NFC');
+  if (OUT_OF_SCOPE_EN_PATTERNS.some((re) => re.test(nfc))) return true;
+  if (VI_DIACRITIC_RE.test(nfc)) {
+    return OUT_OF_SCOPE_VI_ACCENTED_PATTERNS.some((re) => re.test(nfc));
+  }
+  const folded = foldAscii(nfc);
+  return OUT_OF_SCOPE_VI_FOLDED_PATTERNS.some((re) => re.test(folded));
+}
+
+function hasOutOfScopeSignal(rawFields: readonly (string | null | undefined)[]): boolean {
+  return rawFields.some((field) => fieldHasOutOfScopeSignal(field));
 }
 
 function buildDeterministicRationale(args: {
@@ -302,9 +342,10 @@ function buildDeterministicRationale(args: {
   reportedOn: string;
   verdict: ProjectWarrantyAdvisorVerdict;
   matchedWarranty: ProjectWarrantyAdvisorWarrantySnapshot | null;
+  rematchedFromVoidedOrClosed?: boolean;
   flags: readonly ProjectWarrantyAdvisorFlagCode[];
 }): string {
-  const { locale, snagCode, reportedOn, verdict, matchedWarranty, flags } = args;
+  const { locale, snagCode, reportedOn, verdict, matchedWarranty, rematchedFromVoidedOrClosed, flags } = args;
   const hasOutOfScope = flags.includes('OUT_OF_SCOPE_SIGNAL');
   const hasSlaBreach = flags.includes('SLA_BREACHED');
 
@@ -321,6 +362,9 @@ function buildDeterministicRationale(args: {
         return `Defect ${snagCode} references warranty ${matchedWarranty.code} with status ${matchedWarranty.status}; no active coverage applies.`;
       }
       return `Project has no warranty covering defect ${snagCode} as of report date ${reportedOn}. Paid remediation requires a client-approved quote or change order.`;
+    }
+    if (matchedWarranty && rematchedFromVoidedOrClosed) {
+      return `Defect ${snagCode} (reported ${reportedOn}) was linked to a voided or closed warranty, but active warranty ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}) covers the report date; verify scope on site and confirm relinking.`;
     }
     if (matchedWarranty && hasOutOfScope) {
       return `Defect ${snagCode} (reported ${reportedOn}) is within warranty ${matchedWarranty.code} window (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}), but contains potential out-of-scope damage signals requiring on-site inspection before confirming coverage.`;
@@ -340,6 +384,9 @@ function buildDeterministicRationale(args: {
       return `Phiếu bảo hành ${matchedWarranty.code} gắn với lỗi ${snagCode} hiện ở trạng thái đã đóng hoặc hủy, không còn hiệu lực bảo hành miễn phí.`;
     }
     return `Dự án chưa có phiếu bảo hành còn hiệu lực cho lỗi ${snagCode} tại ngày ghi nhận ${reportedOn}. Cần lập báo giá phát sinh để khách hàng phê duyệt trước khi thi công.`;
+  }
+  if (matchedWarranty && rematchedFromVoidedOrClosed) {
+    return `Phiếu bảo hành cũ gắn với lỗi ${snagCode} (ghi nhận ngày ${reportedOn}) đã đóng hoặc hủy, nhưng phiếu thay thế ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) còn hiệu lực tại ngày ghi nhận; cần kiểm tra phạm vi và xác nhận liên kết lại.`;
   }
   if (matchedWarranty && hasOutOfScope) {
     return `Lỗi ${snagCode} (ghi nhận ngày ${reportedOn}) nằm trong thời hạn phiếu ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) nhưng có dấu hiệu hư hỏng ngoài phạm vi bảo hành; cần kiểm tra thực tế trước khi kết luận.`;
@@ -653,15 +700,30 @@ export const projectWarrantyAdvisorSource = defineQuery({
     });
 
     const snagTokens = tokenizeKeywords(
-      [snag.title, snag.description ?? '', snag.location ?? ''].join(' '),
+      [
+        snag.title,
+        stripWarrantyAdvisorPii(snagRow.description, 4000, dynamicRedactTokens),
+        snag.location ?? '',
+      ].join(' '),
     );
-    const snagFoldedText = foldAscii(
-      [snag.title, snag.description ?? '', snag.location ?? '', snag.resolutionNote ?? ''].join(' '),
-    );
+    // Run out-of-scope detection on the full raw fields before truncation so exclusions past
+    // character 600 are never silently missed.
+    const rawSnagFieldsForScopeCheck = [
+      snagRow.title,
+      snagRow.description,
+      snagRow.location,
+      snagRow.resolution_note,
+    ];
 
     let matchedWarranty: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
+    let linkedVoidedOrClosed: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
     if (snag.linkedWarrantyId) {
-      matchedWarranty = warranties.find((w) => w.id === snag.linkedWarrantyId) ?? null;
+      const linked = warranties.find((w) => w.id === snag.linkedWarrantyId) ?? null;
+      if (linked && (linked.status === 'voided' || linked.status === 'closed')) {
+        linkedVoidedOrClosed = linked;
+      } else {
+        matchedWarranty = linked;
+      }
     }
     if (!matchedWarranty && warranties.length > 0) {
       const activeInWindow = warranties.filter((w) => w.inDateWindow);
@@ -677,16 +739,25 @@ export const projectWarrantyAdvisorSource = defineQuery({
           );
           return candScore > bestScore ? candidate : best;
         }, activeInWindow[0]!);
+      } else if (linkedVoidedOrClosed) {
+        matchedWarranty = linkedVoidedOrClosed;
       } else {
         const nonVoided = warranties.filter((w) => w.status !== 'voided');
         matchedWarranty = nonVoided[0] ?? warranties[0] ?? null;
       }
     }
 
+    const rematchedFromVoidedOrClosed = Boolean(
+      linkedVoidedOrClosed && matchedWarranty && matchedWarranty.id !== linkedVoidedOrClosed.id,
+    );
+
     const flags: ProjectWarrantyAdvisorFlagCode[] = [];
     const anyActiveInWindow = warranties.some((w) => w.inDateWindow);
     if (matchedWarranty?.inDateWindow) {
       flags.push('WITHIN_WARRANTY_WINDOW');
+      if (rematchedFromVoidedOrClosed) {
+        flags.push('WARRANTY_VOIDED_OR_CLOSED');
+      }
     } else if (matchedWarranty && (matchedWarranty.status === 'voided' || matchedWarranty.status === 'closed')) {
       flags.push('WARRANTY_VOIDED_OR_CLOSED');
     } else if (matchedWarranty?.expiredAsOfToday) {
@@ -695,7 +766,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
     if (!anyActiveInWindow) {
       flags.push('NO_ACTIVE_WARRANTY');
     }
-    if (hasOutOfScopeSignal(snagFoldedText)) {
+    if (hasOutOfScopeSignal(rawSnagFieldsForScopeCheck)) {
       flags.push('OUT_OF_SCOPE_SIGNAL');
     }
     if (snag.slaBreached) {
@@ -712,9 +783,10 @@ export const projectWarrantyAdvisorSource = defineQuery({
     if (!matchedWarranty) {
       deterministicCoverageVerdict = 'out_of_warranty';
     } else if (matchedWarranty.inDateWindow) {
-      deterministicCoverageVerdict = flags.includes('OUT_OF_SCOPE_SIGNAL')
-        ? 'needs_inspection'
-        : 'in_warranty';
+      deterministicCoverageVerdict =
+        rematchedFromVoidedOrClosed || flags.includes('OUT_OF_SCOPE_SIGNAL')
+          ? 'needs_inspection'
+          : 'in_warranty';
     } else if (
       matchedWarranty.expiredAsOfToday ||
       matchedWarranty.status === 'voided' ||
@@ -838,6 +910,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
       reportedOn,
       verdict: deterministicCoverageVerdict,
       matchedWarranty,
+      rematchedFromVoidedOrClosed,
       flags,
     });
     const deterministicClientReplyDraft = buildDeterministicClientReply({
@@ -869,7 +942,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
       hourlyRate,
       snag,
       warranties,
-      candidates,
+      candidates: rankedCandidates,
       verifiedFlagCodes: flags,
       deterministicCoverageVerdict,
       deterministicMatchedWarrantyId: matchedWarranty?.id ?? null,

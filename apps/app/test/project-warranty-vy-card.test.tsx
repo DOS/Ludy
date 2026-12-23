@@ -557,22 +557,44 @@ describe('ProjectWarrantyVyCard (#11969, Wave 37C Slice 3)', () => {
     });
     expect(state.mutationCalls.filter((c) => c.route === 'projects.changeOrders.create')).toHaveLength(0);
 
-    // Enter valid client-facing billable amount and confirm
+    // Enter valid client-facing billable amount and confirm; transient failure retry reuses same idempotencyKey
     const amountInput = findByTestId(container, 'warranty-vy-billable-amount-input');
     expect(amountInput).not.toBeNull();
     await act(async () => {
       setInputValue(amountInput!, '1500000');
     });
+    let failOnce = true;
+    state.mutationHandlers.set('projects.changeOrders.create', async () => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('network lost');
+      }
+      return {};
+    });
     await act(async () => {
       clickNode(findByTestId(container, 'warranty-vy-confirm-co-submit')!);
       await Promise.resolve();
     });
-    const coCreateCall = state.mutationCalls.find((c) => c.route === 'projects.changeOrders.create');
-    expect(coCreateCall).toBeDefined();
-    const coInput = coCreateCall?.input as { amountDelta: string; description: string };
-    expect(coInput.amountDelta).toBe('1500000.00');
-    expect(coInput.description).not.toContain('500000');
-    expect(coInput.description).not.toContain('1000000');
+    await act(async () => {
+      clickNode(findByTestId(container, 'warranty-vy-confirm-co-submit')!);
+      await Promise.resolve();
+    });
+    const coCreateCalls = state.mutationCalls.filter((c) => c.route === 'projects.changeOrders.create');
+    expect(coCreateCalls).toHaveLength(2);
+    const firstCoInput = coCreateCalls[0]!.input as {
+      amountDelta: string;
+      description: string;
+      idempotencyKey: string;
+    };
+    const secondCoInput = coCreateCalls[1]!.input as {
+      amountDelta: string;
+      description: string;
+      idempotencyKey: string;
+    };
+    expect(firstCoInput.amountDelta).toBe('1500000.00');
+    expect(firstCoInput.description).not.toContain('500000');
+    expect(firstCoInput.description).not.toContain('1000000');
+    expect(secondCoInput.idempotencyKey).toBe(firstCoInput.idempotencyKey);
 
     await act(async () => {
       root.unmount();

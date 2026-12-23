@@ -176,6 +176,7 @@ export function ProjectWarrantyVyCard({
     useState<ProjectWarrantyAdvisorDispatchRecommendation | null>(null);
   const [confirmCreateChangeOrder, setConfirmCreateChangeOrder] = useState(false);
   const [billableAmountInput, setBillableAmountInput] = useState('');
+  const [changeOrderIdemKey, setChangeOrderIdemKey] = useState<string | null>(null);
   const [copiedReply, setCopiedReply] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -210,6 +211,8 @@ export function ProjectWarrantyVyCard({
         setConfirmAssignMember(null);
         setConfirmCreateChangeOrder(false);
         setBillableAmountInput('');
+        setChangeOrderIdemKey(null);
+        setCopiedReply(false);
         setActionNotice(null);
         setActionError(null);
         return {
@@ -231,6 +234,13 @@ export function ProjectWarrantyVyCard({
         ) {
           return;
         }
+        setConfirmApplyVerdict(null);
+        setAlsoLinkWarranty(false);
+        setConfirmAssignMember(null);
+        setConfirmCreateChangeOrder(false);
+        setBillableAmountInput('');
+        setChangeOrderIdemKey(null);
+        setCopiedReply(false);
         setResult(data);
       },
     }),
@@ -309,6 +319,7 @@ export function ProjectWarrantyVyCard({
     mutationFn: async (payload: {
       activeResult: ProjectWarrantyAdvisorResult;
       billableAmount: string;
+      idempotencyKey: string;
     }) => {
       const title = t('changeOrderDraftTitle', { code: payload.activeResult.snagCode }).slice(0, 180);
       const description = buildClientSafeChangeOrderDescription(payload.activeResult, snagTitle);
@@ -317,7 +328,7 @@ export function ProjectWarrantyVyCard({
         title,
         description,
         amountDelta: payload.billableAmount,
-        idempotencyKey: newIdempotencyKey(),
+        idempotencyKey: payload.idempotencyKey,
       });
     },
     onMutate: () => captureWriteContext(),
@@ -325,6 +336,7 @@ export function ProjectWarrantyVyCard({
       if (isStaleWriteContext(ctx)) return;
       setConfirmCreateChangeOrder(false);
       setBillableAmountInput('');
+      setChangeOrderIdemKey(null);
       setActionError(null);
       setActionNotice(t('changeOrderDraftCreatedToast'));
       await queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -359,6 +371,7 @@ export function ProjectWarrantyVyCard({
     setConfirmAssignMember(null);
     setConfirmCreateChangeOrder(false);
     setBillableAmountInput('');
+    setChangeOrderIdemKey(null);
     setCopiedReply(false);
     setActionNotice(null);
     setActionError(null);
@@ -445,6 +458,7 @@ export function ProjectWarrantyVyCard({
       return;
     }
     setBillableAmountInput('');
+    setChangeOrderIdemKey(newIdempotencyKey());
     setConfirmCreateChangeOrder(true);
   };
 
@@ -467,8 +481,16 @@ export function ProjectWarrantyVyCard({
       setActionError(t('billableAmountInvalid'));
       return;
     }
+    const idempotencyKey = changeOrderIdemKey ?? newIdempotencyKey();
+    if (!changeOrderIdemKey) {
+      setChangeOrderIdemKey(idempotencyKey);
+    }
     setActionError(null);
-    createChangeOrderMutation.mutate({ activeResult: result, billableAmount: normalized });
+    createChangeOrderMutation.mutate({
+      activeResult: result,
+      billableAmount: normalized,
+      idempotencyKey,
+    });
   };
 
   const aiStateLabel = (state: ProjectWarrantyAdvisorAiState): string => {
@@ -632,6 +654,7 @@ export function ProjectWarrantyVyCard({
                   className="min-h-11"
                   disabled={
                     disabled ||
+                    adviseMutation.isPending ||
                     applyVerdictMutation.isPending ||
                     mapAdvisorVerdictToSnagVerdict(result) === null
                   }
@@ -768,7 +791,7 @@ export function ProjectWarrantyVyCard({
                         size="sm"
                         variant="outline"
                         className="min-h-11 shrink-0"
-                        disabled={disabled || assignMemberMutation.isPending}
+                        disabled={disabled || adviseMutation.isPending || assignMemberMutation.isPending}
                         onClick={() => handleDispatchActionClick(rec)}
                         data-testid={`warranty-vy-dispatch-btn-${rec.kind}`}
                       >
@@ -862,7 +885,9 @@ export function ProjectWarrantyVyCard({
                     size="sm"
                     variant="outline"
                     className="min-h-11"
-                    disabled={disabled || createChangeOrderMutation.isPending}
+                    disabled={
+                      disabled || adviseMutation.isPending || createChangeOrderMutation.isPending
+                    }
                     onClick={handlePrefillChangeOrderClick}
                     data-testid="warranty-vy-prefill-co-btn"
                   >
@@ -927,7 +952,10 @@ export function ProjectWarrantyVyCard({
                         type="text"
                         inputMode="decimal"
                         value={billableAmountInput}
-                        onChange={(e) => setBillableAmountInput(e.target.value)}
+                        onChange={(e) => {
+                          setBillableAmountInput(e.target.value);
+                          setChangeOrderIdemKey(newIdempotencyKey());
+                        }}
                         placeholder={t('billableAmountPlaceholder', {
                           currency: result.currency,
                         })}
@@ -954,6 +982,7 @@ export function ProjectWarrantyVyCard({
                         onClick={() => {
                           setConfirmCreateChangeOrder(false);
                           setBillableAmountInput('');
+                          setChangeOrderIdemKey(null);
                         }}
                       >
                         {t('cancelBtn')}

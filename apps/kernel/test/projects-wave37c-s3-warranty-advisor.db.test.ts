@@ -171,6 +171,17 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       ),
     ).not.toMatch(/0912345678|bao@example\.com|0312345678|19033445566|https:\/\//);
 
+    // Single-word reporter names must not strip ordinary lowercase Vietnamese defect words ("sơn", "lan can")
+    const boundaryRedacted = stripWarrantyAdvisorPii(
+      'Cần sơn lại tường gần lan can theo phản ánh của Sơn và Lan',
+      200,
+      ['Sơn', 'Lan'],
+    );
+    expect(boundaryRedacted).toContain('sơn lại tường');
+    expect(boundaryRedacted).toContain('lan can');
+    expect(boundaryRedacted).not.toContain('Sơn');
+    expect(boundaryRedacted).not.toContain('Lan');
+
     const owner = await person('owner');
     const admin = await person('admin');
     const member = await person('member');
@@ -450,6 +461,102 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     expect(mixedCurrencySource.currency).toBe('VND');
     expect(mixedCurrencySource.deterministicOutOfWarrantyQuoteLines[0]?.estimatedUnitPrice).toBe(
       '500000.0000',
+    );
+
+    // 4d. Voided linked warranty rematches to active reissued warranty -> needs_inspection (not out_of_warranty)
+    const voidedWarranty = await exec<ProjectWarrantyMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.warranty.create',
+      {
+        projectId: proj.projectId,
+        title: 'Bao hanh chong tham ban cu',
+        scopeMd: 'Chong tham san mai.',
+        warrantyStartOn: shiftVnDate(-60),
+        warrantyEndOn: shiftVnDate(180),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '0.0000',
+        retentionCurrency: 'VND',
+      },
+    );
+    const snagOnVoided = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: proj.projectId,
+        title: 'Tham nuoc tran khu vuc bep sau cap lai phieu',
+        severity: 'major',
+        warrantyId: voidedWarranty.warranty.id,
+      },
+    );
+    await exec(orgId, owner.userId, 'projects.warranty.update', {
+      projectId: proj.projectId,
+      warrantyId: voidedWarranty.warranty.id,
+      status: 'voided',
+      note: 'Reissued under active warranty',
+    });
+    const rematchedSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: proj.projectId, snagId: snagOnVoided.snag.id, locale: 'vi' },
+    );
+    expect(rematchedSource.deterministicMatchedWarrantyId).toBe(activeWarranty.warranty.id);
+    expect(rematchedSource.deterministicCoverageVerdict).toBe('needs_inspection');
+    expect(rematchedSource.verifiedFlagCodes).toContain('WITHIN_WARRANTY_WINDOW');
+    expect(rematchedSource.verifiedFlagCodes).toContain('WARRANTY_VOIDED_OR_CLOSED');
+
+    // 4e. Out-of-scope exclusion past character 600 is still detected on full raw snag text
+    const longPrefix = `${'Chi tiet kiem tra hien truong binh thuong khong co dau hieu bat thuong. '.repeat(11)}`;
+    expect(longPrefix.length).toBeGreaterThan(650);
+    const snagLongExclusion = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: proj.projectId,
+        title: 'Kiem tra tran thach cao phong hop',
+        description: `${longPrefix}Ghi chu bo sung: khach hang tự ý đục phá vách ngăn.`,
+        severity: 'major',
+        warrantyId: activeWarranty.warranty.id,
+      },
+    );
+    const longExclusionSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: proj.projectId, snagId: snagLongExclusion.snag.id, locale: 'vi' },
+    );
+    expect(longExclusionSource.verifiedFlagCodes).toContain('OUT_OF_SCOPE_SIGNAL');
+    expect(longExclusionSource.deterministicCoverageVerdict).toBe('needs_inspection');
+
+    // 4f. Accented ordinary Vietnamese words ("tu sửa", "tủ y tế") do NOT false-positive as out-of-scope
+    const snagAccentedBenign = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: proj.projectId,
+        title: 'Cần tu sửa bản lề tủ y tế khu vực sảnh',
+        description: 'Bản lề tủ y tế bị lỏng sau khi bàn giao, đề nghị tu sửa theo bảo hành.',
+        severity: 'minor',
+        warrantyId: activeWarranty.warranty.id,
+      },
+    );
+    const accentedBenignSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: proj.projectId, snagId: snagAccentedBenign.snag.id, locale: 'vi' },
+    );
+    expect(accentedBenignSource.verifiedFlagCodes).not.toContain('OUT_OF_SCOPE_SIGNAL');
+    expect(accentedBenignSource.deterministicCoverageVerdict).toBe('in_warranty');
+
+    // 4g. Returned candidates are ranked (top candidate matches deterministicDispatchRecommendations[0])
+    expect(adminSource.candidates[0]?.targetId).toBe(
+      adminSource.deterministicDispatchRecommendations[0]?.targetId,
     );
 
     // 5. Snapshot DB counts before AI orchestrator runs to prove ZERO DB writes
