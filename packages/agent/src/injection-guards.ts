@@ -573,7 +573,11 @@ const BRACKETED_VALUE_RE = new RegExp(
 // stays unread. Only a mark that touches the digit and stands at the start of a word counts ("- 5" is a list dash, "2026-12-23", "x-5", "A3k" and "1.5.-3" are no signed or glued values), the unit is of the closed list of the bracketed amounts, and both scans are bounded (the number holds at most forty digits, dots or commas).
 // (#11927) A currency mark that stands at the start of a word and is separated from its number by one blank ("$ 777", "\u20ac 5.000", "\u00a3 5", "\u00a5 100", "\u20ab 777", and the full-width "\uff04 777") is dropped together with the blank, so the line is read exactly as the same line without them. Only the currency marks: a "-" or a "+" with a blank
 // ("- 5", "+ 5") is a list dash or a bullet and stays as it is.
-const CURRENCY_BLANK_RE = /(?<![\p{L}\p{N}\p{M}.,+\-\u2212\uff0b\uff0d$\u20ac\u00a3\u00a5\u20ab\uff04])[$\u20ac\u00a3\u00a5\u20ab\uff04][ \t](?=[0-9\uff10-\uff19])/gu;
+// (#11976) The same word-start rule for the other forms of a price tag in front of a number: a sign glued to the mark or after it ("-$ 5", "+$ 5", "$-5", "$ -5"), two marks ("\u20ac$ 5"), "US" glued to the dollar sign ("US$ 5"), any currency symbol ("\u20b9 5", "\u20a9 5") and a closed list of three-letter codes with or without a mark ("CHF 5", "USD $ 5"). The tag, with its one blank, is dropped, so the line is read exactly when the same line with the bare number is read. A list dash ("- 5") and two blanks stay as they are.
+const PRICE_TAG = '(?:(?:usd|eur|gbp|chf|jpy|cny|vnd|aud|cad|sgd)[ \\t]?(?:(?:us)?\\p{Sc}{1,2}[ \\t]?)?|(?:us)?\\p{Sc}{1,2}[ \\t]?)';
+const PRICE_SIGN = '[-+\\u2212\\uff0b\\uff0d]';
+const PRICE_TAG_START = '(?<![\\p{L}\\p{N}\\p{M}.,+\\-\\u2212\\uff0b\\uff0d\\p{Sc}])';
+const CURRENCY_BLANK_RE = new RegExp(`${PRICE_TAG_START}${PRICE_SIGN}?${PRICE_TAG}${PRICE_SIGN}?(?=[0-9\\uff10-\\uff19])`, 'giu');
 const SIGNED_MARK_RE = /(?<![\p{L}\p{N}\p{M}.,+\-\u2212\uff0b\uff0d$\u20ac\u00a3\u00a5\u20ab\uff04])[-+\u2212\uff0b\uff0d$\u20ac\u00a3\u00a5\u20ab\uff04](?=[0-9\uff10-\uff19])/gu;
 const GLUED_UNIT_RE = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}.,])([0-9\\uff10-\\uff19][0-9\\uff10-\\uff19.,]{0,39}%?)(${BRACKETED_VALUE_UNIT})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
 const unwrapBracketedValues = (source: string): string => {
@@ -604,6 +608,8 @@ const WIDE_LETTER_RE = new RegExp(
   `(?<![${WIDE_ROUND_OPEN}])[${WIDE_ROUND_OPEN}]+[ \\t]*(?:[a-zA-Z\\u0111\\u0110\\u2713\\u2714\\u2717\\u2718!]|${BRACKETED_ANSWER_WORD})[ \\t]*[${WIDE_ROUND_CLOSE}]+${BRACKETED_VALUE_CLAUSE_END}`,
   'giu',
 );
+// (#11976) The price tag of `CURRENCY_BLANK_RE` before a digit of any script, so "((((US$ 5))))", "<CHF 5>", "«USD $ 5»" and "(US$ ٥)" are read as the bare value is.
+const WIDE_PRICE_TAG_RE = new RegExp(`${PRICE_TAG_START}${PRICE_SIGN}?${PRICE_TAG}${PRICE_SIGN}?(?=\\p{Nd})`, 'giu');
 const WIDE_SIGNED_MARK_RE = /(?<![\p{L}\p{N}\p{M}.,+\-\u2212\uff0b\uff0d$\u20ac\u00a3\u00a5\u20ab\uff04])[-+\u2212\uff0b\uff0d$\u20ac\u00a3\u00a5\u20ab\uff04](?=\p{Nd})/gu;
 const WIDE_GLUED_UNIT_RE = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}.,])(${WIDE_DIGIT}[${WIDE_DIGIT}.,\\u066b\\u066c]{0,39}%?)(${BRACKETED_VALUE_UNIT})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
 // The cheap gate: a run of four brackets of one side, an angle bracket or a guillemet, or a decimal digit that is not an ASCII or a full-width one. A text with none of them pays one scan.
@@ -612,6 +618,7 @@ const unwrapWideBracketedValues = (source: string): string => {
   if (!WIDE_HINT_RE.test(source)) return source;
   const composed = safeNormalize(source, 'NFC');
   const unwrapped = composed
+    .replace(WIDE_PRICE_TAG_RE, '')
     .replace(WIDE_SIGNED_MARK_RE, '')
     .replace(WIDE_GLUED_UNIT_RE, '$1 $2')
     .replace(WIDE_NUMBER_RE, (_whole, digits: string, unit: string | undefined) => ` ${digits}${unit === undefined ? '' : ` ${unit}`} `)
