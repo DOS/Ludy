@@ -631,6 +631,10 @@ async function sendOne(
   const listUnsubscribe = payloadUnsub.list;
   const returnPath = mail.bounceToken ? bounceAddress(mail.bounceToken, deps.bounceDomain) : undefined;
   let dkim: OutboundMail['dkim'];
+  // A template outside the `email.*` family (the meeting follow-up) that names the org's own sender domain (it returns a senderDomainId) is only sent from it once a
+  // DKIM signature is attached: an unsigned mail from a customer domain is a spoofing risk. On every unsigned path it falls back to the deployment sender. A template
+  // that sets only a display name (the sign mails) names no domain and is untouched.
+  const needsSignatureForOwnFrom = !mail.templateKey.startsWith('email.') && Boolean(content.senderDomainId);
   if (effectiveMailer.name === 'smtp' && content.senderDomainId && content.dkimSelector && deps.workerDb && deps.broker && deps.broker.id !== 'none') {
     let sealed: { domain: string; key_id: string; envelope: Buffer } | undefined;
     try {
@@ -638,7 +642,8 @@ async function sendOne(
         SELECT domain, key_id, envelope FROM ludy_email.dkim_key_get(${job.orgId}::uuid, ${content.senderDomainId}::uuid)`.execute(deps.workerDb);
       sealed = rows[0];
     } catch {
-      return { outcome: 'failed', code: 'DKIM_KEY_OPEN_FAILED' };
+      if (!needsSignatureForOwnFrom) return { outcome: 'failed', code: 'DKIM_KEY_OPEN_FAILED' };
+      sealed = undefined;
     }
     if (sealed) {
       const envelopeCopy = Buffer.from(sealed.envelope);
@@ -649,13 +654,15 @@ async function sendOne(
           { orgId: job.orgId, provider: EMAIL_DKIM_PROVIDER, externalAccountId: sealed.domain },
         );
       } catch {
-        return { outcome: 'failed', code: 'DKIM_KEY_OPEN_FAILED' };
+        if (!needsSignatureForOwnFrom) return { outcome: 'failed', code: 'DKIM_KEY_OPEN_FAILED' };
+        privateKey = '';
       } finally {
         envelopeCopy.fill(0);
       }
-      dkim = { domainName: sealed.domain, keySelector: content.dkimSelector, privateKey };
+      if (privateKey) dkim = { domainName: sealed.domain, keySelector: content.dkimSelector, privateKey };
     }
   }
+  const dropFrom = needsSignatureForOwnFrom && !dkim;
   const outbound: OutboundMail = {
     to: mail.to,
     subject: content.subject,
@@ -667,8 +674,8 @@ async function sendOne(
     ...(content.replyTo ? { replyTo: content.replyTo } : {}),
     ...(content.inReplyTo ? { inReplyTo: content.inReplyTo } : {}),
     ...(content.references?.length ? { references: content.references } : {}),
-    ...(content.fromName ? { fromName: content.fromName } : {}),
-    ...(content.fromAddress ? { fromAddress: content.fromAddress } : {}),
+    ...(content.fromName && !dropFrom ? { fromName: content.fromName } : {}),
+    ...(content.fromAddress && !dropFrom ? { fromAddress: content.fromAddress } : {}),
     ...(content.listId ? { listId: content.listId } : {}),
     ...(content.feedbackId ? { feedbackId: content.feedbackId } : {}),
     ...(dkim ? { dkim } : {}),

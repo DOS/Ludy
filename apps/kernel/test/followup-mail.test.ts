@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { zEmailTransactionalFromInput } from '@ludy/kernel-contract';
 import { followupMailTemplate, renderFollowupMail } from '../src/followup-mail.ts';
 import type { MailTemplateInput } from '../src/mail-queue.ts';
 
@@ -186,9 +187,17 @@ describe('followupMailTemplate: the org sender', () => {
     }
   });
 
-  it('is the only mail template of the kernel that reads it: no other mail source changes', () => {
+  it('is the only code of the kernel that reads it: no other mail source changes', () => {
     const dir = fileURLToPath(new URL('../src/', import.meta.url));
-    const readers = readdirSync(dir).filter((f) => f.endsWith('.ts') && readFileSync(`${dir}${f}`, 'utf8').includes('email.sender.transactional_from'));
+    const readers = (readdirSync(dir, { recursive: true, encoding: 'utf8' }) as string[])
+      .filter((f) => f.endsWith('.ts') && readFileSync(`${dir}${f}`, 'utf8').includes('email.sender.transactional_from'))
+      .map((f) => f.split('\\').join('/'));
     expect(readers).toEqual(['followup-mail.ts']);
+  });
+
+  it('takes no input: the local part is not the caller to choose (the query reads nothing but the org)', () => {
+    expect(zEmailTransactionalFromInput.safeParse({}).success).toBe(true);
+    expect(zEmailTransactionalFromInput.safeParse({ localPart: 'ceo' }).success).toBe(false);
+    expect(zEmailTransactionalFromInput.safeParse({ domain: 'example.com' }).success).toBe(false);
   });
 });

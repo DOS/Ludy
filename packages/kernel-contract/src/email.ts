@@ -283,7 +283,7 @@ export type EmailFrom = z.infer<typeof zEmailFrom>;
 
 // The From of a transactional mail of another module that is sent by the mail worker (the meeting follow-up, #12170): the org's own verified domain with its DKIM
 // selector, or null when the mail goes from the deployment's own sender (the org has no verified domain), which is what it did before.
-export const zEmailTransactionalFromInput = z.strictObject({ localPart: z.string().max(64).optional() });
+export const zEmailTransactionalFromInput = z.strictObject({});
 export const zEmailTransactionalFrom = z.strictObject({
   sender: z
     .strictObject({
