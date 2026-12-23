@@ -14,6 +14,7 @@ import {
   buildSelfOnboardingInviteCreateInput,
   canManageHrSelfOnboarding,
   classifySelfOnboardingError,
+  isAmbiguousEmployeeAddFailure,
   type EphemeralPreboardingLink,
   type HrEmployeeAddResult,
   type HrEmployeeListResult,
@@ -169,6 +170,11 @@ export type QuickAddAndShareOutcome =
       reason: SelfOnboardingFailureReason;
       employeeId: string | null;
       employeeCreated: boolean;
+      /**
+       * True when `employees.add` failed with a network drop, timeout, 5xx, or unknown
+       * error where the server may already have committed the new employee record.
+       */
+      employeeOutcomeUnknown?: boolean;
       code?: string | null;
       status?: number | null;
       message?: string;
@@ -238,11 +244,14 @@ export async function quickAddEmployeeAndGenerateLink(
       employeeCreated = true;
     } catch (error) {
       const mapped = mapError(error, deps.onKernelError);
+      const reason: SelfOnboardingFailureReason = mapped.ok ? 'refused' : mapped.reason;
+      const status = mapped.ok ? null : (mapped.status ?? null);
       return {
         ok: false,
-        reason: mapped.ok ? 'refused' : mapped.reason,
+        reason,
         employeeId: null,
         employeeCreated: false,
+        employeeOutcomeUnknown: isAmbiguousEmployeeAddFailure(reason, status),
         ...(mapped.ok
           ? {}
           : { code: mapped.code, status: mapped.status, message: mapped.message }),

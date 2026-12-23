@@ -168,6 +168,15 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
   const activePill: HrOpsPill =
     mergedSections[selectedPill] !== undefined ? selectedPill : (availablePills[0]?.id ?? 'pulse');
 
+  const handleFocusSelfOnboarding = useCallback(
+    (options: { filter: 'payroll_blocking' | 'pending_review' }) => {
+      setSelfOnboardingFocusFilter(options.filter);
+      setSelfOnboardingFocusSignal((prev) => prev + 1);
+      onFocusSelfOnboardingProp?.(options);
+    },
+    [onFocusSelfOnboardingProp],
+  );
+
   if (!canAccessOps) {
     return (
       <ScrollView
@@ -196,15 +205,6 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     }
     setSelectedPill(next);
   }
-
-  const handleFocusSelfOnboarding = useCallback(
-    (options: { filter: 'payroll_blocking' | 'pending_review' }) => {
-      setSelfOnboardingFocusFilter(options.filter);
-      setSelfOnboardingFocusSignal((prev) => prev + 1);
-      onFocusSelfOnboardingProp?.(options);
-    },
-    [onFocusSelfOnboardingProp],
-  );
 
   const opsHeaderContent = (
     <View style={{ gap: 10 }}>

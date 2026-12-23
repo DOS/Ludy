@@ -7,6 +7,7 @@ const HR_SELF_ONBOARDING_MESSAGES_VI = {
   'hr.selfOnboarding.heading': 'Thêm nhanh & Tự khai hồ sơ nhân sự',
   'hr.selfOnboarding.subtitle': 'Tạo nhân sự mới, gửi liên kết tự khai một lần, theo dõi hồ sơ thiếu và duyệt 1 chạm ngay trên di động.',
   'hr.selfOnboarding.loading': 'Đang tải hồ sơ nhận việc và danh sách nhân sự...',
+  'hr.selfOnboarding.offlineReadOnly': 'Đang ngoại tuyến hoặc ở chế độ chỉ đọc. Hãy kết nối mạng để tải hồ sơ và thao tác.',
   'hr.selfOnboarding.refresh': 'Làm mới',
   'hr.selfOnboarding.ownerOnlyBadge': 'Chỉ chủ sở hữu / quản trị viên',
 
@@ -34,6 +35,10 @@ const HR_SELF_ONBOARDING_MESSAGES_VI = {
   'hr.selfOnboarding.quickAdd.retryLinkBtn': 'Thử tạo lại link (không tạo trùng nhân sự)',
   'hr.selfOnboarding.quickAdd.submitting': 'Đang tạo...',
   'hr.selfOnboarding.quickAdd.retryNotice': 'Đã tạo hồ sơ cho {name}, nhưng chưa tạo được liên kết tự khai. Bấm thử lại để chỉ tạo liên kết mà không tạo trùng nhân sự.',
+  'hr.selfOnboarding.quickAdd.ambiguousAddNotice': 'Mất kết nối khi thêm {name}, hồ sơ có thể đã được lưu trên máy chủ. Hãy kiểm tra danh sách bên dưới trước khi tạo mới để tránh tạo trùng nhân sự.',
+  'hr.selfOnboarding.quickAdd.useExistingBtn': 'Dùng hồ sơ {name} đã có (chỉ gửi link)',
+  'hr.selfOnboarding.quickAdd.confirmCreateAnywayBtn': 'Đã kiểm tra chưa có, tạo hồ sơ mới',
+  'hr.selfOnboarding.quickAdd.cancelAmbiguousBtn': 'Hủy thao tác',
   'hr.selfOnboarding.quickAdd.createdSuccess': 'Đã tạo nhân sự và liên kết tự khai một lần cho {name}.',
   'hr.selfOnboarding.quickAdd.linkCreatedSuccess': 'Đã tạo liên kết tự khai một lần cho {name}.',
 
@@ -51,6 +56,7 @@ const HR_SELF_ONBOARDING_MESSAGES_VI = {
   'hr.selfOnboarding.share.feedback.shareUnavailable': 'Thiết bị chưa hỗ trợ bảng chia sẻ gốc. Hãy bấm Sao chép liên kết.',
   'hr.selfOnboarding.share.feedback.copied': 'Đã sao chép liên kết tự khai vào bộ nhớ tạm.',
   'hr.selfOnboarding.share.feedback.copyUnavailable': 'Chưa sao chép được liên kết. Hãy chọn trực tiếp dòng địa chỉ bên trên.',
+  'hr.selfOnboarding.share.feedback.clearedOnBackground': 'Liên kết một lần đã được xóa khi ứng dụng chuyển nền. Hãy tạo liên kết mới từ danh sách nhân sự.',
 
   'hr.selfOnboarding.review.heading': 'Hồ sơ tự khai chờ duyệt ({count})',
   'hr.selfOnboarding.review.subtitle': 'Mặc định chỉ hiển thị trạng thái đã điền (ẩn số giấy tờ và số tài khoản). Bấm mở xem chi tiết khi cần đối chiếu trước khi duyệt 1 chạm.',
@@ -94,6 +100,8 @@ const HR_SELF_ONBOARDING_MESSAGES_VI = {
   'hr.selfOnboarding.roster.baseWage': 'Lương cơ bản: {amount}',
   'hr.selfOnboarding.roster.sendLinkBtn': 'Gửi link tự khai',
   'hr.selfOnboarding.roster.sendingLink': 'Đang tạo link...',
+  'hr.selfOnboarding.roster.showMoreBtn': 'Xem thêm {count} nhân sự',
+  'hr.selfOnboarding.roster.showLessBtn': 'Thu gọn danh sách',
   'hr.selfOnboarding.roster.empty': 'Không có nhân sự nào khớp bộ lọc hiện tại.',
 
   'hr.selfOnboarding.fields.nationalIdVn': 'CCCD / Hộ chiếu',
@@ -126,7 +134,7 @@ const HR_SELF_ONBOARDING_MESSAGES_VI = {
   'hr.selfOnboarding.error.validationDate': 'Ngày bắt đầu phải là ngày hợp lệ theo định dạng YYYY-MM-DD.',
   'hr.selfOnboarding.error.validationPhone': 'Số điện thoại chưa đúng định dạng (6 đến 40 ký tự).',
   'hr.selfOnboarding.error.rateLimited': 'Thao tác quá nhanh. Hãy thử lại sau ít giây.',
-  'hr.selfOnboarding.error.inviteLimit': 'Nhân sự này đã đạt giới hạn 5 liên kết tự khai đang hoạt động. Hãy thu hồi liên kết cũ hoặc đợi liên kết hết hạn.',
+  'hr.selfOnboarding.error.inviteLimit': 'Nhân sự này đã đạt giới hạn 5 liên kết tự khai đang hoạt động. Hãy thu hồi liên kết cũ trên Ludy Web hoặc đợi liên kết hết hạn.',
   'hr.selfOnboarding.error.conflict': 'Hồ sơ tự khai này đã được xử lý trước đó. Hãy làm mới danh sách.',
   'hr.selfOnboarding.error.invalidOrigin': 'Địa chỉ máy chủ không hợp lệ để tạo liên kết chia sẻ.',
   'hr.selfOnboarding.error.generic': 'Chưa xử lý được yêu cầu hồ sơ tự khai. Hãy thử lại.',
@@ -138,6 +146,7 @@ const HR_SELF_ONBOARDING_MESSAGES_EN: Record<HrSelfOnboardingMessageKey, string>
   'hr.selfOnboarding.heading': 'Quick-Add & Self-Onboarding',
   'hr.selfOnboarding.subtitle': 'Add new staff fast, share one-time self-onboarding links, track missing docs, and approve in one tap.',
   'hr.selfOnboarding.loading': 'Loading self-onboarding reviews and employee roster...',
+  'hr.selfOnboarding.offlineReadOnly': 'Offline or read-only mode. Reconnect to load self-onboarding reviews and employee readiness.',
   'hr.selfOnboarding.refresh': 'Refresh',
   'hr.selfOnboarding.ownerOnlyBadge': 'Owner / Admin only',
 
@@ -165,6 +174,10 @@ const HR_SELF_ONBOARDING_MESSAGES_EN: Record<HrSelfOnboardingMessageKey, string>
   'hr.selfOnboarding.quickAdd.retryLinkBtn': 'Retry magic link only (no duplicate employee)',
   'hr.selfOnboarding.quickAdd.submitting': 'Creating...',
   'hr.selfOnboarding.quickAdd.retryNotice': 'Employee profile was created for {name}, but the magic link failed. Tap retry to generate the link without duplicating the employee.',
+  'hr.selfOnboarding.quickAdd.ambiguousAddNotice': 'Connection was interrupted while adding {name}; the profile may already exist on the server. Check the roster below before creating another employee.',
+  'hr.selfOnboarding.quickAdd.useExistingBtn': 'Use existing {name} (send link only)',
+  'hr.selfOnboarding.quickAdd.confirmCreateAnywayBtn': 'Confirmed not in roster, create new profile',
+  'hr.selfOnboarding.quickAdd.cancelAmbiguousBtn': 'Cancel',
   'hr.selfOnboarding.quickAdd.createdSuccess': 'Created employee and one-time self-onboarding link for {name}.',
   'hr.selfOnboarding.quickAdd.linkCreatedSuccess': 'Created one-time self-onboarding link for {name}.',
 
@@ -182,6 +195,7 @@ const HR_SELF_ONBOARDING_MESSAGES_EN: Record<HrSelfOnboardingMessageKey, string>
   'hr.selfOnboarding.share.feedback.shareUnavailable': 'Native share sheet is unavailable on this device. Tap Copy link instead.',
   'hr.selfOnboarding.share.feedback.copied': 'Copied self-onboarding link to clipboard.',
   'hr.selfOnboarding.share.feedback.copyUnavailable': 'Could not copy link automatically. Select the URL above instead.',
+  'hr.selfOnboarding.share.feedback.clearedOnBackground': 'The one-time link was cleared when the app went to the background. Generate a new link from the employee roster.',
 
   'hr.selfOnboarding.review.heading': 'Self-onboarding awaiting review ({count})',
   'hr.selfOnboarding.review.subtitle': 'Masked presence badges are shown by default. Reveal sealed details only when needed before 1-tap approval.',
@@ -225,6 +239,8 @@ const HR_SELF_ONBOARDING_MESSAGES_EN: Record<HrSelfOnboardingMessageKey, string>
   'hr.selfOnboarding.roster.baseWage': 'Base wage: {amount}',
   'hr.selfOnboarding.roster.sendLinkBtn': 'Send self-onboarding link',
   'hr.selfOnboarding.roster.sendingLink': 'Creating link...',
+  'hr.selfOnboarding.roster.showMoreBtn': 'Show {count} more employees',
+  'hr.selfOnboarding.roster.showLessBtn': 'Show fewer employees',
   'hr.selfOnboarding.roster.empty': 'No employees match the selected readiness filter.',
 
   'hr.selfOnboarding.fields.nationalIdVn': 'National ID / Passport',
@@ -257,7 +273,7 @@ const HR_SELF_ONBOARDING_MESSAGES_EN: Record<HrSelfOnboardingMessageKey, string>
   'hr.selfOnboarding.error.validationDate': 'Start date must be a valid calendar date in YYYY-MM-DD format.',
   'hr.selfOnboarding.error.validationPhone': 'Enter a valid phone number (6 to 40 characters).',
   'hr.selfOnboarding.error.rateLimited': 'Too many requests right now. Wait a few seconds and try again.',
-  'hr.selfOnboarding.error.inviteLimit': 'This employee already has 5 active onboarding links. Revoke an existing link or wait for one to expire.',
+  'hr.selfOnboarding.error.inviteLimit': 'This employee already has 5 active onboarding links. Revoke an existing link on Ludy Web or wait for one to expire.',
   'hr.selfOnboarding.error.conflict': 'This self-onboarding submission was already processed. Refresh the list.',
   'hr.selfOnboarding.error.invalidOrigin': 'Server origin is not allowed for generating a share link.',
   'hr.selfOnboarding.error.generic': 'Could not complete the self-onboarding request. Please try again.',

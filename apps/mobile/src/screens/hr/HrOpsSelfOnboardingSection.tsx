@@ -57,10 +57,12 @@ import {
   contractTypeLabelKey,
   createEmptySelfOnboardingVolatileState,
   filterSubmittedSelfOnboardingInvites,
+  findMatchingEmployeesByDisplayName,
   formatPreboardingShareMessage,
   getVisibleMaskedIndicators,
   HR_SELF_ONBOARDING_CONTRACT_TYPES,
   HR_SELF_ONBOARDING_ROSTER_FILTERS,
+  HR_SELF_ONBOARDING_ROSTER_PREVIEW_LIMIT,
   HR_SELF_ONBOARDING_VN_REGIONS,
   hrSelfOnboardingEmployeesQueryKey,
   hrSelfOnboardingInvitesQueryKey,
@@ -152,7 +154,11 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   const sharePort = props.sharePort ?? defaultSharePort;
 
   const [rosterFilter, setRosterFilter] = useState<HrSelfOnboardingRosterFilter>('all');
+  const [rosterExpanded, setRosterExpanded] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [ambiguousAddConfirm, setAmbiguousAddConfirm] = useState<{
+    displayName: string;
+  } | null>(null);
   const [displayName, setDisplayName] = useState('');
   const [jobTitle, setJobTitle] = useState('');
   const [phone, setPhone] = useState('');
@@ -273,6 +279,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     setEffectiveFrom(vietnamTodayDate());
     setContractType('indefinite');
     setRegion('I');
+    setAmbiguousAddConfirm(null);
   }, []);
 
   // Trigger 1 (hide / unmount)
@@ -325,6 +332,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
       prevScopeRef.current = currentScope;
       purgeSelfOnboardingQueriesForTrigger(qc, 'org-switch');
       setRosterFilter('all');
+      setRosterExpanded(false);
       setQuickAddOpen(false);
       resetQuickAddDraft();
       setActionError(null);
@@ -426,6 +434,19 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   });
 
   const employees = employeesQuery.data ?? [];
+  const visibleEmployees = useMemo(
+    () =>
+      rosterExpanded ? employees : employees.slice(0, HR_SELF_ONBOARDING_ROSTER_PREVIEW_LIMIT),
+    [employees, rosterExpanded],
+  );
+  const hiddenEmployeeCount = Math.max(0, employees.length - visibleEmployees.length);
+  const ambiguousMatches = useMemo(
+    () =>
+      ambiguousAddConfirm
+        ? findMatchingEmployeesByDisplayName(employees, ambiguousAddConfirm.displayName)
+        : [],
+    [employees, ambiguousAddConfirm],
+  );
   const submittedInvites = useMemo(
     () => filterSubmittedSelfOnboardingInvites(invitesQuery.data ?? []),
     [invitesQuery.data],
@@ -549,8 +570,11 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     }
   }
 
-  async function handleQuickAddSubmit() {
+  async function handleQuickAddSubmit(allowAfterAmbiguous = false) {
     if (busyActionRef.current !== null || isReadOnly) return;
+    if (ambiguousAddConfirm && !allowAfterAmbiguous && !volatileRef.current.pendingRetryEmployee) {
+      return;
+    }
     const actionKey = 'quick-add';
     busyActionRef.current = actionKey;
     const callScope = scopeRef.current;
@@ -561,6 +585,9 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     setBusyActionKey(actionKey);
     setActionError(null);
     setActionSuccess(null);
+    if (allowAfterAmbiguous) {
+      setAmbiguousAddConfirm(null);
+    }
 
     try {
       const outcome = await quickAddEmployeeAndGenerateLink(
@@ -587,6 +614,16 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
       if (!mountedRef.current || scopeRef.current !== callScope) return;
 
       if (!outcome.ok) {
+        // If `employees.add` failed with a network drop, timeout, 5xx, or unknown error,
+        // the server may have committed the employee before the reply was lost.
+        // Refetch the roster and block blind resubmission until the owner picks a matching
+        // employee (link-only) or explicitly confirms none was created.
+        if (outcome.employeeOutcomeUnknown) {
+          setAmbiguousAddConfirm({ displayName: submittedDisplayName });
+          await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
+          handleActionFailure(outcome.reason);
+          return;
+        }
         // Clear draft inputs immediately once the employee exists in DB so closing,
         // backgrounding, or re-submitting can never create a duplicate payroll employee,
         // while keeping the non-secret employeeId for 1-tap magic-link retry.
@@ -626,7 +663,9 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
       resetQuickAddDraft();
       setQuickAddOpen(false);
       setActionSuccess(
-        t('hr.selfOnboarding.quickAdd.createdSuccess', { name: outcome.link.displayName }),
+        canCommitSecret
+          ? t('hr.selfOnboarding.quickAdd.createdSuccess', { name: outcome.link.displayName })
+          : t('hr.selfOnboarding.share.feedback.clearedOnBackground'),
       );
       await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
       onDecided?.();
@@ -673,15 +712,16 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
         handleActionFailure('invalid-origin');
         return;
       }
-      if (
-        !canCommitVolatileSecretWrite({
-          capturedEpoch,
-          currentEpoch: wipeEpochRef.current,
-          isMounted: mountedRef.current,
-          isAppActive: isAppActiveRef.current,
-          isTenantCurrent: isTenantScopeCurrent(),
-        })
-      ) {
+      const canCommitSecret = canCommitVolatileSecretWrite({
+        capturedEpoch,
+        currentEpoch: wipeEpochRef.current,
+        isMounted: mountedRef.current,
+        isAppActive: isAppActiveRef.current,
+        isTenantCurrent: isTenantScopeCurrent(),
+      });
+      if (!canCommitSecret) {
+        setActionSuccess(t('hr.selfOnboarding.share.feedback.clearedOnBackground'));
+        await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
         return;
       }
       const link: EphemeralPreboardingLink = {
@@ -1147,18 +1187,57 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
             </View>
           )}
 
-          <PrimaryButton
-            label={
-              busyActionKey === 'quick-add'
-                ? t('hr.selfOnboarding.quickAdd.submitting')
-                : pendingRetry
-                  ? t('hr.selfOnboarding.quickAdd.retryLinkBtn')
-                  : t('hr.selfOnboarding.quickAdd.submitBtn')
-            }
-            busy={busyActionKey === 'quick-add'}
-            disabled={isReadOnly || busyActionKey !== null}
-            onPress={() => void handleQuickAddSubmit()}
-          />
+          {ambiguousAddConfirm && !pendingRetry ? (
+            <Banner tone="warn">
+              <Body tone="warning">
+                {t('hr.selfOnboarding.quickAdd.ambiguousAddNotice', {
+                  name: ambiguousAddConfirm.displayName,
+                })}
+              </Body>
+              {ambiguousMatches.map((match) => (
+                <PrimaryButton
+                  key={`match:${match.id}`}
+                  label={t('hr.selfOnboarding.quickAdd.useExistingBtn', {
+                    name: match.displayName,
+                  })}
+                  disabled={isReadOnly || busyActionKey !== null}
+                  onPress={() => {
+                    resetQuickAddDraft();
+                    setQuickAddOpen(false);
+                    void handleGenerateLinkForEmployee(match);
+                  }}
+                />
+              ))}
+              <View style={styles.actionsRow}>
+                <SecondaryButton
+                  label={t('hr.selfOnboarding.quickAdd.confirmCreateAnywayBtn')}
+                  disabled={isReadOnly || busyActionKey !== null}
+                  onPress={() => void handleQuickAddSubmit(true)}
+                />
+                <SecondaryButton
+                  label={t('hr.selfOnboarding.quickAdd.cancelAmbiguousBtn')}
+                  disabled={busyActionKey !== null}
+                  onPress={() => {
+                    resetQuickAddDraft();
+                    setQuickAddOpen(false);
+                  }}
+                />
+              </View>
+            </Banner>
+          ) : (
+            <PrimaryButton
+              label={
+                busyActionKey === 'quick-add'
+                  ? t('hr.selfOnboarding.quickAdd.submitting')
+                  : pendingRetry
+                    ? t('hr.selfOnboarding.quickAdd.retryLinkBtn')
+                    : t('hr.selfOnboarding.quickAdd.submitBtn')
+              }
+              busy={busyActionKey === 'quick-add'}
+              disabled={isReadOnly || busyActionKey !== null}
+              onPress={() => void handleQuickAddSubmit()}
+            />
+          )}
         </View>
       ) : null}
 
@@ -1171,7 +1250,11 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
           <Body tone="muted">{t('hr.selfOnboarding.review.subtitle')}</Body>
         </View>
 
-        {invitesQuery.isPending ||
+        {isReadOnly ? (
+          <Banner tone="warn">
+            <Body tone="warning">{t('hr.selfOnboarding.offlineReadOnly')}</Body>
+          </Banner>
+        ) : invitesQuery.isPending ||
         (invitesQuery.isError && invitesQuery.error.message === 'stale-session') ? (
           <View style={{ paddingVertical: 10, alignItems: 'center', gap: 6 }}>
             <ActivityIndicator accessibilityLabel={t('hr.selfOnboarding.loading')} />
@@ -1344,6 +1427,19 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
                 </View>
               );
             })}
+            {hiddenEmployeeCount > 0 ? (
+              <SecondaryButton
+                label={t('hr.selfOnboarding.roster.showMoreBtn', {
+                  count: String(hiddenEmployeeCount),
+                })}
+                onPress={() => setRosterExpanded(true)}
+              />
+            ) : rosterExpanded && employees.length > HR_SELF_ONBOARDING_ROSTER_PREVIEW_LIMIT ? (
+              <SecondaryButton
+                label={t('hr.selfOnboarding.roster.showLessBtn')}
+                onPress={() => setRosterExpanded(false)}
+              />
+            ) : null}
           </View>
         )}
       </View>
@@ -1372,12 +1468,19 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
               label={t(rosterFilterLabelKey(filter))}
               selected={rosterFilter === filter}
               disabled={busyActionKey !== null}
-              onPress={() => setRosterFilter(filter)}
+              onPress={() => {
+                setRosterFilter(filter);
+                setRosterExpanded(false);
+              }}
             />
           ))}
         </ScrollView>
 
-        {employeesQuery.isPending ||
+        {isReadOnly ? (
+          <Banner tone="warn">
+            <Body tone="warning">{t('hr.selfOnboarding.offlineReadOnly')}</Body>
+          </Banner>
+        ) : employeesQuery.isPending ||
         (employeesQuery.isError && employeesQuery.error.message === 'stale-session') ? (
           <View style={{ paddingVertical: 10, alignItems: 'center', gap: 6 }}>
             <ActivityIndicator accessibilityLabel={t('hr.selfOnboarding.loading')} />
@@ -1399,7 +1502,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
           </Banner>
         ) : (
           <View style={{ gap: 10 }}>
-            {employees.map((emp) => {
+            {visibleEmployees.map((emp) => {
               const completeness = resolveEmployeeCompletenessView(emp, localizationPack);
               const metaParts = [emp.jobTitle, emp.departmentName]
                 .filter((part): part is string => Boolean(part && part.trim().length > 0))
@@ -1500,6 +1603,19 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
                 </View>
               );
             })}
+            {hiddenEmployeeCount > 0 ? (
+              <SecondaryButton
+                label={t('hr.selfOnboarding.roster.showMoreBtn', {
+                  count: String(hiddenEmployeeCount),
+                })}
+                onPress={() => setRosterExpanded(true)}
+              />
+            ) : rosterExpanded && employees.length > HR_SELF_ONBOARDING_ROSTER_PREVIEW_LIMIT ? (
+              <SecondaryButton
+                label={t('hr.selfOnboarding.roster.showLessBtn')}
+                onPress={() => setRosterExpanded(false)}
+              />
+            ) : null}
           </View>
         )}
       </View>

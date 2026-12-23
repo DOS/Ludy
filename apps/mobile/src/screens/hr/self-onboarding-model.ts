@@ -281,7 +281,8 @@ export function classifySelfOnboardingError(error: unknown): {
   if (
     base.reason === 'kernel-step-up' ||
     base.reason === 'auth' ||
-    base.reason === 'module-disabled'
+    base.reason === 'module-disabled' ||
+    base.reason === 'employee-ended'
   ) {
     return base;
   }
@@ -300,6 +301,34 @@ export function classifySelfOnboardingError(error: unknown): {
   }
   return base;
 }
+
+/**
+ * Returns true when an `employees.add` failure might have committed on the server
+ * before the response reached the mobile client (network drop, timeout, 5xx, or unknown).
+ * Callers must refetch the roster and require explicit confirmation or existing-employee
+ * selection before calling `employees.add` again to avoid duplicate payroll employees.
+ */
+export function isAmbiguousEmployeeAddFailure(
+  reason: SelfOnboardingFailureReason,
+  status?: number | null,
+): boolean {
+  if (reason === 'offline') return true;
+  if (reason === 'refused') {
+    return status === undefined || status === null || status >= 500;
+  }
+  return false;
+}
+
+export function findMatchingEmployeesByDisplayName(
+  employees: readonly HrEmployeeSummary[],
+  displayName: string,
+): HrEmployeeSummary[] {
+  const target = displayName.trim().toLocaleLowerCase();
+  if (!target) return [];
+  return employees.filter((emp) => emp.displayName.trim().toLocaleLowerCase() === target);
+}
+
+export const HR_SELF_ONBOARDING_ROSTER_PREVIEW_LIMIT = 10;
 
 export function selfOnboardingFailureMessageKey(
   reason: SelfOnboardingFailureReason,

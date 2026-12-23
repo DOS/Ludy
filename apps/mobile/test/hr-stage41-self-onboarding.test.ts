@@ -40,14 +40,17 @@ import {
   canReviewSelfOnboardingInvite,
   classifySelfOnboardingError,
   filterSubmittedSelfOnboardingInvites,
+  findMatchingEmployeesByDisplayName,
   formatPreboardingShareMessage,
   getVisibleMaskedIndicators,
   HR_PREBOARDING_PAGE_PATH,
   HR_SELF_ONBOARDING_QUERY_PREFIX,
   HR_SELF_ONBOARDING_ROSTER_FILTERS,
+  HR_SELF_ONBOARDING_ROSTER_PREVIEW_LIMIT,
   hrSelfOnboardingEmployeesQueryKey,
   hrSelfOnboardingInvitesQueryKey,
   hrSelfOnboardingScopeKey,
+  isAmbiguousEmployeeAddFailure,
   matchesEmployeeRosterFilter,
   normalizeQuickAddWage,
   payrollBlockingFieldLabelKey,
@@ -544,6 +547,104 @@ describe('Stage 41 S41-4: RBAC, VN vs Global Quick-Add, Share/Copy & Retry-Witho
       expect(attempt2.link.url).toBe(`https://app.ludy.vn/-/preboard#${VALID_TOKEN}`);
     }
   });
+
+  it('flags ambiguous employees.add failures (timeout / 5xx) as employeeOutcomeUnknown so UI checks roster before creating a duplicate', async () => {
+    const timeoutAddSpy = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error('network timeout'), { name: 'TypeError' }))
+      .mockRejectedValueOnce(Object.assign(new Error('bad gateway'), { status: 502 }))
+      .mockRejectedValueOnce(
+        Object.assign(new Error('validation failed'), { code: 'VALIDATION', status: 422 }),
+      );
+    const createInviteSpy = vi.fn();
+
+    const fakeClient = {
+      hr: {
+        payroll: { employees: { add: timeoutAddSpy } },
+        preboarding: { create: createInviteSpy },
+      },
+    } as unknown as LudyClient;
+
+    // Case 1: server commits but network reply is lost (timeout) -> employeeOutcomeUnknown: true
+    const netFailure = await quickAddEmployeeAndGenerateLink(
+      { client: fakeClient },
+      {
+        serverUrl: 'https://api.ludy.vn',
+        policy: { kind: 'cloud', url: 'https://api.ludy.vn' },
+        draft: {
+          displayName: 'Tran Bao Long',
+          baseWage: '18000000',
+          effectiveFrom: '2026-12-20',
+          localizationPack: 'vn',
+        },
+      },
+      'owner',
+      'vi',
+    );
+    expect(netFailure.ok).toBe(false);
+    if (!netFailure.ok) {
+      expect(netFailure.reason).toBe('offline');
+      expect(netFailure.employeeOutcomeUnknown).toBe(true);
+    }
+    expect(createInviteSpy).not.toHaveBeenCalled();
+
+    // Case 2: 502 response after server may have committed -> employeeOutcomeUnknown: true
+    const serverFailure = await quickAddEmployeeAndGenerateLink(
+      { client: fakeClient },
+      {
+        serverUrl: 'https://api.ludy.vn',
+        policy: { kind: 'cloud', url: 'https://api.ludy.vn' },
+        draft: {
+          displayName: 'Tran Bao Long',
+          baseWage: '18000000',
+          effectiveFrom: '2026-12-20',
+          localizationPack: 'vn',
+        },
+      },
+      'owner',
+      'vi',
+    );
+    expect(serverFailure.ok).toBe(false);
+    if (!serverFailure.ok) {
+      expect(serverFailure.reason).toBe('refused');
+      expect(serverFailure.employeeOutcomeUnknown).toBe(true);
+    }
+
+    // Case 3: deterministic 422 validation error -> employeeOutcomeUnknown: false
+    const validationFailure = await quickAddEmployeeAndGenerateLink(
+      { client: fakeClient },
+      {
+        serverUrl: 'https://api.ludy.vn',
+        policy: { kind: 'cloud', url: 'https://api.ludy.vn' },
+        draft: {
+          displayName: 'Tran Bao Long',
+          baseWage: '18000000',
+          effectiveFrom: '2026-12-20',
+          localizationPack: 'vn',
+        },
+      },
+      'owner',
+      'vi',
+    );
+    expect(validationFailure.ok).toBe(false);
+    if (!validationFailure.ok) {
+      expect(validationFailure.reason).toBe('validation');
+      expect(validationFailure.employeeOutcomeUnknown).toBe(false);
+    }
+
+    expect(isAmbiguousEmployeeAddFailure('offline', null)).toBe(true);
+    expect(isAmbiguousEmployeeAddFailure('refused', 503)).toBe(true);
+    expect(isAmbiguousEmployeeAddFailure('validation', 422)).toBe(false);
+    expect(isAmbiguousEmployeeAddFailure('forbidden', 403)).toBe(false);
+
+    // Matching newly committed employee in refetched roster enables link-only recovery
+    const matches = findMatchingEmployeesByDisplayName(
+      [makeEmployeeSummary({ id: EMP_ID_2, displayName: '  Tran Bao Long ' })],
+      'tran bao long',
+    );
+    expect(matches.map((m) => m.id)).toEqual([EMP_ID_2]);
+    expect(HR_SELF_ONBOARDING_ROSTER_PREVIEW_LIMIT).toBe(10);
+  });
 });
 
 describe('Stage 41 S41-4: Missing-Docs Progress Badges & 5 Filter Pills (VN vs Global)', () => {
@@ -797,6 +898,14 @@ describe('Stage 41 S41-4: 1-Tap Approve/Reject, Masked Defaults & Single-Shot MF
       },
     });
 
+    expect(
+      classifySelfOnboardingError(
+        Object.assign(new Error('HR_EMPLOYEE_ENDED'), {
+          code: 'HR_EMPLOYEE_ENDED',
+          status: 409,
+        }),
+      ).reason,
+    ).toBe('employee-ended');
     expect(
       classifySelfOnboardingError(
         Object.assign(new Error('HR_PREBOARDING_LIMIT'), {
