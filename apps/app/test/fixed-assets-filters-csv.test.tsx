@@ -261,13 +261,24 @@ describe('Fixed Assets search, lifecycle status filters, and decimal.js filtered
     });
   });
 
-  it('performs Vietnamese-diacritic-insensitive multi-token search across name, accounts, ID, and notes', () => {
+  it('performs Vietnamese-diacritic-insensitive multi-token search across name, accounts, and notes without false UUID substring hits', () => {
     expect(normalizeFixedAssetSearchText('  Động cơ ĐIỆN   3 pha  ')).toBe('dong co dien 3 pha');
     expect(matchesFixedAssetSearch(activeAsset, 'dong co 6274')).toBe(true);
     expect(matchesFixedAssetSearch(activeAsset, '2111 2141')).toBe(true);
     expect(matchesFixedAssetSearch(fullyDepreciatedPrepaid, 'phan mem 242')).toBe(true);
     expect(matchesFixedAssetSearch(disposalCanProposeAsset, 'hong khong sua')).toBe(true);
-    expect(matchesFixedAssetSearch(endedDoneAsset, '000000000003')).toBe(true);
+    // Exact full UUID lookup matches, while partial hex/numeric UUID substrings must not pollute results.
+    expect(matchesFixedAssetSearch(endedDoneAsset, endedDoneAsset.id)).toBe(true);
+    expect(matchesFixedAssetSearch(endedDoneAsset, '000000000003')).toBe(false);
+    const uuidNoiseAsset = makeAsset({
+      id: '0190ca22-0000-7000-8000-0000000000b9',
+      name: 'Bàn họp gỗ',
+      assetAccount: '2113',
+      accumulatedAccount: '2141',
+      expenseAccount: '6422',
+    });
+    expect(matchesFixedAssetSearch(uuidNoiseAsset, 'cá')).toBe(false);
+    expect(matchesFixedAssetSearch(uuidNoiseAsset, 'b9')).toBe(false);
     expect(matchesFixedAssetSearch(activeAsset, 'khong ton tai')).toBe(false);
   });
 

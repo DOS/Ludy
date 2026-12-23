@@ -28559,6 +28559,7 @@ export const vi = {
       exportButton: 'Xuất CSV',
       exportAria: 'Xuất CSV danh sách tài sản đang lọc',
       exported: 'Đã xuất {count} mục ra tệp CSV.',
+      exportFailed: 'Không thể tải tệp CSV trên trình duyệt này.',
       headers: {
         name: 'Tài sản',
         kind: 'Loại',

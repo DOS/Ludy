@@ -28539,6 +28539,7 @@ export const en = {
       exportButton: 'Export CSV',
       exportAria: 'Export CSV for filtered assets',
       exported: 'Exported {count} items to CSV.',
+      exportFailed: 'Could not download CSV in this browser.',
       headers: {
         name: 'Asset',
         kind: 'Kind',

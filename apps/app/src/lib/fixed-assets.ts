@@ -394,14 +394,18 @@ export function matchesFixedAssetSearch(
   >,
   query: string,
 ): boolean {
-  const normalizedQuery = normalizeFixedAssetSearchText(query);
+  const trimmedRaw = query.trim();
+  if (trimmedRaw === '') return true;
+  if (asset.id && trimmedRaw.toLowerCase() === asset.id.toLowerCase()) {
+    return true;
+  }
+  const normalizedQuery = normalizeFixedAssetSearchText(trimmedRaw);
   if (normalizedQuery === '') return true;
   const tokens = normalizedQuery.split(' ');
   const haystack = normalizeFixedAssetSearchText(
     [
       asset.name,
       asset.code,
-      asset.id,
       asset.assetAccount,
       asset.accumulatedAccount,
       asset.expenseAccount,

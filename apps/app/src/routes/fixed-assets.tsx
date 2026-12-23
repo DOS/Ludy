@@ -929,6 +929,8 @@ export function FixedAssetsPage() {
       });
       if (downloadFixedAssetsCsv(filename, csv)) {
         toast(t('csv.exported', { count: String(filteredRows.length) }), 'success');
+      } else {
+        toast(t('csv.exportFailed'), 'error');
       }
     } catch (err) {
       toast(errorMessage(err), 'error');
