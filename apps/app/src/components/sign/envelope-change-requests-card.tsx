@@ -100,7 +100,7 @@ export function EnvelopeChangeRequestsCard(props: EnvelopeChangeRequestsCardProp
             <CardTitle className="text-sm font-semibold">{t('cardTitle')}</CardTitle>
             {openCount > 0 ? (
               <Badge variant="secondary" data-testid="change-requests-open-badge">
-                {t('openCountBadge', { count: openCount })}
+                {t('openCountBadge', { count: String(openCount) })}
               </Badge>
             ) : null}
           </div>
@@ -190,7 +190,7 @@ export function EnvelopeChangeRequestsCard(props: EnvelopeChangeRequestsCardProp
                         className="min-h-11 px-1 text-xs sm:h-auto sm:min-h-0 sm:p-0"
                         onClick={() => onJumpToPage(item.pageNumber)}
                       >
-                        {t('pageBadge', { page: item.pageNumber })}
+                        {t('pageBadge', { page: String(item.pageNumber) })}
                       </Button>
                     </div>
                     <Badge variant={item.status === 'open' ? 'secondary' : 'outline'}>

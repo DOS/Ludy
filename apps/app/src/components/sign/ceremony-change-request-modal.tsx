@@ -57,7 +57,7 @@ export function CeremonyChangeRequestModal(props: CeremonyChangeRequestModalProp
 
     const parsedPage = Number.parseInt(pageInput, 10);
     if (!Number.isInteger(parsedPage) || parsedPage < 1 || parsedPage > maxPage) {
-      setError(t('invalidPageError', { max: maxPage }));
+      setError(t('invalidPageError', { max: String(maxPage) }));
       return;
     }
     const trimmedComment = comment.trim();
