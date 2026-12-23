@@ -1268,7 +1268,7 @@ BEGIN
   v_input_sha256 := pg_catalog.encode(
     pg_catalog.sha256(
       pg_catalog.convert_to(
-        v_updated.id::text || ':' || v_rev.id::text || ':' || p_decision || ':' || pg_catalog.extract(epoch FROM v_now)::text,
+        v_updated.id::text || ':' || v_rev.id::text || ':' || p_decision || ':' || pg_catalog.date_part('epoch', v_now)::text,
         'UTF8'
       )
     ),
