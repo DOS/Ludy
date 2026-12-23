@@ -10,9 +10,9 @@ export type MeetingsHubAttentionInputItem = Pick<
 >;
 
 export interface BuildMeetingsHubAttentionOptions {
-  readonly maxTopMeetings?: number;
-  readonly nowMs?: number;
-  readonly recentWindowMs?: number;
+  readonly maxTopMeetings?: number | undefined;
+  readonly nowMs?: number | undefined;
+  readonly recentWindowMs?: number | undefined;
 }
 
 export interface MeetingsHubAttentionItem {

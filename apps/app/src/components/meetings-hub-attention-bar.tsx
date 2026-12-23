@@ -10,7 +10,7 @@ export interface MeetingsHubAttentionBarProps {
   slug: string;
   summary: MeetingsHubAttentionSummary;
   /** Optional server-wide open-actions total (e.g. openActionsTotalQuery.data?.totalOpen) so the strip matches the Actions tab badge in orgs with > 200 meetings. */
-  serverTotalOpenActions?: number;
+  serverTotalOpenActions?: number | undefined;
   openActionsFilterActive: boolean;
   onToggleOpenActionsFilter: () => void;
   dismissed: boolean;
@@ -43,6 +43,9 @@ export function MeetingsHubAttentionBar({
     serverTotalOpenActions > 0
       ? Math.floor(serverTotalOpenActions)
       : summary.totalOpenActions;
+  // Hide the loaded-list meeting count when the server-wide open-action total exceeds the 200-row loaded sum
+  // so the strip never pairs a server-wide action count with a partial meeting count.
+  const showLoadedMeetingsCount = displayTotalOpenActions <= summary.totalOpenActions;
 
   return (
     <section
@@ -55,12 +58,9 @@ export function MeetingsHubAttentionBar({
         <Badge variant="warning" className="shrink-0 tabular-nums" data-testid="meetings-attention-open-count">
           {t('openActions.totalOpen', { count: displayTotalOpenActions })}
         </Badge>
-        <span className="shrink-0 text-muted-foreground tabular-nums" data-testid="meetings-attention-meetings-count">
-          {t('digest.summaryMeetings', { count: summary.meetingsWithOpenActionsCount })}
-        </span>
-        {summary.readyRecentCount > 0 && (
-          <span className="shrink-0 text-muted-foreground tabular-nums" data-testid="meetings-attention-ready-count">
-            {`${t('status.ready')}: ${f.number(summary.readyRecentCount)}`}
+        {showLoadedMeetingsCount && (
+          <span className="shrink-0 text-muted-foreground tabular-nums" data-testid="meetings-attention-meetings-count">
+            {t('digest.summaryMeetings', { count: summary.meetingsWithOpenActionsCount })}
           </span>
         )}
       </div>

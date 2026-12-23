@@ -986,6 +986,7 @@ export function MeetingsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const openActionsPresetRef = useRef<HTMLButtonElement | null>(null);
 
   // Deduplicated with MeetingAsk's own query so ?tool=ask focus waits until the ask textarea mounts.
   const askStatusResolved =
@@ -1425,7 +1426,11 @@ export function MeetingsPage() {
             openActionsFilterActive={filter.hasOpenActions}
             onToggleOpenActionsFilter={() => setFilter((cur) => ({ ...cur, hasOpenActions: !cur.hasOpenActions }))}
             dismissed={attentionDismissedSlug === slug}
-            onDismiss={() => setAttentionDismissedSlug(slug)}
+            onDismiss={() => {
+              setAttentionDismissedSlug(slug);
+              const focusTarget = openActionsPresetRef.current ?? searchInputRef.current;
+              focusTarget?.focus?.({ preventScroll: true });
+            }}
           />
 
           <div className="space-y-2">
@@ -1727,6 +1732,7 @@ export function MeetingsPage() {
                 {t('filters.presetMine')}
               </Button>
               <Button
+                ref={openActionsPresetRef}
                 type="button"
                 size="sm"
                 variant={filter.hasOpenActions ? 'secondary' : 'outline'}

@@ -112,6 +112,7 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { MeetingsHubAttentionBar } = await import('../src/components/meetings-hub-attention-bar.tsx');
+const { EMPTY_OPEN_ACTIONS_FILTERS, openActionsInput } = await import('../src/components/meeting-open-actions.tsx');
 const { MeetingsPage } = await import('../src/routes/meetings.tsx');
 
 function makeMeeting(over: Partial<MeetingListItem> = {}): MeetingListItem {
@@ -151,7 +152,7 @@ function seedHub(items: MeetingListItem[], serverTotalOpen?: number): void {
   mockState.client.setQueryData(['meetings', 'agenda', 'list', { range: 'upcoming' }], { enabled: false, events: [] });
   if (serverTotalOpen !== undefined) {
     mockState.client.setQueryData(
-      ['meetings', 'actionItems', 'openList', { scope: 'all', status: 'open', overdueOnly: false, offset: 0, limit: 50 }],
+      ['meetings', 'actionItems', 'openList', openActionsInput(EMPTY_OPEN_ACTIONS_FILTERS, 0)],
       { rows: [], hasMore: false, totalOpen: serverTotalOpen, overdueCount: 0, partyOptions: [], dealOptions: [], projectOptions: [] },
     );
   }
@@ -318,7 +319,6 @@ describe('MeetingsHubAttentionBar (#11993)', () => {
     expect(enHtml).toContain(`aria-label="${en.meetings.openActions.title}"`);
     expect(enHtml).toContain('4 open actions');
     expect(enHtml).toContain('2 meetings');
-    expect(enHtml).toContain(`${en.meetings.status.ready}: 1`);
     expect(enHtml).toContain('data-testid="meetings-attention-filter-open"');
     expect(enHtml).toContain('aria-pressed="false"');
     expect(enHtml).toContain('max-md:min-h-[44px]');
@@ -345,6 +345,7 @@ describe('MeetingsHubAttentionBar (#11993)', () => {
     );
     expect(serverTotalHtml).toContain('201 open actions');
     expect(serverTotalHtml).not.toContain('4 open actions');
+    expect(serverTotalHtml).not.toContain('data-testid="meetings-attention-meetings-count"');
 
     const viHtml = renderToStaticMarkup(
       <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
@@ -477,6 +478,7 @@ describe('MeetingsPage attention strip integration and CSS contracts (#11993)', 
       const bar = container.querySelector('[data-testid="meetings-hub-attention-bar"]');
       expect(bar).not.toBeNull();
       expect(container.querySelector('[data-testid="meetings-attention-open-count"]')?.textContent).toContain('201 open actions');
+      expect(container.querySelector('[data-testid="meetings-attention-meetings-count"]')).toBeNull();
       expect(container.querySelector('[data-testid="meetings-tab-actions"]')?.textContent).toContain('201');
       expect(container.querySelectorAll('[data-testid="meeting-row"]')).toHaveLength(2);
 
@@ -504,6 +506,7 @@ describe('MeetingsPage attention strip integration and CSS contracts (#11993)', 
         dismissBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
       expect(container.querySelector('[data-testid="meetings-hub-attention-bar"]')).toBeNull();
+      expect(document.activeElement).toBe(presetOpen);
       expect(container.querySelectorAll('[data-testid="meeting-row"]')).toHaveLength(1);
 
       // Switching tabs (Recorded -> Today -> Recorded) keeps the strip dismissed in the same workspace.
