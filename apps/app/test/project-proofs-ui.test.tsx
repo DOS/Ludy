@@ -1183,7 +1183,7 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
     expect(rpcState.decideCalls[0]?.decision).toBe('approved');
   });
 
-  it('clears armed decision confirm panel and note when uploading a new revision', async () => {
+  it('clears armed decision, blocks pinning and deciding while new revision refetches, and resets cleanly when v3 arrives', async () => {
     const body = domHarness.installScopedDom();
     (globalThis.document as unknown as Record<string, unknown>).oninput = null;
     (globalThis.document as unknown as Record<string, unknown>).onchange = null;
@@ -1197,19 +1197,48 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
       filename: 'phoi-canh-v3.png',
       contentType: 'image/png',
     });
-    const uploadedPaths: string[] = [];
+    const proofV2 = sampleProofItem();
+    const proofV3 = sampleProofItem({
+      currentRevisionNo: 3,
+      revisionCount: 3,
+      latestRevisionId: REV_3_ID,
+      latestFilename: 'phoi-canh-v3.png',
+    });
+    const detailV2 = sampleDetailResult({ proof: proofV2, canManage: true });
+    const detailV3 = sampleDetailResult({
+      proof: proofV3,
+      revisions: [rev3, ...detailV2.revisions],
+      pins: detailV2.pins,
+      canManage: true,
+    });
 
+    let uploaded = false;
+    const releaseDetailRef: { fn: (() => void) | null } = { fn: null };
+    rpcState.queryHandler = async (path) => {
+      if (path === 'projects.proofs.list') {
+        return sampleListResult([uploaded ? proofV3 : proofV2], true);
+      }
+      if (path === 'projects.proofs.get') {
+        if (uploaded) {
+          await new Promise<void>((resolvePromise) => {
+            releaseDetailRef.fn = resolvePromise;
+          });
+          return detailV3;
+        }
+        return detailV2;
+      }
+      return {};
+    };
+
+    const uploadedPaths: string[] = [];
     const mockApiFetch = vi.fn(async (path: string, init?: RequestInit) => {
       if (init?.method === 'POST' && path.endsWith('/revisions')) {
         uploadedPaths.push(path);
+        uploaded = true;
         return new Response(
           JSON.stringify({
             revision: rev3,
-            proof: sampleProofItem({
-              currentRevisionNo: 3,
-              latestRevisionId: REV_3_ID,
-              latestFilename: 'phoi-canh-v3.png',
-            }),
+            proof: proofV3,
           }),
           { status: 201, headers: { 'content-type': 'application/json' } },
         );
@@ -1234,13 +1263,11 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
             projectStatus="active"
             canWrite={true}
             canManage={true}
-            initialListData={sampleListResult([sampleProofItem()], true)}
-            initialDetailData={sampleDetailResult({ canManage: true })}
             doApiFetch={mockApiFetch}
           />,
         ),
       );
-      await flushAsync();
+      await flushAsync(8);
     });
 
     // Arm Approve and type a decision note against v2
@@ -1260,7 +1287,7 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
     });
     expect(container.querySelector('[data-testid="studio-decision-confirm"]')).not.toBeNull();
 
-    // Upload a new revision v3 -> armed confirmation and note must clear immediately
+    // Upload a new revision v3 while holding the detail refetch -> decision bar & pin button must be hidden while syncing
     const uploadInput = container.querySelector('[data-testid="proof-upload-input"]');
     expect(uploadInput).not.toBeNull();
     await act(async () => {
@@ -1272,12 +1299,26 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
         bubbles: true,
         cancelable: true,
       });
-      await flushAsync();
+      await flushAsync(8);
     });
 
     expect(uploadedPaths).toHaveLength(1);
     expect(container.querySelector('[data-testid="studio-decision-confirm"]')).toBeNull();
+    expect(container.querySelector('[data-testid="studio-decision-bar"]')).toBeNull();
+    expect(container.querySelector('[data-testid="studio-proof-canvas-keyboard-pin-btn"]')).toBeNull();
+
+    // Release detail refetch with v3 -> v3 is now active, decision bar reappears unarmed with empty note
+    expect(releaseDetailRef.fn).not.toBeNull();
+    await act(async () => {
+      releaseDetailRef.fn?.();
+      await flushAsync(8);
+    });
+
+    expect(container.querySelector('[data-testid="proof-rev-btn-v3"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="studio-decision-bar"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="studio-decision-confirm"]')).toBeNull();
     expect(container.querySelector('[data-testid="studio-decision-note"]')!.value).toBe('');
+    expect(container.querySelector('[data-testid="studio-proof-canvas-keyboard-pin-btn"]')).not.toBeNull();
     expect(rpcState.decideCalls).toHaveLength(0);
   });
 

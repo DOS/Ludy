@@ -544,12 +544,15 @@ export function ProjectProofsPanel({
       pendingRevisionIdRef.current = null;
       if (selectedRevisionId !== targetId) {
         setSelectedRevisionId(targetId);
-        setPinBody('');
-        setPinError(null);
-        setPendingDecision(null);
-        setDecisionNote('');
-        setDecisionError(null);
       }
+      setActivePage(1);
+      setDraftPin(null);
+      setSelectedPinId(null);
+      setPinBody('');
+      setPinError(null);
+      setPendingDecision(null);
+      setDecisionNote('');
+      setDecisionError(null);
       return;
     }
     if (pendingRevisionIdRef.current && selectedRevisionId === pendingRevisionIdRef.current) {
@@ -894,12 +897,16 @@ export function ProjectProofsPanel({
 
   const serverCanManage = activeDetail?.canManage ?? resolvedListData?.canManage ?? canManage;
   const allowManageActions = effectiveCanManage && serverCanManage;
+  const isRevisionSyncing =
+    selectedRevisionId !== null && activeRevision?.id !== selectedRevisionId;
   const isLatestRevision =
+    !isRevisionSyncing &&
     activeProof !== null &&
     activeRevision !== null &&
     activeRevision.revisionNo === activeProof.currentRevisionNo;
   const canPlacePin =
     effectiveCanWrite &&
+    !isRevisionSyncing &&
     activeProof !== null &&
     activeRevision !== null &&
     activeProof.status !== 'archived' &&
@@ -911,6 +918,7 @@ export function ProjectProofsPanel({
     activeProof.status !== 'approved';
   const canDecideInternally =
     allowManageActions &&
+    !isRevisionSyncing &&
     activeProof !== null &&
     activeRevision !== null &&
     isLatestRevision &&
