@@ -734,8 +734,11 @@ function farSubjectsBefore(tokens: readonly Token[], text: string, i: number): S
 }
 
 const BARE_LEADS = new Set(['ve', 'cac', 'trong', 'rieng', 'tong', 'hop']);
+// (#12080) A mark glued to the nouns of the list that can carry a state: a symbol (a check mark, a cross, an arrow, a currency sign) or a bullet ("Hóa đơn ✓ và nghĩa vụ ..."). The marks are no token, so the list skipped them and read the clause as bare nouns; with such a mark it is no bare list and the far noun after "và" is read as it is after any other clause. The separators of a real list ("/", "-", a dash with blanks, "&", brackets, a comma) are left as they were, and so is "+" (a symbol, let through on purpose). "!", "?", "." and the ellipsis never reach this function: the clauses are cut at them (measured: adding them changes no verdict).
+const LIST_MARK = /(?![+\uFF0B])[\p{S}\u2022]/u;
 /** A clause that is a BARE list of head nouns and nothing else ("Nghĩa vụ", "Về hóa đơn", "Công nợ"): at least one head noun, no figure, no verb or state word, no name. Only after such a clause may "và" go on with more nouns of the same count ("Nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn."), so only then is the far noun left unread in the clause after it (#12080). Linear in the clause. */
 export function bareNounList(clause: string): boolean {
+  if (LIST_MARK.test(clause)) return false;
   const tokens = tokensOf(clause);
   let nouns = 0;
   for (let k = 0; k < tokens.length; ) {
