@@ -262,8 +262,18 @@ suite('conversation customer avatars on PostgreSQL (#11991)', () => {
 
     const detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: threadId }, { actor: asUser(zaloOrg.owner), orgId: zaloOrg.orgId });
     expect(detail.conversation.contact.avatarDataUrl).toBe(PNG_DATA_URL);
+    expect(detail.conversation.contact.avatarVersion).toBeTruthy();
     expect(detail.authorAvatars).toBeUndefined();
     expect(detail.messages[0]?.authorIdentityId).toBe(zaloIdentityId);
+
+    // Incremental afterSeq poll omits heavy avatarDataUrl while preserving lightweight avatarVersion.
+    const detailDelta = await rt.query<ConversationDetail>(
+      'kernel.conversation.get',
+      { conversationId: threadId, afterSeq: detail.conversation.lastSeq },
+      { actor: asUser(zaloOrg.owner), orgId: zaloOrg.orgId },
+    );
+    expect(detailDelta.conversation.contact.avatarDataUrl).toBeNull();
+    expect(detailDelta.conversation.contact.avatarVersion).toBe(detail.conversation.contact.avatarVersion);
 
     // Not due again after sync; audit_event never stores the base64 data URL.
     const zaloDueAfter = (await dueConversationSync(workerDb, { history: [], profile: ['zalo_oa'] })).filter((j) => j.orgId === zaloOrg.orgId);

@@ -284,6 +284,87 @@ describe('incremental afterSeq cursor and delta merge (#8202)', () => {
     expect(pruned.authorAvatars).toEqual({ [co3]: png3 });
   });
 
+  it('preserves contact avatar across incremental polls when avatarVersion matches, clears on erasure, and refetches on version change (#11991)', async () => {
+    const png1 = 'data:image/png;base64,AAAA';
+    const png2 = 'data:image/png;base64,BBBB';
+    const v1 = '2026-12-23T05:00:00.000Z';
+    const v2 = '2026-12-23T05:10:00.000Z';
+    const calls: Array<{ conversationId: string; afterSeq?: number }> = [];
+    let cached: ConversationDetail | undefined;
+
+    // 1. Initial full fetch returns avatarDataUrl + avatarVersion.
+    cached = await fetchConversationDetailIncremental('c1', {
+      getCached: () => cached,
+      fetchDetail: async (input) => {
+        calls.push(input);
+        return makeDetail([msg(1)], {
+          conversation: summary({
+            lastSeq: 1,
+            contact: { identityId: 'ct1', displayName: 'Lan', avatarDataUrl: png1, avatarVersion: v1, idTail: '1234', partyId: null, partyName: null },
+          }),
+        });
+      },
+    });
+    expect(calls).toEqual([{ conversationId: 'c1' }]);
+    expect(cached.conversation.contact.avatarDataUrl).toBe(png1);
+
+    // 2. Incremental poll omits avatarDataUrl while keeping the same avatarVersion -> no full refetch, cached avatar preserved.
+    cached = await fetchConversationDetailIncremental('c1', {
+      getCached: () => cached,
+      fetchDetail: async (input) => {
+        calls.push(input);
+        return makeDetail([], {
+          conversation: summary({
+            lastSeq: 1,
+            contact: { identityId: 'ct1', displayName: 'Lan', avatarDataUrl: null, avatarVersion: v1, idTail: '1234', partyId: null, partyName: null },
+          }),
+        });
+      },
+    });
+    expect(calls).toEqual([{ conversationId: 'c1' }, { conversationId: 'c1', afterSeq: 1 }]);
+    expect(cached.conversation.contact.avatarDataUrl).toBe(png1);
+
+    // 3. Incremental poll reports a new non-null avatarVersion -> triggers one full refetch to load updated bytes.
+    cached = await fetchConversationDetailIncremental('c1', {
+      getCached: () => cached,
+      fetchDetail: async (input) => {
+        calls.push(input);
+        if (input.afterSeq !== undefined) {
+          return makeDetail([], {
+            conversation: summary({
+              lastSeq: 1,
+              contact: { identityId: 'ct1', displayName: 'Lan', avatarDataUrl: null, avatarVersion: v2, idTail: '1234', partyId: null, partyName: null },
+            }),
+          });
+        }
+        return makeDetail([msg(1)], {
+          conversation: summary({
+            lastSeq: 1,
+            contact: { identityId: 'ct1', displayName: 'Lan', avatarDataUrl: png2, avatarVersion: v2, idTail: '1234', partyId: null, partyName: null },
+          }),
+        });
+      },
+    });
+    expect(calls.slice(-2)).toEqual([{ conversationId: 'c1', afterSeq: 1 }, { conversationId: 'c1' }]);
+    expect(cached.conversation.contact.avatarDataUrl).toBe(png2);
+
+    // 4. Incremental poll reports avatarVersion: null (contact erased) -> clears avatarDataUrl immediately without full refetch.
+    cached = await fetchConversationDetailIncremental('c1', {
+      getCached: () => cached,
+      fetchDetail: async (input) => {
+        calls.push(input);
+        return makeDetail([], {
+          conversation: summary({
+            lastSeq: 1,
+            contact: { identityId: 'ct1', displayName: 'Lan', avatarDataUrl: null, avatarVersion: null, idTail: '1234', partyId: null, partyName: null },
+          }),
+        });
+      },
+    });
+    expect(calls.at(-1)).toEqual({ conversationId: 'c1', afterSeq: 1 });
+    expect(cached.conversation.contact.avatarDataUrl).toBeNull();
+  });
+
   it('sends afterSeq on subsequent polls, falls back to full fetch on seq regression or forceFull/resync', async () => {
     const calls: Array<{ conversationId: string; afterSeq?: number }> = [];
     let cached: ConversationDetail | undefined;

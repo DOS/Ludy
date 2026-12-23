@@ -6329,10 +6329,42 @@ export const personalDataErase = defineCommand({
       add('ludy_kernel.conversation_attachment.file_name', Number(erasedLinkedConvAttachments[0]?.rows ?? 0));
 
       // Cached customer avatars on conversation identities linked to an erased person party (#11991):
-      // cleared to NULL and stamped synced via owner-only definer so background backfill never re-downloads them.
-      const { rows: erasedLinkedConvAvatars } = await sql<{ rows: number }>`
-        SELECT ludy_kernel.personal_data_erase_conversation_avatars(${linkedPartyIds}::uuid[]) AS rows`.execute(ctx.trx);
-      add('ludy_kernel.conversation_identity.avatar_data_url', Number(erasedLinkedConvAvatars[0]?.rows ?? 0));
+      // cleared to NULL and stamped synced inline under owner RLS (ludy_tenant has column UPDATE on the avatar fields
+      // and owner satisfies conversation_identity_scope and conversation_access for every org thread) so background backfill never re-downloads them.
+      const { rows: erasedLinkedConvAvatars } = await sql<{ had_avatar: boolean }>`
+        UPDATE ludy_kernel.conversation_identity i
+           SET avatar_data_url = NULL,
+               avatar_synced_at = COALESCE(i.avatar_synced_at, ${ctx.now}),
+               updated_at = ${ctx.now}
+          FROM ludy_kernel.conversation_identity o
+         WHERE o.org_id = i.org_id
+           AND o.id = i.id
+           AND i.org_id = ${ctx.orgId}::uuid
+           AND i.erased_at IS NULL
+           AND i.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
+           AND (i.avatar_data_url IS NOT NULL OR i.avatar_synced_at IS NULL)
+           AND (
+             i.party_id IN (
+               SELECT lp.id
+                 FROM ludy_kernel.party lp
+                WHERE lp.org_id = i.org_id
+                  AND lp.id = ANY(${linkedPartyIds}::uuid[])
+                  AND lp.kind = 'person'
+             )
+             OR EXISTS (
+               SELECT 1
+                 FROM ludy_kernel.conversation c
+                 JOIN ludy_kernel.party lp
+                   ON lp.org_id = c.org_id
+                  AND lp.id = c.party_id
+                WHERE c.org_id = i.org_id
+                  AND c.identity_id = i.id
+                  AND lp.id = ANY(${linkedPartyIds}::uuid[])
+                  AND lp.kind = 'person'
+             )
+           )
+         RETURNING (o.avatar_data_url IS NOT NULL) AS had_avatar`.execute(ctx.trx);
+      add('ludy_kernel.conversation_identity.avatar_data_url', erasedLinkedConvAvatars.filter((r) => r.had_avatar).length);
 
       // Wake-driven Dy pre-meeting brief drafts for erased person parties (#9751): scrub text/facts and dismiss pending rows cleanly.
       const erasedBriefPointsJson = JSON.stringify([ERASED_TEXT_MARK]);

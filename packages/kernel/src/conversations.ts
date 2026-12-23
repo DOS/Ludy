@@ -3665,7 +3665,8 @@ export const conversationGet = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<ConversationDetail> => {
     const me = viewerOf(ctx);
-    const { rows } = await sql<SummaryRow>`${summarySelect(ctx.orgId, me, true)} AND c.id = ${input.conversationId}::uuid`.execute(ctx.trx);
+    const includeAvatar = input.afterSeq === undefined;
+    const { rows } = await sql<SummaryRow>`${summarySelect(ctx.orgId, me, includeAvatar)} AND c.id = ${input.conversationId}::uuid`.execute(ctx.trx);
     const row = rows[0];
     if (!row) throw notFound();
     let messageQuery = ctx.trx

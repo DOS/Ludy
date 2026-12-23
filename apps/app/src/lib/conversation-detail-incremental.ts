@@ -122,6 +122,34 @@ function mergeAuthorAvatars(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+// Preserves the thread contact's cached avatarDataUrl across incremental `afterSeq` polls (#11991) while
+// `identityId` and non-null `avatarVersion` remain unchanged, so polls omit up-to-128 KiB payloads without flicker.
+// When the contact's avatar is cleared/erased (`avatarVersion === null`), drops the cached avatarDataUrl immediately.
+function mergeContactAvatar(
+  prev: ConversationDetail,
+  delta: ConversationDetail,
+): ConversationDetail['conversation'] {
+  const prevContact = prev.conversation.contact;
+  const deltaContact = delta.conversation.contact;
+  const deltaDataUrl = deltaContact.avatarDataUrl ?? null;
+  const deltaVersion = deltaContact.avatarVersion ?? null;
+  const prevDataUrl = prevContact.avatarDataUrl ?? null;
+  const prevVersion = prevContact.avatarVersion ?? null;
+  if (
+    deltaDataUrl === null &&
+    deltaVersion !== null &&
+    prevDataUrl !== null &&
+    prevContact.identityId === deltaContact.identityId &&
+    prevVersion === deltaVersion
+  ) {
+    return {
+      ...delta.conversation,
+      contact: { ...deltaContact, avatarDataUrl: prevDataUrl },
+    };
+  }
+  return delta.conversation;
+}
+
 // Merges an incremental `conversation.get({ conversationId, afterSeq })` response into the cached detail:
 // - All thread metadata, notes, draft, suggestions, others, reply rules, and consent come fresh from `delta`.
 // - Messages are merged by seq (and deduplicated by id if a merge moved a message), sorted ascending by seq, and
@@ -136,9 +164,12 @@ export function mergeConversationDetail(
     return delta;
   }
   const { authorAvatars: _deltaAuthorAvatars, ...deltaRest } = delta;
+  const conversation = mergeContactAvatar(prev, delta);
   if (delta.messages.length === 0) {
     const authorAvatars = mergeAuthorAvatars(prev, delta, prev.messages);
-    return authorAvatars ? { ...deltaRest, messages: prev.messages, authorAvatars } : { ...deltaRest, messages: prev.messages };
+    return authorAvatars
+      ? { ...deltaRest, conversation, messages: prev.messages, authorAvatars }
+      : { ...deltaRest, conversation, messages: prev.messages };
   }
   const incomingIds = new Set(delta.messages.map((m) => m.id));
   const bySeq = new Map<number, ConversationMessage>();
@@ -151,7 +182,9 @@ export function mergeConversationDetail(
   const merged = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
   const messages = merged.length > maxMessages ? merged.slice(-maxMessages) : merged;
   const authorAvatars = mergeAuthorAvatars(prev, delta, messages);
-  return authorAvatars ? { ...deltaRest, messages, authorAvatars } : { ...deltaRest, messages };
+  return authorAvatars
+    ? { ...deltaRest, conversation, messages, authorAvatars }
+    : { ...deltaRest, conversation, messages };
 }
 
 export interface IncrementalDetailFetchDeps {
@@ -203,7 +236,19 @@ export async function fetchConversationDetailIncremental(
     afterSeq === undefined ? { conversationId } : { conversationId, afterSeq },
     deps.signal,
   );
-  if (afterSeq !== undefined && delta.conversation.lastSeq < afterSeq) {
+  const deltaAvatarUrl = delta.conversation.contact.avatarDataUrl ?? null;
+  const deltaAvatarVersion = delta.conversation.contact.avatarVersion ?? null;
+  const prevAvatarUrl = prev?.conversation.contact.avatarDataUrl ?? null;
+  const prevAvatarVersion = prev?.conversation.contact.avatarVersion ?? null;
+  const contactAvatarChanged =
+    sameThread &&
+    afterSeq !== undefined &&
+    deltaAvatarUrl === null &&
+    deltaAvatarVersion !== null &&
+    (prev.conversation.contact.identityId !== delta.conversation.contact.identityId ||
+      prevAvatarVersion !== deltaAvatarVersion ||
+      prevAvatarUrl === null);
+  if (afterSeq !== undefined && (delta.conversation.lastSeq < afterSeq || contactAvatarChanged)) {
     const full = await deps.fetchDetail({ conversationId }, deps.signal);
     if (!deps.signal?.aborted) {
       commitFullRefreshSynced(conversationId, startedFlagVersion, startedEpoch);
