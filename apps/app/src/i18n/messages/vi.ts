@@ -806,8 +806,6 @@ export const vi = {
         },
       },
       crm: {
-      items: { last_sold_prices: 'Đọc giá bán gần nhất' },
-      mcp: { items_list: 'Đọc danh sách hàng hóa, giá bán và tồn kho cho AI' },
         noActivity: 'Nhắc: deal này đã {days, plural, other {# ngày}} chưa có cập nhật',
         pastClose: 'Nhắc: deal này đã quá ngày dự kiến chốt {days, plural, other {# ngày}}',
         quoteUnanswered: 'Nhắc: báo giá của deal này đã gửi {days, plural, other {# ngày}} mà chưa có trả lời',
