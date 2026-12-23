@@ -61772,6 +61772,64 @@ export const en = {
         vatScopeBadge: 'Input VAT deduction',
         decree441VerifyBadge: 'Needs accountant verification under Decree 441/2026/ND-CP',
         decree441NoAutoApproveNote: 'CIT deductibility is never auto-approved. Accountant must verify form 01/TNDN, area/residence records, and payment vouchers.',
+        decree441InspectChecklist: 'Inspect evidence checklist',
+        decree441InspectChecklistAria: 'Inspect evidence checklist ({category})',
+        decree441ExportCsv: 'Export Decree 441 review list (CSV)',
+      },
+    },
+    decree441Drawer: {
+      closeDrawer: 'Close Decree 441 evidence checklist',
+      verifyBadge: 'Needs accountant verification under Decree 441/2026/ND-CP',
+      periodCitationBadge: 'Period {period} · Decree 441/2026/ND-CP',
+      categoryShortPurchase: '01/TNDN cash purchases',
+      categoryShortPayroll: 'Cash payroll and bonuses',
+      titlePurchase: 'Cash purchase evidence checklist (Decree 441/2026/ND-CP)',
+      titlePayroll: 'Cash payroll/bonus evidence checklist (Decree 441/2026/ND-CP)',
+      subtitleWithAmount: '{count} item(s) requiring accountant review of original documents · Total {amount}.',
+      subtitleCountOnly: '{count} item(s) requiring accountant review of original documents in this period.',
+      disclaimerTitle: 'CIT tax deductibility is never auto-decided',
+      disclaimerBody:
+        'Ludy only surfaces candidate items for review under Decree 441/2026/ND-CP and never auto-approves CIT deductibility. An accountant must verify original supporting records; input VAT non-cash rules (>= 5M VND) remain separate under Decree 181/2025/ND-CP.',
+      checklistHeading: 'Required supporting evidence checklist',
+      checklistHint: 'Verify the original supporting records below before concluding CIT deductibility for tax finalization.',
+      itemRequiredBadge: 'Required',
+      itemPurchaseOnlyBadge: '01/TNDN purchases',
+      itemPayrollOnlyBadge: 'Cash payroll/bonus',
+      items: {
+        form01Tndn: {
+          title: 'Form 01/TNDN purchase list',
+          itemDetails:
+            'Complete the schedule of goods and services purchased without invoices (Form 01/TNDN) signed by the seller and the company legal representative.',
+        },
+        sellerIdResidence: {
+          title: 'Seller ID and residence confirmation',
+          itemDetails:
+            'Retain seller ID (CCCD/CMND) or household business registration, residence/address details, and proof of direct agricultural producer or household status.',
+        },
+        difficultArea: {
+          title: 'Difficult socio-economic area eligibility',
+          itemDetails:
+            'Verify records confirming the employee workplace or current residence is in an eligible difficult or specially difficult socio-economic area.',
+        },
+        signedCashVoucher: {
+          title: 'Signed cash payment voucher and source records',
+          itemDetails:
+            'Verify signed cash payment vouchers (account 111) with recipient signatures and disbursement approval, plus delivery receipts or signed cash payroll sheets.',
+        },
+      },
+      candidatesHeading: 'Flagged exception candidates ({count})',
+      unknownCounterparty: 'Unassigned counterparty',
+      sameDayTotalHint: 'Same-day total: {total}',
+      aggregateFallbackBody:
+        '{count} candidate item(s) flagged in this period. Open Form 01/TNDN or Vouchers to inspect each original document.',
+      openForm01Tndn: 'Open Form 01/TNDN',
+      openVouchers: 'Open Vouchers',
+      exportCsvAction: 'Export Decree 441 review list (CSV)',
+      table: {
+        reference: 'Reference',
+        date: 'Date',
+        counterparty: 'Counterparty',
+        amount: 'Amount (VND)',
       },
     },
     pairs: {

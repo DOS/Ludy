@@ -53,6 +53,11 @@ vi.mock('../src/lib/ai-availability.ts', () => ({
 
 const { RiskControlView } = await import('../src/routes/risk-control.tsx');
 const { computeSupplierRiskScanDigest } = await import('../src/components/finance/supplier-risk-panel.tsx');
+const {
+  buildDecree441ReviewCsv,
+  escapeDecree441CsvCell,
+  isVnOrgForDecree441,
+} = await import('../src/components/finance/decree-441-checklist-dialog.tsx');
 const { catalog } = await import('../src/i18n/runtime.ts');
 
 const ENTITY_ID = '0190a000-0000-7000-8000-000000000001';
@@ -81,12 +86,16 @@ async function renderRiskControl(
   options?: {
     audit?: TaxRiskAuditOut;
     supplierRiskSummary?: SupplierRiskSummaryOut;
+    org?: { localizationPack?: string; countryCode?: string };
   },
 ): Promise<string> {
   cache.current.clear();
   cache.current.setQueryData(['financeRiskControl', 'summary'], summary);
   const audit = options?.audit ?? CLEAN_AUDIT;
   cache.current.setQueryData(['financeMonthEnd', 'crossAudit'], audit);
+  if (options?.org) {
+    cache.current.setQueryData(['org', 'get'], options.org);
+  }
   if (options?.supplierRiskSummary) {
     const scanDigest = audit.supplierRisk ? computeSupplierRiskScanDigest(audit.supplierRisk) : null;
     cache.current.setQueryData(
@@ -715,5 +724,151 @@ describe('RiskControlView (#8259)', () => {
     expect(htmlVi).toContain('Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP');
     expect(htmlVi).toContain('data-testid="risk-control-decree441-no-auto-note"');
     expect(htmlVi).toContain('NĐ 441/2026/NĐ-CP');
+
+    // Checklist trigger buttons and CSV export action render with >= 44px touch targets (#12020)
+    expect(htmlVi).toContain('data-testid="risk-control-decree441-export-csv"');
+    expect(htmlVi).toContain('Xuất danh sách rà soát NĐ 441 (CSV)');
+    expect(htmlVi).toContain('data-testid="risk-control-decree441-checklist-btn-cit_decree441_cash_purchase_review"');
+    expect(htmlVi).toContain('data-testid="risk-control-decree441-checklist-btn-cit_decree441_cash_payroll_review"');
+    expect(htmlVi).toContain('min-h-11');
+    expect(htmlVi).not.toMatch(/Hỏi\s+Ly|Hoi\s+Ly|Ask\s+Ly/i);
+
+    // English locale parity
+    const htmlEn = await renderRiskControl(decree441Summary, 'en', { audit: auditWithDecree441 });
+    expect(htmlEn).toContain('Export Decree 441 review list (CSV)');
+    expect(htmlEn).toContain('Inspect evidence checklist');
+    expect(htmlEn).toContain('Needs accountant verification under Decree 441/2026/ND-CP');
+    expect(htmlEn).not.toMatch(/Hỏi\s+Ly|Hoi\s+Ly|Ask\s+Ly/i);
+
+    // Hidden cleanly when zero Decree 441 findings exist
+    const htmlClean = await renderRiskControl(decree441Summary, 'vi', { audit: CLEAN_AUDIT });
+    expect(htmlClean).not.toContain('data-testid="risk-control-decree441-export-csv"');
+    expect(htmlClean).not.toContain('data-testid="risk-control-decree441-checklist-btn-cit_decree441_cash_purchase_review"');
+    expect(htmlClean).not.toContain('data-testid="risk-control-decree441-verify-badge"');
+
+    // Hidden cleanly for non-VN orgs even if audit contains Decree 441 items
+    const htmlGlobal = await renderRiskControl(decree441Summary, 'en', {
+      audit: auditWithDecree441,
+      org: { localizationPack: 'global', countryCode: 'US' },
+    });
+    expect(htmlGlobal).not.toContain('data-testid="risk-control-decree441-export-csv"');
+    expect(htmlGlobal).not.toContain('data-testid="risk-control-decree441-checklist-btn-cit_decree441_cash_purchase_review"');
+    expect(htmlGlobal).not.toContain('data-testid="risk-control-decree441-checklist-btn-cit_decree441_cash_payroll_review"');
+    expect(htmlGlobal).not.toContain('data-testid="risk-control-decree441-verify-badge"');
+  });
+
+  it('builds formula-safe UTF-8 BOM Decree 441 CSV with canonical decimal VND amounts and UUID sanitization (#12020)', () => {
+    expect(isVnOrgForDecree441({ localizationPack: 'vn', countryCode: 'VN' })).toBe(true);
+    expect(isVnOrgForDecree441({ localizationPack: 'global', countryCode: 'US' })).toBe(false);
+    expect(isVnOrgForDecree441({ localizationPack: 'vn', countryCode: 'SG' })).toBe(false);
+    expect(isVnOrgForDecree441(undefined)).toBe(true);
+
+    // Formula neutralization across =, +, -, @, \t, \r, and leading spaces before formula characters
+    expect(escapeDecree441CsvCell('=SUM(A1:A2)')).toBe("'=SUM(A1:A2)");
+    expect(escapeDecree441CsvCell('+1+2')).toBe("'+1+2");
+    expect(escapeDecree441CsvCell('-500')).toBe("'-500");
+    expect(escapeDecree441CsvCell('@cmd')).toBe("'@cmd");
+    expect(escapeDecree441CsvCell('\t=1+1')).toBe("'\t=1+1");
+    expect(escapeDecree441CsvCell('\r=1+1')).toBe('"\'\r=1+1"');
+    expect(escapeDecree441CsvCell(' =HYPERLINK("http://evil.example","x")')).toBe(
+      '"\' =HYPERLINK(""http://evil.example"",""x"")"',
+    );
+    expect(escapeDecree441CsvCell('5500000')).toBe('5500000');
+
+    const rawUuid = '550e8400-e29b-41d4-a716-446655440000';
+    const csvVi = buildDecree441ReviewCsv({
+      period: '2026-12',
+      locale: 'vi',
+      findings: [
+        {
+          pair: 'cit_deductibility_provisional',
+          code: 'cit_decree441_cash_purchase_review',
+          severity: 'medium',
+          hardBlocker: false,
+          count: 2,
+          amount: '5500000',
+          legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+          asOfDate: '2026-12-31',
+        },
+        {
+          pair: 'cit_deductibility_provisional',
+          code: 'cit_decree441_cash_payroll_review',
+          severity: 'medium',
+          hardBlocker: false,
+          count: 1,
+          amount: '7500000',
+          legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+          asOfDate: '2026-12-31',
+        },
+      ],
+      candidates: [
+        {
+          id: rawUuid,
+          findingCode: 'cit_decree441_cash_purchase_review',
+          sourceKind: 'cash_voucher',
+          reference: '=PC00001',
+          transactionDate: '2026-12-15',
+          counterparty: '+Nguyen Van A, Nong San',
+          amount: '3000000.00',
+          groupDayTotal: '5500000',
+          category: 'agricultural_or_01_tndn_cash_purchase',
+          triggerReason: 'same_day_total',
+          legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+        },
+        {
+          id: '0190a000-0000-7000-8000-000000000999',
+          findingCode: 'cit_decree441_cash_payroll_review',
+          sourceKind: 'cash_voucher',
+          reference: rawUuid,
+          transactionDate: '2026-12-25',
+          counterparty: rawUuid,
+          amount: '7500000',
+          groupDayTotal: '7500000',
+          category: 'difficult_area_cash_payroll_bonus',
+          triggerReason: 'cash_payroll_bonus',
+          legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+        },
+      ],
+    });
+
+    expect(csvVi.startsWith('\uFEFF')).toBe(true);
+    expect(csvVi.endsWith('\r\n')).toBe(true);
+    expect(csvVi).not.toContain(rawUuid);
+    const lines = csvVi.slice(1).trim().split('\r\n');
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toContain('Kỳ kiểm tra');
+    expect(lines[0]).toContain('Số tiền (VND)');
+    expect(lines[1]).toContain("'=PC00001");
+    expect(lines[1]).toContain('"\'+Nguyen Van A, Nong San"');
+    expect(lines[1]).toContain(',3000000,');
+    expect(lines[1]).toContain('01/TNDN');
+    expect(lines[1]).toContain('Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP');
+    expect(lines[2]).toContain(',PC,');
+    expect(lines[2]).toContain('Chưa gắn đối tác');
+    expect(lines[2]).toContain(',7500000,');
+    expect(lines[2]).toContain('địa bàn kinh tế - xã hội khó khăn');
+
+    // Aggregate fallback when candidates are omitted
+    const csvEnFallback = buildDecree441ReviewCsv({
+      period: '2026-12',
+      locale: 'en',
+      findings: [
+        {
+          pair: 'cit_deductibility_provisional',
+          code: 'cit_decree441_cash_purchase_review',
+          severity: 'medium',
+          hardBlocker: false,
+          count: 2,
+          amount: '5500000',
+          legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+          asOfDate: '2026-12-31',
+        },
+      ],
+    });
+    expect(csvEnFallback.startsWith('\uFEFF')).toBe(true);
+    expect(csvEnFallback).toContain('Period,Finding code,Voucher / document ref');
+    expect(csvEnFallback).toContain('Period summary (2 items)');
+    expect(csvEnFallback).toContain(',5500000,');
+    expect(csvEnFallback).toContain('Needs accountant verification under Decree 441/2026/ND-CP');
   });
 });

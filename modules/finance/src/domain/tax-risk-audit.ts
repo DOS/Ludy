@@ -20,6 +20,8 @@ import {
   CIT_DECREE_441_EFFECTIVE_TAX_YEAR,
   CIT_DECREE_441_ISSUED_DATE,
   CIT_DECREE_441_LEGAL_REF_ID,
+  type CitDecree441Category,
+  type CitDecree441TriggerReason,
 } from './cit-non-cash-decree-441.ts';
 import { nonCashThreshold, type NonCashThreshold } from './non-cash-payment.ts';
 import type { SupplierRiskScanResult } from './supplier-risk.ts';
@@ -97,6 +99,20 @@ export interface TaxRiskScoreResult {
   counts: TaxRiskSeverityCounts;
 }
 
+export interface TaxRiskDecree441Candidate {
+  id: string;
+  findingCode: 'cit_decree441_cash_purchase_review' | 'cit_decree441_cash_payroll_review';
+  sourceKind: 'cash_voucher' | 'purchase_document';
+  reference: string;
+  transactionDate: string;
+  counterparty: string | null;
+  amount: Money;
+  groupDayTotal: Money;
+  category: CitDecree441Category;
+  triggerReason: CitDecree441TriggerReason;
+  legalRefId: LegalCitationId;
+}
+
 export interface TaxRiskAuditReport extends TaxRiskScoreResult {
   month: string;
   legalEntityId: string;
@@ -104,6 +120,7 @@ export interface TaxRiskAuditReport extends TaxRiskScoreResult {
   pairs: TaxRiskPairSummary[];
   findings: TaxRiskFinding[];
   supplierRisk?: SupplierRiskScanResult | undefined;
+  decree441Candidates?: TaxRiskDecree441Candidate[] | undefined;
   explainedCount?: number;
   reopenedCount?: number;
 }
@@ -493,6 +510,7 @@ export interface TaxRiskPair7Facts {
   decree441PurchaseCandidateAmount?: Money | undefined;
   decree441PayrollCandidateCount?: number | undefined;
   decree441PayrollCandidateAmount?: Money | undefined;
+  decree441Candidates?: readonly TaxRiskDecree441Candidate[] | undefined;
 }
 
 export interface TaxRiskAuditFacts {
@@ -934,6 +952,7 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
   const p7: TaxRiskFinding[] = [];
   const p7Facts = facts.pair7CitDeductibilityProvisional;
   const p7Applicable = p7Facts?.applicable === true;
+  let decree441Candidates: TaxRiskDecree441Candidate[] | undefined;
   if (p7Applicable && p7Facts) {
     // 1. Decree 132/2020 Art. 16.3: 30% EBITDA net interest cap + 5-year FIFO carry-forward
     if (p7Facts.hasRelatedPartyTransactions) {
@@ -1074,6 +1093,9 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
           amount: canonical(money(p7Facts.decree441PayrollCandidateAmount ?? '0').abs()),
         });
       }
+      if (p7Facts.decree441Candidates && p7Facts.decree441Candidates.length > 0) {
+        decree441Candidates = [...p7Facts.decree441Candidates];
+      }
     }
   }
 
@@ -1097,6 +1119,7 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
     ...scored,
     pairs,
     findings,
+    ...(decree441Candidates ? { decree441Candidates } : {}),
   };
 }
 

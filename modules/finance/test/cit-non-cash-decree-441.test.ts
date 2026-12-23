@@ -462,11 +462,53 @@ describe('Tax Risk Audit separation of Pair 6 (VAT) vs Pair 7 (CIT Decree 441) (
           decree441PurchaseCandidateAmount: '5500000',
           decree441PayrollCandidateCount: 1,
           decree441PayrollCandidateAmount: '8500000',
+          decree441Candidates: [
+            {
+              id: 'cv-2025',
+              findingCode: 'cit_decree441_cash_purchase_review',
+              sourceKind: 'cash_voucher',
+              reference: 'PC00010',
+              transactionDate: '2025-12-15',
+              counterparty: 'Nguyen Van A',
+              amount: '5500000',
+              groupDayTotal: '5500000',
+              category: 'agricultural_or_01_tndn_cash_purchase',
+              triggerReason: 'single',
+              legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+            },
+          ],
         }),
       ),
       '2025-12-31',
     );
     expect(report2025.findings.find((f) => f.code === 'cit_decree441_cash_purchase_review')).toBeUndefined();
     expect(report2025.findings.find((f) => f.code === 'cit_decree441_cash_payroll_review')).toBeUndefined();
+    expect(report2025.decree441Candidates).toBeUndefined();
+
+    // 2026+ propagates per-candidate metadata onto TaxRiskAuditReport for checklist drawer and CSV export (#12020)
+    const reportWithCandidates = evaluateTaxRiskAudit(
+      baseAuditFacts({
+        year: 2026,
+        decree441PurchaseCandidateCount: 1,
+        decree441PurchaseCandidateAmount: '5500000',
+        decree441Candidates: [
+          {
+            id: 'cv-2026-1',
+            findingCode: 'cit_decree441_cash_purchase_review',
+            sourceKind: 'cash_voucher',
+            reference: 'PC00001',
+            transactionDate: '2026-12-15',
+            counterparty: 'Nguyen Van Nong Dan',
+            amount: '5500000',
+            groupDayTotal: '5500000',
+            category: 'agricultural_or_01_tndn_cash_purchase',
+            triggerReason: 'single',
+            legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+          },
+        ],
+      }),
+    );
+    expect(reportWithCandidates.decree441Candidates).toHaveLength(1);
+    expect(reportWithCandidates.decree441Candidates?.[0]?.reference).toBe('PC00001');
   });
 });

@@ -39,6 +39,13 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CitExpenseEvidencePanel } from '../components/finance/cit-expense-evidence-panel.tsx';
 import {
+  DECREE_441_FINDING_CODES,
+  Decree441ChecklistDialog,
+  downloadDecree441ReviewCsv,
+  isDecree441FindingCode,
+  isVnOrgForDecree441,
+} from '../components/finance/decree-441-checklist-dialog.tsx';
+import {
   LegalArticleDrawer,
   LegalCitationBadge,
 } from '../components/finance/legal-article-drawer.tsx';
@@ -97,11 +104,6 @@ const KNOWN_FINDING_CODES = new Set<string>([
   'cit_tt96_unpaid_charter_capital',
   'cit_tt96_welfare_cap',
   'cit_provisional_under_80pct',
-  'cit_decree441_cash_purchase_review',
-  'cit_decree441_cash_payroll_review',
-]);
-
-const DECREE_441_FINDING_CODES = new Set<string>([
   'cit_decree441_cash_purchase_review',
   'cit_decree441_cash_payroll_review',
 ]);
@@ -215,15 +217,31 @@ export function RiskControlView({ slug }: { slug: string }) {
   const gmName = useCoworkerNames().gm;
   const baseId = useId();
   const legalDrawerId = `risk-control-legal-drawer-${baseId}`;
+  const decree441DrawerId = `risk-control-decree441-drawer-${baseId}`;
   const duplicatesHeadingId = `${baseId}-duplicates-heading`;
   const missingTaxCodeHeadingId = `${baseId}-missing-tax-code-heading`;
   const staleProposalsHeadingId = `${baseId}-stale-proposals-heading`;
   const legalTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const decree441TriggerRef = useRef<HTMLButtonElement | null>(null);
   const [activeCitation, setActiveCitation] = useState<LegalCitationSelection | null>(null);
+  const [activeDecree441, setActiveDecree441] = useState<{
+    key: string;
+    finding: TaxRiskFindingContract;
+  } | null>(null);
 
   useEffect(() => {
     setActiveCitation(null);
+    setActiveDecree441(null);
   }, [month, entity.legalEntityId]);
+
+  const handleOpenDecree441Checklist = (
+    key: string,
+    finding: TaxRiskFindingContract,
+    triggerEl: HTMLButtonElement | null,
+  ) => {
+    decree441TriggerRef.current = triggerEl;
+    setActiveDecree441({ key, finding });
+  };
 
   const handleOpenCitation = (
     key: string,
@@ -248,6 +266,8 @@ export function RiskControlView({ slug }: { slug: string }) {
   );
 
   const live = useStreamLive();
+  const orgQuery = useQuery(orpc.org.get.queryOptions());
+  const isVnOrg = isVnOrgForDecree441(orgQuery.data);
   const summaryQuery = useQuery<FinanceRiskControlSummary>({
     ...orpc.financeRiskControl.summary.queryOptions({ input: queryInput }),
     enabled: entity.ready,
@@ -265,7 +285,32 @@ export function RiskControlView({ slug }: { slug: string }) {
   const hasSummaryError = summaryQuery.isError;
   const hasAuditError = crossAuditQuery.isError;
 
+  const decree441Findings = useMemo(() => {
+    if (!audit || hasAuditError) return [];
+    const fromPairs = audit.pairs.flatMap((pair) => pair.findings).filter((f) => isDecree441FindingCode(f.code));
+    if (fromPairs.length > 0) return fromPairs;
+    return audit.findings.filter((f) => isDecree441FindingCode(f.code));
+  }, [audit, hasAuditError]);
+
+  const decree441Candidates = useMemo(
+    () => (hasAuditError ? [] : (audit?.decree441Candidates ?? [])),
+    [audit, hasAuditError],
+  );
+
+  const hasDecree441ReviewItems =
+    isVnOrg && (decree441Findings.length > 0 || decree441Candidates.length > 0);
+
   const effectiveMonth = summary?.month ?? month;
+
+  const handleExportDecree441Csv = () => {
+    if (!hasDecree441ReviewItems) return;
+    downloadDecree441ReviewCsv({
+      period: effectiveMonth,
+      locale,
+      findings: decree441Findings,
+      candidates: decree441Candidates,
+    });
+  };
   const periodAsOfDate = useMemo(() => monthEndIsoDate(effectiveMonth), [effectiveMonth]);
   const thresholdLegalRefId: LegalCitationId = useMemo(
     () => resolveNonCashPaymentLegalRefId(periodAsOfDate),
@@ -785,9 +830,23 @@ export function RiskControlView({ slug }: { slug: string }) {
               </div>
               <p className="mt-0.5 text-sm text-muted-foreground">{t('sections.crossAudit.description')}</p>
             </div>
-            <Link to="/$slug/accounting/month-end" params={{ slug }} className={LINK_CLASS} data-testid="risk-control-link-month-end">
-              {t('actions.openMonthEnd')}
-            </Link>
+            <div className="flex flex-wrap items-center gap-2">
+              {hasDecree441ReviewItems ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left"
+                  onClick={handleExportDecree441Csv}
+                  data-testid="risk-control-decree441-export-csv"
+                >
+                  {t('sections.crossAudit.decree441ExportCsv')}
+                </Button>
+              ) : null}
+              <Link to="/$slug/accounting/month-end" params={{ slug }} className={LINK_CLASS} data-testid="risk-control-link-month-end">
+                {t('actions.openMonthEnd')}
+              </Link>
+            </div>
           </div>
           {crossAuditQuery.isPending ? (
             <div className="space-y-2">
@@ -868,8 +927,8 @@ export function RiskControlView({ slug }: { slug: string }) {
                                   </Badge>
                                 </div>
                               ) : null}
-                              {DECREE_441_FINDING_CODES.has(finding.code) ? (
-                                <div className="space-y-1">
+                              {isVnOrg && DECREE_441_FINDING_CODES.has(finding.code) ? (
+                                <div className="space-y-1.5">
                                   <Badge
                                     variant="warning"
                                     className={WRAP_BADGE_CLASS}
@@ -883,6 +942,28 @@ export function RiskControlView({ slug }: { slug: string }) {
                                   >
                                     {t('sections.crossAudit.decree441NoAutoApproveNote')}
                                   </p>
+                                  <div className="pt-0.5">
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      aria-expanded={activeDecree441?.key === findingKey}
+                                      aria-controls={activeDecree441?.key === findingKey ? decree441DrawerId : undefined}
+                                      aria-label={t('sections.crossAudit.decree441InspectChecklistAria', {
+                                        category:
+                                          finding.code === 'cit_decree441_cash_payroll_review'
+                                            ? t('decree441Drawer.categoryShortPayroll')
+                                            : t('decree441Drawer.categoryShortPurchase'),
+                                      })}
+                                      className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left text-xs"
+                                      onClick={(event) =>
+                                        handleOpenDecree441Checklist(findingKey, finding, event.currentTarget)
+                                      }
+                                      data-testid={`risk-control-decree441-checklist-btn-${finding.code}`}
+                                    >
+                                      {t('sections.crossAudit.decree441InspectChecklist')}
+                                    </Button>
+                                  </div>
                                 </div>
                               ) : null}
                               {finding.legalRefId ? (
@@ -925,6 +1006,21 @@ export function RiskControlView({ slug }: { slug: string }) {
         }
         data-testid="risk-control-legal-drawer"
       />
+
+      {isVnOrg ? (
+        <Decree441ChecklistDialog
+          open={activeDecree441 !== null}
+          onClose={() => setActiveDecree441(null)}
+          finding={activeDecree441?.finding ?? null}
+          candidates={decree441Candidates}
+          period={effectiveMonth}
+          slug={slug}
+          drawerId={decree441DrawerId}
+          finalFocus={decree441TriggerRef}
+          onExportCsv={hasDecree441ReviewItems ? handleExportDecree441Csv : undefined}
+          data-testid="risk-control-decree441-drawer"
+        />
+      ) : null}
     </PageCanvas>
   );
 }

@@ -61798,6 +61798,64 @@ export const vi = {
         vatScopeBadge: 'Khấu trừ thuế GTGT đầu vào',
         decree441VerifyBadge: 'Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP',
         decree441NoAutoApproveNote: 'Không tự duyệt chi phí được trừ. Kế toán cần đối chiếu bảng kê 01/TNDN, xác nhận địa bàn và phiếu chi.',
+        decree441InspectChecklist: 'Xem danh mục hồ sơ xác minh',
+        decree441InspectChecklistAria: 'Xem danh mục hồ sơ xác minh ({category})',
+        decree441ExportCsv: 'Xuất danh sách rà soát NĐ 441 (CSV)',
+      },
+    },
+    decree441Drawer: {
+      closeDrawer: 'Đóng danh mục hồ sơ Nghị định 441',
+      verifyBadge: 'Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP',
+      periodCitationBadge: 'Kỳ {period} · NĐ 441/2026/NĐ-CP',
+      categoryShortPurchase: 'Thu mua tiền mặt 01/TNDN',
+      categoryShortPayroll: 'Chi lương, thưởng tiền mặt',
+      titlePurchase: 'Hồ sơ xác minh thu mua tiền mặt (NĐ 441/2026/NĐ-CP)',
+      titlePayroll: 'Hồ sơ xác minh lương, thưởng tiền mặt (NĐ 441/2026/NĐ-CP)',
+      subtitleWithAmount: '{count} khoản cần kế toán đối chiếu chứng từ gốc · Tổng {amount}.',
+      subtitleCountOnly: '{count} khoản cần kế toán đối chiếu chứng từ gốc trong kỳ.',
+      disclaimerTitle: 'Không tự quyết định chi phí được trừ thuế TNDN',
+      disclaimerBody:
+        'Ludy chỉ tổng hợp các khoản thuộc nhóm cần rà soát theo Nghị định 441/2026/NĐ-CP và không tự duyệt chi phí được trừ. Kế toán cần kiểm tra chứng từ gốc; điều kiện khấu trừ thuế GTGT đầu vào (>= 5 triệu) vẫn áp dụng riêng theo Nghị định 181/2025/NĐ-CP.',
+      checklistHeading: 'Danh mục hồ sơ chứng minh cần đối chiếu',
+      checklistHint: 'Kiểm tra đầy đủ chứng từ gốc bên dưới trước khi kết luận chi phí được trừ khi quyết toán TNDN.',
+      itemRequiredBadge: 'Bắt buộc đối chiếu',
+      itemPurchaseOnlyBadge: 'Nhóm thu mua 01/TNDN',
+      itemPayrollOnlyBadge: 'Nhóm lương/thưởng',
+      items: {
+        form01Tndn: {
+          title: 'Bảng kê thu mua mẫu 01/TNDN',
+          itemDetails:
+            'Lập đầy đủ bảng kê hàng hóa, dịch vụ mua vào không có hóa đơn (mẫu 01/TNDN) có chữ ký người bán và đại diện theo pháp luật của doanh nghiệp.',
+        },
+        sellerIdResidence: {
+          title: 'CCCD/CMND và xác nhận cư trú người bán',
+          itemDetails:
+            'Lưu CCCD/CMND hoặc đăng ký hộ kinh doanh, địa chỉ cư trú và xác nhận người bán là cá nhân trực tiếp sản xuất nông sản hoặc hộ kinh doanh.',
+        },
+        difficultArea: {
+          title: 'Xác minh địa bàn kinh tế - xã hội khó khăn',
+          itemDetails:
+            'Đối chiếu hồ sơ xác nhận nơi làm việc hoặc nơi cư trú hiện tại của người lao động thuộc địa bàn có điều kiện kinh tế - xã hội khó khăn hoặc đặc biệt khó khăn.',
+        },
+        signedCashVoucher: {
+          title: 'Phiếu chi tiền mặt có đầy đủ chữ ký và chứng từ gốc',
+          itemDetails:
+            'Kiểm tra phiếu chi tiền mặt (TK 111) có chữ ký người nhận, người lập, phê duyệt chi kèm chứng từ giao nhận hàng hoặc bảng lương/thưởng có ký nhận.',
+        },
+      },
+      candidatesHeading: 'Danh sách khoản cần rà soát ({count})',
+      unknownCounterparty: 'Chưa gắn đối tác',
+      sameDayTotalHint: 'Tổng cùng ngày: {total}',
+      aggregateFallbackBody:
+        'Có {count} khoản cần kiểm tra trong kỳ này. Mở Bảng kê 01/TNDN hoặc Phiếu thu chi để đối chiếu từng chứng từ gốc.',
+      openForm01Tndn: 'Mở Bảng kê 01/TNDN',
+      openVouchers: 'Mở Phiếu thu chi',
+      exportCsvAction: 'Xuất danh sách rà soát NĐ 441 (CSV)',
+      table: {
+        reference: 'Số chứng từ',
+        date: 'Ngày',
+        counterparty: 'Đối tác / Người nhận',
+        amount: 'Số tiền (VND)',
       },
     },
     pairs: {
