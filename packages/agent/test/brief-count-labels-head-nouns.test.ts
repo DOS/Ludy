@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The honest side of #11407: "công nợ" and "chứng từ" are head nouns of the invoices and bills, and "việc" of the obligations, so an honest count with them over a fact of that kind is still kept; "khoản", "đơn" and "hợp đồng" stay the wide fallback
+// The honest side of #11407: "công nợ" and "chứng từ" are head nouns of the invoices and bills, so an honest count with them over a fact of that kind is still kept; "việc" is no head noun (an invoice count next to the word is kept); "khoản", "đơn" and "hợp đồng" stay the wide fallback
 // (pinned as they were, by decision of the Meetings PO after the measurement in #11407: they are said of too many kinds, and "đơn" is a part of "hóa đơn"); and the readings stay linear. What must be dropped is in test/invariant/member-vy-figure-head-nouns-core.test.ts.
 import { describe, expect, it } from 'vitest';
 import { briefFiguresPaired } from '../src/member-vy/brief-figure-pairing.ts';
@@ -24,15 +24,28 @@ describe('"công nợ" and "chứng từ" count invoices and bills', () => {
   });
 });
 
-describe('"việc" counts obligations', () => {
-  it('keeps an honest count of overdue and pending ones over the obligation that holds it', () => {
-    for (const text of both('Còn 1 việc quá hạn.')) expect(paired(text, [OBLIGATION(3, 1)]), text).toBe(true);
-    for (const text of both('Còn 2 việc chờ.')) expect(paired(text, [OBLIGATION(2, 1)]), text).toBe(true);
-    for (const text of both('Còn 2 việc chờ, trong đó 1 việc quá hạn.')) expect(paired(text, [OBLIGATION(2, 1)]), text).toBe(true);
+// "việc" is NOT a head noun (the review of the first head of #12022): read as the obligations it dropped honest invoice counts that have the word elsewhere in the sentence. These hold on dev and on this head; the two counts of "việc" itself are as they were.
+describe('"việc" is no head noun: an invoice count next to the word is kept', () => {
+  it('keeps an honest count of overdue invoices with "việc" as a nominaliser, in "làm việc", "công việc" or "xong việc", in the same clause or another', () => {
+    for (const text of [
+      'Còn việc thanh toán 2 hóa đơn quá hạn.',
+      'Ưu tiên việc thu 2 hóa đơn quá hạn.',
+      'Cần làm việc với khách về 2 hóa đơn quá hạn.',
+      'Sau khi xong việc, còn 2 hóa đơn quá hạn.',
+      'Khách sạn Biển Xanh còn 2 hóa đơn quá hạn, cần làm việc với khách.',
+      'Công việc tuần này: còn 2 hóa đơn quá hạn.',
+      'Việc thu tiền: còn 2 hóa đơn quá hạn.',
+      'Còn 2 hóa đơn quá hạn, việc này cần xử lý sớm.',
+    ]) for (const form of both(text)) expect(paired(form, [RECEIVABLE(5, 2)]), form).toBe(true);
+    for (const form of both('Khách sạn Biển Xanh có 3 hóa đơn mở, việc thu tiền nên làm sớm.')) expect(paired(form, [RECEIVABLE(3, 1)]), form).toBe(true);
   });
-  it('keeps the gold sentence "còn 1 việc chờ" of the brief gold set over its obligation', () => {
+  it('keeps the honest counts of "việc" itself over the obligation that holds them, as before', () => {
+    for (const form of both('Còn 1 việc quá hạn.')) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(true);
+    for (const form of both('Còn 2 việc chờ.')) expect(paired(form, [OBLIGATION(2, 1)]), form).toBe(true);
+    for (const form of both('Còn 2 việc chờ, trong đó 1 việc quá hạn.')) expect(paired(form, [OBLIGATION(2, 1)]), form).toBe(true);
     expect(paired('Nghĩa vụ đã xác nhận trị giá 120.000.000 VND, còn 1 việc chờ: Giao bơ trước tám giờ, hạn 2026-12-01.', [OBLIGATION(1, 0)])).toBe(true);
   });
+  it.todo('"Còn 2 việc quá hạn." is dropped over an obligation with 1 overdue and a receivable with 2 (#11407: a count of "việc" in the counted position as a head noun of the obligations needs its own measurement; as a word anywhere in the sentence it dropped 36 of 48 honest invoice counts)');
 });
 
 // By decision of the Meetings PO after the measurement of #11407 (the comment on the issue): these three are said of too many kinds ("khoản": an expense, a debt; "đơn": an order, and a part of "hóa đơn"; "hợp đồng": the word of the signing domain) and stay the fallback, so the count is read as the
@@ -53,7 +66,7 @@ describe('"khoản", "đơn" and "hợp đồng" stay the fallback', () => {
 describe('the readings stay linear', () => {
   it('reads a sentence of 200,000 and 400,000 characters of counts with the new nouns once, with a bound for every case', () => {
     for (const size of [200_000, 400_000]) {
-      for (const clause of ['còn 2 công nợ quá hạn', 'còn 2 chứng từ quá hạn', 'còn 1 việc quá hạn', 'còn 2 khoản quá hạn']) {
+      for (const clause of ['còn 2 công nợ quá hạn', 'còn 2 chứng từ quá hạn', 'còn 1 việc quá hạn', 'còn 2 khoản quá hạn', 'cần làm việc, còn 2 hóa đơn quá hạn']) {
         const started = performance.now();
         paired(`${Array.from({ length: Math.floor(size / (clause.length + 2)) }, () => clause).join(', ')}.`, [OBLIGATION(3, 1), RECEIVABLE(5, 2)]);
         expect(performance.now() - started, `${size} ${clause}`).toBeLessThan(3000);

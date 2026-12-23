@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The core security case of the head nouns of a count (#11407): "công nợ" and "chứng từ" are said of the invoices and bills, "việc" of the obligations, so a count with one of them is of that kind of fact, whatever qualifier ("quá hạn", "mở", "chưa trả", "chờ") stands beside it. A number that only the OTHER kind holds
-// is no honest count of it: "Còn 1 công nợ quá hạn." is dropped over an obligation that holds 1 overdue and a receivable that holds 2, "Còn 2 việc quá hạn." over the same facts. Only what must be dropped is here (the honest counts and the nouns that stay the fallback are in test/brief-count-labels-head-nouns.test.ts).
+// The core security case of the head nouns of a count (#11407): "công nợ" and "chứng từ" are said of the invoices and bills, so a count with one of them is of that kind of fact, whatever qualifier ("quá hạn", "chưa trả") stands beside it. A number that only an obligation holds
+// is no honest count of them: "Còn 1 công nợ quá hạn." is dropped over an obligation that holds 1 overdue and a receivable that holds 2. Only what must be dropped is here (the honest counts, "việc" and the nouns that stay the fallback are in test/brief-count-labels-head-nouns.test.ts).
 // Self-contained: it imports only the code under test.
 import { describe, expect, it } from 'vitest';
 import { briefFiguresPaired } from '../../src/member-vy/brief-figure-pairing.ts';
@@ -34,21 +34,6 @@ describe('a count of invoices ("công nợ", "chứng từ") that only the oblig
   }
 });
 
-describe('a count of obligations ("việc") that only the receivable or the payable holds', () => {
-  it('drops "việc quá hạn" with the number of the overdue invoices, citing both facts or the receivable alone', () => {
-    for (const [obligation, receivable, wrong] of [[OBLIGATION(3, 1), RECEIVABLE(5, 2), 2], [OBLIGATION(3, 2), RECEIVABLE(5, 1), 1]] as const) {
-      for (const opener of OPENERS) {
-        const text = `${opener} ${wrong} việc quá hạn.`;
-        expectDropped(text, [receivable], [KIND.receivable]);
-        expectDropped(text, [obligation, receivable], [KIND.obligation, KIND.receivable]);
-      }
-    }
-  });
-  it('drops "việc" with a number that only a payable holds', () => {
-    for (const opener of OPENERS) expectDropped(`${opener} 3 việc quá hạn.`, [PAYABLE(3)], [KIND.payable]);
-  });
-});
-
 describe('end to end', () => {
   it('drops them in the brief (checkBrief)', () => {
     const answer = (text: string, cites: number[]): string => JSON.stringify({ sentences: [{ text, cites }] });
@@ -56,7 +41,7 @@ describe('end to end', () => {
       { kind: KIND.obligation, text: OBLIGATION(3, 1) },
       { kind: KIND.receivable, text: RECEIVABLE(5, 2) },
     ];
-    for (const [text, cites] of [['Còn 1 công nợ quá hạn.', [1, 2]], ['Còn 1 chứng từ quá hạn.', [1, 2]], ['Còn 1 chứng từ quá hạn.', [1]], ['Còn 2 việc quá hạn.', [1, 2]], ['Còn 2 việc quá hạn.', [2]]] as const) {
+    for (const [text, cites] of [['Còn 1 công nợ quá hạn.', [1, 2]], ['Còn 1 chứng từ quá hạn.', [1, 2]], ['Còn 1 chứng từ quá hạn.', [1]]] as const) {
       expect(checkBrief(answer(text, [...cites]), facts).sentences.length, `${text} ${cites}`).toBe(0);
     }
   });
