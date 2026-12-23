@@ -519,9 +519,18 @@ export function RecurringSalesInvoicesPage() {
       cadence: cadenceFilter,
       orgSlug: slug,
     });
-    const exported = downloadRecurringSalesInvoicesCsv(filename, csv);
-    if (exported) {
-      setExportAnnouncement(t('summary.exported', { count: visibleItems.length }));
+    try {
+      const exported = downloadRecurringSalesInvoicesCsv(filename, csv);
+      if (exported) {
+        setFeedbackError(null);
+        setExportAnnouncement(t('summary.exported', { count: visibleItems.length }));
+      } else {
+        setExportAnnouncement(null);
+        setFeedbackError(t('feedback.exportFailed'));
+      }
+    } catch {
+      setExportAnnouncement(null);
+      setFeedbackError(t('feedback.exportFailed'));
     }
   };
   const formCurrency = formState.currency ?? bookCurrency;
@@ -641,14 +650,14 @@ export function RecurringSalesInvoicesPage() {
           isFetching={listQuery.isFetching}
         />
       ) : listQuery.isPending || summaryQuery.isPending ? (
-        // The KPI strip, the filter card (the search wraps under the buttons on a phone) and the table, near the heights they load into.
+        // The KPI strip, the 3-row filter/summary card and the table, near the heights they load into.
         <div data-testid="recurring-sales-skeleton">
           <StatStrip columns={4} className="mb-6">
             {[0, 1, 2, 3].map((i) => (
               <CardSkeleton key={i} className="min-h-[110px]" />
             ))}
           </StatStrip>
-          <Skeleton className="mb-4 h-[124px] w-full rounded-xl sm:h-[76px]" />
+          <Skeleton className="mb-4 h-[260px] w-full rounded-xl sm:h-[168px]" />
           <TableSkeleton columns={5} rows={5} rowClassName="min-h-15 py-2" />
         </div>
       ) : (

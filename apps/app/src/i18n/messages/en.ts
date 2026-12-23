@@ -65874,6 +65874,7 @@ export const en = {
       deleted: 'Recurring schedule deleted.',
       runCreated: 'Generated unissued invoice draft for period {period}.',
       runAlreadyExists: 'An invoice draft already exists for period {period}.',
+      exportFailed: 'Could not export CSV. Please try again.',
     },
     empty: {
       title: 'No recurring invoice schedules yet',

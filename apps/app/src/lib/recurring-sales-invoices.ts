@@ -293,14 +293,18 @@ export function computeLineDraftTotals(
 
 /**
  * Computes estimated monthly recurring revenue for a single schedule using Decimal arithmetic:
- * monthly = total, quarterly = total / 3, yearly = total / 12, rounded to currency minor units.
+ * active schedules contribute monthly = total, quarterly = total / 3, yearly = total / 12,
+ * rounded to currency minor units; paused and ended schedules contribute zero MRR.
  */
 export function computeScheduleEstimatedMrr(
-  schedule: Pick<RecurringSalesInvoice, 'total' | 'cadence' | 'currency'>,
+  schedule: Pick<RecurringSalesInvoice, 'status' | 'total' | 'cadence' | 'currency'>,
   fallbackCurrency = 'VND',
 ): string {
   const currency = normalizeScheduleCurrency(schedule.currency, fallbackCurrency);
   const minor = scheduleMinorUnits(currency);
+  if (schedule.status !== 'active') {
+    return new Decimal(0).toFixed(minor);
+  }
   const total = parseStrictDecimal(schedule.total);
   if (total === null) {
     return new Decimal(0).toFixed(minor);
@@ -338,11 +342,11 @@ export function summarizeRecurringCadences(
 }
 
 /**
- * Computes filtered cycle totals and estimated MRR strictly via decimal.js,
- * grouped by currency when the filtered subset contains mixed currencies.
+ * Computes filtered cycle totals (all visible rows) and active estimated MRR (active schedules only)
+ * strictly via decimal.js, grouped by currency when the filtered subset contains mixed currencies.
  */
 export function summarizeFilteredRecurringSchedules(
-  items: readonly Pick<RecurringSalesInvoice, 'total' | 'cadence' | 'currency'>[],
+  items: readonly Pick<RecurringSalesInvoice, 'status' | 'total' | 'cadence' | 'currency'>[],
   defaultCurrency = 'VND',
 ): RecurringSalesFilteredSummary {
   const primaryCurrency = normalizeScheduleCurrency(defaultCurrency);
@@ -374,6 +378,7 @@ export function summarizeFilteredRecurringSchedules(
     const total = parseStrictDecimal(item.total);
     if (total === null) continue;
     bucket.cycleSum = bucket.cycleSum.plus(total);
+    if (item.status !== 'active') continue;
     if (item.cadence === 'monthly') {
       bucket.monthlySum = bucket.monthlySum.plus(total);
     } else if (item.cadence === 'quarterly') {

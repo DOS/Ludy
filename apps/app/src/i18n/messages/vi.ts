@@ -65880,6 +65880,7 @@ export const vi = {
       deleted: 'Đã xóa lịch định kỳ.',
       runCreated: 'Đã tạo bản nháp hóa đơn cho kỳ {period}.',
       runAlreadyExists: 'Kỳ {period} đã có bản nháp hóa đơn từ trước.',
+      exportFailed: 'Không thể xuất tệp CSV. Vui lòng thử lại.',
     },
     empty: {
       title: 'Chưa có lịch hóa đơn định kỳ nào',

@@ -333,19 +333,48 @@ describe('Recurring Sales Invoices cadence filter and decimal.js MRR summary hel
     expect(computeScheduleEstimatedMrr(vndYearly)).toBe('1000000');
     expect(computeScheduleEstimatedMrr(usdQ1, 'USD')).toBe('33.33');
     expect(computeScheduleEstimatedMrr(eurYearly, 'EUR')).toBe('100.05');
+    expect(computeScheduleEstimatedMrr(makeSchedule({ status: 'paused', total: '5500000' }))).toBe('0');
+    expect(computeScheduleEstimatedMrr(makeSchedule({ status: 'ended', currency: 'USD', total: '99.00' }), 'USD')).toBe(
+      '0.00',
+    );
     expect(computeScheduleEstimatedMrr(makeSchedule({ total: '=1+1', currency: 'USD' }), 'USD')).toBe('0.00');
 
-    // Three quarterly $100 schedules sum exactly to $100.00 MRR (not $99.99) when summed before final rounding.
+    const vndPaused = makeSchedule({
+      id: '0195a1b2-c3d4-7000-8000-000000000118',
+      status: 'paused',
+      cadence: 'monthly',
+      currency: 'VND',
+      total: '10000000',
+    });
+    const usdEnded = makeSchedule({
+      id: '0195a1b2-c3d4-7000-8000-000000000119',
+      status: 'ended',
+      cadence: 'yearly',
+      currency: 'USD',
+      total: '240.00',
+    });
+
+    // Three quarterly $100 active schedules sum exactly to $100.00 MRR (not $99.99) when summed before final rounding;
+    // paused and ended schedules are included in cycleTotal & scheduleCount but excluded from estimatedMrr.
     const mixed = summarizeFilteredRecurringSchedules(
-      [vndMonthly, vndQuarterly, vndYearly, usdQ1, usdQ2, usdQ3, eurYearly],
+      [vndMonthly, vndQuarterly, vndYearly, vndPaused, usdQ1, usdQ2, usdQ3, usdEnded, eurYearly],
       'VND',
     );
     expect(mixed).toEqual({
-      scheduleCount: 7,
+      scheduleCount: 9,
       byCurrency: [
-        { currency: 'VND', scheduleCount: 3, cycleTotal: '26500000', estimatedMrr: '9500000' },
+        { currency: 'VND', scheduleCount: 4, cycleTotal: '36500000', estimatedMrr: '9500000' },
         { currency: 'EUR', scheduleCount: 1, cycleTotal: '1200.60', estimatedMrr: '100.05' },
-        { currency: 'USD', scheduleCount: 3, cycleTotal: '300.00', estimatedMrr: '100.00' },
+        { currency: 'USD', scheduleCount: 4, cycleTotal: '540.00', estimatedMrr: '100.00' },
+      ],
+    });
+
+    // Filtering exclusively to paused/ended schedules keeps cycleTotal while reporting 0 active MRR.
+    expect(summarizeFilteredRecurringSchedules([vndPaused, usdEnded], 'VND')).toEqual({
+      scheduleCount: 2,
+      byCurrency: [
+        { currency: 'VND', scheduleCount: 1, cycleTotal: '10000000', estimatedMrr: '0' },
+        { currency: 'USD', scheduleCount: 1, cycleTotal: '240.00', estimatedMrr: '0.00' },
       ],
     });
 
@@ -474,14 +503,26 @@ describe('Recurring Sales Invoices formula-safe UTF-8 BOM CSV export (#12298)', 
       note: null,
     });
 
+    const endedSchedule = makeSchedule({
+      id: '0195a1b2-c3d4-7000-8000-000000000123',
+      name: 'Ended retainer',
+      status: 'ended',
+      cadence: 'monthly',
+      currency: 'USD',
+      subtotal: '200.00',
+      vatAmount: '0.00',
+      total: '200.00',
+      note: null,
+    });
+
     const globalCsv = buildRecurringSalesInvoicesCsv({
-      items: [formulaSchedule, consumerSchedule],
+      items: [formulaSchedule, consumerSchedule, endedSchedule],
       defaultCurrency: 'USD',
       labels: makeCsvLabels('en', true),
     });
     expect(globalCsv.startsWith(RECURRING_SALES_INVOICES_CSV_UTF8_BOM)).toBe(true);
     const lines = globalCsv.slice(1).split('\r\n');
-    expect(lines).toHaveLength(3);
+    expect(lines).toHaveLength(4);
     expect(lines[0]).toBe(
       'Schedule name,Status,Cadence,Day of month,Start date,End date,Next run,Last run,Buyer,Tax ID / VAT / EIN,Buyer email,Subtotal,Tax,Cycle total,Estimated MRR,Currency,Note',
     );
@@ -491,7 +532,9 @@ describe('Recurring Sales Invoices formula-safe UTF-8 BOM CSV export (#12298)', 
     expect(lines[1]).toContain('"\'\t=1+1"');
     expect(lines[1]).toContain(',900,90,990,330,USD,');
     expect(lines[1]).toContain('"\'\r-2+3"');
-    expect(lines[2]).toContain(',Walk-in consumer,,,12000000,0,12000000,1000000,VND,');
+    // Paused and ended schedules export 0 estimated MRR so summing the CSV MRR column never overstates active MRR.
+    expect(lines[2]).toContain(',Walk-in consumer,,,12000000,0,12000000,0,VND,');
+    expect(lines[3]).toContain(',200,0,200,0,USD,');
 
     const vnCsv = buildRecurringSalesInvoicesCsv({
       items: [consumerSchedule],
@@ -691,10 +734,10 @@ describe('RecurringSalesInvoicesPage cadence filter, filtered MRR strip, CSV exp
       expect(cadenceQuarterly.textContent).toContain('(1)');
       expect(cadenceYearly.textContent).toContain('(1)');
 
-      // Mixed currencies grouped cleanly (VND + USD)
+      // Mixed currencies grouped cleanly (VND + USD); paused yearly VND counts in cycleTotal (17M) but contributes 0 to active MRR (5M).
       expect(findByTestId(rootNode, 'recurring-sales-summary-mixed-currencies')).not.toBeNull();
       expect(findByTestId(rootNode, 'recurring-sales-summary-cycle-VND')!.textContent).toMatch(/17[.,]000[.,]000/);
-      expect(findByTestId(rootNode, 'recurring-sales-summary-mrr-VND')!.textContent).toMatch(/6[.,]000[.,]000/);
+      expect(findByTestId(rootNode, 'recurring-sales-summary-mrr-VND')!.textContent).toMatch(/5[.,]000[.,]000/);
       expect(findByTestId(rootNode, 'recurring-sales-summary-cycle-USD')!.textContent).toMatch(/900/);
       expect(findByTestId(rootNode, 'recurring-sales-summary-mrr-USD')!.textContent).toMatch(/300/);
 
