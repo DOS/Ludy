@@ -15,9 +15,10 @@ import {
   proposeMeetingDealUpdate,
 } from '../src/screens/meetings/actions.ts';
 import {
+  applyDealStepEdit,
   buildContractTemplatesWebUrl,
-  buildCrmCareActivityPayload,
   buildCrmCareActivityPrefill,
+  buildCrmCareActivityPayload,
   buildDealQuoteWebUrl,
   buildDealUpdateConfirmPayload,
   buildProjectTaskAddPayload,
@@ -36,6 +37,7 @@ import {
   detectMeetingCommercialSignals,
   evaluateDealUpdateDraft,
   isAudienceUnconfirmedCode,
+  isMeetingOrgVisible,
   isStaleDealUpdateCode,
   isValidCalendarDay,
   sanitizeCrmActivityCreated,
@@ -340,6 +342,19 @@ describe('CRM Deal Update validation and payload rules', () => {
     expect(isValidCalendarDay('2026-13-01')).toBe(false);
   });
 
+  it('clears Vy due date and source item title unconditionally on any deal step edit', () => {
+    expect(applyDealStepEdit('Call CFO instead')).toEqual({
+      step: 'Call CFO instead',
+      dueOn: null,
+      dueItemTitle: null,
+    });
+    expect(applyDealStepEdit('')).toEqual({
+      step: '',
+      dueOn: null,
+      dueItemTitle: null,
+    });
+  });
+
   it('blocks writes in offline read-only mode', () => {
     const status = makeAvailableDealStatus();
     const res = evaluateDealUpdateDraft({
@@ -395,6 +410,7 @@ describe('CRM Care Activity prefill and Project Task sync helpers', () => {
       createNextStepTask: true,
       occurredAt: prefill.occurredAt,
       durationMin: prefill.durationMin,
+      orgVisible: true,
     });
     expect(built.ok).toBe(true);
     if (built.ok) {
@@ -404,6 +420,36 @@ describe('CRM Care Activity prefill and Project Task sync helpers', () => {
       expect(built.payload.createNextStepTask).toBe(true);
     }
 
+    const blockedAudience = buildCrmCareActivityPayload({
+      partyId: UUID_PARTY,
+      title: 'Private meeting recap',
+      summary: 'Attendees only.',
+      nextStepText: '',
+      nextStepDueOn: '',
+      createNextStepTask: false,
+      orgVisible: false,
+      orgVisibleAck: false,
+    });
+    expect(blockedAudience).toEqual({ ok: false, reason: 'need-audience' });
+
+    const ackedAudience = buildCrmCareActivityPayload({
+      partyId: UUID_PARTY,
+      title: 'Private meeting recap',
+      summary: 'Attendees only.',
+      nextStepText: '',
+      nextStepDueOn: '',
+      createNextStepTask: false,
+      orgVisible: false,
+      orgVisibleAck: true,
+    });
+    expect(ackedAudience.ok).toBe(true);
+    if (ackedAudience.ok) {
+      expect('orgVisibleAck' in ackedAudience.payload).toBe(false);
+    }
+    expect(isMeetingOrgVisible('org')).toBe(true);
+    expect(isMeetingOrgVisible('attendees')).toBe(false);
+    expect(isMeetingOrgVisible(null)).toBe(false);
+
     const missingNextStep = buildCrmCareActivityPayload({
       partyId: UUID_PARTY,
       title: 'Call',
@@ -411,6 +457,7 @@ describe('CRM Care Activity prefill and Project Task sync helpers', () => {
       nextStepText: '   ',
       nextStepDueOn: '',
       createNextStepTask: true,
+      orgVisible: true,
     });
     expect(missingNextStep).toEqual({ ok: false, reason: 'next-step-required' });
   });
@@ -499,6 +546,8 @@ describe('oRPC contract parity (@ludy/kernel-contract)', () => {
       createNextStepTask: true,
       occurredAt: '2026-12-23T09:00:00Z',
       durationMin: 30,
+      orgVisible: false,
+      orgVisibleAck: true,
     });
     expect(crmCreate.ok).toBe(true);
     if (crmCreate.ok) {
@@ -673,6 +722,7 @@ describe('Typed oRPC action wrappers (actions.ts)', () => {
         nextStepText: '',
         nextStepDueOn: '',
         createNextStepTask: false,
+        orgVisible: true,
         role: 'member',
       },
     );
@@ -683,6 +733,79 @@ describe('Typed oRPC action wrappers (actions.ts)', () => {
       kind: 'meeting',
       title: 'Discovery call',
     });
+  });
+
+  it('blocks createMeetingCrmActivity on attendees-only meeting without orgVisibleAck and omits dealId when party and deal differ', async () => {
+    let createCalls = 0;
+    let capturedPayload: Record<string, unknown> | null = null;
+    const otherPartyId = '99999999-9999-4999-8999-999999999999';
+    const client = {
+      crm: {
+        deals: {
+          get: async ({ dealId }: { dealId: string }) => ({
+            id: dealId,
+            partyId: otherPartyId,
+            title: 'Other Org Deal',
+            partyName: 'Other Org',
+          }),
+        },
+        activities: {
+          create: async (payload: Record<string, unknown>) => {
+            createCalls += 1;
+            capturedPayload = payload;
+            return {
+              id: UUID_ACTIVITY,
+              partyId: UUID_PARTY,
+              dealId: null,
+              title: 'Partner check-in',
+              linkedTaskId: null,
+            };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    const blocked = await createMeetingCrmActivity(
+      { client, isOffline: false },
+      {
+        partyId: UUID_PARTY,
+        dealId: UUID_DEAL,
+        title: 'Partner check-in',
+        summary: 'Private notes',
+        nextStepText: '',
+        nextStepDueOn: '',
+        createNextStepTask: false,
+        orgVisible: false,
+        orgVisibleAck: false,
+        role: 'member',
+      },
+    );
+    expect(blocked).toEqual({ ok: false, reason: 'invalid-input', code: 'need-audience' });
+    expect(createCalls).toBe(0);
+
+    const allowed = await createMeetingCrmActivity(
+      { client, isOffline: false },
+      {
+        partyId: UUID_PARTY,
+        dealId: UUID_DEAL,
+        title: 'Partner check-in',
+        summary: 'Private notes',
+        nextStepText: '',
+        nextStepDueOn: '',
+        createNextStepTask: false,
+        orgVisible: false,
+        orgVisibleAck: true,
+        role: 'member',
+      },
+    );
+    expect(allowed.ok).toBe(true);
+    expect(createCalls).toBe(1);
+    expect(capturedPayload).toMatchObject({
+      partyId: UUID_PARTY,
+      kind: 'meeting',
+      title: 'Partner check-in',
+    });
+    expect(capturedPayload && 'dealId' in capturedPayload).toBe(false);
   });
 
   it('maps attachMeetingTaskToProject success and TASK_ALREADY_IN_PROJECT conflict cleanly', async () => {
@@ -772,7 +895,10 @@ describe('Mobile static invariants for #12117 files', () => {
     expect(cardSrc).toContain('mountedRef');
     expect(cardSrc).toContain('ALERT_A11Y');
     expect(cardSrc).toContain('SERVER_POLICY');
+    expect(cardSrc).toContain('applyDealStepEdit');
+    expect(cardSrc).toContain('careOrgVisibleAck');
     expect(detailSrc).toContain('<MeetingEcosystemSyncCard');
+    expect(detailSrc).toContain('meetingVisibility={meeting.visibility}');
     expect(detailSrc).toContain('key={`ecosystem-sync:${serverUrl}:${orgSlug}:${userId ?? \'\'}:${meetingId}`}');
   });
 

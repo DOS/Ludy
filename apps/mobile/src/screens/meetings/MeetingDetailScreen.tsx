@@ -6729,6 +6729,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 key={`ecosystem-sync:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
                 meetingId={meetingId}
                 meetingTitle={meeting.title}
+                meetingVisibility={meeting.visibility}
                 meetingStartedAt={meeting.startedAt ?? meeting.createdAt}
                 meetingDurationSeconds={
                   audioSnapshot.durationSeconds > 0

@@ -6244,7 +6244,10 @@ export async function confirmMeetingDealUpdate(
 
 /**
  * Logs a post-meeting CRM Care Activity (`crm.activities.create`, `kind: 'meeting'`).
- * When only a linked Deal exists (no direct Party link), resolves `partyId` via `crm.deals.get`.
+ * - Enforces explicit `orgVisibleAck` when the meeting is not org-visible (attendees-only).
+ * - Resolves `crm.deals.get` whenever a linked Deal is present: uses `deal.partyId` for Deal-only
+ *   meetings, or omits `dealId` if the linked Party differs from the Deal's Party (avoiding
+ *   `422 ACTIVITY_DEAL_PARTY_MISMATCH` while honoring the displayed Party target).
  */
 export async function createMeetingCrmActivity(
   deps: MeetingActionDeps,
@@ -6260,21 +6263,39 @@ export async function createMeetingCrmActivity(
     createNextStepTask: boolean;
     occurredAt?: string | null;
     durationMin?: number | null;
+    orgVisible: boolean;
+    orgVisibleAck?: boolean;
     role: OrgRole;
   },
 ): Promise<MeetingActionOutcome<SanitizedCrmActivityCreated>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
   if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.orgVisible && !input.orgVisibleAck) {
+    return { ok: false, reason: 'invalid-input', code: 'need-audience' };
+  }
 
   let resolvedPartyId = isValidUuid(input.partyId) ? input.partyId : null;
-  if (!resolvedPartyId && isValidUuid(input.dealId)) {
+  let effectiveDealId: string | null = isValidUuid(input.dealId) ? input.dealId : null;
+
+  if (effectiveDealId) {
     try {
-      const deal = await deps.client.crm.deals.get({ dealId: input.dealId });
-      if (deal && isValidUuid(deal.partyId)) {
-        resolvedPartyId = deal.partyId;
+      const deal = await deps.client.crm.deals.get({ dealId: effectiveDealId });
+      const dealPartyId = deal && isValidUuid(deal.partyId) ? deal.partyId : null;
+      if (!resolvedPartyId) {
+        resolvedPartyId = dealPartyId;
+      } else if (!dealPartyId || dealPartyId.toLowerCase() !== resolvedPartyId.toLowerCase()) {
+        // Linked party differs from deal's party: keep the displayed party and omit dealId to avoid mismatch.
+        effectiveDealId = null;
       }
     } catch (error) {
-      return mapOptionalModuleError(error, 'crm', ['DEAL_NOT_FOUND'], deps.onKernelError);
+      if (isStepUpRequired(error) || isMfaRequired(error) || isAuthBlockingError(error)) {
+        return mapOptionalModuleError(error, 'crm', ['DEAL_NOT_FOUND'], deps.onKernelError);
+      }
+      if (!resolvedPartyId) {
+        return mapOptionalModuleError(error, 'crm', ['DEAL_NOT_FOUND'], deps.onKernelError);
+      }
+      // Party link is valid even if the deal could not be verified: omit dealId and proceed with partyId.
+      effectiveDealId = null;
     }
   }
 
@@ -6284,7 +6305,7 @@ export async function createMeetingCrmActivity(
 
   const built = buildCrmCareActivityPayload({
     partyId: resolvedPartyId,
-    dealId: input.dealId,
+    dealId: effectiveDealId,
     channel: input.channel,
     outcome: input.outcome,
     title: input.title,
@@ -6294,6 +6315,8 @@ export async function createMeetingCrmActivity(
     createNextStepTask: input.createNextStepTask,
     occurredAt: input.occurredAt,
     durationMin: input.durationMin,
+    orgVisible: input.orgVisible,
+    orgVisibleAck: input.orgVisibleAck,
   });
   if (!built.ok) {
     return { ok: false, reason: 'invalid-input', code: built.reason };

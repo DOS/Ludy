@@ -699,6 +699,23 @@ export function isAudienceUnconfirmedCode(code: string | null | undefined): bool
   return code === 'DEAL_UPDATE_AUDIENCE_UNCONFIRMED';
 }
 
+/** Returns true only when the meeting is explicitly visible to the whole organization. */
+export function isMeetingOrgVisible(visibility: string | null | undefined): boolean {
+  return visibility === 'org';
+}
+
+/**
+ * Editing the Deal Update next-step text always clears any Vy-attached due date and source item title
+ * (matching Web `meeting-deal-update.tsx`), so rewriting a step never preserves an unrelated deadline.
+ */
+export function applyDealStepEdit(nextStep: string): {
+  step: string;
+  dueOn: null;
+  dueItemTitle: null;
+} {
+  return { step: nextStep, dueOn: null, dueItemTitle: null };
+}
+
 export interface CrmCareActivityDraft {
   channel: CrmActivityChannel;
   outcome: CrmActivityOutcome;
@@ -791,6 +808,7 @@ export function buildCrmCareActivityPrefill(input: {
 export type CrmCareActivityBuildError =
   | 'invalid-party'
   | 'invalid-deal'
+  | 'need-audience'
   | 'title-empty'
   | 'title-too-long'
   | 'summary-too-long'
@@ -800,7 +818,8 @@ export type CrmCareActivityBuildError =
 
 /**
  * Builds and strictly validates the `crm.activities.create` payload (`kind: 'meeting'`).
- * Produces zero extra keys to match `zCrmActivityCreate` (`z.strictObject`).
+ * Enforces explicit `orgVisibleAck` on non-org-visible (attendees-only) meetings before
+ * emitting the payload, and produces zero extra keys to match `zCrmActivityCreate` (`z.strictObject`).
  */
 export function buildCrmCareActivityPayload(input: {
   partyId: string;
@@ -814,7 +833,12 @@ export function buildCrmCareActivityPayload(input: {
   createNextStepTask: boolean;
   occurredAt?: string | null;
   durationMin?: number | null;
+  orgVisible: boolean;
+  orgVisibleAck?: boolean;
 }): { ok: true; payload: MeetingCrmActivityCreateInput } | { ok: false; reason: CrmCareActivityBuildError } {
+  if (!input.orgVisible && !input.orgVisibleAck) {
+    return { ok: false, reason: 'need-audience' };
+  }
   if (!isValidUuid(input.partyId)) {
     return { ok: false, reason: 'invalid-party' };
   }

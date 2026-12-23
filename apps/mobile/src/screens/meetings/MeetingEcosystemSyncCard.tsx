@@ -33,6 +33,7 @@ import {
   type MeetingActionFailureReason,
 } from './actions.ts';
 import {
+  applyDealStepEdit,
   buildContractTemplatesWebUrl,
   buildCrmCareActivityPrefill,
   buildDealQuoteWebUrl,
@@ -46,6 +47,7 @@ import {
   detectMeetingCommercialSignals,
   evaluateDealUpdateDraft,
   isAudienceUnconfirmedCode,
+  isMeetingOrgVisible,
   isStaleDealUpdateCode,
   selectSyncableProjectActionItems,
   type CrmActivityChannel,
@@ -69,6 +71,7 @@ import {
 export interface MeetingEcosystemSyncCardProps {
   meetingId: string;
   meetingTitle: string | null | undefined;
+  meetingVisibility: string | null | undefined;
   meetingStartedAt: string | null | undefined;
   meetingDurationSeconds: number | null | undefined;
   publishedSummary: string | null | undefined;
@@ -180,6 +183,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
   const {
     meetingId,
     meetingTitle,
+    meetingVisibility,
     meetingStartedAt,
     meetingDurationSeconds,
     publishedSummary,
@@ -228,6 +232,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
   const [careNextStep, setCareNextStep] = useState('');
   const [careNextStepDueOn, setCareNextStepDueOn] = useState('');
   const [careCreateTask, setCareCreateTask] = useState(false);
+  const [careOrgVisibleAck, setCareOrgVisibleAck] = useState(false);
   const [careSaving, setCareSaving] = useState(false);
   const [careFeedback, setCareFeedback] = useState<FeedbackBanner | null>(null);
 
@@ -359,6 +364,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
     setCareNextStep('');
     setCareNextStepDueOn('');
     setCareCreateTask(false);
+    setCareOrgVisibleAck(false);
     setCareSaving(false);
     setCareFeedback(null);
 
@@ -701,11 +707,10 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
   }
 
   function handleDealStepChange(next: string) {
-    setDealStep(next);
-    if (next.trim().length === 0) {
-      setDealDueOn(null);
-      setDealDueItemTitle(null);
-    }
+    const edited = applyDealStepEdit(next);
+    setDealStep(edited.step);
+    setDealDueOn(edited.dueOn);
+    setDealDueItemTitle(edited.dueItemTitle);
     rotateDealIdempotencyKey();
     setDealFeedback(null);
   }
@@ -725,6 +730,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
     setDealProposalKey(null);
     setDealFromVy(false);
     setDealReviewed(false);
+    setDealOrgVisibleAck(false);
     setDealVyNotice(null);
     setDealVyDroppedCount(0);
     setDealFeedback(null);
@@ -990,6 +996,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
       setDealProposalKey(null);
       setDealFromVy(false);
       setDealReviewed(false);
+      setDealOrgVisibleAck(false);
       setDealVyNotice(null);
       setDealVyDroppedCount(0);
       setDealFeedback({
@@ -1009,6 +1016,8 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
     }
   }
 
+  const careOrgVisible = isMeetingOrgVisible(meetingVisibility);
+
   function handleToggleCareForm() {
     if (!careExpanded) {
       if (!careDirty) {
@@ -1020,15 +1029,24 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
         setCareNextStepDueOn(carePrefill.nextStepDueOn);
         setCareCreateTask(carePrefill.createNextStepTask);
       }
+      setCareOrgVisibleAck(false);
       setCareFeedback(null);
       setCareExpanded(true);
     } else {
+      setCareOrgVisibleAck(false);
       setCareExpanded(false);
     }
   }
 
   async function handleSaveCareActivity() {
     if (isReadOnly || (!linkedPartyLink && !linkedDealLink)) return;
+    if (!careOrgVisible && !careOrgVisibleAck) {
+      setCareFeedback({
+        tone: 'warn',
+        text: t('meetings.detail.ecosystemSync.care.needAudience'),
+      });
+      return;
+    }
     if (careSavingRef.current) return;
     const startEpoch = meetingsCache.epoch();
     const activeScope = scopeRef.current;
@@ -1062,6 +1080,8 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
           createNextStepTask: careCreateTask,
           occurredAt: carePrefill.occurredAt,
           durationMin: carePrefill.durationMin,
+          orgVisible: careOrgVisible,
+          orgVisibleAck: careOrgVisibleAck,
           role,
         },
       );
@@ -1081,6 +1101,13 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
           return;
         }
         if (outcome.reason === 'invalid-input') {
+          if (outcome.code === 'need-audience') {
+            setCareFeedback({
+              tone: 'warn',
+              text: t('meetings.detail.ecosystemSync.care.needAudience'),
+            });
+            return;
+          }
           if (outcome.code === 'title-empty') {
             setCareFeedback({
               tone: 'warn',
@@ -1114,6 +1141,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
       }
 
       setCareDirty(false);
+      setCareOrgVisibleAck(false);
       setCareExpanded(false);
       setCareFeedback({
         tone: 'info',
@@ -1762,6 +1790,22 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
                 }}
               />
 
+              {!careOrgVisible ? (
+                <CheckboxRow
+                  label={t('meetings.detail.ecosystemSync.care.audienceTick')}
+                  checked={careOrgVisibleAck}
+                  disabled={isReadOnly || careSaving}
+                  onToggle={() => {
+                    setCareOrgVisibleAck((v) => !v);
+                    setCareFeedback(null);
+                  }}
+                />
+              ) : null}
+
+              {!careOrgVisible && !careOrgVisibleAck ? (
+                <Body tone="muted">{t('meetings.detail.ecosystemSync.care.needAudience')}</Body>
+              ) : null}
+
               <PrimaryButton
                 label={
                   careSaving
@@ -1769,7 +1813,11 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
                     : t('meetings.detail.ecosystemSync.care.saveButton')
                 }
                 busy={careSaving}
-                disabled={isReadOnly || careTitle.trim().length === 0}
+                disabled={
+                  isReadOnly ||
+                  careTitle.trim().length === 0 ||
+                  (!careOrgVisible && !careOrgVisibleAck)
+                }
                 onPress={() => void handleSaveCareActivity()}
               />
             </View>
