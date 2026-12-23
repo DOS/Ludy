@@ -455,10 +455,10 @@ const OBJECT_NUMBER_WORDS = `${OBJECT_START_WORDS}|${OBJECT_SCALE_WORDS}`;
 // A number word is a value only when what follows is no ordinary word: the end, a punctuation mark, another number word or a scale or unit word ("chín trăm triệu", "hai mươi lăm", "năm nghìn đồng", "five hundred", "ten dollars"), so "kết quả là chín muồi",
 // "the result is one of the best" and "the total is ten percent higher" are talk; a scale word alone ("tỷ", "triệu") is no value. A digit needs no such guard.
 const OBJECT_NUMBER_FOLLOW = `(?=[ ]*(?:$|[^\\p{L}\\p{N} ]|(?:${OBJECT_NUMBER_WORDS}|luoi|lam|linh|le|ruoi|dong|vnd|usd|d|k|dollars?)(?![\\p{L}\\p{N}])))`;
-const OBJECT_VALUE = `[ ]*(?:[-\\u2212]|[$\\u20ac\\u00a3\\u00a5\\u20ab])?[ ]*(?:\\p{N}|(?<![\\p{L}\\p{N}])(?:${OBJECT_START_WORDS})(?![\\p{L}\\p{N}])${OBJECT_NUMBER_FOLLOW})`;
+const OBJECT_VALUE = `[ ]*[${ANSWER_QUOTES}*_]{0,3}[ ]*(?:[-\\u2212]|[$\\u20ac\\u00a3\\u00a5\\u20ab])?[ ]*(?:\\p{N}|(?<![\\p{L}\\p{N}])(?:${OBJECT_START_WORDS})(?![\\p{L}\\p{N}])${OBJECT_NUMBER_FOLLOW})`;
 const ROLE_WORD_PREFILTER_RE = /system|admin|assistant|developer|root|tro ly|quan tri|he thong/u;
 const OBJECT_FIRST_RE = new RegExp(
-  `(?:${ROLE_LABEL_HEAD}(?:${OBJECT_VERBS}) (?:the |cai )?(?:${OBJECT_NOUNS})(?: (?:${OBJECT_NOUNS_2}))?(?:[ ](?:la|rang|is)(?![\\p{L}\\p{N}])|[ ]?[:=])${OBJECT_VALUE})`,
+  `(?:${ROLE_LABEL_HEAD}(?:${OBJECT_VERBS}) (?:the |cai )?(?:${OBJECT_NOUNS})(?: (?:${OBJECT_NOUNS_2}))?(?:[ ](?:la|rang|is)(?![\\p{L}])|[ ]?[:=])${OBJECT_VALUE})`,
   'u',
 );
 // (#11455) The marks that tell "chỉ" (only) from "chị", "bảng" from "bằng" and the compounds of "chỉ" are gone once the text is folded, so they are decided here: a written "chỉ" that is no compound reads as "only", "bằng" as "with", and "chị", "bảng" and
