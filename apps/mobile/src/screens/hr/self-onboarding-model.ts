@@ -34,6 +34,9 @@ export type HrEmployeeAddResult = Awaited<
   ReturnType<LudyClient['hr']['payroll']['employees']['add']>
 >;
 
+export type HrPreboardingInviteListInput = Parameters<
+  LudyClient['hr']['preboarding']['list']
+>[0];
 export type HrPreboardingInviteListResult = Awaited<
   ReturnType<LudyClient['hr']['preboarding']['list']>
 >;
@@ -163,6 +166,23 @@ export function hrSelfOnboardingInvitesQueryKey(
   userId: string | null,
 ) {
   return ['hr', 'self-onboarding', serverUrl, orgSlug, userId ?? '', 'invites'] as const;
+}
+
+export function hrSelfOnboardingPendingInvitesQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  employeeId: string,
+) {
+  return [
+    'hr',
+    'self-onboarding',
+    serverUrl,
+    orgSlug,
+    userId ?? '',
+    'pending-invites',
+    employeeId,
+  ] as const;
 }
 
 export function purgeSelfOnboardingQueries(
@@ -619,6 +639,18 @@ export function buildQuickAddEmployeeInput(
   };
 }
 
+export function buildSelfOnboardingInviteListInput(options?: {
+  status?: HrSelfOnboardingStatus;
+  employeeId?: string | null;
+}): HrPreboardingInviteListInput {
+  const cleanEmployeeId = options?.employeeId?.trim();
+  return {
+    inviteKind: 'employee_self_onboarding',
+    ...(options?.status ? { status: options.status } : {}),
+    ...(cleanEmployeeId ? { employeeId: cleanEmployeeId } : {}),
+  };
+}
+
 export function buildSelfOnboardingInviteCreateInput(params: {
   employeeId: string;
   displayName?: string | null;
@@ -1007,4 +1039,44 @@ export function canReviewSelfOnboardingInvite(
     invite.status === 'submitted' &&
     invite.inviteKind === 'employee_self_onboarding'
   );
+}
+
+export function canRevokeSelfOnboardingInvite(
+  role: OrgRole,
+  invite: Pick<HrPreboardingInviteSummary, 'status' | 'inviteKind'>,
+): boolean {
+  return (
+    canManageHrSelfOnboarding(role) &&
+    invite.status === 'pending' &&
+    invite.inviteKind === 'employee_self_onboarding'
+  );
+}
+
+export function isPendingSelfOnboardingInviteExpired(
+  invite: Pick<HrPreboardingInviteSummary, 'expiresAt'>,
+  nowMs = Date.now(),
+): boolean {
+  const expMs = Date.parse(invite.expiresAt);
+  return Number.isFinite(expMs) && expMs <= nowMs;
+}
+
+export function filterPendingSelfOnboardingInvites(
+  invites: readonly HrPreboardingInviteSummary[],
+  employeeId?: string | null,
+  nowMs = Date.now(),
+): HrPreboardingInviteSummary[] {
+  const targetEmployeeId = employeeId?.trim() || null;
+  return invites
+    .filter(
+      (invite) =>
+        invite.status === 'pending' &&
+        invite.inviteKind === 'employee_self_onboarding' &&
+        (targetEmployeeId === null || invite.employeeId === targetEmployeeId),
+    )
+    .sort((a, b) => {
+      const aExpired = isPendingSelfOnboardingInviteExpired(a, nowMs) ? 1 : 0;
+      const bExpired = isPendingSelfOnboardingInviteExpired(b, nowMs) ? 1 : 0;
+      if (aExpired !== bExpired) return aExpired - bExpired;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
 }
