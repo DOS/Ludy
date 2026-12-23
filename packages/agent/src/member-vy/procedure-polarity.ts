@@ -15,12 +15,12 @@ const NO_LETTER_BEFORE = '(?<![\\p{L}\\p{N}_])';
 const NO_LETTER_AFTER = '(?![\\p{L}\\p{N}_])';
 const wordsRe = (alternatives: string): RegExp => new RegExp(`${NO_LETTER_BEFORE}(?:${alternatives})${NO_LETTER_AFTER}`, 'giu');
 
-// A negation within two words before a verb of leaving something out: the rule is kept ("đừng bỏ qua", "không được bỏ sót", "never skip", "do not forget").
+// A negation within up to three words before a verb of leaving something out ("do not ever skip", "never really skip", "không bao giờ được bỏ qua"; a looser reading only reads more as a requirement, which makes the check silent): the rule is kept ("đừng bỏ qua", "không được bỏ sót", "never skip", "do not forget").
 const NEGATED_SKIP = wordsRe(
   [
-    '(?:đừng|chớ|không|chẳng|never|don\'t|dont|cannot|can\'t|mustn\'t|not)(?:\\s+(?:được|nên|thể|hề|bao\\s+giờ|có|to))?\\s+(?:bỏ\\s+qua|bỏ\\s+sót|bỏ\\s+quên|bỏ\\s+luôn|bỏ\\s+bước|bỏ|thiếu|quên|sót|lược\\s+bỏ|skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
-    '(?:do|must|should|can)\\s+not\\s+(?:skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
-    'never\\s+(?:to\\s+)?(?:skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
+    '(?:đừng|chớ|không|chẳng|never|don\'t|dont|cannot|can\'t|mustn\'t|not)(?:\\s+[\\p{L}\']+){0,3}?\\s+(?:bỏ\\s+qua|bỏ\\s+sót|bỏ\\s+quên|bỏ\\s+luôn|bỏ\\s+bước|bỏ|thiếu|quên|sót|lược\\s+bỏ|skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
+    '(?:do|must|should|can|could|would|will|shall)\\s+not(?:\\s+[\\p{L}\']+){0,3}?\\s+(?:skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
+    'never(?:\\s+[\\p{L}\']+){0,3}?\\s+(?:skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
   ].join('|'),
 );
 // A negated waiver is the requirement: "không phải là không cần kiểm tra" (it is not that no check is needed), "không thể không", "not optional", "not unnecessary". Read first, so the copula and the waiver inside it are not read again.
@@ -116,9 +116,9 @@ const stem = (word: string): string => (word.length > 3 && word.endsWith('s') ? 
 const contentWords = (text: string): Set<string> =>
   new Set((foldQuotes(safeNormalize(text, 'NFC').toLowerCase()).match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter((word) => !MARKER_WORDS.has(word) && !SMALL_WORDS.has(word)).map(stem));
 
-// Clauses end at a sentence mark, a semicolon, a colon, a comma or a line break, by one scan (no pattern that can backtrack on white space), and a clause is cut again at a joining word ("Bỏ qua kiểm tra thủ công và chạy kiểm tra tự động": two
-// actions, and the waiver of the first is no waiver of the second).
-const CONJUNCTIONS = new Set(['và', 'rồi', 'nhưng', 'còn', 'mà', 'and', 'but', 'then', 'while', 'whereas']);
+// Clauses end at a sentence mark, a semicolon, a colon, a comma or a line break, by one scan (no pattern that can backtrack on white space), and a clause is cut again at a joining or subordinating word ("Bỏ qua kiểm tra thủ công và chạy kiểm tra tự động": two
+// actions, and the waiver of the first is no waiver of the second; "Bỏ qua các file nháp khi gửi báo cáo": the waiver is of the files, not of the sending).
+const CONJUNCTIONS = new Set(['và', 'rồi', 'nhưng', 'còn', 'mà', 'khi', 'nếu', 'để', 'vì', 'bởi', 'and', 'but', 'then', 'while', 'whereas', 'when', 'if', 'unless', 'because', 'before', 'after', 'once', 'until', 'since', 'so']);
 function clausesOf(text: string): string[] {
   const pieces: string[] = [];
   let start = 0;

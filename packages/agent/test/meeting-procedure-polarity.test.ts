@@ -100,6 +100,13 @@ describe('procedure: a step that turns a cited obligation around is dropped, a f
     ['Don\u2019t skip the bank reconciliation.', 'Never skip the bank reconciliation.'],
     ['Bỏ qua kiểm tra thủ công và chạy kiểm tra tự động.', 'Phải chạy kiểm tra tự động.'],
     ['Skip the manual check and run the automatic check.', 'Must run the automatic check.'],
+    // The second Codex review of #12034: an adverb between the negation and the verb, and a subordinate clause that holds the action of the step.
+    ['Do not ever skip the bank reconciliation.', 'Never skip the bank reconciliation.'],
+    ['You must not under any circumstances skip the bank reconciliation.', 'Always do the bank reconciliation.'],
+    ['Không bao giờ được bỏ qua đối chiếu ngân hàng.', 'Phải đối chiếu ngân hàng.'],
+    ['Bỏ qua các file nháp khi gửi báo cáo.', 'Phải gửi báo cáo.'],
+    ['Skip the draft files when you send the report.', 'Must send the report.'],
+    ['Không cần in hóa đơn nếu khách lấy bản điện tử.', 'Phải gửi bản điện tử cho khách.'],
     ['Bỏ qua báo cáo tháng trước.', 'Phải nộp báo cáo tháng này.'],
     ['Ignore the old invoices when you reconcile the bank account.', 'Always reconcile the bank account.'],
   ];
