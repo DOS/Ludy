@@ -165,7 +165,7 @@ export const vi = {
     hr: 'HRM',
     sign: 'eSign',
     analytics: 'Analytics',
-    messenger: 'Messenger',
+    messenger: 'Chat',
   },
   nav: {
     legalEntity: 'Pháp nhân',
@@ -351,7 +351,7 @@ export const vi = {
     notes: 'Ghi chú',
     myWork: 'Việc của tôi',
     meetings: 'Cuộc họp',
-    messenger: 'Messenger',
+    messenger: 'Chat',
     signEnvelopes: 'Hồ sơ ký',
     signTemplates: 'Mẫu tài liệu',
     signVerify: 'Xác minh tệp',
@@ -403,7 +403,7 @@ export const vi = {
     // The app switcher (#1528): a short name under each icon, the full one above the app's menu.
     // The short names are product names, the same in every language (#11989). `modules` repeats the ones of the one-module apps.
     apps: {
-      messenger: 'Messenger',
+      messenger: 'Chat',
       teamwork: 'Teamwork',
       finance: 'Finance',
       crm: 'CRM',
@@ -414,7 +414,7 @@ export const vi = {
       ai: 'Ludy AI',
     },
     appNames: {
-      messenger: '{brand} Messenger',
+      messenger: '{brand} Chat',
       teamwork: '{brand} Cộng tác',
       finance: '{brand} Tài chính',
       crm: '{brand} CRM',
