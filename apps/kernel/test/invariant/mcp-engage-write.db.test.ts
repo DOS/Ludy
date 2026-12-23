@@ -33,7 +33,8 @@ const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
 // Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), #9552 Step 1 (`ludy_crm.company_dossier`, graduated from Step 0 #9611), #9313 Step 1 (`ludy_crm.dy_action_bundle`), #9188 Step 1 (`ludy_crm.deal_stage_history`, graduated from Step 0 #9944), and #9894 Slice 1 (`ludy_social.listening_item`, graduated from Step 0 #10002).
 const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.company_dossier', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.deal_stage_history', 'ludy_crm.dy_action_bundle', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party', 'ludy_social.listening_item'];
-const ENGAGE_TABLES_PENDING: readonly string[] = [];
+// Step 0 (#11938): `ludy_crm.pipeline` may be named by `mcp_write_row_ok`'s engage branch for one row only, the default pipeline a first deal makes together with its default stages. Step 1 graduates it into `ENGAGE_TABLES`.
+const ENGAGE_TABLES_PENDING: readonly string[] = ['ludy_crm.pipeline'];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
@@ -455,6 +456,23 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       refused('a default stage of another kind', await attempt(`INSERT INTO ludy_crm.pipeline_stage (org_id, name, kind, position) VALUES ($1, 'Thương lượng', 'lost', 4)`, [orgId]));
       refused('a stage renamed', await attempt(`UPDATE ludy_crm.pipeline_stage SET name = 'đổi' WHERE org_id = $2 AND id = $1`, [s.stageOpen, orgId]));
       await kept('a stage deleted', c, attempt, 'ludy_crm.pipeline_stage', s.stageWon as string);
+    });
+  });
+
+  // Step 0 (#11938): nothing to check until the migration creates `ludy_crm.pipeline`; from then on it holds, on the PR that adds the table too. Step 1 drops the early return.
+  it('never lets the engage context add a sales pipeline of its own, or change or remove one (#11938)', async () => {
+    if ((await q<{ t: string | null }>(`SELECT pg_catalog.to_regclass('ludy_crm.pipeline')::text AS t`)).rows[0]?.t == null) return;
+    // The stages seeded above belong to a pipeline, so the org has one.
+    const pipeline = (await q<{ id: string }>(`SELECT id FROM ludy_crm.pipeline WHERE org_id = $1 LIMIT 1`, [orgId])).rows[0]?.id as string;
+    expect(pipeline, 'the pipeline of the seeded stages').toBeTruthy();
+    const g = await grant(orgId, users.owner);
+    await inWrite(g, ENGAGE, async (attempt, c) => {
+      refused('a pipeline of its own', await attempt(`INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position) VALUES ($1, $2, 'Quy trình riêng', false, 9)`, [orgId, randomUUID()]));
+      refused('a second default pipeline', await attempt(`INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position) VALUES ($1, $2, 'Quy trình riêng', true, 9)`, [orgId, randomUUID()]));
+      refused('a pipeline in another org', await attempt(`INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position) VALUES ($1, $2, 'Quy trình riêng', false, 9)`, [otherOrg, randomUUID()]));
+      refused('a pipeline renamed', await attempt(`UPDATE ludy_crm.pipeline SET name = 'đổi' WHERE org_id = $2 AND id = $1`, [pipeline, orgId]));
+      refused('a pipeline archived', await attempt(`UPDATE ludy_crm.pipeline SET archived_at = now() WHERE org_id = $2 AND id = $1`, [pipeline, orgId]));
+      await kept('a pipeline deleted', c, attempt, 'ludy_crm.pipeline', pipeline);
     });
   });
 
