@@ -1,0 +1,897 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Tests for Granola-calm MeetingDetail & MeetingResults 3-zone reflow with Post-Meeting Command Hub (#11995, Slice 4):
+// 3-zone DOM order (Summary + Action Items above Command Hub above Grouped Handoffs), default 'all' visibility of
+// handoff anchors, group filter pills with auto-reset on anchor jump, Tier 1 batch execution with overlap exclusion,
+// header PostMeetingHubTrigger cross-tab jump to summary, followup 2-group filter default 'all', reduced-motion CSS
+// safety, zero em dashes, and Vy single Q&A compliance.
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, createContext, useContext, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ActionItemView, MeetingDetail, MeetingResults as MeetingResultsData } from '@ludy/kernel-contract';
+import { catalog } from '../src/i18n/runtime.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const MEETING_ID = '00000000-0000-4000-8000-000000011995';
+const RECORDER_ID = '11111111-1111-4111-8111-111111111111';
+const CLEAN_ITEM_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+const MANUAL_ITEM_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
+const DEAL_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const PROJECT_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const PORTAL_LINK_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const PARTY_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+
+const state = vi.hoisted(() => ({
+  client: null as unknown as QueryClient,
+  modules: ['kernel', 'meetings', 'notes', 'crm', 'projects', 'finance', 'social', 'sign', 'hr'] as string[],
+  aiEnabled: true,
+  acceptCleanCalls: [] as Array<Record<string, unknown>>,
+  fromMeetingSummaryCalls: [] as Array<Record<string, unknown>>,
+  fromMeetingActionItemCalls: [] as Array<Record<string, unknown>>,
+  invalidatedKeys: [] as unknown[],
+  sheetOnOpenChange: null as ((open: boolean) => void) | null,
+}));
+
+vi.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'http://localhost:3000',
+  apiUrl: (path: string, origin = '') => `${origin}${path}`,
+}));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ modules: state.modules, aiEnabled: state.aiEnabled }),
+}));
+
+vi.mock('../src/lib/org-modules.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/lib/org-modules.ts')>()),
+  installedModules: () => state.modules,
+  useModulesVersion: () => 0,
+}));
+
+vi.mock('../src/lib/toast.ts', () => ({
+  toast: vi.fn(),
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  const qc = new QC({
+    defaultOptions: { queries: { retryOnMount: false, retry: false }, mutations: { retry: false } },
+  });
+  const origInvalidate = qc.invalidateQueries.bind(qc);
+  qc.invalidateQueries = ((filters?: { queryKey?: unknown }) => {
+    if (filters?.queryKey !== undefined) state.invalidatedKeys.push(filters.queryKey);
+    return origInvalidate(filters as Parameters<QueryClient['invalidateQueries']>[0]);
+  }) as QueryClient['invalidateQueries'];
+  state.client = qc;
+
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: Record<string, unknown> }) => ({
+            queryKey: opts?.input !== undefined && Object.keys(opts.input).length > 0 ? [...path, opts.input] : path,
+            queryFn: async () => new Promise(() => undefined),
+          });
+        }
+        if (prop === 'key' || prop === 'queryKey') {
+          return (opts?: { input?: unknown }) => (opts?.input !== undefined ? [...path, opts.input] : path);
+        }
+        if (prop === 'call') {
+          return async (input?: Record<string, unknown>) => {
+            const route = path.join('.');
+            const payload = input ?? {};
+            if (route === 'meetings.actionItems.acceptClean') {
+              state.acceptCleanCalls.push(payload);
+              return { accepted: 1 };
+            }
+            if (route === 'notes.fromMeetingSummary') {
+              state.fromMeetingSummaryCalls.push(payload);
+              return { noteId: 'note-11995', revision: 1 };
+            }
+            if (route === 'notes.todos.fromMeetingActionItem') {
+              state.fromMeetingActionItemCalls.push(payload);
+              const ids = Array.isArray(payload.itemIds) ? payload.itemIds : [];
+              return {
+                todos: ids.map((actionItemId, i) => ({
+                  actionItemId,
+                  todoId: `todo-${i + 1}`,
+                  revision: 1,
+                })),
+              };
+            }
+            return {};
+          };
+        }
+        return node([...path, prop]);
+      },
+    });
+
+  return {
+    orpc: node([]),
+    client: node([]),
+    clientForOrg: () => node([]),
+    queryClient: qc,
+    errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    apiFetch: vi.fn(async () => ({ blob: async () => new Blob([]) })),
+    fetchVideoTicket: vi.fn(async () => 'ticket-1'),
+    isStepUpRequired: () => false,
+    getCurrentOrg: () => 'acme',
+    setCurrentOrg: vi.fn(),
+    assembleLivePieces: vi.fn(),
+    claimImportedMedia: vi.fn(async () => undefined),
+    claimImportedTranscript: vi.fn(async () => undefined),
+    uploadMeetingMedia: vi.fn(),
+    extractMeetingTranscriptDocx: vi.fn(),
+  };
+});
+
+vi.mock('../src/i18n/provider.tsx', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useLocaleSetting: () => ({ locale: 'vi' as const, setLocale: () => undefined }),
+  useFormat: () => ({
+    date: (v: string | null | undefined) => (v ? `d:${v.slice(0, 10)}` : ''),
+    dateTime: (v: string | null | undefined) => (v ? `dt:${v.slice(0, 16)}` : ''),
+    time: (v: string | null | undefined) => (v ? `t:${v.slice(11, 16)}` : ''),
+    weekdayShort: () => 'T2',
+    number: (v: number | bigint | string) => String(v),
+    decimal: (v: string) => v,
+    aiAmount: (v: string) => `$${v}`,
+    money: (amount: string | null | undefined, currency = 'VND') => `${amount ?? ''} ${currency}`,
+    fileSize: (bytes: number) => `${bytes} B`,
+    monthYear: (v: string) => v.slice(0, 7),
+  }),
+}));
+
+vi.mock('@tanstack/react-router', async (importOriginal) => {
+  const { createElement } = await import('react');
+  return {
+    ...(await importOriginal<object>()),
+    useParams: () => ({ slug: 'acme', id: MEETING_ID }),
+    useSearch: () => ({}),
+    useNavigate: () => vi.fn(),
+    Link: ({
+      children,
+      to,
+      params,
+      ...rest
+    }: {
+      children?: ReactNode;
+      to: string;
+      params?: Record<string, string>;
+    } & Record<string, unknown>) =>
+      createElement(
+        'a',
+        { href: to.replace('$slug', params?.slug ?? '').replace('$id', params?.id ?? ''), ...rest },
+        children,
+      ),
+  };
+});
+
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Checkbox: ({
+      checked,
+      disabled,
+      onCheckedChange,
+      ...rest
+    }: {
+      checked?: boolean;
+      disabled?: boolean;
+      onCheckedChange?: (next: boolean) => void;
+      [k: string]: unknown;
+    }) =>
+      h('button', {
+        type: 'button',
+        role: 'checkbox',
+        'aria-checked': Boolean(checked),
+        disabled: Boolean(disabled),
+        onClick: () => {
+          if (!disabled) onCheckedChange?.(!checked);
+        },
+        ...rest,
+      }),
+  };
+});
+
+vi.mock('@ludy/ui/components/sheet', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Sheet: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open: boolean;
+      onOpenChange?: (next: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      state.sheetOnOpenChange = onOpenChange ?? null;
+      return open ? h('div', { 'data-slot': 'sheet' }, children) : null;
+    },
+    SheetContent: ({
+      children,
+      closeLabel,
+      side = 'right',
+      finalFocus: _finalFocus,
+      ...rest
+    }: {
+      children?: ReactNode;
+      closeLabel: string;
+      side?: string;
+      finalFocus?: unknown;
+      [k: string]: unknown;
+    }) =>
+      h(
+        'section',
+        { role: 'dialog', 'data-slot': 'sheet-content', 'data-side': side, 'data-close-label': closeLabel, ...rest },
+        children,
+      ),
+    SheetHeader: ({ children, className }: { children?: ReactNode; className?: string }) =>
+      h('header', { 'data-slot': 'sheet-header', className }, children),
+    SheetTitle: ({ children, className }: { children?: ReactNode; className?: string }) =>
+      h('h2', { 'data-slot': 'sheet-title', className }, children),
+    SheetDescription: ({ children, className }: { children?: ReactNode; className?: string }) =>
+      h('p', { 'data-slot': 'sheet-description', className }, children),
+    SheetBody: ({ children, className }: { children?: ReactNode; className?: string }) =>
+      h('div', { 'data-slot': 'sheet-body', className }, children),
+  };
+});
+
+vi.mock('@ludy/ui/components/tabs', async () => {
+  const { createElement: h } = await import('react');
+  const TabsCtx = createContext<{ value: string; onValueChange?: ((v: string) => void) | undefined }>({
+    value: 'summary',
+  });
+  return {
+    Tabs: ({
+      value,
+      onValueChange,
+      children,
+      ...rest
+    }: {
+      value: string;
+      onValueChange?: (v: string) => void;
+      children?: ReactNode;
+      [k: string]: unknown;
+    }) =>
+      h(
+        TabsCtx.Provider,
+        { value: { value, onValueChange } },
+        h('div', { 'data-slot': 'tabs', ...rest }, children),
+      ),
+    TabsList: ({ children, variant: _variant, ...rest }: { children?: ReactNode; variant?: string; [k: string]: unknown }) =>
+      h('div', { role: 'tablist', ...rest }, children),
+    TabsTrigger: ({ value, children, ...rest }: { value: string; children?: ReactNode; [k: string]: unknown }) => {
+      const ctx = useContext(TabsCtx);
+      return h(
+        'button',
+        {
+          type: 'button',
+          role: 'tab',
+          'aria-selected': ctx.value === value,
+          onClick: () => ctx.onValueChange?.(value),
+          ...rest,
+        },
+        children,
+      );
+    },
+    TabsContent: ({
+      value,
+      keepMounted,
+      children,
+      ...rest
+    }: {
+      value: string;
+      keepMounted?: boolean;
+      children?: ReactNode;
+      [k: string]: unknown;
+    }) => {
+      const ctx = useContext(TabsCtx);
+      const isSelected = ctx.value === value;
+      if (!isSelected && !keepMounted) return null;
+      return h('div', { role: 'tabpanel', hidden: !isSelected, ...rest }, children);
+    },
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { MeetingResults } = await import('../src/components/meeting-results.tsx');
+const { MeetingDetailPage } = await import('../src/routes/meeting-detail.tsx');
+
+function makeActionItem(id: string, over: Partial<ActionItemView> = {}): ActionItemView {
+  return {
+    id,
+    stage: 'published',
+    status: 'suggested',
+    title: 'Gửi báo giá cập nhật cho khách hàng',
+    who: 'Lan',
+    whoUserId: RECORDER_ID,
+    when: 'Thứ Sáu',
+    whenDate: '2026-12-25',
+    transcriptSeconds: 45,
+    flags: [],
+    tainted: false,
+    taskId: null,
+    positions: [{ id: 'pos-1', title: 'Kinh doanh' }],
+    clean: false,
+    suggestion: null,
+    ...over,
+  };
+}
+
+function makePublishedResults(over: Partial<MeetingResultsData> = {}): MeetingResultsData {
+  return {
+    meetingId: MEETING_ID,
+    isRecorder: true,
+    draft: null,
+    published: {
+      id: 'res-pub-1',
+      feature: 'manual',
+      stage: 'published',
+      summary: 'Thống nhất lộ trình triển khai giai đoạn 1 và mốc bàn giao.',
+      decisions: ['Giữ nguyên đơn giá gói SME'],
+      tainted: false,
+    },
+    items: [
+      makeActionItem(CLEAN_ITEM_ID, {
+        title: 'Gửi hợp đồng bản mềm',
+        clean: true,
+      }),
+      makeActionItem(MANUAL_ITEM_ID, {
+        title: 'Xác nhận lịch đào tạo với khách',
+        whoUserId: null,
+        whenDate: null,
+        clean: false,
+      }),
+    ],
+    transcriptDraft: 0,
+    transcriptUnread: 0,
+    transcriptUnreadKey: '',
+    ...over,
+  };
+}
+
+function makeMeetingDetail(over: Partial<MeetingDetail> = {}): MeetingDetail {
+  return {
+    id: MEETING_ID,
+    title: 'Họp chốt kế hoạch quý 1',
+    language: 'vi',
+    visibility: 'attendees',
+    status: 'ready',
+    recorderUserId: RECORDER_ID,
+    startedAt: '2026-12-20T02:00:00.000Z',
+    endedAt: '2026-12-20T02:45:00.000Z',
+    lengthSeconds: 2700,
+    keepVideo: false,
+    liveNotes: false,
+    summaryTemplate: 'general',
+    place: null,
+    audioRetentionDate: '2027-01-20',
+    textRetentionDate: null,
+    hasAudio: false,
+    hasVideo: false,
+    hasTranscript: true,
+    platform: 'meet',
+    readersCount: 2,
+    createdAt: '2026-12-20T02:00:00.000Z',
+    updatedAt: '2026-12-20T02:45:00.000Z',
+    consentMethod: 'told_at_start',
+    consentConfirmedBy: RECORDER_ID,
+    consentConfirmedAt: '2026-12-20T01:59:00.000Z',
+    consentNoticeVersion: 'v1',
+    recordingStopReason: null,
+    platformTranscriptCut: false,
+    readers: [RECORDER_ID],
+    videoRetentionDate: null,
+    isRecorder: true,
+    minutesTemplate: null,
+    ...over,
+  };
+}
+
+function seedRichPublishedCache(options: { includeSecondaryHandoffs?: boolean } = {}): void {
+  const includeSecondary = options.includeSecondaryHandoffs ?? true;
+  state.client.setQueryData(['me', 'get'], { userId: RECORDER_ID, email: 'lan@acme.vn' });
+  state.client.setQueryData(['org', 'get'], {
+    orgId: 'org-1',
+    slug: 'acme',
+    name: 'Acme VN',
+    role: 'owner',
+    members: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@acme.vn', role: 'owner' }],
+  });
+  state.client.setQueryData(['meetings', 'get', { meetingId: MEETING_ID }], makeMeetingDetail());
+  state.client.setQueryData(['meetings', 'results', 'get', { meetingId: MEETING_ID }], makePublishedResults());
+  state.client.setQueryData(['meetings', 'results', 'summaryStatus', { meetingId: MEETING_ID }], {
+    meetingId: MEETING_ID,
+    enabled: state.aiEnabled,
+  });
+  state.client.setQueryData(['meetings', 'transcript', 'get', { meetingId: MEETING_ID }], {
+    meetingId: MEETING_ID,
+    isRecorder: true,
+    stage: 'published',
+    segments: [
+      {
+        id: 'seg-1',
+        startSeconds: 10,
+        endSeconds: 20,
+        speakerLabel: 'Chị Lan',
+        text: 'Chúng ta chốt lịch bàn giao tuần sau.',
+        stage: 'published',
+        corrected: false,
+        source: 'ludy',
+      },
+    ],
+  });
+  state.client.setQueryData(['notes', 'meetingHandoffState', { meetingId: MEETING_ID }], {
+    summaryNoteId: null,
+    summaryNoteRevision: null,
+    summaryNoteDocKind: null,
+    summaryNoteSopStatus: null,
+    summaryNoteReviewDueOn: null,
+    actionItemTodos: [],
+  });
+  state.client.setQueryData(['notes', 'notebooks', 'list'], {
+    notebooks: [],
+    allCount: 0,
+    unfiledCount: 0,
+  });
+  state.client.setQueryData(['meetings', 'minutesLink', 'list', { meetingId: MEETING_ID }], {
+    enabled: true,
+    items: [],
+  });
+
+  if (includeSecondary) {
+    state.client.setQueryData(['meetings', 'minutesEsign', 'get'], { enabled: true });
+    state.client.setQueryData(['meetings', 'dealUpdate', 'status', { meetingId: MEETING_ID }], {
+      meetingId: MEETING_ID,
+      available: true,
+      enabled: false,
+      reason: 'off',
+      deal: { id: DEAL_ID, title: 'Gói SME Q1', stage: 'proposal' },
+      minutesKey: 'mk-1',
+      orgVisible: false,
+    });
+    state.client.setQueryData(['meetings', 'portalUpdate', 'source', { meetingId: MEETING_ID }], {
+      meetingId: MEETING_ID,
+      hasPublishedMinutes: true,
+      defaultDraft: { title: 'Cập nhật tiến độ tuần 1', bodyMd: 'Đã hoàn thành khảo sát.' },
+      projects: [
+        {
+          projectId: PROJECT_ID,
+          projectName: 'Triển khai ERP',
+          links: [{ portalLinkId: PORTAL_LINK_ID, label: 'Portal khách hàng' }],
+        },
+      ],
+      ai: { enabled: false, reason: 'off', estimate: null },
+      minutes: null,
+    });
+    state.client.setQueryData(['meetings', 'next', 'status', { meetingId: MEETING_ID }], {
+      meetingId: MEETING_ID,
+      title: 'Họp rà soát tiếp theo',
+      startMinute: 540,
+      lengthMinutes: 45,
+      agenda: ['Xác nhận lịch đào tạo với khách'],
+      candidates: [{ day: '2026-12-28', added: false, itemTitle: 'Xác nhận lịch đào tạo' }],
+      suggestions: [],
+    });
+    state.client.setQueryData(['meetings', 'payPromise', 'check', { meetingId: MEETING_ID }], {
+      meetingId: MEETING_ID,
+      parties: [{ partyId: PARTY_ID, name: 'Công ty Minh Anh', pausedUntil: null }],
+      proposal: {
+        promisedOn: '2026-12-30',
+        citedLine: 'Khách hẹn thanh toán trước 30/12',
+        sourceKind: 'decision',
+        sourceIndex: 0,
+        itemId: null,
+      },
+    });
+    state.client.setQueryData(['meetings', 'links', 'list', { meetingId: MEETING_ID }], [
+      { id: 'lnk-1', kind: 'party', targetId: PARTY_ID, label: 'Công ty Minh Anh' },
+    ]);
+    state.client.setQueryData(['meetings', 'minutesHr', 'list', { meetingId: MEETING_ID }], {
+      enabled: true,
+      legalSignOffReady: true,
+      items: [],
+    });
+    state.client.setQueryData(
+      ['sign', 'envelope', 'by_source', { sourceKind: 'meeting_minutes', sourceIds: [MEETING_ID] }],
+      { items: [] },
+    );
+  }
+}
+
+function clickNode(node: FakeDomNode | null): void {
+  if (!node) throw new Error('Expected node to exist before click');
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+function isHiddenNode(node: FakeDomNode | null): boolean {
+  if (!node) return true;
+  return node.hasAttribute('hidden') || (node as unknown as { hidden?: boolean }).hidden === true;
+}
+
+describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    state.client.clear();
+    state.modules = ['kernel', 'meetings', 'notes', 'crm', 'projects', 'finance', 'social', 'sign', 'hr'];
+    state.aiEnabled = true;
+    state.acceptCleanCalls = [];
+    state.fromMeetingSummaryCalls = [];
+    state.fromMeetingActionItemCalls = [];
+    state.invalidatedKeys = [];
+    state.sheetOnOpenChange = null;
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    vi.useRealTimers();
+  });
+
+  it('orders Zone 1 (Published Summary + Action Items) before Zone 2 (Command Hub) and Zone 3 (Grouped Handoffs), with all anchors visible by default', () => {
+    seedRichPublishedCache({ includeSecondaryHandoffs: true });
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={state.client}>
+        <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+          <MeetingResults
+            meetingId={MEETING_ID}
+            slug="acme"
+            visibility="attendees"
+            title="Họp chốt kế hoạch quý 1"
+            readers={[RECORDER_ID]}
+            signInfo={{
+              startedAt: '2026-12-20T02:00:00.000Z',
+              createdAt: '2026-12-20T02:00:00.000Z',
+              endedAt: '2026-12-20T02:45:00.000Z',
+              recorderUserId: RECORDER_ID,
+              companyName: 'Acme VN',
+              orgMembers: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@acme.vn' }],
+              canEdit: true,
+            }}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+
+    const summaryIdx = html.indexOf('Đã chia sẻ cho người dự họp');
+    const actionsIdx = html.indexOf('data-testid="meeting-results-action-items"');
+    const acceptCleanIdx = html.indexOf('data-testid="accept-clean-button"');
+    const hubIdx = html.indexOf('data-testid="post-meeting-command-hub"');
+    const handoffsIdx = html.indexOf('data-testid="meeting-results-zone-handoffs"');
+    const authoringIdx = html.indexOf('data-testid="meeting-results-authoring-tools"');
+
+    expect(summaryIdx).toBeGreaterThan(-1);
+    expect(actionsIdx).toBeGreaterThan(summaryIdx);
+    expect(acceptCleanIdx).toBeGreaterThan(actionsIdx);
+    expect(hubIdx).toBeGreaterThan(acceptCleanIdx);
+    expect(handoffsIdx).toBeGreaterThan(hubIdx);
+    expect(authoringIdx).toBeGreaterThan(handoffsIdx);
+
+    // Every handoff anchor is mounted under default 'all' filter without hidden attribute.
+    for (const anchorId of [
+      'handoff-note',
+      'handoff-deal',
+      'handoff-portal',
+      'handoff-next',
+      'handoff-pay-promise',
+      'handoff-followup',
+      'handoff-zalo',
+      'handoff-chat',
+      'handoff-link',
+      'handoff-esign',
+      'handoff-hr',
+    ]) {
+      expect(html).toContain(`id="${anchorId}"`);
+    }
+    expect(html).toContain('data-testid="meeting-handoff-filter-all"');
+    expect(html).not.toMatch(/data-testid="meeting-handoff-group-[^"]+"[^>]*hidden/);
+    // Payment promise anchor lives in the governance group matching PostMeetingCommandHub taxonomy.
+    const govGroupIdx = html.indexOf('data-testid="meeting-handoff-group-governance"');
+    const payPromiseIdx = html.indexOf('id="handoff-pay-promise"');
+    expect(govGroupIdx).toBeGreaterThan(-1);
+    expect(payPromiseIdx).toBeGreaterThan(govGroupIdx);
+  });
+
+  it('hides actionable eSign hub item and orphan Governance heading for a viewer reader without existing envelopes', () => {
+    state.modules = ['kernel', 'meetings', 'notes', 'sign'];
+    seedRichPublishedCache({ includeSecondaryHandoffs: false });
+    state.client.setQueryData(['org', 'get'], {
+      orgId: 'org-1',
+      slug: 'acme',
+      name: 'Acme VN',
+      role: 'viewer',
+      members: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@acme.vn', role: 'viewer' }],
+    });
+    state.client.setQueryData(
+      ['meetings', 'results', 'get', { meetingId: MEETING_ID }],
+      makePublishedResults({ isRecorder: false }),
+    );
+    state.client.setQueryData(['meetings', 'minutesEsign', 'get'], { enabled: true });
+    state.client.setQueryData(
+      ['sign', 'envelope', 'by_source', { sourceKind: 'meeting_minutes', sourceIds: [MEETING_ID] }],
+      { items: [] },
+    );
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={state.client}>
+        <IntlProvider locale="en" timeZone="Asia/Ho_Chi_Minh" messages={catalog('en')}>
+          <MeetingResults
+            meetingId={MEETING_ID}
+            slug="acme"
+            visibility="org"
+            title="Weekly Sync"
+            readers={[RECORDER_ID]}
+            signInfo={{
+              startedAt: '2026-12-20T02:00:00.000Z',
+              createdAt: '2026-12-20T02:00:00.000Z',
+              endedAt: '2026-12-20T02:45:00.000Z',
+              recorderUserId: RECORDER_ID,
+              companyName: 'Acme VN',
+              orgMembers: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@acme.vn' }],
+              canEdit: false,
+            }}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(html).not.toContain('data-testid="post-hub-action-minutes_esign"');
+    expect(html).not.toContain('Finance, eSign &amp; HR');
+  });
+
+  it('omits orphan group headings when no CRM/Projects or Governance handoffs apply', () => {
+    state.modules = ['kernel', 'meetings', 'notes'];
+    seedRichPublishedCache({ includeSecondaryHandoffs: false });
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={state.client}>
+        <IntlProvider locale="en" timeZone="Asia/Ho_Chi_Minh" messages={catalog('en')}>
+          <MeetingResults
+            meetingId={MEETING_ID}
+            slug="acme"
+            visibility="org"
+            title="Weekly Sync"
+            readers={[RECORDER_ID]}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(html).toContain('Notes &amp; Tasks');
+    expect(html).toContain('Send &amp; Share');
+    expect(html).not.toContain('CRM, Projects &amp; Calendar');
+    expect(html).not.toContain('Finance, eSign &amp; HR');
+  });
+
+  it('filters handoff groups and auto-resets filter to all when jumping to an anchor from PostMeetingCommandHub', async () => {
+    seedRichPublishedCache({ includeSecondaryHandoffs: true });
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+            <MeetingResults
+              meetingId={MEETING_ID}
+              slug="acme"
+              visibility="attendees"
+              title="Họp chốt kế hoạch quý 1"
+              readers={[RECORDER_ID]}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const deliveryFilter = container.querySelector('[data-testid="meeting-handoff-filter-delivery"]');
+    const allFilter = container.querySelector('[data-testid="meeting-handoff-filter-all"]');
+    const notesGroup = container.querySelector('[data-testid="meeting-handoff-group-notes_tasks"]');
+    const crmGroup = container.querySelector('[data-testid="meeting-handoff-group-crm_projects"]');
+    const deliveryGroup = container.querySelector('[data-testid="meeting-handoff-group-delivery"]');
+
+    expect(allFilter?.getAttribute('aria-pressed')).toBe('true');
+    expect(isHiddenNode(notesGroup)).toBe(false);
+    expect(isHiddenNode(crmGroup)).toBe(false);
+    expect(isHiddenNode(deliveryGroup)).toBe(false);
+
+    // Filter down to delivery only.
+    await act(async () => {
+      clickNode(deliveryFilter);
+    });
+    expect(deliveryFilter?.getAttribute('aria-pressed')).toBe('true');
+    expect(isHiddenNode(deliveryGroup)).toBe(false);
+    expect(isHiddenNode(notesGroup)).toBe(true);
+    expect(isHiddenNode(crmGroup)).toBe(true);
+
+    // Attach scroll spy to #handoff-deal and jump from Command Hub Tier 2 deal_update button.
+    const dealAnchor = container.querySelector('[id="handoff-deal"]');
+    expect(dealAnchor).not.toBeNull();
+    const scrollSpy = vi.fn();
+    (dealAnchor as unknown as { scrollIntoView: typeof scrollSpy }).scrollIntoView = scrollSpy;
+
+    const dealReviewBtn = container.querySelector('[data-testid="post-hub-action-deal_update"]');
+    expect(dealReviewBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(dealReviewBtn);
+    });
+
+    // Filter must auto-reset back to 'all', unhiding CRM group and highlighting #handoff-deal.
+    expect(container.querySelector('[data-testid="meeting-handoff-filter-all"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(isHiddenNode(crmGroup)).toBe(false);
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+    expect(dealAnchor?.getAttribute('data-hub-highlight')).toBe('true');
+  });
+
+  it('executes Tier 1 batch actions and excludes clean accepted items from personal to-dos when both are selected', async () => {
+    seedRichPublishedCache({ includeSecondaryHandoffs: false });
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+            <MeetingResults
+              meetingId={MEETING_ID}
+              slug="acme"
+              visibility="attendees"
+              title="Họp chốt kế hoạch quý 1"
+              readers={[RECORDER_ID]}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const runBtn = container.querySelector('[data-testid="post-hub-batch-run"]');
+    expect(runBtn).not.toBeNull();
+
+    await act(async () => {
+      clickNode(runBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(state.acceptCleanCalls).toEqual([{ meetingId: MEETING_ID, confirmed: true }]);
+    expect(state.fromMeetingSummaryCalls).toHaveLength(1);
+    expect(state.fromMeetingSummaryCalls[0]).toMatchObject({ meetingId: MEETING_ID, includeHeldAt: true });
+    // Overlap exclusion: CLEAN_ITEM_ID was accepted by acceptClean, so only MANUAL_ITEM_ID goes to personal to-dos.
+    expect(state.fromMeetingActionItemCalls).toHaveLength(1);
+    expect(state.fromMeetingActionItemCalls[0]?.itemIds).toEqual([MANUAL_ITEM_ID]);
+  });
+
+  it('mounts PostMeetingHubTrigger in MeetingDetailPage header across tabs, switches back to summary on anchor jump, and filters followup tab with default all', async () => {
+    seedRichPublishedCache({ includeSecondaryHandoffs: true });
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+            <MeetingDetailPage />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // Header trigger sits beside Quick Share trigger.
+    const hubTrigger = container.querySelector('[data-testid="post-meeting-hub-trigger"]');
+    const quickShareTrigger = container.querySelector('[data-testid="meeting-quick-share-trigger"]');
+    expect(hubTrigger).not.toBeNull();
+    expect(quickShareTrigger).not.toBeNull();
+
+    // Switch to Follow-up tab and verify 2-group filter defaults to 'all' (both groups visible).
+    const followupTab = container.querySelector('[data-testid="meeting-detail-tab-followup"]');
+    await act(async () => {
+      clickNode(followupTab);
+    });
+    const followupPanel = container.querySelector('[data-testid="meeting-detail-panel-followup"]');
+    const summaryPanel = container.querySelector('[data-testid="meeting-detail-panel-summary"]');
+    expect(isHiddenNode(followupPanel)).toBe(false);
+    expect(isHiddenNode(summaryPanel)).toBe(true);
+
+    const followupAllBtn = container.querySelector('[data-testid="meeting-followup-filter-all"]');
+    const followupAnalysisBtn = container.querySelector('[data-testid="meeting-followup-filter-analysis"]');
+    const followupHistoryBtn = container.querySelector('[data-testid="meeting-followup-filter-history"]');
+    const analysisGroup = container.querySelector('[data-testid="meeting-followup-group-analysis"]');
+    const historyGroup = container.querySelector('[data-testid="meeting-followup-group-history"]');
+
+    expect(followupAllBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(isHiddenNode(analysisGroup)).toBe(false);
+    expect(isHiddenNode(historyGroup)).toBe(false);
+    // WCAG heading-order: follow-up tab group headings are h2 under the h1 page title.
+    expect(analysisGroup?.querySelector('h2')).not.toBeNull();
+    expect(historyGroup?.querySelector('h2')).not.toBeNull();
+
+    await act(async () => {
+      clickNode(followupAnalysisBtn);
+    });
+    expect(followupAnalysisBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(isHiddenNode(analysisGroup)).toBe(false);
+    expect(isHiddenNode(historyGroup)).toBe(true);
+
+    await act(async () => {
+      clickNode(followupHistoryBtn);
+    });
+    expect(followupHistoryBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(isHiddenNode(analysisGroup)).toBe(true);
+    expect(isHiddenNode(historyGroup)).toBe(false);
+
+    await act(async () => {
+      clickNode(followupAllBtn);
+    });
+    expect(isHiddenNode(analysisGroup)).toBe(false);
+    expect(isHiddenNode(historyGroup)).toBe(false);
+
+    // Open header PostMeetingHubTrigger while still on Follow-up tab, jump to Deal update, and verify switch to summary + highlight.
+    const dealAnchor = container.querySelector('[id="handoff-deal"]');
+    expect(dealAnchor).not.toBeNull();
+    const scrollSpy = vi.fn();
+    (dealAnchor as unknown as { scrollIntoView: typeof scrollSpy }).scrollIntoView = scrollSpy;
+
+    await act(async () => {
+      clickNode(hubTrigger);
+    });
+    const hubSheet = container.querySelector('[data-testid="post-meeting-hub-sheet"]');
+    expect(hubSheet).not.toBeNull();
+    const sheetDealBtn = hubSheet?.querySelector('[data-testid="post-hub-action-deal_update"]') ?? null;
+    expect(sheetDealBtn).not.toBeNull();
+
+    await act(async () => {
+      clickNode(sheetDealBtn);
+    });
+
+    expect(isHiddenNode(container.querySelector('[data-testid="meeting-detail-panel-summary"]'))).toBe(false);
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+    expect(dealAnchor?.getAttribute('data-hub-highlight')).toBe('true');
+  });
+
+  it('enforces reduced-motion CSS safety, zero em dashes across touched files, and Vy single Q&A rule', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const cssPath = resolve(here, '../src/styles/meetings-detail-ux.css');
+    const resultsPath = resolve(here, '../src/components/meeting-results.tsx');
+    const detailPath = resolve(here, '../src/routes/meeting-detail.tsx');
+    const testPath = resolve(here, './meeting-detail-overhaul.test.tsx');
+
+    const css = readFileSync(cssPath, 'utf8');
+    expect(css).toContain('.meetings-results-zone + .meetings-results-zone');
+    expect(css).toContain('[data-hub-highlight="true"]');
+    expect(css).toContain('@keyframes meetings-hub-anchor-pulse');
+    expect(css).toMatch(
+      /@media \(prefers-reduced-motion: no-preference\)[\s\S]*\[data-hub-highlight="true"\][\s\S]*animation: meetings-hub-anchor-pulse/,
+    );
+    expect(css).toMatch(
+      /@media \(prefers-reduced-motion: reduce\), \(forced-colors: active\)[\s\S]*\[data-hub-highlight="true"\][\s\S]*animation: none;/,
+    );
+
+    const coworkerChatRe = /Hỏi\s+(?:Ly|Uy|Dy|My|Ty)\b/u;
+    for (const filePath of [cssPath, resultsPath, detailPath, testPath]) {
+      const content = readFileSync(filePath, 'utf8');
+      expect(content).not.toContain('\u2014');
+      if (filePath !== testPath) {
+        expect(content).not.toMatch(coworkerChatRe);
+      }
+    }
+  });
+});

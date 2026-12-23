@@ -22,7 +22,11 @@ import { MeetingPortalUpdate } from './meeting-portal-update.tsx';
 import { MeetingNextMeeting } from './meeting-next.tsx';
 import { MeetingFollowup } from './meeting-followup.tsx';
 import { MeetingFollowupReplies } from './meeting-followup-replies.tsx';
-import { MeetingMinutesSignHandoff, type MeetingSignMemberInfo } from './meeting-minutes-sign-handoff.tsx';
+import {
+  MeetingMinutesSignHandoff,
+  canCreateMeetingMinutesEnvelope,
+  type MeetingSignMemberInfo,
+} from './meeting-minutes-sign-handoff.tsx';
 import { useMinutesEsign } from './minutes-esign.tsx';
 import { MeetingDecisionConflict } from './meeting-decision-conflict.tsx';
 import { DraftRedactionDialog, RedactionNudge, useRedactCandidatesQuery } from './meeting-redaction.tsx';
@@ -42,9 +46,21 @@ import {
   MeetingResultsTriageBar,
   MeetingResultsTriageEmpty,
 } from './meeting-results-triage-bar.tsx';
+import { PostMeetingCommandHub } from './meeting-post-hub.tsx';
+import { useAiAvailability } from '../lib/ai-availability.ts';
+import { getConfig } from '../lib/auth.ts';
 import { kernelErrorMessage } from '../lib/kernel-errors.ts';
 import { dateFieldError } from '../lib/date-input.ts';
 import { isImeComposing } from '../lib/ime.ts';
+import {
+  MEETING_HANDOFF_GROUPS,
+  buildPostMeetingHubModel,
+  scrollToMeetingHandoffAnchor,
+  type MeetingHandoffGroup,
+  type PostMeetingHubAnchor,
+  type PostMeetingHubInput,
+  type PostMeetingQuickShareTab,
+} from '../lib/meeting-post-hub.ts';
 import {
   buildResultsMinutesPlainText,
   filterActionItems,
@@ -53,6 +69,7 @@ import {
   summarizeActionItems,
   type ActionItemTriageBucket,
 } from '../lib/meeting-results-workbench.ts';
+import { installedModules } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { MeetingVoiceCues } from './meeting-voice-cues.tsx';
 import { clock } from './meeting-transcript.tsx';
@@ -1872,6 +1889,374 @@ export interface MeetingRedactionControl {
   redactedEpoch: number;
 }
 
+export interface MeetingResultsJumpRequest {
+  meetingId: string;
+  anchorId: PostMeetingHubAnchor;
+  token: number;
+}
+
+function safeInstalledModules(): readonly string[] {
+  try {
+    return installedModules();
+  } catch {
+    return [];
+  }
+}
+
+function safeGetAiEnabled(): boolean {
+  try {
+    return Boolean((getConfig() as { aiEnabled?: unknown } | undefined)?.aiEnabled);
+  } catch {
+    return false;
+  }
+}
+
+export interface UsePostMeetingHubDataOptions {
+  meetingId: string;
+  title?: string | undefined;
+  visibility?: MeetingVisibility | undefined;
+  results: MeetingResultsData | undefined;
+  currentUserId: string | null;
+  orgRole: string | undefined;
+  notesOn: boolean;
+  minutesEsignOn: boolean;
+  hasSignInfo: boolean;
+  canEditEsign?: boolean | undefined;
+  savedSummaryNoteId: string | null;
+  actionItemTodos: readonly NoteMeetingHandoffActionItemTodo[] | undefined;
+}
+
+export interface PostMeetingHubDataResult {
+  input: PostMeetingHubInput;
+  unsavedEligibleTodoItems: readonly ActionItemView[];
+  hasPayPromiseCard: boolean;
+  hasSignModule: boolean;
+  hasHrCard: boolean;
+}
+
+// Builds the unified Post-Meeting Command Center input strictly from already-loaded results and
+// passive cache observers (enabled: false -> zero duplicate network RPCs and zero module-off fetches).
+export function usePostMeetingHubData({
+  meetingId,
+  title = '',
+  visibility,
+  results,
+  currentUserId,
+  orgRole,
+  notesOn,
+  minutesEsignOn,
+  hasSignInfo,
+  canEditEsign,
+  savedSummaryNoteId,
+  actionItemTodos,
+}: UsePostMeetingHubDataOptions): PostMeetingHubDataResult {
+  const summaryStatusQuery = useQuery({
+    ...orpc.meetings.results.summaryStatus.queryOptions({ input: { meetingId } }),
+    enabled: false,
+  });
+  const aiAvailability = useAiAvailability('meetings', { enabled: false });
+  const dealStatusQuery = useQuery({
+    ...orpc.meetings.dealUpdate.status.queryOptions({ input: { meetingId } }),
+    enabled: false,
+  });
+  const portalSourceQuery = useQuery({
+    ...orpc.meetings.portalUpdate.source.queryOptions({ input: { meetingId } }),
+    enabled: false,
+  });
+  const nextStatusQuery = useQuery({
+    ...orpc.meetings.next.status.queryOptions({ input: { meetingId } }),
+    enabled: false,
+  });
+  const payPromiseQuery = useQuery({
+    ...orpc.meetings.payPromise.check.queryOptions({ input: { meetingId } }),
+    enabled: false,
+  });
+  const followupRepliesQuery = useQuery({
+    ...orpc.meetings.followup.replies.queryOptions({ input: { meetingId } }),
+    enabled: false,
+  });
+  const meetingLinksQuery = useQuery({
+    ...orpc.meetings.links.list.queryOptions({ input: { meetingId } }),
+    enabled: false,
+  });
+  const minutesLinkQuery = useQuery({
+    ...orpc.meetings.minutesLink.list.queryOptions({ input: { meetingId } }),
+    enabled: false,
+  });
+  const hrLinksQuery = useQuery({
+    ...orpc.meetings.minutesHr.list.queryOptions({ input: { meetingId } }),
+    enabled: false,
+  });
+  const signEnvelopeQuery = useQuery({
+    ...orpc.sign.envelope.by_source.queryOptions({
+      input: { sourceKind: 'meeting_minutes', sourceIds: [meetingId] },
+    }),
+    enabled: false,
+  });
+
+  const modules = safeInstalledModules();
+  const isRecorder = results?.isRecorder ?? false;
+  const published = results?.published ?? null;
+  const draft = results?.draft ?? null;
+  const items = results?.items ?? EMPTY_ACTION_ITEMS;
+  const hasPublishedResult = published !== null;
+  const hasPublishedAny = hasPublishedResult || items.some((i) => i.stage === 'published');
+  const hasPublishedSummary = hasSummaryText(published);
+
+  const unread =
+    Boolean(draft?.tainted) ||
+    items.some((i) => i.stage === 'draft' && i.tainted) ||
+    (results?.transcriptUnread ?? 0) > 0;
+
+  const savedTodoIds = useMemo(
+    () => new Set((actionItemTodos ?? []).map((entry) => entry.actionItemId.toLowerCase())),
+    [actionItemTodos],
+  );
+
+  const unsavedEligibleTodoItems = useMemo(
+    () =>
+      items.filter(
+        (item) =>
+          item.status === 'suggested' &&
+          (item.stage === 'published' || (isRecorder && !item.tainted)) &&
+          (item.whoUserId === null || (currentUserId !== null && item.whoUserId === currentUserId)) &&
+          !savedTodoIds.has(item.id.toLowerCase()),
+      ),
+    [items, isRecorder, currentUserId, savedTodoIds],
+  );
+
+  const cleanActionCount = items.filter((i) => i.clean).length;
+  const openActionCount = items.filter((i) => i.status === 'suggested').length;
+  const cleanPersonalTodoOverlapCount = isRecorder
+    ? unsavedEligibleTodoItems.filter((item) => item.clean).length
+    : 0;
+
+  const aiEnabled =
+    summaryStatusQuery.data !== undefined
+      ? Boolean(summaryStatusQuery.data.enabled)
+      : aiAvailability.status !== 'unknown'
+        ? aiAvailability.status === 'ready'
+        : safeGetAiEnabled();
+
+  const dealData = dealStatusQuery.data;
+  const hasDealLink = Boolean(dealData?.deal);
+  const dealUpdateAvailable = Boolean(dealData?.available && dealData.deal && dealData.minutesKey !== null);
+
+  const portalData = portalSourceQuery.data;
+  const hasProjectPortal = Boolean(
+    portalData?.hasPublishedMinutes && portalData.projects.some((p) => p.links.length > 0),
+  );
+  const portalDraftAvailable = Boolean(hasProjectPortal && portalData?.defaultDraft);
+
+  const nextData = nextStatusQuery.data;
+  const nextOptions = [...(nextData?.candidates ?? []), ...(nextData?.suggestions ?? [])];
+  const hasNextMeeting = nextOptions.length > 0;
+  const nextMeetingScheduled = nextOptions.some((option) => option.added);
+
+  const payPromiseData = payPromiseQuery.data;
+  const hasPayPromise = Boolean(
+    payPromiseData && payPromiseData.parties.length > 0 && payPromiseData.proposal !== null,
+  );
+  const hasPayPromiseCard = Boolean(payPromiseData && payPromiseData.parties.length > 0);
+
+  const canEmailFollowup =
+    isRecorder &&
+    (hasPublishedAny || (!unread && (draft !== null || items.some((i) => i.stage === 'draft'))));
+  const followupSent = Boolean(
+    followupRepliesQuery.data && followupRepliesQuery.data.recipients.length > 0,
+  );
+
+  const hasZaloModules = modules.includes('crm') && modules.includes('social');
+  const canZaloSend = Boolean(
+    isRecorder &&
+      hasPublishedAny &&
+      title.trim() !== '' &&
+      hasZaloModules &&
+      meetingLinksQuery.data?.some((link) => link.kind === 'party'),
+  );
+
+  const hasChatWebhook = isRecorder && hasPublishedAny;
+
+  const minutesLinkData = minutesLinkQuery.data;
+  const minutesLinkEnabled = Boolean(minutesLinkData?.enabled);
+  const minutesLinkCount = (minutesLinkData?.items ?? []).filter((item) => item.state === 'live').length;
+
+  const hasSignModule = modules.includes('sign');
+  const esignSent = Boolean(
+    signEnvelopeQuery.data?.items.some((item) => item.sourceId === meetingId),
+  );
+  const effectiveCanEditEsign = canEditEsign ?? canCreateMeetingMinutesEnvelope(orgRole, isRecorder);
+  const minutesEsignEnabled = Boolean(
+    hasSignInfo &&
+      minutesEsignOn &&
+      hasPublishedAny &&
+      hasSignModule &&
+      (effectiveCanEditEsign || esignSent),
+  );
+
+  const isManager = orgRole === 'owner' || orgRole === 'admin';
+  const hrInstalled = modules.includes('hr');
+  const hrData = hrLinksQuery.data;
+  const hrAttachEnabled = Boolean(
+    isRecorder &&
+      isManager &&
+      hasPublishedResult &&
+      visibility === 'attendees' &&
+      hrInstalled &&
+      hrData?.enabled &&
+      hrData.legalSignOffReady,
+  );
+  const hrAttached = Boolean((hrData?.items.length ?? 0) > 0);
+  const hasHrCard = Boolean(
+    hrData &&
+      ((isRecorder || isManager) &&
+        (hrAttached || (isRecorder && isManager && hasPublishedResult && hrInstalled))),
+  );
+
+  const eligiblePersonalTodoCount = unsavedEligibleTodoItems.length;
+  const totalActionCount = items.length;
+  const input = useMemo<PostMeetingHubInput>(
+    () => ({
+      isRecorder,
+      isPublished: hasPublishedAny,
+      hasPublishedResult,
+      hasPublishedSummary,
+      aiEnabled,
+      cleanActionCount,
+      openActionCount,
+      totalActionCount,
+      hasNotesModule: notesOn,
+      savedSummaryNoteId,
+      eligiblePersonalTodoCount,
+      cleanPersonalTodoOverlapCount,
+      hasDealLink,
+      dealUpdateAvailable,
+      dealUpdated: false,
+      hasProjectPortal,
+      portalDraftAvailable,
+      hasNextMeeting,
+      nextMeetingScheduled,
+      hasPayPromise,
+      payPromiseHandled: false,
+      hasChatWebhook,
+      canEmailFollowup,
+      followupSent,
+      canZaloSend,
+      minutesLinkEnabled,
+      minutesLinkCount,
+      minutesEsignEnabled,
+      esignSent,
+      hrAttachEnabled,
+      hrAttached,
+    }),
+    [
+      isRecorder,
+      hasPublishedAny,
+      hasPublishedResult,
+      hasPublishedSummary,
+      aiEnabled,
+      cleanActionCount,
+      openActionCount,
+      totalActionCount,
+      notesOn,
+      savedSummaryNoteId,
+      eligiblePersonalTodoCount,
+      cleanPersonalTodoOverlapCount,
+      hasDealLink,
+      dealUpdateAvailable,
+      hasProjectPortal,
+      portalDraftAvailable,
+      hasNextMeeting,
+      nextMeetingScheduled,
+      hasPayPromise,
+      hasChatWebhook,
+      canEmailFollowup,
+      followupSent,
+      canZaloSend,
+      minutesLinkEnabled,
+      minutesLinkCount,
+      minutesEsignEnabled,
+      esignSent,
+      hrAttachEnabled,
+      hrAttached,
+    ],
+  );
+
+  return { input, unsavedEligibleTodoItems, hasPayPromiseCard, hasSignModule, hasHrCard };
+}
+
+export interface UsePostMeetingHubBatchCallbacksOptions {
+  meetingId: string;
+  notesOn: boolean;
+  notebookId?: string | undefined;
+  unsavedEligibleTodoItems: readonly ActionItemView[];
+  hasActiveItemEdit?: boolean | undefined;
+  hasUnsavedDraftForNote?: boolean | undefined;
+  editGuardMessage?: string | undefined;
+  unsavedDraftMessage?: string | undefined;
+}
+
+export function usePostMeetingHubBatchCallbacks({
+  meetingId,
+  notesOn,
+  notebookId,
+  unsavedEligibleTodoItems,
+  hasActiveItemEdit = false,
+  hasUnsavedDraftForNote = false,
+  editGuardMessage,
+  unsavedDraftMessage,
+}: UsePostMeetingHubBatchCallbacksOptions) {
+  const handleAcceptCleanTasks = useCallback(async () => {
+    if (hasActiveItemEdit) {
+      throw new Error(editGuardMessage ?? 'Finish editing action items first');
+    }
+    await orpc.meetings.actionItems.acceptClean.call({ meetingId, confirmed: true });
+    await refreshMeeting(meetingId);
+  }, [meetingId, hasActiveItemEdit, editGuardMessage]);
+
+  const handleSaveMinutesNote = useCallback(async () => {
+    if (!notesOn) return;
+    if (hasUnsavedDraftForNote) {
+      throw new Error(unsavedDraftMessage ?? 'Save your draft before creating a note');
+    }
+    await orpc.notes.fromMeetingSummary.call({
+      meetingId,
+      includeHeldAt: true,
+      ...(notebookId ? { notebookId } : {}),
+    });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: orpc.notes.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key({ input: { meetingId } }) }),
+    ]);
+  }, [meetingId, notesOn, notebookId, hasUnsavedDraftForNote, unsavedDraftMessage]);
+
+  const handleSavePersonalTodos = useCallback(
+    async (options: { excludeCleanAccepted: boolean }) => {
+      if (!notesOn) return;
+      const itemIds = unsavedEligibleTodoItems
+        .filter((item) => (options.excludeCleanAccepted ? !item.clean : true))
+        .map((item) => item.id);
+      if (itemIds.length === 0) return;
+      await orpc.notes.todos.fromMeetingActionItem.call({
+        meetingId,
+        itemIds,
+        timeZone: browserTimeZone(),
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.notes.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key({ input: { meetingId } }) }),
+      ]);
+    },
+    [meetingId, notesOn, unsavedEligibleTodoItems],
+  );
+
+  return {
+    handleAcceptCleanTasks,
+    handleSaveMinutesNote,
+    handleSavePersonalTodos,
+  };
+}
+
 // `template` is the meeting's minutes template (A4, #3162); `minutesLink` is the "Xem biên bản" link the page puts beside the title (it knows the route; this panel does not); `title` is
 // the meeting's title, for the heading of the text "Gửi qua Zalo" prepares (B5, #3169).
 interface MeetingResultsProps {
@@ -1896,6 +2281,9 @@ interface MeetingResultsProps {
   };
   redaction?: MeetingRedactionControl;
   onJump?: ((second: number) => void) | undefined;
+  onOpenQuickShare?: ((tab: PostMeetingQuickShareTab) => void) | undefined;
+  jumpRequest?: MeetingResultsJumpRequest | undefined;
+  isSummaryTabActive?: boolean | undefined;
 }
 
 // Everything typed, opened or in flight belongs to one meeting of one org. Another meeting or org is a new panel, so nothing of the old one shows there and a late answer finds no state to write to.
@@ -1923,6 +2311,9 @@ function MeetingResultsPanel({
   signInfo,
   redaction,
   onJump,
+  onOpenQuickShare,
+  jumpRequest,
+  isSummaryTabActive = true,
 }: MeetingResultsProps) {
   const t = useTranslations('meetings.results');
   const rootT = useTranslations();
@@ -1955,12 +2346,22 @@ function MeetingResultsPanel({
   const [hasUnsavedDraft, setHasUnsavedDraft] = useState(false);
   const [editingItemIds, setEditingItemIds] = useState<ReadonlySet<string>>(() => new Set());
   const [actionFilter, setActionFilter] = useState<ActionItemTriageBucket>('all');
+  const [handoffGroup, setHandoffGroup] = useState<MeetingHandoffGroup>('all');
+  const [pendingScrollAnchor, setPendingScrollAnchor] = useState<{
+    anchorId: PostMeetingHubAnchor;
+    token: number;
+  } | null>(null);
+  const lastExternalJumpTokenRef = useRef(0);
   const [handoffOnPublish, setHandoffOnPublish] = useState(true);
   const [handoffNotebookId, setHandoffNotebookId] = useState('');
   const publishHandoffHintId = useId();
   const publishNotebookSelectId = useId();
   const itemEditGuardId = useId();
   const publishEditGuardId = useId();
+  const notesGroupHeadingId = useId();
+  const crmGroupHeadingId = useId();
+  const deliveryGroupHeadingId = useId();
+  const governanceGroupHeadingId = useId();
   const publishLock = useRequestLock();
   const reviewLock = useRequestLock();
   const acceptCleanLock = useRequestLock();
@@ -2046,6 +2447,76 @@ function MeetingResultsPanel({
   }, [focusPublished, hasPublished]);
   const selectableNotebooks = filterNotebooksForMeetingVisibility(notebooksQuery.data?.notebooks ?? [], visibility);
   const effectiveHandoffNotebookId = selectableNotebooks.some((nb) => nb.id === handoffNotebookId) ? handoffNotebookId : '';
+  const loadedSavedSummaryNoteId = handoffQuery.data?.summaryNoteId ?? null;
+  const loadedHasActiveItemEdit = loadedItems.some((entry) => editingItemIds.has(entry.id));
+  const loadedUnsavedDraftForNote = !hasSummaryText(loadedPublished) && hasUnsavedDraft;
+  const {
+    input: postHubInput,
+    unsavedEligibleTodoItems,
+    hasPayPromiseCard,
+    hasHrCard,
+  } = usePostMeetingHubData({
+    meetingId,
+    title,
+    visibility,
+    results: query.data,
+    currentUserId,
+    orgRole,
+    notesOn,
+    minutesEsignOn,
+    hasSignInfo: Boolean(signInfo),
+    canEditEsign: signInfo?.canEdit ?? canCreateMeetingMinutesEnvelope(orgRole, loadedIsRecorder),
+    savedSummaryNoteId: loadedSavedSummaryNoteId,
+    actionItemTodos: handoffQuery.data?.actionItemTodos,
+  });
+  const postHubModel = useMemo(() => buildPostMeetingHubModel(postHubInput), [postHubInput]);
+  const {
+    handleAcceptCleanTasks: handleHubAcceptCleanTasks,
+    handleSaveMinutesNote: handleHubSaveMinutesNote,
+    handleSavePersonalTodos: handleHubSavePersonalTodos,
+  } = usePostMeetingHubBatchCallbacks({
+    meetingId,
+    notesOn,
+    notebookId: effectiveHandoffNotebookId,
+    unsavedEligibleTodoItems,
+    hasActiveItemEdit: loadedHasActiveItemEdit,
+    hasUnsavedDraftForNote: loadedUnsavedDraftForNote,
+    editGuardMessage: t('editPendingBulkGuard'),
+    unsavedDraftMessage: t('saveAsNoteUnsavedDraft'),
+  });
+  const handleJumpToAnchor = useCallback(
+    (anchorId: PostMeetingHubAnchor) => {
+      if (handoffGroup !== 'all') {
+        setHandoffGroup('all');
+        setPendingScrollAnchor((prev) => ({ anchorId, token: (prev?.token ?? 0) + 1 }));
+        return;
+      }
+      scrollToMeetingHandoffAnchor(anchorId);
+    },
+    [handoffGroup],
+  );
+  useEffect(() => {
+    if (!isSummaryTabActive || !pendingScrollAnchor || handoffGroup !== 'all') return;
+    scrollToMeetingHandoffAnchor(pendingScrollAnchor.anchorId);
+    setPendingScrollAnchor(null);
+  }, [isSummaryTabActive, pendingScrollAnchor, handoffGroup]);
+  useEffect(() => {
+    if (
+      !isSummaryTabActive ||
+      !jumpRequest ||
+      jumpRequest.meetingId !== meetingId ||
+      jumpRequest.token === lastExternalJumpTokenRef.current
+    ) {
+      return;
+    }
+    lastExternalJumpTokenRef.current = jumpRequest.token;
+    if (handoffGroup !== 'all') {
+      setHandoffGroup('all');
+      setPendingScrollAnchor({ anchorId: jumpRequest.anchorId, token: jumpRequest.token });
+      return;
+    }
+    scrollToMeetingHandoffAnchor(jumpRequest.anchorId);
+  }, [isSummaryTabActive, jumpRequest, meetingId, handoffGroup]);
   const publish = useMutation({
     mutationFn: () =>
       orpc.meetings.results.publish.call(
@@ -2133,6 +2604,83 @@ function MeetingResultsPanel({
   const cleanCount = items.filter((i) => i.clean).length;
   // The shared text as the translation reads it (the summary, the decisions and the titles of the shared items).
   const publishedOriginal = { summary: published?.summary ?? '', decisions: published?.decisions ?? [], items: items.filter((i) => i.stage === 'published') };
+  const hasPublishedAny = published !== null || items.some((i) => i.stage === 'published');
+  const canShowFollowup =
+    isRecorder &&
+    (hasPublishedAny || (!unread && (draft !== null || items.some((i) => i.stage === 'draft'))));
+  const canShowZalo = isRecorder && title !== '' && hasPublishedAny;
+  const canShowEsign = Boolean(signInfo && minutesEsignOn && hasPublishedAny);
+
+  // Determine which contextual handoff groups have mounted cards vs visible content so we never show orphan headings.
+  const hasNotesTasksGroup = canSaveAsNote;
+  const hasCrmProjectsCards = hasPublishedAny;
+  const hasVisibleCrmProjects =
+    hasCrmProjectsCards &&
+    (postHubInput.dealUpdateAvailable ||
+      postHubInput.portalDraftAvailable ||
+      postHubInput.hasNextMeeting);
+  const hasDeliveryCards = canShowFollowup || isRecorder || hasPublishedAny;
+  const hasRecapContent = Boolean(
+    published !== null && (published.decisions.length > 0 || items.some((i) => i.stage === 'published')),
+  );
+  const hasVisibleDelivery =
+    canShowFollowup ||
+    postHubInput.followupSent ||
+    postHubInput.canZaloSend ||
+    postHubInput.hasChatWebhook ||
+    postHubInput.minutesLinkEnabled ||
+    (published !== null && (isRecorder || hasRecapContent));
+  const hasVisibleGovernance =
+    postHubInput.minutesEsignEnabled ||
+    postHubInput.hrAttachEnabled ||
+    postHubInput.hrAttached ||
+    hasHrCard ||
+    (isRecorder && hasPublishedAny && (postHubInput.hasPayPromise || hasPayPromiseCard));
+
+  const visibleHandoffGroups = MEETING_HANDOFF_GROUPS.filter((group) => {
+    if (group === 'all') return false;
+    if (group === 'notes_tasks') return hasNotesTasksGroup;
+    if (group === 'crm_projects') return hasVisibleCrmProjects;
+    if (group === 'delivery') return hasVisibleDelivery;
+    if (group === 'governance') return hasVisibleGovernance;
+    return false;
+  });
+  const availableHandoffFilters: readonly MeetingHandoffGroup[] =
+    visibleHandoffGroups.length > 1 ? ['all', ...visibleHandoffGroups] : [];
+  const effectiveHandoffGroup: MeetingHandoffGroup =
+    handoffGroup !== 'all' && !availableHandoffFilters.includes(handoffGroup) ? 'all' : handoffGroup;
+
+  const draftAuthoringTools = isRecorder ? (
+    <>
+      <TemplatePicker meetingId={meetingId} template={template} copy={minutesTemplate} />
+      {/* Cues spoken to Vy in the meeting (#4807): the recorder's click drafts a marked item for each, found by code */}
+      <MeetingVoiceCues key={`cues-${meetingId}`} meetingId={meetingId} />
+      <VySummary key={`vy-${effectiveRedactedEpoch}`} meetingId={meetingId} hasModelDraft={(draft?.tainted ?? false) || items.some((i) => i.stage === 'draft' && i.tainted)} />
+      <MeetingNotesMinutes
+        key={`notes-minutes-${meetingId}-${effectiveRedactedEpoch}`}
+        meetingId={meetingId}
+      />
+      <section className="space-y-2">
+        <h3 className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+          {t('draftTitle')}
+          {draft?.tainted && <Badge variant="outline">{t('fromVy')}</Badge>}
+        </h3>
+        {hasDraft && <p className="text-xs text-muted-foreground">{t('draftExpiry')}</p>}
+        <SummaryEditor
+          key={`${template}-${minutesTemplate?.hash ?? ''}-${draft?.id ?? 'new'}`}
+          meetingId={meetingId}
+          summary={draft?.summary ?? ''}
+          decisions={draft?.decisions ?? []}
+          template={template}
+          copy={minutesTemplate}
+          basedOn={draft === null ? null : draft.updatedAt}
+          onDirtyChange={setHasUnsavedDraft}
+        />
+        {hasDraft && <MeetingTranslation meetingId={meetingId} stage="draft" original={{ summary: draft?.summary ?? '', decisions: draft?.decisions ?? [], items: items.filter((i) => i.stage === 'draft') }} />}
+      </section>
+    </>
+  ) : null;
+
   return (
     <Card data-testid="meeting-results">
       <CardHeader>
@@ -2145,317 +2693,443 @@ function MeetingResultsPanel({
         </div>
         <CardDescription className="text-xs text-muted-foreground">{isRecorder ? t('recorderNote') : t('readerNote')}</CardDescription>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-5">
         {query.error && (
           <div data-testid="meeting-results-refetch-error">
             <ErrorText>{errorMessage(query.error)}</ErrorText>
           </div>
         )}
-        {published && (
-          <section className="space-y-1">
-            {isRecorder && (
-              <h3 ref={publishedHeading} tabIndex={-1} className="text-xs font-medium text-muted-foreground">
-                {t('publishedTitle')}
-              </h3>
-            )}
-            {/* The second-language version the recorder published (#4777): readers switch between the original and it; the original shows first. */}
-            <MinutesVersionSwitch meetingId={meetingId} original={publishedOriginal}>
-              <SummaryText summary={published.summary} decisions={published.decisions} template={template} copy={minutesTemplate} decisionIdPrefix="meeting-decision-" />
-            </MinutesVersionSwitch>
-            {/* Who did the talking (#4765): one line worked out in code from the transcript the reader may read, no AI */}
-            <TalkTimeLine meetingId={meetingId} />
-            <MeetingTranslation meetingId={meetingId} stage="published" original={publishedOriginal} />
-            {isRecorder && <MinutesVersionPublisher meetingId={meetingId} original={publishedOriginal} />}
-          </section>
-        )}
-        {/* "Tóm tắt cho nhóm chat" (#8896): the recap of the published decisions and items to copy, for every reader of the minutes (the recorder too); the card hides itself when there is nothing to recap. */}
-        {published !== null && <MeetingChatRecap key={`chat-recap-${meetingId}-${effectiveRedactedEpoch}`} meetingId={meetingId} />}
-        {!isRecorder && published !== null && <MeetingCatchUp key={`catch-up-${meetingId}-${effectiveRedactedEpoch}`} meetingId={meetingId} />}
-        {canSaveAsNote && (
-          <SaveSummaryAsNote
-            key={`${meetingId}-${effectiveRedactedEpoch}`}
-            meetingId={meetingId}
-            visibility={visibility}
-            slug={slug}
-            unsavedDraft={unsavedDraftForNote}
-            initialSavedNoteId={savedSummaryNoteId}
-            initialSavedNoteRevision={handoffQuery.data?.summaryNoteRevision ?? null}
-            initialSavedNoteDocKind={handoffQuery.data?.summaryNoteDocKind ?? null}
-            initialSavedNoteSopStatus={handoffQuery.data?.summaryNoteSopStatus ?? null}
-            initialSavedNoteReviewDueOn={handoffQuery.data?.summaryNoteReviewDueOn ?? null}
-            eligibleItemIds={eligibleTodoItemIds}
-            savedTodoCount={savedTodoByActionItem.size}
-            notebooks={notebooksQuery.data?.notebooks ?? []}
-            selectedNotebookId={effectiveHandoffNotebookId}
-            onSelectNotebookId={setHandoffNotebookId}
-          />
-        )}
-        {/* Ký biên bản họp (#4703): the handoff shows only while the org setting is on; the server refuses a new minutes envelope while it is off. */}
-        {signInfo && minutesEsignOn && (published !== null || items.some((i) => i.stage === 'published')) && (
-          <MeetingMinutesSignHandoff
-            source={{
-              meeting: {
-                id: meetingId,
-                title,
-                startedAt: signInfo.startedAt,
-                createdAt: signInfo.createdAt,
-                endedAt: signInfo.endedAt,
-                recorderUserId: signInfo.recorderUserId,
-                readers,
-                summaryTemplate: template,
-                minutesTemplate,
-                isRecorder,
-              },
-              results: data,
-              companyName: signInfo.companyName,
-              orgMembers: signInfo.orgMembers,
-            }}
-            {...(signInfo.canEdit !== undefined ? { canEdit: signInfo.canEdit } : {})}
-          />
-        )}
-        {isRecorder &&
-          (published !== null ||
-            items.some((i) => i.stage === 'published') ||
-            (!unread && (draft !== null || items.some((i) => i.stage === 'draft')))) && <MeetingFollowup meetingId={meetingId} />}
-        {/* #6102: which recipients of the follow-up answered it (verified, exact address); the recorder only, and only once a follow-up mail has gone out. */}
-        {isRecorder && <MeetingFollowupReplies meetingId={meetingId} />}
-        {/* #4766: with a linked open deal and published minutes, the recorder updates the deal (next step and a note), by hand or from Vy's proposal; nothing is written before Save. */}
-        {isRecorder && (published !== null || items.some((i) => i.stage === 'published')) && <MeetingDealUpdate meetingId={meetingId} />}
-        {/* #6674: client portal status update draft from linked published project meetings; always saves status='draft' after explicit human review. */}
-        {(published !== null || items.some((i) => i.stage === 'published')) && <MeetingPortalUpdate meetingId={meetingId} slug={slug} />}
-        {/* #6186: a day a published item gave for a meeting becomes one block on the recorder's own calendar on their click; the card is absent when no item gives one. */}
-        {isRecorder && (published !== null || items.some((i) => i.stage === 'published')) && <MeetingNextMeeting meetingId={meetingId} />}
-        {/* B5 (#3169): only a published result can be offered to a customer, and only the lines the recorder ticks; the draft is never read here. */}
-        {isRecorder && title !== '' && (published || items.some((i) => i.stage === 'published')) && (
-          <MeetingZalo meetingId={meetingId} title={title} summary={published?.summary ?? null} decisions={published?.decisions ?? []} items={items.filter((i) => i.stage === 'published')} />
-        )}
-        {/* "Soạn nhắc việc" (#6055): the overdue open published items, for everyone who reads them; the read answers the readers of the meeting and the panel shows only when a customer thread can be answered. */}
-        {(published !== null || items.some((i) => i.stage === 'published')) && <MeetingReminder meetingId={meetingId} />}
-        {/* #6098 step 1: promise-to-pay pause proposal from published minutes, recorder only, explicit click. */}
-        {isRecorder && (published !== null || items.some((i) => i.stage === 'published')) && <MeetingPayPromise meetingId={meetingId} />}
-        {isRecorder && (published || items.some((i) => i.stage === 'published')) && <MeetingChatPost meetingId={meetingId} />}
-        {/* "Chia sẻ biên bản" (#4822): a read-only link to the published minutes for people outside the org, only for the recorder and only when minutes (meeting_result) are published (published action items alone cannot be shared; server requires stage='published' on meeting_result). */}
-        {isRecorder && published !== null && <MinutesLinkPanel key={`link-${meetingId}`} meetingId={meetingId} slug={slug} />}
-        {/* #4947: an owner or admin who is not the recorder sees the links of this meeting and can end one (the recorder may be away); no create button, and nothing is drawn for them when there is no link. */}
-        {!isRecorder && published !== null && <MinutesLinkPanel key={`link-manage-${meetingId}`} meetingId={meetingId} slug={slug} manager />}
-        <MeetingHrAttachPanel
-          key={`hr-attach-${meetingId}`}
-          meetingId={meetingId}
-          isRecorder={isRecorder}
-          hasPublished={published !== null}
-          {...(visibility !== undefined ? { visibility } : {})}
-          {...(language !== undefined ? { language } : {})}
-        />
-        {isRecorder && <TemplatePicker meetingId={meetingId} template={template} copy={minutesTemplate} />}
-        {/* Cues spoken to Vy in the meeting (#4807): the recorder's click drafts a marked item for each, found by code */}
-        {isRecorder && <MeetingVoiceCues key={`cues-${meetingId}`} meetingId={meetingId} />}
-        {isRecorder && <VySummary key={`vy-${effectiveRedactedEpoch}`} meetingId={meetingId} hasModelDraft={(draft?.tainted ?? false) || items.some((i) => i.stage === 'draft' && i.tainted)} />}
-        {isRecorder && (
-          <MeetingNotesMinutes
-            key={`notes-minutes-${meetingId}-${effectiveRedactedEpoch}`}
-            meetingId={meetingId}
-          />
-        )}
-        {isRecorder && (
-          <section className="space-y-2">
-            <h3 className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-              {t('draftTitle')}
-              {draft?.tainted && <Badge variant="outline">{t('fromVy')}</Badge>}
-            </h3>
-            {hasDraft && <p className="text-xs text-muted-foreground">{t('draftExpiry')}</p>}
-            <SummaryEditor
-              key={`${template}-${minutesTemplate?.hash ?? ''}-${draft?.id ?? 'new'}`}
-              meetingId={meetingId}
-              summary={draft?.summary ?? ''}
-              decisions={draft?.decisions ?? []}
-              template={template}
-              copy={minutesTemplate}
-              basedOn={draft === null ? null : draft.updatedAt}
-              onDirtyChange={setHasUnsavedDraft}
-            />
-            {hasDraft && <MeetingTranslation meetingId={meetingId} stage="draft" original={{ summary: draft?.summary ?? '', decisions: draft?.decisions ?? [], items: items.filter((i) => i.stage === 'draft') }} />}
-          </section>
-        )}
-        {items.length > 0 && (
-          <section>
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-medium text-muted-foreground">{t('items')}</h3>
-              {cleanCount > 0 && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  loading={acceptClean.isPending}
-                  disabled={acceptClean.isPending || hasActiveItemEdit}
-                  {...(hasActiveItemEdit ? { 'aria-describedby': itemEditGuardId } : {})}
-                  onClick={() => {
-                    if (!hasActiveItemEdit && !acceptClean.isPending && acceptCleanLock.take()) acceptClean.mutate();
-                  }}
-                  data-testid="accept-clean-button"
-                >
-                  {t('acceptClean', { count: String(cleanCount) })}
-                </Button>
+
+        {/* Zone 1: Core Canvas (above the fold) - Published Summary (or Draft authoring when unpublished), Action Items, and Publish Footer */}
+        <div className="meetings-results-zone meetings-results-zone-core space-y-4" data-testid="meeting-results-zone-core">
+          {published && (
+            <section className="space-y-1">
+              {isRecorder && (
+                <h3 ref={publishedHeading} tabIndex={-1} className="text-xs font-medium text-muted-foreground">
+                  {t('publishedTitle')}
+                </h3>
               )}
-            </div>
-            <MeetingResultsTriageBar
-              meetingId={meetingId}
-              counts={triageCounts}
-              activeBucket={actionFilter}
-              onSelectBucket={setActionFilter}
-              checklistPlainText={checklistPlainText}
-              checklistItemCount={checklistItemCount}
-            />
-            {hasActiveItemEdit && (
-              <p id={itemEditGuardId} role="status" className="mt-1 text-xs text-warning" data-testid="action-item-edit-bulk-guard">
-                {t('editPendingBulkGuard')}
-              </p>
-            )}
-            {acceptClean.error && <ErrorText>{errorMessage(acceptClean.error)}</ErrorText>}
-            {visibleItems.length === 0 ? (
-              <MeetingResultsTriageEmpty onReset={() => setActionFilter('all')} />
-            ) : (
-              <ul className="divide-y">
-                {visibleItems.map((item) => (
-                  <Item
-                    key={item.id}
-                    meetingId={meetingId}
-                    item={item}
-                    isRecorder={isRecorder}
-                    orgRole={orgRole}
-                    readers={readers}
-                    currentUserId={currentUserId}
-                    orgMembers={orgMembers}
-                    redactedEpoch={effectiveRedactedEpoch}
-                    notesOn={notesOn}
-                    slug={slug}
-                    savedTodo={savedTodoByActionItem.get(item.id.toLowerCase()) ?? null}
-                    onJump={onJump}
-                    onEditingStateChange={handleItemEditingChange}
-                  />
-                ))}
-              </ul>
-            )}
-          </section>
-        )}
-        {isRecorder && orgRole !== 'viewer' && <NewItem meetingId={meetingId} readers={readers} />}
-        {isRecorder && canPublish && (
-          <div className="space-y-2 border-t pt-3">
-            <RedactionNudge
-              count={redactCandidatesQuery.data?.candidates.length ?? 0}
-              truncated={redactCandidatesQuery.data?.truncated ?? false}
-              candidates={redactCandidatesQuery.data?.candidates}
-              onOpen={() => {
-                if (redaction) redaction.onOpen();
-                else setLocalRedactOpen(true);
-              }}
-              testId="redaction-prepublish-nudge"
-              lastRedacted={redaction ? redaction.lastRedacted : localLastRedacted}
-              showDone={redaction ? redaction.showDone : localLastRedacted !== null}
-              doneRef={redaction ? redaction.doneRef : localDoneRef}
-              {...(slug ? { slug } : {})}
-            />
-            {!redaction && (
-              <DraftRedactionDialog
-                meetingId={meetingId}
-                open={localRedactOpen}
-                onOpenChange={setLocalRedactOpen}
-                enabled={redactEnabled}
-                sources={{ meetingTitle: title, draftResult: draft, items }}
-                onRedacted={(result) => {
-                  setLocalLastRedacted(result);
-                  setLocalRedactedEpoch((n) => n + 1);
-                }}
-                doneRef={localDoneRef}
-              />
-            )}
-            {/* Before the click that publishes: the recorder's own Vy may point at a decision that contradicts an earlier one of the series. A card beside the button, never in its way (#6097). */}
-            <MeetingDecisionConflict meetingId={meetingId} isRecorder={isRecorder} slug={slug} />
-            <p className="text-xs text-muted-foreground">{t('publishNote')}</p>
-            {unread && (
-              <div className="space-y-2" data-testid="vy-review">
-                {unreadIds.length > 0 && <p className="text-sm">{t('reviewNote')}</p>}
-                {unreadLines > 0 && <p className="text-sm">{t('reviewNoteTranscript', { count: String(unreadLines) })}</p>}
-                {review.error && <ErrorText>{errorMessage(review.error)}</ErrorText>}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="max-md:min-h-11"
-                  loading={review.isPending}
-                  onClick={() => {
-                    if (reviewLock.take()) review.mutate({ ids: unreadIds, transcript: unreadLines > 0 ? data.transcriptUnreadKey : undefined });
-                  }}
-                  data-testid="review-draft-button"
-                >
-                  {t('reviewed')}
-                </Button>
-              </div>
-            )}
-            {publish.error && (
-              <ErrorText>
-                {(publish.error as { code?: unknown } | null)?.code === 'DRAFT_NOT_REVIEWED'
-                  ? (kernelErrorMessage('DRAFT_NOT_REVIEWED', null, rootT, { server: null }) ?? errorMessage(publish.error))
-                  : errorMessage(publish.error)}
-              </ErrorText>
-            )}
-            {notesOn && (
-              <div className="space-y-1 rounded-md border bg-muted/30 px-3 py-2" data-testid="publish-handoff-option">
-                <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm font-medium">
-                  <input
-                    type="checkbox"
-                    className="size-4 shrink-0 accent-primary"
-                    checked={handoffOnPublish}
-                    disabled={publish.isPending}
-                    aria-describedby={publishHandoffHintId}
-                    onChange={(e) => setHandoffOnPublish(e.target.checked)}
-                    data-testid="publish-handoff-checkbox"
-                  />
-                  <span>{t('publishHandoffLabel')}</span>
-                </label>
-                <p id={publishHandoffHintId} className="pl-6.5 text-xs text-muted-foreground">
-                  {t(visibility === 'org' ? 'publishHandoffHintOrg' : 'publishHandoffHintPrivate')}
-                </p>
-                {handoffOnPublish && selectableNotebooks.length > 0 && savedSummaryNoteId === null && (
-                  <div className="flex flex-wrap items-center gap-2 pl-6.5 pt-1">
-                    <label htmlFor={publishNotebookSelectId} className="text-xs text-muted-foreground">
-                      {t('saveAsNoteNotebookLabel')}
-                    </label>
-                    <NativeSelect
-                      id={publishNotebookSelectId}
-                      value={effectiveHandoffNotebookId}
-                      disabled={publish.isPending}
-                      aria-label={t('saveAsNoteNotebookLabel')}
-                      onChange={(e) => setHandoffNotebookId(e.target.value)}
-                      className="max-w-xs text-xs max-md:min-h-11"
-                      data-testid="publish-handoff-notebook-select"
-                    >
-                      <NativeSelectOption value="">{t('saveAsNoteNoNotebook')}</NativeSelectOption>
-                      {selectableNotebooks.map((nb) => (
-                        <NativeSelectOption key={nb.id} value={nb.id}>
-                          {nb.stackName ? `${nb.stackName} / ${nb.name}` : nb.name}
-                        </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                  </div>
+              {/* The second-language version the recorder published (#4777): readers switch between the original and it; the original shows first. */}
+              <MinutesVersionSwitch meetingId={meetingId} original={publishedOriginal}>
+                <SummaryText summary={published.summary} decisions={published.decisions} template={template} copy={minutesTemplate} decisionIdPrefix="meeting-decision-" />
+              </MinutesVersionSwitch>
+              {/* Who did the talking (#4765): one line worked out in code from the transcript the reader may read, no AI */}
+              <TalkTimeLine meetingId={meetingId} />
+              <MeetingTranslation meetingId={meetingId} stage="published" original={publishedOriginal} />
+              {isRecorder && <MinutesVersionPublisher meetingId={meetingId} original={publishedOriginal} />}
+            </section>
+          )}
+
+          {!published && draftAuthoringTools}
+
+          {items.length > 0 && (
+            <section
+              {...(!canSaveAsNote ? { id: 'handoff-note', className: 'meetings-handoff-anchor' } : {})}
+              data-testid="meeting-results-action-items"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-medium text-muted-foreground">{t('items')}</h3>
+                {cleanCount > 0 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={acceptClean.isPending}
+                    disabled={acceptClean.isPending || hasActiveItemEdit}
+                    {...(hasActiveItemEdit ? { 'aria-describedby': itemEditGuardId } : {})}
+                    onClick={() => {
+                      if (!hasActiveItemEdit && !acceptClean.isPending && acceptCleanLock.take()) acceptClean.mutate();
+                    }}
+                    data-testid="accept-clean-button"
+                  >
+                    {t('acceptClean', { count: String(cleanCount) })}
+                  </Button>
                 )}
               </div>
-            )}
-            {hasActiveItemEdit && (
-              <p id={publishEditGuardId} role="status" className="text-xs text-warning" data-testid="publish-item-edit-guard">
-                {t('editPendingBulkGuard')}
-              </p>
-            )}
-            <Button
-              size="sm"
-              className="max-md:min-h-11"
-              loading={publish.isPending}
-              disabled={unread || publish.isPending || hasActiveItemEdit}
-              {...(hasActiveItemEdit ? { 'aria-describedby': publishEditGuardId } : {})}
-              onClick={() => {
-                if (!unread && !publish.isPending && !hasActiveItemEdit && publishLock.take()) publish.mutate();
-              }}
-              data-testid="publish-results-button"
+              <MeetingResultsTriageBar
+                meetingId={meetingId}
+                counts={triageCounts}
+                activeBucket={actionFilter}
+                onSelectBucket={setActionFilter}
+                checklistPlainText={checklistPlainText}
+                checklistItemCount={checklistItemCount}
+              />
+              {hasActiveItemEdit && (
+                <p id={itemEditGuardId} role="status" className="mt-1 text-xs text-warning" data-testid="action-item-edit-bulk-guard">
+                  {t('editPendingBulkGuard')}
+                </p>
+              )}
+              {acceptClean.error && <ErrorText>{errorMessage(acceptClean.error)}</ErrorText>}
+              {visibleItems.length === 0 ? (
+                <MeetingResultsTriageEmpty onReset={() => setActionFilter('all')} />
+              ) : (
+                <ul className="divide-y">
+                  {visibleItems.map((item) => (
+                    <Item
+                      key={item.id}
+                      meetingId={meetingId}
+                      item={item}
+                      isRecorder={isRecorder}
+                      orgRole={orgRole}
+                      readers={readers}
+                      currentUserId={currentUserId}
+                      orgMembers={orgMembers}
+                      redactedEpoch={effectiveRedactedEpoch}
+                      notesOn={notesOn}
+                      slug={slug}
+                      savedTodo={savedTodoByActionItem.get(item.id.toLowerCase()) ?? null}
+                      onJump={onJump}
+                      onEditingStateChange={handleItemEditingChange}
+                    />
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+          {isRecorder && orgRole !== 'viewer' && <NewItem meetingId={meetingId} readers={readers} />}
+
+          {isRecorder && canPublish && (
+            <div className="space-y-2 border-t pt-3">
+              <RedactionNudge
+                count={redactCandidatesQuery.data?.candidates.length ?? 0}
+                truncated={redactCandidatesQuery.data?.truncated ?? false}
+                candidates={redactCandidatesQuery.data?.candidates}
+                onOpen={() => {
+                  if (redaction) redaction.onOpen();
+                  else setLocalRedactOpen(true);
+                }}
+                testId="redaction-prepublish-nudge"
+                lastRedacted={redaction ? redaction.lastRedacted : localLastRedacted}
+                showDone={redaction ? redaction.showDone : localLastRedacted !== null}
+                doneRef={redaction ? redaction.doneRef : localDoneRef}
+                {...(slug ? { slug } : {})}
+              />
+              {!redaction && (
+                <DraftRedactionDialog
+                  meetingId={meetingId}
+                  open={localRedactOpen}
+                  onOpenChange={setLocalRedactOpen}
+                  enabled={redactEnabled}
+                  sources={{ meetingTitle: title, draftResult: draft, items }}
+                  onRedacted={(result) => {
+                    setLocalLastRedacted(result);
+                    setLocalRedactedEpoch((n) => n + 1);
+                  }}
+                  doneRef={localDoneRef}
+                />
+              )}
+              {/* Before the click that publishes: the recorder's own Vy may point at a decision that contradicts an earlier one of the series. A card beside the button, never in its way (#6097). */}
+              <MeetingDecisionConflict meetingId={meetingId} isRecorder={isRecorder} slug={slug} />
+              <p className="text-xs text-muted-foreground">{t('publishNote')}</p>
+              {unread && (
+                <div className="space-y-2" data-testid="vy-review">
+                  {unreadIds.length > 0 && <p className="text-sm">{t('reviewNote')}</p>}
+                  {unreadLines > 0 && <p className="text-sm">{t('reviewNoteTranscript', { count: String(unreadLines) })}</p>}
+                  {review.error && <ErrorText>{errorMessage(review.error)}</ErrorText>}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="max-md:min-h-11"
+                    loading={review.isPending}
+                    onClick={() => {
+                      if (reviewLock.take()) review.mutate({ ids: unreadIds, transcript: unreadLines > 0 ? data.transcriptUnreadKey : undefined });
+                    }}
+                    data-testid="review-draft-button"
+                  >
+                    {t('reviewed')}
+                  </Button>
+                </div>
+              )}
+              {publish.error && (
+                <ErrorText>
+                  {(publish.error as { code?: unknown } | null)?.code === 'DRAFT_NOT_REVIEWED'
+                    ? (kernelErrorMessage('DRAFT_NOT_REVIEWED', null, rootT, { server: null }) ?? errorMessage(publish.error))
+                    : errorMessage(publish.error)}
+                </ErrorText>
+              )}
+              {notesOn && (
+                <div className="space-y-1 rounded-md border bg-muted/30 px-3 py-2" data-testid="publish-handoff-option">
+                  <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm font-medium">
+                    <input
+                      type="checkbox"
+                      className="size-4 shrink-0 accent-primary"
+                      checked={handoffOnPublish}
+                      disabled={publish.isPending}
+                      aria-describedby={publishHandoffHintId}
+                      onChange={(e) => setHandoffOnPublish(e.target.checked)}
+                      data-testid="publish-handoff-checkbox"
+                    />
+                    <span>{t('publishHandoffLabel')}</span>
+                  </label>
+                  <p id={publishHandoffHintId} className="pl-6.5 text-xs text-muted-foreground">
+                    {t(visibility === 'org' ? 'publishHandoffHintOrg' : 'publishHandoffHintPrivate')}
+                  </p>
+                  {handoffOnPublish && selectableNotebooks.length > 0 && savedSummaryNoteId === null && (
+                    <div className="flex flex-wrap items-center gap-2 pl-6.5 pt-1">
+                      <label htmlFor={publishNotebookSelectId} className="text-xs text-muted-foreground">
+                        {t('saveAsNoteNotebookLabel')}
+                      </label>
+                      <NativeSelect
+                        id={publishNotebookSelectId}
+                        value={effectiveHandoffNotebookId}
+                        disabled={publish.isPending}
+                        aria-label={t('saveAsNoteNotebookLabel')}
+                        onChange={(e) => setHandoffNotebookId(e.target.value)}
+                        className="max-w-xs text-xs max-md:min-h-11"
+                        data-testid="publish-handoff-notebook-select"
+                      >
+                        <NativeSelectOption value="">{t('saveAsNoteNoNotebook')}</NativeSelectOption>
+                        {selectableNotebooks.map((nb) => (
+                          <NativeSelectOption key={nb.id} value={nb.id}>
+                            {nb.stackName ? `${nb.stackName} / ${nb.name}` : nb.name}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </div>
+                  )}
+                </div>
+              )}
+              {hasActiveItemEdit && (
+                <p id={publishEditGuardId} role="status" className="text-xs text-warning" data-testid="publish-item-edit-guard">
+                  {t('editPendingBulkGuard')}
+                </p>
+              )}
+              <Button
+                size="sm"
+                className="max-md:min-h-11"
+                loading={publish.isPending}
+                disabled={unread || publish.isPending || hasActiveItemEdit}
+                {...(hasActiveItemEdit ? { 'aria-describedby': publishEditGuardId } : {})}
+                onClick={() => {
+                  if (!unread && !publish.isPending && !hasActiveItemEdit && publishLock.take()) publish.mutate();
+                }}
+                data-testid="publish-results-button"
+              >
+                {t('publish')}
+              </Button>
+            </div>
+          )}
+        </div>
+
+        {/* Zone 2: Unified Post-Meeting Cross-App Command Center */}
+        {!postHubModel.isEmpty && (
+          <div className="meetings-results-zone meetings-results-zone-hub" data-testid="meeting-results-zone-hub">
+            <PostMeetingCommandHub
+              input={postHubInput}
+              model={postHubModel}
+              onAcceptCleanTasks={handleHubAcceptCleanTasks}
+              onSaveMinutesNote={notesOn ? handleHubSaveMinutesNote : undefined}
+              onSavePersonalTodos={notesOn ? handleHubSavePersonalTodos : undefined}
+              onJumpToAnchor={handleJumpToAnchor}
+              {...(onOpenQuickShare ? { onOpenQuickShare } : {})}
+            />
+          </div>
+        )}
+
+        {/* Zone 3: Grouped Contextual Handoffs (default 'all' keeps every applicable card mounted and visible) */}
+        <div
+          className={
+            visibleHandoffGroups.length > 0
+              ? 'meetings-results-zone meetings-results-zone-handoffs space-y-4'
+              : 'meetings-results-zone-handoffs'
+          }
+          data-testid="meeting-results-zone-handoffs"
+        >
+          {availableHandoffFilters.length > 0 && (
+            <div
+              role="group"
+              aria-label={t('groups.label')}
+              className="meetings-handoff-filter-strip flex flex-wrap items-center gap-1.5"
+              data-testid="meeting-handoff-group-filters"
             >
-              {t('publish')}
-            </Button>
+              {availableHandoffFilters.map((group) => (
+                <Button
+                  key={group}
+                  type="button"
+                  size="sm"
+                  variant={effectiveHandoffGroup === group ? 'default' : 'outline'}
+                  aria-pressed={effectiveHandoffGroup === group}
+                  className="max-md:min-h-11"
+                  onClick={() => setHandoffGroup(group)}
+                  data-testid={`meeting-handoff-filter-${group}`}
+                >
+                  {t(`groups.${group}`)}
+                </Button>
+              ))}
+            </div>
+          )}
+
+          {hasNotesTasksGroup && (
+            <section
+              aria-labelledby={notesGroupHeadingId}
+              hidden={effectiveHandoffGroup !== 'all' && effectiveHandoffGroup !== 'notes_tasks'}
+              className="meetings-handoff-group space-y-3"
+              data-testid="meeting-handoff-group-notes_tasks"
+            >
+              <h3 id={notesGroupHeadingId} className="text-xs font-medium text-muted-foreground">
+                {t('groups.notes_tasks')}
+              </h3>
+              <div id="handoff-note" className="meetings-handoff-anchor">
+                <SaveSummaryAsNote
+                  key={`${meetingId}-${effectiveRedactedEpoch}`}
+                  meetingId={meetingId}
+                  visibility={visibility}
+                  slug={slug}
+                  unsavedDraft={unsavedDraftForNote}
+                  initialSavedNoteId={savedSummaryNoteId}
+                  initialSavedNoteRevision={handoffQuery.data?.summaryNoteRevision ?? null}
+                  initialSavedNoteDocKind={handoffQuery.data?.summaryNoteDocKind ?? null}
+                  initialSavedNoteSopStatus={handoffQuery.data?.summaryNoteSopStatus ?? null}
+                  initialSavedNoteReviewDueOn={handoffQuery.data?.summaryNoteReviewDueOn ?? null}
+                  eligibleItemIds={eligibleTodoItemIds}
+                  savedTodoCount={savedTodoByActionItem.size}
+                  notebooks={notebooksQuery.data?.notebooks ?? []}
+                  selectedNotebookId={effectiveHandoffNotebookId}
+                  onSelectNotebookId={setHandoffNotebookId}
+                />
+              </div>
+            </section>
+          )}
+
+          {hasCrmProjectsCards && (
+            <section
+              {...(hasVisibleCrmProjects ? { 'aria-labelledby': crmGroupHeadingId } : {})}
+              hidden={effectiveHandoffGroup !== 'all' && effectiveHandoffGroup !== 'crm_projects'}
+              className="meetings-handoff-group space-y-3 empty:hidden"
+              data-testid="meeting-handoff-group-crm_projects"
+            >
+              {hasVisibleCrmProjects && (
+                <h3 id={crmGroupHeadingId} className="text-xs font-medium text-muted-foreground">
+                  {t('groups.crm_projects')}
+                </h3>
+              )}
+              {/* #4766: with a linked open deal and published minutes, the recorder updates the deal (next step and a note), by hand or from Vy's proposal; nothing is written before Save. */}
+              {isRecorder && (
+                <div id="handoff-deal" className="meetings-handoff-anchor empty:hidden">
+                  <MeetingDealUpdate meetingId={meetingId} />
+                </div>
+              )}
+              {/* #6674: client portal status update draft from linked published project meetings; always saves status='draft' after explicit human review. */}
+              <div id="handoff-portal" className="meetings-handoff-anchor empty:hidden">
+                <MeetingPortalUpdate meetingId={meetingId} slug={slug} />
+              </div>
+              {/* #6186: a day a published item gave for a meeting becomes one block on the recorder's own calendar on their click; the card is absent when no item gives one. */}
+              {isRecorder && (
+                <div id="handoff-next" className="meetings-handoff-anchor empty:hidden">
+                  <MeetingNextMeeting meetingId={meetingId} />
+                </div>
+              )}
+            </section>
+          )}
+
+          {hasDeliveryCards && (
+            <section
+              {...(hasVisibleDelivery ? { 'aria-labelledby': deliveryGroupHeadingId } : {})}
+              hidden={effectiveHandoffGroup !== 'all' && effectiveHandoffGroup !== 'delivery'}
+              className="meetings-handoff-group space-y-3 empty:hidden"
+              data-testid="meeting-handoff-group-delivery"
+            >
+              {hasVisibleDelivery && (
+                <h3 id={deliveryGroupHeadingId} className="text-xs font-medium text-muted-foreground">
+                  {t('groups.delivery')}
+                </h3>
+              )}
+              {(canShowFollowup || isRecorder) && (
+                <div id="handoff-followup" className="meetings-handoff-anchor space-y-3 empty:hidden">
+                  {canShowFollowup && <MeetingFollowup meetingId={meetingId} />}
+                  {/* #6102: which recipients of the follow-up answered it (verified, exact address); the recorder only, and only once a follow-up mail has gone out. */}
+                  {isRecorder && <MeetingFollowupReplies meetingId={meetingId} />}
+                </div>
+              )}
+              {/* B5 (#3169): only a published result can be offered to a customer, and only the lines the recorder ticks; the draft is never read here. */}
+              {canShowZalo && (
+                <div id="handoff-zalo" className="meetings-handoff-anchor empty:hidden">
+                  <MeetingZalo meetingId={meetingId} title={title} summary={published?.summary ?? null} decisions={published?.decisions ?? []} items={items.filter((i) => i.stage === 'published')} />
+                </div>
+              )}
+              {/* "Soạn nhắc việc" (#6055): the overdue open published items, for everyone who reads them; the read answers the readers of the meeting and the panel shows only when a customer thread can be answered. */}
+              {hasPublishedAny && <MeetingReminder meetingId={meetingId} />}
+              {/* "Tóm tắt cho nhóm chat" (#8896): the recap of the published decisions and items to copy, for every reader of the minutes (the recorder too); the card hides itself when there is nothing to recap. */}
+              {published !== null && <MeetingChatRecap key={`chat-recap-${meetingId}-${effectiveRedactedEpoch}`} meetingId={meetingId} />}
+              {isRecorder && hasPublishedAny && (
+                <div id="handoff-chat" className="meetings-handoff-anchor empty:hidden">
+                  <MeetingChatPost meetingId={meetingId} />
+                </div>
+              )}
+              {/* "Chia sẻ biên bản" (#4822): a read-only link to the published minutes for people outside the org, only for the recorder and only when minutes (meeting_result) are published (published action items alone cannot be shared; server requires stage='published' on meeting_result). */}
+              {isRecorder && published !== null && (
+                <div id="handoff-link" className="meetings-handoff-anchor empty:hidden">
+                  <MinutesLinkPanel key={`link-${meetingId}`} meetingId={meetingId} slug={slug} />
+                </div>
+              )}
+              {/* #4947: an owner or admin who is not the recorder sees the links of this meeting and can end one (the recorder may be away); no create button, and nothing is drawn for them when there is no link. */}
+              {!isRecorder && published !== null && (
+                <div id="handoff-link" className="meetings-handoff-anchor empty:hidden">
+                  <MinutesLinkPanel key={`link-manage-${meetingId}`} meetingId={meetingId} slug={slug} manager />
+                </div>
+              )}
+              {!isRecorder && published !== null && <MeetingCatchUp key={`catch-up-${meetingId}-${effectiveRedactedEpoch}`} meetingId={meetingId} />}
+            </section>
+          )}
+
+          <section
+            {...(hasVisibleGovernance ? { 'aria-labelledby': governanceGroupHeadingId } : {})}
+            hidden={effectiveHandoffGroup !== 'all' && effectiveHandoffGroup !== 'governance'}
+            className="meetings-handoff-group space-y-3 empty:hidden"
+            data-testid="meeting-handoff-group-governance"
+          >
+            {hasVisibleGovernance && (
+              <h3 id={governanceGroupHeadingId} className="text-xs font-medium text-muted-foreground">
+                {t('groups.governance')}
+              </h3>
+            )}
+            {/* #6098 step 1: promise-to-pay pause proposal from published minutes, recorder only, explicit click. */}
+            {isRecorder && hasPublishedAny && (
+              <div id="handoff-pay-promise" className="meetings-handoff-anchor empty:hidden">
+                <MeetingPayPromise meetingId={meetingId} />
+              </div>
+            )}
+            {/* Ký biên bản họp (#4703): the handoff shows only while the org setting is on; the server refuses a new minutes envelope while it is off. */}
+            {canShowEsign && signInfo && (
+              <div id="handoff-esign" className="meetings-handoff-anchor empty:hidden">
+                <MeetingMinutesSignHandoff
+                  source={{
+                    meeting: {
+                      id: meetingId,
+                      title,
+                      startedAt: signInfo.startedAt,
+                      createdAt: signInfo.createdAt,
+                      endedAt: signInfo.endedAt,
+                      recorderUserId: signInfo.recorderUserId,
+                      readers,
+                      summaryTemplate: template,
+                      minutesTemplate,
+                      isRecorder,
+                    },
+                    results: data,
+                    companyName: signInfo.companyName,
+                    orgMembers: signInfo.orgMembers,
+                  }}
+                  {...(signInfo.canEdit !== undefined ? { canEdit: signInfo.canEdit } : {})}
+                />
+              </div>
+            )}
+            <div id="handoff-hr" className="meetings-handoff-anchor empty:hidden">
+              <MeetingHrAttachPanel
+                key={`hr-attach-${meetingId}`}
+                meetingId={meetingId}
+                isRecorder={isRecorder}
+                hasPublished={published !== null}
+                {...(visibility !== undefined ? { visibility } : {})}
+                {...(language !== undefined ? { language } : {})}
+              />
+            </div>
+          </section>
+        </div>
+
+        {/* When already published, keep Draft/Template/VySummary authoring tools cleanly tucked below grouped handoffs */}
+        {published && draftAuthoringTools && (
+          <div className="meetings-results-zone meetings-results-zone-authoring space-y-4" data-testid="meeting-results-authoring-tools">
+            {draftAuthoringTools}
           </div>
         )}
       </CardContent>

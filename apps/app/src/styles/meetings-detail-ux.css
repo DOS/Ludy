@@ -373,3 +373,65 @@
   font-size: 0.6875rem;
   line-height: 1.25;
 }
+
+/* Granola-calm 3-zone hierarchy, group filter strips, and hub jump highlight (#11995). */
+.meetings-results-zone + .meetings-results-zone {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 1.25rem;
+}
+
+.meetings-handoff-filter-strip {
+  padding-block: 0.125rem;
+}
+
+.meetings-handoff-group + .meetings-handoff-group:not([hidden]) {
+  border-block-start: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
+  padding-block-start: 1rem;
+}
+
+.meetings-handoff-anchor {
+  scroll-margin-block: 5rem;
+  border-radius: var(--radius-lg, 0.5rem);
+}
+
+[data-hub-highlight="true"] {
+  outline: 2px solid var(--ring);
+  outline-offset: 4px;
+  border-radius: var(--radius-lg, 0.5rem);
+  background-color: color-mix(in oklab, var(--primary) 6%, transparent);
+}
+
+@keyframes meetings-hub-anchor-pulse {
+  0% {
+    outline-color: var(--primary);
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--primary) 28%, transparent);
+  }
+  45% {
+    outline-color: var(--primary);
+    box-shadow: 0 0 0 6px color-mix(in oklab, var(--primary) 12%, transparent);
+  }
+  100% {
+    outline-color: var(--ring);
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .meetings-handoff-anchor {
+    transition:
+      outline-color 180ms ease-out,
+      background-color 220ms ease-out;
+  }
+
+  [data-hub-highlight="true"] {
+    animation: meetings-hub-anchor-pulse 1.6s ease-out 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .meetings-handoff-anchor,
+  [data-hub-highlight="true"] {
+    animation: none;
+    transition: none;
+  }
+}

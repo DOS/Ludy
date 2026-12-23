@@ -20,8 +20,22 @@ import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLinks } from '../components/meeting-links.tsx';
 import { SendToTriageDialog } from '../components/send-to-triage-dialog.tsx';
 import { canCreateMeetingMinutesEnvelope } from '../components/meeting-minutes-sign-handoff.tsx';
-import { MeetingResults, isMeetingResultsAccessRevokedError, memberLabel } from '../components/meeting-results.tsx';
-import { MeetingQuickShareTrigger } from '../components/meeting-quick-share.tsx';
+import { PostMeetingHubTrigger } from '../components/meeting-post-hub.tsx';
+import {
+  MeetingResults,
+  isMeetingResultsAccessRevokedError,
+  memberLabel,
+  usePostMeetingHubBatchCallbacks,
+  usePostMeetingHubData,
+  type MeetingResultsJumpRequest,
+} from '../components/meeting-results.tsx';
+import {
+  MeetingQuickShareSheet,
+  MeetingQuickShareTrigger,
+  canQuickShareMinutes,
+  type QuickShareTab,
+} from '../components/meeting-quick-share.tsx';
+import { useMinutesEsign } from '../components/minutes-esign.tsx';
 import { MeetingBotCard } from '../components/meeting-bot.tsx';
 import { MeetingLive } from '../components/meeting-live.tsx';
 import { MeetingAdherence } from '../components/meeting-adherence.tsx';
@@ -71,6 +85,7 @@ import { apiFetch, errorMessage, fetchVideoTicket, isStepUpRequired, orpc, query
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { isImeComposing } from '../lib/ime.ts';
 import { isMeetingDetailTab, parseMeetingDetailTab, syncMeetingDetailTabUrl, type MeetingDetailTab } from '../lib/meeting-detail-tab.ts';
+import type { PostMeetingHubAnchor } from '../lib/meeting-post-hub.ts';
 import { useMediaQuery } from '../lib/media.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { applyRate, readStoredRate, seekPlayers, storeRate, type PlaybackRate } from '../lib/playback.ts';
@@ -893,6 +908,8 @@ export function MeetingDetailPage() {
   const removeReaderSeqRef = useRef(0);
   const readerSelectId = useId();
   const readerNameIdPrefix = useId();
+  const followupAnalysisHeadingId = useId();
+  const followupHistoryHeadingId = useId();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -954,12 +971,18 @@ export function MeetingDetailPage() {
   const [jump, setJump] = useState<TranscriptFocus | undefined>(undefined);
   const [externalSeek, setExternalSeek] = useState<{ second: number; token: number } | undefined>(undefined);
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
+  const [followupGroup, setFollowupGroup] = useState<'all' | 'analysis' | 'history'>('all');
+  const [hubJumpRequest, setHubJumpRequest] = useState<MeetingResultsJumpRequest | undefined>(undefined);
+  const [quickShareOpenTab, setQuickShareOpenTab] = useState<QuickShareTab | null>(null);
   const tRoadmap = useTranslations('projects.roadmap.admin');
   // The page links to another meeting in place: a jump to a line of one meeting never carries over to the next.
   useEffect(() => {
     setJump(undefined);
     setExternalSeek(undefined);
     setRoadmapSignalOpen(false);
+    setFollowupGroup('all');
+    setHubJumpRequest(undefined);
+    setQuickShareOpenTab(null);
     const search = typeof window !== 'undefined' ? window.location.search : '';
     setActiveTab(parseMeetingDetailTab(search, seg));
   }, [slug, id, seg]);
@@ -1002,6 +1025,13 @@ export function MeetingDetailPage() {
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const isOwner = orgQuery.data?.role === 'owner';
   const orgMembers = orgQuery.data?.members ?? [];
+  const meQuery = useQuery({ ...orpc.me.get.queryOptions(), enabled: false });
+  const notesOn = notesInstalled();
+  const minutesEsignOn = useMinutesEsign();
+  const handoffQuery = useQuery({
+    ...orpc.notes.meetingHandoffState.queryOptions({ input: { meetingId: id } }),
+    enabled: false,
+  });
 
   const meeting = meetingQuery.data;
 
@@ -1027,6 +1057,46 @@ export function MeetingDetailPage() {
   const transcriptData = transcriptQuery.data;
   const resultsData =
     resultsQuery.error && isMeetingResultsAccessRevokedError(resultsQuery.error) ? undefined : resultsQuery.data;
+  const { input: postHubInput, unsavedEligibleTodoItems } = usePostMeetingHubData({
+    meetingId: id,
+    title: meeting?.title ?? '',
+    visibility: meeting?.visibility,
+    results: resultsData,
+    currentUserId: meQuery.data?.userId ?? null,
+    orgRole: orgQuery.data?.role,
+    notesOn,
+    minutesEsignOn,
+    hasSignInfo: Boolean(orgQuery.data),
+    canEditEsign: canCreateMeetingMinutesEnvelope(orgQuery.data?.role, isRecorder),
+    savedSummaryNoteId: handoffQuery.data?.summaryNoteId ?? null,
+    actionItemTodos: handoffQuery.data?.actionItemTodos,
+  });
+  const {
+    handleAcceptCleanTasks: handleHubAcceptCleanTasks,
+    handleSaveMinutesNote: handleHubSaveMinutesNote,
+    handleSavePersonalTodos: handleHubSavePersonalTodos,
+  } = usePostMeetingHubBatchCallbacks({
+    meetingId: id,
+    notesOn,
+    unsavedEligibleTodoItems,
+  });
+  const handleHubJumpToAnchor = (anchorId: PostMeetingHubAnchor) => {
+    if (activeTab !== 'summary') {
+      selectTab('summary');
+    }
+    setHubJumpRequest((prev) => ({ meetingId: id, anchorId, token: (prev?.token ?? 0) + 1 }));
+  };
+  const canQuickShare = Boolean(
+    meeting &&
+      resultsData &&
+      canQuickShareMinutes({
+        isRecorder: meeting.isRecorder,
+        published: resultsData.published,
+        draft: resultsData.draft,
+        items: resultsData.items,
+        transcriptUnread: resultsData.transcriptUnread,
+      }),
+  );
   const chaptersData = chaptersQuery.data;
   const visibleChaptersData = chaptersQuery.error ? undefined : chaptersData;
   const miniPlayerChapters = useMemo(
@@ -1417,6 +1487,17 @@ export function MeetingDetailPage() {
           }
           actions={
             <>
+              {resultsData && (
+                <PostMeetingHubTrigger
+                  input={postHubInput}
+                  onAcceptCleanTasks={handleHubAcceptCleanTasks}
+                  onSaveMinutesNote={notesOn ? handleHubSaveMinutesNote : undefined}
+                  onSavePersonalTodos={notesOn ? handleHubSavePersonalTodos : undefined}
+                  onJumpToAnchor={handleHubJumpToAnchor}
+                  {...(canQuickShare ? { onOpenQuickShare: (tab) => setQuickShareOpenTab(tab) } : {})}
+                  triggerClassName="max-md:min-h-11"
+                />
+              )}
               <MeetingQuickShareTrigger
                 meetingId={id}
                 slug={slug}
@@ -1426,6 +1507,20 @@ export function MeetingDetailPage() {
                 results={resultsData}
                 className="max-md:min-h-11"
               />
+              {canQuickShare && resultsData && (
+                <MeetingQuickShareSheet
+                  open={quickShareOpenTab !== null}
+                  onOpenChange={(next) => {
+                    if (!next) setQuickShareOpenTab(null);
+                  }}
+                  meetingId={id}
+                  slug={slug}
+                  title={meeting.title}
+                  language={meeting.language}
+                  results={resultsData}
+                  initialTab={quickShareOpenTab ?? 'email'}
+                />
+              )}
               {orgQuery.data?.role && orgQuery.data.role !== 'viewer' && installedModules().includes('projects') && (
                 <Button
                   type="button"
@@ -1599,6 +1694,9 @@ export function MeetingDetailPage() {
                 redactedEpoch,
               }}
               onJump={jumpTo}
+              {...(canQuickShare ? { onOpenQuickShare: (tab) => setQuickShareOpenTab(tab) } : {})}
+              jumpRequest={hubJumpRequest}
+              isSummaryTabActive={activeTab === 'summary'}
             />
             {meeting.isRecorder && (
               <MeetingNotes
@@ -1631,50 +1729,97 @@ export function MeetingDetailPage() {
 
           {/* Action Items & Follow-up tab */}
           <TabsContent value="followup" keepMounted className="min-w-0 space-y-6" data-testid="meeting-detail-panel-followup">
-            {/* The recorder's own calendar (B1, #3165): link this recording to the one event it overlaps, after a click */}
-            {meeting.isRecorder && <AgendaAttach meetingId={id} />}
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <SendToTriageDialog
-                slug={slug}
-                sourceType="meetings.meeting"
-                sourceId={id}
-                defaultTitle={meeting.title}
-                canWrite={Boolean(orgQuery.data && orgQuery.data.role !== 'viewer')}
-                buttonTestId="meeting-send-to-triage-btn"
-              />
+            <div
+              role="group"
+              aria-label={t('detail.tabs.followup')}
+              className="meetings-handoff-filter-strip flex flex-wrap items-center gap-1.5"
+              data-testid="meeting-followup-group-filters"
+            >
+              {(['all', 'analysis', 'history'] as const).map((group) => (
+                <Button
+                  key={group}
+                  type="button"
+                  size="sm"
+                  variant={followupGroup === group ? 'default' : 'outline'}
+                  aria-pressed={followupGroup === group}
+                  className="max-md:min-h-11"
+                  onClick={() => setFollowupGroup(group)}
+                  data-testid={`meeting-followup-filter-${group}`}
+                >
+                  {group === 'all'
+                    ? t('results.groups.all')
+                    : group === 'analysis'
+                      ? t('followup.groups.aiAnalysis')
+                      : t('followup.groups.historySeries')}
+                </Button>
+              ))}
             </div>
-            {/* What each speaker said they would do or decided (#3954): the recorder's own Vy on a click, each line opens the transcript where it was said, nothing is saved */}
-            <MeetingCommitments key={`commitments-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
-            {/* What the meeting left open (#4768): the recorder's own Vy on a click, questions not heard answered and decisions raised and not taken, each opens the transcript where it was said; kept in state only, so a redaction (the epoch) clears it */}
-            <MeetingOpenPoints key={`open-points-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
-            {/* A written procedure from the transcript (#5888): the recorder's own Vy on a click, shown first as Vy's proposal with the times of the lines each step rests on; only the recorder's save (which names the run) makes a private note; a redaction (the epoch) clears the card and drops the run's stored proposal */}
-            <MeetingProcedure key={`procedure-${id}-${redactedEpoch}`} slug={slug} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
-            {/* Did the meeting cover its agenda (#3959): the recorder's own click, Vy compares the agenda with the transcript above and cites the lines */}
-            <MeetingAdherence key={`adherence-${id}`} meetingId={id} isRecorder={meeting.isRecorder} onJump={jumpTo} redactedEpoch={redactedEpoch} />
-            {/* Sales call insights for a meeting linked to an open deal (#4920, L26): recorder-only, ephemeral and clears on redaction */}
-            <MeetingSalesInsight key={`sales-insight-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
-            <ContactMeetingFacts
-              key={`brief-facts-${id}`}
-              slug={slug}
-              targetKind="meeting"
-              targetId={id}
-              linkedMeetingId={id}
-              isRecorder={meeting.isRecorder}
-              canRead={Boolean(orgQuery.data && orgQuery.data.role !== 'viewer')}
-            />
-            {/* The open items of the previous meeting of its series (#3542), and the recorder's way to put a meeting in a series */}
-            <MeetingSeries meetingId={id} isRecorder={meeting.isRecorder} startedAt={meeting.startedAt} />
-            {/* Prior published decisions and still-open action items from earlier readable meetings sharing a project, customer or deal link (#8698) */}
-            <MeetingContextHistory key={`context-history-${id}`} slug={slug} meetingId={id} isRecorder={meeting.isRecorder} />
-            {notesInstalled() && (
-              <RecordNotesPanel
+
+            <section
+              aria-labelledby={followupAnalysisHeadingId}
+              hidden={followupGroup !== 'all' && followupGroup !== 'analysis'}
+              className="meetings-handoff-group space-y-6"
+              data-testid="meeting-followup-group-analysis"
+            >
+              <h2 id={followupAnalysisHeadingId} className="text-xs font-medium text-muted-foreground">
+                {t('followup.groups.aiAnalysis')}
+              </h2>
+              {/* The recorder's own calendar (B1, #3165): link this recording to the one event it overlaps, after a click */}
+              {meeting.isRecorder && <AgendaAttach meetingId={id} />}
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <SendToTriageDialog
+                  slug={slug}
+                  sourceType="meetings.meeting"
+                  sourceId={id}
+                  defaultTitle={meeting.title}
+                  canWrite={Boolean(orgQuery.data && orgQuery.data.role !== 'viewer')}
+                  buttonTestId="meeting-send-to-triage-btn"
+                />
+              </div>
+              {/* What each speaker said they would do or decided (#3954): the recorder's own Vy on a click, each line opens the transcript where it was said, nothing is saved */}
+              <MeetingCommitments key={`commitments-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
+              {/* What the meeting left open (#4768): the recorder's own Vy on a click, questions not heard answered and decisions raised and not taken, each opens the transcript where it was said; kept in state only, so a redaction (the epoch) clears it */}
+              <MeetingOpenPoints key={`open-points-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
+              {/* A written procedure from the transcript (#5888): the recorder's own Vy on a click, shown first as Vy's proposal with the times of the lines each step rests on; only the recorder's save (which names the run) makes a private note; a redaction (the epoch) clears the card and drops the run's stored proposal */}
+              <MeetingProcedure key={`procedure-${id}-${redactedEpoch}`} slug={slug} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
+              {/* Did the meeting cover its agenda (#3959): the recorder's own click, Vy compares the agenda with the transcript above and cites the lines */}
+              <MeetingAdherence key={`adherence-${id}`} meetingId={id} isRecorder={meeting.isRecorder} onJump={jumpTo} redactedEpoch={redactedEpoch} />
+              {/* Sales call insights for a meeting linked to an open deal (#4920, L26): recorder-only, ephemeral and clears on redaction */}
+              <MeetingSalesInsight key={`sales-insight-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
+            </section>
+
+            <section
+              aria-labelledby={followupHistoryHeadingId}
+              hidden={followupGroup !== 'all' && followupGroup !== 'history'}
+              className="meetings-handoff-group space-y-6"
+              data-testid="meeting-followup-group-history"
+            >
+              <h2 id={followupHistoryHeadingId} className="text-xs font-medium text-muted-foreground">
+                {t('followup.groups.historySeries')}
+              </h2>
+              <ContactMeetingFacts
+                key={`brief-facts-${id}`}
                 slug={slug}
-                target={{ targetType: 'meetings.meeting', targetId: meeting.id }}
-                headingId={`notes-meeting-${meeting.id}`}
-                label={tn('panel.toggleOf', { name: meeting.title })}
-                empty={tn('panel.emptyRecord')}
+                targetKind="meeting"
+                targetId={id}
+                linkedMeetingId={id}
+                isRecorder={meeting.isRecorder}
+                canRead={Boolean(orgQuery.data && orgQuery.data.role !== 'viewer')}
               />
-            )}
+              {/* The open items of the previous meeting of its series (#3542), and the recorder's way to put a meeting in a series */}
+              <MeetingSeries meetingId={id} isRecorder={meeting.isRecorder} startedAt={meeting.startedAt} />
+              {/* Prior published decisions and still-open action items from earlier readable meetings sharing a project, customer or deal link (#8698) */}
+              <MeetingContextHistory key={`context-history-${id}`} slug={slug} meetingId={id} isRecorder={meeting.isRecorder} />
+              {notesInstalled() && (
+                <RecordNotesPanel
+                  slug={slug}
+                  target={{ targetType: 'meetings.meeting', targetId: meeting.id }}
+                  headingId={`notes-meeting-${meeting.id}`}
+                  label={tn('panel.toggleOf', { name: meeting.title })}
+                  empty={tn('panel.emptyRecord')}
+                />
+              )}
+            </section>
           </TabsContent>
 
           {/* Sharing & Settings tab */}
