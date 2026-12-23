@@ -12626,6 +12626,164 @@ export const vi = {
         humanApprovalNotice:
           'Cần người duyệt: thao tác này gửi phiếu kế toán sang Chứng từ chờ duyệt, không bao giờ tự động ghi sổ.',
       },
+      export: {
+        slowDeadButton: 'Xuất CSV tồn chậm / tồn chết',
+        exportedStatus: 'Đã xuất {count} dòng hàng chậm luân chuyển ra tệp CSV.',
+        exportedTruncatedStatus: 'Đã xuất {count} dòng ra tệp CSV (có ghi chú giới hạn dữ liệu).',
+        csv: {
+          colPeriod: 'Kỳ',
+          colAsOf: 'Tính đến ngày',
+          colSkuCode: 'Mã hàng',
+          colSkuName: 'Tên hàng',
+          colStockAccount: 'Tài khoản kho',
+          colBucket: 'Nhóm tuổi kho',
+          colDaysIdle: 'Số ngày tồn',
+          colClosingQty: 'Tồn cuối kỳ',
+          colUnit: 'Đơn vị',
+          colUnitCost: 'Đơn giá',
+          colClosingValue: 'Giá trị tồn',
+          colCurrency: 'Tiền tệ',
+          colLastOutDate: 'Ngày xuất bán gần nhất',
+          colLastInDate: 'Ngày nhập gần nhất',
+          colNeverSold: 'Chưa phát sinh bán',
+          colNotes: 'Ghi chú',
+          yes: 'Có',
+          no: 'Không',
+          rowItemsTruncated: 'Ghi chú: Dữ liệu danh mục bị giới hạn',
+          itemsTruncatedBody:
+            'Danh mục vượt giới hạn quét ({count} mặt hàng đầu tiên); danh sách xuất có thể chưa đầy đủ.',
+          rowSlowDeadTruncated: 'Ghi chú: Danh sách giới hạn hiển thị',
+          slowDeadTruncatedBody:
+            'Đang xuất tối đa {returned}/{total} mã hàng chậm luân chuyển có giá trị cao nhất.',
+        },
+      },
+      intl: {
+        title: 'Sức khỏe vốn tồn kho, giá vốn & dự phòng giảm giá',
+        subtitle: 'Theo dõi tuổi kho 60/90/180+ ngày, sức khỏe giá vốn và dự phòng giảm giá hàng tồn kho.',
+        unsupportedShort: 'Chưa hỗ trợ cho {standard}',
+        unsupportedBadge: 'Chưa hỗ trợ ({standard})',
+        glUnsupportedTitle: 'Đối chiếu sổ cái, giá vốn & dự phòng chưa khả dụng cho {standard}',
+        glUnsupportedBody:
+          'Bảng phân bổ tuổi kho và xuất CSV ở trên vẫn lấy trực tiếp từ thẻ kho. Đối chiếu sổ cái, chỉ số DIO và tạo phiếu dự phòng tự động sẽ mở khi hệ thống hỗ trợ tài khoản tồn kho chuẩn {standard}.',
+        itemsTruncatedBody:
+          'Đang phân tích {count} mặt hàng đầu tiên theo giới hạn quét kỳ này; tạo đề xuất dự phòng đang tạm khóa để tránh tính thiếu.',
+        emptyTitle: 'Chưa có mặt hàng hoặc số dư tồn kho trên sổ cái',
+        emptyHint:
+          'Khi có mặt hàng hoặc phát sinh nhập kho trên sổ cái, bảng sức khỏe vốn tồn kho và đối chiếu giá vốn sẽ hiển thị tại đây.',
+        kpi: {
+          totalCapital: 'Tổng vốn hàng tồn kho',
+          totalCapitalInfo:
+            'Tổng số dư gộp các tài khoản hàng tồn kho trên sổ cái tính đến ngày đánh giá. Giá trị thuần bằng tổng gộp trừ dự phòng giảm giá tồn kho.',
+          subledgerCapitalInfo:
+            'Tổng giá trị tồn kho dương theo thẻ kho chi tiết tính đến ngày đánh giá.',
+          subledgerCapitalSub: '{skus} mã đang còn tồn (giá trị thẻ kho)',
+          dioInfo:
+            'Số ngày bình quân hàng nằm trong kho trước khi tiêu thụ: Tổng vốn tồn kho chia giá vốn trong kỳ nhân số ngày trong kỳ.',
+          dioBasis: 'Giá vốn trong kỳ ({days} ngày): {cogs}',
+          dioNoDataHint: 'Chưa có giá vốn ghi nhận trong kỳ',
+          dioUnsupportedHint: 'Chưa tính DIO sổ cái cho chuẩn {standard}',
+          regimePendingHint: 'Đang kiểm tra chuẩn kế toán...',
+          regimeErrorHint: 'Không kiểm tra được chuẩn kế toán.',
+          cogsAndProvision: 'Trạng thái giá vốn & dự phòng giảm giá',
+          cogsAndProvisionInfo:
+            'Kiểm tra độ tin cậy giá vốn (âm kho, xuất thiếu đơn giá, tháng chưa chốt, lệch sổ cái) cùng số dư dự phòng giảm giá hàng tồn kho.',
+          cogsUnsupportedSub: 'Đối chiếu giá vốn & dự phòng sổ cái chưa bật cho {standard}',
+          negativeProvisionBadge: 'Dự phòng âm bất thường',
+          provisionBalanceSub: 'Dự phòng hiện có: {amount}',
+        },
+        commentary: {
+          aiSource:
+            '{finance} chỉ đọc số liệu tổng hợp (tuổi kho, DIO, sổ cái tồn kho và dự phòng), không gửi tên hàng hay đối tác ra ngoài.',
+          fallbackLead: 'Tính đến ngày {asOf}, tổng vốn hàng tồn kho đạt {gross} (giá trị thuần sau dự phòng: {net}).',
+          fallbackIntlSubledgerLead:
+            'Tính đến ngày {asOf}, tổng giá trị tồn kho theo thẻ kho đạt {stock} ({skus} mã hàng).',
+          fallbackIntlGlNotice:
+            'Đối chiếu sổ cái, DIO và lập dự phòng tự động chưa áp dụng cho chuẩn {standard}.',
+          fallbackNegativeStock:
+            'Cần xử lý gấp {count} mã hàng đang âm kho (ước tính giá vốn có thể ghi thiếu khoảng {understated}).',
+          fallbackGlGap: 'Sổ cái hàng tồn kho đang lệch {gap} so với tổng thẻ kho.',
+          fallbackNegativeProvision:
+            'Số dư dự phòng giảm giá tồn kho đang âm bất thường, cần kiểm tra lại sổ cái trước khi điều chỉnh.',
+          fallbackHealthy: 'Giá vốn hàng bán ổn định, chưa phát hiện hàng chậm luân chuyển quá 60 ngày.',
+        },
+        cogs: {
+          sectionTitle: 'Sức khỏe giá vốn & chặn chốt kho',
+          sectionSubtitle: 'Phát hiện sớm âm kho, xuất thiếu đơn giá, tháng chưa chốt sổ và thiếu hụt kiểm kê chờ xử lý.',
+          healthyTitle: 'Giá vốn và sổ kho đang ở trạng thái tốt',
+          negativeBody:
+            'Các mã hàng dưới đây có số lượng xuất lớn hơn nhập, ước tính làm thiếu giá vốn khoảng {understated}. Hãy bổ sung chứng từ mua hoặc kiểm kê trước khi chốt sổ.',
+          unclosedBody:
+            'Các tháng chưa chốt: {months}. Giá vốn tạm tính chưa hạch toán khoảng {amount}.',
+          shortageTitle: 'Có số dư hàng thiếu hụt chờ xử lý',
+          shortageBody:
+            'Đang treo số dư thiếu hụt kho {amount}. Cần hoàn tất biên bản kiểm kê và hạch toán xử lý trước khi chốt báo cáo.',
+          glGapTitle: 'Sổ cái tồn kho đang lệch thẻ kho',
+          glGapBody:
+            'Chênh lệch giữa sổ cái tồn kho và tổng thẻ kho hiện là {gap}. Kiểm tra dòng hóa đơn chưa gán hàng, tháng chưa chốt hoặc bút toán tay.',
+        },
+        gl: {
+          sectionTitle: 'Cơ cấu sổ cái tồn kho & đối chiếu thẻ kho',
+          matchedBadge: 'Sổ cái khớp thẻ kho',
+          mismatchBadge: 'Sổ cái lệch thẻ kho',
+          caption: 'Bảng tổng hợp số dư sổ cái hàng tồn kho và dự phòng giảm giá hàng tồn kho',
+          accounts: {
+            gross: 'Tổng vốn hàng tồn kho trên sổ cái',
+            provision: 'Dự phòng giảm giá hàng tồn kho',
+          },
+          subledgerLabel: 'Tổng giá trị thẻ kho',
+          gapLabel: 'Chênh lệch (Sổ cái - Thẻ kho)',
+          mismatchHint:
+            'Sổ cái tồn kho lệch thẻ kho: kiểm tra dòng hóa đơn chưa gán hàng, tháng chưa chốt hoặc bút toán tay.',
+          actions: {
+            openLedger: 'Mở sổ chi tiết tồn kho',
+          },
+        },
+        provision: {
+          sectionTitle: 'Dự phòng giảm giá hàng tồn kho',
+          sectionSubtitle:
+            'Lập dự thảo bút toán trích lập bổ sung hoặc hoàn nhập dự phòng giảm giá hàng tồn kho dựa trên đánh giá NRV.',
+          standardBadge: 'Nguyên tắc giá gốc & NRV',
+          currentBalanceLabel: 'Số dư dự phòng hiện tại',
+          nrvPolicyNote:
+            'Đo lường tồn kho theo giá thấp hơn giữa giá gốc và giá trị thuần có thể thực hiện được (NRV) theo hồ sơ từng mã hàng.',
+          blockedTitle: 'Chưa đủ điều kiện lập đề xuất dự phòng',
+          blocks: {
+            pending_proposal: 'Đã có một đề xuất dự phòng giảm giá hàng tồn kho cho ngày đánh giá này đang chờ duyệt.',
+            waiting_shortage_1381: 'Đang còn số dư thiếu hụt chờ xử lý ({amount}). Hãy xử lý trước khi trích lập dự phòng.',
+            negative_2294_anomaly: 'Số dư dự phòng giảm giá tồn kho đang âm bất thường. Hãy kiểm tra và điều chỉnh sổ cái trước.',
+          },
+          readOnlyNotice: 'Tài khoản ở chế độ chỉ xem nên không thể tạo đề xuất dự phòng giảm giá hàng tồn kho.',
+          openSheetButton: 'Tạo đề xuất dự phòng',
+          sheetTitle: 'Dự thảo điều chỉnh dự phòng giảm giá HTK',
+          sheetIntro:
+            'Nhập mức dự phòng mục tiêu ({currency}) theo NRV; hệ thống tính chênh lệch và gửi Chứng từ chờ duyệt.',
+          proposalCreatedMessage:
+            'Đã tạo đề xuất phiếu kế toán điều chỉnh dự phòng giảm giá HTK. Chứng từ đang chờ phê duyệt.',
+          targetInputLabel: 'Mức dự phòng mục tiêu theo NRV ({currency}, >= 0)',
+          targetInputPlaceholderDecimal: 'Ví dụ: 1.250,50 hoặc 0 để hoàn nhập toàn bộ',
+          targetInputPlaceholderWhole: 'Ví dụ: 15.000 hoặc 0 để hoàn nhập toàn bộ',
+          targetInputHint:
+            'Cao hơn số dư hiện tại sẽ trích lập bổ sung; thấp hơn sẽ lập bút toán hoàn nhập dự phòng.',
+          draftErrors: {
+            invalid_amount_decimal:
+              'Vui lòng nhập số tiền {currency} không âm (tối đa {decimals} chữ số thập phân).',
+            invalid_amount_whole:
+              'Vui lòng nhập số tiền {currency} nguyên không âm (chỉ chữ số, có thể ngăn cách hàng nghìn).',
+            no_change: 'Mức dự phòng mục tiêu bằng số dư hiện tại nên không cần lập bút toán điều chỉnh.',
+            negative_2294_anomaly: 'Không thể lập dự thảo vì số dư dự phòng hiện tại đang âm bất thường.',
+          },
+          previewCaption: 'Bảng xem trước các dòng Nợ và Có cân đối của phiếu kế toán dự phòng giảm giá hàng tồn kho',
+          direction: {
+            top_up: 'Trích lập bổ sung dự phòng',
+            reversal: 'Hoàn nhập dự phòng',
+          },
+          roundedToBookCurrencyNote:
+            'Phần chênh lệch đã được làm tròn theo độ chính xác tiền tệ sổ sách ({currency}).',
+          unsupportedTitle: 'Tạm khóa tạo phiếu dự phòng tự động cho chuẩn {standard}',
+          unsupportedBody:
+            'Đề xuất bút toán dự phòng tự động hiện chưa ánh xạ tài khoản chuẩn {standard}. Bạn có thể xuất CSV tồn chậm ở trên và lập phiếu kế toán thủ công trong Nhật ký chung.',
+        },
+      },
     },
     items: 'Mặt hàng',
     code: 'Mã',

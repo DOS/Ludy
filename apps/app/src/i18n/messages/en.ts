@@ -12604,6 +12604,164 @@ export const en = {
         humanApprovalNotice:
           'Human approval required: submitting sends a pending journal voucher to the approval queue and never auto-posts.',
       },
+      export: {
+        slowDeadButton: 'Export slow/dead CSV',
+        exportedStatus: 'Exported {count} slow/dead stock rows to CSV.',
+        exportedTruncatedStatus: 'Exported {count} rows to CSV (truncation disclosure included).',
+        csv: {
+          colPeriod: 'Period',
+          colAsOf: 'As-of date',
+          colSkuCode: 'SKU',
+          colSkuName: 'Item name',
+          colStockAccount: 'Stock account',
+          colBucket: 'Aging bucket',
+          colDaysIdle: 'Days idle',
+          colClosingQty: 'Closing qty',
+          colUnit: 'Unit',
+          colUnitCost: 'Unit cost',
+          colClosingValue: 'Closing value',
+          colCurrency: 'Currency',
+          colLastOutDate: 'Last sales issue',
+          colLastInDate: 'Last receipt',
+          colNeverSold: 'Never sold',
+          colNotes: 'Notes',
+          yes: 'Yes',
+          no: 'No',
+          rowItemsTruncated: 'Metadata: Partial catalog scan (truncated)',
+          itemsTruncatedBody:
+            'Inventory scan reached its item cap ({count} items scanned); exported rows may be incomplete.',
+          rowSlowDeadTruncated: 'Metadata: Partial slow/dead list (display limit)',
+          slowDeadTruncatedBody:
+            'Showing top {returned} of {total} slow-moving and dead stock SKUs by closing value.',
+        },
+      },
+      intl: {
+        title: 'Inventory capital health, COGS & write-down provision',
+        subtitle: 'Track 60/90/180d+ aging, COGS valuation health, and inventory write-down provision.',
+        unsupportedShort: 'Unavailable for {standard}',
+        unsupportedBadge: 'Unavailable ({standard})',
+        glUnsupportedTitle: 'GL tie-out, COGS & provision checks are not yet available for {standard}',
+        glUnsupportedBody:
+          'Sub-ledger aging buckets and slow/dead stock CSV export above remain fully active. General ledger reconciliation, DIO, and automated provision drafting are disabled until {standard} inventory chart accounts are mapped.',
+        itemsTruncatedBody:
+          'Showing the first {count} items within the period scan cap. Provision drafting is blocked while the catalog is truncated to avoid incomplete calculations.',
+        emptyTitle: 'No inventory items or inventory ledger balances yet',
+        emptyHint:
+          'Once you add items or post inventory receipts, inventory capital health and COGS checks appear here automatically.',
+        kpi: {
+          totalCapital: 'Total inventory capital',
+          totalCapitalInfo:
+            'Gross general ledger inventory balance as of the evaluation date. Net carrying value deducts any inventory write-down provision.',
+          subledgerCapitalInfo:
+            'Total positive inventory value from stock sub-ledger cards as of the evaluation date.',
+          subledgerCapitalSub: '{skus} active SKUs (sub-ledger value)',
+          dioInfo:
+            'Average days capital stays tied up in inventory: Gross inventory divided by period COGS times period days. Lower DIO means faster capital turnover.',
+          dioBasis: 'Period COGS ({days}d): {cogs}',
+          dioNoDataHint: 'No COGS posted in this period yet',
+          dioUnsupportedHint: 'Ledger DIO is not yet available for {standard}',
+          regimePendingHint: 'Checking accounting standard...',
+          regimeErrorHint: 'Could not verify accounting standard.',
+          cogsAndProvision: 'COGS status & write-down provision',
+          cogsAndProvisionInfo:
+            'Checks COGS valuation integrity (negative stock, unpriced outward moves, unclosed prior stock periods, GL tie-out) alongside the current inventory write-down provision balance.',
+          cogsUnsupportedSub: 'Ledger COGS & provision checks unavailable for {standard}',
+          negativeProvisionBadge: 'Negative provision anomaly',
+          provisionBalanceSub: 'Current provision: {amount}',
+        },
+        commentary: {
+          aiSource:
+            '{finance} reads aggregate aging, DIO, inventory GL, and provision totals only; no SKU or party PII leaves the app.',
+          fallbackLead: 'As of {asOf}, gross inventory capital stands at {gross} (net after provision: {net}).',
+          fallbackIntlSubledgerLead:
+            'As of {asOf}, positive sub-ledger inventory stands at {stock} across {skus} active SKUs.',
+          fallbackIntlGlNotice:
+            'General ledger tie-out, DIO, and automated provision drafting are not yet enabled for {standard}.',
+          fallbackNegativeStock:
+            'Urgent: {count} SKUs show negative stock (estimated understated COGS of {understated}).',
+          fallbackGlGap: 'General ledger inventory differs from the stock sub-ledger by {gap}.',
+          fallbackNegativeProvision:
+            'The inventory write-down provision shows an abnormal negative balance; reconcile the ledger before drafting an adjustment.',
+          fallbackHealthy: 'COGS valuation is clean and no inventory is idle beyond 60 days.',
+        },
+        cogs: {
+          sectionTitle: 'COGS valuation health & stock-close blockers',
+          sectionSubtitle: 'Flags negative stock, unpriced outward moves, unclosed prior periods, and pending shortages.',
+          healthyTitle: 'COGS and stock sub-ledger are healthy',
+          negativeBody:
+            'These SKUs have outward quantities exceeding receipts, potentially understating COGS by roughly {understated}. Record missing purchase invoices or a stock count before closing.',
+          unclosedBody:
+            'Unclosed months: {months}. Unposted provisional COGS is approximately {amount}.',
+          shortageTitle: 'Pending inventory shortage',
+          shortageBody:
+            'A waiting inventory shortage balance of {amount} is open. Resolve the stock-count shortage in the ledger before reporting.',
+          glGapTitle: 'Inventory GL differs from stock sub-ledger',
+          glGapBody:
+            'The gap between the inventory general ledger and stock cards is {gap}. Check unassigned invoice goods lines, unclosed stock periods, or manual inventory journal entries.',
+        },
+        gl: {
+          sectionTitle: 'Inventory GL breakdown & sub-ledger tie-out',
+          matchedBadge: 'Sub-ledger tied out',
+          mismatchBadge: 'GL vs sub-ledger mismatch',
+          caption: 'General ledger inventory breakdown and write-down provision summary',
+          accounts: {
+            gross: 'Gross GL inventory',
+            provision: 'Inventory write-down provision',
+          },
+          subledgerLabel: 'Stock sub-ledger total',
+          gapLabel: 'Reconciliation gap (GL - Sub-ledger)',
+          mismatchHint:
+            'Inventory GL differs from stock cards: check unassigned invoice lines, unclosed stock months, or manual inventory entries.',
+          actions: {
+            openLedger: 'Open inventory ledger',
+          },
+        },
+        provision: {
+          sectionTitle: 'Inventory write-down provision',
+          sectionSubtitle:
+            'Prepare a balanced draft journal voucher to top up or reverse the inventory write-down provision based on NRV documentation.',
+          standardBadge: 'Lower of cost or NRV',
+          currentBalanceLabel: 'Current provision balance',
+          nrvPolicyNote:
+            'Measure inventory at the lower of cost and net realizable value (NRV) based on documented SKU appraisals; no fixed aging rate applies.',
+          blockedTitle: 'Prerequisites block provision drafting',
+          blocks: {
+            pending_proposal: 'A pending inventory write-down provision proposal already exists for this evaluation date.',
+            waiting_shortage_1381: 'Pending inventory shortage ({amount}) must be resolved first.',
+            negative_2294_anomaly: 'Inventory write-down provision has an abnormal negative balance; reconcile the ledger first.',
+          },
+          readOnlyNotice: 'Your role is read-only and cannot submit an inventory provision proposal.',
+          openSheetButton: 'Draft provision proposal',
+          sheetTitle: 'Draft inventory write-down provision',
+          sheetIntro:
+            'Enter the NRV-backed target provision ({currency}); the delta versus the current balance is computed automatically and sent to the approval queue.',
+          proposalCreatedMessage:
+            'Created the inventory write-down provision journal voucher proposal. It is waiting in the approval queue.',
+          targetInputLabel: 'NRV-backed target provision ({currency}, >= 0)',
+          targetInputPlaceholderDecimal: 'e.g. 1,250.50 or 0 for full reversal',
+          targetInputPlaceholderWhole: 'e.g. 15,000 or 0 for full reversal',
+          targetInputHint:
+            'Above current balance creates a provision top-up; below current balance creates a provision reversal.',
+          draftErrors: {
+            invalid_amount_decimal:
+              'Enter a non-negative {currency} amount (up to {decimals} decimal places).',
+            invalid_amount_whole:
+              'Enter a non-negative whole {currency} amount (digits only, optional thousand separators).',
+            no_change: 'Target provision matches the current balance; no adjustment entry is needed.',
+            negative_2294_anomaly: 'Cannot draft while the current provision balance is abnormally negative.',
+          },
+          previewCaption: 'Preview of balanced debit and credit lines for the inventory write-down provision voucher',
+          direction: {
+            top_up: 'Provision top-up',
+            reversal: 'Provision reversal',
+          },
+          roundedToBookCurrencyNote:
+            'The delta was rounded to match book currency precision ({currency}).',
+          unsupportedTitle: 'Automated provision drafting is unavailable for {standard}',
+          unsupportedBody:
+            'Automated inventory write-down proposals are not yet mapped to {standard} chart accounts. Export the slow/dead CSV above and record manual entries in the general journal if needed.',
+        },
+      },
     },
     items: 'Items',
     code: 'Code',
