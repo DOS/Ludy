@@ -48791,6 +48791,7 @@ export const vi = {
       },
     },
     finance: {
+      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
       partner: {
         audit: {
           list: 'Xem nhật ký truy cập của đối tác kế toán',

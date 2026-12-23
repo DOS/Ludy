@@ -48765,6 +48765,7 @@ export const en = {
       },
     },
     finance: {
+      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
       partner: {
         audit: {
           list: 'View accounting partner access audit log',
