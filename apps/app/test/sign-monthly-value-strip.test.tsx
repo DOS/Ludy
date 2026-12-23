@@ -43,7 +43,7 @@ function renderLocale(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
 function makeRenewal(overrides: {
   id: string;
   status: SignEnvelopeSummary['status'];
-  sourceKind?: string;
+  sourceKind?: SignObligationRenewalListItem['envelope']['sourceKind'];
   completedAt?: string | null;
   contractValue: string | null;
   currency: string;
