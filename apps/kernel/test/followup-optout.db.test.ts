@@ -128,6 +128,38 @@ suite('the opt-out of the follow-up email by reply (#12178)', () => {
     ];
     return new TextEncoder().encode(lines.join('\r\n'));
   }
+  // The same message with a file the Inbox does not keep (a contact card): its body is the multipart's text part, the card is a base64 attachment.
+  function rawWithCard(parts: { from: string; messageId: string; inReplyTo: string; body: string }): Uint8Array {
+    const domain = /@([a-z0-9.-]+)/i.exec(parts.from)?.[1] ?? 'khachhang.test';
+    const boundary = `b-${randomUUID()}`;
+    const card = Buffer.from('BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Khach Mau\r\nEND:VCARD\r\n').toString('base64');
+    const lines = [
+      `From: ${parts.from}`,
+      `To: ${conversationAddress}`,
+      'Subject: Re: Tóm tắt cuộc họp',
+      `Message-ID: ${parts.messageId}`,
+      `Date: ${new Date().toUTCString()}`,
+      `In-Reply-To: ${parts.inReplyTo}`,
+      `Authentication-Results: ${AUTHSERV}; dkim=pass header.d=${domain}; dmarc=pass header.from=${domain}`,
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/mixed; boundary="${boundary}"`,
+      '',
+      `--${boundary}`,
+      'Content-Type: text/plain; charset=utf-8',
+      'Content-Transfer-Encoding: 8bit',
+      '',
+      parts.body,
+      `--${boundary}`,
+      'Content-Type: text/vcard; name="the-card.vcf"',
+      'Content-Disposition: attachment; filename="the-card.vcf"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      card,
+      `--${boundary}--`,
+      '',
+    ];
+    return new TextEncoder().encode(lines.join('\r\n'));
+  }
   async function deliver(message: Uint8Array, over: Partial<InboundProcessDeps> = {}) {
     const blobId = newInboundBlobId();
     await store.put(inboundKey(blobId), message);
@@ -357,6 +389,27 @@ suite('the opt-out of the follow-up email by reply (#12178)', () => {
       // The same message delivered again is a duplicate: the stop is idempotent, and the sender is told once.
       expect(await deliver(message)).toMatchObject({ conversation: 'duplicate', followupStop: 'already' });
       expect(await toldOf()).toHaveLength(1);
+    });
+
+    it('applies a stop whose reply carries a file the Inbox does not keep: the note about the file is the system\'s, not more words of the customer (#12239)', async () => {
+      const mail = await seedMail(orgId, 'the-vcard@mau.test');
+      const messageId = `<e2e-${randomUUID()}@mau.test>`;
+      const result = await deliver(rawWithCard({ from: 'Khách Mẫu <the-vcard@mau.test>', messageId, inReplyTo: mail.header, body: 'STOP' }));
+      expect(result).toMatchObject({ conversation: 'stored', followupStop: 'applied' });
+      expect(await suppressions('the-vcard@mau.test')).toEqual([{ scope: 'followup', reason: 'manual', source_message_id: mail.id, lifted_at: null }]);
+      // The Inbox still shows the note after the words, as it always did.
+      const stored = await sqlAdmin<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [orgId, messageId]);
+      expect(stored.rows[0]?.body).toContain('Tệp đính kèm');
+    });
+
+    it('still applies nothing when the customer wrote more than the stop word, or wrote nothing and only sent a file', async () => {
+      const mail = await seedMail(orgId, 'the-vcard-more@mau.test');
+      const more = await deliver(rawWithCard({ from: 'Khách Mẫu <the-vcard-more@mau.test>', messageId: `<e2e-${randomUUID()}@mau.test>`, inReplyTo: mail.header, body: 'Dừng\r\nVà gửi cho tôi hóa đơn tháng trước nhé' }));
+      expect(more).toMatchObject({ conversation: 'stored' });
+      expect(more).not.toHaveProperty('followupStop');
+      const none = await deliver(rawWithCard({ from: 'Khách Mẫu <the-vcard-more@mau.test>', messageId: `<e2e-${randomUUID()}@mau.test>`, inReplyTo: mail.header, body: '' }));
+      expect(none).not.toHaveProperty('followupStop');
+      expect(await suppressions('the-vcard-more@mau.test')).toEqual([]);
     });
 
     it('applies nothing for a reply whose Authentication-Results the deployment cannot confirm, and tells the sender of the follow-up mail so', async () => {
