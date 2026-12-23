@@ -34,7 +34,7 @@ function makeEnvelope(overrides: Partial<SignEnvelopeSummary> = {}): SignEnvelop
     sourceKind: overrides.sourceKind ?? 'standalone',
     sourceId: overrides.sourceId ?? null,
     sourceFileId: overrides.sourceFileId ?? 'file-1',
-    inspectStatus: overrides.inspectStatus ?? 'ok',
+    inspectStatus: overrides.inspectStatus ?? 'passed',
     sealStatus: overrides.sealStatus ?? null,
     certificateCode: overrides.certificateCode ?? null,
     pageCount: overrides.pageCount ?? 2,
@@ -469,15 +469,15 @@ describe('SignEnvelopesPage quick-view chip bar DOM & URL sync (#12132)', () => 
     const render = async () => {
       await act(async () => {
         root.render(
-          h(
-            QueryClientProvider,
-            { client: qc },
-            h(
-              IntlProvider,
-              { locale, messages: catalog(locale), timeZone: 'Asia/Ho_Chi_Minh' },
-              h(SignEnvelopesPage),
-            ),
-          ),
+          h(QueryClientProvider, {
+            client: qc,
+            children: h(IntlProvider, {
+              locale,
+              messages: catalog(locale),
+              timeZone: 'Asia/Ho_Chi_Minh',
+              children: h(SignEnvelopesPage),
+            }),
+          }),
         );
       });
       await flushQueryEffects();

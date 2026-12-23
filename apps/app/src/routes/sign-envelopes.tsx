@@ -2678,10 +2678,13 @@ export function SignEnvelopesPage() {
   const navigate = useNavigate();
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
 
+  const renewalsSupported = typeof signApi.listRenewalEnvelopes === 'function';
   const initialFilters = readInitialWorkspaceFilters();
   const [tab, setTab] = useState<EnvelopeFilterTab>(initialFilters.tab);
   const [waitingView, setWaitingView] = useState<WaitingSubView>(initialFilters.waitingView);
-  const [quickView, setQuickView] = useState<EnvelopeQuickView>(initialFilters.quickView);
+  const [quickView, setQuickView] = useState<EnvelopeQuickView>(
+    initialFilters.quickView === 'deposit_pending' && !renewalsSupported ? 'all' : initialFilters.quickView,
+  );
   const [activeFolderId, setActiveFolderId] = useState<string | null>(initialFilters.folderId);
   const [starredOnly, setStarredOnly] = useState<boolean>(initialFilters.starredOnly);
   const [stuckOnly, setStuckOnly] = useState<boolean>(initialFilters.stuckOnly);
@@ -3097,7 +3100,9 @@ export function SignEnvelopesPage() {
       setScheduledOnly(next.scheduledOnly);
       setExpiringSoonOnly(next.expiringSoonOnly);
       setWaitingView(next.waitingView);
-      setQuickView(next.quickView);
+      setQuickView(
+        next.quickView === 'deposit_pending' && !renewalsSupported ? 'all' : next.quickView,
+      );
       if (next.createRequested && canWriteSign) {
         setDroppedFile(null);
         setCreateOpen(true);
@@ -3196,7 +3201,6 @@ export function SignEnvelopesPage() {
     queryFn: () => fetchEnvelopesForTab('all'),
   });
 
-  const renewalsSupported = typeof signApi.listRenewalEnvelopes === 'function';
   const locale = useLocale();
   const [radarFilter, setRadarFilter] = useState<RadarFilterKind>('all');
   const [vyBrief, setVyBrief] = useState<SignRenewalBriefResult | null>(null);
@@ -4608,9 +4612,11 @@ export function SignEnvelopesPage() {
               { key: 'awaiting', label: t('quickViews.awaiting') },
               { key: 'stalled', label: t('quickViews.stalled') },
               { key: 'change_requested', label: t('quickViews.changeRequested') },
-              { key: 'deposit_pending', label: t('quickViews.depositPending') },
+              ...(renewalsSupported
+                ? [{ key: 'deposit_pending', label: t('quickViews.depositPending') } as const]
+                : []),
               { key: 'expiring', label: t('quickViews.expiring') },
-            ] as const
+            ] as ReadonlyArray<{ key: EnvelopeQuickView; label: string }>
           ).map((chip) => {
             const isActive = quickView === chip.key;
             const depositCountUnavailable =
