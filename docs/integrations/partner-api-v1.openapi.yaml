@@ -318,7 +318,8 @@ paths:
         `pg_snapshot_xmin` so concurrent transactions committing during a poll are never skipped.
 
         Treat every `cursor` and `nextCursor` value as an opaque base64url token. Persist the
-        final event's `cursor` when `hasMore` is `false` to resume cleanly on the next poll cycle.
+        final event's `cursor` when `hasMore` is `false` (or keep your previously saved cursor
+        when `events` is empty) to resume cleanly on the next poll cycle.
       security:
         - partnerOAuth2:
             - finance:partner:read
@@ -1607,11 +1608,12 @@ components:
         referenceCode:
           type: string
           maxLength: 100
+          description: Optional partner reference code (validated on input; not currently persisted on the stored proposal payload)
         lines:
           type: array
           minItems: 2
           maxItems: 200
-          description: Balanced journal lines (each line has either a positive debit or a positive credit, never both or neither)
+          description: Balanced journal lines (each line has either a positive debit or a positive credit, never both or neither; party-tracked receivable/payable accounts such as 131*/331* or 1100/2000 cannot be proposed here because partner lines do not carry a partyId)
           items:
             $ref: '#/components/schemas/PartnerJournalProposalLine'
 

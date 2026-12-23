@@ -132,7 +132,7 @@ curl -sS -X POST "$LUDY_BASE_URL/oauth/token" \
 
 Either side can terminate access immediately:
 - **Organization side:** Click **Revoke** in Ludy under **Settings -> Accounting Partner** (`revoked_at = now()`). Even an unexpired 10-minute access token is rejected on the very next `/partner/v1/*` request with `401 invalid_token`.
-- **Partner side:** Call RFC 7009 `POST {baseUrl}/oauth/revoke` with `token` and `client_id`.
+- **Partner side:** Call RFC 7009 `POST {baseUrl}/oauth/revoke` with `token=<current_refresh_token>`, `token_type_hint=refresh_token`, and `client_id`. (Send the refresh token rather than the ES256 JWT access token; revoking the refresh token terminates the grant.)
 
 ---
 
@@ -162,7 +162,7 @@ Use `GET /partner/v1/sync/delta` instead of re-scanning full tables on every syn
 - **Commit-safe ordering:** Events are ordered strictly ascending by Postgres transaction visibility (`row_xid ASC, entityType ASC, changeType ASC, entityId ASC`) and filtered strictly below `pg_snapshot_xmin`. Long-running transactions that started before your poll and commit afterward will appear on a subsequent poll and are never skipped.
 - **Entity types emitted:** `voucher`, `bank_line`, `document_request`, and `proposal_decision` (filtered to proposals submitted by your `clientId`).
 - **Change types:** `created`, `updated`, `voided`.
-- **Opaque cursors:** Never parse or construct cursors manually. Pass `nextCursor` while `hasMore` is `true`. When `hasMore` is `false`, persist the last event's `cursor` (from `events[events.length - 1].cursor`) as your checkpoint for the next scheduled poll.
+- **Opaque cursors:** Never parse or construct cursors manually. Pass `nextCursor` while `hasMore` is `true`. When `hasMore` is `false`, persist the last event's `cursor` (`events[events.length - 1].cursor`) as your checkpoint for the next scheduled poll; if `events` is empty, keep your previously saved cursor unchanged.
 - **Invalid cursor:** Passing a corrupted cursor returns `400 INVALID_CURSOR`.
 - **Page size:** `limit` accepts `1` to `100` (default `50`). All other paginated list endpoints (`/vouchers`, `/bank-lines`, `/tax/snapshots`, `/dossiers`, `/document-requests`, `/proposals`) use the same `limit` range (`1..100`, default `50`) and opaque `cursor` / `nextCursor` / `hasMore` envelope, ordered newest-first (`DESC`).
 

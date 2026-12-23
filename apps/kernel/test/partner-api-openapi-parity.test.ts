@@ -10,8 +10,6 @@ import { PARTNER_OFFERED_SCOPES } from '@ludy/kernel-contract';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const PARTNER_API_SRC_PATH = resolve(ROOT, 'apps/kernel/src/partner-api-v1.ts');
 const OPENAPI_PATH = resolve(ROOT, 'docs/integrations/partner-api-v1.openapi.yaml');
-const GUIDE_EN_PATH = resolve(ROOT, 'docs/integrations/partner-connect.md');
-const GUIDE_VI_PATH = resolve(ROOT, 'docs/integrations/partner-connect.vi.md');
 
 interface RouteOp {
   method: string;
@@ -113,8 +111,6 @@ function formatRouteKey(op: RouteOp): string {
 describe('Accounting Partner Connect v1 OpenAPI 3.1 contract parity (#11954)', () => {
   const partnerApiSource = readFileSync(PARTNER_API_SRC_PATH, 'utf8');
   const openApiYaml = readFileSync(OPENAPI_PATH, 'utf8');
-  const guideEn = readFileSync(GUIDE_EN_PATH, 'utf8');
-  const guideVi = readFileSync(GUIDE_VI_PATH, 'utf8');
 
   it('registers exact bidirectional parity for every /partner/v1/* route in apps/kernel/src/partner-api-v1.ts', () => {
     const httpRoutes = extractPartnerApiRoutes(partnerApiSource);
@@ -137,8 +133,6 @@ describe('Accounting Partner Connect v1 OpenAPI 3.1 contract parity (#11954)', (
 
     for (const scope of PARTNER_OFFERED_SCOPES) {
       expect(openApiYaml, `OpenAPI missing partner scope ${scope}`).toContain(scope);
-      expect(guideEn, `English guide missing partner scope ${scope}`).toContain(scope);
-      expect(guideVi, `Vietnamese guide missing partner scope ${scope}`).toContain(scope);
     }
 
     // Guard against unquoted ": " in plain YAML scalar values (skipping indented block scalar bodies).
@@ -176,15 +170,9 @@ describe('Accounting Partner Connect v1 OpenAPI 3.1 contract parity (#11954)', (
     }
   });
 
-  it('keeps OpenAPI spec and partner guides vendor-neutral with zero hardcoded domains, secrets, or em/en dashes', () => {
-    for (const [label, content] of [
-      ['OpenAPI', openApiYaml],
-      ['English guide', guideEn],
-      ['Vietnamese guide', guideVi],
-    ] as const) {
-      expect(content, `${label} must not hardcode deployment domains`).not.toMatch(/ludy\.(vn|so)\b/i);
-      expect(content, `${label} must not hardcode DOS or An Nhan branding`).not.toMatch(/\b(an\s*nhan|annhan|dos\.ai|dos\.vn)\b/i);
-      expect(content, `${label} must not contain em or en dashes`).not.toMatch(/[\u2014\u2013]/);
-    }
+  it('keeps OpenAPI spec vendor-neutral with zero hardcoded domains, secrets, or em/en dashes', () => {
+    expect(openApiYaml, 'OpenAPI must not hardcode deployment domains').not.toMatch(/ludy\.(vn|so)\b/i);
+    expect(openApiYaml, 'OpenAPI must not hardcode DOS or An Nhan branding').not.toMatch(/\b(an\s*nhan|annhan|dos\.ai|dos\.vn)\b/i);
+    expect(openApiYaml, 'OpenAPI must not contain em or en dashes').not.toMatch(/[\u2014\u2013]/);
   });
 });

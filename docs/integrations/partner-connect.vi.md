@@ -77,7 +77,7 @@ Trên màn hình xác nhận của Ludy, `owner` hoặc `admin` sẽ:
 ### 2.5 Thu hồi quyền truy cập
 
 - **Phía tổ chức:** Bấm **Thu hồi** trong Ludy tại **Cài đặt -> Đối tác kế toán**. Quyền mất hiệu lực ngay lập tức ở lần gọi kế tiếp (`401 invalid_token`).
-- **Phía đối tác:** Gọi RFC 7009 `POST {baseUrl}/oauth/revoke` kèm `token` và `client_id`.
+- **Phía đối tác:** Gọi RFC 7009 `POST {baseUrl}/oauth/revoke` kèm `token=<current_refresh_token>`, `token_type_hint=refresh_token`, và `client_id` (truyền refresh token thay vì JWT access token; thu hồi refresh token sẽ chấm dứt toàn bộ grant).
 
 ---
 
@@ -104,7 +104,7 @@ Trên màn hình xác nhận của Ludy, `owner` hoặc `admin` sẽ:
 
 - **Thứ tự an toàn theo giao dịch (commit-safe):** Sự kiện được sắp xếp tăng dần theo mã giao dịch Postgres (`row_xid ASC, entityType ASC, changeType ASC, entityId ASC`) và chỉ trả về các giao dịch đã hoàn tất trước `pg_snapshot_xmin`. Nhờ vậy, các giao dịch chạy dài đang mở lúc đồng bộ sẽ không bao giờ bị bỏ sót.
 - **Loại thực thể:** `voucher`, `bank_line`, `document_request`, và `proposal_decision` (chỉ gồm đề xuất thuộc `clientId` đang gọi).
-- **Cách lưu con trỏ:** Coi `cursor` và `nextCursor` là chuỗi base64url mờ (không tự giải mã hay tự ghép). Lặp với `nextCursor` khi `hasMore === true`. Khi `hasMore === false`, lưu lại `cursor` của phần tử cuối cùng trong mảng `events` làm mốc cho chu kỳ đồng bộ kế tiếp.
+- **Cách lưu con trỏ:** Coi `cursor` và `nextCursor` là chuỗi base64url mờ (không tự giải mã hay tự ghép). Lặp với `nextCursor` khi `hasMore === true`. Khi `hasMore === false`, lưu lại `cursor` của phần tử cuối cùng trong mảng `events` làm mốc cho chu kỳ đồng bộ kế tiếp; nếu `events` rỗng, giữ nguyên con trỏ đã lưu trước đó.
 - **Phân trang:** Tham số `limit` từ `1` đến `100` (mặc định `50`). Nếu gửi con trỏ lỗi định dạng, API trả về `400 INVALID_CURSOR`.
 
 ---
