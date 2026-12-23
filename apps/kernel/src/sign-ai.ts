@@ -2281,7 +2281,7 @@ export async function prefillSignTemplateVariables(
         id: order.id,
         number: order.number,
         orderDate: order.orderDate,
-        dealTitle: order.dealTitle,
+        dealTitle: order.dealTitle ?? order.buyer.name,
         buyerName: order.buyer.name,
         buyerTaxCode: order.buyer.taxCode,
         buyerAddress: order.buyer.address,

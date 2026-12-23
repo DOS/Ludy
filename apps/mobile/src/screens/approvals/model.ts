@@ -53,6 +53,7 @@ const ENGAGE_PROPOSAL_KINDS = new Set([
   'crm.order_zns_notify',
   'crm.whatsapp_template_send',
   'crm.order_shipment_create',
+  'crm.sales_order_create_direct',
   'crm.sales_order_deliver',
   'crm.sales_order_cancel',
   'social.post_submit',

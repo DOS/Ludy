@@ -169,7 +169,7 @@ export function filterSalesOrders(
   return items.filter((order) => {
     if (status !== '' && order.status !== status) return false;
     if (search.trim() !== '') {
-      return matchesSearch([order.number, order.quoteNumber, order.dealTitle, order.buyerName], search);
+      return matchesSearch([order.number, order.quoteNumber, order.dealTitle, order.buyerName, order.sourceChannel], search);
     }
     return true;
   });
@@ -524,32 +524,68 @@ export function SalesOrdersPage() {
                 <TableRow key={order.id} data-testid="order-workspace-row">
                   <TableCell className="text-sm">
                     <div className="flex flex-col gap-0.5">
-                      <Link
-                        to="/$slug/deals/$dealId"
-                        params={{ slug, dealId: order.dealId }}
-                        search={{ tab: 'quotes', quote: order.quoteId }}
-                        className={`inline-flex w-fit items-center rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
-                        data-testid="order-workspace-open-link"
-                      >
-                        <CodeText>{order.number}</CodeText>
-                      </Link>
-                      {order.quoteNumber && (
+                      {order.dealId ? (
+                        <Link
+                          to="/$slug/deals/$dealId"
+                          params={{ slug, dealId: order.dealId }}
+                          search={{ tab: 'quotes', ...(order.quoteId ? { quote: order.quoteId } : {}) }}
+                          className={`inline-flex w-fit items-center rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
+                          data-testid="order-workspace-open-link"
+                        >
+                          <CodeText>{order.number}</CodeText>
+                        </Link>
+                      ) : order.conversationId ? (
+                        <Link
+                          to="/$slug/social/inbox"
+                          params={{ slug }}
+                          search={{ c: order.conversationId }}
+                          className={`inline-flex w-fit items-center rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
+                          data-testid="order-workspace-open-link"
+                        >
+                          <CodeText>{order.number}</CodeText>
+                        </Link>
+                      ) : (
+                        <span className="inline-flex w-fit items-center font-medium text-foreground" data-testid="order-workspace-open-link">
+                          <CodeText>{order.number}</CodeText>
+                        </span>
+                      )}
+                      {order.quoteNumber ? (
                         <span className="text-xs text-muted-foreground">
                           {t('orders.fromQuote', { quote: order.quoteNumber })}
                         </span>
-                      )}
+                      ) : order.sourceChannel ? (
+                        <Badge variant="outline" className="w-fit" data-testid="order-workspace-source-channel">
+                          {t(`orders.sourceChannel.${order.sourceChannel}`)}
+                        </Badge>
+                      ) : null}
                     </div>
                   </TableCell>
                   <TableCell data-label={t('ordersWorkspace.columns.deal')} className="text-sm">
-                    <Link
-                      to="/$slug/deals/$dealId"
-                      params={{ slug, dealId: order.dealId }}
-                      search={{ tab: 'quotes', quote: order.quoteId }}
-                      className={`inline-flex items-center rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
-                      data-testid="order-workspace-deal-link"
-                    >
-                      {order.dealTitle}
-                    </Link>
+                    {order.dealId && order.dealTitle ? (
+                      <Link
+                        to="/$slug/deals/$dealId"
+                        params={{ slug, dealId: order.dealId }}
+                        search={{ tab: 'quotes', ...(order.quoteId ? { quote: order.quoteId } : {}) }}
+                        className={`inline-flex items-center rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
+                        data-testid="order-workspace-deal-link"
+                      >
+                        {order.dealTitle}
+                      </Link>
+                    ) : order.conversationId ? (
+                      <Link
+                        to="/$slug/social/inbox"
+                        params={{ slug }}
+                        search={{ c: order.conversationId }}
+                        className={`inline-flex items-center rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
+                        data-testid="order-workspace-chat-link"
+                      >
+                        {t('ordersWorkspace.directFromChat')}
+                      </Link>
+                    ) : (
+                      <span className="text-muted-foreground" data-testid="order-workspace-direct-label">
+                        {t('ordersWorkspace.directOrder')}
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell data-label={t('ordersWorkspace.columns.customer')} className="text-sm">
                     <Link

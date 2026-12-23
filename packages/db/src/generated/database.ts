@@ -1801,8 +1801,8 @@ export interface CrmSalesOrderShipmentTable {
 export interface CrmSalesOrderTable {
   org_id: ColumnType<string, string, NotGranted>;
   id: ColumnType<string, string | undefined, NotGranted>;
-  quote_id: ColumnType<string, string, NotGranted>;
-  deal_id: ColumnType<string, string, NotGranted>;
+  quote_id: ColumnType<string | null, string | null, NotGranted>;
+  deal_id: ColumnType<string | null, string | null, NotGranted>;
   party_id: ColumnType<string, string, NotGranted>;
   issuer_entity_id: ColumnType<string, string, NotGranted>;
   number: ColumnType<string, string, NotGranted>;
@@ -1825,6 +1825,8 @@ export interface CrmSalesOrderTable {
   updated_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   currency: ColumnType<string, string | undefined, NotGranted>;
+  conversation_id: ColumnType<string | null, string | null, NotGranted>;
+  source_channel: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_crm.sales_target */

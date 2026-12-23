@@ -82,6 +82,7 @@ export const zMcpQuotePresetsInput = z.strictObject({
 export const zMcpSalesOrdersInput = z.strictObject({
   dealId: zId.optional().describe('Only sales orders of this deal.'),
   partyId: zId.optional().describe('Only sales orders of this customer.'),
+  conversationId: zId.optional().describe('Only sales orders created directly from this Inbox conversation.'),
   status: z.enum(SALES_ORDER_STATUSES).optional().describe('Only sales orders in this state: confirmed or cancelled. Leave out for all.'),
   limit: z.number().int().min(1).max(MCP_CRM_MAX).default(MCP_SALES_ORDERS_DEFAULT).describe(`How many to return (1 to ${MCP_CRM_MAX}, default ${MCP_SALES_ORDERS_DEFAULT}).`),
   cursor: zCursor.optional(),
@@ -459,9 +460,11 @@ export const mcpQuotePresets = defineQuery({
 export interface McpSalesOrderSummary {
   id: string;
   number: string;
-  quoteId: string;
-  dealId: string;
-  dealTitle: string;
+  quoteId: string | null;
+  dealId: string | null;
+  dealTitle: string | null;
+  conversationId: string | null;
+  sourceChannel: string | null;
   partyId: string;
   partyName: string;
   orderDate: string;
@@ -518,8 +521,10 @@ export interface McpSalesOrderFull extends McpSalesOrderSummary {
 interface SalesOrderBaseRow {
   id: string;
   number: string;
-  quote_id: string;
-  deal_id: string;
+  quote_id: string | null;
+  deal_id: string | null;
+  conversation_id: string | null;
+  source_channel: string | null;
   party_id: string;
   order_date: Date | string;
   currency: string;
@@ -532,20 +537,22 @@ interface SalesOrderBaseRow {
   cancelled_at: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
-  deal_title: string;
+  deal_title: string | null;
   party_name: string;
 }
 
 function salesOrderBase(ctx: Pick<QueryContext, 'trx' | 'orgId'>) {
   return ctx.trx
     .selectFrom('ludy_crm.sales_order as o')
-    .innerJoin('ludy_crm.deal as dl', (j) => j.onRef('dl.org_id', '=', 'o.org_id').onRef('dl.id', '=', 'o.deal_id'))
+    .leftJoin('ludy_crm.deal as dl', (j) => j.onRef('dl.org_id', '=', 'o.org_id').onRef('dl.id', '=', 'o.deal_id'))
     .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'o.org_id').onRef('p.id', '=', 'o.party_id'))
     .select([
       'o.id',
       'o.number',
       'o.quote_id',
       'o.deal_id',
+      'o.conversation_id',
+      'o.source_channel',
       'o.party_id',
       'o.order_date',
       'o.currency',
@@ -573,7 +580,9 @@ function salesOrderSummaryOf(
     number: row.number,
     quoteId: row.quote_id,
     dealId: row.deal_id,
-    dealTitle: plainLine(row.deal_title, TEXT_MAX),
+    dealTitle: row.deal_title === null ? null : plainLine(row.deal_title, TEXT_MAX),
+    conversationId: row.conversation_id,
+    sourceChannel: row.source_channel,
     partyId: row.party_id,
     partyName: plainLine(row.party_name, TEXT_MAX),
     orderDate: day(row.order_date),
@@ -604,6 +613,7 @@ export const mcpSalesOrders = defineQuery({
     let q = salesOrderBase(ctx);
     if (input.dealId) q = q.where('o.deal_id', '=', input.dealId);
     if (input.partyId) q = q.where('o.party_id', '=', input.partyId);
+    if (input.conversationId) q = q.where('o.conversation_id', '=', input.conversationId);
     if (input.status) q = q.where('o.status', '=', input.status);
     if (input.cursor) q = q.where(sql<boolean>`(o.created_at, o.id) < (${input.cursor.createdAt}::timestamptz, ${input.cursor.id}::uuid)`);
     const rows = await q.select(cursorAt('o.created_at')).orderBy('o.created_at', 'desc').orderBy('o.id', 'desc').limit(input.limit + 1).execute();
