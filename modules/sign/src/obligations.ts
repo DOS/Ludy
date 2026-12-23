@@ -25,6 +25,8 @@ import {
   zTodayItems,
   type SignDepositProposalContract,
   type SignEnvelopeObligationRecordContract,
+  type SignMonthlyValueCurrencyBucket,
+  type SignMonthlyValueRollupContract,
   type SignObligationCitationContract,
   type SignObligationItemContract,
   type SignObligationProposalContract,
@@ -54,6 +56,7 @@ import {
   canAccessMeetingMinutesEnvelopeRow,
 } from './meeting-visibility.ts';
 import { trimDepositDecimalString } from './deposit.ts';
+import { extractPricingTableDealValue } from './pulse.ts';
 import { signManifest } from './manifest.ts';
 import { resolvePrimaryEnvelopeDocMap, resolvePrimaryEnvelopeDocMeta, type SignCommandList, type SignQueryList } from './shared.ts';
 
@@ -1528,6 +1531,298 @@ export function computeRadarSummary(
   };
 }
 
+const MONTHLY_VALUE_CURRENCY_PRIORITY: Readonly<Record<string, number>> = {
+  VND: 0,
+  USD: 1,
+  EUR: 2,
+};
+
+function normalizeMonthlyCurrency(raw: string | null | undefined): string {
+  const trimmed = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  return /^[A-Z]{3}$/.test(trimmed) ? trimmed : 'VND';
+}
+
+function finalizeMonthlyBuckets(
+  map: Map<string, { sum: InstanceType<typeof Decimal>; count: number }>,
+): SignMonthlyValueCurrencyBucket[] {
+  return [...map.entries()]
+    .sort(([a], [b]) => {
+      const pa = MONTHLY_VALUE_CURRENCY_PRIORITY[a] ?? 99;
+      const pb = MONTHLY_VALUE_CURRENCY_PRIORITY[b] ?? 99;
+      if (pa !== pb) return pa - pb;
+      return a < b ? -1 : a > b ? 1 : 0;
+    })
+    .map(([currency, entry]) => ({
+      currency,
+      total: trimDepositDecimalString(entry.sum.toFixed()),
+      count: entry.count,
+    }));
+}
+
+function addMonthlyBucket(
+  map: Map<string, { sum: InstanceType<typeof Decimal>; count: number }>,
+  currency: string,
+  amount: InstanceType<typeof Decimal>,
+  countDelta = 1,
+): void {
+  const existing = map.get(currency);
+  if (existing) {
+    existing.sum = existing.sum.plus(amount);
+    existing.count += countDelta;
+  } else {
+    map.set(currency, { sum: amount, count: countDelta });
+  }
+}
+
+async function loadMonthlyValueRollup(
+  ctx: QueryContext,
+  actorUserId: string,
+  todayVn: string,
+): Promise<SignMonthlyValueRollupContract> {
+  const monthKey = todayVn.slice(0, 7);
+  const year = Number(monthKey.slice(0, 4));
+  const month = Number(monthKey.slice(5, 7));
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  const monthStartDate = new Date(`${year}-${String(month).padStart(2, '0')}-01T00:00:00+07:00`);
+  const nextMonthStartDate = new Date(`${nextYear}-${String(nextMonth).padStart(2, '0')}-01T00:00:00+07:00`);
+
+  let excludedHrQuery = ctx.trx
+    .selectFrom('ludy_sign.envelope_obligation as o')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
+    )
+    .select(sql<string>`pg_catalog.count(DISTINCT o.envelope_id)::text`.as('cnt'))
+    .where('o.org_id', '=', ctx.orgId)
+    .where('o.status', '=', 'confirmed')
+    .where('o.superseded_by_envelope_id', 'is', null)
+    .where('o.contract_value', 'is not', null)
+    .where(sql<boolean>`o.contract_value > 0`)
+    .where('e.status', '=', 'completed')
+    .where('e.source_kind', '=', 'hr_contract')
+    .where('e.completed_at', '>=', monthStartDate)
+    .where('e.completed_at', '<', nextMonthStartDate);
+
+  if (!isHrPrivilegedRole(ctx.role)) {
+    excludedHrQuery = excludedHrQuery.where('e.created_by', '=', actorUserId);
+  }
+
+  const [
+    signedRows,
+    awaitingInstallmentRows,
+    awaitingPricingRows,
+    pendingDepositRows,
+    pendingInstallmentRows,
+    excludedHrRow,
+  ] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_obligation as o')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
+      )
+      .select([
+        sql<string>`COALESCE(NULLIF(UPPER(TRIM(o.currency)), ''), 'VND')`.as('currency'),
+        sql<string>`pg_catalog.sum(o.contract_value)::text`.as('total'),
+        sql<string>`pg_catalog.count(*)::text`.as('cnt'),
+      ])
+      .where('o.org_id', '=', ctx.orgId)
+      .where('o.status', '=', 'confirmed')
+      .where('o.superseded_by_envelope_id', 'is', null)
+      .where('o.contract_value', 'is not', null)
+      .where(sql<boolean>`o.contract_value > 0`)
+      .where('e.status', '=', 'completed')
+      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+      .where('e.completed_at', '>=', monthStartDate)
+      .where('e.completed_at', '<', nextMonthStartDate)
+      .groupBy(sql`COALESCE(NULLIF(UPPER(TRIM(o.currency)), ''), 'VND')`)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_installment as i')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'i.org_id').onRef('e.id', '=', 'i.envelope_id'),
+      )
+      .select([
+        sql<string>`COALESCE(NULLIF(UPPER(TRIM(i.currency)), ''), 'VND')`.as('currency'),
+        sql<string>`pg_catalog.sum(i.amount)::text`.as('total'),
+        sql<string>`pg_catalog.count(DISTINCT i.envelope_id)::text`.as('cnt'),
+      ])
+      .where('i.org_id', '=', ctx.orgId)
+      .where('i.status', 'in', ['pending', 'paid'])
+      .where(sql<boolean>`i.amount > 0`)
+      .where('e.status', 'in', ['sent', 'in_progress'])
+      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+      .groupBy(sql`COALESCE(NULLIF(UPPER(TRIM(i.currency)), ''), 'VND')`)
+      .execute(),
+    // Pricing-table fallback for in-flight envelopes without an installment schedule (never double-counted).
+    // Deposit-only envelopes are intentionally omitted from contract value because deposits are partial percentages.
+    ctx.trx
+      .selectFrom('ludy_sign.field as f')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'f.org_id').onRef('e.id', '=', 'f.envelope_id'),
+      )
+      .select(['f.envelope_id', 'f.value_text', 'f.options_json'])
+      .where('f.org_id', '=', ctx.orgId)
+      .where('f.field_type', '=', 'pricing_table')
+      .where('e.status', 'in', ['sent', 'in_progress'])
+      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+      .where(
+        sql<boolean>`NOT EXISTS (
+          SELECT 1
+          FROM ludy_sign.envelope_installment AS si
+          WHERE si.org_id = f.org_id
+            AND si.envelope_id = f.envelope_id
+            AND si.status IN ('pending', 'paid')
+            AND si.amount > 0
+        )`,
+      )
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_deposit as d')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'd.org_id').onRef('e.id', '=', 'd.envelope_id'),
+      )
+      .select([
+        sql<string>`COALESCE(NULLIF(UPPER(TRIM(d.currency)), ''), 'VND')`.as('currency'),
+        sql<string>`pg_catalog.sum(d.amount)::text`.as('total'),
+        sql<string>`pg_catalog.count(*)::text`.as('cnt'),
+      ])
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.snapshot_frozen_at', 'is not', null)
+      .where('d.amount', 'is not', null)
+      .where(sql<boolean>`d.amount > 0`)
+      .where('e.status', '=', 'completed')
+      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+      .where(
+        sql<boolean>`NOT EXISTS (
+          SELECT 1
+          FROM ludy_sign.envelope_installment AS si
+          WHERE si.org_id = d.org_id
+            AND si.envelope_id = d.envelope_id
+            AND si.status IN ('paid', 'waived')
+            AND UPPER(TRIM(si.memo_token)) = UPPER(TRIM(d.memo_token))
+        )`,
+      )
+      .groupBy(sql`COALESCE(NULLIF(UPPER(TRIM(d.currency)), ''), 'VND')`)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_installment as i')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'i.org_id').onRef('e.id', '=', 'i.envelope_id'),
+      )
+      .select([
+        sql<string>`COALESCE(NULLIF(UPPER(TRIM(i.currency)), ''), 'VND')`.as('currency'),
+        sql<string>`pg_catalog.sum(i.amount)::text`.as('total'),
+        sql<string>`pg_catalog.count(*)::text`.as('cnt'),
+      ])
+      .where('i.org_id', '=', ctx.orgId)
+      .where('i.status', '=', 'pending')
+      .where(sql<boolean>`i.amount > 0`)
+      .where('e.status', '=', 'completed')
+      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+      .where(
+        sql<boolean>`NOT EXISTS (
+          SELECT 1
+          FROM ludy_sign.envelope_deposit AS sd
+          WHERE sd.org_id = i.org_id
+            AND sd.envelope_id = i.envelope_id
+            AND sd.snapshot_frozen_at IS NOT NULL
+            AND sd.amount IS NOT NULL
+            AND sd.amount > 0
+            AND UPPER(TRIM(sd.memo_token)) = UPPER(TRIM(i.memo_token))
+        )`,
+      )
+      .groupBy(sql`COALESCE(NULLIF(UPPER(TRIM(i.currency)), ''), 'VND')`)
+      .execute(),
+    excludedHrQuery.executeTakeFirst(),
+  ]);
+
+  const signedMap = new Map<string, { sum: InstanceType<typeof Decimal>; count: number }>();
+  let signedThisMonthCount = 0;
+  for (const row of signedRows) {
+    if (!row.total) continue;
+    try {
+      const dec = new Decimal(row.total);
+      const cnt = Number.parseInt(row.cnt, 10);
+      if (dec.gt(0) && Number.isFinite(cnt) && cnt > 0) {
+        addMonthlyBucket(signedMap, normalizeMonthlyCurrency(row.currency), dec, cnt);
+        signedThisMonthCount += cnt;
+      }
+    } catch {
+      // Ignore malformed rows defensively.
+    }
+  }
+
+  const awaitingMap = new Map<string, { sum: InstanceType<typeof Decimal>; count: number }>();
+  let awaitingSignatureCount = 0;
+  for (const row of awaitingInstallmentRows) {
+    if (!row.total) continue;
+    try {
+      const dec = new Decimal(row.total);
+      const cnt = Number.parseInt(row.cnt, 10);
+      if (dec.gt(0) && Number.isFinite(cnt) && cnt > 0) {
+        addMonthlyBucket(awaitingMap, normalizeMonthlyCurrency(row.currency), dec, cnt);
+        awaitingSignatureCount += cnt;
+      }
+    } catch {
+      // Ignore malformed rows defensively.
+    }
+  }
+  const pricingMaxByEnvelope = new Map<string, InstanceType<typeof Decimal>>();
+  for (const row of awaitingPricingRows) {
+    try {
+      const val = extractPricingTableDealValue(row.value_text, row.options_json);
+      if (!val) continue;
+      const dec = new Decimal(val);
+      if (!dec.isFinite() || dec.lte(0)) continue;
+      const prev = pricingMaxByEnvelope.get(row.envelope_id);
+      if (!prev || dec.gt(prev)) {
+        pricingMaxByEnvelope.set(row.envelope_id, dec);
+      }
+    } catch {
+      // Ignore malformed or overflowing pricing tables defensively.
+    }
+  }
+  for (const dec of pricingMaxByEnvelope.values()) {
+    addMonthlyBucket(awaitingMap, 'VND', dec, 1);
+    awaitingSignatureCount += 1;
+  }
+
+  const depositMap = new Map<string, { sum: InstanceType<typeof Decimal>; count: number }>();
+  let pendingDepositCount = 0;
+  for (const row of [...pendingDepositRows, ...pendingInstallmentRows]) {
+    if (!row.total) continue;
+    try {
+      const dec = new Decimal(row.total);
+      const cnt = Number.parseInt(row.cnt, 10);
+      if (dec.gt(0) && Number.isFinite(cnt) && cnt > 0) {
+        addMonthlyBucket(depositMap, normalizeMonthlyCurrency(row.currency), dec, cnt);
+        pendingDepositCount += cnt;
+      }
+    } catch {
+      // Ignore malformed rows defensively.
+    }
+  }
+
+  const signedThisMonth = finalizeMonthlyBuckets(signedMap);
+  const awaitingSignature = finalizeMonthlyBuckets(awaitingMap);
+  const pendingDeposit = finalizeMonthlyBuckets(depositMap);
+  const excludedHrContractCount = excludedHrRow?.cnt ? Number.parseInt(excludedHrRow.cnt, 10) || 0 : 0;
+
+  return {
+    monthKey,
+    timeZone: 'Asia/Ho_Chi_Minh',
+    signedThisMonth,
+    awaitingSignature,
+    pendingDeposit,
+    signedThisMonthCount,
+    awaitingSignatureCount,
+    pendingDepositCount,
+    excludedHrContractCount,
+    excludedMeetingMinutesCount: 0,
+    hasAnyValue: signedThisMonth.length > 0 || awaitingSignature.length > 0 || pendingDeposit.length > 0,
+  };
+}
+
 const obligationRenewalsList = defineQuery({
   name: 'sign.obligation.renewals_list',
   input: zSignObligationRenewalsListInput,
@@ -1581,7 +1876,7 @@ const obligationRenewalsList = defineQuery({
       ]),
     );
 
-    const [joinedRows, deposits] = await Promise.all([
+    const [joinedRows, deposits, monthlyValue] = await Promise.all([
       q
         .orderBy(
           sql`CASE
@@ -1597,6 +1892,7 @@ const obligationRenewalsList = defineQuery({
         .limit(200)
         .execute(),
       loadRadarDeposits(ctx, todayVn, limit),
+      loadMonthlyValueRollup(ctx, actorUserId, todayVn),
     ]);
 
     const accessibleRows = joinedRows.filter((r) =>
@@ -1607,6 +1903,7 @@ const obligationRenewalsList = defineQuery({
         items: [],
         deposits,
         summary: computeRadarSummary([], deposits),
+        monthlyValue,
       };
     }
 
@@ -1693,6 +1990,7 @@ const obligationRenewalsList = defineQuery({
       items: slicedItems,
       deposits,
       summary: computeRadarSummary(slicedItems, deposits),
+      monthlyValue,
     };
   },
 });

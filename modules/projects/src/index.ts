@@ -150,6 +150,38 @@ import {
 } from './retainer-ops.ts';
 export { projectRetainerMonthEndBriefInputs, type ProjectRetainerMonthEndBriefInputs };
 import {
+  projectProofArchive,
+  projectProofCommands,
+  projectProofCreate,
+  projectProofDecide,
+  projectProofGet,
+  projectProofList,
+  projectProofPinCreate,
+  projectProofPinLinkTask,
+  projectProofPinResolve,
+  projectProofQueries,
+  projectProofRevisionAdd,
+  projectProofRevisionDownloadMeta,
+  projectProofUpdate,
+  type ProjectProofRevisionDownloadMeta,
+} from './proofs.ts';
+export {
+  projectProofArchive,
+  projectProofCommands,
+  projectProofCreate,
+  projectProofDecide,
+  projectProofGet,
+  projectProofList,
+  projectProofPinCreate,
+  projectProofPinLinkTask,
+  projectProofPinResolve,
+  projectProofQueries,
+  projectProofRevisionAdd,
+  projectProofRevisionDownloadMeta,
+  projectProofUpdate,
+  type ProjectProofRevisionDownloadMeta,
+};
+import {
   projectChangeOrderApply,
   projectChangeOrderCancel,
   projectChangeOrderCommands,
@@ -1414,6 +1446,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectBudgetLineCommands,
   ...projectSnagCommands,
   ...projectWarrantyCommands,
+  ...projectProofCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1505,6 +1538,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectBudgetLineQueries,
   ...projectSnagQueries,
   ...projectWarrantyQueries,
+  ...projectProofQueries,
   ...projectWarrantyAdvisorQueries,
   ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,

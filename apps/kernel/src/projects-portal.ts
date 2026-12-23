@@ -18,6 +18,7 @@ import {
   PROJECT_PORTAL_RETAINER_CYCLES_MAX,
   PROJECT_PORTAL_RETAINER_ROLLOVER_MODES,
   PROJECT_PORTAL_TOKEN_PATTERN,
+  PROJECT_PROOF_REVISION_MAX_BYTES,
   PROJECT_SNAG_PHOTO_ALLOWED_MIMES,
   PROJECT_SNAG_PHOTO_MAX_BYTES,
   PROJECT_TASK_ATTACHMENT_MAX_BYTES,
@@ -36,6 +37,11 @@ import {
   zProjectPortalFeedbackSubmitResult,
   zProjectPortalOtpRequestInput,
   zProjectPortalOtpVerifyInput,
+  zProjectPortalProofDecideInput,
+  zProjectPortalProofDecideResult,
+  zProjectPortalProofFileInput,
+  zProjectPortalProofPinCreateInput,
+  zProjectPortalProofPinCreateResult,
   zProjectPortalPublicView,
   type ProjectPortalChangeOrderDecideResult,
   type ProjectPortalCsatSubmitResult,
@@ -45,6 +51,8 @@ import {
   type ProjectPortalFeedbackSubmitResult,
   type ProjectPortalOtpRequestResult,
   type ProjectPortalOtpVerifyResult,
+  type ProjectPortalProofDecideResult,
+  type ProjectPortalProofPinCreateResult,
   type ProjectPortalPublicPaymentBankAccount,
   type ProjectPortalPublicPaymentIntent,
   type ProjectPortalPublicPaymentMilestone,
@@ -104,6 +112,14 @@ export const PORTAL_PUBLIC_DEFECT_PHOTO_UPLOADS_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_DEFECT_PHOTO_TOKEN_UPLOADS_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_DEFECT_PHOTO_UPLOAD_MAX_CONCURRENT = 16;
 export const PORTAL_PUBLIC_DEFECT_PHOTO_UPLOAD_PER_IP_CONCURRENT = 2;
+export const PORTAL_PUBLIC_PROOF_FILES_PER_MINUTE = 30;
+export const PORTAL_PUBLIC_PROOF_TOKEN_FILES_PER_MINUTE = 30;
+export const PORTAL_PUBLIC_PROOF_FILE_MAX_CONCURRENT = 16;
+export const PORTAL_PUBLIC_PROOF_FILE_PER_IP_CONCURRENT = 4;
+export const PORTAL_PUBLIC_PROOF_PINS_PER_MINUTE = 20;
+export const PORTAL_PUBLIC_PROOF_TOKEN_PINS_PER_MINUTE = 20;
+export const PORTAL_PUBLIC_PROOF_DECIDES_PER_MINUTE = 10;
+export const PORTAL_PUBLIC_PROOF_TOKEN_DECIDES_PER_MINUTE = 10;
 
 export const PORTAL_SESSION_COOKIE_NAME = 'ludy_portal_session';
 export const PORTAL_SESSION_DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -1712,4 +1728,262 @@ export async function handleProjectPortalDocumentRequestDownload(deps: {
       'referrer-policy': 'no-referrer',
     },
   });
+}
+
+type SqlProofFileRow =
+  | {
+      orgId: string;
+      status: 'ok';
+      storageKey: string;
+      filename: string;
+      contentType: string;
+      sizeBytes: number;
+      sha256: string;
+    }
+  | SqlErrorPayload
+  | null;
+
+export async function portalProofFile(
+  runtime: Runtime,
+  store: BlobStore,
+  token: string,
+  body: unknown,
+  cookieHeader: string | undefined,
+  sessionKey: Buffer,
+  sessionHeader?: string | undefined,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'otp_required'; message: string }
+  | { status: 'validation_error'; message: string }
+  | {
+      status: 'ok';
+      bytes: Uint8Array;
+      filename: string;
+      contentType: string;
+      sizeBytes: number;
+    }
+> {
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
+    return { status: 'not_found' };
+  }
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, token))) {
+    return { status: 'not_found' };
+  }
+  const input = zProjectPortalProofFileInput.safeParse(body);
+  if (!input.success) {
+    return {
+      status: 'validation_error',
+      message: input.error.issues[0]?.message ?? 'Yêu cầu tải tệp bản duyệt không hợp lệ',
+    };
+  }
+
+  const tokenHash = sha256Hex(token);
+  const verified =
+    (sessionHeader !== undefined && sessionHeader.trim().length > 0
+      ? verifyPortalSessionToken(sessionHeader, sessionKey, tokenHash)
+      : null) ?? verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
+
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlProofFileRow }>`
+      SELECT ludy_projects.portal_proof_file(
+        ${tokenHash},
+        ${input.data.revisionId}::uuid,
+        ${verified?.emailHash ?? null}
+      ) AS result`.execute(db);
+    return rows[0]?.result ?? null;
+  });
+
+  if (!res) return { status: 'not_found' };
+  if (res.status === 'error') {
+    const msg = res.message ?? 'Không thể tải tệp bản duyệt';
+    if (res.code === 'PORTAL_OTP_REQUIRED') return { status: 'otp_required', message: msg };
+    return { status: 'validation_error', message: msg };
+  }
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await readVerified(
+      store,
+      { key: res.storageKey, generation: null, sha256: res.sha256 },
+      PROJECT_PROOF_REVISION_MAX_BYTES,
+    );
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) {
+      return { status: 'not_found' };
+    }
+    throw error;
+  }
+
+  return {
+    status: 'ok',
+    bytes,
+    filename: res.filename,
+    contentType: res.contentType,
+    sizeBytes: bytes.byteLength,
+  };
+}
+
+type SqlProofPinCreateRow =
+  | { orgId: string; status: 'ok'; pin: unknown }
+  | SqlErrorPayload
+  | null;
+
+export async function portalProofPinCreate(
+  runtime: Runtime,
+  token: string,
+  body: unknown,
+  cookieHeader: string | undefined,
+  sessionKey: Buffer,
+  sessionHeader?: string | undefined,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'otp_required'; message: string }
+  | { status: 'forbidden'; code: string; message: string }
+  | { status: 'conflict'; code: string; message: string }
+  | { status: 'limit_reached'; code: string; message: string }
+  | { status: 'validation_error'; message: string }
+  | { status: 'ok'; result: ProjectPortalProofPinCreateResult }
+> {
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
+    return { status: 'not_found' };
+  }
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, token))) {
+    return { status: 'not_found' };
+  }
+  const input = zProjectPortalProofPinCreateInput.safeParse(body);
+  if (!input.success) {
+    return {
+      status: 'validation_error',
+      message: input.error.issues[0]?.message ?? 'Thông tin ghim góp ý không hợp lệ',
+    };
+  }
+
+  const tokenHash = sha256Hex(token);
+  const verified =
+    (sessionHeader !== undefined && sessionHeader.trim().length > 0
+      ? verifyPortalSessionToken(sessionHeader, sessionKey, tokenHash)
+      : null) ?? verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
+
+  const authorEmailHash = verified
+    ? createHmac('sha256', sessionKey)
+        .update(`proof_pin:${verified.portalLinkId}:${verified.emailHash}`, 'utf8')
+        .digest('hex')
+    : null;
+
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlProofPinCreateRow }>`
+      SELECT ludy_projects.portal_proof_pin_create(
+        ${tokenHash},
+        ${input.data.proofId}::uuid,
+        ${input.data.revisionId}::uuid,
+        ${input.data.pageNo}::integer,
+        ${input.data.xPct}::numeric,
+        ${input.data.yPct}::numeric,
+        ${input.data.body},
+        ${input.data.authorName},
+        ${verified?.emailHash ?? null},
+        ${authorEmailHash}
+      ) AS result`.execute(db);
+    return rows[0]?.result ?? null;
+  });
+
+  if (!res) return { status: 'not_found' };
+  if (res.status === 'error') {
+    const msg = res.message ?? 'Không thể tạo ghim góp ý cho bản duyệt';
+    if (res.code === 'PORTAL_OTP_REQUIRED') return { status: 'otp_required', message: msg };
+    if (res.code === 'PORTAL_FEEDBACK_DISABLED') return { status: 'forbidden', code: res.code, message: msg };
+    if (res.code === 'PROJECT_PROOF_ALREADY_APPROVED') {
+      return { status: 'conflict', code: res.code, message: msg };
+    }
+    if (res.code === 'PROJECT_PROOF_PINS_MAX') {
+      return { status: 'limit_reached', code: res.code, message: msg };
+    }
+    return { status: 'validation_error', message: msg };
+  }
+
+  const parsed = zProjectPortalProofPinCreateResult.parse({ pin: res.pin });
+  return { status: 'ok', result: parsed };
+}
+
+type SqlProofDecideRow =
+  | { orgId: string; status: 'ok'; proof: unknown }
+  | SqlErrorPayload
+  | null;
+
+export async function portalProofDecide(
+  runtime: Runtime,
+  token: string,
+  body: unknown,
+  cookieHeader: string | undefined,
+  sessionKey: Buffer,
+  sessionHeader?: string | undefined,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'otp_required'; message: string }
+  | { status: 'forbidden'; code: string; message: string }
+  | { status: 'conflict'; code: string; message: string }
+  | { status: 'validation_error'; message: string }
+  | { status: 'ok'; result: ProjectPortalProofDecideResult }
+> {
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
+    return { status: 'not_found' };
+  }
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, token))) {
+    return { status: 'not_found' };
+  }
+  const input = zProjectPortalProofDecideInput.safeParse(body);
+  if (!input.success) {
+    return {
+      status: 'validation_error',
+      message: input.error.issues[0]?.message ?? 'Thông tin xác nhận bản duyệt không hợp lệ',
+    };
+  }
+
+  const tokenHash = sha256Hex(token);
+  const verified =
+    (sessionHeader !== undefined && sessionHeader.trim().length > 0
+      ? verifyPortalSessionToken(sessionHeader, sessionKey, tokenHash)
+      : null) ?? verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
+
+  const decidedByEmailHash = verified
+    ? createHmac('sha256', sessionKey)
+        .update(`proof_decide:${verified.portalLinkId}:${verified.emailHash}`, 'utf8')
+        .digest('hex')
+    : null;
+
+  const trimmedNote =
+    input.data.decisionNote !== undefined &&
+    input.data.decisionNote !== null &&
+    input.data.decisionNote.trim().length > 0
+      ? input.data.decisionNote.trim()
+      : null;
+
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlProofDecideRow }>`
+      SELECT ludy_projects.portal_proof_decide(
+        ${tokenHash},
+        ${input.data.proofId}::uuid,
+        ${input.data.revisionId}::uuid,
+        ${input.data.decision},
+        ${input.data.decidedByName},
+        ${trimmedNote},
+        ${verified?.emailHash ?? null},
+        ${decidedByEmailHash}
+      ) AS result`.execute(db);
+    return rows[0]?.result ?? null;
+  });
+
+  if (!res) return { status: 'not_found' };
+  if (res.status === 'error') {
+    const msg = res.message ?? 'Không thể ghi nhận quyết định bản duyệt';
+    if (res.code === 'PORTAL_OTP_REQUIRED') return { status: 'otp_required', message: msg };
+    if (res.code === 'PORTAL_FEEDBACK_DISABLED') return { status: 'forbidden', code: res.code, message: msg };
+    if (res.code === 'PROJECT_PROOF_ALREADY_APPROVED' || res.code === 'PROJECT_PROOF_REVISION_STALE') {
+      return { status: 'conflict', code: res.code, message: msg };
+    }
+    return { status: 'validation_error', message: msg };
+  }
+
+  const parsed = zProjectPortalProofDecideResult.parse({ proof: res.proof });
+  return { status: 'ok', result: parsed };
 }
