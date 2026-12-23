@@ -382,6 +382,7 @@ describe('the Email campaign send card (#6441)', () => {
       fields: [
         { key: 'orderId', value: 'o-2', long: false },
         { key: 'lineNo', value: '1', long: false },
+        { key: 'quantity', value: '1.5', long: false },
         { key: 'deliveredOn', value: '2026-12-12', long: false },
       ],
     };
@@ -400,10 +401,12 @@ describe('the Email campaign send card (#6441)', () => {
     const viDeliver = render('vi', 'pending', deliverAsk, 'crm.sales_order_deliver');
     expect(viDeliver).toContain('Đánh dấu dòng đơn hàng đã giao');
     expect(viDeliver).toContain('Dòng hàng số');
+    expect(viDeliver).toContain('Số lượng');
     expect(viDeliver).toContain('Ngày giao hàng');
     const enDeliver = render('en', 'pending', deliverAsk, 'crm.sales_order_deliver');
     expect(enDeliver).toContain('Mark a sales order line delivered');
     expect(enDeliver).toContain('Order line number');
+    expect(enDeliver).toContain('Quantity');
     expect(enDeliver).toContain('Delivery date');
     const viCancel = render('vi', 'pending', cancelAsk, 'crm.sales_order_cancel');
     expect(viCancel).toContain('Hủy đơn hàng đã xác nhận');

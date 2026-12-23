@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The delivery of a sales order line (#2697, ADR-0050 point 4, docs/plan/crm-quotes.md step Q4b) on PostgreSQL 17: a person marks a goods line delivered and the record says so once;
-// a second mark, a service line, a missing line, a future date and a date before the order are refused; a delivery is taken back by a reversing row, and a line taken back is not
-// delivered again; an order with a live delivery is not cancelled (by the command, and by the database when a member goes around it); a cancelled order takes none; the append-only
-// table, its keys and its policy hold as the runtime's own login; cross-org isolation; and audit rows hold ids only. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
+// The delivery of a sales order line (#2697, #11937, ADR-0050 point 4, docs/plan/crm-quotes.md step Q4b & §8) on PostgreSQL 17: a person marks a goods line delivered (full remaining
+// quantity by default, or partial quantities up to the line quantity); concurrent deliveries are serialized by the database guard and can never over-deliver; a service line, a missing
+// line, a non-positive quantity, a future date and a date before the order are refused; a specific delivery batch is taken back by a reversing row (once per delivery) and the freed
+// quantity can be re-delivered; an order with any active delivery is not cancelled (by the command, and by the database when a member goes around it); a cancelled order takes none;
+// the append-only table, its keys and its policy hold as the runtime's own login; cross-org isolation; and audit rows hold ids only. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -133,22 +134,105 @@ suite('crm sales order delivery on PostgreSQL (#2697)', () => {
   }
   const deliver = (o: Awaited<ReturnType<typeof org>>, user: string, orderId: string, lineNo: number, extra: Record<string, unknown> = {}) =>
     o.exec<SalesOrderDeliveryChanged>(user, 'crm.sales_order.deliver', { orderId, lineNo, ...extra });
-  const undeliver = (o: Awaited<ReturnType<typeof org>>, user: string, orderId: string, lineNo: number) => o.exec<SalesOrderDeliveryChanged>(user, 'crm.sales_order.undeliver', { orderId, lineNo });
+  const undeliver = (o: Awaited<ReturnType<typeof org>>, user: string, orderId: string, lineNo: number, extra: Record<string, unknown> = {}) =>
+    o.exec<SalesOrderDeliveryChanged>(user, 'crm.sales_order.undeliver', { orderId, lineNo, ...extra });
   const rows = (orgId: string, orderId: string) =>
-    admin((c) => c.query<{ kind: string; line_no: number; reverses_id: string | null }>('SELECT kind, line_no, reverses_id FROM ludy_crm.sales_order_delivery WHERE org_id = $1 AND order_id = $2 ORDER BY created_at, kind', [orgId, orderId]).then((r) => r.rows));
+    admin((c) =>
+      c
+        .query<{ id: string; kind: string; line_no: number; quantity: string; reverses_id: string | null }>(
+          'SELECT id, kind, line_no, quantity::text, reverses_id FROM ludy_crm.sales_order_delivery WHERE org_id = $1 AND order_id = $2 ORDER BY created_at, kind, id',
+          [orgId, orderId],
+        )
+        .then((r) => r.rows),
+    );
 
-  it('marks a goods line delivered once, shows it on the order, and a second mark makes no second row', async () => {
+  it('marks a goods line delivered once by default (full remaining quantity), shows it on the order, and a second mark makes no second row', async () => {
     const o = await org();
     const order = await acceptedOrder(o);
     expect(order.deliveries).toEqual([]);
     await expect(deliver(o, o.viewer, order.id, 1)).rejects.toMatchObject({ status: 403 });
     const done = await deliver(o, o.member, order.id, 1);
-    expect(done).toEqual({ orderId: order.id, lineNo: 1, delivery: { lineNo: 1, deliveredOn: vietnamToday(), reversed: false } });
-    expect((await o.query<SalesOrder>(o.viewer, 'crm.sales_order.get', { orderId: order.id })).deliveries).toEqual([{ lineNo: 1, deliveredOn: vietnamToday(), reversed: false }]);
+    expect(done).toEqual({
+      orderId: order.id,
+      lineNo: 1,
+      delivery: { id: expect.any(String), lineNo: 1, quantity: '2', deliveredOn: vietnamToday(), reversed: false },
+      deliveredQuantity: '2',
+      remainingQuantity: '0',
+    });
+    expect((await o.query<SalesOrder>(o.viewer, 'crm.sales_order.get', { orderId: order.id })).deliveries).toEqual([
+      { id: done.delivery.id, lineNo: 1, quantity: '2', deliveredOn: vietnamToday(), reversed: false },
+    ]);
     await expect(deliver(o, o.owner, order.id, 1)).rejects.toMatchObject({ code: 'ORDER_LINE_ALREADY_DELIVERED', status: 409 });
     expect(await rows(o.orgId, order.id)).toHaveLength(1);
     // A delivery moves nothing in the order itself, and no stock table is touched (the CRM module reaches only its own and the kernel's).
     expect((await o.query<SalesOrder>(o.viewer, 'crm.sales_order.get', { orderId: order.id })).status).toBe('confirmed');
+  });
+
+  it('supports partial-quantity deliveries with exact decimal math and refuses over-delivery (#11937)', async () => {
+    const o = await org();
+    const order = await acceptedOrder(o, [item({ quantity: '100' }), item({ description: 'Gói phụ', quantity: '2.5' })]);
+    const batch1 = await deliver(o, o.member, order.id, 1, { quantity: '60' });
+    expect(batch1.delivery.quantity).toBe('60');
+    expect(batch1.deliveredQuantity).toBe('60');
+    expect(batch1.remainingQuantity).toBe('40');
+
+    // Over-delivery exceeding remaining 40 is refused cleanly.
+    await expect(deliver(o, o.member, order.id, 1, { quantity: '40.000001' })).rejects.toMatchObject({ code: 'ORDER_LINE_OVER_DELIVERY', status: 422 });
+    await expect(deliver(o, o.member, order.id, 1, { quantity: '41' })).rejects.toMatchObject({ code: 'ORDER_LINE_OVER_DELIVERY', status: 422 });
+
+    // Omitting quantity delivers the exact remaining 40.
+    const batch2 = await deliver(o, o.member, order.id, 1);
+    expect(batch2.delivery.quantity).toBe('40');
+    expect(batch2.deliveredQuantity).toBe('100');
+    expect(batch2.remainingQuantity).toBe('0');
+
+    // Fractional decimal quantities stay exact without floating-point drift.
+    const dec1 = await deliver(o, o.member, order.id, 2, { quantity: '0.1' });
+    const dec2 = await deliver(o, o.member, order.id, 2, { quantity: '0.2' });
+    expect(dec1.remainingQuantity).toBe('2.4');
+    expect(dec2.deliveredQuantity).toBe('0.3');
+    expect(dec2.remainingQuantity).toBe('2.2');
+    const dec3 = await deliver(o, o.member, order.id, 2, { quantity: '2.2' });
+    expect(dec3.deliveredQuantity).toBe('2.5');
+    expect(dec3.remainingQuantity).toBe('0');
+    await expect(deliver(o, o.member, order.id, 2, { quantity: '0.000001' })).rejects.toMatchObject({ code: 'ORDER_LINE_ALREADY_DELIVERED', status: 409 });
+  });
+
+  it('serializes concurrent deliveries at the database guard so parallel callers can never over-deliver (#11937)', async () => {
+    const o = await org();
+    const order = await acceptedOrder(o, [item({ quantity: '100' })]);
+
+    // Two concurrent command executions racing to deliver 60 each on a 100-unit line: exactly one succeeds, one fails.
+    const cmdResults = await Promise.allSettled([
+      deliver(o, o.member, order.id, 1, { quantity: '60' }),
+      deliver(o, o.owner, order.id, 1, { quantity: '60' }),
+    ]);
+    const cmdFulfilled = cmdResults.filter((r) => r.status === 'fulfilled');
+    const cmdRejected = cmdResults.filter((r) => r.status === 'rejected');
+    expect(cmdFulfilled).toHaveLength(1);
+    expect(cmdRejected).toHaveLength(1);
+    expect((cmdRejected[0] as PromiseRejectedResult).reason).toMatchObject({ code: 'ORDER_LINE_OVER_DELIVERY', status: 422 });
+
+    // Even direct concurrent SQL inserts under ludy_app racing on the remaining 40 (30 + 30) are serialized by the DB trigger.
+    const today = vietnamToday();
+    const rawInsert = (user: string, qty: string) =>
+      as(o.orgId, user, async (c) => {
+        await c.query(
+          "INSERT INTO ludy_crm.sales_order_delivery (org_id, order_id, line_no, kind, quantity, delivered_on, created_by) VALUES ($1, $2, 1, 'delivery', $3, $4, $5)",
+          [o.orgId, order.id, qty, today, user],
+        );
+        await c.query('COMMIT');
+      });
+    const rawResults = await Promise.allSettled([rawInsert(o.member, '30'), rawInsert(o.owner, '30')]);
+    const rawFulfilled = rawResults.filter((r) => r.status === 'fulfilled');
+    const rawRejected = rawResults.filter((r) => r.status === 'rejected');
+    expect(rawFulfilled).toHaveLength(1);
+    expect(rawRejected).toHaveLength(1);
+    expect((rawRejected[0] as PromiseRejectedResult).reason).toMatchObject({ code: '23514' });
+
+    const fetched = await o.query<SalesOrder>(o.viewer, 'crm.sales_order.get', { orderId: order.id });
+    const activeTotal = fetched.deliveries.filter((d) => !d.reversed).reduce((sum, d) => sum + Number(d.quantity), 0);
+    expect(activeTotal).toBe(90);
   });
 
   it('refuses a note line, a line the order does not have, a future date, a date before the order and a bad date', async () => {
@@ -160,31 +244,65 @@ suite('crm sales order delivery on PostgreSQL (#2697)', () => {
     await expect(deliver(o, o.member, order.id, 1, { deliveredOn: tomorrow })).rejects.toMatchObject({ code: 'ORDER_DELIVERY_DATE_FUTURE' });
     await expect(deliver(o, o.member, order.id, 1, { deliveredOn: '2020-01-01' })).rejects.toMatchObject({ code: 'ORDER_DELIVERY_DATE_BEFORE_ORDER' });
     await expect(deliver(o, o.member, order.id, 1, { deliveredOn: '2026-02-30' })).rejects.toBeDefined();
+    await expect(deliver(o, o.member, order.id, 1, { quantity: '0' })).rejects.toBeDefined();
+    await expect(deliver(o, o.member, order.id, 1, { quantity: '-1' })).rejects.toBeDefined();
     await expect(deliver(o, o.member, randomUUID(), 1)).rejects.toMatchObject({ code: 'ORDER_NOT_FOUND', status: 404 });
     expect(await rows(o.orgId, order.id)).toEqual([]);
   });
 
-  it('takes a delivery back with a reversing row, once, and the line is not delivered again in this slice', async () => {
+  it('reverses a specific delivery batch once and allows re-delivery up to the remaining quantity (#11937)', async () => {
     const o = await org();
-    const order = await acceptedOrder(o);
+    const order = await acceptedOrder(o, [item({ quantity: '100' })]);
     await expect(undeliver(o, o.member, order.id, 1)).rejects.toMatchObject({ code: 'ORDER_LINE_NOT_DELIVERED', status: 409 });
-    await deliver(o, o.member, order.id, 1);
-    await expect(undeliver(o, o.viewer, order.id, 1)).rejects.toMatchObject({ status: 403 });
-    const back = await undeliver(o, o.member, order.id, 1);
-    expect(back.delivery).toEqual({ lineNo: 1, deliveredOn: vietnamToday(), reversed: true });
-    const all = await rows(o.orgId, order.id);
-    expect(all.map((r) => r.kind).sort()).toEqual(['delivery', 'reversal']);
-    expect(all.find((r) => r.kind === 'reversal')!.reverses_id).not.toBeNull();
-    await expect(undeliver(o, o.member, order.id, 1)).rejects.toMatchObject({ code: 'ORDER_LINE_DELIVERY_REVERSED', status: 409 });
-    await expect(deliver(o, o.member, order.id, 1)).rejects.toMatchObject({ code: 'ORDER_LINE_DELIVERY_REVERSED', status: 409 });
-    expect((await o.query<SalesOrder>(o.viewer, 'crm.sales_order.get', { orderId: order.id })).deliveries).toEqual([{ lineNo: 1, deliveredOn: vietnamToday(), reversed: true }]);
-    expect(await rows(o.orgId, order.id)).toHaveLength(2);
+
+    const b1 = await deliver(o, o.member, order.id, 1, { quantity: '40' });
+    const b2 = await deliver(o, o.member, order.id, 1, { quantity: '35' });
+    expect(b2.deliveredQuantity).toBe('75');
+    expect(b2.remainingQuantity).toBe('25');
+    await expect(undeliver(o, o.viewer, order.id, 1, { deliveryId: b1.delivery.id })).rejects.toMatchObject({ status: 403 });
+    // With two active batches, omitting deliveryId is refused so callers cannot reverse an ambiguous batch.
+    await expect(undeliver(o, o.member, order.id, 1)).rejects.toMatchObject({ code: 'ORDER_LINE_MULTIPLE_ACTIVE_DELIVERIES', status: 409 });
+    // Non-existent deliveryId is 404.
+    await expect(undeliver(o, o.member, order.id, 1, { deliveryId: randomUUID() })).rejects.toMatchObject({ code: 'ORDER_LINE_DELIVERY_NOT_FOUND', status: 404 });
+
+    // Reverse batch 1 specifically: delivered drops from 75 to 35, remaining becomes 65.
+    const back1 = await undeliver(o, o.member, order.id, 1, { deliveryId: b1.delivery.id });
+    expect(back1).toEqual({
+      orderId: order.id,
+      lineNo: 1,
+      delivery: { id: b1.delivery.id, lineNo: 1, quantity: '40', deliveredOn: vietnamToday(), reversed: true },
+      deliveredQuantity: '35',
+      remainingQuantity: '65',
+    });
+    // Cannot reverse the same batch twice.
+    await expect(undeliver(o, o.member, order.id, 1, { deliveryId: b1.delivery.id })).rejects.toMatchObject({ code: 'ORDER_LINE_DELIVERY_REVERSED', status: 409 });
+
+    // Re-deliver after reversal: cannot exceed remaining 65, can deliver 65 to finish the line.
+    await expect(deliver(o, o.member, order.id, 1, { quantity: '66' })).rejects.toMatchObject({ code: 'ORDER_LINE_OVER_DELIVERY', status: 422 });
+    const b3 = await deliver(o, o.member, order.id, 1, { quantity: '65' });
+    expect(b3.deliveredQuantity).toBe('100');
+    expect(b3.remainingQuantity).toBe('0');
+
+    // Reversing a single active delivery without deliveryId still works for backward compatibility.
+    const singleOrder = await acceptedOrder(o);
+    const single = await deliver(o, o.member, singleOrder.id, 1);
+    const singleBack = await undeliver(o, o.member, singleOrder.id, 1);
+    expect(singleBack.delivery).toEqual({ id: single.delivery.id, lineNo: 1, quantity: '2', deliveredOn: vietnamToday(), reversed: true });
+    expect(singleBack.deliveredQuantity).toBe('0');
+    expect(singleBack.remainingQuantity).toBe('2');
+    await expect(undeliver(o, o.member, singleOrder.id, 1)).rejects.toMatchObject({ code: 'ORDER_LINE_DELIVERY_REVERSED', status: 409 });
+    // After reversing, singleOrder line 1 can be re-delivered cleanly.
+    const redelivered = await deliver(o, o.member, singleOrder.id, 1);
+    expect(redelivered.delivery.id).not.toBe(single.delivery.id);
+    expect(redelivered.deliveredQuantity).toBe('2');
+    expect(redelivered.remainingQuantity).toBe('0');
+    expect(await rows(o.orgId, singleOrder.id)).toHaveLength(3);
   });
 
-  it('does not cancel an order with a live delivery, by the command or by the database, and a cancelled order takes no delivery', async () => {
+  it('does not cancel an order with any active partial or full delivery, and a cancelled order takes no delivery', async () => {
     const o = await org();
-    const order = await acceptedOrder(o);
-    await deliver(o, o.member, order.id, 1);
+    const order = await acceptedOrder(o, [item({ quantity: '10' })]);
+    const b1 = await deliver(o, o.member, order.id, 1, { quantity: '4' });
     await expect(o.exec(o.member, 'crm.sales_order.cancel', { orderId: order.id, version: order.version, reason: REASON })).rejects.toMatchObject({ code: 'ORDER_DELIVERED', status: 409 });
     // A member going around the command meets the guard.
     await expect(
@@ -193,13 +311,13 @@ suite('crm sales order delivery on PostgreSQL (#2697)', () => {
       ),
     ).rejects.toThrow(/ORDER_DELIVERED/);
     // Taken back, the order may be cancelled; then it takes no delivery.
-    await undeliver(o, o.member, order.id, 1);
+    await undeliver(o, o.member, order.id, 1, { deliveryId: b1.delivery.id });
     const cancelled = await o.exec<SalesOrderSummary>(o.member, 'crm.sales_order.cancel', { orderId: order.id, version: order.version, reason: REASON });
     expect(cancelled.status).toBe('cancelled');
     await expect(deliver(o, o.member, order.id, 1)).rejects.toMatchObject({ code: 'ORDER_CANCELLED', status: 409 });
   });
 
-  it('holds the table as the runtime\'s own login: append-only, one delivery per line, one reversal per delivery, a reversal of its own line only, and only people who write orders insert', async () => {
+  it('holds the table as the runtime\'s own login: append-only, serialized over-delivery guard, one reversal per delivery, a reversal of its own line only, and only people who write orders insert', async () => {
     const o = await org();
     const order = await acceptedOrder(o, [item(), item({ description: 'Gói hóa đơn' }), { kind: 'text', description: 'Giao trong 3 ngày' }]);
     await deliver(o, o.member, order.id, 1);
@@ -209,49 +327,69 @@ suite('crm sales order delivery on PostgreSQL (#2697)', () => {
     for (const sql of ["UPDATE ludy_crm.sales_order_delivery SET delivered_on = '2020-01-01' WHERE org_id = $1 AND order_id = $2", 'DELETE FROM ludy_crm.sales_order_delivery WHERE org_id = $1 AND order_id = $2']) {
       await expect(as(o.orgId, o.member, (c) => c.query(sql, [o.orgId, order.id]))).rejects.toMatchObject({ code: '42501' });
     }
-    const insert = (user: string, kind: string, lineNo: number, reverses: string | null, on: string | null) =>
+    const insert = (user: string, kind: string, lineNo: number, reverses: string | null, on: string | null, qty: string | null = null) =>
       as(o.orgId, user, (c) =>
-        c.query('INSERT INTO ludy_crm.sales_order_delivery (org_id, order_id, line_no, kind, delivered_on, reverses_id, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)', [o.orgId, order.id, lineNo, kind, on, reverses, user]),
+        c.query(
+          'INSERT INTO ludy_crm.sales_order_delivery (org_id, order_id, line_no, kind, quantity, delivered_on, reverses_id, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+          [o.orgId, order.id, lineNo, kind, qty, on, reverses, user],
+        ),
       );
     const today = vietnamToday();
-    // A second delivery of the same line is a unique violation (it passes the policy: today, a confirmed order, an item line); a delivery of a note line, or by a viewer, or for another
-    // person, is refused by the policy.
-    await expect(insert(o.member, 'delivery', 1, null, today)).rejects.toMatchObject({ code: '23505' });
-    await expect(insert(o.member, 'delivery', 3, null, today)).rejects.toMatchObject({ code: '42501' });
-    await expect(insert(o.viewer, 'delivery', 1, null, today)).rejects.toMatchObject({ code: '42501' });
+    // Over-delivering an already fully delivered line is refused by the DB guard trigger (23514); non-positive quantity is refused by CHECK (23514);
+    // a delivery of a note line, or by a viewer, or for another person, is refused by the policy (42501).
+    await expect(insert(o.member, 'delivery', 1, null, today, '1')).rejects.toMatchObject({ code: '23514' });
+    await expect(insert(o.member, 'delivery', 2, null, today, '0')).rejects.toMatchObject({ code: '23514' });
+    await expect(insert(o.member, 'delivery', 3, null, today, '1')).rejects.toMatchObject({ code: '42501' });
+    await expect(insert(o.viewer, 'delivery', 1, null, today, '1')).rejects.toMatchObject({ code: '42501' });
     await expect(
-      as(o.orgId, o.member, (c) => c.query("INSERT INTO ludy_crm.sales_order_delivery (org_id, order_id, line_no, kind, delivered_on, created_by) VALUES ($1, $2, 1, 'delivery', $4, $3)", [o.orgId, order.id, o.owner, today])),
+      as(o.orgId, o.member, (c) => c.query("INSERT INTO ludy_crm.sales_order_delivery (org_id, order_id, line_no, kind, quantity, delivered_on, created_by) VALUES ($1, $2, 1, 'delivery', 1, $4, $3)", [o.orgId, order.id, o.owner, today])),
     ).rejects.toMatchObject({ code: '42501' });
     // The day (F2): not after today in Vietnam's calendar, not before the order's day, and one is needed. Line 2 is free, so only the policy can refuse these.
     const tomorrow = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
-    await expect(insert(o.member, 'delivery', 2, null, tomorrow)).rejects.toMatchObject({ code: '42501' });
-    await expect(insert(o.member, 'delivery', 2, null, '2020-01-01')).rejects.toMatchObject({ code: '42501' });
-    await expect(insert(o.member, 'delivery', 2, null, null)).rejects.toMatchObject({ code: '42501' });
+    await expect(insert(o.member, 'delivery', 2, null, tomorrow, '1')).rejects.toMatchObject({ code: '42501' });
+    await expect(insert(o.member, 'delivery', 2, null, '2020-01-01', '1')).rejects.toMatchObject({ code: '42501' });
+    await expect(insert(o.member, 'delivery', 2, null, null, '1')).rejects.toMatchObject({ code: '42501' });
     // The time (F4): a row is made now, not backdated or later.
     for (const when of ["now() - interval '1 day'", "now() + interval '1 day'"]) {
       await expect(
         as(o.orgId, o.member, (c) =>
-          c.query(`INSERT INTO ludy_crm.sales_order_delivery (org_id, order_id, line_no, kind, delivered_on, created_by, created_at) VALUES ($1, $2, 2, 'delivery', $4, $3, ${when})`, [o.orgId, order.id, o.member, today]),
+          c.query(`INSERT INTO ludy_crm.sales_order_delivery (org_id, order_id, line_no, kind, quantity, delivered_on, created_by, created_at) VALUES ($1, $2, 2, 'delivery', 1, $4, $3, ${when})`, [o.orgId, order.id, o.member, today]),
         ),
       ).rejects.toMatchObject({ code: '42501' });
     }
     // The shape (the table's own check, which the policy hides from a tenant role): a delivery has a day and no reversed row, a reversal the opposite, never itself.
-    const raw = (values: string) => admin((c) => c.query(`INSERT INTO ludy_crm.sales_order_delivery (org_id, order_id, line_no, kind, delivered_on, reverses_id, created_by, id) VALUES ${values}`));
+    const raw = (values: string) => admin((c) => c.query(`INSERT INTO ludy_crm.sales_order_delivery (org_id, order_id, line_no, kind, quantity, delivered_on, reverses_id, created_by, id) VALUES ${values}`));
     const me = randomUUID();
-    await expect(raw(`('${o.orgId}', '${order.id}', 2, 'delivery', NULL, NULL, '${o.member}', '${randomUUID()}')`)).rejects.toMatchObject({ code: '23514' });
-    await expect(raw(`('${o.orgId}', '${order.id}', 2, 'reversal', NULL, '${me}', '${o.member}', '${me}')`)).rejects.toMatchObject({ code: '23514' });
+    await expect(raw(`('${o.orgId}', '${order.id}', 2, 'delivery', 1, NULL, NULL, '${o.member}', '${randomUUID()}')`)).rejects.toMatchObject({ code: '23514' });
+    await expect(raw(`('${o.orgId}', '${order.id}', 2, 'reversal', 1, NULL, '${me}', '${o.member}', '${me}')`)).rejects.toMatchObject({ code: '23514' });
     const id = (await admin((c) => c.query<{ id: string }>("SELECT id FROM ludy_crm.sales_order_delivery WHERE org_id = $1 AND order_id = $2 AND kind = 'delivery'", [o.orgId, order.id]))).rows[0]!.id;
-    // A reversal names a delivery of its own line (F1): none at all and a delivery of another line are foreign key violations, itself a check violation.
-    await expect(insert(o.member, 'reversal', 1, randomUUID(), null)).rejects.toMatchObject({ code: '23503' });
-    await expect(insert(o.member, 'reversal', 2, id, null)).rejects.toMatchObject({ code: '23503' });
+    // A reversal names a delivery of its own line (F1): none at all and a delivery of another line are foreign key violations, itself a check violation, mismatched quantity a check violation.
+    await expect(insert(o.member, 'reversal', 1, randomUUID(), null, '2')).rejects.toMatchObject({ code: '23503' });
+    await expect(insert(o.member, 'reversal', 2, id, null, '2')).rejects.toMatchObject({ code: '23503' });
+    await expect(insert(o.member, 'reversal', 1, id, null, '1')).rejects.toMatchObject({ code: '23514' });
     await expect(
-      as(o.orgId, o.member, (c) => c.query("INSERT INTO ludy_crm.sales_order_delivery (org_id, id, order_id, line_no, kind, reverses_id, created_by) VALUES ($1, $2, $3, 1, 'reversal', $2, $4)", [o.orgId, me, order.id, o.member])),
+      as(o.orgId, o.member, (c) => c.query("INSERT INTO ludy_crm.sales_order_delivery (org_id, id, order_id, line_no, kind, quantity, reverses_id, created_by) VALUES ($1, $2, $3, 1, 'reversal', 2, $2, $4)", [o.orgId, me, order.id, o.member])),
     ).rejects.toMatchObject({ code: '23514' });
     // One reversal per delivery; and a reversal is not reversed in its turn (F1: it names a delivery, never a reversal).
-    await undeliver(o, o.member, order.id, 1);
-    await expect(insert(o.member, 'reversal', 1, id, null)).rejects.toMatchObject({ code: '23505' });
+    await undeliver(o, o.member, order.id, 1, { deliveryId: id });
+    await expect(insert(o.member, 'reversal', 1, id, null, '2')).rejects.toMatchObject({ code: '23505' });
     const reversal = (await admin((c) => c.query<{ id: string }>("SELECT id FROM ludy_crm.sales_order_delivery WHERE org_id = $1 AND order_id = $2 AND kind = 'reversal'", [o.orgId, order.id]))).rows[0]!.id;
-    await expect(insert(o.member, 'reversal', 1, reversal, null)).rejects.toMatchObject({ code: '23503' });
+    await expect(insert(o.member, 'reversal', 1, reversal, null, '2')).rejects.toMatchObject({ code: '23503' });
+  });
+
+  it('emits order_delivered ZNS auto-trigger only once every goods line reaches full quantity (#11937)', async () => {
+    const o = await org();
+    const order = await acceptedOrder(o, [item({ quantity: '10' })]);
+    const countZnsEvents = () =>
+      admin((c) =>
+        c
+          .query<{ n: string }>("SELECT count(*)::text AS n FROM ludy_kernel.outbox WHERE org_id = $1 AND event = 'crm.order.zns_auto_trigger' AND payload->>'orderId' = $2", [o.orgId, order.id])
+          .then((r) => Number(r.rows[0]!.n)),
+      );
+    await deliver(o, o.member, order.id, 1, { quantity: '6' });
+    expect(await countZnsEvents()).toBe(0);
+    await deliver(o, o.member, order.id, 1, { quantity: '4' });
+    expect(await countZnsEvents()).toBe(1);
   });
 
   it('keeps another org out: it cannot deliver or take back, and reads nothing', async () => {

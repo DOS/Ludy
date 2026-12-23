@@ -181,14 +181,16 @@ export const crmToday = defineQuery({
             WHEN s.status = 'delivered' AND EXISTS (
               SELECT 1 FROM ludy_crm.sales_order_line l
               WHERE l.org_id = o.org_id AND l.order_id = o.id AND l.kind = 'item'
-                AND NOT EXISTS (
-                  SELECT 1 FROM ludy_crm.sales_order_delivery dl
+                AND l.quantity IS NOT NULL
+                AND (
+                  SELECT COALESCE(pg_catalog.sum(dl.quantity), 0)
+                  FROM ludy_crm.sales_order_delivery dl
                   WHERE dl.org_id = l.org_id AND dl.order_id = l.order_id AND dl.line_no = l.line_no AND dl.kind = 'delivery'
                     AND NOT EXISTS (
                       SELECT 1 FROM ludy_crm.sales_order_delivery rv
                       WHERE rv.org_id = dl.org_id AND rv.reverses_id = dl.id AND rv.kind = 'reversal'
                     )
-                )
+                ) < l.quantity
             ) THEN o.id END)::text AS delivered_unmarked_orders
         FROM ludy_crm.sales_order_shipment s
         JOIN ludy_crm.sales_order o ON o.org_id = s.org_id AND o.id = s.order_id

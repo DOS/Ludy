@@ -10,6 +10,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA_MANUAL, SALES_ORDER_REASON_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteSummary, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSettlementItem, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -168,18 +169,38 @@ function CancelPanel({ order, onDone }: { order: SalesOrderSummary; onDone: () =
   );
 }
 
-// The goods lines of one order and whether each was delivered (Q4b, #2697). "Đã giao" records the delivery of a whole line (today, or the day the goods left), "Hoàn giao"
-// takes it back; a service line has none. Where Kế toán runs, the same click then asks it to move the stock (#2818): "Chưa ghi kho" and a retry say it did not, and a retry keeps
-// the key so it cannot move stock twice. A stock failure never undoes the delivery; the two are separate commands.
+// The goods lines of one order and their partial or full deliveries (Q4b #2697, partial delivery & re-delivery #11937). "Đã giao" defaults to the full remaining
+// quantity for 1-click full delivery and also accepts a partial positive decimal quantity; "Hoàn giao" reverses a specific delivery batch and frees its quantity for
+// re-delivery; a service line has none. Where Kế toán runs, stock-out runs automatically once the full line quantity is delivered (#2818): "Chưa ghi kho" and a retry say
+// it did not, and a retry keeps the key so it cannot move stock twice. A stock failure never undoes the delivery; the two are separate commands.
 type StockStep = { action: 'deliver' | 'return'; date: string };
+const DELIVERY_QTY_PATTERN = /^\d+(?:\.\d{1,6})?$/;
 
 function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesOrder['lines'][number]; canEdit: boolean }) {
   const t = useTranslations('quotes.orders.delivery');
   const { locale } = useLocaleSetting();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const withStock = financeInstalled();
-  const delivery = order.deliveries.find((d) => d.lineNo === line.lineNo);
+  const lineDeliveries = order.deliveries.filter((d) => d.lineNo === line.lineNo);
+  const activeDeliveries = lineDeliveries.filter((d) => !d.reversed);
+  const zero = money('0');
+  const orderedQty = line.quantity !== null ? money(line.quantity) : zero;
+  const deliveredQty = activeDeliveries.reduce((acc, d) => acc.plus(money(d.quantity)), zero);
+  const rawRemaining = orderedQty.minus(deliveredQty);
+  const remainingQty = rawRemaining.lessThan(0) ? zero : rawRemaining;
+  const remainingText = remainingQty.toFixed();
+  const deliveredText = deliveredQty.toFixed();
+  const orderedText = orderedQty.toFixed();
+  const fullyDelivered = orderedQty.greaterThan(0) && remainingQty.lessThanOrEqualTo(0);
+  const partiallyDelivered = deliveredQty.greaterThan(0) && remainingQty.greaterThan(0);
+  const latestDelivery = lineDeliveries.at(-1);
+  const latestActiveDelivery = activeDeliveries.at(-1);
+  const allReversed = lineDeliveries.length > 0 && activeDeliveries.length === 0;
+  const canDeliverMore = canEdit && remainingQty.greaterThan(0);
+
   const [confirming, setConfirming] = useState(false);
+  const [qtyInput, setQtyInput] = useState(remainingText);
+  const [qtyError, setQtyError] = useState<string | null>(null);
   const confirmId = useId();
   const confirmTitleId = `${confirmId}-title`;
   const confirmDescId = `${confirmId}-desc`;
@@ -188,7 +209,8 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const cancelRef = useRef<HTMLButtonElement>(null);
   const undoRef = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef(false);
-  const moveToPostDeliverFocus = useRef(false);
+  const pendingFocusDeliveryId = useRef<string | null>(null);
+  const wasFullyDeliveredOnUndo = useRef(false);
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.timeline.key() });
@@ -208,64 +230,98 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const deliver = useMutation(
     orpc.crm.salesOrders.deliver.mutationOptions({
       onSuccess: (done) => {
-        moveToPostDeliverFocus.current = true;
-        returnFocus.current = true;
+        pendingFocusDeliveryId.current = done.delivery.id;
+        returnFocus.current = false;
         setConfirming(false);
+        setQtyError(null);
         refresh();
-        if (withStock) stock.mutate({ action: 'deliver', date: done.delivery.deliveredOn });
+        const doneRemaining = done.remainingQuantity !== undefined ? money(done.remainingQuantity) : zero;
+        if (withStock && doneRemaining.lessThanOrEqualTo(0)) {
+          stock.mutate({ action: 'deliver', date: done.delivery.deliveredOn });
+        }
       },
       onError: refresh,
     }),
   );
   const undeliver = useMutation(
     orpc.crm.salesOrders.undeliver.mutationOptions({
-      onSuccess: () => {
+      onSuccess: (done) => {
+        const shouldReturnStock = wasFullyDeliveredOnUndo.current && (done.deliveredQuantity === undefined || money(done.deliveredQuantity).lessThanOrEqualTo(0));
+        wasFullyDeliveredOnUndo.current = false;
         refresh();
-        if (withStock) stock.mutate({ action: 'return', date: vietnamToday() });
+        if (withStock && shouldReturnStock) stock.mutate({ action: 'return', date: vietnamToday() });
       },
-      onError: refresh,
+      onError: () => {
+        wasFullyDeliveredOnUndo.current = false;
+        refresh();
+      },
     }),
   );
+  const deliveredNowVisible =
+    pendingFocusDeliveryId.current !== null && lineDeliveries.some((d) => d.id === pendingFocusDeliveryId.current);
   useEffect(() => {
     const focusIfWithinRow = (target: HTMLElement | null) => {
       const active = document.activeElement;
       if (!active || active === document.body || rowRef.current?.contains(active)) target?.focus();
     };
-    if (confirming && delivery === undefined) {
+    if (confirming && canDeliverMore) {
       cancelRef.current?.focus();
-    } else if (moveToPostDeliverFocus.current && delivery !== undefined) {
+    } else if (deliveredNowVisible) {
       returnFocus.current = false;
-      if (delivery.reversed) {
-        moveToPostDeliverFocus.current = false;
-        focusIfWithinRow(rowRef.current);
-      } else if (stock.isPending) {
+      if (stock.isPending) {
         // Keep focus anchored on the row while stock.moveFromOrderLine runs: undoRef is disabled until it settles,
         // and browsers ignore focus() on disabled buttons while triggerRef has unmounted.
         focusIfWithinRow(rowRef.current);
       } else {
-        moveToPostDeliverFocus.current = false;
-        focusIfWithinRow(undoRef.current);
+        pendingFocusDeliveryId.current = null;
+        focusIfWithinRow(fullyDelivered ? undoRef.current : (triggerRef.current ?? undoRef.current));
       }
-    } else if (returnFocus.current && delivery === undefined) {
+    } else if (pendingFocusDeliveryId.current !== null) {
+      // Keep focus anchored inside the row while crm.salesOrders.get refetches the newly recorded delivery.
+      focusIfWithinRow(rowRef.current);
+    } else if (returnFocus.current && canDeliverMore) {
       returnFocus.current = false;
       triggerRef.current?.focus();
     }
-  }, [confirming, delivery, stock.isPending]);
+  }, [confirming, canDeliverMore, deliveredNowVisible, fullyDelivered, stock.isPending]);
   const cancelConfirm = () => {
     if (deliver.isPending) return;
     returnFocus.current = true;
-    moveToPostDeliverFocus.current = false;
+    pendingFocusDeliveryId.current = null;
+    setQtyError(null);
     deliver.reset();
     setConfirming(false);
   };
-  const live = delivery !== undefined && !delivery.reversed;
+  const submitDeliver = () => {
+    const trimmed = qtyInput.trim();
+    if (!DELIVERY_QTY_PATTERN.test(trimmed)) {
+      setQtyError(t('quantityInvalid'));
+      return;
+    }
+    const parsed = money(trimmed);
+    if (!parsed.isFinite() || parsed.lessThanOrEqualTo(0)) {
+      setQtyError(t('quantityInvalid'));
+      return;
+    }
+    if (parsed.greaterThan(remainingQty)) {
+      setQtyError(t('quantityExceedsRemaining', { remaining: remainingText }));
+      return;
+    }
+    setQtyError(null);
+    deliver.mutate({ orderId: order.id, lineNo: line.lineNo, quantity: parsed.toFixed() });
+  };
   // What the stock command last said, or what to ask when nothing was asked in this session (the order does not remember: asking again is safe, the answer is the same).
-  const step: StockStep | null = delivery === undefined ? null : delivery.reversed ? { action: 'return', date: vietnamToday() } : { action: 'deliver', date: delivery.deliveredOn };
+  // Partial deliveries wait until the full line quantity is delivered before recording a whole-line stock-out.
+  const step: StockStep | null = fullyDelivered && latestActiveDelivery !== undefined
+    ? { action: 'deliver', date: latestActiveDelivery.deliveredOn }
+    : allReversed
+      ? { action: 'return', date: vietnamToday() }
+      : null;
   // A stock answer counts only for the step the row is at now (another person may have reversed the delivery since), else the row offers the current step.
   const stockCurrent = stock.variables?.action === step?.action;
   const stockOk = stock.isSuccess && stockCurrent;
   const stockShown = withStock && canEdit && step !== null && !(stockOk && stock.data.status === 'service');
-  const confirmOpen = canEdit && delivery === undefined && confirming;
+  const confirmOpen = canDeliverMore && confirming;
   const rowError = (!confirmOpen ? deliver.error : null) ?? undeliver.error;
   return (
     <li
@@ -277,17 +333,27 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <p className="font-medium text-foreground">{t('line', { no: String(line.lineNo), description: line.description })}</p>
-          <p className="text-xs text-muted-foreground">{t('quantity', { quantity: line.quantity ?? '', unit: line.unit ?? '' }).trim()}</p>
+          {partiallyDelivered ? (
+            <p className="text-xs text-muted-foreground" data-testid="order-delivery-progress">
+              {t('progress', { delivered: deliveredText, total: orderedText, remaining: remainingText, unit: line.unit ?? '' }).replace(/\s+/g, ' ').trim()}
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">{t('quantity', { quantity: line.quantity ?? '', unit: line.unit ?? '' }).replace(/\s+/g, ' ').trim()}</p>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-1">
-          {delivery === undefined ? (
-            <Badge variant="outline">{t('notDelivered')}</Badge>
-          ) : delivery.reversed ? (
-            <Badge variant="outline">{t('reversed', { date: formatDate(delivery.deliveredOn, locale) })}</Badge>
+          {fullyDelivered && latestActiveDelivery !== undefined ? (
+            <Badge variant="success">{t('delivered', { date: formatDate(latestActiveDelivery.deliveredOn, locale) })}</Badge>
+          ) : partiallyDelivered ? (
+            <Badge variant="warning" data-testid="order-delivery-partial-badge">
+              {t('partial', { delivered: deliveredText, total: orderedText })}
+            </Badge>
+          ) : allReversed && latestDelivery !== undefined ? (
+            <Badge variant="outline">{t('reversed', { date: formatDate(latestDelivery.deliveredOn, locale) })}</Badge>
           ) : (
-            <Badge variant="success">{t('delivered', { date: formatDate(delivery.deliveredOn, locale) })}</Badge>
+            <Badge variant="outline">{t('notDelivered')}</Badge>
           )}
-          {canEdit && delivery === undefined && (
+          {canDeliverMore && (
             <Button
               ref={triggerRef}
               type="button"
@@ -303,8 +369,10 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
                   cancelConfirm();
                   return;
                 }
-                moveToPostDeliverFocus.current = false;
+                pendingFocusDeliveryId.current = null;
                 deliver.reset();
+                setQtyInput(remainingText);
+                setQtyError(null);
                 setConfirming(true);
               }}
               onKeyDown={(e) => {
@@ -316,27 +384,66 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
               }}
               data-testid="order-delivery-mark"
             >
-              {t('mark')}
-            </Button>
-          )}
-          {canEdit && live && (
-            <Button
-              ref={undoRef}
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="min-h-11 min-w-11"
-              loading={undeliver.isPending}
-              disabled={stock.isPending}
-              aria-label={t('takeBackOf', { no: String(line.lineNo), description: line.description })}
-              onClick={() => undeliver.mutate({ orderId: order.id, lineNo: line.lineNo })}
-              data-testid="order-delivery-undo"
-            >
-              {t('takeBack')}
+              {partiallyDelivered ? t('markMore') : t('mark')}
             </Button>
           )}
         </div>
       </div>
+      {lineDeliveries.length > 0 && (
+        <ul className="space-y-1 border-t border-border/60 pt-2" aria-label={t('batchesLabel', { no: String(line.lineNo) })} data-testid="order-delivery-batches">
+          {lineDeliveries.map((batch) => {
+            const batchDate = formatDate(batch.deliveredOn, locale);
+            const batchQtyText = money(batch.quantity).toFixed();
+            const isLatestActive = !batch.reversed && batch.id === latestActiveDelivery?.id;
+            return (
+              <li
+                key={batch.id}
+                className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"
+                data-testid="order-delivery-batch"
+                data-reversed={batch.reversed ? 'true' : 'false'}
+              >
+                <span className="min-w-0">
+                  {t('batchSummary', { quantity: batchQtyText, unit: line.unit ?? '', date: batchDate }).replace(/\s+/g, ' ').trim()}
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {batch.reversed ? (
+                    <Badge variant="outline">{t('batchReversed')}</Badge>
+                  ) : (
+                    canEdit && (
+                      <Button
+                        ref={isLatestActive ? undoRef : undefined}
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="min-h-11 min-w-11"
+                        loading={undeliver.isPending}
+                        disabled={stock.isPending || undeliver.isPending}
+                        aria-label={
+                          activeDeliveries.length === 1
+                            ? t('takeBackOf', { no: String(line.lineNo), description: line.description })
+                            : t('takeBackBatchOf', {
+                                no: String(line.lineNo),
+                                description: line.description,
+                                quantity: batchQtyText,
+                                date: batchDate,
+                              })
+                        }
+                        onClick={() => {
+                          wasFullyDeliveredOnUndo.current = fullyDelivered;
+                          undeliver.mutate({ orderId: order.id, lineNo: line.lineNo, deliveryId: batch.id });
+                        }}
+                        data-testid="order-delivery-undo"
+                      >
+                        {t('takeBack')}
+                      </Button>
+                    )
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {confirmOpen && (
         <div
           id={confirmId}
@@ -362,8 +469,26 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
           </div>
           <div id={confirmDescId} className="space-y-1 text-xs text-foreground">
             <p>{withStock ? t('confirmBodyWithStock') : t('confirmBody')}</p>
-            <p className="text-muted-foreground">{t('confirmIrreversible')}</p>
+            <p className="text-muted-foreground">{t('confirmPartialHint')}</p>
           </div>
+          <Field label={t('quantityInputLabel', { remaining: remainingText, unit: line.unit ?? '' }).replace(/\s+/g, ' ').trim()}>
+            {(c) => (
+              <Input
+                {...c}
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                className="min-h-11 bg-background"
+                value={qtyInput}
+                onChange={(e) => {
+                  setQtyInput(e.target.value);
+                  setQtyError(null);
+                }}
+                data-testid="order-delivery-quantity-input"
+              />
+            )}
+          </Field>
+          {qtyError && <ErrorText>{qtyError}</ErrorText>}
           {deliver.error && <ErrorText>{errorMessage(deliver.error)}</ErrorText>}
           <div className="flex flex-wrap gap-2">
             <Button
@@ -372,7 +497,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
               variant="default"
               className="min-h-11 min-w-11"
               loading={deliver.isPending}
-              onClick={() => deliver.mutate({ orderId: order.id, lineNo: line.lineNo })}
+              onClick={submitDeliver}
               data-testid="order-delivery-confirm-submit"
             >
               {t('confirmSubmit')}
@@ -391,6 +516,11 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
             </Button>
           </div>
         </div>
+      )}
+      {withStock && canEdit && partiallyDelivered && (
+        <p className="text-xs text-muted-foreground" data-testid="order-delivery-stock-partial">
+          {t('stockWaitFull')}
+        </p>
       )}
       {stockShown && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="order-delivery-stock">

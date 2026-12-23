@@ -189,7 +189,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_sales_order_deliver',
     title: 'Propose marking a sales order goods line delivered',
     description:
-      'Proposes marking ONE goods line of a confirmed sales order delivered (orderId and lineNo from ludy_sales_order; optional deliveredOn as YYYY-MM-DD, never before the order date or after today). Use after GHN reports delivered via engage.shipment_update or ludy_order_shipments. Records delivery ONLY when a person approves: it never moves stock and never posts COD accounting.' +
+      'Proposes marking ONE goods line of a confirmed sales order delivered (orderId and lineNo from ludy_sales_order; optional positive decimal `quantity` up to the line\'s `remainingQuantity` for partial deliveries or post-reversal re-deliveries, defaulting to full remaining quantity when omitted; optional deliveredOn as YYYY-MM-DD, never before the order date or after today). Use after GHN reports delivered via engage.shipment_update or ludy_order_shipments, or when a partial batch leaves. Records delivery ONLY when a person approves: it never moves stock and never posts COD accounting.' +
       HOW,
     module: 'crm',
   },

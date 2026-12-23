@@ -1708,6 +1708,7 @@ export interface CrmSalesOrderDeliveryTable {
   order_id: ColumnType<string, string, NotGranted>;
   line_no: ColumnType<number, number, NotGranted>;
   kind: ColumnType<string, string, NotGranted>;
+  quantity: ColumnType<string, string | undefined, NotGranted>;
   delivered_on: ColumnType<string | null, string | null, NotGranted>;
   reverses_id: ColumnType<string | null, string | null, NotGranted>;
   reverses_kind: ColumnType<string | null, never, NotGranted>;

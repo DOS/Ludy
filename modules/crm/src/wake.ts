@@ -259,14 +259,16 @@ export const crmWakeShipments = defineQuery({
         AND EXISTS (
           SELECT 1 FROM ludy_crm.sales_order_line l
           WHERE l.org_id = o.org_id AND l.order_id = o.id AND l.kind = 'item'
-            AND NOT EXISTS (
-              SELECT 1 FROM ludy_crm.sales_order_delivery d
+            AND l.quantity IS NOT NULL
+            AND (
+              SELECT COALESCE(pg_catalog.sum(d.quantity), 0)
+              FROM ludy_crm.sales_order_delivery d
               WHERE d.org_id = l.org_id AND d.order_id = l.order_id AND d.line_no = l.line_no AND d.kind = 'delivery'
                 AND NOT EXISTS (
                   SELECT 1 FROM ludy_crm.sales_order_delivery r
                   WHERE r.org_id = d.org_id AND r.reverses_id = d.id AND r.kind = 'reversal'
                 )
-            )
+            ) < l.quantity
         )
         AND NOT EXISTS (
           SELECT 1 FROM ludy_crm.sales_order_shipment s

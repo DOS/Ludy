@@ -18,6 +18,12 @@ export const SALES_ORDER_PAGE_SIZE = 50;
 export const SALES_ORDER_REASON_MAX = 200;
 
 const zDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
+// Positive decimal string with up to 14 integer digits and 6 fractional digits (matching numeric(20,6)).
+const zDeliveryQuantity = z
+  .string()
+  .trim()
+  .regex(/^\d{1,14}(?:\.\d{1,6})?$/, 'positive decimal')
+  .refine((v) => /^(?:0*[1-9]\d*(?:\.\d+)?|0+\.0*[1-9]\d*)$/.test(v), 'quantity must be greater than 0');
 
 // A person records the acceptance of a sent quote: the version the caller read (a second person's change in between is refused), the day the customer said yes (today in
 // Vietnam's calendar by default, never in the future) and how it arrived (optionally citing the completed eSign envelope when acceptedVia = 'esign'). The client's idempotency
@@ -58,16 +64,37 @@ export type QuoteDecided = z.infer<typeof zQuoteDecided>;
 
 export const zSalesOrderRef = z.strictObject({ orderId: zId });
 export const zSalesOrderCancel = z.strictObject({ orderId: zId, version: z.number().int().min(1), reason: z.string().trim().min(1).max(SALES_ORDER_REASON_MAX) });
-// A person marks a goods line of a confirmed order delivered on a day (today in Vietnam's calendar by default; not before the order's day, never after today) or takes the mark
-// back (a reversing row, never a deletion). Whole lines only; a service line takes none (#2697, ADR-0050 point 4).
-export const zSalesOrderDeliver = z.strictObject({ orderId: zId, lineNo: z.number().int().min(1).max(100), deliveredOn: zDate.optional() });
+// A person marks a goods line of a confirmed order delivered (full remaining quantity by default, or a positive partial quantity up to remaining; today in Vietnam's calendar
+// by default, not before the order's day, never after today) or takes back a specific delivery (a reversing row, never a deletion) and may re-deliver up to remaining quantity (#2697, #11937, ADR-0050 point 4).
+export const zSalesOrderDeliver = z.strictObject({
+  orderId: zId,
+  lineNo: z.number().int().min(1).max(100),
+  quantity: zDeliveryQuantity.optional(),
+  deliveredOn: zDate.optional(),
+});
 export type SalesOrderDeliver = z.infer<typeof zSalesOrderDeliver>;
-export const zSalesOrderUndeliver = z.strictObject({ orderId: zId, lineNo: z.number().int().min(1).max(100) });
+export const zSalesOrderUndeliver = z.strictObject({
+  orderId: zId,
+  lineNo: z.number().int().min(1).max(100),
+  deliveryId: zId.optional(),
+});
 export type SalesOrderUndeliver = z.infer<typeof zSalesOrderUndeliver>;
-// The state of one line's delivery after a command, or as the order reads it: the day it was delivered, and whether the mark was taken back.
-export const zSalesOrderDelivery = z.strictObject({ lineNo: z.number().int(), deliveredOn: z.string(), reversed: z.boolean() });
+// One delivery batch of an order line as stored and returned by the order read: its id, line number, decimal quantity, delivery day, and whether it was reversed.
+export const zSalesOrderDelivery = z.strictObject({
+  id: z.string(),
+  lineNo: z.number().int(),
+  quantity: z.string(),
+  deliveredOn: z.string(),
+  reversed: z.boolean(),
+});
 export type SalesOrderDelivery = z.infer<typeof zSalesOrderDelivery>;
-export const zSalesOrderDeliveryChanged = z.strictObject({ orderId: z.string(), lineNo: z.number().int(), delivery: zSalesOrderDelivery });
+export const zSalesOrderDeliveryChanged = z.strictObject({
+  orderId: z.string(),
+  lineNo: z.number().int(),
+  delivery: zSalesOrderDelivery,
+  deliveredQuantity: z.string(),
+  remainingQuantity: z.string(),
+});
 export type SalesOrderDeliveryChanged = z.infer<typeof zSalesOrderDeliveryChanged>;
 export const zSalesOrderListQuery = z.strictObject({
   dealId: zId.optional(),
