@@ -6,10 +6,11 @@
 //   none is read, and nothing of the customer reaches the model. No address, tax code, credential or bank account is read. The model is asked outside any transaction, by the API.
 // Nothing is written here, no agent runs it (it is not in the agent's allowlist), and it leaves no audit row: a read of the member's own records.
 import { sql } from 'kysely';
-import { zQuoteSuggestInput, type LocalizationPack } from '@ludy/kernel-contract';
+import { zQuoteSuggestInput, type LocalizationPack, type StockItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
@@ -17,6 +18,16 @@ const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 export const SUGGEST_MESSAGES_MAX = 8;
 export const SUGGEST_EARLIER_MAX = 30;
 export const SUGGEST_PRESETS_MAX = 30;
+export const SUGGEST_STOCK_ITEMS_MAX = 60;
+
+export interface QuoteSuggestStockItem {
+  id: string;
+  sku: string;
+  name: string;
+  unit: string | null;
+  // Current provisional on-hand quantity from Finance (decimal string); never includes cost, margin, or supplier fields.
+  onHand: string;
+}
 
 export interface QuoteSuggestSource {
   dealTitle: string;
@@ -29,8 +40,10 @@ export interface QuoteSuggestSource {
   wordsAllowed: boolean;
   // The customer's newest inbound messages, oldest first; empty while the switch is off.
   messages: string[];
-  earlier: Array<{ description: string; unit: string | null; unitPrice: string; vatRate: string }>;
+  earlier: Array<{ description: string; unit: string | null; unitPrice: string; vatRate: string; stockItemId?: string }>;
   presets?: Array<{ name: string; description: string; unit: string | null; unitPrice: string; vatRate: string }>;
+  stockItems?: QuoteSuggestStockItem[];
+  stockCatalogTruncated?: boolean;
 }
 
 export const quoteSuggestSource = defineQuery({
@@ -45,6 +58,16 @@ export const quoteSuggestSource = defineQuery({
       WHERE d.org_id = ${ctx.orgId}::uuid AND d.id = ${input.dealId}::uuid`.execute(ctx.trx);
     const row = deal.rows[0];
     if (!row) throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
+    if (input.quoteId) {
+      const ownedQuote = await ctx.trx
+        .selectFrom('ludy_crm.quote')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.quoteId)
+        .where('deal_id', '=', input.dealId)
+        .executeTakeFirst();
+      if (!ownedQuote) throw new DomainError('QUOTE_NOT_FOUND', 404, 'Không tìm thấy báo giá này');
+    }
     const tenant = await ctx.trx
       .selectFrom('ludy_kernel.tenant')
       .select(['base_currency', 'localization_pack'])
@@ -66,9 +89,9 @@ export const quoteSuggestSource = defineQuery({
         ORDER BY m.id DESC LIMIT ${SUGGEST_MESSAGES_MAX}`.execute(ctx.trx);
       messages.push(...written.rows.map((r) => r.body).reverse());
     }
-    const earlier = await sql<{ description: string; unit: string | null; unit_price: string; vat_rate: string }>`
-      SELECT h.description, h.unit, h.unit_price, h.vat_rate FROM (
-        SELECT DISTINCT ON (pg_catalog.lower(l.description)) l.description, l.unit, l.unit_price::text AS unit_price, l.vat_rate, q.created_at
+    const earlier = await sql<{ description: string; unit: string | null; unit_price: string; vat_rate: string; stock_item_id: string | null }>`
+      SELECT h.description, h.unit, h.unit_price, h.vat_rate, h.stock_item_id FROM (
+        SELECT DISTINCT ON (pg_catalog.lower(l.description)) l.description, l.unit, l.unit_price::text AS unit_price, l.vat_rate, l.stock_item_id::text AS stock_item_id, q.created_at
         FROM ludy_crm.quote_line l
         JOIN ludy_crm.quote q ON q.org_id = l.org_id AND q.id = l.quote_id
         WHERE q.org_id = ${ctx.orgId}::uuid AND q.party_id = ${row.party_id}::uuid AND q.currency = ${currency} AND l.kind = 'item'
@@ -93,6 +116,31 @@ export const quoteSuggestSource = defineQuery({
       unitPrice: money(r.unit_price).toFixed(),
       vatRate: r.vat_rate,
     }));
+    // Bounded active Finance stock catalog via ctx.query (zero cross-module SQL, selling-side fields only; #11934).
+    const stockItems: QuoteSuggestStockItem[] = [];
+    let stockCatalogTruncated = false;
+    if (await isFinanceActive(ctx)) {
+      const legalEntityId = await resolveQuoteIssuerEntityId(ctx, input.quoteId);
+      const lookup = await ctx.query<StockItem[]>('finance.stock_item.list', {
+        includeInactive: false,
+        ...(legalEntityId ? { legalEntityId } : {}),
+        limit: SUGGEST_STOCK_ITEMS_MAX + 1,
+      });
+      if (lookup.status === 'ok') {
+        stockCatalogTruncated = lookup.value.length > SUGGEST_STOCK_ITEMS_MAX;
+        const boundedItems = stockCatalogTruncated ? lookup.value.slice(0, SUGGEST_STOCK_ITEMS_MAX) : lookup.value;
+        for (const item of boundedItems) {
+          const unit = item.unit.trim();
+          stockItems.push({
+            id: item.id,
+            sku: item.code,
+            name: item.name,
+            unit: unit === '' ? null : unit,
+            onHand: money(item.onHand).toFixed(),
+          });
+        }
+      }
+    }
     const amount = money(row.amount);
     // Never pass a deal's amount as a price source when the quote currency differs from the deal's actual stored currency.
     const dealAmount = currency === storedDealCurrency && amount.greaterThan(0) ? amount.toFixed() : null;
@@ -104,8 +152,16 @@ export const quoteSuggestSource = defineQuery({
       partyName: row.party_name,
       wordsAllowed,
       messages,
-      earlier: earlier.rows.map((r) => ({ description: r.description, unit: r.unit, unitPrice: money(r.unit_price).toFixed(), vatRate: r.vat_rate })),
+      earlier: earlier.rows.map((r) => ({
+        description: r.description,
+        unit: r.unit,
+        unitPrice: money(r.unit_price).toFixed(),
+        vatRate: r.vat_rate,
+        ...(r.stock_item_id ? { stockItemId: r.stock_item_id } : {}),
+      })),
       ...(presets.length > 0 ? { presets } : {}),
+      ...(stockItems.length > 0 ? { stockItems } : {}),
+      ...(stockCatalogTruncated ? { stockCatalogTruncated: true } : {}),
     };
   },
 });
