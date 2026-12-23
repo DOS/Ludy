@@ -41,8 +41,6 @@ const RESERVED_WEBHOOK_HEADERS: ReadonlySet<string> = new Set([
   'transfer-encoding',
 ]);
 
-const FORBIDDEN_METADATA_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
-
 // Per-process random key for constant-time string comparison via HMAC-SHA256 (eliminates length-timing oracle).
 const COMPARE_KEY = randomBytes(32);
 
@@ -189,12 +187,12 @@ function formatFrom(from: string, name: string): string {
 
 function buildMetadata(raw: Readonly<Record<string, string>> | undefined): Record<string, string> | undefined {
   if (!raw) return undefined;
-  const out: Record<string, string> = {};
+  const out = Object.create(null) as Record<string, string>;
   let count = 0;
   for (const [rawKey, rawValue] of Object.entries(raw)) {
     if (count >= MAX_METADATA_ENTRIES) break;
     const key = stripControl(rawKey).slice(0, MAX_METADATA_KEY_LENGTH);
-    if (!key || FORBIDDEN_METADATA_KEYS.has(key) || Object.hasOwn(out, key)) continue;
+    if (!key || key === 'prototype' || key in Object.prototype || Object.hasOwn(out, key)) continue;
     const val = cleanHeader(String(rawValue)).slice(0, MAX_METADATA_VALUE_LENGTH);
     out[key] = val;
     count += 1;
