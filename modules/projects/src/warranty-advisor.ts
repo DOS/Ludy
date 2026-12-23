@@ -134,11 +134,17 @@ const VI_FOLDED_STOP_WORDS = new Set([
   'khac', 'thuoc',
 ]);
 
+const EXCLUSION_GENERIC_WORDS = new Set([
+  'hong', 'nut', 'gay', 'tham', 'damage', 'damaged', 'broken', 'fault', 'faulty',
+  'failure', 'issue', 'problem', 'wear', 'tear', 'natural', 'normal', 'caused',
+  'hao', 'mon', 'nhien', 'dap', 'roi', 'tru', 'dung', 'phat', 'sinh',
+]);
+
 const WARRANTY_EXCLUSION_BLOCK_RE =
-  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?:exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))[^\r\n]*:\s*(?:\r?\n\s*(?:[-*•+]|\d+[.)])\s+[^\r\n]*)+/giu;
+  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?:exclusions?|exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))[^\r\n]*:?[*_` \t]*(?:\r?\n[ \t]*)*(?:\r?\n[ \t]*(?:[-*•+]|\d+[.)])[ \t]+[^\r\n]*)+/giu;
 
 const WARRANTY_EXCLUSION_CLAUSE_RE =
-  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?:exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))[^.;!\r\n]*/giu;
+  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?:exclusions?|exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))[^.;!\r\n]*/giu;
 
 function splitWarrantyScopeClauses(rawScope: string): {
   positiveScope: string;
@@ -798,7 +804,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
       const positiveTokens = tokenizeKeywords(`${cleanTitle} ${positiveScopeForTokens}`);
       const excludedTokens = new Set<string>();
       for (const tok of tokenizeKeywords(excludedScopeForTokens)) {
-        if (!positiveTokens.has(tok)) {
+        if (!positiveTokens.has(tok) && !EXCLUSION_GENERIC_WORDS.has(tok)) {
           excludedTokens.add(tok);
         }
       }
@@ -905,8 +911,20 @@ export const projectWarrantyAdvisorSource = defineQuery({
       } else if (linkedVoidedOrClosed) {
         matchedWarranty = linkedVoidedOrClosed;
       } else {
+        // When no active warranty exists for an unlinked defect, cite an inactive warranty
+        // ONLY if its scope overlaps the defect's trade; otherwise leave matchedWarranty null
+        // so unrelated expired warranties are never cited in the client reply.
         const nonVoided = warranties.filter((w) => w.status !== 'voided');
-        matchedWarranty = nonVoided[0] ?? warranties[0] ?? null;
+        let bestInactive: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
+        let bestInactiveScore = 0;
+        for (const candidate of nonVoided) {
+          const score = warrantyScopeScore(candidate);
+          if (score > bestInactiveScore) {
+            bestInactive = candidate;
+            bestInactiveScore = score;
+          }
+        }
+        matchedWarranty = bestInactive;
       }
     }
 

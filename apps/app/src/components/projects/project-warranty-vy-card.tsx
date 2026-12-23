@@ -253,6 +253,11 @@ export function ProjectWarrantyVyCard({
     epoch: getCacheEpoch(queryClient),
   });
 
+  const isSameOrgAndEpoch = (
+    ctx: { orgId: string | null; projectId: string; snagId: string; epoch: number } | undefined,
+  ): boolean =>
+    Boolean(ctx && ctx.epoch === getCacheEpoch(queryClient) && isSameOrgContext(ctx.orgId));
+
   const isStaleWriteContext = (
     ctx: { orgId: string | null; projectId: string; snagId: string; epoch: number } | undefined,
   ): boolean =>
@@ -277,12 +282,14 @@ export function ProjectWarrantyVyCard({
     },
     onMutate: () => captureWriteContext(),
     onSuccess: async (_data, _vars, ctx) => {
+      if (isSameOrgAndEpoch(ctx)) {
+        await queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
+      }
       if (isStaleWriteContext(ctx)) return;
       setConfirmApplyVerdict(null);
       setAlsoLinkWarranty(false);
       setActionError(null);
       setActionNotice(t('appliedVerdictToast'));
-      await queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
       onApplied?.();
     },
     onError: (err, _vars, ctx) => {
@@ -302,11 +309,13 @@ export function ProjectWarrantyVyCard({
     },
     onMutate: () => captureWriteContext(),
     onSuccess: async (_data, _vars, ctx) => {
+      if (isSameOrgAndEpoch(ctx)) {
+        await queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
+      }
       if (isStaleWriteContext(ctx)) return;
       setConfirmAssignMember(null);
       setActionError(null);
       setActionNotice(t('assignedMemberToast'));
-      await queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
       onApplied?.();
     },
     onError: (err, _vars, ctx) => {
@@ -333,13 +342,15 @@ export function ProjectWarrantyVyCard({
     },
     onMutate: () => captureWriteContext(),
     onSuccess: async (_data, _vars, ctx) => {
+      if (isSameOrgAndEpoch(ctx)) {
+        await queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
+      }
       if (isStaleWriteContext(ctx)) return;
       setConfirmCreateChangeOrder(false);
       setBillableAmountInput('');
       setChangeOrderIdemKey(null);
       setActionError(null);
       setActionNotice(t('changeOrderDraftCreatedToast'));
-      await queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
       onApplied?.();
     },
     onError: (err, _vars, ctx) => {

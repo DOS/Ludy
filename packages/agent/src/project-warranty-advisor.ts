@@ -254,7 +254,7 @@ const WARRANTY_AUTONOMOUS_CLAIM_RE =
   /(?:đã\s+(?:tự\s+động\s+)?(?:gửi\s+(?:email|tin\s+nhắn|phản\s+hồi|báo\s+giá)|cập\s+nhật\s+(?:kết\s+luận|bảo\s+hành|lỗi)|tạo\s+(?:lệnh\s+thầu\s+phụ|phụ\s+lục|báo\s+giá|phiếu)|chấp\s+thuận|phê\s+duyệt|thanh\s+toán|giải\s+ngân|chuyển\s+khoản)|(?:have|has)\s+(?:automatically\s+)?(?:sent\s+(?:the\s+)?(?:email|reply|message|quote)|updated\s+(?:the\s+)?(?:snag|verdict|warranty)|created\s+(?:the\s+)?(?:work\s+order|change\s+order|quote)|approved|dispatched|paid|released))/iu;
 
 const CURRENCY_PATTERNS: Record<ProjectWarrantyAdvisorCurrencyAgent, RegExp> = {
-  VND: /(?<![\p{L}\p{N}])(?:VND|VNĐ|₫|đồng)(?![\p{L}\p{N}])/iu,
+  VND: /(?:(?<![\p{L}\p{N}])(?:VND|VNĐ|₫)(?![\p{L}\p{N}])|(?:\d|nghìn|ngàn|triệu|tỷ|tỉ)\s+đồng(?![\p{L}\p{N}]))/iu,
   USD: /(?<![\p{L}\p{N}])(?:USD|US\$|\$)(?![\p{L}\p{N}])/iu,
   EUR: /(?<![\p{L}\p{N}])(?:EUR|€)(?![\p{L}\p{N}])/iu,
 };

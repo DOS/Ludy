@@ -844,6 +844,59 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     );
     expect(coveredNextLineSource.deterministicCoverageVerdict).toBe('in_warranty');
 
+    // 4m. Markdown exclusion heading variants ("Exclusions:\n- ...", "**Không bao gồm:**\n- ...",
+    // "## Không bao gồm\n\n- ...") all drop excluded bullets and trigger OUT_OF_SCOPE_SIGNAL + needs_inspection
+    for (const [idx, variant] of [
+      {
+        scopeMd: 'Electrical wiring\n\nExclusions:\n- Light bulbs\n- Fuses',
+        snagTitle: 'Electrical light bulbs failure in lobby',
+      },
+      {
+        scopeMd: 'Hệ thống dây dẫn điện\n**Không bao gồm:**\n- Bóng đèn chiếu sáng',
+        snagTitle: 'Bóng đèn chiếu sáng bị cháy tại hành lang',
+      },
+      {
+        scopeMd: 'Hệ thống dây dẫn điện\n## Không bao gồm\n\n- Bóng đèn chiếu sáng',
+        snagTitle: 'Bóng đèn chiếu sáng bị nhấp nháy',
+      },
+    ].entries()) {
+      const varProj = await exec<{ projectId: string }>(
+        orgId,
+        owner.userId,
+        'projects.project.create',
+        { name: `Du an exclusion heading ${idx + 1}`, budgetCurrency: 'VND' },
+      );
+      await exec<ProjectWarrantyMutateResult>(orgId, owner.userId, 'projects.warranty.create', {
+        projectId: varProj.projectId,
+        title: `Bao hanh variant ${idx + 1}`,
+        scopeMd: variant.scopeMd,
+        warrantyStartOn: shiftVnDate(-30),
+        warrantyEndOn: shiftVnDate(180),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '0.0000',
+        retentionCurrency: 'VND',
+      });
+      const varSnag = await exec<ProjectSnagMutateResult>(
+        orgId,
+        owner.userId,
+        'projects.snag.create',
+        {
+          projectId: varProj.projectId,
+          title: variant.snagTitle,
+          severity: 'minor',
+        },
+      );
+      const varSource = await query<ProjectWarrantyAdvisorSource>(
+        orgId,
+        owner.userId,
+        'projects.warranty.advisor_source',
+        { projectId: varProj.projectId, snagId: varSnag.snag.id, locale: 'vi' },
+      );
+      expect(varSource.deterministicCoverageVerdict).toBe('needs_inspection');
+      expect(varSource.verifiedFlagCodes).toContain('OUT_OF_SCOPE_SIGNAL');
+    }
+
     // 5. Snapshot DB counts before AI orchestrator runs to prove ZERO DB writes
     const countRows = async () =>
       withAdmin(async (c) => {

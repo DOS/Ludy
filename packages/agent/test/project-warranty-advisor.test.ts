@@ -231,6 +231,21 @@ describe('project-warranty-advisor (#11969, Wave 37C Slice 3)', () => {
     );
     expect(verified?.tainted).toBe(true);
     expect(verified?.humanApprovalRequired).toBe(true);
+
+    // Vietnamese words containing "đồng" ("hợp đồng", "đồng ý") MUST NOT trigger VND foreign-currency
+    // rejection on a USD/vi project.
+    const usdViInput = makeInWarrantyInput({ currency: 'USD', locale: 'vi' });
+    const usdViVerified = verifyProjectWarrantyAdvisorOutput(
+      {
+        ...makeValidInWarrantyModelOutput(),
+        coverageRationale:
+          'Lỗi SNAG-001 thuộc thời hạn phiếu WAR-001 theo hợp đồng (2026-06-01 đến 2027-06-01).',
+        clientReplyDraft:
+          'Cảm ơn Quý khách đã phản hồi sự cố SNAG-001. Theo hợp đồng và phiếu WAR-001, hạng mục này thuộc bảo hành; đội kỹ thuật sẽ xác nhận lịch khi Quý khách đồng ý.',
+      },
+      usdViInput,
+    );
+    expect(usdViVerified).not.toBeNull();
   });
 
   it('verifies valid out-of-warranty quote lines with exact scaled-4 decimal math', () => {
