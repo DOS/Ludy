@@ -8,11 +8,11 @@
 //
 // A figure has more than one READING when the language does: "một tỷ hai" is 1,000,000,002 and 1.2 billion, "một trăm hai nghìn" is 102,000 and 120,000, "hai giờ" is 2 and 14 o'clock, "hai giờ ba mươi" is also 2.5; the digits are read the same way
 // ("1tr5", "1 triệu 5", "4 triệu rưỡi", "5 trăm nghìn", "2h30", "14:30"). An entry is dropped only when NONE of its readings is held, so the check stays on the safe side of an honest rewording. A figure after "khoảng", "gần", "hơn", "trên",
-// "dưới", "tầm", "chừng" or "ước" is a round figure: it is held when the transcript holds a number within a factor of two of it.
+// "dưới", "tầm", "chừng" or "ước" is a round figure: it is held when the transcript holds a number within a quarter of it (a factor of 1.25).
 //
 // What is a figure: a run of number words that holds "mười", "mươi", "trăm" or a scale word with something before it ("năm trăm", "hai nghìn"), or a run followed by a unit word (giờ, phút, ngày, tuần, tháng, năm, đồng, người, ...).
-// That keeps the ordinary words out: "một số khách", "hai bên", "năm nay", "hàng triệu người" (a scale alone is no figure), "thứ ba" (a weekday), a lone "một" (the article: "một tháng" is "a month"), and a digit word right after "anh", "chị",
-// "ông", "bà", "cô", "chú" and the like, which is a Southern nickname ("chị Ba hợp đồng", "anh Năm khách quen").
+// That keeps the ordinary words out: "một số khách", "hai bên", "năm nay", "hàng triệu người" (a scale alone is no figure), "thứ ba" (a weekday), a lone "một" (the article: "một tháng" is "a month"), and a capitalized digit word right after "anh", "chị",
+// "ông", "bà", "cô", "chú" and the like, which is a Southern nickname ("chị Ba hợp đồng", "anh Năm khách quen"; "cho em hai tuần" and "anh em năm người" are counts).
 // Residue, by design (disclosed in the PR of #12272): a figure whose value some other line of the transcript holds, a paraphrase that changes the unit, slang ("củ", "chục", "lít"), a number spelled without accents, an English number word
 // ("seven billion", left to the phrase check of the typed notes), digits in another script on the transcript side, a figure whose value is above 9e15, and a decimal comma that moves a figure by ten ("1,5 triệu" holds 15 and 1.5).
 // Imports only the invisible-character strip and the normalizer, so any feature may use it.
@@ -84,6 +84,8 @@ const SHORT_SCALES: ReadonlyMap<string, number> = new Map([
 // What a digit word right after one of these is: a nickname ("chị Ba", "anh Năm"), never a figure.
 const KINSHIP: ReadonlySet<string> = new Set(['anh', 'chị', 'em', 'ông', 'bà', 'cô', 'chú', 'bác', 'cậu', 'dì', 'thím', 'mợ']);
 // What makes the figure after it a round one ("xấp xỉ" is two words).
+// How near a number the transcript holds must be to ground a round figure: from a quarter below to a quarter above (a factor of 1.25).
+const ROUND_BAND = 1.25;
 const APPROXIMATORS: ReadonlySet<string> = new Set(['khoảng', 'gần', 'hơn', 'trên', 'dưới', 'tầm', 'chừng', 'ước', 'xỉ']);
 
 // A number word that may start or continue a run: "linh" and "lẻ" (the zero of "một trăm linh năm") and "phẩy" (the decimal point, "hai phẩy năm") only continue one.
@@ -181,8 +183,10 @@ interface Found {
 }
 
 /** The figures a text writes in words, with their readings (see the head of this file for what is a figure). */
-export function spelledFigures(text: string): SpelledFigure[] {
+export function spelledFigures(text: string, shift = true): SpelledFigure[] {
   const words = wordsOf(text);
+  // The same words as written (case kept), to tell a nickname ("chị Ba") from a count ("cho em hai tuần"): only a digit word that starts with a capital letter right after a kinship word is a name.
+  const cased = safeNormalize(stripStealthControls(text), 'NFKC').replace(/phần\s+trăm/giu, PERCENT).split(/[^\p{L}\p{N}]+/u).filter((word) => word !== '');
   const found: Found[] = [];
   let at = 0;
   while (at < words.length) {
@@ -226,7 +230,7 @@ export function spelledFigures(text: string): SpelledFigure[] {
     const hasBig = run.some((word) => word === 'mươi' || word === 'mười' || word === 'trăm' || SCALE_WORDS.has(word));
     const alone = run.length === 1 && (SCALE_WORDS.has(run[0] as string) || run[0] === 'trăm');
     const article = run.length === 1 && (run[0] === 'một' || run[0] === 'mốt' || run[0] === 'không');
-    const nickname = run.length === 1 && DIGIT_WORDS.has(run[0] as string) && KINSHIP.has(before);
+    const nickname = run.length === 1 && DIGIT_WORDS.has(run[0] as string) && KINSHIP.has(before) && cased.length === words.length && /^\p{Lu}\p{Ll}/u.test(cased[from] ?? '');
     if (!alone && !article && !nickname && before !== 'thứ' && (hasBig || UNIT_WORDS.has(next))) {
       const read = readRun(run);
       if (read !== null) {
@@ -255,6 +259,8 @@ export function spelledFigures(text: string): SpelledFigure[] {
     if (minutes !== undefined && minutes.from === hour.to + 1 && minutes.value >= 0 && minutes.value < 60) candidates.push(hour.value + minutes.value / 60);
     for (const h of candidates) {
       readings.add(fmt(h));
+      // The other half of the day is a reading of the TRANSCRIPT's hour only: the transcript side already says it in digits and words, and an entry's own hour shifted would let a made-up hour match a plain count ("hai mươi ba giờ" for "11 người").
+      if (!shift) continue;
       if (h < 12.5) readings.add(fmt(h + 12));
       else if (h > 12) readings.add(fmt(h - 12));
     }
@@ -317,19 +323,19 @@ export function digitFigureValues(text: string): string[] {
 export function spelledFigureGuard(transcript: string): (text: string) => boolean {
   let held: Set<string> | null = null;
   let heldNumbers: number[] = [];
-  // A round figure is held when the transcript holds a number within a factor of two of it.
+  // A round figure is held when the transcript holds a number within a quarter of it ("gần năm trăm triệu" for 480 triệu, "hơn hai mươi" for 23 or 24; not "gần bốn tỷ" for 2 tỷ).
   const near = (value: number): boolean => {
     let low = 0;
     let high = heldNumbers.length;
     while (low < high) {
       const mid = (low + high) >> 1;
-      if ((heldNumbers[mid] as number) < value / 2) low = mid + 1;
+      if ((heldNumbers[mid] as number) < value / ROUND_BAND) low = mid + 1;
       else high = mid;
     }
-    return low < heldNumbers.length && (heldNumbers[low] as number) <= value * 2;
+    return low < heldNumbers.length && (heldNumbers[low] as number) <= value * ROUND_BAND;
   };
   return (text: string): boolean => {
-    const said = spelledFigures(text);
+    const said = spelledFigures(text, false);
     if (said.length === 0) return false;
     if (held === null) {
       // By line, so that a run of number words never continues across two lines of the transcript.

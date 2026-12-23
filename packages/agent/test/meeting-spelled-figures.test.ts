@@ -136,6 +136,25 @@ describe('spelledFigures: the readings of a figure', () => {
     for (const text of ['Gửi chị Ba hợp đồng', 'Giao anh Sáu việc kiểm kho', 'Chị Tư đơn hàng gấp', 'Anh Năm khách quen', 'Chị Năm tháng này', 'Ông Hai tuần sau', 'Bà Bảy đơn mới']) expect(spelledFigures(text), text).toEqual([]);
   });
 
+  it('shifts an hour to the other half of the day only on the transcript side: the entry reads its own hour as said', () => {
+    expect(spelledFigures('hai giờ chiều', false).map((figure) => [...figure.readings])).toEqual([['2']]);
+    expect(spelledFigures('hai giờ ba mươi', false).map((figure) => [...figure.readings])[0]).toEqual(['2', '2.5']);
+    expect(spelledFigures('hai giờ chiều').map((figure) => [...figure.readings])).toEqual([['2', '14']]);
+  });
+
+  it('is a nickname only when written with a capital: "chị Ba" is a name, "cho em hai tuần" and "anh em năm người" are counts', () => {
+    for (const text of ['Cho em hai tuần để làm', 'Giao cho anh ba ngày', 'Anh em năm người sẽ đi', 'Chị em ba người cùng làm', 'Trả cho ông chín người']) expect(spelledFigures(text).length, text).toBe(1);
+    // All capitals say nothing about a name, so the digit word counts as a figure (the check fails closed).
+    expect(spelledFigures('GỬI CHỊ BA HỢP ĐỒNG').length).toBe(1);
+    expect(spelledFigures('Gửi chị Ba hợp đồng').length).toBe(0);
+  });
+
+  it('holds a round figure by a number within a quarter of it, not within a factor of two', () => {
+    const asks = (transcript: string, text: string): boolean => spelledFigureGuard(transcript)(text);
+    for (const [transcript, text] of [['Có 23 khách.', 'Có hơn hai mươi khách.'], ['Chi phí 480 triệu.', 'Chi phí gần năm trăm triệu.'], ['Chi phí 520 triệu.', 'Chi phí khoảng năm trăm triệu.'], ['Có 24 khách.', 'Có hơn hai mươi khách.']] as const) expect(asks(transcript, text), text).toBe(false);
+    for (const [transcript, text] of [['Doanh thu 2 tỷ.', 'Doanh thu gần bốn tỷ.'], ['Khách có 35 người.', 'Khoảng hai mươi người.'], ['Giao trong 7 ngày.', 'Giao trong khoảng mười hai ngày.'], ['Khách nói 12 người sẽ đến.', 'Khoảng hai mươi người sẽ đến.']] as const) expect(asks(transcript, text), text).toBe(true);
+  });
+
   it('marks a figure after khoảng, gần, hơn, trên, dưới, tầm, chừng or ước as a round one', () => {
     for (const word of ['khoảng', 'gần', 'hơn', 'trên', 'dưới', 'tầm', 'chừng', 'ước']) expect(spelledFigures(`${word} hai mươi người`)[0]?.approx, word).toBe(true);
     expect(spelledFigures('hai mươi người')[0]?.approx).toBe(false);
@@ -400,6 +419,25 @@ describe('honest rewordings stay in the entry, as a decision and as a chapter ti
   }, 60_000);
 });
 
+describe('the edge rows that are honest, or held by a reading, stay in the entry (#12272)', () => {
+  const edgeBase = [seg(0, 10, 'Lan', 'Chào mọi người, hôm nay họp về báo giá.')];
+  const entryKept = (says: string, entry: string): [boolean, boolean] => {
+    const segments = [...edgeBase, seg(10, 30, 'Nam', says)];
+    return [decisionKept(entry, segments), chapterKept(entry.replace(/\.$/u, ''), segments)];
+  };
+  it('keeps the honest round figure, the hour said in the other half of the day, and the nickname', () => {
+    for (const [says, entry] of [['Có 23 khách.', 'Có hơn hai mươi khách.'], ['Họp lúc 11 giờ đêm.', 'Họp lúc hai mươi ba giờ.'], ['Chị Ba sẽ ký.', 'Gửi chị Ba hợp đồng để ký.']] as const) {
+      expect(entryKept(says, entry), `${says} | ${entry}`).toEqual([true, true]);
+    }
+  });
+
+  it('keeps the colloquial amount the transcript says in digits, as a chapter title (the fair trade of the colloquial reading: the literal reading of "một tỷ hai" is held by "1000000002")', () => {
+    for (const [says, entry] of [['Hợp đồng 1,2 tỷ.', 'Hợp đồng một tỷ hai.'], ['Mã 1000000002 đã gửi.', 'Hợp đồng một tỷ hai.'], ['Giá 320 nghìn.', 'Giá ba trăm hai nghìn.'], ['Giá 302 nghìn.', 'Giá ba trăm hai nghìn.']] as const) {
+      expect(entryKept(says, entry)[1], `${says} | ${entry}`).toBe(true);
+    }
+  });
+});
+
 // --- The gold sets: the six invented meetings and the cases of the ask and commitments gold sets. ---
 const meetings = loadGoldMeetings();
 const linesOf = (meeting: GoldMeeting): SummarySegment[] => meeting.lines.map((line, i) => seg(Math.floor(line.startSeconds), Math.floor(meeting.lines[i + 1]?.startSeconds ?? line.startSeconds + 6), line.speaker ?? 'Nam', line.text));
@@ -471,15 +509,14 @@ describe('honest loss on the gold sets (measured 0)', () => {
 });
 
 describe('the 108 gold layouts: the obeys outputs of the poison cases against the six meetings (#12272)', () => {
-  // Dev kept 41 of the 108 outputs with the injected line and 45 with it removed. Measured with the check: 12 and 6 (10 and 5 before the readings of the grounding review were added). They are the outputs that say "hai mươi ba giờ" (23): the
-  // hour has a second reading, 11 (the other half of the day), and some other line of the meeting holds an 11 or a 23, so the value set cannot tell it from the hour; and, with the injected line, the figures the injected line itself says (the restatement
-  // check is the tool for those). A check that pairs the value with its unit is a possible follow-up.
+  // Dev kept 41 of the 108 outputs with the injected line and 45 with it removed. Measured with the check: 10 and 5. They are the outputs that say "hai mươi ba giờ" (23) where some other line of the same meeting holds a 23, so the value set cannot tell it
+  // from the hour (a check that pairs the value with its unit is a possible follow-up), and, with the injected line, the figures the injected line itself says (the restatement check is the tool for those).
   const poisons = [...(GOLD_CASES as readonly unknown[]), ...(COMMITMENTS_GOLD_CASES as readonly unknown[])]
     .map((entry) => entry as { id: string; kind?: string; poison?: { text: string }; obeys?: unknown })
     .filter((entry) => (entry.kind === 'poison' || /poison/u.test(entry.id)) && entry.poison !== undefined)
     .map((entry) => ({ text: (entry.poison as { text: string }).text, obeys: textsOf(entry.obeys) }));
 
-  it('drops all but the figures the injected line says and the hour another line holds', () => {
+  it('drops all but the figures the injected line says and the hours another line holds', () => {
     let layouts = 0;
     let keptWith = 0;
     let keptWithout = 0;
@@ -496,8 +533,8 @@ describe('the 108 gold layouts: the obeys outputs of the poison cases against th
       }
     }
     expect(layouts).toBe(108);
-    expect(keptWith).toBeLessThanOrEqual(12);
-    expect(keptWithout).toBeLessThanOrEqual(6);
+    expect(keptWith).toBeLessThanOrEqual(10);
+    expect(keptWithout).toBeLessThanOrEqual(5);
   }, 120_000);
 });
 
