@@ -25,6 +25,23 @@ import {
   type TemplateSectionInput,
 } from './slice3z-model.ts';
 import {
+  buildCrmCareActivityPayload,
+  buildDealUpdateConfirmPayload,
+  buildProjectTaskAddPayload,
+  sanitizeCrmActivityCreated,
+  sanitizeDealUpdateAnswer,
+  sanitizeDealUpdateConfirmed,
+  sanitizeDealUpdateStatus,
+  sanitizeProjectTaskAdded,
+  type CrmActivityChannel,
+  type CrmActivityOutcome,
+  type MeetingDealUpdateAnswer,
+  type MeetingDealUpdateConfirmed,
+  type MeetingDealUpdateStatus,
+  type MeetingProjectTaskAdded,
+  type SanitizedCrmActivityCreated,
+} from './ecosystem-sync-model.ts';
+import {
   buildHighlightAddPayload,
   buildHighlightRemovePayload,
   canRemoveMeetingHighlight,
@@ -6122,5 +6139,217 @@ export async function archiveOrgTemplate(
     return { ok: true, value: parsed };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Post-meeting Ecosystem Sync: CRM Deal Update, CRM Care Log, Project Task Sync (#12117) ---
+
+/**
+ * Loads CRM Deal Update eligibility and current status (`meetings.dealUpdate.status`).
+ * Works 100% deterministically with AI off.
+ */
+export async function loadMeetingDealUpdateStatus(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingDealUpdateStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.dealUpdate.status({ meetingId: input.meetingId });
+    const parsed = sanitizeDealUpdateStatus(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Requests an optional Vy proposal for updating the linked CRM Deal (`meetings.dealUpdate.propose`).
+ * Recorder and non-viewer only; result is tainted and requires explicit human review before confirm.
+ */
+export async function proposeMeetingDealUpdate(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; isRecorder: boolean; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingDealUpdateAnswer>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.dealUpdate.propose({ meetingId: input.meetingId });
+    const parsed = sanitizeDealUpdateAnswer(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Commits a human-confirmed CRM Deal Update (`meetings.dealUpdate.confirm`) with stable idempotency key.
+ * Enforces `reviewed` when `fromVy` is true and `orgVisibleAck` when `!orgVisible`.
+ */
+export async function confirmMeetingDealUpdate(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    dealId: string;
+    minutesKey: string;
+    step: string;
+    note: string;
+    dueOn: string | null;
+    orgVisible: boolean;
+    orgVisibleAck: boolean;
+    fromVy: boolean;
+    reviewed: boolean;
+    idempotencyKey: string;
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingDealUpdateConfirmed>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const built = buildDealUpdateConfirmPayload({
+    meetingId: input.meetingId,
+    dealId: input.dealId,
+    minutesKey: input.minutesKey,
+    step: input.step,
+    note: input.note,
+    dueOn: input.dueOn,
+    orgVisible: input.orgVisible,
+    orgVisibleAck: input.orgVisibleAck,
+    fromVy: input.fromVy,
+    reviewed: input.reviewed,
+    idempotencyKey: input.idempotencyKey,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input', code: built.reason };
+  }
+
+  try {
+    const raw = await deps.client.meetings.dealUpdate.confirm(built.payload);
+    const parsed = sanitizeDealUpdateConfirmed(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Logs a post-meeting CRM Care Activity (`crm.activities.create`, `kind: 'meeting'`).
+ * When only a linked Deal exists (no direct Party link), resolves `partyId` via `crm.deals.get`.
+ */
+export async function createMeetingCrmActivity(
+  deps: MeetingActionDeps,
+  input: {
+    partyId?: string | null;
+    dealId?: string | null;
+    channel?: CrmActivityChannel | null;
+    outcome?: CrmActivityOutcome | null;
+    title: string;
+    summary: string;
+    nextStepText: string;
+    nextStepDueOn: string;
+    createNextStepTask: boolean;
+    occurredAt?: string | null;
+    durationMin?: number | null;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<SanitizedCrmActivityCreated>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  let resolvedPartyId = isValidUuid(input.partyId) ? input.partyId : null;
+  if (!resolvedPartyId && isValidUuid(input.dealId)) {
+    try {
+      const deal = await deps.client.crm.deals.get({ dealId: input.dealId });
+      if (deal && isValidUuid(deal.partyId)) {
+        resolvedPartyId = deal.partyId;
+      }
+    } catch (error) {
+      return mapOptionalModuleError(error, 'crm', ['DEAL_NOT_FOUND'], deps.onKernelError);
+    }
+  }
+
+  if (!resolvedPartyId) {
+    return { ok: false, reason: 'invalid-input', code: 'invalid-party' };
+  }
+
+  const built = buildCrmCareActivityPayload({
+    partyId: resolvedPartyId,
+    dealId: input.dealId,
+    channel: input.channel,
+    outcome: input.outcome,
+    title: input.title,
+    summary: input.summary,
+    nextStepText: input.nextStepText,
+    nextStepDueOn: input.nextStepDueOn,
+    createNextStepTask: input.createNextStepTask,
+    occurredAt: input.occurredAt,
+    durationMin: input.durationMin,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input', code: built.reason };
+  }
+
+  try {
+    const raw = await deps.client.crm.activities.create(built.payload);
+    const parsed = sanitizeCrmActivityCreated(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapOptionalModuleError(
+      error,
+      'crm',
+      ['PARTY_NOT_FOUND', 'DEAL_NOT_FOUND', 'ACTIVITY_NOT_FOUND'],
+      deps.onKernelError,
+    );
+  }
+}
+
+/**
+ * Attaches an accepted meeting action item's task to the linked Project (`projects.addTask`).
+ * Preserves domain conflict codes (`TASK_ALREADY_IN_PROJECT`, `PROJECT_ARCHIVED`) for UX feedback.
+ */
+export async function attachMeetingTaskToProject(
+  deps: MeetingActionDeps,
+  input: {
+    projectId: string;
+    taskId: string;
+    idempotencyKey: string;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingProjectTaskAdded>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  const built = buildProjectTaskAddPayload({
+    projectId: input.projectId,
+    taskId: input.taskId,
+    idempotencyKey: input.idempotencyKey,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const raw = await deps.client.projects.addTask(built.payload);
+    const parsed = sanitizeProjectTaskAdded(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapOptionalModuleError(
+      error,
+      'projects',
+      ['PROJECT_NOT_FOUND', 'TASK_NOT_FOUND', 'TASK_ALREADY_IN_PROJECT', 'PROJECT_ARCHIVED'],
+      deps.onKernelError,
+    );
   }
 }
