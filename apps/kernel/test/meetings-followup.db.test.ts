@@ -319,26 +319,34 @@ suite('the follow-up email of a meeting (#2590)', () => {
       expect(audit.rows[0]?.detail).toMatchObject({ recipientCount: 1, outsiders: 0, domainFlagged: 1 });
     }));
 
-  it('counts a verified sender domain of the email module as the org\'s own, and leaves it out when there is none (#12169)', () =>
+  it('counts every verified sender domain of the email module as the org\'s own, and leaves out one that is not verified or when there is none (#12169, #12177)', () =>
     inOwnOrg(async () => {
       const m = await seedPublished(['attendee']);
       const BRAND = 'desk@brand-mail.test';
+      const SECOND = 'desk@second-mail.test';
+      const PENDING = 'desk@pending-mail.test';
       await addReader(m, 'brand', BRAND, 'viewer');
-      // With the email module registered and no sender domain (and no deployment sender), its query refuses: the refusal is read as "no sender domain", and the viewer's domain is outside.
+      await addReader(m, 'second', SECOND, 'viewer');
+      await addReader(m, 'pending', PENDING, 'viewer');
+      // With the email module registered and no sender domain, its query lists none: the viewer's domain is outside.
       const before = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m });
       expect(before.internalDomains).toEqual(['followup.test']);
       expect(before.recipients.find((r) => r.email === BRAND)?.external).toBe(true);
       expect(await refuses(send(m, { recipients: [BRAND] }))).toBe('RECIPIENT_NOT_CONFIRMED');
-      // A verified sender domain, as the domain check leaves it. The guard on the table lets only the check write that state, so this test, which reads what the check left and does not run it, steps the guard aside for this one row.
+      // Two verified sender domains and one still pending, as the domain check leaves them. The guard on the table lets only the check write that state, so this test, which reads what the check left and does not run it,
+      // steps the guard aside for this one write.
       await admin(async (c) => {
         await c.query('BEGIN');
         try {
           await c.query('ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard');
-          await c.query(
-            `INSERT INTO ludy_email.sender_domain (org_id, domain, status, verify_token, dkim_selector, dkim_public_key, txt_ok, spf_ok, dkim_ok, dmarc_present, verified_at, checked_at)
-             VALUES ($1, 'brand-mail.test', 'verified', $2, 'ludy1', $3, true, true, true, true, now(), now())`,
-            [orgId, '0123456789abcdef0123456789abcdef', 'A'.repeat(120)],
-          );
+          for (const [domain, status] of [['brand-mail.test', 'verified'], ['second-mail.test', 'verified'], ['pending-mail.test', 'pending']] as const) {
+            await c.query(
+              `INSERT INTO ludy_email.sender_domain (org_id, domain, status, verify_token, dkim_selector, dkim_public_key, txt_ok, spf_ok, dkim_ok, dmarc_present, verified_at, checked_at)
+               VALUES ($1, $2, $3, $4, 'ludy1', $5, true, true, true, true, $6, now())`,
+              // The table's check ties verified_at to the status: a pending domain has none, a verified one has the time it passed.
+              [orgId, domain, status, '0123456789abcdef0123456789abcdef', 'A'.repeat(120), status === 'pending' ? null : new Date()],
+            );
+          }
           await c.query('ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard');
           await c.query('COMMIT');
         } catch (error) {
@@ -347,9 +355,11 @@ suite('the follow-up email of a meeting (#2590)', () => {
         }
       });
       const after = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m });
-      expect(after.internalDomains).toEqual(['brand-mail.test', 'followup.test']);
-      expect(after.recipients.find((r) => r.email === BRAND)?.external).toBe(false);
-      expect(await send(m, { recipients: [BRAND] })).toMatchObject({ queued: 1 });
+      // Both verified domains are the org's own, whichever is the default; the pending one is not.
+      expect(after.internalDomains).toEqual(['brand-mail.test', 'followup.test', 'second-mail.test']);
+      expect(Object.fromEntries(after.recipients.filter((r) => [BRAND, SECOND, PENDING].includes(r.email)).map((r) => [r.email, r.external]))).toEqual({ [BRAND]: false, [SECOND]: false, [PENDING]: true });
+      expect(await send(m, { recipients: [BRAND, SECOND] })).toMatchObject({ queued: 2 });
+      expect(await refuses(send(m, { recipients: [PENDING] }))).toBe('RECIPIENT_NOT_CONFIRMED');
     }));
 
   it('records a suppressed address as suppressed and never queues it', async () => {

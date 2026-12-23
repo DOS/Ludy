@@ -6301,6 +6301,13 @@ export const templateCreateFromEnvelope = defineCommand({
         }
       }
     }
+    if (ancestorQueue.some((aid) => !visitedAncestors.has(aid))) {
+      throw new DomainError(
+        'SIGN_ENVELOPE_LINEAGE_DEPTH_EXCEEDED',
+        409,
+        'Source envelope lineage exceeds the maximum inspection depth and cannot be converted into a reusable template',
+      );
+    }
 
     const roleLabelStyle: SignTemplateRoleLabelStyle = input.roleLabelStyle ?? 'party_vi';
     // Never echo env.title by default because envelope titles frequently include counterparty names.
@@ -6617,20 +6624,37 @@ export const templateCreateFromEnvelope = defineCommand({
       .forShare()
       .execute();
 
+    const SPACELESS_SCRIPT_RE =
+      /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+    const SPACELESS_RUN_RE =
+      /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]+/gu;
     const slugifyPii = (value: string): string =>
       value
+        .normalize('NFKC')
         .replace(/[đĐ]/g, 'd')
         .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\p{Mn}+/gu, '')
+        .normalize('NFC')
         .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '_')
+        .replace(SPACELESS_RUN_RE, (run) => `_${run}_`)
+        .replace(/[^\p{L}\p{N}]+/gu, '_')
         .replace(/^_+|_+$/g, '');
 
-    const piiSlugTokens: string[] = [];
+    const piiSlugTokens = new Set<string>();
+    const piiSpacelessTokens = new Set<string>();
     const piiDigitTokens: string[] = [];
     const addPiiText = (value: string | null | undefined) => {
       const slug = value ? slugifyPii(value) : '';
-      if (slug && slug.length >= 3) piiSlugTokens.push(slug);
+      if (!slug) return;
+      if (Array.from(slug).length >= 2) {
+        piiSlugTokens.add(slug);
+        if (SPACELESS_SCRIPT_RE.test(slug)) {
+          const compact = slug.replace(/_/g, '');
+          if (Array.from(compact).length >= 2) {
+            piiSpacelessTokens.add(compact);
+          }
+        }
+      }
     };
     for (const s of envSigners) {
       addPiiText(s.name);
@@ -6648,9 +6672,22 @@ export const templateCreateFromEnvelope = defineCommand({
       }
     }
     const containsPii = (value: string): boolean => {
-      const paddedSlug = `_${slugifyPii(value)}_`;
-      if (paddedSlug.length > 2 && piiSlugTokens.some((tok) => paddedSlug.includes(`_${tok}_`))) {
-        return true;
+      const slug = slugifyPii(value);
+      if (slug) {
+        const paddedSlug = `_${slug}_`;
+        for (const tok of piiSlugTokens) {
+          if (paddedSlug.includes(`_${tok}_`)) {
+            return true;
+          }
+        }
+        if (piiSpacelessTokens.size > 0) {
+          const compactSlug = slug.replace(/_/g, '');
+          for (const tok of piiSpacelessTokens) {
+            if (compactSlug.includes(tok)) {
+              return true;
+            }
+          }
+        }
       }
       const digits = value.replace(/\D+/g, '');
       return digits.length >= 7 && piiDigitTokens.some((tok) => digits.includes(tok));
@@ -6663,6 +6700,8 @@ export const templateCreateFromEnvelope = defineCommand({
     const signerToTemplateRole = new Map<string, { id: string; signerRole: string; routingOrder: number }>();
     let rolesCount = 0;
     let fieldsCount = 0;
+    let effectiveStatus = tpl.status;
+    let strippedConditionRule = false;
 
     if (envSigners.length > 0) {
       let signerIdx = 0;
@@ -6881,6 +6920,9 @@ export const templateCreateFromEnvelope = defineCommand({
             ];
           });
           clonedCondition = keptRules.length > 0 ? { ...rawCondition, rules: keptRules } : null;
+          if (keptRules.length < rawCondition.rules.length) {
+            strippedConditionRule = true;
+          }
         }
         const rawFormula = parseFieldFormula(f.formula_json);
         const clonedFormula =
@@ -6955,6 +6997,16 @@ export const templateCreateFromEnvelope = defineCommand({
       }
     }
 
+    if (strippedConditionRule && effectiveStatus !== 'draft') {
+      await ctx.trx
+        .updateTable('ludy_sign.template')
+        .set({ status: 'draft', updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', tpl.id)
+        .execute();
+      effectiveStatus = 'draft';
+    }
+
     const pendingInserted = insertedDocs.filter((d) => d.inspect_status === 'pending');
     if (pendingInserted.length > 0) {
       if (insertedDocs.length === 1) {
@@ -6972,7 +7024,7 @@ export const templateCreateFromEnvelope = defineCommand({
     ctx.audit({
       templateId: tpl.id,
       sourceEnvelopeId: env.id,
-      status: tpl.status,
+      status: effectiveStatus,
       inspectStatus,
       documentCount: insertedDocs.length,
       rolesCount,
@@ -6983,7 +7035,7 @@ export const templateCreateFromEnvelope = defineCommand({
     return {
       templateId: tpl.id,
       title: resolvedTitle,
-      status: tpl.status,
+      status: effectiveStatus,
       inspectStatus,
       version: tpl.version,
       rolesCount,

@@ -382,6 +382,39 @@ suite('Email welcome email and chat opt-out/invite (#8187)', () => {
     expect(enqCapped).toEqual({ queued: false, skipReason: 'freq_cap_24h' });
   });
 
+  it('lets someone who replied "stop" to a follow-up email (scope followup) sign up and confirm, while a manual marketing suppression still blocks (#12178)', async () => {
+    const o = await makeOrg('fu');
+    const topic = await o.exec<EmailTopic>('email.topic.create', { name: 'Bản tin theo dõi', preferenceText: 'Cập nhật mỗi tuần', isDefault: true });
+    const form = await o.exec<{ id: string; slug: string }>('email.signup_form.create', {
+      slug: `fu-stop-${randomUUID().slice(0, 6)}`,
+      title: 'Đăng ký bản tin',
+      topicId: topic.id,
+      consentText: 'Tôi đồng ý nhận bản tin.',
+      doubleOptIn: true,
+      enabled: true,
+    });
+    const suppress = (address: string, scope: string) =>
+      rows(
+        'INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash($2), $3, $4)',
+        [o.orgId, address, scope, 'manual'],
+      );
+    const submit = async (address: string, token: string) =>
+      (await rows<{ res: Record<string, unknown> }>('SELECT ludy_email.signup_form_submit($1, $2, $3, $4, $5) AS res', [form.slug, address, 'Khách Theo Dõi', sha256Hex(token), sha256Hex(`meta-${token}`)]))[0]?.res;
+
+    // The follow-up stop is no bar: the confirmation mail is queued and the token confirms.
+    await suppress('fu-stop@example.com', 'followup');
+    const token = randomBytes(24).toString('hex');
+    const submitted = await submit('fu-stop@example.com', token);
+    expect(submitted?.sendConfirmation).toBe(true);
+    const confirmed = (await rows<{ res: Record<string, unknown> }>('SELECT ludy_email.signup_form_confirm($1) AS res', [sha256Hex(token)]))[0]?.res;
+    expect(confirmed?.contactPointId).toBeDefined();
+
+    // A manual marketing suppression is a bar, as before: no confirmation mail.
+    await suppress('fu-block@example.com', 'marketing');
+    const blocked = await submit('fu-block@example.com', randomBytes(24).toString('hex'));
+    expect(blocked?.sendConfirmation).toBe(false);
+  });
+
   it('supports human chat invite (double opt-in -> welcome on confirm), chat opt-out, and clears engage.email_welcome_missing once welcome template is set', async () => {
     const o = await makeOrg('chat');
     const welcomeTplId = await o.makePublishedWelcomeTemplate('Chào mừng từ chat');
