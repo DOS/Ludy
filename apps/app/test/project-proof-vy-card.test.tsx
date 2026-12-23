@@ -725,4 +725,87 @@ describe('ProjectProofVyCard (#12230, Wave 38A Slice 3)', () => {
       }
     }
   });
+
+  it('disables already-linked proposals and excludes them so valid proposals in the same list apply cleanly', async () => {
+    harness.installScopedDom();
+    const container = globalThis.document.createElement('div') as unknown as FakeDomNode;
+    globalThis.document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+
+    const linkedTaskId = '99999999-9999-4999-8999-999999999999';
+    const proofWithLinkedFirst = makeProofDetail({
+      pins: [
+        makePin(PIN_1, 1, 1, { linkedTaskId }),
+        makePin(PIN_2, 2, 1, { linkedTaskId }),
+        makePin(PIN_3, 3, 2, { authorKind: 'member', tainted: false, linkedTaskId: null }),
+      ],
+    });
+    const resultWithLinkedFirst = makeAdvisorResult({
+      taskProposals: [
+        {
+          ...makeAdvisorResult().taskProposals[0]!,
+          id: 'proposal-linked',
+          unlinkedPinIds: [],
+        },
+        {
+          ...makeAdvisorResult().taskProposals[1]!,
+          id: 'proposal-valid',
+          unlinkedPinIds: [PIN_3],
+        },
+      ],
+    });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <ProjectProofVyCard
+              projectId={PROJECT_A}
+              proof={proofWithLinkedFirst}
+              initialResult={resultWithLinkedFirst}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const linkedCheckbox = findByTestId(container, 'proof-vy-proposal-checkbox-proposal-linked');
+    const validCheckbox = findByTestId(container, 'proof-vy-proposal-checkbox-proposal-valid');
+    expect(linkedCheckbox).not.toBeNull();
+    expect(validCheckbox).not.toBeNull();
+    expect(linkedCheckbox?.disabled).toBe(true);
+    expect(linkedCheckbox?.getAttribute('aria-checked')).toBe('false');
+    expect(validCheckbox?.disabled).toBe(false);
+    expect(validCheckbox?.getAttribute('aria-checked')).toBe('true');
+
+    // Attempt to toggle disabled linked proposal has no effect
+    await act(async () => {
+      clickNode(linkedCheckbox!);
+    });
+    expect(linkedCheckbox?.getAttribute('aria-checked')).toBe('false');
+
+    // Applying submits ONLY the valid unlinked proposal
+    const applyBtn = findByTestId(container, 'proof-vy-apply-selected-btn');
+    expect(applyBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(applyBtn!);
+    });
+    await waitForAct(() => findByTestId(container, 'proof-vy-confirm-apply-btn') !== null);
+    await act(async () => {
+      clickNode(findByTestId(container, 'proof-vy-confirm-apply-btn')!);
+    });
+    await waitForAct(
+      () => findByTestId(container, 'proof-vy-proposal-applied-proposal-valid') !== null,
+    );
+
+    expect(state.mutationCalls).toHaveLength(1);
+    expect(state.mutationCalls[0]?.route).toBe('projects.proofs.applyProposal');
+    expect(state.mutationCalls[0]?.input).toMatchObject({
+      pinIds: [PIN_3],
+    });
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
 });

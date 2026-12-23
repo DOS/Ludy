@@ -801,6 +801,7 @@ export function createProjectProofAdvisorGenerator(
   return async (input, signal) => {
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
     const abortSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+    const maxOutputTokens = Math.min(8192, Math.max(3000, 2000 + input.pins.length * 45));
     const result = await metered('projects.proof_advisor', () =>
       generateText({
         model: chatModel(config),
@@ -808,7 +809,7 @@ export function createProjectProofAdvisorGenerator(
         prompt: projectProofAdvisorPrompt(input),
         output: Output.object({ schema: zProjectProofAdvisorModelOutput }),
         temperature: 0.2,
-        maxOutputTokens: 3000,
+        maxOutputTokens,
         abortSignal,
         ...retries,
       }),
@@ -837,6 +838,13 @@ export async function runProjectProofAdvisor(
 
   if (!options?.generate) {
     return fallback('off');
+  }
+
+  // Skip metered AI call when open pins exceed the prompt window so the org is never
+  // charged for an input whose full open-pin allowlist cannot fit in the prompt.
+  const openPinCount = input.pins.filter((p) => p.status === 'open').length;
+  if (openPinCount > PROJECT_PROOF_ADVISOR_PROMPT_PINS_MAX) {
+    return fallback('unavailable');
   }
 
   try {

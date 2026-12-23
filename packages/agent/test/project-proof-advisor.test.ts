@@ -366,6 +366,47 @@ describe('projectProofAdvisor (Wave 38A Slice 3)', () => {
     expect(res.fallbackReason).toBe('refused');
   });
 
+  it('skips metered AI call before charging org when open pins exceed prompt capacity (>80)', async () => {
+    const manyPins = Array.from({ length: 81 }, (_, idx) => ({
+      id: `01900000-0000-7000-8000-${String(idx + 1).padStart(12, '0')}`,
+      revisionId: REV_2,
+      revisionNo: 2,
+      pinNo: idx + 1,
+      pageNo: (idx % 10) + 1,
+      body: `Adjust markup item ${idx + 1}`,
+      authorKind: 'client' as const,
+      status: 'open' as const,
+      tainted: true,
+      linkedTaskId: null,
+      changeKind: 'minor_fix' as const,
+    }));
+    const input = makeProofInput({
+      pins: manyPins,
+      stats: {
+        revisionCount: 2,
+        totalPinCount: 81,
+        openPinCount: 81,
+        resolvedPinCount: 0,
+        clientTaintedPinCount: 81,
+        unlinkedOpenPinCount: 81,
+        linkedTaskCount: 0,
+      },
+    });
+    let generateCalled = false;
+    const res = await runProjectProofAdvisor(input, {
+      generate: async () => {
+        generateCalled = true;
+        return {
+          output: makeValidModelOutput(),
+          usage: { inputTokens: 100, outputTokens: 50 },
+        };
+      },
+    });
+    expect(generateCalled).toBe(false);
+    expect(res.mode).toBe('deterministic');
+    expect(res.fallbackReason).toBe('unavailable');
+  });
+
   it('rejects taskProposals when openPinCount is 0', () => {
     const input = makeProofInput({
       pins: [makeProofInput().pins[2]!],

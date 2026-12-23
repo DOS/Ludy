@@ -41819,7 +41819,7 @@ export const en = {
       selectProposalAria: 'Select task proposal: {title}',
       proposalAppliedBadge: 'Task created',
       unlinkedPinsCount: '{count} unlinked pin(s)',
-      allPinsLinkedHint: 'Pins already linked (will create a consolidated task)',
+      allPinsLinkedHint: 'All pins are already linked (no new task will be created)',
       confirmApplyPrompt: 'Confirm creating and linking {count} selected follow-up task(s) in this project?',
       appliedProposalsToast: 'Created follow-up tasks for {count} selected proposal(s).',
       clientReplyHeading: 'Client response summary draft',

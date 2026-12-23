@@ -41844,7 +41844,7 @@ export const vi = {
       selectProposalAria: 'Chọn đề xuất công việc: {title}',
       proposalAppliedBadge: 'Đã tạo công việc',
       unlinkedPinsCount: '{count} ghim chưa gắn công việc',
-      allPinsLinkedHint: 'Các ghim đã có công việc liên kết (tạo việc tổng hợp mới)',
+      allPinsLinkedHint: 'Tất cả ghim đã có công việc liên kết (không tạo thêm công việc)',
       confirmApplyPrompt: 'Xác nhận tạo và liên kết {count} công việc đã chọn vào dự án?',
       appliedProposalsToast: 'Đã tạo công việc cho {count} đề xuất đã chọn.',
       clientReplyHeading: 'Bản nháp phản hồi khách hàng',

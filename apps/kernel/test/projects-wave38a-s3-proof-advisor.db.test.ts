@@ -448,6 +448,12 @@ suite('Projects Wave 38A Slice 3: Metered @Vy Proof Feedback Consolidation Advis
     expect(
       adminSource.deterministicClusters.some((c) => c.changeKind === 'scope_change'),
     ).toBe(true);
+    // Multi-revision cluster disambiguates pin references with revision prefix (v1 #1, v2 #1)
+    const multiRevCluster = adminSource.deterministicClusters.find(
+      (c) => c.pinIds.includes(pin1.pin.id) && c.pinIds.includes(pin2.pin.id),
+    );
+    expect(multiRevCluster?.title).toContain('v1 #1');
+    expect(multiRevCluster?.title).toContain('v2 #1');
     expect(adminSource.deterministicTaskProposals.length).toBeGreaterThanOrEqual(1);
     // Resolved pin #4 must never appear in open-pin follow-up proposals
     for (const proposal of adminSource.deterministicTaskProposals) {

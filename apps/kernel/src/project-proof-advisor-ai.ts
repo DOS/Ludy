@@ -12,6 +12,7 @@ import {
   AiMeterMissingError,
   PROJECT_PROOF_ADVISOR_AGENT,
   PROJECT_PROOF_ADVISOR_OPERATION,
+  PROJECT_PROOF_ADVISOR_PROMPT_PINS_MAX,
   buildDeterministicProjectProofAdvisor,
   withAiScope,
   type AiMeter,
@@ -128,6 +129,7 @@ export async function prepareProjectProofAdvisor(
     mode: 'ai' | 'deterministic',
     aiState: ProjectProofAdvisorAiState,
     fallbackReason?: ProjectProofAdvisorFallbackReason,
+    noticeOverride?: string,
   ): ProjectProofAdvisorResult => ({
     projectId: source.projectId,
     projectName: source.projectName,
@@ -148,15 +150,22 @@ export async function prepareProjectProofAdvisor(
     clientReplyDraft: payload.clientReplyDraft,
     verifiedFlagCodes: payload.verifiedFlagCodes,
     highlights: payload.highlights,
-    notice: fallbackReason ? fallbackNotice(locale, fallbackReason) : null,
+    notice: noticeOverride ?? (fallbackReason ? fallbackNotice(locale, fallbackReason) : null),
     tainted: true,
     humanApprovalRequired: true,
   });
 
   const deterministicFallback = (
     reason: ProjectProofAdvisorFallbackReason,
+    noticeOverride?: string,
   ): ProjectProofAdvisorResult =>
-    buildResult(buildDeterministicProjectProofAdvisor(input), 'deterministic', reason, reason);
+    buildResult(
+      buildDeterministicProjectProofAdvisor(input),
+      'deterministic',
+      reason,
+      reason,
+      noticeOverride,
+    );
 
   if (!source.aiAllowed) {
     return deterministicFallback('forbidden');
@@ -169,6 +178,15 @@ export async function prepareProjectProofAdvisor(
   }
   if (source.aiBudgetSpent) {
     return deterministicFallback('budget');
+  }
+  const openPinCount = source.pins.filter((p) => p.status === 'open').length;
+  if (openPinCount > PROJECT_PROOF_ADVISOR_PROMPT_PINS_MAX) {
+    return deterministicFallback(
+      'unavailable',
+      locale === 'en'
+        ? `Showing deterministic feedback consolidation because this proof has more than ${PROJECT_PROOF_ADVISOR_PROMPT_PINS_MAX} open pins.`
+        : `Đang hiển thị kết quả tổng hợp theo quy tắc vì bản duyệt có hơn ${PROJECT_PROOF_ADVISOR_PROMPT_PINS_MAX} ghim đang mở.`,
+    );
   }
 
   const ticket = ai.budget.take(orgId, userId);

@@ -255,9 +255,48 @@ export function ProjectProofVyCard({
   });
 
   const liveUnlinkedPinIds = useMemo(
-    () => new Set(proof.pins.filter((p) => p.linkedTaskId === null).map((p) => p.id)),
+    () =>
+      new Set(
+        proof.pins
+          .filter((p) => p.status === 'open' && p.linkedTaskId === null)
+          .map((p) => p.id),
+      ),
     [proof.pins],
   );
+
+  const pinRevisionNoById = useMemo(() => {
+    const revNoByRevId = new Map<string, number>();
+    for (const rev of proof.revisions) {
+      revNoByRevId.set(rev.id, rev.revisionNo);
+    }
+    const map = new Map<string, number>();
+    for (const pin of proof.pins) {
+      const revNo = revNoByRevId.get(pin.revisionId);
+      if (revNo !== undefined) {
+        map.set(pin.id, revNo);
+      }
+    }
+    return map;
+  }, [proof.revisions, proof.pins]);
+
+  const formatGroupPinBadge = (pinIds: readonly string[], pinNo: number, idx: number): string => {
+    const revNos = new Set<number>();
+    for (const id of pinIds) {
+      const revNo = pinRevisionNoById.get(id);
+      if (revNo !== undefined) revNos.add(revNo);
+    }
+    if (revNos.size > 1) {
+      const pinId = pinIds[idx];
+      const revNo = pinId ? pinRevisionNoById.get(pinId) : undefined;
+      if (revNo !== undefined) {
+        return `v${revNo} #${pinNo}`;
+      }
+    }
+    return `#${pinNo}`;
+  };
+
+  const getLiveUnlinkedCount = (proposal: ProjectProofAdvisorTaskProposal): number =>
+    proposal.unlinkedPinIds.filter((pid) => liveUnlinkedPinIds.has(pid)).length;
 
   const resetMutationsRef = useRef(() => {});
   resetMutationsRef.current = () => {
@@ -296,7 +335,7 @@ export function ProjectProofVyCard({
   const appliedSet = new Set(appliedProposalIds);
   const selectedSet = new Set(selectedProposalIds);
   const actionableSelectedProposals = (result?.taskProposals ?? []).filter(
-    (p) => selectedSet.has(p.id) && !appliedSet.has(p.id),
+    (p) => selectedSet.has(p.id) && !appliedSet.has(p.id) && getLiveUnlinkedCount(p) > 0,
   );
 
   const handleAdviseClick = () => {
@@ -543,7 +582,7 @@ export function ProjectProofVyCard({
                         ))}
                         {cluster.pinNos.map((pinNo, idx) => (
                           <Badge key={`pin-${cluster.pinIds[idx] ?? idx}`} variant="secondary">
-                            #{pinNo}
+                            {formatGroupPinBadge(cluster.pinIds, pinNo, idx)}
                           </Badge>
                         ))}
                         <span className="text-xs text-muted-foreground">
@@ -599,10 +638,15 @@ export function ProjectProofVyCard({
                 <div className="space-y-2">
                   {result.taskProposals.map((proposal) => {
                     const isApplied = appliedSet.has(proposal.id);
-                    const isChecked = !isApplied && selectedSet.has(proposal.id);
-                    const unlinkedCount = proposal.unlinkedPinIds.filter((pid) =>
-                      liveUnlinkedPinIds.has(pid),
-                    ).length;
+                    const unlinkedCount = getLiveUnlinkedCount(proposal);
+                    const hasNoUnlinkedPins = unlinkedCount === 0;
+                    const isCheckboxDisabled =
+                      isReadOnly ||
+                      isApplied ||
+                      hasNoUnlinkedPins ||
+                      applyProposalsMutation.isPending;
+                    const isChecked =
+                      !isApplied && !hasNoUnlinkedPins && selectedSet.has(proposal.id);
                     const checkboxId = `proof-vy-proposal-check-${proposal.id}`;
                     return (
                       <div
@@ -618,7 +662,7 @@ export function ProjectProofVyCard({
                             <Checkbox
                               id={checkboxId}
                               checked={isChecked}
-                              disabled={isReadOnly || isApplied || applyProposalsMutation.isPending}
+                              disabled={isCheckboxDisabled}
                               onCheckedChange={(checked) =>
                                 handleToggleProposal(proposal.id, checked === true)
                               }
@@ -658,7 +702,7 @@ export function ProjectProofVyCard({
                               ))}
                               {proposal.pinNos.map((pinNo, idx) => (
                                 <Badge key={`p-pin-${proposal.pinIds[idx] ?? idx}`} variant="secondary">
-                                  #{pinNo}
+                                  {formatGroupPinBadge(proposal.pinIds, pinNo, idx)}
                                 </Badge>
                               ))}
                               <span className="text-xs text-muted-foreground">

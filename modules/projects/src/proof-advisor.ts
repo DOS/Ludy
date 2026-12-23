@@ -387,10 +387,20 @@ function formatPagesLabel(pageNos: readonly number[], locale: 'vi' | 'en'): stri
   return locale === 'en' ? `Pages ${joined}` : `Trang ${joined}`;
 }
 
-function formatPinNosShort(pinNos: readonly number[]): string {
-  return pinNos
+function formatPinRef(
+  pin: { revisionNo: number; pinNo: number },
+  multiRevision: boolean,
+): string {
+  return multiRevision ? `v${pin.revisionNo} #${pin.pinNo}` : `#${pin.pinNo}`;
+}
+
+function formatPinRefsShort(
+  pins: readonly { revisionNo: number; pinNo: number }[],
+  multiRevision: boolean,
+): string {
+  return pins
     .slice(0, 5)
-    .map((n) => `#${n}`)
+    .map((p) => formatPinRef(p, multiRevision))
     .join(', ');
 }
 
@@ -512,17 +522,20 @@ function buildDeterministicClustersAndProposals(args: {
 
   for (const bucket of keptBuckets) {
     const idx = clusters.length + 1;
-    const orderedPins = [...bucket.pins].sort((a, b) => a.pinNo - b.pinNo);
+    const orderedPins = [...bucket.pins].sort(
+      (a, b) => a.revisionNo - b.revisionNo || a.pinNo - b.pinNo,
+    );
     const openPins = orderedPins.filter((p) => p.status === 'open');
     const resolvedPinCount = orderedPins.length - openPins.length;
     const hasTaintedClientPin = orderedPins.some((p) => p.tainted || p.authorKind === 'client');
     const pageNos = [...bucket.pageNos].sort((a, b) => a - b).slice(0, PROJECT_PROOF_ADVISOR_PAGES_PER_GROUP_MAX);
     const pinIds = orderedPins.map((p) => p.id);
     const pinNos = orderedPins.map((p) => p.pinNo);
+    const clusterMultiRev = new Set(orderedPins.map((p) => p.revisionNo)).size > 1;
     const priority = changeKindPriority(bucket.changeKind, openPins.length, hasTaintedClientPin);
     const pageLabel = formatPagesLabel(pageNos, locale);
     const kindLabel = changeKindLabel(bucket.changeKind, locale);
-    const pinShort = formatPinNosShort(pinNos);
+    const pinShort = formatPinRefsShort(orderedPins, clusterMultiRev);
     const leadSnippet = sliceUtf16Safe((openPins[0] ?? orderedPins[0])?.body ?? kindLabel, 90);
 
     const title = sliceUtf16Safe(`${pageLabel}: ${kindLabel} (${pinShort})`, 160);
@@ -552,11 +565,12 @@ function buildDeterministicClustersAndProposals(args: {
       const openPinIds = openPins.map((p) => p.id);
       const openPinNos = openPins.map((p) => p.pinNo);
       const unlinkedPinIds = openPins.filter((p) => p.linkedTaskId === null).map((p) => p.id);
+      const openMultiRev = new Set(openPins.map((p) => p.revisionNo)).size > 1;
       const openPageNos = [...new Set(openPins.map((p) => p.pageNo))]
         .sort((a, b) => a - b)
         .slice(0, PROJECT_PROOF_ADVISOR_PAGES_PER_GROUP_MAX);
       const openPageLabel = formatPagesLabel(openPageNos, locale);
-      const openPinShort = formatPinNosShort(openPinNos);
+      const openPinShort = formatPinRefsShort(openPins, openMultiRev);
       const openHasTainted = openPins.some((p) => p.tainted || p.authorKind === 'client');
       const taskTitle = sliceUtf16Safe(
         `[${proofCode}] ${openPageLabel} (${openPinShort}): ${sliceUtf16Safe(openPins[0]?.body ?? kindLabel, 100)}`,
@@ -564,7 +578,7 @@ function buildDeterministicClustersAndProposals(args: {
       );
       const bulletPreview = openPins
         .slice(0, 4)
-        .map((p) => `Pin #${p.pinNo} (P${p.pageNo}): ${sliceUtf16Safe(p.body, 110)}`)
+        .map((p) => `Pin ${formatPinRef(p, openMultiRev)} (P${p.pageNo}): ${sliceUtf16Safe(p.body, 110)}`)
         .join('; ');
       const taskDesc = sliceUtf16Safe(
         locale === 'en'
