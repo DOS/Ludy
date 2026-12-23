@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Formula-safe UTF-8 BOM RFC 4180 CSV export helpers for Working Capital Workbench (#12111):
+// AR/AP 5-bucket aging summary (with undated/advances lines and partial/estimated metadata rows)
+// and Credit-Risk Watchlist schedule. Preserves canonical decimal strings without JS float math.
+import {
+  WORKING_CAPITAL_AGING_BUCKET_KEYS,
+  type CreditRiskWatchlistRowOut,
+  type FinanceWorkingCapitalOut,
+} from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
+
+export const CSV_UTF8_BOM = '\uFEFF';
+
+const FORMULA_INJECTION_PREFIX = /^[=+\-@\t\r]/;
+const SAFE_SIGNED_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;
+const NEGATIVE_ZERO_RE = /^-0+(?:\.0+)?$/;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface WorkingCapitalAgingCsvLabels {
+  headers: {
+    period: string;
+    asOf: string;
+    currency: string;
+    lineItem: string;
+    arAmount: string;
+    arSharePct: string;
+    apAmount: string;
+    apSharePct: string;
+    notes: string;
+  };
+  buckets: Readonly<Record<(typeof WORKING_CAPITAL_AGING_BUCKET_KEYS)[number], string>>;
+  rows: {
+    datedSubtotal: string;
+    overdueTotal: string;
+    undatedBalance: string;
+    totalOpenBalance: string;
+    advances: string;
+    metadataTruncated: string;
+    metadataEstimatedDueDates: string;
+  };
+  notes: {
+    truncatedBody: string;
+    estimatedDueDatesBody: string;
+    scopeAr: string;
+    scopeAp: string;
+    scopeBoth: string;
+    scopePeriod: string;
+  };
+}
+
+export interface CreditWatchlistCsvLabels {
+  headers: {
+    period: string;
+    asOf: string;
+    customerName: string;
+    riskLevel: string;
+    overdueAmount: string;
+    openBalance: string;
+    oldestOverdueDays: string;
+    grossMarginPct: string;
+    riskReasons: string;
+    currency: string;
+  };
+  unnamedCustomer: string;
+  riskLevels: Readonly<Record<CreditRiskWatchlistRowOut['riskLevel'], string>>;
+  reasons: Readonly<Record<CreditRiskWatchlistRowOut['reasons'][number], string>>;
+  truncatedRowLabel: string;
+  truncatedNotice: string;
+}
+
+/**
+ * Escapes a single text CSV cell per RFC 4180 and neutralizes spreadsheet formula injection
+ * (`=`, `+`, `-`, `@`, `\t`, `\r` both raw and after leading whitespace).
+ */
+export function sanitizeWorkingCapitalCsvCell(raw: string): string {
+  const needsNeutralize =
+    FORMULA_INJECTION_PREFIX.test(raw) || FORMULA_INJECTION_PREFIX.test(raw.trimStart());
+  const safe = needsNeutralize ? `'${raw}` : raw;
+  if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
+    return `"${safe.replaceAll('"', '""')}"`;
+  }
+  return safe;
+}
+
+/**
+ * Preserves canonical decimal strings (including signed decimals such as negative gross margins)
+ * with zero JS floating-point drift, while neutralizing any non-numeric or formula-like input.
+ */
+export function formatWorkingCapitalDecimalCell(raw: string | null | undefined): string {
+  if (raw === null || raw === undefined) return '';
+  const trimmed = raw.trim();
+  if (trimmed === '') return '';
+  if (SAFE_SIGNED_DECIMAL_RE.test(trimmed)) {
+    return NEGATIVE_ZERO_RE.test(trimmed) ? trimmed.slice(1) : trimmed;
+  }
+  if (FORMULA_INJECTION_PREFIX.test(raw) || FORMULA_INJECTION_PREFIX.test(trimmed)) {
+    return sanitizeWorkingCapitalCsvCell(raw);
+  }
+  try {
+    const dec = new Decimal(trimmed);
+    if (!dec.isFinite()) return sanitizeWorkingCapitalCsvCell(raw);
+    const fixed = dec.toFixed();
+    const normalized = NEGATIVE_ZERO_RE.test(fixed) ? fixed.slice(1) : fixed;
+    return SAFE_SIGNED_DECIMAL_RE.test(normalized)
+      ? normalized
+      : sanitizeWorkingCapitalCsvCell(raw);
+  } catch {
+    return sanitizeWorkingCapitalCsvCell(raw);
+  }
+}
+
+function resolveCsvPartyName(partyName: string | null | undefined, fallbackLabel: string): string {
+  const raw = partyName ?? '';
+  const trimmed = raw.trim();
+  if (!trimmed || UUID_PATTERN.test(trimmed)) return fallbackLabel;
+  // Preserve leading whitespace when neutralizing formula payloads so leading-space attacks stay visibly escaped.
+  if (FORMULA_INJECTION_PREFIX.test(raw) || FORMULA_INJECTION_PREFIX.test(trimmed)) {
+    return raw;
+  }
+  return trimmed;
+}
+
+function resolveScopeText(
+  arFlag: boolean,
+  apFlag: boolean,
+  notes: WorkingCapitalAgingCsvLabels['notes'],
+): string {
+  if (arFlag && apFlag) return notes.scopeBoth;
+  if (arFlag) return notes.scopeAr;
+  if (apFlag) return notes.scopeAp;
+  return notes.scopePeriod;
+}
+
+/**
+ * Builds a formula-safe UTF-8 BOM RFC 4180 CSV for AR (131) vs AP (331) Aging Summary,
+ * including all 5 buckets, shares, undated/advances lines, and explicit metadata rows
+ * whenever data is truncated or uses estimated due dates.
+ */
+export function buildWorkingCapitalAgingCsv(
+  data: Pick<FinanceWorkingCapitalOut, 'period' | 'asOf' | 'arAging' | 'apAging' | 'truncated'>,
+  bookCurrency: string,
+  labels: WorkingCapitalAgingCsvLabels,
+): string {
+  const currency = bookCurrency.trim() || 'VND';
+  const headerCells = [
+    labels.headers.period,
+    labels.headers.asOf,
+    labels.headers.currency,
+    labels.headers.lineItem,
+    labels.headers.arAmount,
+    labels.headers.arSharePct,
+    labels.headers.apAmount,
+    labels.headers.apSharePct,
+    labels.headers.notes,
+  ];
+  const lines: string[] = [headerCells.map(sanitizeWorkingCapitalCsvCell).join(',')];
+
+  const pushRow = (
+    lineItem: string,
+    arAmount: string,
+    arSharePct: string,
+    apAmount: string,
+    apSharePct: string,
+    notes: string = '',
+  ): void => {
+    lines.push(
+      [
+        sanitizeWorkingCapitalCsvCell(data.period),
+        sanitizeWorkingCapitalCsvCell(data.asOf),
+        sanitizeWorkingCapitalCsvCell(currency),
+        sanitizeWorkingCapitalCsvCell(lineItem),
+        formatWorkingCapitalDecimalCell(arAmount),
+        formatWorkingCapitalDecimalCell(arSharePct),
+        formatWorkingCapitalDecimalCell(apAmount),
+        formatWorkingCapitalDecimalCell(apSharePct),
+        sanitizeWorkingCapitalCsvCell(notes),
+      ].join(','),
+    );
+  };
+
+  for (const bucketKey of WORKING_CAPITAL_AGING_BUCKET_KEYS) {
+    pushRow(
+      labels.buckets[bucketKey],
+      data.arAging.buckets[bucketKey],
+      data.arAging.bucketSharesPct[bucketKey],
+      data.apAging.buckets[bucketKey],
+      data.apAging.bucketSharesPct[bucketKey],
+    );
+  }
+
+  pushRow(labels.rows.datedSubtotal, data.arAging.datedTotal, '', data.apAging.datedTotal, '');
+  pushRow(
+    labels.rows.overdueTotal,
+    data.arAging.overdueTotal,
+    data.arAging.overdueSharePct,
+    data.apAging.overdueTotal,
+    data.apAging.overdueSharePct,
+  );
+  pushRow(labels.rows.undatedBalance, data.arAging.undated, '', data.apAging.undated, '');
+  pushRow(labels.rows.totalOpenBalance, data.arAging.totalOpen, '', data.apAging.totalOpen, '');
+  pushRow(labels.rows.advances, data.arAging.advances, '', data.apAging.advances, '');
+
+  const isTruncated = data.truncated || data.arAging.truncated || data.apAging.truncated;
+  if (isTruncated) {
+    const scope = resolveScopeText(data.arAging.truncated, data.apAging.truncated, labels.notes);
+    pushRow(
+      labels.rows.metadataTruncated,
+      '',
+      '',
+      '',
+      '',
+      `${labels.notes.truncatedBody} (${scope})`,
+    );
+  }
+
+  const hasEstimatedDueDates = data.arAging.estimatedDueDates || data.apAging.estimatedDueDates;
+  if (hasEstimatedDueDates) {
+    const scope = resolveScopeText(
+      data.arAging.estimatedDueDates,
+      data.apAging.estimatedDueDates,
+      labels.notes,
+    );
+    pushRow(
+      labels.rows.metadataEstimatedDueDates,
+      '',
+      '',
+      '',
+      '',
+      `${labels.notes.estimatedDueDatesBody} (${scope})`,
+    );
+  }
+
+  return `${CSV_UTF8_BOM}${lines.join('\r\n')}`;
+}
+
+/**
+ * Builds a formula-safe UTF-8 BOM RFC 4180 CSV for the Credit-Risk Watchlist,
+ * guarding against UUID leaks, float drift, formula injection, and undisclosed truncation.
+ */
+export function buildCreditWatchlistCsv(
+  data: Pick<
+    FinanceWorkingCapitalOut,
+    'period' | 'asOf' | 'watchlist' | 'watchlistSummary' | 'truncated'
+  >,
+  bookCurrency: string,
+  labels: CreditWatchlistCsvLabels,
+): string {
+  const currency = bookCurrency.trim() || 'VND';
+  const headerCells = [
+    labels.headers.period,
+    labels.headers.asOf,
+    labels.headers.customerName,
+    labels.headers.riskLevel,
+    labels.headers.overdueAmount,
+    labels.headers.openBalance,
+    labels.headers.oldestOverdueDays,
+    labels.headers.grossMarginPct,
+    labels.headers.riskReasons,
+    labels.headers.currency,
+  ];
+  const lines: string[] = [headerCells.map(sanitizeWorkingCapitalCsvCell).join(',')];
+
+  for (const row of data.watchlist) {
+    const customerName = resolveCsvPartyName(row.partyName, labels.unnamedCustomer);
+    const riskLevelLabel = labels.riskLevels[row.riskLevel] ?? row.riskLevel;
+    const oldestOverdueDays =
+      Number.isInteger(row.maxDaysOverdue) && row.maxDaysOverdue >= 0
+        ? String(row.maxDaysOverdue)
+        : '0';
+    const grossMarginCell =
+      row.grossMarginPct !== null && row.marginStatus !== 'unknown'
+        ? formatWorkingCapitalDecimalCell(row.grossMarginPct)
+        : '';
+    const riskReasons = row.reasons.map((code) => labels.reasons[code] ?? code).join('; ');
+
+    lines.push(
+      [
+        sanitizeWorkingCapitalCsvCell(data.period),
+        sanitizeWorkingCapitalCsvCell(data.asOf),
+        sanitizeWorkingCapitalCsvCell(customerName),
+        sanitizeWorkingCapitalCsvCell(riskLevelLabel),
+        formatWorkingCapitalDecimalCell(row.overdueTotal),
+        formatWorkingCapitalDecimalCell(row.totalOpenAr),
+        oldestOverdueDays,
+        grossMarginCell,
+        sanitizeWorkingCapitalCsvCell(riskReasons),
+        sanitizeWorkingCapitalCsvCell(currency),
+      ].join(','),
+    );
+  }
+
+  if (data.truncated || data.watchlistSummary.truncated) {
+    lines.push(
+      [
+        sanitizeWorkingCapitalCsvCell(data.period),
+        sanitizeWorkingCapitalCsvCell(data.asOf),
+        sanitizeWorkingCapitalCsvCell(labels.truncatedRowLabel),
+        '',
+        '',
+        '',
+        '',
+        '',
+        sanitizeWorkingCapitalCsvCell(labels.truncatedNotice),
+        sanitizeWorkingCapitalCsvCell(currency),
+      ].join(','),
+    );
+  }
+
+  return `${CSV_UTF8_BOM}${lines.join('\r\n')}`;
+}
+
+export function sanitizeCsvFilenameSegment(
+  raw: string | null | undefined,
+  fallback: string,
+  maxLength: number = 48,
+): string {
+  const cleaned = (raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, maxLength)
+    .replace(/-+$/g, '');
+  return cleaned || fallback;
+}
+
+export function sanitizeCsvFilename(rawFilename: string, fallbackBase: string = 'working-capital-export'): string {
+  const withoutExt = rawFilename.replace(/\.csv$/i, '');
+  const base = sanitizeCsvFilenameSegment(withoutExt, fallbackBase, 120);
+  return `${base}.csv`;
+}
+
+export function workingCapitalAgingCsvFilename(
+  period: string,
+  asOf: string,
+  orgSlug?: string,
+): string {
+  const slugSegment = orgSlug ? sanitizeCsvFilenameSegment(orgSlug, '') : '';
+  const periodSegment = sanitizeCsvFilenameSegment(period, 'period');
+  const asOfSegment = sanitizeCsvFilenameSegment(asOf, 'as-of');
+  const prefix = slugSegment ? `${slugSegment}-` : '';
+  return `${prefix}working-capital-aging-${periodSegment}-${asOfSegment}.csv`;
+}
+
+export function creditWatchlistCsvFilename(
+  period: string,
+  asOf: string,
+  orgSlug?: string,
+): string {
+  const slugSegment = orgSlug ? sanitizeCsvFilenameSegment(orgSlug, '') : '';
+  const periodSegment = sanitizeCsvFilenameSegment(period, 'period');
+  const asOfSegment = sanitizeCsvFilenameSegment(asOf, 'as-of');
+  const prefix = slugSegment ? `${slugSegment}-` : '';
+  return `${prefix}working-capital-watchlist-${periodSegment}-${asOfSegment}.csv`;
+}
+
+export function downloadWorkingCapitalCsv(filename: string, csvContent: string): void {
+  const safeFilename = sanitizeCsvFilename(filename);
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = safeFilename;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  let clicked = false;
+  try {
+    anchor.click();
+    clicked = true;
+  } finally {
+    anchor.parentNode?.removeChild(anchor);
+    if (clicked) {
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+      }, 1000);
+    } else {
+      URL.revokeObjectURL(url);
+    }
+  }
+}

@@ -20,11 +20,12 @@ import {
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { buttonVariants } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import {
   Table,
@@ -41,6 +42,13 @@ import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { orpc } from '../../lib/api.ts';
 import { formatDate, formatDecimal, formatMoney } from '../../lib/format.ts';
 import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../../lib/stream-hook.ts';
+import {
+  buildCreditWatchlistCsv,
+  buildWorkingCapitalAgingCsv,
+  creditWatchlistCsvFilename,
+  downloadWorkingCapitalCsv,
+  workingCapitalAgingCsvFilename,
+} from '../../lib/working-capital-csv.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { Empty, LoadError, MoneyText } from '../ui.tsx';
 
@@ -676,6 +684,85 @@ export function WorkingCapitalWorkbench({
   );
 
   const isPending = !workbenchQuery.isError && (!ready || workbenchQuery.isPending);
+  const canExportAging = Boolean(data && !isEmpty);
+  const canExportWatchlist = Boolean(data && !isEmpty && data.watchlist.length > 0);
+
+  const handleExportAgingCsv = () => {
+    if (!data || isEmpty) return;
+    const csv = buildWorkingCapitalAgingCsv(data, bookCurrency, {
+      headers: {
+        period: t('export.agingCsv.colPeriod'),
+        asOf: t('export.agingCsv.colAsOf'),
+        currency: t('export.agingCsv.colCurrency'),
+        lineItem: t('export.agingCsv.colLineItem'),
+        arAmount: t('export.agingCsv.colArAmount'),
+        arSharePct: t('export.agingCsv.colArSharePct'),
+        apAmount: t('export.agingCsv.colApAmount'),
+        apSharePct: t('export.agingCsv.colApSharePct'),
+        notes: t('export.agingCsv.colNotes'),
+      },
+      buckets: {
+        not_due: t('aging.buckets.not_due'),
+        overdue_1_30: t('aging.buckets.overdue_1_30'),
+        overdue_31_60: t('aging.buckets.overdue_31_60'),
+        overdue_61_90: t('aging.buckets.overdue_61_90'),
+        overdue_over_90: t('aging.buckets.overdue_over_90'),
+      },
+      rows: {
+        datedSubtotal: t('export.agingCsv.rowDatedSubtotal'),
+        overdueTotal: t('export.agingCsv.rowOverdueTotal'),
+        undatedBalance: t('export.agingCsv.rowUndatedBalance'),
+        totalOpenBalance: t('export.agingCsv.rowTotalOpenBalance'),
+        advances: t('export.agingCsv.rowAdvances'),
+        metadataTruncated: t('export.agingCsv.rowMetadataTruncated'),
+        metadataEstimatedDueDates: t('export.agingCsv.rowMetadataEstimatedDueDates'),
+      },
+      notes: {
+        truncatedBody: t('export.agingCsv.truncatedBody'),
+        estimatedDueDatesBody: t('export.agingCsv.estimatedDueDatesBody'),
+        scopeAr: t('export.agingCsv.scopeAr'),
+        scopeAp: t('export.agingCsv.scopeAp'),
+        scopeBoth: t('export.agingCsv.scopeBoth'),
+        scopePeriod: t('export.agingCsv.scopePeriod'),
+      },
+    });
+    const filename = workingCapitalAgingCsvFilename(data.period, data.asOf, slug);
+    downloadWorkingCapitalCsv(filename, csv);
+  };
+
+  const handleExportWatchlistCsv = () => {
+    if (!data || isEmpty || data.watchlist.length === 0) return;
+    const csv = buildCreditWatchlistCsv(data, bookCurrency, {
+      headers: {
+        period: t('export.watchlistCsv.colPeriod'),
+        asOf: t('export.watchlistCsv.colAsOf'),
+        customerName: t('export.watchlistCsv.colCustomer'),
+        riskLevel: t('export.watchlistCsv.colRiskLevel'),
+        overdueAmount: t('export.watchlistCsv.colOverdueAmount'),
+        openBalance: t('export.watchlistCsv.colOpenBalance'),
+        oldestOverdueDays: t('export.watchlistCsv.colOldestOverdueDays'),
+        grossMarginPct: t('export.watchlistCsv.colGrossMarginPct'),
+        riskReasons: t('export.watchlistCsv.colRiskReasons'),
+        currency: t('export.watchlistCsv.colCurrency'),
+      },
+      unnamedCustomer: t('concentration.unnamedCustomer'),
+      riskLevels: {
+        critical: t('watchlist.riskLevel.critical'),
+        high: t('watchlist.riskLevel.high'),
+        elevated: t('watchlist.riskLevel.elevated'),
+      },
+      reasons: {
+        overdue_over_30d: t('watchlist.reasons.overdue_over_30d'),
+        high_overdue_ratio: t('watchlist.reasons.high_overdue_ratio'),
+        negative_margin: t('watchlist.reasons.negative_margin'),
+        thin_margin: t('watchlist.reasons.thin_margin'),
+      },
+      truncatedRowLabel: t('export.watchlistCsv.rowMetadataTruncated'),
+      truncatedNotice: t('export.watchlistCsv.truncatedBody'),
+    });
+    const filename = creditWatchlistCsvFilename(data.period, data.asOf, slug);
+    downloadWorkingCapitalCsv(filename, csv);
+  };
 
   return (
     <section className="space-y-6" data-testid="working-capital-workbench">
@@ -969,9 +1056,23 @@ export function WorkingCapitalWorkbench({
 
           {/* 3. Visual AR (131) vs AP (331) Aging Breakdown */}
           <section className="space-y-3" data-testid="working-capital-aging-section">
-            <div>
-              <h3 className="text-sm font-semibold text-foreground">{t('aging.sectionTitle')}</h3>
-              <p className="mt-0.5 text-xs text-muted-foreground">{t('aging.sectionSubtitle')}</p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-semibold text-foreground">{t('aging.sectionTitle')}</h3>
+                <p className="mt-0.5 text-xs text-muted-foreground">{t('aging.sectionSubtitle')}</p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 gap-1.5 px-3 text-xs"
+                disabled={!canExportAging}
+                onClick={handleExportAgingCsv}
+                data-testid="working-capital-export-aging-csv"
+              >
+                <ProjectIcon name="download" className="size-3.5 shrink-0" />
+                <span>{t('export.agingButton')}</span>
+              </Button>
             </div>
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
               <AgingBreakdownCard side={data.arAging} kind="ar" locale={locale} t={t} />
@@ -1060,6 +1161,18 @@ export function WorkingCapitalWorkbench({
                 </div>
               </div>
               <div className="flex max-w-full flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 gap-1.5 px-3 text-xs"
+                  disabled={!canExportWatchlist}
+                  onClick={handleExportWatchlistCsv}
+                  data-testid="working-capital-export-watchlist-csv"
+                >
+                  <ProjectIcon name="download" className="size-3.5 shrink-0" />
+                  <span>{t('export.watchlistButton')}</span>
+                </Button>
                 <Link
                   to="/$slug/payment-reminders"
                   params={{ slug }}
