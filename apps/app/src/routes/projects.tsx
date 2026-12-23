@@ -210,6 +210,11 @@ const LazyProjectPortalPanel = lazy(() =>
     default: m.ProjectPortalPanel,
   })),
 );
+const LazyProjectProofsPanel = lazy(() =>
+  import('../components/projects/project-proofs-panel.tsx').then((m) => ({
+    default: m.ProjectProofsPanel,
+  })),
+);
 const LazyProjectSnagsWarrantyPanel = lazy(() =>
   import('../components/projects/project-snags-warranty-panel.tsx').then((m) => ({
     default: m.ProjectSnagsWarrantyPanel,
@@ -2046,7 +2051,7 @@ export function ProjectDetailView({
   });
   const timeTasksQuery = useQuery({
     ...orpc.projects.board.queryOptions({ input: { projectId: id } }),
-    enabled: view === 'time' || view === 'portal' || view === 'snags_warranty',
+    enabled: view === 'time' || view === 'portal' || view === 'proofs' || view === 'snags_warranty',
     retry: false,
   });
   const projectTriageBadgeQuery = useQuery(
@@ -3274,13 +3279,15 @@ export function ProjectDetailView({
             ? t('detail.viewAnalytics')
             : view === 'portal'
               ? t('detail.viewPortal')
-              : view === 'snags_warranty'
-                ? t('detail.viewSnagsWarranty')
-                : view === 'notes'
-                  ? t('detail.viewNotes')
-                  : view === 'automations'
-                    ? t('detail.viewAutomations')
-                    : t('detail.workItemsTab');
+              : view === 'proofs'
+                ? t('detail.viewProofs')
+                : view === 'snags_warranty'
+                  ? t('detail.viewSnagsWarranty')
+                  : view === 'notes'
+                    ? t('detail.viewNotes')
+                    : view === 'automations'
+                      ? t('detail.viewAutomations')
+                      : t('detail.workItemsTab');
 
   const filterPositions = seats.map((seat) => ({
     id: seat.id,
@@ -3539,6 +3546,7 @@ export function ProjectDetailView({
     view === 'triage' ||
     view === 'analytics' ||
     view === 'portal' ||
+    view === 'proofs' ||
     view === 'snags_warranty' ||
     view === 'automations';
   const moreTabBadgeCount =
@@ -3839,6 +3847,18 @@ export function ProjectDetailView({
                   >
                     <span>{t('detail.viewPortal')}</span>
                     {view === 'portal' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('proofs')}
+                    data-testid="view-toggle-proofs"
+                    aria-current={view === 'proofs' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'proofs' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewProofs')}</span>
+                    {view === 'proofs' && <ProjectIcon name="check" className="size-3.5" />}
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onClick={() => handleViewChange('snags_warranty')}
@@ -4944,6 +4964,27 @@ export function ProjectDetailView({
             />
           </Suspense>
         </div>
+      ) : view === 'proofs' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectProofsPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            canWrite={project.canWrite}
+            canManage={project.canManage}
+            tasks={resolveTimeTabTasks({
+              boardFiltered,
+              boardTasks: board.tasks,
+              unfilteredTasks: timeTasksQuery.data?.tasks,
+            })}
+            onOpenTask={(taskId) => {
+              handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
+            }}
+            onOpenPortalTab={() => handleViewChange('portal')}
+          />
+        </Suspense>
       ) : view === 'snags_warranty' ? (
         <Suspense fallback={<ListSkeleton rows={4} />}>
           <LazyProjectSnagsWarrantyPanel
