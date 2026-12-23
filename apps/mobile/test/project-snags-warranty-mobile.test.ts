@@ -46,16 +46,19 @@ import {
   filterSnags,
   findMatchingWarranty,
   formatAdvisorQuoteAmountPrefill,
+  formatConflictActionFeedback,
   linkSnagTaskOnServer,
   loadProjectSnagsWarrantyFromServer,
   mapAdvisorVerdictToSnagVerdict,
   markWarrantyRetentionStatusOnServer,
   mergePartialSnagsWarrantySnapshot,
+  normalizeSnagsWarrantyError,
   parseDecimalToScaledBigInt,
   parseWarrantyQrOrCodeLookup,
   plainWarrantyCoveragePreview,
   purgeSnagsWarrantyCacheOnError,
   requestWarrantyRetentionReleaseOnServer,
+  shouldPurgeCacheForActionError,
   shouldRetainIdempotencyKeyAfterError,
   spawnWarrantyMaintenanceTaskOnServer,
   sumAdvisorQuoteLinesDecimal,
@@ -1024,6 +1027,90 @@ describe('Mobile Project Snags & Warranty - RPCs, Offline Guards, StepUpGate & C
     if (missLookup.ok) {
       expect(findMatchingWarranty(warranties, missLookup)).toBeNull();
     }
+
+    // Bare portal URL with no warranty code or ID also returns null (never mis-attributes another project's link)
+    const barePortalLookup = parseWarrantyQrOrCodeLookup(
+      `${SERVER}/-/portal/AbCdEfGhIjKlMnOpQrStUvWxYz012345`,
+      SERVER,
+    );
+    expect(barePortalLookup.ok).toBe(true);
+    if (barePortalLookup.ok) {
+      expect(findMatchingWarranty(warranties, barePortalLookup)).toBeNull();
+    }
+
+    // Secondary Finance MODULE_OFF error on retention release MUST NOT purge the Projects sheet
+    const financeOffErr = Object.assign(new Error('Finance module is disabled'), {
+      code: 'MODULE_OFF',
+      status: 404,
+      data: { module: 'finance' },
+    });
+    const normalizedFinanceOff = normalizeSnagsWarrantyError(financeOffErr);
+    expect(normalizedFinanceOff.kind).toBe('module-disabled');
+    expect(normalizedFinanceOff.module).toBe('finance');
+    expect(shouldPurgeCacheForActionError(normalizedFinanceOff)).toBe(false);
+
+    const projectsOffErr = Object.assign(new Error('Projects module is disabled'), {
+      code: 'MODULE_OFF',
+      status: 404,
+      data: { module: 'projects' },
+    });
+    const normalizedProjectsOff = normalizeSnagsWarrantyError(projectsOffErr);
+    expect(shouldPurgeCacheForActionError(normalizedProjectsOff)).toBe(true);
+    expect(shouldPurgeCacheForActionError({ kind: 'auth', module: null })).toBe(true);
+
+    // 409 business conflict codes surface server guidance while generic conflicts keep reload message
+    expect(
+      formatConflictActionFeedback(
+        {
+          code: 'PROJECT_WARRANTY_RETENTION_PROPOSAL_REQUIRED',
+          message: 'Create a Finance retention release proposal first.',
+        },
+        'Generic reload',
+      ),
+    ).toBe('Create a Finance retention release proposal first.');
+    expect(
+      formatConflictActionFeedback(
+        { code: 'STALE_REVISION', message: 'Stale row' },
+        'Generic reload',
+      ),
+    ).toBe('Generic reload');
+
+    // Snag transition omits resolutionNote when undefined, clears with null when blanked, and sends text when set
+    await transitionSnagOnServer({
+      client,
+      crypto,
+      projectId: PROJECT_1_ID,
+      snagId: SNAG_1_ID,
+      status: 'fixed',
+      canManage: true,
+    });
+    const omitNotePayload = vi.mocked(client.projects.snags.transition).mock.calls.at(-1)?.[0];
+    expect(omitNotePayload).toBeDefined();
+    expect(Object.prototype.hasOwnProperty.call(omitNotePayload, 'resolutionNote')).toBe(false);
+
+    await transitionSnagOnServer({
+      client,
+      crypto,
+      projectId: PROJECT_1_ID,
+      snagId: SNAG_1_ID,
+      status: 'fixed',
+      canManage: true,
+      resolutionNote: null,
+    });
+    const clearNotePayload = vi.mocked(client.projects.snags.transition).mock.calls.at(-1)?.[0];
+    expect(clearNotePayload?.resolutionNote).toBeNull();
+
+    await transitionSnagOnServer({
+      client,
+      crypto,
+      projectId: PROJECT_1_ID,
+      snagId: SNAG_1_ID,
+      status: 'fixed',
+      canManage: true,
+      resolutionNote: 'Replaced drain seal',
+    });
+    const setNotePayload = vi.mocked(client.projects.snags.transition).mock.calls.at(-1)?.[0];
+    expect(setNotePayload?.resolutionNote).toBe('Replaced drain seal');
 
     // Client-safe warranty share text excludes retention amounts and pasted portal URLs
     const shared = buildClientSafeWarrantyShareText({

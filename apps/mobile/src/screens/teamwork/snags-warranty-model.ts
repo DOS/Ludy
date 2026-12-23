@@ -69,7 +69,7 @@ export const WARRANTY_RETENTION_MARK_TARGETS = ['held', 'released', 'forfeited']
 export type WarrantyRetentionMarkTarget = (typeof WARRANTY_RETENTION_MARK_TARGETS)[number];
 
 export const SNAG_LIST_LIMIT = 100;
-export const SNAG_MAX_LIVE_PAGES = 3;
+export const SNAG_MAX_LIVE_PAGES = 5;
 export const WARRANTY_EXPIRING_SOON_DAYS = 30;
 export const MAX_SNAG_TITLE_LEN = 200;
 export const MAX_SNAG_DESC_LEN = 4000;
@@ -161,7 +161,13 @@ export type SnagsWarrantyErrorKind =
 
 export type SnagsWarrantyActionOutcome<T> =
   | { ok: true; value: T }
-  | { ok: false; kind: SnagsWarrantyErrorKind; code: string | null; message: string | null };
+  | {
+      ok: false;
+      kind: SnagsWarrantyErrorKind;
+      code: string | null;
+      message: string | null;
+      module?: string | null;
+    };
 
 export interface SnagsWarrantySectionErrors {
   snags: boolean;
@@ -176,7 +182,13 @@ export type SnagsWarrantyLoadOutcome =
       partial: boolean;
       sectionErrors: SnagsWarrantySectionErrors;
     }
-  | { ok: false; kind: TeamworkErrorKind; code: string | null; message: string | null };
+  | {
+      ok: false;
+      kind: TeamworkErrorKind;
+      code: string | null;
+      message: string | null;
+      module?: string | null;
+    };
 
 // ============================================================================
 // Pure BigInt decimal-string money arithmetic (ZERO JS float math)
@@ -743,24 +755,16 @@ export function findMatchingWarranty(
   warranties: readonly CachedWarrantyItem[],
   lookup: Extract<WarrantyQrLookupResult, { ok: true }>,
 ): CachedWarrantyItem | null {
-  if (lookup.warrantyId || lookup.code) {
-    if (lookup.warrantyId) {
-      const byId = warranties.find((w) => w.id.toLowerCase() === lookup.warrantyId?.toLowerCase());
-      if (byId) return byId;
-    }
-    if (lookup.code) {
-      const byCode = warranties.find((w) => w.code.toUpperCase() === lookup.code?.toUpperCase());
-      if (byCode) return byCode;
-    }
-    // Explicit code or ID was requested and did not match any record in this project;
-    // never fall back to an unrelated active warranty.
-    return null;
+  if (lookup.warrantyId) {
+    const byId = warranties.find((w) => w.id.toLowerCase() === lookup.warrantyId?.toLowerCase());
+    if (byId) return byId;
   }
-  if (lookup.kind === 'portal_url' && warranties.length > 0) {
-    // Only when a portal link carries neither a warrantyId nor a warranty code,
-    // jump to the first active warranty (or first warranty record).
-    return warranties.find((w) => w.status === 'active') ?? warranties[0] ?? null;
+  if (lookup.code) {
+    const byCode = warranties.find((w) => w.code.toUpperCase() === lookup.code?.toUpperCase());
+    if (byCode) return byCode;
   }
+  // Never guess or fall back to an unrelated active warranty when a lookup carries
+  // no matching warranty ID or WAR-xxx code (prevents cross-project portal link mis-attribution).
   return null;
 }
 
@@ -1024,30 +1028,92 @@ export function shouldRetainIdempotencyKeyAfterError(
   );
 }
 
+function readErrorModule(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  const obj = error as Record<string, unknown>;
+  const direct = obj.module;
+  if (typeof direct === 'string' && direct.trim().length > 0) {
+    return direct.trim().toLowerCase();
+  }
+  const data = obj.data;
+  if (data && typeof data === 'object') {
+    const mod = (data as Record<string, unknown>).module;
+    if (typeof mod === 'string' && mod.trim().length > 0) {
+      return mod.trim().toLowerCase();
+    }
+  }
+  const details = obj.details;
+  if (details && typeof details === 'object') {
+    const mod = (details as Record<string, unknown>).module;
+    if (typeof mod === 'string' && mod.trim().length > 0) {
+      return mod.trim().toLowerCase();
+    }
+  }
+  return null;
+}
+
+/**
+ * Determines whether a failed mutation should wipe the local project cache and clear the sheet.
+ * Secondary module-off errors (for example, `finance` disabled when requesting retention release)
+ * MUST NOT wipe the Projects sheet.
+ */
+export function shouldPurgeCacheForActionError(outcome: {
+  kind: SnagsWarrantyErrorKind;
+  module?: string | null;
+}): boolean {
+  if (outcome.kind === 'auth') return true;
+  if (outcome.kind === 'module-disabled') {
+    return outcome.module === 'projects';
+  }
+  return false;
+}
+
+/**
+ * Formats 409 conflict feedback: surfaces actionable server guidance for domain `PROJECT_*`
+ * business codes (for example `PROJECT_WARRANTY_RETENTION_PROPOSAL_REQUIRED` or
+ * `PROJECT_SNAG_WORK_ORDER_ALREADY_LINKED`), keeping generic conflict text for stale revisions.
+ */
+export function formatConflictActionFeedback(
+  outcome: { code: string | null; message: string | null },
+  genericConflictText: string,
+): string {
+  if (outcome.code?.startsWith('PROJECT_') && outcome.message && outcome.message.trim().length > 0) {
+    return outcome.message.trim();
+  }
+  return genericConflictText;
+}
+
 export function normalizeSnagsWarrantyError(
   error: unknown,
   onKernelError?: (err: unknown) => void,
-): { ok: false; kind: TeamworkErrorKind; code: string | null; message: string | null } {
+): {
+  ok: false;
+  kind: TeamworkErrorKind;
+  code: string | null;
+  message: string | null;
+  module: string | null;
+} {
   const { code, status, message } = readErrorCodeAndStatus(error);
+  const module = readErrorModule(error);
   if (isMfaRequired(error) || isStepUpRequired(error)) {
-    return { ok: false, kind: 'mfa', code, message };
+    return { ok: false, kind: 'mfa', code, message, module };
   }
   if (isUnauthenticated(error) || isOrgAccessRevoked(error)) {
     onKernelError?.(error);
-    return { ok: false, kind: 'auth', code, message };
+    return { ok: false, kind: 'auth', code, message, module };
   }
   if (
     code === 'MODULE_OFF' ||
     code === 'MODULE_DISABLED' ||
     (status === 404 && (code === 'NOT_ENABLED' || code === 'APP_DISABLED'))
   ) {
-    return { ok: false, kind: 'module-disabled', code, message };
+    return { ok: false, kind: 'module-disabled', code, message, module };
   }
   if (status === 403 || code === 'FORBIDDEN' || code === 'ROLE_FORBIDDEN' || code === 'NOT_ELIGIBLE') {
-    return { ok: false, kind: 'forbidden', code, message };
+    return { ok: false, kind: 'forbidden', code, message, module };
   }
   if (status === 404 || code === 'NOT_FOUND') {
-    return { ok: false, kind: 'not-found', code, message };
+    return { ok: false, kind: 'not-found', code, message, module };
   }
   if (
     status === 409 ||
@@ -1056,12 +1122,12 @@ export function normalizeSnagsWarrantyError(
     code === 'REVISION_MISMATCH' ||
     code === 'INVALID_STATE'
   ) {
-    return { ok: false, kind: 'conflict', code, message };
+    return { ok: false, kind: 'conflict', code, message, module };
   }
   if (isLikelyNetworkError(error)) {
-    return { ok: false, kind: 'offline', code, message };
+    return { ok: false, kind: 'offline', code, message, module };
   }
-  return { ok: false, kind: 'generic', code, message };
+  return { ok: false, kind: 'generic', code, message, module };
 }
 
 export async function purgeSnagsWarrantyCacheOnError(input: {
@@ -1641,7 +1707,7 @@ export async function transitionSnagOnServer(input: {
   snagId: string;
   status: CachedSnagStatus;
   canManage: boolean;
-  resolutionNote?: string;
+  resolutionNote?: string | null;
   isOffline?: boolean;
   idempotencyKey?: string;
   onKernelError?: (err: unknown) => void;
@@ -1650,8 +1716,12 @@ export async function transitionSnagOnServer(input: {
   if (!canTransitionSnagStatus(input.status, input.canManage)) {
     return { ok: false, kind: 'forbidden', code: 'MANAGER_ONLY', message: null };
   }
-  const noteCheck = validateOptionalText(input.resolutionNote ?? '', MAX_SNAG_RESOLUTION_NOTE_LEN);
-  if (!noteCheck.ok) return { ok: false, kind: 'validation', code: 'INVALID_NOTE', message: null };
+  let resolvedNote: string | null | undefined = input.resolutionNote;
+  if (typeof input.resolutionNote === 'string') {
+    const noteCheck = validateOptionalText(input.resolutionNote, MAX_SNAG_RESOLUTION_NOTE_LEN);
+    if (!noteCheck.ok) return { ok: false, kind: 'validation', code: 'INVALID_NOTE', message: null };
+    resolvedNote = noteCheck.value ?? null;
+  }
 
   const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
   try {
@@ -1659,7 +1729,7 @@ export async function transitionSnagOnServer(input: {
       projectId: input.projectId,
       snagId: input.snagId,
       status: input.status,
-      ...(noteCheck.value !== undefined ? { resolutionNote: noteCheck.value } : {}),
+      ...(resolvedNote !== undefined ? { resolutionNote: resolvedNote } : {}),
       idempotencyKey,
     });
     return { ok: true, value };

@@ -87,6 +87,7 @@ import {
   filterSnags,
   findMatchingWarranty,
   formatAdvisorQuoteAmountPrefill,
+  formatConflictActionFeedback,
   linkSnagTaskOnServer,
   loadProjectSnagsWarrantyFromServer,
   mapAdvisorVerdictToSnagVerdict,
@@ -98,6 +99,7 @@ import {
   retentionStatusLabelKey,
   retentionStatusTone,
   sharedSnagsWarrantyIdempotencyStore,
+  shouldPurgeCacheForActionError,
   shouldRetainIdempotencyKeyAfterError,
   snagSeverityLabelKey,
   snagSeverityTone,
@@ -250,6 +252,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
 
   const [activeTab, setActiveTab] = useState<SnagsWarrantyTab>('snags');
   const [snapshot, setSnapshot] = useState<CachedProjectSnagsWarrantySnapshot | null>(null);
+  const [snagsFromLive, setSnagsFromLive] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [partialWarning, setPartialWarning] = useState(false);
@@ -274,6 +277,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
   // Snag transition note & work order dispatch form
   const [expandedSnagNoteId, setExpandedSnagNoteId] = useState<string | null>(null);
   const [transitionNote, setTransitionNote] = useState('');
+  const [transitionNoteEdited, setTransitionNoteEdited] = useState(false);
   const [dispatchWoSnagId, setDispatchWoSnagId] = useState<string | null>(null);
   const [woVendorPartyId, setWoVendorPartyId] = useState<string | null>(null);
   const [woVendorName, setWoVendorName] = useState('');
@@ -337,6 +341,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
   );
   const idemScopeKey = `${serverUrl}|${orgId ?? orgSlug}|${userId ?? ''}|${projectId}`;
   const isEffectiveOffline = isOfflineOrReadOnly || loadFailedOffline;
+  const snagsWriteBlocked = isEffectiveOffline || !snagsFromLive;
 
   const canViewManage = snapshot?.canManage ?? canManageFallback;
   const canWrite = snapshot?.canWrite ?? canWriteFallback;
@@ -353,6 +358,10 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
   }, []);
 
   useEffect(() => {
+    setSnagsFromLive(false);
+    setExpandedSnagNoteId(null);
+    setTransitionNote('');
+    setTransitionNoteEdited(false);
     setQrInput('');
     setQrMatchedWarrantyId(null);
     setQrValidatedPortalUrl(null);
@@ -414,6 +423,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
 
       if (isOfflineOrReadOnly) {
         if (mountedRef.current && loadSeqRef.current === seq) {
+          setSnagsFromLive(false);
           setLoadFailedOffline(true);
           setLoading(false);
           setRefreshing(false);
@@ -470,6 +480,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
       }
 
       setLoadFailedOffline(false);
+      setSnagsFromLive(!outcome.sectionErrors.snags);
       setPartialWarning(outcome.partial);
       setSnapshot((prev) =>
         outcome.partial
@@ -548,9 +559,9 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
         if (slotKey && !shouldRetainIdempotencyKeyAfterError(outcome.kind, outcome.code)) {
           idempotencyStore.clear(idemScopeKey, slotKey);
         }
-        if (outcome.kind === 'auth' || outcome.kind === 'module-disabled') {
+        if (shouldPurgeCacheForActionError(outcome)) {
           await purgeSnagsWarrantyCacheOnError({
-            kind: outcome.kind,
+            kind: outcome.kind as 'auth' | 'module-disabled',
             cache,
             scope: cacheScope,
             projectId,
@@ -583,7 +594,13 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
           });
           void loadData({ isRefresh: true });
         } else if (outcome.kind === 'conflict') {
-          setFeedback({ tone: 'warn', text: t('teamwork.snagsWarranty.conflictReload') });
+          setFeedback({
+            tone: 'warn',
+            text: formatConflictActionFeedback(
+              outcome,
+              t('teamwork.snagsWarranty.conflictReload'),
+            ),
+          });
           void loadData({ isRefresh: true });
         } else {
           setFeedback({
@@ -665,9 +682,9 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
   const executeSnagTransition = async (
     snag: CachedSnagItem,
     nextStatus: CachedSnagStatus,
-    noteOverride?: string,
+    notePayload?: string | null,
   ) => {
-    if (isEffectiveOffline) {
+    if (snagsWriteBlocked) {
       setFeedback({ tone: 'warn', text: t('teamwork.snagsWarranty.offlineWriteBlocked') });
       return;
     }
@@ -675,13 +692,11 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
     if (!actionLockRef.current.tryAcquire(lockKey)) return;
     syncBusySet();
     try {
-      const noteValue =
-        noteOverride !== undefined
-          ? noteOverride
-          : expandedSnagNoteId === snag.id
-            ? transitionNote
-            : '';
-      const fingerprint = JSON.stringify([snag.id, nextStatus, noteValue.trim()]);
+      const fingerprint = JSON.stringify([
+        snag.id,
+        nextStatus,
+        notePayload === undefined ? '__OMIT__' : notePayload === null ? '__CLEAR__' : notePayload.trim(),
+      ]);
       const idempotencyKey = idempotencyStore.getOrCreate(
         idemScopeKey,
         lockKey,
@@ -695,7 +710,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
         snagId: snag.id,
         status: nextStatus,
         canManage,
-        resolutionNote: noteValue,
+        ...(notePayload !== undefined ? { resolutionNote: notePayload } : {}),
         isOffline: isEffectiveOffline,
         idempotencyKey,
         onKernelError,
@@ -703,6 +718,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
       await handleActionOutcome(outcome, lockKey, (val) => {
         setExpandedSnagNoteId(null);
         setTransitionNote('');
+        setTransitionNoteEdited(false);
         setFeedback({
           tone: 'info',
           text: t('teamwork.snagsWarranty.snag.transitionedFeedback', { code: val.snag.code }),
@@ -718,9 +734,9 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
   const promptSnagTransition = (
     snag: CachedSnagItem,
     nextStatus: CachedSnagStatus,
-    noteOverride?: string,
+    notePayload?: string | null,
   ) => {
-    if (isEffectiveOffline) {
+    if (snagsWriteBlocked) {
       setFeedback({ tone: 'warn', text: t('teamwork.snagsWarranty.offlineWriteBlocked') });
       return;
     }
@@ -738,7 +754,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
         { text: t('teamwork.snagsWarranty.advisor.cancelActionBtn'), style: 'cancel' },
         {
           text: t('teamwork.snagsWarranty.advisor.confirmActionBtn'),
-          onPress: () => void executeSnagTransition(snag, nextStatus, noteOverride),
+          onPress: () => void executeSnagTransition(snag, nextStatus, notePayload),
         },
       ],
     );
@@ -930,6 +946,10 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
     const parsed = parseWarrantyQrOrCodeLookup(raw, serverUrl);
     if (!parsed.ok) {
       setQrError(t('teamwork.snagsWarranty.warranty.qrInvalid'));
+      return;
+    }
+    if (parsed.kind === 'portal_url' && !parsed.code && !parsed.warrantyId) {
+      setQrError(t('teamwork.snagsWarranty.warranty.qrPortalLinkNoCode'));
       return;
     }
     const matched = findMatchingWarranty(warranties, parsed);
@@ -1597,10 +1617,23 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
         </Banner>
       ) : null}
 
+      {snapshot?.snagsTruncated ? (
+        <Banner tone="info">
+          <Body tone="muted">
+            {t('teamwork.snagsWarranty.truncatedBanner', {
+              shown: String(snags.length),
+              total: String(snapshot.snagsTotal),
+            })}
+          </Body>
+        </Banner>
+      ) : null}
+
       <View style={styles.actionsRow}>
         <ChoiceChip
           accessibilityRole="tab"
-          label={t('teamwork.snagsWarranty.tabs.snags', { count: String(snags.length) })}
+          label={t('teamwork.snagsWarranty.tabs.snags', {
+            count: String(snapshot?.snagsTotal ?? snags.length),
+          })}
           selected={activeTab === 'snags'}
           onPress={() => setActiveTab('snags')}
         />
@@ -1978,7 +2011,10 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
                           <TextInput
                             accessibilityLabel={t('teamwork.snagsWarranty.snag.transitionNoteLabel')}
                             value={transitionNote}
-                            onChangeText={setTransitionNote}
+                            onChangeText={(val) => {
+                              setTransitionNote(val);
+                              setTransitionNoteEdited(true);
+                            }}
                             maxLength={MAX_SNAG_RESOLUTION_NOTE_LEN}
                             placeholder={t('teamwork.snagsWarranty.snag.transitionNotePlaceholder')}
                             placeholderTextColor={palette.muted}
@@ -1990,15 +2026,25 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
                           <View style={styles.actionsRow}>
                             <PrimaryButton
                               label={t('teamwork.snagsWarranty.snag.transitionToFixed')}
-                              disabled={isEffectiveOffline}
+                              disabled={snagsWriteBlocked}
                               busy={busyKeys.has(`transition:${snag.id}:fixed`)}
-                              onPress={() => promptSnagTransition(snag, 'fixed', transitionNote)}
+                              onPress={() => {
+                                const notePayload = !transitionNoteEdited
+                                  ? undefined
+                                  : transitionNote.trim().length === 0
+                                    ? snag.resolutionNote
+                                      ? null
+                                      : undefined
+                                    : transitionNote;
+                                promptSnagTransition(snag, 'fixed', notePayload);
+                              }}
                             />
                             <SecondaryButton
                               label={t('teamwork.snagsWarranty.advisor.cancelActionBtn')}
                               onPress={() => {
                                 setExpandedSnagNoteId(null);
                                 setTransitionNote('');
+                                setTransitionNoteEdited(false);
                               }}
                             />
                           </View>
@@ -2009,7 +2055,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
                         {snag.status === 'open' ? (
                           <SecondaryButton
                             label={t('teamwork.snagsWarranty.snag.transitionToInProgress')}
-                            disabled={isEffectiveOffline}
+                            disabled={snagsWriteBlocked}
                             busy={busyKeys.has(`transition:${snag.id}:in_progress`)}
                             onPress={() => promptSnagTransition(snag, 'in_progress')}
                           />
@@ -2018,18 +2064,19 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
                         expandedSnagNoteId !== snag.id ? (
                           <SecondaryButton
                             label={t('teamwork.snagsWarranty.snag.transitionToFixed')}
-                            disabled={isEffectiveOffline}
+                            disabled={snagsWriteBlocked}
                             busy={busyKeys.has(`transition:${snag.id}:fixed`)}
                             onPress={() => {
                               setExpandedSnagNoteId(snag.id);
                               setTransitionNote(snag.resolutionNote ?? '');
+                              setTransitionNoteEdited(false);
                             }}
                           />
                         ) : null}
                         {canManage && snag.status !== 'verified' ? (
                           <PrimaryButton
                             label={t('teamwork.snagsWarranty.snag.transitionToVerified')}
-                            disabled={isEffectiveOffline}
+                            disabled={snagsWriteBlocked}
                             busy={busyKeys.has(`transition:${snag.id}:verified`)}
                             onPress={() => promptSnagTransition(snag, 'verified')}
                           />
@@ -2037,7 +2084,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
                         {canManage && snag.status !== 'wont_fix' && snag.status !== 'verified' ? (
                           <SecondaryButton
                             label={t('teamwork.snagsWarranty.snag.transitionToWontFix')}
-                            disabled={isEffectiveOffline}
+                            disabled={snagsWriteBlocked}
                             busy={busyKeys.has(`transition:${snag.id}:wont_fix`)}
                             onPress={() => promptSnagTransition(snag, 'wont_fix')}
                           />
