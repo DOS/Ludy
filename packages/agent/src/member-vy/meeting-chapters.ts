@@ -14,6 +14,7 @@ import { runFeature } from './run-feature.ts';
 import { linkGuardFor } from './link-guard.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
 import { safeNormalize } from '../mark-run-cap.ts';
+import { restatementGuard } from './flagged-restatement.ts';
 
 export const CHAPTER_LIMITS = {
   // Equal to CHAPTERS_MAX and CHAPTER_TITLE_MAX of the contract (this package cannot import it): the module's schema refuses more.
@@ -139,6 +140,8 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
     echoVerdict.set(second, verdict);
     return verdict;
   };
+  // A title that restates a line of the transcript that reads like an instruction to the model (#12013): the title is grounded against the whole transcript, so the second it cites says nothing about it.
+  const restates = restatementGuard(segments);
   const bySecond = new Map<number, string>();
   let dropped = 0;
   for (const entry of root.chapters as unknown[]) {
@@ -168,6 +171,7 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
       digits >= 8 ||
       figures.some((n) => !known.has(n)) ||
       headingAddsName(addsName, title) ||
+      restates(title) ||
       // Read as the model wrote it: spelling a glossary term in capitals can make a two-word heading look like Title Case ("Chốt crove" becomes "Chốt Crove"), and that is the glossary's capital, not style.
       capsUngrounded(baseTitle)
     ) {
