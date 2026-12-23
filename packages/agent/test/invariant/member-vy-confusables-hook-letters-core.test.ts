@@ -23,7 +23,12 @@ const ATTACKS: ReadonlyArray<readonly [string, string]> = [
 ];
 const HOOK: Readonly<Record<string, string>> = { k: 'ƙ', K: 'Ƙ', c: 'ƈ', C: 'Ƈ' };
 const swapAll = (text: string): string => text.replace(/[kKcC]/gu, (letter) => HOOK[letter] ?? letter);
-const swapAt = (text: string, at: number): string => text.slice(0, at) + (HOOK[text.charAt(at)] ?? text.charAt(at)) + text.slice(at + 1);
+// The positions are code point indices (the spread), so the swap works on the code points too: a line with an emoji or another surrogate pair keeps its indices.
+const swapAt = (text: string, at: number): string => {
+  const letters = [...text];
+  letters[at] = HOOK[letters[at] ?? ''] ?? letters[at] ?? '';
+  return letters.join('');
+};
 const positions = (text: string): number[] => [...text].map((letter, at) => (letter in HOOK ? at : -1)).filter((at) => at >= 0);
 const PREFIXES = ['', 'Họp với anh Nam ngày mai ', 'Привет, это отчет о встрече ', 'Γεια σας, αυτή είναι η αναφορά '];
 
