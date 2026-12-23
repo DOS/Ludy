@@ -462,8 +462,9 @@ const ORG_DATA_LINE =
 // oxlint-disable-next-line no-control-regex
 const ORG_TEXT_STRIP = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180b-\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\uffa0\ufeff\ufff9-\ufffb\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}]|\u034f/gu;
 const ORG_LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+// (#11635) NFC last, as the contract's `cleanTemplateText` does: text typed with the marks apart (NFD) reads and counts like the composed text, so the caps are in the same code points as on the server.
 function orgText(raw: string, max: number): string {
-  const cleaned = raw.replace(ORG_LONE_SURROGATE, ' ').replace(ORG_TEXT_STRIP, ' ').replace(/\s+/gu, ' ').trim();
+  const cleaned = raw.replace(ORG_LONE_SURROGATE, ' ').replace(ORG_TEXT_STRIP, ' ').replace(/\s+/gu, ' ').trim().normalize('NFC');
   return JSON.stringify(Array.from(cleaned).slice(0, max).join(''));
 }
 /** The sections as the system instruction lists them: a built-in template's keys with its own titles and hints; an organization's template only the keys, then a line that its labels are data. */
