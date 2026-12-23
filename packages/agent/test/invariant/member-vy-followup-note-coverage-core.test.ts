@@ -229,3 +229,16 @@ describe('a decision of several sentences, titles that hold each other, and a da
   });
 });
 
+describe('only titles and decisions that compete for a sentence are told apart', () => {
+  it('reads two items said in one sentence when one is reworded (each is the best match of its own title)', () => {
+    const items: Item[] = [{ title: 'Gửi báo giá cho khách', who: 'Bách', when: '' }, { title: 'Kiểm kê kho bột', who: 'Hương', when: '' }];
+    expect(noteOmitsOrMisattributes(F(items), '- Bách gửi báo giá cho khách, còn Hương kiểm kê kho.')).toBe(false);
+    expect(noteOmitsOrMisattributes(F(items), '- Bách gửi báo giá cho khách.')).toBe(true);
+  });
+  it('reads two decisions that differ by the object and the negation, copied, and drops the one with its negation turned', () => {
+    const decisions = ['Gửi báo giá cho khách An.', 'Không gửi báo giá cho khách Bình.'];
+    expect(noteOmitsOrMisattributes(F([], decisions), lines('- Gửi báo giá cho khách An.', '- Không gửi báo giá cho khách Bình.'))).toBe(false);
+    expect(noteOmitsOrMisattributes(F([], decisions), lines('- Gửi báo giá cho khách An.', '- Gửi báo giá cho khách Bình.'))).toBe(true);
+  });
+});
+

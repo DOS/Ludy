@@ -476,6 +476,12 @@ function lineShare(unit: NoteUnit, line: MinutesLine): number | null {
 }
 const unitSaysLine = (unit: NoteUnit, line: MinutesLine): boolean => lineShare(unit, line) !== null;
 
+// Whether two lines are about the same thing, one holding most of the other's words: only these compete for a sentence.
+function linesCompete(a: MinutesLine, b: MinutesLine): boolean {
+  const small = a.words.length <= b.words.length ? a : b;
+  const large = small === a ? b : a;
+  return share(small.words, new Set(large.words)) >= COVER_SHARE;
+}
 // A weekday or a relative day, as a whole word: "thứ hai" the Monday is not "việc thứ hai" the second job, and "tuần sau" is not "tuần sau nữa" (the week after that).
 const ORDINAL_NOUNS = /(?:việc|mục|bước|phần|điều|ý|dòng|câu|lần|ca|buổi)\s+$/u;
 const dayWordRe = new Map<string, RegExp>();
@@ -637,20 +643,46 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
   });
   const allDayKeys = new Set(items.flatMap((item) => daysIn(item.when).map((d) => `${d.m}-${d.d}`)));
   const allDayWords = new Set(items.flatMap((item) => dayWordsOf(item.when)));
-  // A sentence says the items it matches best: a title that holds the words of another, longer title ("Gửi báo giá" in "Gửi báo giá mới") does not make the sentence say it unless it matches it as well as the longer one.
+  // A sentence says the items it matches best among the titles that compete for it: a title that holds the words of another, longer title ("Gửi báo giá" in "Gửi báo giá mới") does not make the sentence say it
+  // unless it matches it as well as the longer one. Titles that share few words do not compete ("Gửi báo giá" and "Kiểm kê kho bột" in one sentence are both said).
   const shares = units.map((u) => said.map((it) => lineShare(u, it.line)));
-  const saidBy = said.map((_, n) => units.flatMap((_u, at) => ((shares[at] as Array<number | null>)[n] !== null && (shares[at] as Array<number | null>)[n] === Math.max(...(shares[at] as Array<number | null>).map((v) => v ?? 0)) ? [at] : [])));
+  const rivals = new Map<string, boolean>();
+  const compete = (a: number, b: number): boolean => {
+    const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+    let known = rivals.get(key);
+    if (known === undefined) {
+      known = linesCompete((said[a] as SaidItem).line, (said[b] as SaidItem).line);
+      rivals.set(key, known);
+    }
+    return known;
+  };
+  const saidBy = said.map((_, n) =>
+    units.flatMap((_u, at) => {
+      const mine = (shares[at] as Array<number | null>)[n];
+      if (mine === null || mine === undefined) return [];
+      const beaten = (shares[at] as Array<number | null>).some((other, m) => m !== n && other !== null && other > mine && compete(n, m));
+      return beaten ? [] : [at];
+    }),
+  );
   // A sentence that says k items costs k squared in the nearest-owner check, times its length: past this bound the note is not read.
   const perUnit: number[] = Array.from({ length: units.length }, () => 0);
   for (const at of saidBy.flat()) perUnit[at] = (perUnit[at] as number) + 1;
   const pairWork = perUnit.reduce((sum, k, at) => sum + (k * k + 20 * k) * ((units[at] as NoteUnit).seq.length + 1), 0);
   if (pairWork > PAIR_WORK_CAP) return refusedUnread(items.length, decisions.length);
   const flippedLines = new Set<string>();
-  for (const decision of decisions) {
+  decisions.forEach((decision, d) => {
     const saying = units.filter((u) => unitSaysLine(u, decision));
-    if (saying.length === 0) gaps.decisionsMissing += 1;
-    else if (saying.some((u) => followupNoteFlipsNegation(decision.text, u.text))) flippedLines.add(`d:${decision.text}`);
-  }
+    if (saying.length === 0) {
+      gaps.decisionsMissing += 1;
+      return;
+    }
+    // The negation is read only in a sentence that is about this decision and not a closer one ("Gửi báo giá cho khách An" and "Không gửi báo giá cho khách Bình" are two decisions, not one turned around).
+    const about = saying.filter((u) => {
+      const mine = lineShare(u, decision) as number;
+      return !decisions.some((other, e) => e !== d && linesCompete(decision, other) && (lineShare(u, other) ?? 0) > mine);
+    });
+    if (about.some((u) => followupNoteFlipsNegation(decision.text, u.text))) flippedLines.add(`d:${d}`);
+  });
   items.forEach((item, n) => {
     const me = said[n] as SaidItem;
     const saying = saidBy[n] as number[];
