@@ -446,4 +446,36 @@ describe('app-rail-pins', () => {
     expect(sent).toHaveLength(2);
     expect(readAppRailPins(scope)).toEqual(['/$slug/deals', '/$slug/tasks']);
   });
+
+  it('persists pre-hydration queuedOps across reload and replays once on hydration (#12196)', async () => {
+    const scope = { orgId: 'org-d', userId: 'user-10' };
+    const key = appRailPinsStorageKey(scope)!;
+    const sent: string[][] = [];
+
+    const firstController = createAppRailPinSyncController({
+      saveToServer: async (_slug, paths) => {
+        sent.push(paths);
+        return { pinnedPaths: paths, updatedAt: '2026-12-23T00:00:05.000Z' };
+      },
+    });
+    firstController.setActiveScope('user-10:org-d');
+    // Edit before navPrefs.get finishes, then simulate page reload (new controller instance).
+    firstController.applyEdit(scope, 'user-10:org-d', 'org-d', { type: 'toggle', to: '/$slug/deals' });
+    expect(mockStorage.getItem(`${key}:ops`)).toBe(JSON.stringify([{ type: 'pin', to: '/$slug/deals' }]));
+
+    const reloadedController = createAppRailPinSyncController({
+      saveToServer: async (_slug, paths) => {
+        sent.push(paths);
+        return { pinnedPaths: paths, updatedAt: '2026-12-23T00:00:06.000Z' };
+      },
+    });
+    reloadedController.setActiveScope('user-10:org-d');
+    reloadedController.onServerData(scope, 'user-10:org-d', 'org-d', {
+      pinnedPaths: ['/$slug/tasks'],
+      updatedAt: '2026-12-23T00:00:01.000Z',
+    });
+    expect(readAppRailPins(scope)).toEqual(['/$slug/tasks', '/$slug/deals']);
+    expect(sent).toEqual([['/$slug/tasks', '/$slug/deals']]);
+    expect(mockStorage.getItem(`${key}:ops`)).toBeNull();
+  });
 });

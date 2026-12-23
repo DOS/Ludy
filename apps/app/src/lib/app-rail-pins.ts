@@ -275,6 +275,7 @@ export function clearAppRailPins(scope?: AppRailPinsScope): void {
       try {
         store.removeItem?.(key);
         store.removeItem?.(`${key}:dirty`);
+        store.removeItem?.(`${key}:ops`);
       } catch {
         // Ignore storage errors during cleanup.
       }
@@ -447,6 +448,79 @@ function dirtyStorageKey(scope: AppRailPinsScope): string | null {
   return base ? `${base}:dirty` : null;
 }
 
+function opsStorageKey(scope: AppRailPinsScope): string | null {
+  const base = appRailPinsStorageKey(scope);
+  return base ? `${base}:ops` : null;
+}
+
+type StoredQueuedOp =
+  | { type: 'pin'; to: NavItem['to'] }
+  | { type: 'unpin'; to: NavItem['to'] }
+  | { type: 'reorder'; to: NavItem['to']; direction: 'up' | 'down'; visiblePaths?: string[] | undefined };
+
+function readQueuedOps(scope: AppRailPinsScope): AppRailPinEditOp[] {
+  const key = opsStorageKey(scope);
+  if (!key) return [];
+  const store = scope.storage ?? browserStorageOrNull();
+  if (!store) return [];
+  try {
+    const raw = store.getItem(key);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const ops: AppRailPinEditOp[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      if (typeof rec.to !== 'string' || !isCanonicalPinnablePath(rec.to)) continue;
+      if (rec.type === 'pin' || rec.type === 'unpin') {
+        ops.push({ type: rec.type, to: rec.to });
+      } else if (rec.type === 'reorder' && (rec.direction === 'up' || rec.direction === 'down')) {
+        const vp =
+          Array.isArray(rec.visiblePaths) && rec.visiblePaths.every((p) => typeof p === 'string')
+            ? new Set<string>(rec.visiblePaths)
+            : undefined;
+        ops.push({ type: 'reorder', to: rec.to, direction: rec.direction, visiblePaths: vp });
+      }
+    }
+    return ops;
+  } catch {
+    return [];
+  }
+}
+
+function writeQueuedOps(scope: AppRailPinsScope, ops: readonly AppRailPinEditOp[]): void {
+  const key = opsStorageKey(scope);
+  if (!key) return;
+  const store = scope.storage ?? browserStorageOrNull();
+  if (!store) return;
+  try {
+    if (ops.length === 0) {
+      if (typeof store.removeItem === 'function') {
+        store.removeItem(key);
+      } else {
+        store.setItem(key, '');
+      }
+      return;
+    }
+    const serialized: StoredQueuedOp[] = ops
+      .filter((op): op is Exclude<AppRailPinEditOp, { type: 'toggle' }> => op.type !== 'toggle')
+      .map((op) =>
+        op.type === 'reorder'
+          ? {
+              type: 'reorder',
+              to: op.to,
+              direction: op.direction,
+              visiblePaths: op.visiblePaths ? Array.from(op.visiblePaths) : undefined,
+            }
+          : { type: op.type, to: op.to },
+      );
+    store.setItem(key, JSON.stringify(serialized));
+  } catch {
+    // Ignore storage quota / private mode errors.
+  }
+}
+
 function readDirtyPayload(scope: AppRailPinsScope): string[] | null {
   const key = dirtyStorageKey(scope);
   if (!key) return null;
@@ -544,7 +618,7 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
         dirtyPayload: scope ? readDirtyPayload(scope) : null,
         pendingPayload: null,
         pendingSlug: null,
-        queuedOps: [],
+        queuedOps: scope ? readQueuedOps(scope) : [],
         unknownServerPaths: [],
       };
       states.set(scopeKey, state);
@@ -578,8 +652,8 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
       .saveToServer(targetSlug, payload)
       .then(
         (saved) => {
-          if (gen !== clearGeneration) return;
           state.inFlight = false;
+          if (gen !== clearGeneration) return;
           if (state.pendingPayload === null) {
             state.dirtyPayload = null;
             writeDirtyPayload(scope, null);
@@ -595,8 +669,8 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
           }
         },
         () => {
-          if (gen !== clearGeneration) return;
           state.inFlight = false;
+          if (gen !== clearGeneration) return;
           const retryPayload = state.pendingPayload ?? payload;
           state.dirtyPayload = retryPayload;
           writeDirtyPayload(scope, retryPayload);
@@ -643,6 +717,7 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
         const dirtyUnknown = state.dirtyPayload.filter((p) => !isCanonicalPinnablePath(p));
         if (state.queuedOps.length > 0) {
           const ops = state.queuedOps.splice(0);
+          writeQueuedOps(scope, []);
           for (const op of ops) retryList = applyPinEditOp(retryList, op);
           replaceAppRailPins(scope, retryList);
         }
@@ -659,6 +734,7 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
         state.migrated = true;
         if (state.queuedOps.length > 0) {
           const ops = state.queuedOps.splice(0);
+          writeQueuedOps(scope, []);
           let next: NavItem['to'][] = [...base];
           for (const op of ops) next = applyPinEditOp(next, op);
           const merged = replaceAppRailPins(scope, next);
@@ -671,6 +747,7 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
       state.hydrated = true;
       if (state.queuedOps.length > 0) {
         state.queuedOps.splice(0);
+        writeQueuedOps(scope, []);
         state.migrated = true;
         enqueueSave(scope, scopeKey, slug, readAppRailPins(scope));
         return;
@@ -706,6 +783,7 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
         const resolvedOp: AppRailPinEditOp =
           op.type === 'toggle' ? { type: next.includes(op.to) ? 'pin' : 'unpin', to: op.to } : op;
         state.queuedOps.push(resolvedOp);
+        writeQueuedOps(scope, state.queuedOps);
         return next;
       }
       enqueueSave(scope, scopeKey, slug, next);

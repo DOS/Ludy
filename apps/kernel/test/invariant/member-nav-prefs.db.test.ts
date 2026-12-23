@@ -452,7 +452,7 @@ suite('invariant: member_nav_prefs security, RLS, CHECK, recipient stream, and o
     const payloads: string[] = [];
     const listener = createDbClient({ connectionString: appUrl }, dbIds);
     await listener.connect();
-    const channelName = dbIds ? dbIds.channelName('ludy_stream') : 'ludy_stream';
+    const channelName = dbIds?.streamChannel ?? 'ludy_stream';
     listener.on('notification', (m) => {
       if (m.channel === channelName && m.payload?.includes('nav_prefs')) payloads.push(m.payload);
     });

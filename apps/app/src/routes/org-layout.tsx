@@ -476,7 +476,9 @@ export function OrgLayout() {
       },
     });
   }
-  pinSyncRef.current.setActiveScope(pinScopeKey);
+  useEffect(() => {
+    pinSyncRef.current?.setActiveScope(pinScopeKey);
+  }, [pinScopeKey]);
   useEffect(() => {
     if (!pinScope || !pinScopeKey || !navPrefsQuery.data || navPrefsQuery.isPlaceholderData) return;
     if (getCurrentOrg() !== slug) return;
