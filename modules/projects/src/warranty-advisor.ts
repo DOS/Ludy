@@ -733,6 +733,7 @@ function buildDeterministicRationale(args: {
   matchedWarranty: ProjectWarrantyAdvisorWarrantySnapshot | null;
   rematchedFromVoidedOrClosed?: boolean;
   rematchedFromExpired?: ProjectWarrantyAdvisorWarrantySnapshot | null;
+  rematchedFromExpiredScopeMatched?: boolean;
   closedWithinReportWindow?: boolean;
   inferredMatchLacksScopeEvidence?: boolean;
   flags: readonly ProjectWarrantyAdvisorFlagCode[];
@@ -745,6 +746,7 @@ function buildDeterministicRationale(args: {
     matchedWarranty,
     rematchedFromVoidedOrClosed,
     rematchedFromExpired,
+    rematchedFromExpiredScopeMatched,
     closedWithinReportWindow,
     inferredMatchLacksScopeEvidence,
     flags,
@@ -770,7 +772,10 @@ function buildDeterministicRationale(args: {
       return `Defect ${snagCode} was reported on ${reportedOn} within warranty ${matchedWarranty.code} term (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}), which has since been closed; manager review is required before confirming coverage or paid work.`;
     }
     if (matchedWarranty && rematchedFromExpired) {
-      return `Defect ${snagCode} (reported ${reportedOn}) is linked to expired warranty ${rematchedFromExpired.code} (ended ${rematchedFromExpired.warrantyEndOn}), but active renewal warranty ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}) matches its trade scope; inspect on site and confirm relinking.`;
+      if (rematchedFromExpiredScopeMatched) {
+        return `Defect ${snagCode} (reported ${reportedOn}) is linked to expired warranty ${rematchedFromExpired.code} (ended ${rematchedFromExpired.warrantyEndOn}), but active renewal warranty ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}) matches its trade scope; inspect on site and confirm relinking.`;
+      }
+      return `Defect ${snagCode} (reported ${reportedOn}) is linked to expired warranty ${rematchedFromExpired.code} (ended ${rematchedFromExpired.warrantyEndOn}), but active project warranty ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}) covers the report date with a general scope; inspect on site and confirm relinking.`;
     }
     if (matchedWarranty && rematchedFromVoidedOrClosed) {
       return `Defect ${snagCode} (reported ${reportedOn}) was linked to a voided or closed warranty, but active warranty ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}) covers the report date; verify scope on site and confirm relinking.`;
@@ -801,7 +806,10 @@ function buildDeterministicRationale(args: {
     return `Lỗi ${snagCode} được ghi nhận ngày ${reportedOn} trong thời hạn phiếu bảo hành ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}), nhưng phiếu này hiện đã đóng; cần quản lý kiểm tra trước khi xác nhận bảo hành hay báo giá phát sinh.`;
   }
   if (matchedWarranty && rematchedFromExpired) {
-    return `Lỗi ${snagCode} (ghi nhận ngày ${reportedOn}) đang gắn phiếu đã hết hạn ${rematchedFromExpired.code} (${rematchedFromExpired.warrantyEndOn}), nhưng phiếu gia hạn ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) còn hiệu lực và khớp hạng mục; cần kiểm tra phạm vi và xác nhận liên kết lại.`;
+    if (rematchedFromExpiredScopeMatched) {
+      return `Lỗi ${snagCode} (ghi nhận ngày ${reportedOn}) đang gắn phiếu đã hết hạn ${rematchedFromExpired.code} (${rematchedFromExpired.warrantyEndOn}), nhưng phiếu gia hạn ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) còn hiệu lực và khớp hạng mục; cần kiểm tra phạm vi và xác nhận liên kết lại.`;
+    }
+    return `Lỗi ${snagCode} (ghi nhận ngày ${reportedOn}) đang gắn phiếu đã hết hạn ${rematchedFromExpired.code} (${rematchedFromExpired.warrantyEndOn}), nhưng phiếu bảo hành chung ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) còn hiệu lực tại ngày ghi nhận; cần kiểm tra phạm vi và xác nhận liên kết lại.`;
   }
   if (matchedWarranty && rematchedFromVoidedOrClosed) {
     return `Phiếu bảo hành cũ gắn với lỗi ${snagCode} (ghi nhận ngày ${reportedOn}) đã đóng hoặc hủy, nhưng phiếu thay thế ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) còn hiệu lực tại ngày ghi nhận; cần kiểm tra phạm vi và xác nhận liên kết lại.`;
@@ -1204,6 +1212,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
     let matchedWarranty: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
     let linkedVoidedOrClosed: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
     let rematchedFromExpired: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
+    let rematchedFromExpiredScopeMatched = false;
     let matchNeedsScopeEvidence = false;
 
     if (snag.linkedWarrantyId) {
@@ -1234,8 +1243,21 @@ export const projectWarrantyAdvisorSource = defineQuery({
         if (bestRenewal) {
           matchedWarranty = bestRenewal;
           rematchedFromExpired = linked;
+          rematchedFromExpiredScopeMatched = true;
         } else {
-          matchedWarranty = linked;
+          // If no trade-specific renewal matched, check for an active warranty whose scope is
+          // general/undecidable (zero positive trade tokens, e.g. "Bảo hành công trình" with
+          // null scope_md); rematch conservatively for inspection rather than declaring out_of_warranty.
+          const generalActiveRenewal = activeInWindow.find((candidate) => {
+            const tokens = warrantyFullTokensById.get(candidate.id);
+            return tokens !== undefined && tokens.exact.size === 0 && tokens.folded.size === 0;
+          });
+          if (generalActiveRenewal) {
+            matchedWarranty = generalActiveRenewal;
+            rematchedFromExpired = linked;
+          } else {
+            matchedWarranty = linked;
+          }
         }
       } else {
         matchedWarranty = linked;
@@ -1545,6 +1567,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
       matchedWarranty,
       rematchedFromVoidedOrClosed,
       rematchedFromExpired,
+      rematchedFromExpiredScopeMatched,
       closedWithinReportWindow,
       inferredMatchLacksScopeEvidence,
       flags,

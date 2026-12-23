@@ -625,6 +625,77 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     expect(renewedSource.verifiedFlagCodes).toContain('WITHIN_WARRANTY_WINDOW');
     expect(renewedSource.verifiedFlagCodes).toContain('WARRANTY_EXPIRED');
 
+    // 4i2. Expired linked warranty with an active general-scope project warranty (zero trade tokens,
+    // e.g. "Bảo hành công trình" with null scope_md) rematches conservatively -> needs_inspection
+    const generalRenewalProj = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      {
+        name: 'Du an bao hanh chung gia han',
+        budgetCurrency: 'VND',
+      },
+    );
+    const expiredTradeWarranty = await exec<ProjectWarrantyMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.warranty.create',
+      {
+        projectId: generalRenewalProj.projectId,
+        title: 'Bảo hành cấp thoát nước',
+        scopeMd: 'Ống cấp nước lạnh và phụ kiện van khóa.',
+        warrantyStartOn: shiftVnDate(-400),
+        warrantyEndOn: shiftVnDate(-30),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '0.0000',
+        retentionCurrency: 'VND',
+      },
+    );
+    const generalActiveWarranty = await exec<ProjectWarrantyMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.warranty.create',
+      {
+        projectId: generalRenewalProj.projectId,
+        title: 'Bảo hành công trình',
+        warrantyStartOn: shiftVnDate(-20),
+        warrantyEndOn: shiftVnDate(340),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '0.0000',
+        retentionCurrency: 'VND',
+      },
+    );
+    const snagOnExpiredWithGeneralActive = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: generalRenewalProj.projectId,
+        title: 'Rò rỉ van khóa ống cấp nước',
+        severity: 'major',
+        warrantyId: expiredTradeWarranty.warranty.id,
+      },
+    );
+    const generalRenewalSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      {
+        projectId: generalRenewalProj.projectId,
+        snagId: snagOnExpiredWithGeneralActive.snag.id,
+        locale: 'vi',
+      },
+    );
+    expect(generalRenewalSource.deterministicMatchedWarrantyId).toBe(
+      generalActiveWarranty.warranty.id,
+    );
+    expect(generalRenewalSource.deterministicCoverageVerdict).toBe('needs_inspection');
+    expect(generalRenewalSource.verifiedFlagCodes).toContain('WITHIN_WARRANTY_WINDOW');
+    expect(generalRenewalSource.verifiedFlagCodes).toContain('WARRANTY_EXPIRED');
+    expect(generalRenewalSource.deterministicCoverageRationale).toContain('phiếu bảo hành chung');
+
     // 4j. Closed warranty on a separate project where defect was reported during its term -> needs_inspection
     const closedProj = await exec<{ projectId: string }>(
       orgId,

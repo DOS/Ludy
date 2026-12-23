@@ -261,14 +261,18 @@ const CURRENCY_PATTERNS: Record<ProjectWarrantyAdvisorCurrencyAgent, RegExp> = {
 
 const FREE_WARRANTY_CLAIM_RE =
   /(?:thuộc\s+phạm\s+vi\s+bảo\s+hành|nằm\s+trong\s+phạm\s+vi\s+bảo\s+hành|được\s+bảo\s+hành(?:\s+miễn\s+phí)?|còn\s+(?:trong\s+)?thời\s+hạn\s+bảo\s+hành|miễn\s+phí|qualifies\s+for\s+(?:free\s+)?warranty|covered\s+(?:under|by)\s+(?:the\s+|your\s+|our\s+)?warranty|within\s+(?:active\s+)?warranty\s+(?:coverage|period|scope)|free\s+of\s+charge|at\s+no\s+(?:extra\s+)?cost)/giu;
-const NEGATION_OR_CONDITIONAL_RE =
-  /(?<![\p{L}\p{N}])(?:không|khong|(?:ngoài|ngoai)(?!\s+ra(?![\p{L}\p{N}]))|chưa|chua|(?<!(?:dữ|du|tài|tai|số|so|vật|vat|nguyên|nguyen|nhiên|nhien)\s+)(?:liệu|lieu)|not|no\s+longer|outside|whether|(?:xác\s+minh|kiểm\s+tra|đánh\s+giá)\s+(?:xem|liệu|có|phạm\s+vi|điều\s+kiện)|(?:verify|confirm|assess|determine)\s+(?:whether|if|eligibility|coverage))(?![\p{L}\p{N}])/iu;
+const CLAUSE_CONNECTOR_SPLIT_RE =
+  /(?<![\p{L}\p{N}])(?:bởi\s+vì|boi\s+vi|do|vì|vi|bởi|boi|nên|nen|nhưng|nhung|tuy\s+nhiên|tuy\s+nhien|because|since|therefore|however|but|so)(?![\p{L}\p{N}])/giu;
+const GOVERNING_NEGATION_RE =
+  /(?:(?<![\p{L}\p{N}])(?:không|khong|chưa|chua)(?:\s+(?:còn|con|phải|phai|thể|the|hề|he|đủ|du|điều\s+kiện|dieu\s+kien|hiệu\s+lực|hieu\s+luc|bảo\s+hành|bao\s+hanh|sửa\s+chữa|sua\s+chua|khắc\s+phục|khac\s+phuc|hỗ\s+trợ|ho\s+tro)){0,4}|(?<![\p{L}\p{N}])(?:ngoài|ngoai)(?!\s+ra(?![\p{L}\p{N}]))(?:\s+(?:phạm\s+vi|pham\s+vi|thời\s+hạn|thoi\s+han|bảo\s+hành|bao\s+hanh|hiệu\s+lực|hieu\s+luc)){0,3}|(?<![\p{L}\p{N}])(?:not|no\s+longer|outside|never|cannot|can['’]t|won['’]t|isn['’]t|aren['’]t|doesn['’]t|don['’]t)(?:\s+(?:be|currently|eligible\s+(?:for|to\s+be)|qualify\s+for|fall|active|warranty|repaired|covered|provided|offered)){0,4})\s*$/iu;
+const CONDITIONAL_QUALIFIER_RE =
+  /(?<![\p{L}\p{N}])(?:(?<!(?:dữ|du|tài|tai|số|so|vật|vat|nguyên|nguyen|nhiên|nhien)\s+)(?:liệu|lieu)|whether|(?:xác\s+minh|xac\s+minh|kiểm\s+tra|kiem\s+tra|đánh\s+giá|danh\s+gia|đối\s+chiếu|doi\s+chieu)\s+(?:xem|liệu|lieu|có|co|phạm\s+vi|pham\s+vi|điều\s+kiện|dieu\s+kien)|(?:verify|confirm|assess|determine|check)\s+(?:whether|if|eligibility|coverage))(?![\p{L}\p{N}])/iu;
 
 function hasUnqualifiedFreeCoverageClaim(text: string): boolean {
   FREE_WARRANTY_CLAIM_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = FREE_WARRANTY_CLAIM_RE.exec(text)) !== null) {
-    const start = Math.max(0, match.index - 40);
+    const start = Math.max(0, match.index - 60);
     const prefix = text.slice(start, match.index);
     const clauseStart = Math.max(
       prefix.lastIndexOf('.'),
@@ -278,8 +282,22 @@ function hasUnqualifiedFreeCoverageClaim(text: string): boolean {
       prefix.lastIndexOf(','),
       prefix.lastIndexOf('\n'),
     );
-    const sameClausePrefix = clauseStart >= 0 ? prefix.slice(clauseStart + 1) : prefix;
-    if (!NEGATION_OR_CONDITIONAL_RE.test(sameClausePrefix)) {
+    let sameClausePrefix = clauseStart >= 0 ? prefix.slice(clauseStart + 1) : prefix;
+    // Split on causal/contrastive connectors ("do", "vì", "because", "since") so an unrelated
+    // negation in an earlier clause ("không cần trả chi phí do ...") never excuses a free claim.
+    CLAUSE_CONNECTOR_SPLIT_RE.lastIndex = 0;
+    let lastConnEnd = -1;
+    let connMatch: RegExpExecArray | null;
+    while ((connMatch = CLAUSE_CONNECTOR_SPLIT_RE.exec(sameClausePrefix)) !== null) {
+      lastConnEnd = connMatch.index + connMatch[0].length;
+    }
+    if (lastConnEnd >= 0) {
+      sameClausePrefix = sameClausePrefix.slice(lastConnEnd);
+    }
+    if (
+      !GOVERNING_NEGATION_RE.test(sameClausePrefix) &&
+      !CONDITIONAL_QUALIFIER_RE.test(sameClausePrefix)
+    ) {
       return true;
     }
   }
