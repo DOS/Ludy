@@ -11,7 +11,7 @@
 import { amountPairingGuard } from './amount-pairing.ts';
 import { figuresIn, sameFigure, type Figure } from './meeting-ask.ts';
 import * as base from './brief-count-labels-base.ts';
-import { countsAgreeWith, eSignTail, isContractClause, labelledFactOfTyped, withoutTypedPieces, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenBeforeSoftNoun, spokenCountsAsDigits, typedTitlesOf, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
+import { bareNounList, countsAgreeWith, eSignTail, isContractClause, labelledFactOfTyped, withoutTypedPieces, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenBeforeSoftNoun, spokenCountsAsDigits, typedTitlesOf, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
 import { safeNormalize } from '../mark-run-cap.ts';
 
 // A date as people write it: "2026-12-01", "01/12/2026" or "1/12" (day first, as Vietnamese write it; the year may be left out).
@@ -976,8 +976,8 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
     if (holders.length === 0) return false;
     const labelledHolders = holders.filter((h) => h.labelled !== null);
     const noSoft = written.length !== parts.length || spokenBeforeSoftNoun(written[i] ?? '');
-    // (#12080) A clause that follows "và" or "and" may continue a list of nouns whose head is in the clause before ("Nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn."): its first noun is not the only head noun of the count, so the far noun is not read there.
-    const afterAnd = i > 0 && /^\s(?:và|and)\s$/iu.test(parts[i - 1] ?? '');
+    // (#12080) A clause that follows "và" or "and" continues a list of nouns only when the clause before is a bare list of head nouns ("Nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn."): then its first noun is not the only head noun of the count and the far noun is not read there. After any other clause ("Hợp đồng đã ký xong và nghĩa vụ của ... hiện có 1 quá hạn.") the far noun is read as before.
+    const afterAnd = i > 1 && /^\s(?:và|and)\s$/iu.test(parts[i - 1] ?? '') && bareNounList(parts[i - 2] ?? '');
     // The noun next to a figure may stand for the count (#11539) only in a plain window, with nothing after the clause but one "." or "!" ("?" is a question, no claim; a newline, a bracket, another mark or another clause closes the window).
     const after = parts.slice(i + 1);
     const restEmpty = after.length === 0 || (after.length <= 2 && ['.', '!'].includes((after[0] ?? '').trim()) && (after[1] ?? '').trim() === '');

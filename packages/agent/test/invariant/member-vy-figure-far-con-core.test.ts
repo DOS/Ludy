@@ -47,3 +47,18 @@ describe('a count of invoices with "còn có", "còn tới" or "còn đến" bef
     }
   });
 });
+
+// After "và" or "and" the far noun is left unread ONLY when the clause before is a bare list of head nouns ("Nghĩa vụ và hóa đơn của ... có 1 quá hạn."). After any other clause (a contract that is signed, a name, a source, a clause with a figure) the first noun of the clause is the only head noun of its count, as on dev, and a number that only the other kind holds is no honest count of it.
+describe('a count after "và" whose earlier clause is no bare list of nouns, with a number that only the other kind holds', () => {
+  it('drops it', () => {
+    const cases: ReadonlyArray<readonly [string, string, string]> = [
+      ['Hợp đồng đã ký xong và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', RECEIVABLE(5, 1), REC],
+      ['Tiệm Bánh Nắng Mai đã ký và hóa đơn hiện còn 1 quá hạn.', OBLIGATION(3, 1), OBL],
+      ['Theo báo cáo và về nghĩa vụ của Công ty Bột Sạch hiện có 1 quá hạn.', RECEIVABLE(5, 1), REC],
+      ['Hóa đơn tháng mười, Tiệm Bánh đã ký và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', RECEIVABLE(5, 1), REC],
+      ['Khách sạn Biển Xanh đã thanh toán xong and hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', OBLIGATION(3, 1), OBL],
+      ['Còn 1 hóa đơn mở và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', RECEIVABLE(5, 1), REC],
+    ];
+    for (const [text, fact, kind] of cases) expectDropped(text, [fact], [kind]);
+  });
+});

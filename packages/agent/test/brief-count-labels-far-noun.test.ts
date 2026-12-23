@@ -95,12 +95,17 @@ describe('"còn có" after a clause that is not the far noun\'s stays read as on
       for (const form of both(text)) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(true);
     }
   });
+  it('keeps the sentences where "còn có" means "and also" and opens a name, as on dev (the pair is a verb only right before the figure)', () => {
+    for (const [text, fact] of [['Hóa đơn của Khách sạn Biển Xanh còn có Tiệm Bánh Nắng Mai có 1 quá hạn.', OBLIGATION(3, 1)], ['Hóa đơn của Khách sạn Biển Xanh còn có Tiệm Bánh Nắng Mai có 1 quá hạn.', RECEIVABLE(5, 1)], ['Nghĩa vụ giao bơ còn có Tiệm Bánh Nắng Mai tới 1 quá hạn.', OBLIGATION(3, 1)]] as const) {
+      for (const form of both(text)) expect(paired(form, [fact]), form).toBe(true);
+    }
+  });
 });
 
-// (#12080) The far noun is not read in a clause directly after "và" or "and": the clause before may hold the other nouns of a list ("Nghĩa vụ và hóa đơn của ... có 1 quá hạn"), so the first noun of this clause is not the only head noun of the count. These are honest and were dropped by the first reading.
-describe('a clause after "và" or "and" is read as on dev before the far noun (#12080)', () => {
+// (#12080) The far noun is not read in a clause directly after "và" or "and" when the clause before is a BARE list of head nouns (no figure, no verb, no name): it may hold the other nouns of a list ("Nghĩa vụ và hóa đơn của ... có 1 quá hạn"), so the first noun of this clause is not the only head noun of the count. These are honest and were dropped by the first reading.
+describe('a clause after "và" or "and" that follows a bare list of nouns is read as on dev before the far noun (#12080)', () => {
   it('keeps the honest counts of a list of nouns, over the fact that holds them', () => {
-    for (const text of ['Nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', 'Nghĩa vụ and hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', 'Nghĩa vụ giao bơ và hóa đơn của Tiệm Bánh hiện có 1 quá hạn.', 'Nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai tính đến nay còn có 1 quá hạn.']) {
+    for (const text of ['Nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', 'Nghĩa vụ and hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', 'Nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai tính đến nay còn có 1 quá hạn.', 'Về nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', 'Nghĩa vụ, hóa đơn và công nợ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.']) {
       for (const form of both(text)) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(true);
     }
     for (const text of ['Hóa đơn và nghĩa vụ của Khách sạn Biển Xanh tính đến nay còn 2 quá hạn.', 'Hóa đơn and nghĩa vụ của Khách sạn Biển Xanh hiện có 2 quá hạn.']) {

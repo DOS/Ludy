@@ -684,8 +684,8 @@ function farSubjectsBefore(tokens: readonly Token[], text: string, i: number): S
   let start = 0;
   for (let k = i - 1; k >= 0; k -= 1) {
     // "còn" right before the figure is the verb of the count ("hiện còn 2 quá hạn"), not a conjunction that opens another count.
-    // "còn có" and "còn tới" before the figure ("Nghĩa vụ của Tiệm Bánh còn có 2 quá hạn."): the verb is "còn" and the word after it, not a conjunction that opens another count; the closed list of the stretch decides (#12080).
-    if (tokens[k]!.figure || (tokens[k]!.barrier && !(k === i - 1 && tokens[k]!.text === 'con') && !(tokens[k]!.text === 'con' && FAR_CON_NEXT.has(tokens[k + 1]?.text ?? '') && !tokens[k + 1]!.figure && k + 1 < i))) {
+    // "còn có" and "còn tới" right before the figure ("Nghĩa vụ của Tiệm Bánh còn có 2 quá hạn."): the verb is "còn" and the word after it, not a conjunction that opens another count. Anywhere else in the stretch "còn có" may mean "and also" ("... còn có Tiệm Bánh Nắng Mai có 1 ..."), so it stays a barrier there (#12080).
+    if (tokens[k]!.figure || (tokens[k]!.barrier && !(k === i - 1 && tokens[k]!.text === 'con') && !(tokens[k]!.text === 'con' && k + 2 === i && FAR_CON_NEXT.has(tokens[k + 1]?.text ?? '')))) {
       start = k + 1;
       break;
     }
@@ -712,6 +712,24 @@ function farSubjectsBefore(tokens: readonly Token[], text: string, i: number): S
     else return [];
   }
   return [SUBJECT_OF_NOUN[phrase] as Subject];
+}
+
+const BARE_LEADS = new Set(['ve', 'cac']);
+/** A clause that is a BARE list of head nouns and nothing else ("Nghĩa vụ", "Về hóa đơn", "Công nợ"): at least one head noun, no figure, no verb or state word, no name. Only after such a clause may "và" go on with more nouns of the same count ("Nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn."), so only then is the far noun left unread in the clause after it (#12080). Linear in the clause. */
+export function bareNounList(clause: string): boolean {
+  const tokens = tokensOf(clause);
+  let nouns = 0;
+  for (let k = 0; k < tokens.length; ) {
+    const token = tokens[k]!;
+    if (token.figure) return false;
+    const phrase = phraseAt(tokens, k, true);
+    if (phrase !== null) {
+      nouns += 1;
+      k += phrase.length;
+    } else if (nouns === 0 && BARE_LEADS.has(token.text)) k += 1;
+    else return false;
+  }
+  return nouns > 0;
 }
 
 /** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. `clauseWithDays`: the same clause with its dates in place, the only text a title quote is compared with (the title as typed keeps its dates, so a date is never taken out of one side only). `restEmpty`: no other clause follows it in the sentence (see `plainNounWindow`). Linear in the clause. */
