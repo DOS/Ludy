@@ -97,6 +97,17 @@ export function pairTotalDiffAmount(pair: TaxRiskPairSummaryContract): string | 
 }
 
 /**
+ * True when Decree 441/2026/ND-CP scan hit its period row cap on an applicable Pair 7 audit.
+ */
+export function isAuditDecree441Truncated(audit: TaxRiskAuditOut | undefined): boolean {
+  if (!audit) return false;
+  if (!audit.decree441Truncated && !audit.decree441Scan?.truncated) return false;
+  return audit.pairs.some(
+    (pair) => pair.key === 'cit_deductibility_provisional' && pair.status !== 'not_applicable',
+  );
+}
+
+/**
  * Deterministic top 1-3 actions when Ly AI is off, out of budget, busy, or refused.
  * Ranked strictly by (hardBlocker DESC, high DESC, medium DESC, pairOrder ASC), then filing/lock steps.
  */
@@ -136,6 +147,19 @@ export function buildDeterministicMonthEndActions(
         findingCount: item.pair.findings.length,
       });
     }
+  }
+
+  if (
+    actions.length < 3 &&
+    isAuditDecree441Truncated(audit) &&
+    !actions.some((action) => action.actionKey === 'cit_deductibility_provisional')
+  ) {
+    actions.push({
+      actionKey: 'cit_deductibility_provisional',
+      severity: 'medium',
+      hardBlocker: false,
+      findingCount: 0,
+    });
   }
 
   if (actions.length < 3 && filingStatus === 'not_filed') {
