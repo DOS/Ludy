@@ -66,6 +66,8 @@ const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 export const RENEWAL_NOTICE_ALERT_WINDOW_DAYS = 30;
 export const OBLIGATION_DUE_SOON_DAYS = 7;
+export const MONTHLY_ROLLUP_PRICING_BATCH_SIZE = 100;
+export const MONTHLY_ROLLUP_PRICING_MAX_ROWS = 2000;
 const OBLIGATION_TODAY_ROW_LIMIT = 500;
 const MAX_CONTRACT_DECIMAL = new Decimal('9999999999999999.9999');
 const FORMAT_CONTROL_RE = /\p{Cf}+/gu;
@@ -1574,6 +1576,130 @@ function addMonthlyBucket(
   }
 }
 
+async function loadBoundedAwaitingPricingMaxByEnvelope(
+  ctx: QueryContext,
+  batchSize = MONTHLY_ROLLUP_PRICING_BATCH_SIZE,
+  maxRows = MONTHLY_ROLLUP_PRICING_MAX_ROWS,
+): Promise<Map<string, InstanceType<typeof Decimal>>> {
+  const pricingMaxByEnvelope = new Map<string, InstanceType<typeof Decimal>>();
+
+  // 1. Aggregate already-computed pricing_table value_text totals directly in SQL without touching options_json
+  //    and without any row-count truncation cap.
+  const computedRows = await ctx.trx
+    .selectFrom('ludy_sign.field as f')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'f.org_id').onRef('e.id', '=', 'f.envelope_id'),
+    )
+    .select([
+      'f.envelope_id',
+      sql<string | null>`pg_catalog.max(
+        CASE WHEN f.value_text IS JSON OBJECT THEN
+          CASE WHEN (f.value_text::jsonb ->> 'grandTotal') ~ '^[0-9]+(\\.[0-9]+)?$'
+            THEN (f.value_text::jsonb ->> 'grandTotal')::numeric
+            ELSE NULL
+          END
+        ELSE NULL END
+      )::text`.as('max_total'),
+    ])
+    .where('f.org_id', '=', ctx.orgId)
+    .where('f.field_type', '=', 'pricing_table')
+    .where('f.value_text', 'is not', null)
+    .where(sql<boolean>`f.value_text IS JSON OBJECT`)
+    .where('e.status', 'in', ['sent', 'in_progress'])
+    .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+    .where(
+      sql<boolean>`NOT EXISTS (
+        SELECT 1
+        FROM ludy_sign.envelope_installment AS si
+        WHERE si.org_id = f.org_id
+          AND si.envelope_id = f.envelope_id
+          AND si.status IN ('pending', 'paid')
+          AND si.amount > 0
+      )`,
+    )
+    .groupBy('f.envelope_id')
+    .execute();
+
+  for (const row of computedRows) {
+    if (!row.max_total) continue;
+    try {
+      const dec = new Decimal(row.max_total);
+      if (dec.isFinite() && dec.gt(0)) {
+        pricingMaxByEnvelope.set(row.envelope_id, dec);
+      }
+    } catch {
+      // Ignore malformed or overflowing values defensively.
+    }
+  }
+
+  // 2. Bounded keyset-batched fallback ONLY for unfilled pricing_table fields (value_text NULL or non-JSON)
+  //    that still need options_json evaluated for default package selection.
+  let scannedRows = 0;
+  let cursorEnvelopeId: string | null = null;
+  let cursorFieldId: string | null = null;
+
+  while (scannedRows < maxRows) {
+    const remaining = maxRows - scannedRows;
+    const pageLimit = Math.min(batchSize, remaining);
+    let q = ctx.trx
+      .selectFrom('ludy_sign.field as f')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'f.org_id').onRef('e.id', '=', 'f.envelope_id'),
+      )
+      .select(['f.id', 'f.envelope_id', 'f.value_text', 'f.options_json'])
+      .where('f.org_id', '=', ctx.orgId)
+      .where('f.field_type', '=', 'pricing_table')
+      .where(sql<boolean>`(f.value_text IS NULL OR NOT (f.value_text IS JSON OBJECT))`)
+      .where('e.status', 'in', ['sent', 'in_progress'])
+      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+      .where(
+        sql<boolean>`NOT EXISTS (
+          SELECT 1
+          FROM ludy_sign.envelope_installment AS si
+          WHERE si.org_id = f.org_id
+            AND si.envelope_id = f.envelope_id
+            AND si.status IN ('pending', 'paid')
+            AND si.amount > 0
+        )`,
+      )
+      .orderBy('f.envelope_id', 'asc')
+      .orderBy('f.id', 'asc')
+      .limit(pageLimit);
+
+    if (cursorEnvelopeId !== null && cursorFieldId !== null) {
+      q = q.where(
+        sql<boolean>`(f.envelope_id, f.id) > (${cursorEnvelopeId}::uuid, ${cursorFieldId}::uuid)`,
+      );
+    }
+
+    const batch = await q.execute();
+    if (batch.length === 0) break;
+
+    for (const row of batch) {
+      try {
+        const val = extractPricingTableDealValue(row.value_text, row.options_json);
+        if (!val) continue;
+        const dec = new Decimal(val);
+        if (!dec.isFinite() || dec.lte(0)) continue;
+        const prev = pricingMaxByEnvelope.get(row.envelope_id);
+        if (!prev || dec.gt(prev)) {
+          pricingMaxByEnvelope.set(row.envelope_id, dec);
+        }
+      } catch {
+        // Ignore malformed or overflowing pricing tables defensively.
+      }
+    }
+
+    scannedRows += batch.length;
+    if (batch.length < pageLimit) break;
+    const last = batch[batch.length - 1]!;
+    cursorEnvelopeId = last.envelope_id;
+    cursorFieldId = last.id;
+  }
+
+  return pricingMaxByEnvelope;
+}
+
 async function loadMonthlyValueRollup(
   ctx: QueryContext,
   actorUserId: string,
@@ -1610,7 +1736,6 @@ async function loadMonthlyValueRollup(
   const [
     signedRows,
     awaitingInstallmentRows,
-    awaitingPricingRows,
     pendingDepositRows,
     pendingInstallmentRows,
     excludedHrRow,
@@ -1652,29 +1777,6 @@ async function loadMonthlyValueRollup(
       .where('e.status', 'in', ['sent', 'in_progress'])
       .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
       .groupBy(sql`COALESCE(NULLIF(UPPER(TRIM(i.currency)), ''), 'VND')`)
-      .execute(),
-    // Pricing-table fallback for in-flight envelopes without an installment schedule (never double-counted).
-    // Deposit-only envelopes are intentionally omitted from contract value because deposits are partial percentages.
-    ctx.trx
-      .selectFrom('ludy_sign.field as f')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'f.org_id').onRef('e.id', '=', 'f.envelope_id'),
-      )
-      .select(['f.envelope_id', 'f.value_text', 'f.options_json'])
-      .where('f.org_id', '=', ctx.orgId)
-      .where('f.field_type', '=', 'pricing_table')
-      .where('e.status', 'in', ['sent', 'in_progress'])
-      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
-      .where(
-        sql<boolean>`NOT EXISTS (
-          SELECT 1
-          FROM ludy_sign.envelope_installment AS si
-          WHERE si.org_id = f.org_id
-            AND si.envelope_id = f.envelope_id
-            AND si.status IN ('pending', 'paid')
-            AND si.amount > 0
-        )`,
-      )
       .execute(),
     ctx.trx
       .selectFrom('ludy_sign.envelope_deposit as d')
@@ -1736,6 +1838,8 @@ async function loadMonthlyValueRollup(
     excludedHrQuery.executeTakeFirst(),
   ]);
 
+  const pricingMaxByEnvelope = await loadBoundedAwaitingPricingMaxByEnvelope(ctx);
+
   const signedMap = new Map<string, { sum: InstanceType<typeof Decimal>; count: number }>();
   let signedThisMonthCount = 0;
   for (const row of signedRows) {
@@ -1765,21 +1869,6 @@ async function loadMonthlyValueRollup(
       }
     } catch {
       // Ignore malformed rows defensively.
-    }
-  }
-  const pricingMaxByEnvelope = new Map<string, InstanceType<typeof Decimal>>();
-  for (const row of awaitingPricingRows) {
-    try {
-      const val = extractPricingTableDealValue(row.value_text, row.options_json);
-      if (!val) continue;
-      const dec = new Decimal(val);
-      if (!dec.isFinite() || dec.lte(0)) continue;
-      const prev = pricingMaxByEnvelope.get(row.envelope_id);
-      if (!prev || dec.gt(prev)) {
-        pricingMaxByEnvelope.set(row.envelope_id, dec);
-      }
-    } catch {
-      // Ignore malformed or overflowing pricing tables defensively.
     }
   }
   for (const dec of pricingMaxByEnvelope.values()) {

@@ -350,7 +350,8 @@ const NO_TEXT_IMAGES = '[Thư không có chữ, chỉ có ảnh đính kèm]';
 const NO_TEXT_ATTACHMENTS = '[Thư không có chữ, chỉ có tệp đính kèm]';
 // A mail dated further ahead than this is dated now: a clock set wrong must not put a thread's newest message in the future.
 
-export type ConversationMail = { event: ConversationEvent; images: MailImage[] } | { ignored: 'automated' | 'own_address' | 'no_sender' };
+// `written` is what the sender wrote, trimmed, before the note that lists the files the Inbox did not keep and before the placeholder of a mail with no words: the opt-out by reply reads this, never the text the Inbox shows (#12239).
+export type ConversationMail = { event: ConversationEvent; images: MailImage[]; written: string } | { ignored: 'automated' | 'own_address' | 'no_sender' };
 
 // The event a customer's mail is in the conversation core's words (#2439), or why it opens none. A bulk, list or auto-generated mail opens no
 // conversation, and neither does one sent from this deployment's own mail domain (the system's mail, or the org writing to itself): a
@@ -399,6 +400,7 @@ export function conversationEventOf(email: ExtractedEmail, rawSha256: string, do
   const isAutoReply = hasAutoReplyHeaders(autoReplyHeaders);
   return {
     images: files.images,
+    written,
     event: {
       kind: 'email',
       threadId: messageId,
@@ -526,15 +528,17 @@ export interface ConversationMailResult {
 // A reply to a follow-up mail that says stop (#12178): after the Inbox has the reply, the kernel checks that it answers (its In-Reply-To, the direct parent) a follow-up mail of this org to this very address, from a sender the
 // receiving server vouched for, and puts the address on the org's suppression list with the narrow scope `followup`. The text is read here first so that no other reply costs a command; the command reads it again. A failure
 // never loses the reply and never retries the job (the Inbox copy is stored).
-export async function applyFollowupStop(deps: InboundProcessDeps, orgId: string, event: ConversationEvent, inReplyTo: string | null | undefined): Promise<string | null> {
-  if (event.kind !== 'email' || event.direction !== 'in' || !isFollowupStopReply(event.text)) return null;
+// `words` is what the customer wrote (`ConversationMail.written`): the event's own text also holds the note about a file the Inbox did not keep, which is the system's, not the customer's, and would turn a bare STOP into "STOP and more" (#12239). Without it the event text is read as it was.
+export async function applyFollowupStop(deps: InboundProcessDeps, orgId: string, event: ConversationEvent, inReplyTo: string | null | undefined, words?: string): Promise<string | null> {
+  const text = words ?? event.text;
+  if (event.kind !== 'email' || event.direction !== 'in' || !isFollowupStopReply(text)) return null;
   const sender = event.contact.id.trim();
   const parent = (inReplyTo ?? '').trim();
   if (!isMailAddress(sender) || parent === '' || parent.length > 998) return null;
   try {
     const answer = await deps.runtime.execute<{ outcome: string }>(
       'kernel.mail.reply_stop',
-      { sender, inReplyTo: parent, replyMessageId: event.messageId, text: event.text, verified: event.verified === true, autoReply: event.isAutoReply === true },
+      { sender, inReplyTo: parent, replyMessageId: event.messageId, text, verified: event.verified === true, autoReply: event.isAutoReply === true },
       { actor: { type: 'system' as const, component: 'inbound.followup_stop' }, orgId },
     );
     return answer.outcome;
@@ -603,7 +607,7 @@ async function processConversationEmail(
   await storeMailImages(deps, made.images, out.images ?? [], options);
   const conversation = out.stored > 0 ? ('stored' as const) : out.duplicates > 0 ? ('duplicate' as const) : ('ignored' as const);
   // A stored reply or a redelivered one (the stop is idempotent, so a job that died after storing is finished by the redelivery): the opt-out by reply is tried.
-  const followupStop = conversation === 'ignored' ? null : await applyFollowupStop(deps, orgId, made.event, email.inReplyTo);
+  const followupStop = conversation === 'ignored' ? null : await applyFollowupStop(deps, orgId, made.event, email.inReplyTo, made.written);
   return { conversation, ...(followupStop !== null ? { followupStop } : {}) };
 }
 

@@ -14,7 +14,7 @@ import {
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { figuresIn, hasBareLink, quotedPhrases, sameFigure, squashSpaces, type Figure } from './meeting-ask.ts';
-import { followupNoteAddsName, followupNoteFlipsNegation } from './meeting-followup-note-checks.ts';
+import { followupNoteAddsName, followupNoteFlipsNegation, followupNoteRival } from './meeting-followup-note-checks.ts';
 import { claimsGrounded } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { numbersIn } from './meeting-summary.ts';
@@ -692,20 +692,48 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
     }
     return known;
   };
+  // The rivals of a flip check are parsed once per line, not once per sentence that holds them.
+  const decisionRivalClauses = new Map<number, ReturnType<typeof followupNoteRival>>();
+  const decisionRival = (e: number): ReturnType<typeof followupNoteRival> => {
+    let known = decisionRivalClauses.get(e);
+    if (known === undefined) {
+      known = followupNoteRival((decisions[e] as MinutesLine).text);
+      decisionRivalClauses.set(e, known);
+    }
+    return known;
+  };
   decisions.forEach((decision, d) => {
     const saying = units.flatMap((u, at) => ((decisionShares[at] as Array<number | null>)[d] !== null ? [at] : []));
-    if (saying.length === 0) {
-      gaps.decisionsMissing += 1;
-      return;
-    }
-    // The negation is read only in a sentence that is about this decision and not a closer one ("Gửi báo giá cho khách An" and "Không gửi báo giá cho khách Bình" are two decisions, not one turned around).
+    // The sentences that are about this decision and not about a closer one ("Gửi báo giá cho khách An" and "Không gửi báo giá cho khách Bình" are two decisions): a decision none of them says is missing, and its
+    // negation is read in these alone.
     const about = saying.filter((at) => {
       const row = decisionShares[at] as Array<number | null>;
       const mine = row[d] as number;
       return mine >= (decisionBest[at] as number) || !(decisionCandidates[at] as number[]).some((e) => e !== d && (row[e] as number) > mine && decisionsCompete(d, e));
     });
-    if (about.some((at) => followupNoteFlipsNegation(decision.text, (units[at] as NoteUnit).text))) flippedLines.add(`d:${d}`);
+    if (about.length === 0) {
+      gaps.decisionsMissing += 1;
+      return;
+    }
+    // A clause that a closer decision shares more words with belongs to that decision ("Gửi báo giá cho khách An, không gửi báo giá cho khách Bình." says two decisions in one sentence).
+    const flips = (at: number): boolean =>
+      followupNoteFlipsNegation(
+        decision.text,
+        (units[at] as NoteUnit).text,
+        (decisionCandidates[at] as number[]).filter((e) => e !== d && decisionsCompete(d, e)).map(decisionRival),
+      );
+    if (about.some(flips)) flippedLines.add(`d:${d}`);
   });
+  const itemText = (m: number): string => [(items[m] as (typeof items)[number]).who, (items[m] as (typeof items)[number]).title, (items[m] as (typeof items)[number]).when].join(' ');
+  const itemRivalClauses = new Map<number, ReturnType<typeof followupNoteRival>>();
+  const itemRival = (m: number): ReturnType<typeof followupNoteRival> => {
+    let known = itemRivalClauses.get(m);
+    if (known === undefined) {
+      known = followupNoteRival(itemText(m));
+      itemRivalClauses.set(m, known);
+    }
+    return known;
+  };
   items.forEach((item, n) => {
     const me = said[n] as SaidItem;
     const saying = saidBy[n] as number[];
@@ -713,7 +741,13 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
       gaps.itemsMissing += 1;
       return;
     }
-    if (saying.some((at) => followupNoteFlipsNegation([item.who, item.title, item.when].join(' '), (units[at] as NoteUnit).text))) flippedLines.add(`i:${n}`);
+    const itemFlips = (at: number): boolean =>
+      followupNoteFlipsNegation(
+        itemText(n),
+        (units[at] as NoteUnit).text,
+        (candidates[at] as number[]).filter((m) => m !== n && compete(n, m)).map(itemRival),
+      );
+    if (saying.some(itemFlips)) flippedLines.add(`i:${n}`);
     const placed = saying.filter((at) => unitHasOwner(units[at] as NoteUnit, me) && unitHasWhen(units[at] as NoteUnit, me));
     if (placed.length === 0) {
       gaps.itemsMisplaced += 1;
@@ -722,8 +756,12 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
     // A sentence that says the item again (a takeaway paragraph, a reminder) may leave out its owner or its day, but must not carry a wrong one: another item's day without its own day, or another item's
     // owner without its own owner (unless that owner's own item is said in the same sentence). A correct line does not excuse a wrong one beside it.
     const foreignOwner = (w: string): boolean => owners.has(w) && !(owners.get(w) as Set<string>).has(ids[n] as string) && !me.title.has(w) && !me.distinguishing.includes(w);
+    // Items that read the same (one title, as with "Gửi báo giá" due on two days): a sentence that places such an item under its own owner and day is its line, not a wrong line of this one.
+    const twins = said.flatMap((other, m) => (m !== n && other.title.size === me.title.size && [...other.title].every((w) => me.title.has(w)) ? [m] : []));
     const wrongBeside = saying.some((at) => {
       const u = units[at] as NoteUnit;
+      // ... unless the sentence also names this item's own owner (a restating sentence "Bách và Hương gửi báo giá trước thứ năm" gives Bách the day of Hương's item).
+      if (twins.some((m) => (saidBy[m] as number[]).includes(at) && unitHasOwner(u, said[m] as SaidItem) && unitHasWhen(u, said[m] as SaidItem) && !me.distinguishing.some((w) => !(said[m] as SaidItem).distinguishing.includes(w) && u.words.has(w)))) return false;
       const foreignDay =
         u.days.some((d) => allDayKeys.has(`${d.m}-${d.d}`) && !me.dates.some((k) => sameDay(d, k))) || [...allDayWords].some((w) => !me.dayWords.includes(w) && dayPlaces(u.unified, w).length > 0);
       if (foreignDay && !unitHasWhen(u, me)) return true;

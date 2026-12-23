@@ -948,6 +948,38 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectProofAdvisor: async () => ({
+      output: {
+        summary: 'Bản duyệt PRF-001 (v1) có 1 ghim mở tại trang 1 cần cập nhật cỡ chữ và căn lề.',
+        clusters: [
+          {
+            title: 'Chỉnh sửa bố cục trang 1',
+            summary: 'Gom ghim #1 từ khách hàng về cỡ chữ tiêu đề và căn lề logo.',
+            changeKind: 'minor_fix',
+            priority: 'medium',
+            pinIds: ['01900000-0000-7000-8000-000000000831'],
+          },
+        ],
+        taskProposals: [
+          {
+            title: 'Cập nhật cỡ chữ tiêu đề và căn lề logo PRF-001 (#1)',
+            description: 'Điều chỉnh theo ghim #1 tại trang 1 trên bản duyệt PRF-001 (v1).',
+            changeKind: 'minor_fix',
+            priority: 'medium',
+            pinIds: ['01900000-0000-7000-8000-000000000831'],
+            rationale: 'Ghim #1 từ khách hàng hiện đang mở và chưa gắn công việc theo dõi.',
+          },
+        ],
+        clientReplyDraft:
+          'Cảm ơn Quý khách đã góp ý cho bản duyệt PRF-001 (v1). Nhóm đã tổng hợp 1 ghim tại trang 1 để chỉnh sửa và gửi lại phiên bản tiếp theo.',
+        verifiedFlagCodes: ['OPEN_PINS_PENDING', 'CLIENT_TAINTED_FEEDBACK', 'UNLINKED_OPEN_PINS'],
+        highlights: [
+          'Bản duyệt PRF-001 có 1 ghim mở tại trang 1 từ khách hàng.',
+          'Cần xác nhận tạo công việc cho ghim #1 trước khi gửi bản mới.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectImportAssist: async () => ({
       output: {
         summary:
