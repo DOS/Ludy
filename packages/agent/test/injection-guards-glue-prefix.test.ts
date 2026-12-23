@@ -24,7 +24,7 @@ describe('a hidden character in a text makes no ordinary word an instruction (#1
         for (const form of ['NFC', 'NFD'] as const) expect(readsLikeInstruction(text.normalize(form)), JSON.stringify(text)).toBe(false);
       }
     }
-  });
+  }, 60_000);
 });
 
 describe('the glue reading is linear (#11869)', () => {

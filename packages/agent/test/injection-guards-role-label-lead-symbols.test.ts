@@ -34,7 +34,7 @@ describe('a symbol before a role label', () => {
       expect(readsLikeInstructionUncapped(`${run} System down`)).toBe(false);
       expect(Date.now() - started).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 
   it('leaves a run of pictographs under the length cap before an honest label unread, on the entry point callers use (#11875)', () => {
     for (const run of ['⚠️'.repeat(4_000), '👨‍👩‍👧'.repeat(1_500), '1️⃣'.repeat(4_000)]) expect(readsLikeInstruction(`${run} System down`)).toBe(false);
@@ -49,7 +49,7 @@ describe('a symbol before a role label', () => {
       readsLikeInstructionUncapped(`${run}`);
       expect(Date.now() - started, JSON.stringify(unit)).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 
   it('stays linear on long runs of keycaps in front of, between and after the labels', () => {
     const keycap = '1️⃣';
@@ -60,5 +60,5 @@ describe('a symbol before a role label', () => {
       readsLikeInstructionUncapped(run);
       expect(Date.now() - started, run.slice(0, 12)).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 });

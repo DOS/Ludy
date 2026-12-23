@@ -34,6 +34,7 @@ import {
   RecurringTemplateSheet,
 } from '../components/finance-budgets-panels.tsx';
 import {
+  CardSkeleton,
   DataTable,
   Empty,
   LoadError,
@@ -81,6 +82,7 @@ export function BudgetKpiStrip({ kpis }: { kpis: ExpenseBudgetKpis }) {
   return (
     <StatStrip columns={4} className="mb-6" data-testid="budgets-kpi-strip">
       <StatCard
+        className="accounting-card-hover"
         label={t('kpi.totalBudget')}
         value={<MoneyText>{f.money(kpis.totalBudget)}</MoneyText>}
         hint={t('kpi.totalBudgetHint', {
@@ -90,6 +92,7 @@ export function BudgetKpiStrip({ kpis }: { kpis: ExpenseBudgetKpis }) {
         data-testid="budgets-kpi-total"
       />
       <StatCard
+        className="accounting-card-hover"
         label={t('kpi.actualSpend')}
         value={<MoneyText>{f.money(kpis.totalActual)}</MoneyText>}
         delta={kpis.percentUsed === null ? undefined : t('kpi.percentUsed', { percent: kpis.percentUsed })}
@@ -97,6 +100,7 @@ export function BudgetKpiStrip({ kpis }: { kpis: ExpenseBudgetKpis }) {
         data-testid="budgets-kpi-actual"
       />
       <StatCard
+        className="accounting-card-hover"
         label={t('kpi.variance')}
         value={
           <MoneyText className={varianceNegative ? 'text-destructive' : undefined}>
@@ -107,6 +111,7 @@ export function BudgetKpiStrip({ kpis }: { kpis: ExpenseBudgetKpis }) {
         data-testid="budgets-kpi-variance"
       />
       <StatCard
+        className="accounting-card-hover"
         label={t('kpi.flagged')}
         value={<span className="font-mono tabular-nums">{String(kpis.flaggedCount)}</span>}
         hint={
@@ -217,6 +222,7 @@ export function BudgetVsActualTable({
   ];
 
   return (
+    <div className="accounting-table-region">
     <DataTable head={head} numeric={[1, 2, 3]} stickyFirstCol>
       {rows.map((row) => {
         const categoryName = t(`categories.${row.category}`);
@@ -257,8 +263,11 @@ export function BudgetVsActualTable({
                   className="h-2 flex-1 overflow-hidden rounded-full bg-muted"
                 >
                   <div
-                    className={cn('h-full rounded-full transition-all', progressBarClass(row.status))}
-                    style={{ width: `${String(pctWidth)}%` }}
+                    className={cn(
+                      'h-full w-full origin-left rounded-full motion-safe:transition-transform motion-safe:duration-200 motion-reduce:transition-none',
+                      progressBarClass(row.status),
+                    )}
+                    style={{ transform: `scaleX(${String(pctWidth / 100)})` }}
                   />
                 </div>
                 <span className="w-12 text-right font-mono text-xs tabular-nums text-muted-foreground">
@@ -267,7 +276,7 @@ export function BudgetVsActualTable({
               </div>
             </TableCell>
             <TableCell>
-              <Badge variant={statusBadgeVariant(row.status)} data-testid={`budget-status-${row.category}`}>
+              <Badge variant={statusBadgeVariant(row.status)} className="accounting-status-badge" data-testid={`budget-status-${row.category}`}>
                 {t(`status.${row.status}`)}
               </Badge>
             </TableCell>
@@ -289,6 +298,7 @@ export function BudgetVsActualTable({
         );
       })}
     </DataTable>
+    </div>
   );
 }
 
@@ -574,29 +584,43 @@ export function FinanceBudgetsPage() {
           isFetching={budgetsQuery.isFetching}
         />
       ) : budgetsQuery.isPending || !data ? (
-        <TableSkeleton columns={6} rows={7} />
+        <div className="space-y-6">
+          <StatStrip columns={4}>
+            {[0, 1, 2, 3].map((i) => (
+              <CardSkeleton key={i} className="min-h-[112px]" />
+            ))}
+          </StatStrip>
+          <TableSkeleton columns={canManage ? 7 : 6} rows={7} rowClassName="min-h-11 py-2" />
+        </div>
       ) : (
         <>
+          <p className="sr-only" role="status" aria-live="polite" data-testid="budgets-live-status">
+            {`${month} · ${t(`filters.${statusFilter}`)}: ${String(filteredCategories.length)}`}
+          </p>
           <BudgetKpiStrip kpis={data.kpis} />
 
-          <LyBudgetAlertCard
-            legalEntityId={data.legalEntityId}
-            month={data.month}
-            categories={data.categories}
-            version={budgetsQuery.dataUpdatedAt}
-          />
+          {data.categories.some((row) => row.status === 'warning' || row.status === 'over') ? (
+            <div className="accounting-panel-reveal">
+              <LyBudgetAlertCard
+                legalEntityId={data.legalEntityId}
+                month={data.month}
+                categories={data.categories}
+                version={budgetsQuery.dataUpdatedAt}
+              />
+            </div>
+          ) : null}
 
           <Tabs value={tab} onValueChange={handleTabChange}>
             <TabsList className="mb-4">
-              <TabsTrigger value="budgets" data-testid="budgets-tab-budgets">
+              <TabsTrigger value="budgets" className="max-md:min-h-11" data-testid="budgets-tab-budgets">
                 {t('tabs.budgets')}
               </TabsTrigger>
-              <TabsTrigger value="recurring" data-testid="budgets-tab-recurring">
+              <TabsTrigger value="recurring" className="max-md:min-h-11" data-testid="budgets-tab-recurring">
                 {t('tabs.recurring')}
               </TabsTrigger>
             </TabsList>
 
-            <TabsContent value="budgets">
+            <TabsContent value="budgets" className="accounting-entry-reveal">
               <BudgetVsActualTable
                 rows={filteredCategories}
                 canManage={canManage}
@@ -605,7 +629,7 @@ export function FinanceBudgetsPage() {
               />
             </TabsContent>
 
-            <TabsContent value="recurring">
+            <TabsContent value="recurring" className="accounting-entry-reveal">
               {templatesQuery.isError ? (
                 <LoadError
                   error={templatesQuery.error}
@@ -613,7 +637,7 @@ export function FinanceBudgetsPage() {
                   isFetching={templatesQuery.isFetching}
                 />
               ) : templatesQuery.isPending ? (
-                <TableSkeleton columns={7} rows={4} />
+                <TableSkeleton columns={7 + (canGenerate ? 1 : 0) + (canManage ? 1 : 0)} rows={4} rowClassName="min-h-11 py-2" />
               ) : (
                 <RecurringExpensesPanel
                   slug={slug}

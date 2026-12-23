@@ -2,8 +2,17 @@
 // Mobile Ask Vy card scoped to one meeting's readable transcript: status gating, AI-off/budget fallback via meetings.ask.lines, and >=48px citation chips that seek audio or jump to transcript lines (issue #9459, #4889 Slice 3h).
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  Text,
+  TextInput,
+  View,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
+import type { KeyValue } from '../../auth/vault.ts';
 import { clientFor, meetingsCache, session, t } from '../../runtime.ts';
 import { Banner, Body, PrimaryButton, SecondaryButton, SectionHeading } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
@@ -34,6 +43,23 @@ import {
   type MeetingAskStatus,
   type MeetingSearchHit,
 } from './model.ts';
+import {
+  composeMobileRecipeQuestion,
+  expandMobileSlashCommandResult,
+  filterMobileVyRecipes,
+  loadCustomMobileVyRecipesResult,
+  mergeMobileVyRecipes,
+  MOBILE_VY_CUSTOM_RECIPES_MAX,
+  MOBILE_VY_RECIPE_PROMPT_MAX,
+  MOBILE_VY_RECIPE_PROMPT_MIN,
+  MOBILE_VY_RECIPE_SLUG_MAX,
+  parseMobileSlashQuery,
+  resolveDefaultMobileRecipeKeyValue,
+  resolveMobileRecipeExtraContext,
+  saveCustomMobileVyRecipes,
+  validateCustomMobileVyRecipe,
+  type MobileVyRecipe,
+} from './vy-recipes.ts';
 
 export interface AskVyCitationTarget {
   segmentId: string;
@@ -59,6 +85,14 @@ export interface AskVyMeetingCardProps {
   onJumpToCitation: (citation: AskVyCitationTarget) => void;
   onScopeRevoked: () => void;
   onMeetingNotFound: () => void;
+  recipeStorage?: KeyValue;
+  recipeChipsContainer?: ComponentType<{
+    horizontal?: boolean;
+    showsHorizontalScrollIndicator?: boolean;
+    contentContainerStyle?: StyleProp<ViewStyle>;
+    style?: StyleProp<ViewStyle>;
+    children?: ReactNode;
+  }>;
 }
 
 /**
@@ -281,11 +315,14 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     onJumpToCitation,
     onScopeRevoked,
     onMeetingNotFound,
+    recipeStorage,
+    recipeChipsContainer,
   } = props;
   const queryClient = useQueryClient();
   const palette = usePalette();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const currentRecipeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const canRender = role !== 'viewer' && hasTranscript;
 
   const [questionText, setQuestionText] = useState('');
@@ -295,16 +332,30 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [askAnswer, setAskAnswer] = useState<MeetingAskAnswer | null>(null);
   const [plainLines, setPlainLines] = useState<MeetingAskLines | null>(null);
+  const [customRecipes, setCustomRecipes] = useState<MobileVyRecipe[]>([]);
+  const [recipeStorageStatus, setRecipeStorageStatus] = useState<'loading' | 'ready' | 'error'>(
+    'loading',
+  );
+  const [recipeReloadNonce, setRecipeReloadNonce] = useState(0);
+  const [recipeFormOpen, setRecipeFormOpen] = useState(false);
+  const [customSlugDraft, setCustomSlugDraft] = useState('');
+  const [customPromptDraft, setCustomPromptDraft] = useState('');
+  const [recipeFormError, setRecipeFormError] = useState<string | null>(null);
+  const [savingRecipe, setSavingRecipe] = useState(false);
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
   const retryingStatusRef = useRef(false);
   const retryingTranscriptRef = useRef(false);
+  const recipeActingRef = useRef(false);
   const requestSeqRef = useRef(0);
   const retrySeqRef = useRef(0);
   const retryTranscriptSeqRef = useRef(0);
+  const recipeLoadSeqRef = useRef(0);
   const sessionEpochRef = useRef(meetingsCache.epoch());
   const scopeRef = useRef(currentScope);
+  const recipeScopeRef = useRef(currentRecipeScope);
+  const lastSubmittedQuestionRef = useRef<string | null>(null);
   const transcriptSignatureRef = useRef(transcriptSignature);
   const prevTranscriptSignatureRef = useRef(transcriptSignature);
   const onScopeRevokedRef = useRef(onScopeRevoked);
@@ -319,15 +370,21 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
       actingRef.current = false;
       retryingStatusRef.current = false;
       retryingTranscriptRef.current = false;
+      recipeActingRef.current = false;
       requestSeqRef.current += 1;
       retrySeqRef.current += 1;
       retryTranscriptSeqRef.current += 1;
+      recipeLoadSeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
     scopeRef.current = currentScope;
   }, [currentScope]);
+
+  useEffect(() => {
+    recipeScopeRef.current = currentRecipeScope;
+  }, [currentRecipeScope]);
 
   useEffect(() => {
     transcriptSignatureRef.current = transcriptSignature;
@@ -371,6 +428,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
 
   function resetConversationState() {
     clearAnswersAndInFlight();
+    lastSubmittedQuestionRef.current = null;
     setQuestionText('');
     onDismissCitationNoticeRef.current?.();
   }
@@ -380,6 +438,91 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     sessionEpochRef.current = meetingsCache.epoch();
     resetConversationState();
   }, [serverUrl, orgSlug, userId, meetingId]);
+
+  function resetCustomRecipeState() {
+    recipeLoadSeqRef.current += 1;
+    recipeActingRef.current = false;
+    setRecipeFormOpen(false);
+    setCustomSlugDraft('');
+    setCustomPromptDraft('');
+    setRecipeFormError(null);
+    setSavingRecipe(false);
+    setRecipeStorageStatus('loading');
+    setCustomRecipes((prev) => (prev.length === 0 ? prev : []));
+  }
+
+  useEffect(() => {
+    const seq = ++recipeLoadSeqRef.current;
+    const activeRecipeScope = currentRecipeScope;
+    setRecipeFormError(null);
+    setSavingRecipe(false);
+    setRecipeStorageStatus('loading');
+    recipeActingRef.current = false;
+    setCustomRecipes((prev) => (prev.length === 0 ? prev : []));
+
+    const cur = session.state();
+    const bound = session.boundUserId();
+    const matchesBoundTenant =
+      cur.status === 'active' &&
+      serverUrl.trim().length > 0 &&
+      orgSlug.trim().length > 0 &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      userId !== null &&
+      userId.trim().length > 0 &&
+      bound === userId;
+
+    if (!canRender || !matchesBoundTenant) {
+      return;
+    }
+
+    const storagePromise = recipeStorage
+      ? Promise.resolve<KeyValue | null>(recipeStorage)
+      : resolveDefaultMobileRecipeKeyValue();
+
+    void storagePromise
+      .then((kv) => loadCustomMobileVyRecipesResult(kv, { serverUrl, orgSlug, userId }))
+      .then((loaded) => {
+        const latest = session.state();
+        const latestBound = session.boundUserId();
+        const stillBound =
+          latest.status === 'active' &&
+          latest.serverUrl === serverUrl &&
+          latest.orgSlug === orgSlug &&
+          latestBound === userId;
+        if (
+          !mountedRef.current ||
+          !stillBound ||
+          recipeLoadSeqRef.current !== seq ||
+          recipeScopeRef.current !== activeRecipeScope
+        ) {
+          return;
+        }
+        if (!loaded.ok) {
+          setRecipeStorageStatus('error');
+          return;
+        }
+        setRecipeStorageStatus('ready');
+        setCustomRecipes((prev) =>
+          prev.length === 0 && loaded.recipes.length === 0 ? prev : loaded.recipes,
+        );
+      })
+      .catch(() => {
+        if (
+          mountedRef.current &&
+          recipeLoadSeqRef.current === seq &&
+          recipeScopeRef.current === activeRecipeScope
+        ) {
+          setRecipeStorageStatus('error');
+        }
+      });
+  }, [canRender, serverUrl, orgSlug, userId, recipeStorage, currentRecipeScope, recipeReloadNonce]);
+
+  useEffect(() => {
+    setRecipeFormOpen(false);
+    setCustomSlugDraft('');
+    setCustomPromptDraft('');
+  }, [currentRecipeScope]);
 
   // Purge askStatusQueryKey on unmount and on scope/key change cleanup so prior org/user
   // AI budget estimates never linger in React Query cache (#11446).
@@ -424,6 +567,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
         queryClient.removeQueries({ queryKey: askStatusQueryKey, exact: true });
         if (mountedRef.current) {
           resetConversationState();
+          resetCustomRecipeState();
         }
         return;
       }
@@ -530,6 +674,16 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     refetchOnWindowFocus: false,
   });
 
+  const allRecipes = useMemo(
+    () => mergeMobileVyRecipes(locale, customRecipes),
+    [locale, customRecipes],
+  );
+  const slashQuery = useMemo(() => parseMobileSlashQuery(questionText), [questionText]);
+  const matchingSlashRecipes = useMemo(
+    () => (slashQuery.active ? filterMobileVyRecipes(allRecipes, questionText) : []),
+    [slashQuery.active, allRecipes, questionText],
+  );
+
   if (!canRender) {
     return null;
   }
@@ -571,10 +725,29 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
   const estimateTokens =
     availability.mode === 'vy' ? safeAskEstimateTokens(askStatus?.estimate) : null;
 
-  async function handleSubmit() {
+  async function handleSubmit(overrideQuestion?: string) {
     if (!mountedRef.current || actingRef.current || isReadOnly || role === 'viewer') return;
 
-    const validated = validateMeetingAskQuestion(questionText);
+    const rawInput = typeof overrideQuestion === 'string' ? overrideQuestion : questionText;
+    let candidateQuestion = rawInput;
+    if (typeof overrideQuestion !== 'string') {
+      const expanded = expandMobileSlashCommandResult(rawInput, allRecipes);
+      if (expanded.kind === 'unmatched') {
+        setValidationError(t('meetings.detail.ask.recipes.noMatch'));
+        return;
+      }
+      if (expanded.kind === 'too-long') {
+        setValidationError(
+          t('meetings.detail.ask.validation.tooLong', { max: String(ASK_QUESTION_MAX) }),
+        );
+        return;
+      }
+      candidateQuestion = expanded.question;
+      if (expanded.kind === 'expanded') {
+        setQuestionText(candidateQuestion);
+      }
+    }
+    const validated = validateMeetingAskQuestion(candidateQuestion);
     if (!validated.ok) {
       if (validated.reason === 'empty') {
         setValidationError(t('meetings.detail.ask.validation.empty'));
@@ -670,6 +843,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
         ) {
           void askStatusQuery.refetch();
         }
+        lastSubmittedQuestionRef.current = validated.question;
         setAskAnswer(outcome.value);
       } else {
         const outcome = await searchMeetingAskLines(
@@ -721,6 +895,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
           return;
         }
 
+        lastSubmittedQuestionRef.current = validated.question;
         setPlainLines(outcome.value);
       }
     } finally {
@@ -728,6 +903,189 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
         actingRef.current = false;
         if (mountedRef.current) {
           setAsking(false);
+        }
+      }
+    }
+  }
+
+  function handleSelectRecipe(recipe: MobileVyRecipe) {
+    if (!mountedRef.current || actingRef.current || asking || isReadOnly) return;
+    const extra = resolveMobileRecipeExtraContext({
+      draft: questionText,
+      lastSubmittedQuestion: lastSubmittedQuestionRef.current,
+      recipes: allRecipes,
+    });
+    const composed = composeMobileRecipeQuestion(recipe, extra);
+    if (!composed.ok) {
+      setValidationError(
+        t('meetings.detail.ask.validation.tooLong', { max: String(ASK_QUESTION_MAX) }),
+      );
+      return;
+    }
+    setQuestionText(composed.question);
+    setValidationError(null);
+    setSubmitError(null);
+    if (userId !== null && hasStrictOnlineBinding && !isStatusChecking) {
+      void handleSubmit(composed.question);
+    }
+  }
+
+  async function handleSaveCustomRecipe() {
+    if (!mountedRef.current || recipeActingRef.current || savingRecipe || isReadOnly || !userId) {
+      return;
+    }
+    if (recipeStorageStatus !== 'ready') {
+      setRecipeFormError(t('meetings.detail.ask.recipes.error.storageFailed'));
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId}:${meetingId}`;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      resetCustomRecipeState();
+      return;
+    }
+    const validated = validateCustomMobileVyRecipe(
+      { slug: customSlugDraft, prompt: customPromptDraft },
+      customRecipes,
+    );
+    if (!validated.ok) {
+      if (validated.reason === 'invalid-slug') {
+        setRecipeFormError(t('meetings.detail.ask.recipes.error.invalidSlug'));
+      } else if (validated.reason === 'reserved-slug') {
+        setRecipeFormError(t('meetings.detail.ask.recipes.error.reservedSlug'));
+      } else if (validated.reason === 'prompt-too-short') {
+        setRecipeFormError(
+          t('meetings.detail.ask.recipes.error.promptTooShort', {
+            min: String(MOBILE_VY_RECIPE_PROMPT_MIN),
+          }),
+        );
+      } else {
+        setRecipeFormError(
+          t('meetings.detail.ask.recipes.error.limitReached', {
+            max: String(MOBILE_VY_CUSTOM_RECIPES_MAX),
+          }),
+        );
+      }
+      return;
+    }
+
+    const activeRecipeScope = currentRecipeScope;
+    const seq = ++recipeLoadSeqRef.current;
+    recipeActingRef.current = true;
+    setSavingRecipe(true);
+    setRecipeFormError(null);
+
+    const nextCustom = validated.updatedExisting
+      ? customRecipes.map((item) => (item.slug === validated.recipe.slug ? validated.recipe : item))
+      : [...customRecipes, validated.recipe];
+
+    try {
+      const kv = recipeStorage ?? (await resolveDefaultMobileRecipeKeyValue());
+      if (!isSameTenantEpoch(activeScope, startEpoch) || recipeLoadSeqRef.current !== seq) {
+        return;
+      }
+      const saved = await saveCustomMobileVyRecipes(kv, { serverUrl, orgSlug, userId }, nextCustom);
+      const latestSession = session.state();
+      const latestBound = session.boundUserId();
+      const stillSameRecipeTenant =
+        latestSession.status === 'active' &&
+        latestSession.serverUrl === serverUrl &&
+        latestSession.orgSlug === orgSlug &&
+        latestBound === userId;
+      if (
+        !mountedRef.current ||
+        !stillSameRecipeTenant ||
+        recipeLoadSeqRef.current !== seq ||
+        recipeScopeRef.current !== activeRecipeScope
+      ) {
+        return;
+      }
+      if (!saved) {
+        setRecipeFormError(t('meetings.detail.ask.recipes.error.storageFailed'));
+        return;
+      }
+      setCustomRecipes(nextCustom);
+      setCustomSlugDraft('');
+      setCustomPromptDraft('');
+      setRecipeFormError(null);
+    } catch {
+      if (
+        mountedRef.current &&
+        recipeLoadSeqRef.current === seq &&
+        recipeScopeRef.current === activeRecipeScope
+      ) {
+        setRecipeFormError(t('meetings.detail.ask.recipes.error.storageFailed'));
+      }
+    } finally {
+      if (recipeLoadSeqRef.current === seq && recipeScopeRef.current === activeRecipeScope) {
+        recipeActingRef.current = false;
+        if (mountedRef.current) {
+          setSavingRecipe(false);
+        }
+      }
+    }
+  }
+
+  async function handleRemoveCustomRecipe(slug: string) {
+    if (!mountedRef.current || recipeActingRef.current || savingRecipe || isReadOnly || !userId) {
+      return;
+    }
+    if (recipeStorageStatus !== 'ready') {
+      setRecipeFormError(t('meetings.detail.ask.recipes.error.storageFailed'));
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId}:${meetingId}`;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      resetCustomRecipeState();
+      return;
+    }
+    const activeRecipeScope = currentRecipeScope;
+    const seq = ++recipeLoadSeqRef.current;
+    recipeActingRef.current = true;
+    setSavingRecipe(true);
+    setRecipeFormError(null);
+    const nextCustom = customRecipes.filter((item) => item.slug !== slug);
+
+    try {
+      const kv = recipeStorage ?? (await resolveDefaultMobileRecipeKeyValue());
+      if (!isSameTenantEpoch(activeScope, startEpoch) || recipeLoadSeqRef.current !== seq) {
+        return;
+      }
+      const saved = await saveCustomMobileVyRecipes(kv, { serverUrl, orgSlug, userId }, nextCustom);
+      const latestSession = session.state();
+      const latestBound = session.boundUserId();
+      const stillSameRecipeTenant =
+        latestSession.status === 'active' &&
+        latestSession.serverUrl === serverUrl &&
+        latestSession.orgSlug === orgSlug &&
+        latestBound === userId;
+      if (
+        !mountedRef.current ||
+        !stillSameRecipeTenant ||
+        recipeLoadSeqRef.current !== seq ||
+        recipeScopeRef.current !== activeRecipeScope
+      ) {
+        return;
+      }
+      if (!saved) {
+        setRecipeFormError(t('meetings.detail.ask.recipes.error.storageFailed'));
+        return;
+      }
+      setCustomRecipes(nextCustom);
+    } catch {
+      if (
+        mountedRef.current &&
+        recipeLoadSeqRef.current === seq &&
+        recipeScopeRef.current === activeRecipeScope
+      ) {
+        setRecipeFormError(t('meetings.detail.ask.recipes.error.storageFailed'));
+      }
+    } finally {
+      if (recipeLoadSeqRef.current === seq && recipeScopeRef.current === activeRecipeScope) {
+        recipeActingRef.current = false;
+        if (mountedRef.current) {
+          setSavingRecipe(false);
         }
       }
     }
@@ -826,6 +1184,39 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
   const showVySubmitLabel = availability.mode === 'vy' || isStatusChecking;
   const statusRetrySeconds = formatRetryAfterSeconds(askStatusQuery.error?.retryAfterSeconds);
   const droppedCount = askAnswer ? safeDroppedSentenceCount(askAnswer.dropped) : 0;
+  const recipeControlsDisabled = isReadOnly || asking || isStatusChecking;
+  const RecipeChipsContainer = recipeChipsContainer;
+
+  const recipeChipButtons = (
+    <>
+      {allRecipes.map((recipe) => (
+        <SecondaryButton
+          key={recipe.id}
+          label={recipe.command}
+          accessibilityLabel={t('meetings.detail.ask.recipes.chipA11y', {
+            command: recipe.command,
+            label: recipe.label,
+          })}
+          disabled={recipeControlsDisabled}
+          onPress={() => handleSelectRecipe(recipe)}
+        />
+      ))}
+      <SecondaryButton
+        label={
+          recipeFormOpen
+            ? t('meetings.detail.ask.recipes.closeToggle')
+            : t('meetings.detail.ask.recipes.addToggle')
+        }
+        accessibilityLabel={t('meetings.detail.ask.recipes.addToggleA11y')}
+        expanded={recipeFormOpen}
+        disabled={isReadOnly || asking || userId === null || !hasStrictOnlineBinding}
+        onPress={() => {
+          setRecipeFormOpen((prev) => !prev);
+          setRecipeFormError(null);
+        }}
+      />
+    </>
+  );
 
   return (
     <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
@@ -874,6 +1265,23 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
         </View>
       ) : null}
 
+      <View style={{ gap: 6 }}>
+        <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+          {t('meetings.detail.ask.recipes.label')}
+        </Text>
+        {RecipeChipsContainer ? (
+          <RecipeChipsContainer
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 8, alignItems: 'center' }}
+          >
+            {recipeChipButtons}
+          </RecipeChipsContainer>
+        ) : (
+          <View style={styles.actionsRow}>{recipeChipButtons}</View>
+        )}
+      </View>
+
       <TextInput
         accessibilityLabel={t('meetings.detail.ask.inputA11y')}
         value={questionText}
@@ -899,6 +1307,170 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
           },
         ]}
       />
+
+      {slashQuery.active ? (
+        <View
+          style={[
+            styles.card,
+            {
+              padding: 10,
+              borderColor: palette.border,
+              backgroundColor: palette.background,
+              gap: 6,
+            },
+          ]}
+        >
+          <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+            {t('meetings.detail.ask.recipes.suggestionsHeading')}
+          </Text>
+          {matchingSlashRecipes.length === 0 ? (
+            <Body tone="muted">{t('meetings.detail.ask.recipes.noMatch')}</Body>
+          ) : (
+            <View style={{ gap: 6 }}>
+              {matchingSlashRecipes.map((recipe) => (
+                <View key={`slash-${recipe.id}`} style={{ gap: 2 }}>
+                  <SecondaryButton
+                    label={
+                      recipe.label === recipe.command
+                        ? recipe.command
+                        : `${recipe.command} (${recipe.label})`
+                    }
+                    accessibilityLabel={t('meetings.detail.ask.recipes.chipA11y', {
+                      command: recipe.command,
+                      label: recipe.label,
+                    })}
+                    disabled={recipeControlsDisabled}
+                    onPress={() => handleSelectRecipe(recipe)}
+                  />
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {recipe.description}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          )}
+        </View>
+      ) : null}
+
+      {recipeFormOpen ? (
+        <View
+          style={[
+            styles.card,
+            {
+              padding: 12,
+              borderColor: palette.border,
+              backgroundColor: palette.background,
+              gap: 8,
+            },
+          ]}
+        >
+          <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
+            {t('meetings.detail.ask.recipes.customCount', {
+              count: String(customRecipes.length),
+              max: String(MOBILE_VY_CUSTOM_RECIPES_MAX),
+            })}
+          </Text>
+          <TextInput
+            accessibilityLabel={t('meetings.detail.ask.recipes.slugA11y')}
+            value={customSlugDraft}
+            onChangeText={(next) => {
+              setCustomSlugDraft(next);
+              if (recipeFormError) setRecipeFormError(null);
+            }}
+            maxLength={MOBILE_VY_RECIPE_SLUG_MAX + 2}
+            placeholder={t('meetings.detail.ask.recipes.slugPlaceholder')}
+            placeholderTextColor={palette.muted}
+            editable={!savingRecipe && !isReadOnly}
+            style={[
+              styles.input,
+              {
+                borderColor: palette.border,
+                color: palette.text,
+                backgroundColor: palette.surface,
+              },
+            ]}
+          />
+          <TextInput
+            accessibilityLabel={t('meetings.detail.ask.recipes.promptA11y')}
+            value={customPromptDraft}
+            onChangeText={(next) => {
+              setCustomPromptDraft(next);
+              if (recipeFormError) setRecipeFormError(null);
+            }}
+            multiline
+            numberOfLines={2}
+            maxLength={MOBILE_VY_RECIPE_PROMPT_MAX}
+            placeholder={t('meetings.detail.ask.recipes.promptPlaceholder')}
+            placeholderTextColor={palette.muted}
+            textAlignVertical="top"
+            editable={!savingRecipe && !isReadOnly}
+            style={[
+              styles.input,
+              {
+                minHeight: 64,
+                borderColor: palette.border,
+                color: palette.text,
+                backgroundColor: palette.surface,
+              },
+            ]}
+          />
+          {recipeFormError || recipeStorageStatus === 'error' ? (
+            <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+              <Text style={[styles.meta, { color: palette.danger }]}>
+                {recipeFormError ?? t('meetings.detail.ask.recipes.error.storageFailed')}
+              </Text>
+            </View>
+          ) : null}
+          <View style={styles.actionsRow}>
+            {recipeStorageStatus === 'error' ? (
+              <SecondaryButton
+                label={t('meetings.prep.retry')}
+                disabled={savingRecipe || isReadOnly || userId === null || !hasStrictOnlineBinding}
+                onPress={() => {
+                  setRecipeFormError(null);
+                  setRecipeReloadNonce((n) => n + 1);
+                }}
+              />
+            ) : null}
+            <SecondaryButton
+              label={t('meetings.detail.ask.recipes.save')}
+              busy={savingRecipe}
+              disabled={
+                savingRecipe ||
+                isReadOnly ||
+                userId === null ||
+                !hasStrictOnlineBinding ||
+                recipeStorageStatus !== 'ready'
+              }
+              onPress={() => void handleSaveCustomRecipe()}
+            />
+            <SecondaryButton
+              label={t('meetings.detail.ask.recipes.cancel')}
+              disabled={savingRecipe}
+              onPress={() => {
+                setRecipeFormOpen(false);
+                setRecipeFormError(null);
+              }}
+            />
+          </View>
+          {customRecipes.length > 0 ? (
+            <View style={{ gap: 6 }}>
+              {customRecipes.map((recipe) => (
+                <View key={`manage-${recipe.id}`} style={styles.actionsRow}>
+                  <SecondaryButton
+                    label={t('meetings.detail.ask.recipes.remove', { slug: recipe.slug })}
+                    accessibilityLabel={t('meetings.detail.ask.recipes.removeA11y', {
+                      slug: recipe.slug,
+                    })}
+                    disabled={savingRecipe || isReadOnly || recipeStorageStatus !== 'ready'}
+                    onPress={() => void handleRemoveCustomRecipe(recipe.slug)}
+                  />
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
 
       <Body tone="muted">
         {availability.mode === 'vy'

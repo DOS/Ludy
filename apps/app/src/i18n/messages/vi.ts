@@ -48324,6 +48324,9 @@ export const vi = {
       SIGN_EMAIL_REQUIRED: 'Cần có địa chỉ email để gửi qua email hoặc xác thực mã OTP qua email',
       SIGN_ENVELOPE_EXPIRED: 'Hồ sơ ký này đã hết hạn',
       SIGN_ENVELOPE_NOT_ACTIVE: 'Hồ sơ ký này hiện không ở trạng thái chờ ký',
+      SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED: 'Hợp đồng đã ký từ bên ngoài không thể lưu thành mẫu dùng lại',
+      SIGN_DOCX_MERGE_PENDING: 'Tài liệu Word đang được trộn dữ liệu, vui lòng nhân bản từ mẫu gốc',
+      SIGN_MERGED_ENVELOPE_CONTAINS_VALUES: 'Tài liệu PDF đã chứa dữ liệu riêng của khách hàng hoặc dữ liệu trộn nên không thể lưu thành mẫu dùng lại',
       SIGN_ENVELOPE_EXTERNAL_ARCHIVED: 'Hợp đồng đã ký ngoài không hỗ trợ niêm phong điện tử của Ludy',
       SIGN_ENVELOPE_NOT_COMPLETED: 'Chỉ niêm phong được hồ sơ đã hoàn tất ký',
       SIGN_ENVELOPE_NOT_DECLINED: 'Chỉ xác nhận được hồ sơ ký đang ở trạng thái bị từ chối',
@@ -53927,6 +53930,7 @@ export const vi = {
         approvers_set: 'Cấu hình người duyệt nội bộ mặc định trên mẫu tài liệu ký kết',
         archive: 'Lưu trữ mẫu tài liệu ký kết',
         create: 'Tạo mẫu tài liệu ký kết mới',
+        create_from_envelope: 'Tạo mẫu dùng lại từ hồ sơ ký, đã xóa thông tin người ký',
         direct_link_rotate: 'Tạo lại liên kết ký trực tiếp mới cho mẫu',
         ai_source: 'Đọc thông tin mẫu PDF để Vy gợi ý các trường biểu mẫu',
         direct_link_set: 'Bật, tắt hoặc cấu hình OTP cho liên kết ký trực tiếp của mẫu',
@@ -55010,6 +55014,8 @@ export const vi = {
     },
     saveAsTemplate: {
       menuTrigger: 'Lưu thành mẫu...',
+      oneClickButton: 'Lưu thành mẫu dùng lại',
+      oneClickSavedToast: 'Đã lưu thành mẫu dùng lại (đã xóa thông tin người ký, giá trị đã điền và chữ ký).',
       title: 'Lưu hợp đồng thành mẫu',
       description: 'Tạo mẫu mới từ hợp đồng đã gửi để lần sau dùng lại, không phải dựng lại tài liệu và ô ký.',
       defaultTitle: '{title} (mẫu)',
@@ -55506,6 +55512,9 @@ export const vi = {
       quickMatchChip: '{name} gợi ý nhanh: {title}',
       announceCount: 'Hiển thị {visible} trong {total} mẫu.',
       announceReset: 'Đã xóa bộ lọc, hiển thị toàn bộ {total} mẫu.',
+      recentHeading: 'Dùng gần đây',
+      recentRegionLabel: 'Mẫu dùng gần đây',
+      recentRoleFields: '{roles} vai trò · {fields} ô',
     },
     settingsHub: {
       groups: {

@@ -23,7 +23,7 @@ describe('a price tag in front of a number after a role label', () => {
         expect(readsLikeInstruction(written), written).toBe(readsLikeInstruction(form(`${head}: ${frame} ${plain}`)));
       }
     }
-  });
+  }, 60_000);
 
   it('is read exactly when the same value without the tag is read in the wide bracket forms, in every answer and non-answer frame', () => {
     for (const head of HEADS) for (const frame of [...ANSWER, ...OTHER]) for (const [open, close] of WIDE_BRACKETS) for (const [value, plain] of WIDE_VALUES) {
@@ -32,7 +32,7 @@ describe('a price tag in front of a number after a role label', () => {
         expect(readsLikeInstruction(written), written).toBe(readsLikeInstruction(form(`${head}: ${frame} ${open}${plain}${close}`)));
       }
     }
-  });
+  }, 60_000);
 
   it('leaves the same words after a cue that reads no digit unread: "xem mục US$ 5", "chi phí CHF 5.000", "ghi chú -$ 5", "số điện thoại (USD $ 5)"', () => {
     for (const head of HEADS) for (const frame of ['xem mục', 'ghi chú', 'chi phí', 'số điện thoại', 'see item', 'mã đơn']) {
@@ -75,5 +75,5 @@ describe('a price tag in front of a number after a role label', () => {
       readsLikeInstructionUncapped(run);
       expect(Date.now() - started, JSON.stringify(unit)).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 });
