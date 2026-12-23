@@ -227,7 +227,7 @@ describe('meeting-ecosystem-hub pure helpers (#12115)', () => {
       expect(model.publishedQuoteNotesSuggestion).toBe('');
     });
 
-    it('never leaks unpublished recorder draft text into publishedQuoteNotesSuggestion', () => {
+    it('never leaks unpublished recorder draft text into publishedQuoteNotesSuggestion or crmCarePrefill', () => {
       const recorderModel = buildMeetingEcosystemHubModel({
         title: 'Họp nội bộ báo giá',
         results: draftAndPublishedResults,
@@ -236,8 +236,10 @@ describe('meeting-ecosystem-hub pure helpers (#12115)', () => {
         role: 'owner',
         modules: ALL_MODULES,
       });
-      // Even the recorder must not get private draft text suggested for customer-facing quote notes.
+      // Even the recorder must not get private draft text suggested for customer-facing quote notes or CRM timelines.
       expect(recorderModel.publishedQuoteNotesSuggestion).toBe('');
+      expect(recorderModel.crmCarePrefill.summary).toBe('');
+      expect(recorderModel.crmCarePrefill.nextStepText).toBe('Viec da cong bo');
     });
   });
 

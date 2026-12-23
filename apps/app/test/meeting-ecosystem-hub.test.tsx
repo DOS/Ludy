@@ -22,6 +22,7 @@ const PARTY_ID = '22222222-2222-4222-8222-222222222222';
 const OTHER_PARTY_ID = '22222222-2222-4222-8222-222222222299';
 const POSITION_ID = '33333333-3333-4333-8333-333333333333';
 const PROJECT_ID = '44444444-4444-4444-8444-444444444444';
+const PROJECT_ID_2 = '44444444-4444-4444-8444-444444444499';
 const TASK_ID_LINKED = '55555555-5555-4555-8555-555555555551';
 const TASK_ID_UNLINKED = '55555555-5555-4555-8555-555555555552';
 const TASK_ID_ACCEPTED_NEW = '55555555-5555-4555-8555-555555555553';
@@ -574,7 +575,7 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
       search: { deal: CREATED_DEAL_ID, quote: QUOTE_ID },
     });
 
-    // Non-recorder skips meetings.links.add, and quote failure closes quick-deal form & shows fallback link to created deal.
+    // Non-recorder skips meetings.links.add, and quote failure closes quick-deal form & offers Retry Quote (preventing duplicate deals).
     state.calls = [];
     state.navigateCalls = [];
     state.handlers['crm.quotes.save'] = async () => {
@@ -588,9 +589,32 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
 
     expect(state.calls.map((c) => c.route)).toEqual(['crm.deals.create', 'crm.quotes.save']);
     expect(nonRec.container.querySelector('[data-testid="ecosystem-quick-deal-form"]')).toBeNull();
+    expect(nonRec.container.querySelector('[data-testid="ecosystem-quick-deal-toggle"]')).toBeNull();
     const fallbackLink = nonRec.container.querySelector('[data-testid="ecosystem-quote-open-created-deal"]');
     expect(fallbackLink).not.toBeNull();
     expect(fallbackLink?.getAttribute('href')).toContain(CREATED_DEAL_ID);
+
+    // Retrying quote calls crm.quotes.save on the existing CREATED_DEAL_ID without creating a second deal.
+    state.calls = [];
+    state.handlers['crm.quotes.save'] = null;
+    act(() => clickNode(nonRec.container.querySelector('[data-testid="ecosystem-quote-retry-created-deal"]')!));
+    await flushAsync();
+    expect(state.calls.map((c) => c.route)).toEqual(['crm.quotes.save']);
+    expect(state.calls[0]?.input).toMatchObject({ dealId: CREATED_DEAL_ID, lines: [] });
+
+    // When meetings.links.add fails during Quick Deal, surface the link-failed notice instead of claiming full link success.
+    state.calls = [];
+    state.toasts = [];
+    state.handlers['meetings.links.add'] = async () => {
+      throw new Error('link failed');
+    };
+    const linkFailHub = renderHub({ isRecorder: true });
+    act(() => clickNode(linkFailHub.container.querySelector('[data-testid="ecosystem-quick-deal-toggle"]')!));
+    await flushAsync();
+    act(() => submitForm(linkFailHub.container.querySelector('[data-testid="ecosystem-quick-deal-form"]')!));
+    await flushAsync();
+    expect(state.toasts[0]?.tone).toBe('info');
+    expect(state.toasts[0]?.message).toContain('could not be linked');
   });
 
   it('launches ContractDrafterDialog lazily with pre-matched NDA template, enriches CRM contact, and navigates on draft envelope creation', async () => {
@@ -682,6 +706,21 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     expect(confirmBtn).not.toBeNull();
     act(() => clickNode(confirmBtn));
     expect(onOpenActionItems).toHaveBeenCalledTimes(1);
+
+    // Relinking the meeting to a second project resets sync state and uses a distinct idempotencyKey for Project B.
+    const firstKeyForAccepted = String(addCall?.input.idempotencyKey);
+    state.calls = [];
+    act(() => {
+      seedCachedLinks([makeLink({ id: 'l2', kind: 'project', targetId: PROJECT_ID_2, label: 'Du an B' })]);
+    });
+    await flushAsync();
+    const reattachBtn = container.querySelector(`[data-testid="ecosystem-project-task-action-${ITEM_ID_ACCEPTED}"]`)!;
+    expect(reattachBtn).not.toBeNull();
+    act(() => clickNode(reattachBtn));
+    await flushAsync();
+    const secondAddCall = state.calls.find((c) => c.route === 'projects.addTask');
+    expect(secondAddCall?.input).toMatchObject({ projectId: PROJECT_ID_2, taskId: TASK_ID_UNLINKED });
+    expect(String(secondAddCall?.input.idempotencyKey)).not.toBe(firstKeyForAccepted);
   });
 
   it('resolves deal customer even when a different party is linked, omits dealId on mismatch, and resets state on redaction key remount', async () => {
@@ -745,5 +784,68 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     await flushAsync();
     expect(container.querySelector('[data-testid="ecosystem-crm-care-saved-badge"]')).toBeNull();
     expect(container.querySelector('[data-testid="ecosystem-crm-care-form"]')).toBeNull();
+  });
+
+  it('does not get stuck when ticking create-task then clearing next-step, and surfaces failed crm.deals.get with retry', async () => {
+    seedCachedLinks([makeLink({ id: 'l1', kind: 'party', targetId: PARTY_ID, label: 'Cong ty Minh Anh' })]);
+    const { container } = renderHub();
+
+    act(() => clickNode(container.querySelector('[data-testid="ecosystem-crm-care-toggle"]')!));
+    await flushAsync();
+
+    // Tick "create follow-up task", then clear next step, then submit: must NOT fail or lock the user out.
+    const createTaskCb = container.querySelector('[data-testid="ecosystem-crm-care-create-task"]')!;
+    const nextStepInput = container.querySelector('[data-testid="ecosystem-crm-care-next-step"]')!;
+    act(() => clickNode(createTaskCb));
+    await flushAsync();
+    act(() => setInputValue(nextStepInput, ''));
+    await flushAsync();
+    act(() => submitForm(container.querySelector('[data-testid="ecosystem-crm-care-form"]')!));
+    await flushAsync();
+
+    const saved = state.calls.find((c) => c.route === 'crm.activities.create');
+    expect(saved?.input).toMatchObject({ partyId: PARTY_ID, kind: 'meeting' });
+    expect(saved?.input.createNextStepTask).toBeUndefined();
+    expect(saved?.input.nextStepText).toBeUndefined();
+
+    // Failed crm.deals.get on deal-only link shows error & retry button; retry recovers and enables save.
+    state.calls = [];
+    state.client.clear();
+    seedCachedLinks([makeLink({ id: 'l2', kind: 'deal', targetId: DEAL_ID, label: 'Deleted deal' })]);
+    let shouldFailDeal = true;
+    state.handlers['crm.deals.get'] = async () => {
+      if (shouldFailDeal) throw new Error('deal not found');
+      return { id: DEAL_ID, partyId: PARTY_ID, partyName: 'Cong ty Minh Anh', title: 'Deal', amount: '0', currency: 'VND' };
+    };
+    const dealFailHub = renderHub();
+    act(() => clickNode(dealFailHub.container.querySelector('[data-testid="ecosystem-crm-care-toggle"]')!));
+    await flushAsync();
+
+    expect(dealFailHub.container.querySelector('[data-testid="ecosystem-crm-care-deal-error"]')).not.toBeNull();
+    const retryBtn = dealFailHub.container.querySelector('[data-testid="ecosystem-crm-care-deal-retry"]')!;
+    expect(retryBtn).not.toBeNull();
+
+    shouldFailDeal = false;
+    act(() => clickNode(retryBtn));
+    await flushAsync();
+    expect(dealFailHub.container.querySelector('[data-testid="ecosystem-crm-care-deal-error"]')).toBeNull();
+
+    // Failed crm.deals.get when a contact IS also linked shows contact-only notice and saves without dealId.
+    state.calls = [];
+    state.client.clear();
+    shouldFailDeal = true;
+    seedCachedLinks([
+      makeLink({ id: 'l3', kind: 'party', targetId: OTHER_PARTY_ID, label: 'Doi tac khac' }),
+      makeLink({ id: 'l4', kind: 'deal', targetId: DEAL_ID, label: 'Deleted deal' }),
+    ]);
+    const dealAndPartyFailHub = renderHub();
+    act(() => clickNode(dealAndPartyFailHub.container.querySelector('[data-testid="ecosystem-crm-care-toggle"]')!));
+    await flushAsync();
+    expect(dealAndPartyFailHub.container.querySelector('[data-testid="ecosystem-crm-care-deal-error"]')?.textContent).toContain('contact only');
+    act(() => submitForm(dealAndPartyFailHub.container.querySelector('[data-testid="ecosystem-crm-care-form"]')!));
+    await flushAsync();
+    const fallbackSave = state.calls.find((c) => c.route === 'crm.activities.create');
+    expect(fallbackSave?.input.partyId).toBe(OTHER_PARTY_ID);
+    expect(fallbackSave?.input.dealId).toBeUndefined();
   });
 });

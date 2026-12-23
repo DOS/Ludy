@@ -31,6 +31,7 @@ export interface VisibleMeetingEcosystemContext {
   decisions: readonly string[];
   publishedSummary: string;
   publishedDecisions: readonly string[];
+  publishedActionItems: readonly ActionItemView[];
   syncableActionItems: readonly ActionItemView[];
   allVisibleActionItems: readonly ActionItemView[];
 }
@@ -178,6 +179,7 @@ export function selectVisibleMeetingEcosystemContext(
       decisions: [],
       publishedSummary: '',
       publishedDecisions: [],
+      publishedActionItems: [],
       syncableActionItems: [],
       allVisibleActionItems: [],
     };
@@ -200,6 +202,8 @@ export function selectVisibleMeetingEcosystemContext(
     return item.stage === 'published';
   });
 
+  const publishedActionItems = allVisibleActionItems.filter((item) => item.stage === 'published');
+
   // Sync to Project Board only lists caller-visible published or already-accepted action items,
   // ensuring unpublished private recorder drafts are never copied onto a shared project board.
   const syncableActionItems = allVisibleActionItems.filter((item) => {
@@ -212,6 +216,7 @@ export function selectVisibleMeetingEcosystemContext(
     decisions,
     publishedSummary,
     publishedDecisions,
+    publishedActionItems,
     syncableActionItems,
     allVisibleActionItems,
   };
@@ -653,11 +658,13 @@ export function buildMeetingEcosystemHubModel(input: MeetingEcosystemHubInput): 
     publishedDecisions: context.publishedDecisions,
   });
 
+  // Prefill CRM Care strictly from published meeting content so unpublished private recorder drafts
+  // are never silently copied into shared CRM customer/deal timelines.
   const crmCarePrefill = buildCrmCareActivityPrefill({
     title: input.title,
-    summary: context.summary,
-    decisions: context.decisions,
-    actionItems: context.allVisibleActionItems,
+    summary: context.publishedSummary,
+    decisions: context.publishedDecisions,
+    actionItems: context.publishedActionItems,
   });
 
   return {

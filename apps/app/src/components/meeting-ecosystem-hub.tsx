@@ -217,6 +217,7 @@ export function MeetingEcosystemHub({
         void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.list.key() });
       }
       if (!isSameScope(vars)) return;
+      setCreatedDealFallbackId(null);
       const msg = t('quote.createdToast');
       setStatusMessage(msg);
       toast(msg, 'success');
@@ -246,6 +247,7 @@ export function MeetingEcosystemHub({
     }): Promise<{
       dealId: string;
       addedLink: MeetingLink | null;
+      linkFailed: boolean;
       quoteId: string | null;
       quoteFailedMessage: string | null;
     }> => {
@@ -257,6 +259,7 @@ export function MeetingEcosystemHub({
       });
 
       let addedLink: MeetingLink | null = null;
+      let linkFailed = false;
       if (vars.isRecorder) {
         try {
           addedLink = await orpc.meetings.links.add.call({
@@ -265,12 +268,12 @@ export function MeetingEcosystemHub({
             targetId: deal.id,
           });
         } catch {
-          // Non-fatal: the CRM deal was created cleanly; linking to the meeting can be retried from Links.
+          linkFailed = true;
         }
       }
 
       if (!vars.createQuote) {
-        return { dealId: deal.id, addedLink, quoteId: null, quoteFailedMessage: null };
+        return { dealId: deal.id, addedLink, linkFailed, quoteId: null, quoteFailedMessage: null };
       }
 
       try {
@@ -279,9 +282,9 @@ export function MeetingEcosystemHub({
           lines: [],
           ...(vars.notes ? { notes: vars.notes } : {}),
         });
-        return { dealId: deal.id, addedLink, quoteId: quote.id, quoteFailedMessage: null };
+        return { dealId: deal.id, addedLink, linkFailed, quoteId: quote.id, quoteFailedMessage: null };
       } catch (err) {
-        return { dealId: deal.id, addedLink, quoteId: null, quoteFailedMessage: errorMessage(err) };
+        return { dealId: deal.id, addedLink, linkFailed, quoteId: null, quoteFailedMessage: errorMessage(err) };
       }
     },
     onMutate: () => {
@@ -316,13 +319,23 @@ export function MeetingEcosystemHub({
       if (res.quoteFailedMessage) {
         setQuickDealOpen(false);
         setCreatedDealFallbackId(res.dealId);
-        setQuoteError(t('quote.dealCreatedQuoteFailed', { reason: res.quoteFailedMessage }));
+        setQuoteError(
+          res.linkFailed
+            ? t('quote.dealCreatedLinkAndQuoteFailed', { reason: res.quoteFailedMessage })
+            : t('quote.dealCreatedQuoteFailed', { reason: res.quoteFailedMessage }),
+        );
         return;
       }
       setQuickDealOpen(false);
-      const msg = res.quoteId ? t('quote.dealAndQuoteCreatedToast') : t('quote.dealCreatedToast');
+      const msg = res.linkFailed
+        ? res.quoteId
+          ? t('quote.dealAndQuoteCreatedLinkFailedToast')
+          : t('quote.dealCreatedLinkFailedToast')
+        : res.quoteId
+          ? t('quote.dealAndQuoteCreatedToast')
+          : t('quote.dealCreatedToast');
       setStatusMessage(msg);
-      toast(msg, 'success');
+      toast(msg, res.linkFailed ? 'info' : 'success');
       void navigate({
         to: '/$slug/deals',
         params: { slug: vars.slug },
@@ -354,16 +367,20 @@ export function MeetingEcosystemHub({
 
   // --- Card 3: Linked Project Tasks state ---
   const [projectsExpanded, setProjectsExpanded] = useState(false);
-  const [syncedItemIds, setSyncedItemIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [syncingItemId, setSyncingItemId] = useState<string | null>(null);
+  // Keyed by `${projectId}:${itemId}` so relinking the meeting to a different project resets sync state & idempotency keys cleanly.
+  const [syncedProjectItemKeys, setSyncedProjectItemKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [syncingProjectItemKey, setSyncingProjectItemKey] = useState<string | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
   const itemIdempotencyKeysRef = useRef<Map<string, string>>(new Map());
 
-  const getItemIdempotencyKey = (itemId: string): string => {
-    const existing = itemIdempotencyKeysRef.current.get(itemId);
+  const projectItemKey = (projectId: string, itemId: string): string => `${projectId}:${itemId}`;
+
+  const getItemIdempotencyKey = (projectId: string, itemId: string): string => {
+    const key = projectItemKey(projectId, itemId);
+    const existing = itemIdempotencyKeysRef.current.get(key);
     if (existing) return existing;
     const next = createStableIdempotencyUuid();
-    itemIdempotencyKeysRef.current.set(itemId, next);
+    itemIdempotencyKeysRef.current.set(key, next);
     return next;
   };
 
@@ -445,7 +462,7 @@ export function MeetingEcosystemHub({
     onMutate: (vars) => {
       setProjectError(null);
       setStatusMessage(null);
-      setSyncingItemId(vars.item.id);
+      setSyncingProjectItemKey(projectItemKey(vars.projectId, vars.item.id));
     },
     onSuccess: (res, vars) => {
       if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
@@ -459,9 +476,10 @@ export function MeetingEcosystemHub({
         }
       }
       if (!isSameScope(vars)) return;
-      setSyncedItemIds((prev) => {
+      const syncedKey = projectItemKey(vars.projectId, res.itemId);
+      setSyncedProjectItemKeys((prev) => {
         const next = new Set(prev);
-        next.add(res.itemId);
+        next.add(syncedKey);
         return next;
       });
       const msg =
@@ -475,7 +493,8 @@ export function MeetingEcosystemHub({
     },
     onSettled: (_data, _err, vars) => {
       if (!isSameScope(vars)) return;
-      setSyncingItemId((current) => (current === vars.item.id ? null : current));
+      const key = projectItemKey(vars.projectId, vars.item.id);
+      setSyncingProjectItemKey((current) => (current === key ? null : current));
     },
   });
 
@@ -682,10 +701,6 @@ export function MeetingEcosystemHub({
     }
     const cleanSummary = sanitizeEcosystemMultiline(careSummary, CRM_ACTIVITY_SUMMARY_MAX);
     const cleanNextStep = sanitizeEcosystemText(careNextStep, CRM_ACTIVITY_NEXT_STEP_MAX);
-    if (careCreateTask && !cleanNextStep) {
-      setCareError(t('crmCare.nextStepRequiredForTaskError'));
-      return;
-    }
     const cleanDue = normalizeIsoDay(careDueOn) ?? '';
 
     createCareActivityMutation.mutate({
@@ -733,7 +748,7 @@ export function MeetingEcosystemHub({
               </div>
             </div>
 
-            {(linkedDeal || quickDealOpen) && (
+            {(linkedDeal || quickDealOpen || createdDealFallbackId !== null) && (
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Label htmlFor={quoteNotesId}>{t('quote.notesLabel')}</Label>
@@ -765,7 +780,26 @@ export function MeetingEcosystemHub({
 
             {quoteError && <ErrorText>{quoteError}</ErrorText>}
             {createdDealFallbackId && (
-              <div className="text-xs">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="max-md:min-h-11"
+                  loading={createDraftQuoteMutation.isPending}
+                  disabled={quoteBusy}
+                  onClick={() =>
+                    createDraftQuoteMutation.mutate({
+                      dealId: createdDealFallbackId,
+                      notes: sanitizeEcosystemMultiline(quoteNotes, QUOTE_TEXT_MAX),
+                      slug,
+                      meetingId,
+                      cacheEpoch: getCacheEpoch(queryClient),
+                    })
+                  }
+                  data-testid="ecosystem-quote-retry-created-deal"
+                >
+                  {t('quote.retryQuoteButton')}
+                </Button>
                 <Link
                   to="/$slug/deals"
                   params={{ slug }}
@@ -800,7 +834,7 @@ export function MeetingEcosystemHub({
                   {t('quote.createDraftButton')}
                 </Button>
               </div>
-            ) : (
+            ) : createdDealFallbackId ? null : (
               <div className="space-y-3">
                 <Button
                   ref={quickDealTriggerRef}
@@ -1035,10 +1069,12 @@ export function MeetingEcosystemHub({
                 ) : (
                   <ul className="divide-y divide-border/70 text-xs">
                     {model.context.syncableActionItems.map((item) => {
+                      const rowKey = projectItemKey(linkedProject.targetId, item.id);
                       const alreadyLinked =
-                        syncedItemIds.has(item.id) || (item.taskId !== null && taskIdsInLinkedProject.has(item.taskId));
+                        syncedProjectItemKeys.has(rowKey) ||
+                        (item.taskId !== null && taskIdsInLinkedProject.has(item.taskId));
                       const canAcceptDirectly = item.taskId === null && item.positions.length === 1;
-                      const isThisPending = syncProjectTaskMutation.isPending && syncingItemId === item.id;
+                      const isThisPending = syncProjectTaskMutation.isPending && syncingProjectItemKey === rowKey;
                       const displayTitle = sanitizeEcosystemText(item.title, PROJECT_TASK_TITLE_MAX_CHARS) || t('unnamedRecord');
                       return (
                         <li
@@ -1068,7 +1104,7 @@ export function MeetingEcosystemHub({
                                 syncProjectTaskMutation.mutate({
                                   item,
                                   projectId: linkedProject.targetId,
-                                  idempotencyKey: getItemIdempotencyKey(item.id),
+                                  idempotencyKey: getItemIdempotencyKey(linkedProject.targetId, item.id),
                                   slug,
                                   meetingId,
                                   cacheEpoch: getCacheEpoch(queryClient),
@@ -1187,6 +1223,26 @@ export function MeetingEcosystemHub({
                   </p>
                 )}
 
+                {needsDealPartyLookup && linkedDealQuery.isError && (
+                  <div className="space-y-1.5 rounded-md border border-destructive/30 bg-destructive/5 p-2.5" data-testid="ecosystem-crm-care-deal-error">
+                    <ErrorText>
+                      {carePartyOptions.length > 0
+                        ? t('crmCare.dealLoadFailedContactOnly', { reason: errorMessage(linkedDealQuery.error) })
+                        : t('crmCare.dealLoadFailedNoContact', { reason: errorMessage(linkedDealQuery.error) })}
+                    </ErrorText>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="max-md:min-h-11"
+                      onClick={() => void linkedDealQuery.refetch()}
+                      data-testid="ecosystem-crm-care-deal-retry"
+                    >
+                      {t('crmCare.retryDealLookup')}
+                    </Button>
+                  </div>
+                )}
+
                 <div className="space-y-1">
                   <Label htmlFor={careTitleId}>{t('crmCare.titleLabel')}</Label>
                   <Input
@@ -1230,7 +1286,11 @@ export function MeetingEcosystemHub({
                       disabled={createCareActivityMutation.isPending}
                       onChange={(e) => {
                         careEditedRef.current = true;
-                        setCareNextStep(e.target.value);
+                        const nextVal = e.target.value;
+                        setCareNextStep(nextVal);
+                        if (sanitizeEcosystemText(nextVal, CRM_ACTIVITY_NEXT_STEP_MAX) === '') {
+                          setCareCreateTask(false);
+                        }
                         if (careError) setCareError(null);
                       }}
                       className="max-md:min-h-11"
