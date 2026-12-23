@@ -54,7 +54,7 @@ describe('the second reading is only for a text that has a stray mark, and costs
     expect(code.indexOf('groundedOn(withoutForeignComposedMarks(text)')).toBeGreaterThan(foreign);
     // only a LATIN letter that is no Vietnamese letter is folded: a Hangul syllable, a Greek or a Cyrillic letter never opens the gate
     expect(code.includes('const LATIN_LETTER_RE = /^\\p{Script=Latin}$/u;')).toBe(true);
-    expect(code.includes('LATIN_LETTER_RE.test(char) && char.normalize(\'NFD\').length > 1 && !VIETNAMESE_COMPOSED.has(char)')).toBe(true);
+    expect(code.includes('LATIN_LETTER_RE.test(char) && safeNormalize(char, \'NFD\').length > 1 && !VIETNAMESE_COMPOSED.has(char)')).toBe(true);
   });
 
   it('reads 200,000 marks on each side in a bounded time (the same order as the text without the second reading)', () => {

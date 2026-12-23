@@ -570,17 +570,17 @@ const withoutStrayMarks = (text: string): string => safeNormalize(text, 'NFKC').
 const VIETNAMESE_BASES = ['a', '\u0103', '\u00e2', 'e', '\u00ea', 'i', 'o', '\u00f4', '\u01a1', 'u', '\u01b0', 'y'];
 const VIETNAMESE_TONES = ['', '\u0300', '\u0301', '\u0309', '\u0303', '\u0323'];
 const VIETNAMESE_COMPOSED: ReadonlySet<string> = new Set(
-  VIETNAMESE_BASES.flatMap((base) => VIETNAMESE_TONES.flatMap((tone) => [(base + tone).normalize('NFC'), (base.toUpperCase() + tone).normalize('NFC')])),
+  VIETNAMESE_BASES.flatMap((base) => VIETNAMESE_TONES.flatMap((tone) => [safeNormalize(base + tone, 'NFC'), safeNormalize(base.toUpperCase() + tone, 'NFC')])),
 );
 const NON_ASCII_RE = /\P{ASCII}/gu;
 const LATIN_LETTER_RE = /^\p{Script=Latin}$/u;
-const isForeignComposed = (char: string): boolean => LATIN_LETTER_RE.test(char) && char.normalize('NFD').length > 1 && !VIETNAMESE_COMPOSED.has(char);
+const isForeignComposed = (char: string): boolean => LATIN_LETTER_RE.test(char) && safeNormalize(char, 'NFD').length > 1 && !VIETNAMESE_COMPOSED.has(char);
 const hasForeignComposed = (text: string): boolean => {
   for (const found of safeNormalize(text, 'NFKC').matchAll(NON_ASCII_RE)) if (isForeignComposed(found[0])) return true;
   return false;
 };
 // The text composed (NFKC) with the marks of its foreign composed Latin letters taken off ("mốẗ" is "mốt"): the text as a person who typed no such mark wrote it. A Vietnamese letter and a letter of another script are left as they are.
-const withoutForeignComposedMarks = (text: string): string => safeNormalize(text, 'NFKC').replace(NON_ASCII_RE, (char) => (isForeignComposed(char) ? char.normalize('NFD')[0]! : char));
+const withoutForeignComposedMarks = (text: string): string => safeNormalize(text, 'NFKC').replace(NON_ASCII_RE, (char) => (isForeignComposed(char) ? safeNormalize(char, 'NFD')[0]! : char));
 
 const LINE_BREAK_RE = /[\r\n\u2028\u2029]+/u;
 
