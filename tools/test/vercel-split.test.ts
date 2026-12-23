@@ -591,10 +591,10 @@ describe('.github/workflows/release-branch.yml', () => {
       expect(invocations[1]).toContain('ARGS:push --force origin 2222222222222222222222222222222222222222:refs/heads/release');
     });
 
-    it('dispatches deploy-vercel-prebuilt.yml on release, awaits completion, links run URL, and fails closed on failure or SHA mismatch (#11931)', () => {
+    it('dispatches deploy-vercel-prebuilt.yml on release, awaits completion, links run URL, and fails closed on failure, skipped deploy, or SHA mismatch (#11931)', () => {
       const script = extractStepRun('Dispatch prebuilt web app deploy');
       const targetSha = '2222222222222222222222222222222222222222';
-      type DispatchMode = 'direct-ok' | 'lookup-ok' | 'run-failed' | 'sha-mismatch';
+      type DispatchMode = 'direct-ok' | 'lookup-ok' | 'run-failed' | 'deploy-skipped' | 'sha-mismatch';
 
       const runDispatch = (
         mode: DispatchMode,
@@ -622,6 +622,7 @@ describe('.github/workflows/release-branch.yml', () => {
             : '{"workflow_run_id":5002,"html_url":"https://github.com/DOS/Ludy/actions/runs/5002"}';
         const finalConclusion = mode === 'run-failed' ? 'failure' : 'success';
         const reportedSha = mode === 'sha-mismatch' ? '3333333333333333333333333333333333333333' : targetSha;
+        const deployJobsCount = mode === 'deploy-skipped' ? '0' : '1';
 
         writeFileSync(
           ghStub,
@@ -629,6 +630,10 @@ describe('.github/workflows/release-branch.yml', () => {
             '#!/usr/bin/env bash',
             'set -euo pipefail',
             `echo "ARGS:$*" >> "${ghLog}"`,
+            'if [[ "$*" == *"per_page=10"* ]]; then',
+            `  printf '{"workflow_runs":[{"id":5002,"head_sha":"${targetSha}","html_url":"https://github.com/DOS/Ludy/actions/runs/5002"}]}'`,
+            '  exit 0',
+            'fi',
             'if [[ "$*" == *"per_page=1"* ]]; then',
             '  echo "5001"',
             '  exit 0',
@@ -639,8 +644,8 @@ describe('.github/workflows/release-branch.yml', () => {
             `  printf '%s' '${dispatchResponse}'`,
             '  exit 0',
             'fi',
-            'if [[ "$*" == *"per_page=10"* ]]; then',
-            `  printf '{"workflow_runs":[{"id":5002,"head_sha":"${targetSha}","html_url":"https://github.com/DOS/Ludy/actions/runs/5002"}]}'`,
+            'if [[ "$*" == *"/actions/runs/5002/jobs"* ]]; then',
+            `  echo "${deployJobsCount}"`,
             '  exit 0',
             'fi',
             'if [[ "$*" == *"/actions/runs/5002"* ]]; then',
@@ -707,6 +712,11 @@ describe('.github/workflows/release-branch.yml', () => {
       expect(runFailed.stdout).toContain("ended with conclusion 'failure'");
       expect(runFailed.summary.trim()).toContain('FAILED (failure)');
       expect(runFailed.summary.trim()).toContain('https://github.com/DOS/Ludy/actions/runs/5002');
+
+      const deploySkipped = runDispatch('deploy-skipped');
+      expect(deploySkipped.status).toBe(1);
+      expect(deploySkipped.stdout).toContain('completed without a successful deploy job');
+      expect(deploySkipped.summary.trim()).toContain('FAILED (deploy job did not run)');
 
       const shaMismatch = runDispatch('sha-mismatch');
       expect(shaMismatch.status).toBe(1);

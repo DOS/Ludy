@@ -286,6 +286,13 @@ jobs:
                   echo "::error::deploy-vercel-prebuilt run $run_id (${run_url:-unknown}) ended with conclusion '${conclusion:-unknown}'"
                   exit 1
                 fi
+                deploy_jobs="$(gh api "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" \
+                  --jq '[.jobs[] | select((.name | startswith("deploy")) and .status == "completed" and .conclusion == "success")] | length')"
+                if ! [[ "$deploy_jobs" =~ ^[1-9][0-9]*$ ]]; then
+                  echo "prebuilt web deploy (app): FAILED (deploy job did not run) for \`$SHA\` ($TAG)${run_url:+ ([run]($run_url))}" >> "$GITHUB_STEP_SUMMARY"
+                  echo "::error::deploy-vercel-prebuilt run $run_id (${run_url:-unknown}) completed without a successful deploy job (check VERCEL_PREBUILT_PROD_ENABLED and VERCEL_PREBUILT_PROJECTS_JSON)"
+                  exit 1
+                fi
                 echo "deploy-vercel-prebuilt run $run_id succeeded (${run_url:-unknown})"
                 break
               fi
@@ -299,8 +306,9 @@ jobs:
               echo "Transient error querying deploy-vercel-prebuilt run $run_id; retrying..."
             fi
             if ((SECONDS >= deadline)); then
-              echo "prebuilt web deploy (app): TIMED OUT for \`$SHA\` ($TAG)${run_url:+ ([run]($run_url))}" >> "$GITHUB_STEP_SUMMARY"
-              echo "::error::timed out waiting for deploy-vercel-prebuilt run $run_id (${run_url:-unknown}) to complete"
+              gh api -X POST "repos/$REPO/actions/runs/$run_id/cancel" >/dev/null 2>&1 || true
+              echo "prebuilt web deploy (app): TIMED OUT (cancelled) for \`$SHA\` ($TAG)${run_url:+ ([run]($run_url))}" >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::timed out waiting for deploy-vercel-prebuilt run $run_id (${run_url:-unknown}) to complete; requested cancellation"
               exit 1
             fi
             sleep 15
