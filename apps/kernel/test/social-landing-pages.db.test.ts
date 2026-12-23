@@ -2,7 +2,7 @@
 // End-to-end DB tests for Wave D3 campaign landing pages (/p/<slug>) feeding CRM pipelines,
 // genuine double-opt-in Email V2 sequence enrollment, anti-hijack contact safety, and Dy engage.lead_new wake (#12123).
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -19,7 +19,7 @@ import {
   type PipelineStage,
   type SalesPipeline,
 } from '@ludy/kernel-contract';
-import { DomainError, Runtime, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
+import { CredentialVault, DomainError, Runtime, parseVaultKey, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import {
   emailCommands,
@@ -32,6 +32,7 @@ import { loadConfig } from '../src/config.ts';
 import { runConversationIntake } from '../src/conversations-worker.ts';
 import { emailSignupConfirmCommit } from '../src/email-signup.ts';
 import { createHttpApp } from '../src/http.ts';
+import { makeWakeSecret } from '../src/mcp-wake-setup.ts';
 import { WindowRateLimiter } from '../src/public-edge.ts';
 import { RateLimiter } from '../src/rate-limit.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -420,6 +421,19 @@ suite('campaign landing pages end-to-end CRM + Email DOI + Dy wake (#12123)', ()
         [o.orgId, dyGrantId, o.owner, `client-${dyGrantId}`, ['ludy.read'], `oauth-${dyGrantId}`],
       );
     });
+    const wakeVault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
+    const madeWake = makeWakeSecret(wakeVault, o.orgId, dyGrantId);
+    await rt.execute(
+      'kernel.mcp.wake.set',
+      {
+        grantId: dyGrantId,
+        url: 'https://hooks.example.com/ludy',
+        credential: madeWake.credential,
+        schedule: 'off',
+        enabled: true,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
     const wakeLeads = await workerRt.query<{
       leads: Array<{ id: string; since: string }>;
     }>('kernel.wake.leads', {}, { actor: asMcpCompany(o.owner, dyGrantId), orgId: o.orgId });
@@ -799,7 +813,7 @@ suite('campaign landing pages end-to-end CRM + Email DOI + Dy wake (#12123)', ()
     });
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`,
         [o.orgId, agentB],
       );
     });
