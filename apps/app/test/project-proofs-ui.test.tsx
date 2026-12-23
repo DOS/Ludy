@@ -1116,6 +1116,18 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
     expect(rpcState.createCalls).toHaveLength(1);
     expect(rpcState.createCalls[0]?.title).toBe('Bản vẽ điện nước tầng 2');
 
+    // Return to Proof 1 (which has initialDetailData revisions/pins) for markup, task conversion, and approval checks
+    await act(async () => {
+      container.querySelector(`[data-testid="proof-list-item-${PROOF_1_ID}"]`)!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await waitForAct(
+      () => container.querySelector('[data-testid="studio-proof-canvas-image"]') !== null,
+    );
+
     // 3. Keyboard Add pin (enabled once image finishes loading) -> fill composer -> submit
     const studioImg = container.querySelector('[data-testid="studio-proof-canvas-image"]');
     expect(studioImg).not.toBeNull();
