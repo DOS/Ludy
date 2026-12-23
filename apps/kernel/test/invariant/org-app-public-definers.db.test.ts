@@ -68,7 +68,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #11829 (Projects Wave 37C Slice 1, graduated from Step 0b #11836): ludy_projects.portal_defect_{submit,photo_preflight,photo_commit} graduated to CHECKED below.
   // #11871 Step 0 -> Step 1 (eSign Wave 38B Slice 108): ludy_sign.public_submit_change_request(text,integer,text,text) graduated to CHECKED below.
   // #11935 (CRM public quote decline and revision request, graduated from Step 0 #11943): ludy_crm.quote_link_decline graduated to CHECKED below.
-  // #11940 (Wave C5b per-org BYO email provider accounts, Step 0): orgless ludy_app webhook lookup and org-bound event enqueue definers enforcing org_app_on(org_id, 'email') + runtime.appEntitled in email-provider-webhook.ts.
+  // #11940 (Wave C5b per-org BYO email provider accounts, Step 0): orgless ludy_app webhook lookup and org-bound event enqueue definers enforcing org_app_on(org_id, 'email') + runtime.appOn(..., 'email') + entitledTo(..., 'email') in email-provider-webhook.ts.
   {
     fn: 'ludy_email.provider_account_webhook_lookup(text,text)',
     app: 'email',
@@ -77,7 +77,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     callerFile: 'email-provider-webhook.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#11940 (Step 0: orgless BYO email provider webhook account lookup definer enforcing org_app_on(org_id, email), active tenant, active account with webhook_configured = true, and runtime.appEntitled in email-provider-webhook.ts)',
+    reason: '#11940 (Step 0: orgless BYO email provider webhook account lookup definer enforcing org_app_on(org_id, email), active tenant, active account with webhook_configured = true, and runtime.appOn(..., email) + entitledTo(..., email) in email-provider-webhook.ts)',
     expires: '2027-07-31',
   },
   {
@@ -88,10 +88,9 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     callerFile: 'email-provider-webhook.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#11940 (Step 0: org-scoped BYO email provider webhook event enqueue definer enforcing org_app_on(org_id, email), active tenant, active provider_account with webhook_configured = true, backlog caps, and runtime.appEntitled in email-provider-webhook.ts)',
+    reason: '#11940 (Step 0: org-scoped BYO email provider webhook event enqueue definer enforcing org_app_on(org_id, email), active tenant, active provider_account with webhook_configured = true, backlog caps, and runtime.appOn(..., email) + entitledTo(..., email) in email-provider-webhook.ts)',
     expires: '2027-07-31',
   },
->>>>>>> c3b38489e2 (test(email): pre-register BYO email provider tables, definers, and webhook route (Step 0, Refs #11940))
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -1608,6 +1607,9 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         } else if (entry.callerFile === 'messenger-incoming-webhook.ts') {
           expect(src).toMatch(appOnRe);
           blockGateRe = appOnRe;
+        } else if (entry.callerFile === 'email-provider-webhook.ts') {
+          expect(src).toMatch(appOnRe);
+          blockGateRe = appOnRe;
         } else if (entry.callerFile === 'sign-link.ts') {
           blockGateRe = /\b(?:isEntitled|resolvePublicToken)\s*\(/;
         } else if (entry.callerFile === 'sign-direct-link.ts') {
@@ -1625,7 +1627,8 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
           if (
             entry.callerFile === 'projects-github-webhook.ts' ||
             entry.callerFile === 'social-listening-webhook.ts' ||
-            entry.callerFile === 'messenger-incoming-webhook.ts'
+            entry.callerFile === 'messenger-incoming-webhook.ts' ||
+            entry.callerFile === 'email-provider-webhook.ts'
           ) {
             expect(block.body, `${entry.callerFile}:${block.name} must enforce entitledTo for ${qualName}`).toMatch(entitledRe);
           }

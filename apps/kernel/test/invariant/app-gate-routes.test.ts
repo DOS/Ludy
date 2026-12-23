@@ -223,7 +223,7 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #11871 (Wave 38B Slice 108, graduated from Step 0 #11913): public eSign counterparty clause change-request route gated in SQL + resolvePublicToken -> opaque 404.
   '/api/public/sign/change-request': { app: 'sign', gate: 'sql', why: '#11871 Wave 38B Slice 108 public clause change-request route (resolvePublicToken + ludy_sign.public_submit_change_request gate org_app_on + entitlement + passcode/OTP -> opaque 404)' },
   // #11940 (Wave C5b per-org BYO email provider accounts, Step 0): pending Step 1 PR moves /webhooks/mail/org/:provider/:webhookKey from 'pending' to 'sql'.
-  '/webhooks/mail/org/:provider/:webhookKey': { app: 'email', gate: 'pending', why: '#11940 Step 0 pending per-org BYO email provider signed webhook route (ludy_email.provider_account_webhook_lookup + ludy_email.provider_event_enqueue + runtime.appEntitled gate org_app_on + entitlement -> opaque 404)' },
+  '/webhooks/mail/org/:provider/:webhookKey': { app: 'email', gate: 'pending', why: '#11940 Step 0 pending per-org BYO email provider signed webhook route (ludy_email.provider_account_webhook_lookup + ludy_email.provider_event_enqueue + runtime.appOn(..., email) + entitledTo(..., email) gate org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
