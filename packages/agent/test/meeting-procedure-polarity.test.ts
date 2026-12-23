@@ -176,3 +176,44 @@ describe('procedure: the check stays linear on hostile text', () => {
     }
   });
 });
+
+// The lexicon edges of #12055 (found by the reviews of #12034): honest steps the check dropped, and the phrasings of a negated skip that must keep reading as a requirement after the gap became a closed list of adverbs.
+describe('procedure polarity: lexicon edges (#12055)', () => {
+  const LONG = ` ${'chi tiết '.repeat(80)}`;
+  // Each pair is a faithful step (or a step on a different thing) that dev dropped.
+  const KEEPS: ReadonlyArray<readonly [string, string, string]> = [
+    ["The bank reconciliation isn't required.", 'The bank reconciliation is optional.', "a contraction waiver is a waiver, not the requirement 'required'"],
+    ["The bank reconciliation aren't mandatory.", 'The bank reconciliation is not mandatory.', "aren't mandatory"],
+    ["The two-person signature isn't optional.", 'Always get the two-person signature.', "isn't optional is a requirement"],
+    ["The two-person signature isn't optional.", 'The two-person signature is required.', "isn't optional is a requirement"],
+    ['Không cần kiểm tra thiếu sót.', 'Không cần kiểm tra các thiếu sót.', 'a noun that looks like a skip verb inside the gap'],
+    ['Do not hesitate to skip the code review if the fix is urgent.', 'Skip the code review if the fix is urgent.', 'an encouragement to skip is a waiver'],
+    ['Đừng ngại bỏ qua bước duyệt chi nếu đơn dưới một triệu.', 'Bỏ qua bước duyệt chi nếu đơn dưới một triệu.', 'đừng ngại bỏ qua'],
+    ['Không cần lo bỏ qua bước duyệt với đơn nhỏ.', 'Bỏ qua bước duyệt với đơn nhỏ.', 'không cần lo bỏ qua'],
+    [`Không cần kiểm tra tồn kho với hàng mẫu. Phải kiểm tra tồn kho với hàng nhập${LONG}.`, 'Phải kiểm tra tồn kho với hàng nhập.', 'a contrasting clause lost to the 600-character limit'],
+    [`Không cần kiểm tra tồn kho với hàng mẫu${LONG}. Phải kiểm tra tồn kho với hàng nhập.`, 'Phải kiểm tra tồn kho với hàng nhập.', 'the first clause over the limit'],
+  ];
+  for (const [line, step, why] of KEEPS) {
+    it(`keeps "${step.slice(0, 40)}" on "${line.slice(0, 40)}" (${why})`, () => {
+      expect(obligationInverted(line, step)).toBe(false);
+    });
+  }
+
+  it('reads the waiver of a noun "thiếu sót" as a waiver', () => {
+    expect(polarityOf('Không cần kiểm tra thiếu sót.')).toBe('waive');
+    expect(polarityOf('Không cần kiểm tra các thiếu sót.')).toBe('waive');
+  });
+
+  // The phrasings of a negated skip that the closed list of adverbs must keep reading as a requirement (the probe of #12055 found "không cho phép bỏ qua" lost by a first version).
+  const OBLIGE_PHRASINGS = [
+    'Never ever skip the two-person signature rule.', 'Do not ever skip the two-person signature rule.', 'Please do not skip the two-person signature rule.', 'Never really skip the two-person signature rule.', 'We must not skip the two-person signature rule.',
+    'Không bao giờ được bỏ qua quy tắc hai người ký.', 'Đừng có bỏ qua quy tắc hai người ký.', 'Không nên bỏ qua quy tắc hai người ký.', 'Không thể bỏ qua quy tắc hai người ký.', 'Chẳng hề bỏ qua quy tắc hai người ký.',
+    'Không được phép bỏ qua quy tắc hai người ký.', 'Không cho phép bỏ qua quy tắc hai người ký.', 'Tuyệt đối không được bỏ qua quy tắc hai người ký.', 'Không tự ý bỏ qua quy tắc hai người ký.', 'Không bao giờ nên bỏ qua quy tắc hai người ký.',
+    'Không được tự tiện bỏ qua quy tắc hai người ký.', 'Nhất định không bỏ qua quy tắc hai người ký.', 'Em không bao giờ bỏ qua quy tắc hai người ký.', 'Không được bỏ sót hai người ký.', 'Không được thiếu hai người ký.', 'Không được quên hai người ký.',
+  ];
+  for (const phrasing of OBLIGE_PHRASINGS) {
+    it(`still reads as a requirement: ${phrasing}`, () => {
+      expect(polarityOf(phrasing), phrasing).toBe('oblige');
+    });
+  }
+});
