@@ -1204,6 +1204,25 @@ export async function downloadSignEnvelopeDossierZip(
   return response.blob();
 }
 
+export async function downloadSignEnvelopeKycAuditPdf(
+  envelopeId: string,
+  locale?: 'vi' | 'en',
+  orgSlug?: string | null,
+): Promise<Blob> {
+  const qs = locale ? `?locale=${encodeURIComponent(locale)}` : '';
+  const response = await retryWhileBusy(
+    () =>
+      apiFetch(
+        `/api/sign/envelopes/${encodeURIComponent(envelopeId)}/kyc-audit.pdf${qs}`,
+        orgSlug === undefined ? {} : { orgSlug },
+      ),
+    EXPORT_BUSY_DELAYS_MS,
+    undefined,
+    ['EXPORT_BUSY'],
+  );
+  return response.blob();
+}
+
 export async function downloadSignAuditDossierZip(
   filters: SignDossierFilterInput = {},
   orgSlug?: string | null,

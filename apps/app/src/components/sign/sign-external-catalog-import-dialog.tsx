@@ -31,15 +31,18 @@ import { ErrorText, ListSkeleton } from '../ui.tsx';
 
 export interface SignExternalCatalogImportDialogProps {
   slug?: string | undefined;
+  defaultOpen?: boolean | undefined;
   onImported: (result: SignTemplateCatalogImportItemResult) => void | Promise<void>;
 }
 
 export function SignExternalCatalogImportDialog({
   slug,
+  defaultOpen = false,
   onImported,
 }: SignExternalCatalogImportDialogProps) {
   const t = useTranslations('sign.templateCatalog');
-  const [open, setOpen] = useState(false);
+  const tCommon = useTranslations('common');
+  const [open, setOpen] = useState(defaultOpen);
   const [selectedSourceId, setSelectedSourceId] = useState('');
   const [searchInput, setSearchInput] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
@@ -143,7 +146,21 @@ export function SignExternalCatalogImportDialog({
             </Alert>
 
             {sourcesQuery.isPending ? <ListSkeleton rows={2} /> : null}
-            {sourcesQuery.isError ? <ErrorText>{errorMessage(sourcesQuery.error)}</ErrorText> : null}
+            {sourcesQuery.isError ? (
+              <div className="space-y-2" data-testid="sign-ext-catalog-sources-error">
+                <ErrorText>{errorMessage(sourcesQuery.error)}</ErrorText>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  onClick={() => void sourcesQuery.refetch()}
+                  data-testid="sign-ext-catalog-sources-retry-btn"
+                >
+                  {tCommon('retry')}
+                </Button>
+              </div>
+            ) : null}
 
             {!sourcesQuery.isPending && !sourcesQuery.isError && enabledSources.length === 0 ? (
               <div className="space-y-3 rounded-lg border border-border p-4 text-sm text-muted-foreground">
@@ -168,7 +185,7 @@ export function SignExternalCatalogImportDialog({
                     <Label htmlFor="sign-ext-catalog-source">{t('sourceSelectLabel')}</Label>
                     <NativeSelect
                       id="sign-ext-catalog-source"
-                      className="min-h-11 w-full"
+                      className="min-h-11 w-full [&_select]:min-h-11"
                       value={activeSourceId}
                       onChange={(e) => {
                         setSelectedSourceId(e.target.value);
@@ -199,7 +216,7 @@ export function SignExternalCatalogImportDialog({
                   </div>
 
                   <div className="flex items-end gap-2">
-                    <div className="flex-1 space-y-1">
+                    <div className="min-w-0 flex-1 space-y-1">
                       <Label htmlFor="sign-ext-catalog-category">{t('categoryLabel')}</Label>
                       <Input
                         id="sign-ext-catalog-category"
@@ -217,7 +234,21 @@ export function SignExternalCatalogImportDialog({
                 </form>
 
                 {searchQuery.isPending ? <ListSkeleton rows={3} /> : null}
-                {searchQuery.isError ? <ErrorText>{errorMessage(searchQuery.error)}</ErrorText> : null}
+                {searchQuery.isError ? (
+                  <div className="space-y-2" data-testid="sign-ext-catalog-search-error">
+                    <ErrorText>{errorMessage(searchQuery.error)}</ErrorText>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11"
+                      onClick={() => void searchQuery.refetch()}
+                      data-testid="sign-ext-catalog-retry-btn"
+                    >
+                      {tCommon('retry')}
+                    </Button>
+                  </div>
+                ) : null}
                 {importMutation.isError ? <ErrorText>{errorMessage(importMutation.error)}</ErrorText> : null}
 
                 {!searchQuery.isPending && !searchQuery.isError ? (
@@ -234,7 +265,7 @@ export function SignExternalCatalogImportDialog({
                           >
                             <div className="min-w-0 space-y-1">
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-medium text-foreground">{item.title}</span>
+                                <span className="break-words font-medium text-foreground">{item.title}</span>
                                 {item.category ? <Badge variant="secondary">{item.category}</Badge> : null}
                                 {typeof item.variableCount === 'number' ? (
                                   <Badge variant="outline">
@@ -243,12 +274,12 @@ export function SignExternalCatalogImportDialog({
                                 ) : null}
                               </div>
                               {item.description ? (
-                                <p className="text-xs text-muted-foreground">{item.description}</p>
+                                <p className="break-words text-xs text-muted-foreground">{item.description}</p>
                               ) : null}
                             </div>
                             <Button
                               type="button"
-                              className="min-h-11 shrink-0"
+                              className="min-h-11 w-full shrink-0 sm:w-auto"
                               disabled={importMutation.isPending}
                               onClick={() => handleImport(item.id)}
                               data-testid={`sign-ext-catalog-import-${item.id}`}

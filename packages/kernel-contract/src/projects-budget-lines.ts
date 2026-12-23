@@ -417,6 +417,8 @@ export type ProjectBudgetLineBulkUpsertItem = z.input<typeof zProjectBudgetLineB
 
 export const zProjectBudgetLineBulkUpsertInput = z.strictObject({
   projectId: zId,
+  expectedCurrency: zProjectBudgetLineCurrency.optional(),
+  onConflict: z.enum(['update', 'skip', 'error']).optional(),
   items: z
     .array(zProjectBudgetLineBulkUpsertItem)
     .min(1)
@@ -428,6 +430,7 @@ export const zProjectBudgetLineBulkUpsertResult = z.object({
   projectId: zId,
   createdCount: z.number().int().nonnegative(),
   updatedCount: z.number().int().nonnegative(),
+  skippedCodes: z.array(zProjectBudgetLineCode).optional(),
   lines: z.array(zProjectBudgetLine),
 });
 export type ProjectBudgetLineBulkUpsertResult = z.infer<typeof zProjectBudgetLineBulkUpsertResult>;
@@ -454,6 +457,7 @@ export type ProjectBudgetLineBatchAssignItem = z.infer<typeof zProjectBudgetLine
 export const zProjectBudgetLineBatchAssignInput = z.strictObject({
   projectId: zId,
   budgetLineId: zId.nullable(),
+  onlyIfUnallocated: z.boolean().optional(),
   items: z
     .array(zProjectBudgetLineBatchAssignItem)
     .min(1)
@@ -465,6 +469,7 @@ export const zProjectBudgetLineBatchAssignResult = z.object({
   projectId: zId,
   budgetLineId: zId.nullable(),
   updatedCount: z.number().int().nonnegative(),
+  skippedCount: z.number().int().nonnegative().optional(),
   updatedByKind: z.object({
     expense: z.number().int().nonnegative(),
     material_issue: z.number().int().nonnegative(),
