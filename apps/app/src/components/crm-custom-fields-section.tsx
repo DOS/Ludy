@@ -29,7 +29,6 @@ import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 function displayValueOf(
@@ -63,7 +62,6 @@ export function CrmCustomFieldsSection({
 }) {
   const t = useTranslations('crmCustomFields');
   const format = useFormat();
-  const salesName = useCoworkerNames().sales;
   const aiEnabled = isCrmAiEnabled();
 
   const [editing, setEditing] = useState(false);
@@ -82,9 +80,12 @@ export function CrmCustomFieldsSection({
     retry: false,
   });
 
-  const definitions = useMemo(() => valuesQuery.data?.definitions ?? [], [valuesQuery.data]);
+  const definitions = useMemo(
+    () => (Array.isArray(valuesQuery.data?.definitions) ? valuesQuery.data.definitions : []),
+    [valuesQuery.data],
+  );
   const valueByFieldId = useMemo(
-    () => new Map((valuesQuery.data?.values ?? []).map((v) => [v.fieldId, v])),
+    () => new Map((Array.isArray(valuesQuery.data?.values) ? valuesQuery.data.values : []).map((v) => [v.fieldId, v])),
     [valuesQuery.data],
   );
   const definitionById = useMemo(
@@ -264,7 +265,7 @@ export function CrmCustomFieldsSection({
             for (const item of items) next.add(item.fieldId);
             return next;
           });
-          setNotice(t('detail.suggestApplied', { count: items.length, sales: salesName }));
+          setNotice(t('detail.suggestApplied', { count: String(items.length) }));
         },
         onSettled: () => setApplyingFieldId(null),
       },
@@ -294,7 +295,7 @@ export function CrmCustomFieldsSection({
                 onClick={() => suggestMutation.mutate()}
                 data-testid="crm-cf-suggest-button"
               >
-                {t('detail.suggestButton', { sales: salesName })}
+                {t('detail.suggestButton')}
               </Button>
             )}
             <Button
@@ -327,14 +328,14 @@ export function CrmCustomFieldsSection({
         >
           <CoworkerAttribution
             coworker="sales"
-            badgeLabel={t('detail.suggestBadge', { sales: salesName })}
+            badgeLabel={t('detail.suggestBadge')}
             tag={suggestResult.fallbackReason ? 'rule' : 'ai'}
           />
 
           {visibleSuggestions.length > 0 ? (
             <>
               <p className="text-xs text-muted-foreground">
-                {t('detail.suggestSummary', { count: visibleSuggestions.length, sales: salesName })}
+                {t('detail.suggestSummary', { count: String(visibleSuggestions.length) })}
               </p>
               <ul className="space-y-2">
                 {visibleSuggestions.map((item) => {
@@ -439,8 +440,8 @@ export function CrmCustomFieldsSection({
             <div className="space-y-2">
               <p className="text-xs text-muted-foreground" data-testid="crm-cf-suggest-empty">
                 {suggestResult.fallbackReason
-                  ? t(`detail.suggestFallback.${suggestResult.fallbackReason}`, { sales: salesName })
-                  : t('detail.suggestNoResult', { sales: salesName })}
+                  ? t(`detail.suggestFallback.${suggestResult.fallbackReason}`)
+                  : t('detail.suggestNoResult')}
               </p>
               <Button
                 type="button"
@@ -456,7 +457,7 @@ export function CrmCustomFieldsSection({
 
           {skippedVerifiedCount > 0 && (
             <p className="text-xs text-muted-foreground">
-              {t('detail.suggestSkippedVerified', { count: skippedVerifiedCount })}
+              {t('detail.suggestSkippedVerified', { count: String(skippedVerifiedCount) })}
             </p>
           )}
         </ProposalSurface>
@@ -573,7 +574,7 @@ export function CrmCustomFieldsSection({
                   )}
                   {!isEmpty && rec?.source === 'ai_accepted' && (
                     <Badge variant="secondary" data-testid={`crm-cf-ai-badge-${def.key}`}>
-                      {t('detail.aiAccepted', { sales: salesName })}
+                      {t('detail.aiAccepted')}
                     </Badge>
                   )}
                 </dt>

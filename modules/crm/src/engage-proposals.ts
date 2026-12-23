@@ -364,8 +364,6 @@ export const customFieldFillApproved = defineCommand({
     });
     ctx.audit({
       approved_command: 'crm.custom_field.set_values',
-      entityType: input.payload.entityType,
-      entityId: input.payload.entityId,
       fieldCount: fieldIds.length,
     });
     // Return only non-personal metadata so proposal.result and idempotency_key.response never retain PDPL custom-field values.

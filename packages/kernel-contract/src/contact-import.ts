@@ -183,7 +183,7 @@ export interface ImportPreview {
 export interface ImportCommitted {
   batch: ImportBatch;
   skipped: { rowNo: number; reason: ImportReason }[];
-  customFieldRejects?: CrmCustomFieldRejectedCell[];
+  customFieldRejects?: CrmCustomFieldRejectedCell[] | undefined;
 }
 
 const zIso = z.string();

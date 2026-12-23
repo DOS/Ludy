@@ -258,7 +258,10 @@ function DealImportDialogBody({
     retry: false,
     staleTime: 60_000,
   });
-  const dealCustomFields = useMemo(() => dealCustomFieldsQuery.data ?? [], [dealCustomFieldsQuery.data]);
+  const dealCustomFields = useMemo(
+    () => (Array.isArray(dealCustomFieldsQuery.data) ? dealCustomFieldsQuery.data : []),
+    [dealCustomFieldsQuery.data],
+  );
 
   const [step, setStep] = useState<Step>('upload');
   const [dragging, setDragging] = useState(false);
@@ -378,12 +381,66 @@ function DealImportDialogBody({
       const validPayloads = snapshotItems.filter((it) => it.errorCode === null).map((it) => it.payload);
       onPendingChange(true);
       try {
-        const result = await client.crm.deals.importCsv({
-          rows: validPayloads,
+        const CHUNK_BYTE_BUDGET = 450_000;
+        const encoder = new TextEncoder();
+        const baseRequest = {
+          rows: [] as typeof validPayloads,
           createMissingParties,
           skipDuplicates,
           ...(selectedPipelineId ? { pipelineId: selectedPipelineId } : {}),
-        });
+        };
+        const headerBytes = encoder.encode(JSON.stringify(baseRequest)).byteLength;
+        const chunks: (typeof validPayloads)[] = [];
+        let currentChunk: typeof validPayloads = [];
+        let currentBytes = headerBytes;
+        for (const payload of validPayloads) {
+          const rowBytes = encoder.encode(JSON.stringify(payload)).byteLength + 1;
+          if (currentChunk.length > 0 && currentBytes + rowBytes > CHUNK_BYTE_BUDGET) {
+            chunks.push(currentChunk);
+            currentChunk = [];
+            currentBytes = headerBytes;
+          }
+          currentChunk.push(payload);
+          currentBytes += rowBytes;
+        }
+        if (currentChunk.length > 0 || chunks.length === 0) {
+          chunks.push(currentChunk);
+        }
+
+        const merged: DealImportCsvResult = {
+          totalRows: 0,
+          createdDeals: 0,
+          createdCompanies: 0,
+          createdContacts: 0,
+          linkedContacts: 0,
+          skippedRows: 0,
+          duplicateRows: 0,
+          errorRows: 0,
+          rows: [],
+        };
+        const mergedCfRejects: CrmCustomFieldRejectedCell[] = [];
+        for (const chunkRows of chunks) {
+          const part = await client.crm.deals.importCsv({
+            rows: chunkRows,
+            createMissingParties,
+            skipDuplicates,
+            ...(selectedPipelineId ? { pipelineId: selectedPipelineId } : {}),
+          });
+          merged.totalRows += part.totalRows;
+          merged.createdDeals += part.createdDeals;
+          merged.createdCompanies += part.createdCompanies;
+          merged.createdContacts += part.createdContacts;
+          merged.linkedContacts += part.linkedContacts;
+          merged.skippedRows += part.skippedRows;
+          merged.duplicateRows += part.duplicateRows;
+          merged.errorRows += part.errorRows;
+          merged.rows.push(...part.rows);
+          if (part.customFieldRejects && part.customFieldRejects.length > 0) {
+            mergedCfRejects.push(...part.customFieldRejects);
+          }
+        }
+        const result: DealImportCsvResult =
+          mergedCfRejects.length > 0 ? { ...merged, customFieldRejects: mergedCfRejects } : merged;
         return { result, snapshotItems };
       } finally {
         onPendingChange(false);

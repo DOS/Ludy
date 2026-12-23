@@ -85,7 +85,7 @@ export function CrmCustomFieldsSettings({ canManage }: { canManage: boolean }) {
     retry: false,
   });
 
-  const definitions = definitionsQuery.data ?? [];
+  const definitions = Array.isArray(definitionsQuery.data) ? definitionsQuery.data : [];
   const activeCount = definitions.filter((d) => d.archivedAt === null).length;
   const atCap = activeCount >= CRM_CUSTOM_FIELD_MAX_ACTIVE;
 
@@ -256,7 +256,7 @@ export function CrmCustomFieldsSettings({ canManage }: { canManage: boolean }) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={atCap ? 'warning' : 'secondary'} data-testid="crm-cf-cap-badge">
-            {t('settings.capCount', { count: activeCount, max: CRM_CUSTOM_FIELD_MAX_ACTIVE })}
+            {t('settings.capCount', { count: String(activeCount), max: String(CRM_CUSTOM_FIELD_MAX_ACTIVE) })}
           </Badge>
           {canManage && (
             <Button
@@ -475,13 +475,13 @@ export function CrmCustomFieldsSettings({ canManage }: { canManage: boolean }) {
                     <div key={idx} className="flex items-center gap-2">
                       <Input
                         value={opt.label}
-                        placeholder={t('settings.optionPlaceholder', { index: idx + 1 })}
+                        placeholder={t('settings.optionPlaceholder', { index: String(idx + 1) })}
                         onChange={(e) => handleOptionLabelChange(idx, e.target.value)}
                         data-testid={`crm-cf-option-label-${idx}`}
                       />
                       <NativeSelect
                         size="sm"
-                        aria-label={t('settings.optionColorLabel', { index: idx + 1 })}
+                        aria-label={t('settings.optionColorLabel', { index: String(idx + 1) })}
                         value={opt.color}
                         onChange={(e) => handleOptionColorChange(idx, e.target.value as CrmCustomFieldOptionColor)}
                         className="w-28 shrink-0"

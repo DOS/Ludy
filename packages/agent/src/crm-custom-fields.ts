@@ -8,7 +8,6 @@
 // - Falls back cleanly to deterministic extraction when AI is off, over budget, or provider fails.
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import { callBounds } from './call-bounds.ts';
 import { chatModel, type AiConfig } from './index.ts';
 import {
   hasAutonomousActionDirective,
@@ -484,14 +483,14 @@ export function verifyCrmCustomFieldSuggestions(
 
 export function createCrmCustomFieldsFillGenerator(config: AiConfig): CrmCustomFieldsFillGenerator {
   return async ({ system, prompt }) => {
-    const bounds = callBounds(config);
     const { output, usage } = await metered('crm.custom_fields_fill_suggest', () =>
       generateText({
         model: chatModel(config),
         output: Output.object({ schema: zCrmCustomFieldsFillAiOut }),
         system,
         prompt,
-        ...bounds,
+        abortSignal: AbortSignal.timeout(config.timeoutMs ?? 60_000),
+        ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }),
       }),
     );
     return {

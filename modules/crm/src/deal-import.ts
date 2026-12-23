@@ -856,7 +856,7 @@ export const dealImportCsv = defineCommand({
     }
 
     const rows = resultsByIndex as DealImportRowResult[];
-    const summary = {
+    const importCounts = {
       totalRows: input.rows.length,
       createdDeals: dealsToCreate.length,
       createdCompanies: companiesToCreate.length,
@@ -866,9 +866,9 @@ export const dealImportCsv = defineCommand({
       duplicateRows,
       errorRows,
     };
-    ctx.audit({ ...summary, customFieldRejectedCells: dealCustomFieldRejects.length });
+    ctx.audit({ ...importCounts, customFieldRejectedCells: dealCustomFieldRejects.length });
     return {
-      ...summary,
+      ...importCounts,
       rows,
       ...(dealCustomFieldRejects.length > 0 ? { customFieldRejects: dealCustomFieldRejects } : {}),
     };

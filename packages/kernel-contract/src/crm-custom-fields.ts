@@ -450,9 +450,15 @@ export function parseCustomFieldCsvCell(
     case 'select': {
       const optsList = def.options ?? [];
       const lower = trimmed.toLowerCase();
-      const matched = optsList.find((o) => o.key === trimmed || o.key.toLowerCase() === lower || o.label.toLowerCase() === lower);
-      if (!matched) return { ok: false, code: 'invalid_option' };
-      return { ok: true, value: matched.key };
+      const exactKey = optsList.find((o) => o.key === trimmed);
+      if (exactKey) return { ok: true, value: exactKey.key };
+      const ciKeyMatches = optsList.filter((o) => o.key.toLowerCase() === lower);
+      if (ciKeyMatches.length === 1) return { ok: true, value: ciKeyMatches[0]!.key };
+      if (ciKeyMatches.length > 1) return { ok: false, code: 'ambiguous_option' };
+      const labelMatches = optsList.filter((o) => o.label.toLowerCase() === lower);
+      if (labelMatches.length === 1) return { ok: true, value: labelMatches[0]!.key };
+      if (labelMatches.length > 1) return { ok: false, code: 'ambiguous_option' };
+      return { ok: false, code: 'invalid_option' };
     }
   }
 }
@@ -491,8 +497,12 @@ export function formatCustomFieldExportValue(
     return localeOrLabels === 'vi' ? (value ? 'Có' : 'Không') : value ? 'Yes' : 'No';
   }
   if (def.fieldType === 'select' && typeof value === 'string') {
-    const opt = (def.options ?? []).find((o) => o.key === value);
-    return opt ? opt.label : value;
+    const optsList = def.options ?? [];
+    const opt = optsList.find((o) => o.key === value);
+    if (!opt) return value;
+    const labelLower = opt.label.toLowerCase();
+    const labelCount = optsList.filter((o) => o.label.toLowerCase() === labelLower).length;
+    return labelCount > 1 ? opt.key : opt.label;
   }
   if (def.fieldType === 'decimal' && typeof value === 'string' && /^-?[1-9]\d{0,2}\.\d{3}$/.test(value)) {
     // Emit 4 decimal digits (e.g. `2.1250`) so re-importing the CSV never triggers single-group dot ambiguity.

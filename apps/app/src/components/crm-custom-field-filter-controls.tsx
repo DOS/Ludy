@@ -20,6 +20,7 @@ export function buildCustomFieldNameMap(
   base?: ReadonlyMap<string, string>,
 ): Map<string, string> {
   const map = new Map<string, string>(base ? base.entries() : []);
+  if (!Array.isArray(definitions)) return map;
   for (const def of definitions) {
     const fieldKey = `cf:${def.id}`;
     map.set(fieldKey, def.name);
@@ -48,9 +49,10 @@ export function CrmCustomFieldFilterControls({
   const [op, setOp] = useState<'is' | 'contains' | 'is_empty'>('is');
   const [val, setVal] = useState('');
 
-  if (definitions.length === 0) return null;
+  const safeDefs = Array.isArray(definitions) ? definitions : [];
+  if (safeDefs.length === 0) return null;
 
-  const selectedDef = definitions.find((d) => d.id === selectedFieldId) ?? null;
+  const selectedDef = safeDefs.find((d) => d.id === selectedFieldId) ?? null;
 
   const allowedOps: readonly ('is' | 'contains' | 'is_empty')[] =
     selectedDef?.fieldType === 'text'
@@ -113,13 +115,13 @@ export function CrmCustomFieldFilterControls({
             const nextId = e.target.value;
             setSelectedFieldId(nextId);
             setVal('');
-            const nextDef = definitions.find((d) => d.id === nextId);
+            const nextDef = safeDefs.find((d) => d.id === nextId);
             setOp(nextDef?.fieldType === 'text' ? 'contains' : 'is');
           }}
           data-testid={`${idPrefix}-cf-field-select`}
         >
           <NativeSelectOption value="">{t('fieldPlaceholder')}</NativeSelectOption>
-          {definitions.map((def) => (
+          {safeDefs.map((def) => (
             <NativeSelectOption key={def.id} value={def.id}>
               {def.name}
             </NativeSelectOption>

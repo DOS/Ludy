@@ -422,7 +422,7 @@ export function DealsPage() {
     retry: false,
     staleTime: 60_000,
   });
-  const dealCustomFields = dealCustomFieldsQuery.data ?? [];
+  const dealCustomFields = Array.isArray(dealCustomFieldsQuery.data) ? dealCustomFieldsQuery.data : [];
   const deals = useInfiniteQuery({
     ...orpc.crm.deals.list.infiniteOptions({
       // With a filter or a sort the list pages by the last deal and its sort value; without, the newest-first cursor of before.
@@ -706,6 +706,7 @@ export function DealsPage() {
                 pipelines={activePipelines}
                 members={members}
                 orgSlug={slug}
+                hasCustomFields={dealCustomFields.length > 0}
                 onClearSelection={() => setSelectedIds(new Set())}
               />
               <DataTable head={head} numeric={[4]} stacked>

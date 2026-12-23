@@ -391,7 +391,7 @@ export function previewDealCsvRows(
   numeric?: readonly (readonly boolean[])[],
 ): DealCsvPreviewSummary {
   const resolveStage = buildStageLookup(stages);
-  const defById = new Map((customFieldDefs ?? []).map((d) => [d.id, d]));
+  const defById = new Map((Array.isArray(customFieldDefs) ? customFieldDefs : []).map((d) => [d.id, d]));
   const customFieldWarnings: DealCsvCustomFieldWarning[] = [];
   const indexOf = (field: DealImportField): number => mapping.indexOf(field);
   const pick = (cells: readonly string[], field: DealImportField): string => {

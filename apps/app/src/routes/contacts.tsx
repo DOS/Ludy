@@ -323,7 +323,10 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     retry: false,
     staleTime: 60_000,
   });
-  const customFields = useMemo(() => customFieldsQuery.data ?? [], [customFieldsQuery.data]);
+  const customFields = useMemo(
+    () => (Array.isArray(customFieldsQuery.data) ? customFieldsQuery.data : []),
+    [customFieldsQuery.data],
+  );
   const customFieldChipNames = useMemo(() => buildCustomFieldNameMap(customFields), [customFields]);
   const customFieldFilterCount = bar.rest.filter((c) => c.field.startsWith('cf:')).length;
   const handleExportFilteredCsv = async () => {
@@ -381,8 +384,10 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             entityIds: batchIds,
           });
           if (exportRunIdRef.current !== runId) return;
-          defsSnapshot = batch.definitions;
-          Object.assign(mergedValues, batch.byEntityId);
+          if (Array.isArray(batch?.definitions)) defsSnapshot = batch.definitions;
+          if (batch?.byEntityId && typeof batch.byEntityId === 'object') {
+            Object.assign(mergedValues, batch.byEntityId);
+          }
         }
         if (defsSnapshot.length > 0) {
           customFieldsExport = { definitions: defsSnapshot, byEntityId: mergedValues };
@@ -801,6 +806,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             members={members}
             orgSlug={slug}
             baseCurrency={baseCurrency}
+            hasCustomFields={customFields.length > 0}
             onClearSelection={() => setSelectedIds(new Set())}
           />
           {contacts.isPending && rows.length === 0 ? (

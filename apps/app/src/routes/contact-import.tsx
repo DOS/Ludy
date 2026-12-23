@@ -18,7 +18,6 @@ import {
   type ImportOutcome,
   type ImportPreview,
   type ImportReason,
-  type ImportRowInput,
   type ImportTaxLookupItem,
   type ImportTaxLookupResult,
 } from '@ludy/kernel-contract';
@@ -41,6 +40,7 @@ import {
   foldHeader,
   guessMapping,
   mappedRows,
+  normalizeImportKind,
   parseContactCsv,
   rejectsCsv,
   sheetToTable,
@@ -506,7 +506,10 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
     retry: false,
     staleTime: 60_000,
   });
-  const customFields = useMemo(() => customFieldsQuery.data ?? [], [customFieldsQuery.data]);
+  const customFields = useMemo(
+    () => (Array.isArray(customFieldsQuery.data) ? customFieldsQuery.data : []),
+    [customFieldsQuery.data],
+  );
   const input = useRef<HTMLInputElement>(null);
   const [step, setStep] = useState<Step>('choose');
   const [dragging, setDragging] = useState(false);
@@ -521,7 +524,8 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
     const expectedKind = isCompanies ? 'organization' : 'person';
     const warnings: Array<{ rowNo: number; fieldId: string; code: string }> = [];
     csv.rows.forEach((rowCells, rowIdx) => {
-      const rowKind = stagedRows[rowIdx]?.kind ?? expectedKind;
+      const stagedRow = stagedRows[rowIdx];
+      const rowKind = normalizeImportKind(stagedRow?.kind ?? null, stagedRow?.taxCode ?? null);
       customFieldMapping.forEach((cfId, colIdx) => {
         if (!cfId) return;
         const val = (rowCells[colIdx] ?? '').trim();
@@ -576,49 +580,61 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
     },
   });
 
-  const stage = useMutation({
-    mutationFn: async (vars: {
-      filename: string;
-      rows: ImportRowInput[];
-      cfPayload: { fieldIds: string[]; rows: Array<{ rowNo: number; values: (string | null)[] }> } | null;
-    }) => {
-      const preview = await client.crm.contactImport.stage({ filename: vars.filename, rows: vars.rows });
-      if (vars.cfPayload && vars.cfPayload.rows.length > 0) {
-        const { fieldIds, rows: cfRows } = vars.cfPayload;
-        const CHUNK_BYTE_BUDGET = 400_000;
-        const encoder = new TextEncoder();
-        const headerBytes = encoder.encode(JSON.stringify({ batchId: preview.batch.id, fieldIds, rows: [] })).byteLength;
-        let chunk: Array<{ rowNo: number; values: (string | null)[] }> = [];
-        let chunkBytes = headerBytes;
-        for (const row of cfRows) {
-          const rowBytes = encoder.encode(JSON.stringify(row)).byteLength + 1;
-          if (chunk.length > 0 && chunkBytes + rowBytes > CHUNK_BYTE_BUDGET) {
-            await client.crm.contactImport.stageCustomFields({ batchId: preview.batch.id, fieldIds, rows: chunk });
-            chunk = [];
-            chunkBytes = headerBytes;
+  const pendingCfPayloadRef = useRef<{
+    fieldIds: string[];
+    rows: Array<{ rowNo: number; values: (string | null)[] }>;
+  } | null>(null);
+  const [stagingCustomFields, setStagingCustomFields] = useState(false);
+  const [stageCustomFieldsError, setStageCustomFieldsError] = useState<unknown>(null);
+
+  const stage = useMutation(
+    orpc.crm.contactImport.stage.mutationOptions({
+      onSuccess: async (preview) => {
+        const cfPayload = pendingCfPayloadRef.current;
+        pendingCfPayloadRef.current = null;
+        setStageCustomFieldsError(null);
+        if (cfPayload && cfPayload.rows.length > 0) {
+          setStagingCustomFields(true);
+          try {
+            const { fieldIds, rows: cfRows } = cfPayload;
+            const CHUNK_BYTE_BUDGET = 400_000;
+            const encoder = new TextEncoder();
+            const headerBytes = encoder.encode(JSON.stringify({ batchId: preview.batch.id, fieldIds, rows: [] })).byteLength;
+            let chunk: Array<{ rowNo: number; values: (string | null)[] }> = [];
+            let chunkBytes = headerBytes;
+            for (const row of cfRows) {
+              const rowBytes = encoder.encode(JSON.stringify(row)).byteLength + 1;
+              if (chunk.length > 0 && chunkBytes + rowBytes > CHUNK_BYTE_BUDGET) {
+                await client.crm.contactImport.stageCustomFields({ batchId: preview.batch.id, fieldIds, rows: chunk });
+                chunk = [];
+                chunkBytes = headerBytes;
+              }
+              chunk.push(row);
+              chunkBytes += rowBytes;
+            }
+            if (chunk.length > 0) {
+              await client.crm.contactImport.stageCustomFields({ batchId: preview.batch.id, fieldIds, rows: chunk });
+            }
+          } catch (err) {
+            setStageCustomFieldsError(err);
+            setStagingCustomFields(false);
+            return;
           }
-          chunk.push(row);
-          chunkBytes += rowBytes;
+          setStagingCustomFields(false);
         }
-        if (chunk.length > 0) {
-          await client.crm.contactImport.stageCustomFields({ batchId: preview.batch.id, fieldIds, rows: chunk });
-        }
-      }
-      return preview;
-    },
-    onSuccess: (preview) => {
-      setStaged(preview);
-      setMore([]);
-      setMoreHas(null);
-      setOutcome('all');
-      setCreateCompanies(false);
-      setAcceptedRowNos(new Set());
-      setFillPendingRowNo(null);
-      taxLookup.reset();
-      setStep('preview');
-      if (deploymentTaxLookup) taxLookup.mutate(preview.batch.id);
-    },
-  });
+        setStaged(preview);
+        setMore([]);
+        setMoreHas(null);
+        setOutcome('all');
+        setCreateCompanies(false);
+        setAcceptedRowNos(new Set());
+        setFillPendingRowNo(null);
+        taxLookup.reset();
+        setStep('preview');
+        if (deploymentTaxLookup) taxLookup.mutate(preview.batch.id);
+      },
+    }),
+  );
 
   const fillSuggestions = useMutation({
     mutationFn: async (vars: { batchId: string; rows: FillSuggestionRowInput[]; scope: number | 'batch' }) =>
@@ -937,13 +953,15 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
               })}
             </p>
           )}
-          {stage.error && <ErrorText>{errorMessage(stage.error)}</ErrorText>}
+          {(stage.error || stageCustomFieldsError) && (
+            <ErrorText>{errorMessage(stage.error ?? stageCustomFieldsError)}</ErrorText>
+          )}
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
               className="max-md:min-h-11"
               disabled={!nameMapped}
-              loading={stage.isPending}
+              loading={stage.isPending || stagingCustomFields}
               onClick={() => {
                 const stagedRows = mappedRows(csv.rows, mapping, csv.numeric, isCompanies ? { defaultKind: 'organization' } : undefined);
                 let cfPayload: { fieldIds: string[]; rows: Array<{ rowNo: number; values: (string | null)[] }> } | null = null;
@@ -961,7 +979,8 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
                     const fieldIds = mappedCols.map((m) => m.fieldId);
                     const cfRows: Array<{ rowNo: number; values: (string | null)[] }> = [];
                     csv.rows.forEach((rowCells, rowIdx) => {
-                      const rowKind = stagedRows[rowIdx]?.kind ?? expectedKind;
+                      const stagedRow = stagedRows[rowIdx];
+                      const rowKind = normalizeImportKind(stagedRow?.kind ?? null, stagedRow?.taxCode ?? null);
                       if (rowKind !== expectedKind) return;
                       let hasAny = false;
                       const values = mappedCols.map(({ colIdx, fieldId }) => {
@@ -985,16 +1004,17 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
                     if (cfRows.length > 0) cfPayload = { fieldIds, rows: cfRows };
                   }
                 }
+                pendingCfPayloadRef.current = cfPayload;
+                setStageCustomFieldsError(null);
                 stage.mutate({
                   filename,
                   rows: stagedRows,
-                  cfPayload,
                 });
               }}
             >
               {t('map.next')}
             </Button>
-            <Button type="button" variant="ghost" className="max-md:min-h-11" disabled={stage.isPending} onClick={reset}>
+            <Button type="button" variant="ghost" className="max-md:min-h-11" disabled={stage.isPending || stagingCustomFields} onClick={reset}>
               {t('cancel')}
             </Button>
           </div>

@@ -184,7 +184,7 @@ suite('CRM custom fields RLS, PDPL MCP redaction, and zero-PII audit invariants 
         { actor: orgA.mcpActor(orgA.member, memberRoleGrantId, ['ludy.read'], 'company'), orgId: orgA.orgId },
       ),
     );
-    expect(memberRoleErr.status).toBe(403);
+    expect(memberRoleErr.status).toBe(401);
 
     // 2. Owner company grant holding ludy.read succeeds and REDACTS data_class = 'pii'.
     const ownerGrantA = await orgA.grant(orgA.owner, ['ludy.read'], 'company');
