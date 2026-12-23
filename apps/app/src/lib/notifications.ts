@@ -11,7 +11,7 @@ export const NOTIFICATION_KINDS = {
   // A task given or moved to my seat (#2588); a task that came to me because its holder can no longer read its legal entity (#1799); an original e-invoice attached
   // to a posted invoice that differs from it or is not verified (#2335).
   // A conversation that is New and needs an answer (CV3, #2306): told to the assignee, else the available members who read it, else owners and admins.
-  kernel: ['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new'],
+  kernel: ['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention'],
   // A connection of the books that needs a person (#6549): a bank feed connection that expired.
   finance: ['finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.tax_deadline', 'finance.household_tax', 'finance.connection_attention'],
   // A to-do's reminder (#1675): it holds no text, the to-do shows in My work.
@@ -225,9 +225,10 @@ export function notificationTarget(item: {
     case 'kernel.task_assigned':
     case 'kernel.task_rerouted':
       return item.subjectId ? { to: 'task', id: item.subjectId } : { to: 'tasks' };
-    // The thread that needs an answer opens in the Inbox, else the Inbox's New tab; so does the reply that asked to stop a follow-up email (#12178).
+    // The thread that needs an answer (or an internal note @mention) opens in the Inbox, else the Inbox's New tab; so does the reply that asked to stop a follow-up email (#12178).
     case 'meetings.followup_stop':
     case 'kernel.conversation_new':
+    case 'kernel.conversation_note_mention':
       return item.subjectId ? { to: 'conversation', id: item.subjectId } : { to: 'conversations' };
     case 'finance.bank_attention':
       return item.detail.bankAccount ? { to: 'bank', account: item.detail.bankAccount } : { to: 'bank' };
@@ -418,7 +419,7 @@ export function parseNotificationsSearch(search: Record<string, unknown>): Notif
 
 const FINANCE_KERNEL_KINDS = new Set(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.original_flagged']);
 const TEAMWORK_KERNEL_KINDS = new Set(['kernel.task_assigned', 'kernel.task_rerouted']);
-const CRM_KERNEL_KINDS = new Set(['kernel.conversation_new', 'kernel.channel_expired', 'kernel.telegram_chat_displaced']);
+const CRM_KERNEL_KINDS = new Set(['kernel.conversation_new', 'kernel.conversation_note_mention', 'kernel.channel_expired', 'kernel.telegram_chat_displaced']);
 const MARKETING_KERNEL_KINDS = new Set(['email.guard_paused', 'email.api_guard_paused', 'email.domain_failing']);
 const AI_KERNEL_KINDS = new Set(['kernel.ai_budget', 'kernel.mcp_engage_reads', 'kernel.coworker_provision_stuck']);
 

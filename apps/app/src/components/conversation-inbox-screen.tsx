@@ -362,7 +362,8 @@ export function hasBlockingShortcutOverlay(doc: Pick<Document, 'body' | 'querySe
 
 export type InboxShortcutAction =
   | { type: 'open'; conversationId: string }
-  | { type: 'resolve'; conversationId: string };
+  | { type: 'resolve'; conversationId: string }
+  | { type: 'composer'; mode: 'note' | 'reply' };
 
 export function resolveInboxShortcut(args: {
   key: string;
@@ -415,6 +416,14 @@ export function resolveInboxShortcut(args: {
   if (key === 'e') {
     if (!args.canWrite || !args.openId || !args.activeCanResolve) return null;
     return { type: 'resolve', conversationId: args.openId };
+  }
+  if (key === 'n') {
+    if (!args.canWrite || !args.openId) return null;
+    return { type: 'composer', mode: 'note' };
+  }
+  if (key === 'r') {
+    if (!args.canWrite || !args.openId) return null;
+    return { type: 'composer', mode: 'reply' };
   }
   return null;
 }
@@ -904,6 +913,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   );
   const { userId, members, canWrite, canWriteDirect } = useMe();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [composerSignal, setComposerSignal] = useState<{ mode: 'note' | 'reply'; seq: number } | null>(null);
   const [assignTarget, setAssignTarget] = useState('');
   const [bulkFeedback, setBulkFeedback] = useState<BulkFeedback | null>(null);
   const [bulkError, setBulkError] = useState<unknown>(null);
@@ -1263,6 +1273,10 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
         onSearch({ ...search, c: action.conversationId });
         const row = listUlRef.current?.querySelector?.(`[data-conversation-id="${action.conversationId}"]`) as HTMLElement | null | undefined;
         row?.scrollIntoView?.({ block: 'nearest' });
+        return;
+      }
+      if (action.type === 'composer') {
+        setComposerSignal((prev) => ({ mode: action.mode, seq: (prev?.seq ?? 0) + 1 }));
         return;
       }
       if (!bulkBusy && !shortcutResolve.isPending) {
@@ -1862,6 +1876,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                   key={openId}
                   conversationId={openId}
                   headerActions={split ? crmToggleButton : undefined}
+                  composerSignal={composerSignal}
                   paused={covered || !readingVisible}
                   verifyOnMount={deferredInitialOpen}
                   onGone={leave}

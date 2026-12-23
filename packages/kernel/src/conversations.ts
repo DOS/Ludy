@@ -247,6 +247,7 @@ export const SYNC_QUEUED = 'kernel.conversation.sync_queued';
 export const ATTACHMENT_QUEUED = 'kernel.conversation.attachment_queued';
 export const ATTACHMENT_AI_QUEUED = 'kernel.conversation.attachment_ai_queued';
 export const DRAFT_QUEUED = 'kernel.conversation.draft_queued';
+export const CONVERSATION_NOTE_MENTIONED = 'kernel.conversation.note_mentioned';
 
 const requireUser = (ctx: Pick<CommandContext, 'actor'>): string => {
   if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
@@ -4014,7 +4015,7 @@ export const conversationGet = defineQuery({
     }
     const notes = await ctx.trx
       .selectFrom('ludy_kernel.conversation_note')
-      .select(['id', 'author_user_id', 'body', 'created_at', 'actor_origin', 'tainted'])
+      .select(['id', 'author_user_id', 'body', 'created_at', 'actor_origin', 'tainted', 'mentioned_user_ids'])
       .where('org_id', '=', ctx.orgId)
       .where('conversation_id', '=', input.conversationId)
       .orderBy('created_at')
@@ -4204,7 +4205,15 @@ export const conversationGet = defineQuery({
           templateKind: m.template_kind === 'zalo_share_info' ? ('zalo_share_info' as const) : null,
           privateReplyConversationId: m.external_message_id ? (privateReplies.get(m.external_message_id) ?? null) : null,
         })),
-      notes: notes.map((n) => ({ id: n.id, authorUserId: n.author_user_id, body: n.body, createdAt: n.created_at.toISOString(), actorOrigin: n.actor_origin as 'ui' | 'mcp', tainted: n.tainted })),
+      notes: notes.map((n) => ({
+        id: n.id,
+        authorUserId: n.author_user_id,
+        body: n.body,
+        createdAt: n.created_at.toISOString(),
+        actorOrigin: n.actor_origin as 'ui' | 'mcp',
+        tainted: n.tainted,
+        mentionedUserIds: n.mentioned_user_ids ?? [],
+      })),
       parentId,
       reply: { allowed: reason === null, reason },
       hideAllowed,
@@ -6258,13 +6267,35 @@ export const conversationNoteAdd = defineCommand({
     const me = requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
     await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
+    const requestedMentions = [...new Set((input.mentionedUserIds ?? []).map((id) => id.toLowerCase()))];
+    let mentionedUserIds: string[] = [];
+    if (requestedMentions.length > 0) {
+      const { rows } = await sql<{ ids: string[] }>`
+        SELECT ludy_kernel.conversation_filter_readable_mentions(${conversation.id}::uuid, ${requestedMentions}::uuid[]) AS ids`.execute(ctx.trx);
+      mentionedUserIds = rows[0]?.ids ?? [];
+    }
     const note = await ctx.trx
       .insertInto('ludy_kernel.conversation_note')
-      .values({ org_id: ctx.orgId, conversation_id: conversation.id, author_user_id: me, body: input.body, created_at: ctx.now })
+      .values({
+        org_id: ctx.orgId,
+        conversation_id: conversation.id,
+        author_user_id: me,
+        body: input.body,
+        mentioned_user_ids: mentionedUserIds,
+        created_at: ctx.now,
+      })
       .returning('id')
       .executeTakeFirstOrThrow();
-    // The note's text is private to the thread: the audit row holds its id and length only.
-    ctx.audit({ conversation_id: conversation.id, note_id: note.id, length: input.body.length });
+    const notifyTargets = mentionedUserIds.filter((userId) => userId !== me);
+    if (notifyTargets.length > 0) {
+      await ctx.emit(CONVERSATION_NOTE_MENTIONED, {
+        conversationId: conversation.id,
+        noteId: note.id,
+        mentionedUserIds: notifyTargets,
+      });
+    }
+    // The note's text is private to the thread: the audit row holds ids, length and mention count only.
+    ctx.audit({ conversation_id: conversation.id, note_id: note.id, length: input.body.length, mention_count: mentionedUserIds.length });
     return { noteId: note.id };
   },
 });

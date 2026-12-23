@@ -38,6 +38,7 @@ export const APPROVAL_WAITING = 'kernel.approval_waiting';
 export const FILE_UNREADABLE = 'kernel.file_unreadable';
 export const TASK_ASSIGNED = 'kernel.task_assigned';
 export const TASK_REROUTED = 'kernel.task_rerouted';
+export const CONVERSATION_NOTE_MENTION = 'kernel.conversation_note_mention';
 // An owner's notice before a personal-data erasure (#1678, ADR-0037 section 5): how many of my private notes and
 // to-dos mention a person who asked to be erased. Not one a member can turn off: the erasure waits on it.
 export const PERSONAL_DATA_NOTICE = 'kernel.personal_data_notice';
@@ -187,6 +188,7 @@ export const KERNEL_NOTIFYING_EVENTS = [
   'kernel.personal_data.notified',
   'kernel.channel.expired',
   'kernel.proposal.original_flagged',
+  'kernel.conversation.note_mentioned',
   'projects.weekly_status.sent',
   'projects.recurring.advanced',
   'projects.comms.message.posted',
@@ -431,6 +433,30 @@ export const notificationDispatch = defineCommand({
             databaseClock: true,
           });
         }
+        return { sent };
+      }
+      case 'kernel.conversation.note_mentioned': {
+        const e = z
+          .object({
+            conversationId: zId,
+            noteId: zId,
+            mentionedUserIds: z.array(zId).min(1).max(20),
+          })
+          .safeParse(event.payload);
+        if (!e.success) return { sent: 0 };
+        const { rows } = await sql<{ ids: string[] }>`
+          SELECT ludy_kernel.conversation_filter_readable_mentions(${e.data.conversationId}::uuid, ${e.data.mentionedUserIds}::uuid[]) AS ids`.execute(ctx.trx);
+        const recipients = rows[0]?.ids ?? [];
+        if (recipients.length === 0) return { sent: 0 };
+        const sent = await notifyMembers(ctx, {
+          kind: CONVERSATION_NOTE_MENTION,
+          users: recipients,
+          key: `conversation_note_mention:${e.data.noteId}`,
+          subject: { type: 'kernel.conversation', id: e.data.conversationId },
+          detail: { noteId: e.data.noteId },
+          eventId: event.id,
+          actor: event.actor,
+        });
         return { sent };
       }
       case 'projects.weekly_status.sent': {
