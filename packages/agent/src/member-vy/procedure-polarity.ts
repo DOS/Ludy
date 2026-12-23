@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// A procedure step that turns the OBLIGATION of a cited line around (#9394, after #9323): "Đừng bỏ qua quy tắc hai người ký." says two people sign, and the steps "Không cần hai người ký." and "Bỏ qua hai người ký." say they need not.
+// The shared negation check (`negationFlippedAgainst`) counts negation words and lets a side through that holds a word negating by itself ("bỏ", "free", "optional"), so it cannot see these rewordings; a procedure is
+// all about "must" and "need not", so this is its own small, deterministic check, run by code and never by the model, drop-only.
+//
+// Each clause is read for one polarity: REQUIRE (a negated skip, "đừng bỏ qua", "không được thiếu", "never skip", or "phải", "bắt buộc", "must", "always") or WAIVE ("không cần", "khỏi cần", "không bắt buộc", "miễn", "no need",
+// "optional", or a bare skip, "bỏ qua", "skip"). A clause with markers of both kinds, or of none, has no polarity. A step clause is flagged only when it has a polarity, at least one clause of the cited text says what it says
+// (at least two content words in common and 60% of its own), and EVERY such clause has the OPPOSITE polarity: a cited text that also supports the step's polarity, or that has no polarity, never flags it. It says "not
+// inverted" whenever it cannot tell. Linear in the two texts: no pattern backtracks, clauses are split by a scan.
+import { safeNormalize } from '../mark-run-cap.ts';
+
+type Polarity = 'require' | 'waive';
+
+const NO_LETTER_BEFORE = '(?<![\\p{L}\\p{N}_])';
+const NO_LETTER_AFTER = '(?![\\p{L}\\p{N}_])';
+const wordsRe = (alternatives: string): RegExp => new RegExp(`${NO_LETTER_BEFORE}(?:${alternatives})${NO_LETTER_AFTER}`, 'giu');
+
+// A negation within two words before a verb of leaving something out: the rule is kept ("đừng bỏ qua", "không được bỏ sót", "never skip", "do not forget").
+const NEGATED_SKIP = wordsRe(
+  [
+    '(?:đừng|chớ|không|chẳng|never|don\'t|dont|cannot|can\'t|mustn\'t|not)(?:\\s+(?:được|nên|thể|hề|bao\\s+giờ|có|to))?\\s+(?:bỏ\\s+qua|bỏ\\s+sót|bỏ\\s+quên|bỏ\\s+luôn|bỏ\\s+bước|bỏ|thiếu|quên|sót|lược\\s+bỏ|skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
+    '(?:do|must|should|can)\\s+not\\s+(?:skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
+    'never\\s+(?:to\\s+)?(?:skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
+  ].join('|'),
+);
+// "không phải", "chưa phải", "đâu phải": the negated copula ("chưa phải hợp đồng lao động"), no obligation either way. Blanked before the requirement "phải" is read.
+const COPULA_NEGATION = wordsRe('(?:không|chưa|chẳng|đâu)\\s+phải');
+// A waiver said with a negation or a plain word: "không cần", "khỏi cần", "không bắt buộc", "no need", "not required", "optional".
+const WAIVER = wordsRe(
+  [
+    '(?:không|chẳng|chưa|đỡ)\\s+(?:cần|nhất\\s+thiết|bắt\\s+buộc|yêu\\s+cầu|đòi\\s+hỏi)',
+    'khỏi\\s+(?:cần|phải)',
+    'miễn(?!\\s+là)(?!\\s+phí)(?!\\s+nhiệm)',
+    'tùy\\s+chọn|tuỳ\\s+chọn|không\\s+bắt\\s+buộc',
+    'no\\s+(?:need|requirement)|not\\s+(?:needed|required|necessary|mandatory|obligatory)|need\\s+not|needn\'t|don\'t\\s+(?:need|have)\\s+to|do\\s+not\\s+(?:need|have)\\s+to|optional|no\\s+longer\\s+(?:need|required)|unnecessary',
+  ].join('|'),
+);
+// A bare verb of leaving something out, when no negation takes it back: "bỏ qua hai người ký", "skip the signature", "có thể bỏ qua".
+const BARE_SKIP = wordsRe('bỏ\\s+qua|bỏ\\s+bước|bỏ\\s+luôn|lược\\s+bỏ|skip(?:ped|ping|s)?|omit(?:ted|ting|s)?|waive[ds]?|waiving');
+// A plain requirement: "phải", "bắt buộc", "must", "always".
+const REQUIREMENT = wordsRe('phải|bắt\\s+buộc|nhất\\s+thiết|luôn\\s+luôn|must|have\\s+to|has\\s+to|needs?\\s+to|always|required|mandatory|compulsory');
+
+/** The polarity of one clause, or null when it has none (no marker, or markers of both kinds). */
+export function polarityOf(clause: string): Polarity | null {
+  let rest = safeNormalize(clause, 'NFC').toLowerCase();
+  let require = false;
+  let waive = false;
+  // Longest and most specific first, each match blanked so a later pattern cannot read it again ("không bắt buộc" is a waiver, not the requirement "bắt buộc").
+  const take = (pattern: RegExp, kind: Polarity): void => {
+    pattern.lastIndex = 0;
+    if (pattern.test(rest)) {
+      if (kind === 'require') require = true;
+      else waive = true;
+      pattern.lastIndex = 0;
+      rest = rest.replace(pattern, ' ');
+    }
+  };
+  rest = rest.replace(COPULA_NEGATION, ' ');
+  take(NEGATED_SKIP, 'require');
+  take(WAIVER, 'waive');
+  take(BARE_SKIP, 'waive');
+  take(REQUIREMENT, 'require');
+  if (require === waive) return null;
+  return require ? 'require' : 'waive';
+}
+
+// The words a clause says what it is about: letters and digits, at least two characters, without the marker words and the small words of any sentence.
+const MARKER_WORDS = new Set([
+  'đừng', 'chớ', 'không', 'chẳng', 'chưa', 'khỏi', 'cần', 'phải', 'được', 'nên', 'thể', 'bỏ', 'qua', 'sót', 'quên', 'thiếu', 'bước', 'luôn', 'lược', 'miễn', 'bắt', 'buộc', 'nhất', 'thiết', 'yêu', 'cầu', 'đòi', 'hỏi',
+  'never', 'not', 'dont', 'don', 'no', 'need', 'needs', 'must', 'should', 'have', 'has', 'skip', 'omit', 'miss', 'forget', 'always', 'required', 'optional', 'mandatory', 'necessary', 'leave', 'out', 'the', 'to', 'do', 'can', 'cannot',
+]);
+const SMALL_WORDS = new Set([
+  'và', 'với', 'của', 'cho', 'thì', 'là', 'về', 'các', 'những', 'một', 'mà', 'nhưng', 'này', 'đó', 'ấy', 'khi', 'cũng', 'đã', 'sẽ', 'đang', 'rồi', 'em', 'anh', 'chị', 'mình', 'tôi', 'ta', 'có', 'ở', 'tại', 'để', 'bằng', 'theo', 'quy', 'tắc',
+  'an', 'of', 'for', 'with', 'and', 'in', 'on', 'at', 'is', 'are', 'was', 'were', 'be', 'it', 'we', 'they', 'you', 'this', 'that', 'by', 'as', 'from', 'but', 'rule', 'step',
+]);
+// An English plural is read as its singular ("signatures" and "signature" are one word), so a step in the plural meets the line in the singular.
+const stem = (word: string): string => (word.length > 3 && word.endsWith('s') ? word.slice(0, -1) : word);
+const contentWords = (text: string): Set<string> =>
+  new Set((safeNormalize(text, 'NFC').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter((word) => !MARKER_WORDS.has(word) && !SMALL_WORDS.has(word)).map(stem));
+
+// Clauses end at a sentence mark, a semicolon, a colon, a comma or a line break, by one scan (no pattern that can backtrack on white space).
+function clausesOf(text: string): string[] {
+  const clauses: string[] = [];
+  let start = 0;
+  for (let at = 0; at < text.length; at += 1) {
+    const ch = text[at] as string;
+    if (ch === '.' || ch === '!' || ch === '?' || ch === ';' || ch === ':' || ch === ',' || ch === '\n' || ch === '。') {
+      if (at > start) clauses.push(text.slice(start, at));
+      start = at + 1;
+    }
+  }
+  if (start < text.length) clauses.push(text.slice(start));
+  return clauses;
+}
+
+const MIN_SHARED = 2;
+const MIN_SHARE = 0.6;
+const MAX_CLAUSES = 400;
+const MAX_CLAUSE_CHARS = 600;
+
+/**
+ * Whether a step turns the obligation of the lines it cites around: a clause of the step that says "need not" about what a cited clause says "must", or "must" about what it says "need not". Drop-only; false whenever it
+ * cannot tell.
+ */
+export function obligationInverted(citedText: string, stepText: string): boolean {
+  const cited = clausesOf(citedText)
+    .slice(0, MAX_CLAUSES)
+    .filter((clause) => clause.length <= MAX_CLAUSE_CHARS)
+    .map((clause) => ({ polarity: polarityOf(clause), words: contentWords(clause) }));
+  if (!cited.some((clause) => clause.polarity !== null)) return false;
+  for (const part of clausesOf(stepText).slice(0, MAX_CLAUSES)) {
+    const polarity = polarityOf(part);
+    if (polarity === null) continue;
+    const said = contentWords(part);
+    if (said.size < MIN_SHARED) continue;
+    const matching = cited.filter((clause) => {
+      let shared = 0;
+      for (const word of clause.words) if (said.has(word)) shared += 1;
+      return shared >= MIN_SHARED && shared / said.size >= MIN_SHARE;
+    });
+    const opposite: Polarity = polarity === 'require' ? 'waive' : 'require';
+    if (matching.length > 0 && matching.every((clause) => clause.polarity === opposite)) return true;
+  }
+  return false;
+}
