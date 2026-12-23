@@ -2158,6 +2158,8 @@ export const employeeLinkMember = defineCommand({
   writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['user_id', 'updated_at'])],
   handler: async (ctx, input): Promise<HrWritten> => {
     const callerUserId = userOf(ctx.actor);
+    // Serialize with commission cancel/approve/reject/sync and employee erase in global lock order.
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, input.employeeId);
     const employee = await loadEmployee(ctx, input.employeeId);
     if (input.userId !== null) {
       requireActive(employee);

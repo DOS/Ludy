@@ -1229,11 +1229,13 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
         await client.query('BEGIN');
         await client.query(`SELECT ludy_kernel.ctx_write($1::jsonb)`, [
           JSON.stringify({
-            org_id: orgId,
-            actor_type: 'user',
-            user_id: userId,
+            v: 1,
+            org: orgId,
+            actor: 'user',
+            user: userId,
+            role: 'admin',
             le_scope: ['*'],
-            verified: {},
+            flags: [],
           }),
         ]);
         await client.query('SET LOCAL ROLE ludy_tenant');
@@ -1346,6 +1348,21 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
         [o.orgId, draftClawback.lineId, o.owner],
         /HR_COMMISSION_TERMINAL_IMMUTABLE/,
       );
+      // Cannot insert a draft row with non-null cancelled_by
+      await expectSqlRejects(
+        client,
+        `INSERT INTO ludy_hr.commission_statement_line (
+           org_id, legal_entity_id, period_month, employee_id, department_id,
+           line_kind, source_kind, eligible_revenue_vnd, effective_rate_pct,
+           commission_amount_vnd, status, cancelled_by, created_by
+         ) VALUES (
+           $1, $2, '2026-12', $3, $4,
+           'commission', 'manual_batch', 10000000.00, 3.000,
+           300000.00, 'draft', $5, $5
+         )`,
+        [o.orgId, o.legalEntityId, o.empAId, o.deptAId, o.admin],
+        /row-level security|commission_statement_line_cancelled_by_ck/,
+      );
       // Cannot set cancelled_by on a draft line
       await expectSqlRejects(
         client,
@@ -1455,5 +1472,146 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
       [opc.orgId, opc.empOwnerId],
     );
     expect(opcLinked.rows[0]?.user_id).toBe(opc.owner);
+
+    // 6. Concurrent cancel + link_member serialization (both Runtime and direct SQL):
+    //    Unlinked admin cannot race cancel + link_member under READ COMMITTED.
+    const raceEmp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      displayName: 'Nhan Vien Kiem Tra Race 10976',
+      departmentId: o.deptAId,
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '16000000',
+        region: 'I',
+      },
+    });
+    const raceEmpId = raceEmp.employeeId as string;
+    const raceClawback = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-12',
+        employeeId: raceEmpId,
+        lineKind: 'clawback',
+        commissionAmountVnd: '-500000',
+      },
+    );
+
+    // Direct SQL READ COMMITTED race: Tx1 cancels line (locks payroll_employee FOR SHARE);
+    // Tx2 attempts to link admin to raceEmpId concurrently, blocks until Tx1 commits, then rejects.
+    const tx1 = await adminPool.connect();
+    const tx2 = await adminPool.connect();
+    let tx1Broken = false;
+    let tx2Broken = false;
+    try {
+      const adminCtx = JSON.stringify({
+        v: 1,
+        org: o.orgId,
+        actor: 'user',
+        user: o.admin,
+        role: 'admin',
+        le_scope: ['*'],
+        flags: [],
+      });
+      await tx1.query('BEGIN');
+      await tx1.query('SELECT ludy_kernel.ctx_write($1::jsonb)', [adminCtx]);
+      await tx1.query('SET LOCAL ROLE ludy_tenant');
+      await tx1.query(
+        `UPDATE ludy_hr.commission_statement_line
+            SET status = 'cancelled', cancelled_by = $3, updated_at = now()
+          WHERE org_id = $1 AND id = $2`,
+        [o.orgId, raceClawback.lineId, o.admin],
+      );
+
+      await tx2.query('BEGIN');
+      await tx2.query('SELECT ludy_kernel.ctx_write($1::jsonb)', [adminCtx]);
+      await tx2.query('SET LOCAL ROLE ludy_tenant');
+      let tx2Settled = false;
+      const tx2Promise = tx2
+        .query(
+          `UPDATE ludy_hr.payroll_employee
+              SET user_id = $3, updated_at = now()
+            WHERE org_id = $1 AND id = $2`,
+          [o.orgId, raceEmpId, o.admin],
+        )
+        .then(
+          () => {
+            tx2Settled = true;
+            return { ok: true as const };
+          },
+          (err: unknown) => {
+            tx2Settled = true;
+            return { ok: false as const, err };
+          },
+        );
+
+      // Give PostgreSQL a moment to enter lock wait, confirming Tx2 blocks while Tx1 holds FOR SHARE
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(tx2Settled).toBe(false);
+
+      await tx1.query('COMMIT');
+      const tx2Result = await tx2Promise;
+      expect(tx2Result.ok).toBe(false);
+      if (!tx2Result.ok) {
+        expect(tx2Result.err).toMatchObject({
+          message: expect.stringMatching(/HR_COMMISSION_DRAFT_BLOCKS_UNLINK/),
+        });
+      }
+      await tx2.query('ROLLBACK');
+    } catch (err) {
+      await tx1.query('ROLLBACK').catch(() => {
+        tx1Broken = true;
+      });
+      await tx2.query('ROLLBACK').catch(() => {
+        tx2Broken = true;
+      });
+      throw err;
+    } finally {
+      tx1.release(tx1Broken);
+      tx2.release(tx2Broken);
+    }
+
+    // Runtime concurrent race: Promise.allSettled on cancel + link_member never allows both to succeed
+    const raceEmp2 = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      displayName: 'Nhan Vien Kiem Tra Race Runtime 10976',
+      departmentId: o.deptAId,
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '16000000',
+        region: 'I',
+      },
+    });
+    const raceEmp2Id = raceEmp2.employeeId as string;
+    const raceClawback2 = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-12',
+        employeeId: raceEmp2Id,
+        lineKind: 'clawback',
+        commissionAmountVnd: '-400000',
+      },
+    );
+    const [cancelOutcome, linkOutcome] = await Promise.allSettled([
+      o.exec(o.admin, 'hr.commission.statement.cancel', { lineId: raceClawback2.lineId }),
+      o.exec(o.admin, 'hr.payroll.employee.link_member', {
+        employeeId: raceEmp2Id,
+        userId: o.admin,
+      }),
+    ]);
+    const fulfilledCount = [cancelOutcome, linkOutcome].filter((r) => r.status === 'fulfilled').length;
+    expect(fulfilledCount).toBe(1);
+    const finalState = await adminPool.query<{ user_id: string | null; status: string; cancelled_by: string | null }>(
+      `SELECT e.user_id, l.status, l.cancelled_by
+         FROM ludy_hr.payroll_employee e
+         JOIN ludy_hr.commission_statement_line l
+           ON l.org_id = e.org_id AND l.employee_id = e.id
+        WHERE e.org_id = $1 AND e.id = $2 AND l.id = $3`,
+      [o.orgId, raceEmp2Id, raceClawback2.lineId],
+    );
+    expect(
+      finalState.rows[0]?.user_id === o.admin && finalState.rows[0]?.cancelled_by === o.admin,
+    ).toBe(false);
   });
 });

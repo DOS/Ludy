@@ -1930,6 +1930,18 @@ export const commissionStatementCancel = defineCommand({
   handler: async (ctx, input): Promise<HrCommissionStatementActionResult> => {
     const callerUserId = userOf(ctx.actor);
     const role = requireStage6bRole(ctx.role);
+    // Peek without locking first so employee advisory lock is always acquired BEFORE locking the
+    // statement line (matching employeeErase, employeeLinkMember, approve, and reject).
+    const peek = await ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .select(['id', 'legal_entity_id', 'employee_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.lineId)
+      .executeTakeFirst();
+    if (!peek) throw lineNotFound();
+    await assertLegalEntityAllowed(ctx, peek.legal_entity_id);
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, peek.employee_id);
+
     const existing = await ctx.trx
       .selectFrom('ludy_hr.commission_statement_line')
       .select([
@@ -1946,7 +1958,6 @@ export const commissionStatementCancel = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw lineNotFound();
-    await assertLegalEntityAllowed(ctx, existing.legal_entity_id);
 
     if (existing.status !== 'draft') {
       throw invalidLineState('Chỉ hủy được dòng sao kê hoa hồng đang ở trạng thái nháp');

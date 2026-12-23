@@ -15,6 +15,47 @@ SET LOCAL lock_timeout = '2s';
 ALTER TABLE ludy_hr.commission_statement_line
   ADD COLUMN IF NOT EXISTS cancelled_by uuid NULL;
 
+-- Backfill cancelled_by for historical cancelled rows that have an unambiguous
+-- successful hr.commission.statement.cancel audit event; keep NULL otherwise.
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+      FROM ludy_hr.commission_statement_line
+     WHERE status = 'cancelled'
+       AND cancelled_by IS NULL
+  ) THEN
+    UPDATE ludy_hr.commission_statement_line l
+       SET cancelled_by = src.actor_id
+      FROM (
+        SELECT a.org_id,
+               a.target_id,
+               pg_catalog.min(a.actor_id::text)::uuid AS actor_id
+          FROM ludy_kernel.audit_event a
+         WHERE a.command = 'hr.commission.statement.cancel'
+           AND a.outcome = 'ok'
+           AND a.actor_type = 'user'
+           AND a.target_type = 'hr.commission_statement_line'
+           AND a.actor_id IS NOT NULL
+           AND a.target_id IS NOT NULL
+           AND EXISTS (
+             SELECT 1
+               FROM ludy_hr.commission_statement_line c
+              WHERE c.org_id = a.org_id
+                AND c.id = a.target_id
+                AND c.status = 'cancelled'
+                AND c.cancelled_by IS NULL
+           )
+         GROUP BY a.org_id, a.target_id
+        HAVING pg_catalog.count(DISTINCT a.actor_id) = 1
+      ) src
+     WHERE l.org_id = src.org_id
+       AND l.id = src.target_id
+       AND l.status = 'cancelled'
+       AND l.cancelled_by IS NULL;
+  END IF;
+END $$;
+
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -178,10 +219,21 @@ BEGIN
     FROM ludy_kernel.tenant_member m
    WHERE m.org_id = v_org AND m.user_id = v_user;
 
-  SELECT e.user_id, e.department_id, e.status, e.erased_at
-    INTO v_emp_user_id, v_emp_dept_id, v_emp_status, v_emp_erased_at
-    FROM ludy_hr.payroll_employee e
-   WHERE e.org_id = v_org AND e.id = OLD.employee_id;
+  -- Lock the employee row FOR SHARE on draft decision transitions so a concurrent
+  -- payroll_employee.user_id link/relink cannot race under READ COMMITTED with
+  -- self-approval/self-cancel checks or with commission_employee_unlink_guard().
+  IF OLD.status = 'draft' AND NEW.status IN ('cancelled', 'approved', 'rejected') THEN
+    SELECT e.user_id, e.department_id, e.status, e.erased_at
+      INTO v_emp_user_id, v_emp_dept_id, v_emp_status, v_emp_erased_at
+      FROM ludy_hr.payroll_employee e
+     WHERE e.org_id = v_org AND e.id = OLD.employee_id
+     FOR SHARE;
+  ELSE
+    SELECT e.user_id, e.department_id, e.status, e.erased_at
+      INTO v_emp_user_id, v_emp_dept_id, v_emp_status, v_emp_erased_at
+      FROM ludy_hr.payroll_employee e
+     WHERE e.org_id = v_org AND e.id = OLD.employee_id;
+  END IF;
 
   -- PDPL erasure scrub: only owner/admin may redact free-text notes and manual source_order_number
   -- after employee erasure while preserving accounting totals, actor ids, and payroll_run_id.
