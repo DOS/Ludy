@@ -37,14 +37,24 @@ describe('a stray mark does not change a number that the unmarked text grounds',
 });
 
 describe('the second reading is only for a text that has a stray mark, and costs a linear time', () => {
-  it('runs the second and third readings only behind the stray-mark test (a text with no mark is read once, as before)', () => {
+  it('runs the extra readings only behind their own gates (a text with no stray mark and no foreign composed letter is read once, as before)', () => {
     const source = readFileSync(new URL('../src/member-vy/meeting-grounding.ts', import.meta.url), 'utf8');
     const code = source.split('\n').filter((line) => !line.trimStart().startsWith('//')).join('\n');
-    // the plain reading, then the stray-mark test returns before the mark-aware reading and the reading of the texts with the marks taken out
+    const gate = code.indexOf('if (hasStrayMark(withoutQuotedPhrases(text)) || hasStrayMark(citedText)) {');
+    const foreign = code.indexOf('if (hasForeignComposed(withoutQuotedPhrases(text)) || hasForeignComposed(citedText))');
+    expect(gate).toBeGreaterThan(-1);
+    expect(foreign).toBeGreaterThan(gate);
+    // the plain reading comes first and returns when it fails; the mark-aware and the mark-stripped readings sit inside the stray-mark gate, the folded one behind the foreign-letter gate
+    expect(code.indexOf('if (!groundedOn(text, citedText, false)) return false;')).toBeLessThan(gate);
     expect(code.match(/groundedOn\(text, citedText, true\)/gu)?.length).toBe(1);
+    expect(code.indexOf('groundedOn(text, citedText, true)')).toBeGreaterThan(gate);
+    expect(code.indexOf('groundedOn(text, citedText, true)')).toBeLessThan(foreign);
     expect(code.match(/groundedOn\(withoutStrayMarks\(text\), withoutStrayMarks\(citedText\), false\)/gu)?.length).toBe(1);
-    expect(/if \(!\(hasStrayMark\(withoutQuotedPhrases\(text\)\) \|\| hasStrayMark\(citedText\)\)\) return true;/u.test(code)).toBe(true);
-    expect(code.indexOf('return true;\n  if (!groundedOn(text, citedText, true))')).toBeGreaterThan(code.indexOf('hasStrayMark(withoutQuotedPhrases(text))'));
+    expect(code.match(/groundedOn\(withoutForeignComposedMarks\(text\), withoutForeignComposedMarks\(citedText\), false\)/gu)?.length).toBe(1);
+    expect(code.indexOf('groundedOn(withoutForeignComposedMarks(text)')).toBeGreaterThan(foreign);
+    // only a LATIN letter that is no Vietnamese letter is folded: a Hangul syllable, a Greek or a Cyrillic letter never opens the gate
+    expect(code.includes('const LATIN_LETTER_RE = /^\\p{Script=Latin}$/u;')).toBe(true);
+    expect(code.includes('LATIN_LETTER_RE.test(char) && char.normalize(\'NFD\').length > 1 && !VIETNAMESE_COMPOSED.has(char)')).toBe(true);
   });
 
   it('reads 200,000 marks on each side in a bounded time (the same order as the text without the second reading)', () => {
