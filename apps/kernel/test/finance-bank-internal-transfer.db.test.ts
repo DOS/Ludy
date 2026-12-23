@@ -438,7 +438,8 @@ suite('internal bank transfers and cash 111 <-> 112 (#6764)', () => {
         (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`, [created.orgId])).rows[0]
           ?.id as string,
     );
-    // Before configuring an international standard, importing into Vietnam 1121 is rejected so configure_global_books cannot be stranded.
+    // Before configuring an international standard, importing into Vietnam 1121 is rejected so configure_global_books cannot be stranded,
+    // while read-only finance.bank.lines still succeeds for any legacy 1121 rows.
     await expect(
       rt.execute(
         'finance.bank.import',
@@ -451,6 +452,12 @@ suite('internal bank transfers and cash 111 <-> 112 (#6764)', () => {
         { actor: asUser(intlOwner), orgId: created.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'NOT_A_BANK_ACCOUNT', status: 422 });
+    const legacyRead = await rt.query<BankLines>(
+      'finance.bank.lines',
+      { bankAccount: '1121', period: '2026-10', legalEntityId: intlEntity },
+      { actor: asUser(intlOwner), orgId: created.orgId },
+    );
+    expect(legacyRead.lines).toEqual([]);
     await rt.execute(
       'finance.books.configure_global',
       { legalEntityId: intlEntity, regime: 'us_gaap', fiscalYearEndMonth: 12 },

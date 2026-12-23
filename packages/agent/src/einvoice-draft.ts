@@ -118,11 +118,13 @@ const collapseGroupedSpaces = (normalizedPlain: string): string =>
 const read = (text: string): string => collapseGroupedSpaces(readPlain(text));
 
 // "1.250.000" and "1,250,000" are grouping (groups of exactly three digits); "1,250.50" / "1.250,50" mix grouping and decimals; "1.5" and "1,5" are decimals.
-// In international decimal currencies (minorUnits > 0, e.g. USD/EUR/GBP/KWD), a lone ".ddd" ("1.125", "1.250") is a decimal, while zero-decimal currencies (VND, JPY, KRW) keep grouped thousands ("120.000" -> 120000).
+// In international 3+ minor-unit currencies (KWD, BHD, CLF), a lone ".ddd" is a decimal; in zero-decimal currencies (VND, JPY, KRW) it is grouped thousands;
+// in 2-decimal currencies (USD, EUR, GBP), a lone ".ddd" is ambiguous between dot grouping and 3-decimal and is refused in parseFigureValue unless trusted.
+const LONE_DOT_THREE_DIGITS = /^[1-9]\d{0,2}\.\d{3}$/u;
 const canon = (n: string, opts: DraftParseOptions = DEFAULT_PARSE_OPTIONS): string => {
   if (/^[1-9]\d{0,2}(?:,\d{3})+\.\d+$/u.test(n)) return n.replace(/,/gu, '');
   if (/^[1-9]\d{0,2}(?:\.\d{3})+,\d+$/u.test(n)) return n.replace(/\./gu, '').replace(',', '.');
-  if (opts.international && agentCurrencyMinorUnits(opts.currency) > 0 && /^[1-9]\d{0,2}\.\d{3}$/u.test(n)) return n;
+  if (opts.international && agentCurrencyMinorUnits(opts.currency) >= 3 && LONE_DOT_THREE_DIGITS.test(n)) return n;
   return /^[1-9]\d{0,2}(?:[.,]\d{3})+$/u.test(n) ? n.replace(/[.,]/gu, '') : n.replace(',', '.');
 };
 // Tax percentages never use thousands grouping ("8.875%" is 8.875%, never 8875%).
@@ -340,6 +342,7 @@ const LIST_DOT_PREFIX = /^\s*\d{1,2}\.\s+/u;
 interface DraftParseOptions {
   international: boolean;
   currency: string;
+  trustedNumbers?: ReadonlySet<string> | undefined;
 }
 
 const DEFAULT_PARSE_OPTIONS: DraftParseOptions = { international: false, currency: 'VND' };
@@ -528,8 +531,8 @@ const DISCOUNT_PREFIX = /(?<![\p{L}])(?:giảm(?:\s+giá)?|giam(?:\s+gia)?|chi�
 const STANDALONE_DISCOUNT_HEADER = /^\s*(?:chiết\s+khấu|chiet\s+khau|giảm(?:\s+giá)?|giam(?:\s+gia)?|ck(?![\p{L}])|discount|off)\s*(?:[:=]\s*)?$/iu;
 const TAX_AMOUNT_PREFIX = /(?<![\p{L}])(?:tiền\s+thuế(?:\s+(?:gtgt|vat))?|tien\s+thue(?:\s+(?:gtgt|vat))?|thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|vat|gtgt)(?:\s+(?:là|la|is)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
 const INTL_TAX_AMOUNT_PREFIX = /(?<![\p{L}])(?:tiền\s+thuế(?:\s+(?:gtgt|vat))?|tien\s+thue(?:\s+(?:gtgt|vat))?|thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|vat|gtgt|sales\s+tax(?:\s+amount)?|tax(?:\s+amount)?|gst(?:\s+amount)?|hst(?:\s+amount)?)(?:\s+(?:là|la|is|of)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
-const PAYMENT_PREFIX = /(?<![\p{L}])(?:trả\s+trước|tra\s+truoc|đặt\s+cọc|dat\s+coc|cọc|đã\s+trả|da\s+tra|còn\s+lại|con\s+lai|thanh\s+toán|thanh\s+toan)(?:\s+(?:là|la|is)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
-const TOTAL_PREFIX = /(?<![\p{L}])(?:tổng\s+cộng|tong\s+cong|thành\s+tiền|thanh\s+tien|tổng\s+tiền(?:\s+hàng)?|tong\s+tien(?:\s+hang)?|tổng\s+thanh\s+toán|tong\s+thanh\s+toan|tổng\s+giá\s+trị|tong\s+gia\s+tri|tổng\s+số\s+lượng|tong\s+so\s+luong|tổng|total|amount)(?:\s+(?:hàng|thanh\s+toán|bán|chưa\s+thuế|chưa\s+vat|gồm\s+vat|sau\s+thuế|trước\s+thuế|dự\s+kiến))?(?:\s+(?:là|la|is)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
+const PAYMENT_PREFIX = /(?<![\p{L}])(?:trả\s+trước|tra\s+truoc|đặt\s+cọc|dat\s+coc|cọc|đã\s+trả|da\s+tra|còn\s+lại|con\s+lai|thanh\s+toán|thanh\s+toan|down\s+payment|balance\s+due|amount\s+due|prepaid|deposit|paid)(?:\s+(?:là|la|is|of)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
+const TOTAL_PREFIX = /(?<![\p{L}])(?:tổng\s+cộng|tong\s+cong|thành\s+tiền|thanh\s+tien|tổng\s+tiền(?:\s+hàng)?|tong\s+tien(?:\s+hang)?|tổng\s+thanh\s+toán|tong\s+thanh\s+toan|tổng\s+giá\s+trị|tong\s+gia\s+tri|tổng\s+số\s+lượng|tong\s+so\s+luong|tổng|totaling|totalling|total|amount)(?:\s+(?:hàng|thanh\s+toán|bán|chưa\s+thuế|chưa\s+vat|gồm\s+vat|sau\s+thuế|trước\s+thuế|dự\s+kiến))?(?:\s+(?:là|la|is|of)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
 const TOTAL_AFTER = /^\s*(?:in\s+total|total|altogether)(?![\p{L}])/iu;
 const MULTIPLY_PREFIX = /(?:\*|×|(?<![\p{L}])x)\s*$/iu;
 const MULTIPLY_AFTER = /^\s*(?:\*|×|x(?![\p{L}]))\s*(?=\d)/iu;
@@ -788,6 +791,15 @@ function excludedSpans(body: string, international = false): Span[] {
 const overlaps = (start: number, end: number, spans: readonly Span[]): boolean => spans.some(([s, e]) => start < e && end > s);
 
 function parseFigureValue(digits: string, unit: string | undefined, tail: string | undefined, opts: DraftParseOptions = DEFAULT_PARSE_OPTIONS): string | null {
+  if (
+    opts.international &&
+    unit === undefined &&
+    agentCurrencyMinorUnits(opts.currency) === 2 &&
+    LONE_DOT_THREE_DIGITS.test(digits)
+  ) {
+    if (opts.trustedNumbers?.has(digits)) return money(digits).toFixed();
+    return null;
+  }
   const base = canon(digits, opts);
   try {
     const factor = unit === undefined ? undefined : MULTIPLIER[unit];
@@ -2666,7 +2678,7 @@ export function checkEInvoiceDraft(request: EInvoiceDraftRequest, output: EInvoi
   if (lines.length === 0) return { kind: 'proposal', lines, buyerIndex };
 
   const trustedNumbers = parseTrustedNumbers(request.trustedNumbers);
-  const { clauses, sharedRates } = parseSourceClauses(source, trustedNumbers, opts);
+  const { clauses, sharedRates } = parseSourceClauses(source, trustedNumbers, { ...opts, trustedNumbers });
   const validClauseCount = clauses.filter((c) => c.usable.length >= 2).length;
   if (lines.length > validClauseCount) return { kind: 'none', code: 'FIGURES' };
 

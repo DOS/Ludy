@@ -74,10 +74,13 @@ export async function bankAccount(
       return account;
     }
   }
-  // Never let an unconfigured Global org import into Vietnam TT133 112 accounts, which would block configure_global_books later.
-  const locale = await orgLocale(ctx);
-  if (isGlobalPack({ localizationPack: locale.localizationPack })) {
-    throw new DomainError('NOT_A_BANK_ACCOUNT', 422, 'Configure an international accounting standard (US GAAP, UK GAAP, or IFRS for SMEs) before using bank account 1010', { code });
+  // Never let an unconfigured Global org import into Vietnam TT133 112 accounts (active === true), which would block
+  // configure_global_books later, while still allowing read-only queries (active === false) on legacy 112x lines.
+  if (active) {
+    const locale = await orgLocale(ctx);
+    if (isGlobalPack({ localizationPack: locale.localizationPack })) {
+      throw new DomainError('NOT_A_BANK_ACCOUNT', 422, 'Configure an international accounting standard (US GAAP, UK GAAP, or IFRS for SMEs) before using bank account 1010', { code });
+    }
   }
   const account = (await chartAccounts(ctx, [code])).get(code);
   if (!account || !account.rootCode.startsWith('112')) {

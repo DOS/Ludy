@@ -908,10 +908,13 @@ export function BankPage() {
   const bankAccounts = useMemo(() => {
     const all = accounts.data ?? [];
     if (isGlobalOrg || activeIntlRegime !== null) {
-      return all.filter((a) => a.code === '1010' || a.rootCode === '1010' || a.rootCode.startsWith('1010.'));
+      const intl = all.filter((a) => a.code === '1010' || a.rootCode === '1010' || a.rootCode.startsWith('1010.'));
+      if (intl.length > 0 || !search.account) return intl;
+      // Allow read-only viewing of an explicitly requested legacy 112x account if one was linked before standard setup.
+      return all.filter((a) => a.code === search.account && a.rootCode.startsWith('112') && a.code !== '112');
     }
     return all.filter((a) => a.rootCode.startsWith('112') && a.code !== '112');
-  }, [accounts.data, activeIntlRegime, isGlobalOrg]);
+  }, [accounts.data, activeIntlRegime, isGlobalOrg, search.account]);
   const defaultBankAccount = isGlobalOrg || activeIntlRegime !== null ? '1010' : '1121';
   const [picked, setPicked] = useState<string | null>(search.account ?? null);
   const validPicked = picked && bankAccounts.some((a) => a.code === picked) ? picked : null;
@@ -925,7 +928,9 @@ export function BankPage() {
   useEffect(() => {
     if (search.month) setMonth(search.month);
   }, [search.month]);
-  const canImport = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
+  const canImport =
+    (org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member') &&
+    (!isGlobalOrg || activeIntlRegime !== null);
   // Bank accounts are sub-accounts of 112 (VN) or 1010 (Global) in the chart of accounts, which owners and admins keep (#319).
   const canManageAccounts = org.data?.role === 'owner' || org.data?.role === 'admin';
   const lines = useQuery({

@@ -3157,21 +3157,29 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
       ),
     ).toEqual({ kind: 'none', code: 'FIGURES' });
 
-    // In USD international mode, a lone ".ddd" price ("$1.125 each") stays decimal and is never inflated 1000x to 1125.
+    // For 2-decimal currencies (USD, EUR), a lone ".ddd" price ("$1.125", "€1.250") is ambiguous and refused on both readings unless trusted.
     expect(
       checkEInvoiceDraft(
         { text: '10 units of Widget at $1.125 each', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
         answer([line({ description: 'Widget', unit: 'units', quantity: '10', unitPrice: '1.125', vatRate: null })], null),
       ),
-    ).toEqual({
-      kind: 'proposal',
-      lines: [{ description: 'Widget', unit: 'units', quantity: '10', unitPrice: '1.125', vatRate: null }],
-      buyerIndex: null,
-    });
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
     expect(
       checkEInvoiceDraft(
         { text: '10 units of Widget at $1.125 each', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
         answer([line({ description: 'Widget', unit: 'units', quantity: '10', unitPrice: '1125', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Widget at €1.250 each', date: '2026-11-05', parties: [], international: true, currency: 'EUR' },
+        answer([line({ description: 'Widget', unit: 'units', quantity: '10', unitPrice: '1.25', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Widget at €1.250 each', date: '2026-11-05', parties: [], international: true, currency: 'EUR' },
+        answer([line({ description: 'Widget', unit: 'units', quantity: '10', unitPrice: '1250', vatRate: null })], null),
       ),
     ).toEqual({ kind: 'none', code: 'FIGURES' });
 
@@ -3205,13 +3213,23 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
       ),
     ).toEqual({ kind: 'none', code: 'FIGURES' });
 
-    // Trailing total cues ("for $1,200 total") are classified as totals, never unit prices.
-    expect(
-      checkEInvoiceDraft(
-        { text: '10 units of Consulting for $1,200 total', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
-        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '1200', vatRate: null })], null),
-      ),
-    ).toEqual({ kind: 'none', code: 'FIGURES' });
+    // English total and payment phrases are never treated as unit prices.
+    for (const [text, price] of [
+      ['10 units of Consulting for $1,200 total', '1200'],
+      ['10 units of Consulting for a total of $1,200', '1200'],
+      ['10 units of Consulting totaling $1,200', '1200'],
+      ['10 units of Consulting, deposit $500', '500'],
+      ['10 units of Consulting, down payment $500', '500'],
+      ['10 units of Consulting, balance due $500', '500'],
+    ] as const) {
+      expect(
+        checkEInvoiceDraft(
+          { text, date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+          answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: price, vatRate: null })], null),
+        ),
+        text,
+      ).toEqual({ kind: 'none', code: 'FIGURES' });
+    }
   });
 
   it('recognizes international tax labels (GST, HST, tax), refuses omitted stated taxes, and blocks tax-inclusive gross prices', () => {
