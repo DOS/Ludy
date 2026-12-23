@@ -417,7 +417,7 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
     // Admin HR navigation links stay hidden for non-admin/non-owner roles; members only see self-service /hr/my.
     await memberPage.goto(`/${slug}/overview`);
     const nav = memberPage.getByRole('navigation', { name: 'Ứng dụng' });
-    const hrNavLink = nav.getByRole('link', { name: 'Nhân sự', exact: true });
+    const hrNavLink = nav.getByRole('link', { name: 'HRM', exact: true });
     await expect(hrNavLink).toHaveAttribute('href', `/${slug}/hr/my`);
     for (const adminPath of ['/hr/employees', '/hr/recruiting', '/hr/payroll', '/hr/declarations']) {
       await expect(nav.locator(`a[href*="${adminPath}"]`)).toHaveCount(0);

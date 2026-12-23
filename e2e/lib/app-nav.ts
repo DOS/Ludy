@@ -4,8 +4,12 @@
 // inside any App or Settings, clicks `app-switcher-trigger` and selects from `app-switcher-popover`.
 import { expect, type Page } from '@playwright/test';
 
+// The rail shows the English product names in every language (#11989); specs may still ask for an app by its Vietnamese name.
 const APP_DISPLAY_NAME: Record<string, string> = {
-  eSign: 'Ludy eSign',
+  'Tin nhắn': 'Messenger',
+  'Cộng tác': 'Teamwork',
+  'Tài chính': 'Finance',
+  'Nhân sự': 'HRM',
 };
 
 export async function openApp(page: Page, name: string): Promise<void> {

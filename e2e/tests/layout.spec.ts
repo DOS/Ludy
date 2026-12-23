@@ -39,21 +39,21 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(desktopSidebar).toHaveCount(0);
   const toggleBtn = topBar.getByTestId('sidebar-toggle-btn');
   await expect(toggleBtn).toHaveCount(0);
-  await expect(appRail.getByRole('link', { name: 'Tin nhắn' })).toBeVisible();
-  await expect(appRail.getByRole('link', { name: 'Cộng tác' })).toBeVisible();
+  await expect(appRail.getByRole('link', { name: 'Messenger' })).toBeVisible();
+  await expect(appRail.getByRole('link', { name: 'Teamwork' })).toBeVisible();
 
-  const switcherY = Math.round((await appRail.getByRole('link', { name: 'Tài chính' }).boundingBox())?.y ?? -1);
+  const switcherY = Math.round((await appRail.getByRole('link', { name: 'Finance' }).boundingBox())?.y ?? -1);
   const notificationsLinkX = Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1);
   const railSettingsY = Math.round((await appRail.getByTestId('rail-settings-link').boundingBox())?.y ?? -1);
 
   // A deep link opens with its app selected in AppRail and its 256px contextual sidebar (#11740), keeping 0px chrome shift.
   await page.goto(`/${slug}/journal`);
   await expect(topBar.getByTestId('topbar-vy-btn')).toBeInViewport();
-  await expect(appRail.getByRole('link', { name: 'Tài chính' })).toBeVisible();
+  await expect(appRail.getByRole('link', { name: 'Finance' })).toBeVisible();
   await expect(toggleBtn).toBeVisible();
   await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
   await expect.poll(sidebarWidth).toBe(256);
-  expect(Math.round((await appRail.getByRole('link', { name: 'Tài chính' }).boundingBox())?.y ?? -1)).toBe(switcherY);
+  expect(Math.round((await appRail.getByRole('link', { name: 'Finance' }).boundingBox())?.y ?? -1)).toBe(switcherY);
   expect(Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1)).toBe(notificationsLinkX);
   expect(Math.round((await appRail.getByTestId('rail-settings-link').boundingBox())?.y ?? -1)).toBe(railSettingsY);
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toBeVisible();
@@ -179,14 +179,14 @@ test.describe('at phone width', () => {
     await open.click();
     const drawer = page.getByRole('dialog', { name: 'Menu chính' });
     // The overview shows the rail and no app menu (#3588); the app's menu comes with the app.
-    await expect(drawer.getByRole('link', { name: 'Tài chính', exact: true })).toBeVisible();
+    await expect(drawer.getByRole('link', { name: 'Finance', exact: true })).toBeVisible();
     await expect(drawer.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
-    await drawer.getByRole('link', { name: 'Cộng tác', exact: true }).click();
+    await drawer.getByRole('link', { name: 'Teamwork', exact: true }).click();
     await expect(drawer.getByRole('region', { name: 'Ludy Cộng tác' }).getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
     
     // Switch to Tài chính via the bottom AppRail
     
-    await drawer.getByRole('link', { name: 'Tài chính', exact: false }).click();
+    await drawer.getByRole('link', { name: 'Finance', exact: false }).click();
     
     await expect(page).toHaveURL(/\/accounting$/);
     // Tài chính is one group of job-named items, with Hàng hóa and Sổ sách folded under "Thêm" (lean nav F2, #4792).
