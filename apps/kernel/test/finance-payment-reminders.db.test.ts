@@ -82,10 +82,12 @@ suite('customer payment reminders (#2488)', () => {
     adjusts?: { number: string; date: string },
     entity: string = o.entity,
     foreign?: { currency: string; rate: string; total: string },
-    options?: { series?: string; currency?: string },
+    options?: { series?: string; currency?: string; receivableAccount?: string; revenueAccount?: string },
   ): Promise<string> {
     const series = options?.series ?? 'C26TAA';
     const docCurrency = foreign ? foreign.currency.toUpperCase() : (options?.currency ?? 'VND').toUpperCase();
+    const receivableAccount = options?.receivableAccount ?? '131';
+    const revenueAccount = options?.revenueAccount ?? '511';
     return admin(async (c) => {
       const doc = randomUUID();
       await c.query('BEGIN');
@@ -119,8 +121,8 @@ suite('customer payment reminders (#2488)', () => {
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-         VALUES ($1, $2, 1, '131', $3, 0, $4, $5), ($1, $2, 2, '511', 0, $3, NULL, $5)`,
-        [o.orgId, entry, total, party, entity],
+         VALUES ($1, $2, 1, $6, $3, 0, $4, $5), ($1, $2, 2, $7, 0, $3, NULL, $5)`,
+        [o.orgId, entry, total, party, entity, receivableAccount, revenueAccount],
       );
       await c.query('COMMIT');
       return doc;
@@ -1581,21 +1583,42 @@ suite('customer payment reminders (#2488)', () => {
     expect(rendered.html).not.toContain('ký hiệu -');
   });
 
-  it('sends clean English USD email reminders without VietQR or blank series for Global USD orgs (#12295)', async () => {
+  it('supports US GAAP Global USD reminders on 1100/1010 without VietQR, Zalo OA, or blank series (#12295)', async () => {
     const g = await globalOrg('USD');
+    await execute(g, 'finance.books.configure_global', { legalEntityId: g.entity, regime: 'us_gaap', fiscalYearEndMonth: 12 });
     const p = await customer(g, 'Acme International LLC', 'billing@acme-intl.test');
-    await sale(g, p, 'INV-USD-1', dated(20), '1250.5', undefined, g.entity, undefined, { series: '', currency: 'USD' });
+    const docId = await sale(g, p, 'INV-USD-1', dated(20), '1250.5', undefined, g.entity, undefined, {
+      series: '',
+      currency: 'USD',
+      receivableAccount: '1100',
+      revenueAccount: '4000',
+    });
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number, bank_code)
-         VALUES ($1, $2, '112', '9900112233', 'VCB')`,
+         VALUES ($1, $2, '1010', '9900112233', 'VCB')`,
         [g.orgId, g.entity],
       ),
     );
+    await execute(g, 'finance.collection_setting.set', { termsDays: 30, weeklyItem: true });
+
+    const listed = await list(g);
+    expect(listed.currency).toBe('USD');
+    expect(listed.customers.map((c) => [c.partyId, c.total, c.lang])).toEqual([[p, '1250.5', 'en']]);
+    const weeklyBefore = (await query<Array<{ count?: number; title: { key: string } }>>(g, 'finance.today', {})).filter(
+      (i) => i.title.key === 'financeRemindersDue',
+    );
+    expect(weeklyBefore.map((i) => i.count)).toEqual([1]);
 
     const d = await draft(g, p);
     expect(d).toMatchObject({ currency: 'USD', lang: 'en', level: 2, total: '1250.5', defaultChannel: 'email', zaloAvailable: false });
-    expect(d.payTo[0]?.qr).toBeNull();
+    expect(d.payTo[0]).toMatchObject({ bank: 'Cash in Bank', number: '9900112233', qr: null });
+
+    const qrLookup = await query<PaymentReminderVietQr>(g, 'finance.payment_reminder.vietqr', { documentId: docId });
+    expect(qrLookup.amountDue).toBe('1250.5');
+    expect(qrLookup.qrPayload).toBeNull();
+    expect(qrLookup.payTo?.[0]).toMatchObject({ bank: 'Cash in Bank', number: '9900112233', qrPayload: null });
+
     await expect(execute(g, 'finance.payment_reminder.send', sendInput(d, { channel: 'zalo_oa' }), g.member)).rejects.toMatchObject({
       code: 'ZALO_OA_VN_ONLY',
       status: 422,
@@ -1606,8 +1629,10 @@ suite('customer payment reminders (#2488)', () => {
     const [mail] = await mails(g, p);
     const payload = zPaymentReminderMail.parse(mail?.payload);
     expect(payload.qr).toBeUndefined();
+    expect(payload.payTo).toMatchObject({ bank: 'Cash in Bank', number: '9900112233' });
     const rendered = renderPaymentReminderMail(mail?.payload, { replyTo: null });
     expect(rendered.attachments).toBeUndefined();
+    expect(rendered.text).toContain('Bank: Cash in Bank');
     expect(rendered.text).toContain('Total: 1,250.5 USD');
     expect(rendered.text).toContain('no. INV-USD-1,');
     expect(rendered.text).not.toContain('series -');

@@ -20,6 +20,7 @@ import {
   PAYMENT_REMINDER_SUBJECT_MAX,
   PAYMENT_REMINDER_TEXT_MAX,
   isGlobalPack,
+  isInternationalRegime,
   zPaymentReminderDraft,
   zPaymentReminderList,
   zPaymentReminderSend,
@@ -42,6 +43,7 @@ import { RECEIVABLE_ACCOUNT, money, vietQrForBank } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { chartAccounts } from './accounts.ts';
 import { orgBookCurrency, orgLocale } from './book-currency.ts';
+import { accountFor } from './domain/account-map.ts';
 import { canonical } from './domain/money.ts';
 import {
   REMINDER_REPEAT_DAYS,
@@ -71,6 +73,7 @@ import { databaseToday } from './period-lock.ts';
 import { mergeGroupRows, readCollectionSetting } from './collection-settings.ts';
 import { oneLine } from './missing-invoices.ts';
 import { REMINDED_STATES, reminderMemo } from './reminder-memo.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 import {
   PAYMENT_REMINDER_INVOICES_MAX,
   PAYMENT_REMINDER_SOURCE,
@@ -440,6 +443,12 @@ export async function bookCurrency(ctx: QueryContext): Promise<string> {
   return orgBookCurrency(ctx);
 }
 
+// The entity's receivable account prefix on `date`: 1100 under international regimes (US GAAP, UK GAAP, IFRS for SMEs), else 131.
+async function receivableAccountPrefix(ctx: QueryContext, entity: string, date: string): Promise<string> {
+  const { regime } = await effectiveBooksRegime(ctx, entity, date);
+  return isInternationalRegime(regime) ? accountFor(regime, 'accounts_receivable') : RECEIVABLE_ACCOUNT;
+}
+
 const STAGE_RANK: Record<ReminderStage, number> = { overdue: 0, due: 1, pre_due_3d: 2 };
 
 function summary(
@@ -491,7 +500,9 @@ export const paymentRemindersList = defineQuery({
   handler: async (ctx, input): Promise<PaymentReminderList> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
     const orgSetting = await readCollectionSetting(ctx);
-    const everyone = (await loadCustomers(ctx, entity, await databaseToday(ctx.trx))).filter((c) => c.stage !== null && c.stageInvoices.length > 0);
+    const today = await databaseToday(ctx.trx);
+    const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
+    const everyone = (await loadCustomers(ctx, entity, today, undefined, { accountPrefix })).filter((c) => c.stage !== null && c.stageInvoices.length > 0);
     // A paused customer is not in the list to remind; it is listed apart, with the day its pause ends, so a person can lift it.
     const active = everyone.filter((c) => !c.paused);
     const paused = everyone.filter((c) => c.paused);
@@ -560,7 +571,7 @@ export function reminderQr(
 }
 
 // The org's bank accounts with a number recorded in the entity, oldest record first, as the mail would name them. `bankCode` is the bank the owner recorded for the number (#6709), null for none.
-async function payToOptions(ctx: QueryContext, entity: string): Promise<Array<{ id: string; bank: string; number: string; holder: string; bankCode: string | null }>> {
+async function payToOptions(ctx: QueryContext, entity: string, date: string): Promise<Array<{ id: string; bank: string; number: string; holder: string; bankCode: string | null }>> {
   const rows = await ctx.trx
     .selectFrom('ludy_finance.bank_account_number')
     .select(['id', 'bank_account', 'account_number', 'bank_code'])
@@ -571,7 +582,7 @@ async function payToOptions(ctx: QueryContext, entity: string): Promise<Array<{ 
     .execute();
   if (rows.length === 0) return [];
   const holder = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('name').where('org_id', '=', ctx.orgId).where('id', '=', entity).executeTakeFirst();
-  const accounts = await chartAccounts(ctx, [...new Set(rows.map((r) => r.bank_account))]);
+  const accounts = await chartAccounts(ctx, [...new Set(rows.map((r) => r.bank_account))], { legalEntityId: entity, date });
   return rows.map((r) => ({ id: r.id, bank: accounts.get(r.bank_account)?.name ?? r.bank_account, number: r.account_number, holder: holder?.name ?? '', bankCode: r.bank_code }));
 }
 
@@ -607,7 +618,8 @@ export const paymentReminderDraft = defineQuery({
   handler: async (ctx, input): Promise<PaymentReminderDraft> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
     const today = await databaseToday(ctx.trx);
-    const [customer] = await loadCustomers(ctx, entity, today, input.partyId);
+    const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
+    const [customer] = await loadCustomers(ctx, entity, today, input.partyId, { accountPrefix });
     const orgSetting = await readCollectionSetting(ctx);
     const stage: ReminderStage | null = input.stage ?? customer?.stage ?? null;
     const stageInvoices = customer && stage ? invoicesForStage(customer.receivable, stage, orgSetting.preDueDays) : [];
@@ -619,7 +631,7 @@ export const paymentReminderDraft = defineQuery({
       orgName(ctx, entity),
       lastReminders(ctx, entity, [customer.partyId]),
       isGlobal ? Promise.resolve(noZalo()) : zaloAvailability(ctx, [customer.partyId]),
-      payToOptions(ctx, entity),
+      payToOptions(ctx, entity, today),
     ]);
     const currency = locale.baseCurrency;
     const row = summary(customer, stage, stageInvoices, currency, lastMap.get(customer.partyId), zalo, locale.localizationPack);
@@ -739,7 +751,8 @@ export const paymentReminderSend = defineCommand({
     // One reminder per customer per entity at a time: a double click waits here and then meets the first one's send.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.payment_reminder:${ctx.orgId}:${entity}:${lockPartyId}`}, 0))`.execute(ctx.trx);
     const today = await databaseToday(ctx.trx);
-    const [customer] = await loadCustomers(ctx, entity, today, lockPartyId);
+    const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
+    const [customer] = await loadCustomers(ctx, entity, today, lockPartyId, { accountPrefix });
     const orgSetting = await readCollectionSetting(ctx);
     const stage: ReminderStage = input.stage ?? customer?.stage ?? 'overdue';
     const stageInvoices = customer ? invoicesForStage(customer.receivable, stage, orgSetting.preDueDays) : [];
@@ -864,7 +877,7 @@ export const paymentReminderSend = defineCommand({
     let chosenOption: { bankCode: string | null; number: string } | undefined;
     if (input.payToId) {
       const payToId = input.payToId.toLowerCase();
-      const chosen = (await payToOptions(ctx, entity)).find((o) => o.id === payToId);
+      const chosen = (await payToOptions(ctx, entity, today)).find((o) => o.id === payToId);
       if (!chosen) throw new DomainError('PAY_TO_NOT_FOUND', 422, 'Tài khoản nhận tiền đã chọn không còn; hãy chọn lại');
       payTo = { bank: chosen.bank, number: chosen.number, holder: chosen.holder };
       chosenOption = { bankCode: chosen.bankCode, number: chosen.number };
@@ -1081,7 +1094,8 @@ export async function remindersToSendThisWeek(ctx: QueryContext, entity: string,
   const monday = addDays(today, -((day + 6) % 7));
   const since = new Date(`${monday}T00:00:00+07:00`).toISOString();
   // Only customers a reminder can reach (an email that sends), and a mail the customer's blocked address refused counts as dealt with this week, so the item can clear.
-  const due = (await loadCustomers(ctx, entity, today)).filter((c) => c.overdue.length > 0 && !c.paused && PLAIN_ADDRESS.test(c.email?.trim() ?? ''));
+  const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
+  const due = (await loadCustomers(ctx, entity, today, undefined, { accountPrefix })).filter((c) => c.overdue.length > 0 && !c.paused && PLAIN_ADDRESS.test(c.email?.trim() ?? ''));
   const last = await lastReminders(ctx, entity, due.map((c) => c.partyId), [...REMINDED_STATES, 'suppressed']);
   return { monday, count: due.filter((c) => (last.get(c.partyId)?.at ?? '') < since).length };
 }
@@ -1108,7 +1122,8 @@ export const paymentReminderVietQr = defineQuery({
     }
 
     const today = await databaseToday(ctx.trx);
-    const [customer] = await loadCustomers(ctx, entity, today, doc.party_id);
+    const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
+    const [customer] = await loadCustomers(ctx, entity, today, doc.party_id, { accountPrefix });
     const openInvoice = customer?.receivable.open.find((i) => i.id.toLowerCase() === doc.id.toLowerCase());
     const amountDue = openInvoice ? openInvoice.amountDue : '0';
 
@@ -1118,7 +1133,7 @@ export const paymentReminderVietQr = defineQuery({
     const docCurrency = doc.currency.trim().toUpperCase();
     const effectiveCurrency = book === 'VND' ? docCurrency : book;
 
-    const allOptions = await payToOptions(ctx, entity);
+    const allOptions = await payToOptions(ctx, entity, today);
     const selectedOptions =
       input.payToId === undefined
         ? allOptions
