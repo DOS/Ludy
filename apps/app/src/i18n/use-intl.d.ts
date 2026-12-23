@@ -7,6 +7,8 @@ import type { Messages } from './messages/vi.ts';
 declare module 'use-intl' {
   interface AppConfig {
     Locale: Locale;
-    Messages: Branded<Messages>;
+    // `commands` is only read dynamically via commandLabel(messages.commands, name), never through useTranslations();
+    // omitting it keeps NestedKeyOf<Branded<Messages>> well under TypeScript's TS2589 instantiation ceiling.
+    Messages: Branded<Omit<Messages, 'commands'>>;
   }
 }

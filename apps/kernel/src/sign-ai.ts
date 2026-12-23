@@ -68,8 +68,13 @@ import {
   type SignInstallmentExtractResult,
   type SignInstallmentReminderDraftInput,
   type SignInstallmentReminderDraftResult,
+  type SignBulkAnomalyCounts,
+  type SignBulkAnomalyReasonGroup,
+  type SignBulkAnomalySummaryInput,
+  type SignBulkAnomalySummaryResult,
   type SignBulkCheckListInput,
   type SignBulkCheckListResult,
+  type SignBulkStatusBreakdown,
   type SignCommentDraftReplyInput,
   type SignCommentDraftReplyResult,
   type SignDiffCompareInput,
@@ -186,6 +191,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'summarizeAuditReadiness'
       | 'draftNegotiationReply'
       | 'checkBulkList'
+      | 'summarizeBulkAnomalies'
       | 'checkApprovalBrief'
       | 'draftInvite'
       | 'checkIntake'
@@ -4630,6 +4636,179 @@ export async function draftSignInstallmentReminder(params: {
       return buildResult('budget');
     }
     console.error('[sign-ai] installment reminder draft failed', error instanceof Error ? error.name : typeof error);
+    return buildResult('failed');
+  } finally {
+    ticket.release();
+  }
+}
+
+interface SignBulkAnomalySource {
+  bulkSendId: string;
+  title: string;
+  batchStatus: string;
+  deliveryMode: 'email' | 'link';
+  statusBreakdown: SignBulkStatusBreakdown;
+  counts: SignBulkAnomalyCounts;
+  failureReasonGroups: SignBulkAnomalyReasonGroup[];
+  stalledRecipientIds: string[];
+  invalidRecipientIds: string[];
+  aiStopped: boolean;
+}
+
+function buildDeterministicBulkAnomalyCopy(
+  counts: SignBulkAnomalyCounts,
+  language: 'vi' | 'en',
+): { summaryText: string; suggestedNextAction: string } {
+  if (language === 'en') {
+    const parts: string[] = [];
+    if (counts.failed > 0) parts.push(`${counts.failed} failed (${counts.retryableFailed} retryable)`);
+    if (counts.invalidEmailOrErased > 0) parts.push(`${counts.invalidEmailOrErased} invalid/erased contact`);
+    if (counts.stalledOver48h > 0) parts.push(`${counts.stalledOver48h} stalled over 48h`);
+    if (counts.declined > 0) parts.push(`${counts.declined} declined`);
+    const summaryText =
+      parts.length > 0
+        ? `Batch anomalies across ${counts.total} recipients: ${parts.join(', ')}.`
+        : `No delivery or signing anomalies detected across ${counts.total} recipients.`;
+
+    const suggestedNextAction =
+      counts.retryableFailed > 0
+        ? `Review error codes and approve Retry Failed for ${counts.retryableFailed} eligible recipient(s).`
+        : counts.stalledOver48h > 0
+          ? `Follow up with ${counts.stalledOver48h} recipient(s) stalled over 48h or export CSV for team outreach.`
+          : counts.invalidEmailOrErased > 0
+            ? `Export CSV to inspect and correct ${counts.invalidEmailOrErased} invalid or erased recipient contact(s).`
+            : counts.pendingQueued > 0
+              ? `Monitor ${counts.pendingQueued} queued recipient(s) or cancel remaining pending items if needed.`
+              : 'Batch is healthy; export CSV if you need an operations archive.';
+    return { summaryText, suggestedNextAction };
+  }
+
+  const parts: string[] = [];
+  if (counts.failed > 0) parts.push(`${counts.failed} lỗi (${counts.retryableFailed} có thể gửi lại)`);
+  if (counts.invalidEmailOrErased > 0) parts.push(`${counts.invalidEmailOrErased} email lỗi hoặc đã xóa dữ liệu`);
+  if (counts.stalledOver48h > 0) parts.push(`${counts.stalledOver48h} người nhận chậm ký quá 48 giờ`);
+  if (counts.declined > 0) parts.push(`${counts.declined} từ chối ký`);
+  const summaryText =
+    parts.length > 0
+      ? `Phát hiện bất thường trong ${counts.total} người nhận: ${parts.join(', ')}.`
+      : `Không phát hiện bất thường gửi hoặc ký trong ${counts.total} người nhận.`;
+
+  const suggestedNextAction =
+    counts.retryableFailed > 0
+      ? `Kiểm tra mã lỗi và xác nhận bấm Gửi lại các dòng lỗi cho ${counts.retryableFailed} người nhận đủ điều kiện.`
+      : counts.stalledOver48h > 0
+        ? `Nhắc ký ${counts.stalledOver48h} người nhận chậm quá 48 giờ hoặc xuất CSV để đội ngũ liên hệ.`
+        : counts.invalidEmailOrErased > 0
+          ? `Xuất CSV để kiểm tra và cập nhật ${counts.invalidEmailOrErased} dòng sai email hoặc thiếu thông tin.`
+          : counts.pendingQueued > 0
+            ? `Theo dõi ${counts.pendingQueued} dòng đang chờ gửi hoặc hủy phần chưa gửi nếu cần dừng lô.`
+            : 'Lô gửi hoạt động bình thường; bạn có thể xuất CSV để lưu hồ sơ đối soát.';
+  return { summaryText, suggestedNextAction };
+}
+
+export async function summarizeSignBulkAnomalies(params: {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: Actor;
+  input: SignBulkAnomalySummaryInput;
+  meter: AiMeter | 'runtime';
+  meterOptions?: MeterOptions | undefined;
+}): Promise<SignBulkAnomalySummaryResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  if (actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Workspace user context required');
+  }
+  const language = input.language ?? 'vi';
+  const source = await runtime.query<SignBulkAnomalySource>(
+    'sign.bulk.anomaly_source',
+    { bulkSendId: input.bulkSendId },
+    { actor, orgId },
+  );
+
+  const deterministic = buildDeterministicBulkAnomalyCopy(source.counts, language);
+  const buildResult = (
+    aiStatus: SignBulkAnomalySummaryResult['ai'],
+    copy = deterministic,
+    proposedByAi = false,
+  ): SignBulkAnomalySummaryResult => ({
+    ai: aiStatus,
+    source: proposedByAi ? 'ai' : 'deterministic',
+    tainted: true,
+    bulkSendId: source.bulkSendId,
+    counts: source.counts,
+    failureReasonGroups: source.failureReasonGroups,
+    stalledRecipientIds: source.stalledRecipientIds,
+    invalidRecipientIds: source.invalidRecipientIds,
+    summaryText: copy.summaryText,
+    suggestedNextAction: copy.suggestedNextAction,
+    language,
+  });
+
+  if (input.useAi === false || !ai.reader?.summarizeBulkAnomalies || source.aiStopped) {
+    return buildResult('off');
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return buildResult('busy');
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<SignBulkAnomalySource>(
+      'sign.bulk.anomaly_source',
+      { bulkSendId: input.bulkSendId },
+      { actor, orgId },
+    );
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const runSummary = ai.reader.summarizeBulkAnomalies.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
+      runSummary({
+        title: source.title,
+        deliveryMode: source.deliveryMode,
+        counts: source.counts,
+        failureReasonGroups: source.failureReasonGroups,
+        language,
+      }),
+    );
+
+    if (await isAiStopped()) {
+      return buildResult('off');
+    }
+    if (aiRes.kind === 'none' || !aiRes.summaryText || !aiRes.suggestedNextAction) {
+      return buildResult('failed');
+    }
+    return buildResult(
+      'used',
+      { summaryText: aiRes.summaryText, suggestedNextAction: aiRes.suggestedNextAction },
+      true,
+    );
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return buildResult('off');
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return buildResult('budget');
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] bulk anomaly summary failed', error instanceof Error ? error.name : typeof error);
     return buildResult('failed');
   } finally {
     ticket.release();
