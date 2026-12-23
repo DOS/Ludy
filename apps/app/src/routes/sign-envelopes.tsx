@@ -55,6 +55,7 @@ import {
   type CounterpartyCompareEnvelopeOption,
 } from '../components/sign/sign-counterparty-lineage-panel.tsx';
 import { SignConversionPulseStrip } from '../components/sign/conversion-pulse-strip.tsx';
+import { SignMonthlyValueStrip } from '../components/sign/SignMonthlyValueStrip.tsx';
 import {
   SignSignerProgressPanel,
   WaitingViewToggle,
@@ -4373,6 +4374,13 @@ export function SignEnvelopesPage() {
           );
         }}
         pendingZaloEnvelopeId={pendingRowAction?.kind === 'zaloRemind' ? pendingRowAction.id : null}
+      />
+
+      <SignMonthlyValueStrip
+        monthlyValue={renewalsQuery.data?.monthlyValue}
+        renewals={renewalItems}
+        deposits={depositItems}
+        envelopes={allEnvelopesQuery.data?.items}
       />
 
       <SignFoldersBar
