@@ -30,6 +30,7 @@ import {
   zFxRateDecimal,
   zPositiveMoneyDecimal,
   zRetentionMoneyNonNeg,
+  type ProjectMemberView,
   type ProjectPortalLinkItem,
   type ProjectSnagCoverageVerdict,
   type ProjectSnagItem,
@@ -118,9 +119,9 @@ export interface ProjectSnagsWarrantyPanelProps {
   projectCurrency?: ProjectWarrantyCurrency | undefined;
   canWrite: boolean;
   canManage: boolean;
-  currentUserId?: string | undefined;
+  currentUserId?: string | null | undefined;
   tasks?: readonly Pick<ProjectTaskCard, 'id' | 'title'>[] | undefined;
-  members?: readonly { userId: string; name: string }[] | undefined;
+  members?: readonly Pick<ProjectMemberView, 'userId' | 'displayName' | 'email'>[] | undefined;
   onOpenTask?: ((taskId: string) => void) | undefined;
   onOpenPortalTab?: (() => void) | undefined;
   /** Optional extension slot for Wave 37C Slice 3 (ProjectWarrantyVyCard). */
@@ -175,7 +176,7 @@ function SnagFormDialog({
   mode: 'create' | 'edit';
   initialSnag: ProjectSnagItem | null;
   warranties: readonly ProjectWarrantyItem[];
-  members: readonly { userId: string; name: string }[];
+  members: readonly Pick<ProjectMemberView, 'userId' | 'displayName' | 'email'>[];
   canManage: boolean;
   onClose: () => void;
   onSuccess: (snag: ProjectSnagItem) => void;
@@ -411,7 +412,7 @@ function SnagFormDialog({
                 <NativeSelectOption value="">{t('snags.form.assigneeNoneOption')}</NativeSelectOption>
                 {members.map((member) => (
                   <NativeSelectOption key={member.userId} value={member.userId}>
-                    {member.name}
+                    {member.displayName?.trim() || member.email?.trim() || member.userId}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
@@ -1672,7 +1673,7 @@ export function ProjectSnagsWarrantyPanel({
     setQrStickerWarranty(null);
   }, [slug, projectId]);
 
-  const keepPrev = useMemo(() => createOrgScopedKeepPreviousData(readLiveOrgSlug), []);
+  const keepPrev = useMemo(() => createOrgScopedKeepPreviousData(qc, slug, readLiveOrgSlug), [qc, slug]);
 
   const snagsQueryInput = useMemo(
     () => ({
@@ -2068,11 +2069,20 @@ export function ProjectSnagsWarrantyPanel({
                   <article
                     key={snag.id}
                     data-testid={`snag-row-${snag.id}`}
+                    tabIndex={onSelectSnag ? 0 : undefined}
                     className={cn(
                       'space-y-2.5 rounded-lg border p-3.5 transition-colors',
                       isSelected ? 'border-primary bg-accent/30' : 'border-border bg-card',
+                      onSelectSnag && 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
                     )}
                     onClick={() => onSelectSnag?.(snag.id)}
+                    onKeyDown={(e) => {
+                      if (!onSelectSnag || e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectSnag(snag.id);
+                      }
+                    }}
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0 flex-1 space-y-1">
@@ -2571,8 +2581,8 @@ export function ProjectSnagsWarrantyPanel({
                             )}
                             {warranty.retentionFinanceProposalId && slug && (
                               <Link
-                                to="/$slug/approvals"
-                                params={{ slug }}
+                                to="/$slug/inbox/$id"
+                                params={{ slug, id: warranty.retentionFinanceProposalId }}
                                 className={buttonVariants({
                                   size: 'sm',
                                   variant: 'outline',
@@ -2583,7 +2593,9 @@ export function ProjectSnagsWarrantyPanel({
                                 {t('warranty.openApprovalQueueLink')}
                               </Link>
                             )}
-                            {hasRetentionAmount && warranty.status !== 'voided' && (
+                            {hasRetentionAmount &&
+                              warranty.status !== 'voided' &&
+                              warranty.retentionStatus !== 'release_proposed' && (
                               <Button
                                 type="button"
                                 size="sm"

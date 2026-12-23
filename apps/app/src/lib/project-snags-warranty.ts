@@ -142,7 +142,7 @@ export function canDeleteSnagItem(
   snag: Pick<ProjectSnagItem, 'severity' | 'createdBy'>,
   canWrite: boolean,
   canManage: boolean,
-  currentUserId: string | undefined,
+  currentUserId: string | null | undefined,
 ): boolean {
   if (!canWrite) return false;
   if (canManage) return true;

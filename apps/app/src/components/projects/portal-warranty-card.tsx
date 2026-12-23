@@ -106,6 +106,7 @@ export function PortalWarrantyCard({
   activeTokenRef.current = token;
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
+  const uploadingTicketRef = useRef<string | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   const [localTickets, setLocalTickets] = useState<ProjectPortalPublicDefectTicket[]>([]);
@@ -139,6 +140,7 @@ export function PortalWarrantyCard({
 
   useEffect(() => {
     submittingRef.current = false;
+    uploadingTicketRef.current = null;
     setLocalTickets([]);
     setSelectedWarrantyId(warrantyCard.warranties[0]?.id ?? '');
     setTitle('');
@@ -176,7 +178,15 @@ export function PortalWarrantyCard({
     }
     for (const ticket of defectTickets) {
       const existing = byId.get(ticket.id);
-      if (!existing || (!existing.hasPhoto && ticket.hasPhoto)) {
+      if (existing && existing.hasPhoto && !ticket.hasPhoto) {
+        byId.set(ticket.id, {
+          ...ticket,
+          hasPhoto: existing.hasPhoto,
+          photoFilename: existing.photoFilename,
+          photoContentType: existing.photoContentType,
+          photoSizeBytes: existing.photoSizeBytes,
+        });
+      } else {
         byId.set(ticket.id, ticket);
       }
     }
@@ -354,7 +364,7 @@ export function PortalWarrantyCard({
   ) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || uploadingTicketId !== null) return;
+    if (!file || uploadingTicketRef.current !== null) return;
 
     const checked = validatePortalDefectPhotoFile(file);
     if (!checked.ok) {
@@ -366,6 +376,7 @@ export function PortalWarrantyCard({
     }
 
     const capturedToken = token;
+    uploadingTicketRef.current = ticketId;
     setUploadingTicketId(ticketId);
     setTicketUploadErrors((prev) => {
       const next = { ...prev };
@@ -431,6 +442,7 @@ export function PortalWarrantyCard({
       }));
     } finally {
       if (mountedRef.current && activeTokenRef.current === capturedToken) {
+        uploadingTicketRef.current = null;
         setUploadingTicketId(null);
       }
     }

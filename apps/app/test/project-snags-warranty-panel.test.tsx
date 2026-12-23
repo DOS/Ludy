@@ -234,38 +234,44 @@ vi.mock('../src/lib/api.ts', async () => {
               mutationFn: async (input: Record<string, unknown>) => {
                 if (fullPath === 'projects.snags.create') {
                   rpcState.snagCreateCalls.push(input);
-                  return { snag: sampleSnag({ title: String(input.title ?? 'New snag') }) };
+                  const created = sampleSnag({ title: String(input.title ?? 'New snag') });
+                  return { snag: created, summary: sampleSnagListResult([created]).summary };
                 }
                 if (fullPath === 'projects.snags.update') {
                   rpcState.snagUpdateCalls.push(input);
-                  return { snag: sampleSnag({ id: String(input.snagId ?? SNAG_1_ID) }) };
+                  const updated = sampleSnag({ id: String(input.snagId ?? SNAG_1_ID) });
+                  return { snag: updated, summary: sampleSnagListResult([updated]).summary };
                 }
                 if (fullPath === 'projects.snags.transition') {
                   rpcState.snagTransitionCalls.push(input);
-                  return {
-                    snag: sampleSnag({
-                      id: String(input.snagId ?? SNAG_1_ID),
-                      status: (input.status as ProjectSnagItem['status']) ?? 'in_progress',
-                    }),
-                  };
+                  const updated = sampleSnag({
+                    id: String(input.snagId ?? SNAG_1_ID),
+                    status: (input.status as ProjectSnagItem['status']) ?? 'in_progress',
+                  });
+                  return { snag: updated, summary: sampleSnagListResult([updated]).summary };
                 }
                 if (fullPath === 'projects.snags.delete') {
                   rpcState.snagDeleteCalls.push(input);
-                  return { deleted: true, snagId: String(input.snagId ?? SNAG_1_ID) };
+                  return {
+                    deleted: true,
+                    snagId: String(input.snagId ?? SNAG_1_ID),
+                    summary: sampleSnagListResult([]).summary,
+                  };
                 }
                 if (fullPath === 'projects.snags.linkTask') {
                   rpcState.snagLinkTaskCalls.push(input);
                   return {
-                    snag: sampleSnag({ id: String(input.snagId ?? SNAG_1_ID), taskId: TASK_1_ID }),
+                    snag: sampleSnag({ id: String(input.snagId ?? SNAG_1_ID), linkedTaskId: TASK_1_ID }),
                     taskId: TASK_1_ID,
-                    createdTask: Boolean(input.createTask),
+                    createdTask: !input.taskId,
                   };
                 }
                 if (fullPath === 'projects.snags.dispatchWorkOrder') {
                   rpcState.snagDispatchCalls.push(input);
                   return {
-                    snag: sampleSnag({ id: String(input.snagId ?? SNAG_1_ID), workOrderId: WO_1_ID }),
+                    snag: sampleSnag({ id: String(input.snagId ?? SNAG_1_ID), linkedWorkOrderId: WO_1_ID }),
                     workOrderId: WO_1_ID,
+                    magicUrl: null,
                   };
                 }
                 if (fullPath === 'projects.warranties.create') {
@@ -286,9 +292,12 @@ vi.mock('../src/lib/api.ts', async () => {
                     warranty: sampleWarranty({
                       id: String(input.warrantyId ?? WAR_1_ID),
                       retentionStatus: 'release_proposed',
-                      retentionReleaseProposalId: PROP_1_ID,
+                      retentionFinanceProposalId: PROP_1_ID,
                     }),
                     proposalId: PROP_1_ID,
+                    voucherCommand: 'finance.journal_voucher.record',
+                    vndAmount: '63500000.00',
+                    exchangeRate: typeof input.exchangeRate === 'string' ? input.exchangeRate : null,
                   };
                 }
                 if (fullPath === 'projects.warranties.markRetentionStatus') {
@@ -391,6 +400,8 @@ function sampleSnag(overrides: Partial<ProjectSnagItem> = {}): ProjectSnagItem {
     id: SNAG_1_ID,
     projectId: PROJECT_ID,
     warrantyId: WAR_1_ID,
+    portalLinkId: PORTAL_LINK_1_ID,
+    seqNo: 1,
     code: 'SNAG-001',
     title: 'Rò rỉ van nước tầng 2',
     description: 'Nước rò nhỏ giọt tại khớp nối chính',
@@ -398,16 +409,16 @@ function sampleSnag(overrides: Partial<ProjectSnagItem> = {}): ProjectSnagItem {
     severity: 'critical',
     status: 'open',
     origin: 'portal_defect',
+    tainted: true,
     coverageVerdict: 'covered',
-    taskId: null,
-    workOrderId: null,
-    portalLinkId: PORTAL_LINK_1_ID,
-    assigneeUserId: USER_1_ID,
-    assigneeName: 'Minh Kỹ Thuật',
     reporterName: 'Anh Hải (Khách hàng)',
     reporterContact: '0901234567',
+    assigneeUserId: USER_1_ID,
+    assigneeName: 'Minh Kỹ Thuật',
+    linkedTaskId: null,
+    linkedWorkOrderId: null,
     dueOn: '2026-12-30',
-    slaResponseDueAt: '2026-12-22T10:00:00Z',
+    slaDueAt: '2026-12-22T10:00:00Z',
     slaBreached: true,
     hasPhoto: true,
     photoFilename: 'van-ro-ri.jpg',
@@ -416,34 +427,43 @@ function sampleSnag(overrides: Partial<ProjectSnagItem> = {}): ProjectSnagItem {
     hasResolvedPhoto: false,
     resolutionNote: null,
     fixedAt: null,
-    verifiedAt: null,
     verifiedBy: null,
+    verifiedByName: null,
+    verifiedAt: null,
     createdBy: USER_1_ID,
+    createdByName: 'Minh Kỹ Thuật',
     createdAt: '2026-12-20T08:00:00Z',
     updatedAt: '2026-12-20T08:00:00Z',
     ...overrides,
   };
 }
 
-function sampleSnagListResult(snags: ProjectSnagItem[]): ProjectSnagListResult {
-  const openCount = snags.filter((s) => s.status === 'open' || s.status === 'in_progress' || s.status === 'fixed').length;
-  const openCriticalCount = snags.filter((s) => s.severity === 'critical' && (s.status === 'open' || s.status === 'in_progress' || s.status === 'fixed')).length;
-  const portalDefectCount = snags.filter((s) => s.origin === 'portal_defect').length;
-  const verifiedCount = snags.filter((s) => s.status === 'verified').length;
-  const slaBreachedCount = snags.filter((s) => s.slaBreached).length;
+function sampleSnagListResult(items: ProjectSnagItem[]): ProjectSnagListResult {
+  const open = items.filter((s) => s.status === 'open').length;
+  const inProgress = items.filter((s) => s.status === 'in_progress').length;
+  const fixed = items.filter((s) => s.status === 'fixed').length;
+  const verified = items.filter((s) => s.status === 'verified').length;
+  const wontFix = items.filter((s) => s.status === 'wont_fix').length;
+  const openCritical = items.filter(
+    (s) => s.severity === 'critical' && (s.status === 'open' || s.status === 'in_progress' || s.status === 'fixed'),
+  ).length;
+  const portalDefectCount = items.filter((s) => s.origin === 'portal_defect').length;
+  const slaBreachedCount = items.filter((s) => s.slaBreached).length;
   return {
     projectId: PROJECT_ID,
-    snags,
+    items,
+    total: items.length,
     summary: {
-      total: snags.length,
-      openCount,
-      openCriticalCount,
+      total: items.length,
+      open,
+      inProgress,
+      fixed,
+      verified,
+      wontFix,
+      openCritical,
       portalDefectCount,
-      verifiedCount,
       slaBreachedCount,
     },
-    canWrite: true,
-    canManage: true,
   };
 }
 
@@ -451,22 +471,27 @@ function sampleWarranty(overrides: Partial<ProjectWarrantyItem> = {}): ProjectWa
   return {
     id: WAR_1_ID,
     projectId: PROJECT_ID,
+    seqNo: 1,
     code: 'WAR-001',
     title: 'Bảo hành hệ thống cơ điện 12 tháng',
-    coverageScope: 'Bảo hành thiết bị, van nước và đường ống chính.',
+    scopeMd: 'Bảo hành thiết bị, van nước và đường ống chính.',
     warrantyStartOn: '2026-01-01',
     warrantyEndOn: '2027-01-10',
-    status: 'active',
     slaResponseHours: 24,
     slaResolutionHours: 72,
-    maintenanceCadence: 'quarterly',
-    maintenanceNextDueOn: '2027-01-01',
     retentionAmount: '50000000.00',
     retentionCurrency: 'VND',
     retentionReleaseDueOn: '2027-01-15',
     retentionStatus: 'held',
-    retentionReleaseProposalId: null,
-    internalNote: 'Ghi chú nội bộ: giữ lại 5% theo Phụ lục 02.',
+    retentionReleasedAt: null,
+    retentionMilestoneId: null,
+    retentionFinanceProposalId: null,
+    handoverPackId: null,
+    maintenanceCadence: 'quarterly',
+    maintenanceNextDueOn: '2027-01-01',
+    maintenancePlaybookId: null,
+    status: 'active',
+    note: 'Ghi chú nội bộ: giữ lại 5% theo Phụ lục 02.',
     openSnagCount: 1,
     createdBy: USER_1_ID,
     createdAt: '2026-01-01T00:00:00Z',
@@ -475,13 +500,11 @@ function sampleWarranty(overrides: Partial<ProjectWarrantyItem> = {}): ProjectWa
   };
 }
 
-function sampleWarrantyListResult(warranties: ProjectWarrantyItem[]): ProjectWarrantyListResult {
+function sampleWarrantyListResult(items: ProjectWarrantyItem[], canManage = true): ProjectWarrantyListResult {
   return {
     projectId: PROJECT_ID,
-    projectCurrency: 'VND',
-    warranties,
-    canWrite: true,
-    canManage: true,
+    canManage,
+    items,
   };
 }
 
@@ -490,16 +513,19 @@ function sampleWarrantySummary(
 ): ProjectWarrantySummaryResult {
   return {
     projectId: PROJECT_ID,
-    projectCurrency: 'VND',
-    totalWarranties: 1,
+    canManage: true,
+    totalCount: 1,
     activeCount: 1,
     expiringSoonCount: 1,
     expiredCount: 0,
-    totalRetentionHeldAmount: '50000000.00',
+    retentionHeldByCurrency: { VND: '50000000.00' },
+    retentionProposedByCurrency: null,
+    retentionReleasedByCurrency: null,
+    openSnagCount: 1,
+    openCriticalSnagCount: 1,
+    slaBreachedSnagCount: 1,
     nextRetentionDueOn: '2027-01-15',
     nextMaintenanceDueOn: '2027-01-01',
-    openCriticalSnagCount: 1,
-    openSnagCount: 1,
     ...overrides,
   };
 }
@@ -509,26 +535,34 @@ function samplePortalLink(overrides: Partial<ProjectPortalLinkItem> = {}): Proje
     id: PORTAL_LINK_1_ID,
     projectId: PROJECT_ID,
     label: 'Cổng khách hàng chính',
-    state: 'live',
-    expiresAt: '2027-12-31T00:00:00Z',
-    showDueDate: true,
+    brand: null,
+    allowedEmails: null,
     allowClientFeedback: true,
+    showDueDate: true,
+    wikiNotebookId: null,
     showPaymentStrip: false,
     paymentBankAccountId: null,
     showRetainerStatement: false,
     allowHandoverCsat: false,
     showWarrantyCard: true,
     allowDefectIntake: true,
-    allowedEmails: [],
-    wikiNotebookId: null,
-    brand: null,
+    state: 'live',
+    expiresAt: '2027-12-31T00:00:00Z',
+    revokedAt: null,
     createdBy: USER_1_ID,
     createdByName: 'Quản lý dự án',
     canManage: true,
+    approvalSummary: {
+      totalCount: 0,
+      approvedCount: 0,
+      changesRequestedCount: 0,
+      awaitingCount: 0,
+    },
     tasks: [],
-    updates: [],
     feedback: [],
-    deliverables: [],
+    updates: [],
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
     ...overrides,
   };
 }
@@ -537,7 +571,7 @@ function sampleHandoverPack(overrides: Partial<ProjectHandoverPack> = {}): Proje
   return {
     id: PACK_1_ID,
     projectId: PROJECT_ID,
-    kind: 'final_handover',
+    kind: 'completion',
     status: 'approved',
     clientSummaryMd: '# Gói bàn giao dự án\n\nĐã hoàn thành các hạng mục chính.',
     retroWhatWentWell: '',
@@ -548,20 +582,39 @@ function sampleHandoverPack(overrides: Partial<ProjectHandoverPack> = {}): Proje
     approvedAt: '2026-12-22T00:00:00Z',
     approvedBy: USER_1_ID,
     approvedByName: 'Quản lý dự án',
-    publishedAt: null,
     createdBy: USER_1_ID,
+    createdByName: 'Quản lý dự án',
     createdAt: '2026-12-20T00:00:00Z',
     updatedAt: '2026-12-22T00:00:00Z',
     snapshot: {
-      project: { id: PROJECT_ID, name: 'Nhà xưởng A', status: 'active' },
-      hours: { totalLoggedHours: '40.00', billableHours: '38.00' },
+      generatedAt: '2026-12-20T00:00:00Z',
+      kind: 'completion',
+      project: {
+        id: PROJECT_ID,
+        name: 'Nhà xưởng A',
+        status: 'active',
+        billingMode: 'fixed_fee',
+        startOn: '2026-01-01',
+        targetOn: '2026-12-31',
+      },
+      hours: {
+        totalLoggedHours: '40.00',
+        billableHours: '38.00',
+        nonBillableHours: '2.00',
+        budgetHours: '50.00',
+        hoursRemaining: '10.00',
+        hoursUtilizationPct: '80.0',
+      },
       budget: null,
       retainer: null,
       milestones: [],
       portal: {
         activeLinkId: PORTAL_LINK_1_ID,
+        activeLinkLabel: 'Cổng khách hàng chính',
         deliverableCount: 2,
+        approvalRequiredCount: 2,
         approvedDeliverableCount: 2,
+        changesRequestedCount: 0,
         deliverables: [],
       },
       internalMargin: null,
@@ -616,25 +669,33 @@ describe('Wave 37C Slice 2: Snags & Warranty helpers', () => {
     expect(
       canDeleteSnagItem(
         { severity: 'critical', createdBy: USER_1_ID },
-        { canManage: false, canWrite: true, currentUserId: USER_1_ID },
+        true,
+        false,
+        USER_1_ID,
       ),
     ).toBe(false);
     expect(
       canDeleteSnagItem(
         { severity: 'minor', createdBy: USER_1_ID },
-        { canManage: false, canWrite: true, currentUserId: USER_1_ID },
+        true,
+        false,
+        USER_1_ID,
       ),
     ).toBe(true);
     expect(
       canDeleteSnagItem(
         { severity: 'minor', createdBy: USER_2_ID },
-        { canManage: false, canWrite: true, currentUserId: USER_1_ID },
+        true,
+        false,
+        USER_1_ID,
       ),
     ).toBe(false);
     expect(
       canDeleteSnagItem(
         { severity: 'critical', createdBy: USER_2_ID },
-        { canManage: true, canWrite: true, currentUserId: USER_1_ID },
+        true,
+        true,
+        USER_1_ID,
       ),
     ).toBe(true);
   });
@@ -689,8 +750,8 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     const snag = sampleSnag({ hasPhoto: true, photoFilename: 'leak.jpg', hasResolvedPhoto: true });
     const warranty = sampleWarranty({
       retentionAmount: null,
-      internalNote: null,
-      retentionStatus: 'none',
+      note: null,
+      retentionStatus: null,
     });
 
     const nonManagerHtml = renderToStaticMarkup(
@@ -704,24 +765,24 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
           canWrite={true}
           canManage={false}
           currentUserId={USER_1_ID}
-          initialSnagsData={{ ...sampleSnagListResult([snag]), canManage: false }}
-          initialWarrantiesData={{ ...sampleWarrantyListResult([warranty]), canManage: false }}
-          initialSummaryData={sampleWarrantySummary({ totalRetentionHeldAmount: null })}
+          initialSnagsData={sampleSnagListResult([snag])}
+          initialWarrantiesData={sampleWarrantyListResult([warranty], false)}
+          initialSummaryData={sampleWarrantySummary({ canManage: false, retentionHeldByCurrency: null })}
           advisorSlot={<div data-testid="wave37c-s3-vy-slot">Vy warranty slot</div>}
         />,
       ),
     );
 
     expect(nonManagerHtml).toContain('data-testid="project-snags-warranty-panel"');
-    expect(nonManagerHtml).toContain('data-testid="snags-kpi-strip"');
+    expect(nonManagerHtml).toContain('data-testid="snags-warranty-kpi-strip"');
     expect(nonManagerHtml).toContain('data-testid="wave37c-s3-vy-slot"');
     expect(nonManagerHtml).toContain('leak.jpg');
     expect(nonManagerHtml).toContain('Đã có ảnh sau sửa');
-    expect(nonManagerHtml).toContain('data-testid="warranty-manager-only-notice"');
+    expect(nonManagerHtml).toContain('data-testid="warranty-manager-gate-notice"');
     expect(nonManagerHtml).not.toContain('data-testid="warranty-create-btn"');
     expect(nonManagerHtml).not.toContain(`data-testid="warranty-retention-box-${WAR_1_ID}"`);
-    expect(nonManagerHtml).not.toContain(`data-testid="snag-dispatch-wo-${SNAG_1_ID}"`);
-    expect(nonManagerHtml).not.toContain(`data-testid="snag-delete-${SNAG_1_ID}"`);
+    expect(nonManagerHtml).not.toContain(`data-testid="snag-dispatch-wo-btn-${SNAG_1_ID}"`);
+    expect(nonManagerHtml).not.toContain(`data-testid="snag-delete-btn-${SNAG_1_ID}"`);
     expect(nonManagerHtml).toContain('min-h-11');
   });
 
@@ -735,7 +796,7 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     const snag = sampleSnag();
     const usdWarranty = sampleWarranty({
       id: WAR_2_ID,
-      code: 'WAR-USD',
+      code: 'WAR-002',
       retentionAmount: '2500.00',
       retentionCurrency: 'USD',
       retentionStatus: 'held',
@@ -752,11 +813,13 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
             projectId={PROJECT_ID}
             projectName="Nhà xưởng A"
             projectStatus="active"
+            projectCurrency="VND"
             canWrite={true}
             canManage={true}
             currentUserId={USER_1_ID}
+            members={[{ userId: USER_1_ID, displayName: 'Minh Kỹ Thuật', email: 'minh@demo.vn' }]}
             initialSnagsData={sampleSnagListResult([snag])}
-            initialWarrantiesData={sampleWarrantyListResult([usdWarranty])}
+            initialWarrantiesData={sampleWarrantyListResult([usdWarranty], true)}
             initialSummaryData={sampleWarrantySummary()}
             initialPortalLinks={[samplePortalLink()]}
           />,
@@ -805,9 +868,9 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     expect(rpcState.snagTransitionCalls).toHaveLength(1);
     expect(rpcState.snagTransitionCalls[0]?.status).toBe('verified');
 
-    // 3. 1-click create fix task
+    // 3. 1-click create fix task (omits taskId per S1 contract to create a bug task)
     await act(async () => {
-      container.querySelector(`[data-testid="snag-create-task-${SNAG_1_ID}"]`)!.dispatchEvent({
+      container.querySelector(`[data-testid="snag-create-task-btn-${SNAG_1_ID}"]`)!.dispatchEvent({
         type: 'click',
         bubbles: true,
         cancelable: true,
@@ -815,19 +878,20 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
       await flushAsync();
     });
     expect(rpcState.snagLinkTaskCalls).toHaveLength(1);
-    expect(rpcState.snagLinkTaskCalls[0]?.createTask).toBe(true);
+    expect(rpcState.snagLinkTaskCalls[0]?.snagId).toBe(SNAG_1_ID);
+    expect('taskId' in (rpcState.snagLinkTaskCalls[0] ?? {})).toBe(false);
 
     // 4. Dispatch subcontractor work order
     await act(async () => {
-      container.querySelector(`[data-testid="snag-dispatch-wo-${SNAG_1_ID}"]`)!.dispatchEvent({
+      container.querySelector(`[data-testid="snag-dispatch-wo-btn-${SNAG_1_ID}"]`)!.dispatchEvent({
         type: 'click',
         bubbles: true,
         cancelable: true,
       });
       await flushAsync();
     });
-    const vendorInput = container.querySelector('[data-testid="snag-dispatch-vendor-name"]');
-    const amountInput = container.querySelector('[data-testid="snag-dispatch-amount"]');
+    const vendorInput = container.querySelector('[data-testid="snag-wo-vendor-name"]');
+    const amountInput = container.querySelector('[data-testid="snag-wo-agreed-amount"]');
     expect(vendorInput).not.toBeNull();
     expect(amountInput).not.toBeNull();
     await act(async () => {
@@ -847,16 +911,16 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     expect(rpcState.snagDispatchCalls[0]?.vendorName).toBe('Đội cơ điện Minh Phát');
     expect(rpcState.snagDispatchCalls[0]?.agreedAmount).toBe('3500000.00');
 
-    // 5. Retention release proposal for USD warranty requires explicit FX rate
+    // 5. Retention release proposal for USD warranty requires explicit exchangeRate
     await act(async () => {
-      container.querySelector(`[data-testid="warranty-release-retention-${WAR_2_ID}"]`)!.dispatchEvent({
+      container.querySelector(`[data-testid="warranty-request-release-btn-${WAR_2_ID}"]`)!.dispatchEvent({
         type: 'click',
         bubbles: true,
         cancelable: true,
       });
       await flushAsync();
     });
-    const fxInput = container.querySelector('[data-testid="retention-release-fx-rate"]');
+    const fxInput = container.querySelector('[data-testid="warranty-retention-fx-rate-input"]');
     expect(fxInput).not.toBeNull();
     await act(async () => {
       setFakeInputValue(fxInput!, '25400');
@@ -871,11 +935,11 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
       await flushAsync();
     });
     expect(rpcState.retentionReleaseCalls).toHaveLength(1);
-    expect(rpcState.retentionReleaseCalls[0]?.fxRateToVnd).toBe('25400');
+    expect(rpcState.retentionReleaseCalls[0]?.exchangeRate).toBe('25400');
 
     // 6. 1-click spawn periodic maintenance task
     await act(async () => {
-      container.querySelector(`[data-testid="warranty-spawn-maintenance-${WAR_2_ID}"]`)!.dispatchEvent({
+      container.querySelector(`[data-testid="warranty-spawn-maintenance-btn-${WAR_2_ID}"]`)!.dispatchEvent({
         type: 'click',
         bubbles: true,
         cancelable: true,
@@ -916,7 +980,7 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     );
 
     expect(withUrlHtml).toContain('data-testid="warranty-qr-sticker-dialog"');
-    expect(withUrlHtml).toContain('data-testid="warranty-qr-sticker-svg"');
+    expect(withUrlHtml).toContain('data-testid="warranty-qr-svg"');
     expect(withUrlHtml).toContain('<path ');
     expect(withUrlHtml).toContain('WAR-001');
     // Internal retention amount and internal note must NEVER appear on printed sticker
@@ -937,8 +1001,8 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
         />,
       ),
     );
-    expect(noPortalHtml).toContain('data-testid="warranty-qr-no-portal-guidance"');
-    expect(noPortalHtml).toContain('data-testid="warranty-qr-missing-placeholder"');
+    expect(noPortalHtml).toContain('data-testid="warranty-qr-no-portal-link-alert"');
+    expect(noPortalHtml).toContain('data-testid="warranty-qr-placeholder"');
   });
 
   it('surfaces Handover Pack critical snag readiness banner and forwards requireZeroCriticalSnags guard toggle', async () => {
@@ -1060,8 +1124,8 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     }
 
     expect(KERNEL_ERROR_CODES).toContain('HANDOVER_PACK_CRITICAL_SNAGS_OPEN');
-    expect(KERNEL_ERROR_CODES).toContain('PORTAL_DEFECT_DISABLED');
-    expect(KERNEL_ERROR_CODES).toContain('PORTAL_DEFECT_PHOTO_TOO_LARGE');
-    expect(KERNEL_ERROR_CODES).toContain('PROJECT_WARRANTY_RETENTION_FX_REQUIRED');
+    expect(KERNEL_ERROR_CODES).toContain('PORTAL_DEFECT_PRIVATE_PROJECT_FORBIDDEN');
+    expect(KERNEL_ERROR_CODES).toContain('PROJECT_WARRANTY_RATE_REQUIRED');
+    expect(KERNEL_ERROR_CODES).toContain('PROJECT_SNAG_VERIFY_FORBIDDEN');
   });
 });

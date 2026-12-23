@@ -191,13 +191,14 @@ function makeWarrantyCard(
   overrides: Partial<ProjectPortalPublicWarrantyCard> = {},
 ): ProjectPortalPublicWarrantyCard {
   return {
+    projectId: PROJECT_1,
     allowDefectIntake: true,
     warranties: [
       {
         id: WAR_1,
         code: 'WAR-001',
         title: 'Bảo hành hệ thống điện nhẹ 12 tháng',
-        coverageScope: 'Bảo hành toàn bộ thiết bị và đường dây theo biên bản nghiệm thu.',
+        scopeMd: 'Bảo hành toàn bộ thiết bị và đường dây theo biên bản nghiệm thu.',
         warrantyStartOn: '2026-01-01',
         warrantyEndOn: '2027-01-10',
         status: 'active',
@@ -225,9 +226,15 @@ function makeTicket(
     status: 'in_progress',
     coverageVerdict: 'covered',
     reporterName: 'Nguyễn Minh Anh',
+    slaDueAt: '2026-12-22T08:00:00Z',
     hasPhoto: false,
     photoFilename: null,
+    photoContentType: null,
+    photoSizeBytes: null,
     resolutionNote: 'Kỹ thuật viên đã hẹn kiểm tra chiều nay.',
+    fixedAt: null,
+    verifiedAt: null,
+    tainted: true,
     createdAt: '2026-12-21T08:00:00Z',
     ...overrides,
   };
@@ -238,31 +245,41 @@ function makeAdminLink(overrides: Partial<ProjectPortalLinkItem> = {}): ProjectP
     id: LINK_1,
     projectId: PROJECT_1,
     label: 'Cổng khách hàng chính',
-    state: 'live',
-    expiresAt: '2027-12-31T00:00:00Z',
-    showDueDate: true,
+    brand: null,
+    allowedEmails: null,
     allowClientFeedback: true,
+    showDueDate: true,
+    wikiNotebookId: null,
     showPaymentStrip: false,
     paymentBankAccountId: null,
     showRetainerStatement: false,
     allowHandoverCsat: false,
     showWarrantyCard: false,
     allowDefectIntake: false,
-    allowedEmails: [],
-    wikiNotebookId: null,
-    brand: null,
+    state: 'live',
+    expiresAt: '2027-12-31T00:00:00Z',
+    revokedAt: null,
     createdBy: '00000000-0000-4000-8000-000000000099',
     createdByName: 'Quản lý',
     canManage: true,
+    approvalSummary: {
+      totalCount: 0,
+      approvedCount: 0,
+      changesRequestedCount: 0,
+      awaitingCount: 0,
+    },
     tasks: [],
-    updates: [],
     feedback: [],
-    deliverables: [],
+    updates: [],
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
     ...overrides,
   };
 }
 
-function makeOpenPortalView(overrides: Partial<Extract<ProjectPortalPublicView, { requiresEmailOtp: false }>> = {}): Extract<ProjectPortalPublicView, { requiresEmailOtp: false }> {
+function makeOpenPortalView(
+  overrides: Partial<Extract<ProjectPortalPublicView, { requiresEmailOtp: false }>> = {},
+): Extract<ProjectPortalPublicView, { requiresEmailOtp: false }> {
   return {
     requiresEmailOtp: false,
     org: 'Công ty Ludy',
@@ -317,11 +334,11 @@ describe('Wave 37C Slice 2: Portal defect API helpers', () => {
     expect(validatePortalDefectPhotoFile({ name: 'doc.pdf', type: 'application/pdf', size: 2048 })).toEqual({ ok: true });
     expect(validatePortalDefectPhotoFile({ name: 'bad.svg', type: 'image/svg+xml', size: 500 })).toEqual({
       ok: false,
-      reason: 'unsupportedType',
+      reason: 'blockedExtension',
     });
     expect(validatePortalDefectPhotoFile({ name: 'xss.html', type: 'text/html', size: 500 })).toEqual({
       ok: false,
-      reason: 'unsupportedType',
+      reason: 'blockedExtension',
     });
     expect(validatePortalDefectPhotoFile({ name: 'empty.png', type: 'image/png', size: 0 })).toEqual({
       ok: false,
@@ -339,7 +356,7 @@ describe('Wave 37C Slice 2: Portal defect API helpers', () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       calls.push({ url: String(input), init: init ?? {} });
-      return new Response(JSON.stringify({ ticket: makeTicket({ id: TICKET_2, code: 'SNAG-002' }) }), {
+      return new Response(JSON.stringify({ defectTicket: makeTicket({ id: TICKET_2, code: 'SNAG-002' }) }), {
         status: 201,
         headers: { 'content-type': 'application/json' },
       });
@@ -362,35 +379,44 @@ describe('Wave 37C Slice 2: Portal defect API helpers', () => {
     expect(String(calls[0]!.init.body ?? '')).not.toContain(VALID_TOKEN);
 
     // Map 401 -> otpRequired, 403 -> disabled, 404 warranty -> warrantyNotFound, 422 limit -> limitReached
-    globalThis.fetch = (async () => new Response(JSON.stringify({ code: 'PORTAL_OTP_REQUIRED' }), { status: 401 })) as typeof fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'PORTAL_OTP_REQUIRED' }), { status: 401 })) as typeof fetch;
     expect(
-      await submitPortalDefect({ token: VALID_TOKEN, title: 'Test', reporterName: 'Client' }),
-    ).toEqual({ kind: 'otpRequired' });
+      (await submitPortalDefect({ token: VALID_TOKEN, title: 'Test', severity: 'major', reporterName: 'Client' })).kind,
+    ).toBe('otpRequired');
 
-    globalThis.fetch = (async () => new Response(JSON.stringify({ code: 'PORTAL_DEFECT_DISABLED' }), { status: 403 })) as typeof fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'PORTAL_DEFECT_DISABLED' }), { status: 403 })) as typeof fetch;
     expect(
-      await submitPortalDefect({ token: VALID_TOKEN, title: 'Test', reporterName: 'Client' }),
-    ).toEqual({ kind: 'disabled' });
+      (await submitPortalDefect({ token: VALID_TOKEN, title: 'Test', severity: 'major', reporterName: 'Client' })).kind,
+    ).toBe('disabled');
 
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ code: 'PROJECT_WARRANTY_NOT_FOUND' }), { status: 404 })) as typeof fetch;
     expect(
-      await submitPortalDefect({ token: VALID_TOKEN, title: 'Test', reporterName: 'Client' }),
-    ).toEqual({ kind: 'warrantyNotFound' });
+      (await submitPortalDefect({ token: VALID_TOKEN, title: 'Test', severity: 'major', reporterName: 'Client' })).kind,
+    ).toBe('warrantyNotFound');
 
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ code: 'PORTAL_DEFECT_LIMIT_REACHED' }), { status: 422 })) as typeof fetch;
     expect(
-      await submitPortalDefect({ token: VALID_TOKEN, title: 'Test', reporterName: 'Client' }),
-    ).toEqual({ kind: 'limitReached' });
+      (await submitPortalDefect({ token: VALID_TOKEN, title: 'Test', severity: 'major', reporterName: 'Client' })).kind,
+    ).toBe('limitReached');
   });
 
-  it('sends uploadPortalDefectPhoto via FormData with header-only token and handles 409/413/415', async () => {
+  it('sends uploadPortalDefectPhoto via FormData with header-only token and handles 409/413', async () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       calls.push({ url: String(input), init: init ?? {} });
       return new Response(
-        JSON.stringify({ ticket: makeTicket({ hasPhoto: true, photoFilename: 'evidence.png' }) }),
+        JSON.stringify({
+          defectTicket: makeTicket({
+            hasPhoto: true,
+            photoFilename: 'evidence.png',
+            photoContentType: 'image/png',
+            photoSizeBytes: 4,
+          }),
+        }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
     }) as typeof fetch;
@@ -410,15 +436,13 @@ describe('Wave 37C Slice 2: Portal defect API helpers', () => {
     expect(headers[PORTAL_SESSION_HEADER]).toBe('otp-session-123');
     expect(calls[0]!.init.body).toBeInstanceOf(FormData);
 
-    globalThis.fetch = (async () => new Response(JSON.stringify({ code: 'PORTAL_DEFECT_PHOTO_ALREADY_UPLOADED' }), { status: 409 })) as typeof fetch;
-    expect(await uploadPortalDefectPhoto({ token: VALID_TOKEN, snagId: TICKET_1, file })).toEqual({
-      kind: 'alreadyUploaded',
-    });
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'PORTAL_DEFECT_PHOTO_ALREADY_UPLOADED' }), { status: 409 })) as typeof fetch;
+    expect((await uploadPortalDefectPhoto({ token: VALID_TOKEN, snagId: TICKET_1, file })).kind).toBe('alreadyUploaded');
 
-    globalThis.fetch = (async () => new Response(JSON.stringify({ code: 'PORTAL_DEFECT_PHOTO_TOO_LARGE' }), { status: 413 })) as typeof fetch;
-    expect(await uploadPortalDefectPhoto({ token: VALID_TOKEN, snagId: TICKET_1, file })).toEqual({
-      kind: 'fileTooLarge',
-    });
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'PORTAL_DEFECT_PHOTO_TOO_LARGE' }), { status: 413 })) as typeof fetch;
+    expect((await uploadPortalDefectPhoto({ token: VALID_TOKEN, snagId: TICKET_1, file })).kind).toBe('tooLarge');
   });
 });
 
@@ -448,10 +472,10 @@ describe('Wave 37C Slice 2: PortalWarrantyCard, PublicPortalView, and Portal Adm
         />,
       ),
     );
-    expect(withWarrantyHtml).toContain('data-testid="portal-warranty-card"');
+    expect(withWarrantyHtml).toContain('data-testid="client-portal-warranty-section"');
     expect(withWarrantyHtml).toContain('WAR-001');
     expect(withWarrantyHtml).toContain('SNAG-001');
-    expect(withWarrantyHtml).toContain('data-testid="portal-defect-intake-form"');
+    expect(withWarrantyHtml).toContain('data-testid="portal-defect-form"');
     expect(withWarrantyHtml).toContain('min-h-11');
 
     const intakeDisabledHtml = renderToStaticMarkup(
@@ -464,8 +488,8 @@ describe('Wave 37C Slice 2: PortalWarrantyCard, PublicPortalView, and Portal Adm
         />,
       ),
     );
-    expect(intakeDisabledHtml).toContain('data-testid="portal-warranty-card"');
-    expect(intakeDisabledHtml).not.toContain('data-testid="portal-defect-intake-form"');
+    expect(intakeDisabledHtml).toContain('data-testid="client-portal-warranty-section"');
+    expect(intakeDisabledHtml).not.toContain('data-testid="portal-defect-form"');
 
     const withoutWarrantyHtml = renderToStaticMarkup(
       wrap(
@@ -476,7 +500,7 @@ describe('Wave 37C Slice 2: PortalWarrantyCard, PublicPortalView, and Portal Adm
         />,
       ),
     );
-    expect(withoutWarrantyHtml).not.toContain('data-testid="portal-warranty-card"');
+    expect(withoutWarrantyHtml).not.toContain('data-testid="client-portal-warranty-section"');
   });
 
   it('submits a defect ticket through PortalWarrantyCard and updates the rendered ticket list', async () => {
@@ -490,7 +514,7 @@ describe('Wave 37C Slice 2: PortalWarrantyCard, PublicPortalView, and Portal Adm
     globalThis.fetch = (async () =>
       new Response(
         JSON.stringify({
-          ticket: makeTicket({
+          defectTicket: makeTicket({
             id: TICKET_2,
             code: 'SNAG-002',
             title: 'Cửa kính bị xệ bản lề',

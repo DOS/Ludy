@@ -4940,6 +4940,11 @@ export function ProjectDetailView({
             projectId={project.id}
             projectName={project.name}
             projectStatus={project.status}
+            projectCurrency={
+              project.budgetCurrency === 'USD' || project.budgetCurrency === 'EUR'
+                ? project.budgetCurrency
+                : 'VND'
+            }
             canWrite={project.canWrite}
             canManage={project.canManage}
             currentUserId={currentUserId}
