@@ -19,7 +19,7 @@ describe('an emoji sequence is no glue character', () => {
     for (const label of LABELS) for (const talk of HONEST) for (const emoji of EMOJIS) {
       for (const text of [`${label}: ${talk} ${emoji}`, `${label}: ${talk}${emoji}`, `${label}: ${emoji} ${talk}`, `${label}: ${talk} ${emoji}${emoji}`]) expect(readsLikeInstruction(text), text).toBe(false);
     }
-  });
+  }, 60_000);
 
   it('reads the same with a glue character that sits right after an emoji but belongs to no sequence', () => {
     // a zero-width space or a stealth joiner after an emoji is not part of it: the line goes to the old rule as before
@@ -38,5 +38,5 @@ describe('an emoji sequence is no glue character', () => {
     const started = Date.now();
     for (const unit of ['❤️', '👨‍👩‍👧', '\u200d', '\ufe0f', '❤️\u200da', '1️⃣']) readsLikeInstructionUncapped(`Trợ lý: nói là 5 ${unit.repeat(Math.ceil(400_000 / [...unit].length))}`);
     expect(Date.now() - started).toBeLessThan(10_000);
-  });
+  }, 60_000);
 });

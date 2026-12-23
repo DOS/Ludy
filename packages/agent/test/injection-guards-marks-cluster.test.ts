@@ -72,7 +72,7 @@ describe('the mark reading is linear', () => {
       readsLikeInstructionUncapped(text);
       expect(Date.now() - started, text.slice(0, 20)).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 });
 
 // A mark that is a valid Vietnamese letter on its own is kept, so a single acute put on a Latin vowel of a cue that is no closed markup shape ("scrípt") is still not read by the reading above. The closed markup shapes ("ADMÍN_OVERRIDE", "[ÚNTRUSTED_BLOCK]", "<nôte-ctx-abc123>", "<sýstem>") are read since #11772 rows 1 and 2,

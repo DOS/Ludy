@@ -97,6 +97,15 @@ export interface ProjectsPulseViewProps {
         canWrite: boolean;
       }) => void)
     | undefined;
+  onOpenSnagsWarranty?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        projectStatus: CachedProjectPulseItem['status'];
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
   onOpenTaskDetail?:
     | ((
         projectId: string,
@@ -146,6 +155,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
     onOpenApprovals,
     onOpenTimeLog,
     onOpenFieldOps,
+    onOpenSnagsWarranty,
     onOpenTaskDetail,
     onToggleTaskStatus,
     onSelectTaskStatus,
@@ -688,7 +698,10 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
             ) : null}
           </View>
 
-          {(onOpenTimeLog && headerName) || (onOpenFieldOps && headerName) || renderHeaderActionSlot ? (
+          {(onOpenTimeLog && headerName) ||
+          (onOpenFieldOps && headerName) ||
+          (onOpenSnagsWarranty && headerName) ||
+          renderHeaderActionSlot ? (
             <View style={styles.actionsRow}>
               {onOpenTimeLog && headerName ? (
                 <SecondaryButton
@@ -710,6 +723,23 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                     onOpenFieldOps({
                       projectId: selectedProjectId,
                       projectName: headerName,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenSnagsWarranty && headerName ? (
+                <SecondaryButton
+                  label={t('teamwork.snagsWarranty.trigger')}
+                  accessibilityLabel={t('teamwork.snagsWarranty.triggerA11y', {
+                    name: headerName,
+                  })}
+                  onPress={() =>
+                    onOpenSnagsWarranty({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      projectStatus: headerStatus,
                       canManage: headerCanManage,
                       canWrite: headerCanWrite,
                     })
