@@ -4,8 +4,10 @@
 // Manager-only RBAC (assertCanManage), zero DB writes, bounded scans (target snag, up to 50
 // warranties, up to 20 project members, up to 20 prior subcontractor work orders), strips all
 // PII (emails, phones, tax codes, bank numbers, URLs, UUIDs, reporter/vendor names & contacts)
-// BEFORE leaving the module, and computes deterministic VI/EN coverage verdicts, dispatch
-// rankings, client reply drafts, and decimal.js out-of-warranty quote skeletons (100% AI-off capable).
+// from every prompt-forwarded field before LLM handoff (retaining server-only displayLabelsByTargetId
+// strictly outside LLM prompts for manager approval labels), and computes deterministic VI/EN
+// coverage verdicts, dispatch rankings, client reply drafts, and decimal.js out-of-warranty quote
+// skeletons (100% AI-off capable).
 import { sql } from 'kysely';
 import {
   PROJECT_WARRANTY_ADVISOR_DISPATCH_MAX,
@@ -1243,9 +1245,17 @@ export const projectWarrantyAdvisorSource = defineQuery({
       flags.push('PORTAL_TAINTED_DEFECT');
     }
 
+    const anyClosedCoveredReportDate = warranties.some(
+      (w) =>
+        w.status === 'closed' &&
+        reportedOn >= w.warrantyStartOn &&
+        reportedOn <= w.warrantyEndOn,
+    );
     let deterministicCoverageVerdict: ProjectWarrantyAdvisorVerdict;
     if (!matchedWarranty) {
-      deterministicCoverageVerdict = 'out_of_warranty';
+      deterministicCoverageVerdict = anyClosedCoveredReportDate
+        ? 'needs_inspection'
+        : 'out_of_warranty';
     } else if (matchedWarranty.inDateWindow) {
       deterministicCoverageVerdict =
         rematchedFromVoidedOrClosed ||

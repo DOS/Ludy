@@ -350,7 +350,8 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       'projects.warranty.advisor_source',
       { projectId: proj.projectId, snagId: snagInWarranty.snag.id, locale: 'vi' },
     );
-    const serialized = JSON.stringify(adminSource);
+    const { displayLabelsByTargetId, ...promptSafe } = adminSource;
+    const serialized = JSON.stringify(promptSafe);
     expect(serialized).not.toContain('khach@example.com');
     expect(serialized).not.toContain('0987654321');
     expect(serialized).not.toContain('khachhang@example.com');
@@ -363,6 +364,8 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     expect(serialized).not.toContain('Minh Phuc Secret');
     expect(serialized).not.toContain('thau@example.com');
     expect(serialized).not.toContain('0311223344');
+    // Server-only display map resolves vendor name outside LLM prompt payloads
+    expect(displayLabelsByTargetId[workOrder.workOrder.id]).toContain('Minh Phuc Secret');
 
     expect(adminSource.deterministicCoverageVerdict).toBe('in_warranty');
     expect(adminSource.deterministicMatchedWarrantyId).toBe(activeWarranty.warranty.id);
@@ -1167,6 +1170,54 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     );
     expect(termiteSource.deterministicCoverageVerdict).toBe('in_warranty');
     expect(termiteSource.verifiedFlagCodes).not.toContain('OUT_OF_SCOPE_SIGNAL');
+
+    // 4p. Unlinked defect with zero keyword overlap reported during the term of a now-closed
+    // warranty (and no active warranty) -> needs_inspection without citing the unmatched warranty.
+    const closedZeroOverlapProj = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      { name: 'Du an closed zero overlap', budgetCurrency: 'VND' },
+    );
+    const closedZeroWar = await exec<ProjectWarrantyMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.warranty.create',
+      {
+        projectId: closedZeroOverlapProj.projectId,
+        title: 'Bao hanh dieu hoa',
+        scopeMd: 'He thong ong dong may lanh.',
+        warrantyStartOn: shiftVnDate(-30),
+        warrantyEndOn: shiftVnDate(180),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '0.0000',
+        retentionCurrency: 'VND',
+      },
+    );
+    await exec(orgId, owner.userId, 'projects.warranty.update', {
+      projectId: closedZeroOverlapProj.projectId,
+      warrantyId: closedZeroWar.warranty.id,
+      status: 'closed',
+    });
+    const closedZeroSnag = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: closedZeroOverlapProj.projectId,
+        title: 'Nut kinh mat dung',
+        severity: 'minor',
+      },
+    );
+    const closedZeroSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: closedZeroOverlapProj.projectId, snagId: closedZeroSnag.snag.id, locale: 'vi' },
+    );
+    expect(closedZeroSource.deterministicCoverageVerdict).toBe('needs_inspection');
+    expect(closedZeroSource.deterministicMatchedWarrantyId).toBeNull();
 
     // 5. Snapshot DB counts before AI orchestrator runs to prove ZERO DB writes
     const countRows = async () =>
