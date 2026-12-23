@@ -2375,18 +2375,21 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   function handleSkipAudioBy(deltaSeconds: number) {
     if (!audioTarget || !Number.isFinite(deltaSeconds)) return;
     const latestSnapshot = scopeAudioSnapshotForMeeting(activeAudioPort.snapshot(), meetingId);
-    const nextSeconds = resolveSkipBaseSeconds(latestSnapshot) + deltaSeconds;
+    const effectiveDuration =
+      latestSnapshot.durationSeconds > 0 ? latestSnapshot.durationSeconds : (meeting?.lengthSeconds ?? 0);
+    const clampedNext = clampAudioSeconds(
+      resolveSkipBaseSeconds(latestSnapshot) + deltaSeconds,
+      effectiveDuration,
+    );
     if (
       activeClip &&
-      (nextSeconds < activeClip.startSeconds || nextSeconds >= activeClip.endSeconds)
+      (clampedNext < activeClip.startSeconds || clampedNext >= activeClip.endSeconds)
     ) {
       clipBoundGuardRef.current = null;
       clipSeekPendingRef.current = false;
       setActiveClip(null);
     }
-    const effectiveDuration =
-      latestSnapshot.durationSeconds > 0 ? latestSnapshot.durationSeconds : (meeting?.lengthSeconds ?? 0);
-    applyManualSeekScroll(resolveSkipBaseSeconds(latestSnapshot) + deltaSeconds, effectiveDuration);
+    applyManualSeekScroll(clampedNext, effectiveDuration);
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
     void activeAudioPort.skipBy(deltaSeconds, audioTarget).then((outcome) => {

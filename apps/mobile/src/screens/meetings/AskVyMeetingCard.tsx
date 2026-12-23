@@ -44,7 +44,8 @@ import {
   type MeetingSearchHit,
 } from './model.ts';
 import {
-  expandMobileSlashCommandInput,
+  composeMobileRecipeQuestion,
+  expandMobileSlashCommandResult,
   filterMobileVyRecipes,
   loadCustomMobileVyRecipesResult,
   mergeMobileVyRecipes,
@@ -54,7 +55,7 @@ import {
   MOBILE_VY_RECIPE_SLUG_MAX,
   parseMobileSlashQuery,
   resolveDefaultMobileRecipeKeyValue,
-  resolveMobileRecipeQuestion,
+  resolveMobileRecipeExtraContext,
   saveCustomMobileVyRecipes,
   validateCustomMobileVyRecipe,
   type MobileVyRecipe,
@@ -354,6 +355,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
   const sessionEpochRef = useRef(meetingsCache.epoch());
   const scopeRef = useRef(currentScope);
   const recipeScopeRef = useRef(currentRecipeScope);
+  const lastSubmittedQuestionRef = useRef<string | null>(null);
   const transcriptSignatureRef = useRef(transcriptSignature);
   const prevTranscriptSignatureRef = useRef(transcriptSignature);
   const onScopeRevokedRef = useRef(onScopeRevoked);
@@ -426,6 +428,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
 
   function resetConversationState() {
     clearAnswersAndInFlight();
+    lastSubmittedQuestionRef.current = null;
     setQuestionText('');
     onDismissCitationNoticeRef.current?.();
   }
@@ -726,15 +729,25 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     if (!mountedRef.current || actingRef.current || isReadOnly || role === 'viewer') return;
 
     const rawInput = typeof overrideQuestion === 'string' ? overrideQuestion : questionText;
-    const expandedInput = expandMobileSlashCommandInput(rawInput, allRecipes);
-    if (parseMobileSlashQuery(expandedInput).active) {
-      setValidationError(t('meetings.detail.ask.recipes.noMatch'));
-      return;
+    let candidateQuestion = rawInput;
+    if (typeof overrideQuestion !== 'string') {
+      const expanded = expandMobileSlashCommandResult(rawInput, allRecipes);
+      if (expanded.kind === 'unmatched') {
+        setValidationError(t('meetings.detail.ask.recipes.noMatch'));
+        return;
+      }
+      if (expanded.kind === 'too-long') {
+        setValidationError(
+          t('meetings.detail.ask.validation.tooLong', { max: String(ASK_QUESTION_MAX) }),
+        );
+        return;
+      }
+      candidateQuestion = expanded.question;
+      if (expanded.kind === 'expanded') {
+        setQuestionText(candidateQuestion);
+      }
     }
-    if (expandedInput !== rawInput && typeof overrideQuestion !== 'string') {
-      setQuestionText(expandedInput);
-    }
-    const validated = validateMeetingAskQuestion(expandedInput);
+    const validated = validateMeetingAskQuestion(candidateQuestion);
     if (!validated.ok) {
       if (validated.reason === 'empty') {
         setValidationError(t('meetings.detail.ask.validation.empty'));
@@ -830,6 +843,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
         ) {
           void askStatusQuery.refetch();
         }
+        lastSubmittedQuestionRef.current = validated.question;
         setAskAnswer(outcome.value);
       } else {
         const outcome = await searchMeetingAskLines(
@@ -881,6 +895,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
           return;
         }
 
+        lastSubmittedQuestionRef.current = validated.question;
         setPlainLines(outcome.value);
       }
     } finally {
@@ -895,26 +910,23 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
 
   function handleSelectRecipe(recipe: MobileVyRecipe) {
     if (!mountedRef.current || actingRef.current || asking || isReadOnly) return;
-    let extra = '';
-    if (slashQuery.active) {
-      extra = slashQuery.remainder;
-    } else {
-      const trimmedDraft = questionText.trim();
-      const isExistingRecipePrompt =
-        trimmedDraft.length > 0 &&
-        allRecipes.some(
-          (item) => trimmedDraft === item.prompt || trimmedDraft.startsWith(`${item.prompt} (`),
-        );
-      if (trimmedDraft.length > 0 && !isExistingRecipePrompt) {
-        extra = trimmedDraft;
-      }
+    const extra = resolveMobileRecipeExtraContext({
+      draft: questionText,
+      lastSubmittedQuestion: lastSubmittedQuestionRef.current,
+      recipes: allRecipes,
+    });
+    const composed = composeMobileRecipeQuestion(recipe, extra);
+    if (!composed.ok) {
+      setValidationError(
+        t('meetings.detail.ask.validation.tooLong', { max: String(ASK_QUESTION_MAX) }),
+      );
+      return;
     }
-    const resolved = resolveMobileRecipeQuestion(recipe, extra);
-    setQuestionText(resolved);
+    setQuestionText(composed.question);
     setValidationError(null);
     setSubmitError(null);
     if (userId !== null && hasStrictOnlineBinding && !isStatusChecking) {
-      void handleSubmit(resolved);
+      void handleSubmit(composed.question);
     }
   }
 
@@ -973,9 +985,16 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
         return;
       }
       const saved = await saveCustomMobileVyRecipes(kv, { serverUrl, orgSlug, userId }, nextCustom);
+      const latestSession = session.state();
+      const latestBound = session.boundUserId();
+      const stillSameRecipeTenant =
+        latestSession.status === 'active' &&
+        latestSession.serverUrl === serverUrl &&
+        latestSession.orgSlug === orgSlug &&
+        latestBound === userId;
       if (
         !mountedRef.current ||
-        !isSameTenantEpoch(activeScope, startEpoch) ||
+        !stillSameRecipeTenant ||
         recipeLoadSeqRef.current !== seq ||
         recipeScopeRef.current !== activeRecipeScope
       ) {
@@ -1026,9 +1045,16 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
         return;
       }
       const saved = await saveCustomMobileVyRecipes(kv, { serverUrl, orgSlug, userId }, nextCustom);
+      const latestSession = session.state();
+      const latestBound = session.boundUserId();
+      const stillSameRecipeTenant =
+        latestSession.status === 'active' &&
+        latestSession.serverUrl === serverUrl &&
+        latestSession.orgSlug === orgSlug &&
+        latestBound === userId;
       if (
         !mountedRef.current ||
-        !isSameTenantEpoch(activeScope, startEpoch) ||
+        !stillSameRecipeTenant ||
         recipeLoadSeqRef.current !== seq ||
         recipeScopeRef.current !== activeRecipeScope
       ) {

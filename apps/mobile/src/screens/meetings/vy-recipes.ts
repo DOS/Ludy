@@ -273,10 +273,12 @@ export function sanitizeMobileVyRecipeSlug(raw: unknown): string | null {
 }
 
 /**
- * Scrubs and clamps a recipe prompt to `MOBILE_VY_RECIPE_PROMPT_MAX` (300) code points.
+ * Scrubs, strips leading `/` characters (so a saved prompt is never misparsed as a slash command),
+ * and clamps a recipe prompt to `MOBILE_VY_RECIPE_PROMPT_MAX` (300) UTF-16 code units without
+ * splitting surrogate pairs.
  */
 export function sanitizeMobileVyRecipePrompt(raw: unknown): string {
-  const cleaned = sanitizeHermesDisplayLine(raw);
+  const cleaned = sanitizeHermesDisplayLine(raw).replace(/^\/+/, '').trim();
   if (cleaned === '') return '';
   return capCodePoints(cleaned, MOBILE_VY_RECIPE_PROMPT_MAX);
 }
@@ -381,18 +383,100 @@ export function filterMobileVyRecipes(
   return [...exact, ...prefix, ...partial];
 }
 
+export type ComposeRecipeQuestionResult =
+  | { readonly ok: true; readonly question: string }
+  | { readonly ok: false; readonly reason: 'too-long' };
+
+/**
+ * Determines extra context to attach when tapping a recipe chip: preserves slash remainder or
+ * unsent plain drafts, while returning `''` when the input equals the last submitted question
+ * or an existing recipe prompt (preventing answered questions from leaking into the next tap).
+ */
+export function resolveMobileRecipeExtraContext(input: {
+  readonly draft: string;
+  readonly lastSubmittedQuestion?: string | null;
+  readonly recipes: readonly Pick<MobileVyRecipe, 'prompt'>[];
+}): string {
+  const query = parseMobileSlashQuery(input.draft);
+  if (query.active) {
+    return query.remainder;
+  }
+  const trimmed = sanitizeHermesDisplayLine(input.draft);
+  if (trimmed === '') return '';
+  const lastSubmitted = sanitizeHermesDisplayLine(input.lastSubmittedQuestion ?? '');
+  if (lastSubmitted !== '' && trimmed === lastSubmitted) {
+    return '';
+  }
+  const isExistingRecipePrompt = input.recipes.some(
+    (item) => trimmed === item.prompt || trimmed.startsWith(`${item.prompt} (`),
+  );
+  return isExistingRecipePrompt ? '' : trimmed;
+}
+
+/**
+ * Composes the final Ask Vy question text for a selected recipe + optional extra context,
+ * returning `{ ok: false, reason: 'too-long' }` instead of silently dropping user extra context
+ * when the combined text exceeds `MOBILE_VY_RECIPE_PROMPT_MAX` (300 UTF-16 code units).
+ */
+export function composeMobileRecipeQuestion(
+  recipe: Pick<MobileVyRecipe, 'prompt'>,
+  extraContext?: string,
+): ComposeRecipeQuestionResult {
+  const base = sanitizeMobileVyRecipePrompt(recipe.prompt);
+  const extra = sanitizeHermesDisplayLine(extraContext ?? '');
+  if (!extra) return { ok: true, question: base };
+  const combined = `${base} (${extra})`;
+  if (combined.length > MOBILE_VY_RECIPE_PROMPT_MAX) {
+    return { ok: false, reason: 'too-long' };
+  }
+  return { ok: true, question: combined };
+}
+
 /**
  * Resolves the final Ask Vy question text for a selected recipe, appending optional extra context
- * while keeping total length within `ASK_QUESTION_MAX` (300 code points).
+ * while keeping total length within `ASK_QUESTION_MAX` (300 UTF-16 code units).
  */
 export function resolveMobileRecipeQuestion(
   recipe: Pick<MobileVyRecipe, 'prompt'>,
   extraContext?: string,
 ): string {
+  const composed = composeMobileRecipeQuestion(recipe, extraContext);
+  if (composed.ok) return composed.question;
   const base = sanitizeMobileVyRecipePrompt(recipe.prompt);
   const extra = sanitizeHermesDisplayLine(extraContext ?? '');
-  if (!extra) return base;
   return capCodePoints(`${base} (${extra})`, MOBILE_VY_RECIPE_PROMPT_MAX);
+}
+
+export type ExpandSlashCommandResult =
+  | { readonly kind: 'passthrough'; readonly question: string }
+  | { readonly kind: 'expanded'; readonly question: string }
+  | { readonly kind: 'unmatched' }
+  | { readonly kind: 'too-long' };
+
+/**
+ * Expands a typed slash command (e.g. `/tomtat` or `/chotgia khach A`) with explicit outcomes for
+ * unmatched slash commands and overflowing extra context so callers never burn AI budget or drop text.
+ */
+export function expandMobileSlashCommandResult(
+  input: string,
+  recipes: readonly MobileVyRecipe[],
+): ExpandSlashCommandResult {
+  const query = parseMobileSlashQuery(input);
+  if (!query.active) {
+    return { kind: 'passthrough', question: input };
+  }
+  if (query.token === '') {
+    return { kind: 'unmatched' };
+  }
+  const matched = recipes.find((r) => r.slug === query.token);
+  if (!matched) {
+    return { kind: 'unmatched' };
+  }
+  const composed = composeMobileRecipeQuestion(matched, query.remainder);
+  if (!composed.ok) {
+    return { kind: 'too-long' };
+  }
+  return { kind: 'expanded', question: composed.question };
 }
 
 /**

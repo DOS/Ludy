@@ -19,7 +19,9 @@ import {
 import {
   BUILT_IN_MOBILE_VY_RECIPE_SLUGS,
   buildMobileVyRecipeStorageKey,
+  composeMobileRecipeQuestion,
   expandMobileSlashCommandInput,
+  expandMobileSlashCommandResult,
   filterMobileVyRecipes,
   foldMobileRecipeText,
   getBuiltInMobileVyRecipes,
@@ -31,6 +33,7 @@ import {
   MOBILE_VY_RECIPE_PROMPT_MIN,
   MOBILE_VY_RECIPE_SLUG_MAX,
   parseMobileSlashQuery,
+  resolveMobileRecipeExtraContext,
   resolveMobileRecipeQuestion,
   sanitizeMobileVyRecipePrompt,
   sanitizeMobileVyRecipeSlug,
@@ -131,6 +134,10 @@ describe('Mobile Vy Recipes catalog, validation, and slash filtering (#12058)', 
     expect(Array.from(sanitizeMobileVyRecipePrompt(overlongPrompt)).length).toBe(
       MOBILE_VY_RECIPE_PROMPT_MAX,
     );
+    // Strips leading slashes so custom prompts are never misparsed as slash commands
+    expect(sanitizeMobileVyRecipePrompt('///Tóm tắt giá khách hàng')).toBe(
+      'Tóm tắt giá khách hàng',
+    );
 
     const existing: MobileVyRecipe[] = [];
     for (let i = 0; i < MOBILE_VY_CUSTOM_RECIPES_MAX; i += 1) {
@@ -195,6 +202,37 @@ describe('Mobile Vy Recipes catalog, validation, and slash filtering (#12058)', 
 
     expect(expandMobileSlashCommandInput('/khongtontai test', merged)).toBe('/khongtontai test');
     expect(expandMobileSlashCommandInput('Câu hỏi thường', merged)).toBe('Câu hỏi thường');
+    expect(expandMobileSlashCommandResult('/khongtontai test', merged)).toEqual({
+      kind: 'unmatched',
+    });
+    expect(expandMobileSlashCommandResult('Câu hỏi thường', merged)).toEqual({
+      kind: 'passthrough',
+      question: 'Câu hỏi thường',
+    });
+
+    // Does not append already-submitted questions when tapping a recipe chip afterward
+    expect(
+      resolveMobileRecipeExtraContext({
+        draft: 'Giá bao nhiêu?',
+        lastSubmittedQuestion: 'Giá bao nhiêu?',
+        recipes: merged,
+      }),
+    ).toBe('');
+    // Preserves genuinely unsent plain drafts as extra context
+    expect(
+      resolveMobileRecipeExtraContext({
+        draft: 'khách hàng A',
+        lastSubmittedQuestion: 'Giá bao nhiêu?',
+        recipes: merged,
+      }),
+    ).toBe('khách hàng A');
+    // Reports overflow instead of silently dropping extra context
+    expect(
+      composeMobileRecipeQuestion(
+        { prompt: 'B'.repeat(290) },
+        'extra context that would exceed 300 characters',
+      ),
+    ).toEqual({ ok: false, reason: 'too-long' });
 
     const clamped = resolveMobileRecipeQuestion(
       { prompt: 'B'.repeat(290) },
