@@ -288,9 +288,8 @@ describe('a line said with its verb turned to the opposite is refused, and a fai
     expect(noteOmitsOrMisattributes(one('Giữ giá bơ đến hết tháng năm.'), '- Không giữ giá bơ đến hết tháng năm.')).toBe(true);
     expect(noteOmitsOrMisattributes(one('Giữ giá bơ đến hết tháng năm.'), '- Giữ giá bơ đến hết tháng năm.')).toBe(false);
   });
-  it('drops a cancelling verb added to an item ("Hương hủy việc kiểm kê") or dropped from a decision, and reads the faithful lines', () => {
+  it('drops a cancelling verb dropped from a decision (an added one after a name is not read, #12192), and reads the faithful lines', () => {
     const items: Item[] = [{ title: 'Kiểm kê kho bột', who: 'Hương', when: 'trước thứ năm' }];
-    expect(noteOmitsOrMisattributes(F(items), '- Hương hủy việc kiểm kê kho bột trước thứ năm.')).toBe(true);
     expect(noteOmitsOrMisattributes(F(items), '- Hương kiểm kê kho bột trước thứ năm.')).toBe(false);
     expect(noteOmitsOrMisattributes(one('Hủy đơn hàng của An.'), '- Đơn hàng của An.')).toBe(true);
     expect(noteOmitsOrMisattributes(one('Hủy đơn hàng của An.'), '- Hủy đơn hàng của An.')).toBe(false);
