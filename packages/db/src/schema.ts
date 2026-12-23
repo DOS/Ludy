@@ -1654,8 +1654,9 @@ export type CrmEventTypeTable = Refine<
   G.CrmEventTypeTable,
   { location_kind: Generated<(typeof EVENT_TYPE_LOCATION_KINDS)[number]>; assignment: Generated<(typeof EVENT_TYPE_ASSIGNMENTS)[number]> }
 >;
-// The CRM pipeline (#2225, #11193): a stage is open, or closes its deals as won or lost; currency references ludy_kernel.currency.
+// The CRM pipeline (#2225, #11193, #11938): up to 5 active pipelines per org, each with ordered stages (open, won, lost); currency references ludy_kernel.currency.
 export const PIPELINE_STAGE_KINDS = ['open', 'won', 'lost'] as const;
+export type CrmPipelineTable = G.CrmPipelineTable;
 export type CrmPipelineStageTable = Refine<G.CrmPipelineStageTable, { kind: (typeof PIPELINE_STAGE_KINDS)[number] }>;
 export type CrmDealTable = Refine<G.CrmDealTable, { actor_origin: Generated<ActorOrigin>; referred_by_origin: Generated<ActorOrigin> }>;
 // A quote of a deal (#2693): a draft until a person sends it (crm.quote.send, #2694); the status, the number and the sent columns change only through the guard trigger's transitions.
@@ -4865,6 +4866,7 @@ type Refined = Tables<{
   'ludy_crm.party_profile': CrmPartyProfileTable;
   'ludy_crm.party_whatsapp_consent': CrmPartyWhatsappConsentTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
+  'ludy_crm.pipeline': CrmPipelineTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
   'ludy_crm.quote': CrmQuoteTable;

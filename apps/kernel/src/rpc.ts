@@ -6144,7 +6144,11 @@ export function createRpcHandler(
     },
     crm: {
       pipeline: {
-        stages: os.crm.pipeline.stages.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.stage.list', {}, { actor, orgId }))),
+        list: os.crm.pipeline.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.pipeline.list', input, { actor, orgId }))),
+        create: os.crm.pipeline.create.handler(crmCommand('crm.pipeline.create')),
+        update: os.crm.pipeline.update.handler(crmCommand('crm.pipeline.update')),
+        archive: os.crm.pipeline.archive.handler(crmCommand('crm.pipeline.archive')),
+        stages: os.crm.pipeline.stages.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.stage.list', input, { actor, orgId }))),
         setup: os.crm.pipeline.setup.handler(crmCommand('crm.pipeline.setup')),
         addStage: os.crm.pipeline.addStage.handler(crmCommand('crm.stage.add')),
         renameStage: os.crm.pipeline.renameStage.handler(crmCommand('crm.stage.rename')),

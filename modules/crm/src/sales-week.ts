@@ -352,14 +352,18 @@ export async function loadSalesWeekSummary(
       pg_catalog.count(d.id)::int AS n,
       COALESCE(pg_catalog.sum(d.amount), 0)::text AS total
     FROM ludy_crm.pipeline_stage s
+    JOIN ludy_crm.pipeline p
+      ON p.org_id = s.org_id
+     AND p.id = s.pipeline_id
     LEFT JOIN ludy_crm.deal d
       ON d.org_id = s.org_id
      AND d.stage_id = s.id
      AND d.closed_at IS NULL
     WHERE s.org_id = ${ctx.orgId}::uuid
       AND s.kind = 'open'
-    GROUP BY s.id, s.name, s.position, d.currency
-    ORDER BY s.position ASC, s.id ASC, d.currency ASC
+      AND (p.archived_at IS NULL OR d.id IS NOT NULL)
+    GROUP BY p.archived_at, p.position, s.id, s.name, s.position, d.currency
+    ORDER BY (p.archived_at IS NOT NULL) ASC, p.position ASC, s.position ASC, s.id ASC, d.currency ASC
   `.execute(ctx.trx);
 
   const stageMap = new Map<string, SalesWeekOpenStage>();

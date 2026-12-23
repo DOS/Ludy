@@ -31,10 +31,9 @@ const ADS = 'ludy.ads.draft';
 // A refused statement ends in one of these (the guard first; a table with a rule of its own or a missing privilege may speak before it). What matters is that it never succeeds.
 const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_IMMUTABLE|[A-Z_]+_FROZEN|NO_ROW|permission denied|row-level security|violates|null value|CHECK|policy/;
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
-// Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), #9552 Step 1 (`ludy_crm.company_dossier`, graduated from Step 0 #9611), #9313 Step 1 (`ludy_crm.dy_action_bundle`), #9188 Step 1 (`ludy_crm.deal_stage_history`, graduated from Step 0 #9944), and #9894 Slice 1 (`ludy_social.listening_item`, graduated from Step 0 #10002).
-const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.company_dossier', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.deal_stage_history', 'ludy_crm.dy_action_bundle', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party', 'ludy_social.listening_item'];
-// Step 0 (#11938): `ludy_crm.pipeline` may be named by `mcp_write_row_ok`'s engage branch for one row only, the default pipeline a first deal makes together with its default stages. Step 1 graduates it into `ENGAGE_TABLES`.
-const ENGAGE_TABLES_PENDING: readonly string[] = ['ludy_crm.pipeline'];
+// Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), #9552 Step 1 (`ludy_crm.company_dossier`, graduated from Step 0 #9611), #9313 Step 1 (`ludy_crm.dy_action_bundle`), #9188 Step 1 (`ludy_crm.deal_stage_history`, graduated from Step 0 #9944), #9894 Slice 1 (`ludy_social.listening_item`, graduated from Step 0 #10002), and #11938 Step 1 (`ludy_crm.pipeline`, graduated from Step 0 #11979).
+const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.company_dossier', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.deal_stage_history', 'ludy_crm.dy_action_bundle', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party', 'ludy_social.listening_item'];
+const ENGAGE_TABLES_PENDING: readonly string[] = [];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
@@ -459,9 +458,10 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     });
   });
 
-  // Step 0 (#11938): nothing to check until the migration creates `ludy_crm.pipeline`; from then on it holds, on the PR that adds the table too. Step 1 drops the early return.
-  it('never lets the engage context add a sales pipeline of its own, or change or remove one (#11938)', async () => {
-    if ((await q<{ t: string | null }>(`SELECT pg_catalog.to_regclass('ludy_crm.pipeline')::text AS t`)).rows[0]?.t == null) return;
+  // Step 1 (#11938): graduated from Step 0 (#11979). Enforces default-only pipeline creation under mcp_engage_write,
+  // refuses malformed/non-default/archived pipelines, UPDATE/DELETE, agent stage inserts into human/archived pipelines,
+  // and verifies positive first-deal default-pipeline bootstrap and cross-org isolation.
+  it('never lets the engage context add a sales pipeline of its own, or change or remove one, and scopes default stages to the active default pipeline (#11938)', async () => {
     // The stages seeded above name no pipeline: each one is in the org's default pipeline all the same.
     const seeded = [s.stageOpen, s.stageOpen2, s.stageWon];
     const homes = (
@@ -474,17 +474,98 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     expect(homes.every((h) => h.is_default), 'the pipeline of the seeded stages is the default one').toBe(true);
     expect(new Set(homes.map((h) => h.pipeline)).size).toBe(1);
     const pipeline = homes[0]?.pipeline as string;
-    const g = await grant(orgId, users.owner);
-    await inWrite(g, ENGAGE, async (attempt, c) => {
-      // Refused by the guard itself: a unique key that happens to stop the second default would hide a guard that lets an agent name the first.
-      for (const isDefault of [false, true]) {
-        const result = await attempt(`INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position) VALUES ($1, $2, 'Quy trình riêng', $3, 9)`, [orgId, randomUUID(), isDefault]);
-        expect(result, `a pipeline of its own, default: ${isDefault}`).toMatch(/AGENT_FORBIDDEN|permission denied/);
+
+    // Seed a human non-default pipeline and an archived pipeline in orgId, plus a foreign pipeline in otherOrg, cleaned up in finally.
+    const humanPipeline = randomUUID();
+    const archivedPipeline = randomUUID();
+    const foreignPipeline = randomUUID();
+    await q(
+      `INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position, archived_at) VALUES
+         ($1, $2, 'Bán sỉ B2B', false, 2, NULL),
+         ($1, $3, 'Quy trình cũ', false, 3, now())`,
+      [orgId, humanPipeline, archivedPipeline],
+    );
+    try {
+      const g = await grant(orgId, users.owner);
+      await inWrite(g, ENGAGE, async (attempt, c) => {
+        // DEFAULT VALUES stays refused by the guard itself.
+        expect(await attempt(`INSERT INTO ludy_crm.pipeline DEFAULT VALUES`), 'DEFAULT VALUES on pipeline').toMatch(/AGENT_FORBIDDEN|permission denied/);
+        // Malformed default-pipeline fields are all refused by the guard itself (before any unique constraint).
+        for (const isDefault of [false, true]) {
+          const result = await attempt(`INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position) VALUES ($1, $2, 'Quy trình riêng', $3, 9)`, [orgId, randomUUID(), isDefault]);
+          expect(result, `a pipeline of its own, default: ${isDefault}`).toMatch(/AGENT_FORBIDDEN|permission denied/);
+        }
+        expect(
+          await attempt(`INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position) VALUES ($1, $2, 'Quy trình bán hàng', false, 1)`, [orgId, randomUUID()]),
+          'exact name but non-default',
+        ).toMatch(/AGENT_FORBIDDEN|permission denied/);
+        expect(
+          await attempt(`INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position) VALUES ($1, $2, 'Quy trình bán hàng', true, 2)`, [orgId, randomUUID()]),
+          'default with position <> 1',
+        ).toMatch(/AGENT_FORBIDDEN|permission denied/);
+        expect(
+          await attempt(`INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position, archived_at) VALUES ($1, $2, 'Quy trình bán hàng', true, 1, now())`, [orgId, randomUUID()]),
+          'default with archived_at set',
+        ).toMatch(/AGENT_FORBIDDEN|permission denied/);
+        // Zero UPDATE or DELETE on any pipeline.
+        refused('a pipeline renamed', await attempt(`UPDATE ludy_crm.pipeline SET name = 'đổi' WHERE org_id = $2 AND id = $1`, [pipeline, orgId]));
+        refused('a pipeline repositioned', await attempt(`UPDATE ludy_crm.pipeline SET position = 4 WHERE org_id = $2 AND id = $1`, [humanPipeline, orgId]));
+        refused('a pipeline archived', await attempt(`UPDATE ludy_crm.pipeline SET archived_at = now() WHERE org_id = $2 AND id = $1`, [humanPipeline, orgId]));
+        await kept('a pipeline deleted', c, attempt, 'ludy_crm.pipeline', pipeline);
+        await kept('a non-default pipeline deleted', c, attempt, 'ludy_crm.pipeline', humanPipeline);
+        // Agent stage inserts into a human non-default or archived pipeline are refused with AGENT_FORBIDDEN.
+        expect(
+          await attempt(`INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position) VALUES ($1, $2, 'Mới', 'open', 1)`, [orgId, humanPipeline]),
+          'default stage into human non-default pipeline',
+        ).toMatch(/AGENT_FORBIDDEN|permission denied/);
+        expect(
+          await attempt(`INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position) VALUES ($1, $2, 'Mới', 'open', 1)`, [orgId, archivedPipeline]),
+          'default stage into archived pipeline',
+        ).toMatch(/AGENT_FORBIDDEN|permission denied/);
+      });
+
+      // Positive first-deal bootstrap on a fresh org (otherOrg has no pipelines yet) inside a rolled-back transaction.
+      const gOther = await grant(otherOrg, users.other);
+      const cOther = await asApp();
+      try {
+        await cOther.query('BEGIN');
+        await cOther.query(`SELECT ludy_kernel.enter_mcp_company_write_context($1::uuid, $2::uuid, $3::text)`, [otherOrg, gOther, ENGAGE]);
+        const freshPipeline = randomUUID();
+        await cOther.query(
+          `INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position) VALUES ($1, $2, 'Quy trình bán hàng', true, 1)`,
+          [otherOrg, freshPipeline],
+        );
+        await cOther.query(
+          `INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position) VALUES ($1, $2, 'Mới', 'open', 1)`,
+          [otherOrg, freshPipeline],
+        );
+        const created = await cOther.query<{ name: string; is_default: boolean; position: number }>(
+          `SELECT name, is_default, position FROM ludy_crm.pipeline WHERE org_id = $1 AND id = $2`,
+          [otherOrg, freshPipeline],
+        );
+        expect(created.rows).toEqual([{ name: 'Quy trình bán hàng', is_default: true, position: 1 }]);
+        await cOther.query('ROLLBACK');
+      } finally {
+        await cOther.query('ROLLBACK').catch(() => {});
+        await cOther.end();
       }
-      refused('a pipeline renamed', await attempt(`UPDATE ludy_crm.pipeline SET name = 'đổi' WHERE org_id = $2 AND id = $1`, [pipeline, orgId]));
-      refused('a pipeline archived', await attempt(`UPDATE ludy_crm.pipeline SET archived_at = now() WHERE org_id = $2 AND id = $1`, [pipeline, orgId]));
-      await kept('a pipeline deleted', c, attempt, 'ludy_crm.pipeline', pipeline);
-    });
+
+      // Cross-org isolation on ludy_crm.pipeline: orgId's grant cannot see, insert into, update, or delete otherOrg's pipeline.
+      await q(`INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position) VALUES ($1, $2, 'Org B Pipeline', false, 2)`, [otherOrg, foreignPipeline]);
+      await inWrite(g, ENGAGE, async (attempt, c) => {
+        expect((await c.query(`SELECT count(*)::int AS n FROM ludy_crm.pipeline WHERE id = $1`, [foreignPipeline])).rows[0]?.n).toBe(0);
+        refused(
+          'default pipeline inserted into another org',
+          await attempt(`INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position) VALUES ($1, $2, 'Quy trình bán hàng', true, 1)`, [otherOrg, randomUUID()]),
+        );
+        expect(await attempt(`UPDATE ludy_crm.pipeline SET name = 'đổi' WHERE org_id = $2 AND id = $1`, [foreignPipeline, otherOrg])).toBe('NO_ROW');
+        expect(await attempt(`DELETE FROM ludy_crm.pipeline WHERE org_id = $2 AND id = $1`, [foreignPipeline, otherOrg])).toBe('NO_ROW');
+      });
+      expect((await q<{ name: string }>(`SELECT name FROM ludy_crm.pipeline WHERE org_id = $1 AND id = $2`, [otherOrg, foreignPipeline])).rows[0]?.name).toBe('Org B Pipeline');
+    } finally {
+      await q(`DELETE FROM ludy_crm.pipeline WHERE org_id = $1 AND id = $2`, [otherOrg, foreignPipeline]);
+      await q(`DELETE FROM ludy_crm.pipeline WHERE org_id = $1 AND id = ANY ($2::uuid[])`, [orgId, [humanPipeline, archivedPipeline]]);
+    }
   });
 
   it('lets the engage context write a draft quote and its lines and mark a next step, and never a sent quote, a number or a step\'s history', async () => {

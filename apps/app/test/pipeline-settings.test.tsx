@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PipelineStage } from '@ludy/kernel-contract';
+import type { PipelineStage, SalesPipeline } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
@@ -14,12 +14,16 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const state = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
+  pipelines: [] as SalesPipeline[],
   stages: [] as PipelineStage[],
   renameCalls: [] as Array<{ stageId: string; name: string }>,
   probCalls: [] as Array<{ stageId: string; winProbability: number }>,
   reorderCalls: [] as Array<{ stageIds: string[] }>,
   removeCalls: [] as Array<{ stageId: string }>,
   addCalls: [] as Array<{ name: string }>,
+  pipelineCreateCalls: [] as Array<{ name: string; copyFromPipelineId?: string | null }>,
+  pipelineUpdateCalls: [] as Array<{ pipelineId: string; name?: string }>,
+  pipelineArchiveCalls: [] as Array<{ pipelineId: string }>,
 }));
 
 vi.mock('@tanstack/react-router', () => ({
@@ -64,16 +68,45 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') {
-          return (opts?: { input?: unknown }) => ({
-            queryKey: opts?.input === undefined ? path : [...path, opts.input],
-            queryFn: async () => state.stages,
-          });
+          return (opts?: { input?: unknown }) => {
+            const route = path.join('.');
+            return {
+              queryKey: opts?.input === undefined ? path : [...path, opts.input],
+              queryFn: async () => (route === 'crm.pipeline.list' ? state.pipelines : state.stages),
+            };
+          };
         }
         if (prop === 'mutationOptions') {
           return (opts?: Record<string, unknown>) => {
             const route = path.join('.');
             return {
               mutationFn: async (input: Record<string, unknown>) => {
+                if (route === 'crm.pipeline.create') {
+                  state.pipelineCreateCalls.push(input as { name: string; copyFromPipelineId?: string | null });
+                  const created: SalesPipeline = {
+                    id: `pl-${state.pipelines.length + 1}`,
+                    name: String(input.name),
+                    isDefault: false,
+                    position: state.pipelines.length + 1,
+                    archivedAt: null,
+                    openDealCount: 0,
+                    stageCount: 6,
+                    createdAt: '2026-12-23T00:00:00Z',
+                    updatedAt: '2026-12-23T00:00:00Z',
+                  };
+                  state.pipelines = [...state.pipelines, created];
+                  return created;
+                }
+                if (route === 'crm.pipeline.update') {
+                  state.pipelineUpdateCalls.push(input as { pipelineId: string; name?: string });
+                  state.pipelines = state.pipelines.map((p) => (p.id === input.pipelineId ? { ...p, name: String(input.name ?? p.name) } : p));
+                  return state.pipelines.find((p) => p.id === input.pipelineId) ?? null;
+                }
+                if (route === 'crm.pipeline.archive') {
+                  state.pipelineArchiveCalls.push(input as { pipelineId: string });
+                  state.pipelines = state.pipelines.map((p) => (p.id === input.pipelineId ? { ...p, archivedAt: '2026-12-23T00:00:00Z' } : p));
+                  return state.pipelines.find((p) => p.id === input.pipelineId) ?? null;
+                }
                 if (route === 'crm.pipeline.renameStage') {
                   state.renameCalls.push(input as { stageId: string; name: string });
                   state.stages = state.stages.map((s) => (s.id === input.stageId ? { ...s, name: String(input.name) } : s));
@@ -141,12 +174,16 @@ describe('PipelineSettings & PipelineStagesDialog (#10660)', () => {
 
   beforeEach(() => {
     setActiveLocale('vi');
+    state.pipelines = [];
     state.stages = SAMPLE_STAGES.map((s) => ({ ...s }));
     state.renameCalls = [];
     state.probCalls = [];
     state.reorderCalls = [];
     state.removeCalls = [];
     state.addCalls = [];
+    state.pipelineCreateCalls = [];
+    state.pipelineUpdateCalls = [];
+    state.pipelineArchiveCalls = [];
     state.client.clear();
     state.client.setQueryData(['crm', 'pipeline', 'stages', {}], state.stages);
   });
@@ -295,5 +332,70 @@ describe('PipelineSettings & PipelineStagesDialog (#10660)', () => {
     expect(html).toContain('4 deal');
     expect(html).toContain('data-testid="pipeline-stages-settings-link"');
     expect(html).toContain('href="/acme/settings/sales#sales-process"');
+  });
+
+  it('renders multi-pipeline selector, active pipeline capacity (N / 5), rename/archive controls, and read-only archived notice (#11938)', () => {
+    const samplePipelines: SalesPipeline[] = [
+      {
+        id: 'pl-default',
+        name: 'Quy trình bán hàng',
+        isDefault: true,
+        position: 1,
+        archivedAt: null,
+        openDealCount: 2,
+        stageCount: 5,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'pl-b2b',
+        name: 'Bán sỉ B2B',
+        isDefault: false,
+        position: 2,
+        archivedAt: null,
+        openDealCount: 0,
+        stageCount: 5,
+        createdAt: '2026-12-02T00:00:00Z',
+        updatedAt: '2026-12-02T00:00:00Z',
+      },
+      {
+        id: 'pl-old',
+        name: 'Quy trình cũ',
+        isDefault: false,
+        position: 3,
+        archivedAt: '2026-12-10T00:00:00Z',
+        openDealCount: 0,
+        stageCount: 5,
+        createdAt: '2026-12-03T00:00:00Z',
+        updatedAt: '2026-12-10T00:00:00Z',
+      },
+    ];
+    state.pipelines = samplePipelines;
+    state.client.setQueryData(['crm', 'pipeline', 'list', { includeArchived: true }], samplePipelines);
+    state.client.setQueryData(['crm', 'pipeline', 'stages', { pipelineId: 'pl-b2b' }], SAMPLE_STAGES.map((s) => ({ ...s, pipelineId: 'pl-b2b' })));
+    state.client.setQueryData(['crm', 'pipeline', 'stages', { pipelineId: 'pl-old' }], SAMPLE_STAGES.map((s) => ({ ...s, pipelineId: 'pl-old' })));
+
+    const activeHtml = renderToStaticMarkup(
+      <QueryClientProvider client={state.client}>
+        <I18nProvider>
+          <PipelineSettings initialPipelineId="pl-b2b" />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(activeHtml).toContain('data-testid="pipeline-manager"');
+    expect(activeHtml).toContain('data-testid="pipeline-capacity"');
+    expect(activeHtml).toContain('2 / 5');
+    expect(activeHtml).toContain('Bán sỉ B2B');
+    expect(activeHtml).toContain('data-testid="pipeline-archive-btn"');
+
+    const archivedHtml = renderToStaticMarkup(
+      <QueryClientProvider client={state.client}>
+        <I18nProvider>
+          <PipelineSettings initialPipelineId="pl-old" />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(archivedHtml).toContain('data-testid="pipeline-archived-notice"');
+    expect(archivedHtml).toContain(viMessages.deals.pipeline.archivedReadOnly);
   });
 });

@@ -37,7 +37,8 @@ export const crmManifest = defineModule({
       party_profile: columns(['org_id', 'id', 'party_id', 'lifecycle_stage', 'target_tier', 'target_owner_user_id', 'updated_by', 'created_at', 'updated_at', 'archived_at', 'archived_by'], { target_notes: 'pii', tags: 'pii' }),
       party_whatsapp_consent: columns(['org_id', 'id', 'party_id', 'phone_hash', 'consent_version', 'consent_source', 'consented_at', 'confirmed_by', 'confirmed_at', 'revoked_at', 'revoked_by']),
       party_zns_consent: columns(['org_id', 'id', 'party_id', 'phone_hash', 'consent_version', 'consent_source', 'consented_at', 'confirmed_by', 'confirmed_at', 'revoked_at', 'revoked_by']),
-      pipeline_stage: columns(['org_id', 'id', 'name', 'kind', 'position', 'win_probability', 'created_at', 'updated_at']),
+      pipeline: columns(['org_id', 'id', 'name', 'is_default', 'position', 'archived_at', 'created_at', 'updated_at']),
+      pipeline_stage: columns(['org_id', 'id', 'pipeline_id', 'name', 'kind', 'position', 'win_probability', 'created_at', 'updated_at']),
       // Wake-driven Dy pre-meeting brief drafts for upcoming confirmed customer bookings and org-visible CRM-linked meetings (#9751):
       // summary, points, and facts may carry customer deal context and are classified pii for PDPL find/erase coverage.
       pre_meeting_brief: columns(['org_id', 'id', 'target_kind', 'target_id', 'target_starts_at', 'party_id', 'deal_id', 'status', 'origin', 'tainted', 'quiet_days', 'quiet_threshold_days', 'decided_by', 'decided_at', 'expires_at', 'created_at', 'updated_at'], { summary: 'pii', points: 'pii', facts: 'pii' }),
@@ -80,6 +81,7 @@ export const crmManifest = defineModule({
     { type: 'crm.enrichment_external_proposal', table: 'enrichment_external_proposal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.import', table: 'import_batch', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.party_profile', table: 'party_profile', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.pipeline', table: 'pipeline', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.pre_meeting_brief', table: 'pre_meeting_brief', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.quote', table: 'quote', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.quote_preset', table: 'quote_preset', legalEntityScoped: false, audit: 'command' },

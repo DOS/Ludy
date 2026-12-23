@@ -35,6 +35,7 @@ import { DAY_MS, LOOKAHEAD_DAYS, isoSlot, slotReads, spreadSlots, typeSlots, zSu
 import { verifiedZaloSharedPhones } from './booking-zns.ts';
 import { base as dealBase, loadStages, view as dealView } from './deals.ts';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
+import { loadPipelines } from './pipelines.ts';
 import { loadQuote, quoteBase, quoteSummaryView } from './quotes.ts';
 import { buyerOf, loadDeliveries as loadOrderDeliveries, loadLines as loadOrderLines, orderNotFound } from './sales-orders.ts';
 
@@ -57,6 +58,7 @@ function cursorAt(column: 'd.created_at' | 'q.created_at' | 'qp.created_at' | 'o
 
 export const zMcpDealsInput = z.strictObject({
   status: z.enum(DEAL_STAGE_KINDS).optional().describe('Only deals in this state: open, won or lost. Leave out for all.'),
+  pipelineId: zId.optional().describe('Only deals in this sales pipeline.'),
   stageId: zId.optional().describe('Only deals in this pipeline stage.'),
   partyId: zId.optional().describe('Only deals of this customer (a party id from ludy_parties_list).'),
   limit: zLimit,
@@ -109,6 +111,7 @@ export interface McpDeal {
   title: string;
   amount: string;
   currency: string;
+  pipelineId: string;
   stageId: string;
   stageKind: 'open' | 'won' | 'lost';
   expectedClose: string | null;
@@ -129,8 +132,10 @@ export interface McpDeal {
 }
 export interface McpDeals {
   deals: McpDeal[];
-  // The stages of the pipeline (empty until the first deal is made), so a client can name where to move a deal, the closing ones included.
-  stages: Array<{ id: string; name: string; kind: 'open' | 'won' | 'lost'; position: number }>;
+  // The organization's sales pipelines (empty until the first pipeline or deal is created).
+  pipelines: Array<{ id: string; name: string; isDefault: boolean; position: number; archivedAt: string | null }>;
+  // The stages of the pipeline(s) (empty until the first deal is made), so a client can name where to move a deal, the closing ones included.
+  stages: Array<{ id: string; pipelineId: string; name: string; kind: 'open' | 'won' | 'lost'; position: number }>;
   next: { createdAt: string; id: string } | null;
 }
 
@@ -143,6 +148,7 @@ function dealOf(row: Parameters<typeof dealView>[0]): McpDeal {
     title: plainLine(d.title, TEXT_MAX),
     amount: d.amount,
     currency: d.currency,
+    pipelineId: d.pipelineId ?? row.pipeline_id,
     stageId: d.stageId,
     stageKind: d.stageKind,
     expectedClose: d.expectedClose,
@@ -167,6 +173,7 @@ export const mcpDeals = defineQuery({
   handler: async (ctx, input): Promise<McpDeals> => {
     requireMcpGrant(ctx);
     let q = dealBase(ctx);
+    if (input.pipelineId) q = q.where('s.pipeline_id', '=', input.pipelineId);
     if (input.stageId) q = q.where('d.stage_id', '=', input.stageId);
     if (input.partyId) q = q.where('d.party_id', '=', input.partyId);
     if (input.status) q = q.where('s.kind', '=', input.status);
@@ -175,8 +182,25 @@ export const mcpDeals = defineQuery({
     const page = rows.slice(0, input.limit);
     const deals = page.map(dealOf);
     const last = page.at(-1);
-    const stages = (await loadStages(ctx)).map((st) => ({ id: st.id, name: plainLine(st.name, TEXT_MAX), kind: st.kind, position: st.position }));
-    return { deals, stages, next: rows.length > input.limit && last ? { createdAt: last.cursor_at, id: last.id } : null };
+    const [rawPipelines, rawStages] = await Promise.all([
+      loadPipelines(ctx, { includeArchived: true }),
+      loadStages(ctx, input.pipelineId),
+    ]);
+    const pipelines = rawPipelines.map((pl) => ({
+      id: pl.id,
+      name: plainLine(pl.name, TEXT_MAX),
+      isDefault: pl.isDefault,
+      position: pl.position,
+      archivedAt: pl.archivedAt,
+    }));
+    const stages = rawStages.map((st) => ({
+      id: st.id,
+      pipelineId: st.pipelineId ?? '',
+      name: plainLine(st.name, TEXT_MAX),
+      kind: st.kind,
+      position: st.position,
+    }));
+    return { deals, pipelines, stages, next: rows.length > input.limit && last ? { createdAt: last.cursor_at, id: last.id } : null };
   },
 });
 

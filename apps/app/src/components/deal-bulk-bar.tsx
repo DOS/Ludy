@@ -12,6 +12,7 @@ import {
   type DealBulkUpdate,
   type DealBulkUpdateResult,
   type PipelineStage,
+  type SalesPipeline,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -45,6 +46,7 @@ export interface DealBulkBarProps {
   cappedAtMax: boolean;
   canEdit: boolean;
   stages: readonly PipelineStage[];
+  pipelines?: readonly SalesPipeline[] | undefined;
   members: readonly Member[];
   orgSlug?: string | undefined;
   onClearSelection: () => void;
@@ -56,6 +58,7 @@ export function DealBulkBar({
   cappedAtMax,
   canEdit,
   stages,
+  pipelines = [],
   members,
   orgSlug,
   onClearSelection,
@@ -362,11 +365,27 @@ export function DealBulkBar({
                         }}
                       >
                         <option value="">{t('bulk.stagePlaceholder')}</option>
-                        {stages.map((stage) => (
-                          <option key={stage.id} value={stage.id}>
-                            {stage.name}
-                          </option>
-                        ))}
+                        {pipelines.length >= 2 && stages.some((s) => Boolean(s.pipelineId))
+                          ? pipelines
+                              .filter((p) => p.archivedAt === null)
+                              .map((pipeline) => {
+                                const groupStages = stages.filter((s) => s.pipelineId === pipeline.id);
+                                if (groupStages.length === 0) return null;
+                                return (
+                                  <optgroup key={pipeline.id} label={pipeline.name}>
+                                    {groupStages.map((stage) => (
+                                      <option key={stage.id} value={stage.id}>
+                                        {stage.name}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                );
+                              })
+                          : stages.map((stage) => (
+                              <option key={stage.id} value={stage.id}>
+                                {stage.name}
+                              </option>
+                            ))}
                       </NativeSelect>
                     )}
                   </Field>
