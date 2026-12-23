@@ -178,6 +178,8 @@ const KEEP_ROWS: Array<[string, string]> = [
   ['Cancel the duplicate order.', 'Call off the duplicate order.'],
   ['Cancel the duplicate order.', 'Void the duplicate order.'],
   ['Turn down the music in the shop at night.', 'Lower the music in the shop at night.'],
+  ['Review declining sales in the northern region.', 'Review falling sales in the northern region.'],
+  ['Do not immediately approve the new price proposal.', 'Do not approve the new price proposal immediately.'],
   ['Không thể không giữ giá bơ đến hết tháng năm.', 'Giữ giá bơ đến hết tháng năm.'],
 ];
 const verbRefused = (source: string, note: string): boolean => noteOmitsOrMisattributes({ summary: '', decisions: [source], items: [] }, `- ${note}`);
@@ -196,7 +198,7 @@ describe('the verb check, measured (#12192)', () => {
 
 // What the verb check does not read (#12192, pinned so a change is seen): the rows that must be dropped and read are in the invariant file.
 describe('what the verb check leaves alone (#12192)', () => {
-  it('keeps the 14 faithful rewordings of the grounding review (dev keeps them too): converse pairs, other cancelling verbs, a double negation', () => {
+  it('keeps every faithful reworking of the grounding reviews (dev keeps them too): converse pairs, other cancelling verbs, a double negation', () => {
     expect(KEEP_ROWS.filter(([source, note]) => verbRefused(source, note)).map(([source, note]) => `${source} / ${note}`)).toEqual([]);
   });
   it.todo('refuses "Bán hàng tồn kho cho đại lý" for "Mua hàng tồn kho từ đại lý" (a converse pair needs to know who does what; mua/bán and nhận/trả lại are not read; #12192)');

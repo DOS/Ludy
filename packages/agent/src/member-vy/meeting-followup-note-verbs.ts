@@ -18,19 +18,19 @@ interface Pair {
 const PAIRS: readonly Pair[] = [
   {
     go: verbs('duyệt|phê\\s+duyệt|chấp\\s+nhận|chấp\\s+thuận|đồng\\s+ý|approv\\w*|accept\\w*|agree\\w*|keep|kept|keeps|giữ|giữ\\s+nguyên|tiếp\\s+tục|continu\\w*|proceed\\w*|go\\s+ahead|sign\\s+off|confirm\\w*|xác\\s+nhận'),
-    stop: verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|dừng|ngừng|bỏ(?!\\s+(?:phiếu|vào|túi))|reject\\w*|declin\\w*|cancel\\w*|den(?:y|ies|ied)|refus\\w*|stop\\w*|halt\\w*|drop\\w*|discontinu\\w*|abandon\\w*|turn(?:ed|s)?\\s+down'),
+    stop: verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|dừng|ngừng|bỏ(?!\\s+(?:phiếu|vào|túi))|reject\\w*|declin(?:e|es|ed)(?=\\s+(?:the|a|an|this|that|these|those|his|her|their|our|your|its|to|it)(?![\\p{L}\\p{N}_]))|cancel\\w*|den(?:y|ies|ied)|refus\\w*|stop\\w*|halt\\w*|drop\\w*|discontinu\\w*|abandon\\w*|turn(?:ed|s)?\\s+down'),
   },
   { go: verbs('tăng|nâng|increas\\w*|rais(?:e|es|ed|ing)'), stop: verbs('giảm|hạ(?!\\s+tầng)|decreas\\w*|reduc\\w*|lower\\w*') },
   { go: verbs('mở|open\\w*|bắt\\s+đầu|start\\w*|begin\\w*|launch\\w*'), stop: verbs('đóng(?!\\s+(?:gói|góp|thuế|tiền|phí|bảo|học))|kết\\s+thúc|clos\\w*|finish\\w*') },
 ];
 
 // The verbs that cancel. A clause that holds one when its counterpart holds no such verb, no negation and nothing else that cancels, has had the cancelling added or dropped.
-const CANCELS = verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|reject\\w*|declin\\w*|cancel\\w*|den(?:y|ies|ied)|refus\\w*');
+const CANCELS = verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|reject\\w*|declin(?:e|es|ed)(?=\\s+(?:the|a|an|this|that|these|those|his|her|their|our|your|its|to|it)(?![\\p{L}\\p{N}_]))|cancel\\w*|den(?:y|ies|ied)|refus\\w*');
 // Other words that cancel, said instead of the listed ones ("Hủy đơn hàng trùng" written as "Xóa đơn hàng trùng"): they are never read as a pair end, only as a reason not to call a missing cancelling verb a flip.
 const OTHER_CANCELS = verbs('xóa|xoá|loại\\s+bỏ|rút\\s+lại|thu\\s+hồi|bãi\\s+bỏ|delet\\w*|remov\\w*|call(?:s|ed|ing)?\\s+off|void\\w*|scrap\\w*|withdr\\w*|revok\\w*|annul\\w*');
 const NEGATIONS = verbs('không|chưa|chẳng|đừng|chớ|not|never|cannot|no|without|[a-z]+n\'t');
-// What may stand between a negation word and its verb ("không được giữ", "not going to keep"): at most two of these.
-const LEAD_IN = new Set(['được', 'nên', 'cần', 'thể', 'sẽ', 'còn', 'hề', 'nữa', 'do', 'does', 'did', 'to', 'will', 'would', 'should', 'be', 'going', 'been', 'is', 'are', 'was', 'were', 'yet']);
+// What may stand between a negation word and its verb ("không được giữ", "not going to keep"): up to six words back, only these.
+const LEAD_IN = new Set(['được', 'nên', 'cần', 'thể', 'sẽ', 'còn', 'hề', 'nữa', 'do', 'does', 'did', 'to', 'will', 'would', 'should', 'be', 'going', 'been', 'is', 'are', 'was', 'were', 'yet', 'immediately', 'always', 'really', 'ever', 'simply', 'just', 'actually', 'currently', 'still', 'also', 'then', 'now', 'ngay', 'luôn', 'vẫn', 'đâu']);
 const NEGATION_WORDS = new Set(['không', 'chưa', 'chẳng', 'đừng', 'chớ', 'not', 'never', 'cannot', 'no', 'without']);
 
 const lower = (text: string): string => text.normalize('NFC').toLowerCase().replace(/[‘’ʼ]/g, "'");
