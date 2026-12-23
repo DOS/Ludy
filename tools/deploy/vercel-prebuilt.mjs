@@ -473,11 +473,28 @@ export function gitFreshnessDiff({
   return { undeployedFiles, oldestUndeployedTouchAgeSeconds: age };
 }
 
+const IN_FLIGHT_STATES = new Set(['in_progress', 'queued', 'pending', 'unknown']);
+export const DEFAULT_IN_FLIGHT_TIMEOUT_SECONDS = 1200; // 15m deploy job timeout + 5m margin
+
+/**
+ * Pure helper: returns true when the newest deployment attempt should be treated as failed by freshness monitoring.
+ * In-flight attempts (`in_progress`, `queued`, `pending`, or newly created with no status yet) are allowed while
+ * younger than `inFlightTimeoutSeconds`, and treated as failed once expired.
+ * @param {{ state: string | null | undefined, ageSeconds?: number | null, inFlightTimeoutSeconds?: number }} params
+ */
+export function isAttemptFailed({ state, ageSeconds = null, inFlightTimeoutSeconds = DEFAULT_IN_FLIGHT_TIMEOUT_SECONDS }) {
+  if (!state || state === 'success') return false;
+  if (IN_FLIGHT_STATES.has(state)) {
+    return ageSeconds !== null && ageSeconds > inFlightTimeoutSeconds;
+  }
+  return true;
+}
+
 /**
  * Pure freshness evaluation for a web/app target (#11932): fails when the live host is unreachable, the newest deploy
- * attempt for this app did not succeed, the latest completed non-cancelled push deploy failed (without this app already
- * at branch HEAD or having no undeployed changes), or an undeployed change touching the app has waited longer than
- * `maxLagSeconds` (default 2 hours).
+ * attempt for this app failed or timed out in flight, the latest completed non-cancelled push deploy failed (without
+ * this app already at branch HEAD or having no undeployed changes), or an undeployed change touching the app has waited
+ * longer than `maxLagSeconds` (default 2 hours).
  * @param {{
  *   app: string,
  *   branch: string,
@@ -485,6 +502,9 @@ export function gitFreshnessDiff({
  *   httpOk: boolean,
  *   httpStatus?: number,
  *   lastAttemptFailed?: boolean,
+ *   latestAttemptState?: string | null,
+ *   latestAttemptAgeSeconds?: number | null,
+ *   inFlightTimeoutSeconds?: number,
  *   latestPushRun?: { id: number, conclusion: string | null, htmlUrl?: string, startedAt?: string, updatedAt?: string } | null,
  *   lastDeployedAt?: string | null,
  *   deployedSha?: string | null,
@@ -502,6 +522,9 @@ export function evaluateFreshness({
   httpOk,
   httpStatus = 0,
   lastAttemptFailed = false,
+  latestAttemptState = null,
+  latestAttemptAgeSeconds = null,
+  inFlightTimeoutSeconds = DEFAULT_IN_FLIGHT_TIMEOUT_SECONDS,
   latestPushRun = null,
   lastDeployedAt = null,
   deployedSha = null,
@@ -519,11 +542,15 @@ export function evaluateFreshness({
       message: `${host} returned HTTP ${httpStatus || 'error'} (expected 2xx)`,
     };
   }
-  if (lastAttemptFailed) {
+  const attemptFailed =
+    latestAttemptState !== null
+      ? isAttemptFailed({ state: latestAttemptState, ageSeconds: latestAttemptAgeSeconds, inFlightTimeoutSeconds })
+      : lastAttemptFailed;
+  if (attemptFailed) {
     return {
       ok: false,
       reason: 'latest-deploy-failed',
-      message: `${host} (${spec.name} on ${branch}) latest deployment attempt did not succeed`,
+      message: `${host} (${spec.name} on ${branch}) latest deployment attempt did not succeed (state: ${latestAttemptState ?? 'failed'})`,
     };
   }
   if (deployedSha && branchHeadSha && deployedSha === branchHeadSha) {
@@ -1072,24 +1099,40 @@ export async function findLastDeployedRecord({ repo, token, app, target }) {
     { token },
   );
   if (!Array.isArray(deployments) || deployments.length === 0) return null;
+  let latestAttemptState = null;
+  let latestAttemptAgeSeconds = null;
   let latestAttemptFailed = false;
   for (let i = 0; i < deployments.length; i += 1) {
     const dep = deployments[i];
     if (!dep || typeof dep.id !== 'number') continue;
     const { data: statuses } = await githubApi(repo, `/deployments/${dep.id}/statuses?per_page=10`, { token });
+    const latestActive = Array.isArray(statuses) ? statuses.find((s) => s && s.state !== 'inactive') : null;
     const succeeded = deploymentSucceeded(statuses);
-    if (i === 0 && !succeeded) {
-      latestAttemptFailed = true;
-      continue;
+    if (i === 0) {
+      latestAttemptState = latestActive?.state ?? 'unknown';
+      const ts = Date.parse(latestActive?.updated_at || latestActive?.created_at || dep.updated_at || dep.created_at || '');
+      latestAttemptAgeSeconds = Number.isFinite(ts) ? Math.max(0, Math.floor((Date.now() - ts) / 1000)) : null;
+      if (!succeeded) {
+        latestAttemptFailed = true;
+        continue;
+      }
     }
     if (!succeeded) continue;
     const payloadSha = typeof dep.payload?.sha === 'string' ? dep.payload.sha : '';
     const sha = SHA_RE.test(payloadSha) ? payloadSha : typeof dep.sha === 'string' && SHA_RE.test(dep.sha) ? dep.sha : '';
     if (!sha) continue;
     const successStatus = statuses.find((s) => s?.state === 'success');
-    return { sha, createdAt: successStatus?.created_at || dep.created_at || null, latestAttemptFailed };
+    return {
+      sha,
+      createdAt: successStatus?.created_at || dep.created_at || null,
+      latestAttemptState,
+      latestAttemptAgeSeconds,
+      latestAttemptFailed,
+    };
   }
-  return latestAttemptFailed ? { sha: null, createdAt: null, latestAttemptFailed: true } : null;
+  return latestAttemptFailed
+    ? { sha: null, createdAt: null, latestAttemptState, latestAttemptAgeSeconds, latestAttemptFailed: true }
+    : null;
 }
 
 export async function findLastDeployedSha({ repo, token, app, target }) {
@@ -1353,7 +1396,8 @@ async function checkFreshness({ app, branch, host, maxLagSeconds, repo, token, s
   const lastRecord = repo && token ? await findLastDeployedRecord({ repo, token, app: spec.name, target }) : null;
   const deployedSha = lastRecord?.sha ?? null;
   const lastDeployedAt = lastRecord?.createdAt ?? null;
-  const lastAttemptFailed = Boolean(lastRecord?.latestAttemptFailed);
+  const latestAttemptState = lastRecord?.latestAttemptState ?? null;
+  const latestAttemptAgeSeconds = lastRecord?.latestAttemptAgeSeconds ?? null;
   let branchHeadSha = '';
   let undeployedFiles = null;
   let oldestUndeployedTouchAgeSeconds = null;
@@ -1382,7 +1426,8 @@ async function checkFreshness({ app, branch, host, maxLagSeconds, repo, token, s
     host,
     httpOk,
     httpStatus,
-    lastAttemptFailed,
+    latestAttemptState,
+    latestAttemptAgeSeconds,
     latestPushRun,
     lastDeployedAt,
     deployedSha,

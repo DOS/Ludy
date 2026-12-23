@@ -288,7 +288,7 @@ jobs:
           node tools/deploy/vercel-prebuilt.mjs "${args[@]}"
 
       - name: Mark deployment failed
-        if: failure() && steps.start.outputs.deployment_id != ''
+        if: (failure() || cancelled()) && steps.start.outputs.deployment_id != ''
         env:
           GITHUB_TOKEN: ${{ github.token }}
           DEPLOYMENT_ID: ${{ steps.start.outputs.deployment_id }}

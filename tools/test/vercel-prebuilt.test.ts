@@ -333,6 +333,42 @@ describe('freshness evaluation (evaluateFreshness)', () => {
     expect(res.ok).toBe(true);
   });
 
+  it('allows a fresh in_progress deploy during overlapping freshness checks and fails once expired', () => {
+    const inFlight = evaluateFreshness({
+      app: 'app',
+      branch: 'dev',
+      host: 'beta-app.ludy.vn',
+      httpOk: true,
+      httpStatus: 200,
+      latestAttemptState: 'in_progress',
+      latestAttemptAgeSeconds: 300,
+      deployedSha: SHA_C0,
+      branchHeadSha: SHA_C2,
+      undeployedFiles: ['apps/app/src/main.tsx'],
+      oldestUndeployedTouchAgeSeconds: 300,
+      maxLagSeconds: 7200,
+    });
+    expect(inFlight.ok).toBe(true);
+    expect(inFlight.reason).toBe('within-grace-window');
+
+    const expired = evaluateFreshness({
+      app: 'app',
+      branch: 'dev',
+      host: 'beta-app.ludy.vn',
+      httpOk: true,
+      httpStatus: 200,
+      latestAttemptState: 'in_progress',
+      latestAttemptAgeSeconds: 1800,
+      deployedSha: SHA_C0,
+      branchHeadSha: SHA_C2,
+      undeployedFiles: ['apps/app/src/main.tsx'],
+      oldestUndeployedTouchAgeSeconds: 1800,
+      maxLagSeconds: 7200,
+    });
+    expect(expired.ok).toBe(false);
+    expect(expired.reason).toBe('latest-deploy-failed');
+  });
+
   it('fails freshness when the newest deploy attempt for this app failed even if A..C diff is empty after a revert', () => {
     const res = evaluateFreshness({
       app: 'web',
