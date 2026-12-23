@@ -1036,6 +1036,70 @@ describe('MonthEndHubView rendering', () => {
     const globalHtml = renderToString(<RouterProvider router={globalRouter} />);
     expect(globalHtml).not.toContain('data-testid="cross-audit-decree441-truncated-note"');
     expect(globalHtml).not.toContain('data-partial-scan="true"');
+
+    // Mixed case: truncated Pair 7 (0 Pair 7 findings) + a non-Pair-7 finding with server topActions including lock_period
+    // must reject lock_period, inject CIT/Decree 441 action linking to Risk Control, and disclose the partial scan in both AI and fallback modes.
+    const mixedFinding = {
+      pair: 'vat_ledger' as const,
+      code: 'vat_133_input_mismatch',
+      severity: 'medium' as const,
+      hardBlocker: false,
+      count: 1,
+      amount: '1500000',
+    };
+    const mixedTruncatedAudit: TaxRiskAuditOut = {
+      ...baseCleanAudit,
+      score: 90,
+      riskBand: 'needs_review',
+      counts: { high: 0, medium: 1, low: 0, hardBlockers: 0 },
+      pairs: baseCleanAudit.pairs.map((p) =>
+        p.key === 'vat_ledger'
+          ? { ...p, status: 'finding' as const, highestSeverity: 'medium' as const, findings: [mixedFinding] }
+          : p,
+      ),
+      findings: [mixedFinding],
+      decree441Truncated: true,
+    };
+    const mixedSummaries: FinanceMonthEndSummaryOut[] = [
+      {
+        ai: 'used',
+        summary: 'Resolve the VAT 133 mismatch, then lock the period.',
+        topActions: [
+          { actionKey: 'vat_ledger', reason: 'Tie VAT 133 mismatch.' },
+          { actionKey: 'lock_period', reason: 'Lock the accounting period.' },
+        ],
+        fallback: false,
+      },
+      {
+        ai: 'off',
+        summary: 'Found 1 medium-risk item on VAT ledger.',
+        topActions: [
+          { actionKey: 'vat_ledger', reason: 'Tie VAT 133 mismatch.' },
+          { actionKey: 'lock_period', reason: 'Lock the accounting period.' },
+        ],
+        fallback: true,
+      },
+    ];
+    for (const mixedSummary of mixedSummaries) {
+      const mixedHtml = await renderHub({
+        locale: 'en',
+        initialTab: 'cross_audit',
+        aiMeter: { aiOn: true, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+        summary: mixedSummary,
+        audit: mixedTruncatedAudit,
+      });
+      const mixedSummaryText =
+        /<p[^>]*data-testid="month-end-ly-summary-text"[^>]*>[\s\S]*?<\/p>/.exec(mixedHtml)?.[0] ?? '';
+      expect(mixedSummaryText).toContain('Decree 441 scan hit the 10,000-record cap');
+      expect(mixedHtml).toContain('data-testid="month-end-top-action-vat_ledger"');
+      expect(mixedHtml).toContain('data-testid="month-end-top-action-cit_deductibility_provisional"');
+      expect(mixedHtml).not.toContain('data-testid="month-end-top-action-lock_period"');
+      const citActionItem =
+        /<li[^>]*data-testid="month-end-top-action-cit_deductibility_provisional"[\s\S]*?<\/li>/.exec(mixedHtml)?.[0] ??
+        '';
+      expect(citActionItem).toContain('href="/demo/accounting/risk-control"');
+      expect(mixedHtml).toContain('data-testid="stat-risk-partial-scan"');
+    }
   });
 });
 

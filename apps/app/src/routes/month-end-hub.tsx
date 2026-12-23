@@ -936,7 +936,7 @@ function LySummaryCard({
         ? t('budgetStopSource')
         : t('fallbackSource');
 
-  const summaryText = partialScanClean
+  const baseSummaryText = partialScanClean
     ? t('fallbackSummaryPartialScan')
     : aiUsed
       ? effectiveSummary.summary
@@ -950,21 +950,37 @@ function LySummaryCard({
               low: String(audit?.counts.low ?? 0),
             });
 
+  const summaryText =
+    decree441Truncated && hasFindings
+      ? `${baseSummaryText} ${t('partialScanSuffix')}`
+      : baseSummaryText;
+
   const serverActionsSafe =
     effectiveSummary &&
     effectiveSummary.topActions.length > 0 &&
-    !(decree441Truncated && effectiveSummary.topActions.every((a) => a.actionKey === 'lock_period'));
+    !(
+      decree441Truncated &&
+      (effectiveSummary.topActions.some((a) => a.actionKey === 'lock_period') ||
+        !effectiveSummary.topActions.some((a) => a.actionKey === 'cit_deductibility_provisional'))
+    );
 
-  const renderedActions: ReadonlyArray<{ actionKey: MonthEndActionKey; reason: string }> =
-    serverActionsSafe
-      ? effectiveSummary.topActions
-      : fallbackActions.map((a) => ({
+  const renderedActions: ReadonlyArray<{
+    actionKey: MonthEndActionKey;
+    reason: string;
+    partialScanRiskControlLink?: boolean;
+  }> = serverActionsSafe
+    ? effectiveSummary.topActions
+    : fallbackActions.map((a) => {
+        const isPartialScanAction =
+          a.actionKey === 'cit_deductibility_provisional' && decree441Truncated && a.findingCount === 0;
+        return {
           actionKey: a.actionKey,
-          reason:
-            a.actionKey === 'cit_deductibility_provisional' && decree441Truncated && a.findingCount === 0
-              ? t('actionLabels.cit_decree441_partial_scan')
-              : t(`actionLabels.${a.actionKey}`),
-        }));
+          reason: isPartialScanAction
+            ? t('actionLabels.cit_decree441_partial_scan')
+            : t(`actionLabels.${a.actionKey}`),
+          ...(isPartialScanAction ? { partialScanRiskControlLink: true } : {}),
+        };
+      });
 
   return (
     <ProposalSurface
@@ -1001,9 +1017,15 @@ function LySummaryCard({
                 </span>
                 {action.reason}
               </span>
-              <ActionFixLink actionKey={action.actionKey} month={month} slug={slug} onSelectTab={onSelectTab}>
-                {t('actionLink')}
-              </ActionFixLink>
+              {action.partialScanRiskControlLink ? (
+                <Link to="/$slug/accounting/risk-control" params={{ slug }} className={LINK_CLASS}>
+                  {t('actionLink')}
+                </Link>
+              ) : (
+                <ActionFixLink actionKey={action.actionKey} month={month} slug={slug} onSelectTab={onSelectTab}>
+                  {t('actionLink')}
+                </ActionFixLink>
+              )}
             </li>
           ))}
         </ol>

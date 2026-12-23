@@ -61323,6 +61323,7 @@ export const vi = {
       aiUsedSource: 'Tổng hợp từ số liệu đã ghi sổ, không gửi thông tin cá nhân ra ngoài.',
       fallbackSummaryClean: 'Tất cả 6 nhóm kiểm tra đều khớp, chưa thấy rủi ro thuế trong tháng này.',
       fallbackSummaryPartialScan: 'Quét NĐ 441 chạm giới hạn 10.000 chứng từ và chưa ghi nhận sai lệch trong phần đã quét. Cần rà soát thủ công trước khi khóa sổ.',
+      partialScanSuffix: 'Lưu ý: Quét NĐ 441 chạm giới hạn 10.000 chứng từ; cần rà soát chứng từ chưa quét trước khi khóa sổ.',
       fallbackSummaryIssues: 'Phát hiện {high} mục rủi ro cao, {medium} mục trung bình và {low} lưu ý cần rà soát trước khi khóa sổ.',
       topActionsTitle: '3 việc ưu tiên hàng đầu',
       actionLink: 'Mở màn hình xử lý',

@@ -61297,6 +61297,7 @@ export const en = {
       aiUsedSource: 'Generated from aggregate posted book metrics with no personal data.',
       fallbackSummaryClean: 'All 6 cross-audit pairs are clean with no tax risk discrepancies found for this period.',
       fallbackSummaryPartialScan: 'Decree 441 scan hit the 10,000-record cap with no flagged items in the scanned slice. Check remaining vouchers manually before locking.',
+      partialScanSuffix: 'Note: Decree 441 scan hit the 10,000-record cap; check unscanned vouchers manually before locking.',
       fallbackSummaryIssues: 'Found {high} high-risk, {medium} medium-risk, and {low} advisory items to review before locking the period.',
       topActionsTitle: 'Top 3 priority actions',
       actionLink: 'Open fix screen',
