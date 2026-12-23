@@ -99,7 +99,8 @@ async function classifyResponse(response: Response): Promise<SendResult> {
     const errName = (errBody?.name ?? '').toLowerCase();
     const errMsg = (errBody?.message ?? '').toLowerCase();
     // Resend returns 403 validation_error when the sender domain is not verified in the org's Resend account;
-    // classify distinctly as unverified_sender so BYO mail pauses immediately without burning remaining recipients.
+    // classify distinctly as unverified_sender so sender-identity rejections stay scoped to that message
+    // instead of pausing the org's entire BYO provider account.
     if (errName === 'validation_error' || errMsg.includes('domain is not verified') || errMsg.includes('not verified')) {
       return { status: 'rejected', error: 'unverified_sender', code: 'RESEND_DOMAIN_NOT_VERIFIED' };
     }

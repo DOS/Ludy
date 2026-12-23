@@ -1400,8 +1400,9 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       await stopWorker();
     }
 
-    // 5f. Unverified sender domain rejection on Resend (403 validation_error) pauses the BYO account
-    //     immediately so a second queued message is neither swept nor sent (no campaign recipient burn).
+    // 5f. Unverified sender domain rejection on Resend (403 validation_error) fails ONLY the offending
+    //     message (never falling back to platform) and does NOT pause the org's whole BYO account, so a
+    //     subsequent queued message on a verified domain is still swept and sent via BYO.
     const unverifiedOrg = await makeOrg();
     await configureEmailProviderAccount({
       runtime: api,
@@ -1422,6 +1423,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       { actor: { type: 'system', component: 'test.mail' }, orgId: unverifiedOrg.orgId },
     );
     let unverFetchCalls = 0;
+    const platformCountBeforeUnver = platformCalls.length;
     const unverOutcome1 = await runMailJob(
       {
         runtime: worker,
@@ -1443,6 +1445,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     );
     expect(unverOutcome1).toEqual({ action: 'recorded', outcome: 'failed', code: 'RESEND_DOMAIN_NOT_VERIFIED' });
     expect(unverFetchCalls).toBe(1);
+    expect(platformCalls.length).toBe(platformCountBeforeUnver);
     const sweptAfterUnverified: MailJob[] = [];
     await sweepMail(
       {
@@ -1455,7 +1458,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       platformMailer,
       vault1,
     );
-    expect(sweptAfterUnverified.some((j) => j.messageId === unverMsg2.id)).toBe(false);
+    expect(sweptAfterUnverified.some((j) => j.messageId === unverMsg2.id)).toBe(true);
     const unverOutcome2 = await runMailJob(
       {
         runtime: worker,
@@ -1467,13 +1470,14 @@ suite('BYO email provider accounts invariants (#11940)', () => {
         workerDb,
         byoFetch: async () => {
           unverFetchCalls += 1;
-          return new Response(JSON.stringify({ id: 'should_not_send' }), { status: 200 });
+          return new Response(JSON.stringify({ id: 're_verified_domain_ok' }), { status: 200 });
         },
       },
       { orgId: unverifiedOrg.orgId, messageId: unverMsg2.id },
     );
-    expect(unverOutcome2).toEqual({ action: 'none', reason: 'BYO_AUTH_PAUSED' });
-    expect(unverFetchCalls).toBe(1);
+    expect(unverOutcome2).toEqual({ action: 'recorded', outcome: 'sent', code: null });
+    expect(unverFetchCalls).toBe(2);
+    expect(platformCalls.length).toBe(platformCountBeforeUnver);
 
     // 6. org_purge deletes provider_account, provider_account_secret, and provider_event_pending.
     await admin(async (c) => {

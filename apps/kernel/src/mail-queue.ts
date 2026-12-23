@@ -444,15 +444,13 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
         .catch((error: unknown) => console.error(`[mail] byo auth failure ${job.messageId.slice(0, 8)} not recorded: ${mailErrorCode(error)}`));
     } else {
       result = await sendOne(deps, job, begun, resolved.mailer);
-      // Pause the org's BYO account on both auth failures and unverified sender domain/identity rejections so
-      // remaining queued campaign or transactional messages are held back instead of burning recipients.
+      // Pause the org's BYO account only on account-wide credential/auth failures so remaining queued messages
+      // are held back without silently falling back to platform credentials. Per-sender domain rejections
+      // (`unverified_sender`) fail only that message instead of disabling the org's whole BYO provider,
+      // preventing a low-privilege `email:send` key from pausing verified domains via an unverified `fromDomain`.
       // Note: mail_message_guard forbids sending -> queued (tested by mail.db.test.ts), so the single triggering
-      // row is recorded honestly as failed while all remaining queued rows stay queued and paused.
-      if (
-        resolved.kind === 'byo_ok' &&
-        result.outcome === 'failed' &&
-        (result.kind === 'auth' || result.kind === 'unverified_sender')
-      ) {
+      // row is recorded honestly as failed while remaining queued rows stay paused on auth failures.
+      if (resolved.kind === 'byo_ok' && result.outcome === 'failed' && result.kind === 'auth') {
         await deps.runtime
           .execute(
             'email.provider.record_auth_failure',
