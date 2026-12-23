@@ -266,6 +266,17 @@ describe('resolveSignNavShortcut (pure)', () => {
       }).action,
     ).toBeNull();
   });
+
+  it('ignores shortcuts when focus is inside a menu or alertdialog overlay', () => {
+    const menu = makeTarget('DIV', { attrs: { role: 'menu' } }) as unknown as Record<string, unknown>;
+    const menuItem = makeTarget('BUTTON', { attrs: { role: 'menuitem' }, parent: menu });
+    expect(resolveSignNavShortcut({ key: 'n', target: menuItem }).action).toBeNull();
+    expect(resolveSignNavShortcut({ key: 'g', target: menuItem }).nextChord.pendingPrefix).toBeNull();
+
+    const alertDialog = makeTarget('DIV', { attrs: { role: 'alertdialog' } }) as unknown as Record<string, unknown>;
+    const confirmBtn = makeTarget('BUTTON', { parent: alertDialog });
+    expect(resolveSignNavShortcut({ key: 'n', target: confirmBtn }).action).toBeNull();
+  });
 });
 
 describe('SignShortcutsDialog bilingual SSR & accessibility', () => {
@@ -298,40 +309,119 @@ describe('SignShortcutsDialog bilingual SSR & accessibility', () => {
     }
   });
 
-  it('exports pure SignShortcutsLegend with all 6 shortcut rows', () => {
+  it('exports pure SignShortcutsLegend with all 6 shortcut rows and hides N for read-only viewers', () => {
     const html = renderToStaticMarkup(
       <IntlProvider locale="en" messages={catalog('en')}>
         <SignShortcutsLegend />
       </IntlProvider>,
     );
     expect(html).toContain('data-testid="sign-shortcuts-legend"');
+    expect(html).toContain('data-testid="sign-shortcut-row-new-envelope"');
     expect(html).toContain('Ctrl/Cmd+D');
+
+    const readOnlyHtml = renderToStaticMarkup(
+      <IntlProvider locale="en" messages={catalog('en')}>
+        <SignShortcutsLegend canWriteSign={false} />
+      </IntlProvider>,
+    );
+    expect(readOnlyHtml).not.toContain('data-testid="sign-shortcut-row-new-envelope"');
+    expect(readOnlyHtml).toContain('data-testid="sign-shortcut-row-focus-search"');
   });
 });
 
-describe('SignEnvelopesPage keyboard navigation shortcuts (mounted DOM)', () => {
-  let cleanups: Array<() => void> = [];
+function installFakeWindowAndDoc(body: FakeDomNode): {
+  dispatchWindowKeydown: (event: Record<string, unknown>) => void;
+} {
+  const win = globalThis.window as unknown as Record<string, unknown>;
+  const doc = globalThis.document as unknown as Record<string, unknown>;
+  const listeners = new Map<string, Set<(e: Event) => void>>();
+  const pathname = `/${routerState.slug}/sign/envelopes`;
+  win.location = {
+    href: `http://localhost:8080${pathname}`,
+    pathname,
+    search: '',
+    hash: '',
+  };
+  win.history = {
+    state: null,
+    replaceState: (_state: unknown, _title: string, url: string) => {
+      const parsed = new URL(url, 'http://localhost:8080');
+      win.location = {
+        href: parsed.href,
+        pathname: parsed.pathname,
+        search: parsed.search,
+        hash: parsed.hash,
+      };
+    },
+    pushState: (_state: unknown, _title: string, url: string) => {
+      const parsed = new URL(url, 'http://localhost:8080');
+      win.location = {
+        href: parsed.href,
+        pathname: parsed.pathname,
+        search: parsed.search,
+        hash: parsed.hash,
+      };
+    },
+  };
+  win.addEventListener = (type: string, fn: (e: Event) => void) => {
+    let set = listeners.get(type);
+    if (!set) {
+      set = new Set();
+      listeners.set(type, set);
+    }
+    set.add(fn);
+  };
+  win.removeEventListener = (type: string, fn: (e: Event) => void) => {
+    listeners.get(type)?.delete(fn);
+  };
+  win.dispatchEvent = (event: Event) => {
+    const set = listeners.get(event.type);
+    if (set) {
+      for (const fn of set) fn(event);
+    }
+    return true;
+  };
+  doc.querySelector = (selector: string) => body.querySelector(selector);
 
-  afterEach(() => {
-    for (const fn of cleanups.splice(0).reverse()) fn();
+  return {
+    dispatchWindowKeydown: (raw: Record<string, unknown>) => {
+      const event = {
+        type: 'keydown',
+        defaultPrevented: false,
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+        ...raw,
+      };
+      (win.dispatchEvent as (e: unknown) => boolean)(event);
+    },
+  };
+}
+
+describe('SignEnvelopesPage keyboard navigation shortcuts (mounted DOM)', () => {
+  const domHarness = createScopedDomHarness();
+
+  afterEach(async () => {
     routerState.navigateMock.mockReset();
     setActiveLocale('vi');
+    await domHarness.teardownScopedDom();
   });
 
   async function mountSignEnvelopes() {
-    const harness = createScopedDomHarness();
+    const body = domHarness.installScopedDom();
+    const { dispatchWindowKeydown } = installFakeWindowAndDoc(body);
     const { SignEnvelopesPage } = await import('../src/routes/sign-envelopes.tsx');
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(['me', 'get'], {
-      id: 'user-1',
+      userId: 'user-1',
       name: 'Lan Tran',
       email: 'lan@example.com',
-      role: 'owner',
-      permissions: ['sign:read', 'sign:write'],
+      orgs: [{ orgId: 'org-1', slug: routerState.slug, name: 'Acme', role: 'owner' }],
     });
     const host = new FakeDomNode(1, 'div');
-    harness.body.appendChild(host);
+    body.appendChild(host);
     const root = createRoot(host as unknown as Element);
+    domHarness.setMountedRoot(root);
 
     await act(async () => {
       root.render(
@@ -343,98 +433,86 @@ describe('SignEnvelopesPage keyboard navigation shortcuts (mounted DOM)', () => 
       );
     });
     await act(async () => {
-      await Promise.resolve();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
     });
 
-    cleanups.push(() => {
-      act(() => {
-        root.unmount();
-      });
-      qc.clear();
-      harness.cleanup();
-    });
-
-    return { harness, host };
+    return { body, dispatchWindowKeydown };
   }
 
   it('opens and closes (?) cheat-sheet via keyboard ? and Escape, and trigger button has >= 44px size', async () => {
-    const { harness } = await mountSignEnvelopes();
+    const { body, dispatchWindowKeydown } = await mountSignEnvelopes();
 
-    const trigger = harness.body.querySelector('[data-testid="sign-shortcuts-trigger-btn"]');
+    const trigger = body.querySelector('[data-testid="sign-shortcuts-trigger-btn"]');
     expect(trigger).not.toBeNull();
     expect(trigger?.className).toContain('min-h-11');
     expect(trigger?.className).toContain('min-w-11');
-    expect(harness.body.querySelector('[data-testid="sign-shortcuts-dialog"]')).toBeNull();
+    expect(body.querySelector('[data-testid="sign-shortcuts-dialog"]')).toBeNull();
 
     await act(async () => {
-      harness.windowObj.dispatchEvent({
-        type: 'keydown',
+      dispatchWindowKeydown({
         key: '?',
         shiftKey: true,
-        target: harness.body,
+        target: body,
       });
     });
 
-    const dialog = harness.body.querySelector('[data-testid="sign-shortcuts-dialog"]');
+    const dialog = body.querySelector('[data-testid="sign-shortcuts-dialog"]');
     expect(dialog).not.toBeNull();
     expect(dialog?.getAttribute('aria-modal')).toBe('true');
 
     await act(async () => {
-      harness.windowObj.dispatchEvent({
-        type: 'keydown',
+      dispatchWindowKeydown({
         key: 'Escape',
-        target: harness.body,
+        target: body,
       });
     });
 
-    expect(harness.body.querySelector('[data-testid="sign-shortcuts-dialog"]')).toBeNull();
+    expect(body.querySelector('[data-testid="sign-shortcuts-dialog"]')).toBeNull();
   });
 
   it('focuses contract search on /, navigates to Templates on G T, and switches to Renewals on G R and back on G E', async () => {
-    const { harness } = await mountSignEnvelopes();
+    const { body, dispatchWindowKeydown } = await mountSignEnvelopes();
 
-    const searchInput = harness.body.querySelector('[data-testid="sign-vault-question-input"]');
+    const searchInput = body.querySelector('[data-testid="sign-vault-question-input"]');
     expect(searchInput).not.toBeNull();
 
     await act(async () => {
-      harness.windowObj.dispatchEvent({
-        type: 'keydown',
+      dispatchWindowKeydown({
         key: '/',
-        target: harness.body,
+        target: body,
       });
     });
     expect(globalThis.document.activeElement).toBe(searchInput);
 
     // Pressing shortcuts while focused inside the search input must NOT hijack typing.
     await act(async () => {
-      harness.windowObj.dispatchEvent({
-        type: 'keydown',
+      dispatchWindowKeydown({
         key: '?',
         shiftKey: true,
         target: searchInput,
       });
     });
-    expect(harness.body.querySelector('[data-testid="sign-shortcuts-dialog"]')).toBeNull();
+    expect(body.querySelector('[data-testid="sign-shortcuts-dialog"]')).toBeNull();
 
     // G R switches to Renewals tab
     await act(async () => {
-      harness.windowObj.dispatchEvent({ type: 'keydown', key: 'g', target: harness.body });
-      harness.windowObj.dispatchEvent({ type: 'keydown', key: 'r', target: harness.body });
+      dispatchWindowKeydown({ key: 'g', target: body });
+      dispatchWindowKeydown({ key: 'r', target: body });
     });
-    const liveRegion = harness.body.querySelector('[data-testid="sign-dashboard-live-region"]');
+    const liveRegion = body.querySelector('[data-testid="sign-dashboard-live-region"]');
     expect(liveRegion?.textContent).toContain('gia hạn');
 
     // G E returns to Envelopes list
     await act(async () => {
-      harness.windowObj.dispatchEvent({ type: 'keydown', key: 'g', target: harness.body });
-      harness.windowObj.dispatchEvent({ type: 'keydown', key: 'e', target: harness.body });
+      dispatchWindowKeydown({ key: 'g', target: body });
+      dispatchWindowKeydown({ key: 'e', target: body });
     });
     expect(liveRegion?.textContent).toContain('danh sách hồ sơ ký');
 
     // G T navigates to Templates route
     await act(async () => {
-      harness.windowObj.dispatchEvent({ type: 'keydown', key: 'g', target: harness.body });
-      harness.windowObj.dispatchEvent({ type: 'keydown', key: 't', target: harness.body });
+      dispatchWindowKeydown({ key: 'g', target: body });
+      dispatchWindowKeydown({ key: 't', target: body });
     });
     expect(routerState.navigateMock).toHaveBeenCalledWith({
       to: '/$slug/sign/templates',
@@ -443,33 +521,30 @@ describe('SignEnvelopesPage keyboard navigation shortcuts (mounted DOM)', () => 
   });
 
   it('opens New Envelope dialog on N and ignores Ctrl/Cmd+D', async () => {
-    const { harness } = await mountSignEnvelopes();
+    const { body, dispatchWindowKeydown } = await mountSignEnvelopes();
 
     await act(async () => {
-      harness.windowObj.dispatchEvent({
-        type: 'keydown',
+      dispatchWindowKeydown({
         key: 'd',
         metaKey: true,
-        target: harness.body,
+        target: body,
       });
-      harness.windowObj.dispatchEvent({
-        type: 'keydown',
+      dispatchWindowKeydown({
         key: 'd',
         ctrlKey: true,
-        target: harness.body,
+        target: body,
       });
     });
-    expect(harness.body.querySelector('[data-testid="sign-shortcuts-dialog"]')).toBeNull();
+    expect(body.querySelector('[data-testid="sign-shortcuts-dialog"]')).toBeNull();
 
     await act(async () => {
-      harness.windowObj.dispatchEvent({
-        type: 'keydown',
+      dispatchWindowKeydown({
         key: 'n',
-        target: harness.body,
+        target: body,
       });
     });
 
-    const liveRegion = harness.body.querySelector('[data-testid="sign-dashboard-live-region"]');
+    const liveRegion = body.querySelector('[data-testid="sign-dashboard-live-region"]');
     expect(liveRegion?.textContent).toContain('tạo hồ sơ ký mới');
   });
 });

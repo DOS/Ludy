@@ -67,7 +67,7 @@ import { FormDialog } from '../components/form-dialog.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
-import { useListPeekNav } from '../lib/list-peek-nav.ts';
+import { OVERLAY_GUARD_SELECTOR, useListPeekNav } from '../lib/list-peek-nav.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { formatIctDateTime } from '../lib/sign-business-hours.ts';
 import { buildRenewalObligationTaskInput } from '../lib/sign-obligation-tasks.ts';
@@ -3148,8 +3148,13 @@ export function SignEnvelopesPage() {
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     const onKeyDown = (event: KeyboardEvent) => {
+      const hasOpenDomOverlay =
+        !shortcutsOpen &&
+        typeof document !== 'undefined' &&
+        typeof document.querySelector === 'function' &&
+        Boolean(document.querySelector(OVERLAY_GUARD_SELECTOR));
       const result = resolveSignNavShortcut(event, navShortcutChordRef.current, {
-        modalOpen: hasBlockingModalOpen || shortcutsOpen,
+        modalOpen: hasBlockingModalOpen || shortcutsOpen || hasOpenDomOverlay,
         shortcutsDialogOpen: shortcutsOpen,
       });
       navShortcutChordRef.current = result.nextChord;
@@ -6022,7 +6027,11 @@ export function SignEnvelopesPage() {
           />
         </Suspense>
       ) : null}
-      <SignShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+      <SignShortcutsDialog
+        open={shortcutsOpen}
+        onOpenChange={setShortcutsOpen}
+        canWriteSign={canWriteSign}
+      />
     </PageCanvas>
   );
 }

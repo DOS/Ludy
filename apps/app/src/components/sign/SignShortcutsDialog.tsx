@@ -23,6 +23,7 @@ interface SignShortcutRow {
 export interface SignShortcutsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  canWriteSign?: boolean | undefined;
 }
 
 function SignShortcutGroup({
@@ -67,11 +68,11 @@ function SignShortcutGroup({
 }
 
 /** Pure shortcut legend body exported for unit and SSR tests alongside the Dialog wrapper. */
-export function SignShortcutsLegend() {
+export function SignShortcutsLegend({ canWriteSign = true }: { canWriteSign?: boolean | undefined } = {}) {
   const t = useTranslations('sign');
 
   const actionRows: readonly SignShortcutRow[] = [
-    { id: 'new-envelope', keys: ['N'], label: t('navShortcuts.newEnvelope') },
+    ...(canWriteSign ? [{ id: 'new-envelope', keys: ['N'], label: t('navShortcuts.newEnvelope') }] : []),
     { id: 'focus-search', keys: ['/'], label: t('navShortcuts.focusSearch') },
     { id: 'toggle-cheatsheet', keys: ['?'], label: t('navShortcuts.toggleCheatsheet') },
   ];
@@ -101,7 +102,7 @@ export function SignShortcutsLegend() {
   );
 }
 
-export function SignShortcutsDialog({ open, onOpenChange }: SignShortcutsDialogProps) {
+export function SignShortcutsDialog({ open, onOpenChange, canWriteSign = true }: SignShortcutsDialogProps) {
   const t = useTranslations('sign');
   const tc = useTranslations('common');
 
@@ -144,7 +145,7 @@ export function SignShortcutsDialog({ open, onOpenChange }: SignShortcutsDialogP
             <XIcon className="size-4" aria-hidden="true" />
           </Button>
         </div>
-        <SignShortcutsLegend />
+        <SignShortcutsLegend canWriteSign={canWriteSign} />
         <DialogFooter>
           <Button
             type="button"

@@ -109,12 +109,35 @@ export function isEditableKeyboardTarget(target: EventTarget | null | undefined)
   return false;
 }
 
-function isInsideDialogTarget(target: EventTarget | null | undefined): boolean {
+const BLOCKING_OVERLAY_ROLES = new Set(['dialog', 'alertdialog', 'menu']);
+const BLOCKING_OVERLAY_SLOTS = new Set([
+  'dialog-content',
+  'sheet-content',
+  'popover-content',
+  'select-content',
+  'menu-content',
+  'dropdown-menu-content',
+]);
+const BLOCKING_OVERLAY_SELECTOR = [
+  'dialog[open]',
+  '[role="dialog"]:not([data-closed])',
+  '[role="alertdialog"]:not([data-closed])',
+  '[aria-modal="true"]:not([data-closed])',
+  '[role="menu"]:not([data-closed])',
+  '[data-slot="dialog-content"]:not([data-closed])',
+  '[data-slot="sheet-content"]:not([data-closed])',
+  '[data-slot="popover-content"]:not([data-closed])',
+  '[data-slot="select-content"]:not([data-closed])',
+  '[data-slot="menu-content"]:not([data-closed])',
+  '[data-slot="dropdown-menu-content"]:not([data-closed])',
+].join(', ');
+
+function isInsideBlockingOverlayTarget(target: EventTarget | null | undefined): boolean {
   const el = asElementLike(target);
   if (!el) return false;
   if (typeof el.closest === 'function') {
     try {
-      if (el.closest('[role="dialog"], [aria-modal="true"], dialog[open]')) {
+      if (el.closest(BLOCKING_OVERLAY_SELECTOR)) {
         return true;
       }
     } catch {
@@ -127,7 +150,15 @@ function isInsideDialogTarget(target: EventTarget | null | undefined): boolean {
     const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
     const role = readAttr(node, 'role')?.trim().toLowerCase() ?? '';
     const ariaModal = readAttr(node, 'aria-modal')?.trim().toLowerCase() ?? '';
-    if (role === 'dialog' || ariaModal === 'true' || (tag === 'DIALOG' && readAttr(node, 'open') !== null)) {
+    const dataSlot = readAttr(node, 'data-slot')?.trim().toLowerCase() ?? '';
+    const isClosed = readAttr(node, 'data-closed') !== null;
+    if (
+      !isClosed &&
+      (BLOCKING_OVERLAY_ROLES.has(role) ||
+        ariaModal === 'true' ||
+        BLOCKING_OVERLAY_SLOTS.has(dataSlot) ||
+        (tag === 'DIALOG' && readAttr(node, 'open') !== null))
+    ) {
       return true;
     }
     node = asElementLike(node.parentElement ?? node.parentNode);
@@ -178,7 +209,7 @@ export function resolveSignNavShortcut(
     return { action: null, nextChord: INITIAL_SIGN_NAV_CHORD_STATE, consumed: false };
   }
 
-  if (modalOpen || isInsideDialogTarget(event.target)) {
+  if (modalOpen || isInsideBlockingOverlayTarget(event.target)) {
     return { action: null, nextChord: INITIAL_SIGN_NAV_CHORD_STATE, consumed: false };
   }
 
