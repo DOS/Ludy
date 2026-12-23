@@ -81,6 +81,7 @@ function RailItemBody({ layout, icon, label, badge }: { layout: RailLayout; icon
 function PinnedRailItem({
   item,
   slug,
+  encodedSlug,
   layout,
   isDrawer,
   isCollapsed,
@@ -88,12 +89,13 @@ function PinnedRailItem({
   badge,
   index,
   total,
-  onNavigate,
+  onSelect,
   onUnpinItem,
   onReorderPin,
 }: {
   item: NavItem;
   slug: string;
+  encodedSlug: string;
   layout: RailLayout;
   isDrawer: boolean;
   isCollapsed: boolean;
@@ -101,7 +103,7 @@ function PinnedRailItem({
   badge: number | string | null | undefined;
   index: number;
   total: number;
-  onNavigate?: (() => void) | undefined;
+  onSelect: (to: NavItem['to']) => void;
   onUnpinItem?: ((to: NavItem['to']) => void) | undefined;
   onReorderPin?: ((to: NavItem['to'], direction: 'up' | 'down') => void) | undefined;
 }) {
@@ -115,6 +117,7 @@ function PinnedRailItem({
   const canMoveUp = Boolean(onReorderPin) && index > 0;
   const canMoveDown = Boolean(onReorderPin) && index < total - 1;
   const itemSizeClass = RAIL_ITEM_CLASS[layout];
+  const href = item.to.replace('$slug', encodedSlug || slug);
 
   return (
     <div
@@ -125,12 +128,19 @@ function PinnedRailItem({
       <Tooltip>
         <TooltipTrigger
           render={
-            <Link
-              to={item.to}
-              params={{ slug }}
+            // Use a plain anchor with router navigate so TanStack Router's fuzzy Link matching
+            // never injects aria-current="page" on sub-paths (e.g. /social matching /social/inbox).
+            <a
+              href={href}
               aria-current={isSelected ? 'page' : undefined}
               aria-label={fullAriaLabel}
-              onClick={onNavigate}
+              onClick={(event) => {
+                if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+                  return;
+                }
+                event.preventDefault();
+                onSelect(item.to);
+              }}
               onContextMenu={
                 hasActions
                   ? (event) => {
@@ -171,7 +181,7 @@ function PinnedRailItem({
                   )
                 }
               />
-            </Link>
+            </a>
           }
         />
         {!isDrawer && isCollapsed && <TooltipContent side="right">{label}</TooltipContent>}
@@ -408,6 +418,7 @@ export function AppRail({
                 key={item.to}
                 item={item}
                 slug={slug}
+                encodedSlug={encodedSlug}
                 layout={layout}
                 isDrawer={isDrawer}
                 isCollapsed={isCollapsed}
@@ -415,7 +426,10 @@ export function AppRail({
                 badge={badges[item.label]}
                 index={index}
                 total={pinnedItems.length}
-                onNavigate={onNavigate}
+                onSelect={(to) => {
+                  void navigate({ to, params: { slug } });
+                  onNavigate?.();
+                }}
                 onUnpinItem={onUnpinItem}
                 onReorderPin={onReorderPin}
               />
@@ -448,11 +462,20 @@ export function AppRail({
             <Tooltip key={a.id}>
               <TooltipTrigger
                 render={
-                  <Link
-                    to={a.home}
-                    params={{ slug }}
+                  // Plain anchor with router navigate so TanStack Router never overwrites aria-current="page"
+                  // onto a parent app icon when its home sub-app is pinned and active (#12161).
+                  <a
+                    href={a.home.replace('$slug', encodedSlug)}
                     aria-current={selected ? 'page' : undefined}
                     aria-label={fullAriaLabel}
+                    onClick={(event) => {
+                      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+                        return;
+                      }
+                      event.preventDefault();
+                      void navigate({ to: a.home, params: { slug } });
+                      onNavigate?.();
+                    }}
                     className={cn(
                       'group relative flex shrink-0 items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
                       itemSizeClass,
@@ -485,7 +508,7 @@ export function AppRail({
                         )
                       }
                     />
-                  </Link>
+                  </a>
                 }
               />
               {!isDrawer && isCollapsed && <TooltipContent side="right">{label}</TooltipContent>}

@@ -277,6 +277,7 @@ function NavItemPinMenu({
   itemLabel,
   labelKey,
   pinned,
+  isDrawer,
   onTogglePin,
   children,
 }: {
@@ -284,6 +285,7 @@ function NavItemPinMenu({
   itemLabel: string;
   labelKey: string;
   pinned: boolean;
+  isDrawer: boolean;
   onTogglePin: (to: NavItem['to']) => void;
   children: (props: { onContextMenu: (event: ReactMouseEvent<HTMLAnchorElement>) => void }) => ReactNode;
 }) {
@@ -307,7 +309,13 @@ function NavItemPinMenu({
         >
           <MoreHorizontalIcon className="size-3.5" />
         </DropdownMenuTrigger>
-        <DropdownMenuContent container={hostRef} side="right" align="start" sideOffset={4} className="w-48 min-w-48">
+        <DropdownMenuContent
+          {...(isDrawer ? { container: hostRef } : {})}
+          side="right"
+          align="start"
+          sideOffset={4}
+          className="w-48 min-w-48"
+        >
           <DropdownMenuItem
             data-testid={`nav-pin-toggle-${labelKey}`}
             onClick={() => onTogglePin(itemTo)}
@@ -727,6 +735,7 @@ export function ShellNav({
             itemLabel={itemDisplayLabel}
             labelKey={item.label}
             pinned={Boolean(pinnedPaths?.has(item.to))}
+            isDrawer={isDrawer}
             onTogglePin={onTogglePin}
           >
             {({ onContextMenu }) => buildRootLink(onContextMenu)}
