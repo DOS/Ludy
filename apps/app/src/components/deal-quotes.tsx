@@ -212,6 +212,7 @@ function fromQuote(quote: Quote): LineDraft[] {
     discount: l.discountPercent === '0' ? '' : l.discountPercent,
     vatRate: l.vatRate ?? '10%',
     stockItemId: l.stockItemId,
+    stockUnit: l.stockItemId ? (l.unit ?? '') : null,
     optional: l.optional ?? false,
     selected: l.selected ?? true,
   }));
@@ -242,12 +243,14 @@ type SuggestedLine = QuoteSuggested['lines'][number];
 // switch for AI on customers' words off or a refused answer, one line says so and the editor works as it does without AI.
 export function QuoteSuggestions({
   dealId,
+  quoteId,
   room,
   vat,
   currency = 'VND',
   onApply,
 }: {
   dealId: string;
+  quoteId?: string | undefined;
   room: number;
   vat: string;
   currency?: string | undefined;
@@ -281,12 +284,16 @@ export function QuoteSuggestions({
     setApplied(false);
     setError(null);
     setIsPending(false);
-  }, [dealId, currency]);
+  }, [dealId, quoteId, currency]);
 
   const ask = useMutation({
     mutationFn: async (vars: { seq: number; requestCurrency: string }) => {
       const parsed = zBaseCurrency.safeParse(vars.requestCurrency);
-      const result = await client.crm.quotes.suggest(parsed.success ? { dealId, currency: parsed.data } : { dealId });
+      const result = await client.crm.quotes.suggest({
+        dealId,
+        ...(quoteId ? { quoteId } : {}),
+        ...(parsed.success ? { currency: parsed.data } : {}),
+      });
       return { result, ...vars };
     },
     onMutate: () => {
@@ -331,7 +338,7 @@ export function QuoteSuggestions({
         vatRate: l.vatRate ?? vat,
         stockItemId: l.stockItemId ?? null,
         stockSku: l.stockSku ?? null,
-        stockUnit: l.stockItemId ? (l.unit ?? null) : null,
+        stockUnit: l.stockItemId ? (l.unit ?? '') : null,
         stockOnHand: l.stockOnHand ?? null,
         stockWarning: l.stockWarning ?? null,
         stockPriceCurrency: null,
@@ -711,6 +718,7 @@ export function QuoteEditor({
                 <QuoteSuggestions
                   key={quoteCurrency}
                   dealId={quote.dealId}
+                  quoteId={quote.id}
                   room={QUOTE_LINES_MAX - lines.length}
                   vat={vat}
                   currency={quoteCurrency}
@@ -765,7 +773,6 @@ export function QuoteEditor({
                                 const stockUnitMismatch =
                                   line.stockItemId !== null &&
                                   line.stockUnit != null &&
-                                  line.stockUnit.trim() !== '' &&
                                   nextUnit.trim() !== '' &&
                                   nextUnit.trim().toLowerCase() !== line.stockUnit.trim().toLowerCase();
                                 patch(

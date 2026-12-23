@@ -15,6 +15,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
+  vietnamToday,
   zQuoteStockCatalogResult,
   type Deal,
   type PipelineStage,
@@ -438,5 +439,140 @@ suite('crm.quote.stock_catalog & stock-linked suggest_source on PostgreSQL (#119
       dealId: deal.id,
     });
     expect(sourceAppOff.stockItems).toBeUndefined();
+  });
+
+  it('ignores mismatched-unit lastSoldPrice, scopes suggest_source by quoteId issuer entity, and guards Finance handoff unit mismatch', async () => {
+    const org = await seedOrg('Org Unit & Entity Guard');
+    const party = await org.party('Khách hàng C');
+    const dealA = await org.exec<Deal>(org.member, 'crm.deal.create', {
+      partyId: party,
+      title: 'Deal Main Entity',
+      amount: '1000000',
+      expectedClose: '2026-12-31',
+    });
+    const dealB = await org.exec<Deal>(org.member, 'crm.deal.create', {
+      partyId: party,
+      title: 'Deal Other',
+      amount: '500000',
+      expectedClose: '2026-12-31',
+    });
+
+    // Main entity item in 'chai'
+    const mainItem = await org.exec<{ id: string }>(org.owner, 'finance.stock_item.save', {
+      itemId: null,
+      legalEntityId: null,
+      code: 'NUOC-01',
+      name: 'Nước suối 500ml',
+      unit: 'chai',
+      stockAccount: '156',
+      trade: 'goods',
+    });
+
+    // Second (non-default) legal entity with its own stock item
+    const branchRows = await adminQuery<{ id: string }>(
+      "INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, is_default, created_by) VALUES ($1, 'Chi nhánh Đà Nẵng', 'branch', false, $2) RETURNING id",
+      [org.orgId, org.owner],
+    );
+    const branchEntityId = branchRows[0]!.id;
+    const branchItem = await org.exec<{ id: string }>(org.owner, 'finance.stock_item.save', {
+      itemId: null,
+      legalEntityId: branchEntityId,
+      code: 'DN-01',
+      name: 'Đặc sản Đà Nẵng',
+      unit: 'hộp',
+      stockAccount: '156',
+      trade: 'goods',
+    });
+
+    // Older quote with matching unit 'chai' at 10000, newer quote with mismatched unit 'thùng' at 240000.
+    const oldDraft = await org.exec<Quote>(org.member, 'crm.quote.save', { dealId: dealA.id, lines: [] });
+    await org.exec<Quote>(org.member, 'crm.quote.save', {
+      quoteId: oldDraft.id,
+      version: oldDraft.version,
+      currency: 'VND',
+      lines: [
+        {
+          kind: 'item',
+          description: 'Nước suối 500ml',
+          unit: 'chai',
+          quantity: '10',
+          unitPrice: '10000',
+          vatRate: '8%',
+          stockItemId: mainItem.id,
+        },
+      ],
+    });
+    const wrongUnitDraft = await org.exec<Quote>(org.member, 'crm.quote.save', { dealId: dealA.id, lines: [] });
+    const wrongUnitSaved = await org.exec<Quote>(org.member, 'crm.quote.save', {
+      quoteId: wrongUnitDraft.id,
+      version: wrongUnitDraft.version,
+      currency: 'VND',
+      lines: [
+        {
+          kind: 'item',
+          description: 'Nước suối 500ml (thùng)',
+          unit: 'thùng',
+          quantity: '2',
+          unitPrice: '240000',
+          vatRate: '8%',
+          stockItemId: mainItem.id,
+        },
+      ],
+    });
+
+    // Catalog must skip the mismatched 'thùng' price (240000) and return the matching 'chai' price (10000).
+    const catalog = await org.query<QuoteStockCatalogResult>(org.member, 'crm.quote.stock_catalog', {
+      partyId: party,
+      currency: 'VND',
+    });
+    expect(catalog.items.find((i) => i.id === mainItem.id)).toMatchObject({
+      unit: 'chai',
+      lastSoldPrice: '10000',
+      currency: 'VND',
+    });
+
+    // Finance stock handoff must refuse factor-1 delivery when the order line unit ('thùng') differs from item unit ('chai').
+    const wrongSent = await org.exec<QuoteSent>(org.member, 'crm.quote.send', {
+      quoteId: wrongUnitSaved.id,
+      version: wrongUnitSaved.version,
+      via: 'link',
+    });
+    const wrongAccepted = await org.exec<QuoteDecided>(org.member, 'crm.quote.accept', {
+      quoteId: wrongSent.quote.id,
+      version: wrongSent.quote.version,
+    });
+    const wrongHandoff = await org.query<SalesOrderHandoff>(org.member, 'crm.sales_order.handoff', {
+      orderId: wrongAccepted.orderId!,
+    });
+    await expect(
+      org.exec(org.owner, 'finance.stock.move_from_order_line', {
+        handoff: wrongHandoff,
+        lineNo: 1,
+        date: vietnamToday(new Date()),
+      }),
+    ).rejects.toMatchObject({ code: 'STOCK_ORDER_LINE_NO_ITEM' });
+
+    // Quote issued by the branch legal entity: crm.quote.suggest_source with quoteId returns the branch entity's stock.
+    const branchDraft = await org.exec<Quote>(org.member, 'crm.quote.save', { dealId: dealA.id, lines: [] });
+    await adminQuery('UPDATE ludy_crm.quote SET issuer_entity_id = $1 WHERE org_id = $2 AND id = $3', [
+      branchEntityId,
+      org.orgId,
+      branchDraft.id,
+    ]);
+    const branchSource = await org.query<QuoteSuggestSource>(org.member, 'crm.quote.suggest_source', {
+      dealId: dealA.id,
+      quoteId: branchDraft.id,
+    });
+    expect(branchSource.stockItems).toEqual([
+      { id: branchItem.id, sku: 'DN-01', name: 'Đặc sản Đà Nẵng', unit: 'hộp', onHand: '0' },
+    ]);
+
+    // Cross-deal quoteId is rejected with QUOTE_NOT_FOUND.
+    await expect(
+      org.query(org.member, 'crm.quote.suggest_source', {
+        dealId: dealB.id,
+        quoteId: branchDraft.id,
+      }),
+    ).rejects.toMatchObject({ code: 'QUOTE_NOT_FOUND' });
   });
 });

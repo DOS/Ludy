@@ -29,7 +29,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { computeLineTotals, money, sumLineTotals } from '@ludy/l10n-vn';
 import { computeDraft } from './domain/einvoice-draft.ts';
-import { moveQuantity, movableQuantity, oppositeQuantity } from './domain/stock.ts';
+import { moveQuantity, movableQuantity, oppositeQuantity, sameUnit } from './domain/stock.ts';
 import { loadDraft, toDraftInput } from './einvoice-drafts.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
@@ -291,7 +291,9 @@ export const stockMoveFromOrderLine = defineCommand({
         if (error instanceof DomainError && error.code === 'STOCK_ITEM_NOT_FOUND') return null;
         throw error;
       });
-      if (item && item.legal_entity_id === entity && item.active) target = { itemId: item.id, factor: '1' };
+      if (item && item.legal_entity_id === entity && item.active && (!line.unit?.trim() || sameUnit(line.unit, item.unit))) {
+        target = { itemId: item.id, factor: '1' };
+      }
     }
     target ??= await matchLineItem(ctx, entity, { description: line.description, unit: line.unit });
     if (!target) throw new DomainError('STOCK_ORDER_LINE_NO_ITEM', 422, 'Chưa biết dòng này là mặt hàng kho nào, hãy gán tên hàng này cho một mặt hàng rồi thử lại', { lineNo });

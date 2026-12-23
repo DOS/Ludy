@@ -165,7 +165,8 @@ export function QuoteStockPicker({
   const items = catalog.data?.items ?? [];
   const hasMore = catalog.data?.hasMore ?? false;
   const financeEnabled = catalog.data?.financeEnabled ?? true;
-  const listVisible = !catalog.isPending && !catalog.isError && items.length > 0;
+  const isSearchPending = search.trim() !== debouncedSearch || catalog.isPlaceholderData;
+  const listVisible = !catalog.isPending && !isSearchPending && !catalog.isError && items.length > 0;
   const activeItem = listVisible ? (items[activeIndex] ?? null) : null;
 
   useEffect(() => {
@@ -196,7 +197,7 @@ export function QuoteStockPicker({
     } else if (e.key === 'Enter') {
       // Always prevent accidental parent quote form submission from the stock search input.
       e.preventDefault();
-      if (!activeItem || room <= 0) return;
+      if (isSearchPending || !activeItem || room <= 0) return;
       onInsert(activeItem);
     } else if (e.key === 'Escape') {
       if (search !== '') {
@@ -237,9 +238,9 @@ export function QuoteStockPicker({
         className="w-full min-h-11 md:min-h-8"
         data-testid="quote-stock-picker-search"
       />
-      {catalog.isPending && <RowsSkeleton rows={2} />}
+      {(catalog.isPending || isSearchPending) && <RowsSkeleton rows={2} />}
       {catalog.isError && <ErrorText>{errorMessage(catalog.error)}</ErrorText>}
-      {!catalog.isPending && !catalog.isError && items.length === 0 && (
+      {!catalog.isPending && !isSearchPending && !catalog.isError && items.length === 0 && (
         <p className="text-xs text-muted-foreground" data-testid="quote-stock-picker-empty">
           {hasActiveFilter ? t('emptyFiltered') : t('emptyCatalog')}
         </p>
@@ -321,14 +322,14 @@ export function QuoteStockPicker({
           })}
         </ul>
       )}
-      {(page > 0 || hasMore) && (
+      {!isSearchPending && (page > 0 || hasMore) && (
         <div className="flex items-center justify-end gap-2">
           <Button
             type="button"
             variant="outline"
             size="sm"
             className="min-h-11 md:min-h-8"
-            disabled={page === 0}
+            disabled={page === 0 || isSearchPending}
             onClick={() => setPage((p) => Math.max(0, p - 1))}
             data-testid="quote-stock-picker-prev"
           >
@@ -339,7 +340,7 @@ export function QuoteStockPicker({
             variant="outline"
             size="sm"
             className="min-h-11 md:min-h-8"
-            disabled={!hasMore}
+            disabled={!hasMore || isSearchPending}
             onClick={() => setPage((p) => p + 1)}
             data-testid="quote-stock-picker-next"
           >

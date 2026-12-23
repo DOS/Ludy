@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   QUOTE_STOCK_CATALOG_PAGE_SIZE,
+  type Quote,
   type QuoteStockCatalogItem,
   type QuoteStockCatalogResult,
   type QuoteSuggested,
@@ -20,6 +21,17 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const testState = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
   suggest: vi.fn(),
+  saveCalls: [] as unknown[],
+  stockCatalogFetcher: null as ((input: Record<string, unknown>) => Promise<QuoteStockCatalogResult>) | null,
+}));
+
+vi.mock('@tanstack/react-router', () => ({
+  useParams: () => ({ slug: 'acme' }),
+  Link: ({ children, ...rest }: { children?: unknown }) => <a {...(rest as object)}>{children as never}</a>,
+}));
+
+vi.mock('../src/components/linked-meetings.tsx', () => ({
+  meetingsInstalled: () => false,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -33,7 +45,24 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'queryOptions') {
           return (opts?: { input?: unknown }) => ({
             queryKey: [...path, opts?.input ?? null],
-            queryFn: () => Promise.reject(new Error('not fetched')),
+            queryFn: () => {
+              const route = path.join('.');
+              if (route === 'crm.quotes.stockCatalog' && testState.stockCatalogFetcher) {
+                return testState.stockCatalogFetcher((opts?.input ?? {}) as Record<string, unknown>);
+              }
+              return Promise.reject(new Error('not fetched'));
+            },
+          });
+        }
+        if (prop === 'mutationOptions') {
+          return (opts?: { onSuccess?: (data: unknown) => void }) => ({
+            mutationFn: async (input: unknown) => {
+              if (path.join('.') === 'crm.quotes.save') {
+                testState.saveCalls.push(input);
+              }
+              opts?.onSuccess?.({});
+              return {};
+            },
           });
         }
         if (prop === 'key') return () => path;
@@ -51,6 +80,7 @@ vi.mock('../src/lib/api.ts', async () => {
     },
     queryClient: testState.client,
     errorMessage: (e: unknown) => String(e),
+    apiFetch: () => Promise.reject(new Error('not fetched')),
   };
 });
 
@@ -62,10 +92,11 @@ await bootstrapDom.teardownScopedDom();
 const { QuoteStockPicker, buildStockLineDraft, computeLineStockWarning, isStockOutOfStock } = await import(
   '../src/components/quote-stock-picker.tsx'
 );
-const { QuoteSuggestions } = await import('../src/components/deal-quotes.tsx');
+const { QuoteEditor, QuoteSuggestions } = await import('../src/components/deal-quotes.tsx');
 
 const PARTY_ID = '0192c6a0-7b3e-7c1d-8a4f-2b9d3c5e6f01';
 const DEAL_ID = '0192c6a0-7b3e-7c1d-8a4f-2b9d3c5e6f02';
+const QUOTE_ID = '0192c6a0-7b3e-7c1d-8a4f-2b9d3c5e6f03';
 const ITEM_1: QuoteStockCatalogItem = {
   id: '0192c6a0-7b3e-7c1d-8a4f-2b9d3c5e6f11',
   sku: 'BANH-01',
@@ -92,6 +123,8 @@ const domHarness = createScopedDomHarness();
 beforeEach(() => {
   testState.client.clear();
   testState.suggest.mockReset();
+  testState.saveCalls = [];
+  testState.stockCatalogFetcher = null;
   setActiveLocale('vi');
 });
 
@@ -287,7 +320,213 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
     });
   });
 
-  it('renders Dy stock badges/warnings in QuoteSuggestions and forwards stockItemId on Apply', async () => {
+  it('ignores Enter and hides stale options while search debounce or placeholder fetch is pending', async () => {
+    setActiveLocale('en');
+    let resolveFiltered: ((value: QuoteStockCatalogResult) => void) | null = null;
+    testState.stockCatalogFetcher = (input) => {
+      if (input.search === 'TRA-02') {
+        return new Promise<QuoteStockCatalogResult>((resolve) => {
+          resolveFiltered = resolve;
+        });
+      }
+      return Promise.resolve({
+        financeEnabled: true,
+        orgBaseCurrency: 'VND',
+        items: [ITEM_1, ITEM_2],
+        hasMore: false,
+      });
+    };
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const onInsert = vi.fn();
+    const root = createRoot(container as unknown as Element);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.client}>
+          <I18nProvider>
+            <QuoteStockPicker partyId={PARTY_ID} currency="VND" room={10} onInsert={onInsert} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await flushAsync();
+    });
+
+    expect(container.querySelectorAll('[data-testid="quote-stock-picker-option"]')).toHaveLength(2);
+    const getInputProps = () => {
+      const node = container.querySelector('[data-testid="quote-stock-picker-search"]')!;
+      return Object.entries(node as unknown as Record<string, unknown>).find(([k]) => k.startsWith('__reactProps$'))?.[1] as
+        | {
+            onChange?: (e: { target: { value: string } }) => void;
+            onKeyDown?: (e: { key: string; preventDefault: () => void }) => void;
+          }
+        | undefined;
+    };
+
+    // 1. Type "TRA-02" and press Enter immediately (during 200ms debounce): must NOT insert stale ITEM_1.
+    await act(async () => {
+      getInputProps()?.onChange?.({ target: { value: 'TRA-02' } });
+    });
+    expect(container.querySelectorAll('[data-testid="quote-stock-picker-option"]')).toHaveLength(0);
+    let preventedDuringDebounce = false;
+    await act(async () => {
+      getInputProps()?.onKeyDown?.({ key: 'Enter', preventDefault: () => { preventedDuringDebounce = true; } });
+    });
+    expect(preventedDuringDebounce).toBe(true);
+    expect(onInsert).not.toHaveBeenCalled();
+
+    // 2. Wait past 200ms debounce while filtered query is still in flight (isPlaceholderData === true): still must NOT insert stale ITEM_1.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      await flushAsync();
+    });
+    expect(resolveFiltered).not.toBeNull();
+    expect(container.querySelectorAll('[data-testid="quote-stock-picker-option"]')).toHaveLength(0);
+    let preventedDuringFetch = false;
+    await act(async () => {
+      getInputProps()?.onKeyDown?.({ key: 'Enter', preventDefault: () => { preventedDuringFetch = true; } });
+    });
+    expect(preventedDuringFetch).toBe(true);
+    expect(onInsert).not.toHaveBeenCalled();
+
+    // 3. Resolve fresh "TRA-02" results: Enter now inserts ITEM_2.
+    await act(async () => {
+      resolveFiltered?.({
+        financeEnabled: true,
+        orgBaseCurrency: 'VND',
+        items: [ITEM_2],
+        hasMore: false,
+      });
+      await flushAsync();
+    });
+    expect(container.querySelectorAll('[data-testid="quote-stock-picker-option"]')).toHaveLength(1);
+    await act(async () => {
+      getInputProps()?.onKeyDown?.({ key: 'Enter', preventDefault: () => undefined });
+    });
+    expect(onInsert).toHaveBeenCalledTimes(1);
+    expect(onInsert).toHaveBeenCalledWith(ITEM_2);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('unlinks stockItemId in QuoteEditor when a saved/reopened stock-linked line unit is changed', async () => {
+    setActiveLocale('en');
+    const savedQuote: Quote = {
+      id: QUOTE_ID,
+      dealId: DEAL_ID,
+      dealTitle: 'Beverage deal',
+      partyId: PARTY_ID,
+      partyName: 'Acme Buyer',
+      number: null,
+      revision: 1,
+      revisesId: null,
+      status: 'draft',
+      expired: false,
+      validUntil: '2026-12-31',
+      currency: 'VND',
+      subtotal: '240000',
+      vatAmount: '19200',
+      total: '259200',
+      lineCount: 1,
+      sentAt: null,
+      sentVia: null,
+      firstViewedAt: null,
+      version: 2,
+      createdBy: '0192c6a0-7b3e-7c1d-8a4f-2b9d3c5e6f99',
+      createdAt: '2026-11-15T02:00:00.000Z',
+      updatedAt: '2026-11-15T02:00:00.000Z',
+      actorOrigin: 'ui',
+      tainted: false,
+      notes: null,
+      terms: null,
+      buyer: null,
+      lines: [
+        {
+          lineNo: 1,
+          kind: 'item',
+          description: 'Bottled tea',
+          unit: 'chai',
+          quantity: '2',
+          unitPrice: '120000',
+          discountPercent: '0',
+          vatRate: '8%',
+          amount: '240000',
+          vatAmount: '19200',
+          stockItemId: ITEM_1.id,
+          optional: false,
+          selected: true,
+        },
+      ],
+      links: [],
+    };
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.client}>
+          <I18nProvider>
+            <QuoteEditor quote={savedQuote} canEdit sent={null} onSent={() => undefined} onClose={() => undefined} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await flushAsync();
+    });
+
+    // Saved stock link badge is initially shown on the reopened line.
+    expect(container.querySelector('[data-testid="quote-line-stock-sku"]')).not.toBeNull();
+
+    // Locate the unit input ("chai") inside the first quote line and change it to "thùng".
+    const lineEl = container.querySelector('[data-testid="quote-line"]')!;
+    const unitInput = lineEl.querySelectorAll('input').find((inp) => {
+      const props = Object.entries(inp as unknown as Record<string, unknown>).find(([k]) => k.startsWith('__reactProps$'))?.[1] as
+        | { value?: string }
+        | undefined;
+      return props?.value === 'chai';
+    });
+    expect(unitInput).toBeDefined();
+    const unitProps = Object.entries(unitInput as unknown as Record<string, unknown>).find(([k]) => k.startsWith('__reactProps$'))?.[1] as
+      | { onChange?: (e: { target: { value: string } }) => void }
+      | undefined;
+
+    await act(async () => {
+      unitProps?.onChange?.({ target: { value: 'thùng' } });
+      await flushAsync();
+    });
+
+    // Stock link badge must be removed immediately so Finance handoff never issues wrong units at factor 1.
+    expect(container.querySelector('[data-testid="quote-line-stock-sku"]')).toBeNull();
+
+    // Submitting the form sends stockItemId: null for the edited line.
+    const form = container.querySelector('form')!;
+    const formProps = Object.entries(form as unknown as Record<string, unknown>).find(([k]) => k.startsWith('__reactProps$'))?.[1] as
+      | { onSubmit?: (e: { preventDefault: () => void; currentTarget: unknown }) => void }
+      | undefined;
+    await act(async () => {
+      formProps?.onSubmit?.({
+        preventDefault: () => undefined,
+        currentTarget: { querySelectorAll: () => [] },
+      });
+      await flushAsync();
+    });
+
+    expect(testState.saveCalls).toHaveLength(1);
+    const savedPayload = testState.saveCalls[0] as { lines: Array<{ unit: string | null; stockItemId: string | null }> };
+    expect(savedPayload.lines[0]).toMatchObject({ unit: 'thùng', stockItemId: null });
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('renders Dy stock badges/warnings in QuoteSuggestions and forwards quoteId and stockItemId on Apply', async () => {
     setActiveLocale('en');
     const payload: QuoteSuggested = {
       ai: 'used',
@@ -319,7 +558,7 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
       root.render(
         <QueryClientProvider client={testState.client}>
           <I18nProvider>
-            <QuoteSuggestions dealId={DEAL_ID} room={10} vat="10%" currency="VND" onApply={onApply} />
+            <QuoteSuggestions dealId={DEAL_ID} quoteId={QUOTE_ID} room={10} vat="10%" currency="VND" onApply={onApply} />
           </I18nProvider>
         </QueryClientProvider>,
       );
@@ -339,6 +578,7 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
     };
 
     await clickNode(askBtn!);
+    expect(testState.suggest).toHaveBeenCalledWith({ dealId: DEAL_ID, quoteId: QUOTE_ID, currency: 'VND' });
     expect(container.querySelector('[data-testid="quote-suggest-stock-sku"]')?.textContent).toContain('BANH-01');
     expect(container.querySelector('[data-testid="quote-suggest-stock-onhand"]')?.textContent).toContain('12');
     expect(container.querySelector('[data-testid="quote-suggest-stock-warning"]')?.textContent).toContain(

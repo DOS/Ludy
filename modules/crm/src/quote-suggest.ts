@@ -58,6 +58,16 @@ export const quoteSuggestSource = defineQuery({
       WHERE d.org_id = ${ctx.orgId}::uuid AND d.id = ${input.dealId}::uuid`.execute(ctx.trx);
     const row = deal.rows[0];
     if (!row) throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
+    if (input.quoteId) {
+      const ownedQuote = await ctx.trx
+        .selectFrom('ludy_crm.quote')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.quoteId)
+        .where('deal_id', '=', input.dealId)
+        .executeTakeFirst();
+      if (!ownedQuote) throw new DomainError('QUOTE_NOT_FOUND', 404, 'Không tìm thấy báo giá này');
+    }
     const tenant = await ctx.trx
       .selectFrom('ludy_kernel.tenant')
       .select(['base_currency', 'localization_pack'])
@@ -110,7 +120,7 @@ export const quoteSuggestSource = defineQuery({
     const stockItems: QuoteSuggestStockItem[] = [];
     let stockCatalogTruncated = false;
     if (await isFinanceActive(ctx)) {
-      const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
+      const legalEntityId = await resolveQuoteIssuerEntityId(ctx, input.quoteId);
       const lookup = await ctx.query<StockItem[]>('finance.stock_item.list', {
         includeInactive: false,
         ...(legalEntityId ? { legalEntityId } : {}),

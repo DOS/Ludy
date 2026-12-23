@@ -442,7 +442,7 @@ export const QUOTE_STOCK_WARNING_KINDS = ['out_of_stock', 'low_stock'] as const;
 export type QuoteStockWarningKind = (typeof QUOTE_STOCK_WARNING_KINDS)[number];
 export const QUOTE_STOCK_CATALOG_PAGE_SIZE = 25;
 export const QUOTE_STOCK_CATALOG_SEARCH_MAX = 100;
-export const zQuoteSuggestInput = z.strictObject({ dealId: zId, currency: zBaseCurrency.optional() });
+export const zQuoteSuggestInput = z.strictObject({ dealId: zId, quoteId: zId.optional(), currency: zBaseCurrency.optional() });
 export type QuoteSuggestInput = z.infer<typeof zQuoteSuggestInput>;
 export const zQuoteSuggestedLine = z.strictObject({
   description: z.string().min(1).max(QUOTE_DESCRIPTION_MAX),
