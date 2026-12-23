@@ -5,7 +5,19 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { isSafeHttpsUrl, QUOTE_ACCEPTED_BY_NAME_MAX, QUOTE_ACCEPTED_NOTE_MAX, vietnamToday, type QuoteDocument, type QuotePublicAcceptResult } from '@ludy/kernel-contract';
+import {
+  isSafeHttpsUrl,
+  QUOTE_ACCEPTED_BY_NAME_MAX,
+  QUOTE_ACCEPTED_NOTE_MAX,
+  QUOTE_CUSTOMER_RESPONSE_NOTE_MAX,
+  QUOTE_DECLINE_REASON_CODES,
+  vietnamToday,
+  type QuoteCustomerResponseAction,
+  type QuoteDeclineReasonCode,
+  type QuoteDocument,
+  type QuotePublicAcceptResult,
+  type QuotePublicDeclineResult,
+} from '@ludy/kernel-contract';
 import { money as decMoney, sumLineTotals } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -42,6 +54,21 @@ async function submitSelfAccept(
   });
   if (!res.ok) throw await apiErrorFromResponse(res);
   return (await res.json()) as QuotePublicAcceptResult;
+}
+
+async function submitPublicDecline(
+  input: { token: string; action: QuoteCustomerResponseAction; reasonCode: QuoteDeclineReasonCode; note: string | null },
+  idempotencyKey: string,
+): Promise<QuotePublicDeclineResult> {
+  const res = await fetch(apiUrl('/api/quote/decline'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey },
+    body: JSON.stringify(input),
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+  });
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  return (await res.json()) as QuotePublicDeclineResult;
 }
 
 function defaultSelectedLines(lines: QuoteDocument['lines']): number[] {
@@ -120,6 +147,12 @@ function QuoteDocumentView({ token }: { token: string | null }) {
   const [nameMissing, setNameMissing] = useState(false);
   const [confirmed, setConfirmed] = useState<QuotePublicAcceptResult | null>(null);
   const [submitKey] = useState(() => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `qa_${Date.now()}`));
+  const [responseOpen, setResponseOpen] = useState(false);
+  const [responseAction, setResponseAction] = useState<QuoteCustomerResponseAction>('request_revision');
+  const [responseReason, setResponseReason] = useState<QuoteDeclineReasonCode>('price');
+  const [responseNote, setResponseNote] = useState('');
+  const [responded, setResponded] = useState<QuotePublicDeclineResult | null>(null);
+  const [responseKey] = useState(() => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `qd_${Date.now()}`));
   const quoteCurrency = doc?.currency ?? 'VND';
   const isGlobalPack = doc?.localizationPack === 'global';
   const money = (value: string) => f.money(value, quoteCurrency);
@@ -144,7 +177,18 @@ function QuoteDocumentView({ token }: { token: string | null }) {
   const items = (doc?.lines ?? []).filter((l) => l.kind === 'item');
   const hasDiscount = items.some((l) => hasPercent(l.discountPercent));
   const hasOptional = items.some((l) => l.optional === true);
-  const canSelfAccept = Boolean(doc && doc.status === 'sent' && !doc.expired && doc.canSelfAccept !== false && !confirmed);
+  const activeResponseAction = responded?.action ?? doc?.customerResponseAction ?? null;
+  const activeResponseReason = responded?.reasonCode ?? doc?.customerResponseReasonCode ?? null;
+  const activeResponseNote = responded ? responded.note : (doc?.customerResponseNote ?? null);
+  const activeResponseAt = responded?.respondedAt ?? doc?.customerResponseAt ?? null;
+  const hasCustomerResponse = activeResponseAction !== null && doc?.status !== 'accepted';
+  const canSelfAccept = Boolean(doc && doc.status === 'sent' && !doc.expired && doc.canSelfAccept !== false && !confirmed && !hasCustomerResponse);
+  const canRespond = Boolean(
+    canSelfAccept &&
+      doc?.canRespond !== false &&
+      doc?.paymentStatus !== 'paid' &&
+      doc?.paymentStatus !== 'proposed',
+  );
   const docKey = doc ? `${token ?? ''}:${doc.number}:${doc.revision}:${doc.status}` : '';
   const selectedLineNos =
     canSelfAccept && selectedOverride && selectedOverride.key === docKey
@@ -177,7 +221,9 @@ function QuoteDocumentView({ token }: { token: string | null }) {
     pc?.status !== 'pending' ||
     (decMoney(displayTotals.total).equals(decMoney(pc.amount)) &&
       (pc.currency ?? 'VND').trim().toUpperCase() === quoteCurrency.trim().toUpperCase());
-  const showPaymentCollection = Boolean(pc && (doc?.status !== 'declined' || pc.status === 'paid') && pendingPcMatchesTotal);
+  const showPaymentCollection = Boolean(
+    pc && (pc.status === 'paid' || (doc?.status !== 'declined' && !hasCustomerResponse)) && pendingPcMatchesTotal,
+  );
   const isVndQuote = quoteCurrency.trim().toUpperCase() === 'VND';
   const pendingVietQrMatchesTotal =
     vietQr?.status !== 'pending' ||
@@ -186,7 +232,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
     !showPaymentCollection &&
       isVndQuote &&
       vietQr &&
-      (doc?.status !== 'declined' || vietQr.status === 'paid') &&
+      (vietQr.status === 'paid' || (doc?.status !== 'declined' && !hasCustomerResponse)) &&
       pendingVietQrMatchesTotal &&
       (vietQr.status === 'paid' || (vietQrSvg && vietQrSvg.ok)),
   );
@@ -232,6 +278,44 @@ function QuoteDocumentView({ token }: { token: string | null }) {
       selectedLineNos,
       acceptedByName: trimmedName,
       acceptedNote: acceptedNote.trim() || null,
+    });
+  };
+
+  const declineMutation = useMutation({
+    mutationFn: (payload: {
+      token: string;
+      action: QuoteCustomerResponseAction;
+      reasonCode: QuoteDeclineReasonCode;
+      note: string | null;
+    }) => submitPublicDecline(payload, responseKey),
+    onSuccess: (result) => {
+      setResponded(result);
+      setResponseOpen(false);
+      if (token && doc) {
+        queryClient.setQueryData<QuoteDocument>(['quote-document', token], {
+          ...doc,
+          status: result.status,
+          canSelfAccept: false,
+          canRespond: false,
+          customerResponseAction: result.action,
+          customerResponseReasonCode: result.reasonCode,
+          customerResponseNote: result.note,
+          customerResponseAt: result.respondedAt,
+          paymentCollection: doc.paymentCollection?.status === 'paid' ? doc.paymentCollection : undefined,
+          vietQr: doc.vietQr?.status === 'paid' ? doc.vietQr : undefined,
+        });
+      }
+    },
+  });
+
+  const handleResponseSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!token || !canRespond) return;
+    declineMutation.mutate({
+      token,
+      action: responseAction,
+      reasonCode: responseReason,
+      note: responseNote.trim() || null,
     });
   };
   // "2 gói × 1.500.000": the quantity with its unit, times the full-precision unit price (up to 8 decimals), whichever of them the line has.
@@ -300,6 +384,11 @@ function QuoteDocumentView({ token }: { token: string | null }) {
               </p>
               {doc.status === 'accepted' && <p className="font-medium text-foreground">{t('accepted')}</p>}
               {doc.status === 'declined' && <p className="font-medium text-foreground">{t('declined')}</p>}
+              {doc.status === 'sent' && activeResponseAction === 'request_revision' && (
+                <p className="font-medium text-foreground" data-testid="quote-revision-requested-header">
+                  {t('revisionRequested')}
+                </p>
+              )}
               {doc.paymentStatus === 'paid' && !showPaymentCollection && !showVietQr && (
                 <p className="font-medium text-foreground" data-testid="quote-paid-header">
                   {doc.paymentPaidAt
@@ -489,6 +578,36 @@ function QuoteDocumentView({ token }: { token: string | null }) {
             </section>
           )}
 
+          {hasCustomerResponse && (
+            <section
+              className="space-y-1 rounded-md border border-border bg-muted/40 p-4 print:break-inside-avoid"
+              role="status"
+              aria-label={
+                activeResponseAction === 'decline' ? t('response.confirmedDeclineTitle') : t('response.confirmedRevisionTitle')
+              }
+              data-testid="quote-customer-response-banner"
+            >
+              <h3 className="text-sm font-semibold text-foreground">
+                {activeResponseAction === 'decline' ? t('response.confirmedDeclineTitle') : t('response.confirmedRevisionTitle')}
+              </h3>
+              {activeResponseReason && (
+                <p className="text-sm text-muted-foreground">
+                  {t('response.confirmedReason', { reason: t(`response.reasons.${activeResponseReason}`) })}
+                </p>
+              )}
+              {activeResponseAt && (
+                <p className="text-sm text-muted-foreground">
+                  {t('response.confirmedAt', { date: f.date(vietnamToday(new Date(activeResponseAt))) })}
+                </p>
+              )}
+              {activeResponseNote && (
+                <p className="break-words whitespace-pre-line text-sm text-muted-foreground">
+                  {t('response.confirmedNote', { note: activeResponseNote })}
+                </p>
+              )}
+            </section>
+          )}
+
           {canSelfAccept && (
             <section
               className="space-y-3 rounded-md border border-border p-4 print:hidden"
@@ -545,6 +664,102 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                   {acceptMutation.isPending ? t('selfAccept.submitting') : t('selfAccept.submit')}
                 </Button>
               </form>
+            </section>
+          )}
+
+          {canRespond && (
+            <section
+              className="space-y-3 rounded-md border border-border p-4 print:hidden"
+              aria-labelledby="quote-customer-response-title"
+              data-testid="quote-customer-response"
+            >
+              <div className="space-y-1">
+                <h3 id="quote-customer-response-title" className="text-sm font-semibold text-foreground">
+                  {t('response.title')}
+                </h3>
+                <p className="text-sm text-muted-foreground">{t('response.hint')}</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant={responseOpen && responseAction === 'request_revision' ? 'secondary' : 'outline'}
+                  className="min-h-11 sm:min-h-9"
+                  aria-expanded={responseOpen && responseAction === 'request_revision'}
+                  onClick={() => {
+                    setResponseAction('request_revision');
+                    setResponseOpen(true);
+                  }}
+                  data-testid="quote-response-open-revision"
+                >
+                  {t('response.actionRequestRevision')}
+                </Button>
+                <Button
+                  type="button"
+                  variant={responseOpen && responseAction === 'decline' ? 'destructive' : 'outline'}
+                  className="min-h-11 sm:min-h-9"
+                  aria-expanded={responseOpen && responseAction === 'decline'}
+                  onClick={() => {
+                    setResponseAction('decline');
+                    setResponseOpen(true);
+                  }}
+                  data-testid="quote-response-open-decline"
+                >
+                  {t('response.actionDecline')}
+                </Button>
+              </div>
+              {responseOpen && (
+                <form onSubmit={handleResponseSubmit} noValidate className="space-y-3 border-t border-border pt-3" data-testid="quote-response-form">
+                  <fieldset className="space-y-2">
+                    <legend className="text-xs font-medium text-foreground">{t('response.reasonLegend')}</legend>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {QUOTE_DECLINE_REASON_CODES.map((code) => (
+                        <label
+                          key={code}
+                          className="flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-sm text-foreground hover:bg-muted/40"
+                        >
+                          <input
+                            type="radio"
+                            name="quote-response-reason"
+                            value={code}
+                            checked={responseReason === code}
+                            onChange={() => setResponseReason(code)}
+                            data-testid={`quote-response-reason-${code}`}
+                          />
+                          <span>{t(`response.reasons.${code}`)}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                  <Field label={t('response.noteLabel')}>
+                    {(c) => (
+                      <Textarea
+                        {...c}
+                        rows={2}
+                        maxLength={QUOTE_CUSTOMER_RESPONSE_NOTE_MAX}
+                        placeholder={t('response.notePlaceholder')}
+                        value={responseNote}
+                        onChange={(e) => setResponseNote(e.target.value)}
+                        data-testid="quote-response-note"
+                      />
+                    )}
+                  </Field>
+                  {declineMutation.error && <ErrorText>{errorMessage(declineMutation.error)}</ErrorText>}
+                  <Button
+                    type="submit"
+                    variant={responseAction === 'decline' ? 'destructive' : 'default'}
+                    className="min-h-11 sm:min-h-9"
+                    loading={declineMutation.isPending}
+                    disabled={declineMutation.isPending}
+                    data-testid="quote-response-submit"
+                  >
+                    {declineMutation.isPending
+                      ? t('response.submitting')
+                      : responseAction === 'decline'
+                        ? t('response.submitDecline')
+                        : t('response.submitRevision')}
+                  </Button>
+                </form>
+              )}
             </section>
           )}
 

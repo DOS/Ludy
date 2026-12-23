@@ -343,4 +343,85 @@ describe("a sent quote's public page (#2694)", () => {
     expect(html).not.toContain('>VAT<');
     expect(html).not.toContain('Tax ID');
   });
+
+  it('shows customer decline and revision request controls on an active respondable quote in VI and EN (#11935)', () => {
+    const active = doc({ canSelfAccept: true, canRespond: true });
+    const viHtml = render('vi', active);
+    expect(viHtml).toContain('data-testid="quote-customer-response"');
+    expect(viHtml).toContain('data-testid="quote-response-open-revision"');
+    expect(viHtml).toContain('data-testid="quote-response-open-decline"');
+    expect(viHtml).toContain('Yêu cầu sửa đổi');
+    expect(viHtml).toContain('Từ chối báo giá');
+    expect(viHtml).toContain('min-h-11');
+    expect(viHtml).not.toContain('Hỏi Dy');
+    expect(viHtml).not.toContain('Hỏi Vy');
+
+    const enHtml = render('en', active);
+    expect(enHtml).toContain('data-testid="quote-customer-response"');
+    expect(enHtml).toContain('Request revision');
+    expect(enHtml).toContain('Decline quote');
+
+    // Hidden when canRespond is false or the quote is already paid/expired.
+    expect(render('vi', doc({ canRespond: false }))).not.toContain('data-testid="quote-customer-response"');
+    expect(render('vi', doc({ canRespond: true, expired: true }))).not.toContain('data-testid="quote-customer-response"');
+    expect(render('vi', doc({ canRespond: true, paymentStatus: 'paid' }))).not.toContain('data-testid="quote-customer-response"');
+  });
+
+  it('renders plain-text customer decline and revision confirmation banners and hides self-accept (#11935)', () => {
+    const revisionHtml = render(
+      'vi',
+      doc({
+        status: 'sent',
+        canSelfAccept: false,
+        canRespond: false,
+        customerResponseAction: 'request_revision',
+        customerResponseReasonCode: 'price',
+        customerResponseNote: 'Nhờ giảm <b>10%</b> cho gói năm',
+        customerResponseAt: '2026-11-11T03:00:00.000Z',
+      }),
+    );
+    expect(revisionHtml).toContain('data-testid="quote-customer-response-banner"');
+    expect(revisionHtml).not.toContain('data-testid="quote-customer-response"');
+    expect(revisionHtml).not.toContain('data-testid="quote-self-accept"');
+    expect(revisionHtml).toContain('Đã gửi yêu cầu sửa đổi báo giá');
+    expect(revisionHtml).toContain('Giá / ngân sách');
+    expect(revisionHtml).toContain('&lt;b&gt;10%&lt;/b&gt;');
+    expect(revisionHtml).not.toContain('<b>10%</b>');
+    expect(revisionHtml).toContain('11/11/2026');
+
+    const declinedHtml = render(
+      'en',
+      doc({
+        status: 'declined',
+        canSelfAccept: false,
+        canRespond: false,
+        customerResponseAction: 'decline',
+        customerResponseReasonCode: 'timeline',
+        customerResponseNote: 'Need delivery next month <script>alert(1)</script>',
+        customerResponseAt: '2026-11-12T04:00:00.000Z',
+      }),
+    );
+    expect(declinedHtml).toContain('data-testid="quote-customer-response-banner"');
+    expect(declinedHtml).not.toContain('data-testid="quote-customer-response"');
+    expect(declinedHtml).not.toContain('data-testid="quote-self-accept"');
+    expect(declinedHtml).toContain('Quote declined');
+    expect(declinedHtml).toContain('Timeline / delivery');
+    expect(declinedHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(declinedHtml).not.toContain('<script>alert(1)</script>');
+
+    // If a seller later records offline acceptance on a quote that had an earlier revision request,
+    // hide the stale revision banner so the accepted quote and payment section render cleanly.
+    const acceptedAfterRevHtml = render(
+      'vi',
+      doc({
+        status: 'accepted',
+        canSelfAccept: false,
+        canRespond: false,
+        customerResponseAction: 'request_revision',
+        customerResponseReasonCode: 'price',
+        customerResponseAt: '2026-11-11T03:00:00.000Z',
+      }),
+    );
+    expect(acceptedAfterRevHtml).not.toContain('data-testid="quote-customer-response-banner"');
+  });
 });

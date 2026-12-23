@@ -318,6 +318,7 @@ export const KERNEL_ERROR_CODES = [
   'ORDER_NUMBER_TAKEN',
   'QUOTE_ALREADY_ACCEPTED',
   'QUOTE_ALREADY_DECLINED',
+  'QUOTE_REVISION_REQUESTED',
   'QUOTE_EXPIRED',
   // Quote VietQR payment code & confirmation (#6822).
   'QUOTE_ALREADY_PAID',
@@ -2030,6 +2031,7 @@ export const KERNEL_ERROR_CODES = [
   'SOURCE_LEGAL_ENTITY',
   // Document request bank-line ownership & existence validation (#9562) and public upload link (#9725).
   'DOCUMENT_REQUEST_BANK_LINE_INVALID',
+  'DOCUMENT_REQUEST_CLOSED',
   'DOCUMENT_REQUEST_ITEM_CLOSED',
   'DOCUMENT_VOUCHER_MISMATCH',
   'BANK_LINE_AMOUNT_INVALID',

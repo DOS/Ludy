@@ -26,6 +26,7 @@ import { MonthCloseCard } from '../components/month-close-card.tsx';
 import { YearEndCard } from '../components/year-end-card.tsx';
 import { BadDebtProvisionCard } from '../components/bad-debt-provision-card.tsx';
 import { GlobalFinanceSetupCard } from '../components/finance/global-finance-setup-card.tsx';
+import { PartnerRequestsPanel } from '../components/finance/partner-requests-panel.tsx';
 import { WorkingCapitalWorkbench } from '../components/finance/working-capital-workbench.tsx';
 import { FxRevaluationCard } from '../components/fx-revaluation-card.tsx';
 import { ExpenseVarianceCard } from './expense-variance-card.tsx';
@@ -50,7 +51,8 @@ const ARROW: Record<Direction, string> = { up: '▲', down: '▼', flat: '■' }
 
 // What a card links to: the screen behind its figure.
 function CardLink({ card, slug, label }: { card: OverviewCard; slug: string; label: string }) {
-  const className = 'mt-auto text-xs text-link hover:underline';
+  const className =
+    'mt-auto inline-flex min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0';
   if (card === 'cash') return <Link to="/$slug/bank" params={{ slug }} className={className}>{label}</Link>;
   if (card === 'profit') return <Link to="/$slug/ledger" params={{ slug }} search={{ report: 'statements' }} className={className}>{label}</Link>;
   if (card === 'receivables') return <Link to="/$slug/customers" params={{ slug }} className={className}>{label}</Link>;
@@ -96,10 +98,10 @@ function FirstSteps({ slug }: { slug: string }) {
       hint={t('empty.hint')}
       action={
         <div className="flex flex-wrap justify-center gap-2">
-          <Link to="/$slug/inbox" params={{ slug }} className={buttonVariants()}>
+          <Link to="/$slug/inbox" params={{ slug }} className={cn(buttonVariants(), 'min-h-11 md:min-h-9')}>
             {t('empty.upload')}
           </Link>
-          <Link to="/$slug/bank" params={{ slug }} className={buttonVariants({ variant: 'outline' })}>
+          <Link to="/$slug/bank" params={{ slug }} className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 md:min-h-9')}>
             {t('empty.statement')}
           </Link>
         </div>
@@ -322,17 +324,21 @@ export function AccountingOverviewPage() {
         />
       )}
       <AccountingWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+      <PartnerRequestsPanel slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} role={org.data?.role} />
       {overview.isError && <LoadError error={overview.error} refetch={overview.refetch} isFetching={overview.isFetching} />}
       {!data && !overview.isError && (
-        <StatStrip columns={4} aria-busy="true">
-          {OVERVIEW_CARDS.map((card) => (
-            <CardSkeleton key={card} />
-          ))}
-        </StatStrip>
+        <div aria-busy="true" className="space-y-3">
+          <div className="h-4 w-72 max-w-full rounded bg-muted" />
+          <StatStrip columns={4}>
+            {OVERVIEW_CARDS.map((card) => (
+              <CardSkeleton key={card} className="min-h-[156px]" />
+            ))}
+          </StatStrip>
+        </div>
       )}
       {data && (
         <>
-          <p className="mb-3 text-xs text-subtle-foreground">{t('period', { from: f.date(data.from), to: f.date(data.to), previousFrom: f.date(data.previousFrom), previousTo: f.date(data.previousTo) })}</p>
+          <p role="status" aria-live="polite" className="mb-3 text-xs text-subtle-foreground">{t('period', { from: f.date(data.from), to: f.date(data.to), previousFrom: f.date(data.previousFrom), previousTo: f.date(data.previousTo) })}</p>
           {/* With no ledger data the next steps stand alone: four cards of 0 and "no change" say nothing (#3602). */}
           <OverviewCards data={data} slug={slug} />
           {data.empty && activeTab !== 'workingCapital' ? (

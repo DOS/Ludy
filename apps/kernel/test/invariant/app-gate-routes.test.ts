@@ -52,6 +52,7 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/minutes/view': { app: 'meetings', gate: 'sql', why: 'minutes_link_view asks org_app_on for meetings; before it runs, minutesView calls publicPageAllowed in TypeScript (ludy_meetings.public_page_org, then the ADR-0053 billing entitlement via runtime.appEntitled), so an org whose Meetings is off or not entitled is answered like an unknown link (404) and no view is counted (#5851)' },
   '/api/quote/logo': { app: 'crm', gate: 'sql', why: 'quote_link_logo' },
   '/api/quote/accept': { app: 'crm', gate: 'sql', why: 'quote_link_accept (#9750): publicPageAllowed + ludy_crm.quote_link_accept enforces org_app_on and entitlement with opaque 404' },
+  '/api/quote/decline': { app: 'crm', gate: 'sql', why: 'quote_link_decline (#11935, graduated from Step 0 #11943): publicPageAllowed + ludy_crm.quote_link_decline enforces org_app_on and entitlement with uniform opaque 404' },
   '/api/report/view': { app: 'social', gate: 'sql', why: 'report_link_view' },
   '/cal/:file': { app: 'social+crm+notes+projects', gate: 'sql', why: 'calendar_feed_events (social), booking_feed_events (crm), todo_feed_events (notes), and project_calendar_feed_events (projects, #9409)' },
   '/l/:code': { app: 'social', gate: 'sql', why: 'short_link_hit: no hit is counted for an off org' },
@@ -221,8 +222,6 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/projects/portal/defect/photo': { app: 'projects', gate: 'sql', why: '#11829 (Wave 37C Step 0b #11836: ludy_projects.public_page_org + runtime.appEntitled + portal_defect_photo_preflight / portal_defect_photo_commit gate org_app_on + entitlement -> opaque 404)' },
   // #11871 (Wave 38B Slice 108, graduated from Step 0 #11913): public eSign counterparty clause change-request route gated in SQL + resolvePublicToken -> opaque 404.
   '/api/public/sign/change-request': { app: 'sign', gate: 'sql', why: '#11871 Wave 38B Slice 108 public clause change-request route (resolvePublicToken + ludy_sign.public_submit_change_request gate org_app_on + entitlement + passcode/OTP -> opaque 404)' },
-  // #11935 (CRM public quote decline and revision request, Step 0): pending Step 1 PR moves /api/quote/decline from 'pending' to 'sql'.
-  '/api/quote/decline': { app: 'crm', gate: 'pending', why: '#11935 Step 0 pending public quote decline/revision-request route (publicPageAllowed + ludy_crm.quote_link_decline gate org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

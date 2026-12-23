@@ -32,6 +32,11 @@ export interface OutboundMail {
   // RFC 2919 mailing list identifier (e.g. "<topic-id.domain>") and Gmail Feedback-ID for bulk campaign mail (#544).
   listId?: string;
   feedbackId?: string;
+  // Logical sending stream so providers with separate transactional/broadcast streams (e.g. Postmark) route cleanly (#11939).
+  stream?: 'system' | 'transactional' | 'marketing';
+  // Optional provider-level categorization tag and bounded string metadata (e.g. Postmark Tag / Metadata, #11939).
+  tag?: string;
+  metadata?: Readonly<Record<string, string>>;
   // Optional org DKIM key for direct SMTP signing (#540, #544); never logged.
   dkim?: { domainName: string; keySelector: string; privateKey: string };
 }
@@ -55,7 +60,7 @@ export type MailErrorKind = 'invalid_recipient' | 'suppressed_by_provider' | 'ra
 // `code` is safe to log and to store: an error code and status, never a message.
 export type SendResult =
   | { status: 'accepted'; providerMessageId?: string }
-  | { status: 'rejected'; error: MailErrorKind; code: string; retryAfterMs?: number }
+  | { status: 'rejected'; error: MailErrorKind; code: string; retryAfterMs?: number; suppressionScope?: 'all' | 'marketing' }
   | { status: 'unknown'; code: string };
 
 // Delivery events (Email plan §3.2): the kinds E2 records. Unsubscribes and clicks come with E6 and E8.

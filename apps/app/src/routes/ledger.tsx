@@ -221,7 +221,7 @@ function AccountLedger({ period, accountCode }: { period: string; accountCode: s
     }),
     enabled: entity.ready,
   });
-  if (query.isPending) return <TableSkeleton columns={4} />;
+  if (query.isPending) return <TableSkeleton columns={9} rows={6} />;
   if (query.error) return <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />;
   const pages = query.data?.pages ?? [];
   const first = pages[0];
@@ -229,6 +229,7 @@ function AccountLedger({ period, accountCode }: { period: string; accountCode: s
   const ledger = { ...first, lines: pages.flatMap((page) => page.lines) };
   return (
     <>
+    <div className="accounting-table-region">
     <DataTable scrollFade
       stickyFirstCol
       numeric={[6, 7, 8]}
@@ -278,7 +279,7 @@ function AccountLedger({ period, accountCode }: { period: string; accountCode: s
           <TableCell className="text-foreground">
             {line.description}
             {line.reversal && (
-              <Badge variant="warning" className="ml-2">
+              <Badge variant="warning" className="ml-2 accounting-status-badge">
                 {t('reversalBadge')}
               </Badge>
             )}
@@ -301,6 +302,7 @@ function AccountLedger({ period, accountCode }: { period: string; accountCode: s
         </TableRow>
       )}
     </DataTable>
+    </div>
       {ledger.total > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-3" data-testid="ledger-account-paging">
           <p className="text-sm text-subtle-foreground" role="status" data-testid="ledger-account-shown">
@@ -1086,7 +1088,7 @@ export function LedgerPage() {
   const data = report.data;
   // The trial balance, general ledger and party tabs wait for this report. The statements tab runs its own query, so a
   // period too large for the ledger report (PERIOD_TOO_LARGE) still gets its statements.
-  const reportStatus = report.isPending ? <TableSkeleton columns={5} rows={8} /> : report.error ? <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} /> : null;
+  const reportStatus = report.isPending ? <TableSkeleton columns={8} rows={8} /> : report.error ? <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} /> : null;
   const rows = data?.trialBalance.rows ?? [];
   // The account the general ledger shows: the one picked if the period has it, else the first one.
   const account = rows.find((r) => r.accountCode === picked)?.accountCode ?? rows[0]?.accountCode ?? null;
@@ -1112,7 +1114,7 @@ export function LedgerPage() {
         subtitle={t('subtitle')}
         info={t('subtitleInfo')}
         actions={
-          <Button loading={exportXlsx.isPending} size="lg" onClick={() => exportXlsx.mutate()} disabled={exportXlsx.isPending || !data}>
+          <Button loading={exportXlsx.isPending} size="lg" className="min-h-11 md:min-h-10" onClick={() => exportXlsx.mutate()} disabled={exportXlsx.isPending || !data}>
             {t('export')}
           </Button>
         }
@@ -1156,7 +1158,7 @@ export function LedgerPage() {
             ))}
           </NativeSelect>
         </label>
-        {data && <p className="pb-1.5 text-sm text-muted-foreground">{t('range', { from: f.date(data.period.from), to: f.date(data.period.to) })}</p>}
+        {data && <p role="status" aria-live="polite" className="pb-1.5 text-sm text-muted-foreground">{t('range', { from: f.date(data.period.from), to: f.date(data.period.to) })}</p>}
       </div>
       {exportXlsx.error && (
         <div className="mb-4">
@@ -1175,7 +1177,7 @@ export function LedgerPage() {
             ))}
           </TabsList>
         </div>
-        <TabsContent value="trialBalance" className="accounting-below-fold mt-4">
+        <TabsContent value="trialBalance" className="accounting-below-fold accounting-entry-reveal mt-4">
           {data ? (
             <>
               {!data.trialBalance.balanced && (
@@ -1217,7 +1219,7 @@ export function LedgerPage() {
                         {/* The account's own lines in the same period: the tab and the account are in the address, so Back returns here. */}
                         <button
                           type="button"
-                          className="inline-flex min-h-11 items-center text-link underline-offset-4 hover:underline"
+                          className="inline-flex min-h-11 items-center rounded-sm text-link underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           aria-label={t('openAccountLedger', { code: row.accountCode })}
                           onClick={() => setSearch({ report: 'generalLedger', account: row.accountCode })}
                         >
@@ -1242,7 +1244,7 @@ export function LedgerPage() {
             reportStatus
           )}
         </TabsContent>
-        <TabsContent value="generalLedger" className="accounting-below-fold mt-4">
+        <TabsContent value="generalLedger" className="accounting-below-fold accounting-entry-reveal mt-4">
           {data ? (
             <>
               {account === null ? (
@@ -1267,7 +1269,7 @@ export function LedgerPage() {
             reportStatus
           )}
         </TabsContent>
-        <TabsContent value="parties" className="accounting-below-fold mt-4">
+        <TabsContent value="parties" className="accounting-below-fold accounting-entry-reveal mt-4">
           {data ? (
             <>
               <div className="space-y-8">
@@ -1301,11 +1303,11 @@ export function LedgerPage() {
             reportStatus
           )}
         </TabsContent>
-        <TabsContent value="statements" className="accounting-below-fold mt-4">
+        <TabsContent value="statements" className="accounting-below-fold accounting-entry-reveal mt-4">
           <Statements period={period} isGlobalOrg={isGlobalOrg} />
         </TabsContent>
         {/* Locking a month and archiving a year are the end of a period, not a report (#3602): their own tab, so a lock is not a card under the trial balance. */}
-        <TabsContent value="closing" className="accounting-below-fold mt-4">
+        <TabsContent value="closing" className="accounting-below-fold accounting-entry-reveal mt-4">
           <section aria-labelledby="ledger-closing">
             <h2 id="ledger-closing" className="mb-3 text-sm font-semibold">
               {t('closingTitle')}

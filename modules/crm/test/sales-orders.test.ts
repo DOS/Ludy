@@ -13,6 +13,7 @@ describe('the sales order commands', () => {
       'crm.quote.decline',
       'crm.quote.public_accept_finalize',
       'crm.quote.public_accept_recover',
+      'crm.quote.public_decline_finalize',
       'crm.sales_order.cancel',
       'crm.sales_order.deliver',
       'crm.sales_order.undeliver',
