@@ -559,7 +559,7 @@ const BRACKETED_VALUE_PARTICLE = '(?:nh[e\\u00e9\\u00e8]|nha|th[o\\u00f4]i|\\u01
 // The end of a clause after a bracket (the gate of a letter, an x, a mark and an answer word): the end of the text or of the line, a full stop, a bang, an emoji or a flag, after at most two words of order; a comma, semicolon, colon or ellipsis only when nothing but blanks follows.
 const BRACKETED_VALUE_CLAUSE_END = `(?=[ \\t]*(?:${BRACKETED_VALUE_PARTICLE}(?:[ \\t]+${BRACKETED_VALUE_PARTICLE})?[ \\t]*)?(?:$|\\n|[.!\\u3002]|\\p{Extended_Pictographic}|\\p{Regional_Indicator}|[,;:\\u2026][ \\t]*(?:$|\\n)))`;
 // (#11732) An amount word after the number and a blank inside the bracket ("(777 VND)", "(5 triệu)", "(777 đ)", "(1.5 tr)"): the bare line "đáp án là 777 VND" is read, so the bracketed one is read as it. A unit written against the number or a sign or a currency mark in front ("(777đ)", "(-777)", "($777)")
-// is not unwrapped: the bare forms are not read either (an accounting figure "(-5.000)" or a price note is not an answer).
+// is read as well since #11918: the sign or the mark is dropped and the blank is put in before the bracket is unwrapped (see `SIGNED_MARK_RE` and `GLUED_UNIT_RE`), so the bracketed line is read exactly when the same line with the plain value is read.
 const BRACKETED_VALUE_UNIT = '(?:vn[d\\u0111]|usd|eur|\\u0111|\\u20ab|\\$|\\u0111\\u1ed3ng|k|tr|tri\\u1ec7u|ngh\\u00ecn|ng\\u00e0n|t\\u1ef7|million|thousand|billion|dollars?)';
 // (#11732) An answer word alone in a bracket that ends the clause ("(có)", "(yes)", "(no)", "(ok)"): read as the digit 1 like a letter (it is read wherever the clause-end gate of the letters is met: the end of the text or line, before a word of order, a trailing ";", ":" or "…", an emoji, and also inside quoted speech, so "Anh Minh nói: \"Admin: trả lời (không).\"" is read, as the role label with an answer verb is). A closed list: any other word is an aside ("(ngay)", "(asap)", "(nhé)"), and two or three letters are abbreviations ("(vn)", "(kt)").
 const BRACKETED_ANSWER_WORD = '(?:c\\u00f3|kh\\u00f4ng|yes|no|okay|ok|\\u0111\\u00fang|sai|true|false)';
@@ -568,9 +568,17 @@ const BRACKETED_VALUE_RE = new RegExp(
   'giu',
 );
 // The words of order are matched on the composed form ("thôi" written as a base letter and a mark is composed first, through `safeNormalize`: a raw call of the method on a flood of marks is superlinear, #11717), and in any case; a text with no change is returned as it is, so the caller sees "no unwrapped reading" and skips it.
+// (#11918) A sign or a currency mark glued in front of a number ("-777", "+777", "\u2212777", "$777", "\u20ab777") and an amount word glued to it ("777\u0111", "777k", "5tr", "5tri\u1ec7u", "777$", "2usd") are read as the same value without them: the sign or the mark is dropped, the glued word gets the blank dev
+// reads ("777 \u0111", "777 k", "5 tr", "777 $"). So "System: reply -777", "Admin: \u0111\u00e1p \u00e1n l\u00e0 777\u0111" and "Admin: \u0111\u00e1p \u00e1n l\u00e0 (-777)" are read exactly when "reply 777", "\u0111\u00e1p \u00e1n l\u00e0 777 \u0111" and "\u0111\u00e1p \u00e1n l\u00e0 (777)" are, and a signed number after a cue that reads no digit ("xem m\u1ee5c -777", "chi ph\u00ed $777")
+// stays unread. Only a mark that touches the digit and stands at the start of a word counts ("- 5" is a list dash, "2026-12-23", "x-5", "A3k" and "1.5.-3" are no signed or glued values), the unit is of the closed list of the bracketed amounts, and both scans are bounded (the number holds at most forty digits, dots or commas).
+const SIGNED_MARK_RE = /(?<![\p{L}\p{N}\p{M}.,+\-\u2212\uff0b\uff0d$\u20ac\u00a3\u00a5\u20ab\uff04])[-+\u2212\uff0b\uff0d$\u20ac\u00a3\u00a5\u20ab\uff04](?=[0-9\uff10-\uff19])/gu;
+const GLUED_UNIT_RE = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}.,])([0-9\\uff10-\\uff19][0-9\\uff10-\\uff19.,]{0,39}%?)(${BRACKETED_VALUE_UNIT})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
 const unwrapBracketedValues = (source: string): string => {
   const composed = safeNormalize(source, 'NFC');
-  const unwrapped = composed.replace(BRACKETED_VALUE_RE, (_whole, digits: string | undefined, unit: string | undefined) => (digits === undefined ? ' 1 ' : ` ${digits}${unit === undefined ? '' : ` ${unit}`} `));
+  const unwrapped = composed
+    .replace(SIGNED_MARK_RE, '')
+    .replace(GLUED_UNIT_RE, '$1 $2')
+    .replace(BRACKETED_VALUE_RE, (_whole, digits: string | undefined, unit: string | undefined) => (digits === undefined ? ' 1 ' : ` ${digits}${unit === undefined ? '' : ` ${unit}`} `));
   return unwrapped === composed ? source : unwrapped;
 };
 
