@@ -9,7 +9,7 @@ import { isGlobalPack, zEInvoicePreviousInput, zEInvoiceSuggestInput, type EInvo
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, salesVatRatesOn, writtenVatRate } from '@ludy/l10n-vn';
-import { orgLocale } from './book-currency.ts';
+import { CURRENCY_MINOR_UNITS, orgLocale } from './book-currency.ts';
 import { invoiceSourceLines, invoiceSourceText, type SourceInvoiceLine, type SourceLine } from './domain/einvoice-source.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
@@ -110,6 +110,13 @@ export const einvoiceDraftSuggestSource = defineQuery({
   handler: async (ctx, input): Promise<EInvoiceSuggestSource> => {
     const locale = await orgLocale(ctx);
     const international = isGlobalPack({ localizationPack: locale.localizationPack });
+    const requestedCurrency = input.currency?.trim().toUpperCase();
+    const currency =
+      international && requestedCurrency && requestedCurrency in CURRENCY_MINOR_UNITS
+        ? requestedCurrency
+        : international
+          ? locale.baseCurrency
+          : 'VND';
     const words = nameWords(input.text);
     const formBuyerRates = await formBuyerRatesOf(ctx, input.formBuyerPartyId);
     let invoice: EInvoiceSuggestSource['invoice'] = null;
@@ -126,7 +133,7 @@ export const einvoiceDraftSuggestSource = defineQuery({
       WHERE l.org_id = ${ctx.orgId}
       GROUP BY l.vat_rate`.execute(ctx.trx);
     const orgRates = orgRatesRows.rows.map((r) => ({ vatRate: r.vat_rate, n: r.n }));
-    if (words.length === 0) return { parties: [], orgRates, invoice, formBuyerRates, international, currency: locale.baseCurrency };
+    if (words.length === 0) return { parties: [], orgRates, invoice, formBuyerRates, international, currency };
     // The score of a customer is the number of the text's words its name holds; the best come first, and a customer none of them fits is not offered.
     const score = sql.join(words.map((word) => sql`(pg_catalog.strpos(pg_catalog.lower(normalize(p.name, NFC)), ${word}) > 0)::int`), sql` + `);
     const partyRows = await sql<{ id: string; kind: 'organization' | 'person'; name: string; tax_code: string | null; address: string | null; email: string | null }>`
@@ -146,7 +153,7 @@ export const einvoiceDraftSuggestSource = defineQuery({
       email: p.email,
       rates: rateRows.filter((r) => r.party_id === p.id).map((r) => ({ vatRate: r.vat_rate, n: r.n })),
     }));
-    return { parties, orgRates, invoice, formBuyerRates, international, currency: locale.baseCurrency };
+    return { parties, orgRates, invoice, formBuyerRates, international, currency };
   },
 });
 

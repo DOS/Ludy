@@ -353,7 +353,7 @@ export function InternationalSalesInvoiceBanner({
 
 /** The coworker's box on the draft form (#2505): a person pastes or types a text about the sale, and the coworker proposes the lines, the VAT rate the text states and the buyer. The form works the same
  * with AI off; a proposal only fills the fields, marked as the coworker's, and issuing keeps its own approval. */
-export function CoworkerBox({ date, room, legalEntityId, invoiceSource, buyerPartyId, text, onText, onProposal, isInternational = false }: { date: string; room: number; legalEntityId: string | undefined; invoiceSource: { draftId: string; buyerPartyId: string } | null; buyerPartyId: string | null; text: string; onText: (text: string) => void; onProposal: (proposal: EInvoiceSuggested) => void; isInternational?: boolean | undefined }) {
+export function CoworkerBox({ date, room, legalEntityId, draftCurrency, invoiceSource, buyerPartyId, text, onText, onProposal, isInternational = false }: { date: string; room: number; legalEntityId: string | undefined; draftCurrency?: string | null | undefined; invoiceSource: { draftId: string; buyerPartyId: string } | null; buyerPartyId: string | null; text: string; onText: (text: string) => void; onProposal: (proposal: EInvoiceSuggested) => void; isInternational?: boolean | undefined }) {
   const t = useTranslations('salesInvoices.ai');
   const tRoot = useTranslations('salesInvoices');
   const tp = useTranslations('salesInvoices.ai.previous');
@@ -371,7 +371,7 @@ export function CoworkerBox({ date, room, legalEntityId, invoiceSource, buyerPar
   }
   const ask = useMutation({
     // The date the request was made for travels in the mutation's variables: the options of a request still pending are replaced on every render, so a date taken from the closure could already be the new one.
-    mutationFn: (asked: string) => client.einvoice.drafts.suggest({ text: text.trim(), date: asked === '' ? vietnamToday() : asked, ...(invoiceSource ? { invoiceDraftId: invoiceSource.draftId, buyerPartyId: invoiceSource.buyerPartyId } : {}), ...(buyerPartyId ? { formBuyerPartyId: buyerPartyId } : {}), ...(legalEntityId ? { legalEntityId } : {}) }),
+    mutationFn: (asked: string) => client.einvoice.drafts.suggest({ text: text.trim(), date: asked === '' ? vietnamToday() : asked, ...(invoiceSource ? { invoiceDraftId: invoiceSource.draftId, buyerPartyId: invoiceSource.buyerPartyId } : {}), ...(buyerPartyId ? { formBuyerPartyId: buyerPartyId } : {}), ...(legalEntityId ? { legalEntityId } : {}), ...(draftCurrency ? { currency: draftCurrency } : {}) }),
     // Clear any lingering status note when a new request starts so it never shows during the run or beside a request error (#4119).
     onMutate: () => setState(null),
     onSuccess: (proposal, asked) => {
@@ -599,7 +599,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
         }}
       />
       <CrmSource onAdd={(sentence) => setAiText((text) => appendSource(text, sentence, EINVOICE_SUGGEST_TEXT_MAX))} />
-      <CoworkerBox date={form.date} room={EINVOICE_DRAFT_MAX_LINES - form.lines.filter((l) => !isBlankLine(l)).length} legalEntityId={legalEntityId} invoiceSource={sourceInvoice} buyerPartyId={form.buyer.kind !== 'consumer' ? form.buyer.partyId : null} text={aiText} onText={setAiText} onProposal={(proposal) => setForm((s) => applySuggestion(s, proposal, locale))} isInternational={isInternational} />
+      <CoworkerBox date={form.date} room={EINVOICE_DRAFT_MAX_LINES - form.lines.filter((l) => !isBlankLine(l)).length} legalEntityId={legalEntityId} draftCurrency={form.currency} invoiceSource={sourceInvoice} buyerPartyId={form.buyer.kind !== 'consumer' ? form.buyer.partyId : null} text={aiText} onText={setAiText} onProposal={(proposal) => setForm((s) => applySuggestion(s, proposal, locale))} isInternational={isInternational} />
       {form.buyerAi && (
         <p className="mt-3 text-xs text-subtle-foreground" data-testid="invoice-buyer-ai">
           <Badge variant="proposal">{t('ai.badge')}</Badge> <span className="ml-1">{t('ai.buyerNote')}</span>

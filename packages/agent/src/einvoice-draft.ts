@@ -168,9 +168,14 @@ const RATE_AFTER_WORD = /(?<![\p{L}])(?:vat|gtgt|thuế\s+suất|thuế|thue\s+s
 const INTL_RATE_AFTER_WORD = /(?<![\p{L}])(?:vat|gtgt|thuế\s+suất|thuế|thue\s+suat|thue|sales\s+tax|tax(?:\s+rate)?|gst|hst)(?:\s+(?:là|la|is|at|of)(?![\p{L}]))?\s*(?:[:=]\s*)?(\d{1,3}(?:[.,]\d+)?)(?![\d.,]\d)(?!\d)(?!\s*(?:tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan|đồng|dong|vnđ|vnd|đ|₫)(?![\p{L}]))/giu;
 const ALT_VAT_NUM = /^\s*(?:hoặc|hoac|hay|or|\/)\s*(\d{1,3}(?:[.,]\d+)?)(?![\d.,])(\s*%)?(?!\s*(?:tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan|đồng|dong|vnđ|vnd|đ|₫)(?![\p{L}]))/iu;
 const EXEMPT_VAT_EXPR = String.raw`(?:không\s+chịu(?:\s+(?:thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|vat|gtgt))?|khong\s+chiu(?:\s+(?:thue(?:\s+(?:gtgt|vat))?|vat|gtgt))?|kct|không\s+kê\s+khai(?:\s+(?:tính\s+)?(?:nộp\s+)?(?:thuế|thue))?|khong\s+ke\s+khai(?:\s+(?:tinh\s+)?(?:nop\s+)?(?:thue))?|kkknt)`;
+const INTL_EXEMPT_VAT_EXPR = String.raw`(?:${EXEMPT_VAT_EXPR}|(?:sales\s+tax|tax|vat|gst|hst)[-\s]+exempt|exempt(?:\s+from\s+(?:sales\s+tax|tax|vat|gst|hst))?|not\s+subject\s+to\s+(?:sales\s+tax|tax|vat|gst|hst))`;
 const EXEMPT_VAT_RE = new RegExp(String.raw`(?<![\p{L}])${EXEMPT_VAT_EXPR}(?![\p{L}])`, 'giu');
+const INTL_EXEMPT_VAT_RE = new RegExp(String.raw`(?<![\p{L}])${INTL_EXEMPT_VAT_EXPR}(?![\p{L}])`, 'giu');
 const EXEMPT_ALT_BEFORE = new RegExp(String.raw`(?:^|\s)${EXEMPT_VAT_EXPR}\s*(?:hoặc|hoac|hay|or|\/)\s*$`, 'iu');
+const INTL_EXEMPT_ALT_BEFORE = new RegExp(String.raw`(?:^|\s)${INTL_EXEMPT_VAT_EXPR}\s*(?:hoặc|hoac|hay|or|\/)\s*$`, 'iu');
 const EXEMPT_ALT_AFTER = new RegExp(String.raw`^\s*(?:hoặc|hoac|hay|or|\/)\s*${EXEMPT_VAT_EXPR}(?![\p{L}])`, 'iu');
+const INTL_EXEMPT_ALT_AFTER = new RegExp(String.raw`^\s*(?:hoặc|hoac|hay|or|\/)\s*${INTL_EXEMPT_VAT_EXPR}(?![\p{L}])`, 'iu');
+const INTL_KCT_RE = /không\s+chịu\s+thuế|khong\s+chiu\s+thue|(?<![\p{L}])kct(?![\p{L}])|(?<![\p{L}])(?:(?:sales\s+tax|tax|vat|gst|hst)[-\s]+exempt|exempt(?:\s+from\s+(?:sales\s+tax|tax|vat|gst|hst))?|not\s+subject\s+to\s+(?:sales\s+tax|tax|vat|gst|hst))(?![\p{L}])/iu;
 
 function ratesInBody(rawBody: string, international = false): Set<string> {
   const body = stripTaxAmountNotes(rawBody);
@@ -194,11 +199,16 @@ function ratesInBody(rawBody: string, international = false): Set<string> {
   const rateAfterWord = international ? INTL_RATE_AFTER_WORD : RATE_AFTER_WORD;
   const taxRatePrefix = international ? INTL_TAX_RATE_PREFIX : TAX_RATE_PREFIX;
   const taxRateAfter = international ? INTL_TAX_RATE_AFTER : TAX_RATE_AFTER;
+  const exemptVatRe = international ? INTL_EXEMPT_VAT_RE : EXEMPT_VAT_RE;
+  const exemptAltBefore = international ? INTL_EXEMPT_ALT_BEFORE : EXEMPT_ALT_BEFORE;
+  const exemptAltAfter = international ? INTL_EXEMPT_ALT_AFTER : EXEMPT_ALT_AFTER;
   for (const match of body.matchAll(rateAfterWord)) {
     const start = match.index ?? 0;
     let spanEnd = start + match[0].length;
     const pct = /^\s*%/.exec(body.slice(spanEnd));
     if (pct !== null) spanEnd += pct[0].length;
+    // In international mode, a number after "tax"/"GST"/"HST" followed by a currency code or symbol ("tax 20 USD") is a tax amount, not a percentage rate.
+    if (international && pct === null && OWN_CURRENCY_SUFFIX_START.test(body.slice(spanEnd))) continue;
     const written = writtenVatRate(canonRate(match[1] ?? ''));
     if (rateAccepted(written)) {
       rates.add(written);
@@ -206,7 +216,7 @@ function ratesInBody(rawBody: string, international = false): Set<string> {
     }
     collectAltNums(spanEnd);
   }
-  for (const exMatch of body.matchAll(EXEMPT_VAT_RE)) {
+  for (const exMatch of body.matchAll(exemptVatRe)) {
     if (exMatch.index !== undefined) collectAltNums(exMatch.index + exMatch[0].length);
   }
   for (const match of body.matchAll(RATE_BEFORE_SIGN)) {
@@ -230,8 +240,8 @@ function ratesInBody(rawBody: string, international = false): Set<string> {
     const taxAfterIsFree = taxAfterMatch !== null && !overlaps(chainEnd, chainEnd + taxAfterMatch[0].length, boundTaxWordSpans);
     if (
       taxRatePrefix.test(localBefore) ||
-      EXEMPT_ALT_BEFORE.test(localBefore) ||
-      EXEMPT_ALT_AFTER.test(chainAfter) ||
+      exemptAltBefore.test(localBefore) ||
+      exemptAltAfter.test(chainAfter) ||
       taxAfterIsFree ||
       MONEY_END_BEFORE_RATE.test(localBefore) ||
       !descriptionTokens(cleanLocal).hasProduct
@@ -239,7 +249,7 @@ function ratesInBody(rawBody: string, international = false): Set<string> {
       rates.add(written);
     }
   }
-  if (/không\s+chịu\s+thuế|khong\s+chiu\s+thue|(?<![\p{L}])kct(?![\p{L}])/u.test(body)) rates.add('KCT');
+  if (international ? INTL_KCT_RE.test(body) : /không\s+chịu\s+thuế|khong\s+chiu\s+thue|(?<![\p{L}])kct(?![\p{L}])/u.test(body)) rates.add('KCT');
   if (/không\s+kê\s+khai|khong\s+ke\s+khai|(?<![\p{L}])kkknt(?![\p{L}])/u.test(body)) rates.add('KKKNT');
   return rates;
 }
@@ -475,6 +485,7 @@ const TAX_EXCLUSIVE_NOTE = new RegExp(
 const DISCOUNT_PREFIX = /(?<![\p{L}])(?:giảm(?:\s+giá)?|giam(?:\s+gia)?|chiết\s+khấu|chiet\s+khau|ck(?![\p{L}])|discount|off|trừ|bớt)(?:\s+(?:là|la|is)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
 const STANDALONE_DISCOUNT_HEADER = /^\s*(?:chiết\s+khấu|chiet\s+khau|giảm(?:\s+giá)?|giam(?:\s+gia)?|ck(?![\p{L}])|discount|off)\s*(?:[:=]\s*)?$/iu;
 const TAX_AMOUNT_PREFIX = /(?<![\p{L}])(?:tiền\s+thuế(?:\s+(?:gtgt|vat))?|tien\s+thue(?:\s+(?:gtgt|vat))?|thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|vat|gtgt)(?:\s+(?:là|la|is)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
+const INTL_TAX_AMOUNT_PREFIX = /(?<![\p{L}])(?:tiền\s+thuế(?:\s+(?:gtgt|vat))?|tien\s+thue(?:\s+(?:gtgt|vat))?|thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|vat|gtgt|sales\s+tax(?:\s+amount)?|tax(?:\s+amount)?|gst(?:\s+amount)?|hst(?:\s+amount)?)(?:\s+(?:là|la|is|of)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
 const PAYMENT_PREFIX = /(?<![\p{L}])(?:trả\s+trước|tra\s+truoc|đặt\s+cọc|dat\s+coc|cọc|đã\s+trả|da\s+tra|còn\s+lại|con\s+lai|thanh\s+toán|thanh\s+toan)(?:\s+(?:là|la|is)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
 const TOTAL_PREFIX = /(?<![\p{L}])(?:tổng\s+cộng|tong\s+cong|thành\s+tiền|thanh\s+tien|tổng\s+tiền(?:\s+hàng)?|tong\s+tien(?:\s+hang)?|tổng\s+thanh\s+toán|tong\s+thanh\s+toan|tổng\s+giá\s+trị|tong\s+gia\s+tri|tổng\s+số\s+lượng|tong\s+so\s+luong|tổng|total|amount)(?:\s+(?:hàng|thanh\s+toán|bán|chưa\s+thuế|chưa\s+vat|gồm\s+vat|sau\s+thuế|trước\s+thuế|dự\s+kiến))?(?:\s+(?:là|la|is)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
 const MULTIPLY_PREFIX = /(?:\*|×|(?<![\p{L}])x)\s*$/iu;
@@ -514,7 +525,7 @@ const BOILERPLATE_EXACT = new Set([
   'trị', 'giảm', 'chiết', 'khấu', 'ck', 'discount', 'off', 'trừ', 'bớt', 'chịu',
   'kê', 'khai', 'kct', 'kkknt', 'loại', 'người', 'cơ', 'hội',
   'đã', 'gồm', 'áp', 'dụng', 'là',
-  'invoice', 'sales', 'sale', 'tax', 'gst', 'hst', 'order',
+  'invoice', 'sales', 'sale', 'tax', 'gst', 'hst', 'exempt', 'order',
 ]);
 const NEGATION_TOKENS = new Set(['không', 'khong', 'chưa', 'chua', 'phi', 'vô', 'miễn', 'free', 'without', 'no', 'non']);
 const UNIT_ALIASES: Record<string, string> = {
@@ -675,6 +686,10 @@ const hasUnsupportedVatText = (rawText: string, international = false): boolean 
   for (const m of text.matchAll(unsupportedRe)) {
     const rawRate = m[1] ?? m[2] ?? m[3];
     if (rawRate === undefined) continue;
+    if (international && m[2] !== undefined && m.index !== undefined) {
+      const afterEnd = m.index + m[0].length;
+      if (!/^\s*%/.test(text.slice(afterEnd)) && OWN_CURRENCY_SUFFIX_START.test(text.slice(afterEnd))) continue;
+    }
     const rate = writtenVatRate(canonRate(rawRate));
     if (rateUnsupported(rate)) return true;
     if (m[3] === undefined && m.index !== undefined) {
@@ -688,7 +703,8 @@ const hasUnsupportedVatText = (rawText: string, international = false): boolean 
       if (checkBackwardAlts(m.index)) return true;
     }
   }
-  for (const exMatch of text.matchAll(EXEMPT_VAT_RE)) {
+  const exemptRe = international ? INTL_EXEMPT_VAT_RE : EXEMPT_VAT_RE;
+  for (const exMatch of text.matchAll(exemptRe)) {
     if (exMatch.index === undefined) continue;
     if (checkBackwardAlts(exMatch.index) || checkForwardAlts(exMatch.index + exMatch[0].length)) return true;
   }
@@ -712,7 +728,9 @@ function excludedSpans(body: string, international = false): Span[] {
   const rateAfterWord = international ? INTL_RATE_AFTER_WORD : RATE_AFTER_WORD;
   for (const m of body.matchAll(rateAfterWord)) {
     if (m.index !== undefined && writtenVatRate(canonRate(m[1] ?? '')) !== null) {
-      spans.push([m.index, m.index + m[0].length]);
+      const spanEnd = m.index + m[0].length;
+      if (international && !/^\s*%/.test(body.slice(spanEnd)) && OWN_CURRENCY_SUFFIX_START.test(body.slice(spanEnd))) continue;
+      spans.push([m.index, spanEnd]);
     }
   }
   for (const prefixRe of [LIST_PAREN_PREFIX, LIST_DOT_PREFIX]) {
@@ -791,7 +809,7 @@ function extractFigureTokens(body: string, opts: DraftParseOptions = DEFAULT_PAR
       (AT_PRICE_PREFIX.test(beforeCue) && !afterUnit) ||
       (BARE_UNACCENTED_PRICE_PREFIX.test(beforeCue) && !afterUnit && !COMPOUND_GIA_BEFORE.test(beforeCue));
     const hasDiscountPrefix = DISCOUNT_PREFIX.test(beforeCue);
-    const hasTaxPrefix = TAX_AMOUNT_PREFIX.test(beforeCue);
+    const hasTaxPrefix = (opts.international ? INTL_TAX_AMOUNT_PREFIX : TAX_AMOUNT_PREFIX).test(beforeCue);
     const hasPaymentPrefix = PAYMENT_PREFIX.test(beforeCue) && !(hasProductBefore && afterUnit);
     const hasTotalPrefix = TOTAL_PREFIX.test(beforeCue);
     const prevToken = tokens[tokens.length - 1];
@@ -1662,6 +1680,10 @@ const STRUCTURED_VAT_CELL = new RegExp(
   String.raw`^(?:(?:${VAT_CELL_LABEL}\s*(?:[:=]\s*)?)?(?:\d{1,3}(?:[.,]\d+)?\s*%?|(?:không\s+chịu|khong\s+chiu)(?:\s+(?:thuế|thue|vat|gtgt))?|kct|(?:không\s+kê\s+khai|khong\s+ke\s+khai)(?:\s+(?:tính\s+)?(?:nộp\s+)?(?:thuế|thue))?|kkknt)|\d{1,3}(?:[.,]\d+)?\s*%\s*${VAT_CELL_LABEL})$`,
   'iu',
 );
+const INTL_STRUCTURED_VAT_CELL = new RegExp(
+  String.raw`^(?:(?:${VAT_CELL_LABEL}\s*(?:[:=]\s*)?)?(?:\d{1,3}(?:[.,]\d+)?\s*%?|${INTL_EXEMPT_VAT_EXPR})|\d{1,3}(?:[.,]\d+)?\s*%\s*${VAT_CELL_LABEL})$`,
+  'iu',
+);
 
 function parseStructuredVatField(cell: string, opts: DraftParseOptions = DEFAULT_PARSE_OPTIONS): { rates: string[]; taxInclusive: boolean; ambiguous: boolean } {
   if (hasForeignCurrency(cell, opts)) {
@@ -1673,10 +1695,10 @@ function parseStructuredVatField(cell: string, opts: DraftParseOptions = DEFAULT
   const strippedVat = collapseGroupedSpaces(
     cell.replace(/\((?:đã\s+(?:bao\s+)?(?:gồm|có)|chưa\s+(?:bao\s+)?(?:gồm|có))[^()\d]*\)/giu, ' ').trim(),
   );
-  if (!STRUCTURED_VAT_CELL.test(strippedVat)) {
+  if (!(opts.international ? INTL_STRUCTURED_VAT_CELL : STRUCTURED_VAT_CELL).test(strippedVat)) {
     return { rates: [], taxInclusive, ambiguous: true };
   }
-  const taxText = /^(?:vat|gtgt|thuế|thue|sales\s+tax|tax|gst|hst|kct|kkknt|không)|\d+(?:[.,]\d+)?\s*%\s*(?:vat|gtgt|thuế|thue|sales\s+tax|tax|gst|hst)/iu.test(strippedVat)
+  const taxText = /^(?:vat|gtgt|thuế|thue|sales\s+tax|tax|gst|hst|kct|kkknt|không|exempt|not\s+subject)|\d+(?:[.,]\d+)?\s*%\s*(?:vat|gtgt|thuế|thue|sales\s+tax|tax|gst|hst)/iu.test(strippedVat)
     ? strippedVat
     : `vat ${strippedVat}`;
   const extractedRates = ratesInBody(collapseGroupedSpaces(taxText), opts.international);

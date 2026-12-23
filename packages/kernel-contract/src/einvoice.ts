@@ -513,6 +513,8 @@ export const zEInvoiceSuggestInput = z
     formBuyerPartyId: zId.optional(),
     // The legal entity of the form, as in zLegalEntityChoice: the default (or only visible) one when omitted.
     legalEntityId: zId.optional(),
+    // Stored currency of an existing draft being edited (e.g. a legacy VND draft inside a USD Global org); defaults to the org's base currency.
+    currency: z.string().trim().length(3).optional(),
   })
   .refine((v) => v.invoiceDraftId === undefined || v.buyerPartyId !== undefined, { message: 'buyerPartyId is required with invoiceDraftId', path: ['buyerPartyId'] });
 export type EInvoiceSuggestInput = z.infer<typeof zEInvoiceSuggestInput>;

@@ -472,7 +472,13 @@ export function toDraftInput(
     buyer: consumer
       ? { kind: input.buyer.kind, taxCode: null, name: null, address: null, email: null, identity: null }
       : { kind: input.buyer.kind, taxCode: taxCode(input.buyer.taxCode), name: blank(input.buyer.name), address: blank(input.buyer.address), email: blank(input.buyer.email), identity },
-    lines: input.lines.map((l) => ({ description: l.description.trim(), unit: blank(l.unit), quantity: l.quantity, unitPrice: l.unitPrice, vatRate: l.vatRate })),
+    lines: input.lines.map((l) => ({
+      description: l.description.trim(),
+      unit: blank(l.unit),
+      quantity: l.quantity,
+      unitPrice: l.unitPrice,
+      vatRate: international ? (writtenVatRate(l.vatRate) ?? l.vatRate) : l.vatRate,
+    })),
   };
 }
 
