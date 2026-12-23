@@ -80,6 +80,9 @@ export async function findSearchHits(
   return { hits, hasMore: ids.length > size };
 }
 
+// (#11635) The label the filter is given is cleaned (cleanLabelText): every run of spaces and tabs, the no-break space and the Unicode space separators (U+1680, U+2000 to U+200A, U+202F, U+205F, U+3000) becomes one ASCII space, and the ends are trimmed. A label stored BEFORE that clean (#11611) may still hold such a space, so the stored text is read the same way here (the same characters, the same runs,
+// the same trim) and the two forms of one label match. The class is bound as a parameter (real characters, no escape to get wrong). The filter reads the labels of one meeting at a time (the join is on the meeting), so the extra work is a few short strings per candidate line and no index is used or needed.
+const LABEL_SPACES_RE = '[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+';
 /**
  * The rows of the given segment ids, in the order of the ids, read under the caller's row security (#4965: with a label, only the lines of the meetings that carry it, the label being read under its own
  * row policy too, so a label the caller cannot read matches nothing). A row row security hides, or one of a meeting past its text date, is simply not there: the answer for it is the answer for no match.
@@ -113,7 +116,7 @@ async function readHits(trx: Trx, orgId: string, ids: readonly string[], label: 
           .select('l.id')
           .whereRef('l.org_id', '=', 's.org_id')
           .whereRef('l.meeting_id', '=', 's.meeting_id')
-          .where(sql<boolean>`pg_catalog.lower(l.label) = pg_catalog.lower(${label})`),
+          .where(sql<boolean>`pg_catalog.lower(pg_catalog.btrim(pg_catalog.regexp_replace(l.label, ${LABEL_SPACES_RE}::text, ' ', 'g'), ' ')) = pg_catalog.lower(${label})`),
       ),
     );
   }

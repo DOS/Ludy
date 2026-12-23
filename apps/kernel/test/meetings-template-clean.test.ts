@@ -14,6 +14,11 @@ const SAMPLES = [
   'lone \ud800 high and \udc00 low and a pair \ud83d\ude00',
   'Tim \u2764\ufe0f vui, "quotes" and \\ backslash {"x": [1]}',
   '<img src=x onerror=alert(1)> **bold** `code`',
+  // (#11635) Text typed with the marks apart (NFD) is composed by the contract's cleaning, so the agent's copy composes it too, before the caps count code points.
+  'Họp dự án tuần'.normalize('NFD'),
+  'Tổng kết   quý\u00a04'.normalize('NFD'),
+  'a\u0302\u0323 and e\u0323\u0302 (marks in the other order)',
+  `${'ấ'.normalize('NFD').repeat(70)} tail`,
 ];
 
 // Both edges of each range the class missed before #4137, one sample each.
