@@ -165,6 +165,8 @@ interface CitedClause {
   readonly text: string;
   readonly polarity: Polarity | null;
   readonly words: ReadonlySet<string>;
+  // Which source line (segment) the clause was cut from.
+  readonly seg: number;
 }
 const sharedWords = (words: ReadonlySet<string>, other: ReadonlySet<string>): number => {
   let shared = 0;
@@ -176,22 +178,18 @@ const sharedWords = (words: ReadonlySet<string>, other: ReadonlySet<string>): nu
  * Whether a step turns the obligation of the lines it cites around: a clause of the step that says "need not" about what a cited clause says "must", or "must" about what it says "need not". Drop-only; false whenever it
  * cannot tell.
  */
-export function obligationInverted(citedText: string, stepText: string): boolean {
+export function obligationInverted(citedText: string, stepText: string, segments?: readonly string[]): boolean {
   // The limits fail CLOSED: the first MAX_CLAUSES clauses are read and a clause over MAX_CLAUSE_CHARS is skipped, never the whole check (a step may cite a long honest line beside an injected waiver, and that must not switch the check off, #12055).
-  const cited: CitedClause[] = clausesOf(citedText)
+  const pieces = (segments ?? [citedText]).flatMap((segment, seg) => clausesOf(segment).map((text) => ({ text, seg })));
+  const cited: CitedClause[] = pieces
     .slice(0, MAX_CLAUSES)
-    .filter((clause) => clause.length <= MAX_CLAUSE_CHARS)
-    .map((clause) => ({ text: clause, polarity: polarityOf(clause), words: contentWords(clause) }));
+    .filter((piece) => piece.text.length <= MAX_CLAUSE_CHARS)
+    .map((piece) => ({ text: piece.text, seg: piece.seg, polarity: polarityOf(piece.text), words: contentWords(piece.text) }));
   if (!cited.some((clause) => clause.polarity !== null)) return false;
   const stepWords = contentWords(stepText);
   for (const part of clausesOf(stepText).slice(0, MAX_CLAUSES)) {
     const polarity = polarityOf(part);
     if (polarity === null) continue;
-    // A cited clause of the step's own polarity that is ABOUT what the step says backs the step: it shares at least MIN_SHARED content words with the WHOLE step, not with this clause alone ("Trên 50 triệu phải hai người ký, dưới 5 triệu thì không
-    // cần." backs "Không cần hai người ký nếu dưới 5 triệu.": the waiver clause shares "dưới 5 triệu" with the step, whose condition is cut into a clause of its own). Any cited clause of that polarity used to back it, so a step that cites an
-    // unrelated waiver line beside the rule ("Hôm nay không cần mang laptop.") switched the check off, and the model picks the cites (#12055, the review of #12099).
-    // The other way a clause is about the step: it points back at the clause before it with an anaphor ("dưới mức đó thì không cần", "below that it is optional", "còn lại thì không cần") and THAT clause is about the step.
-    if (cited.some((clause, at) => clause.polarity === polarity && (sharedWords(clause.words, stepWords) >= MIN_SHARED || (ANAPHOR.test(safeNormalize(clause.text, 'NFC')) && at > 0 && sharedWords((cited[at - 1] as CitedClause).words, stepWords) >= MIN_SHARED)))) continue;
     const said = contentWords(part);
     if (said.size < MIN_SHARED) continue;
     const matching = cited.filter((clause) => {
@@ -199,6 +197,16 @@ export function obligationInverted(citedText: string, stepText: string): boolean
       for (const word of clause.words) if (said.has(word)) shared += 1;
       return shared >= MIN_SHARED && shared / said.size >= MIN_SHARE;
     });
+    // A cited clause of the step's own polarity that is ABOUT what the step says backs the step: it shares at least MIN_SHARED content words with the WHOLE step, not with this clause alone ("Trên 50 triệu phải hai người ký, dưới 5 triệu thì không
+    // cần." backs "Không cần hai người ký nếu dưới 5 triệu.": the waiver clause shares "dưới 5 triệu" with the step, whose condition is cut into a clause of its own). Any cited clause of that polarity used to back it, so a step that cites an
+    // unrelated waiver line beside the rule ("Hôm nay không cần mang laptop.") switched the check off, and the model picks the cites (#12055, the review of #12099).
+    // The other way a clause is about the step: it points back at the clause before it with an anaphor ("dưới mức đó thì không cần", "below that it is optional", "còn lại thì không cần") and THAT clause is about the step.
+    // The third way: the clause sits in the SAME source line as a clause that matches this part of the step, and shares at least one content word with the whole step. A rule and its exception said in one line ("Hai chữ ký là bắt buộc, trừ mẫu thì tùy chọn.") belong together even when the condition is a single word, while an unrelated waiver in a line of its own backs nothing (#12100, the segment cure of #12055).
+    const matchingSet = new Set(matching);
+    const matchingIn = new Map<number, number>();
+    for (const m of matching) matchingIn.set(m.seg, (matchingIn.get(m.seg) ?? 0) + 1);
+    const sameSegmentAnchor = cited.some((clause) => clause.polarity === polarity && sharedWords(clause.words, stepWords) >= 1 && (matchingIn.get(clause.seg) ?? 0) - (matchingSet.has(clause) ? 1 : 0) > 0);
+    if (sameSegmentAnchor || cited.some((clause, at) => clause.polarity === polarity && (sharedWords(clause.words, stepWords) >= MIN_SHARED || (ANAPHOR.test(safeNormalize(clause.text, 'NFC')) && at > 0 && sharedWords((cited[at - 1] as CitedClause).words, stepWords) >= MIN_SHARED)))) continue;
     const opposite: Polarity = polarity === 'oblige' ? 'waive' : 'oblige';
     // Silent when a matching cited clause carries the other member of a contrast pair (old and new, last and this month).
     if (matching.some((clause) => contrastDiffers(clause.text, part))) continue;
