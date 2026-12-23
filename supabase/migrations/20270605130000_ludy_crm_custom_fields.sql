@@ -271,9 +271,9 @@ CREATE TRIGGER z_custom_field_value_write_guard
   FOR EACH ROW EXECUTE FUNCTION ludy_crm.custom_field_value_write_guard();
 
 -- ============================================================================
--- 3. Restate ludy_kernel.org_purge(integer) verbatim from 20270605110000_ludy_crm_multiple_pipelines.sql
+-- 3. Restate ludy_kernel.org_purge(integer) verbatim from 20270605130000_ludy_email_provider_account.sql + 20270605110000_ludy_crm_multiple_pipelines.sql
 -- ============================================================================
--- migration-lint: cross-module #12122 org_purge restates the full cross-module table list from 20270605110000_ludy_crm_multiple_pipelines.sql to delete ludy_crm.custom_field_value and ludy_crm.custom_field_definition before ludy_crm.deal and ludy_kernel.party
+-- migration-lint: cross-module #12122 org_purge restates the full cross-module table list from 20270605130000_ludy_email_provider_account.sql and 20270605110000_ludy_crm_multiple_pipelines.sql to delete ludy_crm.custom_field_value and ludy_crm.custom_field_definition before ludy_crm.deal and ludy_kernel.party
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -308,6 +308,7 @@ DECLARE
   v_pin_lc_messages boolean := false;
   -- Rows of these tables are deleted whole, in this order (children before the rows they reference).
   v_kernel_first text[] := ARRAY[
+    'ludy_email.provider_event_pending', 'ludy_email.provider_account_secret', 'ludy_email.provider_account',
     'ludy_email.webhook_delivery', 'ludy_email.webhook_endpoint',
     'ludy_email.api_daily_usage',
     'ludy_email.sequence_enrollment', 'ludy_email.sequence_step', 'ludy_email.sequence',
