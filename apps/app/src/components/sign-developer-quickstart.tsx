@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Collapsible Developer Quickstart (Embed & Webhooks) snippet panel for eSign Settings (#11870, Wave 38A).
 // Displays 1-click copy TypeScript, Node.js, and cURL snippets using safe environment placeholders (zero secrets).
-import { Check, Copy } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { toast } from '../lib/toast.ts';
 
 export type SignQuickstartSnippetTab = 'embed' | 'webhook' | 'curl';
@@ -139,8 +137,7 @@ export function SignDeveloperQuickstartCard({
   defaultOpen = false,
   defaultTab = 'embed',
 }: SignDeveloperQuickstartCardProps) {
-  const t = useTranslations('sign.developerQuickstart');
-  const gmName = useCoworkerNames().gm;
+  const t = useTranslations('sign.apiKeys');
   const [activeTab, setActiveTab] = useState<SignQuickstartSnippetTab>(defaultTab);
   const [copiedTab, setCopiedTab] = useState<SignQuickstartSnippetTab | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -164,19 +161,19 @@ export function SignDeveloperQuickstartCard({
   const handleCopy = async (tab: SignQuickstartSnippetTab) => {
     try {
       if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
-        toast(t('copyErrorToast'), 'error');
+        toast(t('quickstartCopyErrorToast'), 'error');
         return;
       }
       await navigator.clipboard.writeText(snippets[tab]);
       setCopiedTab(tab);
-      toast(t('copiedToast'));
+      toast(t('quickstartCopiedToast'));
       if (timerRef.current !== null) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => {
         setCopiedTab(null);
         timerRef.current = null;
       }, 2000);
     } catch {
-      toast(t('copyErrorToast'), 'error');
+      toast(t('quickstartCopyErrorToast'), 'error');
     }
   };
 
@@ -185,21 +182,21 @@ export function SignDeveloperQuickstartCard({
     label: string;
     hint: string;
   }[] = [
-    { id: 'embed', label: t('tabEmbed'), hint: t('embedHint') },
-    { id: 'webhook', label: t('tabWebhook'), hint: t('webhookHint') },
-    { id: 'curl', label: t('tabCurl'), hint: t('curlHint') },
+    { id: 'embed', label: t('quickstartTabEmbed'), hint: t('quickstartEmbedHint') },
+    { id: 'webhook', label: t('quickstartTabWebhook'), hint: t('quickstartWebhookHint') },
+    { id: 'curl', label: t('quickstartTabCurl'), hint: t('quickstartCurlHint') },
   ];
 
   return (
     <DisclosureCard
-      title={t('title')}
-      summary={t('summary')}
-      badge={<Badge variant="outline">{t('badge')}</Badge>}
+      title={t('quickstartTitle')}
+      summary={t('quickstartSummary')}
+      badge={<Badge variant="outline">{t('quickstartBadge')}</Badge>}
       defaultOpen={defaultOpen}
       data-testid="sign-developer-quickstart-card"
     >
       <div className="space-y-4">
-        <p className="text-xs text-muted-foreground">{t('securityNotice')}</p>
+        <p className="text-xs text-muted-foreground">{t('quickstartSecurityNotice')}</p>
 
         <Tabs
           value={activeTab}
@@ -233,11 +230,34 @@ export function SignDeveloperQuickstartCard({
                     data-testid={`sign-quickstart-copy-${tab.id}`}
                   >
                     {isCopied ? (
-                      <Check aria-hidden="true" className="size-4" />
+                      <svg
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth={2}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                        className="size-4"
+                      >
+                        <path d="M20 6 9 17l-5-5" />
+                      </svg>
                     ) : (
-                      <Copy aria-hidden="true" className="size-4" />
+                      <svg
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth={2}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                        className="size-4"
+                      >
+                        <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                        <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                      </svg>
                     )}
-                    <span>{isCopied ? t('copiedButton') : t('copyButton')}</span>
+                    <span>{isCopied ? t('quickstartCopiedButton') : t('quickstartCopyButton')}</span>
                   </Button>
                 </div>
 
@@ -252,7 +272,7 @@ export function SignDeveloperQuickstartCard({
           })}
         </Tabs>
 
-        <p className="text-xs text-muted-foreground">{t('vyHint', { gm: gmName })}</p>
+        <p className="text-xs text-muted-foreground">{t('quickstartVyHint')}</p>
       </div>
     </DisclosureCard>
   );
