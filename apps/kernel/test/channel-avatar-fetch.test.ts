@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   AVATAR_DATA_URL_MAX_BYTES,
   AVATAR_FETCH_MAX_BYTES,
+  encodeVerifiedAvatarBytes,
   fetchChannelAvatarDataUrl,
   isAllowedAvatarHost,
   sniffAvatarMime,
@@ -29,6 +30,8 @@ describe('isAllowedAvatarHost & sniffAvatarMime', () => {
       'pbs.twimg.com',
       'media.licdn.com',
       's120-ava-talk.zdn.vn',
+      's120-ava-talk.zadn.vn',
+      's240-ava-talk.zalocdn.com',
     ]) {
       expect(isAllowedAvatarHost(host), host).toBe(true);
     }
@@ -55,6 +58,15 @@ describe('isAllowedAvatarHost & sniffAvatarMime', () => {
     expect(sniffAvatarMime(Buffer.from('<!doctype html><html></html>'))).toBeNull();
     expect(sniffAvatarMime(Buffer.from('GIF89a\x01\x00\x01\x00'))).toBeNull();
     expect(sniffAvatarMime(new Uint8Array(0))).toBeNull();
+  });
+  it('encodes verified PNG, JPEG, and WebP raw bytes and refuses SVG, empty, and oversized buffers (#11991)', () => {
+    expect(encodeVerifiedAvatarBytes(PNG_BYTES)).toBe(`data:image/png;base64,${PNG_BYTES.toString('base64')}`);
+    expect(encodeVerifiedAvatarBytes(JPEG_BYTES)).toBe(`data:image/jpeg;base64,${JPEG_BYTES.toString('base64')}`);
+    expect(encodeVerifiedAvatarBytes(WEBP_BYTES)).toBe(`data:image/webp;base64,${WEBP_BYTES.toString('base64')}`);
+    expect(encodeVerifiedAvatarBytes(new Uint8Array(0))).toBeNull();
+    expect(encodeVerifiedAvatarBytes(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'))).toBeNull();
+    expect(encodeVerifiedAvatarBytes(Buffer.concat([PNG_BYTES, Buffer.alloc(AVATAR_FETCH_MAX_BYTES + 1, 1)]))).toBeNull();
+    expect(encodeVerifiedAvatarBytes(Buffer.concat([JPEG_BYTES, Buffer.alloc(AVATAR_FETCH_MAX_BYTES - JPEG_BYTES.length, 3)]))).toBeNull();
   });
 });
 

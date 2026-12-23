@@ -51,6 +51,7 @@ import type { AttachmentAiSource, AttachmentSource, DraftSource, HideWork, Histo
 import type { ConversationAwayReplyEnqueue } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 import type { MediaMeasurer } from './meetings-measure.ts';
+import { AVATAR_FETCH_MAX_BYTES, encodeVerifiedAvatarBytes, fetchChannelAvatarDataUrl, type FetchAvatarDeps } from './channel-avatar-fetch.ts';
 import { fetchConversationAttachmentMedia, fetchConversationAttachmentUrl, mediaHostsOf, type FetchConversationImageOptions } from './conversation-media.ts';
 import { opsAlert } from './ops-alert.ts';
 
@@ -1224,16 +1225,34 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
     if (opened.kind === 'refused') return 'refused';
     let answer: Awaited<ReturnType<NonNullable<ConversationAdapter['profile']>>>;
     try {
-      answer = await adapter.profile({ externalAccountId: opened.externalAccountId, secret: opened.secret, contactId: work.contactId });
+      answer = await adapter.profile({
+        externalAccountId: opened.externalAccountId,
+        secret: opened.secret,
+        contactId: work.contactId,
+        avatarMaxBytes: AVATAR_FETCH_MAX_BYTES,
+      });
     } catch {
       answer = { kind: 'failed', retry: true, code: 'ADAPTER_ERROR' };
     }
     if (answer.kind === 'ok') {
-      await deps.runtime.execute('kernel.conversation.profile_apply', { identityId: job.identityId, displayName: answer.displayName, retry: false }, options);
-      return answer.displayName ? 'named' : 'no_name';
+      let avatarDataUrl: string | null = null;
+      if (answer.avatarBytes && answer.avatarBytes.byteLength > 0) {
+        avatarDataUrl = encodeVerifiedAvatarBytes(answer.avatarBytes);
+      } else if (typeof answer.avatarUrl === 'string' && answer.avatarUrl.trim() !== '') {
+        avatarDataUrl = await fetchChannelAvatarDataUrl(answer.avatarUrl, {
+          ...(deps.avatarFetch ? { fetch: deps.avatarFetch } : {}),
+          ...(deps.avatarEgress ? { egress: deps.avatarEgress } : {}),
+        });
+      }
+      await deps.runtime.execute(
+        'kernel.conversation.profile_apply',
+        { identityId: job.identityId, displayName: answer.displayName, avatarDataUrl, retry: false },
+        options,
+      );
+      return answer.displayName ? 'named' : avatarDataUrl ? 'avatar' : 'no_name';
     }
     // A refusal that asking again will not change is final (the customer is marked checked); the rest is asked again later.
-    await deps.runtime.execute('kernel.conversation.profile_apply', { identityId: job.identityId, displayName: null, retry: answer.retry }, options);
+    await deps.runtime.execute('kernel.conversation.profile_apply', { identityId: job.identityId, displayName: null, avatarDataUrl: null, retry: answer.retry }, options);
     return answer.retry ? 'retry' : 'failed';
   }
   const work = await deps.runtime.execute<HistoryWork>('kernel.conversation.history_begin', { connectionId: job.connectionId }, options);
@@ -1543,6 +1562,9 @@ export interface SendDeps {
   runtime: Runtime;
   broker: CredentialBroker;
   adapter: (provider: string) => ConversationAdapter | undefined;
+  // Optional overrides for customer avatar CDN fetches in profile sync tests (#11991).
+  avatarFetch?: FetchAvatarDeps['fetch'];
+  avatarEgress?: FetchAvatarDeps['egress'];
 }
 
 interface SealedChannelCredential {

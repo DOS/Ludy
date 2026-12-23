@@ -422,6 +422,12 @@ export const PERSONAL_DATA_COLUMNS = {
     reason:
       "For an email conversation the customer's address (#2439), found by a search of that address: erased with its threads by kernel.conversation.erase_contact, the retention purge and the offboarding of the org, as the display name is, so the generic erase leaves it alone",
   },
+  'ludy_kernel.conversation_identity.avatar_data_url': {
+    kind: 'other',
+    handling: 'keep_record',
+    reason:
+      'Verified raster customer avatar cached from the messaging platform (#11991): cleared to NULL immediately by kernel.conversation.erase_contact and deleted with the identity by the retention purge, Meta data deletion callback, and org offboarding',
+  },
   'ludy_kernel.conversation_message.email_refs': {
     kind: 'other',
     handling: 'not_personal',

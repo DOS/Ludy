@@ -28,6 +28,8 @@ const SUFFIX_ALLOWED_HOSTS: readonly string[] = [
   'twimg.com',
   'licdn.com',
   'zdn.vn',
+  'zadn.vn',
+  'zalocdn.com',
 ];
 
 export function isAllowedAvatarHost(hostname: string): boolean {
@@ -79,6 +81,16 @@ export interface FetchAvatarDeps {
   egress?: Pick<EgressOptions, 'resolve' | 'allowed' | 'anyPort' | 'httpsOnly' | 'hostAllowed'>;
 }
 
+/** Validates raw raster avatar bytes (magic-byte sniff + raw/encoded byte caps) and encodes as an inline data URL. */
+export function encodeVerifiedAvatarBytes(bytes: Uint8Array): string | null {
+  if (bytes.byteLength === 0 || bytes.byteLength > AVATAR_FETCH_MAX_BYTES) return null;
+  const mime = sniffAvatarMime(bytes);
+  if (!mime) return null;
+  const dataUrl = `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
+  if (Buffer.byteLength(dataUrl, 'utf8') > AVATAR_DATA_URL_MAX_BYTES) return null;
+  return dataUrl;
+}
+
 export async function fetchChannelAvatarDataUrl(rawUrl: string, deps: FetchAvatarDeps = {}): Promise<string | null> {
   const checkOpts = {
     allowHttp: deps.egress?.httpsOnly === false,
@@ -106,13 +118,7 @@ export async function fetchChannelAvatarDataUrl(rawUrl: string, deps: FetchAvata
   }
 
   if (answer.status < 200 || answer.status >= 300 || answer.truncated) return null;
-  if (answer.body.byteLength === 0 || answer.body.byteLength > AVATAR_FETCH_MAX_BYTES) return null;
   if (!parseAvatarUrl(answer.url, checkOpts)) return null;
 
-  const mime = sniffAvatarMime(answer.body);
-  if (!mime) return null;
-
-  const dataUrl = `data:${mime};base64,${Buffer.from(answer.body).toString('base64')}`;
-  if (Buffer.byteLength(dataUrl, 'utf8') > AVATAR_DATA_URL_MAX_BYTES) return null;
-  return dataUrl;
+  return encodeVerifiedAvatarBytes(answer.body);
 }

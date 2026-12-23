@@ -3273,6 +3273,7 @@ interface SummaryRow {
   external_post_id: string | null;
   identity_id: string | null;
   identity_name: string | null;
+  identity_avatar_data_url: string | null;
   external_user_id: string | null;
   party_id: string | null;
   party_linked_by: string | null;
@@ -3303,7 +3304,9 @@ interface SummaryRow {
 // security decides which threads exist for the viewer.
 const summarySelect = (orgId: string, viewer: string | null) => sql`
   SELECT c.id, c.kind, c.status, c.channel_connection_id, ch.provider, ch.display_name AS channel_name, c.external_post_id,
-         c.identity_id, i.display_name AS identity_name, i.external_user_id, c.party_id, c.party_linked_by, p.name AS party_name,
+         c.identity_id, i.display_name AS identity_name,
+         CASE WHEN i.erased_at IS NULL AND p.erased_at IS NULL THEN i.avatar_data_url ELSE NULL END AS identity_avatar_data_url,
+         i.external_user_id, c.party_id, c.party_linked_by, p.name AS party_name,
          c.assignee_user_id, c.last_seq, c.last_message_at, c.last_inbound_at, c.reply_window_until, c.intent, c.subject, c.sender_unverified,
          c.lead_form_name, c.lead_ad_name, c.lead_form_id, c.marketplace_order_no, c.campaign_id, c.campaign_mail_message_id,
          (SELECT m.body FROM ludy_kernel.conversation_message m
@@ -3344,7 +3347,7 @@ function toSummary(row: SummaryRow, campaignNames?: ReadonlyMap<string, string>)
     status: row.status as ConversationSummary['status'],
     channel: { connectionId: row.channel_connection_id, provider: row.provider, displayName: row.channel_name },
     postId: row.external_post_id,
-    contact: { identityId: row.identity_id, displayName: row.identity_name, idTail: tail, partyId: row.party_id, partyName: row.party_name, ...(row.party_id !== null ? { partyLinkedBy: row.party_linked_by === 'person' ? ('person' as const) : ('grant' as const) } : {}), ...(row.kind === 'email' ? { address: row.external_user_id } : {}) },
+    contact: { identityId: row.identity_id, displayName: row.identity_name, avatarDataUrl: row.identity_avatar_data_url ?? null, idTail: tail, partyId: row.party_id, partyName: row.party_name, ...(row.party_id !== null ? { partyLinkedBy: row.party_linked_by === 'person' ? ('person' as const) : ('grant' as const) } : {}), ...(row.kind === 'email' ? { address: row.external_user_id } : {}) },
     assigneeUserId: row.assignee_user_id,
     lastSeq: row.last_seq,
     lastMessageAt: iso(row.last_message_at),
@@ -3642,10 +3645,21 @@ export const conversationGet = defineQuery({
     }
     // Who wrote each customer message: in a comment thread the replies are other people's, not the thread's contact.
     const authorIds = [...new Set(messages.map((m) => m.author_identity_id).filter((id): id is string => id !== null))];
-    const authors = new Map<string, { name: string | null; tail: string }>();
+    const authors = new Map<string, { name: string | null; tail: string; avatarDataUrl: string | null }>();
     if (authorIds.length > 0) {
-      const found = await ctx.trx.selectFrom('ludy_kernel.conversation_identity').select(['id', 'display_name', 'external_user_id']).where('org_id', '=', ctx.orgId).where('id', 'in', authorIds).execute();
-      for (const a of found) authors.set(a.id, { name: a.display_name, tail: a.external_user_id.slice(-4) });
+      const { rows: found } = await sql<{
+        id: string;
+        display_name: string | null;
+        external_user_id: string;
+        avatar_data_url: string | null;
+      }>`
+        SELECT i.id, i.display_name, i.external_user_id,
+               CASE WHEN i.erased_at IS NULL AND p.erased_at IS NULL THEN i.avatar_data_url ELSE NULL END AS avatar_data_url
+          FROM ludy_kernel.conversation_identity i
+          LEFT JOIN ludy_kernel.party p ON p.org_id = i.org_id AND p.id = i.party_id
+         WHERE i.org_id = ${ctx.orgId}::uuid
+           AND i.id = ANY(${authorIds}::uuid[])`.execute(ctx.trx);
+      for (const a of found) authors.set(a.id, { name: a.display_name, tail: a.external_user_id.slice(-4), avatarDataUrl: a.avatar_data_url ?? null });
     }
     // The stored and refused attachments of these messages, as the reader's own rule shows them (row-level security: an attachment is read
     // by those who read its message, and by nobody else, whatever route they ask by). Attachments linked to an erased person party or
@@ -3907,6 +3921,7 @@ export const conversationGet = defineQuery({
           authorUserId: m.author_user_id,
           authorName: m.author_identity_id ? (authors.get(m.author_identity_id)?.name ?? null) : null,
           authorTail: m.author_identity_id ? (authors.get(m.author_identity_id)?.tail ?? null) : null,
+          authorAvatarDataUrl: m.author_identity_id ? (authors.get(m.author_identity_id)?.avatarDataUrl ?? null) : null,
           body: m.body,
           attachments: images.get(m.id) ?? [],
           sentAt: m.sent_at.toISOString(),
@@ -6858,6 +6873,8 @@ export const conversationEraseContact = defineCommand({
               .set({
                 display_name: null,
                 party_id: null,
+                avatar_data_url: null,
+                avatar_synced_at: null,
                 erased_at: sql<Date>`GREATEST(
                   pg_catalog.clock_timestamp(),
                   COALESCE(ludy_kernel.conversation_identity.erased_at, pg_catalog.clock_timestamp()),
@@ -6877,7 +6894,7 @@ export const conversationEraseContact = defineCommand({
             await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('id', '=', k1Row.id).execute();
             const upd = await ctx.trx
               .updateTable('ludy_kernel.conversation_identity')
-              .set({ display_name: null, party_id: null, external_user_id: tombstoneKey, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
+              .set({ display_name: null, party_id: null, avatar_data_url: null, avatar_synced_at: null, external_user_id: tombstoneKey, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
               .where('org_id', '=', ctx.orgId)
               .where('id', '=', plainRow.id)
               .executeTakeFirst();
@@ -6886,7 +6903,7 @@ export const conversationEraseContact = defineCommand({
         } else if (k1Row) {
           const upd = await ctx.trx
             .updateTable('ludy_kernel.conversation_identity')
-            .set({ display_name: null, party_id: null, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
+            .set({ display_name: null, party_id: null, avatar_data_url: null, avatar_synced_at: null, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', k1Row.id)
             .executeTakeFirst();
@@ -6894,7 +6911,7 @@ export const conversationEraseContact = defineCommand({
         } else if (plainRow) {
           const upd = await ctx.trx
             .updateTable('ludy_kernel.conversation_identity')
-            .set({ display_name: null, party_id: null, external_user_id: tombstoneKey, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
+            .set({ display_name: null, party_id: null, avatar_data_url: null, avatar_synced_at: null, external_user_id: tombstoneKey, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', plainRow.id)
             .executeTakeFirst();
@@ -8032,17 +8049,20 @@ export const conversationProfileBegin = defineCommand({
     requireSystem(ctx);
     const identity = await ctx.trx
       .selectFrom('ludy_kernel.conversation_identity')
-      .select(['provider', 'account_scope', 'external_user_id', 'display_name', 'erased_at'])
+      .select(['provider', 'account_scope', 'external_user_id', 'display_name', 'profile_checked_at', 'avatar_synced_at', 'erased_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.identityId)
       .executeTakeFirst();
     const connection = await connectionOf(ctx, input.connectionId);
-    // A customer erased, already named or with no live connection is not asked about.
+    const needsName = identity !== undefined && !identity.display_name && !identity.profile_checked_at;
+    const needsAvatar = identity !== undefined && !identity.avatar_synced_at;
+    // A customer erased, already synced for both name and avatar, synthetic placeholder, or with no live connection is not asked about.
     if (
       !identity ||
       identity.erased_at ||
       TOMBSTONE_KEY_RE.test(identity.external_user_id) ||
-      identity.display_name ||
+      identity.external_user_id.startsWith('commenter:') ||
+      (!needsName && !needsAvatar) ||
       !connection ||
       connection.status !== 'active' ||
       connection.provider !== identity.provider ||
@@ -8061,27 +8081,54 @@ export const conversationProfileApply = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   target: (input) => ({ type: 'kernel.conversation_identity', id: input.identityId }),
-  handler: async (ctx, input): Promise<{ named: boolean }> => {
+  handler: async (ctx, input): Promise<{ named: boolean; avatarUpdated: boolean }> => {
     requireSystem(ctx);
-    // A name the platform gave is kept only where there is none yet and the customer has not been erased since; `retry` leaves the
-    // customer to be asked again.
-    const set = input.retry
-      ? { updated_at: ctx.now }
-      : input.displayName
-        ? { display_name: input.displayName, profile_checked_at: ctx.now, updated_at: ctx.now }
-        : { profile_checked_at: ctx.now, updated_at: ctx.now };
-    const res = await ctx.trx
-      .updateTable('ludy_kernel.conversation_identity')
-      .set(set)
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_identity')
+      .select(['display_name', 'profile_checked_at', 'avatar_synced_at', 'erased_at', 'external_user_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.identityId)
-      .where('erased_at', 'is', null)
-      .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
-      .where('display_name', 'is', null)
+      .forUpdate()
       .executeTakeFirst();
-    const named = !input.retry && input.displayName !== null && Number(res.numUpdatedRows) > 0;
-    ctx.audit({ identity_id: input.identityId, named, retry: input.retry });
-    return { named };
+    if (!existing || existing.erased_at !== null || TOMBSTONE_KEY_RE.test(existing.external_user_id)) {
+      ctx.audit({ identity_id: input.identityId, named: false, avatar_updated: false, retry: input.retry });
+      return { named: false, avatarUpdated: false };
+    }
+    const needsName = existing.display_name === null && existing.profile_checked_at === null;
+    const needsAvatar = existing.avatar_synced_at === null;
+    if (!needsName && !needsAvatar) {
+      ctx.audit({ identity_id: input.identityId, named: false, avatar_updated: false, retry: input.retry });
+      return { named: false, avatarUpdated: false };
+    }
+    if (input.retry) {
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation_identity')
+        .set({ updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.identityId)
+        .execute();
+      ctx.audit({ identity_id: input.identityId, named: false, avatar_updated: false, retry: true });
+      return { named: false, avatarUpdated: false };
+    }
+    // A name the platform gave is kept only where there is none yet; verified raster avatars are stored when unsynced
+    // and avatar_synced_at is stamped on every definitive answer to prevent retry storms on restricted accounts (#11991).
+    const named = existing.display_name === null && input.displayName !== null;
+    const nextAvatar = input.avatarDataUrl ?? null;
+    const avatarUpdated = needsAvatar && nextAvatar !== null;
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation_identity')
+      .set({
+        ...(named ? { display_name: input.displayName } : {}),
+        profile_checked_at: existing.profile_checked_at ?? ctx.now,
+        ...(avatarUpdated ? { avatar_data_url: nextAvatar } : {}),
+        avatar_synced_at: existing.avatar_synced_at ?? ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.identityId)
+      .execute();
+    ctx.audit({ identity_id: input.identityId, named, avatar_updated: avatarUpdated, retry: false });
+    return { named, avatarUpdated };
   },
 });
 

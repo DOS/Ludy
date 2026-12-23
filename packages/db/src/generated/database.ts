@@ -6446,6 +6446,8 @@ export interface KernelConversationIdentityTable {
   profile_checked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   profile_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   account_scope: ColumnType<string, string | undefined, NotGranted>;
+  avatar_data_url: string | null;
+  avatar_synced_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_kernel.conversation_message */

@@ -472,10 +472,55 @@ export const zConversationIngested = z.strictObject({
 });
 export type ConversationIngested = z.infer<typeof zConversationIngested>;
 
+// Verified inline raster customer avatar data URL bounds (#11991): mirrors #9013 channel avatar CHECK
+// constraint (PNG/JPEG/WebP binary magic bytes only, never SVG or HTML, <= 96 KiB raw / <= 128 KiB data URL).
+export const CONVERSATION_AVATAR_MAX_BYTES = 131_072;
+export const CONVERSATION_AVATAR_RAW_MAX_BYTES = 98_304;
+const CONVERSATION_AVATAR_DATA_URL_RE = /^data:(image\/(?:png|jpeg|webp));base64,((?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)$/;
+
+/** Validates an inline raster customer avatar data URL (PNG/JPEG/WebP magic bytes, canonical base64, bounded bytes). */
+export function isValidConversationAvatarDataUrl(url: string): boolean {
+  if (url.length > CONVERSATION_AVATAR_MAX_BYTES) return false;
+  const match = CONVERSATION_AVATAR_DATA_URL_RE.exec(url);
+  if (!match) return false;
+  const mime = match[1] as 'image/png' | 'image/jpeg' | 'image/webp';
+  const data = match[2] as string;
+  if (data.length < 16) return false;
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+  const rawBytes = (data.length / 4) * 3 - padding;
+  if (rawBytes <= 0 || rawBytes > CONVERSATION_AVATAR_RAW_MAX_BYTES) return false;
+  let head: string;
+  try {
+    head = atob(data.slice(0, 16));
+  } catch {
+    return false;
+  }
+  const b = Uint8Array.from(head, (ch) => ch.charCodeAt(0));
+  if (mime === 'image/png') {
+    return b.byteLength >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a;
+  }
+  if (mime === 'image/jpeg') {
+    return b.byteLength >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+  }
+  return (
+    b.byteLength >= 12 &&
+    b[0] === 0x52 &&
+    b[1] === 0x49 &&
+    b[2] === 0x46 &&
+    b[3] === 0x46 &&
+    b[8] === 0x57 &&
+    b[9] === 0x45 &&
+    b[10] === 0x42 &&
+    b[11] === 0x50
+  );
+}
+
 // What a thread's customer looks like on screen: the platform's name when it gave one, else a short tail of its id.
 export const zConversationContact = z.strictObject({
   identityId: zId.nullable(),
   displayName: z.string().nullable(),
+  // Verified inline raster customer avatar cached server-side (#11991), or null when unavailable.
+  avatarDataUrl: z.string().nullable().optional(),
   idTail: z.string(),
   partyId: zId.nullable(),
   partyName: z.string().nullable(),
@@ -565,6 +610,8 @@ export const zConversationMessage = z.strictObject({
   // who is not always the thread's contact. Null for the org's own messages.
   authorName: z.string().nullable(),
   authorTail: z.string().nullable(),
+  // Verified inline raster avatar of the customer who authored this message (#11991), or null when unavailable.
+  authorAvatarDataUrl: z.string().nullable().optional(),
   body: z.string(),
   attachments: z.array(zConversationAttachmentView),
   sentAt: z.iso.datetime({ offset: true }),
@@ -1195,6 +1242,8 @@ export const zConversationProfileApply = z.strictObject({
   identityId: zId,
   // The name the platform gave, or null when it has none (a definitive answer); `retry` leaves it to be asked again.
   displayName: z.string().trim().min(1).max(200).refine(noNul, 'NUL character').nullable(),
+  // Verified inline raster customer avatar data URL (PNG/JPEG/WebP only, <= 131,072 bytes), or null when unavailable (#11991).
+  avatarDataUrl: z.string().refine(isValidConversationAvatarDataUrl, 'Invalid raster avatar data URL').nullable().optional(),
   retry: z.boolean().default(false),
 });
 // The images of a customer's messages (CV5c, #2357): the relay hands the worker one pending image to fetch (kernel.conversation.attachment_request,

@@ -2028,7 +2028,7 @@ export function ConversationListItem({
         )}
         onClick={onOpen}
       >
-        <ConversationAvatar name={name} provider={c.channel.provider} size="md" className="mt-0.5" />
+        <ConversationAvatar name={name} avatarUrl={c.contact.avatarDataUrl} provider={c.channel.provider} size="md" className="mt-0.5" />
         <span className="min-w-0 flex-1 space-y-0.5">
           <span className="flex items-center justify-between gap-2">
             <span className={cn('truncate text-sm', c.unread ? 'font-semibold text-foreground' : 'font-medium text-foreground')}>
@@ -2423,7 +2423,7 @@ export function ConversationThread({
             <header className="shrink-0 space-y-2 border-b border-border/60 bg-card px-4 py-2.5">
               <div className="ludy-thread-header-row flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <ConversationAvatar name={name} provider={c.channel.provider} size="sm" />
+                  <ConversationAvatar name={name} avatarUrl={c.contact.avatarDataUrl} provider={c.channel.provider} size="sm" />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <h2 className="truncate text-sm font-semibold text-foreground">{name}</h2>
@@ -2845,7 +2845,15 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
     Boolean(supportsPrivateReply && (m.privateReplyConversationId || (canWriteDirect && withinPrivateWindow)));
   return (
     <li className={cn('ludy-cv-row group flex items-end gap-2 py-1', mine ? 'justify-end' : 'justify-start')} data-testid="conversation-message" data-direction={m.direction}>
-      {!mine && <ConversationAvatar name={customer} size="xs" showChannelBadge={false} className="mb-1" />}
+      {!mine && (
+        <ConversationAvatar
+          name={customer}
+          avatarUrl={m.authorAvatarDataUrl ?? (detail.conversation.kind !== 'comment_thread' ? detail.conversation.contact.avatarDataUrl : null)}
+          size="xs"
+          showChannelBadge={false}
+          className="mb-1"
+        />
+      )}
       <div className={cn('ludy-msg-bubble flex max-w-[82%] flex-col gap-1', mine ? 'items-end' : 'items-start')}>
         <div
           className={cn(
