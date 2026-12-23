@@ -164,6 +164,9 @@ const {
   NewExpenseClaimSheet,
   ReturnCashRefundSheet,
 } = await import('../src/routes/accounting-advances.tsx');
+const { AdvanceRefundProposalCard, AdvanceRequestProposalCard } = await import(
+  '../src/components/employee-advance-proposal-cards.tsx'
+);
 const { JournalPage } = await import('../src/routes/journal.tsx');
 const { VouchersPage } = await import('../src/routes/vouchers.tsx');
 
@@ -344,6 +347,13 @@ describe('Fixed Assets regime & currency parity (#12202)', () => {
       accumulatedAccount: '1610',
       expenseAccount: '6200',
     });
+    // Preserves 3-decimal KWD amounts in Vietnamese locale without misreading "." as thousands separator
+    const kwdForm = formFromUnregistered({ ...intangLine, amount: '1.234' }, 'ifrs_sme', {
+      currency: 'KWD',
+      locale: 'vi',
+    });
+    expect(kwdForm.cost).toBe('1,234');
+    expect(fixedAssetInput({ ...kwdForm, months: '12' }, { currency: 'KWD', locale: 'vi', regime: 'ifrs_sme' }).cost).toBe('1.234');
     expect(countUnregisteredByKind([{ account: '1500' }, { account: '1600' }, { account: '1300' }])).toEqual({
       total: 3,
       fixedAssetCount: 2,
@@ -758,6 +768,55 @@ describe('Employee Advances regime & currency parity (#12202)', () => {
       );
       expect(refundHtml).toContain('USD');
       expect(refundHtml).not.toMatch(/TK\s*141|\bVND\b/);
+
+      const reqCardHtml = render(
+        <AdvanceRequestProposalCard
+          advance={{
+            advanceId: sampleUsdAdvance.id,
+            legalEntityId: sampleUsdAdvance.legalEntityId,
+            partyId: sampleUsdAdvance.partyId,
+            partyName: 'Alex Rivera',
+            date: '2026-10-01',
+            dueDate: '2026-10-15',
+            amount: '500.50',
+            total: '500.50',
+            currency: 'USD',
+            payoutAccount: '1010',
+            purpose: 'Client onsite travel',
+            regime: 'us_gaap',
+          }}
+          slug="acme"
+          accountName={(code) => (code === '1130' ? 'Employee Advances' : 'Cash in Bank')}
+        />,
+        locale,
+        'USD',
+      );
+      expect(reqCardHtml).toContain('1130');
+      expect(reqCardHtml).not.toContain('>141<');
+
+      const refCardHtml = render(
+        <AdvanceRefundProposalCard
+          refund={{
+            advanceId: sampleUsdAdvance.id,
+            legalEntityId: sampleUsdAdvance.legalEntityId,
+            partyId: sampleUsdAdvance.partyId,
+            partyName: 'Alex Rivera',
+            date: '2026-10-05',
+            amount: '100.25',
+            total: '100.25',
+            currency: 'USD',
+            receiptAccount: '1000',
+            note: 'Unused cash returned',
+            regime: 'us_gaap',
+          }}
+          slug="acme"
+          accountName={(code) => (code === '1130' ? 'Employee Advances' : 'Cash on Hand')}
+        />,
+        locale,
+        'USD',
+      );
+      expect(refCardHtml).toContain('1130');
+      expect(refCardHtml).not.toContain('>141<');
     },
   );
 

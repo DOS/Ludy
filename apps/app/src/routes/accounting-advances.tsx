@@ -226,12 +226,14 @@ export function NewAdvanceSheet({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittingMode, setSubmittingMode] = useState<'draft' | 'approve' | null>(null);
   const wasOpenRef = useRef(false);
+  const amountLocaleRef = useRef<Locale>(locale);
   const formRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!justOpened) return;
+    amountLocaleRef.current = locale;
     setPartyId('');
     setAdvanceDate(defaultDate);
     setDueDate('');
@@ -241,7 +243,17 @@ export function NewAdvanceSheet({
     setFieldErrors({});
     setSubmitError(null);
     setSubmittingMode(null);
-  }, [open, defaultDate, cashBankAccounts, fallbackPayout]);
+  }, [open, defaultDate, cashBankAccounts, fallbackPayout, locale]);
+
+  useEffect(() => {
+    if (!open || amountLocaleRef.current === locale) return;
+    const fromLocale = amountLocaleRef.current;
+    setAmount((current) => {
+      const next = reformatVoucherLineAmount(current, fromLocale, locale, bookCurrency);
+      amountLocaleRef.current = next.amountLocale;
+      return next.amount;
+    });
+  }, [open, locale, bookCurrency]);
 
   useEffect(() => {
     if (!open || cashBankAccounts.length === 0) return;
@@ -423,7 +435,10 @@ export function NewAdvanceSheet({
                 className="min-h-11 tabular-nums"
                 placeholder={minorUnits > 0 ? '250.00' : '5000000'}
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
+                onChange={(e) => {
+                  amountLocaleRef.current = locale;
+                  setAmount(e.target.value);
+                }}
                 aria-invalid={Boolean(fieldErrors.amount)}
                 aria-describedby={fieldErrors.amount ? amountErrId : undefined}
                 data-testid="advance-amount-input"
@@ -579,12 +594,14 @@ export function NewExpenseClaimSheet({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittingMode, setSubmittingMode] = useState<'draft' | 'approve' | null>(null);
   const wasOpenRef = useRef(false);
+  const amountLocaleRef = useRef<Locale>(locale);
   const claimFormRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!justOpened) return;
+    amountLocaleRef.current = locale;
     setKind(initialKind);
     setAdvanceId(initialAdvance?.id ?? '');
     setPartyId(initialAdvance?.partyId ?? '');
@@ -596,7 +613,20 @@ export function NewExpenseClaimSheet({
     setFieldErrors({});
     setSubmitError(null);
     setSubmittingMode(null);
-  }, [open, initialKind, initialAdvance, defaultDate, cashBankAccounts, expenseAccounts, fallbackPayout, fallbackExpense, t]);
+  }, [open, initialKind, initialAdvance, defaultDate, cashBankAccounts, expenseAccounts, fallbackPayout, fallbackExpense, locale, t]);
+
+  useEffect(() => {
+    if (!open || amountLocaleRef.current === locale) return;
+    const fromLocale = amountLocaleRef.current;
+    amountLocaleRef.current = locale;
+    setLines((prev) =>
+      prev.map((line) => ({
+        ...line,
+        amountNet: reformatVoucherLineAmount(line.amountNet, fromLocale, locale, bookCurrency).amount,
+        vatAmount: reformatVoucherLineAmount(line.vatAmount, fromLocale, locale, bookCurrency).amount,
+      })),
+    );
+  }, [open, locale, bookCurrency]);
 
   useEffect(() => {
     if (!open || cashBankAccounts.length === 0) return;
@@ -648,6 +678,9 @@ export function NewExpenseClaimSheet({
     kind === 'direct_reimbursement' || deltaMode === 'refund_now' || deltaMode === 'payout_now';
 
   const updateLine = (localId: string, patch: Partial<DraftExpenseClaimLine>) => {
+    if (patch.amountNet !== undefined || patch.vatAmount !== undefined) {
+      amountLocaleRef.current = locale;
+    }
     setLines((prev) => prev.map((line) => (line.localId === localId ? { ...line, ...patch } : line)));
   };
 

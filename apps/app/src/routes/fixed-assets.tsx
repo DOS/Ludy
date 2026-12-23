@@ -46,7 +46,7 @@ import {
   type FixedAssetKind,
   type FixedAssetTabFilter,
 } from '../lib/fixed-assets.ts';
-import { canEnterVoucher, minorUnitsOf } from '../lib/vouchers.ts';
+import { canEnterVoucher, minorUnitsOf, reformatVoucherLineAmount } from '../lib/vouchers.ts';
 
 // The register of fixed assets and prepaid costs (#919): every entry with what it posted and what is left. Owners,
 // admins and members add an entry and stop one early, and ask for a month's depreciation, which the kernel builds
@@ -85,7 +85,7 @@ export function AssetFormPanel({
   // From the TT45 Capitalization Guard (#10817) the prefill fills editable asset fields after creating the voucher proposal.
   const [form, setForm] = useState<FixedAssetForm>(() =>
     line
-      ? formFromUnregistered(line, regime)
+      ? formFromUnregistered(line, regime, { currency: bookCurrency, locale })
       : prefill
         ? {
             kind: prefill.kind,
@@ -106,6 +106,25 @@ export function AssetFormPanel({
             months: initialKind === 'prepaid_cost' ? '12' : '36',
           },
   );
+  const amountLocaleRef = useRef(locale);
+  useEffect(() => {
+    if (amountLocaleRef.current === locale) return;
+    const fromLocale = amountLocaleRef.current;
+    amountLocaleRef.current = locale;
+    setForm((current) => {
+      const nextCost = reformatVoucherLineAmount(current.cost, fromLocale, locale, bookCurrency).amount;
+      const nextBrought =
+        current.broughtAmount !== undefined
+          ? reformatVoucherLineAmount(current.broughtAmount, fromLocale, locale, bookCurrency).amount
+          : undefined;
+      if (nextCost === current.cost && nextBrought === current.broughtAmount) return current;
+      return {
+        ...current,
+        cost: nextCost,
+        ...(nextBrought !== undefined ? { broughtAmount: nextBrought } : {}),
+      };
+    });
+  }, [locale, bookCurrency]);
   const effectiveDate = FORM_MONTH.test(form.startMonth) ? `${form.startMonth}-01` : vietnamToday();
   const booksEffective = useQuery({
     ...orpc.booksRegime.effective.queryOptions({

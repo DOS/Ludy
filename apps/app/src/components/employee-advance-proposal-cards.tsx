@@ -5,11 +5,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import type {
-  ExpenseClaimLineView,
-  InboxAdvanceRefundPreview,
-  InboxAdvanceRequestPreview,
-  InboxExpenseClaimPreview,
+import {
+  isAccountingRegime,
+  type ExpenseClaimLineView,
+  type InboxAdvanceRefundPreview,
+  type InboxAdvanceRequestPreview,
+  type InboxExpenseClaimPreview,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
@@ -34,7 +35,8 @@ export function AdvanceRequestProposalCard({
   const t = useTranslations('inboxDetail');
   const ta = useTranslations('accountingAdvances');
   const f = useFormat();
-  const lines = previewAdvanceJournalLines(advance);
+  const regime = advance.regime && isAccountingRegime(advance.regime) ? advance.regime : undefined;
+  const lines = previewAdvanceJournalLines(advance, regime);
 
   return (
     <ProposalSurface proposed={pending} className="space-y-4" data-testid="advance-request-proposal-card">
@@ -66,7 +68,7 @@ export function AdvanceRequestProposalCard({
         </div>
         <div>
           <p className="text-xs text-subtle-foreground">{ta('fields.amount')}</p>
-          <p className="mt-1 text-base font-semibold text-foreground tabular-nums">{f.money(advance.amount)}</p>
+          <p className="mt-1 text-base font-semibold text-foreground tabular-nums">{f.money(advance.amount, advance.currency)}</p>
         </div>
       </div>
       <div>
@@ -93,10 +95,10 @@ export function AdvanceRequestProposalCard({
                   <span className="text-subtle-foreground">{accountName(line.account)}</span>
                 </TableCell>
                 <TableCell className="px-0 py-2 text-right text-foreground tabular-nums">
-                  {isZeroAmount(line.debit) ? '' : f.money(line.debit)}
+                  {isZeroAmount(line.debit) ? '' : f.money(line.debit, advance.currency)}
                 </TableCell>
                 <TableCell className="px-0 py-2 text-right text-foreground tabular-nums">
-                  {isZeroAmount(line.credit) ? '' : f.money(line.credit)}
+                  {isZeroAmount(line.credit) ? '' : f.money(line.credit, advance.currency)}
                 </TableCell>
               </TableRow>
             ))}
@@ -133,7 +135,8 @@ export function AdvanceRefundProposalCard({
   const t = useTranslations('inboxDetail');
   const ta = useTranslations('accountingAdvances');
   const f = useFormat();
-  const lines = previewAdvanceRefundJournalLines(refund);
+  const regime = refund.regime && isAccountingRegime(refund.regime) ? refund.regime : undefined;
+  const lines = previewAdvanceRefundJournalLines(refund, regime);
 
   return (
     <ProposalSurface proposed={pending} className="space-y-4" data-testid="advance-refund-proposal-card">

@@ -4,6 +4,7 @@
 import { isInternationalRegime, type AccountingRegime, type FixedAsset, type FixedAssetCreate, type UnregisteredAsset } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
 import type { Locale } from '../i18n/locale.ts';
+import { showDecimal } from './decimal-input.ts';
 import { amountUnits, isVoucherAmount, minorUnitsOf, normalizeAmount } from './vouchers.ts';
 
 export type FixedAssetKind = FixedAssetCreate['kind'];
@@ -173,7 +174,11 @@ export const canEnterFromLine = (line: Pick<UnregisteredAsset, 'adjustment'>): b
 
 // The form for an entry made from a purchase line the register does not know yet (#6641): the line gives the name, the cost, the asset account and the month of the invoice; the person gives the months
 // of use (left empty, so the form cannot be sent without them). The kind follows the account, and the accumulated and expense accounts follow the active regime.
-export function formFromUnregistered(line: UnregisteredAsset, regime?: AccountingRegime): FixedAssetForm {
+export function formFromUnregistered(
+  line: UnregisteredAsset,
+  regime?: AccountingRegime,
+  options?: { currency?: string | undefined; locale?: Locale | undefined },
+): FixedAssetForm {
   const intlAccount = line.account === '1500' || line.account === '1600' || line.account === '1300';
   const intl = (regime !== undefined && isInternationalRegime(regime)) || (regime === undefined && intlAccount);
   const effectiveRegime: AccountingRegime | undefined = intl ? (regime ?? 'us_gaap') : regime;
@@ -184,10 +189,15 @@ export function formFromUnregistered(line: UnregisteredAsset, regime?: Accountin
     : line.account.startsWith('213')
       ? { accumulatedAccount: '2143' }
       : {};
+  const currency = options?.currency ?? 'VND';
+  const cost =
+    options?.locale !== undefined && minorUnitsOf(currency) > 0
+      ? showDecimal(line.amount, options.locale)
+      : line.amount;
   return {
     kind: line.kind,
     name: line.description.trim().slice(0, 500),
-    cost: line.amount,
+    cost,
     ...defaultAccounts(line.kind, effectiveRegime),
     ...accumulatedOverride,
     assetAccount: line.account,

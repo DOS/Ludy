@@ -10,6 +10,8 @@ import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { canonical } from './domain/money.ts';
 import { firstPostedMonth, type OpeningDepreciationCheck } from './domain/opening-depreciation.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -38,12 +40,16 @@ export async function openingDepreciationFor(ctx: QueryContext, legalEntityId: s
   const entry = await openingEntryInForce(ctx, legalEntityId);
   const byAccount = new Map<string, string>();
   if (entry) {
+    const regime = regimeOf(await booksOn(ctx, legalEntityId, entry.entryDate));
+    const accumFilter = isInternationalRegime(regime)
+      ? sql`(${prefixConditionSql(sql.ref('l.account_code'), accountFor(regime, 'accumulated_depreciation'))} OR ${prefixConditionSql(sql.ref('l.account_code'), accountFor(regime, 'accumulated_amortization'))})`
+      : prefixConditionSql(sql.ref('l.account_code'), '214');
     const { rows: lines } = await sql<{ account_code: string; net_credit: string }>`
       SELECT l.account_code, pg_catalog.sum(l.credit - l.debit)::text AS net_credit
       FROM ludy_finance.journal_line l
       WHERE l.org_id = ${ctx.orgId}::uuid
         AND l.entry_id = ${entry.id}::uuid
-        AND ${prefixConditionSql(sql.ref('l.account_code'), '214')}
+        AND ${accumFilter}
       GROUP BY l.account_code`.execute(ctx.trx);
     for (const l of lines) byAccount.set(l.account_code, l.net_credit);
   }
