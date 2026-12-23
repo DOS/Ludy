@@ -60730,7 +60730,7 @@ export const en = {
     filters: {
       all: 'All',
       flagged: 'Near limit (>= 80%)',
-      over: 'Over budget (> 100%)',
+      over: 'Over budget (>= 100%)',
       statusLabel: 'Status',
       clearAll: 'Clear filters',
       removeStatus: 'Remove status filter',

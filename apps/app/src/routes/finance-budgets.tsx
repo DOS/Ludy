@@ -126,7 +126,7 @@ export function BudgetVarianceFilterPills({
   onChange,
 }: {
   value: BudgetStatusFilter;
-  counts: Readonly<Record<BudgetStatusFilter, number>>;
+  counts?: Readonly<Record<BudgetStatusFilter, number>> | undefined;
   onChange: (next: BudgetStatusFilter) => void;
 }) {
   const t = useTranslations('financeBudgets');
@@ -147,15 +147,20 @@ export function BudgetVarianceFilterPills({
             data-testid={`budgets-filter-${choice}`}
           >
             <span>{t(`filters.${choice}`)}</span>
-            <span
-              className={cn(
-                'inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums',
-                active ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground',
-              )}
-              data-testid={`budgets-filter-count-${choice}`}
-            >
-              {String(counts[choice])}
-            </span>
+            {counts ? (
+              <>
+                {' '}
+                <span
+                  className={cn(
+                    'inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums',
+                    active ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground',
+                  )}
+                  data-testid={`budgets-filter-count-${choice}`}
+                >
+                  {String(counts[choice])}
+                </span>
+              </>
+            ) : null}
           </Button>
         );
       })}
@@ -405,7 +410,7 @@ export function FinanceBudgetsPage() {
 
   const data = budgetsQuery.data;
   const filterCounts = useMemo(
-    () => countBudgetRowsByFilter(data?.categories ?? []),
+    () => (data ? countBudgetRowsByFilter(data.categories) : undefined),
     [data],
   );
   const filteredCategories = useMemo(
@@ -419,26 +424,31 @@ export function FinanceBudgetsPage() {
     for (const cat of EXPENSE_BUDGET_CATEGORIES) {
       categoryNames[cat] = t(`categories.${cat}`);
     }
-    const csv = buildBudgetVsActualCsv({
-      period: data.month,
-      currency: bookCurrency,
-      rows: filteredCategories,
-      headers: {
-        period: t('csv.headers.period'),
-        categoryCode: t('csv.headers.categoryCode'),
-        accountCodes: t('csv.headers.accountCodes'),
-        categoryName: t('csv.headers.categoryName'),
-        currency: t('csv.headers.currency'),
-        budget: t('csv.headers.budget'),
-        actual: t('csv.headers.actual'),
-        variance: t('csv.headers.variance'),
-        utilizationPct: t('csv.headers.utilizationPct'),
-        status: t('csv.headers.status'),
-      },
-      categoryNames,
-    });
-    downloadBudgetVsActualCsv(budgetVsActualCsvFilename(data.month, statusFilter, slug), csv);
-    toast(t('actions.exportCsvDone', { count: String(filteredCategories.length), month: data.month }), 'success');
+    try {
+      const csv = buildBudgetVsActualCsv({
+        period: data.month,
+        currency: bookCurrency,
+        rows: filteredCategories,
+        headers: {
+          period: t('csv.headers.period'),
+          categoryCode: t('csv.headers.categoryCode'),
+          accountCodes: t('csv.headers.accountCodes'),
+          categoryName: t('csv.headers.categoryName'),
+          currency: t('csv.headers.currency'),
+          budget: t('csv.headers.budget'),
+          actual: t('csv.headers.actual'),
+          variance: t('csv.headers.variance'),
+          utilizationPct: t('csv.headers.utilizationPct'),
+          status: t('csv.headers.status'),
+        },
+        categoryNames,
+      });
+      if (downloadBudgetVsActualCsv(budgetVsActualCsvFilename(data.month, statusFilter, slug), csv)) {
+        toast(t('actions.exportCsvDone', { count: String(filteredCategories.length), month: data.month }), 'success');
+      }
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
   };
 
   const filterChips = useMemo(() => {

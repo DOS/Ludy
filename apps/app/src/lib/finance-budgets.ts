@@ -226,14 +226,15 @@ export function budgetVsActualCsvFilename(
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 48);
+    .slice(0, 48)
+    .replace(/-+$/, '');
   const safePeriod = /^\d{4}-\d{2}$/.test(period) ? period : 'export';
   const filterSuffix = filter === 'all' ? '' : `-${filter}`;
   const rawName = `${cleanSlug ? `${cleanSlug}-` : ''}budgets-${safePeriod}${filterSuffix}.csv`;
   return sanitizeDownloadFilename(rawName);
 }
 
-export function downloadBudgetVsActualCsv(filename: string, csvContent: string): void {
+export function downloadBudgetVsActualCsv(filename: string, csvContent: string): boolean {
   if (
     typeof document === 'undefined' ||
     document === null ||
@@ -244,7 +245,7 @@ export function downloadBudgetVsActualCsv(filename: string, csvContent: string):
     URL === null ||
     typeof URL.createObjectURL !== 'function'
   ) {
-    return;
+    return false;
   }
 
   const safeFilename = sanitizeDownloadFilename(filename);
@@ -263,6 +264,7 @@ export function downloadBudgetVsActualCsv(filename: string, csvContent: string):
     } finally {
       link.remove();
     }
+    return true;
   } finally {
     try {
       if (typeof setTimeout === 'function') {

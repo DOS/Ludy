@@ -60756,7 +60756,7 @@ export const vi = {
     filters: {
       all: 'Tất cả',
       flagged: 'Tiệm cận (>= 80%)',
-      over: 'Vượt ngân sách (> 100%)',
+      over: 'Vượt ngân sách (>= 100%)',
       statusLabel: 'Trạng thái',
       clearAll: 'Xóa bộ lọc',
       removeStatus: 'Bỏ lọc trạng thái',

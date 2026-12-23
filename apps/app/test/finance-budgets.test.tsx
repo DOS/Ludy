@@ -26,6 +26,7 @@ import {
   canGenerateRecurringDrafts,
   clampProgressPercent,
   countBudgetRowsByFilter,
+  downloadBudgetVsActualCsv,
   eligibleTemplatesForDraftGeneration,
   escapeBudgetCsvDecimalCell,
   escapeBudgetCsvTextCell,
@@ -361,11 +362,83 @@ describe('finance-budgets pure helpers', () => {
     expect(trickyCsv).toContain('"\'=HYPERLINK(""https://evil.example"",""Click"")"');
     expect(trickyCsv).toContain(',USD,999999999999999.1234,999999999999999.5678,-0.4444,,over_budget');
 
-    // Filename sanitization and filter suffix.
+    // Filename sanitization and filter suffix (including trailing-hyphen trim after 48-char slice).
     expect(budgetVsActualCsvFilename('2026-12', 'all', 'cong-ty-abc')).toBe('cong-ty-abc-budgets-2026-12.csv');
     expect(budgetVsActualCsvFilename('2026-12', 'over', 'Công Ty A')).toBe('cong-ty-a-budgets-2026-12-over.csv');
     expect(budgetVsActualCsvFilename('2026-12', 'flagged')).toBe('budgets-2026-12-flagged.csv');
     expect(budgetVsActualCsvFilename('../bad', 'all', '../evil')).toBe('evil-budgets-export.csv');
+    const longSlug = `${'a'.repeat(47)}-extra-slug`;
+    expect(budgetVsActualCsvFilename('2026-12', 'all', longSlug)).toBe(`${'a'.repeat(47)}-budgets-2026-12.csv`);
+  });
+
+  it('downloads CSV safely via sanitized anchor attributes and revokes the Blob URL', () => {
+    expect(downloadBudgetVsActualCsv('budgets-2026-12.csv', '\uFEFFa,b\r\n')).toBe(false);
+
+    let clicked = false;
+    let removed = false;
+    let appended = false;
+    const fakeLink = {
+      href: '',
+      download: '',
+      rel: '',
+      style: { display: '' },
+      click() {
+        clicked = true;
+      },
+      remove() {
+        removed = true;
+      },
+    };
+    let createdBlob: Blob | null = null;
+    let revokedUrl: string | null = null;
+    const origDocument = globalThis.document;
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+
+    vi.useFakeTimers();
+    try {
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {
+          createElement: () => fakeLink,
+          body: {
+            appendChild: () => {
+              appended = true;
+            },
+          },
+        },
+      });
+      URL.createObjectURL = (obj: Blob | MediaSource) => {
+        createdBlob = obj as Blob;
+        return 'blob:budgets-test';
+      };
+      URL.revokeObjectURL = (url: string) => {
+        revokedUrl = url;
+      };
+
+      const ok = downloadBudgetVsActualCsv('../budgets-2026-12.csv', '\uFEFFPeriod\r\n2026-12\r\n');
+      expect(ok).toBe(true);
+      expect(appended).toBe(true);
+      expect(clicked).toBe(true);
+      expect(removed).toBe(true);
+      expect(fakeLink.href).toBe('blob:budgets-test');
+      expect(fakeLink.download).toBe('budgets-2026-12.csv');
+      expect(fakeLink.rel).toBe('noopener noreferrer');
+      expect(createdBlob).not.toBeNull();
+      expect((createdBlob as unknown as Blob).type).toBe('text/csv;charset=utf-8');
+      expect(revokedUrl).toBeNull();
+
+      vi.advanceTimersByTime(10_000);
+      expect(revokedUrl).toBe('blob:budgets-test');
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: origDocument,
+      });
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
   });
 });
 
@@ -405,7 +478,7 @@ describe('Budget vs Actual UI components', () => {
     expect(enHtml).toContain('data-testid="budgets-filter-flagged"');
     expect(enHtml).toContain('data-testid="budgets-filter-over"');
     expect(enHtml).toContain('Near limit (&gt;= 80%)');
-    expect(enHtml).toContain('Over budget (&gt; 100%)');
+    expect(enHtml).toContain('Over budget (&gt;= 100%)');
     expect(enHtml).toContain('data-testid="budgets-filter-count-all">3<');
     expect(enHtml).toContain('data-testid="budgets-filter-count-flagged">2<');
     expect(enHtml).toContain('data-testid="budgets-filter-count-over">1<');
@@ -422,11 +495,17 @@ describe('Budget vs Actual UI components', () => {
       'vi',
     );
     expect(viHtml).toContain('Tiệm cận (&gt;= 80%)');
-    expect(viHtml).toContain('Vượt ngân sách (&gt; 100%)');
+    expect(viHtml).toContain('Vượt ngân sách (&gt;= 100%)');
     expect(viHtml).toContain('data-testid="budgets-filter-count-over">0<');
     expect(viHtml).toContain('data-testid="budgets-empty-reset"');
     expect(viHtml).toContain('Không có nhóm chi phí nào khớp bộ lọc');
     expect(viHtml.toLowerCase()).not.toContain('hỏi ly');
+
+    const pendingHtml = await renderHtml(
+      <BudgetVarianceFilterPills value="all" onChange={() => {}} />,
+      'en',
+    );
+    expect(pendingHtml).not.toContain('data-testid="budgets-filter-count-all"');
   });
 
   it('renders Ly budget alert with coworker attribution and deterministic fallback when AI is off', async () => {
