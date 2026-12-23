@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The honest side of the state words written in capitals after a head noun (#12080, plan 1): "Hóa đơn ĐÃ GỬI ĐỦ còn 1 quá hạn." over an obligation that holds 1 overdue is kept (the capitalised words were read as a party name, so the far noun made the sentence about invoices and dropped it). A closed list of 19 state words in capitals ends the far noun; a party written in capitals stays a party (the drop rows are in test/invariant/member-vy-figure-far-caps-core.test.ts).
+import { describe, expect, it } from 'vitest';
+import { briefFiguresPaired } from '../src/member-vy/brief-figure-pairing.ts';
+
+const KINDS: Readonly<Record<string, string>> = { 'Confirmed obligation': 'sign_obligation', 'Customer receivable': 'customer_receivable' };
+const kindsOf = (facts: readonly string[]): string[] => facts.map((fact) => Object.entries(KINDS).find(([prefix]) => fact.startsWith(prefix))?.[1] ?? 'item');
+const paired = (text: string, facts: readonly string[]): boolean => briefFiguresPaired(text, facts, undefined, kindsOf(facts));
+const OBLIGATION = (pending: number, overdue: number): string => `Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; renewal notice: 2027-05-01; ${pending} pending obligations (${overdue} overdue); Giao bơ trước tám giờ due 2026-12-01)`;
+const RECEIVABLE = (open: number, overdue: number): string => `Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; ${open} open invoices; ${overdue} overdue; overdue: 8.000.000 VND; oldest overdue due: 2026-10-30; last paid: 2026-09-15`;
+const both = (text: string): string[] => [text, text.normalize('NFD')];
+const WORDINGS = ['ĐÃ GỬI ĐỦ', 'ĐÃ XONG', 'HOÀN TẤT', 'ĐÃ THANH TOÁN', 'ĐÃ KÝ', 'ĐÃ DUYỆT', 'CHỜ DUYỆT', 'ĐÃ HỦY', 'ĐÃ NHẬN', 'HẾT HẠN', 'PAID', 'DONE', 'OK', 'SENT', 'VOID'];
+// The verb forms whose rows are kept now: with "hiện có" the sentence is dropped by the window rule even without the capitals (see the todo below).
+const VERBS = ['còn', 'hiện còn', 'tính đến nay còn'];
+
+describe('a state word in capitals after the head noun does not make the count a count of that noun', () => {
+  it('keeps an honest count of obligations behind "Hóa đơn ĐÃ GỬI ĐỦ", "Hóa đơn PAID" and the other state words', () => {
+    for (const wording of WORDINGS) for (const verb of VERBS) for (const form of both(`Hóa đơn ${wording} ${verb} 1 quá hạn.`)) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(true);
+  });
+  it('keeps an honest count of invoices behind "Nghĩa vụ ĐÃ KÝ" and the other state words', () => {
+    for (const wording of WORDINGS) for (const verb of VERBS) for (const form of both(`Nghĩa vụ ${wording} ${verb} 2 quá hạn.`)) expect(paired(form, [RECEIVABLE(5, 2)]), form).toBe(true);
+  });
+  it('keeps a wording that starts with "ĐÃ" and goes on with a word that is not on the list ("ĐÃ GIAO", "ĐÃ BÁN")', () => {
+    for (const wording of ['ĐÃ GIAO', 'ĐÃ BÁN']) for (const verb of VERBS) for (const form of both(`Hóa đơn ${wording} ${verb} 1 quá hạn.`)) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(true);
+  });
+  it('keeps the line of the follow-up', () => {
+    for (const form of both('Hóa đơn ĐÃ GỬI ĐỦ còn 1 quá hạn.')) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(true);
+    for (const form of both('Hóa đơn ĐÃ GỬI ĐỦ hiện có 1 quá hạn.')) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(true);
+  });
+});
+
+describe('what stays as it was', () => {
+  // 22 of the 104 rows of the measurement (11 wordings x 2 nouns), all with "hiện có": "Hóa đơn ĐÃ XONG hiện có 1 quá hạn." over the obligation is dropped on dev and now, and so is its lower-case twin "Hóa đơn đã xong hiện có 1 quá hạn." and the plain "Hóa đơn hiện có 1 quá hạn.": the window rule reads the head noun next to "hiện có", the capitals are not the cause.
+  it.todo('keeps "Hóa đơn ĐÃ XONG hiện có 1 quá hạn." over an obligation that holds 1 overdue (the same sentence in lower case is dropped by the window rule too) (#12080)');
+  // A party whose name is exactly one of the 19 words ("Nghĩa vụ của DONE hiện có 2 quá hạn.") ends the far noun like the state word, so that wrong count is kept: 304 of 380 rows of the measurement (19 words x 2 nouns x 2 verbs x 5 shapes), none of them a likely party name.
+  it.todo('drops a count named for a party whose name is a state word in capitals, "Nghĩa vụ của DONE hiện có 2 quá hạn." (#12080)');
+});

@@ -681,6 +681,8 @@ const FAR_ADVERBS: ReadonlyArray<readonly string[]> = [['hien', 'tai'], ['tinh',
 // The kind of a party written in front of its name ("Khách sạn Biển Xanh", "Công ty Bột Sạch"): part of the party name, a closed list.
 const FAR_PARTY_KINDS: ReadonlyArray<readonly string[]> = [['khach', 'san'], ['cong', 'ty'], ['cua', 'hang'], ['nha', 'hang'], ['doanh', 'nghiep'], ['khach', 'hang'], ['nha', 'cung', 'cap'], ['tiem'], ['chi', 'nhanh']];
 const FAR_WORDS = new Set(['cua', 'co', 'con']);
+// (#12080) The state words that are written in capitals ("Hóa đơn ĐÃ GỬI ĐỦ còn 1 quá hạn.", "HOÀN TẤT", "PAID"), as the letters of the token fold (no marks, lower case): such a word is no part of a party name, so it ends the far noun instead of counting as a capitalised party word. A closed list: any other word in capitals ("FPT", "VNPT", "ACB") is a party name as before, so "Nghĩa vụ của FPT hiện có 2 quá hạn." still reads its far noun.
+const FAR_STATE_CAPS: ReadonlySet<string> = new Set(['da', 'gui', 'du', 'xong', 'hoan', 'tat', 'thanh', 'toan', 'ky', 'duyet', 'cho', 'het', 'huy', 'nhan', 'paid', 'done', 'ok', 'sent', 'void']);
 // The words that may follow "còn" as its verb in the stretch ("còn có", "còn tới", "còn đến").
 const FAR_CON_NEXT: ReadonlySet<string> = new Set(['co', 'toi', 'den']);
 const FAR_CON_PAIRS: ReadonlyArray<readonly string[]> = [['con', 'co'], ['con', 'toi'], ['con', 'den']];
@@ -727,7 +729,12 @@ function farSubjectsBefore(tokens: readonly Token[], text: string, i: number): S
     else if (verb !== undefined) k += verb.length;
     else if (kind !== undefined) k += kind.length;
     else if (FAR_WORDS.has(token.text)) k += 1;
-    else if (/^\p{Lu}/u.test(text.slice(token.start, token.end)) && phraseAt(tokens, k) === null) k += 1;
+    else if (/^\p{Lu}/u.test(text.slice(token.start, token.end)) && phraseAt(tokens, k) === null) {
+      // A state word in capitals is no party word: the far noun is not read through it (the clause is read as before the far noun).
+      const written = text.slice(token.start, token.end);
+      if (written.length > 1 && written === written.toUpperCase() && FAR_STATE_CAPS.has(token.text)) return [];
+      k += 1;
+    }
     else return [];
   }
   return [SUBJECT_OF_NOUN[phrase] as Subject];
