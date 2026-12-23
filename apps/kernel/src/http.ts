@@ -379,7 +379,7 @@ import {
   runKioskQr,
   runKioskStatus,
 } from './hr-kiosk-http.ts';
-import { QuoteAcceptError, quoteAcceptPublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
+import { QuoteAcceptError, quoteAcceptPublic, quoteDeclinePublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_DECLINES_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
@@ -916,6 +916,8 @@ export interface HttpDeps {
   quoteLimit?: RateLimiter;
   quoteAcceptLimit?: RateLimiter;
   quoteAcceptTokenLimit?: RateLimiter;
+  quoteDeclineLimit?: RateLimiter;
+  quoteDeclineTokenLimit?: RateLimiter;
   // The public minutes page's budget per client (#4822), apart from the quote page's. Unset: MINUTES_VIEWS_PER_MINUTE.
   minutesLimit?: RateLimiter;
   // The public quote page's logo budget per client (#2814), apart from the page's. Unset: QUOTE_VIEWS_PER_MINUTE.
@@ -3457,6 +3459,49 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+    // Public quote customer decline and revision request (#11935): fragment token in POST JSON body only,
+    // strict per-IP and per-token-hash rate limits, 4 KB body cap, no-store/no-referrer/nosniff/noindex headers,
+    // uniform opaque 404 on invalid/expired/revoked/off-org/ineligible states, and zero-PII Dy wake via outbox.
+    const quoteDeclineLimit = deps.quoteDeclineLimit ?? new RateLimiter({ perMinute: QUOTE_DECLINES_PER_MINUTE });
+    const quoteDeclineTokenLimit = deps.quoteDeclineTokenLimit ?? new RateLimiter({ perMinute: QUOTE_DECLINES_PER_MINUTE });
+    app.post(
+      '/api/quote/decline',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = quoteDeclineLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json(
+            { code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds },
+            429,
+          );
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 4 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawKey = c.req.header('idempotency-key')?.trim();
+        const idempotencyKey = rawKey && IDEMPOTENCY_KEY_RE.test(rawKey) ? rawKey : undefined;
+        try {
+          const result = await quoteDeclinePublic(runtime, await c.req.json().catch(() => null), {
+            tokenLimit: quoteDeclineTokenLimit,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+          return result
+            ? c.json(result)
+            : c.json({ code: 'QUOTE_LINK_INVALID', message: 'Liên kết báo giá không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // The published minutes a link shares with a person outside the org (#4822, meetings module): the same edge as the quote page, with its own budget per client. The link's token is the only
