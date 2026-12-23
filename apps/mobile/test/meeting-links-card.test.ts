@@ -172,6 +172,8 @@ const alertHarness = vi.hoisted(() => ({
 const queryHarness = vi.hoisted(() => ({
   registered: new Map<string, RegisteredQuery>(),
   invalidateQueries: vi.fn(async (_opts?: { queryKey?: readonly unknown[] }): Promise<void> => {}),
+  cancelQueries: vi.fn(),
+  removeQueries: vi.fn(),
   links: {
     data: undefined as MeetingLinksSnapshot | undefined,
     isPending: false,
@@ -316,6 +318,8 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
     ...actual,
     useQueryClient: () => ({
       invalidateQueries: queryHarness.invalidateQueries,
+      cancelQueries: queryHarness.cancelQueries,
+      removeQueries: queryHarness.removeQueries,
     }),
     useQuery: (options: {
       queryKey: readonly unknown[];
@@ -639,6 +643,8 @@ function resetAllHarnesses() {
   queryHarness.registered.clear();
   queryHarness.invalidateQueries.mockReset();
   queryHarness.invalidateQueries.mockResolvedValue(undefined);
+  queryHarness.cancelQueries.mockClear();
+  queryHarness.removeQueries.mockClear();
   queryHarness.links = makeQueryState<MeetingLinksSnapshot>();
   queryHarness.linkTargets = makeQueryState<MeetingLinkTargets>();
   queryHarness.partySearch = makeQueryState<MeetingPartyChoice[]>();
@@ -662,7 +668,7 @@ afterEach(() => {
 
 describe('MeetingLinksCard pure helpers', () => {
   it('enforces strict fail-closed user binding (rejects bound === null when userId !== null)', () => {
-    expect(isStrictMeetingLinksUserMatch(null, null)).toBe(true);
+    expect(isStrictMeetingLinksUserMatch(null, null)).toBe(false);
     expect(isStrictMeetingLinksUserMatch(USER_A, USER_A)).toBe(true);
     expect(isStrictMeetingLinksUserMatch(null, USER_A)).toBe(false);
     expect(isStrictMeetingLinksUserMatch(USER_A, null)).toBe(false);
@@ -907,6 +913,159 @@ describe('MeetingLinksCard tenant/session wipe and fail-closed user binding', ()
     pressElement(vyBtnAfter);
     tree = renderCard(props);
     expect(collectText(tree).join(' ')).toContain('Công ty An Khang');
+  });
+});
+
+describe('MeetingLinksCard cache purge, unbound sessions and stale callbacks (#11470)', () => {
+  const CARD_BUCKETS = [
+    'link-party-deals',
+    'link-party-search',
+    'link-projects',
+    'link-suggestions',
+    'link-targets',
+    'links',
+  ];
+  const bucketsOf = (fn: ReturnType<typeof vi.fn>) =>
+    fn.mock.calls
+      .map((call) => String((call[0] as { queryKey: readonly unknown[] }).queryKey[1]))
+      .sort();
+
+  const drifts: Array<[string, () => void]> = [
+    ['sign-out', () => { runtimeHarness.sessionState = { status: 'signed-out' } as SessionState; }],
+    ['offline read-only', () => {
+      runtimeHarness.sessionState = {
+        status: 'active', serverUrl: SERVER_URL, orgSlug: ORG_ALPHA, readOnly: true,
+      } as SessionState;
+    }],
+    ['org switch', () => {
+      runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER_URL, orgSlug: 'org-beta' };
+    }],
+    ['user switch', () => { runtimeHarness.boundUserId = USER_B; }],
+    ['epoch bump', () => { runtimeHarness.epoch += 1; }],
+  ];
+
+  it.each(drifts)('cancels and removes all 6 card caches on %s', (_name, drift) => {
+    renderCard(makeBaseProps());
+    runtimeHarness.emitSessionChange();
+    expect(queryHarness.cancelQueries).not.toHaveBeenCalled();
+    expect(queryHarness.removeQueries).not.toHaveBeenCalled();
+
+    drift();
+    runtimeHarness.emitSessionChange();
+    expect(bucketsOf(queryHarness.cancelQueries)).toEqual(CARD_BUCKETS);
+    expect(bucketsOf(queryHarness.removeQueries)).toEqual(CARD_BUCKETS);
+  });
+
+  it('keeps the caches on a plain unmount and purges them when the session is gone by then', () => {
+    renderCard(makeBaseProps());
+    unmountDriver();
+    expect(queryHarness.removeQueries).not.toHaveBeenCalled();
+
+    resetHookDriver();
+    renderCard(makeBaseProps());
+    runtimeHarness.boundUserId = USER_B;
+    unmountDriver();
+    expect(bucketsOf(queryHarness.removeQueries)).toEqual(CARD_BUCKETS);
+  });
+
+  it('enables no query while unbound and starts once the silent bindUser lands', () => {
+    vi.useFakeTimers();
+    const props = makeBaseProps();
+    queryHarness.links.data = { links: [], crmUnavailable: false, projectsUnavailable: false };
+    runtimeHarness.boundUserId = null;
+    pressElement(
+      findFirstElement(
+        renderCard(props),
+        (el) =>
+          el.type === stubComponents.SecondaryButton &&
+          el.props['label'] === translateVi('meetings.detail.links.addButton'),
+        'addButtonUnbound',
+      ),
+    );
+    renderCard(props);
+    expect(queryHarness.registered.size).toBe(6);
+    for (const [bucket, reg] of queryHarness.registered) {
+      expect(reg.enabled, bucket).toBe(false);
+    }
+
+    runtimeHarness.boundUserId = USER_A.toUpperCase();
+    hookDriver.dirty = false;
+    vi.advanceTimersByTime(300);
+    expect(hookDriver.dirty).toBe(true);
+    renderCard(props);
+    expect(queryHarness.registered.get('links')?.enabled).toBe(true);
+    expect(queryHarness.registered.get('link-targets')?.enabled).toBe(true);
+  });
+
+  it('never enables a query without a user ID, even when nobody is bound', () => {
+    runtimeHarness.boundUserId = null;
+    renderCard(makeBaseProps({ userId: null }));
+    for (const reg of queryHarness.registered.values()) expect(reg.enabled).toBe(false);
+  });
+
+  it.each([
+    ['auth', 'onScopeRevoked'],
+    ['not-found', 'onMeetingNotFound'],
+  ] as const)('fires the %s callback only for an error of the live scope and epoch', async (reason, name) => {
+    const props = makeBaseProps();
+    renderCard(props);
+    actionsMock.loadMeetingLinks.mockResolvedValue({ ok: false, reason });
+    const thrown: unknown = await queryHarness.registered
+      .get('links')
+      ?.queryFn({ signal: new AbortController().signal })
+      .catch((err: unknown) => err);
+    expect(thrown).toMatchObject({ reason, epoch: 1 });
+
+    queryHarness.links.isError = true;
+    // Unstamped, other-scope and older-epoch errors stay silent.
+    queryHarness.links.error = Object.assign(new Error(reason), { reason });
+    renderCard(props);
+    queryHarness.links.error = Object.assign(new Error(reason), { reason, scope: 'other', epoch: 1 });
+    renderCard(props);
+    queryHarness.links.error = Object.assign(new Error(reason), thrown, { epoch: 0 });
+    renderCard(props);
+    expect(props[name]).not.toHaveBeenCalled();
+
+    queryHarness.links.error = thrown as MockQueryError;
+    renderCard(props);
+    renderCard(props);
+    expect(props[name]).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows invisible-only names as unnamed in the row, the remove label and the confirm dialog', () => {
+    queryHarness.links.data = {
+      links: [makeResolvedLink({ displayName: '\u200b\u202e\u2066' })],
+      crmUnavailable: false,
+      projectsUnavailable: false,
+    };
+    const tree = renderCard(makeBaseProps());
+    const unnamed = translateVi('meetings.detail.links.unnamed');
+    expect(collectText(tree)).toContain(unnamed);
+    const remove = findFirstElement(
+      tree,
+      (el) =>
+        el.type === stubComponents.Pressable &&
+        String(el.props['accessibilityLabel']).includes(unnamed),
+      'removeUnnamed',
+    );
+    pressElement(remove);
+    expect(alertHarness.calls[0]?.message).toContain(unnamed);
+    expect(alertHarness.calls[0]?.message).not.toMatch(/[\u200b\u202e\u2066]/);
+  });
+
+  it('announces error banners as assertive alerts and caps the shown wait at one day', () => {
+    queryHarness.links.isError = true;
+    queryHarness.links.error = Object.assign(new Error('rate-limited'), {
+      reason: 'rate-limited' as const,
+      retryAfterSeconds: 9_999_999,
+    });
+    const tree = renderCard(makeBaseProps());
+    const banner = findFirstElement(tree, (el) => el.type === stubComponents.Banner, 'errorBanner');
+    expect(banner.props['accessibilityRole']).toBe('alert');
+    expect(banner.props['accessibilityLiveRegion']).toBe('assertive');
+    expect(collectText(banner).join(' ')).toBe(
+      translateVi('meetings.detail.error.rateLimitedWait', { seconds: '86400' }),
+    );
   });
 });
 
@@ -1177,7 +1336,7 @@ describe('MeetingLinksCard monotonic opSeqRef fencing and epoch-gated onKernelEr
     expect(spinnersDone).toHaveLength(0);
   });
 
-  it('gates all 8 onKernelError callbacks (6 queries + 2 mutations) on isSameTenantSessionEpoch', async () => {
+  it('gates all 8 onKernelError callbacks (6 queries + 2 mutations) on isSameTenantEpoch', async () => {
     const props = makeBaseProps();
     queryHarness.links.data = {
       links: [makeResolvedLink()],
@@ -1859,11 +2018,11 @@ describe('MeetingLinksCard inline linking spinner a11y and static source hygiene
       expect(tag).toContain('accessibilityLabel=');
     }
 
-    // All 8 onKernelError callbacks must gate reportKernelError with isSameTenantSessionEpoch.
+    // All 8 onKernelError callbacks must gate reportKernelError on mount, scope, tenant and epoch.
     const kernelErrorBlocks = cardSrc.match(/onKernelError:\s*\(err\)\s*=>\s*\{[\s\S]*?\}/g) ?? [];
     expect(kernelErrorBlocks).toHaveLength(8);
     for (const block of kernelErrorBlocks) {
-      expect(block).toContain('isSameTenantSessionEpoch(startEpoch)');
+      expect(block).toMatch(/isSameTenantEpoch\((?:currentScope|activeScope), startEpoch\)/);
     }
   });
 });

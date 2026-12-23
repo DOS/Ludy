@@ -562,6 +562,7 @@ export function SignStarterTemplatesDialog({
             <Label htmlFor="sign-sme-starter-search">{t('searchLabel')}</Label>
             <Input
               id="sign-sme-starter-search"
+              className="min-h-11 md:min-h-9"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t('searchPlaceholder')}
@@ -570,8 +571,9 @@ export function SignStarterTemplatesDialog({
           </div>
 
           <div
-            className="flex gap-1.5 overflow-x-auto pb-1"
+            className="flex gap-1.5 overflow-x-auto pb-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             role="group"
+            tabIndex={0}
             aria-label={t('title')}
             data-testid="sign-sme-starter-category-bar"
           >
@@ -732,7 +734,7 @@ export function SignStarterTemplatesDialog({
                               const inputId = `vn-sme-var-${item.key}-${variable.key}`;
                               return (
                                 <div key={variable.key} className="space-y-1">
-                                  <div className="flex items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
                                     <Label htmlFor={inputId} className="text-xs">
                                       {isVi ? variable.labelVi : variable.labelEn}
                                       {variable.required ? ' *' : ''}
@@ -745,6 +747,7 @@ export function SignStarterTemplatesDialog({
                                   </div>
                                   <Input
                                     id={inputId}
+                                    className="min-h-11 md:min-h-9"
                                     value={currentValues[variable.key] ?? ''}
                                     placeholder={variable.example}
                                     onChange={(e) => setVariableValue(item.key, variable.key, e.target.value)}
