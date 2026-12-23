@@ -619,7 +619,12 @@ describe('ProjectWarrantyVyCard (#11969, Wave 37C Slice 3)', () => {
   });
 
   it('disables member assignment when target label is an unresolved anonymized placeholder and enables it once display name is provided', async () => {
-    const unresolvedResult = makeAdvisorResult({
+    harness.installScopedDom();
+    const container = globalThis.document.createElement('div') as unknown as FakeDomNode;
+    globalThis.document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+
+    const unresolvedResult = makeOutOfWarrantyResult({
       dispatchRecommendations: [
         {
           kind: 'member',
@@ -631,37 +636,36 @@ describe('ProjectWarrantyVyCard (#11969, Wave 37C Slice 3)', () => {
       ],
     });
 
-    const { container, root } = renderInDom(
-      <ProjectWarrantyVyCard
-        projectId={PROJ_1}
-        snagId={SNAG_1}
-        snagCode="SNAG-001"
-        canManage={true}
-        initialResult={unresolvedResult}
-      />,
-    );
+    const renderWithNames = async (memberDisplayNames?: Record<string, string>) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.client}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <ProjectWarrantyVyCard
+                projectId={PROJECT_A}
+                snagId={SNAG_A}
+                snagCode="SNAG-001"
+                canManage={true}
+                initialResult={unresolvedResult}
+                memberDisplayNames={memberDisplayNames}
+              />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+    };
 
-    const assignBtn = findByTestId(container, 'warranty-vy-dispatch-btn-member') as HTMLButtonElement | null;
+    await renderWithNames(undefined);
+    const assignBtn = findByTestId(container, 'warranty-vy-dispatch-btn-member');
     expect(assignBtn).not.toBeNull();
     expect(assignBtn!.disabled).toBe(true);
 
     // Providing memberDisplayNames resolves the real name and unlocks human-approved assignment
-    await act(async () => {
-      root.render(
-        <ProjectWarrantyVyCard
-          projectId={PROJ_1}
-          snagId={SNAG_1}
-          snagCode="SNAG-001"
-          canManage={true}
-          initialResult={unresolvedResult}
-          memberDisplayNames={{ [USER_1]: 'Lê Quang Huy (Thành viên dự án)' }}
-        />,
-      );
-    });
-
-    const resolvedBtn = findByTestId(container, 'warranty-vy-dispatch-btn-member') as HTMLButtonElement | null;
+    await renderWithNames({ [USER_1]: 'Lê Quang Huy (Thành viên dự án)' });
+    const resolvedBtn = findByTestId(container, 'warranty-vy-dispatch-btn-member');
+    expect(resolvedBtn).not.toBeNull();
     expect(resolvedBtn!.disabled).toBe(false);
-    expect(container.textContent).toContain('Lê Quang Huy (Thành viên dự án)');
+    expect(collectText(container)).toContain('Lê Quang Huy (Thành viên dự án)');
     await act(async () => {
       clickNode(resolvedBtn!);
     });
@@ -674,23 +678,31 @@ describe('ProjectWarrantyVyCard (#11969, Wave 37C Slice 3)', () => {
   });
 
   it('disables subcontractor Work Order prefill with guidance when snag already has an active Work Order', async () => {
+    harness.installScopedDom();
+    const container = globalThis.document.createElement('div') as unknown as FakeDomNode;
+    globalThis.document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
     const onPrefillWorkOrder = vi.fn();
-    const { container, root } = renderInDom(
-      <ProjectWarrantyVyCard
-        projectId={PROJ_1}
-        snagId={SNAG_1}
-        snagCode="SNAG-001"
-        canManage={true}
-        workOrderDispatchBlocked={true}
-        initialResult={makeOutOfWarrantyResult()}
-        onPrefillWorkOrder={onPrefillWorkOrder}
-      />,
-    );
 
-    const subBtn = findByTestId(
-      container,
-      'warranty-vy-dispatch-btn-subcontractor',
-    ) as HTMLButtonElement | null;
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <ProjectWarrantyVyCard
+              projectId={PROJECT_A}
+              snagId={SNAG_A}
+              snagCode="SNAG-001"
+              canManage={true}
+              workOrderDispatchBlocked={true}
+              initialResult={makeOutOfWarrantyResult()}
+              onPrefillWorkOrder={onPrefillWorkOrder}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const subBtn = findByTestId(container, 'warranty-vy-dispatch-btn-subcontractor');
     expect(subBtn).not.toBeNull();
     expect(subBtn!.disabled).toBe(true);
     expect(findByTestId(container, 'warranty-vy-wo-already-linked-hint')).not.toBeNull();

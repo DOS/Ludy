@@ -800,7 +800,7 @@ export function ProjectWarrantyVyCard({
 
             {/* Dispatch Recommendations */}
             <div className="space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <h4 className="text-xs font-semibold text-muted-foreground">
                 {t('dispatchHeading')}
               </h4>
               {result.dispatchRecommendations.length === 0 ? (
@@ -904,7 +904,7 @@ export function ProjectWarrantyVyCard({
             {/* Client Reply Draft */}
             <div className="space-y-2 rounded-md border border-border bg-background p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h4 className="text-xs font-semibold text-muted-foreground">
                   {t('clientReplyHeading')}
                 </h4>
                 <Button
@@ -934,7 +934,7 @@ export function ProjectWarrantyVyCard({
               <div className="space-y-2 rounded-md border border-border bg-background p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    <h4 className="text-xs font-semibold text-muted-foreground">
                       {t('quoteHeading')}
                     </h4>
                     {quoteTotalFormatted ? (

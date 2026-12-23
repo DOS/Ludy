@@ -2343,7 +2343,21 @@ export function ProjectSnagsWarrantyPanel({
                       isSelected ? 'border-primary bg-accent/30' : 'border-border bg-card',
                       canSelectSnag && 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
                     )}
-                    onClick={canSelectSnag ? () => handleSelectSnag(snag) : undefined}
+                    onClick={
+                      canSelectSnag
+                        ? (e) => {
+                            const target = e.target as {
+                              closest?: (selector: string) => unknown;
+                            } | null;
+                            if (
+                              target?.closest?.('button,a,input,select,textarea,[role="button"]')
+                            ) {
+                              return;
+                            }
+                            handleSelectSnag(snag);
+                          }
+                        : undefined
+                    }
                     onKeyDown={(e) => {
                       if (!canSelectSnag || e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {

@@ -262,7 +262,7 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
         vendorName: 'Cong ty Chong Tham Minh Phuc Secret',
         vendorKind: 'company',
         vendorContact: 'thau@example.com / 0900000001',
-        vendorTaxCode: '0311223344',
+        vendorTaxCode: '0311223345',
         title: 'Thi cong chong tham tran va san mai',
         scopeMd: 'Chong tham tran bep, xu ly khe nut.',
         agreedAmount: '15000000.0000',
@@ -284,7 +284,7 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
         warrantyId: activeWarranty.warranty.id,
         assigneeUserId: member.userId,
         reporterName: 'Tran Van ReporterSecret',
-        reporterContact: '0900000002 / reporter@example.com',
+        reporterContact: '0900000003 / reporter@example.com',
       },
     );
 
@@ -360,10 +360,10 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     expect(serialized).not.toContain('19033445566');
     expect(serialized).not.toContain('https://phish.test');
     expect(serialized).not.toContain('ReporterSecret');
-    expect(serialized).not.toContain('0900000002');
+    expect(serialized).not.toContain('0900000003');
     expect(serialized).not.toContain('Minh Phuc Secret');
     expect(serialized).not.toContain('thau@example.com');
-    expect(serialized).not.toContain('0311223344');
+    expect(serialized).not.toContain('0311223345');
     // Server-only display & vendor maps resolve real vendor names outside LLM prompt payloads
     expect(displayLabelsByTargetId[workOrder.workOrder.id]).toContain('Minh Phuc Secret');
     expect(vendorNamesByTargetId[workOrder.workOrder.id]).toBe(

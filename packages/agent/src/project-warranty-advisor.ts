@@ -422,7 +422,7 @@ function validateProseSegment(
   if (UUID_LEAK_RE.test(nfc)) return null;
   if (COWORKER_FORBIDDEN_ROLE_RE.test(nfc)) return null;
   if (hasPiiLeak(nfc)) return null;
-  if (draftLinksOutside([], nfc).length > 0) return null;
+  if (draftLinksOutside(nfc, []).length > 0) return null;
   if (hasAutonomousActionDirective(nfc) || WARRANTY_AUTONOMOUS_CLAIM_RE.test(nfc)) return null;
   if (hasForeignCurrencyMention(nfc, allowedCurrency)) return null;
   return nfc;
