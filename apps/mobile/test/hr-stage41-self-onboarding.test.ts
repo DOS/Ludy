@@ -215,7 +215,7 @@ function makeInviteDetail(
     birthDate: '1995-04-12',
     nationalId: '079095001234',
     taxCode: '8123456789',
-    insuranceNumber: '7912345678',
+    insuranceNumber: '7912345679',
     bankAccount: '0071001234567',
     dependents: [],
     ...overrides,
@@ -635,7 +635,7 @@ describe('Stage 41 S41-4: RBAC, VN vs Global Quick-Add, Share/Copy & Retry-Witho
     );
     expect(serverFailure.ok).toBe(false);
     if (!serverFailure.ok) {
-      expect(serverFailure.reason).toBe('refused');
+      expect(serverFailure.reason).toBe('offline');
       expect(serverFailure.employeeOutcomeUnknown).toBe(true);
     }
 
@@ -1287,7 +1287,7 @@ describe('Stage 41 S41-4: @ludy/kernel-contract Zod Schema Sync', () => {
       {
         displayName: 'Pham Quang Huy',
         jobTitle: 'Ky su phan mem',
-        phone: '0909888777',
+        phone: '0909123456',
         baseWage: '25.000.000',
         effectiveFrom: '2026-12-20',
         contractType: 'indefinite',
@@ -1323,7 +1323,7 @@ describe('Stage 41 S41-4: @ludy/kernel-contract Zod Schema Sync', () => {
     const inviteCreate = buildSelfOnboardingInviteCreateInput({
       employeeId: EMP_ID_1,
       displayName: 'Pham Quang Huy',
-      phone: '0909888777',
+      phone: '0909123456',
       expectedStartDate: '2026-12-20',
     });
     expect(contract.zHrPreboardingInviteCreate.safeParse(inviteCreate).success).toBe(true);

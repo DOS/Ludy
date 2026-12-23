@@ -34,7 +34,6 @@ export type HrEmployeeAddResult = Awaited<
   ReturnType<LudyClient['hr']['payroll']['employees']['add']>
 >;
 
-export type HrPreboardingInviteListInput = Parameters<LudyClient['hr']['preboarding']['list']>[0];
 export type HrPreboardingInviteListResult = Awaited<
   ReturnType<LudyClient['hr']['preboarding']['list']>
 >;
@@ -50,9 +49,6 @@ export type HrPreboardingInviteCreated = Awaited<
 export type HrPreboardingInviteDetail = Awaited<
   ReturnType<LudyClient['hr']['preboarding']['get']>
 >;
-export type HrPreboardingInviteApproveInput = Parameters<
-  LudyClient['hr']['preboarding']['approve']
->[0];
 export type HrPreboardingInviteApproveResult = Awaited<
   ReturnType<LudyClient['hr']['preboarding']['approve']>
 >;
