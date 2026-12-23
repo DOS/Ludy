@@ -1123,6 +1123,51 @@ export const FOLLOWUP_FREE_MAIL_DOMAINS: readonly string[] = [
   'daum.net',
   'hanmail.net',
   'vnn.vn',
+  'hotmail.fr',
+  'yahoo.co.uk',
+  'yahoo.co.jp',
+  'gmx.de',
+  'web.de',
+  'fastmail.com',
+  'tutanota.com',
+  'zohomail.com',
+];
+
+/** Public suffixes with two labels that a deployment's own domain list could name by mistake: such a name is never an own domain (it would make every company under it "own"), and a real domain under one is judged on its own. */
+export const FOLLOWUP_PUBLIC_SUFFIXES: readonly string[] = [
+  'com.vn',
+  'net.vn',
+  'org.vn',
+  'edu.vn',
+  'gov.vn',
+  'ac.vn',
+  'biz.vn',
+  'info.vn',
+  'name.vn',
+  'pro.vn',
+  'health.vn',
+  'int.vn',
+  'co.uk',
+  'org.uk',
+  'ac.uk',
+  'gov.uk',
+  'me.uk',
+  'com.au',
+  'net.au',
+  'org.au',
+  'co.jp',
+  'co.kr',
+  'co.nz',
+  'co.id',
+  'co.th',
+  'co.in',
+  'co.za',
+  'com.sg',
+  'com.my',
+  'com.cn',
+  'com.hk',
+  'com.tw',
+  'com.br',
 ];
 
 // A domain in its ASCII form, lower case and without a closing dot, or null: addresses arrive in punycode (`mail-address.ts`), and an own domain stored in Unicode is read in the same form.
@@ -1147,14 +1192,20 @@ export function followupIsFreeMailDomain(domain: string): boolean {
   return host !== null && FOLLOWUP_FREE_MAIL_DOMAINS.some((free) => underDomain(host, free));
 }
 
-/** The domains of a list of addresses as own domains: valid mailboxes only, free mail left out, each once, sorted, at most `FOLLOWUP_INTERNAL_DOMAINS_MAX`. */
+/** True when the domain is itself a public suffix of the list (com.vn, co.uk), not a name under one. */
+export function followupIsPublicSuffix(domain: string): boolean {
+  const host = asciiDomain(domain);
+  return host !== null && FOLLOWUP_PUBLIC_SUFFIXES.includes(host);
+}
+
+/** The domains of a list of addresses as own domains: valid mailboxes only, free mail and bare public suffixes left out, each once, sorted, at most `FOLLOWUP_INTERNAL_DOMAINS_MAX`. */
 export function followupOwnDomainsOf(addresses: readonly string[]): string[] {
   const out = new Set<string>();
   for (const raw of addresses) {
     const address = followupAddress(raw);
     if (address === null) continue;
     const domain = asciiDomain(address.slice(address.lastIndexOf('@') + 1));
-    if (domain !== null && !followupIsFreeMailDomain(domain)) out.add(domain);
+    if (domain !== null && !followupIsFreeMailDomain(domain) && !followupIsPublicSuffix(domain)) out.add(domain);
   }
   return [...out].sort().slice(0, FOLLOWUP_INTERNAL_DOMAINS_MAX);
 }
@@ -1170,6 +1221,6 @@ export function followupIsExternalAddress(address: string, internalDomains: read
   if (domain === null || followupIsFreeMailDomain(domain)) return true;
   return !internalDomains.some((own) => {
     const host = asciiDomain(own);
-    return host !== null && host.includes('.') && underDomain(domain, host);
+    return host !== null && host.includes('.') && !followupIsPublicSuffix(host) && underDomain(domain, host);
   });
 }

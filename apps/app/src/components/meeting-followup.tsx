@@ -414,7 +414,7 @@ export function FollowupForm({
             }),
         confirmUnpublished: effectiveStage === 'draft' ? confirmUnpublished : false,
         recipients: [...chosen],
-        confirmedOutsiders: [...new Set([...extra, ...flagged])].filter((a) => confirmed.has(a)),
+        confirmedOutsiders: [...new Set([...extra, ...flagged])].filter((a) => chosen.has(a) && confirmed.has(a)),
         confirmRepeat,
         idempotencyKey: key.current,
       }),

@@ -370,18 +370,31 @@ async function memberProfiles(trx: Trx, userIds: readonly string[]): Promise<Arr
 // The most members read to find the org's own mail domains: a small org has a handful, and the answer is the distinct domains of the members' addresses (#12169).
 const OWN_DOMAIN_MEMBER_LIMIT = 1000;
 
-// The org's own mail domains for the external flag (#12169): the domains of its members' addresses, plus the domain its transactional mail leaves from when the org has a verified sender domain (the email module's own answer,
-// `email.sender.from`: the org's default verified domain). Free mail is never one (a member's gmail address makes no own domain). A deployment without the email module, with no sender set up or with a refusal leaves the sender
-// domain out, and an address on a domain left out is flagged as outside: the safe side. Domains only, never an address, go back to the caller.
+// The org's own mail domains for the external flag (#12169), the one function the draft and the send both call:
+// - the domains of the addresses of the members who are NOT `viewer` (owner, admin, editor, member), chosen in SQL. A viewer is how a contractor or a client is let in to read, so a viewer on agency.example does not make that
+//   domain the org's own. A person added with the full `member` role does count: that is the org's own choice of who is inside;
+// - plus the domain its transactional mail leaves from, when the org has a verified sender domain (the email module's own answer, `email.sender.from`: a verified sender domain, the default first).
+// Free mail is never one (a member's gmail address makes no own domain), and neither is a bare public suffix (com.vn). A deployment without the email module, or a refusal of that query (a DomainError: the module is off for the org,
+// the actor has no access), leaves the sender domain out, and an address on a domain left out is flagged as outside: the safe side. Any other failure (a SQL error aborts the transaction, so a swallowed one would only break the
+// next statement) is not caught here and surfaces, so the send fails closed. Domains only, never an address, go back to the caller.
 async function internalDomains(ctx: { trx: Trx; orgId: string; query: QueryContext['query'] }): Promise<string[]> {
-  const members = await ctx.trx.selectFrom('ludy_kernel.tenant_member').select('user_id').where('org_id', '=', ctx.orgId).orderBy('created_at').orderBy('user_id').limit(OWN_DOMAIN_MEMBER_LIMIT).execute();
+  const members = await ctx.trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select('user_id')
+    .where('org_id', '=', ctx.orgId)
+    .where('role', '<>', 'viewer')
+    .orderBy('created_at')
+    .orderBy('user_id')
+    .limit(OWN_DOMAIN_MEMBER_LIMIT)
+    .execute();
   const profiles = await memberProfiles(ctx.trx, members.map((m) => m.user_id));
   const addresses = profiles.map((p) => p.email);
   try {
     const from = await ctx.query<{ ok: boolean; domain: string | null }>('email.sender.from', { stream: 'transactional' });
     if (from.status === 'ok' && from.value.ok && from.value.domain) addresses.push(`sender@${from.value.domain}`);
-  } catch {
-    // No sender domain to add: the members' domains stand alone.
+  } catch (error) {
+    // No sender domain to add: the members' domains stand alone. Only the module's own refusal is read this way.
+    if (!(error instanceof DomainError)) throw error;
   }
   return followupOwnDomainsOf(addresses);
 }
@@ -783,10 +796,14 @@ export const followupSend = defineCommand({
     // (#12169) A reader on a domain outside the org's own, or on free mail, needs the tick like an address typed or taken from the invite: the flag is the domain's as well as the meeting's, decided here whatever the client sent. The recorder's own
     // address and the contacts linked to the meeting need none.
     const orgDomains = await internalDomains(ctx);
-    const outsiders = addresses.filter((a) => !own.includes(a) && !linkedContacts.has(a) && (!known.has(a) || followupIsExternalAddress(a, orgDomains)));
+    const notInMeeting = addresses.filter((a) => !own.includes(a) && !linkedContacts.has(a) && !known.has(a));
+    // A reader the meeting knows but whose domain is outside: counted apart, so `outsiders` keeps its meaning (not in the meeting).
+    const domainFlagged = addresses.filter((a) => !own.includes(a) && !linkedContacts.has(a) && known.has(a) && followupIsExternalAddress(a, orgDomains));
+    const outsiders = [...notInMeeting, ...domainFlagged];
     const unconfirmed = outsiders.filter((a) => !confirmed.has(a));
     if (unconfirmed.length > 0) {
-      throw new DomainError('RECIPIENT_NOT_CONFIRMED', 409, 'Có người nhận ngoài cuộc họp hoặc ngoài tên miền của tổ chức; hãy đánh dấu từng địa chỉ để xác nhận', undefined, { audit: { outsiders: unconfirmed.length } });
+      const unconfirmedFlagged = domainFlagged.filter((a) => !confirmed.has(a)).length;
+      throw new DomainError('RECIPIENT_NOT_CONFIRMED', 409, 'Có người nhận ngoài cuộc họp hoặc ngoài tên miền của tổ chức; hãy đánh dấu từng địa chỉ để xác nhận', undefined, { audit: { outsiders: unconfirmed.length - unconfirmedFlagged, domainFlagged: unconfirmedFlagged } });
     }
 
     const batches = await sendsToday(ctx, input.meetingId, cutoff);
@@ -843,7 +860,8 @@ export const followupSend = defineCommand({
       meetingId: input.meetingId,
       batchId,
       recipientCount: addresses.length,
-      outsiders: outsiders.length,
+      outsiders: notInMeeting.length,
+      domainFlagged: domainFlagged.length,
       repeated: repeats.size,
       queued,
       suppressed,

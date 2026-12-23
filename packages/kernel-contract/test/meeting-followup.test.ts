@@ -300,6 +300,7 @@ describe('the send and mail shapes', () => {
 describe('the external-domain flag of the follow-up recipients (#12169)', () => {
   const OWN = ['acme.test'];
   const external = (address: string, own: readonly string[] = OWN) => followupIsExternalAddress(address, own);
+  const at = (local: string, domain: string) => [local, domain].join('@');
 
   it('reads an address on an own domain as internal, whatever its case or its plus tag', () => {
     expect(external('lan@acme.test')).toBe(false);
@@ -362,6 +363,19 @@ describe('the external-domain flag of the follow-up recipients (#12169)', () => 
     expect(followupOwnDomainsOf([])).toEqual([]);
     const many = Array.from({ length: FOLLOWUP_INTERNAL_DOMAINS_MAX + 50 }, (_, i) => `m@d${String(i).padStart(4, '0')}.test`);
     expect(followupOwnDomainsOf(many)).toHaveLength(FOLLOWUP_INTERNAL_DOMAINS_MAX);
+  });
+
+  it('knows the further free-mail services, and a bare public suffix is never an own domain', () => {
+    for (const domain of ['hotmail.fr', 'yahoo.co.uk', 'yahoo.co.jp', 'gmx.de', 'web.de', 'fastmail.com', 'tutanota.com', 'zohomail.com']) {
+      expect(FOLLOWUP_FREE_MAIL_DOMAINS, domain).toContain(domain);
+      expect(external(at('a', domain), [domain]), domain).toBe(true);
+    }
+    // A bare suffix is dropped from the own domains and never makes a company under it own; a real domain under it keeps its own verdict.
+    expect(followupOwnDomainsOf([at('a', 'com.vn'), at('b', 'co.uk'), at('c', 'acme.com.vn'), at('d', 'shop.co.uk')])).toEqual(['acme.com.vn', 'shop.co.uk']);
+    expect(external(at('x', 'other.com.vn'), ['com.vn'])).toBe(true);
+    expect(external(at('x', 'acme.com.vn'), ['com.vn', 'acme.com.vn'])).toBe(false);
+    expect(external(at('x', 'com.vn'), ['com.vn'])).toBe(true);
+    expect(external(at('x', 'sub.shop.co.uk'), ['shop.co.uk'])).toBe(false);
   });
 
   it('keeps the free-mail list clean: lower case, unique, at least two labels', () => {

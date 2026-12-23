@@ -47684,7 +47684,7 @@ export const en = {
       FOLLOWUP_NOT_REVIEWED: 'Read what Vy wrote and tick "I have read it" before you send.',
       RECIPIENT_INVALID: 'A recipient email address is not valid.',
       TOO_MANY_RECIPIENTS: 'One thank-you email goes to at most 20 people.',
-      RECIPIENT_NOT_CONFIRMED: 'Some recipients are not part of this meeting. Tick to confirm each of those addresses.',
+      RECIPIENT_NOT_CONFIRMED: 'Some recipients are not part of this meeting or are on an outside domain. Tick to confirm each of those addresses.',
       FOLLOWUP_LIMIT: 'This meeting has used all its thank-you emails in the last 24 hours. Try again later.',
       ALREADY_SENT: 'This meeting\'s thank-you email already went to some of these recipients. Sending again needs your tick.',
       STALE_CHAT: 'The meeting\'s minutes changed since you opened the post box. Reopen it to see the new text.',
