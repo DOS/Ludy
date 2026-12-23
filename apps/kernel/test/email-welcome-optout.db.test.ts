@@ -415,6 +415,26 @@ suite('Email welcome email and chat opt-out/invite (#8187)', () => {
     expect(blocked?.sendConfirmation).toBe(false);
   });
 
+  it('invites a contact whose only suppression is a followup stop (#12178) to opt in, and still answers suppressed for a marketing suppression (#12195)', async () => {
+    const o = await makeOrg('fu-invite');
+    const topic = await o.exec<EmailTopic>('email.topic.create', { name: 'Bản tin mời', preferenceText: 'Cập nhật mỗi tuần', isDefault: true });
+    const party = async (email: string, name: string) => {
+      const partyId = randomUUID();
+      await rows(`INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, source_trust) VALUES ($1, $2, 'person', $3, $4, 'user')`, [o.orgId, partyId, name, email]);
+      return partyId;
+    };
+    const fuParty = await party('fu-invite@example.com', 'Lê Văn Dừng Thư');
+    const mkParty = await party('mk-invite@example.com', 'Trần Thị Chặn Tiếp Thị');
+    await rows(
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash('fu-invite@example.com'), 'followup', 'manual'), ($1, ludy_kernel.mail_address_hash('mk-invite@example.com'), 'marketing', 'manual')`,
+      [o.orgId],
+    );
+    const fu = await o.exec<{ status: string; queued: boolean }>('email.contact.invite', { partyId: fuParty, topicId: topic.id });
+    expect(fu).toMatchObject({ status: 'pending', queued: true });
+    const mk = await o.exec<{ status: string; queued: boolean }>('email.contact.invite', { partyId: mkParty, topicId: topic.id });
+    expect(mk).toMatchObject({ status: 'suppressed', queued: false });
+  });
+
   it('supports human chat invite (double opt-in -> welcome on confirm), chat opt-out, and clears engage.email_welcome_missing once welcome template is set', async () => {
     const o = await makeOrg('chat');
     const welcomeTplId = await o.makePublishedWelcomeTemplate('Chào mừng từ chat');

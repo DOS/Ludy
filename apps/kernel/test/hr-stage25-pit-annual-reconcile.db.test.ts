@@ -42,6 +42,7 @@ import {
   type HrPayrollPitAnnualAiPorts,
 } from '../src/hr-pit-annual-ai.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
+import { createTestDatabase, dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 vi.mock('@ludy/l10n-vn', async (importOriginal) => {
@@ -112,9 +113,7 @@ suite('HR Stage 25 S25-1 Annual PIT-to-GL 3335 reconciliation & Ly audit (#8575)
   });
 
   beforeAll(async () => {
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`CREATE DATABASE ${dbName}`);
-    await rootPool.end();
+    await createTestDatabase(ADMIN as string, dbName);
 
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
@@ -145,9 +144,7 @@ suite('HR Stage 25 S25-1 Annual PIT-to-GL 3335 reconciliation & Ly audit (#8575)
   afterAll(async () => {
     await Promise.all([adminPool?.end(), appPool?.end()]);
     if (!ADMIN) return;
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await rootPool.end();
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   async function setupOrg() {

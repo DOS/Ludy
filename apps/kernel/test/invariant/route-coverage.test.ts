@@ -288,18 +288,18 @@ const PUBLIC: Record<string, string> = {
     'public Projects client portal visual proof coordinate pin creation (#12078, Wave 38A Slice 1, graduated from Step 0 #12051): POST JSON with 43-char 256-bit capability token in x-portal-token header or body (never URL), zero CAPTCHA (#203), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when allowed_emails is set, per-IP + pre-body per-token-hash rate limits before portalBodyLimit, and writes exclusively via ludy_projects.portal_proof_pin_create with tainted = true and bounded pin caps',
   '/api/projects/portal/proof/decide':
     'public Projects client portal visual proof revision approval or changes-requested decision (#12078, Wave 38A Slice 1, graduated from Step 0 #12051): POST JSON with 43-char 256-bit capability token in x-portal-token header or body (never URL), zero CAPTCHA (#203), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when allowed_emails is set, per-IP + pre-body per-token-hash rate limits before portalBodyLimit, binds decision to exact revisionId, and writes exclusively via ludy_projects.portal_proof_decide with tainted = true',
+  '/p/:slug':
+    'public one-page campaign landing page (#12123, Wave D3, graduated from Step 0 #12131): validates slug before per-IP rate limit, sets strict CSP, no-store, no-referrer, and nosniff headers, gates via publicPageAllowed (org_app_on(social) + billing entitlement) and ludy_social.landing_page_view -> uniform opaque 404 for unknown, draft, archived, or off-org pages, and renders strictly escaped campaign copy and lead form',
+  '/p/:slug/submit':
+    'public one-page campaign landing page lead submission (#12123, Wave D3, graduated from Step 0 #12131): validates slug before per-IP/per-slug rate limits and 24 KB body cap, sets Cache-Control: no-store, checks honeypot, optional Turnstile when configured, required PDPL consent, and publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, records PII-free attribution/consent in ludy_social.landing_page_submission via ludy_social.landing_page_submit, and parks tainted lead payload in conversation_inbound_pending for worker Runtime.execute() CRM deal, optional opt-in email sequence, and Dy lead wake processing',
+  '/p/:slug/img/:file':
+    'public one-page campaign landing page hero image (#12123, Wave D3, graduated from Step 0 #12131): validates slug and UUID before per-IP rate limit, gates via publicPageAllowed (org_app_on(social) + billing entitlement) and ludy_social.landing_page_file -> uniform opaque 404, and streams only the published page hero media blob with nosniff and safe headers',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/p/:slug':
-    'public one-page campaign landing page (#12123, Wave D3 Step 0): validates slug before per-IP rate limit, sets strict CSP, no-store, no-referrer, and nosniff headers, gates via publicPageAllowed (org_app_on(social) + billing entitlement) and ludy_social.landing_page_view -> uniform opaque 404 for unknown, draft, archived, or off-org pages, and renders strictly escaped campaign copy and lead form',
-  '/p/:slug/submit':
-    'public one-page campaign landing page lead submission (#12123, Wave D3 Step 0): validates slug before per-IP/per-slug rate limits and bounded body cap, sets Cache-Control: no-store, checks honeypot, optional Turnstile when configured, required PDPL consent, and publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, records PII-free attribution/consent in ludy_social.landing_page_submission via ludy_social.landing_page_submit, and parks tainted lead payload in conversation_inbound_pending for worker Runtime.execute() CRM deal, optional opt-in email sequence, and Dy lead wake processing',
-  '/p/:slug/img/:file':
-    'public one-page campaign landing page hero image (#12123, Wave D3 Step 0): validates slug and UUID before per-IP rate limit, gates via publicPageAllowed (org_app_on(social) + billing entitlement) and ludy_social.landing_page_file -> uniform opaque 404, and streams only the published page hero media blob with nosniff and safe headers',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -447,9 +447,14 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     }
   });
 
-  it('keeps /p/:slug and /p/:slug/img/:file GET-only and /p/:slug/submit POST-only once registered (#12123)', () => {
+  it('keeps /p/:slug and /p/:slug/img/:file GET-only and /p/:slug/submit POST-only (#12123)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 })));
-    for (const route of registered) {
+    const landingRoutes = registered.filter(
+      (r) => r.path === '/p/:slug' || r.path === '/p/:slug/img/:file' || r.path === '/p/:slug/submit',
+    );
+    const paths = new Set(landingRoutes.map((r) => r.path));
+    expect(paths).toEqual(new Set(['/p/:slug', '/p/:slug/img/:file', '/p/:slug/submit']));
+    for (const route of landingRoutes) {
       if (route.path === '/p/:slug' || route.path === '/p/:slug/img/:file') {
         expect(['GET', 'HEAD'], `${route.path} must be GET-only, found ${route.method}`).toContain(route.method);
       } else if (route.path === '/p/:slug/submit') {

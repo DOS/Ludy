@@ -53,6 +53,7 @@ export * from './calendar-feed.ts';
 export * from './agent.ts';
 export * from './ideas.ts';
 export * from './bio-page.ts';
+export * from './landing-pages.ts';
 export * from './feeds.ts';
 export * from './domain/listening.ts';
 export * from './domain/listening-digest.ts';

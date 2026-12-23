@@ -131,6 +131,8 @@ export const PARTY_KIND_HOLDERS = [
   ['ludy_crm.quote', 'party_id'],
   // A sales order names the buyer of the quote it froze (#2696): the same kind rule as the quote.
   ['ludy_crm.sales_order', 'party_id'],
+  // Custom field values bind a party as either contact (person) or company (organization) (#12122): a kind flip would orphan them and skip PDPL erasure.
+  ['ludy_crm.custom_field_value', 'party_id'],
   // A marketplace platform's party (#2516): the entries that name it as the counterparty of 131 must keep reading an organization.
   ['ludy_finance.marketplace_party', 'party_id'],
   ['ludy_kernel.conversation_identity', 'party_id'],

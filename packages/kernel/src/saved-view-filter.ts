@@ -34,15 +34,22 @@ export type FieldCondition = (op: string, value: unknown, ctx: FilterContext) =>
 const DAY_MS = 86_400_000;
 const never = sql<boolean>`false`;
 
-// Turns the AST of a view of `scope` into one condition: every field of the AST needs an entry in `fields`. The view's
-// conditions are ANDed; no condition matches every row. Throws a 422 when the AST names something the registry does not
-// know, so a stored view that went stale is refused rather than guessed at.
-export function filterCondition(scope: string, ast: FilterAst, fields: Readonly<Record<string, FieldCondition>>, ctx: FilterContext): Expression<SqlBool> {
+// Turns the AST of a view of `scope` into one condition: every field of the AST needs an entry in `fields` (or a match
+// from `resolveDynamic` for per-org dynamic fields such as `cf:<uuid>`). The view's conditions are ANDed; no condition
+// matches every row. Throws a 422 when the AST names something the registry does not know, so a stored view that went
+// stale is refused rather than guessed at.
+export function filterCondition(
+  scope: string,
+  ast: FilterAst,
+  fields: Readonly<Record<string, FieldCondition>>,
+  ctx: FilterContext,
+  resolveDynamic?: (field: string) => FieldCondition | undefined,
+): Expression<SqlBool> {
   if (!isSavedViewScope(scope)) throw new DomainError('VALIDATION', 422, 'Chế độ xem không hợp lệ', { issues: [{ path: 'scope', code: 'unknown_scope' }] });
   const issues = filterIssues(scope, ast);
   if (issues.length > 0) throw new DomainError('VALIDATION', 422, 'Bộ lọc không hợp lệ', { issues });
   const parts = normalizeFilter(scope, ast).all.map((c) => {
-    const field = Object.hasOwn(fields, c.field) ? fields[c.field] : undefined;
+    const field = Object.hasOwn(fields, c.field) ? fields[c.field] : resolveDynamic?.(c.field);
     if (!field) throw new Error(`saved view filter: scope ${scope} has no condition for field ${c.field}`);
     return sql<boolean>`(${field(c.op, c.value, ctx)})`;
   });

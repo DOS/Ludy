@@ -137,6 +137,8 @@ import {
   type DraftResult,
   type EmailWriter,
   type EmailWriterBlock,
+  type LandingPageAiDraftCheckResult,
+  type LandingPageAiDraftInput,
   type ScheduleReading,
   type ScheduleWindow,
   type SchedulingReader,
@@ -150,6 +152,7 @@ import {
 import { CAPABILITIES, isProvider as isSocialProvider, strictestAltTextLimit } from '@ludy/mod-social/contract';
 import {
   SOCIAL_LISTENING_BINDING_PROVIDER,
+  type LandingPageDetail,
   type SocialListeningSource,
 } from '@ludy/kernel-contract';
 import { channelNotAllowed, maskSecretHint, periodSummaryInput, voiceNotes, type BrandVoice, type LabelSuggestContext, type PeriodSummaryData } from '@ludy/mod-social';
@@ -479,6 +482,8 @@ import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
+import { crmCustomFieldsAi, suggestCrmCustomFieldsWithDy } from './crm-custom-fields-ai.ts';
+import type { CrmCustomFieldSuggestSource } from '@ludy/mod-crm';
 import {
   crmEnrichmentSignatureAi,
   runCrmEnrichmentSignatureRefinement,
@@ -866,6 +871,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     triageListening?: (input: SocialListeningAiTriageInput) => Promise<SocialListeningAiTriageCheckResult>;
     // Uy's PII-free Inbox workload bottleneck digest & routing proposals (#12124, Wave D4).
     analyzeInboxBottlenecks?: (input: InboxBottleneckDigestInput) => Promise<InboxBottleneckDigestCheckResult>;
+    // Uy's campaign landing page copy draft (#12123), through the same endpoint and budget meter.
+    draftLandingPage?: (input: LandingPageAiDraftInput) => Promise<LandingPageAiDraftCheckResult>;
   };
 
 // A stored file as the vision reads take it: the row's reference, hash and recorded size.
@@ -2146,6 +2153,13 @@ export function createRpcHandler(
   // Dy's optional CRM enrichment prioritization draft (#8943): non-PII aggregate stats only, sharing the drafts' rate budget.
   const crmEnrichmentCoworker = crmEnrichmentAi(
     conversationReader?.prioritizeEnrichment ? { prioritizeEnrichment: conversationReader.prioritizeEnrichment.bind(conversationReader) } : null,
+    drafts,
+  );
+  // Dy's structured auto-fill suggestions for CRM custom fields (#12122, Wave D2): bounded context outside any DB tx.
+  const crmCustomFieldsCoworker = crmCustomFieldsAi(
+    conversationReader?.crmCustomFieldsFillSuggest
+      ? { crmCustomFieldsFillSuggest: conversationReader.crmCustomFieldsFillSuggest.bind(conversationReader) }
+      : null,
     drafts,
   );
   // Dy's opt-in bounded email-signature, quote, and booking enrichment extractor (#9547): shares drafts' rate budget.
@@ -6822,8 +6836,34 @@ export function createRpcHandler(
           ),
         ),
       },
+      crmCustomFields: {
+        list: os.crm.crmCustomFields.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.custom_field.list', input, { actor, orgId })),
+        ),
+        create: os.crm.crmCustomFields.create.handler(crmCommand('crm.custom_field.create')),
+        update: os.crm.crmCustomFields.update.handler(crmCommand('crm.custom_field.update')),
+        archive: os.crm.crmCustomFields.archive.handler(crmCommand('crm.custom_field.archive')),
+        valuesGet: os.crm.crmCustomFields.valuesGet.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.custom_field.values_get', input, { actor, orgId })),
+        ),
+        valuesBatch: os.crm.crmCustomFields.valuesBatch.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.custom_field.values_batch', input, { actor, orgId })),
+        ),
+        setValues: os.crm.crmCustomFields.setValues.handler(crmCommand('crm.custom_field.set_values')),
+        suggest: os.crm.crmCustomFields.suggest.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const source = await runtime.query<CrmCustomFieldSuggestSource>(
+              'crm.custom_field.suggest_source',
+              input,
+              { actor, orgId },
+            );
+            return suggestCrmCustomFieldsWithDy(crmCustomFieldsCoworker, orgId, actor.userId, source);
+          }),
+        ),
+      },
       contactImport: {
         stage: os.crm.contactImport.stage.handler(crmCommand('crm.import.stage')),
+        stageCustomFields: os.crm.contactImport.stageCustomFields.handler(crmCommand('crm.import.stage_custom_fields')),
         preview: os.crm.contactImport.preview.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.import.preview', input, { actor, orgId }))),
         taxLookup: os.crm.contactImport.taxLookup.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>
@@ -7555,6 +7595,82 @@ export function createRpcHandler(
         digest: {
           weekly: os.social.listening.digest.weekly.handler(socialQuery('social.listening.digest.weekly')),
         },
+      },
+      landingPages: {
+        list: os.social.landingPages.list.handler(socialQuery('social.landing_page.list')),
+        get: os.social.landingPages.get.handler(socialQuery('social.landing_page.get')),
+        create: os.social.landingPages.create.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const page = await runtime.execute<LandingPageDetail>('social.landing_page.create', input, { actor, orgId });
+            return { page };
+          }),
+        ),
+        update: os.social.landingPages.update.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const page = await runtime.execute<LandingPageDetail>('social.landing_page.update', input, { actor, orgId });
+            return { page };
+          }),
+        ),
+        publish: os.social.landingPages.publish.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const page = await runtime.execute<LandingPageDetail>('social.landing_page.publish', input, { actor, orgId });
+            return { page };
+          }),
+        ),
+        archive: os.social.landingPages.archive.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const page = await runtime.execute<LandingPageDetail>('social.landing_page.archive', input, { actor, orgId });
+            return { page };
+          }),
+        ),
+        remove: os.social.landingPages.remove.handler(socialCommand('social.landing_page.delete')),
+        submissions: os.social.landingPages.submissions.handler(socialQuery('social.landing_page.submissions')),
+        draft: os.social.landingPages.draft.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới dùng được tính năng soạn trang đích bằng AI');
+            }
+            if (!socialWriter?.draftLandingPage) {
+              return { state: 'off' as const, draft: null };
+            }
+            const status = await runtime.query<{
+              aiStopped: boolean;
+              aiBudgetSpent: boolean;
+              brandVoice: { description: string; useWords: string[]; avoidWords: string[] } | null;
+            }>('social.landing_page.ai_status', {}, { actor, orgId });
+            if (status.aiStopped) return { state: 'paused' as const, draft: null };
+            if (status.aiBudgetSpent) return { state: 'budget' as const, draft: null };
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              return { state: 'busy' as const, draft: null };
+            }
+            try {
+              const res = await socialWriter.draftLandingPage({
+                brief: input.brief,
+                offer: input.offer ?? null,
+                audience: input.audience ?? null,
+                language: input.language,
+                brandVoice: status.brandVoice,
+              });
+              if (res.kind !== 'ok') {
+                return { state: 'refused' as const, draft: null };
+              }
+              return { state: 'ok' as const, draft: res.draft };
+            } catch (error: unknown) {
+              if (error instanceof AiBudgetExhaustedError) {
+                return { state: 'budget' as const, draft: null };
+              }
+              if (error instanceof Error && error.name === 'AiMeterMissingError') {
+                throw error;
+              }
+              console.error('[social-ai] landing page draft failed', error instanceof Error ? error.name : typeof error);
+              return { state: 'failed' as const, draft: null };
+            } finally {
+              ticket.release();
+            }
+          }),
+        ),
       },
       savedViews: {
         list: os.social.savedViews.list.handler(socialQuery('social.saved_view.list')),

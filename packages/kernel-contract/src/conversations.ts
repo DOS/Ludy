@@ -153,15 +153,22 @@ export const CONVERSATION_PROVIDER_RULES: Readonly<Record<string, ConversationPr
   // Bio page inquiry form (#6828): direct inquiry from the public link-in-bio page. No external platform behind it,
   // so replies are drafted and sent by hand through the customer's phone or linked channel, with no reply window or hide action.
   bio_inquiry: { kinds: ['direct'], replyMax: CONVERSATION_REPLY_MAX, canHide: false, windowHours: null },
+  // Campaign landing page lead form (#12123): read-only lead intake from public /p/<slug> pages, feeding CRM pipelines and waking Dy.
+  landing_page: { kinds: ['lead'], replyMax: 0, canHide: false, windowHours: null },
 };
 // Customer email (#2439, plan section 6.7): a conversation channel with no platform behind it, so no reply window and nothing to hide; a
 // reply goes out through the kernel mail pipeline, not an adapter. The connection is made when the first mail arrives.
 export const EMAIL_PROVIDER = 'email';
 // Public bio page inquiry form (#6828, owner decision 2026-12-06): virtual direct channel created on first inquiry.
 export const BIO_INQUIRY_PROVIDER = 'bio_inquiry';
+// Public campaign landing page lead form (#12123): virtual lead channel created on first submission.
+export const LANDING_PAGE_PROVIDER = 'landing_page';
 // Consent wording version stored on each ludy_social.bio_inquiry row. Final Vietnamese consent wording is pending lawyer review (#62).
 export const BIO_INQUIRY_CONSENT_VERSION = 'v1-draft-pending-62';
 export const BIO_INQUIRY_CONSENT_LINE_VI = 'Tôi đồng ý gửi tên, số điện thoại và nội dung tin nhắn này để cửa hàng liên hệ tư vấn.';
+// Consent wording version stored on each ludy_social.landing_page_submission row. Final Vietnamese consent wording is pending lawyer review (#62).
+export const LANDING_PAGE_CONSENT_VERSION = 'v1-draft-pending-62';
+export const LANDING_PAGE_CONSENT_LINE_VI = 'Tôi đồng ý gửi thông tin liên hệ trên biểu mẫu này để doanh nghiệp liên hệ tư vấn.';
 // A customer's reply names earlier Message-IDs; at most this many are kept and looked up.
 export const EMAIL_REFS_MAX = 50;
 export const EMAIL_SUBJECT_MAX = 300;
@@ -330,6 +337,30 @@ export const zConversationBioInquiryIngest = z.strictObject({
   consentedAt: z.iso.datetime({ offset: true }),
 });
 export type ConversationBioInquiryIngestInput = z.infer<typeof zConversationBioInquiryIngest>;
+// What the conversations worker hands the core for one public campaign landing page lead submission (#12123): the org was resolved
+// strictly from the published landing page by ludy_social.landing_page_submit, never from visitor input.
+export const zConversationLandingPageLeadIngest = z.strictObject({
+  submissionId: zId,
+  pageId: zId,
+  slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$/),
+  pageTitle: zText(120).pipe(z.string().min(1)),
+  sourceTag: zText(80).nullable().optional(),
+  name: zText(120).nullable().optional(),
+  email: zText(254).nullable().optional(),
+  phone: zText(30).nullable().optional(),
+  company: zText(160).nullable().optional(),
+  note: zText(2000).nullable().optional(),
+  consentVersion: zText(64).pipe(z.string().min(1)),
+  consentedAt: z.iso.datetime({ offset: true }),
+  emailMarketingConsent: z.boolean().default(false),
+  utmSource: zText(120).nullable().optional(),
+  utmMedium: zText(120).nullable().optional(),
+  utmCampaign: zText(120).nullable().optional(),
+  utmContent: zText(120).nullable().optional(),
+  utmTerm: zText(120).nullable().optional(),
+  referrerHost: zText(253).nullable().optional(),
+});
+export type ConversationLandingPageLeadIngestInput = z.infer<typeof zConversationLandingPageLeadIngest>;
 // Meta Lead Ads (#8175): one read-only `lead` thread per leadgen submission, with form answers stored as one tainted
 // inbound message, form/ad names as context, deterministic contact match/create, and an auto-opened first-stage deal.
 export const LEAD_DEAL_DEFAULT_TITLE = 'Khách để lại thông tin';
@@ -1902,6 +1933,7 @@ export const CONVERSATION_ROUTING_PROVIDERS = [
   'tiktok_shop',
   'email',
   'bio_inquiry',
+  'landing_page',
 ] as const;
 export type ConversationRoutingProvider = (typeof CONVERSATION_ROUTING_PROVIDERS)[number];
 export const CONVERSATION_ROUTING_ASSIGN_MODES = ['member', 'round_robin'] as const;

@@ -1,0 +1,1258 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Marketing campaign landing pages & lead forms (/p/<slug>) feeding CRM pipelines with optional Uy copy draft (#12123).
+// Works 100% with AI off and default CRM pipeline wiring; Uy drafts tainted copy inside the editor and a human approves Publish.
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link, useParams } from '@tanstack/react-router';
+import { useMemo, useRef, useState } from 'react';
+import { useTranslations } from 'use-intl';
+import {
+  COWORKER_ROSTER,
+  LANDING_PAGE_ACCENTS,
+  LANDING_PAGE_BENEFITS_MAX,
+  LANDING_PAGE_DEFAULT_FORM_FIELDS,
+  LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
+  LANDING_PAGE_FAQS_MAX,
+  LANDING_PAGE_FIELD_MODES,
+  LANDING_PAGE_SLUG,
+  type LandingPageAccent,
+  type LandingPageDetail,
+  type LandingPageFaq,
+  type LandingPageFieldMode,
+  type LandingPageFormFields,
+  type LandingPageStatus,
+} from '@ludy/kernel-contract';
+import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { CopyField } from '@ludy/ui/components/copy-field';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@ludy/ui/components/dialog';
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/components/empty';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { Textarea } from '@ludy/ui/components/textarea';
+import { MediaField, Thumb, type MediaItem } from '../components/social-media.tsx';
+import { ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
+import { useFormat } from '../i18n/provider.tsx';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { buildUtmUrl, landingPageUrl, slugFromTitle } from '../lib/social-landing-pages.ts';
+
+type EditorTab = 'content' | 'form' | 'share';
+
+interface FormDraft {
+  slug: string;
+  title: string;
+  headline: string;
+  subheadline: string;
+  hero: MediaItem[];
+  accent: LandingPageAccent;
+  benefits: string[];
+  offerTitle: string;
+  offerHighlight: string;
+  offerNote: string;
+  faqs: LandingPageFaq[];
+  ctaLabel: string;
+  thankYouMessage: string;
+  formFields: LandingPageFormFields;
+  crmPipelineId: string;
+  crmStageId: string;
+  sourceTag: string;
+  emailSequenceId: string;
+  emailConsentLabel: string;
+}
+
+const STATUS_TONE: Record<LandingPageStatus, 'secondary' | 'success' | 'outline'> = {
+  draft: 'secondary',
+  published: 'success',
+  archived: 'outline',
+};
+
+function draftFromDetail(page: LandingPageDetail): FormDraft {
+  return {
+    slug: page.slug,
+    title: page.title,
+    headline: page.headline,
+    subheadline: page.subheadline ?? '',
+    hero: page.heroFileId ? [{ fileId: page.heroFileId, altText: '', mime: 'image/jpeg', sizeBytes: 0 }] : [],
+    accent: page.accent,
+    benefits: page.benefits.length > 0 ? [...page.benefits] : [''],
+    offerTitle: page.offerTitle ?? '',
+    offerHighlight: page.offerHighlight ?? '',
+    offerNote: page.offerNote ?? '',
+    faqs: page.faqs.length > 0 ? page.faqs.map((f) => ({ ...f })) : [],
+    ctaLabel: page.ctaLabel,
+    thankYouMessage: page.thankYouMessage ?? '',
+    formFields: { ...page.formFields },
+    crmPipelineId: page.pipelineId ?? '',
+    crmStageId: page.stageId ?? '',
+    sourceTag: page.sourceTag ?? '',
+    emailSequenceId: page.emailSequenceId ?? '',
+    emailConsentLabel: page.emailConsentLabel ?? LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
+  };
+}
+
+function emptyDraft(orgName: string): FormDraft {
+  const defaultTitle = orgName ? `${orgName}` : 'Trang đích mới';
+  return {
+    slug: slugFromTitle(defaultTitle),
+    title: defaultTitle,
+    headline: '',
+    subheadline: '',
+    hero: [],
+    accent: 'brand',
+    benefits: [''],
+    offerTitle: '',
+    offerHighlight: '',
+    offerNote: '',
+    faqs: [],
+    ctaLabel: 'Đăng ký tư vấn ngay',
+    thankYouMessage: '',
+    formFields: { ...LANDING_PAGE_DEFAULT_FORM_FIELDS },
+    crmPipelineId: '',
+    crmStageId: '',
+    sourceTag: '',
+    emailSequenceId: '',
+    emailConsentLabel: LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
+  };
+}
+
+function LivePreview({ draft }: { draft: FormDraft }) {
+  const t = useTranslations('social.landingPages');
+  const visibleBenefits = draft.benefits.map((b) => b.trim()).filter(Boolean);
+  const visibleFaqs = draft.faqs.filter((f) => f.question.trim() && f.answer.trim());
+  const visibleFields = (['name', 'phone', 'email', 'company', 'note'] as const).filter(
+    (k) => draft.formFields[k] !== 'hidden',
+  );
+  return (
+    <Card className="block space-y-3 p-4" aria-label={t('previewLabel')} data-testid="landing-page-preview">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-muted-foreground">{t('previewLabel')}</span>
+        <Badge variant="outline">/p/{draft.slug || '...'}</Badge>
+      </div>
+      <div className="space-y-3 rounded-xl border border-border bg-background p-4">
+        {draft.title.trim() && (
+          <Badge variant="secondary">{draft.title.trim()}</Badge>
+        )}
+        <h3 className="text-lg font-semibold leading-snug text-foreground">
+          {draft.headline.trim() || t('headlinePlaceholder')}
+        </h3>
+        {draft.subheadline.trim() && (
+          <p className="text-sm whitespace-pre-line text-muted-foreground">{draft.subheadline.trim()}</p>
+        )}
+        {draft.hero[0] && (
+          <Thumb fileId={draft.hero[0].fileId} alt="" className="h-36 w-full rounded-lg object-cover" />
+        )}
+        {visibleBenefits.length > 0 && (
+          <ul className="list-disc space-y-1 pl-5 text-sm text-foreground">
+            {visibleBenefits.map((b, i) => (
+              <li key={i}>{b}</li>
+            ))}
+          </ul>
+        )}
+        {(draft.offerTitle.trim() || draft.offerHighlight.trim() || draft.offerNote.trim()) && (
+          <div className="space-y-1 rounded-lg border border-border bg-muted/40 p-3">
+            {draft.offerTitle.trim() && <p className="text-xs font-semibold text-foreground">{draft.offerTitle.trim()}</p>}
+            {draft.offerHighlight.trim() && <p className="text-base font-bold text-primary">{draft.offerHighlight.trim()}</p>}
+            {draft.offerNote.trim() && <p className="text-xs text-muted-foreground">{draft.offerNote.trim()}</p>}
+          </div>
+        )}
+        {visibleFaqs.length > 0 && (
+          <div className="space-y-1.5 border-t border-border pt-2">
+            <p className="text-xs font-semibold text-foreground">{t('faqHeading')}</p>
+            {visibleFaqs.map((faq, i) => (
+              <div key={i} className="rounded-md border border-border px-2.5 py-2 text-xs">
+                <p className="font-medium text-foreground">{faq.question.trim()}</p>
+                <p className="mt-0.5 text-muted-foreground">{faq.answer.trim()}</p>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="space-y-2 border-t border-border pt-3">
+          {visibleFields.map((key) => (
+            <div key={key} className="rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground">
+              {t(`field.${key}`)}
+              {draft.formFields[key] === 'required' ? ' *' : ''}
+            </div>
+          ))}
+          {draft.emailSequenceId && (
+            <p className="text-xs text-muted-foreground">
+              [ ] {draft.emailConsentLabel.trim() || LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI}
+            </p>
+          )}
+          <div className="rounded-lg bg-primary px-3 py-2 text-center text-sm font-medium text-primary-foreground">
+            {draft.ctaLabel.trim() || t('ctaPlaceholder')}
+          </div>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+function LandingPageEditor({
+  orgSlug,
+  orgName,
+  page,
+  aiStopped,
+  aiBudgetSpent,
+  canManage,
+  onCreated,
+  onDeleted,
+}: {
+  orgSlug: string;
+  orgName: string;
+  page: LandingPageDetail | null;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  canManage: boolean;
+  onCreated: (id: string) => void;
+  onDeleted: () => void;
+}) {
+  const t = useTranslations('social.landingPages');
+  const f = useFormat();
+  const coworker = COWORKER_ROSTER.marketing;
+  const [tab, setTab] = useState<EditorTab>('content');
+  const [draft, setDraft] = useState<FormDraft>(() => (page ? draftFromDetail(page) : emptyDraft(orgName)));
+  const [slugTouched, setSlugTouched] = useState<boolean>(Boolean(page));
+  const [taintedByAi, setTaintedByAi] = useState<boolean>(Boolean(page?.tainted));
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const createdDraftIdRef = useRef<string | null>(null);
+
+  // Uy draft brief state
+  const [aiBrief, setAiBrief] = useState('');
+  const [aiOffer, setAiOffer] = useState('');
+  const [aiAudience, setAiAudience] = useState('');
+  const [aiMessage, setAiMessage] = useState<string | null>(null);
+
+  // UTM builder state
+  const [utmSource, setUtmSource] = useState('');
+  const [utmMedium, setUtmMedium] = useState('');
+  const [utmCampaign, setUtmCampaign] = useState('');
+  const [utmContent, setUtmContent] = useState('');
+  const [utmTerm, setUtmTerm] = useState('');
+
+  // CRM pipelines, stages, and active Email V2 sequences (optional; fail silently if module not enabled)
+  const pipelinesQuery = useQuery({
+    ...orpc.crm.pipeline.list.queryOptions({ input: {} }),
+    retry: false,
+  });
+  const selectedPipelineId = draft.crmPipelineId || null;
+  const stagesQuery = useQuery({
+    ...orpc.crm.pipeline.stages.queryOptions({ input: { pipelineId: selectedPipelineId } }),
+    retry: false,
+  });
+  const sequencesQuery = useQuery({
+    ...orpc.email.sequences.queryOptions({ input: { status: 'active' } }),
+    retry: false,
+  });
+  const submissionsQuery = useQuery({
+    ...orpc.social.landingPages.submissions.queryOptions({ input: { pageId: page?.id ?? '', limit: 25 } }),
+    enabled: Boolean(page?.id),
+  });
+
+  const openStages = useMemo(
+    () => (stagesQuery.data ?? []).filter((s) => s.kind === 'open'),
+    [stagesQuery.data],
+  );
+  const activeSequences = sequencesQuery.data?.sequences ?? [];
+
+  const invalidateAll = () => void queryClient.invalidateQueries({ queryKey: orpc.social.landingPages.key() });
+
+  const buildPayload = () => ({
+    slug: draft.slug.trim().toLowerCase(),
+    title: draft.title.trim(),
+    headline: draft.headline.trim(),
+    subheadline: draft.subheadline.trim() || null,
+    heroFileId: draft.hero[0]?.fileId ?? null,
+    accent: draft.accent,
+    benefits: draft.benefits.map((b) => b.trim()).filter(Boolean),
+    offerTitle: draft.offerTitle.trim() || null,
+    offerHighlight: draft.offerHighlight.trim() || null,
+    offerNote: draft.offerNote.trim() || null,
+    faqs: draft.faqs
+      .map((item) => ({ question: item.question.trim(), answer: item.answer.trim() }))
+      .filter((item) => item.question.length > 0 && item.answer.length > 0),
+    ctaLabel: draft.ctaLabel.trim(),
+    thankYouMessage: draft.thankYouMessage.trim() || null,
+    formFields: draft.formFields,
+    pipelineId: draft.crmPipelineId || null,
+    stageId: draft.crmStageId || null,
+    sourceTag: draft.sourceTag.trim() || null,
+    emailSequenceId: draft.emailSequenceId || null,
+    emailConsentLabel: draft.emailSequenceId ? draft.emailConsentLabel.trim() || null : null,
+    tainted: taintedByAi,
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      const payload = buildPayload();
+      const targetId = page?.id ?? createdDraftIdRef.current;
+      if (targetId) {
+        return client.social.landingPages.update({ id: targetId, ...payload });
+      }
+      const created = await client.social.landingPages.create(payload);
+      createdDraftIdRef.current = created.page.id;
+      return created;
+    },
+    onSuccess: (res) => {
+      createdDraftIdRef.current = null;
+      invalidateAll();
+      if (!page) onCreated(res.page.id);
+    },
+  });
+
+  const publishMutation = useMutation({
+    mutationFn: async () => {
+      const payload = { ...buildPayload(), tainted: false };
+      let targetId = page?.id ?? createdDraftIdRef.current;
+      if (targetId) {
+        await client.social.landingPages.update({ id: targetId, ...payload });
+      } else {
+        const created = await client.social.landingPages.create(payload);
+        targetId = created.page.id;
+        createdDraftIdRef.current = targetId;
+        invalidateAll();
+      }
+      return client.social.landingPages.publish({ id: targetId, publish: true });
+    },
+    onSuccess: (res) => {
+      createdDraftIdRef.current = null;
+      setTaintedByAi(false);
+      invalidateAll();
+      if (!page) onCreated(res.page.id);
+    },
+  });
+
+  const archiveMutation = useMutation({
+    mutationFn: () => client.social.landingPages.archive({ id: page!.id }),
+    onSuccess: invalidateAll,
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: () => client.social.landingPages.remove({ id: page!.id }),
+    onSuccess: () => {
+      setConfirmDeleteOpen(false);
+      invalidateAll();
+      onDeleted();
+    },
+  });
+
+  const aiDraftMutation = useMutation({
+    mutationFn: () =>
+      client.social.landingPages.draft({
+        brief: aiBrief.trim(),
+        ...(aiOffer.trim() ? { offer: aiOffer.trim() } : {}),
+        ...(aiAudience.trim() ? { audience: aiAudience.trim() } : {}),
+        language: 'vi',
+      }),
+    onSuccess: (res) => {
+      if (res.state === 'ok' && res.draft) {
+        setDraft((prev) => ({
+          ...prev,
+          headline: res.draft!.headline,
+          subheadline: res.draft!.subheadline,
+          benefits: [...res.draft!.benefits],
+          offerTitle: res.draft!.offerTitle,
+          offerHighlight: res.draft!.offerHighlight,
+          offerNote: res.draft!.offerNote,
+          faqs: res.draft!.faqs.map((item) => ({ ...item })),
+          ctaLabel: res.draft!.ctaLabel,
+        }));
+        setTaintedByAi(true);
+        setAiMessage(t('aiAppliedNotice', { coworker }));
+      } else {
+        setAiMessage(t(`aiState.${res.state}`, { coworker }));
+      }
+    },
+  });
+
+  const busy =
+    saveMutation.isPending ||
+    publishMutation.isPending ||
+    archiveMutation.isPending ||
+    deleteMutation.isPending;
+  const disabled = !canManage || busy;
+  const slugValid = LANDING_PAGE_SLUG.test(draft.slug.trim().toLowerCase());
+  const canSave = !disabled && slugValid && draft.title.trim().length > 0 && draft.headline.trim().length > 0 && draft.ctaLabel.trim().length > 0;
+  const activeError = saveMutation.error ?? publishMutation.error ?? archiveMutation.error ?? deleteMutation.error ?? aiDraftMutation.error;
+  const publicUrl = landingPageUrl(draft.slug.trim().toLowerCase());
+  const utmUrl = buildUtmUrl(publicUrl, { utmSource, utmMedium, utmCampaign, utmContent, utmTerm });
+
+  const setFieldMode = (key: keyof LandingPageFormFields, mode: LandingPageFieldMode) => {
+    setDraft((prev) => ({
+      ...prev,
+      formFields: { ...prev.formFields, [key]: mode },
+    }));
+  };
+
+  return (
+    <div className="grid gap-4 xl:grid-cols-[1fr_22rem]">
+      <Card className="block space-y-4 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-semibold text-foreground">
+              {page ? page.title : t('newPageTitle')}
+            </h2>
+            {page && (
+              <Badge variant={STATUS_TONE[page.status]}>{t(`status.${page.status}`)}</Badge>
+            )}
+          </div>
+          {page && page.status === 'published' && (
+            <a
+              href={publicUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex min-h-9 items-center text-sm font-medium text-primary hover:underline max-md:min-h-11"
+            >
+              {t('openPublic')}
+            </a>
+          )}
+        </div>
+
+        {taintedByAi && (
+          <Alert data-testid="landing-page-ai-tainted-banner">
+            <AlertTitle>{t('aiTaintedTitle', { coworker })}</AlertTitle>
+            <AlertDescription>{t('aiTaintedBody', { coworker })}</AlertDescription>
+          </Alert>
+        )}
+
+        <Tabs value={tab} onValueChange={(v) => setTab(v as EditorTab)} className="gap-4">
+          <TabsList variant="line" className="w-full justify-start border-b border-border">
+            <TabsTrigger value="content" className="flex-none px-3 max-md:min-h-11">
+              {t('tabContent')}
+            </TabsTrigger>
+            <TabsTrigger value="form" className="flex-none px-3 max-md:min-h-11">
+              {t('tabForm')}
+            </TabsTrigger>
+            <TabsTrigger value="share" className="flex-none px-3 max-md:min-h-11">
+              {t('tabShare')}
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="content" keepMounted className="space-y-4">
+            {canManage && (
+              <div className="space-y-2.5 rounded-xl border border-border bg-muted/30 p-3.5" data-testid="uy-draft-panel">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold text-foreground">{t('aiCardTitle', { coworker })}</p>
+                    <p className="text-xs text-muted-foreground">{t('aiCardHint', { coworker })}</p>
+                  </div>
+                  {(aiStopped || aiBudgetSpent) && (
+                    <Badge variant="outline">
+                      {aiStopped ? t('aiBadgePaused') : t('aiBadgeBudget')}
+                    </Badge>
+                  )}
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="lp-ai-brief">{t('aiBriefLabel')}</Label>
+                  <Textarea
+                    id="lp-ai-brief"
+                    rows={2}
+                    maxLength={1000}
+                    disabled={disabled || aiDraftMutation.isPending}
+                    placeholder={t('aiBriefPlaceholder')}
+                    value={aiBrief}
+                    onChange={(e) => setAiBrief(e.target.value)}
+                  />
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="lp-ai-offer">{t('aiOfferLabel')}</Label>
+                    <Input
+                      id="lp-ai-offer"
+                      maxLength={400}
+                      disabled={disabled || aiDraftMutation.isPending}
+                      placeholder={t('aiOfferPlaceholder')}
+                      value={aiOffer}
+                      onChange={(e) => setAiOffer(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="lp-ai-audience">{t('aiAudienceLabel')}</Label>
+                    <Input
+                      id="lp-ai-audience"
+                      maxLength={300}
+                      disabled={disabled || aiDraftMutation.isPending}
+                      placeholder={t('aiAudiencePlaceholder')}
+                      value={aiAudience}
+                      onChange={(e) => setAiAudience(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="max-md:min-h-11"
+                    loading={aiDraftMutation.isPending}
+                    disabled={disabled || aiDraftMutation.isPending || aiBrief.trim().length < 5}
+                    onClick={() => {
+                      setAiMessage(null);
+                      aiDraftMutation.mutate();
+                    }}
+                  >
+                    {t('aiDraftButton', { coworker })}
+                  </Button>
+                  {aiMessage && (
+                    <span className="text-xs text-muted-foreground" role="status">
+                      {aiMessage}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="lp-title">{t('titleLabel')}</Label>
+                <Input
+                  id="lp-title"
+                  maxLength={120}
+                  disabled={disabled}
+                  placeholder={t('titlePlaceholder')}
+                  value={draft.title}
+                  onChange={(e) => {
+                    const nextTitle = e.target.value;
+                    setDraft((prev) => ({
+                      ...prev,
+                      title: nextTitle,
+                      slug: slugTouched ? prev.slug : slugFromTitle(nextTitle),
+                    }));
+                  }}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="lp-slug">{t('slugLabel')}</Label>
+                <div className="flex items-center gap-1 text-sm text-muted-foreground">
+                  <span className="shrink-0">/p/</span>
+                  <Input
+                    id="lp-slug"
+                    maxLength={60}
+                    disabled={disabled}
+                    value={draft.slug}
+                    onChange={(e) => {
+                      setSlugTouched(true);
+                      setDraft((prev) => ({ ...prev, slug: e.target.value.toLowerCase() }));
+                    }}
+                  />
+                </div>
+                {!slugValid && draft.slug.length > 0 && (
+                  <p className="text-xs text-destructive">{t('slugInvalid')}</p>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="lp-headline">{t('headlineLabel')}</Label>
+              <Input
+                id="lp-headline"
+                maxLength={160}
+                disabled={disabled}
+                placeholder={t('headlinePlaceholder')}
+                value={draft.headline}
+                onChange={(e) => setDraft((prev) => ({ ...prev, headline: e.target.value }))}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="lp-subheadline">{t('subheadlineLabel')}</Label>
+              <Textarea
+                id="lp-subheadline"
+                rows={2}
+                maxLength={400}
+                disabled={disabled}
+                placeholder={t('subheadlinePlaceholder')}
+                value={draft.subheadline}
+                onChange={(e) => setDraft((prev) => ({ ...prev, subheadline: e.target.value }))}
+              />
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="lp-accent">{t('accentLabel')}</Label>
+                <NativeSelect
+                  id="lp-accent"
+                  className="w-full"
+                  disabled={disabled}
+                  value={draft.accent}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, accent: e.target.value as LandingPageAccent }))}
+                >
+                  {LANDING_PAGE_ACCENTS.map((acc) => (
+                    <NativeSelectOption key={acc} value={acc}>
+                      {t(`accent.${acc}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="lp-cta">{t('ctaLabel')}</Label>
+                <Input
+                  id="lp-cta"
+                  maxLength={60}
+                  disabled={disabled}
+                  placeholder={t('ctaPlaceholder')}
+                  value={draft.ctaLabel}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, ctaLabel: e.target.value }))}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium text-foreground">{t('heroLabel')}</p>
+              <MediaField
+                media={draft.hero}
+                disabled={disabled}
+                onChange={(media) =>
+                  setDraft((prev) => ({ ...prev, hero: media.filter((m) => m.mime.startsWith('image/')).slice(-1) }))
+                }
+              />
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-sm font-medium text-foreground">{t('benefitsLabel')}</p>
+              {draft.benefits.map((b, i) => (
+                <div key={i} className="flex gap-1.5">
+                  <Input
+                    aria-label={t('benefitItem', { n: String(i + 1) })}
+                    maxLength={200}
+                    disabled={disabled}
+                    placeholder={t('benefitPlaceholder')}
+                    value={b}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        benefits: prev.benefits.map((item, j) => (j === i ? e.target.value : item)),
+                      }))
+                    }
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="max-md:min-h-11"
+                    disabled={disabled}
+                    onClick={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        benefits: prev.benefits.filter((_, j) => j !== i),
+                      }))
+                    }
+                  >
+                    {t('remove')}
+                  </Button>
+                </div>
+              ))}
+              {draft.benefits.length < LANDING_PAGE_BENEFITS_MAX && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  disabled={disabled}
+                  onClick={() => setDraft((prev) => ({ ...prev, benefits: [...prev.benefits, ''] }))}
+                >
+                  {t('addBenefit')}
+                </Button>
+              )}
+            </div>
+
+            <div className="space-y-2 rounded-lg border border-border p-3">
+              <p className="text-sm font-medium text-foreground">{t('offerSectionLabel')}</p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor="lp-offer-title">{t('offerTitleLabel')}</Label>
+                  <Input
+                    id="lp-offer-title"
+                    maxLength={120}
+                    disabled={disabled}
+                    value={draft.offerTitle}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, offerTitle: e.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="lp-offer-highlight">{t('offerHighlightLabel')}</Label>
+                  <Input
+                    id="lp-offer-highlight"
+                    maxLength={120}
+                    disabled={disabled}
+                    value={draft.offerHighlight}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, offerHighlight: e.target.value }))}
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="lp-offer-note">{t('offerNoteLabel')}</Label>
+                <Input
+                  id="lp-offer-note"
+                  maxLength={300}
+                  disabled={disabled}
+                  value={draft.offerNote}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, offerNote: e.target.value }))}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-sm font-medium text-foreground">{t('faqHeading')}</p>
+              {draft.faqs.map((item, i) => (
+                <div key={i} className="space-y-1.5 rounded-lg border border-border p-2.5">
+                  <div className="flex gap-1.5">
+                    <Input
+                      aria-label={t('faqQuestion', { n: String(i + 1) })}
+                      maxLength={180}
+                      disabled={disabled}
+                      placeholder={t('faqQuestionPlaceholder')}
+                      value={item.question}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          faqs: prev.faqs.map((fItem, j) => (j === i ? { ...fItem, question: e.target.value } : fItem)),
+                        }))
+                      }
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="max-md:min-h-11"
+                      disabled={disabled}
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          faqs: prev.faqs.filter((_, j) => j !== i),
+                        }))
+                      }
+                    >
+                      {t('remove')}
+                    </Button>
+                  </div>
+                  <Textarea
+                    aria-label={t('faqAnswer', { n: String(i + 1) })}
+                    rows={2}
+                    maxLength={500}
+                    disabled={disabled}
+                    placeholder={t('faqAnswerPlaceholder')}
+                    value={item.answer}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        faqs: prev.faqs.map((fItem, j) => (j === i ? { ...fItem, answer: e.target.value } : fItem)),
+                      }))
+                    }
+                  />
+                </div>
+              ))}
+              {draft.faqs.length < LANDING_PAGE_FAQS_MAX && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  disabled={disabled}
+                  onClick={() =>
+                    setDraft((prev) => ({ ...prev, faqs: [...prev.faqs, { question: '', answer: '' }] }))
+                  }
+                >
+                  {t('addFaq')}
+                </Button>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="lp-thank-you">{t('thankYouLabel')}</Label>
+              <Textarea
+                id="lp-thank-you"
+                rows={2}
+                maxLength={400}
+                disabled={disabled}
+                placeholder={t('thankYouPlaceholder')}
+                value={draft.thankYouMessage}
+                onChange={(e) => setDraft((prev) => ({ ...prev, thankYouMessage: e.target.value }))}
+              />
+            </div>
+          </TabsContent>
+
+          <TabsContent value="form" keepMounted className="space-y-4">
+            <div className="space-y-2">
+              <p className="text-sm font-medium text-foreground">{t('formFieldsTitle')}</p>
+              <p className="text-xs text-muted-foreground">{t('formFieldsHint')}</p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(['name', 'phone', 'email', 'company', 'note'] as const).map((fieldKey) => (
+                  <div key={fieldKey} className="flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2">
+                    <Label htmlFor={`lp-field-${fieldKey}`}>{t(`field.${fieldKey}`)}</Label>
+                    <NativeSelect
+                      id={`lp-field-${fieldKey}`}
+                      size="sm"
+                      disabled={disabled}
+                      value={draft.formFields[fieldKey]}
+                      onChange={(e) => setFieldMode(fieldKey, e.target.value as LandingPageFieldMode)}
+                    >
+                      {LANDING_PAGE_FIELD_MODES.map((mode) => (
+                        <NativeSelectOption
+                          key={mode}
+                          value={mode}
+                          disabled={fieldKey === 'email' && mode === 'hidden' && Boolean(draft.emailSequenceId)}
+                        >
+                          {t(`fieldMode.${mode}`)}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-3 border-t border-border pt-3">
+              <p className="text-sm font-medium text-foreground">{t('crmSectionTitle')}</p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="lp-pipeline">{t('pipelineLabel')}</Label>
+                  <NativeSelect
+                    id="lp-pipeline"
+                    className="w-full"
+                    disabled={disabled}
+                    value={draft.crmPipelineId}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        crmPipelineId: e.target.value,
+                        crmStageId: '',
+                      }))
+                    }
+                  >
+                    <NativeSelectOption value="">{t('pipelineDefault')}</NativeSelectOption>
+                    {(pipelinesQuery.data ?? [])
+                      .filter((p) => !p.archivedAt)
+                      .map((p) => (
+                        <NativeSelectOption key={p.id} value={p.id}>
+                          {p.name}
+                        </NativeSelectOption>
+                      ))}
+                  </NativeSelect>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="lp-stage">{t('stageLabel')}</Label>
+                  <NativeSelect
+                    id="lp-stage"
+                    className="w-full"
+                    disabled={disabled}
+                    value={draft.crmStageId}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, crmStageId: e.target.value }))}
+                  >
+                    <NativeSelectOption value="">{t('stageDefault')}</NativeSelectOption>
+                    {openStages.map((s) => (
+                      <NativeSelectOption key={s.id} value={s.id}>
+                        {s.name}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="lp-source-tag">{t('sourceTagLabel')}</Label>
+                <Input
+                  id="lp-source-tag"
+                  maxLength={80}
+                  disabled={disabled}
+                  placeholder={t('sourceTagPlaceholder')}
+                  value={draft.sourceTag}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, sourceTag: e.target.value }))}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-3 border-t border-border pt-3">
+              <p className="text-sm font-medium text-foreground">{t('emailSectionTitle')}</p>
+              <p className="text-xs text-muted-foreground">{t('emailSectionHint')}</p>
+              <div className="space-y-1.5">
+                <Label htmlFor="lp-email-sequence">{t('emailSequenceLabel')}</Label>
+                <NativeSelect
+                  id="lp-email-sequence"
+                  className="w-full"
+                  disabled={disabled}
+                  value={draft.emailSequenceId}
+                  onChange={(e) => {
+                    const nextSequenceId = e.target.value;
+                    setDraft((prev) => ({
+                      ...prev,
+                      emailSequenceId: nextSequenceId,
+                      formFields:
+                        nextSequenceId && prev.formFields.email === 'hidden'
+                          ? { ...prev.formFields, email: 'optional' }
+                          : prev.formFields,
+                    }));
+                  }}
+                >
+                  <NativeSelectOption value="">{t('emailSequenceNone')}</NativeSelectOption>
+                  {activeSequences.map((seq) => (
+                    <NativeSelectOption key={seq.id} value={seq.id}>
+                      {seq.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+              {draft.emailSequenceId && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="lp-email-consent-label">{t('emailConsentLabel')}</Label>
+                  <Input
+                    id="lp-email-consent-label"
+                    maxLength={240}
+                    disabled={disabled}
+                    value={draft.emailConsentLabel}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, emailConsentLabel: e.target.value }))}
+                  />
+                </div>
+              )}
+            </div>
+          </TabsContent>
+
+          <TabsContent value="share" keepMounted className="space-y-4">
+            <CopyField
+              value={publicUrl}
+              label={t('publicUrlLabel')}
+              copyLabel={t('copy')}
+              copiedLabel={t('copied')}
+              buttonClassName="max-md:min-h-11"
+            />
+            <div className="space-y-2.5 rounded-lg border border-border p-3">
+              <p className="text-sm font-medium text-foreground">{t('utmBuilderTitle')}</p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor="lp-utm-source">utm_source</Label>
+                  <Input id="lp-utm-source" placeholder="facebook" value={utmSource} onChange={(e) => setUtmSource(e.target.value)} />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="lp-utm-medium">utm_medium</Label>
+                  <Input id="lp-utm-medium" placeholder="cpc" value={utmMedium} onChange={(e) => setUtmMedium(e.target.value)} />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="lp-utm-campaign">utm_campaign</Label>
+                  <Input id="lp-utm-campaign" placeholder="khuyen-mai-tet" value={utmCampaign} onChange={(e) => setUtmCampaign(e.target.value)} />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="lp-utm-content">utm_content</Label>
+                  <Input id="lp-utm-content" placeholder="banner-a" value={utmContent} onChange={(e) => setUtmContent(e.target.value)} />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="lp-utm-term">utm_term</Label>
+                <Input id="lp-utm-term" placeholder="tu-khoa" value={utmTerm} onChange={(e) => setUtmTerm(e.target.value)} />
+              </div>
+              <CopyField
+                value={utmUrl}
+                label={t('utmUrlLabel')}
+                copyLabel={t('copy')}
+                copiedLabel={t('copied')}
+                buttonClassName="max-md:min-h-11"
+              />
+            </div>
+
+            {page && (
+              <div className="space-y-2 border-t border-border pt-3" data-testid="landing-page-submissions">
+                <p className="text-sm font-medium text-foreground">{t('submissionsTitle')}</p>
+                {submissionsQuery.isLoading ? (
+                  <Spinner />
+                ) : (submissionsQuery.data?.items.length ?? 0) === 0 ? (
+                  <p className="text-sm text-muted-foreground">{t('submissionsEmpty')}</p>
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>{t('colTime')}</TableHead>
+                        <TableHead>{t('colStatus')}</TableHead>
+                        <TableHead>{t('colSource')}</TableHead>
+                        <TableHead>{t('colDeal')}</TableHead>
+                        <TableHead>{t('colEmailOptIn')}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {(submissionsQuery.data?.items ?? []).map((item) => (
+                        <TableRow key={item.id}>
+                          <TableCell className="text-xs text-muted-foreground tabular-nums">
+                            {f.dateTime(item.createdAt)}
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant={item.status === 'processed' ? 'success' : item.status === 'failed' ? 'destructive' : 'secondary'}>
+                              {t(`submissionStatus.${item.status}`)}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-xs text-foreground">
+                            {[item.utmSource, item.utmCampaign, item.referrerHost].filter(Boolean).join(' / ') || '-'}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            {item.dealId ? (
+                              <Link
+                                to="/$slug/deals/$dealId"
+                                params={{ slug: orgSlug, dealId: item.dealId }}
+                                className="font-medium text-primary hover:underline"
+                              >
+                                {t('viewDeal')}
+                              </Link>
+                            ) : (
+                              <span className="text-muted-foreground">-</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {item.emailMarketingConsent ? t('yes') : t('no')}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                )}
+              </div>
+            )}
+          </TabsContent>
+        </Tabs>
+
+        <div className="space-y-2 border-t border-border pt-3">
+          {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
+          {canManage ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {page && page.status === 'published' && taintedByAi ? (
+                <Button
+                  className="max-md:min-h-11"
+                  loading={publishMutation.isPending}
+                  disabled={!canSave}
+                  onClick={() => publishMutation.mutate()}
+                >
+                  {t('approveAndPublish')}
+                </Button>
+              ) : (
+                <Button
+                  className="max-md:min-h-11"
+                  loading={saveMutation.isPending}
+                  disabled={!canSave}
+                  onClick={() => saveMutation.mutate()}
+                >
+                  {page ? t('save') : t('createDraft')}
+                </Button>
+              )}
+              {(!page || page.status !== 'published') && (
+                <Button
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  loading={publishMutation.isPending}
+                  disabled={!canSave}
+                  onClick={() => publishMutation.mutate()}
+                >
+                  {t('publish')}
+                </Button>
+              )}
+              {page && page.status !== 'archived' && (
+                <Button
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  loading={archiveMutation.isPending}
+                  disabled={disabled}
+                  onClick={() => archiveMutation.mutate()}
+                >
+                  {t('archive')}
+                </Button>
+              )}
+              {page && page.status !== 'published' && page.submissionCount === 0 && (
+                <Button
+                  variant="ghost"
+                  className="text-destructive hover:text-destructive max-md:min-h-11"
+                  loading={deleteMutation.isPending}
+                  disabled={disabled}
+                  onClick={() => setConfirmDeleteOpen(true)}
+                >
+                  {t('delete')}
+                </Button>
+              )}
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">{t('adminsOnly')}</p>
+          )}
+        </div>
+        {page && page.status !== 'published' && page.submissionCount === 0 && (
+          <Dialog open={confirmDeleteOpen} onOpenChange={setConfirmDeleteOpen}>
+            <DialogContent variant="destructive" closeLabel={t('deleteCancelAction')}>
+              <DialogHeader>
+                <DialogTitle>{t('deleteConfirmTitle')}</DialogTitle>
+                <DialogDescription>{t('deleteConfirmBody', { title: page.title })}</DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  disabled={deleteMutation.isPending}
+                  onClick={() => setConfirmDeleteOpen(false)}
+                >
+                  {t('deleteCancelAction')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  className="max-md:min-h-11"
+                  loading={deleteMutation.isPending}
+                  disabled={disabled}
+                  onClick={() => deleteMutation.mutate()}
+                >
+                  {t('deleteConfirmAction')}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        )}
+      </Card>
+
+      <div className="xl:sticky xl:top-4 xl:self-start">
+        <LivePreview draft={draft} />
+      </div>
+    </div>
+  );
+}
+
+export function SocialLandingPagesPage() {
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const t = useTranslations('social.landingPages');
+  const f = useFormat();
+  const me = useQuery(orpc.me.get.queryOptions());
+  const org = me.data?.orgs.find((o) => o.slug === slug);
+  const canManage = org?.role === 'owner' || org?.role === 'admin';
+  const listQuery = useQuery(orpc.social.landingPages.list.queryOptions({ input: {} }));
+  const [selectedId, setSelectedId] = useState<string | 'new' | null>(null);
+
+  const pages = listQuery.data?.pages ?? [];
+  const effectiveSelectedId = selectedId ?? (pages[0]?.id ?? 'new');
+  const detailQuery = useQuery({
+    ...orpc.social.landingPages.get.queryOptions({
+      input: { id: effectiveSelectedId !== 'new' ? effectiveSelectedId : '' },
+    }),
+    enabled: effectiveSelectedId !== 'new' && Boolean(effectiveSelectedId),
+  });
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title={t('pageTitle')}
+        subtitle={t('subtitle')}
+        actions={
+          <div className="flex items-center gap-2">
+            {listQuery.data && (
+              <Badge variant="outline">
+                {t('publishedQuota', {
+                  count: String(listQuery.data.publishedCount),
+                  limit: String(listQuery.data.publishedLimit),
+                })}
+              </Badge>
+            )}
+            {canManage && (
+              <Button
+                size="sm"
+                className="max-md:min-h-11"
+                onClick={() => setSelectedId('new')}
+              >
+                {t('newButton')}
+              </Button>
+            )}
+          </div>
+        }
+      />
+
+      {listQuery.isLoading || me.isLoading ? (
+        <Spinner />
+      ) : listQuery.error ? (
+        <ErrorText>{errorMessage(listQuery.error)}</ErrorText>
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-[17rem_1fr]">
+          <Card className="block space-y-2 p-3">
+            <p className="px-1 text-xs font-semibold text-muted-foreground">
+              {t('listHeading')}
+            </p>
+            {pages.length === 0 ? (
+              <Empty>
+                <EmptyHeader>
+                  <EmptyTitle>{t('emptyTitle')}</EmptyTitle>
+                  <EmptyDescription>{t('emptyDescription')}</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <ul className="space-y-1">
+                {pages.map((item) => {
+                  const active = effectiveSelectedId === item.id;
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(item.id)}
+                        className={`flex w-full flex-col gap-1 rounded-lg border px-3 py-2 text-left transition-colors max-md:min-h-11 ${
+                          active
+                            ? 'border-primary bg-muted/50 text-foreground'
+                            : 'border-transparent hover:border-border hover:bg-muted/30 text-foreground'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-sm font-medium">{item.title}</span>
+                          <Badge variant={STATUS_TONE[item.status]}>{t(`status.${item.status}`)}</Badge>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                          <span className="truncate">/p/{item.slug}</span>
+                          <span className="shrink-0 tabular-nums">
+                            {t('leadCount', { count: f.number(item.submissionCount) })}
+                          </span>
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Card>
+
+          <div>
+            {effectiveSelectedId === 'new' ? (
+              <LandingPageEditor
+                key="new"
+                orgSlug={slug}
+                orgName={org?.name ?? ''}
+                page={null}
+                aiStopped={false}
+                aiBudgetSpent={false}
+                canManage={canManage}
+                onCreated={(id) => setSelectedId(id)}
+                onDeleted={() => setSelectedId(null)}
+              />
+            ) : detailQuery.isLoading ? (
+              <Spinner />
+            ) : detailQuery.error ? (
+              <ErrorText>{errorMessage(detailQuery.error)}</ErrorText>
+            ) : detailQuery.data ? (
+              <LandingPageEditor
+                key={`${detailQuery.data.page.id}:${detailQuery.data.page.updatedAt}`}
+                orgSlug={slug}
+                orgName={org?.name ?? ''}
+                page={detailQuery.data.page}
+                aiStopped={detailQuery.data.aiStopped}
+                aiBudgetSpent={detailQuery.data.aiBudgetSpent}
+                canManage={canManage}
+                onCreated={(id) => setSelectedId(id)}
+                onDeleted={() => setSelectedId(null)}
+              />
+            ) : null}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
