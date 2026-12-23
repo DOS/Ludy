@@ -510,7 +510,7 @@ export const onboardingApprove = defineCommand({
       throw new DomainError('VALIDATION', 422, 'Thông tin ngân hàng phải có đủ cả mã ngân hàng và số tài khoản đi kèm');
     }
     if (existing.bank_code !== null) {
-      requireKnownBank(existing.bank_code);
+      await requireKnownBankForOrg(ctx, existing.bank_code);
     }
 
     const empPatch: {

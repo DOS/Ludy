@@ -2162,7 +2162,18 @@ export const candidateHire = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS),
     tableWrite(hrManifest.tables, 'ludy_hr', 'candidate', ['stage', 'agreed_wage', 'planned_start_on', 'hired_employee_id', 'hired_at', 'updated_at']),
     CANDIDATE_STAGE_TRANSITION_WRITE,
-    tableWrite(hrManifest.tables, 'ludy_hr', 'preboarding_invite', ['status', 'employee_id', 'reviewed_at', 'reviewed_by', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'preboarding_invite', [
+      'status',
+      'employee_id',
+      'reviewed_at',
+      'reviewed_by',
+      'national_id_sealed',
+      'tax_code_sealed',
+      'insurance_number_sealed',
+      'bank_account_sealed',
+      'staging_subject_ref',
+      'updated_at',
+    ]),
   ],
   handler: async (ctx, input): Promise<HrCandidateHireResult> => {
     const userId = userOf(ctx.actor);
@@ -2536,6 +2547,14 @@ export const candidateErase = defineCommand({
       .where('candidate_id', '=', existing.id)
       .where('status', '=', 'active')
       .execute();
+    const candidateStagingRefs = await ctx.trx
+      .selectFrom('ludy_hr.preboarding_invite')
+      .select('staging_subject_ref')
+      .where('org_id', '=', ctx.orgId)
+      .where('candidate_id', '=', existing.id)
+      .where('employee_id', 'is', null)
+      .where('staging_subject_ref', 'is not', null)
+      .execute();
     const erasedPreboards = await ctx.trx
       .updateTable('ludy_hr.preboarding_invite')
       .set({
@@ -2562,8 +2581,15 @@ export const candidateErase = defineCommand({
       .where('employee_id', 'is', null)
       .returning('id')
       .execute();
-    if (erasedPreboards.length > 0) {
-      const preboardRefs = erasedPreboards.map((r) => `employee:${r.id}`);
+    if (erasedPreboards.length > 0 || candidateStagingRefs.length > 0) {
+      const preboardRefs = [
+        ...new Set([
+          ...erasedPreboards.map((r) => `employee:${r.id}`),
+          ...candidateStagingRefs
+            .map((r) => r.staging_subject_ref)
+            .filter((ref): ref is string => ref !== null),
+        ]),
+      ];
       await sql`SELECT ludy_kernel.subject_key_shred(${preboardRefs}::text[]) AS n`.execute(ctx.trx);
     }
     await ctx.trx

@@ -47,6 +47,12 @@ ALTER TABLE ludy_hr.preboarding_invite
     CONSTRAINT preboarding_invite_kind_chk
     CHECK (invite_kind IN ('candidate', 'employee_self_onboarding'));
 
+UPDATE ludy_hr.preboarding_invite
+   SET invite_kind = 'employee_self_onboarding'
+ WHERE employee_id IS NOT NULL
+   AND candidate_id IS NULL
+   AND invite_kind = 'candidate';
+
 ALTER TABLE ludy_hr.preboarding_invite
   ADD COLUMN IF NOT EXISTS requested_fields jsonb NULL
     CONSTRAINT preboarding_invite_requested_fields_chk
@@ -113,8 +119,11 @@ BEGIN
     (e.id IS NOT NULL AND e.insurance_number_sealed IS NOT NULL) AS has_insurance_number,
     (
       e.id IS NOT NULL
-      AND NULLIF(pg_catalog.btrim(COALESCE(e.bank_code, '')), '') IS NOT NULL
       AND e.bank_account_sealed IS NOT NULL
+      AND (
+        COALESCE(t.localization_pack, 'vn') = 'global'
+        OR NULLIF(pg_catalog.btrim(COALESCE(e.bank_code, '')), '') IS NOT NULL
+      )
     ) AS has_bank_payout,
     pi.status,
     pi.expires_at
@@ -240,7 +249,7 @@ BEGIN
     RETURN pg_catalog.jsonb_build_object('status', 'not_found');
   END IF;
 
-  SELECT pi.*
+  SELECT pi.*, COALESCE(t.localization_pack, 'vn') AS org_localization_pack
     INTO v_invite
     FROM ludy_hr.preboarding_invite pi
     JOIN ludy_kernel.tenant t ON t.org_id = pi.org_id
@@ -297,7 +306,14 @@ BEGIN
   v_notice_version := NULLIF(pg_catalog.btrim(COALESCE(p_payload ->> 'pdplNoticeVersion', '')), '');
   IF v_consent IS NOT TRUE
      OR v_notice_version IS NULL
-     OR v_notice_version NOT IN ('2026-pdpl-v1', '2026-global-privacy-v1') THEN
+     OR (
+       v_invite.org_localization_pack = 'global'
+       AND v_notice_version NOT IN ('2026-global-privacy-v1', '2026-pdpl-v1')
+     )
+     OR (
+       v_invite.org_localization_pack <> 'global'
+       AND v_notice_version <> '2026-pdpl-v1'
+     ) THEN
     RETURN pg_catalog.jsonb_build_object(
       'status', 'error',
       'code', 'HR_PDPL_CONSENT_REQUIRED',
@@ -523,3 +539,73 @@ BEGIN
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_hr.public_preboarding_submit(text, jsonb) TO ludy_app;
+
+-- ============================================================================
+-- 4. ludy_kernel.subject_key_shred(text[])
+-- ============================================================================
+-- Preserves owner-only shredding for all permanent subject keys (employee, member, supplier, contractor, contact)
+-- while allowing HR admins (owner/admin) to shred ephemeral preboarding_invite:<uuid> staging keys atomically on
+-- preboarding approve, reject, or revoke so zero orphan staging keys remain (#11944).
+-- migration-lint: cross-module Stage 41 allows HR admin to shred ephemeral preboarding_invite:<uuid> staging keys while preserving owner-only shredding for all permanent subjects (#11944)
+CREATE OR REPLACE FUNCTION ludy_kernel.subject_key_shred(p_refs text[])
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_role text;
+  v_n integer;
+BEGIN
+  IF v_org IS NULL THEN
+    RAISE EXCEPTION 'NO_CONTEXT' USING ERRCODE = '42501';
+  END IF;
+  IF ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user' THEN
+    RAISE EXCEPTION 'SUBJECT_KEY_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  SELECT m.role
+    INTO v_role
+    FROM ludy_kernel.tenant_member m
+   WHERE m.org_id = v_org
+     AND m.user_id = ludy_kernel.ctx_user_id();
+  IF v_role IS NULL THEN
+    RAISE EXCEPTION 'SUBJECT_KEY_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF v_role <> 'owner' THEN
+    IF v_role <> 'admin'
+       OR p_refs IS NULL
+       OR pg_catalog.cardinality(p_refs) = 0
+       OR EXISTS (
+         SELECT 1
+           FROM pg_catalog.unnest(p_refs) AS r
+          WHERE r IS NULL
+             OR r !~ '^preboarding_invite:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       ) THEN
+      RAISE EXCEPTION 'SUBJECT_KEY_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  DELETE FROM ludy_kernel.subject_key k WHERE k.org_id = v_org AND k.ref = ANY (p_refs);
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  RETURN v_n;
+END $$;
+
+-- migration-lint: cross-module Stage 41 restated subject_key_shred EXECUTE matrix: revoke from PUBLIC and runtime roles (#11944)
+REVOKE ALL ON FUNCTION ludy_kernel.subject_key_shred(text[])
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+DO $$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN
+    SELECT rolname
+    FROM pg_catalog.pg_roles
+    WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+       OR rolname IN ('supabase_etl_admin', 'supabase_read_only_user')
+  LOOP
+    -- migration-lint: cross-module Stage 41 restated subject_key_shred EXECUTE matrix: revoke from non-app roles (#11944)
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.subject_key_shred(text[]) FROM %I', r.rolname);
+  END LOOP;
+END $$;
+-- migration-lint: cross-module Stage 41 restated subject_key_shred EXECUTE matrix: grant to ludy_app only (#11944)
+GRANT EXECUTE ON FUNCTION ludy_kernel.subject_key_shred(text[]) TO ludy_app;

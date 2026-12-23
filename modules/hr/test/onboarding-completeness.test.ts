@@ -138,7 +138,7 @@ describe('evaluateEmployeeCompleteness (Stage 41 S41-1 #11944)', () => {
       hasTaxCode: true,
       hasInsuranceNumber: false,
       hasBankCode: false,
-      hasBankRoutingCode: true,
+      hasBankRoutingCode: false,
       hasBankAccount: true,
       validDocumentKinds: new Set<HrEmployeeDocumentKind>(['cccd_id']),
     });

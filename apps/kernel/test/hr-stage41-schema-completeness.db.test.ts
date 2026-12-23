@@ -229,7 +229,7 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
     const added = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       displayName: 'Le Thi SelfOnboard',
       jobTitle: 'Product Designer',
-      phone: '0901234567',
+      phone: '0900000222',
       employment: {
         effectiveFrom: '2026-01-01',
         contractType: 'indefinite',
@@ -246,17 +246,18 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
       }),
     ).rejects.toMatchObject({ code: 'VALIDATION' });
 
+    // HR seals nationalId onto the employee BEFORE creating the self-onboarding magic link,
+    // ensuring `employee:<id>` ALREADY has a subject_key row and proving invite.create no longer
+    // throws HR_PREBOARDING_SUBJECT_KEY_CONFLICT for partial-fill employees.
+    await o.exec(o.admin, 'hr.payroll.employee.edit', {
+      employeeId: added.employeeId,
+      identityNumber: '079095000777',
+    });
+
     const invite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
       employeeId: added.employeeId,
       inviteKind: 'employee_self_onboarding',
       requestedFields: ['taxCode', 'insuranceNumber', 'bankPayout', 'emergencyContact'],
-    });
-
-    // HR now seals nationalId onto the employee BEFORE the employee submits the magic link,
-    // ensuring `employee:<id>` ALREADY has a subject_key row in ludy_kernel.subject_key.
-    await o.exec(o.admin, 'hr.payroll.employee.edit', {
-      employeeId: added.employeeId,
-      identityNumber: '079095000777',
     });
 
     // Public view returns localizationPack, baseCurrency, inviteKind, requestedFields, jobTitle fallback,
@@ -280,7 +281,7 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
       hasBankPayout: false,
     });
     expect(JSON.stringify(viewBody)).not.toContain('079095000777');
-    expect(JSON.stringify(viewBody)).not.toContain('0901234567');
+    expect(JSON.stringify(viewBody)).not.toContain('0900000222');
 
     // VN edge rejects mismatched global privacy notice, unknown bank code, and alphanumeric tax code.
     expect(
@@ -325,7 +326,7 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
       displayName: 'Le Thi SelfOnboard',
       birthDate: '1996-05-20',
       address: 'District 3, Ho Chi Minh City',
-      emergencyContact: 'Le Van Anh - 0909111222',
+      emergencyContact: 'Le Van Anh - 0900000111',
       taxCode: '8123456789',
       insuranceNumber: '7909600123',
       bankCode: 'VCB',
@@ -361,7 +362,7 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
     });
     expect(dbCheck.inv?.staging_subject_ref).toBe(`preboarding_invite:${invite.inviteId}`);
     expect(dbCheck.inv?.tax_code_sealed).toMatch(/^ludy:s1:/);
-    expect(dbCheck.inv?.emergency_contact).toBe('Le Van Anh - 0909111222');
+    expect(dbCheck.inv?.emergency_contact).toBe('Le Van Anh - 0900000111');
     expect(dbCheck.emp?.tax_code_sealed).toBeNull();
     expect(dbCheck.emp?.bank_account_sealed).toBeNull();
     expect(dbCheck.emp?.emergency_contact).toBeNull();
@@ -391,12 +392,12 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
       { inviteId: invite.inviteId },
       asMfa(o.admin),
     );
-    expect(detail.emergencyContact).toBe('Le Van Anh - 0909111222');
+    expect(detail.emergencyContact).toBe('Le Van Anh - 0900000111');
     expect(detail.taxCode).toBe('8123456789');
     expect(detail.insuranceNumber).toBe('7909600123');
     expect(detail.bankAccount).toBe('0071001234567');
 
-    // Admin approves -> ctx.resealSubject re-seals staging PII under employee:<id> with zero plaintext in command.
+    // Admin approves -> ctx.resealSubject re-seals staging PII under employee:<id> and shreds the staging key.
     const approved = await o.exec<HrPreboardingInviteApproveResult>(o.admin, 'hr.preboarding.invite.approve', {
       inviteId: invite.inviteId,
     });
@@ -406,6 +407,22 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
       status: 'approved',
       createdEmployee: false,
     });
+
+    // Zero orphan staging subject_key and cleared staging fields on preboarding_invite after approve!
+    const afterApproveDb = await withAdmin(async (c) => {
+      const sk = await c.query<{ ref: string }>(
+        `SELECT ref FROM ludy_kernel.subject_key WHERE org_id = $1 AND ref = $2`,
+        [o.orgId, `preboarding_invite:${invite.inviteId}`],
+      );
+      const inv = await c.query<{ staging_subject_ref: string | null; tax_code_sealed: string | null }>(
+        `SELECT staging_subject_ref, tax_code_sealed FROM ludy_hr.preboarding_invite WHERE org_id = $1 AND id = $2`,
+        [o.orgId, invite.inviteId],
+      );
+      return { stagingKeys: sk.rows, inv: inv.rows[0] };
+    });
+    expect(afterApproveDb.stagingKeys).toEqual([]);
+    expect(afterApproveDb.inv?.staging_subject_ref).toBeNull();
+    expect(afterApproveDb.inv?.tax_code_sealed).toBeNull();
 
     // Employee record now opens BOTH previously-sealed identityNumber and newly re-sealed fields!
     const empAfter = await o.query<HrEmployee>(
@@ -418,7 +435,32 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
     expect(empAfter.taxCode).toBe('8123456789');
     expect(empAfter.insuranceNumber).toBe('7909600123');
     expect(empAfter.accountNumber).toBe('0071001234567');
-    expect(empAfter.emergencyContact).toBe('Le Van Anh - 0909111222');
+    expect(empAfter.emergencyContact).toBe('Le Van Anh - 0900000111');
+
+    // Second invite rejected by admin -> shreds staging key cleanly and leaves zero orphan keys.
+    const rejectInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
+      employeeId: added.employeeId,
+      inviteKind: 'employee_self_onboarding',
+    });
+    expect(
+      (
+        await postSubmit({
+          token: rejectInvite.token,
+          pdplConsentAccepted: true,
+          pdplNoticeVersion: '2026-pdpl-v1',
+          displayName: 'Le Thi SelfOnboard',
+          taxCode: '8999888777',
+        })
+      ).status,
+    ).toBe(200);
+    await o.exec(o.admin, 'hr.preboarding.invite.reject', { inviteId: rejectInvite.inviteId });
+    const afterRejectKeys = await withAdmin((c) =>
+      c.query<{ ref: string }>(
+        `SELECT ref FROM ludy_kernel.subject_key WHERE org_id = $1 AND ref = $2`,
+        [o.orgId, `preboarding_invite:${rejectInvite.inviteId}`],
+      ),
+    );
+    expect(afterRejectKeys.rows).toEqual([]);
   });
 
   it('supports Global Mode preboarding edge validation and VN vs Global completeness & filters in employee.list without leaking bankCode', async () => {
@@ -447,7 +489,7 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
     await withAdmin((c) =>
       c.query(
         `INSERT INTO ludy_hr.employee_document
-           (org_id, legal_entity_id, employee_id, document_kind, title, status, created_by)
+           (org_id, legal_entity_id, employee_id, document_kind, title, status, uploaded_by)
          SELECT org_id, legal_entity_id, id, 'cccd_id', 'Passport scan', 'valid', created_by
            FROM ludy_hr.payroll_employee
           WHERE org_id = $1 AND id = $2`,
@@ -477,13 +519,13 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
     expect(viewBody.localizationPack).toBe('global');
     expect(viewBody.baseCurrency).toBe('USD');
 
-    // Global org rejects VN PDPL notice version.
+    // Global org rejects unknown privacy notice version.
     expect(
       (
         await postSubmit({
           token: globalInvite.token,
           pdplConsentAccepted: true,
-          pdplNoticeVersion: '2026-pdpl-v1',
+          pdplNoticeVersion: '2026-unknown-v99',
           displayName: 'Ben Global Onboarding',
         })
       ).status,
@@ -572,5 +614,26 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
     expect(missingBlocking.map((r) => r.id).sort()).toEqual(
       [empPending.employeeId, empExpired.employeeId].sort(),
     );
+
+    // Approving Global submission with bankRoutingCode + bankAccount (no bankCode) persists normalized bank_code
+    // and clears bankPayout & taxCode blockers while shredding the staging key.
+    await g.exec<HrPreboardingInviteApproveResult>(g.admin, 'hr.preboarding.invite.approve', {
+      inviteId: globalInvite.inviteId,
+    });
+    const benEmp = await g.query<HrEmployee>(
+      g.admin,
+      'hr.payroll.employee.get',
+      { employeeId: empPending.employeeId },
+      asMfa(g.admin),
+    );
+    expect(benEmp.bankCode).toBe('BOFAUS3N');
+    expect(benEmp.accountNumber).toBe('GB29NWBK60161331926819');
+    expect(benEmp.taxCode).toBe('GB-UTR-88442211');
+    expect(benEmp.emergencyContact).toBe('Sarah Global +447700900077');
+
+    const benListAfter = await g.query<HrEmployeeSummary[]>(g.owner, 'hr.payroll.employee.list', {});
+    const benAfter = benListAfter.find((r) => r.id === empPending.employeeId)!;
+    expect(benAfter.payrollBlockingMissing).toEqual(['nationalId']);
+    expect(benAfter.latestSelfOnboardingStatus).toBe('approved');
   });
 });

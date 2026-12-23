@@ -230,7 +230,11 @@ export async function runPublicPreboardingSubmit(
     ? HR_PREBOARDING_GLOBAL_PRIVACY_NOTICE_VERSION
     : HR_PREBOARDING_PDPL_NOTICE_VERSION;
   const pdplNoticeVersion = input.pdplNoticeVersion ?? expectedNoticeVersion;
-  if (pdplNoticeVersion !== expectedNoticeVersion) {
+  const allowedNoticeVersion = isGlobal
+    ? pdplNoticeVersion === HR_PREBOARDING_GLOBAL_PRIVACY_NOTICE_VERSION ||
+      pdplNoticeVersion === HR_PREBOARDING_PDPL_NOTICE_VERSION
+    : pdplNoticeVersion === HR_PREBOARDING_PDPL_NOTICE_VERSION;
+  if (!allowedNoticeVersion) {
     throw new DomainError(
       'HR_PDPL_CONSENT_REQUIRED',
       422,

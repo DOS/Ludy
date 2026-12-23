@@ -53,6 +53,28 @@ import {
 import { hrManifest } from './manifest.ts';
 
 const MAX_ACTIVE_INVITES_PER_CANDIDATE = 5;
+const MAX_ACTIVE_INVITES_PER_EMPLOYEE = 5;
+const NORMALIZED_BANK_CODE_PATTERN = /^[A-Z0-9]{2,12}$/;
+
+/**
+ * Resolves the bank code to store on `ludy_hr.payroll_employee.bank_code`: prefers explicit `bankCode`,
+ * otherwise normalizes a Global `bankRoutingCode` (SWIFT/BIC, ABA, sort code, BSB) when it fits `[A-Z0-9]{2,12}`.
+ */
+export function resolveEffectiveBankCode(
+  bankCode: string | null,
+  bankRoutingCode: string | null,
+): string | null {
+  if (bankCode !== null && bankCode.trim().length > 0) {
+    return bankCode.trim().toUpperCase();
+  }
+  if (bankRoutingCode !== null) {
+    const normalized = bankRoutingCode.replace(/[\s\-/.]+/g, '').toUpperCase();
+    if (NORMALIZED_BANK_CODE_PATTERN.test(normalized)) {
+      return normalized;
+    }
+  }
+  return null;
+}
 
 const PREBOARDING_CREATE_COLUMNS = [
   'org_id',
@@ -287,18 +309,7 @@ export const preboardingInviteCreate = defineCommand({
     if (employeeId) {
       const emp = await ctx.trx
         .selectFrom('ludy_hr.payroll_employee')
-        .select([
-          'id',
-          'legal_entity_id',
-          'display_name',
-          'phone',
-          'status',
-          'erased_at',
-          'national_id_sealed',
-          'tax_code_sealed',
-          'insurance_number_sealed',
-          'bank_account_sealed',
-        ])
+        .select(['id', 'legal_entity_id', 'display_name', 'phone', 'status', 'erased_at'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', employeeId)
         .executeTakeFirst();
@@ -311,18 +322,6 @@ export const preboardingInviteCreate = defineCommand({
       await assertLegalEntityAllowed(ctx, emp.legal_entity_id);
       if (legalEntityId && legalEntityId !== emp.legal_entity_id) {
         throw new DomainError('VALIDATION', 422, 'Nhân viên thuộc pháp nhân khác với lời mời');
-      }
-      if (
-        emp.national_id_sealed !== null ||
-        emp.tax_code_sealed !== null ||
-        emp.insurance_number_sealed !== null ||
-        emp.bank_account_sealed !== null
-      ) {
-        throw new DomainError(
-          'HR_PREBOARDING_SUBJECT_KEY_CONFLICT',
-          409,
-          'Nhân viên này đã có dữ liệu định danh được niêm phong; vui lòng cập nhật qua cổng nhân viên',
-        );
       }
       legalEntityId = emp.legal_entity_id;
       displayName = displayName ?? emp.display_name;
@@ -345,6 +344,24 @@ export const preboardingInviteCreate = defineCommand({
           'HR_PREBOARDING_LIMIT',
           409,
           `Ứng viên này đã có ${MAX_ACTIVE_INVITES_PER_CANDIDATE} liên kết tiếp nhận đang hiệu lực; hãy thu hồi bớt trước khi tạo mới`,
+        );
+      }
+    }
+
+    if (employeeId) {
+      const activeEmployeeCount = await ctx.trx
+        .selectFrom('ludy_hr.preboarding_invite')
+        .select((eb) => eb.fn.countAll<string>().as('n'))
+        .where('org_id', '=', ctx.orgId)
+        .where('employee_id', '=', employeeId)
+        .where('status', '=', 'pending')
+        .where('expires_at', '>', ctx.now)
+        .executeTakeFirstOrThrow();
+      if (Number(activeEmployeeCount.n) >= MAX_ACTIVE_INVITES_PER_EMPLOYEE) {
+        throw new DomainError(
+          'HR_PREBOARDING_LIMIT',
+          409,
+          `Nhân viên này đã có ${MAX_ACTIVE_INVITES_PER_EMPLOYEE} liên kết tự khai hồ sơ đang hiệu lực; hãy thu hồi bớt trước khi tạo mới`,
         );
       }
     }
@@ -608,7 +625,22 @@ export const preboardingInviteRevoke = defineCommand({
   sideEffect: 'internal',
   access: MANAGERS,
   target: targetOf,
-  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'preboarding_invite', ['status', 'reviewed_at', 'reviewed_by', 'updated_at'])],
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'preboarding_invite', [
+      'status',
+      'reviewed_at',
+      'reviewed_by',
+      'emergency_contact',
+      'bank_name',
+      'bank_routing_code',
+      'national_id_sealed',
+      'tax_code_sealed',
+      'insurance_number_sealed',
+      'bank_account_sealed',
+      'staging_subject_ref',
+      'updated_at',
+    ]),
+  ],
   handler: async (ctx, input): Promise<HrPreboardingInviteActionResult> => {
     const actorUserId = userOf(ctx.actor);
     const existing = await lockInviteForUpdate(ctx, input.inviteId);
@@ -616,23 +648,41 @@ export const preboardingInviteRevoke = defineCommand({
       throw new DomainError('HR_PREBOARDING_STATE_CONFLICT', 409, 'Chỉ có thể thu hồi liên kết đang ở trạng thái chờ gửi');
     }
 
+    const stagingRef = existing.staging_subject_ref;
     await ctx.trx
       .updateTable('ludy_hr.preboarding_invite')
       .set({
         status: 'revoked',
         reviewed_at: ctx.now,
         reviewed_by: actorUserId,
+        ...(stagingRef !== null
+          ? {
+              emergency_contact: null,
+              bank_name: null,
+              bank_routing_code: null,
+              national_id_sealed: null,
+              tax_code_sealed: null,
+              insurance_number_sealed: null,
+              bank_account_sealed: null,
+              staging_subject_ref: null,
+            }
+          : {}),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
       .execute();
 
+    if (stagingRef !== null) {
+      await sql`SELECT ludy_kernel.subject_key_shred(${[stagingRef]}::text[]) AS n`.execute(ctx.trx);
+    }
+
     ctx.audit({
       inviteId: existing.id,
       legalEntityId: existing.legal_entity_id,
       previousStatus: existing.status,
       newStatus: 'revoked',
+      shreddedStagingKey: stagingRef !== null,
     });
 
     return { inviteId: existing.id, status: 'revoked' };
@@ -646,7 +696,22 @@ export const preboardingInviteReject = defineCommand({
   sideEffect: 'internal',
   access: MANAGERS,
   target: targetOf,
-  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'preboarding_invite', ['status', 'reviewed_at', 'reviewed_by', 'updated_at'])],
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'preboarding_invite', [
+      'status',
+      'reviewed_at',
+      'reviewed_by',
+      'emergency_contact',
+      'bank_name',
+      'bank_routing_code',
+      'national_id_sealed',
+      'tax_code_sealed',
+      'insurance_number_sealed',
+      'bank_account_sealed',
+      'staging_subject_ref',
+      'updated_at',
+    ]),
+  ],
   handler: async (ctx, input): Promise<HrPreboardingInviteActionResult> => {
     const actorUserId = userOf(ctx.actor);
     const existing = await lockInviteForUpdate(ctx, input.inviteId);
@@ -654,23 +719,41 @@ export const preboardingInviteReject = defineCommand({
       throw new DomainError('HR_PREBOARDING_STATE_CONFLICT', 409, 'Chỉ có thể từ chối hồ sơ đã được ứng viên gửi lên');
     }
 
+    const stagingRef = existing.staging_subject_ref;
     await ctx.trx
       .updateTable('ludy_hr.preboarding_invite')
       .set({
         status: 'rejected',
         reviewed_at: ctx.now,
         reviewed_by: actorUserId,
+        ...(stagingRef !== null
+          ? {
+              emergency_contact: null,
+              bank_name: null,
+              bank_routing_code: null,
+              national_id_sealed: null,
+              tax_code_sealed: null,
+              insurance_number_sealed: null,
+              bank_account_sealed: null,
+              staging_subject_ref: null,
+            }
+          : {}),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
       .execute();
 
+    if (stagingRef !== null) {
+      await sql`SELECT ludy_kernel.subject_key_shred(${[stagingRef]}::text[]) AS n`.execute(ctx.trx);
+    }
+
     ctx.audit({
       inviteId: existing.id,
       legalEntityId: existing.legal_entity_id,
       previousStatus: existing.status,
       newStatus: 'rejected',
+      shreddedStagingKey: stagingRef !== null,
     });
 
     return { inviteId: existing.id, status: 'rejected' };
@@ -686,7 +769,18 @@ export const preboardingInviteApprove = defineCommand({
   target: targetOf,
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', EMPLOYEE_COLUMNS),
-    tableWrite(hrManifest.tables, 'ludy_hr', 'preboarding_invite', ['status', 'employee_id', 'reviewed_at', 'reviewed_by', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'preboarding_invite', [
+      'status',
+      'employee_id',
+      'reviewed_at',
+      'reviewed_by',
+      'national_id_sealed',
+      'tax_code_sealed',
+      'insurance_number_sealed',
+      'bank_account_sealed',
+      'staging_subject_ref',
+      'updated_at',
+    ]),
   ],
   handler: async (ctx, input): Promise<HrPreboardingInviteApproveResult> => {
     const actorUserId = userOf(ctx.actor);
@@ -699,7 +793,8 @@ export const preboardingInviteApprove = defineCommand({
       throw new DomainError('HR_PDPL_CONSENT_REQUIRED', 422, 'Hồ sơ tiếp nhận thiếu xác nhận đồng ý xử lý dữ liệu PDPL hoặc họ tên');
     }
 
-    await requireKnownBankForOrg(ctx, existing.bank_code);
+    const resolvedBankCode = resolveEffectiveBankCode(existing.bank_code, existing.bank_routing_code);
+    await requireKnownBankForOrg(ctx, resolvedBankCode);
 
     const dept =
       input.departmentId !== undefined
@@ -708,6 +803,7 @@ export const preboardingInviteApprove = defineCommand({
     const offerJobTitle =
       input.jobTitle ?? (await resolveOfferJobTitle(ctx, existing.job_offer_id, existing.candidate_id, existing.employee_id));
 
+    const stagingRef = existing.staging_subject_ref;
     let employeeId = existing.employee_id;
     let createdEmployee = false;
 
@@ -730,7 +826,7 @@ export const preboardingInviteApprove = defineCommand({
       let insuranceNumberSealed = existing.insurance_number_sealed;
       let bankAccountSealed = existing.bank_account_sealed;
 
-      if (existing.staging_subject_ref !== null) {
+      if (stagingRef !== null) {
         const resealItems: { field: 'nationalId' | 'taxCode' | 'insuranceNumber' | 'bankAccount'; sealed: string; place: string }[] = [];
         if (nationalIdSealed !== null) resealItems.push({ field: 'nationalId', sealed: nationalIdSealed, place: IDENTITY_PLACE });
         if (taxCodeSealed !== null) resealItems.push({ field: 'taxCode', sealed: taxCodeSealed, place: TAX_CODE_PLACE });
@@ -738,7 +834,7 @@ export const preboardingInviteApprove = defineCommand({
         if (bankAccountSealed !== null) resealItems.push({ field: 'bankAccount', sealed: bankAccountSealed, place: ACCOUNT_PLACE });
         if (resealItems.length > 0) {
           const resealed = await ctx.resealSubject(
-            existing.staging_subject_ref,
+            stagingRef,
             subjectOf(employeeId),
             resealItems.map(({ sealed, place }) => ({ sealed, place })),
           );
@@ -774,7 +870,15 @@ export const preboardingInviteApprove = defineCommand({
       if (existing.phone !== null) patch.phone = existing.phone;
       if (existing.emergency_contact !== null) patch.emergency_contact = existing.emergency_contact;
       if (existing.birth_date !== null) patch.birth_date = toIsoDate(existing.birth_date);
-      if (existing.bank_code !== null) patch.bank_code = existing.bank_code;
+      if (resolvedBankCode !== null) {
+        patch.bank_code = resolvedBankCode;
+      } else if (
+        bankAccountSealed !== null &&
+        (existing.bank_name !== null || existing.bank_routing_code !== null)
+      ) {
+        // Avoid pairing a newly submitted Global bank account with an obsolete bank_code.
+        patch.bank_code = null;
+      }
       if (nationalIdSealed !== null) patch.national_id_sealed = nationalIdSealed;
       if (taxCodeSealed !== null) patch.tax_code_sealed = taxCodeSealed;
       if (insuranceNumberSealed !== null) patch.insurance_number_sealed = insuranceNumberSealed;
@@ -806,7 +910,7 @@ export const preboardingInviteApprove = defineCommand({
           emergency_contact: existing.emergency_contact,
           national_id_sealed: existing.national_id_sealed,
           bank_account_sealed: existing.bank_account_sealed,
-          bank_code: existing.bank_code,
+          bank_code: resolvedBankCode,
           birth_date: toIsoDate(existing.birth_date),
           tax_code_sealed: existing.tax_code_sealed,
           insurance_number_sealed: existing.insurance_number_sealed,
@@ -828,17 +932,31 @@ export const preboardingInviteApprove = defineCommand({
         employee_id: employeeId,
         reviewed_at: ctx.now,
         reviewed_by: actorUserId,
+        ...(stagingRef !== null
+          ? {
+              national_id_sealed: null,
+              tax_code_sealed: null,
+              insurance_number_sealed: null,
+              bank_account_sealed: null,
+              staging_subject_ref: null,
+            }
+          : {}),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
       .execute();
 
+    if (stagingRef !== null) {
+      await sql`SELECT ludy_kernel.subject_key_shred(${[stagingRef]}::text[]) AS n`.execute(ctx.trx);
+    }
+
     ctx.audit({
       inviteId: existing.id,
       employeeId,
       legalEntityId: existing.legal_entity_id,
       createdEmployee,
+      shreddedStagingKey: stagingRef !== null,
     });
 
     return {

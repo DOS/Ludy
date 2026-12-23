@@ -58,8 +58,9 @@ export function evaluateEmployeeCompleteness(
   const profileDocsMissing: HrProfileDocMissingKey[] = [];
 
   if (isGlobal) {
-    const hasGlobalBankPayout =
-      (input.hasBankCode || Boolean(input.hasBankRoutingCode)) && input.hasBankAccount;
+    // Aligns with Stage 40 Global payout export (bank-file.ts / today.ts): a sealed bank account
+    // or IBAN satisfies bankPayout on Global orgs even when payroll_employee.bank_code is null.
+    const hasGlobalBankPayout = input.hasBankAccount;
     if (!hasGlobalBankPayout) payrollBlockingMissing.push('bankPayout');
     if (!input.hasTaxCode) payrollBlockingMissing.push('taxCode');
     if (!input.hasNationalId) payrollBlockingMissing.push('nationalId');

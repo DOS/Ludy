@@ -2479,8 +2479,6 @@ export const employeeList = defineQuery({
   handler: async (ctx, input): Promise<HrEmployeeSummary[]> => {
     const now = new Date();
     const today = vietnamDay(now);
-    const hasPostFilter = input.missing !== undefined || input.onboarding !== undefined;
-    const fetchLimit = hasPostFilter ? Math.max(input.limit, 2000) : input.limit;
     let focusedEmployeeIds: string[] | null = null;
     if (input.focus !== undefined) {
       const probCutoff = addCalendarDaysIso(today, 30) ?? today;
@@ -2521,6 +2519,7 @@ export const employeeList = defineQuery({
                    )
               )
             `;
+      const focusLimit = input.missing !== undefined || input.onboarding !== undefined ? 10_000 : input.limit;
       const idRes = await sql<{ id: string }>`
         SELECT e.id
           FROM ludy_hr.payroll_employee e
@@ -2540,188 +2539,245 @@ export const employeeList = defineQuery({
            AND (${input.departmentId ?? null}::uuid IS NULL OR e.department_id = ${input.departmentId ?? null}::uuid)
            AND ${focusFilterSql}
          ORDER BY e.display_name, e.id
-         LIMIT ${fetchLimit}
+         LIMIT ${focusLimit}
       `.execute(ctx.trx);
       focusedEmployeeIds = idRes.rows.map((r) => r.id);
       if (focusedEmployeeIds.length === 0) return [];
     }
 
-    let q = ctx.trx
-      .selectFrom('ludy_hr.payroll_employee as e')
-      .leftJoin('ludy_hr.department as d', (join) => join.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'))
-      .leftJoin('ludy_hr.work_location as wl', (join) => join.onRef('wl.org_id', '=', 'e.org_id').onRef('wl.id', '=', 'e.home_location_id'))
-      .select([
-        'e.id',
-        'e.legal_entity_id',
-        'e.display_name',
-        'e.department_id',
-        'd.name as department_name',
-        'e.home_location_id',
-        'wl.code as home_location_code',
-        'wl.name as home_location_name',
-        'e.allow_cross_branch_shifts',
-        'e.job_title',
-        'e.user_id',
-        'e.status',
-        'e.ended_on',
-        'e.erased_at',
-        'e.birth_date',
-        'e.phone',
-        'e.address',
-        'e.emergency_contact',
-        'e.bank_code',
-        'e.national_id_sealed',
-        'e.tax_code_sealed',
-        'e.insurance_number_sealed',
-        'e.bank_account_sealed',
-        'e.is_foreign',
-        'e.work_permit_exempt',
-        'e.work_permit_expires_on',
-        'e.work_permit_number_sealed',
-      ])
-      .where('e.org_id', '=', ctx.orgId)
-      .where(legalEntityScopeSql('e.legal_entity_id'));
-    if (focusedEmployeeIds !== null) {
-      q = q.where('e.id', 'in', focusedEmployeeIds);
-    } else if (input.status !== 'all') {
-      q = q.where('e.status', '=', input.status);
-    }
-    if (input.departmentId !== undefined) q = q.where('e.department_id', '=', input.departmentId);
-    const employees = await q.orderBy('e.display_name').orderBy('e.id').limit(fetchLimit).execute();
-    if (employees.length === 0) return [];
-    const employeeIds = employees.map((e) => e.id);
     const tenant = await ctx.trx
       .selectFrom('ludy_kernel.tenant')
       .select('localization_pack')
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst();
     const localizationPack: LocalizationPack = tenant?.localization_pack === 'global' ? 'global' : 'vn';
-    const terms = await ctx.trx
-      .selectFrom('ludy_hr.payroll_employment')
-      .select(TERMS_SELECT_COLUMNS)
-      .where('org_id', '=', ctx.orgId)
-      .where('employee_id', 'in', employeeIds)
-      .orderBy('effective_from', 'desc')
-      .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc')
-      .execute();
-    const validDocs = await ctx.trx
-      .selectFrom('ludy_hr.employee_document')
-      .select(['employee_id', 'document_kind'])
-      .where('org_id', '=', ctx.orgId)
-      .where('employee_id', 'in', employeeIds)
-      .where('erased_at', 'is', null)
-      .where('status', '=', 'valid')
-      .where((eb) => eb.or([eb('expires_on', 'is', null), eb('expires_on', '>=', today)]))
-      .execute();
-    const latestInvitesRes = await sql<{ employee_id: string; id: string; status: HrSelfOnboardingStatus }>`
-      SELECT DISTINCT ON (employee_id) employee_id, id, status
-        FROM ludy_hr.preboarding_invite
-       WHERE org_id = ${ctx.orgId}::uuid
-         AND ${legalEntityScopeSql('legal_entity_id')}
-         AND employee_id = ANY(${employeeIds}::uuid[])
-         AND (status <> 'pending' OR expires_at > ${now})
-       ORDER BY employee_id, created_at DESC, id DESC
-    `.execute(ctx.trx);
-    const profiles = await memberProfiles(
-      ctx.trx,
-      employees.map((e) => e.user_id).filter((id): id is string => id !== null),
-    );
-    const byEmployee = new Map<string, HrEmploymentView[]>();
-    for (const t of terms) byEmployee.set(t.employee_id, [...(byEmployee.get(t.employee_id) ?? []), termsView(t as TermsRow)]);
-    const validDocKindsByEmployee = new Map<string, Set<HrEmployeeDocumentKind>>();
-    for (const doc of validDocs) {
-      let set = validDocKindsByEmployee.get(doc.employee_id);
-      if (!set) {
-        set = new Set<HrEmployeeDocumentKind>();
-        validDocKindsByEmployee.set(doc.employee_id, set);
+
+    const needsScan = input.missing !== undefined || input.focus !== undefined;
+    const chunkSize = needsScan ? Math.max(input.limit, 250) : input.limit;
+    const results: HrEmployeeSummary[] = [];
+    let cursor: { displayName: string; id: string } | null = null;
+
+    while (results.length < input.limit) {
+      let q = ctx.trx
+        .selectFrom('ludy_hr.payroll_employee as e')
+        .leftJoin('ludy_hr.department as d', (join) => join.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'))
+        .leftJoin('ludy_hr.work_location as wl', (join) => join.onRef('wl.org_id', '=', 'e.org_id').onRef('wl.id', '=', 'e.home_location_id'))
+        .select([
+          'e.id',
+          'e.legal_entity_id',
+          'e.display_name',
+          'e.department_id',
+          'd.name as department_name',
+          'e.home_location_id',
+          'wl.code as home_location_code',
+          'wl.name as home_location_name',
+          'e.allow_cross_branch_shifts',
+          'e.job_title',
+          'e.user_id',
+          'e.status',
+          'e.ended_on',
+          'e.erased_at',
+          'e.birth_date',
+          'e.phone',
+          'e.address',
+          'e.emergency_contact',
+          'e.bank_code',
+          'e.national_id_sealed',
+          'e.tax_code_sealed',
+          'e.insurance_number_sealed',
+          'e.bank_account_sealed',
+          'e.is_foreign',
+          'e.work_permit_exempt',
+          'e.work_permit_expires_on',
+          'e.work_permit_number_sealed',
+        ])
+        .where('e.org_id', '=', ctx.orgId)
+        .where(legalEntityScopeSql('e.legal_entity_id'));
+      if (focusedEmployeeIds !== null) {
+        q = q.where('e.id', 'in', focusedEmployeeIds);
+      } else if (input.status !== 'all') {
+        q = q.where('e.status', '=', input.status);
       }
-      set.add(doc.document_kind as HrEmployeeDocumentKind);
-    }
-    const latestInviteByEmployee = new Map<string, { id: string; status: HrSelfOnboardingStatus }>();
-    for (const inv of latestInvitesRes.rows) {
-      latestInviteByEmployee.set(inv.employee_id, { id: inv.id, status: inv.status });
-    }
-    const mapped = employees.map((e) => {
-      const empTermsDesc = byEmployee.get(e.id) ?? [];
-      const current = inForce(empTermsDesc, today);
-      const startDate = contractStartDateFor(empTermsDesc, today);
-      const erased = e.erased_at !== null;
-      const linkedMemberName = memberLabel(!erased && e.user_id ? profiles.get(e.user_id) : undefined);
-      const isForeign = erased ? false : e.is_foreign;
-      const workPermitExempt = erased ? false : e.work_permit_exempt;
-      const workPermitExpiresOn = erased || e.work_permit_expires_on === null ? null : iso(e.work_permit_expires_on);
-      const rawContractAlerts = contractAlertsFor(e.status, current, today, startDate);
-      const completeness = evaluateEmployeeCompleteness({
-        localizationPack,
-        erased,
-        contractType: current?.contractType ?? null,
-        hasNationalId: e.national_id_sealed !== null,
-        hasTaxCode: e.tax_code_sealed !== null,
-        hasInsuranceNumber: e.insurance_number_sealed !== null,
-        hasBankCode: e.bank_code !== null && e.bank_code.trim().length > 0,
-        hasBankAccount: e.bank_account_sealed !== null,
-        hasBirthDate: e.birth_date !== null,
-        hasPhone: e.phone !== null && e.phone.trim().length > 0,
-        hasAddress: e.address !== null && e.address.trim().length > 0,
-        hasEmergencyContact: e.emergency_contact !== null && e.emergency_contact.trim().length > 0,
-        validDocumentKinds: validDocKindsByEmployee.get(e.id) ?? new Set<HrEmployeeDocumentKind>(),
-      });
-      const latestInvite = erased ? undefined : latestInviteByEmployee.get(e.id);
-      return {
-        id: e.id,
-        legalEntityId: e.legal_entity_id,
-        displayName: e.display_name,
-        departmentId: erased ? null : e.department_id,
-        departmentName: erased ? null : (e.department_name ?? null),
-        homeLocationId: erased ? null : e.home_location_id,
-        homeLocationCode: erased ? null : (e.home_location_code ?? null),
-        homeLocationName: erased ? null : (e.home_location_name ?? null),
-        allowCrossBranchShifts: e.allow_cross_branch_shifts,
-        jobTitle: erased ? null : e.job_title,
-        linkedUserId: erased ? null : e.user_id,
-        linkedMemberName,
-        status: e.status,
-        endedOn: e.ended_on === null ? null : iso(e.ended_on),
-        isForeign,
-        workPermitExempt,
-        workPermitExpiresOn,
-        hasWorkPermitNumber: e.work_permit_number_sealed !== null,
-        current,
-        hasIdentityNumber: e.national_id_sealed !== null,
-        hasAccountNumber: e.bank_account_sealed !== null,
-        completenessDone: completeness.completenessDone,
-        completenessTotal: completeness.completenessTotal,
-        payrollBlockingMissing: completeness.payrollBlockingMissing,
-        profileDocsMissing: completeness.profileDocsMissing,
-        latestSelfOnboardingStatus: latestInvite?.status ?? null,
-        latestSelfOnboardingInviteId: latestInvite?.id ?? null,
-        contractAlerts: [
-          ...filterResolvedContractAlerts(rawContractAlerts, current, empTermsDesc),
-          ...workPermitAlertsFor({ status: e.status, erased, isForeign, workPermitExempt, workPermitExpiresOn }, today),
-        ],
-      };
-    });
-    let filtered = mapped;
-    if (input.focus !== undefined) {
-      const focus = input.focus;
-      filtered = filtered.filter((row) => matchesEmployeeTodayFocus(row, focus, today, byEmployee.get(row.id)));
-    }
-    if (hasPostFilter) {
-      filtered = filtered.filter((row) =>
-        matchesEmployeeCompletenessFilter(
-          {
-            completenessDone: row.completenessDone,
-            completenessTotal: row.completenessTotal,
-            payrollBlockingMissing: row.payrollBlockingMissing,
-            profileDocsMissing: row.profileDocsMissing,
-          },
-          row.latestSelfOnboardingStatus,
-          { missing: input.missing, onboarding: input.onboarding },
-        ),
+      if (input.departmentId !== undefined) q = q.where('e.department_id', '=', input.departmentId);
+      if (input.onboarding === 'submitted') {
+        q = q.where('e.erased_at', 'is', null).where(
+          sql<boolean>`EXISTS (
+            SELECT 1
+              FROM ludy_hr.preboarding_invite pi
+             WHERE pi.org_id = e.org_id
+               AND pi.employee_id = e.id
+               AND pi.invite_kind = 'employee_self_onboarding'
+               AND pi.status = 'submitted'
+               AND ${legalEntityScopeSql('pi.legal_entity_id')}
+          )`,
+        );
+      } else if (input.onboarding === 'pending') {
+        q = q.where('e.erased_at', 'is', null).where(
+          sql<boolean>`EXISTS (
+            SELECT 1
+              FROM ludy_hr.preboarding_invite pi
+             WHERE pi.org_id = e.org_id
+               AND pi.employee_id = e.id
+               AND pi.invite_kind = 'employee_self_onboarding'
+               AND pi.status = 'pending'
+               AND pi.expires_at > ${now}
+               AND ${legalEntityScopeSql('pi.legal_entity_id')}
+          ) AND NOT EXISTS (
+            SELECT 1
+              FROM ludy_hr.preboarding_invite pi
+             WHERE pi.org_id = e.org_id
+               AND pi.employee_id = e.id
+               AND pi.invite_kind = 'employee_self_onboarding'
+               AND pi.status = 'submitted'
+               AND ${legalEntityScopeSql('pi.legal_entity_id')}
+          )`,
+        );
+      }
+      if (cursor !== null) {
+        const { displayName: cursorName, id: cursorId } = cursor;
+        q = q.where(
+          sql<boolean>`(e.display_name > ${cursorName} OR (e.display_name = ${cursorName} AND e.id > ${cursorId}::uuid))`,
+        );
+      }
+
+      const employees = await q.orderBy('e.display_name').orderBy('e.id').limit(chunkSize).execute();
+      if (employees.length === 0) break;
+
+      const employeeIds = employees.map((e) => e.id);
+      const terms = await ctx.trx
+        .selectFrom('ludy_hr.payroll_employment')
+        .select(TERMS_SELECT_COLUMNS)
+        .where('org_id', '=', ctx.orgId)
+        .where('employee_id', 'in', employeeIds)
+        .orderBy('effective_from', 'desc')
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .execute();
+      const validDocs = await ctx.trx
+        .selectFrom('ludy_hr.employee_document')
+        .select(['employee_id', 'document_kind'])
+        .where('org_id', '=', ctx.orgId)
+        .where('employee_id', 'in', employeeIds)
+        .where('erased_at', 'is', null)
+        .where('status', '=', 'valid')
+        .where((eb) => eb.or([eb('expires_on', 'is', null), eb('expires_on', '>=', today)]))
+        .execute();
+      const latestInvitesRes = await sql<{ employee_id: string; id: string; status: HrSelfOnboardingStatus }>`
+        SELECT DISTINCT ON (employee_id) employee_id, id, status
+          FROM ludy_hr.preboarding_invite
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND ${legalEntityScopeSql('legal_entity_id')}
+           AND employee_id = ANY(${employeeIds}::uuid[])
+           AND invite_kind = 'employee_self_onboarding'
+           AND (status <> 'pending' OR expires_at > ${now})
+         ORDER BY employee_id,
+                  CASE status WHEN 'submitted' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END,
+                  created_at DESC,
+                  id DESC
+      `.execute(ctx.trx);
+      const profiles = await memberProfiles(
+        ctx.trx,
+        employees.map((e) => e.user_id).filter((id): id is string => id !== null),
       );
+      const byEmployee = new Map<string, HrEmploymentView[]>();
+      for (const t of terms) byEmployee.set(t.employee_id, [...(byEmployee.get(t.employee_id) ?? []), termsView(t as TermsRow)]);
+      const validDocKindsByEmployee = new Map<string, Set<HrEmployeeDocumentKind>>();
+      for (const doc of validDocs) {
+        let set = validDocKindsByEmployee.get(doc.employee_id);
+        if (!set) {
+          set = new Set<HrEmployeeDocumentKind>();
+          validDocKindsByEmployee.set(doc.employee_id, set);
+        }
+        set.add(doc.document_kind as HrEmployeeDocumentKind);
+      }
+      const latestInviteByEmployee = new Map<string, { id: string; status: HrSelfOnboardingStatus }>();
+      for (const inv of latestInvitesRes.rows) {
+        latestInviteByEmployee.set(inv.employee_id, { id: inv.id, status: inv.status });
+      }
+
+      for (const e of employees) {
+        const empTermsDesc = byEmployee.get(e.id) ?? [];
+        const current = inForce(empTermsDesc, today);
+        const startDate = contractStartDateFor(empTermsDesc, today);
+        const erased = e.erased_at !== null;
+        const linkedMemberName = memberLabel(!erased && e.user_id ? profiles.get(e.user_id) : undefined);
+        const isForeign = erased ? false : e.is_foreign;
+        const workPermitExempt = erased ? false : e.work_permit_exempt;
+        const workPermitExpiresOn = erased || e.work_permit_expires_on === null ? null : iso(e.work_permit_expires_on);
+        const rawContractAlerts = contractAlertsFor(e.status, current, today, startDate);
+        const completeness = evaluateEmployeeCompleteness({
+          localizationPack,
+          erased,
+          contractType: current?.contractType ?? null,
+          hasNationalId: e.national_id_sealed !== null,
+          hasTaxCode: e.tax_code_sealed !== null,
+          hasInsuranceNumber: e.insurance_number_sealed !== null,
+          hasBankCode: e.bank_code !== null && e.bank_code.trim().length > 0,
+          hasBankAccount: e.bank_account_sealed !== null,
+          hasBirthDate: e.birth_date !== null,
+          hasPhone: e.phone !== null && e.phone.trim().length > 0,
+          hasAddress: e.address !== null && e.address.trim().length > 0,
+          hasEmergencyContact: e.emergency_contact !== null && e.emergency_contact.trim().length > 0,
+          validDocumentKinds: validDocKindsByEmployee.get(e.id) ?? new Set<HrEmployeeDocumentKind>(),
+        });
+        const latestInvite = erased ? undefined : latestInviteByEmployee.get(e.id);
+        const row: HrEmployeeSummary = {
+          id: e.id,
+          legalEntityId: e.legal_entity_id,
+          displayName: e.display_name,
+          departmentId: erased ? null : e.department_id,
+          departmentName: erased ? null : (e.department_name ?? null),
+          homeLocationId: erased ? null : e.home_location_id,
+          homeLocationCode: erased ? null : (e.home_location_code ?? null),
+          homeLocationName: erased ? null : (e.home_location_name ?? null),
+          allowCrossBranchShifts: e.allow_cross_branch_shifts,
+          jobTitle: erased ? null : e.job_title,
+          linkedUserId: erased ? null : e.user_id,
+          linkedMemberName,
+          status: e.status,
+          endedOn: e.ended_on === null ? null : iso(e.ended_on),
+          isForeign,
+          workPermitExempt,
+          workPermitExpiresOn,
+          hasWorkPermitNumber: e.work_permit_number_sealed !== null,
+          current,
+          hasIdentityNumber: e.national_id_sealed !== null,
+          hasAccountNumber: e.bank_account_sealed !== null,
+          completenessDone: completeness.completenessDone,
+          completenessTotal: completeness.completenessTotal,
+          payrollBlockingMissing: completeness.payrollBlockingMissing,
+          profileDocsMissing: completeness.profileDocsMissing,
+          latestSelfOnboardingStatus: latestInvite?.status ?? null,
+          latestSelfOnboardingInviteId: latestInvite?.id ?? null,
+          contractAlerts: [
+            ...filterResolvedContractAlerts(rawContractAlerts, current, empTermsDesc),
+            ...workPermitAlertsFor({ status: e.status, erased, isForeign, workPermitExempt, workPermitExpiresOn }, today),
+          ],
+        };
+        if (input.focus !== undefined && !matchesEmployeeTodayFocus(row, input.focus, today, byEmployee.get(row.id))) {
+          continue;
+        }
+        if (
+          input.missing !== undefined &&
+          !matchesEmployeeCompletenessFilter(
+            completeness,
+            row.latestSelfOnboardingStatus ?? null,
+            { missing: input.missing, onboarding: input.onboarding },
+          )
+        ) {
+          continue;
+        }
+        results.push(row);
+        if (results.length >= input.limit) break;
+      }
+
+      if (!needsScan || employees.length < chunkSize) break;
+      const last = employees[employees.length - 1];
+      if (!last) break;
+      cursor = { displayName: last.display_name, id: last.id };
     }
-    return filtered.slice(0, input.limit);
+
+    return results;
   },
 });
 
