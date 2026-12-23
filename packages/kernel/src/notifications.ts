@@ -461,15 +461,19 @@ export const notificationDispatch = defineCommand({
         if (!conv) return { sent: 0 };
         const recipients = await filterReadableMentionUserIds(ctx, conv, e.data.mentionedUserIds);
         if (recipients.length === 0) return { sent: 0 };
-        const sent = await notifyMembers(ctx, {
-          kind: CONVERSATION_NOTE_MENTION,
-          users: recipients,
-          key: `conversation_note_mention:${e.data.noteId}`,
-          subject: { type: 'kernel.conversation', id: conv.id },
-          detail: { noteId: e.data.noteId },
-          eventId: event.id,
-          actor: event.actor,
-        });
+        let sent = 0;
+        for (const userId of recipients) {
+          sent += await notifyMembers(ctx, {
+            kind: CONVERSATION_NOTE_MENTION,
+            users: [userId],
+            key: `conversation_note_mention:${e.data.noteId}`,
+            subject: { type: 'kernel.conversation', id: conv.id },
+            legalEntityId: await uploaderEntity(ctx, userId),
+            detail: { noteId: e.data.noteId },
+            eventId: event.id,
+            actor: event.actor,
+          });
+        }
         return { sent };
       }
       case 'projects.weekly_status.sent': {

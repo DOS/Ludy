@@ -200,18 +200,28 @@ suite('internal note @mentions & channel-access RBAC notifications (#12218)', ()
     );
     expect(note2Notices).toHaveLength(0);
 
-    // Permission-override deny (allowed = false): even with channel_access restored, a member denied
-    // kernel.conversation.direct.read via member_permission_override must never be stored or notified.
+    // Regular member author (non-owner/admin branch) writing a note on a private direct thread:
+    // restores channel_access for deskAllowed, verifies allowed reader (owner) is kept while
+    // deskOtherChannel and plainNoDirect are dropped.
     await rows('DELETE FROM ludy_kernel.channel_access WHERE org_id = $1 AND user_id = $2', [orgId, deskAllowed]);
     await rows(
       'INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id, created_by) VALUES ($1, $2, $3, $4)',
-      [orgId, deskAllowed, chAllowed, owner],
+      [orgId, deskAllowed, chVip, owner],
     );
-    await rows(
-      `INSERT INTO ludy_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by)
-       VALUES ($1, $2, 'kernel.conversation.direct.read', false, $3)`,
-      [orgId, deskAllowed, owner],
+    const { noteId: memberNoteId } = await rt.execute<{ noteId: string }>(
+      'kernel.conversation.note',
+      { conversationId: convId, body: 'Ghi chu cua thanh vien', mentionedUserIds: [owner, deskOtherChannel, plainNoDirect] },
+      { actor: asUser(deskAllowed), orgId },
     );
+    const memberNoteRow = await rows<{ mentioned_user_ids: string[] }>(
+      'SELECT mentioned_user_ids FROM ludy_kernel.conversation_note WHERE id = $1',
+      [memberNoteId],
+    );
+    expect(memberNoteRow[0]?.mentioned_user_ids).toEqual([owner]);
+
+    // Role revocation: removing desk.agent from deskAllowed drops direct.read, so mentioning them
+    // is neither stored nor notified even while channel_access remains.
+    await rows('DELETE FROM ludy_kernel.role_assignment WHERE org_id = $1 AND user_id = $2', [orgId, deskAllowed]);
     const { noteId: note3Id } = await rt.execute<{ noteId: string }>(
       'kernel.conversation.note',
       { conversationId: convId, body: 'Ghi chu thu 3', mentionedUserIds: [deskAllowed] },
