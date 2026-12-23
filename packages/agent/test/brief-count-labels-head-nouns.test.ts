@@ -41,6 +41,27 @@ describe('"công nợ" and "chứng từ" next to a known head noun are the obje
   });
 });
 
+// (the second Codex review of #12022) A soft noun is read only in a window of qualifiers of its own kind: next to the pending tasks of an obligation ("việc chờ gửi chứng từ") or where a digit word is only being read as a count ("công nợ năm nay": "năm" is a year, not "5"; "chứng từ sau buổi họp": "sau" is "after", not "sáu"), the sentence is read as on dev.
+describe('"công nợ" and "chứng từ" next to a wording of the other kind or a word of time', () => {
+  it('keeps an honest count of the pending tasks of an obligation whose task is the object of a verb, as on dev', () => {
+    for (const noun of ['chứng từ', 'công nợ']) {
+      for (const wording of ['việc chờ', 'việc đang chờ', 'việc cần làm']) {
+        for (const verb of ['gửi', 'lập', 'đối chiếu', 'thu']) {
+          for (const opener of ['Còn', 'Có']) for (const text of both(`${opener} 1 ${wording} ${verb} ${noun}.`)) expect(paired(text, [OBLIGATION(1, 0, `${verb.charAt(0).toUpperCase()}${verb.slice(1)} ${noun}`)]), text).toBe(true);
+        }
+      }
+    }
+    for (const text of both('Còn 1 việc chờ gửi chứng từ.')) expect(paired(text, [OBLIGATION(1, 0, 'Gửi chứng từ')]), text).toBe(true);
+  });
+  it('keeps a sentence with no count whose time or digit-like word sits next to the noun, as on dev', () => {
+    for (const noun of ['công nợ', 'chứng từ']) {
+      for (const time of ['năm nay', 'năm ngoái', 'sau buổi họp', 'sau khi họp', 'tư vấn', 'từ hôm qua', 'năm sau', 'sau đó']) {
+        for (const verb of ['Cần đối chiếu', 'Cần kiểm tra', 'Cần rà soát']) for (const text of both(`${verb} ${noun} ${time}.`)) expect(paired(text, [RECEIVABLE(3, 1)]), text).toBe(true);
+      }
+    }
+  });
+});
+
 // "việc" is NOT a head noun (the review of the first head of #12022): read as the obligations it dropped honest invoice counts that have the word elsewhere in the sentence. These hold on dev and on this head; the two counts of "việc" itself are as they were.
 describe('"việc" is no head noun: an invoice count next to the word is kept', () => {
   it('keeps an honest count of overdue invoices with "việc" as a nominaliser, in "làm việc", "công việc" or "xong việc", in the same clause or another', () => {
