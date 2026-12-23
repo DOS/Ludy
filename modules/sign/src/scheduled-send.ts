@@ -38,6 +38,7 @@ import { ENVELOPE_DEPOSIT_FREEZE_WRITE,
   assertSystemCommand,
   computeEnvelopeApprovalContentHash,
   evaluateEnvelopeApprovalThreshold,
+  assertQuoteDiscountApproved,
   sendDraftEnvelope, type SignCommandList } from './shared.ts';
 
 const MINUTE_MS = 60_000;
@@ -350,6 +351,7 @@ const envelopeScheduleSend = defineCommand({
     if (input.expectedVersion !== undefined && row.version !== input.expectedVersion) {
       throw new DomainError('SIGN_VERSION_CONFLICT', 409, 'Envelope was modified concurrently', { version: row.version });
     }
+    if (row.source_kind === 'crm_quote' && row.source_id) await assertQuoteDiscountApproved(ctx, row.source_id, userId);
     if (row.inspect_status !== 'passed' || row.page_count === null) {
       throw new DomainError('SIGN_DOCUMENT_NOT_INSPECTED', 409, 'Document must pass PDF inspection before it is scheduled');
     }

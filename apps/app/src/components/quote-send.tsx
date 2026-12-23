@@ -272,17 +272,21 @@ function SettingsFields({ initial }: { initial: { validDays: number; defaultVat:
   const [phone, setPhone] = useState(initial.phone ?? '');
   const [email, setEmail] = useState(initial.email ?? '');
   const [bank, setBank] = useState(initial.bankNote ?? '');
-  const [threshold, setThreshold] = useState(initial.discountApprovalThresholdPct ?? '');
+  // What this person typed, or null while they left it alone: then the field shows what is set now, also after a refetch.
+  const [typedThreshold, setTypedThreshold] = useState<string | null>(null);
+  const threshold = typedThreshold ?? initial.discountApprovalThresholdPct ?? '';
   const [saved, setSaved] = useState(false);
-  // Typed with a comma or a point; empty is off. Sent only when changed, so saving a phone number never undoes a threshold another manager just set.
+  // Typed with a comma or a point; empty is off. Sent only when typed, so saving a phone number never undoes a threshold another manager just set.
   const thresholdPct = threshold.trim().replace(',', '.');
   const thresholdValid = thresholdPct === '' || zQuoteDiscountThreshold.safeParse(thresholdPct).success;
   const save = useMutation({
     mutationFn: () =>
-      client.crm.quotes.setSetting({ validDays: Number(validDays), defaultVat: vat, defaultTerms: terms.trim() || null, phone: phone.trim() || null, email: email.trim() || null, bankNote: bank.trim() || null, ...(thresholdPct === (initial.discountApprovalThresholdPct ?? '') ? {} : { discountApprovalThresholdPct: thresholdPct || null }) }),
-    onSuccess: () => {
+      client.crm.quotes.setSetting({ validDays: Number(validDays), defaultVat: vat, defaultTerms: terms.trim() || null, phone: phone.trim() || null, email: email.trim() || null, bankNote: bank.trim() || null, ...(typedThreshold === null ? {} : { discountApprovalThresholdPct: thresholdPct || null }) }),
+    onSuccess: async () => {
       refreshQuoteQueries();
       setSaved(true);
+      await queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.setting.key() });
+      setTypedThreshold(null);
     },
   });
   const submit = (e: FormEvent) => {
@@ -309,7 +313,7 @@ function SettingsFields({ initial }: { initial: { validDays: number; defaultVat:
         )}
       </Field>
       <Field label={t('discountThreshold')} hint={t('discountThresholdHint')} error={thresholdValid ? undefined : t('discountThresholdInvalid')} className="sm:col-span-2">
-        {(c) => <Input {...c} inputMode="decimal" autoComplete="off" maxLength={6} className="sm:max-w-40" value={threshold} onChange={(e) => setThreshold(e.target.value)} />}
+        {(c) => <Input {...c} inputMode="decimal" autoComplete="off" maxLength={6} className="sm:max-w-40" value={threshold} onChange={(e) => setTypedThreshold(e.target.value)} />}
       </Field>
       <Field label={t('phone')}>{(c) => <Input {...c} type="tel" maxLength={QUOTE_PHONE_MAX} value={phone} onChange={(e) => setPhone(e.target.value)} />}</Field>
       <Field label={t('email')}>{(c) => <Input {...c} type="email" maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} />}</Field>

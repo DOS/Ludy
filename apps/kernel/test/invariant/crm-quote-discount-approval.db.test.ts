@@ -124,7 +124,7 @@ suite('CRM quote discount approval security invariants (#11936)', () => {
     // A member cannot turn the threshold off either: the row is not theirs to update.
     const off = await as(o.orgId, o.member, (c) => c.query('UPDATE ludy_crm.quote_setting SET discount_approval_threshold_pct = NULL WHERE org_id = $1', [o.orgId]));
     expect(off.rowCount).toBe(0);
-    // Approved, then a line changed or the version put back by hand: the digest of what was approved no longer matches.
+    // Approved, then a line added with the version left as it was: the digest of what was approved no longer matches.
     await o.exec(o.owner, 'crm.quote.decide_discount', { quoteId: draft.id, version: draft.version, approve: true });
     await expect(
       as(o.orgId, o.member, async (c) => {
@@ -158,6 +158,7 @@ suite('CRM quote discount approval security invariants (#11936)', () => {
       return id;
     });
     await expect(o.exec(o.member, 'sign.envelope.send', { envelopeId })).rejects.toMatchObject(REQUIRED);
+    await expect(o.exec(o.member, 'sign.envelope.schedule_send', { envelopeId, sendAt: new Date(Date.now() + 86_400_000).toISOString() })).rejects.toMatchObject(REQUIRED);
     // Approved, or for an owner, the discount no longer answers: the envelope's own checks do.
     const other = (e: unknown) => (e as { code?: string }).code;
     expect(await create(o.owner).then(() => 'ok', other)).not.toBe(REQUIRED.code);
