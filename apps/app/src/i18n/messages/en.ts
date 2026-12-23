@@ -61775,6 +61775,8 @@ export const en = {
         decree441InspectChecklist: 'Inspect evidence checklist',
         decree441InspectChecklistAria: 'Inspect evidence checklist ({category})',
         decree441ExportCsv: 'Export Decree 441 review list (CSV)',
+        decree441TruncatedSummary: 'Partial Decree 441 scan (> 1,000 records); cannot mark this pair clean.',
+        decree441TruncatedNote: 'Decree 441 scan hit the 1,000-record period cap. Older vouchers and purchase documents were not scanned and must be checked in Vouchers or Form 01/TNDN.',
       },
     },
     decree441Drawer: {

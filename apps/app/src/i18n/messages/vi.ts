@@ -61801,6 +61801,8 @@ export const vi = {
         decree441InspectChecklist: 'Xem danh mục hồ sơ xác minh',
         decree441InspectChecklistAria: 'Xem danh mục hồ sơ xác minh ({category})',
         decree441ExportCsv: 'Xuất danh sách rà soát NĐ 441 (CSV)',
+        decree441TruncatedSummary: 'Quét NĐ 441 chưa đủ do vượt 1.000 chứng từ; chưa thể kết luận an toàn.',
+        decree441TruncatedNote: 'Vượt giới hạn quét 1.000 chứng từ NĐ 441. Các chứng từ cũ hơn cần kiểm tra trực tiếp trên sổ quỹ và bảng kê 01/TNDN.',
       },
     },
     decree441Drawer: {

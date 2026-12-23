@@ -8,9 +8,11 @@ import {
   CIT_DECREE_441_REVIEW_LABEL_EN,
   CIT_DECREE_441_REVIEW_LABEL_VI,
   CIT_DECREE_441_REVIEW_STATUS,
+  DECREE_441_SCAN_CAP,
   evaluateCitDecree441Exceptions,
   findCitDecree441PayrollCandidates,
   findCitDecree441PurchaseCandidates,
+  sliceDecree441ScanRows,
 } from '../src/domain/cit-non-cash-decree-441.ts';
 import {
   VAT_NON_CASH_CHECK_KIND,
@@ -512,5 +514,17 @@ describe('Tax Risk Audit separation of Pair 6 (VAT) vs Pair 7 (CIT Decree 441) (
     expect(reportWithCandidates.decree441Candidates).toHaveLength(1);
     expect(reportWithCandidates.decree441Candidates?.[0]?.reference).toBe('PC00001');
     expect(reportWithCandidates.decree441Truncated).toBe(true);
+
+    // Boundary tests for DECREE_441_SCAN_CAP (1,000 exact vs 1,001 truncated)
+    const exactCapRows = Array.from({ length: DECREE_441_SCAN_CAP }, (_, i) => i + 1);
+    const exactSlice = sliceDecree441ScanRows(exactCapRows);
+    expect(exactSlice.truncated).toBe(false);
+    expect(exactSlice.rows).toHaveLength(DECREE_441_SCAN_CAP);
+
+    const overCapRows = Array.from({ length: DECREE_441_SCAN_CAP + 1 }, (_, i) => i + 1);
+    const overSlice = sliceDecree441ScanRows(overCapRows);
+    expect(overSlice.truncated).toBe(true);
+    expect(overSlice.rows).toHaveLength(DECREE_441_SCAN_CAP);
+    expect(overSlice.rows[overSlice.rows.length - 1]).toBe(DECREE_441_SCAN_CAP);
   });
 });

@@ -305,6 +305,12 @@ export function RiskControlView({ slug }: { slug: string }) {
     [activeDecree441, decree441Findings],
   );
 
+  useEffect(() => {
+    if (activeDecree441 !== null && activeDecree441Finding === null) {
+      setActiveDecree441(null);
+    }
+  }, [activeDecree441, activeDecree441Finding]);
+
   const effectiveMonth = summary?.month ?? month;
   const decree441Period = audit?.month ?? effectiveMonth;
 
@@ -865,6 +871,8 @@ export function RiskControlView({ slug }: { slug: string }) {
             <div className="grid gap-3 md:grid-cols-2">
               {audit.pairs.map((pair) => {
                 const count = pair.findings.length;
+                const pairDecree441Truncated =
+                  isVnOrg && pair.key === 'cit_deductibility_provisional' && decree441Truncated;
                 return (
                   <div
                     key={pair.key}
@@ -873,24 +881,47 @@ export function RiskControlView({ slug }: { slug: string }) {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <h3 className="text-sm font-semibold text-foreground">{t(`pairs.${pair.key}`)}</h3>
-                      <Badge variant={pair.status === 'clean' ? 'success' : pair.status === 'not_applicable' ? 'secondary' : severityBadgeVariant(pair.highestSeverity)}>
-                        {pair.status === 'clean'
-                          ? t('sections.crossAudit.cleanPair')
-                          : pair.status === 'not_applicable'
-                            ? t('sections.crossAudit.notApplicablePair')
-                            : t('sections.countBadge', { count: String(count) })}
+                      <Badge
+                        variant={
+                          pair.status === 'not_applicable'
+                            ? 'secondary'
+                            : count === 0 && pairDecree441Truncated
+                              ? 'warning'
+                              : pair.status === 'clean'
+                                ? 'success'
+                                : severityBadgeVariant(pair.highestSeverity)
+                        }
+                      >
+                        {pair.status === 'not_applicable'
+                          ? t('sections.crossAudit.notApplicablePair')
+                          : count === 0 && pairDecree441Truncated
+                            ? t('truncation.partialBadge')
+                            : pair.status === 'clean'
+                              ? t('sections.crossAudit.cleanPair')
+                              : t('sections.countBadge', { count: String(count) })}
                       </Badge>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <span className="text-xs text-muted-foreground">
                         {count === 0
-                          ? t('sections.crossAudit.noFindings')
+                          ? pairDecree441Truncated
+                            ? t('sections.crossAudit.decree441TruncatedSummary')
+                            : t('sections.crossAudit.noFindings')
                           : t('sections.crossAudit.findingsSummary', { count: String(count) })}
                       </span>
                       <CrossAuditFixLink pairKey={pair.key} month={month} slug={slug}>
                         {t('actions.inspectPair')}
                       </CrossAuditFixLink>
                     </div>
+                    {pairDecree441Truncated ? (
+                      <p
+                        className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs text-foreground"
+                        role="status"
+                        data-testid="risk-control-decree441-truncated-note"
+                      >
+                        {t('sections.crossAudit.decree441TruncatedNote')}
+                      </p>
+                    ) : null}
                     {pair.findings.length > 0 ? (
                       <ul
                         className="space-y-2 border-t border-border pt-2"

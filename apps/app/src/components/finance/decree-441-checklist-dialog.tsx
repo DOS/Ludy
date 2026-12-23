@@ -7,8 +7,10 @@ import { useId, useMemo, type ComponentProps } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   DECREE_441_FINDING_CODE_VALUES,
+  isVietnamPack,
   type Decree441CategoryContract,
   type Decree441FindingCodeContract,
+  type OrgPackLike,
   type TaxRiskDecree441CandidateContract,
   type TaxRiskFindingContract,
 } from '@ludy/kernel-contract';
@@ -79,17 +81,11 @@ export function isDecree441FindingCode(code: string): code is Decree441FindingCo
 }
 
 /**
- * Returns false only when the workspace explicitly runs a non-VN localization pack or country code.
- * Defaults to true when org metadata is not loaded yet so VN workspaces never flicker hidden.
+ * Delegates to the shared kernel-contract `isVietnamPack` predicate so Decree 441 visibility
+ * strictly matches backend Vietnam-pack gating regardless of countryCode overrides.
  */
-export function isVnOrgForDecree441(
-  org: { localizationPack?: string | null | undefined; countryCode?: string | null | undefined } | null | undefined,
-): boolean {
-  const pack = org?.localizationPack?.trim().toLowerCase();
-  if (pack && pack !== 'vn') return false;
-  const country = org?.countryCode?.trim().toUpperCase();
-  if (country && country !== 'VN') return false;
-  return true;
+export function isVnOrgForDecree441(org: OrgPackLike): boolean {
+  return isVietnamPack(org);
 }
 
 function sanitizeDisplayField(value: string | null | undefined, fallback: string): string {

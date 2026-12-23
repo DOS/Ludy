@@ -755,12 +755,38 @@ describe('RiskControlView (#8259)', () => {
     expect(htmlGlobal).not.toContain('data-testid="risk-control-decree441-checklist-btn-cit_decree441_cash_purchase_review"');
     expect(htmlGlobal).not.toContain('data-testid="risk-control-decree441-checklist-btn-cit_decree441_cash_payroll_review"');
     expect(htmlGlobal).not.toContain('data-testid="risk-control-decree441-verify-badge"');
+
+    // Truncated Decree 441 scan with zero findings must NEVER render Pair 7 as clean
+    const truncatedZeroAudit: TaxRiskAuditOut = {
+      ...CLEAN_AUDIT,
+      month: '2026-12',
+      pairs: [
+        ...CLEAN_AUDIT.pairs,
+        {
+          key: 'cit_deductibility_provisional',
+          status: 'clean',
+          highestSeverity: null,
+          findings: [],
+        },
+      ],
+      findings: [],
+      decree441Truncated: true,
+    };
+    const htmlTruncatedZero = await renderRiskControl(decree441Summary, 'vi', { audit: truncatedZeroAudit });
+    expect(htmlTruncatedZero).toContain('data-testid="risk-control-decree441-truncated-note"');
+    expect(htmlTruncatedZero).toContain('Quét chưa đủ');
+    const pair7Slice = htmlTruncatedZero.slice(
+      htmlTruncatedZero.indexOf('data-testid="risk-control-pair-cit_deductibility_provisional"'),
+    );
+    expect(pair7Slice).not.toContain('>Khớp<');
+    expect(pair7Slice).not.toContain('Không phát hiện chênh lệch trong kỳ.');
   });
 
   it('builds formula-safe UTF-8 BOM Decree 441 CSV with canonical decimal VND amounts and UUID sanitization (#12020)', () => {
-    expect(isVnOrgForDecree441({ localizationPack: 'vn', countryCode: 'VN' })).toBe(true);
-    expect(isVnOrgForDecree441({ localizationPack: 'global', countryCode: 'US' })).toBe(false);
-    expect(isVnOrgForDecree441({ localizationPack: 'vn', countryCode: 'SG' })).toBe(false);
+    expect(isVnOrgForDecree441({ localizationPack: 'vn' })).toBe(true);
+    expect(isVnOrgForDecree441({ localizationPack: 'global' })).toBe(false);
+    expect(isVnOrgForDecree441('vn')).toBe(true);
+    expect(isVnOrgForDecree441('global')).toBe(false);
     expect(isVnOrgForDecree441(undefined)).toBe(true);
 
     // Formula neutralization across =, +, -, @, \t, \r, and leading spaces before formula characters

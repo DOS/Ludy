@@ -34,10 +34,12 @@ import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { canonical } from './domain/money.ts';
 import {
   CIT_DECREE_441_EFFECTIVE_TAX_YEAR,
+  DECREE_441_SCAN_CAP,
   evaluateCitDecree441Exceptions,
   findCitDecree441PurchaseCandidates,
   isCashPayrollOrBonusCandidate,
   isExcludedPayrollRemittanceKind,
+  sliceDecree441ScanRows,
   type CitDecree441CashPayrollInput,
   type CitDecree441CashPurchaseInput,
 } from './domain/cit-non-cash-decree-441.ts';
@@ -91,7 +93,6 @@ import { vatLedgerTie } from './vat-ledger-tie.ts';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const INVOICE_SOURCE = 'finance.purchase_document';
 const BREAKDOWN_SQL_CAP = 500;
-const DECREE_441_SCAN_CAP = 1000;
 
 export const zTaxRiskAuditPeriodInput = z.object({
   month: zMonth,
@@ -863,13 +864,11 @@ async function readCitDecree441Candidates(
       LIMIT ${DECREE_441_SCAN_CAP + 1}`.execute(ctx.trx),
   ]);
 
-  const vouchersTruncated = voucherRes.rows.length > DECREE_441_SCAN_CAP;
-  const purchaseDocsTruncated = purchaseDocRes.rows.length > DECREE_441_SCAN_CAP;
-  const truncated = vouchersTruncated || purchaseDocsTruncated;
-  const voucherRows = vouchersTruncated ? voucherRes.rows.slice(0, DECREE_441_SCAN_CAP) : voucherRes.rows;
-  const purchaseDocRows = purchaseDocsTruncated
-    ? purchaseDocRes.rows.slice(0, DECREE_441_SCAN_CAP)
-    : purchaseDocRes.rows;
+  const slicedVouchers = sliceDecree441ScanRows(voucherRes.rows, DECREE_441_SCAN_CAP);
+  const slicedDocs = sliceDecree441ScanRows(purchaseDocRes.rows, DECREE_441_SCAN_CAP);
+  const truncated = slicedVouchers.truncated || slicedDocs.truncated;
+  const voucherRows = slicedVouchers.rows;
+  const purchaseDocRows = slicedDocs.rows;
 
   const docSettlements = await readVerifiedBankSettlementsByDoc(
     ctx,
