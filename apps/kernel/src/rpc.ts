@@ -16009,6 +16009,34 @@ export function createRpcHandler(
           }),
         ),
       },
+      snags: {
+        list: os.projects.snags.list.handler(projectsQuery('projects.snag.list')),
+        get: os.projects.snags.get.handler(projectsQuery('projects.snag.get')),
+        create: os.projects.snags.create.handler(projectsCommand('projects.snag.create')),
+        update: os.projects.snags.update.handler(projectsCommand('projects.snag.update')),
+        transition: os.projects.snags.transition.handler(projectsCommand('projects.snag.transition')),
+        delete: os.projects.snags.delete.handler(projectsCommand('projects.snag.delete')),
+        linkTask: os.projects.snags.linkTask.handler(projectsCommand('projects.snag.link_task')),
+        dispatchWorkOrder: os.projects.snags.dispatchWorkOrder.handler(
+          projectsCommand('projects.snag.dispatch_work_order'),
+        ),
+      },
+      warranties: {
+        list: os.projects.warranties.list.handler(projectsQuery('projects.warranty.list')),
+        summary: os.projects.warranties.summary.handler(projectsQuery('projects.warranty.summary')),
+        create: os.projects.warranties.create.handler(projectsCommand('projects.warranty.create')),
+        update: os.projects.warranties.update.handler(projectsCommand('projects.warranty.update')),
+        delete: os.projects.warranties.delete.handler(projectsCommand('projects.warranty.delete')),
+        requestRetentionRelease: os.projects.warranties.requestRetentionRelease.handler(
+          projectsCommand('projects.warranty.request_retention_release'),
+        ),
+        markRetentionStatus: os.projects.warranties.markRetentionStatus.handler(
+          projectsCommand('projects.warranty.mark_retention_status'),
+        ),
+        spawnMaintenanceTask: os.projects.warranties.spawnMaintenanceTask.handler(
+          projectsCommand('projects.warranty.spawn_maintenance_task'),
+        ),
+      },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {

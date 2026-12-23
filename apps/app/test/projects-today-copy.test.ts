@@ -38,6 +38,9 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.changeOrdersPendingClient', params: { count: 2 } },
   { key: 'projects.esignUnsignedOverdue', params: { count: 2 } },
   { key: 'projects.portalCsatRecoveryNeeded', params: { count: 2 } },
+  { key: 'projects.retentionReleaseDueSoon', params: { count: 2 } },
+  { key: 'projects.warrantyExpiringSoon', params: { count: 2 } },
+  { key: 'projects.warrantyDefectSlaBreach', params: { count: 2 } },
   { key: 'projects.triageReadyToNotify', params: { count: 2 } },
   { key: 'projects.more', params: { count: 5 } },
 ];
@@ -225,6 +228,33 @@ describe('the Projects items of Home, in words (#2596)', () => {
     );
     expect(viSay('today.items.projects.portalCsatRecoveryNeeded', { count: 3 })).toBe(
       '3 đánh giá hài lòng trên cổng khách hàng từ 3 sao trở xuống đang chờ xử lý khắc phục',
+    );
+    expect(enSay('today.items.projects.retentionReleaseDueSoon', { count: 1 })).toBe(
+      '1 project retention holdback is due for release within 14 days',
+    );
+    expect(enSay('today.items.projects.retentionReleaseDueSoon', { count: 2 })).toBe(
+      '2 project retention holdbacks are due for release within 14 days',
+    );
+    expect(viSay('today.items.projects.retentionReleaseDueSoon', { count: 2 })).toBe(
+      '2 khoản tiền giữ lại bảo hành dự án sắp đến hạn giải tỏa trong 14 ngày tới',
+    );
+    expect(enSay('today.items.projects.warrantyExpiringSoon', { count: 1 })).toBe(
+      '1 project warranty expires within 30 days',
+    );
+    expect(enSay('today.items.projects.warrantyExpiringSoon', { count: 3 })).toBe(
+      '3 project warranties expire within 30 days',
+    );
+    expect(viSay('today.items.projects.warrantyExpiringSoon', { count: 3 })).toBe(
+      '3 thẻ bảo hành dự án sắp hết hạn trong 30 ngày tới',
+    );
+    expect(enSay('today.items.projects.warrantyDefectSlaBreach', { count: 1 })).toBe(
+      '1 warranty defect ticket has breached its SLA response deadline',
+    );
+    expect(enSay('today.items.projects.warrantyDefectSlaBreach', { count: 2 })).toBe(
+      '2 warranty defect tickets have breached its SLA response deadline',
+    );
+    expect(viSay('today.items.projects.warrantyDefectSlaBreach', { count: 2 })).toBe(
+      '2 phiếu báo lỗi bảo hành đã quá hạn SLA xử lý',
     );
   });
 });
