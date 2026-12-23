@@ -463,13 +463,28 @@ export const meetingsOfTarget = defineQuery({
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.meeting_link as l')
       .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 'l.org_id').onRef('m.id', '=', 'l.meeting_id'))
-      .select(['l.id as link_id', 'm.id as meeting_id', 'm.title', 'm.started_at', 'm.status', 'm.visibility', 'm.recorder_user_id'])
+      .select([
+        'l.id as link_id',
+        'm.id as meeting_id',
+        'm.title',
+        'm.started_at',
+        'm.status',
+        'm.visibility',
+        'm.recorder_user_id',
+        sql<string>`pg_catalog.to_char((coalesce(m.started_at, m.created_at)) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('sort_at'),
+      ])
       .where('l.org_id', '=', ctx.orgId)
       .where(`l.${column}`, '=', targetId)
       // A meeting past its text date is gone from its day, not from the nightly job's run (#2579).
       .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', today)]))
+      // Keyset paging (#9579): the rows strictly after `before` in (the meeting's day, the link id) descending. Both filters above and the row policies hold on every page, so an unreadable meeting is
+      // never a row and never shortens a page; the order is total because a link id is unique.
+      .$if(input.keyset?.before !== undefined, (qb) => {
+        const before = input.keyset?.before as { at: string; linkId: string };
+        return qb.where(sql<boolean>`(coalesce(m.started_at, m.created_at), l.id) < (${before.at}::timestamptz, ${normalizeId(before.linkId)}::uuid)`);
+      })
       .orderBy(sql`coalesce(m.started_at, m.created_at)`, 'desc')
-      .orderBy('m.id', 'desc')
+      .orderBy(input.keyset === undefined ? 'm.id' : 'l.id', 'desc')
       .limit(input.limit ?? MEETING_LINK_PAGE)
       .execute();
     // The card's two counts (L47, as the project card shows them): how many decisions are published and how many published action items are still open, so a contact's or a deal's panel says what was agreed and what is
@@ -487,6 +502,7 @@ export const meetingsOfTarget = defineQuery({
         recorderUserId: r.recorder_user_id,
         decisions: count?.decisions ?? 0,
         openItems: count?.openItems ?? 0,
+        ...(input.keyset === undefined ? {} : { sortAt: r.sort_at }),
       };
     });
   },

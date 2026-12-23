@@ -334,7 +334,7 @@ suite('crm.activity & crm.deal.timeline on PostgreSQL (#9550)', () => {
         ...crmQueries,
         defineQuery({
           name: 'meetings.link.by_target',
-          input: z.strictObject({ kind: z.string(), targetId: z.uuid() }),
+          input: z.strictObject({ kind: z.string(), targetId: z.uuid(), limit: z.number().optional(), keyset: z.unknown().optional() }),
           access: ['owner', 'admin', 'member'],
           handler: async (_ctx, queryInput) =>
             queryInput.targetId === deal.id

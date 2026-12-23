@@ -1565,10 +1565,16 @@ export type MeetingLinkRemoved = z.infer<typeof zMeetingLinkRemoved>;
 
 // The meetings linked to one target, as the viewer may read them: a meeting the viewer does not read is not in the list at all (no row, no title).
 export const MEETING_LINK_PAGE = 50;
+// Keyset paging for a caller that lists past the first page (#9579: the CRM deal timeline). Without `keyset` the answer is the newest MEETING_LINK_PAGE rows in the order below, as before. With it the rows are
+// ordered by (the meeting's day, the link id) descending, both unique together, so a page boundary never splits a tie; `before` is the (sortAt, linkId) of the last row of the previous page, and every row of
+// a keyset answer carries its `sortAt`. The meetings the viewer may not read are not rows on any page, so a page is never short because of them.
+export const zMeetingsOfTargetCursor = z.strictObject({ at: z.iso.datetime(), linkId: zId });
+export type MeetingsOfTargetCursor = z.infer<typeof zMeetingsOfTargetCursor>;
 export const zMeetingsOfTargetInput = z.strictObject({
   kind: zMeetingLinkKind,
   targetId: zId,
   limit: z.number().int().min(1).max(MEETING_LINK_PAGE).optional(),
+  keyset: z.strictObject({ before: zMeetingsOfTargetCursor.optional() }).optional(),
 });
 export type MeetingsOfTargetInput = z.infer<typeof zMeetingsOfTargetInput>;
 
@@ -1583,6 +1589,8 @@ export const zMeetingOfTarget = z.strictObject({
   // The counts of the project card (L47, #5887): decisions of the published minutes and published action items still open. Optional so an older reader of the answer keeps working; the server always sets them.
   decisions: z.number().int().min(0).optional(),
   openItems: z.number().int().min(0).optional(),
+  // Only in a keyset answer (#9579): the meeting's day in UTC with microseconds, `coalesce(started_at, created_at)`, the key the order and `before` use.
+  sortAt: z.string().optional(),
 });
 export type MeetingOfTarget = z.infer<typeof zMeetingOfTarget>;
 
