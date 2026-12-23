@@ -36,7 +36,8 @@ import { closeNextSteps } from './next-steps.ts';
 
 type Reader = QueryContext | CommandContext;
 
-// The most keyset pages of a deal's linked meetings one timeline page reads when a filter drops rows (the tasks filter keeps only meetings with an open item): 20 pages of 50 meetings, so a request costs at most about 80 statements.
+// The most keyset pages of a deal's linked meetings one timeline page reads. The tasks filter asks the source for the meetings with an open item (#12260), so every row of a page is a match and one page is the normal case; the bound
+// stays as a safety net (an answer whose rows the loop still drops reads at most 20 pages of 50 meetings, about 80 statements).
 const AI_MEETING_PAGES_MAX = 20;
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -779,8 +780,8 @@ export const dealTimeline = defineQuery({
       try {
         // The newest meetings linked to the deal, by keyset pages (#9579): the timeline needs the first `limit + 1` that match and come after the cursor, so it asks for the pages below the cursor until it has them
         // (one page when no filter drops a row) instead of filtering the newest 50 after the cap. The source orders by the meeting's own day (started_at, else created_at) and the link id, and so does the cursor.
-        // With the tasks filter most meetings may be dropped, so it reads the full page each call (a tiny `limit` must not shrink the scan below the 50 the single read had); otherwise `limit + 1` rows are all it needs.
-        const pageSize = onlyOpenItemAiMeetings ? MEETING_LINK_PAGE : Math.min(MEETING_LINK_PAGE, limit + 1);
+        // The tasks filter is applied at the source (`onlyOpenItems`), so every row read is a candidate and `limit + 1` rows are all a page needs, as without a filter.
+        const pageSize = Math.min(MEETING_LINK_PAGE, limit + 1);
         const matchingAi: Array<{ m: MeetingOfTarget; at: string }> = [];
         let before: { at: string; linkId: string } | undefined = cursor ? { at: isoUs(cursor.at), linkId: cursor.id.toLowerCase() } : undefined;
         for (let page = 0; page < AI_MEETING_PAGES_MAX; page += 1) {
@@ -789,9 +790,12 @@ export const dealTimeline = defineQuery({
             targetId: deal.id,
             limit: pageSize,
             keyset: before === undefined ? {} : { before },
+            // The tasks filter keeps only meetings with an open item: the source drops the others, so no page is spent on a meeting that is then dropped (#12260).
+            ...(onlyOpenItemAiMeetings ? { onlyOpenItems: true } : {}),
           });
           if (res.status !== 'ok') break;
           for (const m of res.value) {
+            // The source already kept only meetings with an open item; this stays as a guard for an answer that did not apply the filter.
             if (onlyOpenItemAiMeetings && (m.openItems ?? 0) <= 0) continue;
             // `sortAt` is the source's own key; an answer without it (an older server) falls back to the start time, then the deal's day, as before.
             const at = m.sortAt !== undefined ? isoUs(m.sortAt) : m.startedAt ? isoUs(m.startedAt) : deal.created_at_iso;

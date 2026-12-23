@@ -1583,6 +1583,10 @@ export const zMeetingsOfTargetInput = z.strictObject({
   limit: z.number().int().min(1).max(MEETING_LINK_PAGE).optional(),
   // An empty `keyset: {}` is a mode switch, not a no-op: the first page of a keyset listing (link-id tiebreak, `sortAt` on every row). Omit the field for the unchanged answer.
   keyset: z.strictObject({ before: zMeetingsOfTargetCursor.optional() }).optional(),
+  // Only the meetings that have a published action item still open (the same items `openItems` counts, read in the viewer's own context: a task the viewer cannot read keeps its item open). It only NARROWS the
+  // answer: every filter above and the row policies still apply, the order and the cursor are those of the unfiltered listing, and a page holds up to `limit` such meetings, so a caller that keeps only
+  // meetings with an open item (the CRM timeline's tasks filter, #12260) never reads a page of meetings it drops. Omitted or false is the unchanged answer.
+  onlyOpenItems: z.boolean().optional(),
 });
 export type MeetingsOfTargetInput = z.infer<typeof zMeetingsOfTargetInput>;
 
