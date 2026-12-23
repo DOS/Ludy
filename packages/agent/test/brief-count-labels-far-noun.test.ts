@@ -41,10 +41,49 @@ describe('the purpose clause stays out of reach', () => {
   });
 });
 
+// (the security review of #12025) The far noun counts only in a strict shape: the first content word of the clause, then only a party name, "của", a time adverb and "có" or "còn" up to the figure, with nothing but blanks between the words. Every other
+// clause is read exactly as on dev: these sentences are honest (the noun is of a clause, a title, a bracket or a quote that is not the count's) and kept by dev, so they are kept here.
+describe('a far noun in any other shape is read as on dev', () => {
+  const rows: ReadonlyArray<readonly [string, readonly string[]]> = [
+    ['Hóa đơn tháng mười của Khách sạn Biển Xanh đã thanh toán xong trong khi Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', [OBLIGATION(3, 1)]],
+    ['Nghĩa vụ giao bơ của Tiệm Bánh Nắng Mai đã hoàn tất: Khách sạn Biển Xanh hiện có 2 quá hạn.', [RECEIVABLE(5, 2)]],
+    ['Hóa đơn tháng mười của Khách sạn Biển Xanh đã thanh toán xong (Tiệm Bánh Nắng Mai hiện có 1 quá hạn).', [OBLIGATION(3, 1)]],
+    ['Hóa đơn đã gửi đủ mà còn 1 quá hạn.', [OBLIGATION(3, 1)]],
+    ['Hóa đơn của Khách sạn Biển Xanh đã thanh toán hết còn 1 quá hạn.', [OBLIGATION(3, 1)]],
+    ['Nghĩa vụ giao bơ của Tiệm Bánh Nắng Mai đã xong hết còn 2 quá hạn.', [RECEIVABLE(5, 2)]],
+    ['Hợp đồng dịch vụ hóa đơn điện tử với Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', [OBLIGATION(3, 1)]],
+    ['Nghĩa vụ xuất hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', [OBLIGATION(3, 1)]],
+    ['Khách sạn Biển Xanh [nghĩa vụ thanh toán] tính đến nay có 2 quá hạn.', [RECEIVABLE(5, 2)]],
+    ['Khách sạn Biển Xanh "nghĩa vụ thanh toán" tính đến nay có 2 quá hạn.', [RECEIVABLE(5, 2)]],
+    ['Nghĩa vụ - Khách sạn Biển Xanh hiện có 2 quá hạn.', [RECEIVABLE(5, 2)]],
+    ['Nghĩa vụ: Khách sạn Biển Xanh hiện có 2 quá hạn.', [RECEIVABLE(5, 2)]],
+    ['Đã gửi hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', [OBLIGATION(3, 1)]],
+    ['Khách sạn Biển Xanh đã trả nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn.', [RECEIVABLE(5, 2)]],
+  ];
+  it('keeps the sentences of other clauses, titles, brackets and quotes, as on dev', () => {
+    for (const [text, facts] of rows) for (const form of both(text)) expect(paired(form, facts), form).toBe(true);
+  });
+  it('keeps each of them after each connector of a clause (the noun first; the other order is read by the window as before)', () => {
+    for (const connector of [':', '(', '[', '"', ' -', ' –', 'trong khi', 'mà', 'thì', 'nên', 'tuy nhiên', 'riêng', 'khi', 'song', 'đồng thời', 'ngoài ra', 'do đó', 'vì vậy', 'sau đó']) {
+      const close = connector === '(' ? ')' : connector === '[' ? ']' : connector === '"' ? '"' : '';
+      for (const [noun, facts] of [['Nghĩa vụ giao bơ đã hoàn tất', [RECEIVABLE(5, 2)]], ['Hóa đơn tháng mười đã thanh toán xong', [OBLIGATION(3, 1)]]] as const) {
+        const count = noun.startsWith('Nghĩa') ? 2 : 1;
+        for (const form of both(`${noun} ${connector} Tiệm Bánh Nắng Mai hiện có ${count} quá hạn${close}.`.replace(/\s+/gu, ' '))) expect(paired(form, facts), form).toBe(true);
+      }
+    }
+  });
+});
+
+// Measured and closed by the strict shape (the security review of #12025): these were dropped by the first rule, with their honest neighbours, and are read as on dev now. They stay `it.todo`; a later design with its own measurement may take them.
+describe('closed by the strict shape (#12015)', () => {
+  it.todo('(#12015) "Tổng hợp nghĩa vụ của công ty Bột Sạch tháng mười hiện còn 2 quá hạn." over the receivable that holds 2: the noun is not the first word and a month stands between; read as on dev (kept)');
+  it.todo('(#12015) "Hóa đơn theo hợp đồng bơ sáu tháng với Tiệm Bánh Nắng Mai hiện có 1 quá hạn." over the obligation that holds 1: a contract and a preposition stand between; read as on dev (kept)');
+});
+
 // Measured and not built, by decision of the Meetings PO (the comment on #12015): each closes the shapes of the issue but drops an honest sentence that dev keeps.
 describe('not built (#12015)', () => {
-  it.todo('a noun in an earlier CLAUSE as the topic of the count, "Về nghĩa vụ, 2 quá hạn.", "Trong các nghĩa vụ của X, còn 2 quá hạn." (topic carry): closes the two shapes, but drops "Hóa đơn đã gửi đủ, còn 1 quá hạn." over an obligation (the leading noun is not the count\'s kind); 0 loss on the gold sentences, the test files and the corpus');
-  it.todo('the subject of the count before it for a second count after "và", "Còn 3 nghĩa vụ chờ và 2 quá hạn." (inherit): closes the shape, but drops 4 corpus lines when the party is named in the first clause and a second fact is cited, "Khách sạn Biển Xanh còn 2 hóa đơn mở, 1 quá hạn."');
+  it.todo('(#12015) a noun in an earlier CLAUSE as the topic of the count, "Về nghĩa vụ, 2 quá hạn.", "Trong các nghĩa vụ của X, còn 2 quá hạn." (topic carry): closes the two shapes, but drops "Hóa đơn đã gửi đủ, còn 1 quá hạn." over an obligation (the leading noun is not the count\'s kind); 0 loss on the gold sentences, the test files and the corpus');
+  it.todo('(#12015) the subject of the count before it for a second count after "và", "Còn 3 nghĩa vụ chờ và 2 quá hạn." (inherit): closes the shape, but drops 4 corpus lines when the party is named in the first clause and a second fact is cited, "Khách sạn Biển Xanh còn 2 hóa đơn mở, 1 quá hạn."');
 });
 
 describe('the readings stay linear', () => {

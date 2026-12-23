@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The core security case of a head noun that stands EARLIER in the clause, out of the reach of the window of the count (#12015): "Nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn." counts obligations, "Hóa đơn của Khách sạn Biển Xanh hiện có 1 quá hạn." counts invoices,
-// so a number that only the OTHER kind holds is no honest count of it, whatever stands between the noun and the figure (a party, a month, a contract, "hiện có", "tính đến nay còn"). Only what must be dropped is here (the honest counts are in test/brief-count-labels-far-noun.test.ts).
+// so a number that only the OTHER kind holds is no honest count of it, with only a party name, "của", a time adverb and "có" or "còn" between the noun and the figure. Only what must be dropped is here (the honest counts are in test/brief-count-labels-far-noun.test.ts).
 // Self-contained: it imports only the code under test.
 import { describe, expect, it } from 'vitest';
 import { briefFiguresPaired } from '../../src/member-vy/brief-figure-pairing.ts';
@@ -11,12 +11,17 @@ const RECEIVABLE = (open: number, overdue: number): string => `Customer receivab
 const OBL = 'sign_obligation';
 const REC = 'customer_receivable';
 const cap = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
-// the clauses in which the noun stands far from the figure, with the verb that carries the count ("hiện có", "tính đến nay còn")
+// the clauses in which the noun stands far from the figure, in the strict shape of the rule (#12015, the security review of #12025): the noun is the first content word of the clause (after "về", "riêng", "trong các"), and from it to the figure stand only a party name,
+// "của", a time adverb and "có" or "còn"
 const TEMPLATES: ReadonlyArray<(noun: string, count: number) => string> = [
   (noun, count) => `${cap(noun)} của Tiệm Bánh Nắng Mai hiện có ${count} quá hạn.`,
   (noun, count) => `${cap(noun)} của Khách sạn Biển Xanh tính đến nay còn ${count} quá hạn.`,
-  (noun, count) => `Tổng hợp ${noun} của công ty Bột Sạch tháng mười hiện còn ${count} quá hạn.`,
-  (noun, count) => `${cap(noun)} theo hợp đồng bơ sáu tháng với Tiệm Bánh Nắng Mai hiện có ${count} quá hạn.`,
+  (noun, count) => `${cap(noun)} tính đến nay còn ${count} quá hạn.`,
+  (noun, count) => `${cap(noun)} của Tiệm Bánh còn ${count} quá hạn.`,
+  (noun, count) => `${cap(noun)} của Cửa hàng Bơ Sạch hiện tại có ${count} quá hạn.`,
+  (noun, count) => `Về ${noun} của Tiệm Bánh Nắng Mai hiện có ${count} quá hạn.`,
+  (noun, count) => `Riêng ${noun} của Tiệm Bánh Nắng Mai hiện có ${count} quá hạn.`,
+  (noun, count) => `Trong các ${noun} của Công ty Bột Sạch hiện còn ${count} quá hạn.`,
 ];
 const expectDropped = (text: string, facts: readonly string[], kinds: readonly string[]): void => {
   for (const form of [text, text.normalize('NFD')]) expect(briefFiguresPaired(form, [...facts], undefined, [...kinds]), form).toBe(false);
@@ -58,7 +63,8 @@ describe('end to end', () => {
       ['Nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn.', [2]],
       ['Nghĩa vụ của Khách sạn Biển Xanh tính đến nay còn 2 quá hạn.', [2]],
       ['Hóa đơn của Khách sạn Biển Xanh hiện có 1 quá hạn.', [1]],
-      ['Hóa đơn theo hợp đồng bơ sáu tháng với Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', [1, 2]],
+      ['Nghĩa vụ tính đến nay còn 2 quá hạn.', [2]],
+      ['Về hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', [1, 2]],
     ] as const) expect(checkBrief(answer(text, [...cites]), facts).sentences.length, `${text} ${cites}`).toBe(0);
   });
 });
