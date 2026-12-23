@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for prebuilt Vercel deploy reliability (#11932): last-successful-deploy diffing,
-// ancestor-skip ordering guard, and scheduled web freshness evaluation.
+// ancestor-skip ordering guard, deployment status handling, and scheduled web freshness evaluation.
 import { describe, expect, it, vi } from 'vitest';
 import {
   Refusal,
   decideDeployOrder,
+  deploymentSucceeded,
   deploymentTask,
   evaluateFreshness,
+  firstParentCommits,
   parseProjects,
   plan,
 } from '../deploy/vercel-prebuilt.mjs';
@@ -93,7 +95,25 @@ describe('last-successful-deploy diff (#11932)', () => {
     expect(changedFilesFor).not.toHaveBeenCalled();
   });
 
-  it('falls back to before..sha when no prior deployment is recorded yet (null)', () => {
+  it('builds to establish a baseline when deployment history has no successful record yet (null)', () => {
+    const changedFilesFor = vi.fn(() => ['docs/readme.md']);
+
+    const out = plan({
+      event: 'push',
+      ref: 'refs/heads/dev',
+      sha: SHA_C2,
+      before: SHA_C1,
+      betaEnabled: 'true',
+      projects,
+      lastDeployedShas: { web: SHA_C1, app: null },
+      changedFilesFor,
+    });
+
+    // web has baseline SHA_C1 and no web changes -> skipped; app has no baseline yet -> built.
+    expect(deploys(out)).toEqual(['app']);
+  });
+
+  it('falls back to before..sha when lastDeployedShas is not provided (offline/local)', () => {
     const changedFilesFor = vi.fn((base: string, head: string) => {
       if (base === SHA_C1 && head === SHA_C2) return ['apps/web/app/page.tsx'];
       return [];
@@ -106,7 +126,6 @@ describe('last-successful-deploy diff (#11932)', () => {
       before: SHA_C1,
       betaEnabled: 'true',
       projects,
-      lastDeployedShas: { web: null, app: null },
       changedFilesFor,
     });
 
@@ -146,41 +165,57 @@ describe('ancestor guard (decideDeployOrder)', () => {
   it('skips when the commit to deploy is a strict ancestor of the live commit (relation = ahead)', () => {
     expect(decideDeployOrder({ sha: SHA_C1, liveSha: SHA_C2, relation: 'ahead' })).toEqual({
       deploy: false,
+      action: 'skip',
       reason: 'ancestor-of-live',
     });
     // Even on workflow_dispatch (allowSameSha: true), an older ancestor must never overwrite a newer live commit.
     expect(decideDeployOrder({ sha: SHA_C1, liveSha: SHA_C2, relation: 'ahead', allowSameSha: true })).toEqual({
       deploy: false,
+      action: 'skip',
       reason: 'ancestor-of-live',
+    });
+  });
+
+  it('allows an intentional rollback on release when allowRollback is true', () => {
+    expect(decideDeployOrder({ sha: SHA_C1, liveSha: SHA_C2, relation: 'ahead', allowRollback: true })).toEqual({
+      deploy: true,
+      action: 'deploy',
+      reason: 'release-branch-rollback',
     });
   });
 
   it('deploys when the commit is newer than live (behind), diverged, unknown, or no live deploy exists', () => {
     expect(decideDeployOrder({ sha: SHA_C2, liveSha: SHA_C1, relation: 'behind' })).toEqual({
       deploy: true,
+      action: 'deploy',
       reason: 'newer-than-live',
     });
     expect(decideDeployOrder({ sha: SHA_C2, liveSha: SHA_C1, relation: 'diverged' })).toEqual({
       deploy: true,
+      action: 'deploy',
       reason: 'diverged-from-live',
     });
     expect(decideDeployOrder({ sha: SHA_C2, liveSha: SHA_C1, relation: 'unknown' })).toEqual({
       deploy: true,
+      action: 'deploy',
       reason: 'live-commit-unknown',
     });
     expect(decideDeployOrder({ sha: SHA_C2, liveSha: null, relation: 'unknown' })).toEqual({
       deploy: true,
+      action: 'deploy',
       reason: 'no-live-deployment',
     });
   });
 
-  it('skips identical sha on push but allows redeploy on workflow_dispatch', () => {
+  it('uses verify-only for identical sha on push (re-verifies and records) and deploys on workflow_dispatch', () => {
     expect(decideDeployOrder({ sha: SHA_C2, liveSha: SHA_C2, relation: 'identical', allowSameSha: false })).toEqual({
       deploy: false,
+      action: 'verify-only',
       reason: 'already-live',
     });
     expect(decideDeployOrder({ sha: SHA_C2, liveSha: SHA_C2, relation: 'identical', allowSameSha: true })).toEqual({
       deploy: true,
+      action: 'deploy',
       reason: 'same-sha-allowed',
     });
   });
@@ -189,6 +224,33 @@ describe('ancestor guard (decideDeployOrder)', () => {
     expect(() => decideDeployOrder({ sha: 'bad', liveSha: SHA_C1, relation: 'behind' })).toThrow(Refusal);
     expect(() => decideDeployOrder({ sha: SHA_C1, liveSha: 'bad', relation: 'behind' })).toThrow(Refusal);
     expect(() => decideDeployOrder({ sha: SHA_C1, liveSha: SHA_C2, relation: 'bogus' })).toThrow(Refusal);
+  });
+});
+
+describe('deployment status & first-parent helpers', () => {
+  it('treats a deployment as succeeded even after another app deploy marked it inactive', () => {
+    expect(deploymentSucceeded([{ state: 'inactive' }, { state: 'success' }])).toBe(true);
+    expect(deploymentSucceeded([{ state: 'success' }])).toBe(true);
+    expect(deploymentSucceeded([{ state: 'inactive' }, { state: 'failure' }])).toBe(false);
+    expect(deploymentSucceeded([{ state: 'failure' }, { state: 'success' }])).toBe(false);
+    expect(deploymentSucceeded([])).toBe(false);
+  });
+
+  it('walks only the first-parent chain for merge commits', () => {
+    const devCommit = { sha: SHA_C1, parents: [{ sha: SHA_C0 }] };
+    const mergeCommit = { sha: SHA_C2, parents: [{ sha: SHA_C0 }, { sha: SHA_C1 }] };
+    const chain = firstParentCommits([devCommit, mergeCommit], SHA_C2, SHA_C0);
+    expect(chain.map((c: { sha: string }) => c.sha)).toEqual([SHA_C2]);
+  });
+
+  it('uses distinct GitHub Deployment task names per app and target', () => {
+    const tasks = new Set([
+      deploymentTask('web', 'preview'),
+      deploymentTask('app', 'preview'),
+      deploymentTask('web', 'production'),
+      deploymentTask('app', 'production'),
+    ]);
+    expect(tasks.size).toBe(4);
   });
 });
 
@@ -205,7 +267,7 @@ describe('freshness evaluation (evaluateFreshness)', () => {
     expect(res.reason).toBe('host-unreachable');
   });
 
-  it('fails when the latest push deploy failed (e.g. invalid VERCEL_TOKEN) without a newer dispatch recovery', () => {
+  it('fails when the latest push deploy failed unless this app recorded a newer successful deployment', () => {
     const res = evaluateFreshness({
       app: 'web',
       branch: 'main',
@@ -224,12 +286,26 @@ describe('freshness evaluation (evaluateFreshness)', () => {
       httpOk: true,
       httpStatus: 200,
       latestPushRun: { id: 100, conclusion: 'failure', htmlUrl: 'https://github.com/DOS/Ludy/actions/runs/100', updatedAt: '2026-12-22T17:57:00Z' },
-      latestDispatchSuccessAt: '2026-12-22T23:35:00Z',
+      lastDeployedAt: '2026-12-22T23:35:00Z',
       deployedSha: SHA_C2,
       branchHeadSha: SHA_C2,
     });
     expect(recovered.ok).toBe(true);
     expect(recovered.reason).toBe('up-to-date');
+  });
+
+  it('ignores concurrency-cancelled push runs', () => {
+    const res = evaluateFreshness({
+      app: 'app',
+      branch: 'dev',
+      host: 'beta-app.ludy.vn',
+      httpOk: true,
+      httpStatus: 200,
+      latestPushRun: { id: 101, conclusion: 'cancelled', updatedAt: '2026-12-22T18:00:00Z' },
+      deployedSha: SHA_C2,
+      branchHeadSha: SHA_C2,
+    });
+    expect(res.ok).toBe(true);
   });
 
   it('fails when undeployed app changes lag beyond 2 hours and passes when within grace or unrelated', () => {
@@ -247,6 +323,22 @@ describe('freshness evaluation (evaluateFreshness)', () => {
     });
     expect(stale.ok).toBe(false);
     expect(stale.reason).toBe('stale-deployment');
+
+    const truncatedStale = evaluateFreshness({
+      app: 'app',
+      branch: 'dev',
+      host: 'beta-app.ludy.vn',
+      httpOk: true,
+      httpStatus: 200,
+      deployedSha: SHA_C0,
+      branchHeadSha: SHA_C2,
+      undeployedFiles: ['docs/a.md'],
+      filesTruncated: true,
+      oldestUndeployedTouchAgeSeconds: 7500,
+      maxLagSeconds: 7200,
+    });
+    expect(truncatedStale.ok).toBe(false);
+    expect(truncatedStale.reason).toBe('stale-deployment');
 
     const withinGrace = evaluateFreshness({
       app: 'app',
@@ -277,15 +369,5 @@ describe('freshness evaluation (evaluateFreshness)', () => {
     });
     expect(unrelated.ok).toBe(true);
     expect(unrelated.reason).toBe('no-app-changes');
-  });
-
-  it('uses distinct GitHub Deployment task names per app and target', () => {
-    const tasks = new Set([
-      deploymentTask('web', 'preview'),
-      deploymentTask('app', 'preview'),
-      deploymentTask('web', 'production'),
-      deploymentTask('app', 'production'),
-    ]);
-    expect(tasks.size).toBe(4);
   });
 });

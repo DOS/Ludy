@@ -268,7 +268,7 @@ jobs:
             --max-lag-seconds 7200 --step-summary "$GITHUB_STEP_SUMMARY"
 
       - name: Check ludy.vn freshness (main)
-        if: vars.VERCEL_PREBUILT_PROD_ENABLED == 'true'
+        if: always() && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           VERCEL_PREBUILT_PROJECTS_JSON: ${{ vars.VERCEL_PREBUILT_PROJECTS_JSON }}

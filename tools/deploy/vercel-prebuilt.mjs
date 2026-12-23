@@ -326,6 +326,12 @@ export function plan({
           }
           return appsTouchedBy(changed, [spec]).length > 0;
         }
+        // When GitHub deployment history was queried and has no successful record yet (null), build the app so the
+        // first successful deploy establishes a baseline instead of risking a silent skip after a bootstrap failure.
+        if (hasEntry && lastSha === null) {
+          console.error(`::notice::no recorded successful deploy for ${spec.name} yet; building it to establish a baseline`);
+          return true;
+        }
         const changed = diffFrom(before);
         if (changed === null) {
           console.error(`::warning::could not read the pushed diff for ${spec.name}; building it`);
@@ -356,30 +362,37 @@ export function plan({
   };
 }
 
-// Pure ancestor-guard decision (#11932): never overwrite a newer live commit with an older ancestor commit.
+// Pure ancestor-guard decision (#11932): never overwrite a newer live commit with an older ancestor commit,
+// except when `allowRollback` is true (an intentional rollback where `release` HEAD itself moved to `sha`).
 // `relation` is GitHub Compare API's status for `sha...liveSha` (where base=sha, head=liveSha):
-// - 'ahead':     liveSha is strictly ahead of sha => sha is a strict ancestor of liveSha => skip
-// - 'identical': liveSha === sha                  => skip on push, allow on workflow_dispatch (`allowSameSha`)
+// - 'ahead':     liveSha is strictly ahead of sha => sha is a strict ancestor of liveSha => skip (unless allowRollback)
+// - 'identical': liveSha === sha                  => verify-only on push (re-runs smoke + record), deploy on dispatch
 // - 'behind':    liveSha is behind sha            => sha is newer than liveSha => deploy
 // - 'diverged':  branches diverged                => deploy
 // - 'unknown':   liveSha not found in repo (404)  => deploy
-export function decideDeployOrder({ sha, liveSha, relation, allowSameSha = false }) {
+export function decideDeployOrder({ sha, liveSha, relation, allowSameSha = false, allowRollback = false }) {
   if (!SHA_RE.test(sha)) refuse(`not a commit sha: ${JSON.stringify(sha)}`);
-  if (!liveSha) return { deploy: true, reason: 'no-live-deployment' };
+  if (!liveSha) return { deploy: true, action: 'deploy', reason: 'no-live-deployment' };
   if (!SHA_RE.test(liveSha)) refuse(`live commit is not a sha: ${JSON.stringify(liveSha)}`);
   if (liveSha === sha || relation === 'identical') {
-    return allowSameSha ? { deploy: true, reason: 'same-sha-allowed' } : { deploy: false, reason: 'already-live' };
+    return allowSameSha
+      ? { deploy: true, action: 'deploy', reason: 'same-sha-allowed' }
+      : { deploy: false, action: 'verify-only', reason: 'already-live' };
   }
-  if (relation === 'ahead') return { deploy: false, reason: 'ancestor-of-live' };
-  if (relation === 'behind') return { deploy: true, reason: 'newer-than-live' };
-  if (relation === 'diverged') return { deploy: true, reason: 'diverged-from-live' };
-  if (relation === 'unknown') return { deploy: true, reason: 'live-commit-unknown' };
+  if (relation === 'ahead') {
+    return allowRollback
+      ? { deploy: true, action: 'deploy', reason: 'release-branch-rollback' }
+      : { deploy: false, action: 'skip', reason: 'ancestor-of-live' };
+  }
+  if (relation === 'behind') return { deploy: true, action: 'deploy', reason: 'newer-than-live' };
+  if (relation === 'diverged') return { deploy: true, action: 'deploy', reason: 'diverged-from-live' };
+  if (relation === 'unknown') return { deploy: true, action: 'deploy', reason: 'live-commit-unknown' };
   return refuse(`unexpected commit comparison relation: ${JSON.stringify(relation)}`);
 }
 
 // Pure freshness evaluation for a web/app target (#11932): fails when the live host is unreachable, the latest
-// completed push deploy failed (without a newer successful manual recovery), or an undeployed change touching the app
-// has been waiting longer than `maxLagSeconds` (default 2 hours).
+// completed non-cancelled push deploy failed (without a newer successful deployment of THIS app), or an undeployed
+// change touching the app has been waiting longer than `maxLagSeconds` (default 2 hours).
 export function evaluateFreshness({
   app,
   branch,
@@ -387,10 +400,11 @@ export function evaluateFreshness({
   httpOk,
   httpStatus = 0,
   latestPushRun = null,
-  latestDispatchSuccessAt = null,
+  lastDeployedAt = null,
   deployedSha = null,
   branchHeadSha = '',
   undeployedFiles = null,
+  filesTruncated = false,
   oldestUndeployedTouchAgeSeconds = null,
   tooFarBehind = false,
   maxLagSeconds = 7200,
@@ -403,11 +417,11 @@ export function evaluateFreshness({
       message: `${host} returned HTTP ${httpStatus || 'error'} (expected 2xx)`,
     };
   }
-  if (latestPushRun && latestPushRun.conclusion && latestPushRun.conclusion !== 'success') {
+  if (latestPushRun && latestPushRun.conclusion && !['success', 'cancelled', 'skipped'].includes(latestPushRun.conclusion)) {
     const pushTime = latestPushRun.updatedAt ? Date.parse(latestPushRun.updatedAt) : Number.NaN;
-    const recoveryTime = latestDispatchSuccessAt ? Date.parse(latestDispatchSuccessAt) : Number.NaN;
-    const recoveredByDispatch = Number.isFinite(pushTime) && Number.isFinite(recoveryTime) && recoveryTime > pushTime;
-    if (!recoveredByDispatch) {
+    const recoveryTime = lastDeployedAt ? Date.parse(lastDeployedAt) : Number.NaN;
+    const recoveredByDeploy = Number.isFinite(pushTime) && Number.isFinite(recoveryTime) && recoveryTime > pushTime;
+    if (!recoveredByDeploy) {
       return {
         ok: false,
         reason: 'latest-deploy-failed',
@@ -436,7 +450,7 @@ export function evaluateFreshness({
       message: `${host} (${spec.name}) at ${deployedSha.slice(0, 8)} is too far behind ${branch} HEAD ${branchHeadSha.slice(0, 8)}`,
     };
   }
-  if (Array.isArray(undeployedFiles) && appsTouchedBy(undeployedFiles, [spec]).length === 0) {
+  if (!filesTruncated && Array.isArray(undeployedFiles) && appsTouchedBy(undeployedFiles, [spec]).length === 0) {
     return {
       ok: true,
       reason: 'no-app-changes',
@@ -455,6 +469,37 @@ export function evaluateFreshness({
     reason: 'within-grace-window',
     message: `${host} (${spec.name}) at ${deployedSha.slice(0, 8)} is within ${maxLagSeconds}s grace window of ${branch}`,
   };
+}
+
+// Walks the first-parent commit chain from `headSha` back toward `baseSha` using the commits array returned by GitHub
+// Compare API. On merge-based branches like `main`, this yields only the merge commits on `main` (their committer dates
+// reflect when changes landed on `main`, not when commits were authored days earlier on `dev`).
+export function firstParentCommits(commits, headSha, baseSha) {
+  if (!Array.isArray(commits) || commits.length === 0) return [];
+  const bySha = new Map();
+  for (const c of commits) {
+    if (c && typeof c.sha === 'string') bySha.set(c.sha, c);
+  }
+  const chain = [];
+  const visited = new Set();
+  let cur = bySha.get(headSha) ?? commits[commits.length - 1];
+  while (cur && cur.sha !== baseSha && !visited.has(cur.sha)) {
+    visited.add(cur.sha);
+    chain.push(cur);
+    const firstParent = cur.parents?.[0]?.sha;
+    if (!firstParent || firstParent === baseSha) break;
+    cur = bySha.get(firstParent);
+  }
+  chain.reverse(); // oldest to newest
+  return chain;
+}
+
+// Returns true when a deployment's status list (newest-first from GitHub API) indicates it succeeded, even if GitHub
+// later appended an `inactive` status when another deployment ran in the same environment.
+export function deploymentSucceeded(statuses) {
+  if (!Array.isArray(statuses) || statuses.length === 0) return false;
+  const latestActive = statuses.find((s) => s && s.state !== 'inactive');
+  return latestActive?.state === 'success';
 }
 
 // The public build variables of one app from VERCEL_PUBLIC_ENV_BETA_JSON / _PROD_JSON ({"web":{…},"app":{…}}).
@@ -870,7 +915,9 @@ async function fetchJsonWithRetry(url, options = {}, { allowNotFound = false, fa
       if (allowNotFound && res.status === 404) return { status: 404, data: null };
       if (failOnAuth && (res.status === 401 || res.status === 403)) {
         const text = await res.text().catch(() => '');
-        throw new Error(`authentication rejected (HTTP ${res.status}): ${text.slice(0, 200)}`);
+        const err = new Error(`authentication rejected (HTTP ${res.status}): ${text.slice(0, 200)}`);
+        err.nonRetryable = true;
+        throw err;
       }
       if (res.ok) {
         const data = res.status === 204 ? null : await res.json();
@@ -878,11 +925,13 @@ async function fetchJsonWithRetry(url, options = {}, { allowNotFound = false, fa
       }
       const text = await res.text().catch(() => '');
       const retryable = res.status === 429 || res.status >= 500;
-      lastError = new Error(`HTTP ${res.status} from ${url.split('?')[0]}: ${text.slice(0, 200)}`);
-      if (!retryable || attempt === 3) throw lastError;
+      const err = new Error(`HTTP ${res.status} from ${url.split('?')[0]}: ${text.slice(0, 200)}`);
+      if (!retryable) err.nonRetryable = true;
+      lastError = err;
+      if (!retryable || attempt === 3) throw err;
     } catch (error) {
       lastError = error;
-      if (attempt === 3 || (error instanceof Error && error.message.startsWith('authentication rejected'))) throw error;
+      if (attempt === 3 || error?.nonRetryable) throw error;
     }
     await sleep(500 * attempt);
   }
@@ -905,7 +954,7 @@ async function githubApi(repo, apiPath, { token, method = 'GET', body, allowNotF
   );
 }
 
-export async function findLastDeployedSha({ repo, token, app, target }) {
+export async function findLastDeployedRecord({ repo, token, app, target }) {
   const env = environmentFor(target);
   const task = deploymentTask(app, target);
   const { data: deployments } = await githubApi(
@@ -916,13 +965,20 @@ export async function findLastDeployedSha({ repo, token, app, target }) {
   if (!Array.isArray(deployments)) return null;
   for (const dep of deployments) {
     if (!dep || typeof dep.id !== 'number') continue;
-    const { data: statuses } = await githubApi(repo, `/deployments/${dep.id}/statuses?per_page=5`, { token });
-    if (!Array.isArray(statuses) || statuses[0]?.state !== 'success') continue;
+    const { data: statuses } = await githubApi(repo, `/deployments/${dep.id}/statuses?per_page=10`, { token });
+    if (!deploymentSucceeded(statuses)) continue;
     const payloadSha = typeof dep.payload?.sha === 'string' ? dep.payload.sha : '';
-    if (SHA_RE.test(payloadSha)) return payloadSha;
-    if (typeof dep.sha === 'string' && SHA_RE.test(dep.sha)) return dep.sha;
+    const sha = SHA_RE.test(payloadSha) ? payloadSha : typeof dep.sha === 'string' && SHA_RE.test(dep.sha) ? dep.sha : '';
+    if (!sha) continue;
+    const successStatus = statuses.find((s) => s?.state === 'success');
+    return { sha, createdAt: successStatus?.created_at || dep.created_at || null };
   }
   return null;
+}
+
+export async function findLastDeployedSha({ repo, token, app, target }) {
+  const record = await findLastDeployedRecord({ repo, token, app, target });
+  return record?.sha ?? null;
 }
 
 async function fetchLiveVercelSha({ token, orgId, projectId, target, host }) {
@@ -973,16 +1029,31 @@ async function checkOrder({ app, ref, sha, target, host, event, projects, repo, 
   } else if (liveSha === sha) {
     relation = 'identical';
   }
-  const decision = decideDeployOrder({ sha, liveSha, relation, allowSameSha: event === 'workflow_dispatch' });
+  // On `release`, release-branch.yml intentionally moves the branch back to an older v* tag on rollback; allow
+  // deploying an ancestor commit only when `refs/heads/release` currently points to `sha`.
+  let allowRollback = false;
+  if (relation === 'ahead' && ref === 'refs/heads/release' && repo && githubToken) {
+    const { data: releaseHead } = await githubApi(repo, '/commits/release', { token: githubToken, allowNotFound: true });
+    if (releaseHead?.sha === sha) allowRollback = true;
+  }
+  const decision = decideDeployOrder({
+    sha,
+    liveSha,
+    relation,
+    allowSameSha: event === 'workflow_dispatch',
+    allowRollback,
+  });
   if (!decision.deploy) {
-    const msg = `Skipping deploy of ${spec.name} (${target}) at ${sha.slice(0, 8)}: ${decision.reason} (live commit ${liveSha?.slice(0, 8) ?? 'unknown'})`;
+    const verb = decision.action === 'verify-only' ? 'Already live (verifying and recording)' : 'Skipping deploy';
+    const msg = `${verb} for ${spec.name} (${target}) at ${sha.slice(0, 8)}: ${decision.reason} (live commit ${liveSha?.slice(0, 8) ?? 'unknown'})`;
     console.error(`::notice::${msg}`);
     if (stepSummary) {
-      appendFileSync(stepSummary, `### ${spec.name} (${target}) - skipped\n- ${msg}\n`);
+      appendFileSync(stepSummary, `### ${spec.name} (${target}) - ${decision.action}\n- ${msg}\n`);
     }
   }
   return {
     should_deploy: decision.deploy ? 'true' : 'false',
+    action: decision.action,
     skip_reason: decision.deploy ? '' : decision.reason,
     live_sha: liveSha ?? '',
   };
@@ -1015,6 +1086,8 @@ async function recordDeploy({ app, ref, sha, target, url, host, repo, token }) {
   const statusBody = {
     state: 'success',
     environment: env,
+    auto_inactive: false,
+    production_environment: target === 'production',
     description: `Deployed ${spec.name} (${target}) at ${shortSha}`,
     ...(host && HOST_RE.test(host) ? { environment_url: `https://${host}` } : {}),
     ...(runId ? { log_url: `${serverUrl}/${repo}/actions/runs/${runId}` } : {}),
@@ -1047,25 +1120,25 @@ async function checkFreshness({ app, branch, host, maxLagSeconds, repo, token, s
   }
 
   let latestPushRun = null;
-  let latestDispatchSuccessAt = null;
   if (repo && token) {
     const { data: runsData } = await githubApi(
       repo,
-      `/actions/workflows/deploy-vercel-prebuilt.yml/runs?branch=${encodeURIComponent(branch)}&status=completed&per_page=10`,
+      `/actions/workflows/deploy-vercel-prebuilt.yml/runs?branch=${encodeURIComponent(branch)}&status=completed&per_page=15`,
       { token },
     );
     const runs = Array.isArray(runsData?.workflow_runs) ? runsData.workflow_runs : [];
-    const pushRun = runs.find((r) => r.event === 'push');
+    const pushRun = runs.find((r) => r.event === 'push' && r.conclusion !== 'cancelled' && r.conclusion !== 'skipped');
     if (pushRun) {
       latestPushRun = { id: pushRun.id, conclusion: pushRun.conclusion, htmlUrl: pushRun.html_url, updatedAt: pushRun.updated_at };
     }
-    const dispatchSuccess = runs.find((r) => r.event === 'workflow_dispatch' && r.conclusion === 'success');
-    if (dispatchSuccess) latestDispatchSuccessAt = dispatchSuccess.updated_at;
   }
 
-  const deployedSha = repo && token ? await findLastDeployedSha({ repo, token, app: spec.name, target }) : null;
+  const lastRecord = repo && token ? await findLastDeployedRecord({ repo, token, app: spec.name, target }) : null;
+  const deployedSha = lastRecord?.sha ?? null;
+  const lastDeployedAt = lastRecord?.createdAt ?? null;
   let branchHeadSha = '';
   let undeployedFiles = null;
+  let filesTruncated = false;
   let oldestUndeployedTouchAgeSeconds = null;
   let tooFarBehind = false;
 
@@ -1079,33 +1152,42 @@ async function checkFreshness({ app, branch, host, maxLagSeconds, repo, token, s
       } else if (cmp.status === 'ahead' || cmp.status === 'diverged') {
         const files = Array.isArray(cmp.files) ? cmp.files.map((f) => f.filename).filter(Boolean) : [];
         undeployedFiles = files;
+        // GitHub Compare API caps `files` at 300 entries; do not trust a negative match when truncated.
+        filesTruncated = files.length >= 300;
         const commits = Array.isArray(cmp.commits) ? cmp.commits : [];
-        const now = Date.now();
-        if (appsTouchedBy(files, [spec]).length > 0) {
-          if (commits.length === 0 || (typeof cmp.total_commits === 'number' && cmp.total_commits > commits.length)) {
+        const totalCommits = typeof cmp.total_commits === 'number' ? cmp.total_commits : commits.length;
+        const touched = filesTruncated || appsTouchedBy(files, [spec]).length > 0;
+        if (touched) {
+          if (commits.length === 0 || totalCommits > commits.length) {
             tooFarBehind = true;
           } else {
-            const oldestEpoch = Date.parse(commits[0]?.commit?.committer?.date || commits[0]?.commit?.author?.date || '');
-            const oldestAge = Number.isFinite(oldestEpoch) ? Math.max(0, Math.floor((now - oldestEpoch) / 1000)) : 0;
-            if (oldestAge <= maxLagSeconds) {
-              oldestUndeployedTouchAgeSeconds = oldestAge;
+            // Walk first-parent commits so `dev -> main` merge commits are aged by when they landed on `main`.
+            const chain = firstParentCommits(commits, branchHeadSha, deployedSha);
+            const now = Date.now();
+            const aged = chain.map((c) => {
+              const epoch = Date.parse(c?.commit?.committer?.date || c?.commit?.author?.date || '');
+              const age = Number.isFinite(epoch) ? Math.max(0, Math.floor((now - epoch) / 1000)) : 0;
+              return { sha: c.sha, age };
+            });
+            const oldCommits = aged.filter((c) => c.age > maxLagSeconds);
+            if (oldCommits.length === 0) {
+              oldestUndeployedTouchAgeSeconds = aged[0]?.age ?? 0;
+            } else if (oldCommits.length > 30) {
+              // Too many old undeployed commits to inspect individually; treat as stale.
+              oldestUndeployedTouchAgeSeconds = oldCommits[0].age;
             } else {
-              // Find the oldest commit in the range that actually touched this app's watched paths.
-              for (const c of commits.slice(0, 30)) {
-                const epoch = Date.parse(c?.commit?.committer?.date || c?.commit?.author?.date || '');
-                const age = Number.isFinite(epoch) ? Math.max(0, Math.floor((now - epoch) / 1000)) : 0;
-                if (age <= maxLagSeconds) {
-                  oldestUndeployedTouchAgeSeconds = age;
-                  break;
-                }
+              for (const c of oldCommits) {
                 const { data: detail } = await githubApi(repo, `/commits/${c.sha}`, { token });
                 const commitFiles = Array.isArray(detail?.files) ? detail.files.map((f) => f.filename).filter(Boolean) : [];
-                if (appsTouchedBy(commitFiles, [spec]).length > 0) {
-                  oldestUndeployedTouchAgeSeconds = age;
+                if (commitFiles.length >= 300 || appsTouchedBy(commitFiles, [spec]).length > 0) {
+                  oldestUndeployedTouchAgeSeconds = c.age;
                   break;
                 }
               }
-              if (oldestUndeployedTouchAgeSeconds === null) oldestUndeployedTouchAgeSeconds = oldestAge;
+              // If none of the old commits touched this app, the touching commit is within the grace window.
+              if (oldestUndeployedTouchAgeSeconds === null) {
+                oldestUndeployedTouchAgeSeconds = aged.find((c) => c.age <= maxLagSeconds)?.age ?? 0;
+              }
             }
           }
         }
@@ -1120,10 +1202,11 @@ async function checkFreshness({ app, branch, host, maxLagSeconds, repo, token, s
     httpOk,
     httpStatus,
     latestPushRun,
-    latestDispatchSuccessAt,
+    lastDeployedAt,
     deployedSha,
     branchHeadSha,
     undeployedFiles,
+    filesTruncated,
     oldestUndeployedTouchAgeSeconds,
     tooFarBehind,
     maxLagSeconds,
