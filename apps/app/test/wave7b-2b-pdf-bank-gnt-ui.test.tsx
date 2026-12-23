@@ -796,6 +796,10 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
     expect(container.querySelector('[data-testid="receipt-period-input"]')?.value).toBe('2026-10');
 
     // Submitting records file B, not file A.
+    await waitUntil(
+      () => container.querySelector('[data-testid="receipt-sha256-preview"]') !== null,
+      'the hash of file B',
+    );
     await act(async () => {
       container
         .querySelector('[data-testid="receipt-upload-form"]')
@@ -808,6 +812,50 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
       period: '2026-10',
       receiptNumber: null,
     });
+  });
+
+  it('drops an in-flight GNT parse when the control unmounts, as on an FCT tab switch (#10993)', async () => {
+    let releaseParse: () => void = () => undefined;
+    testState.gntParseGate = new Promise<void>((resolve) => {
+      releaseParse = resolve;
+    });
+    testState.nextGntResult = SAMPLE_GNT_RESULT();
+    const onPrefilled = vi.fn();
+    const render = (shown: boolean) =>
+      act(async () => {
+        root?.render(
+          <I18nProvider>
+            {shown ? (
+              <GntReceiptAutoPrefill
+                canFile={true}
+                slug="acme"
+                legalEntityId={ENTITY_UUID}
+                parsedResult={null}
+                onPrefilled={onPrefilled}
+                onClear={() => undefined}
+              />
+            ) : null}
+          </I18nProvider>,
+        );
+      });
+
+    root = createRoot(container as unknown as Element);
+    await render(true);
+    const gntInput = container.querySelector('[data-testid="gnt-prefill-file-input"]');
+    (gntInput as unknown as { files: File[] }).files = [
+      new File(['%PDF-1.7 a'], 'gnt-a.pdf', { type: 'application/pdf' }),
+    ];
+    await act(async () => {
+      gntInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => testState.gntParseCalls.length === 1, 'GNT parse to start');
+
+    await render(false);
+    await act(async () => {
+      releaseParse();
+      await flushAsync();
+    });
+    expect(onPrefilled).not.toHaveBeenCalled();
   });
 
   it('gives the FCT receipt form the same manual-pick cancellation (#10993)', () => {

@@ -108,6 +108,15 @@ export function GntReceiptAutoPrefill({
     setParseError(null);
   }, [slug, legalEntityId, resetKey]);
 
+  // Cancel it on unmount too: a parent that outlives this control (the FCT page behind its tabs)
+  // must not receive the result of a control the user can no longer see.
+  useEffect(
+    () => () => {
+      pickSeqRef.current += 1;
+    },
+    [],
+  );
+
   // Fail-closed RBAC: never render upload/parse controls for unauthorized or loading roles.
   if (!canFile) return null;
 
