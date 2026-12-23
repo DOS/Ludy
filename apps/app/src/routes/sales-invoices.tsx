@@ -6,7 +6,7 @@ import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { agreementRequirement, BUYER_IDENTITY_KINDS, BUYER_KINDS, EINVOICE_DRAFT_MAX_LINES, EINVOICE_RATE_NATURES, EINVOICE_SUGGEST_TEXT_MAX, isEInvoiceEodOverdue, vietnamToday, type BuyerIdentityKind, type BuyerKind, type DraftIssueCode, EINVOICE_NOTICE_FIELDS, einvoiceNoticeSubject, einvoiceNoticeText, type EInvoiceCorrection, type EInvoiceCorrectionKind, type EInvoiceNotice, type EInvoiceNoticeField, type EInvoiceNoticeList, type EInvoiceNoticeMailStatus, type EInvoiceNoticeStep, type EInvoiceRateNature, type EInvoiceReasonSuggested, type EInvoiceDraft, type EInvoiceDraftForm, type EInvoiceDraftSummary, type EInvoicePrevious, type EInvoiceSuggested } from '@ludy/kernel-contract';
+import { ACCOUNTING_STANDARD_META, agreementRequirement, BUYER_IDENTITY_KINDS, BUYER_KINDS, EINVOICE_DRAFT_MAX_LINES, EINVOICE_RATE_NATURES, EINVOICE_SUGGEST_TEXT_MAX, isEInvoiceEodOverdue, isGlobalPack, isInternationalRegime, vietnamToday, type BuyerIdentityKind, type BuyerKind, type DraftIssueCode, EINVOICE_NOTICE_FIELDS, einvoiceNoticeSubject, einvoiceNoticeText, type EInvoiceCorrection, type EInvoiceCorrectionKind, type EInvoiceNotice, type EInvoiceNoticeField, type EInvoiceNoticeList, type EInvoiceNoticeMailStatus, type EInvoiceNoticeStep, type EInvoiceRateNature, type EInvoiceReasonSuggested, type EInvoiceDraft, type EInvoiceDraftForm, type EInvoiceDraftSummary, type EInvoicePrevious, type EInvoiceSuggested, type InternationalAccountingRegime } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -276,10 +276,73 @@ function CrmSource({ onAdd }: { onAdd: (sentence: string) => void }) {
   );
 }
 
+export function InternationalSalesInvoiceBanner({
+  slug,
+  regime,
+}: {
+  slug: string;
+  regime: InternationalAccountingRegime | null;
+}) {
+  const t = useTranslations('salesInvoices');
+  const meta = regime ? ACCOUNTING_STANDARD_META[regime] : null;
+  return (
+    <Card className="mb-4 p-4" data-testid="sales-invoices-intl-banner">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="secondary" data-testid="sales-invoices-intl-standard-badge">
+              {meta ? meta.displayLabel : t('intl.standardNotConfigured')}
+            </Badge>
+            <span className="text-sm font-medium text-foreground">{t('intl.bannerTitle')}</span>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {meta ? t('intl.bannerSubtitle', { standard: meta.displayLabel }) : t('intl.bannerSubtitleGeneric')}
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5 pt-1" data-testid="sales-invoices-intl-coa-hints">
+            <span className="text-xs text-subtle-foreground">{t('intl.coaHintsLabel')}</span>
+            <Badge variant="outline" className="font-mono text-xs">
+              1100 · {t('intl.coaAr')}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              4000 · {t('intl.coaRevenue')}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              1010 · {t('intl.coaBank')}
+            </Badge>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/$slug/ledger"
+            params={{ slug }}
+            search={{ report: 'statements' }}
+            className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+            data-testid="sales-invoices-intl-statements-link"
+          >
+            {t('intl.openStatements')}
+          </Link>
+          {!meta && (
+            <Link
+              to="/$slug/settings/accounting"
+              params={{ slug }}
+              hash="books-regime"
+              className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11')}
+              data-testid="sales-invoices-intl-settings-link"
+            >
+              {t('intl.openSettings')}
+            </Link>
+          )}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 /** The coworker's box on the draft form (#2505): a person pastes or types a text about the sale, and the coworker proposes the lines, the VAT rate the text states and the buyer. The form works the same
  * with AI off; a proposal only fills the fields, marked as the coworker's, and issuing keeps its own approval. */
-export function CoworkerBox({ date, room, legalEntityId, invoiceSource, buyerPartyId, text, onText, onProposal }: { date: string; room: number; legalEntityId: string | undefined; invoiceSource: { draftId: string; buyerPartyId: string } | null; buyerPartyId: string | null; text: string; onText: (text: string) => void; onProposal: (proposal: EInvoiceSuggested) => void }) {
+export function CoworkerBox({ date, room, legalEntityId, invoiceSource, buyerPartyId, text, onText, onProposal, isInternational = false }: { date: string; room: number; legalEntityId: string | undefined; invoiceSource: { draftId: string; buyerPartyId: string } | null; buyerPartyId: string | null; text: string; onText: (text: string) => void; onProposal: (proposal: EInvoiceSuggested) => void; isInternational?: boolean | undefined }) {
   const t = useTranslations('salesInvoices.ai');
+  const tRoot = useTranslations('salesInvoices');
   const tp = useTranslations('salesInvoices.ai.previous');
   const current = useRef(date);
   // Written after the commit, not during render: a render React discards must not leave its date behind.
@@ -318,12 +381,12 @@ export function CoworkerBox({ date, room, legalEntityId, invoiceSource, buyerPar
   return (
     <div className="mt-3 rounded-lg border border-dashed border-proposal/60 p-3" data-testid="invoice-ai">
       <div className="space-y-2">
-        <Label htmlFor="sales-invoice-ai-text">{t('label')}</Label>
+        <Label htmlFor="sales-invoice-ai-text">{isInternational ? tRoot('intl.aiLabel') : t('label')}</Label>
         {/* Locked while a request is pending (#2713): an answer for the old text would otherwise fill the draft beside a text the person has since changed. */}
-        <Textarea id="sales-invoice-ai-text" rows={2} value={text} maxLength={EINVOICE_SUGGEST_TEXT_MAX} placeholder={t('placeholder')} disabled={ask.isPending} onChange={(e) => onText(e.target.value)} data-testid="invoice-ai-text" />
+        <Textarea id="sales-invoice-ai-text" rows={2} value={text} maxLength={EINVOICE_SUGGEST_TEXT_MAX} placeholder={isInternational ? tRoot('intl.aiPlaceholder') : t('placeholder')} disabled={ask.isPending} onChange={(e) => onText(e.target.value)} data-testid="invoice-ai-text" />
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" variant="outline" size="sm" className="min-h-11 min-w-11" loading={ask.isPending} disabled={text.trim() === '' || ask.isPending} onClick={() => ask.mutate(date)} data-testid="invoice-ai-ask">
-            {t('button')}
+            {isInternational ? tRoot('intl.aiButton') : t('button')}
           </Button>
           <p className="text-xs text-subtle-foreground">{t('hint')}</p>
           {invoiceSource && <p className="text-xs text-subtle-foreground" data-testid="invoice-ai-source">{tp('askNote')}</p>}
@@ -360,7 +423,7 @@ export function LateSaleNotice({ id, reason, error, onChange }: { id: string; re
   );
 }
 
-function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPrefill, quickRetail = false, onClose }: { initial: FormState; originalNumber: string | null; series: Array<{ id: string; templateNo: string; symbol: string; description: string; isDefault: boolean }>; legalEntityId: string | undefined; handoffPrefill?: { active: boolean; reference: string | null; sourceKind?: string | null }; quickRetail?: boolean; onClose: () => void }) {
+function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPrefill, quickRetail = false, isInternational = false, onClose }: { initial: FormState; originalNumber: string | null; series: Array<{ id: string; templateNo: string; symbol: string; description: string; isDefault: boolean }>; legalEntityId: string | undefined; handoffPrefill?: { active: boolean; reference: string | null; sourceKind?: string | null }; quickRetail?: boolean; isInternational?: boolean | undefined; onClose: () => void }) {
   const t = useTranslations('salesInvoices');
   const tSeries = useTranslations('einvoiceSeries');
   const f = useFormat();
@@ -421,40 +484,44 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
         </p>
       )}
       {form.correction && <div className="mt-2"><CorrectionBanner correction={form.correction} originalNumber={originalNumber} /></div>}
-      <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className={cn('mt-3 grid gap-3 sm:grid-cols-2', isInternational ? 'lg:grid-cols-2' : 'lg:grid-cols-4')}>
         <div className="space-y-1">
           <Label htmlFor={`${id}-date`}>{t('date')}</Label>
           <DateInput id={`${id}-date`} value={form.date} max={vietnamToday()} aria-invalid={bad('date')} onChange={(date) => setForm((s) => ({ ...s, date }))} />
         </div>
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-sale-date`}>{t('saleDate')}</Label>
-          <DateInput {...fieldControl(`${id}-sale-date`, { hint: true, error: saleDateIssue !== undefined })} value={form.saleDate} max={form.date} onChange={(saleDate) => setForm((s) => ({ ...s, saleDate }))} />
-          <p id={fieldHintId(`${id}-sale-date`)} className="text-xs text-subtle-foreground">
-            {t('saleDateHint')}
-          </p>
-          <FieldError id={`${id}-sale-date`}>{saleDateIssue ? t(`issues.${saleDateIssue.code satisfies DraftIssueCode}`, { line: '' }) : null}</FieldError>
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-series`}>{t('series')}</Label>
-          <NativeSelect id={`${id}-series`} value={form.seriesId} aria-invalid={bad('series')} onChange={(e) => setForm((s) => ({ ...s, seriesId: e.target.value }))}>
-            <NativeSelectOption value="">{t('seriesChoose')}</NativeSelectOption>
-            {series.map((s) => {
-              const kind = seriesKindOf(s.symbol);
-              return (
-                <NativeSelectOption key={s.id} value={s.id}>
-                  {s.templateNo}/{s.symbol}
-                  {kind ? ` (${tSeries(`kinds.${kind}`)})` : ''}
-                  {s.description ? ` ${s.description}` : ''}
-                </NativeSelectOption>
-              );
-            })}
-          </NativeSelect>
-          {selectedSeriesKind && (
-            <div className="pt-1">
-              <EInvoiceSeriesBadge kind={selectedSeriesKind} dataTestId="invoice-form-series-badge" />
-            </div>
-          )}
-        </div>
+        {!isInternational && (
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-sale-date`}>{t('saleDate')}</Label>
+            <DateInput {...fieldControl(`${id}-sale-date`, { hint: true, error: saleDateIssue !== undefined })} value={form.saleDate} max={form.date} onChange={(saleDate) => setForm((s) => ({ ...s, saleDate }))} />
+            <p id={fieldHintId(`${id}-sale-date`)} className="text-xs text-subtle-foreground">
+              {t('saleDateHint')}
+            </p>
+            <FieldError id={`${id}-sale-date`}>{saleDateIssue ? t(`issues.${saleDateIssue.code satisfies DraftIssueCode}`, { line: '' }) : null}</FieldError>
+          </div>
+        )}
+        {!isInternational && (
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-series`}>{t('series')}</Label>
+            <NativeSelect id={`${id}-series`} value={form.seriesId} aria-invalid={bad('series')} onChange={(e) => setForm((s) => ({ ...s, seriesId: e.target.value }))}>
+              <NativeSelectOption value="">{t('seriesChoose')}</NativeSelectOption>
+              {series.map((s) => {
+                const kind = seriesKindOf(s.symbol);
+                return (
+                  <NativeSelectOption key={s.id} value={s.id}>
+                    {s.templateNo}/{s.symbol}
+                    {kind ? ` (${tSeries(`kinds.${kind}`)})` : ''}
+                    {s.description ? ` ${s.description}` : ''}
+                  </NativeSelectOption>
+                );
+              })}
+            </NativeSelect>
+            {selectedSeriesKind && (
+              <div className="pt-1">
+                <EInvoiceSeriesBadge kind={selectedSeriesKind} dataTestId="invoice-form-series-badge" />
+              </div>
+            )}
+          </div>
+        )}
         <div className="space-y-1">
           <Label htmlFor={`${id}-kind`}>{t('buyerKind')}</Label>
           <NativeSelect id={`${id}-kind`} value={buyer.kind} onChange={(e) => setBuyer({ kind: e.target.value as BuyerKind })}>
@@ -466,17 +533,17 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
           </NativeSelect>
         </div>
       </div>
-      {selectedSeriesKind === 'non_coded' && (
+      {!isInternational && selectedSeriesKind === 'non_coded' && (
         <Alert className="mt-3" data-testid="invoice-non-coded-notice">
           <AlertDescription className="text-xs">{tSeries('circular94Notice')}</AlertDescription>
         </Alert>
       )}
-      {selectedSeriesKind === 'cash_register' && (
+      {!isInternational && selectedSeriesKind === 'cash_register' && (
         <Alert className="mt-3" data-testid="invoice-cash-register-notice">
           <AlertDescription className="text-xs">{tSeries('circular91CashRegisterNotice')}</AlertDescription>
         </Alert>
       )}
-      {check.data?.lateSale && <LateSaleNotice id={id} reason={form.lateReason} error={lateReasonIssue ? t(`issues.${lateReasonIssue.code satisfies DraftIssueCode}`, { line: '' }) : null} onChange={(lateReason) => setForm((s) => ({ ...s, lateReason }))} />}
+      {!isInternational && check.data?.lateSale && <LateSaleNotice id={id} reason={form.lateReason} error={lateReasonIssue ? t(`issues.${lateReasonIssue.code satisfies DraftIssueCode}`, { line: '' }) : null} onChange={(lateReason) => setForm((s) => ({ ...s, lateReason }))} />}
       <PreviousInvoice
         date={form.saleDate || form.date}
         legalEntityId={legalEntityId}
@@ -491,7 +558,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
         }}
       />
       <CrmSource onAdd={(sentence) => setAiText((text) => appendSource(text, sentence, EINVOICE_SUGGEST_TEXT_MAX))} />
-      <CoworkerBox date={form.date} room={EINVOICE_DRAFT_MAX_LINES - form.lines.filter((l) => !isBlankLine(l)).length} legalEntityId={legalEntityId} invoiceSource={sourceInvoice} buyerPartyId={form.buyer.kind !== 'consumer' ? form.buyer.partyId : null} text={aiText} onText={setAiText} onProposal={(proposal) => setForm((s) => applySuggestion(s, proposal, locale))} />
+      <CoworkerBox date={form.date} room={EINVOICE_DRAFT_MAX_LINES - form.lines.filter((l) => !isBlankLine(l)).length} legalEntityId={legalEntityId} invoiceSource={sourceInvoice} buyerPartyId={form.buyer.kind !== 'consumer' ? form.buyer.partyId : null} text={aiText} onText={setAiText} onProposal={(proposal) => setForm((s) => applySuggestion(s, proposal, locale))} isInternational={isInternational} />
       {form.buyerAi && (
         <p className="mt-3 text-xs text-subtle-foreground" data-testid="invoice-buyer-ai">
           <Badge variant="proposal">{t('ai.badge')}</Badge> <span className="ml-1">{t('ai.buyerNote')}</span>
@@ -500,8 +567,8 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
       {buyer.kind !== 'consumer' && (
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
-            <Label htmlFor={`${id}-tax`}>{t('taxCode')}</Label>
-            <Input id={`${id}-tax`} value={buyer.taxCode} maxLength={20} inputMode="numeric" aria-invalid={bad('buyer.taxCode')} onChange={(e) => setBuyer({ taxCode: e.target.value })} />
+            <Label htmlFor={`${id}-tax`}>{isInternational ? t('intl.taxCode') : t('taxCode')}</Label>
+            <Input id={`${id}-tax`} value={buyer.taxCode} maxLength={20} inputMode={isInternational ? 'text' : 'numeric'} aria-invalid={bad('buyer.taxCode')} onChange={(e) => setBuyer({ taxCode: e.target.value })} />
           </div>
           <div className="space-y-1">
             <Label htmlFor={`${id}-name`}>{t('buyerName')}</Label>
@@ -516,7 +583,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
             <Input id={`${id}-email`} type="email" value={buyer.email} maxLength={254} aria-invalid={bad('buyer.email')} onChange={(e) => setBuyer({ email: e.target.value })} />
           </div>
           {/* An individual may give a personal ID number, a passport number or a budget unit code instead of a tax code (#3678): optional, one at a time. */}
-          {buyer.kind === 'individual' && (
+          {!isInternational && buyer.kind === 'individual' && (
             <div className="space-y-1 sm:col-span-2" data-testid="invoice-buyer-identity">
               <Label htmlFor={`${id}-identity`}>{t('identityLabel')}</Label>
               <div className="flex flex-wrap gap-2">
@@ -543,7 +610,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
           )}
         </div>
       )}
-      {buyer.kind === 'consumer' && <p className="mt-3 text-xs text-subtle-foreground">{t('consumerHint')}</p>}
+      {buyer.kind === 'consumer' && <p className="mt-3 text-xs text-subtle-foreground">{isInternational ? t('intl.consumerHint') : t('consumerHint')}</p>}
 
       <div className="mt-4 space-y-2">
         <h3 className="text-sm font-medium text-foreground">{t('lines')}</h3>
@@ -579,7 +646,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
               </div>
               <div className="space-y-1">
                 <Label htmlFor={`${id}-v${index}`} className={index === 0 ? undefined : 'sm:sr-only'}>
-                  {t('vatRate')}
+                  {isInternational ? t('intl.taxRate') : t('vatRate')}
                 </Label>
                 <NativeSelect id={`${id}-v${index}`} value={line.vatRate} aria-invalid={bad(at('vatRate'))} onChange={(e) => setLine(index, { vatRate: e.target.value })}>
                   {vatRateOptionsFor(line.vatRate).map((r) => (
@@ -590,7 +657,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
                 </NativeSelect>
               </div>
               <p className="pb-2 text-right text-sm tabular-nums" aria-label={t('lineAmount')} data-testid="invoice-line-amount">
-                {computed ? f.money(computed.amount, 'VND') : ''}
+                {computed ? (isInternational ? f.money(computed.amount) : f.money(computed.amount, 'VND')) : ''}
               </p>
               <Button variant="ghost" size="sm" className="min-h-11 min-w-11" disabled={form.lines.length === 1} onClick={() => setForm((s) => ({ ...s, lines: s.lines.filter((_, i) => i !== index) }))} aria-label={t('removeLine', { n: String(index + 1) })}>
                 {t('remove')}
@@ -612,20 +679,25 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
       <dl className="mt-4 grid max-w-sm gap-1 text-sm" data-testid="invoice-totals">
         <div className="flex justify-between gap-4">
           <dt className="text-subtle-foreground">{t('subtotal')}</dt>
-          <dd className="tabular-nums">{check.data ? f.money(check.data.subtotal, 'VND') : ''}</dd>
+          <dd className="tabular-nums">{check.data ? (isInternational ? f.money(check.data.subtotal) : f.money(check.data.subtotal, 'VND')) : ''}</dd>
         </div>
         <div className="flex justify-between gap-4">
-          <dt className="text-subtle-foreground">{t('vat')}</dt>
-          <dd className="tabular-nums">{check.data ? f.money(check.data.vatAmount, 'VND') : ''}</dd>
+          <dt className="text-subtle-foreground">{isInternational ? t('intl.tax') : t('vat')}</dt>
+          <dd className="tabular-nums">{check.data ? (isInternational ? f.money(check.data.vatAmount) : f.money(check.data.vatAmount, 'VND')) : ''}</dd>
         </div>
         <div className="flex justify-between gap-4 font-medium">
           <dt>{t('total')}</dt>
           <dd className="tabular-nums" data-testid="invoice-total">
-            {check.data ? f.money(check.data.total, 'VND') : ''}
+            {check.data ? (isInternational ? f.money(check.data.total) : f.money(check.data.total, 'VND')) : ''}
           </dd>
         </div>
       </dl>
       <p className="mt-1 text-xs text-subtle-foreground">{t('computedHint')}</p>
+      {isInternational && (
+        <p className="mt-1 font-mono text-xs text-muted-foreground" data-testid="invoice-form-intl-coa-hint">
+          {t('intl.formCoaHint')}
+        </p>
+      )}
 
       {checkPending && (
         <p className="mt-2 text-xs text-subtle-foreground" role="status" aria-live="polite" data-testid="invoice-check-pending">
@@ -654,7 +726,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
           {t('cancel')}
         </Button>
       </div>
-      <p className="mt-3 text-xs text-subtle-foreground">{t('notIssued')}</p>
+      <p className="mt-3 text-xs text-subtle-foreground">{isInternational ? t('intl.notIssued') : t('notIssued')}</p>
     </Card>
   );
 }
@@ -1195,12 +1267,12 @@ type DraftErrorCode = (typeof DRAFT_ERRORS)[number];
 const isDraftError = (code: string): code is DraftErrorCode => (DRAFT_ERRORS as readonly string[]).includes(code);
 
 // Deleting a draft cannot be taken back, so the button asks first, naming the buyer, the total and the date (#8169).
-export function DraftDeleteAction({ draft, pending, onDelete }: { draft: EInvoiceDraftSummary; pending: boolean; onDelete: () => void }) {
+export function DraftDeleteAction({ draft, pending, isInternational = false, onDelete }: { draft: EInvoiceDraftSummary; pending: boolean; isInternational?: boolean | undefined; onDelete: () => void }) {
   const t = useTranslations('salesInvoices');
   const f = useFormat();
   return (
     <ConfirmDialog
-      title={t('deleteConfirm.title', { total: f.money(draft.total, 'VND') })}
+      title={t('deleteConfirm.title', { total: isInternational ? f.money(draft.total) : f.money(draft.total, 'VND') })}
       description={t('deleteConfirm.description', { buyer: draft.buyerName ?? t('consumerName'), date: f.date(draft.date) })}
       confirm={t('deleteConfirm.yes')}
       cancel={t('deleteConfirm.keep')}
@@ -1366,15 +1438,28 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const entity = useChosenEntity();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const org = useQuery(orpc.org.get.queryOptions());
+  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
+    }),
+    enabled: isGlobalOrg && entity.ready,
+  });
+  const activeIntlRegime: InternationalAccountingRegime | null =
+    isGlobalOrg && booksEffective.data && isInternationalRegime(booksEffective.data.regime)
+      ? booksEffective.data.regime
+      : null;
   const canWrite = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
   const canSync = org.data?.role === 'owner' || org.data?.role === 'admin';
   // Owners and admins approve an issue (the one who asked too, when nobody else can); a member asks and an approver decides in the Inbox.
   const canApprove = canSync;
-  const status = useQuery(orpc.einvoice.status.queryOptions());
-  const seriesQuery = useQuery(orpc.einvoice.series.list.queryOptions());
+  const orgMatchesSlug = org.data?.slug === undefined || org.data.slug === slug;
+  const vnEinvoiceQueriesEnabled = !org.isPending && orgMatchesSlug && !isGlobalOrg;
+  const status = useQuery({ ...orpc.einvoice.status.queryOptions(), enabled: vnEinvoiceQueriesEnabled });
+  const seriesQuery = useQuery({ ...orpc.einvoice.series.list.queryOptions(), enabled: vnEinvoiceQueriesEnabled });
   // The Integrations section of Settings draws only where the deployment offers a provider or the sandbox, so the link to it does too (#3602).
-  const providers = useQuery(orpc.einvoice.providers.queryOptions());
-  const collectionAvailable = isPaymentCollectionConfigured();
+  const providers = useQuery({ ...orpc.einvoice.providers.queryOptions(), enabled: vnEinvoiceQueriesEnabled });
+  const collectionAvailable = !isGlobalOrg && isPaymentCollectionConfigured();
   const collectionIntents = useQuery({
     ...orpc.paymentCollection.listIntents.queryOptions({ input: { limit: 100 } }),
     enabled: collectionAvailable,
@@ -1496,7 +1581,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
     canWrite &&
     activePrefillKey !== null &&
     prefillDismissedKey !== activePrefillKey &&
-    !seriesQuery.isPending &&
+    (isGlobalOrg || !seriesQuery.isPending) &&
     !(shouldLookupParty && prefillCustomersQuery.isPending);
   const basePrefillForm = prefillActive ? blankForm(defaultSeries?.id ?? '') : null;
   const prefillBuyerName = prefill?.buyerName || prefilledCustomer?.name || '';
@@ -1551,12 +1636,17 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
     setEditing(fromDraft(await client.einvoice.drafts.get({ draftId }), locale));
   };
 
+  const stateLabelOf = (state: string) => {
+    if (isGlobalOrg && state === 'pending') return t('intl.states.pending');
+    return t(STATE_KEY[state as keyof typeof STATE_KEY] ?? 'states.failed');
+  };
+
   return (
     <PageCanvas>
       <PageHeader
-        title={t('title')}
-        subtitle={t('subtitle')}
-        info={t('subtitleInfo')}
+        title={isGlobalOrg ? t('intl.title') : t('title')}
+        subtitle={isGlobalOrg ? t('intl.subtitle') : t('subtitle')}
+        info={isGlobalOrg ? t('intl.subtitleInfo') : t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Link
@@ -1569,18 +1659,21 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             </Link>
             {canWrite && (
               <>
-                <Button variant="outline" className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={openQuickRetail} data-testid="invoice-quick-retail">
-                  {t('quickRetail')}
-                </Button>
+                {!isGlobalOrg && (
+                  <Button variant="outline" className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={openQuickRetail} data-testid="invoice-quick-retail">
+                    {t('quickRetail')}
+                  </Button>
+                )}
                 <Button className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={() => void open(null)} data-testid="invoice-new">
-                  {t('new')}
+                  {isGlobalOrg ? t('intl.new') : t('new')}
                 </Button>
               </>
             )}
           </div>
         }
       />
-      {series.length === 0 && !seriesQuery.isPending && (
+      {isGlobalOrg && <InternationalSalesInvoiceBanner slug={slug} regime={activeIntlRegime} />}
+      {!isGlobalOrg && series.length === 0 && !seriesQuery.isPending && (
         <Card className="accounting-panel-reveal mb-4 block p-4" data-testid="invoice-no-series">
           <p className="text-sm text-foreground">{t('noSeries')}</p>
           {/* The next step (#3602): the provider is connected in Cài đặt, section Kết nối; a deployment that runs the offline sandbox can also read its sample series. */}
@@ -1610,7 +1703,8 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
           series={series}
           legalEntityId={entity.legalEntityId}
           originalNumber={activeForm.correction ? (loadedDrafts.find((d) => d.id === activeForm.correction?.originalDraftId)?.issuedNumber ?? null) : null}
-          quickRetail={editing !== null && editingMode === 'quick_retail'}
+          quickRetail={!isGlobalOrg && editing !== null && editingMode === 'quick_retail'}
+          isInternational={isGlobalOrg}
           {...(prefillActive
             ? {
                 handoffPrefill: {
@@ -1632,19 +1726,19 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
       ) : drafts.error && loadedDrafts.length === 0 ? (
         <LoadError error={drafts.error} refetch={drafts.refetch} isFetching={drafts.isFetching} />
       ) : loadedDrafts.length === 0 ? (
-        <Empty title={t('empty')} hint={t('emptyHint')} />
+        <Empty title={t('empty')} hint={isGlobalOrg ? t('intl.emptyHint') : t('emptyHint')} />
       ) : (
         <Card className="overflow-hidden gap-0 py-0">
           <CardHeader className="border-b py-3">
-            <CardTitle className="text-sm font-medium">{t('listTitle')}</CardTitle>
+            <CardTitle className="text-sm font-medium">{isGlobalOrg ? t('intl.listTitle') : t('listTitle')}</CardTitle>
           </CardHeader>
           <FilterBar
             variant="embedded"
             search={
               <Input
                 className="w-full max-w-xs max-md:min-h-11"
-                placeholder={t('filterSearch')}
-                aria-label={t('filterSearch')}
+                placeholder={isGlobalOrg ? t('intl.filterSearch') : t('filterSearch')}
+                aria-label={isGlobalOrg ? t('intl.filterSearch') : t('filterSearch')}
                 value={filterQuery}
                 onChange={(e) => setFilterQuery(e.target.value)}
               />
@@ -1659,7 +1753,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                 <NativeSelectOption value="all">{t('filterAllStates')}</NativeSelectOption>
                 {Object.keys(STATE_KEY).map((key) => (
                   <NativeSelectOption key={key} value={key}>
-                    {t(STATE_KEY[key as keyof typeof STATE_KEY])}
+                    {stateLabelOf(key)}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
@@ -1682,31 +1776,31 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             <TableRow key={d.id} data-testid="invoice-draft">
               <TableCell data-label={t('date')} className="tabular-nums">{f.date(d.date)}</TableCell>
               <TableCell data-label={t('buyer')}>{d.buyerName ?? t('consumerName')}</TableCell>
-              <TableCell data-label={t('total')} className={NUM}>{f.money(d.total, 'VND')}</TableCell>
+              <TableCell data-label={t('total')} className={NUM}>{isGlobalOrg ? f.money(d.total) : f.money(d.total, 'VND')}</TableCell>
               <TableCell data-label={t('status')}>
-                <Badge variant="secondary" className="accounting-status-badge">{t(STATE_KEY[d.state as keyof typeof STATE_KEY] ?? 'states.failed')}</Badge>
-                {(d.seriesSymbol !== null || d.seriesKind !== null) && (
+                <Badge variant="secondary" className="accounting-status-badge">{stateLabelOf(d.state)}</Badge>
+                {!isGlobalOrg && (d.seriesSymbol !== null || d.seriesKind !== null) && (
                   <span className="ml-2 inline-flex flex-wrap items-center gap-1" data-testid="invoice-draft-series">
                     {d.seriesSymbol && <span className="text-xs text-subtle-foreground tabular-nums">{d.seriesSymbol}</span>}
                     <EInvoiceSeriesBadge kind={d.seriesKind} symbol={d.seriesSymbol} />
                   </span>
                 )}
                 {d.issuedNumber !== null && <span className="ml-2 text-xs text-subtle-foreground">{t('issuedNumber', { number: d.issuedNumber })}</span>}
-                {d.state === 'issued' && !d.evidenceStored && <span className="ml-2 text-xs text-subtle-foreground">{t('evidencePending')}</span>}
+                {!isGlobalOrg && d.state === 'issued' && !d.evidenceStored && <span className="ml-2 text-xs text-subtle-foreground">{t('evidencePending')}</span>}
                 {d.issueCount > 0 && <span className="ml-2 text-xs text-subtle-foreground">{t('issueCount', { count: String(d.issueCount) })}</span>}
                 {d.correction && (
                   <Badge variant="outline" className="accounting-status-badge ml-2" data-testid="invoice-correction-badge">
                     {d.correction.kind === 'adjustment' ? t('correction.badgeAdjustment') : t('correction.badgeReplacement')}
                   </Badge>
                 )}
-                <EodTransmissionBadge draft={d} />
+                {!isGlobalOrg && <EodTransmissionBadge draft={d} />}
                 {d.replaced && <span className="ml-2 text-xs text-subtle-foreground" data-testid="invoice-replaced">{t('correction.replacedNote')}</span>}
-                <EodTransmissionAlert draft={d} />
+                {!isGlobalOrg && <EodTransmissionAlert draft={d} />}
                 <DraftNote draft={d} />
-                {canWrite && d.state === 'issued' && d.evidenceStored && activeForm === null && !d.replaced && <NoticeAction key={`notice-${d.id}`} draft={d} />}
-                {canWrite && d.state === 'issued' && d.evidenceStored && activeForm === null && <CorrectionAction key={`${d.id}:${d.updatedAt}`} draft={d} onStarted={(draftId) => void open(draftId)} />}
+                {!isGlobalOrg && canWrite && d.state === 'issued' && d.evidenceStored && activeForm === null && !d.replaced && <NoticeAction key={`notice-${d.id}`} draft={d} />}
+                {!isGlobalOrg && canWrite && d.state === 'issued' && d.evidenceStored && activeForm === null && <CorrectionAction key={`${d.id}:${d.updatedAt}`} draft={d} onStarted={(draftId) => void open(draftId)} />}
                 {/* Issuing needs a provider this deployment has switched on: with none, the request would be approved and nothing would send it. */}
-                {canWrite && d.state === 'draft' && d.issueCount === 0 && status.data?.sandbox && <IssueAction key={`${d.id}:${d.updatedAt}`} draft={d} canApprove={canApprove} />}
+                {!isGlobalOrg && canWrite && d.state === 'draft' && d.issueCount === 0 && status.data?.sandbox && <IssueAction key={`${d.id}:${d.updatedAt}`} draft={d} canApprove={canApprove} />}
               </TableCell>
               <TableCell className="text-right">
                 <span className="flex flex-wrap items-center justify-end gap-1">
@@ -1727,7 +1821,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                       <Button variant="ghost" size="sm" className="min-h-11" disabled={activeForm !== null} onClick={() => void open(d.id)} data-testid="invoice-edit">
                         {t('edit')}
                       </Button>
-                      <DraftDeleteAction draft={d} pending={remove.isPending && remove.variables === d.id} onDelete={() => remove.mutate(d.id)} />
+                      <DraftDeleteAction draft={d} pending={remove.isPending && remove.variables === d.id} isInternational={isGlobalOrg} onDelete={() => remove.mutate(d.id)} />
                     </>
                   )}
                 </span>
