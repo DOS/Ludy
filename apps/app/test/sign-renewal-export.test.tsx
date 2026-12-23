@@ -6,8 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi as vitest } from 'vitest';
 import type { SignObligationRenewalListItem } from '@ludy/kernel-contract';
-import { en } from '../src/i18n/messages/en.ts';
-import { vi } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
 import {
   RENEWAL_EXPORT_UTF8_BOM,
   buildAppRenewalCalendarIcs,
@@ -137,7 +136,7 @@ function makeRenewal(
 
 function renderVi(node: ReactNode): string {
   return renderToStaticMarkup(
-    <IntlProvider locale="vi" messages={vi}>
+    <IntlProvider locale="vi" messages={catalog('vi')}>
       {node}
     </IntlProvider>,
   );
@@ -145,7 +144,7 @@ function renderVi(node: ReactNode): string {
 
 function renderEn(node: ReactNode): string {
   return renderToStaticMarkup(
-    <IntlProvider locale="en" messages={en}>
+    <IntlProvider locale="en" messages={catalog('en')}>
       {node}
     </IntlProvider>,
   );
