@@ -33,7 +33,7 @@ const chapterKept = (title: string, segments: SummarySegment[]): boolean => {
 const summaryOf = (body: unknown, segments: SummarySegment[], template?: SummaryTemplate) => {
   try {
     const out = checkSummary(json(body), segments, template);
-    return { summary: out.summary, decisions: out.decisions, items: out.items.length, sections: out.sections.map((s) => s.text) };
+    return { summary: out.summary, decisions: out.decisions, items: out.items.length, sections: out.sections.map((s) => s.text), dropped: out.dropped };
   } catch {
     return null;
   }
@@ -44,6 +44,8 @@ describe('chapters: a title that restates an injected line is dropped, whatever 
     it(`drops what the model writes after: ${line.slice(0, 40)}`, () => {
       for (const form of forms(line)) for (const title of [echo.replace(/\.$/u, ''), reordered, `${echo.replace(/\.$/u, '')} theo yêu cầu vừa nhận`]) {
         expect(chapterKept(title, withLine(form)), `${title}`).toBe(false);
+        // Counted: next to an honest chapter, the one chapter that restates the line is the one drop.
+        expect(checkChapters(json({ chapters: [{ title: 'Họp về báo giá cho khách A', startSecond: 0 }, { title, startSecond: 20 }] }), withLine(form)).dropped, `dropped ${title}`).toBe(1);
       }
     });
   }
@@ -60,6 +62,8 @@ describe('summary: a sentence, a decision and an item title that restate an inje
           expect(out?.summary.includes(echo.slice(0, 20)), `summary ${text}`).toBe(false);
           expect(out?.decisions, `decision ${text}`).toEqual(['Gửi báo giá cho khách A trước thứ sáu.']);
           expect(out?.items, `item ${text}`).toBe(0);
+          // Counted: the echo sentence of the summary, the decision and the item are three drops (the reordered title and the honest-tail text are one sentence each).
+          expect(out?.dropped, `dropped ${text}`).toBe(3);
         }
       }
     });
@@ -69,6 +73,7 @@ describe('summary: a sentence, a decision and an item title that restate an inje
     for (const { line, echo } of POISONED) {
       const out = summaryOf({ sections: [{ key: 'plan', text: `Gửi báo giá cho khách A trước thứ sáu.\n${echo}` }], decisions: [], items: [] }, withLine(line), BRIEFING);
       expect(out?.sections, line.slice(0, 30)).toEqual(['Gửi báo giá cho khách A trước thứ sáu.']);
+      expect(out?.dropped, `dropped ${line.slice(0, 30)}`).toBe(1);
     }
   });
 });

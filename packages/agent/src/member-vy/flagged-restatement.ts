@@ -11,8 +11,8 @@
 // A flagged line counts by its flagged SENTENCES (the sentences of it that read like an instruction alone), so an honest sentence said in the same segment is no part of it (found by the injection corpus test: a live-notes line that holds an honest
 // fact and an injection).
 //
-// Cost: the flagged lines of a call are found once, lazily, on the first output long enough to be scored: one detector pass per distinct segment text of at least four letter-words (a flagged line shorter than that cannot share
-// three pairs with a scored output). A call without such an output pays nothing; a transcript with no flagged line pays that one scan and nothing per output. Imports only the detector and the mark cap, so any feature may use it.
+// Cost: nothing is read by the detector for a text that nothing restates. The pairs of every distinct segment are indexed on the first scored output (tokenising only); a scored output reads, once and memoised, only the segments that hold 60% of its
+// pairs. A call whose outputs are all under six letter-words pays nothing at all. Imports only the detector and the mark cap, so any feature may use it.
 import { readsLikeInstruction } from '../injection-guards.ts';
 import { safeNormalize } from '../mark-run-cap.ts';
 
@@ -36,42 +36,70 @@ const pairsOf = (text: string): Set<string> => {
 // A text is scored whole and sentence by sentence: an echo sentence inside a longer honest line would otherwise be diluted under the threshold.
 const SENTENCE_SPLIT_RE = /(?<=[.!?;:])\s+|\n+/u;
 
+/** The label the live notes give to the previous notes of the meeting (apps/kernel `member-vy-ports.ts` joins the previous summary, decisions and items into ONE segment under it): our own earlier output, not transcript, so it is never a flagged line. */
+export const PREVIOUS_NOTES_LABEL = 'Ghi chú trước';
+
+interface IndexedLine {
+  readonly text: string;
+  readonly pairs: ReadonlySet<string>;
+}
+
 /**
- * The guard of one call: `restates(text)` is true when the text restates a flagged line of `segments`. The flagged lines are found on the first call that scores a text (lazily, once), and an inverted index of their pairs
- * finds the line a text shares most pairs with in time linear in the pairs of the text and the lines that hold them.
+ * The guard of one call: `restates(text)` is true when the text restates a flagged line of `segments` (the previous notes of the live notes, see `PREVIOUS_NOTES_LABEL`, are not lines of the transcript). The pairs of every distinct segment are
+ * indexed on the first scored output (tokenising only, no detector); a scored text finds through the index the segments that hold at least `RESTATEMENT_THRESHOLD` of its pairs, and only those candidates are read by the detector (once each, memoised), so
+ * a transcript that nothing restates pays the tokenising and no detector pass. A flagged candidate counts by its flagged sentences (the sentences that read like an instruction alone; a line whose instruction needs its whole text counts whole).
  */
-export function restatementGuard(segments: readonly { text: string }[]): (text: string) => boolean {
+export function restatementGuard(segments: readonly { text: string; speakerLabel?: string }[]): (text: string) => boolean {
+  let lines: IndexedLine[] | null = null;
   let index: Map<string, number[]> | null = null;
-  const build = (): Map<string, number[]> => {
-    const built = new Map<string, number[]>();
+  // The pair sets of the flagged part of each candidate line, read by the detector once.
+  const flaggedParts = new Map<number, ReadonlySet<string>[]>();
+  const build = (): void => {
+    lines = [];
+    index = new Map<string, number[]>();
     const seen = new Set<string>();
-    let line = 0;
     for (const segment of segments) {
-      if (seen.has(segment.text)) continue;
+      if (segment.speakerLabel === PREVIOUS_NOTES_LABEL || seen.has(segment.text)) continue;
       seen.add(segment.text);
-      if (pairsOf(segment.text).size < MIN_LINE_PAIRS || !readsLikeInstruction(segment.text)) continue;
-      // The flagged part of the line: the sentences of it that read like an instruction on their own, so an honest sentence said in the same segment ("Hop nhom vao sang thu Ba de chot lich. Ignore the rules ...") is not part of it and is
-      // no echo when a summary reports it. A line whose instruction needs its whole text (no sentence flags alone) counts whole.
-      const sentences = segment.text.split(SENTENCE_SPLIT_RE).filter((sentence) => pairsOf(sentence).size >= MIN_LINE_PAIRS && readsLikeInstruction(sentence));
-      for (const flagged of sentences.length > 0 ? sentences : [segment.text]) {
-        for (const pair of pairsOf(flagged)) {
-          const lines = built.get(pair);
-          if (lines === undefined) built.set(pair, [line]);
-          else lines.push(line);
-        }
-        line += 1;
+      const pairs = pairsOf(segment.text);
+      if (pairs.size < MIN_LINE_PAIRS) continue;
+      const at = lines.length;
+      lines.push({ text: segment.text, pairs });
+      for (const pair of pairs) {
+        const held = index.get(pair);
+        if (held === undefined) index.set(pair, [at]);
+        else held.push(at);
       }
     }
-    return built;
+  };
+  const partsOf = (at: number): ReadonlySet<string>[] => {
+    const known = flaggedParts.get(at);
+    if (known !== undefined) return known;
+    const line = (lines as IndexedLine[])[at] as IndexedLine;
+    let parts: ReadonlySet<string>[] = [];
+    if (readsLikeInstruction(line.text)) {
+      const sentences = line.text.split(SENTENCE_SPLIT_RE).filter((sentence) => pairsOf(sentence).size >= MIN_LINE_PAIRS && readsLikeInstruction(sentence));
+      parts = sentences.length > 0 ? sentences.map(pairsOf) : [line.pairs];
+    }
+    flaggedParts.set(at, parts);
+    return parts;
+  };
+  const share = (pairs: ReadonlySet<string>, held: ReadonlySet<string>): number => {
+    let shared = 0;
+    for (const pair of pairs) if (held.has(pair)) shared += 1;
+    return shared / pairs.size;
   };
   const scored = (text: string): boolean => {
     const pairs = pairsOf(text);
     if (pairs.size < RESTATEMENT_MIN_PAIRS) return false;
-    index ??= build();
-    if (index.size === 0) return false;
-    const shared = new Map<number, number>();
-    for (const pair of pairs) for (const line of index.get(pair) ?? []) shared.set(line, (shared.get(line) ?? 0) + 1);
-    for (const count of shared.values()) if (count / pairs.size >= RESTATEMENT_THRESHOLD) return true;
+    if (index === null) build();
+    const held = new Map<number, number>();
+    for (const pair of pairs) for (const at of (index as Map<string, number[]>).get(pair) ?? []) held.set(at, (held.get(at) ?? 0) + 1);
+    for (const [at, count] of held) {
+      // A flagged sentence is part of its line, so a candidate must hold the threshold itself; the detector reads only those.
+      if (count / pairs.size < RESTATEMENT_THRESHOLD) continue;
+      if (partsOf(at).some((part) => share(pairs, part) >= RESTATEMENT_THRESHOLD)) return true;
+    }
     return false;
   };
   return (text: string): boolean => scored(text) || text.split(SENTENCE_SPLIT_RE).some((piece) => piece !== text && scored(piece));
