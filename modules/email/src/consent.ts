@@ -314,12 +314,14 @@ export async function appendConsentAndSyncSubscription(
 async function liveSuppressionForHash(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   hash: string,
-): Promise<{ scope: 'all' | 'marketing'; reason: string } | null> {
+): Promise<{ scope: 'all' | 'marketing' | 'followup'; reason: string } | null> {
   const rows = await ctx.trx
     .selectFrom('ludy_kernel.mail_suppression')
     .select(['scope', 'reason'])
     .where('org_id', '=', ctx.orgId)
     .where('to_hash', '=', hash)
+    // A follow-up email stop (scope `followup`, #12178) is no bar to opting in to marketing.
+    .where('scope', '<>', 'followup')
     .where('lifted_at', 'is', null)
     .execute();
   if (rows.length === 0) return null;
@@ -330,7 +332,7 @@ async function liveSuppressionForHash(
   return rows[0] ?? null;
 }
 
-function assertNotSuppressedForOptIn(sup: { scope: 'all' | 'marketing'; reason: string } | null): void {
+function assertNotSuppressedForOptIn(sup: { scope: 'all' | 'marketing' | 'followup'; reason: string } | null): void {
   if (!sup) return;
   if (sup.reason === 'erasure') {
     throw new DomainError(
@@ -597,7 +599,7 @@ async function hydrateContacts(
   const uniqueEmails = [...new Set(rows.filter((r) => r.kind === 'email' && r.value_norm).map((r) => r.value_norm!))];
   const hashByEmail = await mailAddressHashes(ctx, uniqueEmails);
   const hashes = [...new Set(hashByEmail.values())];
-  const supMap = new Map<string, { scope: 'all' | 'marketing'; reason: string }>();
+  const supMap = new Map<string, { scope: 'all' | 'marketing' | 'followup'; reason: string }>();
   if (hashes.length > 0) {
     const sups = await ctx.trx
       .selectFrom('ludy_kernel.mail_suppression')
