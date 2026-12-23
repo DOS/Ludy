@@ -449,6 +449,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       candidateId: cand.candidateId,
       displayName: 'Le Thi Tuyen Dung',
       inviteKind: 'candidate',
+      expectedStartDate: '2026-02-01',
     });
     const candSub = await vnHttp.request('/api/hr/preboarding/submit', {
       method: 'POST',
