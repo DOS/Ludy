@@ -18,6 +18,7 @@ import { EntityHeaderBar } from '../components/entity-header-bar.tsx';
 import { AgendaAttach } from '../components/meeting-agenda.tsx';
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLinks } from '../components/meeting-links.tsx';
+import { MeetingEcosystemHub } from '../components/meeting-ecosystem-hub.tsx';
 import { SendToTriageDialog } from '../components/send-to-triage-dialog.tsx';
 import { canCreateMeetingMinutesEnvelope } from '../components/meeting-minutes-sign-handoff.tsx';
 import { PostMeetingHubTrigger } from '../components/meeting-post-hub.tsx';
@@ -2037,6 +2038,16 @@ export function MeetingDetailPage() {
 
           {/* Action Items & Follow-up tab */}
           <TabsContent value="followup" keepMounted className="min-w-0 space-y-6" data-testid="meeting-detail-panel-followup">
+            <MeetingEcosystemHub
+              key={`ecosystem-hub-${id}-${redactedEpoch}`}
+              slug={slug}
+              meetingId={id}
+              meetingTitle={meeting.title}
+              isRecorder={meeting.isRecorder}
+              orgRole={orgQuery.data?.role}
+              orgName={orgQuery.data?.name}
+              results={resultsData}
+            />
             <div
               role="group"
               aria-label={t('detail.tabs.followup')}
