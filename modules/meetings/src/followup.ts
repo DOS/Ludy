@@ -371,9 +371,9 @@ async function memberProfiles(trx: Trx, userIds: readonly string[]): Promise<Arr
 const OWN_DOMAIN_MEMBER_LIMIT = 1000;
 
 // The org's own mail domains for the external flag (#12169), the one function the draft and the send both call:
-// - the domains of the addresses of the members who are NOT `viewer` (owner, admin, editor, member), chosen in SQL. A viewer is how a contractor or a client is let in to read, so a viewer on agency.example does not make that
+// - the domains of the addresses of the members who are NOT `viewer` (owner, admin, member), chosen in SQL. A viewer is how a contractor or a client is let in to read, so a viewer on agency.example does not make that
 //   domain the org's own. A person added with the full `member` role does count: that is the org's own choice of who is inside;
-// - plus the domain its transactional mail leaves from, when the org has a verified sender domain (the email module's own answer, `email.sender.from`: a verified sender domain, the default first).
+// - plus every verified sender domain of the org (the email module's own answer, `email.sender.verified_domains`: names only).
 // Free mail is never one (a member's gmail address makes no own domain), and neither is a bare public suffix (com.vn). A deployment without the email module, or a refusal of that query (a DomainError: the module is off for the org,
 // the actor has no access), leaves the sender domain out, and an address on a domain left out is flagged as outside: the safe side. Any other failure (a SQL error aborts the transaction, so a swallowed one would only break the
 // next statement) is not caught here and surfaces, so the send fails closed. Domains only, never an address, go back to the caller.
@@ -390,8 +390,9 @@ async function internalDomains(ctx: { trx: Trx; orgId: string; query: QueryConte
   const profiles = await memberProfiles(ctx.trx, members.map((m) => m.user_id));
   const addresses = profiles.map((p) => p.email);
   try {
-    const from = await ctx.query<{ ok: boolean; domain: string | null }>('email.sender.from', { stream: 'transactional' });
-    if (from.status === 'ok' && from.value.ok && from.value.domain) addresses.push(`sender@${from.value.domain}`);
+    // Every verified sender domain is the org's own, the default one included (a second verified domain no longer reads as outside, #12177).
+    const verified = await ctx.query<{ domains: string[] }>('email.sender.verified_domains', {});
+    if (verified.status === 'ok') for (const domain of verified.value.domains) addresses.push(`sender@${domain}`);
   } catch (error) {
     // No sender domain to add: the members' domains stand alone. Only the module's own refusal is read this way.
     if (!(error instanceof DomainError)) throw error;

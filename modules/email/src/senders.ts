@@ -9,6 +9,7 @@
 //   when the org proves it controls the domain and SPF or DKIM is set, failing when a verified domain stops proving, pending while it never has.
 // - email.sender_domain.list: what the Email screen reads.
 // - email.sender.from: the From a mail of a stream may carry (domain.ts resolveFrom), for the other modules that send mail.
+// - email.sender.verified_domains: the names of the org's verified sender domains and nothing else, for the modules that must know which domains are the org's own (#12177).
 // - email.sender.transactional_from: the same for a transactional mail that another module's template builds in the mail worker (the meeting follow-up, #12170), read as the system
 //   per mail, with the domain's id and DKIM selector so the worker signs it; null when the org has no verified domain.
 import { randomBytes } from 'node:crypto';
@@ -947,6 +948,25 @@ export const emailSenderFrom = defineQuery({
   },
 });
 
+// The names of the org's verified sender domains, a small read for the modules that ask whether an address is the org's own (the follow-up email's external flag, #12177). Names only: no status detail, no DNS record, no key. A domain
+// that is not verified is not listed, so a name typed into the Email screen proves nothing until its check passes. Members read it like `email.sender.from`.
+export const emailSenderVerifiedDomains = defineQuery({
+  name: 'email.sender.verified_domains',
+  input: z.strictObject({}),
+  access: MEMBERS,
+  handler: async (ctx): Promise<{ domains: string[] }> => {
+    const rows = await ctx.trx
+      .selectFrom('ludy_email.sender_domain')
+      .select(['domain'])
+      .where('org_id', '=', ctx.orgId)
+      .where('status', '=', 'verified')
+      .orderBy('domain')
+      .limit(50)
+      .execute();
+    return { domains: rows.map((r) => r.domain) };
+  },
+});
+
 // (#12170) The From of a transactional mail that another module's template builds in the mail worker (the meeting follow-up): the org's first verified domain
 // (the default one first, as `resolveFrom` orders them) whose DKIM record was found, with its id and DKIM selector, so the worker signs it; null when the org
 // has none, and the caller then leaves the From as it was, the deployment's own sender. The local part is always `no-reply`: the query takes no input. The worker
@@ -1026,4 +1046,4 @@ export const senderCommands = [
   emailApiGuardEvaluate,
   emailApiGuardResume,
 ];
-export const senderQueries = [emailSenderDomainList, emailSenderFrom, emailSenderTransactionalFrom, emailDeliverabilityHealth, emailSenderMarketingSpfPending];
+export const senderQueries = [emailSenderDomainList, emailSenderFrom, emailSenderVerifiedDomains, emailSenderTransactionalFrom, emailDeliverabilityHealth, emailSenderMarketingSpfPending];

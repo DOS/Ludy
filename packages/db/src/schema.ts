@@ -516,7 +516,7 @@ export type MailMessageTable = Refine<
   G.KernelMailMessageTable,
   { stream: (typeof MAIL_STREAMS)[number]; status: Generated<MailStatus> }
 >;
-export const MAIL_SUPPRESSION_SCOPES = ['all', 'marketing'] as const;
+export const MAIL_SUPPRESSION_SCOPES = ['all', 'marketing', 'followup'] as const;
 export const MAIL_SUPPRESSION_REASONS = ['hard_bounce', 'complaint', 'unsubscribe_all', 'manual', 'provider', 'erasure'] as const;
 export type MailSuppressionTable = Refine<
   G.KernelMailSuppressionTable,

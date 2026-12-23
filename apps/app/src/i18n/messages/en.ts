@@ -2814,6 +2814,7 @@ export const en = {
         projects_work_order_submitted: 'Subcontractor submitted work-order deliverable',
         projects_portal_reminder_pending: 'Client portal reminders awaiting approval',
         meetings_series_open_items: 'Open items from previous meeting',
+        meetings_followup_stop: 'A reply asked to stop follow-up emails',
         meetings_summary_ready: 'Minutes draft ready',
         meetings_morning: 'Meetings today',
         meetings_weekly: "Last week's meetings",
@@ -2966,6 +2967,7 @@ export const en = {
       projects_work_order_submitted: 'New subcontractor deliverable submitted on a work order',
       projects_portal_reminder_pending: 'Overdue client portal items have draft reminders ready for your approval',
       meetings_series_open_items: 'Open items from the previous meeting of a series',
+      meetings_followup_stop: 'Someone replied to a follow-up email I sent and asked to stop it',
       meetings_summary_ready: 'The minutes draft of a meeting I recorded is ready (also sent by email and push; turning it off here turns off all three)',
       meetings_tracker_alert: 'A word I track came up in the transcript of a new meeting I can read, if I turned on tracker alerts (also sent by email and push; turning it off here turns off all three)',
       meetings_morning: 'The meetings I have today, if I asked for the morning notice (also sent by email and push; turning it off here turns off all three)',
@@ -3076,6 +3078,8 @@ export const en = {
       projects_work_order_submitted: 'A subcontractor submitted round {round} deliverables for a work order. Open the project to review and decide.',
       projects_portal_reminder_pending: '{count, plural, one {# client portal reminder awaits} other {# client portal reminders await}} approval. Open the project to review and send.',
       series_open_items: 'Meeting soon: you still have {count, plural, one {# open item} other {# open items}} from the previous meeting. Open it to see them.',
+      followup_stop_applied: 'Someone replied to your follow-up email asking to stop it. Follow-up emails to that address are stopped. Open the reply to read it.',
+      followup_stop_unverified: 'A reply to your follow-up email looks like a request to stop it, but the sender could not be verified, so nothing was stopped. Add the address to the suppression list if it is genuine.',
       summary_ready: 'The minutes draft of a meeting you recorded is ready. Open the meeting to review and edit it.',
       tracker_alert: 'In the transcript of a new meeting: {words}. Open the meeting to read them.',
       tracker_alert_plain: 'A word you track is in the transcript of a new meeting. Open the meeting to read them.',
@@ -25776,6 +25780,7 @@ export const en = {
       scope: {
         marketing: 'Marketing only',
         all: 'All email',
+        followup: 'Meeting follow-up emails only',
       },
       reason: {
         manual: 'Manual',
@@ -49707,6 +49712,7 @@ export const en = {
       SIGN_ENVELOPE_EXPIRED: 'This signing envelope has expired.',
       SIGN_ENVELOPE_NOT_ACTIVE: 'This signing envelope is not currently awaiting signatures.',
       SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED: 'Externally archived signed contracts cannot be converted into reusable templates.',
+      SIGN_ENVELOPE_LINEAGE_DEPTH_EXCEEDED: 'Envelope duplication history is too deep to verify safely as a reusable template.',
       SIGN_DOCX_MERGE_PENDING: 'Word merge is still in progress; duplicate the source template instead.',
       SIGN_MERGED_ENVELOPE_CONTAINS_VALUES: 'This PDF already contains customer-specific or merged values and cannot be saved as a reusable template.',
       SIGN_ENVELOPE_EXTERNAL_ARCHIVED: 'Externally signed archived PDFs cannot be sealed by Ludy.',
@@ -50321,6 +50327,7 @@ export const en = {
       sender: {
         from: 'Look up the sender address a mail may go out from',
         marketing_spf_pending: 'Check whether a marketing email is waiting for SPF re-verification after a provider change',
+        verified_domains: 'List the names of the organization\'s verified sender domains',
         transactional_from: 'Look up the verified sender domain of the meeting follow-up',
       },
       sender_domain: {
@@ -53305,6 +53312,7 @@ export const en = {
           record: "Record a queued mail's send",
         },
         suppressed_parties: 'Check suppressed or unsubscribed email customers (system)',
+        reply_stop: 'Stop follow-up emails to an address that asked by reply (system)',
         record_direct: 'Record a mail sent at once',
         roadmap_shipped: {
           queue: 'Queue roadmap shipped announcement emails (system)',
