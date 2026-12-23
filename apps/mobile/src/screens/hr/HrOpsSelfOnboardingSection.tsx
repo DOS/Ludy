@@ -51,6 +51,7 @@ import {
 } from './self-onboarding-actions.ts';
 import {
   buildPreboardingShareUrl,
+  canCommitVolatileSecretWrite,
   canManageHrSelfOnboarding,
   canReviewSelfOnboardingInvite,
   contractTypeLabelKey,
@@ -73,6 +74,7 @@ import {
   selfOnboardingStatusBadgeTone,
   selfOnboardingStatusLabelKey,
   shouldShowVnRegionField,
+  wipeSelfOnboardingSecretsOnly,
   wipeSelfOnboardingVolatileState,
   type EphemeralPreboardingLink,
   type HrEmployeeListResult,
@@ -165,16 +167,35 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   );
   const volatileRef = useRef<SelfOnboardingVolatileState>(volatile);
 
+  const [appPhase, setAppPhase] = useState<'active' | 'inactive' | 'background'>(() =>
+    AppState.currentState === 'active'
+      ? 'active'
+      : AppState.currentState === 'background'
+        ? 'background'
+        : 'inactive',
+  );
+  const isAppActive = appPhase === 'active';
+  const isAppActiveRef = useRef(isAppActive);
+  isAppActiveRef.current = isAppActive;
+
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
+  const busyActionRef = useRef<string | null>(null);
   const [sharingLink, setSharingLink] = useState(false);
+  const sharingLinkRef = useRef(false);
   const [copyingLink, setCopyingLink] = useState(false);
+  const copyingLinkRef = useRef(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
   // Single-shot inline step-up MFA state (zero automatic retry loops).
   const [needsMfaStepUp, setNeedsMfaStepUp] = useState(false);
   const [verifyingMfa, setVerifyingMfa] = useState(false);
+  const mfaInFlightRef = useRef(false);
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
+
+  // Monotonically incremented on every volatile secret wipe so in-flight RPCs
+  // that resolve after a wipe can never write stale tokens or PII back into state.
+  const wipeEpochRef = useRef(0);
 
   const mountedRef = useRef(true);
   const isReadOnlyRef = useRef(isReadOnly);
@@ -210,21 +231,39 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     [],
   );
 
-  const wipeVolatileSecrets = useCallback((resetLocks = false) => {
-    const empty = wipeSelfOnboardingVolatileState(volatileRef.current);
-    volatileRef.current = empty;
-    if (mountedRef.current) {
-      setVolatile(empty);
-      setNeedsMfaStepUp(false);
-      setMfaFeedback(null);
-      if (resetLocks) {
-        setBusyActionKey(null);
-        setSharingLink(false);
-        setCopyingLink(false);
-        setVerifyingMfa(false);
+  const wipeVolatileSecrets = useCallback(
+    (options?: {
+      resetLocks?: boolean;
+      preservePendingRetry?: boolean;
+      preserveMfaBanner?: boolean;
+    }) => {
+      wipeEpochRef.current += 1;
+      const next = options?.preservePendingRetry
+        ? wipeSelfOnboardingSecretsOnly(volatileRef.current)
+        : wipeSelfOnboardingVolatileState(volatileRef.current);
+      volatileRef.current = next;
+      if (options?.resetLocks) {
+        busyActionRef.current = null;
+        sharingLinkRef.current = false;
+        copyingLinkRef.current = false;
+        mfaInFlightRef.current = false;
       }
-    }
-  }, []);
+      if (mountedRef.current) {
+        setVolatile(next);
+        if (!options?.preserveMfaBanner) {
+          setNeedsMfaStepUp(false);
+          setMfaFeedback(null);
+        }
+        if (options?.resetLocks) {
+          setBusyActionKey(null);
+          setSharingLink(false);
+          setCopyingLink(false);
+          setVerifyingMfa(false);
+        }
+      }
+    },
+    [],
+  );
 
   const resetQuickAddDraft = useCallback(() => {
     setDisplayName('');
@@ -241,6 +280,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      wipeEpochRef.current += 1;
       volatileRef.current = wipeSelfOnboardingVolatileState(volatileRef.current);
       purgeSelfOnboardingQueriesForTrigger(qc, 'hide');
     };
@@ -250,7 +290,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   useEffect(() => {
     if (prevActiveRef.current && !isActive) {
       purgeSelfOnboardingQueriesForTrigger(qc, 'tab-leave');
-      wipeVolatileSecrets();
+      wipeVolatileSecrets({ preservePendingRetry: true });
       setActionError(null);
       setActionSuccess(null);
     }
@@ -260,9 +300,20 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   // Trigger 3 (AppState inactive / background)
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'background' || nextState === 'inactive') {
+      const nextPhase: 'active' | 'inactive' | 'background' =
+        nextState === 'active'
+          ? 'active'
+          : nextState === 'background'
+            ? 'background'
+            : 'inactive';
+      isAppActiveRef.current = nextPhase === 'active';
+      setAppPhase(nextPhase);
+      if (nextPhase !== 'active') {
         purgeSelfOnboardingQueriesForTrigger(qc, 'app-background');
-        wipeVolatileSecrets();
+        wipeVolatileSecrets({
+          preservePendingRetry: true,
+          preserveMfaBanner: mfaInFlightRef.current,
+        });
       }
     });
     return () => subscription.remove();
@@ -278,7 +329,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
       resetQuickAddDraft();
       setActionError(null);
       setActionSuccess(null);
-      wipeVolatileSecrets(true);
+      wipeVolatileSecrets({ resetLocks: true });
     }
   }, [currentScope, qc, resetQuickAddDraft, wipeVolatileSecrets]);
 
@@ -287,10 +338,11 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     return session.subscribe(() => {
       if (!isTenantScopeCurrent()) {
         purgeSelfOnboardingQueriesForTrigger(qc, 'session-revoked');
-        wipeVolatileSecrets(true);
+        resetQuickAddDraft();
+        wipeVolatileSecrets({ resetLocks: true });
       }
     });
-  }, [qc, isTenantScopeCurrent, wipeVolatileSecrets]);
+  }, [qc, isTenantScopeCurrent, resetQuickAddDraft, wipeVolatileSecrets]);
 
   // Focus filter requested from Ops Pulse watch cards
   useEffect(() => {
@@ -311,13 +363,16 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     [client, isReadOnly],
   );
 
-  const queryEnabled = !isReadOnly && isActive && canManage;
+  const queryEnabled = !isReadOnly && isActive && isAppActive && canManage;
 
   const employeesQuery = useQuery<HrEmployeeListResult, QueryError>({
     queryKey: hrSelfOnboardingEmployeesQueryKey(serverUrl, orgSlug, userId, rosterFilter),
     queryFn: async ({ signal }) => {
+      if (!isAppActiveRef.current || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadHrSelfOnboardingEmployees(actionDeps, rosterFilter, role);
-      if (signal.aborted || !isTenantScopeCurrent()) {
+      if (signal.aborted || !isAppActiveRef.current || !isTenantScopeCurrent()) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
@@ -343,8 +398,11 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   const invitesQuery = useQuery<HrPreboardingInviteListResult, QueryError>({
     queryKey: hrSelfOnboardingInvitesQueryKey(serverUrl, orgSlug, userId),
     queryFn: async ({ signal }) => {
+      if (!isAppActiveRef.current || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadHrSelfOnboardingInvites(actionDeps, role, 'submitted');
-      if (signal.aborted || !isTenantScopeCurrent()) {
+      if (signal.aborted || !isAppActiveRef.current || !isTenantScopeCurrent()) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
@@ -386,7 +444,8 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     }
     if (reason === 'module-disabled' || reason === 'auth') {
       purgeSelfOnboardingQueriesForTrigger(qc, 'session-revoked');
-      wipeVolatileSecrets(true);
+      resetQuickAddDraft();
+      wipeVolatileSecrets({ resetLocks: true });
       onScopeRevoked?.(reason);
       return;
     }
@@ -398,7 +457,10 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     setActionSuccess(null);
     if (quickAddOpen) {
       setQuickAddOpen(false);
-      // Wipe volatile one-time link & pending retry context immediately on close (Trigger 1).
+      // Clear draft form fields, volatile link, and pending retry context together on close
+      // so reopening Quick-Add always starts fresh and can never duplicate an employee.
+      resetQuickAddDraft();
+      wipeEpochRef.current += 1;
       updateVolatile((prev) => ({
         ...prev,
         quickAddLink: null,
@@ -410,6 +472,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   }
 
   function handleHideQuickAddLink() {
+    wipeEpochRef.current += 1;
     updateVolatile((prev) => ({
       ...prev,
       quickAddLink: null,
@@ -433,7 +496,8 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   }
 
   async function handleShareLink(link: EphemeralPreboardingLink) {
-    if (sharingLink) return;
+    if (sharingLinkRef.current) return;
+    sharingLinkRef.current = true;
     const callScope = scopeRef.current;
     setSharingLink(true);
     setActionError(null);
@@ -456,6 +520,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
         setActionError(t('hr.selfOnboarding.share.feedback.shareUnavailable'));
       }
     } finally {
+      sharingLinkRef.current = false;
       if (mountedRef.current && scopeRef.current === callScope) {
         setSharingLink(false);
       }
@@ -463,7 +528,8 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   }
 
   async function handleCopyLink(link: EphemeralPreboardingLink) {
-    if (copyingLink) return;
+    if (copyingLinkRef.current) return;
+    copyingLinkRef.current = true;
     const callScope = scopeRef.current;
     setCopyingLink(true);
     setActionError(null);
@@ -476,6 +542,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
         setActionError(t('hr.selfOnboarding.share.feedback.copyUnavailable'));
       }
     } finally {
+      copyingLinkRef.current = false;
       if (mountedRef.current && scopeRef.current === callScope) {
         setCopyingLink(false);
       }
@@ -483,10 +550,15 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   }
 
   async function handleQuickAddSubmit() {
-    if (busyActionKey !== null || isReadOnly) return;
+    if (busyActionRef.current !== null || isReadOnly) return;
+    const actionKey = 'quick-add';
+    busyActionRef.current = actionKey;
     const callScope = scopeRef.current;
+    const capturedEpoch = wipeEpochRef.current;
     const retryTarget = volatileRef.current.pendingRetryEmployee;
-    setBusyActionKey('quick-add');
+    const submittedDisplayName = (retryTarget?.displayName ?? displayName).trim();
+    const submittedEffectiveFrom = (retryTarget?.effectiveFrom ?? effectiveFrom).trim();
+    setBusyActionKey(actionKey);
     setActionError(null);
     setActionSuccess(null);
 
@@ -498,11 +570,11 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
           existingEmployeeId: retryTarget?.employeeId ?? null,
           policy: SERVER_POLICY,
           draft: {
-            displayName: retryTarget ? retryTarget.displayName : displayName,
+            displayName: submittedDisplayName,
             jobTitle,
-            phone: retryTarget ? (retryTarget.phone ?? phone) : phone,
+            phone,
             baseWage,
-            effectiveFrom: retryTarget ? (retryTarget.effectiveFrom ?? effectiveFrom) : effectiveFrom,
+            effectiveFrom: submittedEffectiveFrom,
             contractType,
             region,
             localizationPack,
@@ -515,15 +587,19 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
       if (!mountedRef.current || scopeRef.current !== callScope) return;
 
       if (!outcome.ok) {
-        // Preserve created employeeId in volatile state so retrying creates only the magic link.
+        // Clear draft inputs immediately once the employee exists in DB so closing,
+        // backgrounding, or re-submitting can never create a duplicate payroll employee,
+        // while keeping the non-secret employeeId for 1-tap magic-link retry.
+        if (outcome.employeeCreated) {
+          resetQuickAddDraft();
+        }
         if (outcome.employeeId) {
           updateVolatile((prev) => ({
             ...prev,
             pendingRetryEmployee: {
               employeeId: outcome.employeeId!,
-              displayName: (retryTarget?.displayName ?? displayName).trim(),
-              ...(phone.trim() ? { phone: phone.trim() } : {}),
-              ...(effectiveFrom.trim() ? { effectiveFrom: effectiveFrom.trim() } : {}),
+              displayName: submittedDisplayName,
+              ...(submittedEffectiveFrom ? { effectiveFrom: submittedEffectiveFrom } : {}),
             },
           }));
           if (outcome.employeeCreated) {
@@ -535,18 +611,29 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
         return;
       }
 
+      const canCommitSecret = canCommitVolatileSecretWrite({
+        capturedEpoch,
+        currentEpoch: wipeEpochRef.current,
+        isMounted: mountedRef.current,
+        isAppActive: isAppActiveRef.current,
+        isTenantCurrent: isTenantScopeCurrent(),
+      });
       updateVolatile((prev) => ({
         ...prev,
-        quickAddLink: outcome.link,
+        quickAddLink: canCommitSecret ? outcome.link : null,
         pendingRetryEmployee: null,
       }));
       resetQuickAddDraft();
+      setQuickAddOpen(false);
       setActionSuccess(
         t('hr.selfOnboarding.quickAdd.createdSuccess', { name: outcome.link.displayName }),
       );
       await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
       onDecided?.();
     } finally {
+      if (busyActionRef.current === actionKey) {
+        busyActionRef.current = null;
+      }
       if (mountedRef.current && scopeRef.current === callScope) {
         setBusyActionKey(null);
       }
@@ -554,9 +641,12 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   }
 
   async function handleGenerateLinkForEmployee(emp: HrEmployeeSummary) {
-    if (busyActionKey !== null || isReadOnly) return;
+    if (busyActionRef.current !== null || isReadOnly) return;
+    const actionKey = `link:${emp.id}`;
+    busyActionRef.current = actionKey;
     const callScope = scopeRef.current;
-    setBusyActionKey(`link:${emp.id}`);
+    const capturedEpoch = wipeEpochRef.current;
+    setBusyActionKey(actionKey);
     setActionError(null);
     setActionSuccess(null);
 
@@ -583,6 +673,17 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
         handleActionFailure('invalid-origin');
         return;
       }
+      if (
+        !canCommitVolatileSecretWrite({
+          capturedEpoch,
+          currentEpoch: wipeEpochRef.current,
+          isMounted: mountedRef.current,
+          isAppActive: isAppActiveRef.current,
+          isTenantCurrent: isTenantScopeCurrent(),
+        })
+      ) {
+        return;
+      }
       const link: EphemeralPreboardingLink = {
         inviteId: outcome.value.inviteId,
         employeeId: emp.id,
@@ -599,6 +700,9 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
       );
       await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
     } finally {
+      if (busyActionRef.current === actionKey) {
+        busyActionRef.current = null;
+      }
       if (mountedRef.current && scopeRef.current === callScope) {
         setBusyActionKey(null);
       }
@@ -606,7 +710,8 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   }
 
   async function handleVerifyMfa() {
-    if (isReadOnly || verifyingMfa) return;
+    if (isReadOnly || mfaInFlightRef.current) return;
+    mfaInFlightRef.current = true;
     const callScope = scopeRef.current;
     setVerifyingMfa(true);
     setMfaFeedback(null);
@@ -614,6 +719,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
       const mfa = await session.stepUpMfa();
       if (!mountedRef.current || scopeRef.current !== callScope) return;
       if (!mfa.ok) {
+        setNeedsMfaStepUp(true);
         setMfaFeedback(
           mfa.reason === 'cancelled'
             ? t('stepUp.mfaCancelled')
@@ -627,6 +733,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
       setActionSuccess(t('hr.selfOnboarding.review.mfaReadyNotice'));
       await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
     } finally {
+      mfaInFlightRef.current = false;
       if (mountedRef.current && scopeRef.current === callScope) {
         setVerifyingMfa(false);
       }
@@ -634,9 +741,12 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   }
 
   async function handleRevealInvite(invite: HrPreboardingInviteSummary) {
-    if (busyActionKey !== null || isReadOnly) return;
+    if (busyActionRef.current !== null || isReadOnly) return;
+    const actionKey = `reveal:${invite.id}`;
+    busyActionRef.current = actionKey;
     const callScope = scopeRef.current;
-    setBusyActionKey(`reveal:${invite.id}`);
+    const capturedEpoch = wipeEpochRef.current;
+    setBusyActionKey(actionKey);
     setActionError(null);
     setActionSuccess(null);
     try {
@@ -647,6 +757,17 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
         handleActionFailure(outcome.reason);
         return;
       }
+      if (
+        !canCommitVolatileSecretWrite({
+          capturedEpoch,
+          currentEpoch: wipeEpochRef.current,
+          isMounted: mountedRef.current,
+          isAppActive: isAppActiveRef.current,
+          isTenantCurrent: isTenantScopeCurrent(),
+        })
+      ) {
+        return;
+      }
       updateVolatile((prev) => ({
         ...prev,
         revealedByInviteId: {
@@ -655,6 +776,9 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
         },
       }));
     } finally {
+      if (busyActionRef.current === actionKey) {
+        busyActionRef.current = null;
+      }
       if (mountedRef.current && scopeRef.current === callScope) {
         setBusyActionKey(null);
       }
@@ -662,11 +786,17 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   }
 
   async function handleApproveInvite(invite: HrPreboardingInviteSummary) {
-    if (busyActionKey !== null || isReadOnly || !canReviewSelfOnboardingInvite(role, invite)) {
+    if (
+      busyActionRef.current !== null ||
+      isReadOnly ||
+      !canReviewSelfOnboardingInvite(role, invite)
+    ) {
       return;
     }
+    const actionKey = `approve:${invite.id}`;
+    busyActionRef.current = actionKey;
     const callScope = scopeRef.current;
-    setBusyActionKey(`approve:${invite.id}`);
+    setBusyActionKey(actionKey);
     setActionError(null);
     setActionSuccess(null);
     try {
@@ -681,6 +811,9 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
       await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
       onDecided?.();
     } finally {
+      if (busyActionRef.current === actionKey) {
+        busyActionRef.current = null;
+      }
       if (mountedRef.current && scopeRef.current === callScope) {
         setBusyActionKey(null);
       }
@@ -688,11 +821,17 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   }
 
   async function handleRejectInvite(invite: HrPreboardingInviteSummary) {
-    if (busyActionKey !== null || isReadOnly || !canReviewSelfOnboardingInvite(role, invite)) {
+    if (
+      busyActionRef.current !== null ||
+      isReadOnly ||
+      !canReviewSelfOnboardingInvite(role, invite)
+    ) {
       return;
     }
+    const actionKey = `reject:${invite.id}`;
+    busyActionRef.current = actionKey;
     const callScope = scopeRef.current;
-    setBusyActionKey(`reject:${invite.id}`);
+    setBusyActionKey(actionKey);
     setActionError(null);
     setActionSuccess(null);
     try {
@@ -707,6 +846,9 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
       await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
       onDecided?.();
     } finally {
+      if (busyActionRef.current === actionKey) {
+        busyActionRef.current = null;
+      }
       if (mountedRef.current && scopeRef.current === callScope) {
         setBusyActionKey(null);
       }

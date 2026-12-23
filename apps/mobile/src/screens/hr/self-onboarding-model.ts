@@ -114,6 +114,20 @@ const DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const PHONE_RE = /^[+0-9][0-9\s().-]{4,38}$/;
 const CANONICAL_WAGE_RE = /^\d{1,16}(\.\d{1,4})?$/;
 
+function isValidCalendarIsoDate(raw: string): boolean {
+  if (!DATE_RE.test(raw)) return false;
+  const [yStr, mStr, dStr] = raw.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const day = Number(dStr);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() + 1 === month &&
+    dt.getUTCDate() === day
+  );
+}
+
 /**
  * Strictly gates Quick-Add, self-onboarding magic links, missing-docs roster badges,
  * and 1-tap self-onboarding review to organization owners and admins.
@@ -191,7 +205,6 @@ export interface SelfOnboardingVolatileState {
   pendingRetryEmployee: {
     employeeId: string;
     displayName: string;
-    phone?: string;
     effectiveFrom?: string;
   } | null;
   revealedByInviteId: Readonly<Record<string, HrPreboardingInviteDetail>>;
@@ -211,6 +224,41 @@ export function wipeSelfOnboardingVolatileState(
   return createEmptySelfOnboardingVolatileState();
 }
 
+/**
+ * Wipes one-time capability links and revealed plaintext PII while optionally
+ * retaining the non-secret `pendingRetryEmployee` ID across transient wipes
+ * (such as system-browser MFA backgrounding) so retrying cannot duplicate the employee.
+ */
+export function wipeSelfOnboardingSecretsOnly(
+  previous?: SelfOnboardingVolatileState | null,
+): SelfOnboardingVolatileState {
+  return {
+    quickAddLink: null,
+    pendingRetryEmployee: previous?.pendingRetryEmployee ?? null,
+    revealedByInviteId: {},
+  };
+}
+
+/**
+ * Guards async volatile writes (revealed PII or newly generated capability links)
+ * so an in-flight RPC that resolves after a wipe, background transition, or tenant
+ * switch can never restore secrets into component state.
+ */
+export function canCommitVolatileSecretWrite(params: {
+  capturedEpoch: number;
+  currentEpoch: number;
+  isMounted: boolean;
+  isAppActive: boolean;
+  isTenantCurrent: boolean;
+}): boolean {
+  return (
+    params.isMounted &&
+    params.isAppActive &&
+    params.isTenantCurrent &&
+    params.capturedEpoch === params.currentEpoch
+  );
+}
+
 export type SelfOnboardingFailureReason =
   | HrActionFailureReason
   | 'validation'
@@ -219,6 +267,7 @@ export type SelfOnboardingFailureReason =
   | 'validation-date'
   | 'validation-phone'
   | 'rate-limited'
+  | 'invite-limit'
   | 'conflict'
   | 'invalid-origin';
 
@@ -239,6 +288,9 @@ export function classifySelfOnboardingError(error: unknown): {
   const { code, status, message } = readErrorCodeAndStatus(error);
   if (code === 'RATE_LIMITED' || status === 429) {
     return { reason: 'rate-limited', code, status, message };
+  }
+  if (code === 'HR_PREBOARDING_LIMIT' || message.includes('HR_PREBOARDING_LIMIT')) {
+    return { reason: 'invite-limit', code, status, message };
   }
   if (code === 'CONFLICT' || status === 409) {
     return { reason: 'conflict', code, status, message };
@@ -267,6 +319,8 @@ export function selfOnboardingFailureMessageKey(
       return 'hr.selfOnboarding.error.validationPhone';
     case 'rate-limited':
       return 'hr.selfOnboarding.error.rateLimited';
+    case 'invite-limit':
+      return 'hr.selfOnboarding.error.inviteLimit';
     case 'conflict':
       return 'hr.selfOnboarding.error.conflict';
     case 'invalid-origin':
@@ -307,12 +361,20 @@ export function normalizeQuickAddWage(raw: string, locale: Locale = 'vi'): strin
       canonical = compact.replace(/\./g, '');
     } else if (/^\d{1,3}(?:\.\d{3}){2,}$/.test(compact)) {
       canonical = compact.replace(/\./g, '');
+    } else if (/^\d+\.\d{3}$/.test(compact)) {
+      // Reject ambiguous single dot followed by 3 digits in non-vi locales (e.g. "500.000")
+      // so thousands grouping is never silently saved as 1000x smaller.
+      return null;
     }
   } else if (hasComma) {
     if (/^\d{1,3}(?:,\d{3})+$/.test(compact) && locale === 'en') {
       canonical = compact.replace(/,/g, '');
     } else if (/^\d{1,3}(?:,\d{3}){2,}$/.test(compact)) {
       canonical = compact.replace(/,/g, '');
+    } else if (/^\d+,\d{3}$/.test(compact)) {
+      // Reject ambiguous single comma followed by 3 digits in non-en locales (e.g. "4,500")
+      // so thousands grouping is never silently saved as 1000x smaller.
+      return null;
     } else if (/^\d+,\d{1,4}$/.test(compact)) {
       canonical = compact.replace(',', '.');
     } else {
@@ -374,7 +436,7 @@ export function buildQuickAddEmployeeInput(
   }
 
   const rawDate = draft.effectiveFrom?.trim() || todayOverride || vietnamTodayDate();
-  if (!DATE_RE.test(rawDate)) {
+  if (!isValidCalendarIsoDate(rawDate)) {
     return { ok: false, reason: 'validation-date' };
   }
 
@@ -718,7 +780,10 @@ export function filterSubmittedSelfOnboardingInvites(
   invites: readonly HrPreboardingInviteSummary[],
 ): HrPreboardingInviteSummary[] {
   return invites
-    .filter((invite) => invite.status === 'submitted')
+    .filter(
+      (invite) =>
+        invite.status === 'submitted' && invite.inviteKind === 'employee_self_onboarding',
+    )
     .sort((a, b) => {
       const aTime = a.submittedAt ?? a.createdAt;
       const bTime = b.submittedAt ?? b.createdAt;
@@ -789,7 +854,11 @@ export function getVisibleMaskedIndicators(
 
 export function canReviewSelfOnboardingInvite(
   role: OrgRole,
-  invite: Pick<HrPreboardingInviteSummary, 'status'>,
+  invite: Pick<HrPreboardingInviteSummary, 'status' | 'inviteKind'>,
 ): boolean {
-  return canManageHrSelfOnboarding(role) && invite.status === 'submitted';
+  return (
+    canManageHrSelfOnboarding(role) &&
+    invite.status === 'submitted' &&
+    invite.inviteKind === 'employee_self_onboarding'
+  );
 }

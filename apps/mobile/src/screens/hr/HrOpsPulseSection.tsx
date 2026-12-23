@@ -341,6 +341,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   } | null>(null);
 
   const mountedRef = useRef(true);
+  const listRef = useRef<FlatList<HrActionFeedItem> | null>(null);
   const digestReqRef = useRef(0);
   const revokedNotifiedRef = useRef<string | null>(null);
   const isActiveRef = useRef(isActive);
@@ -992,6 +993,14 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setKioskOfflineHighSkew(options.filterHighSkew);
   }, []);
 
+  const handleFocusSelfOnboarding = useCallback(
+    (options: { filter: 'payroll_blocking' | 'pending_review' }) => {
+      onFocusSelfOnboarding?.(options);
+      listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    },
+    [onFocusSelfOnboarding],
+  );
+
   const handleKioskOfflineDecided = useCallback(() => {
     void actionFeedQuery.refetch();
   }, [actionFeedQuery.refetch]);
@@ -1004,10 +1013,17 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
         canOpenTeam={canOpenTeam}
         onNavigateHrTab={onNavigateHrTab}
         onFocusKioskOffline={handleFocusKioskOffline}
-        onFocusSelfOnboarding={onFocusSelfOnboarding}
+        onFocusSelfOnboarding={onFocusSelfOnboarding ? handleFocusSelfOnboarding : undefined}
       />
     ),
-    [locale, canOpenTeam, onNavigateHrTab, handleFocusKioskOffline, onFocusSelfOnboarding],
+    [
+      locale,
+      canOpenTeam,
+      onNavigateHrTab,
+      handleFocusKioskOffline,
+      onFocusSelfOnboarding,
+      handleFocusSelfOnboarding,
+    ],
   );
 
   const feedKeyExtractor = useCallback((item: HrActionFeedItem) => item.id, []);
@@ -1866,6 +1882,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
 
   return (
     <FlatList
+      ref={listRef}
       style={[styles.scrollContainer, { backgroundColor: palette.background }]}
       contentContainerStyle={styles.scrollContent}
       data={isAccessDenied || isReadOnly ? [] : filteredFeedItems}

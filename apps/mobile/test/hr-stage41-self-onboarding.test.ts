@@ -35,6 +35,7 @@ import {
   buildPreboardingShareUrl,
   buildQuickAddEmployeeInput,
   buildSelfOnboardingInviteCreateInput,
+  canCommitVolatileSecretWrite,
   canManageHrSelfOnboarding,
   canReviewSelfOnboardingInvite,
   classifySelfOnboardingError,
@@ -57,6 +58,7 @@ import {
   SELF_ONBOARDING_CACHE_PURGE_TRIGGERS,
   selfOnboardingFailureMessageKey,
   shouldShowVnRegionField,
+  wipeSelfOnboardingSecretsOnly,
   wipeSelfOnboardingVolatileState,
   type HrEmployeeSummary,
   type HrPreboardingInviteDetail,
@@ -304,12 +306,30 @@ describe('Stage 41 S41-4: RBAC, VN vs Global Quick-Add, Share/Copy & Retry-Witho
     expect(shouldShowVnRegionField('global')).toBe(false);
 
     expect(normalizeQuickAddWage('15.000.000', 'vi')).toBe('15000000');
+    expect(normalizeQuickAddWage('500.000', 'vi')).toBe('500000');
     expect(normalizeQuickAddWage('4.500,50', 'vi')).toBe('4500.50');
+    expect(normalizeQuickAddWage('4,500', 'en')).toBe('4500');
     expect(normalizeQuickAddWage('4,500.50', 'en')).toBe('4500.50');
     expect(normalizeQuickAddWage('12.3456', 'en')).toBe('12.3456');
+    // Ambiguous single separator + 3 digits that disagrees with locale grouping is rejected
+    expect(normalizeQuickAddWage('500.000', 'en')).toBeNull();
+    expect(normalizeQuickAddWage('4,500', 'vi')).toBeNull();
     expect(normalizeQuickAddWage('-500', 'en')).toBeNull();
     expect(normalizeQuickAddWage('12.34567', 'en')).toBeNull();
     expect(normalizeQuickAddWage('abc', 'vi')).toBeNull();
+
+    // Impossible calendar date is rejected client-side
+    expect(
+      buildQuickAddEmployeeInput(
+        {
+          displayName: 'Invalid Date Staff',
+          baseWage: '15000000',
+          effectiveFrom: '2026-02-31',
+          localizationPack: 'vn',
+        },
+        'vi',
+      ),
+    ).toEqual({ ok: false, reason: 'validation-date' });
 
     const vnBuilt = buildQuickAddEmployeeInput(
       {
@@ -476,17 +496,33 @@ describe('Stage 41 S41-4: RBAC, VN vs Global Quick-Add, Share/Copy & Retry-Witho
     expect(addSpy).toHaveBeenCalledTimes(1);
     expect(createInviteSpy).toHaveBeenCalledTimes(1);
 
-    // Attempt 2: retry passing existingEmployeeId -> skips employee.add completely!
+    // Simulate transient app-background / tab-leave secret wipe while draft inputs are already cleared:
+    // volatile secrets are wiped, while non-secret pendingRetryEmployee survives so resubmit cannot duplicate.
+    const postWipeVolatile = wipeSelfOnboardingSecretsOnly({
+      quickAddLink: null,
+      pendingRetryEmployee: {
+        employeeId: attempt1.employeeId!,
+        displayName: 'Le Thu Ha',
+        effectiveFrom: '2026-12-20',
+      },
+      revealedByInviteId: {
+        [INVITE_ID_1]: makeInviteDetail(),
+      },
+    });
+    expect(postWipeVolatile.revealedByInviteId).toEqual({});
+    expect(postWipeVolatile.pendingRetryEmployee?.employeeId).toBe(EMP_ID_1);
+
+    // Attempt 2: retry passing preserved existingEmployeeId with blank cleared draft -> skips employee.add completely!
     const attempt2 = await quickAddEmployeeAndGenerateLink(
       { client: fakeClient },
       {
         serverUrl: 'https://api.ludy.vn',
         policy: { kind: 'cloud', url: 'https://api.ludy.vn' },
-        existingEmployeeId: attempt1.employeeId,
+        existingEmployeeId: postWipeVolatile.pendingRetryEmployee?.employeeId,
         draft: {
-          displayName: 'Le Thu Ha',
-          baseWage: '16000000',
-          effectiveFrom: '2026-12-20',
+          displayName: postWipeVolatile.pendingRetryEmployee?.displayName ?? '',
+          baseWage: '',
+          effectiveFrom: postWipeVolatile.pendingRetryEmployee?.effectiveFrom ?? '',
           localizationPack: 'vn',
         },
       },
@@ -608,25 +644,45 @@ describe('Stage 41 S41-4: Missing-Docs Progress Badges & 5 Filter Pills (VN vs G
 });
 
 describe('Stage 41 S41-4: 1-Tap Approve/Reject, Masked Defaults & Single-Shot MFA Step-Up', () => {
-  it('filters submitted invites newest first and hides insuranceNumber badge on Global orgs', () => {
+  it('filters submitted employee_self_onboarding invites newest first, excludes candidate invites, and hides insuranceNumber badge on Global orgs', () => {
     const older = makeInviteSummary({
       id: INVITE_ID_1,
       status: 'submitted',
+      inviteKind: 'employee_self_onboarding',
       submittedAt: '2026-12-19T08:00:00Z',
     });
     const newer = makeInviteSummary({
       id: INVITE_ID_2,
       status: 'submitted',
+      inviteKind: 'employee_self_onboarding',
       submittedAt: '2026-12-20T12:00:00Z',
     });
-    const pending = makeInviteSummary({ id: EMP_ID_2, status: 'pending', submittedAt: null });
+    const candidateSubmitted = makeInviteSummary({
+      id: EMP_ID_1,
+      status: 'submitted',
+      inviteKind: 'candidate',
+      employeeId: null,
+      submittedAt: '2026-12-21T09:00:00Z',
+    });
+    const pending = makeInviteSummary({
+      id: EMP_ID_2,
+      status: 'pending',
+      inviteKind: 'employee_self_onboarding',
+      submittedAt: null,
+    });
 
-    const submitted = filterSubmittedSelfOnboardingInvites([older, pending, newer]);
+    const submitted = filterSubmittedSelfOnboardingInvites([
+      older,
+      candidateSubmitted,
+      pending,
+      newer,
+    ]);
     expect(submitted.map((i) => i.id)).toEqual([INVITE_ID_2, INVITE_ID_1]);
     expect(canReviewSelfOnboardingInvite('owner', newer)).toBe(true);
     expect(canReviewSelfOnboardingInvite('admin', newer)).toBe(true);
     expect(canReviewSelfOnboardingInvite('member', newer)).toBe(false);
     expect(canReviewSelfOnboardingInvite('owner', pending)).toBe(false);
+    expect(canReviewSelfOnboardingInvite('owner', candidateSubmitted)).toBe(false);
 
     const vnIndicators = getVisibleMaskedIndicators(newer, 'vn');
     expect(vnIndicators.map((item) => item.key)).toEqual([
@@ -741,6 +797,17 @@ describe('Stage 41 S41-4: 1-Tap Approve/Reject, Masked Defaults & Single-Shot MF
       },
     });
 
+    expect(
+      classifySelfOnboardingError(
+        Object.assign(new Error('HR_PREBOARDING_LIMIT'), {
+          code: 'HR_PREBOARDING_LIMIT',
+          status: 409,
+        }),
+      ).reason,
+    ).toBe('invite-limit');
+    expect(selfOnboardingFailureMessageKey('invite-limit')).toBe(
+      'hr.selfOnboarding.error.inviteLimit',
+    );
     expect(
       classifySelfOnboardingError(Object.assign(new Error('conflict'), { code: 'CONFLICT', status: 409 }))
         .reason,
@@ -862,12 +929,58 @@ describe('Stage 41 S41-4: Ops Pulse Watches & 5-Trigger Cache/PII Wipe', () => {
         [INVITE_ID_1]: makeInviteDetail(),
       },
     };
+    const secretsOnlyWiped = wipeSelfOnboardingSecretsOnly(populatedVolatile);
+    expect(secretsOnlyWiped.quickAddLink).toBeNull();
+    expect(secretsOnlyWiped.revealedByInviteId).toEqual({});
+    expect(secretsOnlyWiped.pendingRetryEmployee).toEqual({
+      employeeId: EMP_ID_1,
+      displayName: 'Nguyen Minh Anh',
+    });
+
     const wiped = wipeSelfOnboardingVolatileState(populatedVolatile);
     expect(wiped.quickAddLink).toBeNull();
     expect(wiped.pendingRetryEmployee).toBeNull();
     expect(wiped.revealedByInviteId).toEqual({});
 
-    // Verify 5-trigger wiring in screen sources
+    // In-flight reveal/link results arriving after a wipe, background transition, or tenant change must be discarded
+    expect(
+      canCommitVolatileSecretWrite({
+        capturedEpoch: 3,
+        currentEpoch: 3,
+        isMounted: true,
+        isAppActive: true,
+        isTenantCurrent: true,
+      }),
+    ).toBe(true);
+    expect(
+      canCommitVolatileSecretWrite({
+        capturedEpoch: 3,
+        currentEpoch: 4,
+        isMounted: true,
+        isAppActive: true,
+        isTenantCurrent: true,
+      }),
+    ).toBe(false);
+    expect(
+      canCommitVolatileSecretWrite({
+        capturedEpoch: 3,
+        currentEpoch: 3,
+        isMounted: true,
+        isAppActive: false,
+        isTenantCurrent: true,
+      }),
+    ).toBe(false);
+    expect(
+      canCommitVolatileSecretWrite({
+        capturedEpoch: 3,
+        currentEpoch: 3,
+        isMounted: true,
+        isAppActive: true,
+        isTenantCurrent: false,
+      }),
+    ).toBe(false);
+
+    // Verify 5-trigger wiring, AppState query gating, epoch guard, sync double-submit ref, and MFA return guard
     const sectionSrc = readFileSync(
       join(MOBILE_ROOT, 'src/screens/hr/HrOpsSelfOnboardingSection.tsx'),
       'utf8',
@@ -878,6 +991,11 @@ describe('Stage 41 S41-4: Ops Pulse Watches & 5-Trigger Cache/PII Wipe', () => {
     expect(sectionSrc).toContain("purgeSelfOnboardingQueriesForTrigger(qc, 'org-switch')");
     expect(sectionSrc).toContain("purgeSelfOnboardingQueriesForTrigger(qc, 'session-revoked')");
     expect(sectionSrc).toContain('AppState.addEventListener');
+    expect(sectionSrc).toContain('isAppActive && canManage');
+    expect(sectionSrc).toContain('wipeEpochRef');
+    expect(sectionSrc).toContain('canCommitVolatileSecretWrite');
+    expect(sectionSrc).toContain('busyActionRef');
+    expect(sectionSrc).toContain('mfaInFlightRef');
     expect(sectionSrc).toContain('session.subscribe');
     expect(sectionSrc).toContain('session.stepUpMfa()');
 

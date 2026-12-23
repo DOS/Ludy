@@ -3,7 +3,7 @@
 // S36-2, 'recruiting' S36-3), strictly gated to owner/admin (issues #9663, #9664, #9665).
 
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ScrollView, View } from 'react-native';
 import type { MessageKey } from '../../i18n.ts';
 import { t } from '../../runtime.ts';
@@ -122,6 +122,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     initialPill = 'pulse',
     sections,
     onNavigateHrTab,
+    onFocusSelfOnboarding: onFocusSelfOnboardingProp,
     onScopeRevoked,
   } = props;
   const palette = usePalette();
@@ -196,10 +197,14 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     setSelectedPill(next);
   }
 
-  function handleFocusSelfOnboarding(options: { filter: 'payroll_blocking' | 'pending_review' }) {
-    setSelfOnboardingFocusFilter(options.filter);
-    setSelfOnboardingFocusSignal((prev) => prev + 1);
-  }
+  const handleFocusSelfOnboarding = useCallback(
+    (options: { filter: 'payroll_blocking' | 'pending_review' }) => {
+      setSelfOnboardingFocusFilter(options.filter);
+      setSelfOnboardingFocusSignal((prev) => prev + 1);
+      onFocusSelfOnboardingProp?.(options);
+    },
+    [onFocusSelfOnboardingProp],
+  );
 
   const opsHeaderContent = (
     <View style={{ gap: 10 }}>
