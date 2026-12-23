@@ -27,6 +27,16 @@ describe('meetings.link.by_target keyset input (#9579)', () => {
     expect(zMeetingsOfTargetInput.safeParse({ ...BASE, keyset: { after: {} } }).success).toBe(false);
   });
 
+  it('takes `onlyOpenItems` (#12260) as an optional boolean beside the keyset, and refuses anything else', () => {
+    expect(zMeetingsOfTargetInput.safeParse({ ...BASE, onlyOpenItems: true }).success).toBe(true);
+    expect(zMeetingsOfTargetInput.safeParse({ ...BASE, onlyOpenItems: false, keyset: {} }).success).toBe(true);
+    expect(zMeetingsOfTargetInput.safeParse({ ...before('2026-06-01T00:00:00Z'), limit: 2, onlyOpenItems: true }).success).toBe(true);
+    for (const bad of ['yes', 1, null, {}, []]) expect(zMeetingsOfTargetInput.safeParse({ ...BASE, onlyOpenItems: bad }).success).toBe(false);
+    expect(zMeetingsOfTargetInput.safeParse({ ...BASE, onlyOpenItem: true }).success).toBe(false);
+    // The parsed input without the flag has no such key: the unchanged input stays unchanged.
+    expect('onlyOpenItems' in zMeetingsOfTargetInput.parse(BASE)).toBe(false);
+  });
+
   it('types the answer\'s sortAt as a timestamp, and leaves it out of the answer without a keyset', () => {
     const row = { linkId: randomUUID(), meetingId: randomUUID(), title: 'Họp', startedAt: null, status: 'ready', visibility: 'org', recorderUserId: randomUUID() };
     expect(zMeetingOfTarget.safeParse(row).success).toBe(true);
