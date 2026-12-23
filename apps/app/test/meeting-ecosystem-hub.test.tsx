@@ -26,11 +26,15 @@ const PROJECT_ID_2 = '44444444-4444-4444-8444-444444444499';
 const TASK_ID_LINKED = '55555555-5555-4555-8555-555555555551';
 const TASK_ID_UNLINKED = '55555555-5555-4555-8555-555555555552';
 const TASK_ID_ACCEPTED_NEW = '55555555-5555-4555-8555-555555555553';
+const TASK_ID_OTHER_PROJECT = '55555555-5555-4555-8555-555555555554';
 const ITEM_ID_LINKED = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
 const ITEM_ID_ACCEPTED = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
 const ITEM_ID_PUBLISHED = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3';
 const ITEM_ID_DRAFT_SUGGESTED = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4';
 const ITEM_ID_NEEDS_ASSIGNEE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5';
+const ITEM_ID_FLAGGED = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6';
+const ITEM_ID_NO_DATE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa7';
+const ITEM_ID_OTHER_PROJECT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8';
 const ENVELOPE_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 
 const state = vi.hoisted(() => ({
@@ -95,7 +99,10 @@ vi.mock('../src/lib/api.ts', async () => {
                 state.queryFnsCalled.push({ route, input });
                 if (route === 'projects.taskProjects') {
                   if (state.handlers['projects.taskProjects']) return state.handlers['projects.taskProjects'](input);
-                  return [{ taskId: TASK_ID_LINKED, project: { id: PROJECT_ID, name: 'Trien khai ERP' } }];
+                  return [
+                    { taskId: TASK_ID_LINKED, project: { id: PROJECT_ID, name: 'Trien khai ERP' } },
+                    { taskId: TASK_ID_OTHER_PROJECT, project: { id: PROJECT_ID_2, name: 'Du an Khac' } },
+                  ];
                 }
                 if (route === 'crm.deals.get') {
                   if (state.handlers['crm.deals.get']) return state.handlers['crm.deals.get'](input);
@@ -407,7 +414,37 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
             status: 'suggested',
             taskId: null,
             positions: [],
+            clean: false,
             title: 'Viec chua ro nguoi phu trach',
+          }),
+          makeItem({
+            id: ITEM_ID_FLAGGED,
+            stage: 'published',
+            status: 'suggested',
+            taskId: null,
+            positions: [{ id: POSITION_ID, title: 'Quan ly du an' }],
+            flags: ['contact_in_title'],
+            clean: false,
+            title: 'Goi 0901234567 chot don',
+            whenDate: '2026-12-25',
+          }),
+          makeItem({
+            id: ITEM_ID_NO_DATE,
+            stage: 'published',
+            status: 'suggested',
+            taskId: null,
+            positions: [{ id: POSITION_ID, title: 'Quan ly du an' }],
+            flags: [],
+            clean: false,
+            title: 'Gui tai lieu huong dan',
+            whenDate: null,
+          }),
+          makeItem({
+            id: ITEM_ID_OTHER_PROJECT,
+            stage: 'published',
+            status: 'accepted',
+            taskId: TASK_ID_OTHER_PROJECT,
+            title: 'Viec dang nam o du an khac',
           }),
           makeItem({
             id: ITEM_ID_DRAFT_SUGGESTED,
@@ -617,8 +654,20 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     expect(state.toasts[0]?.message).toContain('could not be linked');
   });
 
-  it('launches ContractDrafterDialog lazily with pre-matched NDA template, enriches CRM contact, and navigates on draft envelope creation', async () => {
-    seedCachedLinks([makeLink({ id: 'l1', kind: 'party', targetId: PARTY_ID, label: 'Cong ty Minh Anh' })]);
+  it('launches ContractDrafterDialog lazily with pre-matched NDA template, enriches ALL linked contacts via useQueries, and navigates on draft envelope creation', async () => {
+    seedCachedLinks([
+      makeLink({ id: 'l1', kind: 'party', targetId: PARTY_ID, label: 'Cong ty Minh Anh' }),
+      makeLink({ id: 'l2', kind: 'party', targetId: OTHER_PARTY_ID, label: 'Cong ty Binh Minh' }),
+    ]);
+    state.handlers['crm.parties.search'] = async (input) => {
+      if (String(input.q).includes('Minh Anh')) {
+        return [{ id: PARTY_ID, name: 'Cong ty TNHH Minh Anh', kind: 'organization', taxCode: '0312345678' }];
+      }
+      if (String(input.q).includes('Binh Minh')) {
+        return [{ id: OTHER_PARTY_ID, name: 'Cong ty CP Binh Minh', kind: 'organization', taxCode: '0398765432' }];
+      }
+      return [];
+    };
     const { container } = renderHub({ meetingTitle: 'Thỏa thuận bảo mật NDA đối tác' });
     await flushAsync();
 
@@ -629,13 +678,15 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     act(() => clickNode(container.querySelector('[data-testid="ecosystem-contract-open-btn"]')!));
     await flushAsync();
 
-    expect(state.queryFnsCalled.some((q) => q.route === 'crm.parties.search')).toBe(true);
+    const searchQueries = state.queryFnsCalled.filter((q) => q.route === 'crm.parties.search');
+    expect(searchQueries).toHaveLength(2);
     expect(container.querySelector('[data-testid="mock-contract-drafter-dialog"]')).not.toBeNull();
     expect(state.drafterProps?.initialKind).toBe('nda');
     expect(state.drafterProps?.defaultPartyAName).toBe('Acme VN');
     expect(state.drafterProps?.hasWriterRole).toBe(true);
     expect(state.drafterProps?.crmContacts).toEqual([
       { id: PARTY_ID, name: 'Cong ty TNHH Minh Anh', kind: 'organization', taxCode: '0312345678' },
+      { id: OTHER_PARTY_ID, name: 'Cong ty CP Binh Minh', kind: 'organization', taxCode: '0398765432' },
     ]);
 
     act(() => clickNode(container.querySelector('[data-testid="mock-drafter-create"]')!));
@@ -648,7 +699,7 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     });
   });
 
-  it('lazily checks linked project tasks, attaches accepted task via addTask, accepts & attaches single-seat item via actionItems.accept, and guides unpositioned item to Summary', async () => {
+  it('lazily checks linked project tasks, enforces item.clean/flags/date safeguards, flags tasks in other projects, and resets state on project relink', async () => {
     seedCachedLinks([makeLink({ id: 'l1', kind: 'project', targetId: PROJECT_ID, label: 'Trien khai ERP' })]);
     const onOpenActionItems = vi.fn();
     const { container } = renderHub({ onOpenActionItems });
@@ -662,12 +713,28 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     // Lazily queried taskProjects once expanded.
     expect(state.queryFnsCalled).toHaveLength(1);
     expect(state.queryFnsCalled[0]?.route).toBe('projects.taskProjects');
-    expect(state.queryFnsCalled[0]?.input).toEqual({ taskIds: [TASK_ID_LINKED, TASK_ID_UNLINKED] });
+    expect(state.queryFnsCalled[0]?.input).toEqual({
+      taskIds: [TASK_ID_LINKED, TASK_ID_UNLINKED, TASK_ID_OTHER_PROJECT],
+    });
 
     // Unpublished draft suggested item is NOT listed.
     expect(container.querySelector(`[data-testid="ecosystem-project-task-row-${ITEM_ID_DRAFT_SUGGESTED}"]`)).toBeNull();
     // Already-linked task shows synced badge.
     expect(container.querySelector(`[data-testid="ecosystem-project-task-synced-${ITEM_ID_LINKED}"]`)).not.toBeNull();
+    // Task already in another project shows other-project badge instead of an attach button (avoiding 409).
+    const otherProjBadge = container.querySelector(`[data-testid="ecosystem-project-task-other-project-${ITEM_ID_OTHER_PROJECT}"]`);
+    expect(otherProjBadge?.textContent).toContain('Du an Khac');
+    expect(container.querySelector(`[data-testid="ecosystem-project-task-action-${ITEM_ID_OTHER_PROJECT}"]`)).toBeNull();
+
+    // Clean item shows assignee & seat title on the row before clicking accept.
+    const assigneeEl = container.querySelector(`[data-testid="ecosystem-project-task-assignee-${ITEM_ID_PUBLISHED}"]`);
+    expect(assigneeEl?.textContent).toContain('Lan (Quan ly du an)');
+
+    // Flagged item (contact_in_title) and item without parsed due date MUST NOT offer 1-click accept; both route to Summary.
+    expect(container.querySelector(`[data-testid="ecosystem-project-task-action-${ITEM_ID_FLAGGED}"]`)).toBeNull();
+    expect(container.querySelector(`[data-testid="ecosystem-project-task-confirm-${ITEM_ID_FLAGGED}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-testid="ecosystem-project-task-action-${ITEM_ID_NO_DATE}"]`)).toBeNull();
+    expect(container.querySelector(`[data-testid="ecosystem-project-task-confirm-${ITEM_ID_NO_DATE}"]`)).not.toBeNull();
 
     // Attach accepted item with existing taskId.
     act(() => clickNode(container.querySelector(`[data-testid="ecosystem-project-task-action-${ITEM_ID_ACCEPTED}"]`)!));

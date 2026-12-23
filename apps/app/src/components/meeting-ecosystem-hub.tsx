@@ -2,7 +2,7 @@
 // Post-Meeting Cross-App Ecosystem Hub ("Goi y dong bo he sinh thai Ludy") mounted on Meeting Detail (followup tab):
 // detects deterministic VI/EN post-meeting signals (100% AI-off compatible, zero extra RPCs on initial render)
 // and launches explicit human-approved drafts into Quotes, Sign Starter Contracts, Linked Project Tasks, and CRM Care.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
@@ -401,17 +401,13 @@ export function MeetingEcosystemHub({
     retry: false,
   });
 
-  const taskIdsInLinkedProject = useMemo(() => {
-    const set = new Set<string>();
-    const projectId = model.targets.project?.targetId;
-    if (!projectId) return set;
+  const taskProjectByTaskId = useMemo(() => {
+    const map = new Map<string, { id: string; name: string }>();
     for (const entry of taskProjectsQuery.data ?? []) {
-      if (entry.project.id === projectId) {
-        set.add(entry.taskId);
-      }
+      map.set(entry.taskId, entry.project);
     }
-    return set;
-  }, [taskProjectsQuery.data, model.targets.project?.targetId]);
+    return map;
+  }, [taskProjectsQuery.data]);
 
   const syncProjectTaskMutation = useMutation({
     mutationFn: async (vars: {
@@ -431,20 +427,21 @@ export function MeetingEcosystemHub({
         return { mode: 'attached' as const, itemId: vars.item.id };
       }
       const singlePosition = vars.item.positions.length === 1 ? vars.item.positions[0] : undefined;
-      if (!singlePosition) {
-        throw new Error(t('projectTasks.needsAssigneeHint'));
+      const validDue = normalizeIsoDay(vars.item.whenDate);
+      if (!vars.item.clean || vars.item.flags.length > 0 || !singlePosition || !validDue) {
+        throw new Error(t('projectTasks.needsReviewHint'));
       }
       const cleanTitle = sanitizeEcosystemText(vars.item.title, PROJECT_TASK_TITLE_MAX_CHARS);
       if (!cleanTitle) {
         throw new Error(t('projectTasks.emptyTitleError'));
       }
-      // Accept the action item first so `taskId` is recorded permanently on the meeting item
+      // Accept the clean, unflagged action item first so `taskId` is recorded permanently on the meeting item
       // (preventing duplicate tasks across reloads, redactions, other readers, or later accepts).
       const accepted = await orpc.meetings.actionItems.accept.call({
         itemId: vars.item.id,
         confirmed: true,
         title: cleanTitle,
-        due: normalizeIsoDay(vars.item.whenDate),
+        due: validDue,
         positionId: singlePosition.id,
         ...(vars.item.updatedAt ? { basedOn: vars.item.updatedAt } : {}),
       });
@@ -544,34 +541,61 @@ export function MeetingEcosystemHub({
     retry: false,
   });
 
-  // Lazy lookup of primary linked contact's taxCode/kind ONLY when ContractDrafterDialog is opened.
-  const primaryPartySearchName = useMemo(() => {
-    const firstLabel = sanitizeEcosystemText(model.targets.parties[0]?.label, 100);
-    if (firstLabel) return firstLabel;
-    const dealPartyName = sanitizeEcosystemText(linkedDealQuery.data?.partyName, 100);
-    return dealPartyName;
-  }, [model.targets.parties, linkedDealQuery.data?.partyName]);
+  // Lazy lookup of every distinct linked contact's taxCode/kind ONLY when ContractDrafterDialog is opened.
+  const contactSearchTerms = useMemo(() => {
+    if (!drafterOpen || !modules.crm) return [] as string[];
+    const terms: string[] = [];
+    const seen = new Set<string>();
+    const addTerm = (raw: string | null | undefined) => {
+      const cleaned = sanitizeEcosystemText(raw, 100);
+      if (!cleaned) return;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      terms.push(cleaned);
+    };
+    for (const party of model.targets.parties) {
+      addTerm(party.label);
+    }
+    addTerm(linkedDealQuery.data?.partyName);
+    return terms.slice(0, 10);
+  }, [drafterOpen, modules.crm, model.targets.parties, linkedDealQuery.data?.partyName]);
 
-  const partySearchQuery = useQuery({
-    ...orpc.crm.parties.search.queryOptions({
-      input: { q: primaryPartySearchName, limit: 10 },
-    }),
-    enabled: drafterOpen && modules.crm && primaryPartySearchName !== '',
-    staleTime: 60_000,
-    retry: false,
+  const partySearchQueries = useQueries({
+    queries: contactSearchTerms.map((q) => ({
+      ...orpc.crm.parties.search.queryOptions({
+        input: { q, limit: 10 },
+      }),
+      enabled: drafterOpen && modules.crm,
+      staleTime: 60_000,
+      retry: false,
+    })),
   });
+
+  const mergedSearchedParties = useMemo(() => {
+    const out: Array<{ id: string; name: string; kind: 'organization' | 'person'; taxCode: string | null }> = [];
+    const seenIds = new Set<string>();
+    for (const query of partySearchQueries) {
+      for (const party of query.data ?? []) {
+        if (seenIds.has(party.id)) continue;
+        seenIds.add(party.id);
+        out.push(party);
+      }
+    }
+    return out;
+  }, [partySearchQueries]);
 
   const contractCrmContacts = useMemo(
     () =>
       buildContractCrmContacts({
         linkedParties: model.targets.parties,
-        searchedParties: partySearchQuery.data,
+        searchedParties: mergedSearchedParties,
         dealParty: linkedDealQuery.data
           ? { id: linkedDealQuery.data.partyId, name: linkedDealQuery.data.partyName }
           : null,
         fallbackLabel: t('unnamedRecord'),
       }),
-    [model.targets.parties, partySearchQuery.data, linkedDealQuery.data, t],
+    [model.targets.parties, mergedSearchedParties, linkedDealQuery.data, t],
   );
 
   const carePartyOptions = useMemo(
@@ -1070,12 +1094,28 @@ export function MeetingEcosystemHub({
                   <ul className="divide-y divide-border/70 text-xs">
                     {model.context.syncableActionItems.map((item) => {
                       const rowKey = projectItemKey(linkedProject.targetId, item.id);
-                      const alreadyLinked =
-                        syncedProjectItemKeys.has(rowKey) ||
-                        (item.taskId !== null && taskIdsInLinkedProject.has(item.taskId));
-                      const canAcceptDirectly = item.taskId === null && item.positions.length === 1;
+                      const existingProject = item.taskId !== null ? taskProjectByTaskId.get(item.taskId) : undefined;
+                      const alreadyLinkedHere =
+                        syncedProjectItemKeys.has(rowKey) || existingProject?.id === linkedProject.targetId;
+                      const linkedOtherProject =
+                        !alreadyLinkedHere && existingProject !== undefined ? existingProject : null;
+                      // Only clean, unflagged items with a single seat and valid parsed due date may be 1-click accepted here;
+                      // flagged or incomplete items route to the Summary tab so the user reviews warnings and fields directly.
+                      const canAcceptDirectly =
+                        item.taskId === null &&
+                        item.clean &&
+                        item.flags.length === 0 &&
+                        item.positions.length === 1 &&
+                        normalizeIsoDay(item.whenDate) !== null;
                       const isThisPending = syncProjectTaskMutation.isPending && syncingProjectItemKey === rowKey;
                       const displayTitle = sanitizeEcosystemText(item.title, PROJECT_TASK_TITLE_MAX_CHARS) || t('unnamedRecord');
+                      const cleanWho = sanitizeEcosystemText(item.who, 80);
+                      const singleSeatTitle =
+                        item.positions.length === 1 ? sanitizeEcosystemText(item.positions[0]?.title, 80) : '';
+                      const assigneeSummary =
+                        cleanWho && singleSeatTitle
+                          ? `${cleanWho} (${singleSeatTitle})`
+                          : cleanWho || singleSeatTitle;
                       return (
                         <li
                           key={item.id}
@@ -1084,13 +1124,24 @@ export function MeetingEcosystemHub({
                         >
                           <div className="min-w-0 flex-1 space-y-0.5">
                             <p className="font-medium text-foreground">{displayTitle}</p>
+                            {assigneeSummary && (
+                              <p className="text-muted-foreground" data-testid={`ecosystem-project-task-assignee-${item.id}`}>
+                                {t('projectTasks.assigneeLabel', { assignee: assigneeSummary })}
+                              </p>
+                            )}
                             {item.whenDate && (
                               <p className="text-muted-foreground">{t('projectTasks.dueLabel', { date: item.whenDate })}</p>
                             )}
                           </div>
-                          {alreadyLinked ? (
+                          {alreadyLinkedHere ? (
                             <Badge variant="secondary" data-testid={`ecosystem-project-task-synced-${item.id}`}>
                               {t('projectTasks.syncedBadge')}
+                            </Badge>
+                          ) : linkedOtherProject ? (
+                            <Badge variant="outline" data-testid={`ecosystem-project-task-other-project-${item.id}`}>
+                              {t('projectTasks.inOtherProjectBadge', {
+                                project: sanitizeEcosystemText(linkedOtherProject.name, 60) || t('unnamedRecord'),
+                              })}
                             </Badge>
                           ) : item.taskId !== null || canAcceptDirectly ? (
                             <Button
@@ -1126,8 +1177,8 @@ export function MeetingEcosystemHub({
                               {t('projectTasks.confirmInSummaryButton')}
                             </Button>
                           ) : (
-                            <Badge variant="outline" data-testid={`ecosystem-project-task-needs-assignee-${item.id}`}>
-                              {t('projectTasks.needsAssigneeHint')}
+                            <Badge variant="outline" data-testid={`ecosystem-project-task-needs-review-${item.id}`}>
+                              {t('projectTasks.needsReviewHint')}
                             </Badge>
                           )}
                         </li>
