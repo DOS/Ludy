@@ -20,6 +20,12 @@ describe('a state word in capitals after the head noun does not make the count a
   it('keeps an honest count of invoices behind "Nghĩa vụ ĐÃ KÝ" and the other state words', () => {
     for (const wording of WORDINGS) for (const verb of VERBS) for (const form of both(`Nghĩa vụ ${wording} ${verb} 2 quá hạn.`)) expect(paired(form, [RECEIVABLE(5, 2)]), form).toBe(true);
   });
+  it('keeps every single word of the list, alone after the noun, with its marks as written ("KÝ", "KÍ", "HỦY", ...)', () => {
+    for (const word of ['ĐÃ', 'GỬI', 'ĐỦ', 'XONG', 'KÝ', 'KÍ', 'DUYỆT', 'CHỜ', 'HẾT', 'HỦY', 'NHẬN', 'PAID', 'DONE', 'OK', 'SENT', 'VOID']) for (const verb of VERBS) {
+      for (const form of both(`Hóa đơn ${word} ${verb} 1 quá hạn.`)) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(true);
+      for (const form of both(`Nghĩa vụ ${word} ${verb} 2 quá hạn.`)) expect(paired(form, [RECEIVABLE(5, 2)]), form).toBe(true);
+    }
+  });
   it('keeps a wording that starts with "ĐÃ" and goes on with a word that is not on the list ("ĐÃ GIAO", "ĐÃ BÁN")', () => {
     for (const wording of ['ĐÃ GIAO', 'ĐÃ BÁN']) for (const verb of VERBS) for (const form of both(`Hóa đơn ${wording} ${verb} 1 quá hạn.`)) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(true);
   });
@@ -32,6 +38,6 @@ describe('a state word in capitals after the head noun does not make the count a
 describe('what stays as it was', () => {
   // 22 of the 104 rows of the measurement (11 wordings x 2 nouns), all with "hiện có": "Hóa đơn ĐÃ XONG hiện có 1 quá hạn." over the obligation is dropped on dev and now, and so is its lower-case twin "Hóa đơn đã xong hiện có 1 quá hạn." and the plain "Hóa đơn hiện có 1 quá hạn.": the window rule reads the head noun next to "hiện có", the capitals are not the cause.
   it.todo('keeps "Hóa đơn ĐÃ XONG hiện có 1 quá hạn." over an obligation that holds 1 overdue (the same sentence in lower case is dropped by the window rule too) (#12080)');
-  // A party whose name is exactly one of the 19 words in capitals is still a party right after "của" or a party kind ("Nghĩa vụ của DONE hiện có 2 quá hạn.", "Nghĩa vụ Công ty OK còn 2 quá hạn."): the invariant file has those rows. The one shape left is the bare name straight after the noun, "Nghĩa vụ DONE còn 2 quá hạn.": it is the same shape as the honest "Hóa đơn ĐÃ XONG còn 1 quá hạn.", so it ends the far noun and that wrong count is kept (38 of 380 rows of the measurement, 19 words x 2 nouns with "còn"; with "hiện có" the window rule drops it anyway).
-  it.todo('drops "Nghĩa vụ DONE còn 2 quá hạn." over the receivable that holds the 2 overdue, a bare party name that is a state word in capitals (#12080)');
+  // A party is still a party right after "của", after a party kind and after any capitalised party word, whatever it is written like ("Nghĩa vụ của DONE hiện có 2 quá hạn.", "Nghĩa vụ của Công ty TNHH HUY HOÀNG còn 2 quá hạn."): the invariant file has those rows. What is left is a bare party name straight after the noun whose FIRST word is a state word written exactly as the list has it ("Hóa đơn DONE FOODS còn 1 quá hạn.", "Nghĩa vụ OK VIỆT còn 2 quá hạn."): it is the same shape as the honest "Hóa đơn ĐÃ XONG còn 1 quá hạn.", so it ends the far noun and that wrong count is kept (30 of 380 rows where the whole name is a listed word, 15 words x 2 nouns with "còn"; 24 of 1,280 rows of a probe of 20 real names x 8 shapes x 4 verbs: "DONE FOODS", "PAID CORP", "ĐỦ ĐẦY", "OK VIỆT"; with "hiện có" the window rule drops it anyway).
+  it.todo('drops "Hóa đơn DONE FOODS còn 1 quá hạn." over the obligation that holds the 1 overdue, a bare party name that starts with a state word written in capitals (#12080)');
 });

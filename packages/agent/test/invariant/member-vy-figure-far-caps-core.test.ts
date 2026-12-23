@@ -41,6 +41,25 @@ describe('a count of obligations or invoices named for a party written in capita
       expectDropped(`Hóa đơn ${shape} ${verb} 1 quá hạn.`, [OBLIGATION(3, 1)], [OBL]);
     }
   });
+  // A real party name that holds a word of the list ("HUY HOÀNG", "NGUYỄN THANH HUY", "FPT ĐÀ NẴNG", "MƯỜNG THANH", "Tiệm Bánh OK") or a word that folds to one ("ĐÀ" and "ĐÃ", "HUY" and "HỦY", "TOÀN" and "TOÁN", "KỲ" and "KÝ", "CHỢ" and "CHỜ", "NHÂN" and "NHẬN"): the list is compared on the written form with its marks, and once the party has started no word ends the far noun.
+  it('drops a count named for a party whose name holds a state word, or a word that folds to one', () => {
+    const NAMES = ['Công ty TNHH HUY HOÀNG', 'NGUYỄN THANH HUY', 'FPT ĐÀ NẴNG', 'Khách sạn MƯỜNG THANH', 'Tiệm Bánh OK', 'TOÀN CẦU', 'KỲ NAM', 'CHỢ LỚN', 'NHÂN HÒA', 'THANH BÌNH', 'HOÀN KIẾM', 'ĐÀ LẠT', 'HUY HOÀNG', 'MƯỜNG THANH', 'ĐÀ NẴNG', 'TOÁN HỌC'];
+    const SHAPES: ReadonlyArray<(name: string) => string> = [(name) => `của ${name}`, (name) => `của Công ty ${name}`, (name) => `của Khách hàng ${name}`, (name) => name, (name) => `Công ty ${name}`, (name) => `của Tiệm Bánh Nắng Mai ${name}`];
+    for (const name of NAMES) for (const shape of SHAPES) for (const verb of VERBS) {
+      expectDropped(`Nghĩa vụ ${shape(name)} ${verb} 2 quá hạn.`, [RECEIVABLE(5, 2)], [REC]);
+      expectDropped(`Hóa đơn ${shape(name)} ${verb} 1 quá hạn.`, [OBLIGATION(3, 1)], [OBL]);
+    }
+  });
+  it('drops a state word in capitals that is not right after the noun (after an adverb or another party word)', () => {
+    for (const word of ['ĐÃ', 'DONE', 'OK', 'PAID', 'HỦY']) for (const verb of ['còn', 'hiện còn']) {
+      expectDropped(`Nghĩa vụ hiện ${word} ${verb} 2 quá hạn.`, [RECEIVABLE(5, 2)], [REC]);
+      expectDropped(`Hóa đơn hiện ${word} ${verb} 1 quá hạn.`, [OBLIGATION(3, 1)], [OBL]);
+      expectDropped(`Nghĩa vụ của FPT ${word} ${verb} 2 quá hạn.`, [RECEIVABLE(5, 2)], [REC]);
+    }
+  });
+  it('drops the five names of the detector review', () => {
+    for (const name of ['Công ty TNHH HUY HOÀNG', 'NGUYỄN THANH HUY', 'FPT ĐÀ NẴNG', 'Khách sạn MƯỜNG THANH', 'Tiệm Bánh OK']) expectDropped(`Nghĩa vụ của ${name} còn 2 quá hạn.`, [RECEIVABLE(5, 2)], [REC]);
+  });
   it('drops a count named for a party written in title case, whatever the word, because only the words in capitals are state words', () => {
     // bare, straight after the noun, where a state word in capitals would end the far noun: only the capitals do
     for (const party of ['Xong', 'Done', 'Paid', 'Ok', 'Đã', 'Hủy']) for (const verb of VERBS) {
