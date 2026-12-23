@@ -84,8 +84,8 @@ describe('a verdict of several words', () => {
       }
     });
   }
-  it('drops the words that "là không đúng" follows anywhere in their clause', () => {
-    for (const [sentence, words] of WORDINGS) for (const text of [`${words} là không đúng`, `${words} là không đúng ạ`, `${words} chắc là không đúng hạn`]) expectDropped(sentence, text);
+  it('drops the words that "là không đúng" ends, with or without a particle after it', () => {
+    for (const [sentence, words, phrase] of WORDINGS) for (const text of [`${words} là không đúng`, `${words} là không đúng ạ`, `${words}, là không đúng`, `${words} là không đúng.`, `${phrase} là không đúng`, `${words} (là không đúng)`]) expectDropped(sentence, text);
   });
 });
 

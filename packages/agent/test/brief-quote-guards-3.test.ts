@@ -44,6 +44,19 @@ describe('a plain quote of a person\'s line is kept', () => {
     }
   });
 
+  it('keeps the words when "k" is the unit after a number, or when "k", "hông", "hem" or "hok" is a name after a title or a preposition', () => {
+    for (const [sentence, words] of WORDINGS) {
+      for (const text of [`${words} tổng 500 k`, `${words} tổng 500 k.`, `${words} tổng 500.000 k`, `${words}, 5 k`]) expectKept(sentence, text);
+      for (const lead of ['anh', 'chị', 'em', 'ông', 'bà', 'khách', 'của', 'cho', 'gửi', 'bạn', 'Anh', 'CHỊ', 'Cho']) {
+        for (const name of ['K', 'k', 'Hông', 'HEM', 'Hok']) for (const text of [`${words} ${lead} ${name}`, `${words} cho ${lead} ${name}`, `${words} ${lead} ${name}.`, `${words} - ${lead} ${name}`, `${words} của ${lead} ${name} ạ`]) expectKept(sentence, text);
+      }
+    }
+  });
+
+  it('keeps the words when "là không đúng" or another verdict of several words only opens the rest of their clause', () => {
+    for (const [sentence, words] of WORDINGS) for (const text of [`${words} là không đúng quy trình`, `${words} là không đúng hạn`, `${words} chắc là không đúng hạn`, `${words} không đúng quy trình`, `${words} sai rồi mới sửa`, `${words} chưa đúng hạn`]) expectKept(sentence, text);
+  });
+
   it('keeps the words after a bracket that holds no negation, or an opener of more words', () => {
     for (const [sentence, words] of WORDINGS) {
       for (const text of [`khách a (đã trả) ${words}`, `khách a [đã trả] ${words}`, `đã chốt [tuần này] ${words}`, `sai rồi thì sửa, ${words}`, `không đâu mà lo, ${words}`, `chả phải việc lớn, ${words}`, `không sao!, ${words}`]) expectKept(sentence, text);
@@ -85,6 +98,11 @@ describe('the readings stay linear', () => {
         `${'[không '.repeat(Math.floor(size / 7))}${words}`,
         `${'([ '.repeat(Math.floor(size / 3))}${words}`,
         `${'sai rồi, '.repeat(Math.floor(size / 9))}${words}`,
+        `${`${words} tổng 500 k `.repeat(Math.floor(size / 45))}`,
+        `${`${words} cho anh K `.repeat(Math.floor(size / 40))}`,
+        `${words} ${'k '.repeat(Math.floor(size / 2))}`,
+        `${`${'x'.repeat(Math.floor(size / 100))} k `.repeat(100)}${words}`,
+        `${`${words} là không đúng quy trình `.repeat(Math.floor(size / 60))}`,
       ]) {
         const started = performance.now();
         kept('Còn 2 hóa đơn chưa quá hạn.', `Decision of the last meeting: ${text}`);

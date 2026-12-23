@@ -404,8 +404,11 @@ const QUOTE_CONSEQUENCE_AFTER_ALL = claimWordLoose(QUOTE_CONSEQUENCE_WORDS);
 // ("sai rồi", "không đúng", "chưa đúng" ending the clause, "là không đúng" anywhere after the quote in its clause, "(không đúng)" as the clause right after); "hổng", "ko phải", "đâu còn", "làm sao có", "đâu mà" and "chưa từng" right before the quote; a particle of
 // politeness or of a tag question ("ạ", "nhỉ", "vậy", "nhé", "hả", "anh"), a closing quotation mark and a spaced dash after a word that ends its clause (the word still ends it: "không ạ", "chứ nhỉ", "không »", "không - anh check"); the openers "Sai rồi,", "Không đâu,",
 // "Chả phải," and a run of marks between the opener and the quote ("Không!, còn 2 ..."); and a bracket of "ko" or "hông", a square bracket of a negation ("[không]"). A word that is longer than another that opens it (a phrase) stands first, so the regular expression reads the phrase.
-const QUOTE_AFTER_ENDING_WORDS = 'sai rồi|không đúng|chưa đúng|hay ko|hay k|không|sai|ko|chứ|hông|hem|hok|k';
-const QUOTE_AFTER_ANY_WORDS = 'là không đúng|là sai';
+const QUOTE_AFTER_ENDING_WORDS = 'là không đúng|sai rồi|không đúng|chưa đúng|hay ko|hay k|không|sai|ko|chứ|hông|hem|hok|k';
+const QUOTE_AFTER_ANY_WORDS = 'là sai';
+// A name or an initial that ends a clause is no negation: "k" after a number is the unit ("500 k"), and "k", "hông", "hem" and "hok" right after a title or a preposition are a person ("cho anh K", "của khách K", "của anh Hông", "cho chị Hem").
+const QUOTE_NAME_LEADS = new Set(['anh', 'chị', 'em', 'ông', 'bà', 'khách', 'của', 'cho', 'gửi', 'bạn']);
+const QUOTE_NAME_WORD = /^(?:k|hông|hem|hok)$/u;
 const QUOTE_BEFORE_EXTRA_WORDS = 'ko phải|ko|đâu có|làm gì có|đâu còn|làm sao có|đâu mà|chưa từng|hổng|hông';
 const QUOTE_AFTER_PARTICLES = 'ạ|nhỉ|vậy|nhé|hả|anh';
 const QUOTE_AFTER_ENDING = claimWordLoose(QUOTE_AFTER_ENDING_WORDS);
@@ -555,6 +558,16 @@ function endsItsClause(line: string, from: number, particleEnds: ReadonlyMap<num
     return QUOTE_DASHES.test(line[next] as string) && line[next + 1] === ' ';
   }
 }
+// Whether a span of the words "k", "hông", "hem" or "hok" is a unit or a name: "k" right after a number, or one of them right after a title or a preposition (blanks only between). The line is lowercase.
+function isNameOrUnit(line: string, span: Span): boolean {
+  if (!QUOTE_NAME_WORD.test(line.slice(span.start, span.end).replace(/\p{M}/gu, ''))) return false;
+  let at = span.start;
+  while (at > 0 && line[at - 1] === ' ') at -= 1;
+  if (at < span.start && /\p{N}/u.test(line[at - 1] ?? '') && line[span.start] === 'k') return true;
+  let from = at;
+  while (from > 0 && /[\p{L}\p{N}\p{M}]/u.test(line[from - 1] as string)) from -= 1;
+  return at < span.start && QUOTE_NAME_LEADS.has(line.slice(from, at));
+}
 const WORD_OR_MARK = /[\p{L}\p{N}\p{M}]/u;
 // Whether `quote` is a run of whole words of `line` that the line says plainly.
 function quotedIn(line: string, quote: string): boolean {
@@ -566,7 +579,7 @@ function quotedIn(line: string, quote: string): boolean {
   const openingEnd = ends.find((end) => end.at >= labelLength);
   const firstClauseIsNegator = openingEnd !== undefined && NEGATOR_ONLY.test(line.slice(labelLength, openingEnd.at));
   const particleEnds = new Map(spansOf(QUOTE_AFTER_PARTICLE, line).map((span) => [span.start, span.end] as const));
-  const afterEnding = spansOf(QUOTE_AFTER_ENDING, line).filter((span) => endsItsClause(line, span.end, particleEnds));
+  const afterEnding = spansOf(QUOTE_AFTER_ENDING, line).filter((span) => endsItsClause(line, span.end, particleEnds) && !isNameOrUnit(line, span));
   // The clauses after the opening one that hold nothing but blanks (the opening clause is the one that starts at the label's end): the quote may stand in the first clause with a word after them.
   const secondClause = ends.filter((end) => end.at < labelLength).length + 1;
   let lastLeadClause = secondClause;
