@@ -91,6 +91,7 @@ import {
   proposeFinanceCashAdvanceOnServer,
   proposeFinanceCashAdvanceSettlementOnServer,
   purgeFieldOpsCacheOnError,
+  reconcileSnapshotWithLoadedWorkOrderDetails,
   recordCashAdvanceReturnOnServer,
   requestWorkOrderRevisionOnServer,
   reseedWorkOrderAcceptFormFromDetail,
@@ -316,6 +317,11 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   snapshotRef.current = snapshot;
   const expandedWoIdRef = useRef<string | null>(expandedWoId);
   expandedWoIdRef.current = expandedWoId;
+  const woDetailByIdRef = useRef(woDetailById);
+  woDetailByIdRef.current = woDetailById;
+  const fetchWorkOrderDetailRef = useRef<(wo: CachedFieldOpsWorkOrder) => Promise<void>>(
+    async () => {},
+  );
   const woAcceptAmountRef = useRef(woAcceptAmount);
   woAcceptAmountRef.current = woAcceptAmount;
   const woAcceptVatRef = useRef(woAcceptVat);
@@ -477,15 +483,35 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         const mergedSnapshot = res.partial
           ? mergePartialFieldOpsSnapshot(baseline, res.value, res.sectionErrors)
           : res.value;
-        setSnapshot(mergedSnapshot);
+        const reconciledSnapshot = reconcileSnapshotWithLoadedWorkOrderDetails(
+          mergedSnapshot,
+          woDetailByIdRef.current,
+        );
+        setSnapshot(reconciledSnapshot);
         setPartialWarning(res.partial);
+
+        // If the currently expanded work order moved forward in the list refresh, refetch its detail
+        // so the submissions panel, mismatch check, and untouched accept fields stay fresh.
+        const activeExpandedId = expandedWoIdRef.current;
+        if (activeExpandedId && (!res.partial || !res.sectionErrors.workOrders)) {
+          const refreshedWo = reconciledSnapshot.workOrders.find(
+            (item) => item.id === activeExpandedId,
+          );
+          const loadedDetail = woDetailByIdRef.current[activeExpandedId] ?? null;
+          if (
+            refreshedWo &&
+            (!loadedDetail || !isWorkOrderDetailAtLeastAsFresh(refreshedWo, loadedDetail))
+          ) {
+            void fetchWorkOrderDetailRef.current(refreshedWo);
+          }
+        }
 
         // Never overwrite the encrypted Keychain snapshot with partial/failed empty sections; best-effort write.
         if (!res.partial && orgId && userId) {
           try {
             await cache.saveProject(
               { serverUrl, orgId, orgSlug, userId },
-              mergedSnapshot,
+              reconciledSnapshot,
               { expectedEpoch: startEpoch },
             );
           } catch {
@@ -522,6 +548,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     setLoadFailedOffline(false);
     setSnapshot(null);
     setExpandedWoId(null);
+    woDetailByIdRef.current = {};
     setWoDetailById({});
     setLoadingWoDetailIds(new Set());
     setWoDetailErrorById({});
@@ -700,6 +727,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       const currentSnapshotWo =
         snapshotRef.current?.workOrders.find((item) => item.id === wo.id) ?? wo;
       const detailIsFresh = isWorkOrderDetailAtLeastAsFresh(currentSnapshotWo, freshDetail);
+      woDetailByIdRef.current = { ...woDetailByIdRef.current, [wo.id]: freshDetail };
       setWoDetailById((prev) => ({ ...prev, [wo.id]: freshDetail }));
       setSnapshot((prev) => syncWorkOrderDetailIntoSnapshot(prev, freshDetail));
       if (detailIsFresh && expandedWoIdRef.current === wo.id) {
@@ -732,6 +760,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       }
     }
   }
+  fetchWorkOrderDetailRef.current = fetchWorkOrderDetail;
 
   async function handleInspectWorkOrder(wo: CachedFieldOpsWorkOrder) {
     if (expandedWoId === wo.id) {
@@ -795,12 +824,13 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       return;
     }
     const detail = woDetailById[wo.id] ?? null;
+    const hasFreshDetail = detail !== null && isWorkOrderDetailAtLeastAsFresh(wo, detail);
     if (
       !canAcceptWorkOrderWithDetailState({
         isReadOnly: effectiveReadOnly,
         isLoadingDetail: loadingWoDetailIds.has(wo.id),
         hasDetailLoadError: Boolean(woDetailErrorById[wo.id]),
-        hasLoadedDetail: detail !== null,
+        hasLoadedDetail: hasFreshDetail,
       })
     ) {
       if (woDetailErrorById[wo.id]) {
@@ -953,6 +983,9 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                 delete next[wo.id];
                 return next;
               });
+              const nextDetails = { ...woDetailByIdRef.current };
+              delete nextDetails[wo.id];
+              woDetailByIdRef.current = nextDetails;
               setWoDetailById((prev) => {
                 if (!(wo.id in prev)) return prev;
                 const next = { ...prev };
@@ -1023,6 +1056,9 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         delete next[wo.id];
         return next;
       });
+      const nextDetails = { ...woDetailByIdRef.current };
+      delete nextDetails[wo.id];
+      woDetailByIdRef.current = nextDetails;
       setWoDetailById((prev) => {
         if (!(wo.id in prev)) return prev;
         const next = { ...prev };
@@ -1590,13 +1626,14 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
           workOrders.map((wo) => {
             const isExpanded = expandedWoId === wo.id;
             const detail = woDetailById[wo.id] ?? null;
+            const hasFreshDetail = detail !== null && isWorkOrderDetailAtLeastAsFresh(wo, detail);
             const detailLoading = loadingWoDetailIds.has(wo.id);
             const detailLoadFailed = Boolean(woDetailErrorById[wo.id]);
             const canAcceptWithDetail = canAcceptWorkOrderWithDetailState({
               isReadOnly: effectiveReadOnly,
               isLoadingDetail: detailLoading,
               hasDetailLoadError: detailLoadFailed,
-              hasLoadedDetail: detail !== null,
+              hasLoadedDetail: hasFreshDetail,
             });
             const effectiveClaimedAmount = resolveEffectiveWorkOrderClaimedAmount(wo, detail);
             const effectiveRoundNo = resolveEffectiveWorkOrderRoundNo(wo, detail);
@@ -1727,7 +1764,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                           {t('teamwork.fieldOps.wo.loadingDetail')}
                         </Text>
                       </View>
-                    ) : detailLoadFailed || (!effectiveReadOnly && !detail) ? (
+                    ) : detailLoadFailed || (!effectiveReadOnly && !hasFreshDetail) ? (
                       <Banner tone="warn">
                         <Body tone="warning">{t('teamwork.fieldOps.errorGeneric')}</Body>
                         <View style={styles.actionsRow}>

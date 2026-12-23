@@ -649,6 +649,25 @@ export function syncWorkOrderDetailIntoSnapshot(
 }
 
 /**
+ * Re-applies any already-loaded work-order details that are newer than a newly arrived list
+ * snapshot so an older in-flight list fetch can never revert a fresher inspected detail.
+ */
+export function reconcileSnapshotWithLoadedWorkOrderDetails(
+  snapshot: CachedProjectFieldOpsSnapshot,
+  detailById: Readonly<Record<string, WorkOrderGetApiResult['workOrder']>>,
+): CachedProjectFieldOpsSnapshot {
+  let current = snapshot;
+  for (const detail of Object.values(detailById)) {
+    if (!detail || detail.projectId !== current.projectId) continue;
+    const next = syncWorkOrderDetailIntoSnapshot(current, detail);
+    if (next) {
+      current = next;
+    }
+  }
+  return current;
+}
+
+/**
  * Pure BigInt comparison between agreed, vendor-claimed, and manager-accepted amounts.
  * Flags any discrepancy so an inflated subcontractor claim can never be silently accepted
  * without explicit manager confirmation.

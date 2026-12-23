@@ -36,6 +36,7 @@ import {
   formatMoneyInputPrefill,
   formatQuantityCompact,
   formatQuantityInputPrefill,
+  isWorkOrderDetailAtLeastAsFresh,
   issueProjectMaterialOnServer,
   loadMaterialFinanceCatalogFromServer,
   loadProjectFieldOpsFromServer,
@@ -46,6 +47,7 @@ import {
   proposeFinanceCashAdvanceOnServer,
   proposeFinanceCashAdvanceSettlementOnServer,
   purgeFieldOpsCacheOnError,
+  reconcileSnapshotWithLoadedWorkOrderDetails,
   recordCashAdvanceReturnOnServer,
   requestWorkOrderRevisionOnServer,
   reseedWorkOrderAcceptFormFromDetail,
@@ -1049,6 +1051,70 @@ describe('Pure BigInt decimal-string money & quantity arithmetic (#11749)', () =
         hasLoadedDetail: true,
       }),
     ).toBe(false);
+
+    // Loaded detail followed by a newer list snapshot (higher round or same round with later updatedAt)
+    // marks the cached detail stale so Accept stays blocked until detail is refetched.
+    const olderLoadedDetail = {
+      ...freshDetailPayload,
+      status: 'sent' as const,
+      vatRate: '10%' as const,
+      latestRoundNo: 0,
+      latestClaimedAmount: null,
+      updatedAt: '2026-12-20T09:00:00Z',
+      submissions: [],
+    };
+    const newerRoundListWo = {
+      latestRoundNo: 1,
+      updatedAt: '2026-12-21T08:00:00Z',
+    };
+    expect(isWorkOrderDetailAtLeastAsFresh(newerRoundListWo, olderLoadedDetail)).toBe(false);
+    expect(
+      canAcceptWorkOrderWithDetailState({
+        isReadOnly: false,
+        isLoadingDetail: false,
+        hasDetailLoadError: false,
+        hasLoadedDetail: isWorkOrderDetailAtLeastAsFresh(newerRoundListWo, olderLoadedDetail),
+      }),
+    ).toBe(false);
+    const sameRoundLaterUpdatedWo = {
+      latestRoundNo: 2,
+      updatedAt: '2026-12-21T12:00:00Z',
+    };
+    expect(isWorkOrderDetailAtLeastAsFresh(sameRoundLaterUpdatedWo, freshDetailPayload)).toBe(
+      false,
+    );
+    expect(
+      canAcceptWorkOrderWithDetailState({
+        isReadOnly: false,
+        isLoadingDetail: false,
+        hasDetailLoadError: false,
+        hasLoadedDetail: isWorkOrderDetailAtLeastAsFresh(
+          sameRoundLaterUpdatedWo,
+          freshDetailPayload,
+        ),
+      }),
+    ).toBe(false);
+
+    // Older in-flight list response arriving after a newer detail fetch cannot undo the synced detail,
+    // while a genuinely newer list response is preserved intact.
+    const reconciledOlderList = reconcileSnapshotWithLoadedWorkOrderDetails(sentSnapshot, {
+      [WO_1_ID]: {
+        ...freshDetailPayload,
+        agreedAmount: '16000000.0000',
+        vatRate: '8%',
+        status: 'submitted',
+      },
+    });
+    expect(reconciledOlderList.workOrders[0]?.status).toBe('submitted');
+    expect(reconciledOlderList.workOrders[0]?.vatRate).toBe('8%');
+    expect(reconciledOlderList.workOrders[0]?.latestClaimedAmount).toBe('18500000.0000');
+    expect(reconciledOlderList.workOrdersSummary.openCount).toBe(0);
+    expect(reconciledOlderList.workOrdersSummary.submittedCount).toBe(1);
+
+    const reconciledNewerList = reconcileSnapshotWithLoadedWorkOrderDetails(reconciledOlderList, {
+      [WO_1_ID]: olderLoadedDetail,
+    });
+    expect(reconciledNewerList).toBe(reconciledOlderList);
   });
 
   it('validates Vietnamese VND thousands separators, currency-aware amounts, quantities, exchange rates, dates, and accounting codes strictly', () => {
