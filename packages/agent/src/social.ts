@@ -19,6 +19,7 @@ import { EMPTY_TOOLSET_HASH, hashPrompt, metered, type AiUsageSink } from './met
 import { ProofreadChangedError, proofreadChanges } from './proofread.ts';
 import { SUMMARY_MAX, SummaryFigureError, summaryAsk, summaryNumbersOutside, type SummaryRequest } from './summary.ts';
 import { triageSocialListeningWithUy, type SocialListeningAiTriageCheckResult, type SocialListeningAiTriageInput } from './social-listening.ts';
+import { draftLandingPageWithUy, type LandingPageAiDraftCheckResult, type LandingPageAiDraftInput } from './social-landing-page.ts';
 import {
   analyzeInboxBottlenecksWithUy,
   type InboxBottleneckDigestCheckResult,
@@ -527,6 +528,12 @@ export class SocialWriter {
   // Uy's PII-free Inbox workload bottleneck digest & human-approved routing proposals (#12124, Wave D4).
   analyzeInboxBottlenecks(input: InboxBottleneckDigestInput): Promise<InboxBottleneckDigestCheckResult> {
     return analyzeInboxBottlenecksWithUy(this.aiConfig, input);
+  }
+
+  // Uy's structured copy draft for one campaign landing page (#12123): strictly outside DB transactions, metered under
+  // social.landing_page_draft, fail-closed on prompt injection or unsafe outputs, always tainted until a human publishes.
+  draftLandingPage(input: LandingPageAiDraftInput): Promise<LandingPageAiDraftCheckResult> {
+    return draftLandingPageWithUy(this.aiConfig, input);
   }
 
   // Uy's optional label suggestions for a draft or existing post (#10318): strictly outside DB transactions, metered

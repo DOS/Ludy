@@ -70,40 +70,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #11935 (CRM public quote decline and revision request, graduated from Step 0 #11943): ludy_crm.quote_link_decline graduated to CHECKED below.
   // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): ludy_email.provider_account_webhook_lookup and provider_event_enqueue graduated to CHECKED below.
   // #12078 (Projects Wave 38A Slice 1, graduated from Step 0 #12051): ludy_projects.portal_proof_{file,pin_create,decide} graduated to CHECKED below.
-  // #12123 (Wave D3 Step 0): one-page campaign landing page (/p/<slug>) public view, hero image, and lead submission definers enforcing org_app_on(org_id, 'social') + publicPageAllowed in landing-page-http.ts.
-  {
-    fn: 'ludy_social.landing_page_view(text)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'landing-page-http.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12123 (Wave D3 Step 0: public campaign landing page view definer enforcing org_app_on(org_id, social), active tenant, published status, and publicPageAllowed in landing-page-http.ts)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_social.landing_page_file(text,uuid)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'landing-page-http.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12123 (Wave D3 Step 0: public campaign landing page hero image lookup definer enforcing org_app_on(org_id, social), active tenant, published status, and publicPageAllowed in landing-page-http.ts)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_social.landing_page_submit(text,jsonb)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'landing-page-http.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12123 (Wave D3 Step 0: public campaign landing page lead submission definer enforcing org_app_on(org_id, social), active tenant, published status, advisory-locked hourly and queue backlog caps, PII-free consent/attribution recording, and publicPageAllowed in landing-page-http.ts)',
-    expires: '2027-07-31',
-  },
+  // #12123 (Wave D3 campaign landing pages, graduated from Step 0 #12131): ludy_social.landing_page_{view,file,submit} graduated to CHECKED below.
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -190,6 +157,9 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.bio_page_go(text,text,boolean)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'bio-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.bio_page_file(text,uuid)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'bio-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.bio_page_inquiry_submit(text,text,text,text,text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'bio-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.landing_page_view(text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'landing-page-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.landing_page_file(text,uuid)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'landing-page-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.landing_page_submit(text,jsonb)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'landing-page-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.calendar_feed_events(text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'calendar-feed.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.public_page_org(text,text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.review_link_view(text)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },

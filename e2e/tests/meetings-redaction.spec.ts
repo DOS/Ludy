@@ -5,6 +5,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
+import { waitForMotionSettled } from '../lib/motion-settled.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
@@ -21,6 +22,7 @@ async function scanDialogA11y(page: Page, label: string): Promise<string[]> {
   const problems: string[] = [];
   const widths = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, view: document.documentElement.clientWidth }));
   if (widths.page > widths.view) problems.push(`${label}: scrolls sideways (${widths.page}px in ${widths.view}px)`);
+  await waitForMotionSettled(page);
   const scan = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(WCAG_TAGS).analyze();
   for (const v of scan.violations.filter((x) => x.impact === 'serious' || x.impact === 'critical')) {
     problems.push(`${label}: ${v.impact} ${v.id} on ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')}`);
@@ -32,6 +34,7 @@ async function scanPageA11y(page: Page, label: string): Promise<string[]> {
   const problems: string[] = [];
   const widths = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, view: document.documentElement.clientWidth }));
   if (widths.page > widths.view) problems.push(`${label}: scrolls sideways (${widths.page}px in ${widths.view}px)`);
+  await waitForMotionSettled(page);
   const scan = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
   for (const v of scan.violations.filter((x) => x.impact === 'serious' || x.impact === 'critical')) {
     problems.push(`${label}: ${v.impact} ${v.id} on ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')}`);
@@ -287,6 +290,7 @@ test('recorder reviews PII candidates, confirms redaction without blocking publi
       await reader.evaluate(() => localStorage.setItem('ludy-theme', 'dark'));
       await reader.reload();
       await expect(reader.locator('html')).toHaveClass(/\bdark\b/);
+      await expect(reader.getByTestId('meeting-results')).toBeVisible();
       expect(await scanPageA11y(reader, 'dark 360px reader')).toEqual([]);
     });
   } finally {
