@@ -339,4 +339,110 @@ suite('eSign #12136 monthly contract value and deposit rollup on PostgreSQL 17',
     );
     expect(memberRes.monthlyValue?.excludedHrContractCount).toBe(0);
   });
+
+  it('bounds pricing_table rollup across keyset batches while supporting both computed value_text and unfilled options_json fallback (#12234)', async () => {
+    const envBatch = await createEnvelopeWithStatus({
+      orgId: orgA,
+      userId: ownerA,
+      tag: 'pricing-batched',
+      title: 'Batched Pricing Table Envelope',
+      status: 'sent',
+    });
+    const envUnfilled = await createEnvelopeWithStatus({
+      orgId: orgA,
+      userId: ownerA,
+      tag: 'pricing-unfilled',
+      title: 'Unfilled Pricing Table Envelope',
+      status: 'sent',
+    });
+    const envHrPricing = await createEnvelopeWithStatus({
+      orgId: orgA,
+      userId: ownerA,
+      tag: 'pricing-hr-excluded',
+      title: 'HR Pricing Table Excluded',
+      status: 'sent',
+      sourceKind: 'hr_contract',
+    });
+
+    const signerBatchId = randomUUID();
+    const signerUnfilledId = randomUUID();
+    const signerHrId = randomUUID();
+    await adminReplica(
+      `INSERT INTO ludy_sign.signer (id, org_id, envelope_id, name, email, routing_order, signer_role, role_label, delivery_mode, status)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'Signer Batch', 'sb@example.com', 1, 'signer', 'Signer', 'email', 'pending'),
+              ($4::uuid, $2::uuid, $5::uuid, 'Signer Unfilled', 'su@example.com', 1, 'signer', 'Signer', 'email', 'pending'),
+              ($6::uuid, $2::uuid, $7::uuid, 'Signer HR', 'shr@example.com', 1, 'signer', 'Signer', 'email', 'pending')`,
+      [signerBatchId, orgA, envBatch, signerUnfilledId, envUnfilled, signerHrId, envHrPricing],
+    );
+
+    const lowComputedJson = JSON.stringify({
+      packageId: 'std',
+      packageName: 'Goi Chuan',
+      packagePrice: '10000000',
+      currency: 'VND',
+      subtotal: '10000000',
+      vatRate: '0',
+      vatAmount: '0',
+      grandTotal: '10000000',
+      summaryText: 'Total: 10,000,000 VND',
+    });
+    const highComputedJson = JSON.stringify({
+      packageId: 'pro',
+      packageName: 'Goi Pro',
+      packagePrice: '42000000',
+      currency: 'VND',
+      subtotal: '42000000',
+      vatRate: '0',
+      vatAmount: '0',
+      grandTotal: '42000000',
+      summaryText: 'Total: 42,000,000 VND',
+    });
+    const unfilledOptionsJson = JSON.stringify({
+      currency: 'VND',
+      vatRate: '0',
+      packages: [{ id: 'base', name: 'Goi Co Ban', unitPrice: '15000000', defaultSelected: true }],
+      addons: [],
+    });
+
+    // Insert 105 pricing_table rows on envBatch (crossing the 100-row batch boundary) with the highest value in batch 2.
+    await adminReplica(
+      `INSERT INTO ludy_sign.field
+         (id, org_id, envelope_id, signer_id, field_type, page_number, x_norm, y_norm, w_norm, h_norm, options_json, value_text)
+       SELECT
+         ('00000000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid,
+         $1::uuid,
+         $2::uuid,
+         $3::uuid,
+         'pricing_table',
+         1,
+         0.1,
+         0.2,
+         0.4,
+         0.2,
+         $4::jsonb,
+         CASE WHEN g = 105 THEN $5 ELSE $6 END
+       FROM generate_series(1, 105) AS g`,
+      [orgA, envBatch, signerBatchId, unfilledOptionsJson, highComputedJson, lowComputedJson],
+    );
+
+    // Insert an unfilled pricing_table (value_text IS NULL) on envUnfilled and an excluded HR pricing_table on envHrPricing.
+    await adminReplica(
+      `INSERT INTO ludy_sign.field
+         (org_id, envelope_id, signer_id, field_type, page_number, x_norm, y_norm, w_norm, h_norm, options_json, value_text)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'pricing_table', 1, 0.1, 0.2, 0.4, 0.2, $4::jsonb, NULL),
+              ($1::uuid, $5::uuid, $6::uuid, 'pricing_table', 1, 0.1, 0.2, 0.4, 0.2, $4::jsonb, $7)`,
+      [orgA, envUnfilled, signerUnfilledId, unfilledOptionsJson, envHrPricing, signerHrId, highComputedJson],
+    );
+
+    const res = await runtime.query<SignObligationRenewalsListResult>(
+      'sign.obligation.renewals_list',
+      { limit: 50 },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    // Previous test had 75,000,000 VND (2 envelopes). Adding envBatch (42,000,000) + envUnfilled (15,000,000) = 132,000,000 VND (4 envelopes); HR excluded.
+    expect(res.monthlyValue?.awaitingSignature).toEqual([
+      { currency: 'VND', total: '132000000', count: 4 },
+    ]);
+  });
 });
