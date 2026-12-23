@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695, #8932, #8967, #8993, #9035, #9647, #10085, #10382, #11453):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695, #8932, #8967, #8993, #9035, #9647, #10085, #10382, #11453, #11984):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 10 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -187,11 +187,16 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // and zero-dependency iframe Embedded Signing SDK (strict per-org HTTPS allowlist) + opt-in REST API send with MFA step-up excluding HR contracts & meeting minutes (Slice 100, #9929 / #9930 / PR #9973, Gap A7).
       // Wave 35 eSign upgrades (#10382): Direct PDF, .docx & Google Docs import from Google Drive via ADR-0025 narrow drive.file Google Picker (Slice 101, #10245 / PR #10263, Gap A6),
       // and opt-in BYO Zalo OA ZNS & SMS OTP / signer push delivery with monthly cost caps, encrypted credentials, strict HR & meeting minutes exclusion, and $0 self-host default (Slice 102, #10246 / PR #10254 + #10247 / PR #10273, Gap A10).
-      // Wave 37 & MISA Open API upgrades (#11453): 10 built-in offline Vietnam SME starter templates + metered Vy variable pre-fill check (Wave 37A-1, #11263 / PR #11269, LIVE),
+      // Wave 37 & MISA Open API upgrades (#11453, LIVE on Production 830b57fc6a): 10 built-in offline Vietnam SME starter templates + metered Vy variable pre-fill check (Wave 37A-1, #11263 / PR #11269),
       // opt-in open-standard External Template Catalog adapter ready for luat.app (Wave 37A-2, #11284 / PR #11296),
       // self-service Intake-to-Sign direct link (Wave 37B, #11264 / PR #11270),
       // privacy-preserving page-by-page signer engagement telemetry + metered Vy follow-up guidance (Wave 37C, #11285 / PR #11292 + #11311),
-      // and opt-in BYO PDF Document Sealing (PKCS#12 / CSC Cloud HSM for Adobe AATL green tick) + official MISA Developer Open API gateway (#10962 / PR #10964, LIVE) & MISA eSign 2FA OTP 122 (Wave 37D, #11286 / PR #11310).
+      // and opt-in BYO PDF Document Sealing (PKCS#12 / CSC Cloud HSM for Adobe AATL green tick) + official MISA Developer Open API gateway (#10962 / PR #10964) & MISA eSign 2FA OTP 122 (Wave 37D, #11286 / PR #11310).
+      // Wave 38 upgrades (#11984, merged to dev, ready-for-prod): Developer Embed & Webhook Verification Kit (Wave 38A, Slice 107, #11870 / PR #11917),
+      // pre-signing counterparty clause change-request thread without declining + 1-click Revise & Resend + metered Vy Playbook summary (Wave 38B, Slice 108, #11871 / PR #11926),
+      // Bulk Send Operations Console with per-recipient status, 1-click Retry Failed Only, Cancel Remaining Pending, formula-safe CSV & metered Vy anomaly summary (Wave 38C, Slice 109, #11872 / PR #11916),
+      // Vietnam Signer Trust Upgrade with deterministic purpose-bound watermarked CCCD/ID Audit PDF, public signing reassurance badge & metered sender-side Vy CCCD/MST check excluding HR & meetings (Wave 38D, Slice 110, #11873 / PR #11919),
+      // and Wave 37 375 px mobile QA polish + MISA Developer live-signing runbook (Wave 38E, Slice 111, #11874 / PR #11915).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -322,6 +327,11 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               `Thống kê mức độ đọc từng trang của người ký tôn trọng quyền riêng tư (không mã theo dõi bên thứ ba) kèm ${N.gm} gợi ý nhắc ký`,
               'Tùy chọn tự mang chứng thư niêm phong PDF (PKCS#12 hoặc CSC Cloud HSM đạt dấu tích xanh Adobe AATL, giữ mặc định tự ký SHA-256 0 đ)',
               'Cổng MISA Developer Open API (developer.misa.vn/apis) & MISA eSign 2FA OTP (122) cùng VNPT SmartCA, Viettel MySign đã dựng sẵn adapter (kích hoạt CA thật chờ đối tác & pháp lý; Ludy không phải CA/CeCA)',
+              'Bộ công cụ nhúng cho lập trình viên (hàm postMessage kiểm tra nguồn, xác minh chữ ký HMAC thời gian hằng & hướng dẫn sao chép nhanh 1 chạm trong Cài đặt)',
+              `Luồng đề nghị sửa điều khoản trước khi ký ngay trên trang ký mà không cần từ chối hồ sơ, nút Sửa & Gửi lại 1 chạm & ${N.gm} tóm tắt theo sổ tay`,
+              `Bảng điều hành gửi lô: trạng thái từng người nhận, 1 chạm Gửi lại riêng người lỗi, Hủy người còn chờ, CSV an toàn công thức & ${N.gm} tóm tắt bất thường`,
+              'Nhãn giải thích bảo vệ giấy tờ tùy thân song ngữ Việt/Anh ngay trên trang ký công khai',
+              `Tự đóng dấu chìm mục đích lên ảnh CCCD/giấy tờ trong PDF hồ sơ kiểm toán ZIP (0 đ tự host) & ${N.gm} rà lệch CCCD/MST phía người gửi (trừ hồ sơ HR & họp)`,
             ]
           : [
               'Folders',
@@ -451,15 +461,25 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               `Privacy-preserving page-by-page signer engagement telemetry (zero third-party tracking scripts) with metered ${N.gm} follow-up guidance`,
               'Opt-in Bring-Your-Own PDF Document Sealing (PKCS#12 or CSC Cloud HSM for Adobe AATL green tick; zero-cost self-signed SHA-256 seal stays default)',
               'MISA Developer Open API gateway (developer.misa.vn/apis) & MISA eSign 2FA OTP (122) adapters built alongside VNPT SmartCA and Viettel MySign (live CA activation awaits partner & legal sign-off; Ludy is not a licensed CA or CeCA)',
+              'Developer Embed & Webhook Verification Kit (origin-checked postMessage helper, constant-time HMAC verifier & 1-click Settings quickstart)',
+              `Pre-signing counterparty clause change-request thread without declining, 1-click Revise & Resend & metered ${N.gm} Playbook summary`,
+              `Bulk Send Operations Console: per-recipient status, 1-click Retry Failed Only, Cancel Remaining Pending, formula-safe CSV & metered ${N.gm} anomaly summary`,
+              'Bilingual VI/EN signer privacy reassurance badge on the public signing page',
+              `Deterministic purpose-bound watermarked CCCD/ID Audit PDF in dossier ZIP ($0 self-host) & metered sender-side ${N.gm} CCCD/MST check (no HR/meetings)`,
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
       }
       // Vy only drafts the re-engagement text (#8472): a person copies and sends it, so the page keeps the never-sends line.
       expect(copy.coworker.doesNot[0]).toContain(lang === 'vi' ? 'Không tự gửi hợp đồng hay tin nhắc' : 'Never sends envelopes/reminders');
-      // Live Vietnam public CA remains gated on #62; legal FAQ and integrations must keep the pending caveat and non-CA/CeCA disclaimer.
+      // Live Vietnam public CA remains gated on #62; legal FAQ and integrations must keep the pending caveat, non-CA/CeCA disclaimer, legal refs, and zero USB Token claims (#11453, #11984).
+      expect(text, `${lang} landing page must not claim unsupported USB Token`).not.toMatch(/usb\s*token/i);
+      expect(copy.faq.items[0]!.a).toContain(lang === 'vi' ? 'Luật 20/2023/QH15' : 'Law 20/2023/QH15');
+      expect(copy.faq.items[0]!.a).toContain(lang === 'vi' ? 'Ludy không phải CA/CeCA' : 'Ludy is not a licensed CA/CeCA');
       expect(copy.faq.items[0]!.a).toContain(lang === 'vi' ? 'CA công cộng chờ duyệt đối tác' : 'live public CA awaits partner activation');
+      expect(copy.soon.items[1]!.title).toContain(lang === 'vi' ? 'NĐ 337/2025' : 'Decree 337/2025');
       expect(copy.fragments.integrations.sub).toContain(lang === 'vi' ? 'chờ đối tác & pháp lý' : 'awaits partner & legal sign-off');
+      expect(copy.fragments.integrations.sub).toContain(lang === 'vi' ? 'Ludy không phải CA/CeCA' : 'Ludy is not a licensed CA or CeCA');
     }
   });
 
