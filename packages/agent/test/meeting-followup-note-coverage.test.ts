@@ -180,6 +180,9 @@ const KEEP_ROWS: Array<[string, string]> = [
   ['Turn down the music in the shop at night.', 'Lower the music in the shop at night.'],
   ['Review declining sales in the northern region.', 'Review falling sales in the northern region.'],
   ['Do not immediately approve the new price proposal.', 'Do not approve the new price proposal immediately.'],
+  ['Review the cancellation terms in the supplier contract.', 'Review the termination terms in the supplier contract.'],
+  ['Review the approval terms in the supplier contract.', 'Review the sign-off terms in the supplier contract.'],
+  ['Không được hủy đề xuất giá mới.', 'Cấm hủy đề xuất giá mới.'],
   ['Không thể không giữ giá bơ đến hết tháng năm.', 'Giữ giá bơ đến hết tháng năm.'],
 ];
 const verbRefused = (source: string, note: string): boolean => noteOmitsOrMisattributes({ summary: '', decisions: [source], items: [] }, `- ${note}`);
