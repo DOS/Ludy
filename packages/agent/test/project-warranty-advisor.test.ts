@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Wave 37C Slice 3 (#11969): Metered @Vy (gm) Warranty Coverage,
 // Dispatch & Out-of-Warranty Quote Advisor (packages/agent/src/project-warranty-advisor.ts).
+import { createServer } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import {
   AiBudgetExhaustedError,
@@ -13,6 +14,7 @@ import {
   projectWarrantyAdvisorPrompt,
   runProjectWarrantyAdvisor,
   verifyProjectWarrantyAdvisorOutput,
+  withAiScope,
   type ProjectWarrantyAdvisorAgentInput,
   type ProjectWarrantyAdvisorModelOutput,
 } from '../src/index.ts';
@@ -694,6 +696,35 @@ describe('project-warranty-advisor (#11969, Wave 37C Slice 3)', () => {
       maxRetries: 0,
     });
     await expect(realGen(input)).rejects.toThrow(AiMeterMissingError);
+
+    // Timed-out provider enforces config.timeoutMs & config.maxRetries and falls back to 'unavailable'
+    const hangingServer = createServer(() => {
+      // Intentionally never respond so AbortSignal.timeout triggers.
+    });
+    await new Promise<void>((resolve) => hangingServer.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const addr = hangingServer.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      const timedOutGen = createProjectWarrantyAdvisorGenerator({
+        baseURL: `http://127.0.0.1:${port}/v1`,
+        apiKey: 'test-key',
+        model: 'test-model',
+        timeoutMs: 30,
+        maxRetries: 0,
+      });
+      const timedOutRes = await withAiScope(
+        {
+          orgId: '00000000-0000-7000-8000-000000000099',
+          meter: { admit: async () => undefined, record: async () => undefined },
+        },
+        () => runProjectWarrantyAdvisor(input, { generate: timedOutGen }),
+      );
+      expect(timedOutRes.mode).toBe('deterministic');
+      expect(timedOutRes.fallbackReason).toBe('unavailable');
+    } finally {
+      hangingServer.closeAllConnections();
+      await new Promise<void>((resolve) => hangingServer.close(() => resolve()));
+    }
 
     const det = buildDeterministicProjectWarrantyAdvisor(input);
     expect(det.agent).toBe('gm');

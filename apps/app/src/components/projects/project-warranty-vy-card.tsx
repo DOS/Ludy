@@ -778,7 +778,7 @@ export function ProjectWarrantyVyCard({
                   {result.matchedWarrantyId &&
                   result.matchedWarrantyCode &&
                   result.verifiedFlagCodes.includes('WITHIN_WARRANTY_WINDOW') ? (
-                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <label className="flex min-h-11 items-center gap-2 text-xs text-muted-foreground">
                       <Checkbox
                         checked={alsoLinkWarranty}
                         onCheckedChange={(checked) => setAlsoLinkWarranty(Boolean(checked))}

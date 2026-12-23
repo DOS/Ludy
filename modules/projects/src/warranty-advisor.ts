@@ -144,11 +144,13 @@ const EXCLUSION_TRIGGER_RE =
   /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?<!(?:khấu|khau|giảm|giam)\s+)(?:trừ|tru)|(?:exclusions?|exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))(?![\p{L}\p{N}])/iu;
 
 const PREDICATE_EXCLUSION_RE =
-  /^(?:(?:không|khong)\s+(?:áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|not\s+(?:covered|included)|excluded)$/iu;
+  /^(?:(?:không|khong)\s+(?:áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:(?:bị|bi|được|duoc)\s+)?(?:loại\s+trừ|loai\s+tru)|not\s+(?:covered|included)|excluded)$/iu;
 const POSITIVE_COVERAGE_VERB_RE =
-  /(?<![\p{L}\p{N}])(?:bao\s+hanh|covered|includes?|pham\s+vi|scope)(?![\p{L}\p{N}])/i;
+  /(?<![\p{L}\p{N}])(?:bảo\s+hành|bao\s+hanh|covered|includes?|phạm\s+vi|pham\s+vi|scope)(?![\p{L}\p{N}])/iu;
+const SUBJECT_CLAUSE_DELIM_RE =
+  /(?:,|(?<![\p{L}\p{N}])(?:nhưng|nhung|tuy\s+nhiên|tuy\s+nhien|còn|con|riêng|rieng|but|however|whereas|while)(?![\p{L}\p{N}]))/iu;
 const PREDICATE_NO_OBJECT_AFTER_RE =
-  /^\s*(?:[.;!?]|$|(?:under|by|in|within|per|theo|trong|tại|tai|với|voi)\b)/iu;
+  /^\s*(?:[.;!?]|$|(?:from|under|by|in|within|per|theo|trong|tại|tai|với|voi|khỏi|khoi)(?![\p{L}\p{N}])|(?:bảo\s+hành|bao\s+hanh|warranty)(?=\s*(?:[.;!?]|$|theo|trong|tại|tai|với|voi|under|by|in|from)))/iu;
 
 const UNORDERED_BULLET_RE = /^[-*•+]\s+/;
 const ORDERED_BULLET_RE = /^\d+[.)]\s+/;
@@ -313,16 +315,34 @@ export function splitWarrantyScopeClauses(rawScope: string): {
       const cleanedClause = clause
         .replace(/^\s*(?:[-*•+]|\d+[.)])\s+/, '')
         .replace(/^[#*\s_-]+|[#*\s_-]+$/g, '');
-      const treatAsSubjectFirst =
-        isPredicateTrigger &&
-        cleanedClause.length > 0 &&
-        PREDICATE_NO_OBJECT_AFTER_RE.test(segAfter) &&
-        !POSITIVE_COVERAGE_VERB_RE.test(foldAscii(cleanedClause));
+      const hasNoObjectAfter = isPredicateTrigger && PREDICATE_NO_OBJECT_AFTER_RE.test(segAfter);
 
       let excludedLead = triggerText;
-      if (treatAsSubjectFirst) {
-        if (prefix.trim()) positiveParts.push(prefix);
-        excludedLead = `${clause}${triggerText}`;
+      if (hasNoObjectAfter && cleanedClause.length > 0) {
+        const posVerbMatch = POSITIVE_COVERAGE_VERB_RE.exec(clause);
+        if (!posVerbMatch) {
+          if (prefix.trim()) positiveParts.push(prefix);
+          excludedLead = `${clause}${triggerText}`;
+        } else {
+          // A prior positive clause ("Hệ thống dây điện được bảo hành, bóng đèn không bảo hành.")
+          // splits after the positive verb at the next comma or contrastive conjunction so the
+          // covered trade stays positive while the excluded subject moves to excludedScope.
+          const afterPosVerbIdx = posVerbMatch.index + posVerbMatch[0].length;
+          const tailAfterPosVerb = clause.slice(afterPosVerbIdx);
+          const delimMatch = SUBJECT_CLAUSE_DELIM_RE.exec(tailAfterPosVerb);
+          if (delimMatch) {
+            const splitAt = afterPosVerbIdx + delimMatch.index + delimMatch[0].length;
+            const coveredHead = `${prefix}${clause.slice(0, splitAt)}`;
+            const excludedSubject = clause.slice(splitAt);
+            if (coveredHead.trim()) positiveParts.push(coveredHead);
+            excludedLead = `${excludedSubject}${triggerText}`;
+          } else {
+            // Ambiguous subject-first predicate without a clear delimiter: fail closed by placing
+            // the clause in excludedScope rather than counting it as positive warranty evidence.
+            if (prefix.trim()) positiveParts.push(prefix);
+            excludedLead = `${clause}${triggerText}`;
+          }
+        }
       } else if (segBefore.trim()) {
         positiveParts.push(segBefore);
       }

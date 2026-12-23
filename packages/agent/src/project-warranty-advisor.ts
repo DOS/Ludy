@@ -899,7 +899,11 @@ export function verifyProjectWarrantyAdvisorOutput(
 export function createProjectWarrantyAdvisorGenerator(
   config: AiConfig,
 ): ProjectWarrantyAdvisorGenerator {
+  const timeoutMs = config.timeoutMs ?? 60_000;
+  const retries = config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries };
   return async (input, signal) => {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const abortSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
     const result = await metered('projects.warranty_advisor', () => generateText({
       model: chatModel(config),
       system: projectWarrantyAdvisorInstructions(input.locale, input.currency),
@@ -907,7 +911,8 @@ export function createProjectWarrantyAdvisorGenerator(
       output: Output.object({ schema: zProjectWarrantyAdvisorModelOutput }),
       temperature: 0.2,
       maxOutputTokens: 1400,
-      ...(signal ? { abortSignal: signal } : {}),
+      abortSignal,
+      ...retries,
     }));
     return {
       output: result.output,

@@ -969,6 +969,30 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
         excludedSnagTitle: 'Flickering light bulbs in lobby',
         coveredSnagTitle: 'Damaged electrical wiring on floor 2',
       },
+      {
+        // Comma-separated positive clause followed by subject-first VI exclusion
+        scopeMd: 'Hệ thống dây dẫn điện được bảo hành, bóng đèn không bảo hành.',
+        excludedSnagTitle: 'Bóng đèn phòng họp bị cháy',
+        coveredSnagTitle: 'Đứt dây dẫn điện tầng 3',
+      },
+      {
+        // Comma-separated positive clause followed by subject-first EN exclusion
+        scopeMd: 'Electrical wiring is covered, light bulbs are not covered.',
+        excludedSnagTitle: 'Broken light bulbs in hallway',
+        coveredSnagTitle: 'Damaged electrical wiring on floor 2',
+      },
+      {
+        // Subject-first EN exclusion with "excluded from warranty"
+        scopeMd: 'Electrical wiring is covered. Light bulbs are excluded from warranty.',
+        excludedSnagTitle: 'Broken light bulbs in lobby',
+        coveredSnagTitle: 'Damaged electrical wiring on floor 2',
+      },
+      {
+        // Subject-first VI exclusion with trailing "bảo hành" and "bị loại trừ"
+        scopeMd: 'Hệ thống dây dẫn điện bảo hành 24 tháng.\nBóng đèn không áp dụng bảo hành.\nCông tắc bị loại trừ.',
+        excludedSnagTitle: 'Hỏng công tắc và bóng đèn phòng họp',
+        coveredSnagTitle: 'Đứt dây dẫn điện tầng 3',
+      },
     ].entries()) {
       const fmtProj = await exec<{ projectId: string }>(
         orgId,
