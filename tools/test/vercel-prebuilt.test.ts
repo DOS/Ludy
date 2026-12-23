@@ -178,11 +178,17 @@ describe('ancestor guard (decideDeployOrder)', () => {
     });
   });
 
-  it('allows an intentional rollback on release when allowRollback is true', () => {
-    expect(decideDeployOrder({ sha: SHA_C1, liveSha: SHA_C2, relation: 'ahead', allowRollback: true })).toEqual({
+  it('allows an intentional rollback on release when release HEAD is sha, and skips stale release runs when HEAD moved away', () => {
+    expect(decideDeployOrder({ sha: SHA_C1, liveSha: SHA_C2, relation: 'ahead', allowRollback: true, releaseHeadSha: SHA_C1 })).toEqual({
       deploy: true,
       action: 'deploy',
       reason: 'release-branch-rollback',
+    });
+    // After rolling release back to C1, re-running the old C2 workflow must not re-deploy C2.
+    expect(decideDeployOrder({ sha: SHA_C2, liveSha: SHA_C1, relation: 'behind', releaseHeadSha: SHA_C1 })).toEqual({
+      deploy: false,
+      action: 'skip',
+      reason: 'not-release-head',
     });
   });
 
@@ -308,6 +314,28 @@ describe('freshness evaluation (evaluateFreshness)', () => {
       branchHeadSha: SHA_C2,
     });
     expect(res.ok).toBe(true);
+  });
+
+  it('does not fail an app with no undeployed changes when the other app failed in a push run', () => {
+    const res = evaluateFreshness({
+      app: 'app',
+      branch: 'dev',
+      host: 'beta-app.ludy.vn',
+      httpOk: true,
+      httpStatus: 200,
+      latestPushRun: {
+        id: 201,
+        conclusion: 'failure',
+        startedAt: '2026-12-22T18:00:00Z',
+        updatedAt: '2026-12-22T18:05:00Z',
+      },
+      lastDeployedAt: '2026-12-22T10:00:00Z',
+      deployedSha: SHA_C0,
+      branchHeadSha: SHA_C2,
+      undeployedFiles: ['apps/web/app/page.tsx'],
+    });
+    expect(res.ok).toBe(true);
+    expect(res.reason).toBe('no-app-changes');
   });
 
   it('does not fail an up-to-date app when the other app failed in the same matrix push run', () => {

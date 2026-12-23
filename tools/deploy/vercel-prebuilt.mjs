@@ -370,8 +370,11 @@ export function plan({
 // - 'behind':    liveSha is behind sha            => sha is newer than liveSha => deploy
 // - 'diverged':  branches diverged                => deploy
 // - 'unknown':   liveSha not found in repo (404)  => deploy
-export function decideDeployOrder({ sha, liveSha, relation, allowSameSha = false, allowRollback = false }) {
+export function decideDeployOrder({ sha, liveSha, relation, allowSameSha = false, allowRollback = false, releaseHeadSha = null }) {
   if (!SHA_RE.test(sha)) refuse(`not a commit sha: ${JSON.stringify(sha)}`);
+  if (releaseHeadSha && SHA_RE.test(releaseHeadSha) && releaseHeadSha !== sha) {
+    return { deploy: false, action: 'skip', reason: 'not-release-head' };
+  }
   if (!liveSha) return { deploy: true, action: 'deploy', reason: 'no-live-deployment' };
   if (!SHA_RE.test(liveSha)) refuse(`live commit is not a sha: ${JSON.stringify(liveSha)}`);
   if (liveSha === sha || relation === 'identical') {
@@ -454,7 +457,14 @@ export function evaluateFreshness({
     return {
       ok: true,
       reason: 'up-to-date',
-      message: `${host} (${spec.name}) is up to date with ${branch} HEAD ${branchHeadSha.slice(0, 8)}`,
+      message: `${host} (${spec.name}) last recorded deploy matches ${branch} HEAD ${branchHeadSha.slice(0, 8)}`,
+    };
+  }
+  if (deployedSha && !tooFarBehind && Array.isArray(undeployedFiles) && appsTouchedBy(undeployedFiles, [spec]).length === 0) {
+    return {
+      ok: true,
+      reason: 'no-app-changes',
+      message: `${host} (${spec.name}) at ${deployedSha.slice(0, 8)} has no undeployed changes on ${branch}`,
     };
   }
   if (latestPushRun && latestPushRun.conclusion && !['success', 'cancelled', 'skipped'].includes(latestPushRun.conclusion)) {
@@ -481,13 +491,6 @@ export function evaluateFreshness({
       ok: false,
       reason: 'stale-deployment',
       message: `${host} (${spec.name}) at ${deployedSha.slice(0, 8)} is too far behind ${branch} HEAD ${branchHeadSha.slice(0, 8)}`,
-    };
-  }
-  if (Array.isArray(undeployedFiles) && appsTouchedBy(undeployedFiles, [spec]).length === 0) {
-    return {
-      ok: true,
-      reason: 'no-app-changes',
-      message: `${host} (${spec.name}) at ${deployedSha.slice(0, 8)} has no undeployed changes on ${branch}`,
     };
   }
   if (oldestUndeployedTouchAgeSeconds !== null && oldestUndeployedTouchAgeSeconds > maxLagSeconds) {
@@ -1062,12 +1065,17 @@ async function checkOrder({ app, ref, sha, target, host, event, projects, repo, 
   } else if (liveSha === sha) {
     relation = 'identical';
   }
-  // On `release`, release-branch.yml intentionally moves the branch back to an older v* tag on rollback; allow
-  // deploying an ancestor commit only when `refs/heads/release` currently points to `sha`.
+  // On `release`, only the current `refs/heads/release` HEAD may deploy: this allows intentional rollbacks when
+  // release-branch.yml moves `release` back to an older tag, and prevents a re-run of an older newer-tag workflow from
+  // overwriting a rollback.
+  let releaseHeadSha = null;
   let allowRollback = false;
-  if (relation === 'ahead' && ref === 'refs/heads/release' && repo && githubToken) {
+  if (ref === 'refs/heads/release' && repo && githubToken) {
     const { data: releaseHead } = await githubApi(repo, '/commits/release', { token: githubToken, allowNotFound: true });
-    if (releaseHead?.sha === sha) allowRollback = true;
+    if (typeof releaseHead?.sha === 'string' && SHA_RE.test(releaseHead.sha)) {
+      releaseHeadSha = releaseHead.sha;
+      if (releaseHeadSha === sha) allowRollback = true;
+    }
   }
   const decision = decideDeployOrder({
     sha,
@@ -1075,6 +1083,7 @@ async function checkOrder({ app, ref, sha, target, host, event, projects, repo, 
     relation,
     allowSameSha: event === 'workflow_dispatch',
     allowRollback,
+    releaseHeadSha,
   });
   if (!decision.deploy) {
     const verb = decision.action === 'verify-only' ? 'Already live (verifying and recording)' : 'Skipping deploy';
