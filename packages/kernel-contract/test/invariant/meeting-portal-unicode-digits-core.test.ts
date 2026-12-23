@@ -36,6 +36,11 @@ const SHAPES: ReadonlyArray<readonly [string, (zero: number) => string]> = [
   ['an amount with a unit that mixes ASCII digits and another script', (z) => `Giá 5${write(z, '00')} đồng`],
   ['thousands in groups that mix ASCII digits and another script', (z) => `Tổng 1.2${write(z, '00')}.000`],
   ['a phone number with ASCII digits at both ends', (z) => `Gọi 09${write(z, '123456')}78`],
+  // The two readings of the filter are each folded: the canonical form keeps "USD" with a trade mark sign after it (the compatibility form glues "TM" to the letters, so the amount is read only by the canonical form), the compatibility form reads fullwidth letters
+  // (the canonical form does not), and a mark drawn over a digit (a keycap) is stripped only from an ASCII digit, so the fold comes before it.
+  ['an amount in USD with a trade mark sign (read by the canonical form)', (z) => `Giá ${write(z, '500')} USD\u2122`],
+  ['an amount in fullwidth USD (read by the compatibility form)', (z) => `Giá ${write(z, '500')} \uff35\uff33\uff24`],
+  ['a phone number whose digits carry a keycap mark', (z) => `Gọi ${[...write(z, '0912345678')].map((digit) => `${digit}\u20e3`).join('')}`],
 ];
 
 describe('every decimal digit of every script reads as the figure it is (#12257)', () => {

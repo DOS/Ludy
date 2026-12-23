@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // plain-line.ts holds no Unicode property escape (#11603, the Hermes item): the classes it used (Cf, Co, Cn, Cs, Extended_Pictographic, Cc, Zl, Zp) are explicit ranges now. This file proves the swap changes nothing: a copy of the
 // code that used the property escapes (below, the reference) and the new code give the same text for every code point of the BMP and of the astral planes (surrogates included), alone and in context, and the source holds no property escape
-// and no lookbehind. The reference is the only place a property escape is allowed here. The classes of Cf, Cn, Cs, Co and Extended_Pictographic move with the Unicode version of the engine: the ranges are Unicode 17, so those sweeps run when Node has that version and a newer one names what to refresh.
+// and no lookbehind. The reference is the only place a property escape is allowed here. The ranges are Unicode 17 and the classes of Cf, Cn and Extended_Pictographic move with the Unicode version of the engine: the equality rows run when Node has Unicode 17 and are shown as skipped on any other version, where one row asserts the one-sided inclusion that keeps the list fail-safe (the frozen list holds every code point of the engine's Cf, Co, Cn and Cs).
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { dropSelectors, plainLine, plainText } from '../src/plain-line.ts';
@@ -56,14 +56,23 @@ describe('the explicit ranges equal the property classes they replace, for every
     { name: 'Extended_Pictographic', ranges: EXTENDED_PICTOGRAPHIC_RANGES, engine: /^\p{Extended_Pictographic}$/u, moves: true },
   ];
   for (const { name, ranges, engine, moves } of classes) {
-    it(`${name}: every code point of the BMP and the astral planes${moves ? ' (when Node has Unicode 17; a newer one names what to refresh)' : ''}`, () => {
-      if (moves && !SAME_UNICODE) return;
+    it.skipIf(moves && !SAME_UNICODE)(`${name}: every code point of the BMP and the astral planes${moves ? ' (Unicode 17 only: skipped on another version, see the inclusion row)' : ''}`, () => {
       const mine = new RegExp(`^[${ranges}]$`, 'u');
       const wrong: string[] = [];
       for (let code = 0; code < 0x110000; code += 1) if (mine.test(cp(code)) !== engine.test(cp(code))) wrong.push(hex(code));
       expect(wrong).toEqual([]);
     });
   }
+
+  // On another Unicode version the lists are not equal to the engine's classes, and that is fine as long as the list is the safe side: a character a later Unicode version assigns (it was unassigned, so it is in the list) stays dropped,
+  // and every code point of the engine's Cf, Co, Cn and Cs (a format character, private use, unassigned or a surrogate: what the line must drop) is in the list. The list can only hold more (newly assigned characters), never less.
+  it.skipIf(SAME_UNICODE)('another Unicode version: the frozen list holds every code point of the engine Cf, Co, Cn and Cs (fail-safe)', () => {
+    const mine = new RegExp(`^[${FORMAT_PRIVATE_UNASSIGNED_SURROGATE_RANGES}]$`, 'u');
+    const engine = /^[\p{Cf}\p{Co}\p{Cn}\p{Cs}]$/u;
+    const missing: string[] = [];
+    for (let code = 0; code < 0x110000; code += 1) if (engine.test(cp(code)) && !mine.test(cp(code))) missing.push(hex(code));
+    expect(missing).toEqual([]);
+  });
 
   it('the controls and separators written by hand: Cc, Zl and Zp', () => {
     const wrong: string[] = [];
@@ -94,8 +103,7 @@ describe('plainLine, plainText and dropSelectors give what the code with the pro
     return wrong;
   };
 
-  it('every code point of the BMP and the astral planes, in context (when Node has Unicode 17)', () => {
-    if (!SAME_UNICODE) return;
+  it.skipIf(!SAME_UNICODE)('every code point of the BMP and the astral planes, in context (Unicode 17 only: skipped on another version, the stable classes below still run)', () => {
     expect(sweep(() => true)).toEqual([]);
   }, 60_000);
 
