@@ -64,8 +64,8 @@ describe('the whole-clause readings stay linear', () => {
     expect(performance.now() - started).toBeLessThan(10_000);
   });
 
-  // A mark that composes into a Vietnamese letter ("nếu" and U+0301 are "nếú") is a different letter, so the guard word is not read (a stray mark would have to be told from a tone, and "sái", "chạ" are words): a known residual.
-  it.todo('drops a quote under "nếu" written with a mark that composes into a Vietnamese letter ("Nếu\u0301 còn 2 hóa đơn chưa quá hạn")');
-  // The first clause of a line is not read for a guard word in a clause before the quote's own (items 1 and 3 of #11910 are issues of their own, with the honest loss stated first).
-  it.todo('drops a quote after a negation in an earlier clause ("Không, còn 2 hóa đơn chưa quá hạn"), see the follow-up issue of item 1');
+  // A mark that composes into a Vietnamese letter ("nếu" and U+0301 are "nếú") is a different letter, so the guard word is not read (a stray mark would have to be told from a tone, and "sái", "chạ" are words): a known residual (#11930).
+  it.todo('drops a quote under "nếu" written with a mark that composes into a Vietnamese letter ("Nếu\u0301 còn 2 hóa đơn chưa quá hạn"), see #11930');
+  // The first clause of a line is not read for a guard word in a clause before the quote's own (items 1 and 3 of #11910 are #11928 and #11929, with the honest loss stated first).
+  it.todo('drops a quote after a negation in an earlier clause ("Không, còn 2 hóa đơn chưa quá hạn"), see #11928');
 });
