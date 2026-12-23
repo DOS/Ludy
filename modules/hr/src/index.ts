@@ -113,6 +113,7 @@ export * from './kiosk.ts';
 export * from './departments.ts';
 export * from './work-locations.ts';
 export * from './employees.ts';
+export * from './onboarding-completeness.ts';
 export * from './contract-renewal.ts';
 export * from './contract-lifecycle.ts';
 export * from './employee-bulk-io.ts';
