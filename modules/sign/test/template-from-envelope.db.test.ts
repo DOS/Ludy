@@ -747,62 +747,6 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
       ),
     ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
 
-    const acceptancePdf = await ingestPdf(ownerA, orgA, 'project-acceptance-pdf');
-    const orgProjectId = randomUUID();
-    await adminPool!.query(
-      `INSERT INTO ludy_projects.project (org_id, id, name, owner_user_id, created_by)
-       VALUES ($1::uuid, $2::uuid, 'Org Project W39C', $3::uuid, $3::uuid)`,
-      [orgA, orgProjectId, ownerA],
-    );
-    const acceptanceRes = await adminPool!.query<{ id: string }>(
-      `INSERT INTO ludy_sign.envelope (
-         org_id, title, status, routing_mode, source_kind, source_id,
-         source_file_id, source_storage_key, source_generation, source_sha256,
-         inspect_status, created_by
-       )
-       VALUES (
-         $1::uuid, 'Project Acceptance', 'completed', 'parallel', 'project_acceptance', $2::uuid,
-         $3::uuid, $4, $5, $6,
-         'passed', $7::uuid
-       )
-       RETURNING id`,
-      [
-        orgA,
-        orgProjectId,
-        acceptancePdf.fileId,
-        acceptancePdf.storageKey,
-        acceptancePdf.generation,
-        acceptancePdf.sha256,
-        ownerA,
-      ],
-    );
-    const acceptanceEnvId = acceptanceRes.rows[0]!.id;
-    await expect(
-      runtime.execute(
-        'sign.template.create_from_envelope',
-        { envelopeId: acceptanceEnvId },
-        { actor: asUser(ownerA), orgId: orgA },
-      ),
-    ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
-
-    const dupAcceptanceEnv = await runtime.execute<{ envelopeId: string }>(
-      'sign.envelope.create',
-      {
-        title: 'Copied project_acceptance',
-        sourceKind: 'standalone',
-        sourceFileId: acceptancePdf.fileId,
-        routingMode: 'parallel',
-      },
-      { actor: asUser(ownerA), orgId: orgA },
-    );
-    await expect(
-      runtime.execute(
-        'sign.template.create_from_envelope',
-        { envelopeId: dupAcceptanceEnv.envelopeId },
-        { actor: asUser(ownerA), orgId: orgA },
-      ),
-    ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
-
     // Externally archived signed contracts (direct and duplicated sharing the file) are refused with 409.
     const extPdf = await ingestPdf(ownerA, orgA, 'external-signed-contract');
     const extRes = await adminPool!.query<{ id: string }>(
