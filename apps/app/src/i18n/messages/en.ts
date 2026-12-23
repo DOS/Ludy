@@ -16743,11 +16743,14 @@ export const en = {
         openButton: 'Draft starter contract',
         kinds: {
           service_agreement: 'Service agreement',
-          office_lease: 'Office / house lease',
-          nda: 'Mutual NDA',
+          office_house_lease: 'Office & house lease agreement',
+          nda_mutual: 'Mutual NDA',
           acceptance_minutes: 'Acceptance minutes',
           liquidation_minutes: 'Contract liquidation minutes',
           freelancer_contract: 'Freelancer contract',
+          goods_purchase: 'Goods purchase agreement',
+          business_cooperation: 'Business cooperation / agency agreement',
+          combined_acceptance_liquidation: 'Combined acceptance & liquidation minutes',
         },
       },
       projectTasks: {

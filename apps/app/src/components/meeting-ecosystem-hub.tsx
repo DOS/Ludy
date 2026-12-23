@@ -338,7 +338,7 @@ export function MeetingEcosystemHub({
           ? t('quote.dealAndQuoteCreatedToast')
           : t('quote.dealCreatedToast');
       setStatusMessage(msg);
-      toast(msg, res.linkFailed ? 'info' : 'success');
+      toast(msg, res.linkFailed ? 'error' : 'success');
       void navigate({
         to: '/$slug/deals',
         params: { slug: vars.slug },
@@ -889,7 +889,7 @@ export function MeetingEcosystemHub({
                     className="space-y-3 rounded-md border border-border/80 bg-muted/20 p-3"
                     data-testid="ecosystem-quick-deal-form"
                   >
-                    {model.targets.parties.length > 1 && (
+                    {model.targets.parties.length >= 1 && (
                       <div className="space-y-1">
                         <Label htmlFor={quickDealPartySelectId}>{t('quote.partyLabel')}</Label>
                         <NativeSelect
@@ -1250,7 +1250,7 @@ export function MeetingEcosystemHub({
                 className="space-y-3 rounded-md border border-border/80 bg-muted/20 p-3"
                 data-testid="ecosystem-crm-care-form"
               >
-                {carePartyOptions.length > 1 && (
+                {carePartyOptions.length >= 1 && (
                   <div className="space-y-1">
                     <Label htmlFor={carePartySelectId}>{t('crmCare.partyLabel')}</Label>
                     <NativeSelect

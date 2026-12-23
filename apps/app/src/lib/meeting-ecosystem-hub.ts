@@ -83,7 +83,6 @@ export interface CrmCareActivityPrefill {
 }
 
 const LINE_BREAK_OR_SPACE_CTRL_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/gu;
-const MULTILINE_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/gu;
 const UNSAFE_DISPLAY_RE =
   /(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{2,6}\u{E007F})|((?!\u200D)\p{Cf}|(?<!\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?)\u200D|\u200D(?!\p{Extended_Pictographic})|\p{Cc}|\p{Cs}|[\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]|\u034F)/gu;
 const VARIATION_SELECTORS_RE = /[\uFE00-\uFE0F]/gu;
@@ -135,7 +134,7 @@ export function sanitizeEcosystemMultiline(raw: string | null | undefined, maxCh
     .split('\n')
     .map((line) =>
       line
-        .replace(MULTILINE_CONTROL_RE, '')
+        .replace(/\t+/gu, ' ')
         .replace(UNSAFE_DISPLAY_RE, (_match, emojiTagSeq: string | undefined) => emojiTagSeq ?? '')
         .normalize('NFC')
         .replace(/[^\S\n]+/gu, ' ')
@@ -281,6 +280,16 @@ interface ContractKindRule {
 // Specific Vietnam SME starter contract types are tested before generic service_agreement fallback.
 const CONTRACT_KIND_RULES: readonly ContractKindRule[] = [
   {
+    kind: 'combined_acceptance_liquidation',
+    patterns: [
+      /\bnghiem thu\s*(?:va|&|kiem)\s*thanh ly\b/,
+      /\bthanh ly\s*(?:va|&|kiem)\s*nghiem thu\b/,
+      /\bnghiem thu thanh ly\b/,
+      /\bcombined acceptance\b/,
+      /\bacceptance\s*(?:and|&)\s*liquidation\b/,
+    ],
+  },
+  {
     kind: 'liquidation_minutes',
     patterns: [
       /\bthanh ly\b/,
@@ -305,7 +314,7 @@ const CONTRACT_KIND_RULES: readonly ContractKindRule[] = [
     ],
   },
   {
-    kind: 'nda',
+    kind: 'nda_mutual',
     patterns: [
       /\bnda\b/,
       /\bbao mat\b/,
@@ -328,16 +337,41 @@ const CONTRACT_KIND_RULES: readonly ContractKindRule[] = [
     ],
   },
   {
-    kind: 'office_lease',
+    kind: 'office_house_lease',
     patterns: [
       /\bthue van phong\b/,
       /\bthue mat bang\b/,
       /\bthue nha\b(?! thau\b)/,
       /\bcho thue van phong\b/,
       /\boffice lease\b/,
+      /\bhouse lease\b/,
       /\blease agreement\b/,
       /\brental agreement\b/,
       /\btenancy\b/,
+    ],
+  },
+  {
+    kind: 'goods_purchase',
+    patterns: [
+      /\bmua ban hang hoa\b/,
+      /\bhop dong mua ban\b/,
+      /\bmua ban thiet bi\b/,
+      /\bcung cap hang hoa\b/,
+      /\bgoods purchase\b/,
+      /\bpurchase agreement\b/,
+      /\bsale of goods\b/,
+    ],
+  },
+  {
+    kind: 'business_cooperation',
+    patterns: [
+      /\bhop tac kinh doanh\b/,
+      /\bhop dong dai ly\b/,
+      /\bdai ly phan phoi\b/,
+      /\bnha phan phoi\b/,
+      /\bbusiness cooperation\b/,
+      /\bagency agreement\b/,
+      /\bdistribution agreement\b/,
     ],
   },
   {
@@ -510,7 +544,8 @@ export function normalizeIsoTimestamp(raw: string | null | undefined): string | 
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (trimmed === '') return undefined;
-  const ms = Date.parse(trimmed);
+  const normalized = trimmed.replace(/(\.\d{3})\d+/, '$1');
+  const ms = Date.parse(normalized);
   if (!Number.isFinite(ms)) return undefined;
   return new Date(ms).toISOString();
 }

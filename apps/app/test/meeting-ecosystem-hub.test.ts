@@ -6,6 +6,7 @@ import {
   CRM_ACTIVITY_NEXT_STEP_MAX,
   CRM_ACTIVITY_TITLE_MAX,
   QUOTE_TEXT_MAX,
+  SIGN_STARTER_TEMPLATE_KINDS,
   type ActionItemView,
   type MeetingLink,
   type MeetingResults,
@@ -250,16 +251,22 @@ describe('meeting-ecosystem-hub pure helpers (#12115)', () => {
     });
 
     it.each([
+      ['Biên bản nghiệm thu và thanh lý hợp đồng đợt cuối', 'combined_acceptance_liquidation'],
+      ['Prepare combined acceptance and liquidation minutes', 'combined_acceptance_liquidation'],
       ['Biên bản thanh lý hợp đồng năm 2026', 'liquidation_minutes'],
       ['Prepare contract termination and settlement minutes', 'liquidation_minutes'],
       ['Ký biên bản nghiệm thu và bàn giao giai đoạn 1', 'acceptance_minutes'],
       ['Final handover sign-off for Q4 milestone', 'acceptance_minutes'],
-      ['Gửi thỏa thuận bảo mật NDA trước khi chia sẻ tài liệu', 'nda'],
-      ['Sign mutual non-disclosure agreement', 'nda'],
+      ['Gửi thỏa thuận bảo mật NDA trước khi chia sẻ tài liệu', 'nda_mutual'],
+      ['Sign mutual non-disclosure agreement', 'nda_mutual'],
       ['Ký hợp đồng cộng tác viên thiết kế (CTV)', 'freelancer_contract'],
       ['Draft independent contractor agreement for designer', 'freelancer_contract'],
-      ['Thương lượng thuê văn phòng và thuê mặt bằng Quận 1', 'office_lease'],
-      ['Review office lease terms for new branch', 'office_lease'],
+      ['Thương lượng thuê văn phòng và thuê mặt bằng Quận 1', 'office_house_lease'],
+      ['Review office lease terms for new branch', 'office_house_lease'],
+      ['Ký hợp đồng mua bán hàng hóa và thiết bị văn phòng', 'goods_purchase'],
+      ['Draft goods purchase agreement for Q2 order', 'goods_purchase'],
+      ['Thỏa thuận hợp tác kinh doanh và hợp đồng đại lý phân phối', 'business_cooperation'],
+      ['Review business cooperation agency agreement', 'business_cooperation'],
       ['Soạn hợp đồng dịch vụ triển khai ERP', 'service_agreement'],
       ['Send SOW and e-sign contract to client', 'service_agreement'],
     ] as const)('maps %s to starter contract kind %s', (text, expectedKind) => {
@@ -269,13 +276,16 @@ describe('meeting-ecosystem-hub pure helpers (#12115)', () => {
       expect(match.hits.length).toBeGreaterThan(0);
     });
 
-    it('prioritizes specific starter contracts over generic hop dong keyword and avoids false office_lease match on thue nha thau', () => {
-      expect(matchStarterContractKind('Chốt hợp đồng thỏa thuận bảo mật').kind).toBe('nda');
+    it('prioritizes specific starter contracts over generic hop dong keyword and avoids false office_house_lease match on thue nha thau', () => {
+      expect(matchStarterContractKind('Chốt hợp đồng thỏa thuận bảo mật').kind).toBe('nda_mutual');
       expect(matchStarterContractKind('Chốt thanh lý hợp đồng dịch vụ').kind).toBe('liquidation_minutes');
       expect(matchStarterContractKind('Nghiệm thu hợp đồng đợt 2').kind).toBe('acceptance_minutes');
-      // "thuế nhà thầu" (foreign contractor tax) must NOT mis-match "thuê nhà" (office_lease).
+      expect(matchStarterContractKind('Biên bản nghiệm thu & thanh lý hợp đồng dịch vụ').kind).toBe(
+        'combined_acceptance_liquidation',
+      );
+      // "thuế nhà thầu" (foreign contractor tax) must NOT mis-match "thuê nhà" (office_house_lease).
       expect(matchStarterContractKind('Hợp đồng dịch vụ, thuế nhà thầu nước ngoài').kind).toBe('service_agreement');
-      expect(matchStarterContractKind('Thương lượng thuê nhà làm văn phòng chi nhánh').kind).toBe('office_lease');
+      expect(matchStarterContractKind('Thương lượng thuê nhà làm văn phòng chi nhánh').kind).toBe('office_house_lease');
     });
 
     it('falls back to service_agreement with matched=false when no contract signal is present', () => {
@@ -387,7 +397,7 @@ describe('meeting-ecosystem-hub pure helpers (#12115)', () => {
       });
 
       expect(model.cards.map((c) => c.id)).toEqual(['contract']);
-      expect(model.matchedContractKind).toBe('nda');
+      expect(model.matchedContractKind).toBe('nda_mutual');
       expect(model.contractSignalMatched).toBe(true);
     });
 
@@ -438,6 +448,7 @@ describe('meeting-ecosystem-hub pure helpers (#12115)', () => {
       expect(normalizeIsoDay('2026-02-30')).toBeNull();
       expect(normalizeIsoTimestamp('2026-12-20T03:00:00+07:00')).toBe('2026-12-19T20:00:00.000Z');
       expect(normalizeIsoTimestamp('2026-12-20T03:00:00.000Z')).toBe('2026-12-20T03:00:00.000Z');
+      expect(normalizeIsoTimestamp('2026-12-20T03:00:00.123456Z')).toBe('2026-12-20T03:00:00.123Z');
       expect(normalizeIsoTimestamp('not-a-timestamp')).toBeUndefined();
       expect(normalizeIsoTimestamp('')).toBeUndefined();
       expect(normalizeIsoTimestamp(null)).toBeUndefined();
@@ -463,7 +474,7 @@ describe('meeting-ecosystem-hub pure helpers (#12115)', () => {
       });
       expect(prefill.title.length).toBeLessThanOrEqual(CRM_ACTIVITY_TITLE_MAX);
       expect(prefill.title).not.toContain('\u202E');
-      expect(prefill.summary).toBe('Tóm tắt cuộc họp\n\n- Chốt gói tiêu chuẩn');
+      expect(prefill.summary).toBe('Tóm tắt cuộc họp\n- Chốt gói tiêu chuẩn');
       expect(prefill.nextStepText.length).toBeLessThanOrEqual(CRM_ACTIVITY_NEXT_STEP_MAX);
       // Impossible calendar date must not leak into nextStepDueOn.
       expect(prefill.nextStepDueOn).toBe('');
@@ -512,6 +523,12 @@ describe('meeting-ecosystem-hub pure helpers (#12115)', () => {
 
       expect(Object.keys(viFlat).sort()).toEqual(Object.keys(enFlat).sort());
       expect(Object.keys(viFlat).length).toBeGreaterThan(20);
+      expect(Object.keys(viMessages.meetings.ecosystemHub.contract.kinds).sort()).toEqual(
+        [...SIGN_STARTER_TEMPLATE_KINDS].sort(),
+      );
+      expect(Object.keys(en.meetings.ecosystemHub.contract.kinds).sort()).toEqual(
+        [...SIGN_STARTER_TEMPLATE_KINDS].sort(),
+      );
 
       for (const [key, val] of Object.entries(viFlat)) {
         expect(val.trim().length, `vi key ${key} must be non-empty`).toBeGreaterThan(0);

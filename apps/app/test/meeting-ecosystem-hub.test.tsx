@@ -617,6 +617,7 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     // Non-recorder skips meetings.links.add, and quote failure closes quick-deal form & offers Retry Quote (preventing duplicate deals).
     state.calls = [];
     state.navigateCalls = [];
+    seedCachedLinks([makeLink({ id: 'l1', kind: 'party', targetId: PARTY_ID, label: 'Cong ty Minh Anh' })]);
     state.handlers['crm.quotes.save'] = async () => {
       throw new Error('quote service busy');
     };
@@ -644,6 +645,7 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     // When meetings.links.add fails during Quick Deal, surface the link-failed notice instead of claiming full link success.
     state.calls = [];
     state.toasts = [];
+    seedCachedLinks([makeLink({ id: 'l1', kind: 'party', targetId: PARTY_ID, label: 'Cong ty Minh Anh' })]);
     state.handlers['meetings.links.add'] = async () => {
       throw new Error('link failed');
     };
@@ -652,7 +654,7 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     await flushAsync();
     act(() => submitForm(linkFailHub.container.querySelector('[data-testid="ecosystem-quick-deal-form"]')!));
     await flushAsync();
-    expect(state.toasts[0]?.tone).toBe('info');
+    expect(state.toasts[0]?.tone).toBe('error');
     expect(state.toasts[0]?.message).toContain('could not be linked');
   });
 
@@ -675,7 +677,7 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
 
     // No party search before clicking open.
     expect(state.queryFnsCalled).toEqual([]);
-    expect(container.querySelector('[data-testid="ecosystem-contract-kind"]')?.value).toBe('nda');
+    expect(container.querySelector('[data-testid="ecosystem-contract-kind"]')?.value).toBe('nda_mutual');
 
     act(() => clickNode(container.querySelector('[data-testid="ecosystem-contract-open-btn"]')!));
     await flushAsync();
@@ -683,7 +685,7 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     const searchQueries = state.queryFnsCalled.filter((q) => q.route === 'crm.parties.search');
     expect(searchQueries).toHaveLength(2);
     expect(container.querySelector('[data-testid="mock-contract-drafter-dialog"]')).not.toBeNull();
-    expect(state.drafterProps?.initialKind).toBe('nda');
+    expect(state.drafterProps?.initialKind).toBe('nda_mutual');
     expect(state.drafterProps?.defaultPartyAName).toBe('Acme VN');
     expect(state.drafterProps?.hasWriterRole).toBe(true);
     expect(state.drafterProps?.crmContacts).toEqual([

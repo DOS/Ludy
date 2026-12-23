@@ -16765,11 +16765,14 @@ export const vi = {
         openButton: 'Soạn hợp đồng mẫu',
         kinds: {
           service_agreement: 'Hợp đồng dịch vụ',
-          office_lease: 'Hợp đồng thuê văn phòng / nhà',
-          nda: 'Thỏa thuận bảo mật (NDA)',
+          office_house_lease: 'Hợp đồng thuê văn phòng / nhà ở',
+          nda_mutual: 'Thỏa thuận bảo mật (NDA 2 chiều)',
           acceptance_minutes: 'Biên bản nghiệm thu',
           liquidation_minutes: 'Biên bản thanh lý hợp đồng',
           freelancer_contract: 'Hợp đồng cộng tác viên',
+          goods_purchase: 'Hợp đồng mua bán hàng hóa',
+          business_cooperation: 'Hợp đồng hợp tác kinh doanh / đại lý',
+          combined_acceptance_liquidation: 'Biên bản nghiệm thu & thanh lý gộp',
         },
       },
       projectTasks: {
