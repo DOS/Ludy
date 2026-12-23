@@ -1,18 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure, decimal-safe domain helpers for the Standalone TK 141 Advances & Expense Claims workspace (#10103, Wave 5C-B2; Refs #10099).
 // Zero JS floating-point arithmetic: every monetary calculation runs through decimal.js (@ludy/l10n-vn money()).
-import type {
-  EmployeeAdvanceStatusContract,
-  EmployeeAdvanceView,
-  ExpenseClaimDeltaModeContract,
-  ExpenseClaimKindContract,
-  ExpenseClaimLinePaymentMethodContract,
-  ExpenseClaimStatusContract,
-  ExpenseClaimView,
-  InboxAdvanceRefundPreview,
-  InboxAdvanceRequestPreview,
+import {
+  cashRootOf,
+  isCalendarDate,
+  isInternationalRegime,
+  type AccountingRegime,
+  type EmployeeAdvanceStatusContract,
+  type EmployeeAdvanceView,
+  type ExpenseClaimDeltaModeContract,
+  type ExpenseClaimKindContract,
+  type ExpenseClaimLinePaymentMethodContract,
+  type ExpenseClaimStatusContract,
+  type ExpenseClaimView,
+  type InboxAdvanceRefundPreview,
+  type InboxAdvanceRequestPreview,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
+import type { Locale } from '../i18n/locale.ts';
+import { showDecimal } from './decimal-input.ts';
+import { isVoucherAmount, minorUnitsOf, normalizeAmount } from './vouchers.ts';
 
 export const ADVANCE_ACCOUNT_CODE = '141';
 export const NON_CASH_VAT_EFFECTIVE_DATE = '2025-07-01';
@@ -40,8 +47,108 @@ export function nonCashThresholdForDate(isoDate: string): string {
   return isoDate >= NON_CASH_VAT_EFFECTIVE_DATE ? NON_CASH_VAT_THRESHOLD_VND : LEGACY_NON_CASH_VAT_THRESHOLD_VND;
 }
 
-export function isCashOrBankPayoutAccount(accountCode: string): boolean {
+export function isCashOrBankPayoutAccount(accountCode: string, regime?: AccountingRegime): boolean {
+  if (regime !== undefined && isInternationalRegime(regime)) {
+    const cashRoot = cashRootOf('cash_receipt', regime);
+    const bankRoot = cashRootOf('bank_credit', regime);
+    return (
+      accountCode === cashRoot ||
+      accountCode.startsWith(`${cashRoot}.`) ||
+      accountCode === bankRoot ||
+      accountCode.startsWith(`${bankRoot}.`)
+    );
+  }
   return accountCode.startsWith('111') || accountCode.startsWith('112');
+}
+
+function hasControlChars(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function formatRefundDefaultAmount(
+  remainingAmount: string,
+  currency: string,
+  locale: Locale,
+): string {
+  const parsed = parseDecimalSafe(remainingAmount);
+  if (!parsed || !parsed.greaterThan(0)) return '';
+  const minor = minorUnitsOf(currency);
+  const fixed = parsed.toFixed(minor);
+  const canonicalStr = minor > 0 ? fixed.replace(/\.?0+$/, '') : fixed;
+  return minor > 0 ? showDecimal(canonicalStr, locale) : canonicalStr;
+}
+
+export function normalizeRefundAmount(raw: string, currency = 'VND', locale?: Locale): string {
+  return normalizeAmount(raw, currency, locale);
+}
+
+export type AdvanceRefundFieldKey = 'refundDate' | 'amount' | 'receiptAccount' | 'note';
+export type AdvanceRefundErrorCode =
+  | 'dateRequired'
+  | 'refundBeforeAdvance'
+  | 'amountPositiveCurrency'
+  | 'refundExceedsRemaining'
+  | 'receiptAccountRequired'
+  | 'noteInvalid';
+
+export type AdvanceRefundValidationResult =
+  | { ok: true; normalizedAmount: string; trimmedNote: string | undefined }
+  | { ok: false; errors: Partial<Record<AdvanceRefundFieldKey, AdvanceRefundErrorCode>> };
+
+export function validateAdvanceRefundInput(input: {
+  refundDate: string;
+  advanceDate: string;
+  amount: string;
+  remainingAmount: string;
+  currency: string;
+  receiptAccount: string;
+  note: string;
+  locale: Locale;
+  regime?: AccountingRegime | undefined;
+}): AdvanceRefundValidationResult {
+  const errors: Partial<Record<AdvanceRefundFieldKey, AdvanceRefundErrorCode>> = {};
+
+  if (!input.refundDate || !isCalendarDate(input.refundDate)) {
+    errors.refundDate = 'dateRequired';
+  } else if (input.advanceDate && input.refundDate < input.advanceDate) {
+    errors.refundDate = 'refundBeforeAdvance';
+  }
+
+  const normalizedAmount = normalizeRefundAmount(input.amount, input.currency, input.locale);
+  if (!isVoucherAmount(normalizedAmount, input.currency)) {
+    errors.amount = 'amountPositiveCurrency';
+  } else {
+    const refundDecimal = parseDecimalSafe(normalizedAmount);
+    const remainingDecimal = parseDecimalSafe(input.remainingAmount);
+    if (!refundDecimal || !refundDecimal.greaterThan(0)) {
+      errors.amount = 'amountPositiveCurrency';
+    } else if (remainingDecimal && refundDecimal.greaterThan(remainingDecimal)) {
+      errors.amount = 'refundExceedsRemaining';
+    }
+  }
+
+  if (!input.receiptAccount || !isCashOrBankPayoutAccount(input.receiptAccount, input.regime)) {
+    errors.receiptAccount = 'receiptAccountRequired';
+  }
+
+  const cleanedNote = input.note.replace(/[\r\n]+/g, ' ').trim();
+  if (cleanedNote.length > 300 || hasControlChars(cleanedNote)) {
+    errors.note = 'noteInvalid';
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return { ok: false, errors };
+  }
+
+  return {
+    ok: true,
+    normalizedAmount,
+    trimmedNote: cleanedNote.length > 0 ? cleanedNote : undefined,
+  };
 }
 
 export function normalizeMoneyInput(raw: string): string {
