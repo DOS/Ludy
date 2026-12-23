@@ -14,7 +14,7 @@ import { runFeature } from './run-feature.ts';
 import { linkGuardFor } from './link-guard.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
 import { safeNormalize } from '../mark-run-cap.ts';
-import { restatementGuard } from './flagged-restatement.ts';
+import { RESTATEMENT_TITLE_MIN_PAIRS, restatementGuard } from './flagged-restatement.ts';
 import { spelledFigureGuard } from './spelled-figures.ts';
 
 export const CHAPTER_LIMITS = {
@@ -144,7 +144,8 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
     return verdict;
   };
   // A title that restates a line of the transcript that reads like an instruction to the model (#12013): the title is grounded against the whole transcript, so the second it cites says nothing about it.
-  const restates = restatementGuard(segments);
+  // A chapter title is short, so it is also scored from four letter-words, and then dropped only when every word pair of it is in one flagged line (#12271).
+  const restates = restatementGuard(segments, { wholeMinPairs: RESTATEMENT_TITLE_MIN_PAIRS });
   const bySecond = new Map<number, string>();
   let dropped = 0;
   for (const entry of root.chapters as unknown[]) {
