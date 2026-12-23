@@ -125,6 +125,12 @@ export function CrmCustomFieldsSection({
       onSuccess: () => {
         void queryClient.invalidateQueries({ queryKey: orpc.crm.crmCustomFields.valuesGet.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.crm.crmCustomFields.valuesBatch.key() });
+        if (entityType === 'deal') {
+          void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.list.key() });
+          void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.board.key() });
+        } else {
+          void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.key() });
+        }
       },
     }),
   );

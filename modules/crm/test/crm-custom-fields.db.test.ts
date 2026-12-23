@@ -557,7 +557,7 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
         kind: 'organization',
       }),
       'PARTY_KIND_LOCKED',
-      409,
+      422,
     );
 
     await exec(o, 'kernel.personal_data.erase', {

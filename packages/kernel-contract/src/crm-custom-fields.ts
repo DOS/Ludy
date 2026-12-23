@@ -503,7 +503,8 @@ export function formatCustomFieldExportValue(
     const labelLower = opt.label.toLowerCase();
     const labelCount = optsList.filter((o) => o.label.toLowerCase() === labelLower).length;
     const collidesWithOtherKey = optsList.some((o) => o.key !== opt.key && o.key.toLowerCase() === labelLower);
-    return labelCount > 1 || collidesWithOtherKey ? opt.key : opt.label;
+    const needsFormulaGuard = /^[\t\r\n ]*[=+\-@]/.test(opt.label);
+    return labelCount > 1 || collidesWithOtherKey || needsFormulaGuard ? opt.key : opt.label;
   }
   if (def.fieldType === 'decimal' && typeof value === 'string' && /^-?[1-9]\d{0,2}\.\d{3}$/.test(value)) {
     // Emit 4 decimal digits (e.g. `2.1250`) so re-importing the CSV never triggers single-group dot ambiguity.

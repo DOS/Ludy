@@ -102,6 +102,21 @@ describe('CRM custom fields contract helpers (#12122)', () => {
       ok: true,
       value: 'gold',
     });
+
+    // Export also emits key when a select option label starts with a spreadsheet formula prefix (+, -, =, @).
+    const formulaLabelDef = {
+      fieldType: 'select' as const,
+      options: [
+        { key: 'vip', label: '+VIP', colorToken: 'slate' as const },
+        { key: 'basic', label: 'Basic', colorToken: 'slate' as const },
+      ],
+    };
+    expect(formatCustomFieldExportValue(formulaLabelDef, 'vip')).toBe('vip');
+    expect(parseCustomFieldCsvCell(formulaLabelDef, formatCustomFieldExportValue(formulaLabelDef, 'vip'))).toEqual({
+      ok: true,
+      value: 'vip',
+    });
+    expect(formatCustomFieldExportValue(formulaLabelDef, 'basic')).toBe('Basic');
   });
 
   it('rejects blank proposal values, NUL characters, and over-500-char CSV cells', () => {
