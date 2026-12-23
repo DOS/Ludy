@@ -260,3 +260,45 @@ describe('the button on the meeting page', () => {
     expect(render({ meetingId: 'm1', transcriptDraft: 0, transcriptUnread: 0, transcriptUnreadKey: '', isRecorder: true, draft: { ...published, stage: 'draft', tainted: true }, published: null, items: [] })).not.toContain(en.meetings.followup.open);
   });
 });
+
+describe('FollowupForm external-domain flag (#12169)', () => {
+  // The disabled attribute itself (React writes `disabled=""`), not a `disabled:` utility class on the button.
+  const SEND_DISABLED = /<button[^>]*\sdisabled=""[^>]*data-testid="followup-send"|<button[^>]*data-testid="followup-send"[^>]*\sdisabled=""/;
+  const flaggedDraft: FollowupDraft = {
+    ...DRAFT,
+    internalDomains: ['example.test'],
+    recipients: [
+      { kind: 'attendee', id: 'u1', name: 'Chị Lan', email: 'lan@example.test', alreadySent: false, external: false },
+      { kind: 'party', id: 'p1', name: 'Công ty Khách', email: 'khach@client.test', alreadySent: false, external: true },
+    ],
+  };
+
+  it('labels a recipient the server flags, asks its own tick, and keeps the send closed until it is ticked', () => {
+    const html = form(flaggedDraft);
+    expect(html).toContain(en.meetings.followup.externalDomain);
+    expect(html).toContain('data-testid="followup-external-confirm"');
+    expect(html).toContain(en.meetings.followup.confirmExternal);
+    expect(html).toMatch(SEND_DISABLED);
+    // One tick only: the reader on the org's domain asks none.
+    expect(html.split('data-testid="followup-external-confirm"').length - 1).toBe(1);
+  });
+
+  it('asks no tick when no recipient is flagged, and leaves the send open', () => {
+    const html = form({ ...flaggedDraft, recipients: flaggedDraft.recipients.map((r) => ({ ...r, external: false })) });
+    expect(html).not.toContain(en.meetings.followup.externalDomain);
+    expect(html).not.toContain('data-testid="followup-external-confirm"');
+    expect(html).not.toMatch(SEND_DISABLED);
+  });
+
+  it('reads a draft from a server that does not flag as before: no label, no extra tick', () => {
+    const html = form(DRAFT);
+    expect(html).not.toContain(en.meetings.followup.externalDomain);
+    expect(html).not.toContain('data-testid="followup-external-confirm"');
+  });
+
+  it('has the label and the tick text in both languages', () => {
+    expect(viMessages.meetings.followup.externalDomain).not.toBe('');
+    expect(viMessages.meetings.followup.confirmExternal).not.toBe('');
+    expect(form(flaggedDraft, 'vi')).toContain(viMessages.meetings.followup.externalDomain);
+  });
+});

@@ -10,6 +10,8 @@ import { zId } from './schemas.ts';
 
 // Most addresses one send goes to, and most sends (batches) per meeting in a rolling 24 hours, on top of the mail pipeline's own limits.
 export const FOLLOWUP_RECIPIENTS_MAX = 20;
+/** The most own domains a draft carries: the members' domains of one org, free mail left out (#12169). */
+export const FOLLOWUP_INTERNAL_DOMAINS_MAX = 200;
 export const FOLLOWUP_SENDS_PER_MEETING_PER_DAY = 3;
 // Most distinct addresses one member may mail through follow-up across all their meetings in a rolling 24 hours (#8885): the per-meeting limits above do not stop one member from making more meetings.
 export const FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY = 50;
@@ -898,6 +900,8 @@ export const zFollowupRecipient = z.strictObject({
   email: z.string(),
   // A mail for this meeting already went to this address (queued, sent or delivered): sending again needs the recorder's tick.
   alreadySent: z.boolean(),
+  // The address is on a domain that is not one of the org's own, or on a free-mail domain (#12169): the recorder ticks it like any outsider before the send. Left out by a server that does not flag.
+  external: z.boolean().optional(),
 });
 export type FollowupRecipient = z.infer<typeof zFollowupRecipient>;
 
@@ -928,6 +932,8 @@ export const zFollowupDraft = z.strictObject({
   // The fixed words, the same whether or not a model is on.
   words: zFollowupWords,
   recipients: z.array(zFollowupRecipient).max(FOLLOWUP_RECIPIENTS_MAX),
+  // The org's own mail domains (its members' address domains and its verified sender domain), domains only and never an address, so the dialog can flag a typed address the same way the send does (#12169).
+  internalDomains: z.array(z.string().max(253)).max(FOLLOWUP_INTERNAL_DOMAINS_MAX).optional(),
   // The sends this meeting may still have in the rolling 24 hours.
   sendsLeft: z.number().int().min(0),
 });
@@ -1078,4 +1084,92 @@ export function followupAddress(value: string): string | null {
   if (typeof value !== 'string' || hasNonWhitespaceControl(value)) return null;
   const address = stripLoneSurrogatesAndInvisibles(value).trim().toLowerCase();
   return isMailAddress(address) ? address : null;
+}
+
+// ---- external domains (#12169): which recipients are outside the org's own mail domains.
+
+/** Domains of free-mail services: an address there is never the org's own, even when a member uses one (a member's gmail address makes no own domain). A subdomain of one counts as the same service. */
+export const FOLLOWUP_FREE_MAIL_DOMAINS: readonly string[] = [
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'yahoo.com.vn',
+  'ymail.com',
+  'rocketmail.com',
+  'outlook.com',
+  'outlook.com.vn',
+  'hotmail.com',
+  'hotmail.com.vn',
+  'live.com',
+  'msn.com',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'aol.com',
+  'proton.me',
+  'protonmail.com',
+  'pm.me',
+  'zoho.com',
+  'mail.com',
+  'gmx.com',
+  'gmx.net',
+  'yandex.com',
+  'yandex.ru',
+  'mail.ru',
+  'qq.com',
+  '163.com',
+  '126.com',
+  'naver.com',
+  'daum.net',
+  'hanmail.net',
+  'vnn.vn',
+];
+
+// A domain in its ASCII form, lower case and without a closing dot, or null: addresses arrive in punycode (`mail-address.ts`), and an own domain stored in Unicode is read in the same form.
+function asciiDomain(domain: string): string | null {
+  const host = domain.trim().toLowerCase().replace(/\.$/u, '');
+  if (host === '') return null;
+  if (/^[\u0021-\u007e]+$/u.test(host)) return host;
+  try {
+    const ascii = new URL(`http://${host}`).hostname.toLowerCase();
+    return ascii === '' ? null : ascii;
+  } catch {
+    return null;
+  }
+}
+
+// The domain is the base itself or one of its subdomains, on the dot: "mail.acme.vn" is under "acme.vn", "notacme.vn" and "acme.vn.evil.test" are not.
+const underDomain = (domain: string, base: string): boolean => domain === base || domain.endsWith(`.${base}`);
+
+/** True when the domain is a free-mail service (gmail.com and the like, subdomains included). */
+export function followupIsFreeMailDomain(domain: string): boolean {
+  const host = asciiDomain(domain);
+  return host !== null && FOLLOWUP_FREE_MAIL_DOMAINS.some((free) => underDomain(host, free));
+}
+
+/** The domains of a list of addresses as own domains: valid mailboxes only, free mail left out, each once, sorted, at most `FOLLOWUP_INTERNAL_DOMAINS_MAX`. */
+export function followupOwnDomainsOf(addresses: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const raw of addresses) {
+    const address = followupAddress(raw);
+    if (address === null) continue;
+    const domain = asciiDomain(address.slice(address.lastIndexOf('@') + 1));
+    if (domain !== null && !followupIsFreeMailDomain(domain)) out.add(domain);
+  }
+  return [...out].sort().slice(0, FOLLOWUP_INTERNAL_DOMAINS_MAX);
+}
+
+/**
+ * Whether a recipient is outside the org: its domain is a free-mail domain, or is neither one of the org's own domains nor a subdomain of one. An address that is not one valid mailbox is outside too (it cannot be
+ * sent, and the check fails closed). The local part decides nothing ("a+b@example.test" is on example.test), and case does not matter.
+ */
+export function followupIsExternalAddress(address: string, internalDomains: readonly string[]): boolean {
+  const clean = followupAddress(address);
+  if (clean === null) return true;
+  const domain = asciiDomain(clean.slice(clean.lastIndexOf('@') + 1));
+  if (domain === null || followupIsFreeMailDomain(domain)) return true;
+  return !internalDomains.some((own) => {
+    const host = asciiDomain(own);
+    return host !== null && host.includes('.') && underDomain(domain, host);
+  });
 }

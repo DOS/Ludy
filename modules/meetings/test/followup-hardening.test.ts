@@ -319,6 +319,13 @@ function createHarness(
           return { rows: (state.parties ?? []) as R[] };
         }
 
+        // The org's members, read to find its own mail domains for the external flag (#12169): the members the profiles below describe.
+        if (lower.includes('from "ludy_kernel"."tenant_member"')) {
+          events.push('read_org_members');
+          const profiles = state.memberProfiles ?? [{ user_id: RECORDER_ID }, { user_id: ATTENDEE_A_ID }];
+          return { rows: profiles.map((p) => ({ user_id: p.user_id })) as R[] };
+        }
+
         if (lower.includes('from "ludy_kernel"."tenant"')) {
           events.push('read_tenant');
           return { rows: [{ name: state.orgName ?? 'Cong ty Tien Phong' }] as R[] };

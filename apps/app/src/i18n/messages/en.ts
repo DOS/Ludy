@@ -17912,6 +17912,8 @@ export const en = {
       alreadySent: 'Already sent',
       outsider: 'Not in the meeting',
       confirmOutsider: 'I confirm sending to this address; this person is not in the suggested recipients for this email',
+      externalDomain: 'Outside your company domain',
+      confirmExternal: 'I confirm sending to this address; its domain is outside your company (or it is free mail)',
       confirmRepeat: 'This email already went to {count} of them; I want to send it again',
       addAddress: 'Add an email address',
       add: 'Add',

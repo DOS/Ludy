@@ -43,6 +43,7 @@ import {
   invalidateMeetingQueriesAfterRedaction,
   normalizeFollowupEmail,
   safeMeetingErrorKey,
+  sanitizeFollowupDraft,
   stageAfterFollowupLoadError,
   summarizeFollowupReplies,
   versionAfterFollowupLoadError,
@@ -351,6 +352,57 @@ describe('Slice 3t - Recipient & outsider validation, deduplication, and 20-reci
     expect(classified.unconfirmedOutsiders).toEqual(['outsider2@example.net']);
     expect(classified.repeats.map((r) => r.email)).toEqual(['lan@example.com']);
     expect(classified.overLimit).toBe(false);
+  });
+
+  it('treats a suggested recipient flagged as outside the company domain as an outsider that needs its own tick (#12169)', () => {
+    const suggested: MeetingFollowupRecipient[] = [
+      { kind: 'party', id: USER_2, name: 'Anh Nam', email: 'nam@client.test', alreadySent: false, external: true },
+      { kind: 'attendee', id: USER_1, name: 'Chị Lan', email: 'lan@example.com', alreadySent: false, external: false },
+      { kind: 'attendee', id: USER_1, name: 'Chị Hoa', email: 'hoa@example.com', alreadySent: false },
+    ];
+    const chosenEmails = ['nam@client.test', 'lan@example.com', 'hoa@example.com'];
+    const open = classifyFollowupRecipients({ suggested, chosenEmails, confirmedOutsiderEmails: [], recorderEmail: 'an@example.com' });
+    expect(open.outsiders).toEqual(['nam@client.test']);
+    expect(open.unconfirmedOutsiders).toEqual(['nam@client.test']);
+    // The tick of another address does not cover it; its own tick does, in any case.
+    const other = classifyFollowupRecipients({ suggested, chosenEmails, confirmedOutsiderEmails: ['lan@example.com'], recorderEmail: 'an@example.com' });
+    expect(other.unconfirmedOutsiders).toEqual(['nam@client.test']);
+    const ticked = classifyFollowupRecipients({ suggested, chosenEmails, confirmedOutsiderEmails: ['NAM@Client.test'], recorderEmail: 'an@example.com' });
+    expect(ticked.confirmedOutsiders).toEqual(['nam@client.test']);
+    expect(ticked.unconfirmedOutsiders).toEqual([]);
+    // The recorder's own address needs none, even when the server flagged it.
+    const own = classifyFollowupRecipients({
+      suggested: [{ kind: 'attendee', id: USER_1, name: 'An', email: 'an@gmail.test', alreadySent: false, external: true }],
+      chosenEmails: ['an@gmail.test'],
+      confirmedOutsiderEmails: [],
+      recorderEmail: 'an@gmail.test',
+    });
+    expect(own.outsiders).toEqual([]);
+  });
+
+  it('keeps the flag of a suggested recipient when the draft is read, and only a true flag', () => {
+    const draft = sanitizeFollowupDraft(
+      {
+        meetingId: MEETING_1,
+        lang: 'vi',
+        org: 'Công ty Tiên Phong',
+        factsKey: 'k',
+        facts: { summary: 'Chốt báo giá.', decisions: [], items: [] },
+        words: { subject: 'Tóm tắt', greeting: 'Xin chào,', lead: 'Cảm ơn.', closing: 'Cảm ơn.' },
+        recipients: [
+          { kind: 'party', id: USER_2, name: 'Anh Nam', email: 'nam@client.test', alreadySent: false, external: true },
+          { kind: 'attendee', id: USER_1, name: 'Chị Lan', email: 'lan@example.com', alreadySent: false, external: 'yes' },
+          { kind: 'attendee', id: USER_1, name: 'Chị Hoa', email: 'hoa@example.com', alreadySent: false },
+        ],
+        sendsLeft: 3,
+      },
+      MEETING_1,
+    );
+    expect(draft.recipients.map((r) => [r.email, r.external])).toEqual([
+      ['nam@client.test', true],
+      ['lan@example.com', undefined],
+      ['hoa@example.com', undefined],
+    ]);
   });
 });
 

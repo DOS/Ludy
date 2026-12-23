@@ -17934,6 +17934,8 @@ export const vi = {
       alreadySent: 'Đã gửi',
       outsider: 'Không thuộc cuộc họp',
       confirmOutsider: 'Tôi xác nhận gửi cho địa chỉ này, người này không nằm trong danh sách gợi ý của thư',
+      externalDomain: 'Ngoài tên miền của công ty',
+      confirmExternal: 'Tôi xác nhận gửi cho địa chỉ này, tên miền nằm ngoài công ty (hoặc là thư miễn phí)',
       confirmRepeat: 'Đã gửi thư này cho {count} người; tôi muốn gửi lại',
       addAddress: 'Thêm địa chỉ email',
       add: 'Thêm',

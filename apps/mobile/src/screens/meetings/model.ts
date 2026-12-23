@@ -9482,7 +9482,8 @@ export function classifyFollowupRecipients(input: {
     picked.push(normalized);
   }
 
-  const outsiders = picked.filter((email) => !suggestedMap.has(email) && email !== ownEmail);
+  // (#12169) A suggested recipient on a domain outside the org (or on free mail), flagged by the server, needs the tick like a typed outsider; the recorder's own address needs none.
+  const outsiders = picked.filter((email) => email !== ownEmail && (!suggestedMap.has(email) || suggestedMap.get(email)?.external === true));
   const confirmedOutsiders = outsiders.filter((email) => confirmedSet.has(email));
   const unconfirmedOutsiders = outsiders.filter((email) => !confirmedSet.has(email));
   const repeats: MeetingFollowupRecipient[] = [];
@@ -10162,6 +10163,7 @@ export function sanitizeFollowupDraft(raw: unknown, fallbackMeetingId: string): 
         name: typeof rec.name === 'string' ? rec.name : email,
         email,
         alreadySent: rec.alreadySent === true,
+        ...(rec.external === true ? { external: true } : {}),
       });
     }
   }

@@ -3,6 +3,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   FOLLOWUP_CLOSING_MAX,
+  FOLLOWUP_FREE_MAIL_DOMAINS,
+  FOLLOWUP_INTERNAL_DOMAINS_MAX,
   FOLLOWUP_GREETING_MAX,
   FOLLOWUP_NOTE_MAX,
   FOLLOWUP_SUBJECT_MAX,
@@ -11,10 +13,14 @@ import {
   followupClean,
   followupHasBareLink,
   followupHasPhoneOrLongDigits,
+  followupIsExternalAddress,
+  followupIsFreeMailDomain,
   followupNoteProblem,
+  followupOwnDomainsOf,
   followupSubjectProblem,
   followupWordsProblem,
   zFollowupDraftAsk,
+  zFollowupRecipient,
   zFollowupSend,
   zFollowupMail,
   zFollowupMailRead,
@@ -288,5 +294,89 @@ describe('the send and mail shapes', () => {
     expect(read.success).toBe(true);
     expect(read.success && JSON.stringify(read.data)).toBe(JSON.stringify(bilingualMail));
     expect(zFollowupMailRead.safeParse({ ...bilingualMail, secondary: { ...bilingualMail.secondary, lang: 'fr' } }).success).toBe(false);
+  });
+});
+
+describe('the external-domain flag of the follow-up recipients (#12169)', () => {
+  const OWN = ['acme.test'];
+  const external = (address: string, own: readonly string[] = OWN) => followupIsExternalAddress(address, own);
+
+  it('reads an address on an own domain as internal, whatever its case or its plus tag', () => {
+    expect(external('lan@acme.test')).toBe(false);
+    expect(external('LAN@ACME.TEST')).toBe(false);
+    expect(external('  Lan@Acme.Test  ')).toBe(false);
+    expect(external('lan+minutes@acme.test')).toBe(false);
+    expect(external('lan.tran+a+b@acme.test')).toBe(false);
+  });
+
+  it('reads a subdomain of an own domain as internal, on the dot only', () => {
+    expect(external('lan@mail.acme.test')).toBe(false);
+    expect(external('lan@a.b.acme.test')).toBe(false);
+    expect(external('lan@notacme.test')).toBe(true);
+    expect(external('lan@acme.test.evil.test')).toBe(true);
+    expect(external('lan@evil-acme.test')).toBe(true);
+    // An own subdomain does not make its parent own.
+    expect(external('lan@acme.test', ['sender.acme.test'])).toBe(true);
+    expect(external('lan@sender.acme.test', ['sender.acme.test'])).toBe(false);
+  });
+
+  it('reads a member domain and a verified sender domain alike, among several', () => {
+    const own = ['acme.test', 'mail.acme-sender.test'];
+    expect(external('a@acme.test', own)).toBe(false);
+    expect(external('b@mail.acme-sender.test', own)).toBe(false);
+    expect(external('b@acme-sender.test', own)).toBe(true);
+    expect(external('c@client.test', own)).toBe(true);
+  });
+
+  it('reads free mail as external even when an own domain says otherwise', () => {
+    const freeDomains = ['gmail.com', 'Gmail.com', 'googlemail.com', 'yahoo.com.vn', 'outlook.com', 'hotmail.com', 'icloud.com', 'proton.me', 'mail.gmail.com'];
+    for (const domain of freeDomains) {
+      expect(external(`a@${domain}`), domain).toBe(true);
+      expect(external(`a@${domain}`, ['acme.test', 'gmail.com', 'yahoo.com.vn', 'outlook.com', 'hotmail.com', 'icloud.com', 'proton.me', 'googlemail.com']), `${domain} with the free domain listed as own`).toBe(true);
+    }
+    expect(followupIsFreeMailDomain('GMAIL.com')).toBe(true);
+    expect(followupIsFreeMailDomain('x.y.gmail.com')).toBe(true);
+    expect(followupIsFreeMailDomain('notgmail.com')).toBe(false);
+    expect(followupIsFreeMailDomain('gmail.com.evil.test')).toBe(false);
+    expect(followupIsFreeMailDomain('acme.test')).toBe(false);
+  });
+
+  it('reads an internationalized domain in its punycode form, and an own domain stored in Unicode the same way', () => {
+    expect(external('lan@xn--bcher-kva.test', ['xn--bcher-kva.test'])).toBe(false);
+    expect(external('lan@xn--bcher-kva.test', ['bücher.test'])).toBe(false);
+    expect(external('lan@sub.xn--bcher-kva.test', ['bücher.test'])).toBe(false);
+    expect(external('lan@xn--bcher-kva.test', ['acme.test'])).toBe(true);
+    // A Unicode domain in an address is not a valid mailbox for the sender (addresses arrive in punycode), so it is outside and cannot be sent.
+    expect(external('lan@bücher.test', ['bücher.test'])).toBe(true);
+  });
+
+  it('fails closed: no own domain, an own domain with no dot, or a malformed address is external', () => {
+    expect(external('lan@acme.test', [])).toBe(true);
+    expect(external('lan@acme.test', ['test'])).toBe(true);
+    expect(external('lan@acme.test', [''])).toBe(true);
+    for (const bad of ['', 'not an address', 'a@b@acme.test', 'lan@acme.test.', '@acme.test', 'lan@', 'lan@acme', 'Lan <lan@acme.test>', 'lan@acme.test,x@acme.test']) expect(external(bad), JSON.stringify(bad)).toBe(true);
+  });
+
+  it('builds the own domains from the members addresses: valid mailboxes only, free mail left out, each once, sorted', () => {
+    expect(followupOwnDomainsOf(['an@acme.test', 'Binh@Sales.Acme.TEST', `c@${'gmail.com'}`, 'bad', 'd@Bücher.test', 'e@xn--bcher-kva.test', `f@${'yahoo.com.vn'}`, 'g@acme.test'])).toEqual(['acme.test', 'sales.acme.test', 'xn--bcher-kva.test']);
+    expect(followupOwnDomainsOf([])).toEqual([]);
+    const many = Array.from({ length: FOLLOWUP_INTERNAL_DOMAINS_MAX + 50 }, (_, i) => `m@d${String(i).padStart(4, '0')}.test`);
+    expect(followupOwnDomainsOf(many)).toHaveLength(FOLLOWUP_INTERNAL_DOMAINS_MAX);
+  });
+
+  it('keeps the free-mail list clean: lower case, unique, at least two labels', () => {
+    expect(new Set(FOLLOWUP_FREE_MAIL_DOMAINS).size).toBe(FOLLOWUP_FREE_MAIL_DOMAINS.length);
+    for (const domain of FOLLOWUP_FREE_MAIL_DOMAINS) {
+      expect(domain, domain).toBe(domain.toLowerCase());
+      expect(domain.split('.').length, domain).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it('carries the flag and the own domains in the draft as optional fields', () => {
+    const recipient = { kind: 'party' as const, id: '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b', name: 'Khách', email: 'khach@client.test', alreadySent: false };
+    expect(zFollowupRecipient.safeParse(recipient).success).toBe(true);
+    expect(zFollowupRecipient.safeParse({ ...recipient, external: true }).success).toBe(true);
+    expect(zFollowupRecipient.safeParse({ ...recipient, external: 'yes' }).success).toBe(false);
+    expect(zFollowupRecipient.safeParse({ ...recipient, extra: 1 }).success).toBe(false);
   });
 });
