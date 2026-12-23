@@ -578,6 +578,8 @@ suite('crm.activity & crm.deal.timeline on PostgreSQL (#9550)', () => {
     // The other filters do not send the flag, so their answer is unchanged.
     expect(calls).toHaveLength(1);
     expect(calls[0]).toEqual({ limit: 2, keyset: {} });
+    // `toEqual` ignores a key that is undefined, so the absence of the flag is pinned on its own: not true, not false.
+    expect(calls[0]!.onlyOpenItems).toBeUndefined();
   });
 
   it('still finds a meeting with an open item behind pages of 50 when the source answers without applying the flag (a guard for an answer that ignored it, #9579)', async () => {

@@ -71,10 +71,12 @@ suite('keyset paging of the meetings linked to a target on PostgreSQL (#9579)', 
           await c.query('INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, added_by) VALUES ($1, $2, $3, $4)', [orgId, project, taskId, users.owner]);
         }
       }
+      // A dismissed item carries who dismissed it and when, and no task (the table's check).
+      const dismissed = (over.status ?? '') === 'dismissed';
       await c.query(
-        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, task_id, tainted, transcript_seconds)
-         VALUES ($1, $2, $3, 'Việc cần làm', 'Lan', 'thứ sáu', $4, $5, $6, false, 10)`,
-        [orgId, randomUUID(), meetingId, over.stage ?? 'published', over.status ?? (taskId === null ? 'suggested' : 'accepted'), taskId],
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, task_id, tainted, transcript_seconds, dismissed_at, dismissed_by)
+         VALUES ($1, $2, $3, 'Việc cần làm', 'Lan', 'thứ sáu', $4, $5, $6, false, 10, CASE WHEN $7::boolean THEN now() END, CASE WHEN $7::boolean THEN $8::uuid END)`,
+        [orgId, randomUUID(), meetingId, over.stage ?? 'published', over.status ?? (taskId === null ? 'suggested' : 'accepted'), taskId, dismissed, users.recorder],
       );
     });
   };
