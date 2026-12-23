@@ -2348,7 +2348,7 @@ export function ConversationThread({
   onErased?: () => void;
   onOpenConversation?: ((id: string) => void) | undefined;
   headerActions?: ReactNode;
-  composerSignal?: { mode: 'note' | 'reply'; seq: number } | null | undefined;
+  composerSignal?: { conversationId?: string | undefined; mode: 'note' | 'reply'; seq: number } | null | undefined;
   showErase?: boolean;
   paused?: boolean;
   verifyOnMount?: boolean;
@@ -3275,7 +3275,7 @@ export function ReplyBox({
   enableNotes?: boolean;
   members?: readonly Member[];
   userId?: string | null;
-  composerSignal?: { mode: 'note' | 'reply'; seq: number } | null | undefined;
+  composerSignal?: { conversationId?: string | undefined; mode: 'note' | 'reply'; seq: number } | null | undefined;
   onMoved: (seq: number) => void;
 }) {
   const t = useTranslations('conversations');
@@ -3292,7 +3292,7 @@ export function ReplyBox({
   const noteInputRef = useRef<HTMLTextAreaElement>(null);
   const replyInputRef = useRef<HTMLTextAreaElement>(null);
   const mentionListboxId = useId();
-  const lastSignalSeqRef = useRef<number>(composerSignal?.seq ?? 0);
+  const lastSignalSeqRef = useRef<number>(0);
   // Keep Reply mode active while masked (transient error) so in-progress reply text stays mounted.
   const activeMode: 'reply' | 'note' = enableNotes && !masked ? (kind === 'lead' ? 'note' : composerMode) : 'reply';
   const mentionCandidates = useMemo(
@@ -3307,6 +3307,7 @@ export function ReplyBox({
   }, [id]);
   useEffect(() => {
     if (!composerSignal || composerSignal.seq === lastSignalSeqRef.current) return;
+    if (composerSignal.conversationId && composerSignal.conversationId !== id) return;
     lastSignalSeqRef.current = composerSignal.seq;
     const nextMode = composerSignal.mode === 'reply' && kind === 'lead' ? 'note' : composerSignal.mode;
     if (enableNotes) setComposerMode(nextMode);
@@ -3314,15 +3315,31 @@ export function ReplyBox({
       if (nextMode === 'note' && enableNotes) noteInputRef.current?.focus();
       else replyInputRef.current?.focus();
     });
-  }, [composerSignal, enableNotes, kind]);
+  }, [composerSignal, enableNotes, id, kind]);
+  const syncMentionAtCaret = (value: string, cursor: number | null | undefined) => {
+    const found = findActiveMentionQuery(value, cursor ?? value.length);
+    setMentionRange((prev) =>
+      prev && found && prev.start === found.start && prev.end === found.end && prev.query === found.query ? prev : found,
+    );
+    if (!found || !mentionRange || found.query !== mentionRange.query) {
+      setMentionHighlight(0);
+    }
+  };
   const pickMention = (member: Member) => {
-    if (!mentionRange) return;
+    const cursor = noteInputRef.current?.selectionStart;
+    const activeRange =
+      typeof cursor === 'number' ? findActiveMentionQuery(noteText, cursor) : mentionRange;
+    if (!activeRange) {
+      setMentionRange(null);
+      setMentionHighlight(0);
+      return;
+    }
     if (mentionedUserIds.length >= CONVERSATION_NOTE_MENTIONS_MAX && !mentionedUserIds.includes(member.userId)) {
       setMentionRange(null);
       setMentionHighlight(0);
       return;
     }
-    const { nextText, nextCursor } = insertMentionToken(noteText, mentionRange, member);
+    const { nextText, nextCursor } = insertMentionToken(noteText, activeRange, member);
     if (nextText.length > CONVERSATION_NOTE_MAX) {
       setMentionRange(null);
       setMentionHighlight(0);
@@ -3611,7 +3628,7 @@ export function ReplyBox({
                 role="listbox"
                 aria-label={t('noteMentionListLabel')}
                 data-testid="note-mention-popover"
-                className="absolute right-3 bottom-full left-3 z-20 mb-1 max-h-48 overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-md"
+                className="absolute right-3 bottom-full left-3 z-20 mb-1 max-h-48 overflow-y-auto rounded-xl bg-popover p-1 shadow-md ring-1 ring-border"
               >
                 {mentionCandidates.map((member, idx) => {
                   const label = member.displayName ?? member.email;
@@ -3697,10 +3714,15 @@ export function ReplyBox({
                   onChange={(e) => {
                     const nextVal = e.target.value;
                     setNoteText(nextVal);
-                    const cursor = e.target.selectionStart ?? nextVal.length;
-                    const found = findActiveMentionQuery(nextVal, cursor);
-                    setMentionRange(found);
-                    setMentionHighlight(0);
+                    syncMentionAtCaret(nextVal, e.target.selectionStart);
+                  }}
+                  onClick={(e) => syncMentionAtCaret(e.currentTarget.value, e.currentTarget.selectionStart)}
+                  onSelect={(e) => syncMentionAtCaret(e.currentTarget.value, e.currentTarget.selectionStart)}
+                  onKeyUp={(e) => {
+                    if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Enter' || e.key === 'Tab' || e.key === 'Escape') {
+                      return;
+                    }
+                    syncMentionAtCaret(e.currentTarget.value, e.currentTarget.selectionStart);
                   }}
                   data-testid="conversation-note-text"
                 />

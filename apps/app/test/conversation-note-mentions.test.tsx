@@ -69,9 +69,9 @@ vi.mock('../src/lib/api.ts', () => {
                   slug: 'shop',
                   permissions: [],
                   members: [
-                    { userId: '00000000-0000-4000-8000-000000000001', displayName: 'Minh Chủ', email: 'minh@shop.vn' },
-                    { userId: '00000000-0000-4000-8000-000000000002', displayName: 'Lan Anh', email: 'lan@shop.vn' },
-                    { userId: '00000000-0000-4000-8000-000000000003', displayName: 'Đức Kế Toán', email: 'duc@shop.vn' },
+                    { userId: '00000000-0000-4000-8000-000000000001', displayName: 'Minh Chủ', email: 'minh@example.com' },
+                    { userId: '00000000-0000-4000-8000-000000000002', displayName: 'Lan Anh', email: 'lan@example.com' },
+                    { userId: '00000000-0000-4000-8000-000000000003', displayName: 'Đức Kế Toán', email: 'duc@example.com' },
                   ],
                 }),
               };
@@ -188,14 +188,14 @@ const baseDetail: ConversationDetail = {
 
 describe('conversation-note-mentions pure helpers (#12218)', () => {
   const members = [
-    { userId: U1, displayName: 'Minh Chủ', email: 'minh@shop.vn' },
-    { userId: U2, displayName: 'Lan Anh', email: 'lan@shop.vn' },
-    { userId: U3, displayName: 'Đức Kế Toán', email: 'duc@shop.vn' },
+    { userId: U1, displayName: 'Minh Chủ', email: 'minh@example.com' },
+    { userId: U2, displayName: 'Lan Anh', email: 'lan@example.com' },
+    { userId: U3, displayName: 'Đức Kế Toán', email: 'duc@example.com' },
   ];
 
   it('detects active @mention query and filters members diacritic-insensitively', () => {
     expect(findActiveMentionQuery('Nhờ @duc', 8)).toEqual({ start: 4, end: 8, query: 'duc' });
-    expect(findActiveMentionQuery('email@shop.vn', 13)).toBeNull();
+    expect(findActiveMentionQuery('email@example.com', 17)).toBeNull();
     expect(findActiveMentionQuery('Nhờ @duc kiểm tra', 17)).toBeNull();
 
     expect(filterMentionMembers(members, 'duc', U1).map((m) => m.userId)).toEqual([U3]);
@@ -293,9 +293,9 @@ describe('ConversationThread timeline filter, amber note mention chips & Note @m
 
   it('autocompletes @mention in Note composer and submits mentionedUserIds', async () => {
     const members = [
-      { userId: U1, displayName: 'Minh Chủ', email: 'minh@shop.vn' },
-      { userId: U2, displayName: 'Lan Anh', email: 'lan@shop.vn' },
-      { userId: U3, displayName: 'Đức Kế Toán', email: 'duc@shop.vn' },
+      { userId: U1, displayName: 'Minh Chủ', email: 'minh@example.com' },
+      { userId: U2, displayName: 'Lan Anh', email: 'lan@example.com' },
+      { userId: U3, displayName: 'Đức Kế Toán', email: 'duc@example.com' },
     ];
     const container = await mount(
       <ReplyBox

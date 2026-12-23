@@ -914,7 +914,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   );
   const { userId, members, canWrite, canWriteDirect } = useMe();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [composerSignal, setComposerSignal] = useState<{ mode: 'note' | 'reply'; seq: number } | null>(null);
+  const [composerSignal, setComposerSignal] = useState<{ conversationId: string; mode: 'note' | 'reply'; seq: number } | null>(null);
   const [assignTarget, setAssignTarget] = useState('');
   const [bulkFeedback, setBulkFeedback] = useState<BulkFeedback | null>(null);
   const [bulkError, setBulkError] = useState<unknown>(null);
@@ -1277,8 +1277,8 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
         row?.scrollIntoView?.({ block: 'nearest' });
         return;
       }
-      if (action.type === 'composer') {
-        setComposerSignal((prev) => ({ mode: action.mode, seq: (prev?.seq ?? 0) + 1 }));
+      if (action.type === 'composer' && openId) {
+        setComposerSignal((prev) => ({ conversationId: openId, mode: action.mode, seq: (prev?.seq ?? 0) + 1 }));
         return;
       }
       if (!bulkBusy && !shortcutResolve.isPending) {
