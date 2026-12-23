@@ -1,0 +1,1470 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 38A Slice 2 (#12187): Unit, SSR, and mounted DOM tests for:
+//   - project-proofs.ts (4-decimal coordinate normalization, 25 MiB 4-MIME file pre-validation,
+//     authenticated oRPC & multipart upload/blob helpers, public portal POST-only helpers with
+//     zero tokens in URLs and strict OTP/status error mapping)
+//   - ProjectProofCanvas & ProjectProofsPanel (KPI strip, filters, manage-permission gates,
+//     create dialog, revision switcher, object URL revocation, click/keyboard pin composer,
+//     resolve/reopen, 1-click convert pin to task, tainted client pin badge, internal decision,
+//     advisorSlot hook for Wave 38A Slice 3)
+//   - PortalProofingSection & PublicPortalView integration (POST-only blob load, zero token in URL,
+//     401 OTP expiry handling, client pin & 1-click sign-off, strict hiding of internal decisionNote)
+//   - VI/EN i18n parity, zero em dashes, zero coworker-chat copy, min-h-11 touch targets, error codes.
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  PORTAL_SESSION_HEADER,
+  PORTAL_TOKEN_HEADER,
+  PROJECT_PROOF_REVISION_MAX_BYTES,
+  type ProjectPortalPublicProof,
+  type ProjectPortalPublicView,
+  type ProjectProofDetail,
+  type ProjectProofItem,
+  type ProjectProofListResult,
+  type ProjectProofPinItem,
+  type ProjectProofRevisionItem,
+} from '@ludy/kernel-contract';
+import { act, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
+import { KERNEL_ERROR_CODES } from '../src/lib/kernel-errors.ts';
+import {
+  archiveProjectProof,
+  clampPercentToDecimalString,
+  createProjectProof,
+  createProjectProofPin,
+  decideProjectProof,
+  fetchProjectProofRevisionBlob,
+  getProjectProof,
+  linkProjectProofPinTask,
+  listProjectProofs,
+  pointerToProofPercentCoords,
+  portalProofDecide,
+  portalProofFile,
+  portalProofPinCreate,
+  resolveProjectProofPin,
+  updateProjectProof,
+  uploadProjectProofRevision,
+  validateProjectProofRevisionFile,
+  type ProjectProofsRpcClient,
+} from '../src/lib/project-proofs.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const rpcState = vi.hoisted(() => ({
+  queryClient: null as unknown as QueryClient,
+  createCalls: [] as Array<Record<string, unknown>>,
+  updateCalls: [] as Array<Record<string, unknown>>,
+  archiveCalls: [] as Array<Record<string, unknown>>,
+  pinCreateCalls: [] as Array<Record<string, unknown>>,
+  pinResolveCalls: [] as Array<Record<string, unknown>>,
+  pinLinkTaskCalls: [] as Array<Record<string, unknown>>,
+  decideCalls: [] as Array<Record<string, unknown>>,
+  toastCalls: [] as Array<{ message: unknown; kind: string | undefined }>,
+}));
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({
+    to,
+    children,
+    ...rest
+  }: {
+    to: string;
+    children?: ReactNode;
+    [key: string]: unknown;
+  }) => (
+    <a href={to} {...rest}>
+      {children}
+    </a>
+  ),
+  useNavigate: () => vi.fn(),
+  useParams: () => ({ slug: 'demo-org' }),
+}));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ modules: ['projects', 'notes', 'finance'] }),
+}));
+
+vi.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'https://app.ludy.test',
+  apiUrl: (path: string) => `https://api.ludy.test${path}`,
+}));
+
+vi.mock('../src/lib/toast.ts', () => ({
+  toast: (message: unknown, kind?: string) => {
+    rpcState.toastCalls.push({ message, kind });
+  },
+}));
+
+vi.mock('../src/lib/http-fetch.ts', () => ({
+  getCurrentOrg: () => 'demo-org',
+  setCurrentOrg: () => undefined,
+  apiFetch: async () => new Response(new Blob(['img'], { type: 'image/png' }), { status: 200 }),
+}));
+
+vi.mock('@ludy/ui/components/dialog', () => ({
+  Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
+    open ? <div>{children}</div> : null,
+  DialogContent: ({
+    children,
+    closeLabel: _closeLabel,
+    ...rest
+  }: {
+    children?: ReactNode;
+    closeLabel?: string;
+    [key: string]: unknown;
+  }) => (
+    <div role="dialog" {...rest}>
+      {children}
+    </div>
+  ),
+  DialogHeader: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
+    <div {...rest}>{children}</div>
+  ),
+  DialogTitle: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
+    <h2 {...rest}>{children}</h2>
+  ),
+  DialogDescription: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
+    <p {...rest}>{children}</p>
+  ),
+  DialogFooter: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
+    <div {...rest}>{children}</div>
+  ),
+}));
+
+vi.mock('@ludy/ui/components/switch', () => ({
+  Switch: ({
+    checked,
+    disabled,
+    onCheckedChange,
+    ...rest
+  }: {
+    checked?: boolean;
+    disabled?: boolean;
+    onCheckedChange?: (checked: boolean) => void;
+    [key: string]: unknown;
+  }) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={Boolean(checked)}
+      disabled={Boolean(disabled)}
+      onClick={() => onCheckedChange?.(!checked)}
+      {...rest}
+    />
+  ),
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  rpcState.queryClient = new QC({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+
+  const makeProxy = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get(_target, prop: string) {
+        if (prop === 'key') {
+          return () => ['orpc', ...path];
+        }
+        if (prop === 'queryOptions') {
+          return (args?: { input?: unknown }) => ({
+            queryKey: ['orpc', ...path, args?.input ?? {}],
+            queryFn: async () => ({}),
+          });
+        }
+        if (prop === 'mutationOptions') {
+          return (opts: Record<string, unknown> = {}) => {
+            const fullPath = path.join('.');
+            return {
+              ...opts,
+              mutationFn: async (input: Record<string, unknown>) => {
+                if (fullPath === 'projects.proofs.create') {
+                  rpcState.createCalls.push(input);
+                  return {
+                    proof: sampleProofItem({
+                      id: PROOF_2_ID,
+                      code: 'PRF-002',
+                      title: String(input.title ?? 'New proof'),
+                    }),
+                  };
+                }
+                if (fullPath === 'projects.proofs.update') {
+                  rpcState.updateCalls.push(input);
+                  return {
+                    proof: sampleProofItem({
+                      portalVisible: Boolean(input.portalVisible),
+                    }),
+                  };
+                }
+                if (fullPath === 'projects.proofs.archive') {
+                  rpcState.archiveCalls.push(input);
+                  return { archived: true, proofId: String(input.proofId ?? PROOF_1_ID) };
+                }
+                if (fullPath === 'projects.proofs.pinCreate') {
+                  rpcState.pinCreateCalls.push(input);
+                  return {
+                    pin: samplePinItem({
+                      id: PIN_3_ID,
+                      pinNo: 3,
+                      body: String(input.body ?? ''),
+                      xPct: String(input.xPct ?? '50.0000'),
+                      yPct: String(input.yPct ?? '50.0000'),
+                    }),
+                  };
+                }
+                if (fullPath === 'projects.proofs.pinResolve') {
+                  rpcState.pinResolveCalls.push(input);
+                  return {
+                    pin: samplePinItem({
+                      id: String(input.pinId ?? PIN_1_ID),
+                      status: (input.status as 'open' | 'resolved') ?? 'resolved',
+                    }),
+                  };
+                }
+                if (fullPath === 'projects.proofs.pinLinkTask') {
+                  rpcState.pinLinkTaskCalls.push(input);
+                  return {
+                    pin: samplePinItem({
+                      id: String(input.pinId ?? PIN_1_ID),
+                      linkedTaskId: TASK_1_ID,
+                    }),
+                    taskId: TASK_1_ID,
+                    createdTask: true,
+                  };
+                }
+                if (fullPath === 'projects.proofs.decide') {
+                  rpcState.decideCalls.push(input);
+                  return {
+                    proof: sampleProofItem({
+                      status:
+                        input.decision === 'approved' ? 'approved' : 'changes_requested',
+                      decision:
+                        input.decision === 'approved' ? 'approved' : 'changes_requested',
+                      decidedVia: 'internal',
+                      decidedByName: 'Minh PM',
+                    }),
+                  };
+                }
+                return {};
+              },
+            };
+          };
+        }
+        return makeProxy([...path, prop]);
+      },
+    });
+
+  return {
+    orpc: makeProxy([]),
+    client: makeProxy([]),
+    queryClient: rpcState.queryClient,
+    errorMessage: (err: unknown) =>
+      err instanceof Error ? err.message : 'Unexpected proofing error',
+  };
+});
+
+const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+function setFakeInputValue(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  fakeValueSetter.call(node, nextValue);
+  if (node.tagName === 'SELECT') {
+    node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    return;
+  }
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { ProjectProofsPanel } = await import(
+  '../src/components/projects/project-proofs-panel.tsx'
+);
+const { PortalProofingSection } = await import(
+  '../src/components/projects/portal-proofing-section.tsx'
+);
+const { PublicPortalView } = await import('../src/routes/portal.$token.tsx');
+
+const PROJECT_ID = '01900000-0000-7000-8000-000000038a01';
+const PROOF_1_ID = '01900000-0000-7000-8000-000000038a11';
+const PROOF_2_ID = '01900000-0000-7000-8000-000000038a12';
+const REV_1_ID = '01900000-0000-7000-8000-000000038a21';
+const REV_2_ID = '01900000-0000-7000-8000-000000038a22';
+const PIN_1_ID = '01900000-0000-7000-8000-000000038a31';
+const PIN_2_ID = '01900000-0000-7000-8000-000000038a32';
+const PIN_3_ID = '01900000-0000-7000-8000-000000038a33';
+const TASK_1_ID = '01900000-0000-7000-8000-000000038a41';
+const USER_1_ID = '01900000-0000-7000-8000-000000038a51';
+const PORTAL_TOKEN = 'A'.repeat(43);
+
+const wrap = (locale: 'vi' | 'en', node: ReactNode) => (
+  <QueryClientProvider client={rpcState.queryClient}>
+    <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+      {node}
+    </IntlProvider>
+  </QueryClientProvider>
+);
+
+async function flushAsync(turns = 6): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+function sampleProofItem(overrides: Partial<ProjectProofItem> = {}): ProjectProofItem {
+  return {
+    id: PROOF_1_ID,
+    projectId: PROJECT_ID,
+    seqNo: 1,
+    code: 'PRF-001',
+    title: 'Phối cảnh 3D mặt tiền tầng 1',
+    description: 'Bản phối cảnh gửi khách hàng kiểm tra vật liệu ốp tường.',
+    deliverableKind: 'design',
+    status: 'in_review',
+    portalVisible: true,
+    currentRevisionNo: 2,
+    revisionCount: 2,
+    pinCount: 2,
+    openPinCount: 1,
+    decision: null,
+    decisionRevisionId: null,
+    decisionNote: null,
+    decidedVia: null,
+    decidedByUserId: null,
+    decidedByName: null,
+    decidedAt: null,
+    tainted: false,
+    createdBy: USER_1_ID,
+    createdByName: 'Minh PM',
+    createdAt: '2026-12-20T08:00:00Z',
+    updatedAt: '2026-12-22T09:30:00Z',
+    ...overrides,
+  };
+}
+
+function sampleRevisionItem(
+  overrides: Partial<ProjectProofRevisionItem> = {},
+): ProjectProofRevisionItem {
+  return {
+    id: REV_2_ID,
+    proofId: PROOF_1_ID,
+    revisionNo: 2,
+    filename: 'facade-v2.png',
+    contentType: 'image/png',
+    sizeBytes: 1_240_000,
+    sha256: 'a'.repeat(64),
+    widthPx: 1920,
+    heightPx: 1080,
+    pageCount: 1,
+    notes: 'Chỉnh màu đèn hắt mặt tiền',
+    uploadedBy: USER_1_ID,
+    uploadedByName: 'Minh PM',
+    createdAt: '2026-12-22T09:00:00Z',
+    ...overrides,
+  };
+}
+
+function samplePinItem(overrides: Partial<ProjectProofPinItem> = {}): ProjectProofPinItem {
+  return {
+    id: PIN_1_ID,
+    proofId: PROOF_1_ID,
+    revisionId: REV_2_ID,
+    pinNo: 1,
+    pageNo: 1,
+    xPct: '34.2500',
+    yPct: '61.5000',
+    body: 'Giảm độ sáng biển hiệu góc phải 20%.',
+    authorKind: 'client',
+    authorUserId: null,
+    authorName: 'Chị Lan (Khách hàng)',
+    status: 'open',
+    tainted: true,
+    linkedTaskId: null,
+    resolvedBy: null,
+    resolvedAt: null,
+    createdAt: '2026-12-22T10:00:00Z',
+    updatedAt: '2026-12-22T10:00:00Z',
+    ...overrides,
+  };
+}
+
+function sampleListResult(
+  items: ProjectProofItem[] = [sampleProofItem()],
+  canManage = true,
+): ProjectProofListResult {
+  return {
+    projectId: PROJECT_ID,
+    items,
+    total: items.length,
+    canWrite: true,
+    canManage,
+    summary: {
+      total: items.length,
+      draft: items.filter((p) => p.status === 'draft').length,
+      inReview: items.filter((p) => p.status === 'in_review').length,
+      changesRequested: items.filter((p) => p.status === 'changes_requested').length,
+      approved: items.filter((p) => p.status === 'approved').length,
+      archived: items.filter((p) => p.status === 'archived').length,
+      portalVisibleCount: items.filter((p) => p.portalVisible).length,
+      openPinCount: items.reduce((sum, p) => sum + p.openPinCount, 0),
+    },
+  };
+}
+
+function sampleDetailResult(overrides: Partial<ProjectProofDetail> = {}): ProjectProofDetail {
+  return {
+    proof: sampleProofItem(),
+    revisions: [
+      sampleRevisionItem({ id: REV_2_ID, revisionNo: 2, filename: 'facade-v2.png' }),
+      sampleRevisionItem({ id: REV_1_ID, revisionNo: 1, filename: 'facade-v1.png' }),
+    ],
+    pins: [
+      samplePinItem({ id: PIN_1_ID, pinNo: 1, authorKind: 'client', tainted: true }),
+      samplePinItem({
+        id: PIN_2_ID,
+        pinNo: 2,
+        authorKind: 'member',
+        authorName: 'Minh PM',
+        tainted: false,
+        status: 'resolved',
+        body: 'Đã cập nhật kích thước cửa chính.',
+      }),
+    ],
+    canWrite: true,
+    canManage: true,
+    ...overrides,
+  };
+}
+
+function samplePortalProof(
+  overrides: Partial<ProjectPortalPublicProof> = {},
+): ProjectPortalPublicProof {
+  return {
+    id: PROOF_1_ID,
+    code: 'PRF-001',
+    title: 'Phối cảnh 3D mặt tiền tầng 1',
+    description: 'Bản phối cảnh gửi khách hàng nghiệm thu.',
+    deliverableKind: 'design',
+    status: 'in_review',
+    currentRevisionNo: 2,
+    decision: null,
+    decisionRevisionId: null,
+    decisionNote: null,
+    decidedVia: null,
+    decidedByName: null,
+    decidedAt: null,
+    tainted: false,
+    updatedAt: '2026-12-22T09:30:00Z',
+    revisions: [
+      {
+        id: REV_2_ID,
+        revisionNo: 2,
+        filename: 'facade-v2.png',
+        contentType: 'image/png',
+        sizeBytes: 1_240_000,
+        widthPx: 1920,
+        heightPx: 1080,
+        pageCount: 1,
+        notes: 'Phiên bản cập nhật đèn hắt',
+        createdAt: '2026-12-22T09:00:00Z',
+        pins: [
+          {
+            id: PIN_1_ID,
+            revisionId: REV_2_ID,
+            pinNo: 1,
+            pageNo: 1,
+            xPct: '34.2500',
+            yPct: '61.5000',
+            body: 'Giảm độ sáng biển hiệu góc phải.',
+            authorKind: 'client',
+            authorName: 'Chị Lan',
+            status: 'open',
+            tainted: true,
+            createdAt: '2026-12-22T10:00:00Z',
+          },
+        ],
+      },
+      {
+        id: REV_1_ID,
+        revisionNo: 1,
+        filename: 'facade-v1.png',
+        contentType: 'image/png',
+        sizeBytes: 1_100_000,
+        widthPx: 1920,
+        heightPx: 1080,
+        pageCount: 1,
+        notes: null,
+        createdAt: '2026-12-20T09:00:00Z',
+        pins: [],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function samplePortalView(
+  proofs: ProjectPortalPublicProof[] = [samplePortalProof()],
+): ProjectPortalPublicView {
+  return {
+    orgName: 'Studio Kiến Trúc ABC',
+    projectName: 'Showroom Quận 1',
+    projectDescription: 'Thiết kế và thi công showroom.',
+    projectStatus: 'active',
+    linkLabel: 'Khách hàng Showroom Q1',
+    showMilestones: true,
+    showTasks: false,
+    showUpdates: false,
+    showDeliverables: false,
+    allowClientFeedback: true,
+    showChangeOrders: false,
+    showPaymentStrip: false,
+    showWarrantyCard: false,
+    allowDefectIntake: false,
+    allowProofFeedback: true,
+    progressPct: 65,
+    openCount: 4,
+    completedCount: 8,
+    milestones: [],
+    tasks: [],
+    updates: [],
+    deliverables: [],
+    feedback: [],
+    changeOrders: [],
+    paymentStrip: null,
+    handoverCsat: null,
+    wikiPages: [],
+    documentRequests: [],
+    warrantyCard: null,
+    defectTickets: [],
+    retainerStatement: null,
+    proofs,
+    brand: {
+      accentColor: null,
+      logoUrl: null,
+      welcomeNote: null,
+    },
+  };
+}
+
+describe('Wave 38A Slice 2: coordinate normalization & file validation helpers', () => {
+  it('normalizes percent coordinates to exact 4-decimal strings bounded within 0.0000..100.0000', () => {
+    expect(clampPercentToDecimalString(0)).toBe('0.0000');
+    expect(clampPercentToDecimalString(-12.4)).toBe('0.0000');
+    expect(clampPercentToDecimalString(100.9999)).toBe('100.0000');
+    expect(clampPercentToDecimalString(33.333333)).toBe('33.3333');
+    expect(clampPercentToDecimalString('45.6')).toBe('45.6000');
+    expect(clampPercentToDecimalString('not-a-number')).toBe('0.0000');
+
+    expect(
+      pointerToProofPercentCoords(
+        { clientX: 250, clientY: 175 },
+        { left: 100, top: 50, width: 300, height: 250 },
+      ),
+    ).toEqual({ xPct: '50.0000', yPct: '50.0000' });
+
+    expect(
+      pointerToProofPercentCoords(
+        { clientX: 50, clientY: 500 },
+        { left: 100, top: 50, width: 300, height: 250 },
+      ),
+    ).toEqual({ xPct: '0.0000', yPct: '100.0000' });
+
+    expect(
+      pointerToProofPercentCoords(
+        { clientX: 10, clientY: 10 },
+        { left: 0, top: 0, width: 0, height: 100 },
+      ),
+    ).toBeNull();
+  });
+
+  it('enforces 25 MiB cap and strict 4-MIME allowlist while rejecting SVG/HTML/XML/JS', () => {
+    expect(
+      validateProjectProofRevisionFile({ name: 'board.png', type: 'image/png', size: 1024 }),
+    ).toEqual({ ok: true });
+    expect(
+      validateProjectProofRevisionFile({ name: 'photo.JPG', type: 'image/jpeg', size: 2048 }),
+    ).toEqual({ ok: true });
+    expect(
+      validateProjectProofRevisionFile({ name: 'render.webp', type: 'image/webp', size: 4096 }),
+    ).toEqual({ ok: true });
+    expect(
+      validateProjectProofRevisionFile({
+        name: 'drawing.pdf',
+        type: 'application/pdf',
+        size: PROJECT_PROOF_REVISION_MAX_BYTES,
+      }),
+    ).toEqual({ ok: true });
+
+    expect(
+      validateProjectProofRevisionFile({ name: 'empty.png', type: 'image/png', size: 0 }),
+    ).toEqual({ ok: false, reason: 'empty' });
+    expect(
+      validateProjectProofRevisionFile({
+        name: 'huge.pdf',
+        type: 'application/pdf',
+        size: PROJECT_PROOF_REVISION_MAX_BYTES + 1,
+      }),
+    ).toEqual({ ok: false, reason: 'tooLarge' });
+    expect(
+      validateProjectProofRevisionFile({
+        name: 'xss.svg',
+        type: 'image/svg+xml',
+        size: 512,
+      }),
+    ).toEqual({ ok: false, reason: 'blockedExtension' });
+    expect(
+      validateProjectProofRevisionFile({
+        name: 'evil.html',
+        type: 'text/html',
+        size: 512,
+      }),
+    ).toEqual({ ok: false, reason: 'blockedExtension' });
+    expect(
+      validateProjectProofRevisionFile({
+        name: 'script.js',
+        type: 'application/javascript',
+        size: 512,
+      }),
+    ).toEqual({ ok: false, reason: 'blockedExtension' });
+    expect(
+      validateProjectProofRevisionFile({
+        name: 'archive.zip',
+        type: 'application/zip',
+        size: 512,
+      }),
+    ).toEqual({ ok: false, reason: 'unsupportedType' });
+  });
+});
+
+describe('Wave 38A Slice 2: authenticated & public portal proofing API helpers', () => {
+  it('routes all 9 authenticated RPC wrappers + multipart upload + blob fetch cleanly', async () => {
+    const calls: string[] = [];
+    const mockRpc: ProjectProofsRpcClient = {
+      list: async () => {
+        calls.push('list');
+        return sampleListResult();
+      },
+      get: async () => {
+        calls.push('get');
+        return sampleDetailResult();
+      },
+      create: async (input) => {
+        calls.push(`create:${Boolean(input.idempotencyKey)}`);
+        return { proof: sampleProofItem() };
+      },
+      update: async (input) => {
+        calls.push(`update:${Boolean(input.idempotencyKey)}`);
+        return { proof: sampleProofItem() };
+      },
+      pinCreate: async (input) => {
+        calls.push(`pinCreate:${Boolean(input.idempotencyKey)}`);
+        return { pin: samplePinItem() };
+      },
+      pinResolve: async (input) => {
+        calls.push(`pinResolve:${Boolean(input.idempotencyKey)}`);
+        return { pin: samplePinItem({ status: 'resolved' }) };
+      },
+      pinLinkTask: async (input) => {
+        calls.push(`pinLinkTask:${Boolean(input.idempotencyKey)}`);
+        return { pin: samplePinItem({ linkedTaskId: TASK_1_ID }), taskId: TASK_1_ID, createdTask: true };
+      },
+      decide: async (input) => {
+        calls.push(`decide:${Boolean(input.idempotencyKey)}`);
+        return { proof: sampleProofItem({ status: 'approved', decision: 'approved' }) };
+      },
+      archive: async (input) => {
+        calls.push(`archive:${Boolean(input.idempotencyKey)}`);
+        return { archived: true, proofId: PROOF_1_ID };
+      },
+    };
+
+    await listProjectProofs({ projectId: PROJECT_ID }, mockRpc);
+    await getProjectProof({ projectId: PROJECT_ID, proofId: PROOF_1_ID }, mockRpc);
+    await createProjectProof({ projectId: PROJECT_ID, title: 'A' }, mockRpc);
+    await updateProjectProof({ projectId: PROJECT_ID, proofId: PROOF_1_ID, portalVisible: true }, mockRpc);
+    await createProjectProofPin(
+      {
+        projectId: PROJECT_ID,
+        proofId: PROOF_1_ID,
+        revisionId: REV_2_ID,
+        pageNo: 1,
+        xPct: '10.0000',
+        yPct: '20.0000',
+        body: 'Fix margin',
+      },
+      mockRpc,
+    );
+    await resolveProjectProofPin(
+      { projectId: PROJECT_ID, proofId: PROOF_1_ID, pinId: PIN_1_ID, status: 'resolved' },
+      mockRpc,
+    );
+    await linkProjectProofPinTask(
+      { projectId: PROJECT_ID, proofId: PROOF_1_ID, pinId: PIN_1_ID },
+      mockRpc,
+    );
+    await decideProjectProof(
+      {
+        projectId: PROJECT_ID,
+        proofId: PROOF_1_ID,
+        revisionId: REV_2_ID,
+        decision: 'approved',
+      },
+      mockRpc,
+    );
+    await archiveProjectProof({ projectId: PROJECT_ID, proofId: PROOF_1_ID }, mockRpc);
+
+    expect(calls).toEqual([
+      'list',
+      'get',
+      'create:true',
+      'update:true',
+      'pinCreate:true',
+      'pinResolve:true',
+      'pinLinkTask:true',
+      'decide:true',
+      'archive:true',
+    ]);
+
+    const uploadCalls: Array<{ path: string; method: string | undefined }> = [];
+    const file = new File(['png-bytes'], 'render.png', { type: 'image/png' });
+    const uploaded = await uploadProjectProofRevision({
+      projectId: PROJECT_ID,
+      proofId: PROOF_1_ID,
+      file,
+      notes: 'Round 2',
+      orgSlug: 'demo-org',
+      doApiFetch: async (path, init) => {
+        uploadCalls.push({ path, method: init?.method });
+        expect(init?.body).toBeInstanceOf(FormData);
+        return new Response(
+          JSON.stringify({ proof: sampleProofItem(), revision: sampleRevisionItem() }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      },
+    });
+    expect(uploadCalls[0]?.path).toBe(
+      `/api/projects/${PROJECT_ID}/proofs/${PROOF_1_ID}/revisions`,
+    );
+    expect(uploadCalls[0]?.method).toBe('POST');
+    expect(uploaded.revision.revisionNo).toBe(2);
+
+    const blob = await fetchProjectProofRevisionBlob({
+      revisionId: REV_2_ID,
+      orgSlug: 'demo-org',
+      doApiFetch: async (path, init) => {
+        expect(path).toBe(`/api/projects/proofs/revisions/${REV_2_ID}`);
+        expect(init?.method).toBe('GET');
+        return new Response(new Blob(['png'], { type: 'image/png' }), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      },
+    });
+    expect(blob.size).toBeGreaterThan(0);
+  });
+
+  it('calls public portal endpoints strictly via POST with credentials:include and ZERO token in URL', async () => {
+    const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
+
+    const okFile = await portalProofFile(
+      { token: PORTAL_TOKEN, revisionId: REV_2_ID, sessionToken: 'otp-sess-1' },
+      async (url, init) => {
+        requests.push({ url: String(url), init });
+        return new Response(new Blob(['png-data'], { type: 'image/png' }), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      },
+    );
+    expect(okFile.kind).toBe('ok');
+    expect(requests[0]?.url).toBe('https://api.ludy.test/api/projects/portal/proof/file');
+    expect(requests[0]?.url).not.toContain(PORTAL_TOKEN);
+    expect(requests[0]?.init?.method).toBe('POST');
+    expect(requests[0]?.init?.credentials).toBe('include');
+    expect(requests[0]?.init?.referrerPolicy).toBe('no-referrer');
+    const hdrs = requests[0]?.init?.headers as Record<string, string>;
+    expect(hdrs[PORTAL_TOKEN_HEADER]).toBe(PORTAL_TOKEN);
+    expect(hdrs[PORTAL_SESSION_HEADER]).toBe('otp-sess-1');
+
+    // 401 OTP required
+    const otpFile = await portalProofFile(
+      { token: PORTAL_TOKEN, revisionId: REV_2_ID },
+      async () =>
+        new Response(JSON.stringify({ code: 'PORTAL_OTP_REQUIRED', message: 'OTP required' }), {
+          status: 401,
+        }),
+    );
+    expect(otpFile).toEqual({ kind: 'otpRequired' });
+
+    // 415 unsupported MIME
+    const badMime = await portalProofFile(
+      { token: PORTAL_TOKEN, revisionId: REV_2_ID },
+      async () =>
+        new Response(new Blob(['<svg/>'], { type: 'image/svg+xml' }), {
+          status: 200,
+          headers: { 'content-type': 'image/svg+xml' },
+        }),
+    );
+    expect(badMime).toEqual({ kind: 'unsupportedType' });
+
+    // POST /api/projects/portal/proof/pin
+    const pinRes = await portalProofPinCreate(
+      {
+        token: PORTAL_TOKEN,
+        proofId: PROOF_1_ID,
+        revisionId: REV_2_ID,
+        pageNo: 1,
+        xPct: '12.3456',
+        yPct: '78.9012',
+        body: 'Chỉnh màu logo đậm hơn',
+        authorName: 'Chị Lan',
+      },
+      async (url, init) => {
+        expect(String(url)).toBe('https://api.ludy.test/api/projects/portal/proof/pin');
+        expect(String(url)).not.toContain(PORTAL_TOKEN);
+        expect(init?.method).toBe('POST');
+        expect(init?.credentials).toBe('include');
+        return new Response(
+          JSON.stringify({
+            pin: {
+              id: PIN_3_ID,
+              revisionId: REV_2_ID,
+              pinNo: 3,
+              pageNo: 1,
+              xPct: '12.3456',
+              yPct: '78.9012',
+              body: 'Chỉnh màu logo đậm hơn',
+              authorKind: 'client',
+              authorName: 'Chị Lan',
+              status: 'open',
+              tainted: true,
+              createdAt: '2026-12-23T01:00:00Z',
+            },
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      },
+    );
+    expect(pinRes.kind).toBe('ok');
+
+    // 422 PROJECT_PROOF_PINS_MAX
+    const pinMax = await portalProofPinCreate(
+      {
+        token: PORTAL_TOKEN,
+        proofId: PROOF_1_ID,
+        revisionId: REV_2_ID,
+        pageNo: 1,
+        xPct: '12.0000',
+        yPct: '20.0000',
+        body: 'Overflow',
+        authorName: 'Lan',
+      },
+      async () =>
+        new Response(JSON.stringify({ code: 'PROJECT_PROOF_PINS_MAX', message: 'Max pins' }), {
+          status: 422,
+        }),
+    );
+    expect(pinMax.kind).toBe('limitReached');
+
+    // 409 PROJECT_PROOF_REVISION_STALE on decide
+    const staleRes = await portalProofDecide(
+      {
+        token: PORTAL_TOKEN,
+        proofId: PROOF_1_ID,
+        revisionId: REV_1_ID,
+        decision: 'approved',
+        decidedByName: 'Chị Lan',
+      },
+      async (url, init) => {
+        expect(String(url)).toBe('https://api.ludy.test/api/projects/portal/proof/decide');
+        expect(String(url)).not.toContain(PORTAL_TOKEN);
+        expect(init?.method).toBe('POST');
+        expect(init?.credentials).toBe('include');
+        return new Response(
+          JSON.stringify({ code: 'PROJECT_PROOF_REVISION_STALE', message: 'Stale' }),
+          { status: 409 },
+        );
+      },
+    );
+    expect(staleRes.kind).toBe('staleRevision');
+  });
+});
+
+describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
+  let domHarness = createScopedDomHarness();
+  let createdUrls: string[] = [];
+  let revokedUrls: string[] = [];
+  let origCreateObjectURL: typeof URL.createObjectURL | undefined;
+  let origRevokeObjectURL: typeof URL.revokeObjectURL | undefined;
+
+  beforeEach(() => {
+    domHarness = createScopedDomHarness();
+    rpcState.queryClient.clear();
+    rpcState.createCalls = [];
+    rpcState.updateCalls = [];
+    rpcState.archiveCalls = [];
+    rpcState.pinCreateCalls = [];
+    rpcState.pinResolveCalls = [];
+    rpcState.pinLinkTaskCalls = [];
+    rpcState.decideCalls = [];
+    rpcState.toastCalls = [];
+    createdUrls = [];
+    revokedUrls = [];
+    origCreateObjectURL = URL.createObjectURL;
+    origRevokeObjectURL = URL.revokeObjectURL;
+    let urlSeq = 0;
+    URL.createObjectURL = vi.fn(() => {
+      urlSeq += 1;
+      const next = `blob:ludy-proof-${urlSeq}`;
+      createdUrls.push(next);
+      return next;
+    });
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revokedUrls.push(url);
+    });
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    if (origCreateObjectURL) URL.createObjectURL = origCreateObjectURL;
+    if (origRevokeObjectURL) URL.revokeObjectURL = origRevokeObjectURL;
+  });
+
+  it('renders KPI strip, tainted client pin badge, advisorSlot, and hides manage actions for non-managers', () => {
+    let capturedCtx: { projectId: string; proofId: string | null } | null = null;
+    const html = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectProofsPanel
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          projectName="Showroom Quận 1"
+          projectStatus="active"
+          canWrite={true}
+          canManage={false}
+          initialListData={sampleListResult([sampleProofItem()], false)}
+          initialDetailData={sampleDetailResult({ canManage: false })}
+          advisorSlot={(ctx) => {
+            capturedCtx = { projectId: ctx.projectId, proofId: ctx.proof?.proof.id ?? null };
+            return <div data-testid="wave38a-s3-advisor">Vy Proofing Advisor Slot</div>;
+          }}
+        />,
+      ),
+    );
+
+    expect(html).toContain('data-testid="project-proofs-panel"');
+    expect(html).toContain('data-testid="proofs-summary-strip"');
+    expect(html).toContain('data-testid="studio-pin-tainted-1"');
+    expect(html).toContain('Từ khách hàng');
+    expect(html).toContain('data-testid="wave38a-s3-advisor"');
+    expect(capturedCtx).toEqual({ projectId: PROJECT_ID, proofId: PROOF_1_ID });
+
+    // Manage-only actions must be hidden when canManage=false
+    expect(html).not.toContain('data-testid="proofs-create-btn"');
+    expect(html).not.toContain('data-testid="proof-edit-btn"');
+    expect(html).not.toContain('data-testid="proof-archive-btn"');
+    expect(html).not.toContain('data-testid="proof-upload-box"');
+    expect(html).not.toContain('data-testid="proof-portal-visible-switch"');
+    expect(html).not.toContain('data-testid="studio-decision-bar"');
+    expect(html).toContain('min-h-11');
+  });
+
+  it('supports create proof, keyboard pin composer, resolve, 1-click convert to task, internal approve, portal toggle, and blob URL revocation', async () => {
+    const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    const mockApiFetch = vi.fn(async () => {
+      return new Response(new Blob(['png-bytes'], { type: 'image/png' }), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    });
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectProofsPanel
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Showroom Quận 1"
+            projectStatus="active"
+            canWrite={true}
+            canManage={true}
+            initialListData={sampleListResult([sampleProofItem()], true)}
+            initialDetailData={sampleDetailResult({ canManage: true })}
+            doApiFetch={mockApiFetch}
+          />,
+        ),
+      );
+      await flushAsync();
+    });
+
+    expect(createdUrls).toHaveLength(1);
+    expect(mockApiFetch).toHaveBeenCalledTimes(1);
+
+    // 1. Switch revision v2 -> v1 and confirm previous blob URL is revoked
+    await act(async () => {
+      container.querySelector('[data-testid="proof-rev-btn-v1"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(revokedUrls).toContain('blob:ludy-proof-1');
+    expect(createdUrls).toHaveLength(2);
+
+    // Switch back to v2 (latest revision) so internal decision bar is visible
+    await act(async () => {
+      container.querySelector('[data-testid="proof-rev-btn-v2"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+
+    // 2. Open Create Proof dialog & submit
+    await act(async () => {
+      container.querySelector('[data-testid="proofs-create-btn"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    const titleInput = container.querySelector('[data-testid="proof-form-title"]');
+    expect(titleInput).not.toBeNull();
+    await act(async () => {
+      setFakeInputValue(titleInput!, 'Bản vẽ điện nước tầng 2');
+      await flushAsync();
+    });
+    await act(async () => {
+      titleInput!.closest('form')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(rpcState.createCalls).toHaveLength(1);
+    expect(rpcState.createCalls[0]?.title).toBe('Bản vẽ điện nước tầng 2');
+
+    // 3. Keyboard Add pin -> fill composer -> submit
+    await act(async () => {
+      container.querySelector('[data-testid="studio-proof-canvas-keyboard-pin-btn"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    const pinInput = container.querySelector('[data-testid="studio-pin-body-input"]');
+    expect(pinInput).not.toBeNull();
+    await act(async () => {
+      setFakeInputValue(pinInput!, 'Đổi đèn tường sang ánh sáng trung tính');
+      await flushAsync();
+    });
+    await act(async () => {
+      pinInput!.closest('form')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(rpcState.pinCreateCalls).toHaveLength(1);
+    expect(rpcState.pinCreateCalls[0]?.xPct).toBe('50.0000');
+    expect(rpcState.pinCreateCalls[0]?.yPct).toBe('50.0000');
+
+    // 4. Resolve pin #1 & convert pin #1 to task
+    await act(async () => {
+      container.querySelector('[data-testid="studio-pin-resolve-1"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(rpcState.pinResolveCalls).toHaveLength(1);
+    expect(rpcState.pinResolveCalls[0]?.status).toBe('resolved');
+
+    await act(async () => {
+      container.querySelector('[data-testid="studio-pin-convert-task-1"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(rpcState.pinLinkTaskCalls).toHaveLength(1);
+    expect(rpcState.pinLinkTaskCalls[0]?.pinId).toBe(PIN_1_ID);
+
+    // 5. Toggle portalVisible switch
+    await act(async () => {
+      container.querySelector('[data-testid="proof-portal-visible-switch"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(rpcState.updateCalls).toHaveLength(1);
+    expect(rpcState.updateCalls[0]?.portalVisible).toBe(false);
+
+    // 6. Internal Approve confirmation
+    await act(async () => {
+      container.querySelector('[data-testid="studio-decide-approve-btn"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="studio-decision-confirm-btn"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(rpcState.decideCalls).toHaveLength(1);
+    expect(rpcState.decideCalls[0]?.decision).toBe('approved');
+  });
+});
+
+describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration', () => {
+  let domHarness = createScopedDomHarness();
+  let createdUrls: string[] = [];
+  let revokedUrls: string[] = [];
+  let origCreateObjectURL: typeof URL.createObjectURL | undefined;
+  let origRevokeObjectURL: typeof URL.revokeObjectURL | undefined;
+
+  beforeEach(() => {
+    domHarness = createScopedDomHarness();
+    rpcState.queryClient.clear();
+    createdUrls = [];
+    revokedUrls = [];
+    origCreateObjectURL = URL.createObjectURL;
+    origRevokeObjectURL = URL.revokeObjectURL;
+    let urlSeq = 0;
+    URL.createObjectURL = vi.fn(() => {
+      urlSeq += 1;
+      const next = `blob:portal-proof-${urlSeq}`;
+      createdUrls.push(next);
+      return next;
+    });
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revokedUrls.push(url);
+    });
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    if (origCreateObjectURL) URL.createObjectURL = origCreateObjectURL;
+    if (origRevokeObjectURL) URL.revokeObjectURL = origRevokeObjectURL;
+  });
+
+  it('never leaks internal decisionNote on Client Portal and mounts inside PublicPortalView', () => {
+    const internalNoteSecret = 'INTERNAL_MARGIN_NOTE_DO_NOT_SHOW';
+    const html = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <PublicPortalView
+          token={PORTAL_TOKEN}
+          view={samplePortalView([
+            samplePortalProof({
+              status: 'changes_requested',
+              decision: 'changes_requested',
+              decidedVia: 'internal',
+              decidedByName: 'Minh PM',
+              decisionNote: internalNoteSecret,
+            }),
+          ])}
+        />,
+      ),
+    );
+
+    expect(html).toContain('data-testid="client-portal-proofing-section"');
+    expect(html).toContain('PRF-001');
+    expect(html).not.toContain(internalNoteSecret);
+    expect(html).not.toContain(PORTAL_TOKEN);
+
+    // Empty proofs omits the section
+    const emptyHtml = renderToStaticMarkup(
+      wrap('vi', <PublicPortalView token={PORTAL_TOKEN} view={samplePortalView([])} />),
+    );
+    expect(emptyHtml).not.toContain('data-testid="client-portal-proofing-section"');
+  });
+
+  it('fetches blob via POST, submits client pin and 1-click Approve, handles 401 OTP, and revokes blob URLs', async () => {
+    const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    const onPinCreated = vi.fn();
+    const onProofDecided = vi.fn();
+    const onOtpRequired = vi.fn();
+    const calledUrls: string[] = [];
+
+    const mockFetch: typeof fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      calledUrls.push(url);
+      expect(url).not.toContain(PORTAL_TOKEN);
+      expect(init?.method).toBe('POST');
+      expect(init?.credentials).toBe('include');
+
+      if (url.endsWith('/api/projects/portal/proof/file')) {
+        return new Response(new Blob(['png-bytes'], { type: 'image/png' }), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      if (url.endsWith('/api/projects/portal/proof/pin')) {
+        return new Response(
+          JSON.stringify({
+            pin: {
+              id: PIN_3_ID,
+              revisionId: REV_2_ID,
+              pinNo: 3,
+              pageNo: 1,
+              xPct: '50.0000',
+              yPct: '50.0000',
+              body: 'Sửa màu gạch lát sàn',
+              authorKind: 'client',
+              authorName: 'Chị Lan',
+              status: 'open',
+              tainted: true,
+              createdAt: '2026-12-23T02:00:00Z',
+            },
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/projects/portal/proof/decide')) {
+        return new Response(
+          JSON.stringify({
+            proof: {
+              id: PROOF_1_ID,
+              status: 'approved',
+              decision: 'approved',
+              decisionRevisionId: REV_2_ID,
+              decisionNote: 'Đồng ý thi công',
+              decidedVia: 'portal',
+              decidedByName: 'Chị Lan',
+              decidedAt: '2026-12-23T02:05:00Z',
+              tainted: true,
+              updatedAt: '2026-12-23T02:05:00Z',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(null, { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <PortalProofingSection
+            proofs={[samplePortalProof()]}
+            allowProofFeedback={true}
+            token={PORTAL_TOKEN}
+            defaultAuthorName="Chị Lan"
+            onPinCreated={onPinCreated}
+            onProofDecided={onProofDecided}
+            onOtpRequired={onOtpRequired}
+            doFetch={mockFetch}
+          />,
+        ),
+      );
+      await flushAsync();
+    });
+
+    expect(calledUrls).toContain('https://api.ludy.test/api/projects/portal/proof/file');
+    expect(createdUrls).toHaveLength(1);
+
+    // Place a client pin via keyboard button
+    await act(async () => {
+      container.querySelector('[data-testid="portal-proof-canvas-keyboard-pin-btn"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    const pinBody = container.querySelector('[data-testid="portal-proof-pin-body"]');
+    expect(pinBody).not.toBeNull();
+    await act(async () => {
+      setFakeInputValue(pinBody!, 'Sửa màu gạch lát sàn');
+      await flushAsync();
+    });
+    await act(async () => {
+      pinBody!.closest('form')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(onPinCreated).toHaveBeenCalledTimes(1);
+
+    // 1-click Approve confirmation
+    await act(async () => {
+      container.querySelector('[data-testid="portal-proof-approve-btn"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    const confirmForm = container.querySelector('[data-testid="portal-proof-decision-confirm-form"]');
+    expect(confirmForm).not.toBeNull();
+    await act(async () => {
+      confirmForm!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(onProofDecided).toHaveBeenCalledTimes(1);
+
+    // Unmount and confirm object URL revocation
+    await act(async () => {
+      root.unmount();
+      await flushAsync();
+    });
+    expect(revokedUrls).toContain('blob:portal-proof-1');
+
+    // Separate mount testing 401 PORTAL_OTP_REQUIRED handling
+    const container2 = new FakeDomNode(1, 'div');
+    body.appendChild(container2);
+    const root2 = createRoot(container2 as unknown as Element);
+    domHarness.setMountedRoot(root2);
+    const otpFetch: typeof fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ code: 'PORTAL_OTP_REQUIRED' }), { status: 401 }),
+    ) as unknown as typeof fetch;
+
+    await act(async () => {
+      root2.render(
+        wrap(
+          'vi',
+          <PortalProofingSection
+            proofs={[samplePortalProof()]}
+            allowProofFeedback={true}
+            token={PORTAL_TOKEN}
+            onOtpRequired={onOtpRequired}
+            doFetch={otpFetch}
+          />,
+        ),
+      );
+      await flushAsync();
+    });
+    expect(onOtpRequired).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Wave 38A Slice 2: i18n parity, error codes, and UI guardrails', () => {
+  function flattenKeys(obj: unknown, prefix = ''): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (!obj || typeof obj !== 'object') return out;
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      const next = prefix ? `${prefix}.${k}` : k;
+      if (typeof v === 'string') {
+        out[next] = v;
+      } else if (v && typeof v === 'object') {
+        Object.assign(out, flattenKeys(v, next));
+      }
+    }
+    return out;
+  }
+
+  function extractPlaceholders(text: string): string[] {
+    return [...text.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]!).sort();
+  }
+
+  it('maintains 100% VI/EN key and placeholder parity with zero em dashes or coworker chat copy', () => {
+    expect(viMessages.nav.projectTabs.proofs).toBeTruthy();
+    expect(en.nav.projectTabs.proofs).toBeTruthy();
+    expect(viMessages.projects.detail.viewProofs).toBeTruthy();
+    expect(en.projects.detail.viewProofs).toBeTruthy();
+
+    const pairs: Array<[unknown, unknown]> = [
+      [viMessages.projects.proofs, en.projects.proofs],
+      [viMessages.projects.portal.public.proofs, en.projects.portal.public.proofs],
+    ];
+
+    for (const [viBranch, enBranch] of pairs) {
+      const viFlat = flattenKeys(viBranch);
+      const enFlat = flattenKeys(enBranch);
+      expect(Object.keys(viFlat).sort()).toEqual(Object.keys(enFlat).sort());
+      for (const [key, viVal] of Object.entries(viFlat)) {
+        const enVal = enFlat[key]!;
+        expect(viVal.trim().length).toBeGreaterThan(0);
+        expect(enVal.trim().length).toBeGreaterThan(0);
+        expect(viVal).not.toContain('\u2014');
+        expect(enVal).not.toContain('\u2014');
+        expect(extractPlaceholders(viVal)).toEqual(extractPlaceholders(enVal));
+        expect(viVal).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)\b/i);
+        expect(enVal).not.toMatch(/Ask\s+(Ly|Uy|Dy|My|Ty)\b/i);
+      }
+    }
+  });
+
+  it('keeps all 11 PROJECT_PROOF_* kernel error codes registered and zero em dashes in new source files', () => {
+    const expectedCodes = [
+      'PROJECT_PROOF_NOT_FOUND',
+      'PROJECT_PROOF_REVISION_NOT_FOUND',
+      'PROJECT_PROOF_PIN_NOT_FOUND',
+      'PROJECT_PROOF_ARCHIVED',
+      'PROJECT_PROOF_ALREADY_APPROVED',
+      'PROJECT_PROOF_NO_REVISION',
+      'PROJECT_PROOF_REVISION_STALE',
+      'PROJECT_PROOF_REVISIONS_MAX',
+      'PROJECT_PROOF_PINS_MAX',
+      'PROJECT_PROOF_PAGE_OUT_OF_RANGE',
+      'PROJECT_PROOF_PIN_ALREADY_LINKED',
+    ];
+    for (const code of expectedCodes) {
+      expect(KERNEL_ERROR_CODES.has(code)).toBe(true);
+    }
+
+    const here = dirname(fileURLToPath(import.meta.url));
+    const newFiles = [
+      '../src/lib/project-proofs.ts',
+      '../src/components/projects/project-proof-canvas.tsx',
+      '../src/components/projects/project-proofs-panel.tsx',
+      '../src/components/projects/portal-proofing-section.tsx',
+    ];
+    for (const rel of newFiles) {
+      const content = readFileSync(resolve(here, rel), 'utf8');
+      expect(content.startsWith('// SPDX-License-Identifier: AGPL-3.0-only')).toBe(true);
+      expect(content).not.toContain('\u2014');
+      expect(content).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)\b/i);
+    }
+  });
+});

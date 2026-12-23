@@ -411,7 +411,7 @@ export function ShellNav({
   const accordionTabs: ReadonlyArray<{
     key: ProjectViewMode;
     label: string;
-    icon: 'board' | 'comms' | 'filters' | 'file' | 'clock' | 'trendingUp' | 'link' | 'wrench' | 'repeat';
+    icon: 'board' | 'comms' | 'filters' | 'file' | 'clock' | 'trendingUp' | 'link' | 'checklist' | 'wrench' | 'repeat';
     isActive: (v: string | null) => boolean;
   }> = [
     { key: 'board', label: t('projectTabs.workItems'), icon: 'board', isActive: isProjectWorkItemsView },
@@ -421,6 +421,12 @@ export function ShellNav({
     { key: 'time', label: t('projectTabs.time'), icon: 'clock', isActive: (v) => v === 'time' },
     { key: 'analytics', label: t('projectTabs.analytics'), icon: 'trendingUp', isActive: (v) => v === 'analytics' },
     { key: 'portal', label: t('projectTabs.portal'), icon: 'link', isActive: (v) => v === 'portal' },
+    {
+      key: 'proofs',
+      label: t('projectTabs.proofs'),
+      icon: 'checklist',
+      isActive: (v) => v === 'proofs',
+    },
     {
       key: 'snags_warranty',
       label: t('projectTabs.snagsWarranty'),
