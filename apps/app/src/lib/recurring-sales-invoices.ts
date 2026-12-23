@@ -19,6 +19,28 @@ import { decimalToSend, readDecimal, showDecimal } from './decimal-input.ts';
 export const RECURRING_SALES_FILTERS = ['all', 'active', 'paused', 'ended'] as const;
 export type RecurringSalesFilter = (typeof RECURRING_SALES_FILTERS)[number];
 
+export const RECURRING_SALES_CADENCE_FILTERS = ['all', 'monthly', 'quarterly', 'yearly'] as const;
+export type RecurringSalesCadenceFilter = (typeof RECURRING_SALES_CADENCE_FILTERS)[number];
+
+export interface RecurringSalesCadenceCounts {
+  all: number;
+  monthly: number;
+  quarterly: number;
+  yearly: number;
+}
+
+export interface RecurringSalesCurrencySummary {
+  currency: string;
+  scheduleCount: number;
+  cycleTotal: string;
+  estimatedMrr: string;
+}
+
+export interface RecurringSalesFilteredSummary {
+  scheduleCount: number;
+  byCurrency: RecurringSalesCurrencySummary[];
+}
+
 export const RECURRING_SALES_VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
 
 // Rates offered to an org on the Global pack (as on Sales invoices, #12085). They are suggestions: any percentage from
@@ -107,13 +129,35 @@ export function blankRecurringLine(isInternational = false): RecurringScheduleLi
   };
 }
 
-function normalizeScheduleCurrency(currency: string | undefined): string {
+export function normalizeScheduleCurrency(currency: string | undefined): string {
   const code = currency?.trim().toUpperCase();
   return code && code.length > 0 ? code : 'VND';
 }
 
-function scheduleMinorUnits(currency: string | undefined): number {
+export function scheduleMinorUnits(currency: string | undefined): number {
   return CURRENCY_MINOR_UNITS[normalizeScheduleCurrency(currency)] ?? 0;
+}
+
+const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+
+function parseStrictDecimal(raw: string | null | undefined): InstanceType<typeof Decimal> | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (trimmed === '' || !STRICT_DECIMAL_RE.test(trimmed)) return null;
+  try {
+    const dec = new Decimal(trimmed);
+    return dec.isFinite() ? dec : null;
+  } catch {
+    return null;
+  }
+}
+
+function foldSearchText(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
 }
 
 export function blankRecurringForm(
@@ -245,25 +289,135 @@ export function computeLineDraftTotals(
   };
 }
 
+/**
+ * Computes estimated monthly recurring revenue for a single schedule using Decimal arithmetic:
+ * monthly = total, quarterly = total / 3, yearly = total / 12, rounded to currency minor units.
+ */
+export function computeScheduleEstimatedMrr(
+  schedule: Pick<RecurringSalesInvoice, 'total' | 'cadence' | 'currency'>,
+  fallbackCurrency = 'VND',
+): string {
+  const currency = normalizeScheduleCurrency(schedule.currency || fallbackCurrency);
+  const minor = scheduleMinorUnits(currency);
+  const total = parseStrictDecimal(schedule.total);
+  if (total === null) {
+    return new Decimal(0).toFixed(minor);
+  }
+  const monthly =
+    schedule.cadence === 'monthly'
+      ? total
+      : schedule.cadence === 'quarterly'
+        ? total.div(3)
+        : total.div(12);
+  const rounded = monthly.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
+  return rounded.isZero() ? new Decimal(0).toFixed(minor) : rounded.toFixed(minor);
+}
+
+/**
+ * Counts schedules across cadence filter pills (all / monthly / quarterly / yearly).
+ */
+export function summarizeRecurringCadences(
+  items: readonly Pick<RecurringSalesInvoice, 'cadence'>[],
+): RecurringSalesCadenceCounts {
+  let monthly = 0;
+  let quarterly = 0;
+  let yearly = 0;
+  for (const item of items) {
+    if (item.cadence === 'monthly') monthly += 1;
+    else if (item.cadence === 'quarterly') quarterly += 1;
+    else if (item.cadence === 'yearly') yearly += 1;
+  }
+  return {
+    all: items.length,
+    monthly,
+    quarterly,
+    yearly,
+  };
+}
+
+/**
+ * Computes filtered cycle totals and estimated MRR strictly via decimal.js,
+ * grouped by currency when the filtered subset contains mixed currencies.
+ */
+export function summarizeFilteredRecurringSchedules(
+  items: readonly Pick<RecurringSalesInvoice, 'total' | 'cadence' | 'currency'>[],
+  defaultCurrency = 'VND',
+): RecurringSalesFilteredSummary {
+  const primaryCurrency = normalizeScheduleCurrency(defaultCurrency);
+  const buckets = new Map<
+    string,
+    {
+      scheduleCount: number;
+      cycleSum: InstanceType<typeof Decimal>;
+      mrrSum: InstanceType<typeof Decimal>;
+    }
+  >();
+
+  for (const item of items) {
+    const currency = normalizeScheduleCurrency(item.currency || primaryCurrency);
+    let bucket = buckets.get(currency);
+    if (!bucket) {
+      bucket = { scheduleCount: 0, cycleSum: new Decimal(0), mrrSum: new Decimal(0) };
+      buckets.set(currency, bucket);
+    }
+    bucket.scheduleCount += 1;
+    const total = parseStrictDecimal(item.total);
+    if (total === null) continue;
+    bucket.cycleSum = bucket.cycleSum.plus(total);
+    if (item.cadence === 'monthly') {
+      bucket.mrrSum = bucket.mrrSum.plus(total);
+    } else if (item.cadence === 'quarterly') {
+      bucket.mrrSum = bucket.mrrSum.plus(total.div(3));
+    } else {
+      bucket.mrrSum = bucket.mrrSum.plus(total.div(12));
+    }
+  }
+
+  const currencies = [...buckets.keys()].sort((a, b) => {
+    if (a === primaryCurrency && b !== primaryCurrency) return -1;
+    if (b === primaryCurrency && a !== primaryCurrency) return 1;
+    return a.localeCompare(b);
+  });
+
+  const byCurrency: RecurringSalesCurrencySummary[] = currencies.map((currency) => {
+    const bucket = buckets.get(currency)!;
+    const minor = scheduleMinorUnits(currency);
+    const cycleRounded = bucket.cycleSum.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
+    const mrrRounded = bucket.mrrSum.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
+    return {
+      currency,
+      scheduleCount: bucket.scheduleCount,
+      cycleTotal: cycleRounded.isZero() ? new Decimal(0).toFixed(minor) : cycleRounded.toFixed(minor),
+      estimatedMrr: mrrRounded.isZero() ? new Decimal(0).toFixed(minor) : mrrRounded.toFixed(minor),
+    };
+  });
+
+  return {
+    scheduleCount: items.length,
+    byCurrency,
+  };
+}
+
 export function filterRecurringSchedules(
   items: readonly RecurringSalesInvoice[],
   statusFilter: RecurringSalesFilter,
   query: string,
+  cadenceFilter: RecurringSalesCadenceFilter = 'all',
 ): RecurringSalesInvoice[] {
   const needle = query.trim().toLowerCase();
+  const foldedNeedle = foldSearchText(needle);
   return items.filter((item) => {
     if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+    if (cadenceFilter !== 'all' && item.cadence !== cadenceFilter) return false;
     if (needle === '') return true;
-    const haystack = [
+    const joined = [
       item.name,
       item.buyer.name ?? '',
       item.buyer.taxCode ?? '',
       item.buyer.email ?? '',
       item.note ?? '',
-    ]
-      .join(' ')
-      .toLowerCase();
-    return haystack.includes(needle);
+    ].join(' ');
+    return joined.toLowerCase().includes(needle) || foldSearchText(joined).includes(foldedNeedle);
   });
 }
 

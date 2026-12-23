@@ -13,6 +13,7 @@ import {
   RECURRING_SALES_INVOICE_CADENCES,
   RECURRING_SALES_LINES_MAX,
   isGlobalPack,
+  vietnamToday,
   type BuyerKind,
   type RecurringSalesInvoice,
   type RecurringSalesInvoiceCadence,
@@ -55,6 +56,12 @@ import {
 import { useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
+  buildRecurringSalesInvoicesCsv,
+  downloadRecurringSalesInvoicesCsv,
+  recurringSalesInvoicesCsvFilename,
+} from '../lib/recurring-sales-invoices-csv.ts';
+import {
+  RECURRING_SALES_CADENCE_FILTERS,
   RECURRING_SALES_FILTERS,
   RECURRING_SALES_INTL_TAX_RATES,
   RECURRING_SALES_VAT_RATES,
@@ -72,7 +79,10 @@ import {
   recurringFormFromSchedule,
   recurringRunStatusBadgeVariant,
   recurringStatusBadgeVariant,
+  summarizeFilteredRecurringSchedules,
+  summarizeRecurringCadences,
   validateRecurringScheduleForm,
+  type RecurringSalesCadenceFilter,
   type RecurringSalesFilter,
   type RecurringScheduleFormErrors,
   type RecurringScheduleFormState,
@@ -174,7 +184,9 @@ export function RecurringSalesInvoicesPage() {
   const canDelete = org.data?.role === 'owner' || org.data?.role === 'admin';
 
   const [statusFilter, setStatusFilter] = useState<RecurringSalesFilter>('all');
+  const [cadenceFilter, setCadenceFilter] = useState<RecurringSalesCadenceFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [exportAnnouncement, setExportAnnouncement] = useState<string | null>(null);
 
   // Create / Edit PeekSheet state
   const [formOpen, setFormOpen] = useState(false);
@@ -200,6 +212,7 @@ export function RecurringSalesInvoicesPage() {
 
   // Accessible IDs
   const filterGroupId = useId();
+  const cadenceFilterGroupId = useId();
   const searchInputId = useId();
   const formId = useId();
   const nameId = useId();
@@ -395,7 +408,9 @@ export function RecurringSalesInvoicesPage() {
     setFeedbackNotice(null);
     setFeedbackError(null);
     setStatusFilter('all');
+    setCadenceFilter('all');
     setSearchQuery('');
+    setExportAnnouncement(null);
     resetMutationsRef.current();
   }, [entity.legalEntityId]);
 
@@ -429,10 +444,85 @@ export function RecurringSalesInvoicesPage() {
     () => computeMonthlyEstimatedVnd(items, bookCurrency),
     [items, bookCurrency],
   );
-  const visibleItems = useMemo(
-    () => filterRecurringSchedules(items, statusFilter, searchQuery),
+  const statusAndSearchItems = useMemo(
+    () => filterRecurringSchedules(items, statusFilter, searchQuery, 'all'),
     [items, statusFilter, searchQuery],
   );
+  const cadenceCounts = useMemo(
+    () => summarizeRecurringCadences(statusAndSearchItems),
+    [statusAndSearchItems],
+  );
+  const visibleItems = useMemo(
+    () => filterRecurringSchedules(items, statusFilter, searchQuery, cadenceFilter),
+    [items, statusFilter, searchQuery, cadenceFilter],
+  );
+  const filteredSummary = useMemo(
+    () => summarizeFilteredRecurringSchedules(visibleItems, bookCurrency),
+    [visibleItems, bookCurrency],
+  );
+  const hasActiveFilters =
+    statusFilter !== 'all' || cadenceFilter !== 'all' || searchQuery.trim() !== '';
+
+  const resetFilters = () => {
+    setStatusFilter('all');
+    setCadenceFilter('all');
+    setSearchQuery('');
+    setExportAnnouncement(null);
+  };
+
+  useEffect(() => {
+    setExportAnnouncement(null);
+  }, [statusFilter, cadenceFilter, searchQuery, slug, entity.legalEntityId, items.length]);
+
+  const handleExportCsv = () => {
+    if (visibleItems.length === 0) return;
+    const csv = buildRecurringSalesInvoicesCsv({
+      items: visibleItems,
+      defaultCurrency: bookCurrency,
+      labels: {
+        headers: {
+          name: t('csv.headers.name'),
+          status: t('csv.headers.status'),
+          cadence: t('csv.headers.cadence'),
+          dayOfMonth: t('csv.headers.dayOfMonth'),
+          startDate: t('csv.headers.startDate'),
+          endDate: t('csv.headers.endDate'),
+          nextRunOn: t('csv.headers.nextRunOn'),
+          lastRunOn: t('csv.headers.lastRunOn'),
+          buyerName: t('csv.headers.buyerName'),
+          buyerTaxId: isGlobalOrg ? t('intl.buyerTaxId') : t('form.buyerTaxCodeLabel'),
+          buyerEmail: t('csv.headers.buyerEmail'),
+          subtotal: t('csv.headers.subtotal'),
+          taxAmount: isGlobalOrg ? t('intl.taxAmount') : t('form.vatAmount'),
+          cycleTotal: t('csv.headers.cycleTotal'),
+          estimatedMrr: t('csv.headers.estimatedMrr'),
+          currency: t('csv.headers.currency'),
+          note: t('csv.headers.note'),
+        },
+        statuses: {
+          active: t('status.active'),
+          paused: t('status.paused'),
+          ended: t('status.ended'),
+        },
+        cadences: {
+          monthly: t('cadence.monthly'),
+          quarterly: t('cadence.quarterly'),
+          yearly: t('cadence.yearly'),
+        },
+        consumerFallback: t('buyer.consumerFallback'),
+      },
+    });
+    const filename = recurringSalesInvoicesCsvFilename({
+      todayIso: vietnamToday(),
+      status: statusFilter,
+      cadence: cadenceFilter,
+      orgSlug: slug,
+    });
+    const exported = downloadRecurringSalesInvoicesCsv(filename, csv);
+    if (exported) {
+      setExportAnnouncement(t('summary.exported', { count: String(visibleItems.length) }));
+    }
+  };
   const formCurrency = formState.currency ?? bookCurrency;
   const draftTotals = useMemo(
     () => computeLineDraftTotals(formState.lines, localeSetting, formCurrency),
@@ -562,9 +652,11 @@ export function RecurringSalesInvoicesPage() {
         </div>
       ) : (
         <>
-          <p className="sr-only" role="status" aria-live="polite" data-testid="recurring-sales-live-status">
-            {`${t(`filters.${statusFilter}`)}: ${String(visibleItems.length)}`}
-          </p>
+          {items.length === 0 && (
+            <p className="sr-only" role="status" aria-live="polite" data-testid="recurring-sales-live-status">
+              {t('summary.showing', { shown: '0', total: '0' })}
+            </p>
+          )}
           {/* Top 4 StatStrip KPIs (responsive 360px typography & min-w-0 per Audit R8) */}
           <StatStrip columns={4} className="mb-6" data-testid="recurring-sales-kpis">
             <StatCard
@@ -680,41 +772,181 @@ export function RecurringSalesInvoicesPage() {
             </ProposalSurface>
           )}
 
-          {/* Filter Strip & Search */}
+          {/* Filter Strip, Cadence Pills, CSV Export & Filtered MRR Summary */}
           <Card className="mb-4 p-3 sm:p-4" data-testid="recurring-sales-filters">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div role="group" aria-labelledby={filterGroupId} className="flex flex-wrap items-center gap-1.5">
-                <span id={filterGroupId} className="sr-only">
-                  {t('filters.groupLabel')}
-                </span>
-                {RECURRING_SALES_FILTERS.map((key) => (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div role="group" aria-labelledby={filterGroupId} className="flex flex-wrap items-center gap-1.5">
+                  <span id={filterGroupId} className="sr-only">
+                    {t('filters.groupLabel')}
+                  </span>
+                  {RECURRING_SALES_FILTERS.map((key) => (
+                    <Button
+                      key={key}
+                      type="button"
+                      size="sm"
+                      variant={statusFilter === key ? 'default' : 'outline'}
+                      aria-pressed={statusFilter === key}
+                      className="min-h-11 focus-visible:ring-2"
+                      onClick={() => setStatusFilter(key)}
+                      data-testid={`recurring-sales-filter-${key}`}
+                    >
+                      {t(`filters.${key}`)}
+                    </Button>
+                  ))}
+                </div>
+                <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                  <div className="min-w-0 flex-1 sm:w-64 sm:flex-none">
+                    <Label htmlFor={searchInputId} className="sr-only">
+                      {t('filters.searchLabel')}
+                    </Label>
+                    <Input
+                      id={searchInputId}
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={isGlobalOrg ? t('intl.searchPlaceholder') : t('filters.searchPlaceholder')}
+                      className="min-h-11"
+                      data-testid="recurring-sales-search"
+                    />
+                  </div>
                   <Button
-                    key={key}
                     type="button"
+                    variant="outline"
                     size="sm"
-                    variant={statusFilter === key ? 'default' : 'outline'}
-                    aria-pressed={statusFilter === key}
-                    className="min-h-11"
-                    onClick={() => setStatusFilter(key)}
-                    data-testid={`recurring-sales-filter-${key}`}
+                    className="min-h-11 focus-visible:ring-2"
+                    disabled={visibleItems.length === 0}
+                    aria-label={t('csv.exportAria', { count: String(visibleItems.length) })}
+                    onClick={handleExportCsv}
+                    data-testid="recurring-sales-export-csv"
                   >
-                    {t(`filters.${key}`)}
+                    {t('csv.export')}
                   </Button>
-                ))}
+                </div>
               </div>
-              <div className="w-full sm:w-64">
-                <Label htmlFor={searchInputId} className="sr-only">
-                  {t('filters.searchLabel')}
-                </Label>
-                <Input
-                  id={searchInputId}
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={isGlobalOrg ? t('intl.searchPlaceholder') : t('filters.searchPlaceholder')}
-                  className="min-h-11"
-                  data-testid="recurring-sales-search"
-                />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3">
+                <div
+                  role="group"
+                  aria-labelledby={cadenceFilterGroupId}
+                  className="flex flex-wrap items-center gap-1.5"
+                  data-testid="recurring-sales-cadence-filters"
+                >
+                  <span id={cadenceFilterGroupId} className="sr-only">
+                    {t('filters.cadenceGroupLabel')}
+                  </span>
+                  {RECURRING_SALES_CADENCE_FILTERS.map((key) => {
+                    const active = cadenceFilter === key;
+                    const label =
+                      key === 'all'
+                        ? t('filters.cadenceAll', { count: String(cadenceCounts.all) })
+                        : key === 'monthly'
+                          ? t('filters.cadenceMonthly', { count: String(cadenceCounts.monthly) })
+                          : key === 'quarterly'
+                            ? t('filters.cadenceQuarterly', { count: String(cadenceCounts.quarterly) })
+                            : t('filters.cadenceYearly', { count: String(cadenceCounts.yearly) });
+                    return (
+                      <Button
+                        key={key}
+                        type="button"
+                        size="sm"
+                        variant={active ? 'default' : 'outline'}
+                        aria-pressed={active}
+                        className="min-h-11 tabular-nums focus-visible:ring-2"
+                        onClick={() => setCadenceFilter(key)}
+                        data-testid={`recurring-sales-cadence-filter-${key}`}
+                      >
+                        {label}
+                      </Button>
+                    );
+                  })}
+                </div>
+                {hasActiveFilters && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="min-h-11 focus-visible:ring-2"
+                    onClick={resetFilters}
+                    data-testid="recurring-sales-clear-filters"
+                  >
+                    {t('filters.clear')}
+                  </Button>
+                )}
               </div>
+
+              {items.length > 0 && (
+                <div
+                  data-testid="recurring-sales-summary-strip"
+                  className="accounting-panel-reveal flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-border/70 pt-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <p
+                      role="status"
+                      aria-live="polite"
+                      data-testid="recurring-sales-live-status"
+                      className="text-muted-foreground tabular-nums"
+                    >
+                      {t('summary.showing', {
+                        shown: String(visibleItems.length),
+                        total: String(items.length),
+                      })}
+                      {exportAnnouncement ? ` · ${exportAnnouncement}` : ''}
+                    </p>
+                    {filteredSummary.byCurrency.length > 1 && (
+                      <span
+                        data-testid="recurring-sales-summary-mixed-currencies"
+                        className="text-subtle-foreground"
+                      >
+                        {t('summary.mixedCurrencies')}
+                      </span>
+                    )}
+                  </div>
+                  <dl className="flex flex-wrap items-center gap-x-5 gap-y-1">
+                    <div className="flex flex-wrap items-baseline gap-1.5">
+                      <dt className="text-subtle-foreground">{t('summary.cycleTotal')}:</dt>
+                      <dd
+                        data-testid="recurring-sales-summary-cycle-total"
+                        className="font-medium text-foreground tabular-nums"
+                      >
+                        {filteredSummary.byCurrency.length === 0 ? (
+                          <MoneyText>{f.money('0')}</MoneyText>
+                        ) : (
+                          filteredSummary.byCurrency.map((group, idx) => (
+                            <span
+                              key={group.currency}
+                              data-testid={`recurring-sales-summary-cycle-${group.currency}`}
+                            >
+                              {idx > 0 ? ' · ' : ''}
+                              <MoneyText>{f.money(group.cycleTotal, group.currency)}</MoneyText>
+                            </span>
+                          ))
+                        )}
+                      </dd>
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-1.5">
+                      <dt className="text-subtle-foreground">{t('summary.estimatedMrr')}:</dt>
+                      <dd
+                        data-testid="recurring-sales-summary-mrr"
+                        className="font-semibold text-foreground tabular-nums"
+                      >
+                        {filteredSummary.byCurrency.length === 0 ? (
+                          <MoneyText>{f.money('0')}</MoneyText>
+                        ) : (
+                          filteredSummary.byCurrency.map((group, idx) => (
+                            <span
+                              key={group.currency}
+                              data-testid={`recurring-sales-summary-mrr-${group.currency}`}
+                            >
+                              {idx > 0 ? ' · ' : ''}
+                              <MoneyText>{f.money(group.estimatedMrr, group.currency)}</MoneyText>
+                            </span>
+                          ))
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              )}
             </div>
           </Card>
 
@@ -745,11 +977,9 @@ export function RecurringSalesInvoicesPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  className="min-h-11"
-                  onClick={() => {
-                    setStatusFilter('all');
-                    setSearchQuery('');
-                  }}
+                  className="min-h-11 focus-visible:ring-2"
+                  onClick={resetFilters}
+                  data-testid="recurring-sales-empty-clear-filters"
                 >
                   {t('filters.clear')}
                 </Button>
@@ -795,7 +1025,7 @@ export function RecurringSalesInvoicesPage() {
                       </div>
                     </TableCell>
                     <TableCell data-label={t('table.amount')} className={NUM}>
-                      <MoneyText>{f.money(schedule.total)}</MoneyText>
+                      <MoneyText>{f.money(schedule.total, schedule.currency)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('table.status')}>
                       <Badge variant={recurringStatusBadgeVariant(schedule.status)} className="accounting-status-badge">
