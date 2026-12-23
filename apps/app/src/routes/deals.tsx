@@ -37,7 +37,7 @@ import { useDealDisplayPrefs } from '../lib/deal-display-prefs.ts';
 import { DEAL_SOON_DAYS, EMPTY_DEAL_FILTER, astToDealFilter, dealFilterToAst, type DealFilterState } from '../lib/deal-filter.ts';
 import { dealTopTabOf, isDealOverdue, isEmptyBoard, normalizeDealView, readDealTarget, readDealView, showAllClosed, withDealView, type DealOverviewView, type DealTopTab, type DealView } from '../lib/deal-board.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
-import { activePipelinesOf, defaultPipelineOf, normalizePipelines, stagesForPipeline } from '../lib/pipelines.ts';
+import { activePipelinesOf, activeStagesOf, defaultPipelineOf, normalizePipelines, stagesForPipeline } from '../lib/pipelines.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import { AiWrittenBadge } from '../components/ai-written-badge.tsx';
@@ -47,7 +47,7 @@ const SCOPE = 'crm.deal';
 // The search waits for a pause in typing, so one request goes out per word and not per key.
 const SEARCH_PAUSE_MS = 300;
 
-function DealRow({ deal, hygiene, stages, showPipelineName, members, canEdit, canDelete, columns, selected, selectDisabled, onSelect, onOpen }: { deal: Deal; hygiene?: CrmHygieneBatchItem | null; stages: readonly PipelineStage[]; showPipelineName?: boolean | undefined; members: readonly Member[]; canEdit: boolean; canDelete: boolean; columns: number; selected: boolean; selectDisabled: boolean; onSelect: (checked: boolean) => void; onOpen: () => void }) {
+function DealRow({ deal, hygiene, stages, showPipelineName, pipelineArchived, members, canEdit, canDelete, columns, selected, selectDisabled, onSelect, onOpen }: { deal: Deal; hygiene?: CrmHygieneBatchItem | null; stages: readonly PipelineStage[]; showPipelineName?: boolean | undefined; pipelineArchived?: boolean | undefined; members: readonly Member[]; canEdit: boolean; canDelete: boolean; columns: number; selected: boolean; selectDisabled: boolean; onSelect: (checked: boolean) => void; onOpen: () => void }) {
   const t = useTranslations('deals');
   const { locale } = useLocaleSetting();
   // A move into a lost stage asks for an optional reason first.
@@ -113,7 +113,7 @@ function DealRow({ deal, hygiene, stages, showPipelineName, members, canEdit, ca
           <DealPartyDuplicate deal={deal} canEdit={canEdit} />
         </TableCell>
         <TableCell className="text-sm">
-          {canEdit ? (
+          {canEdit && !pipelineArchived ? (
             <NativeSelect size="sm" aria-label={t('stageOf', { title: deal.title })} value={deal.stageId} disabled={move.isPending} onChange={(e) => pick(e.target.value)}>
               {stages.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -275,6 +275,7 @@ export function DealsPage() {
   const pipelinesQuery = useQuery(orpc.crm.pipeline.list.queryOptions({ input: {} }));
   const pipelines = normalizePipelines(pipelinesQuery.data);
   const activePipelines = activePipelinesOf(pipelines);
+  const activePipelineIds = useMemo(() => new Set(activePipelines.map((p) => p.id)), [activePipelines]);
   const hasMultiplePipelines = activePipelines.length >= 2;
   const defaultPipeline = defaultPipelineOf(activePipelines);
   const [pickedPipelineId, setPickedPipelineId] = useState<string | 'all' | null>(null);
@@ -451,14 +452,15 @@ export function DealsPage() {
     view === 'board'
       ? !filtered && !plainBoard.error && (!pipelineReady || isEmptyBoard(plainBoard.data))
       : view === 'list' && !filtered && !deals.isPending && !stages.isPending && !deals.error && !stages.error && rows.length === 0;
+  const isAllPipelinesScope = hasMultiplePipelines && !listOrAnalyticsPipelineId;
   const openStatusKpi = (status: 'open' | 'won' | 'lost', ownerUserId?: string | null) => {
     setBar({ ...EMPTY_DEAL_FILTER, status, owner: ownerUserId ?? '' });
     setSort(null);
     appliedViewRef.current = null;
     handleActiveViewChange(null);
     setViewClear((n) => n + 1);
-    // Board closed columns only cover the last 30 days, so won/lost KPI drill-downs open the full list view.
-    setView(status === 'open' && wideScreen() ? 'board' : 'list');
+    // Board closed columns only cover the last 30 days and board always scopes to one pipeline, so won/lost or All-pipelines drill-downs open list view.
+    setView(status === 'open' && wideScreen() && !isAllPipelinesScope ? 'board' : 'list');
   };
   const openOverdueKpi = (ownerUserId?: string | null) => {
     setBar({ ...EMPTY_DEAL_FILTER, close: 'overdue', owner: ownerUserId ?? '' });
@@ -466,7 +468,7 @@ export function DealsPage() {
     appliedViewRef.current = null;
     handleActiveViewChange(null);
     setViewClear((n) => n + 1);
-    setView(wideScreen() ? 'board' : 'list');
+    setView(wideScreen() && !isAllPipelinesScope ? 'board' : 'list');
   };
   const selectedDeals = useMemo(() => rows.filter((d) => selectedIds.has(d.id)).slice(0, DEAL_BULK_MAX), [rows, selectedIds]);
   const selectedIdSet = useMemo(() => new Set(selectedDeals.map((d) => d.id)), [selectedDeals]);
@@ -605,7 +607,7 @@ export function DealsPage() {
               setBar={setBar}
               sort={sort}
               setSort={setSort}
-              stages={stageList}
+              stages={listOrAnalyticsPipelineId ? stageList : activeStagesOf(stageList, activePipelines)}
               members={members}
               view={view === 'board' ? 'board' : 'list'}
               cardFields={displayPrefs.cardFields}
@@ -651,6 +653,9 @@ export function DealsPage() {
               onOpen={(deal) => openDealDetail(deal.id)}
               filters={applied.all.length > 0 ? applied : undefined}
               onShowAll={(kind) => {
+                if (hasMultiplePipelines && boardPipelineId && !validPickedPipelineId) {
+                  setPickedPipelineId(boardPipelineId);
+                }
                 setBar(showAllClosed(kind));
                 setSort(null);
                 appliedViewRef.current = null;
@@ -697,7 +702,8 @@ export function DealsPage() {
                       deal={d}
                       hygiene={hygieneByParty.get(d.partyId) ?? null}
                       stages={stagesForPipeline(stageList, d.pipelineId)}
-                      showPipelineName={hasMultiplePipelines && !listOrAnalyticsPipelineId}
+                      showPipelineName={(hasMultiplePipelines && !listOrAnalyticsPipelineId) || Boolean(d.pipelineId && activePipelineIds.size > 0 && !activePipelineIds.has(d.pipelineId))}
+                      pipelineArchived={Boolean(d.pipelineId && activePipelineIds.size > 0 && !activePipelineIds.has(d.pipelineId))}
                       members={members}
                       canEdit={canEdit}
                       canDelete={d.canDelete}

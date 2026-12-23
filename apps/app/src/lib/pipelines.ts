@@ -31,6 +31,17 @@ export function stagesForPipeline(
   if (!pipelineId) return [...stages];
   const tagged = stages.some((s) => typeof s.pipelineId === 'string' && s.pipelineId.length > 0);
   if (!tagged) return [...stages];
-  const matching = stages.filter((s) => s.pipelineId === pipelineId);
-  return matching.length > 0 ? matching : [...stages];
+  return stages.filter((s) => s.pipelineId === pipelineId);
+}
+
+export function activeStagesOf(
+  stages: readonly PipelineStage[],
+  pipelines: readonly SalesPipeline[],
+): PipelineStage[] {
+  const active = activePipelinesOf(pipelines);
+  if (active.length === 0) return [...stages];
+  const tagged = stages.some((s) => typeof s.pipelineId === 'string' && s.pipelineId.length > 0);
+  if (!tagged) return [...stages];
+  const activeIds = new Set(active.map((p) => p.id));
+  return stages.filter((s) => !s.pipelineId || activeIds.has(s.pipelineId));
 }

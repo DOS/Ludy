@@ -124,7 +124,15 @@ export function DealsAnalyticsTab({
 
   const insightsResult = insightsByKey[insightsKey] ?? null;
   const insightsError = insightsErrorByKey[insightsKey];
+  const distinctFunnelPipelines = useMemo(() => {
+    const ids = new Set<string>();
+    for (const row of analytics.data?.funnel ?? []) {
+      if (row.pipelineId) ids.add(row.pipelineId);
+    }
+    return ids.size;
+  }, [analytics.data?.funnel]);
   const showPipelineNames = !activePipelineId && pipelines.length >= 2;
+  const showFunnelPipelineNames = !activePipelineId && (pipelines.length >= 2 || distinctFunnelPipelines >= 2);
 
   const pct = (value: number | null) => (value === null ? t('dash') : t('pct', { value: f.number(value) }));
   const forecastCurrency = forecast.data?.currency ?? 'VND';
@@ -558,9 +566,9 @@ export function DealsAnalyticsTab({
                       <TableRow key={row.stageId} data-testid="deals-funnel-row">
                         <TableCell className="text-sm">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {showPipelineNames && row.pipelineId && pipelineNameById.get(row.pipelineId) && (
+                            {showFunnelPipelineNames && (row.pipelineName || (row.pipelineId && pipelineNameById.get(row.pipelineId))) && (
                               <Badge variant="outline" className="text-xs font-normal text-muted-foreground">
-                                {pipelineNameById.get(row.pipelineId)}
+                                {row.pipelineName ?? pipelineNameById.get(row.pipelineId!)}
                               </Badge>
                             )}
                             <span>{row.name}</span>

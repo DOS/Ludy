@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Database integration tests for multiple sales pipelines per org (CRM-2, issue #11938).
-// Covers lazy default pipeline bootstrap, CRUD + RBAC, copyFromPipelineId cloning, 5-active-pipeline cap
-// (command + DB trigger), archive safety guards, per-pipeline stage CRUD/reorder isolation, deal creation
-// with pipelineId / stageId mismatch checks, cross-pipeline deal moves & archived pipeline refusal,
+// Covers lazy default pipeline bootstrap, CRUD + RBAC, copyFromPipelineId cloning (preserving custom winProbability),
+// 5-active-pipeline cap (command + DB trigger), archive safety guards, per-pipeline stage CRUD/reorder isolation,
+// deal creation with pipelineId / stageId mismatch checks, cross-pipeline deal moves & archived pipeline refusal,
 // per-pipeline & all-pipelines board/list/forecast/analytics rollups, Dy MCP reads/creates, and cross-org isolation.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -13,9 +13,9 @@ import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentit
 import {
   DEFAULT_PIPELINE_NAME,
   DEFAULT_PIPELINE_STAGES,
+  type Board,
   type Deal,
   type DealAnalytics,
-  type DealBoard,
   type DealForecast,
   type PipelineStage,
   type SalesPipeline,
@@ -125,7 +125,7 @@ suite('Multiple sales pipelines per org (#11938)', () => {
     await rootPool.end();
   });
 
-  it('bootstraps default pipeline lazily, enforces RBAC, supports copyFromPipelineId, enforces 5-active cap, and guards archive', async () => {
+  it('bootstraps default pipeline lazily, enforces RBAC, clones custom winProbability, enforces 5-active cap, and guards archive', async () => {
     const o = await makeOrg();
 
     // Empty org starts with no rows until setup or first write.
@@ -155,18 +155,22 @@ suite('Multiple sales pipelines per org (#11938)', () => {
     await expect(exec(o, 'crm.pipeline.update', { pipelineId: defaultPipelineId, name: 'Hacked' }, o.member)).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     await expect(exec(o, 'crm.pipeline.archive', { pipelineId: defaultPipelineId }, o.member)).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    // Customize default pipeline stage before cloning.
-    const afterAdd = await exec<PipelineStage[]>(o, 'crm.pipeline.add_stage', { pipelineId: defaultPipelineId, name: 'Khảo sát', winProbability: 35 }, o.admin);
-    expect(afterAdd.some((s) => s.name === 'Khảo sát' && s.winProbability === 35)).toBe(true);
+    // Customize default pipeline stage + winProbability before cloning.
+    const afterAdd = await exec<PipelineStage[]>(o, 'crm.stage.add', { pipelineId: defaultPipelineId, name: 'Khảo sát' }, o.admin);
+    const addedStage = afterAdd.find((s) => s.name === 'Khảo sát')!;
+    expect(addedStage).toBeDefined();
+    const afterProb = await exec<PipelineStage[]>(o, 'crm.stage.set_probability', { stageId: addedStage.id, winProbability: 35 }, o.admin);
+    expect(afterProb.find((s) => s.id === addedStage.id)?.winProbability).toBe(35);
 
-    // Admin creates second pipeline copying stages from default pipeline.
+    // Admin creates second pipeline copying stages (including custom winProbability) from default pipeline.
     const b2b = await exec<SalesPipeline>(o, 'crm.pipeline.create', { name: 'Bán sỉ B2B', copyFromPipelineId: defaultPipelineId }, o.admin);
-    expect(b2b).toMatchObject({ name: 'Bán sỉ B2B', isDefault: false, position: 2, archivedAt: null, stageCount: afterAdd.length });
+    expect(b2b).toMatchObject({ name: 'Bán sỉ B2B', isDefault: false, position: 2, archivedAt: null, stageCount: afterProb.length });
 
-    const b2bStages = await query<PipelineStage[]>(o, 'crm.pipeline.stages', { pipelineId: b2b.id }, o.member);
+    const b2bStages = await query<PipelineStage[]>(o, 'crm.stage.list', { pipelineId: b2b.id }, o.member);
     expect(b2bStages.map((s) => ({ name: s.name, kind: s.kind, winProbability: s.winProbability }))).toEqual(
-      afterAdd.map((s) => ({ name: s.name, kind: s.kind, winProbability: s.winProbability })),
+      afterProb.map((s) => ({ name: s.name, kind: s.kind, winProbability: s.winProbability })),
     );
+    expect(b2bStages.find((s) => s.name === 'Khảo sát')?.winProbability).toBe(35);
     expect(b2bStages.every((s) => s.pipelineId === b2b.id)).toBe(true);
 
     // Renaming and repositioning work for owner/admin.
@@ -180,30 +184,36 @@ suite('Multiple sales pipelines per org (#11938)', () => {
     expect([p3.isDefault, p4.isDefault, p5.isDefault]).toEqual([false, false, false]);
 
     // 6th active pipeline is refused by command (and DB trigger enforces the same cap).
-    await expect(exec(o, 'crm.pipeline.create', { name: 'Vượt giới hạn' })).rejects.toMatchObject({ code: 'PIPELINE_LIMIT_REACHED', status: 409 });
+    await expect(exec(o, 'crm.pipeline.create', { name: 'Vượt giới hạn' })).rejects.toMatchObject({ code: 'PIPELINE_LIMIT_REACHED', status: 422 });
 
     // Default pipeline cannot be archived.
-    await expect(exec(o, 'crm.pipeline.archive', { pipelineId: defaultPipelineId })).rejects.toMatchObject({ code: 'PIPELINE_DEFAULT_CANNOT_ARCHIVE', status: 409 });
+    await expect(exec(o, 'crm.pipeline.archive', { pipelineId: defaultPipelineId })).rejects.toMatchObject({ code: 'PIPELINE_DEFAULT_CANNOT_ARCHIVE', status: 422 });
 
     // Pipeline with an open deal cannot be archived.
     const partyId = await makeParty(o);
-    const dealInP5 = await exec<Deal>(o, 'crm.deal.create', { partyId, title: 'Đơn xuất khẩu 1', amount: '5000000', pipelineId: p5.id });
+    const dealInP5 = await exec<Deal>(o, 'crm.deal.create', { partyId, title: 'Đơn xuất khẩu 1', amount: '5000000', expectedClose: null, pipelineId: p5.id });
     expect(dealInP5.pipelineId).toBe(p5.id);
     await expect(exec(o, 'crm.pipeline.archive', { pipelineId: p5.id })).rejects.toMatchObject({ code: 'PIPELINE_HAS_OPEN_DEALS', status: 409 });
 
     // Close the deal (move to p5's Won stage), then archive p5 succeeds.
-    const p5Stages = await query<PipelineStage[]>(o, 'crm.pipeline.stages', { pipelineId: p5.id });
+    const p5Stages = await query<PipelineStage[]>(o, 'crm.stage.list', { pipelineId: p5.id });
     const p5Won = p5Stages.find((s) => s.kind === 'won')!;
-    await exec<Deal>(o, 'crm.deal.move', { dealId: dealInP5.id, toStageId: p5Won.id, version: dealInP5.version });
+    const p5Open = p5Stages.find((s) => s.kind === 'open')!;
+    const closedDeal = await exec<Deal>(o, 'crm.deal.move', { dealId: dealInP5.id, stageId: p5Won.id, version: dealInP5.version });
 
     const archivedP5 = await exec<SalesPipeline>(o, 'crm.pipeline.archive', { pipelineId: p5.id });
     expect(archivedP5.archivedAt).not.toBeNull();
 
-    // Archiving again fails with PIPELINE_ALREADY_ARCHIVED, and editing stages in an archived pipeline fails with PIPELINE_ARCHIVED.
+    // Archiving again fails with PIPELINE_ALREADY_ARCHIVED (409); mutating stages/deals in archived pipeline fails with PIPELINE_ARCHIVED (422).
     await expect(exec(o, 'crm.pipeline.archive', { pipelineId: p5.id })).rejects.toMatchObject({ code: 'PIPELINE_ALREADY_ARCHIVED', status: 409 });
-    await expect(exec(o, 'crm.pipeline.update', { pipelineId: p5.id, name: 'Đổi tên đã lưu trữ' })).rejects.toMatchObject({ code: 'PIPELINE_ARCHIVED', status: 409 });
-    await expect(exec(o, 'crm.pipeline.add_stage', { pipelineId: p5.id, name: 'Giai đoạn mới' })).rejects.toMatchObject({ code: 'PIPELINE_ARCHIVED', status: 409 });
-    await expect(exec(o, 'crm.deal.create', { partyId, title: 'Blocked', amount: '1000', pipelineId: p5.id })).rejects.toMatchObject({ code: 'PIPELINE_ARCHIVED', status: 409 });
+    await expect(exec(o, 'crm.pipeline.update', { pipelineId: p5.id, name: 'Đổi tên đã lưu trữ' })).rejects.toMatchObject({ code: 'PIPELINE_ARCHIVED', status: 422 });
+    await expect(exec(o, 'crm.stage.add', { pipelineId: p5.id, name: 'Giai đoạn mới' })).rejects.toMatchObject({ code: 'PIPELINE_ARCHIVED', status: 422 });
+    await expect(exec(o, 'crm.deal.create', { partyId, title: 'Blocked', amount: '1000', expectedClose: null, pipelineId: p5.id })).rejects.toMatchObject({ code: 'PIPELINE_ARCHIVED', status: 422 });
+    await expect(exec(o, 'crm.deal.move', { dealId: closedDeal.id, stageId: p5Open.id, version: closedDeal.version })).rejects.toMatchObject({ code: 'PIPELINE_ARCHIVED', status: 422 });
+
+    // Archived deal can still be moved/reopened into an active pipeline.
+    const reopened = await exec<Deal>(o, 'crm.deal.move', { dealId: closedDeal.id, stageId: defaultStages[0]!.id, version: closedDeal.version });
+    expect(reopened.pipelineId).toBe(defaultPipelineId);
 
     // Archived pipeline is hidden by default and visible when includeArchived = true.
     const activeOnly = await query<SalesPipeline[]>(o, 'crm.pipeline.list', {});
@@ -225,51 +235,51 @@ suite('Multiple sales pipelines per org (#11938)', () => {
     const defaultStages = await exec<PipelineStage[]>(o, 'crm.pipeline.setup', {});
     const defaultPipelineId = defaultStages[0]!.pipelineId!;
     const second = await exec<SalesPipeline>(o, 'crm.pipeline.create', { name: 'Dự án Enterprise' });
-    const secondStages = await query<PipelineStage[]>(o, 'crm.pipeline.stages', { pipelineId: second.id });
+    const secondStages = await query<PipelineStage[]>(o, 'crm.stage.list', { pipelineId: second.id });
 
     // Reordering stages in pipeline 2 does not affect pipeline 1 and rejects stages from another pipeline.
     const p2Open = secondStages.filter((s) => s.kind === 'open');
     await expect(
-      exec(o, 'crm.pipeline.reorder_stages', { pipelineId: second.id, stageIds: [defaultStages[0]!.id, ...p2Open.slice(1).map((s) => s.id)] }),
+      exec(o, 'crm.stage.reorder', { pipelineId: second.id, stageIds: [defaultStages[0]!.id, ...p2Open.slice(1).map((s) => s.id)] }),
     ).rejects.toBeInstanceOf(DomainError);
 
-    const reorderedP2 = await exec<PipelineStage[]>(o, 'crm.pipeline.reorder_stages', {
+    const reorderedP2 = await exec<PipelineStage[]>(o, 'crm.stage.reorder', {
       pipelineId: second.id,
       stageIds: [...p2Open].reverse().map((s) => s.id),
     });
     expect(reorderedP2.filter((s) => s.kind === 'open').map((s) => s.id)).toEqual([...p2Open].reverse().map((s) => s.id));
-    expect((await query<PipelineStage[]>(o, 'crm.pipeline.stages', { pipelineId: defaultPipelineId })).filter((s) => s.kind === 'open').map((s) => s.id)).toEqual(
+    expect((await query<PipelineStage[]>(o, 'crm.stage.list', { pipelineId: defaultPipelineId })).filter((s) => s.kind === 'open').map((s) => s.id)).toEqual(
       defaultStages.filter((s) => s.kind === 'open').map((s) => s.id),
     );
 
     // STAGE_PIPELINE_MISMATCH when pipelineId and stageId belong to different pipelines.
     await expect(
-      exec(o, 'crm.deal.create', { partyId, title: 'Mismatch', amount: '1000000', pipelineId: defaultPipelineId, stageId: p2Open[0]!.id }),
+      exec(o, 'crm.deal.create', { partyId, title: 'Mismatch', amount: '1000000', expectedClose: null, pipelineId: defaultPipelineId, stageId: p2Open[0]!.id }),
     ).rejects.toMatchObject({ code: 'STAGE_PIPELINE_MISMATCH', status: 422 });
 
     // Create deals in both pipelines.
-    const d1 = await exec<Deal>(o, 'crm.deal.create', { partyId, title: 'Deal Bán lẻ 1', amount: '1000000', pipelineId: defaultPipelineId });
-    const d2 = await exec<Deal>(o, 'crm.deal.create', { partyId, title: 'Deal Enterprise 1', amount: '9000000', pipelineId: second.id });
+    const d1 = await exec<Deal>(o, 'crm.deal.create', { partyId, title: 'Deal Bán lẻ 1', amount: '1000000', expectedClose: null, pipelineId: defaultPipelineId });
+    const d2 = await exec<Deal>(o, 'crm.deal.create', { partyId, title: 'Deal Enterprise 1', amount: '9000000', expectedClose: null, pipelineId: second.id });
     expect(d1.pipelineId).toBe(defaultPipelineId);
     expect(d2.pipelineId).toBe(second.id);
 
     // Cross-pipeline move: move d1 into pipeline 2's open stage.
-    const moved = await exec<Deal>(o, 'crm.deal.move', { dealId: d1.id, toStageId: p2Open[0]!.id, version: d1.version });
+    const moved = await exec<Deal>(o, 'crm.deal.move', { dealId: d1.id, stageId: p2Open[0]!.id, version: d1.version });
     expect(moved.pipelineId).toBe(second.id);
     expect(moved.stageId).toBe(p2Open[0]!.id);
 
     // Move d1 back to pipeline 1 so each pipeline holds one deal for board/forecast/analytics checks.
-    const movedBack = await exec<Deal>(o, 'crm.deal.move', { dealId: d1.id, toStageId: defaultStages[0]!.id, version: moved.version });
+    const movedBack = await exec<Deal>(o, 'crm.deal.move', { dealId: d1.id, stageId: defaultStages[0]!.id, version: moved.version });
     expect(movedBack.pipelineId).toBe(defaultPipelineId);
 
     // Board per pipeline only shows that pipeline's deals and stages.
-    const boardDefault = await query<DealBoard>(o, 'crm.deals.board', { pipelineId: defaultPipelineId });
-    expect(boardDefault.deals.map((d) => d.id)).toEqual([d1.id]);
-    expect(boardDefault.stages.every((s) => s.pipelineId === defaultPipelineId)).toBe(true);
+    const boardDefault = await query<Board>(o, 'crm.deal.board', { pipelineId: defaultPipelineId });
+    expect(boardDefault.columns.flatMap((c) => c.cards).map((d) => d.id)).toEqual([d1.id]);
+    expect(boardDefault.columns.every((c) => c.stage.pipelineId === defaultPipelineId)).toBe(true);
 
-    const boardSecond = await query<DealBoard>(o, 'crm.deals.board', { pipelineId: second.id });
-    expect(boardSecond.deals.map((d) => d.id)).toEqual([d2.id]);
-    expect(boardSecond.stages.every((s) => s.pipelineId === second.id)).toBe(true);
+    const boardSecond = await query<Board>(o, 'crm.deal.board', { pipelineId: second.id });
+    expect(boardSecond.columns.flatMap((c) => c.cards).map((d) => d.id)).toEqual([d2.id]);
+    expect(boardSecond.columns.every((c) => c.stage.pipelineId === second.id)).toBe(true);
 
     // Forecast per pipeline vs all-pipelines rollup.
     const fcDefault = await query<DealForecast>(o, 'crm.deal.forecast', { pipelineId: defaultPipelineId });
@@ -286,17 +296,17 @@ suite('Multiple sales pipelines per org (#11938)', () => {
     expect(fcAll.totals.openValue).toBe('10000000');
 
     // Analytics per pipeline vs all-pipelines rollup: funnel stages keep their own pipelineId.
-    const anDefault = await query<DealAnalytics>(o, 'crm.deals.analytics', { pipelineId: defaultPipelineId });
-    const anSecond = await query<DealAnalytics>(o, 'crm.deals.analytics', { pipelineId: second.id });
-    const anAll = await query<DealAnalytics>(o, 'crm.deals.analytics', {});
+    const anDefault = await query<DealAnalytics>(o, 'crm.deal.analytics', { pipelineId: defaultPipelineId });
+    const anSecond = await query<DealAnalytics>(o, 'crm.deal.analytics', { pipelineId: second.id });
+    const anAll = await query<DealAnalytics>(o, 'crm.deal.analytics', {});
     expect(anDefault.pipelineId).toBe(defaultPipelineId);
-    expect(anDefault.kpis.openCount).toBe(1);
+    expect(anDefault.openCount).toBe(1);
     expect(anDefault.funnel.every((f) => f.pipelineId === defaultPipelineId)).toBe(true);
     expect(anSecond.pipelineId).toBe(second.id);
-    expect(anSecond.kpis.openCount).toBe(1);
+    expect(anSecond.openCount).toBe(1);
     expect(anSecond.funnel.every((f) => f.pipelineId === second.id)).toBe(true);
     expect(anAll.pipelineId).toBeNull();
-    expect(anAll.kpis.openCount).toBe(2);
+    expect(anAll.openCount).toBe(2);
     expect(new Set(anAll.funnel.map((f) => f.pipelineId))).toEqual(new Set([defaultPipelineId, second.id]));
   });
 
@@ -316,12 +326,20 @@ suite('Multiple sales pipelines per org (#11938)', () => {
     expect(listA.map((p) => p.id)).not.toContain(pB2.id);
     await expect(exec(orgA, 'crm.pipeline.update', { pipelineId: pB2.id, name: 'Stolen' })).rejects.toMatchObject({ code: 'PIPELINE_NOT_FOUND', status: 404 });
     await expect(exec(orgA, 'crm.pipeline.archive', { pipelineId: pB2.id })).rejects.toMatchObject({ code: 'PIPELINE_NOT_FOUND', status: 404 });
-    await expect(exec(orgA, 'crm.deal.create', { partyId: partyA, title: 'Cross-org', amount: '100', pipelineId: pB2.id })).rejects.toMatchObject({ code: 'PIPELINE_NOT_FOUND', status: 404 });
+    await expect(exec(orgA, 'crm.deal.create', { partyId: partyA, title: 'Cross-org', amount: '100', expectedClose: null, pipelineId: pB2.id })).rejects.toMatchObject({ code: 'PIPELINE_NOT_FOUND', status: 404 });
 
     // Dy MCP: crm.mcp.deal_create with optional pipelineId (targeting pA2) and default (omitted), and crm.mcp.deals filtering by pipelineId.
     const { actor: dyActor } = await grantEngage(orgA, orgA.owner);
-    const createdDefault = await rt.execute<Deal>('crm.mcp.deal_create', { partyId: partyA, title: 'Dy Default Deal', amount: '200000' }, { actor: dyActor, orgId: orgA.orgId, idempotencyKey: randomUUID() });
-    const createdB2B = await rt.execute<Deal>('crm.mcp.deal_create', { partyId: partyA, title: 'Dy B2B Deal', amount: '800000', pipelineId: pA2.id }, { actor: dyActor, orgId: orgA.orgId, idempotencyKey: randomUUID() });
+    const createdDefault = await rt.execute<Deal>(
+      'crm.mcp.deal_create',
+      { partyId: partyA, title: 'Dy Default Deal', amount: '200000', expectedClose: null },
+      { actor: dyActor, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const createdB2B = await rt.execute<Deal>(
+      'crm.mcp.deal_create',
+      { partyId: partyA, title: 'Dy B2B Deal', amount: '800000', expectedClose: null, pipelineId: pA2.id },
+      { actor: dyActor, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
     expect(createdB2B.pipelineId).toBe(pA2.id);
     expect(createdDefault.pipelineId).not.toBe(pA2.id);
 
@@ -340,8 +358,8 @@ suite('Multiple sales pipelines per org (#11938)', () => {
     ).rejects.toBeInstanceOf(DomainError);
 
     // Org B's own deals stay completely isolated.
-    const dealB = await exec<Deal>(orgB, 'crm.deal.create', { partyId: partyB, title: 'Org B Deal', amount: '300000', pipelineId: pB2.id });
+    const dealB = await exec<Deal>(orgB, 'crm.deal.create', { partyId: partyB, title: 'Org B Deal', amount: '300000', expectedClose: null, pipelineId: pB2.id });
     expect(dealB.pipelineId).toBe(pB2.id);
-    expect((await query<DealBoard>(orgA, 'crm.deals.board', { pipelineId: pA2.id })).deals.map((d) => d.id)).not.toContain(dealB.id);
+    expect((await query<Board>(orgA, 'crm.deal.board', { pipelineId: pA2.id })).columns.flatMap((c) => c.cards).map((d) => d.id)).not.toContain(dealB.id);
   });
 });

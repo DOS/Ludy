@@ -43,7 +43,7 @@ function requireHumanManager(ctx: CommandContext): string {
 
 // One transaction-scoped advisory lock per org for pipeline/stage structural edits and deal placement.
 export async function lockPipelineOrg(ctx: CommandContext): Promise<void> {
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${'crm.pipeline:' + ctx.orgId}, 0))`.execute(ctx.trx);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${'ludy_crm.pipeline:' + ctx.orgId}, 0))`.execute(ctx.trx);
 }
 
 interface PipelineRow {
@@ -173,9 +173,18 @@ export async function ensureDefaultPipeline(ctx: CommandContext): Promise<string
       created_at: ctx.now,
       updated_at: ctx.now,
     })
+    .onConflict((oc) => oc.column('org_id').where(sql<boolean>`is_default = true`).doNothing())
     .returning('id')
+    .executeTakeFirst();
+  if (inserted) return inserted.id;
+  const retry = await ctx.trx
+    .selectFrom('ludy_crm.pipeline')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('is_default', '=', true)
+    .limit(1)
     .executeTakeFirstOrThrow();
-  return inserted.id;
+  return retry.id;
 }
 
 export async function assertActivePipeline(
@@ -301,7 +310,7 @@ export const pipelineCreate = defineCommand({
             win_probability: null,
           }));
 
-    await ctx.trx
+    const insertedStages = await ctx.trx
       .insertInto('ludy_crm.pipeline_stage')
       .values(
         stagesToSeed.map((s) => ({
@@ -310,12 +319,33 @@ export const pipelineCreate = defineCommand({
           name: s.name,
           kind: s.kind,
           position: s.position,
-          win_probability: s.win_probability,
           created_at: ctx.now,
           updated_at: ctx.now,
         })),
       )
+      .returning(['id', 'position', 'kind'])
       .execute();
+
+    // pipeline_stage_born_unset resets win_probability to NULL on INSERT; apply cloned custom probabilities via UPDATE in the same transaction.
+    if (templateStages.length > 0) {
+      const probByPosition = new Map<number, number>();
+      for (const s of templateStages) {
+        if (s.kind === 'open' && s.win_probability !== null) {
+          probByPosition.set(s.position, s.win_probability);
+        }
+      }
+      for (const st of insertedStages) {
+        const customProb = probByPosition.get(st.position);
+        if (st.kind === 'open' && customProb !== undefined) {
+          await ctx.trx
+            .updateTable('ludy_crm.pipeline_stage')
+            .set({ win_probability: customProb, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', st.id)
+            .execute();
+        }
+      }
+    }
 
     ctx.audit({ pipelineId: inserted.id, position: nextPosition, stages: stagesToSeed.length });
     return loadPipelineById(ctx, inserted.id);

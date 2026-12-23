@@ -26,7 +26,7 @@
 // security and the `org_id` filters keep other orgs out.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zMcpDealContextInput, zonedDate, zonedInstant, type DyBundleOrigin, type DyBundleSourceKind, type DyBundleStatus, type EventTypeAssignment, type EventTypeLocationKind, type OrderZnsNoticeType, type SalesOrderDelivery, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
+import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zMcpDealContextInput, zonedDate, zonedInstant, type DealStageKind, type DyBundleOrigin, type DyBundleSourceKind, type DyBundleStatus, type EventTypeAssignment, type EventTypeLocationKind, type OrderZnsNoticeType, type SalesOrderDelivery, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
 import { computeMcpSourceSnapshotToken, resolvePartyZnsConsents } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
@@ -35,7 +35,6 @@ import { DAY_MS, LOOKAHEAD_DAYS, isoSlot, slotReads, spreadSlots, typeSlots, zSu
 import { verifiedZaloSharedPhones } from './booking-zns.ts';
 import { base as dealBase, loadStages, view as dealView } from './deals.ts';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
-import { loadPipelines } from './pipelines.ts';
 import { loadQuote, quoteBase, quoteSummaryView } from './quotes.ts';
 import { buyerOf, loadDeliveries as loadOrderDeliveries, loadLines as loadOrderLines, orderNotFound } from './sales-orders.ts';
 
@@ -182,16 +181,48 @@ export const mcpDeals = defineQuery({
     const page = rows.slice(0, input.limit);
     const deals = page.map(dealOf);
     const last = page.at(-1);
-    const [rawPipelines, rawStages] = await Promise.all([
-      loadPipelines(ctx, { includeArchived: true }),
-      loadStages(ctx, input.pipelineId),
-    ]);
-    const pipelines = rawPipelines.map((pl) => ({
+    const referencedIds = [...new Set([...(input.pipelineId ? [input.pipelineId] : []), ...deals.map((d) => d.pipelineId).filter((id): id is string => Boolean(id))])];
+    const pipelineRows = await ctx.trx
+      .selectFrom('ludy_crm.pipeline')
+      .select(['id', 'name', 'is_default', 'position', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where((eb) =>
+        referencedIds.length > 0
+          ? eb.or([eb('archived_at', 'is', null), eb('id', 'in', referencedIds)])
+          : eb('archived_at', 'is', null),
+      )
+      .orderBy(sql`(archived_at IS NOT NULL)`, 'asc')
+      .orderBy('position', 'asc')
+      .orderBy('id', 'asc')
+      .execute();
+    const boundedPipelineIds = input.pipelineId ? [input.pipelineId] : pipelineRows.map((pl) => pl.id);
+    const rawStages =
+      boundedPipelineIds.length === 0
+        ? []
+        : input.pipelineId
+          ? await loadStages(ctx, input.pipelineId)
+          : (
+              await ctx.trx
+                .selectFrom('ludy_crm.pipeline_stage')
+                .select(['id', 'pipeline_id', 'name', 'kind', 'position'])
+                .where('org_id', '=', ctx.orgId)
+                .where('pipeline_id', 'in', boundedPipelineIds)
+                .orderBy('position', 'asc')
+                .orderBy('id', 'asc')
+                .execute()
+            ).map((r) => ({
+              id: r.id,
+              pipelineId: r.pipeline_id,
+              name: r.name,
+              kind: r.kind as DealStageKind,
+              position: r.position,
+            }));
+    const pipelines = pipelineRows.map((pl) => ({
       id: pl.id,
       name: plainLine(pl.name, TEXT_MAX),
-      isDefault: pl.isDefault,
+      isDefault: pl.is_default,
       position: pl.position,
-      archivedAt: pl.archivedAt,
+      archivedAt: pl.archived_at ? new Date(pl.archived_at).toISOString() : null,
     }));
     const stages = rawStages.map((st) => ({
       id: st.id,

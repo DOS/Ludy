@@ -382,8 +382,8 @@ describe('PipelineSettings & PipelineStagesDialog (#10660)', () => {
         </I18nProvider>
       </QueryClientProvider>,
     );
-    expect(activeHtml).toContain('data-testid="pipeline-manager"');
-    expect(activeHtml).toContain('data-testid="pipeline-capacity"');
+    expect(activeHtml).toContain('data-testid="pipeline-manager-bar"');
+    expect(activeHtml).toContain('data-testid="pipelines-capacity"');
     expect(activeHtml).toContain('2 / 5');
     expect(activeHtml).toContain('Bán sỉ B2B');
     expect(activeHtml).toContain('data-testid="pipeline-archive-btn"');

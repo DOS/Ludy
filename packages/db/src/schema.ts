@@ -1657,7 +1657,11 @@ export type CrmEventTypeTable = Refine<
 // The CRM pipeline (#2225, #11193, #11938): up to 5 active pipelines per org, each with ordered stages (open, won, lost); currency references ludy_kernel.currency.
 export const PIPELINE_STAGE_KINDS = ['open', 'won', 'lost'] as const;
 export type CrmPipelineTable = G.CrmPipelineTable;
-export type CrmPipelineStageTable = Refine<G.CrmPipelineStageTable, { kind: (typeof PIPELINE_STAGE_KINDS)[number] }>;
+export type CrmPipelineStageTable = Refine<
+  G.CrmPipelineStageTable,
+  { kind: (typeof PIPELINE_STAGE_KINDS)[number]; pipeline_id: Generated<string> },
+  'pipeline_id'
+>;
 export type CrmDealTable = Refine<G.CrmDealTable, { actor_origin: Generated<ActorOrigin>; referred_by_origin: Generated<ActorOrigin> }>;
 // A quote of a deal (#2693): a draft until a person sends it (crm.quote.send, #2694); the status, the number and the sent columns change only through the guard trigger's transitions.
 export const QUOTE_STATUSES = ['draft', 'sent', 'accepted', 'declined', 'superseded'] as const;

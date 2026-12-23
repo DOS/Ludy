@@ -1526,7 +1526,7 @@ export interface CrmPipelineTable {
   name: string;
   is_default: Generated<boolean>;
   position: number;
-  archived_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
@@ -1535,13 +1535,13 @@ export interface CrmPipelineTable {
 export interface CrmPipelineStageTable {
   org_id: string;
   id: Generated<string>;
-  pipeline_id: Generated<string>;
   name: string;
   kind: string;
   position: number;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   win_probability: number | null;
+  pipeline_id: string;
 }
 
 /** ludy_crm.pre_meeting_brief */

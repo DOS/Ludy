@@ -314,6 +314,9 @@ BEGIN
     END IF;
   END IF;
 
+  -- Serialize against concurrent pipeline archive under the same org-level advisory lock (shared so parallel stage writes do not contend).
+  PERFORM pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended('ludy_crm.pipeline:' || NEW.org_id::text, 0));
+
   IF EXISTS (
     SELECT 1
     FROM ludy_crm.pipeline p
@@ -344,11 +347,27 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_ctx_org uuid := ludy_kernel.ctx_org_id();
+  v_is_bypass boolean := false;
 BEGIN
   IF v_ctx_org IS NOT NULL AND NEW.org_id IS DISTINCT FROM v_ctx_org THEN
     RETURN NEW;
   END IF;
+  IF v_ctx_org IS NULL THEN
+    SELECT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = current_user AND (r.rolsuper OR r.rolbypassrls)
+    ) OR EXISTS (
+      SELECT 1
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      JOIN pg_catalog.pg_roles r ON r.oid = c.relowner
+      WHERE n.nspname = 'ludy_crm' AND c.relname = 'deal' AND r.rolname = current_user
+    ) INTO v_is_bypass;
+    IF NOT v_is_bypass THEN
+      RETURN NEW;
+    END IF;
+  END IF;
   IF TG_OP = 'INSERT' OR NEW.stage_id IS DISTINCT FROM OLD.stage_id THEN
+    PERFORM pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended('ludy_crm.pipeline:' || NEW.org_id::text, 0));
     IF EXISTS (
       SELECT 1
       FROM ludy_crm.pipeline_stage s

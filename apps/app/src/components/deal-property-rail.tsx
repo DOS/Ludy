@@ -258,7 +258,8 @@ export function DealPropertyRail({
   const dealPipeline = deal.pipelineId ? pipelines.find((p) => p.id === deal.pipelineId) ?? null : null;
   const dealPipelineArchived = dealPipeline?.archivedAt !== null && dealPipeline?.archivedAt !== undefined;
   const useGroupedStages =
-    activePipelines.length >= 2 && selectableStages.some((s) => typeof s.pipelineId === 'string' && s.pipelineId.length > 0);
+    (activePipelines.length >= 2 || dealPipelineArchived) &&
+    selectableStages.some((s) => typeof s.pipelineId === 'string' && s.pipelineId.length > 0);
   const currentStage = selectableStages.find((s) => s.id === deal.stageId) ?? stages.find((s) => s.id === deal.stageId);
   const stageStyle = stageVisualStyleById(stages, deal.stageId);
   const isWonDeal = deal.stageKind === 'won' || currentStage?.kind === 'won';

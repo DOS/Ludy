@@ -231,11 +231,12 @@ function DealImportDialogBody({
     ? (pickedPipelineId && activePipelines.some((p) => p.id === pickedPipelineId)
         ? pickedPipelineId
         : (defaultPipeline?.id ?? null))
-    : initialPipelineId;
+    : (initialPipelineId && activePipelines.some((p) => p.id === initialPipelineId)
+        ? initialPipelineId
+        : (defaultPipeline?.id ?? initialPipelineId ?? null));
 
   const needsPipelineStages =
     Boolean(selectedPipelineId) &&
-    hasMultiplePipelines &&
     !stages.some((s) => s.pipelineId === selectedPipelineId);
   const pipelineStagesQuery = useQuery({
     ...orpc.crm.pipeline.stages.queryOptions({
