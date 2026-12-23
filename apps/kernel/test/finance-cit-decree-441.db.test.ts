@@ -676,36 +676,46 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
         // - 2 same-day agricultural vouchers (3M + 2.5M = 5.5M) on 2026-09-01 (Page 1)
         // - 2 same-day agricultural vouchers (3M + 2.5M = 5.5M) on 2026-09-28 (Page 2, beyond row 1,000!)
         // Total = 1,007 cash vouchers in 2026-09.
+        // Insert sequentially (cash_voucher -> journal_entry -> journal_line) with explicit numeric casts so
+        // journal_line_entry_open sees every parent journal_entry and UNION ALL stays strictly numeric.
+        const bulkVoucherCount = 1003;
+        const bulkVoucherIds: string[] = [];
+        const bulkVoucherEntryIds: string[] = [];
+        const bulkVoucherNums: number[] = [];
+        const bulkVoucherDates: string[] = [];
+        for (let i = 0; i < bulkVoucherCount; i += 1) {
+          bulkVoucherIds.push(randomUUID());
+          bulkVoucherEntryIds.push(randomUUID());
+          bulkVoucherNums.push(1001 + i);
+          const day = String(2 + (i % 24)).padStart(2, '0');
+          bulkVoucherDates.push(`2026-09-${day}`);
+        }
         await c.query(
-          `WITH generated AS (
-             SELECT
-               gen_random_uuid() AS voucher_id,
-               gen_random_uuid() AS entry_id,
-               1000 + gs AS num,
-               ('2026-09-02'::date + ((gs - 1) % 24)) AS v_date
-             FROM pg_catalog.generate_series(1, 1003) AS gs
-           ),
-           ins_v AS (
-             INSERT INTO ludy_finance.cash_voucher (
-               org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, created_by
-             )
-             SELECT
-               $1, g.voucher_id, $2, 'cash_payment', g.num, g.v_date, '1111', $3, 'Chi phi van phong nho', '10000', $4
-             FROM generated g
-           ),
-           ins_je AS (
-             INSERT INTO ludy_finance.journal_entry (
-               org_id, id, entry_date, description, source_type, source_id, legal_entity_id
-             )
-             SELECT
-               $1, g.entry_id, g.v_date, 'Chi phi van phong nho', 'finance.cash_voucher', g.voucher_id, $2
-             FROM generated g
+          `INSERT INTO ludy_finance.cash_voucher (
+             org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, created_by
            )
-           INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
-           SELECT $1, g.entry_id, 1, '642', '10000', '0', $2 FROM generated g
+           SELECT
+             $1::uuid, t.voucher_id, $2::uuid, 'cash_payment', t.num, t.v_date, '1111', $3::uuid, 'Chi phi van phong nho', '10000'::numeric, $4::uuid
+           FROM pg_catalog.unnest($5::uuid[], $6::int[], $7::date[]) AS t(voucher_id, num, v_date)`,
+          [orgId, companyEntity, bulkCorpVendorId, owner, bulkVoucherIds, bulkVoucherNums, bulkVoucherDates],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (
+             org_id, id, entry_date, description, source_type, source_id, legal_entity_id
+           )
+           SELECT
+             $1::uuid, t.entry_id, t.v_date, 'Chi phi van phong nho', 'finance.cash_voucher', t.voucher_id, $2::uuid
+           FROM pg_catalog.unnest($3::uuid[], $4::uuid[], $5::date[]) AS t(voucher_id, entry_id, v_date)`,
+          [orgId, companyEntity, bulkVoucherIds, bulkVoucherEntryIds, bulkVoucherDates],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+           SELECT $1::uuid, entry_id, 1, '642', '10000'::numeric, '0'::numeric, $2::uuid
+           FROM pg_catalog.unnest($3::uuid[]) AS t(entry_id)
            UNION ALL
-           SELECT $1, g.entry_id, 2, '1111', '0', '10000', $2 FROM generated g`,
-          [orgId, companyEntity, bulkCorpVendorId, owner],
+           SELECT $1::uuid, entry_id, 2, '1111', '0'::numeric, '10000'::numeric, $2::uuid
+           FROM pg_catalog.unnest($3::uuid[]) AS t(entry_id)`,
+          [orgId, companyEntity, bulkVoucherEntryIds],
         );
 
         const seedCashPurchaseVoucher = async (num: number, date: string, partyId: string, amount: string) => {
@@ -736,39 +746,56 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
         await seedCashPurchaseVoucher(2104, '2026-09-28', page2FarmerId, '2500000');
 
         // Seed 1,003 small (<5M) individual purchase documents on 2026-09-02..2026-09-25 plus
-        // 2 same-day split purchase documents (3M + 2.5M = 5.5M) on 2026-09-28 (Page 2, beyond row 1,000!).
+        // 2 same-day split purchase documents (3M + 2.5M = 5.5M) on 2026-09-28 (Page 2, beyond row 1,000!),
+        // each with its required posted journal_entry and balanced journal_line rows before COMMIT.
         // Total = 1,005 candidate purchase documents in 2026-09.
+        const bulkDocIds: string[] = [];
+        const bulkDocEntryIds: string[] = [];
+        const bulkDocInvNos: string[] = [];
+        const bulkDocDates: string[] = [];
+        const bulkDocAmounts: string[] = [];
+        for (let i = 0; i < bulkVoucherCount; i += 1) {
+          bulkDocIds.push(randomUUID());
+          bulkDocEntryIds.push(randomUUID());
+          bulkDocInvNos.push(`BULK-${i + 1}`);
+          const day = String(2 + (i % 24)).padStart(2, '0');
+          bulkDocDates.push(`2026-09-${day}`);
+          bulkDocAmounts.push('10000');
+        }
+        bulkDocIds.push(randomUUID(), randomUUID());
+        bulkDocEntryIds.push(randomUUID(), randomUUID());
+        bulkDocInvNos.push('SPLIT-1', 'SPLIT-2');
+        bulkDocDates.push('2026-09-28', '2026-09-28');
+        bulkDocAmounts.push('3000000', '2500000');
+
         await c.query(
           `INSERT INTO ludy_finance.purchase_document (
              org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date,
              currency, subtotal, vat_amount, total, payment_method, created_by
            )
            SELECT
-             $1,
-             gen_random_uuid(),
-             $2,
-             'purchase',
-             $3,
-             '',
-             'BULK-' || gs::text,
-             ('2026-09-02'::date + ((gs - 1) % 24)),
-             'VND',
-             '10000',
-             '0',
-             '10000',
-             'TM',
-             $4
-           FROM pg_catalog.generate_series(1, 1003) AS gs`,
-          [orgId, companyEntity, page2DocSellerId, owner],
+             $1::uuid, t.doc_id, $2::uuid, 'purchase', $3::uuid, '', t.inv_no, t.inv_date,
+             'VND', t.amt, '0'::numeric, t.amt, 'TM', $4::uuid
+           FROM pg_catalog.unnest($5::uuid[], $6::text[], $7::date[], $8::numeric[]) AS t(doc_id, inv_no, inv_date, amt)`,
+          [orgId, companyEntity, page2DocSellerId, owner, bulkDocIds, bulkDocInvNos, bulkDocDates, bulkDocAmounts],
         );
         await c.query(
-          `INSERT INTO ludy_finance.purchase_document (
-             org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date,
-             currency, subtotal, vat_amount, total, payment_method, created_by
-           ) VALUES
-             ($1, $2, $3, 'purchase', $4, '', 'SPLIT-1', '2026-09-28', 'VND', '3000000', '0', '3000000', 'TM', $5),
-             ($1, $6, $3, 'purchase', $4, '', 'SPLIT-2', '2026-09-28', 'VND', '2500000', '0', '2500000', 'TM', $5)`,
-          [orgId, randomUUID(), companyEntity, page2DocSellerId, owner, randomUUID()],
+          `INSERT INTO ludy_finance.journal_entry (
+             org_id, id, entry_date, description, source_type, source_id, legal_entity_id
+           )
+           SELECT
+             $1::uuid, t.entry_id, t.inv_date, 'Mua hang bang ke 01/TNDN', 'finance.purchase_document', t.doc_id, $2::uuid
+           FROM pg_catalog.unnest($3::uuid[], $4::uuid[], $5::date[]) AS t(doc_id, entry_id, inv_date)`,
+          [orgId, companyEntity, bulkDocIds, bulkDocEntryIds, bulkDocDates],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           SELECT $1::uuid, t.entry_id, 1, '152', t.amt, '0'::numeric, NULL::uuid, $2::uuid
+           FROM pg_catalog.unnest($3::uuid[], $4::numeric[]) AS t(entry_id, amt)
+           UNION ALL
+           SELECT $1::uuid, t.entry_id, 2, '331', '0'::numeric, t.amt, $5::uuid, $2::uuid
+           FROM pg_catalog.unnest($3::uuid[], $4::numeric[]) AS t(entry_id, amt)`,
+          [orgId, companyEntity, bulkDocEntryIds, bulkDocAmounts, page2DocSellerId],
         );
 
         await c.query('COMMIT');

@@ -415,6 +415,8 @@ export interface CitDecree441FlaggedDocBudget {
   documentId: string;
   partyId: string | null;
   invoiceDate: string;
+  /** Optional ledger posting date (journal_entry.entry_date); when later than invoiceDate, AP dedup starts on postingDate. */
+  postingDate?: string | null | undefined;
   invoiceSeries?: string | null | undefined;
   invoiceNumber?: string | null | undefined;
   /** Remaining unpaid AP (331) amount eligible to deduplicate against Dr 331 cash vouchers. */
@@ -501,6 +503,12 @@ export function extractCitDecree441SettlementLinks(raw: {
   return links;
 }
 
+function normalizePartyKey(partyId: string | null | undefined): string | null {
+  if (!partyId) return null;
+  const normalized = partyId.trim().toLowerCase();
+  return normalized.length > 0 ? normalized : null;
+}
+
 /**
  * Resolves the uncovered cash purchase amount per cash voucher after deduplicating Dr 331 AP
  * settlements against already-flagged purchase_document candidates (#12060):
@@ -508,8 +516,9 @@ export function extractCitDecree441SettlementLinks(raw: {
  *    matchedBy.invoice) first so linked vouchers claim only their target documents and vouchers
  *    explicitly settling non-flagged / prior-month documents never consume unrelated flagged docs.
  * 2. Pass 2 processes unlinked Dr 331 vouchers (or unallocated remainders) chronologically and
- *    restricts matching strictly to flagged documents of the same party with invoiceDate <= voucherDate,
- *    so a later-dated unpaid purchase document can never swallow an earlier-dated AP cash voucher.
+ *    restricts matching strictly to flagged documents of the same party whose effective AP date
+ *    (max(invoiceDate, postingDate)) is on or before voucherDate, using a per-party FIFO cursor
+ *    and same-day bucket map so runtime stays O(N + M).
  */
 export function resolveCitDecree441VoucherPurchaseAmounts(input: {
   flaggedDocs: readonly CitDecree441FlaggedDocBudget[];
@@ -517,8 +526,8 @@ export function resolveCitDecree441VoucherPurchaseAmounts(input: {
 }): Map<string, Money> {
   interface MutableDoc {
     documentId: string;
-    partyId: string | null;
-    invoiceDate: string;
+    partyKey: string | null;
+    effectiveDate: string;
     invoiceSeries: string;
     invoiceNumber: string;
     remaining: ReturnType<typeof money>;
@@ -526,29 +535,40 @@ export function resolveCitDecree441VoucherPurchaseAmounts(input: {
 
   const byDocId = new Map<string, MutableDoc>();
   const byParty = new Map<string, MutableDoc[]>();
+  const byPartyDate = new Map<string, MutableDoc[]>();
 
   for (const doc of input.flaggedDocs) {
     const budget = Decimal.max(money(0), money(doc.apDedupBudget));
     if (!budget.greaterThan(0)) continue;
-    const normalizedId = doc.documentId.toLowerCase();
+    const normalizedId = doc.documentId.trim().toLowerCase();
+    const partyKey = normalizePartyKey(doc.partyId);
+    const effectiveDate =
+      doc.postingDate && doc.postingDate > doc.invoiceDate ? doc.postingDate : doc.invoiceDate;
     const state: MutableDoc = {
       documentId: normalizedId,
-      partyId: doc.partyId,
-      invoiceDate: doc.invoiceDate,
+      partyKey,
+      effectiveDate,
       invoiceSeries: doc.invoiceSeries?.trim() ?? '',
       invoiceNumber: doc.invoiceNumber?.trim() ?? '',
       remaining: budget,
     };
     byDocId.set(normalizedId, state);
-    if (doc.partyId !== null && doc.partyId.length > 0) {
-      const list = byParty.get(doc.partyId);
+    if (partyKey !== null) {
+      const list = byParty.get(partyKey);
       if (list) list.push(state);
-      else byParty.set(doc.partyId, [state]);
+      else byParty.set(partyKey, [state]);
+      const dayKey = `${partyKey}\0${effectiveDate}`;
+      const dayList = byPartyDate.get(dayKey);
+      if (dayList) dayList.push(state);
+      else byPartyDate.set(dayKey, [state]);
     }
   }
 
   for (const list of byParty.values()) {
-    list.sort((a, b) => a.invoiceDate.localeCompare(b.invoiceDate) || a.documentId.localeCompare(b.documentId));
+    list.sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate) || a.documentId.localeCompare(b.documentId));
+  }
+  for (const dayList of byPartyDate.values()) {
+    dayList.sort((a, b) => a.documentId.localeCompare(b.documentId));
   }
 
   const sortedVouchers = input.vouchers
@@ -568,6 +588,7 @@ export function resolveCitDecree441VoucherPurchaseAmounts(input: {
       continue;
     }
 
+    const voucherPartyKey = normalizePartyKey(v.partyId);
     let allocatedAcrossAllDocs = money(0);
     let deductedFromFlagged = money(0);
 
@@ -579,12 +600,12 @@ export function resolveCitDecree441VoucherPurchaseAmounts(input: {
         const linkAmt = Decimal.min(Decimal.max(money(0), money(link.amount)), room);
         if (!linkAmt.greaterThan(0)) continue;
         allocatedAcrossAllDocs = allocatedAcrossAllDocs.plus(linkAmt);
-        const doc = byDocId.get(link.documentId.toLowerCase());
+        const doc = byDocId.get(link.documentId.trim().toLowerCase());
         if (
           doc &&
           doc.remaining.greaterThan(0) &&
-          doc.invoiceDate <= v.voucherDate &&
-          (doc.partyId === null || v.partyId === null || doc.partyId === v.partyId)
+          doc.effectiveDate <= v.voucherDate &&
+          (doc.partyKey === null || voucherPartyKey === null || doc.partyKey === voucherPartyKey)
         ) {
           const consumed = Decimal.min(linkAmt, doc.remaining);
           doc.remaining = doc.remaining.minus(consumed);
@@ -593,12 +614,12 @@ export function resolveCitDecree441VoucherPurchaseAmounts(input: {
       } else {
         // Explicit invoice reference (matchedBy.invoice): applies strictly to that invoice; never falls back to another doc.
         allocatedAcrossAllDocs = allocatedAcrossAllDocs.plus(room);
-        if (v.partyId !== null) {
-          const partyDocs = byParty.get(v.partyId) ?? [];
+        if (voucherPartyKey !== null) {
+          const partyDocs = byParty.get(voucherPartyKey) ?? [];
           const doc = partyDocs.find(
             (d) =>
               d.remaining.greaterThan(0) &&
-              d.invoiceDate <= v.voucherDate &&
+              d.effectiveDate <= v.voucherDate &&
               d.invoiceSeries === link.invoiceSeries &&
               d.invoiceNumber === link.invoiceNumber,
           );
@@ -621,32 +642,51 @@ export function resolveCitDecree441VoucherPurchaseAmounts(input: {
   }
 
   // Pass 2: Unlinked Dr 331 vouchers (or unallocated remainders) match chronologically against
-  // same-party flagged documents dated on or before the voucher date (preferring exact same-day match, then FIFO).
+  // same-party flagged documents with effectiveDate <= voucherDate (exact same-day bucket first, then O(N+M) FIFO cursor).
+  const fifoCursorByParty = new Map<string, number>();
+
   for (const v of sortedVouchers) {
     let remainingToMatch = unallocatedByVoucher.get(v.voucherId) ?? money(0);
-    if (!remainingToMatch.greaterThan(0) || v.partyId === null) continue;
-    const partyDocs = byParty.get(v.partyId);
+    const voucherPartyKey = normalizePartyKey(v.partyId);
+    if (!remainingToMatch.greaterThan(0) || voucherPartyKey === null) continue;
+    const partyDocs = byParty.get(voucherPartyKey);
     if (!partyDocs || partyDocs.length === 0) continue;
 
     let deducted = deductedByVoucher.get(v.voucherId) ?? money(0);
 
-    const exactSameDay = partyDocs.find(
-      (d) => d.invoiceDate === v.voucherDate && d.remaining.equals(remainingToMatch),
-    );
-    if (exactSameDay) {
-      exactSameDay.remaining = money(0);
-      deducted = deducted.plus(remainingToMatch);
-      remainingToMatch = money(0);
-    } else {
-      for (const doc of partyDocs) {
-        if (!remainingToMatch.greaterThan(0)) break;
-        if (doc.invoiceDate > v.voucherDate) break;
-        if (!doc.remaining.greaterThan(0)) continue;
+    const sameDayDocs = byPartyDate.get(`${voucherPartyKey}\0${v.voucherDate}`);
+    let matchedExactSameDay = false;
+    if (sameDayDocs) {
+      for (const doc of sameDayDocs) {
+        if (doc.remaining.equals(remainingToMatch)) {
+          doc.remaining = money(0);
+          deducted = deducted.plus(remainingToMatch);
+          remainingToMatch = money(0);
+          matchedExactSameDay = true;
+          break;
+        }
+      }
+    }
+
+    if (!matchedExactSameDay) {
+      let idx = fifoCursorByParty.get(voucherPartyKey) ?? 0;
+      while (idx < partyDocs.length && remainingToMatch.greaterThan(0)) {
+        const doc = partyDocs[idx];
+        if (!doc) break;
+        if (!doc.remaining.greaterThan(0)) {
+          idx += 1;
+          continue;
+        }
+        if (doc.effectiveDate > v.voucherDate) break;
         const consumed = Decimal.min(remainingToMatch, doc.remaining);
         doc.remaining = doc.remaining.minus(consumed);
         deducted = deducted.plus(consumed);
         remainingToMatch = remainingToMatch.minus(consumed);
+        if (!doc.remaining.greaterThan(0)) {
+          idx += 1;
+        }
       }
+      fifoCursorByParty.set(voucherPartyKey, idx);
     }
 
     if (deducted.greaterThan(0)) {
@@ -684,8 +724,8 @@ export async function scanPaginatedDecree441Rows<T>(input: {
   fetchPage: (cursor: Decree441KeysetCursor | null, limit: number) => Promise<readonly T[]>;
   cursorOf: (row: T) => Decree441KeysetCursor;
 }): Promise<{ rows: T[]; truncated: boolean }> {
-  const pageSize = Math.max(1, Math.floor(input.pageSize));
-  const hardCap = Math.max(1, Math.floor(input.hardCap));
+  const pageSize = Number.isFinite(input.pageSize) ? Math.max(1, Math.floor(input.pageSize)) : DECREE_441_SCAN_CAP;
+  const hardCap = Number.isFinite(input.hardCap) ? Math.max(1, Math.floor(input.hardCap)) : DECREE_441_SCAN_CAP * 10;
   const rows: T[] = [];
   let cursor: Decree441KeysetCursor | null = null;
 

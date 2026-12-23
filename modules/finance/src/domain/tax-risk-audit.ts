@@ -1152,10 +1152,7 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
         purchaseDocumentsScanned: p7Facts.decree441PurchaseDocumentsScanned ?? 0,
         vouchersTruncated: p7Facts.decree441VouchersTruncated ?? false,
         purchaseDocumentsTruncated: p7Facts.decree441PurchaseDocumentsTruncated ?? false,
-        truncated:
-          p7Facts.decree441ScanTruncated ??
-          p7Facts.decree441Truncated ??
-          ((p7Facts.decree441VouchersTruncated ?? false) || (p7Facts.decree441PurchaseDocumentsTruncated ?? false)),
+        truncated: Boolean(decree441Truncated),
       }
     : undefined;
 

@@ -61828,8 +61828,8 @@ export const en = {
         decree441InspectChecklist: 'Inspect evidence checklist',
         decree441InspectChecklistAria: 'Inspect evidence checklist ({category})',
         decree441ExportCsv: 'Export Decree 441 review list (CSV)',
-        decree441TruncatedSummary: 'Partial Decree 441 scan (> 1,000 records); cannot mark this pair clean.',
-        decree441TruncatedNote: 'Decree 441 scan hit the 1,000-record period cap. Older vouchers and purchase documents were not scanned and must be checked in Vouchers or Form 01/TNDN.',
+        decree441TruncatedSummary: 'Partial Decree 441 scan (> 10,000 records); cannot mark this pair clean.',
+        decree441TruncatedNote: 'Decree 441 scan hit the 10,000-record period cap. Later-dated vouchers and purchase documents were not scanned and must be checked in Vouchers or Form 01/TNDN.',
       },
     },
     decree441Drawer: {
@@ -61845,9 +61845,9 @@ export const en = {
       disclaimerTitle: 'CIT tax deductibility is never auto-decided',
       disclaimerBody:
         'Ludy only surfaces candidate items for review under Decree 441/2026/ND-CP and never auto-approves CIT deductibility. An accountant must verify original supporting records; input VAT non-cash rules (>= 5M VND) remain separate under Decree 181/2025/ND-CP.',
-      truncatedTitle: 'Partial scan: exceeded the 1,000-record period cap',
+      truncatedTitle: 'Partial scan: exceeded the 10,000-record period cap',
       truncatedBody:
-        'This period has more than 1,000 cash payment vouchers or matching purchase documents. Older records are omitted from this drawer and CSV and must be reviewed in the cash book or Form 01/TNDN.',
+        'This period has more than 10,000 cash payment vouchers or matching purchase documents. Later-dated records are omitted from this drawer and CSV and must be reviewed in the cash book or Form 01/TNDN.',
       checklistHeading: 'Required supporting evidence checklist',
       checklistHint: 'Verify the original supporting records below before concluding CIT deductibility for tax finalization.',
       itemRequiredBadge: 'Required',

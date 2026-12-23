@@ -764,8 +764,10 @@ export async function readCitDecree441Candidates(
   b: MonthBounds,
   options?: CitDecree441ScanOptions,
 ): Promise<CitDecree441ScanResult> {
-  const pageSize = Math.max(1, Math.floor(options?.pageSize ?? DECREE_441_SCAN_PAGE_SIZE));
-  const hardCap = Math.max(1, Math.floor(options?.hardCap ?? DECREE_441_SCAN_HARD_CAP));
+  const rawPageSize = options?.pageSize ?? DECREE_441_SCAN_PAGE_SIZE;
+  const rawHardCap = options?.hardCap ?? DECREE_441_SCAN_HARD_CAP;
+  const pageSize = Number.isFinite(rawPageSize) ? Math.max(1, Math.floor(rawPageSize)) : DECREE_441_SCAN_PAGE_SIZE;
+  const hardCap = Number.isFinite(rawHardCap) ? Math.max(1, Math.floor(rawHardCap)) : DECREE_441_SCAN_HARD_CAP;
 
   interface Decree441VoucherRow {
     id: string;
@@ -811,6 +813,7 @@ export async function readCitDecree441Candidates(
     party_tax_code: string | null;
     has_live_je: boolean;
     credit_331_amount: string;
+    je_entry_date: string | null;
   }
 
   const [voucherScan, purchaseDocScan] = await Promise.all([
@@ -922,7 +925,8 @@ export async function readCitDecree441Candidates(
             COALESCE(kp.name, p.name) AS party_name,
             COALESCE(NULLIF(pg_catalog.btrim(kp.tax_code), ''), NULLIF(pg_catalog.btrim(p.tax_code), '')) AS party_tax_code,
             COALESCE(doc_je.has_live_je, false) AS has_live_je,
-            COALESCE(doc_je.credit_331_amount, 0)::text AS credit_331_amount
+            COALESCE(doc_je.credit_331_amount, 0)::text AS credit_331_amount,
+            doc_je.je_entry_date
           FROM ludy_finance.purchase_document d
           LEFT JOIN ludy_kernel.party p
             ON p.org_id = d.org_id AND p.id = d.party_id
@@ -937,7 +941,8 @@ export async function readCitDecree441Candidates(
                   0
                 ),
                 0
-              ) AS credit_331_amount
+              ) AS credit_331_amount,
+              pg_catalog.to_char(pg_catalog.max(e.entry_date), 'YYYY-MM-DD') AS je_entry_date
             FROM ludy_finance.journal_entry e
             JOIN ludy_finance.journal_line jl
               ON jl.org_id = e.org_id AND jl.entry_id = e.id
@@ -991,6 +996,7 @@ export async function readCitDecree441Candidates(
       counterparty: string | null;
       partyId: string | null;
       invoiceDate: string;
+      postingDate: string | null;
       invoiceSeries: string;
       invoiceNumber: string;
       apEligibleAmount: ReturnType<typeof money>;
@@ -1021,6 +1027,7 @@ export async function readCitDecree441Candidates(
       counterparty: d.party_name?.trim() || null,
       partyId: d.party_id,
       invoiceDate: d.invoice_date,
+      postingDate: d.je_entry_date,
       invoiceSeries: d.invoice_series,
       invoiceNumber: d.invoice_number,
       apEligibleAmount,
@@ -1053,6 +1060,7 @@ export async function readCitDecree441Candidates(
       documentId: c.id,
       partyId: meta.partyId,
       invoiceDate: meta.invoiceDate,
+      postingDate: meta.postingDate,
       invoiceSeries: meta.invoiceSeries,
       invoiceNumber: meta.invoiceNumber,
       apDedupBudget: canonical(budget),

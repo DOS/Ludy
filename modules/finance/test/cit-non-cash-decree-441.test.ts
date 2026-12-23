@@ -554,6 +554,20 @@ describe('Tax Risk Audit separation of Pair 6 (VAT) vs Pair 7 (CIT Decree 441) (
       truncated: true,
     });
 
+    // Mixed truncation flags stay consistent between decree441Truncated and decree441Scan.truncated
+    const mixedFlagReport = evaluateTaxRiskAudit(
+      baseAuditFacts({
+        year: 2026,
+        decree441VouchersScanned: 10000,
+        decree441PurchaseDocumentsScanned: 50,
+        decree441VouchersTruncated: true,
+        decree441PurchaseDocumentsTruncated: false,
+        decree441ScanTruncated: false,
+      }),
+    );
+    expect(mixedFlagReport.decree441Truncated).toBe(true);
+    expect(mixedFlagReport.decree441Scan?.truncated).toBe(true);
+
     const householdReport = evaluateTaxRiskAudit(
       baseAuditFacts({
         applicable: false,
@@ -711,7 +725,7 @@ describe('Decree 441 AP cash voucher dedup scoping and keyset pagination (#12060
     expect(twoPassResolved.get('cv-dec-05-unlinked')).toBe('6000000');
   });
 
-  it('ignores zero-budget direct-cash documents and combines direct purchase debit with uncovered 331 debit', () => {
+  it('ignores zero-budget direct-cash documents, respects late postingDate, normalizes partyId casing, and combines direct + uncovered 331 debits', () => {
     const resolved = resolveCitDecree441VoucherPurchaseAmounts({
       flaggedDocs: [
         {
@@ -719,6 +733,14 @@ describe('Decree 441 AP cash voucher dedup scoping and keyset pagination (#12060
           partyId: 'supplier-d',
           invoiceDate: '2026-12-01',
           apDedupBudget: '0',
+        },
+        {
+          // Invoice dated Dec 2 but posted on Dec 10: must NOT swallow a Dec 5 cash voucher settling prior AP.
+          documentId: 'doc-late-posted',
+          partyId: 'SUPPLIER-E',
+          invoiceDate: '2026-12-02',
+          postingDate: '2026-12-10',
+          apDedupBudget: '6000000',
         },
       ],
       vouchers: [
@@ -729,9 +751,25 @@ describe('Decree 441 AP cash voucher dedup scoping and keyset pagination (#12060
           debitPurchaseAmount: '2000000',
           debit331Amount: '3500000',
         },
+        {
+          voucherId: 'cv-before-late-posting',
+          voucherDate: '2026-12-05',
+          partyId: 'supplier-e',
+          debitPurchaseAmount: '0',
+          debit331Amount: '6000000',
+        },
+        {
+          voucherId: 'cv-on-late-posting',
+          voucherDate: '2026-12-10',
+          partyId: 'supplier-e',
+          debitPurchaseAmount: '0',
+          debit331Amount: '6000000',
+        },
       ],
     });
     expect(resolved.get('cv-mixed')).toBe('5500000');
+    expect(resolved.get('cv-before-late-posting')).toBe('6000000');
+    expect(resolved.has('cv-on-late-posting')).toBe(false);
   });
 
   it('paginates cleanly beyond 1,000 rows without truncation and flags exact hardCap overflow', async () => {
