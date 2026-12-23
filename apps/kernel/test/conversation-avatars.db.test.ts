@@ -388,7 +388,9 @@ suite('conversation customer avatars on PostgreSQL (#11991)', () => {
     ]);
     const idPrimary = await identityOf(fbOrg, '10001');
     const idCo = await identityOf(fbOrg, '10002');
-    const dueBoth = (await dueConversationSync(workerDb, { history: [], profile: ['facebook_page'] })).filter((j) => j.orgId === fbOrg.orgId);
+    const dueBoth = (await dueConversationSync(workerDb, { history: [], profile: ['facebook_page'] })).filter(
+      (j): j is Extract<ConversationSyncJob, { action: 'profile' }> => j.orgId === fbOrg.orgId && j.action === 'profile',
+    );
     expect(dueBoth.map((j) => j.identityId).sort()).toEqual([idPrimary, idCo].sort());
 
     const fbAdapter: ConversationAdapter = {

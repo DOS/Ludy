@@ -2039,8 +2039,7 @@ describe('FacebookPageConversations.profile & InstagramConversations.profile (#1
   it('fetches Facebook customer display name and HTTPS profile_pic, ignoring http:// or non-numeric commenter placeholders', async () => {
     const urls: string[] = [];
     const fetchImpl: Fetch = async (input) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      urls.push(url);
+      urls.push(input);
       return new Response(
         JSON.stringify({
           first_name: 'Nguyễn',
@@ -2080,7 +2079,7 @@ describe('FacebookPageConversations.profile & InstagramConversations.profile (#1
   it('fetches Instagram customer name/username and HTTPS profile_pic', async () => {
     const urls: string[] = [];
     const ig = new InstagramPublisher({ appSecret: SECRET }, async (input) => {
-      urls.push(typeof input === 'string' ? input : input.toString());
+      urls.push(input);
       return new Response(
         JSON.stringify({
           username: 'minhanh.shop',

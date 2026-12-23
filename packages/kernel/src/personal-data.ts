@@ -426,7 +426,7 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'other',
     handling: 'erase',
     reason:
-      'Verified raster customer avatar cached from the messaging platform (#11991): cleared to NULL by kernel.conversation.erase_contact, cleared via ludy_kernel.personal_data_erase_conversation_avatars on linked-person erasure, and omitted from org offboarding exports',
+      'Verified raster customer avatar cached from the messaging platform (#11991): cleared to NULL by kernel.conversation.erase_contact, cleared inline under owner RLS by kernel.personal_data.erase on linked-person erasure, and omitted from org offboarding exports',
   },
   'ludy_kernel.conversation_message.email_refs': {
     kind: 'other',

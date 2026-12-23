@@ -51433,6 +51433,7 @@ export const en = {
         attachment_get: 'View an image a customer sent in a conversation',
         attachment_record: "Record the result of fetching a customer's image from a platform",
         attachment_request: "Hand out the fetch of a customer's image from a platform",
+        avatars: 'Load cached customer avatars in Inbox',
         availability: 'See who takes new conversations and who is away',
         composing: 'Mark that I am replying to a conversation',
         set_availability: 'Set myself available or away for new conversations',
