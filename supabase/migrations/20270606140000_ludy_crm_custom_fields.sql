@@ -5,7 +5,7 @@
 --     up to 25 active fields per (org_id, entity_type) enforced under advisory xact lock, standard apply_tenant_rls.
 --   - ludy_crm.custom_field_value: typed per-entity values linked to ludy_kernel.party (contact/company) or
 --     ludy_crm.deal (deal), provenance tracking (source: 'human' | 'ai_accepted', human_verified_at), standard apply_tenant_rls.
---   - Restates ludy_kernel.org_purge(integer) verbatim from 20270605150000_ludy_kernel_conversation_routing.sql deleting
+--   - Restates ludy_kernel.org_purge(integer) verbatim from 20270606140000_ludy_kernel_member_nav_prefs.sql deleting
 --     ludy_crm.custom_field_value and ludy_crm.custom_field_definition ahead of ludy_crm.deal and ludy_kernel.party.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
@@ -277,9 +277,9 @@ CREATE TRIGGER z_custom_field_value_write_guard
   FOR EACH ROW EXECUTE FUNCTION ludy_crm.custom_field_value_write_guard();
 
 -- ============================================================================
--- 3. Restate ludy_kernel.org_purge(integer) verbatim from 20270605150000_ludy_kernel_conversation_routing.sql
+-- 3. Restate ludy_kernel.org_purge(integer) verbatim from 20270606140000_ludy_kernel_member_nav_prefs.sql
 -- ============================================================================
--- migration-lint: cross-module #12122 org_purge restates the full cross-module table list from 20270605150000_ludy_kernel_conversation_routing.sql to delete ludy_crm.custom_field_value and ludy_crm.custom_field_definition before ludy_crm.deal and ludy_kernel.party
+-- migration-lint: cross-module #12122 org_purge restates the full cross-module table list from 20270606140000_ludy_kernel_member_nav_prefs.sql to delete ludy_crm.custom_field_value and ludy_crm.custom_field_definition before ludy_crm.deal and ludy_kernel.party
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -344,7 +344,7 @@ DECLARE
     'ludy_crm.dy_action_bundle', 'ludy_crm.pre_meeting_brief',
     'ludy_kernel.saved_reply', 'ludy_kernel.conversation_routing_cursor', 'ludy_kernel.conversation_routing_rule', 'ludy_kernel.conversation_setting', 'ludy_kernel.member_availability', 'ludy_kernel.conversation_composing', 'ludy_kernel.conversation_draft', 'ludy_kernel.contact_share_consent', 'ludy_kernel.conversation_note', 'ludy_kernel.conversation_read', 'ludy_kernel.conversation_attachment', 'ludy_kernel.conversation_message', 'ludy_kernel.conversation', 'ludy_kernel.conversation_identity', 'ludy_kernel.channel_access',
     'ludy_finance.ad_invoice_posting', 'ludy_ads.ad_style_profile', 'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_invoice', 'ludy_ads.ad_account',
-    'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.notebook_share_otp', 'ludy_notes.notebook_share_link', 'ludy_notes.sop_onboarding_assignment', 'ludy_notes.sop_onboarding_pack_item', 'ludy_notes.sop_onboarding_pack', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
+    'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.member_nav_prefs', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.notebook_share_otp', 'ludy_notes.notebook_share_link', 'ludy_notes.sop_onboarding_assignment', 'ludy_notes.sop_onboarding_pack_item', 'ludy_notes.sop_onboarding_pack', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
     'ludy_projects.project_deliverable_proof_pin', 'ludy_projects.project_deliverable_proof_revision', 'ludy_projects.project_deliverable_proof',
     'ludy_projects.project_snag', 'ludy_projects.project_warranty',
