@@ -224,7 +224,7 @@ describe('Decree441ChecklistDialog (#12020)', () => {
     expect(html).toContain('Needs accountant verification under Decree 441/2026/ND-CP');
     expect(html).toContain('CIT tax deductibility is never auto-decided');
     expect(html).toContain('data-testid="decree441-drawer-truncated-warning"');
-    expect(html).toContain('Partial scan: exceeded the 1,000-record period cap');
+    expect(html).toContain('Partial scan: exceeded the 10,000-record period cap');
     expect(html).toContain('Difficult socio-economic area eligibility');
     expect(html).toContain('Signed cash payment voucher and source records');
     expect(html).toContain('data-testid="decree441-drawer-aggregate-summary"');

@@ -61928,8 +61928,8 @@ export const vi = {
         decree441InspectChecklist: 'Xem danh mục hồ sơ xác minh',
         decree441InspectChecklistAria: 'Xem danh mục hồ sơ xác minh ({category})',
         decree441ExportCsv: 'Xuất danh sách rà soát NĐ 441 (CSV)',
-        decree441TruncatedSummary: 'Quét NĐ 441 chưa đủ do vượt 1.000 chứng từ; chưa thể kết luận an toàn.',
-        decree441TruncatedNote: 'Vượt giới hạn quét 1.000 chứng từ NĐ 441. Các chứng từ cũ hơn cần kiểm tra trực tiếp trên sổ quỹ và bảng kê 01/TNDN.',
+        decree441TruncatedSummary: 'Quét NĐ 441 chưa đủ do vượt 10.000 chứng từ; chưa thể kết luận an toàn.',
+        decree441TruncatedNote: 'Vượt giới hạn quét 10.000 chứng từ NĐ 441. Các chứng từ cuối kỳ sau giới hạn cần kiểm tra trực tiếp trên sổ quỹ và bảng kê 01/TNDN.',
       },
     },
     decree441Drawer: {
@@ -61945,9 +61945,9 @@ export const vi = {
       disclaimerTitle: 'Không tự quyết định chi phí được trừ thuế TNDN',
       disclaimerBody:
         'Ludy chỉ tổng hợp các khoản thuộc nhóm cần rà soát theo Nghị định 441/2026/NĐ-CP và không tự duyệt chi phí được trừ. Kế toán cần kiểm tra chứng từ gốc; điều kiện khấu trừ thuế GTGT đầu vào (>= 5 triệu) vẫn áp dụng riêng theo Nghị định 181/2025/NĐ-CP.',
-      truncatedTitle: 'Danh sách quét chưa đủ do vượt giới hạn 1.000 chứng từ',
+      truncatedTitle: 'Danh sách quét chưa đủ do vượt giới hạn 10.000 chứng từ',
       truncatedBody:
-        'Kỳ này có hơn 1.000 phiếu chi hoặc chứng từ mua vào. Các chứng từ cũ hơn chưa được liệt kê trong ngăn này và tệp CSV, cần rà soát bổ sung trên sổ quỹ/bảng kê.',
+        'Kỳ này có hơn 10.000 phiếu chi hoặc chứng từ mua vào. Các chứng từ cuối kỳ sau giới hạn chưa được liệt kê trong ngăn này và tệp CSV, cần rà soát bổ sung trên sổ quỹ/bảng kê.',
       checklistHeading: 'Danh mục hồ sơ chứng minh cần đối chiếu',
       checklistHint: 'Kiểm tra đầy đủ chứng từ gốc bên dưới trước khi kết luận chi phí được trừ khi quyết toán TNDN.',
       itemRequiredBadge: 'Bắt buộc đối chiếu',
