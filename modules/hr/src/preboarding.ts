@@ -771,6 +771,10 @@ export const preboardingInviteReject = defineCommand({
       );
       shreddedKey = Number(rows[0]?.n ?? 0) > 0;
     } else if (existing.employee_id === null && ctx.role === 'owner') {
+      // Stage 17b legacy candidate invites (employee_id IS NULL, staging_subject_ref IS NULL) seal PII under
+      // subjectOf(invite.id) = 'employee:<invite.id>' so approve can create payroll_employee.id = invite.id without
+      // re-sealing. Only 'submitted' invites can reach reject (never approved ones); verify no payroll_employee row
+      // shares this id before shredding the legacy key (owner-only per subject_key_shred RBAC).
       const existingEmp = await ctx.trx
         .selectFrom('ludy_hr.payroll_employee')
         .select('id')
@@ -821,12 +825,29 @@ export async function syncVnPreboardingDependents(
   const submittedDependents = parseDependentsJson(params.dependentsJson);
   if (submittedDependents.length === 0) return 0;
 
+  let fallbackStartDate = toIsoDate(params.expectedStartDate);
+  if (fallbackStartDate === null) {
+    const latestEmployment = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employment')
+      .select('effective_from')
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', params.employeeId)
+      .orderBy('effective_from', 'desc')
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    fallbackStartDate = toIsoDate(latestEmployment?.effective_from);
+  }
+  const registeredOn = fallbackStartDate ?? vietnamDayOf(ctx.now);
+
+  // Check active or future-ended dependents overlapping registeredOn so re-submission never double-counts PIT deductions.
   const existingDeps = await ctx.trx
     .selectFrom('ludy_hr.payroll_dependent')
     .select(['display_name', 'relation', 'birth_date'])
     .where('org_id', '=', ctx.orgId)
     .where('employee_id', '=', params.employeeId)
-    .where('ended_on', 'is', null)
+    .where((eb) => eb.or([eb('ended_on', 'is', null), eb('ended_on', '>=', registeredOn)]))
     .execute();
   const baseKey = (name: string, relation: string) => `${name.trim().toLowerCase()}|${relation}`;
   const seenDatesByBase = new Map<string, Set<string | null>>();
@@ -849,7 +870,6 @@ export async function syncVnPreboardingDependents(
   for (const d of existingDeps) {
     recordSeen(baseKey(d.display_name, d.relation), toIsoDate(d.birth_date));
   }
-  const registeredOn = toIsoDate(params.expectedStartDate) ?? vietnamDayOf(ctx.now);
   let dependentsCreated = 0;
   for (const dep of submittedDependents) {
     const cleanName = dep.fullName.trim();

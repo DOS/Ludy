@@ -290,8 +290,8 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
     expect(app1.employeeId).toBe(vnEmp.employeeId);
 
     const deps1 = await withAdmin((c) =>
-      c.query<{ display_name: string; relation: string; birth_date: Date | null }>(
-        `SELECT display_name, relation, birth_date
+      c.query<{ display_name: string; relation: string; birth_date: Date | null; registered_on: Date | string }>(
+        `SELECT display_name, relation, birth_date, registered_on
            FROM ludy_hr.payroll_dependent
           WHERE org_id = $1 AND employee_id = $2
           ORDER BY display_name`,
@@ -303,6 +303,11 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       { name: 'Nguyen Be Mot', relation: 'child' },
       { name: 'Nguyen Me Hai', relation: 'parent' },
     ]);
+    // Self-onboarding invite has null expected_start_date -> registered_on falls back to employee's employment effective_from ('2026-01-01')
+    for (const row of deps1.rows) {
+      const iso = typeof row.registered_on === 'string' ? row.registered_on.slice(0, 10) : row.registered_on.toISOString().slice(0, 10);
+      expect(iso).toBe('2026-01-01');
+    }
 
     // Audit event records dependentsCreated count only (zero plaintext dependent names)
     const auditRes = await withAdmin((c) =>
@@ -392,6 +397,47 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       ),
     );
     expect(nullDobDeps.rows).toHaveLength(1);
+
+    // Future ended_on overlap dedupe: a dependent scheduled to end in the future (2026-12-31) overlaps registeredOn (2026-01-01)
+    // and must NOT be duplicated when re-submitted on a self-onboarding invite
+    const futureDepAdded = await vn.exec<{ dependentId: string }>(vn.owner, 'hr.payroll.dependent.add', {
+      employeeId: vnEmp.employeeId,
+      displayName: 'Nguyen Be Ket Thuc Tuong Lai',
+      relation: 'child',
+      birthDate: '2018-06-15',
+      registeredOn: '2026-01-01',
+    });
+    await vn.exec(vn.owner, 'hr.payroll.dependent.end', {
+      dependentId: futureDepAdded.dependentId,
+      endedOn: '2026-12-31',
+    });
+    const invFutureEnd = await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
+      employeeId: vnEmp.employeeId,
+      inviteKind: 'employee_self_onboarding',
+      requestedFields: ['dependents'],
+    });
+    const subFutureEnd = await vnHttp.request('/api/hr/preboarding/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: invFutureEnd.token,
+        displayName: 'Nguyen Thi Phu Thuoc',
+        pdplConsentAccepted: true,
+        dependents: [{ fullName: 'Nguyen Be Ket Thuc Tuong Lai', relationship: 'child', birthDate: '2018-06-15' }],
+      }),
+    });
+    expect(subFutureEnd.status).toBe(200);
+    await vn.exec<HrPreboardingInviteApproveResult>(vn.admin, 'hr.preboarding.invite.approve', {
+      inviteId: invFutureEnd.inviteId,
+    });
+    const futureOverlapDeps = await withAdmin((c) =>
+      c.query<{ id: string }>(
+        `SELECT id FROM ludy_hr.payroll_dependent
+          WHERE org_id = $1 AND employee_id = $2 AND display_name = 'Nguyen Be Ket Thuc Tuong Lai'`,
+        [vn.orgId, vnEmp.employeeId],
+      ),
+    );
+    expect(futureOverlapDeps.rows).toHaveLength(1);
 
     // Approve -> end dependent -> candidate.hire must NOT resurrect the ended dependent
     const cand = await vn.exec<{ candidateId: string }>(vn.owner, 'hr.recruiting.candidate.add', {
@@ -638,6 +684,14 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       }),
     });
     expect(legacySubOwner.status).toBe(200);
+    // Verify the Stage 17b legacy candidate submission actually created subject_key 'employee:<inviteId>' before reject
+    const legacyKeyBefore = await withAdmin((c) =>
+      c.query<{ ref: string }>(
+        `SELECT ref FROM ludy_kernel.subject_key WHERE org_id = $1 AND ref = $2`,
+        [gl.orgId, `employee:${legacyInvOwner.inviteId}`],
+      ),
+    );
+    expect(legacyKeyBefore.rows).toEqual([{ ref: `employee:${legacyInvOwner.inviteId}` }]);
     await gl.exec(gl.owner, 'hr.preboarding.invite.reject', {
       inviteId: legacyInvOwner.inviteId,
     });

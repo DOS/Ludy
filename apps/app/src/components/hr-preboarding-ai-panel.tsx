@@ -146,7 +146,7 @@ export function HrPreboardingAiPanel({
             </div>
           )}
 
-          {result.invites.length > 0 && (
+          {(result.invites.length > 0 || (result.employees?.length ?? 0) > 0) && (
             <div className="space-y-1.5 pt-1">
               <p className="text-xs font-medium text-muted-foreground">{t('aliasesHeading')}</p>
               <div className="flex flex-wrap gap-1.5" data-testid="hr-preboarding-ai-aliases">
@@ -157,6 +157,15 @@ export function HrPreboardingAiPanel({
                     className="max-w-full whitespace-normal text-left text-xs font-normal"
                   >
                     {item.alias}: {item.displayName?.trim() || t('unnamedCandidate')}
+                  </Badge>
+                ))}
+                {(result.employees ?? []).slice(0, 20).map((emp) => (
+                  <Badge
+                    key={emp.employeeId}
+                    variant="outline"
+                    className="max-w-full whitespace-normal text-left text-xs font-normal"
+                  >
+                    {emp.alias}: {emp.displayName.trim() || t('unnamedCandidate')}
                   </Badge>
                 ))}
               </div>
