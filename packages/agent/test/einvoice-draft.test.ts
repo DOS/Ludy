@@ -3211,6 +3211,25 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
       ),
     ).toEqual({ kind: 'none', code: 'FIGURES' });
 
+    for (const [text, rate] of [
+      ['10 units of Consulting at $110 each (GST 10% included)', '10%'],
+      ['10 units of Consulting at $110 each, GST 10% included', '10%'],
+      ['10 units of Consulting at $110 each inc GST 10%', '10%'],
+      ['10 units of Consulting at $110 each, inc GST 10%', '10%'],
+      ['10 units of Consulting at $110 each includes 10% GST', '10%'],
+      ['10 units of Consulting at $110 each, includes 10% GST', '10%'],
+      ['10 units of Consulting at $110 each (GST-inclusive)', null],
+      ['10 units of Consulting at $110 each, GST-inclusive', null],
+    ] as const) {
+      expect(
+        checkEInvoiceDraft(
+          { text, date: '2026-11-05', parties: [], international: true, currency: 'AUD' },
+          answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '110', vatRate: rate })], null),
+        ),
+        text,
+      ).toEqual({ kind: 'none', code: 'FIGURES' });
+    }
+
     // Tax amounts in book currency ("tax 20 USD", "tax 20 dollars") are never misread as 20% rates or unit prices.
     expect(
       checkEInvoiceDraft(
@@ -3351,6 +3370,28 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
     ).toEqual({
       kind: 'proposal',
       lines: [{ description: 'coffee', unit: 'pounds', quantity: '10', unitPrice: '12', vatRate: null }],
+      buyerIndex: null,
+    });
+
+    // Vietnam-mode regression: currency words ("pounds", unaccented "yen" in "yen xe") never break VN proposals.
+    expect(
+      checkEInvoiceDraft(
+        req('5 pounds cà phê giá 200k'),
+        answer([line({ description: 'cà phê', unit: 'pounds', quantity: '5', unitPrice: '200000', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'cà phê', unit: 'pounds', quantity: '5', unitPrice: '200000', vatRate: null }],
+      buyerIndex: null,
+    });
+    expect(
+      checkEInvoiceDraft(
+        req('2 yen xe gia 500k'),
+        answer([line({ description: 'yen xe', unit: null, quantity: '2', unitPrice: '500000', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'yen xe', unit: null, quantity: '2', unitPrice: '500000', vatRate: null }],
       buyerIndex: null,
     });
   });

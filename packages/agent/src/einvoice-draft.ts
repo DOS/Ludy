@@ -218,8 +218,8 @@ function ratesInBody(rawBody: string, international = false): Set<string> {
     let spanEnd = start + match[0].length;
     const pct = /^\s*%/.exec(body.slice(spanEnd));
     if (pct !== null) spanEnd += pct[0].length;
-    // In international mode, a number after "tax"/"GST"/"HST" followed by a currency code or symbol ("tax 20 USD") is a tax amount, not a percentage rate.
-    if (international && pct === null && OWN_CURRENCY_SUFFIX_START.test(body.slice(spanEnd))) continue;
+    // In international mode, a number after "tax"/"GST"/"HST" followed by a currency code or symbol ("tax 20 USD", "tax 20 dollars") is a tax amount, not a percentage rate.
+    if (international && pct === null && INTL_CURRENCY_SUFFIX_START.test(body.slice(spanEnd))) continue;
     const written = writtenVatRate(canonRate(match[1] ?? ''));
     if (rateAccepted(written)) {
       rates.add(written);
@@ -358,6 +358,10 @@ const OWN_CURRENCY_PREFIX_END = new RegExp(
   'iu',
 );
 const OWN_CURRENCY_SUFFIX_START = new RegExp(
+  String.raw`^\s*(?:(?:us\$|s\$|a\$|c\$|hk\$|nz\$|nt\$|(?:${FOREIGN_ISO_CODES}|vnd|vnđ|đồng|dong)(?![\p{L}]))|[$€£¥₩₫]|đ(?![\p{L}]))`,
+  'iu',
+);
+const INTL_CURRENCY_SUFFIX_START = new RegExp(
   String.raw`^\s*(?:(?:us\$|s\$|a\$|c\$|hk\$|nz\$|nt\$|(?:${FOREIGN_ISO_CODES}|${FOREIGN_CURRENCY_WORDS}|vnd|vnđ|đồng|dong)(?![\p{L}]))|[$€£¥₩₫]|đ(?![\p{L}]))`,
   'iu',
 );
@@ -451,11 +455,15 @@ function stripTrailingCurrencyPrefix(before: string, opts: DraftParseOptions): {
 function isWeightPoundSuffix(token: string, rest: string): boolean {
   const lower = token.trim().toLowerCase();
   if (lower !== 'pound' && lower !== 'pounds') return false;
-  return /^\s+of\s+[\p{L}]/iu.test(rest) || /(?:(?<![\p{L}])at\s+(?:[$€£¥₩]|\d)|(?<![\p{L}])(?:unit\s+)?price(?![\p{L}])|[$€£¥₩]|(?<![\p{L}])(?:usd|eur|gbp)(?![\p{L}]))/iu.test(rest);
+  return (
+    /^\s+of\s+[\p{L}]/iu.test(rest) ||
+    /(?:(?<![\p{L}])at\s+(?:[$€£¥₩]|\d)|(?<![\p{L}])(?:unit\s+)?price(?![\p{L}])|(?<![\p{L}])(?:đơn\s+giá|giá|gia)(?![\p{L}])|[$€£¥₩]|(?<![\p{L}])(?:usd|eur|gbp)(?![\p{L}]))/iu.test(rest)
+  );
 }
 
 function stripLeadingCurrencySuffix(after: string, opts: DraftParseOptions): { stripped: string; matchedOwn: boolean; matchedForeign: boolean; isWeightPound: boolean } {
-  const m = OWN_CURRENCY_SUFFIX_START.exec(after);
+  const suffixRe = opts.international && opts.currency !== 'VND' ? INTL_CURRENCY_SUFFIX_START : OWN_CURRENCY_SUFFIX_START;
+  const m = suffixRe.exec(after);
   if (m) {
     const token = m[0].trim();
     const rest = after.slice(m[0].length);
@@ -491,25 +499,25 @@ const BARE_UNACCENTED_PRICE_PREFIX = /(?<![\p{L}])gia\s*(?:[:=]\s*)?$/iu;
 const COMPOUND_GIA_BEFORE = /(?<![\p{L}])(?:chuyên|chuyen|quốc|quoc|hoàng|hoang|tham|thương|thuong)\s+gia\s*$/iu;
 const DEAL_VALUE_PREFIX = /(?<![\p{L}])(?:giá\s+trị|gia\s+tri)(?:\s+(?:là|la|is)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
 const PRICE_PREFIX = /(?:(?<![\p{L}])(?:đơn\s+giá|don\s+gia|giá\s+bán|gia\s+ban|giá\s+trị|gia\s+tri|giá|unit\s+price|price)(?:\s+(?:bán|lẻ|sỉ|mới|cũ))?(?:\s+(?:(?:(?:chưa|chua|không|khong|đã|da|trước|truoc|sau)\s+)?(?:(?:bao\s+)?(?:gồm|gom|tính|tinh|có|co)\s+)?(?:thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|vat|gtgt|tax)|trước\s+thuế|truoc\s+thue|sau\s+thuế|sau\s+thue|dự\s+kiến|khoảng|tầm))?(?:\s+(?:là|la|is)(?![\p{L}]))?|@)\s*(?:[:=]\s*)?$/iu;
-const TAX_INCLUSIVE_BEFORE = /(?:^|[\s(])((?:chưa|không|chua|khong|trước|truoc|not\s+including|excl(?:uding)?\.?)(?:\s+(?:tính|tinh))?\s+)?(?:(?:đã|da)\s+(?:bao\s+)?(?:gồm|gom|có|co)|gồm|gom|bao\s+gồm|bao\s+gom|có\s+cả|co\s+ca|sau|incl(?:uding|usive\s+of)?\.?)\s+(?:\d{1,2}(?:[.,]\d+)?\s*%\s*)?(?:vat|gtgt|thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|sales\s+tax|tax|gst|hst)(?:\s+\d{1,2}(?:[.,]\d+)?\s*%)?(?:\s+(?:là|la|is)(?![\p{L}]))?\s*\)?\s*(?:[:=]\s*)?$/iu;
+const TAX_INCLUSIVE_BEFORE = /(?:^|[\s(])((?:chưa|không|chua|khong|trước|truoc|not\s+including|excl(?:uding)?\.?)(?:\s+(?:tính|tinh))?\s+)?(?:(?:đã|da)\s+(?:bao\s+)?(?:gồm|gom|có|co)|gồm|gom|bao\s+gồm|bao\s+gom|có\s+cả|co\s+ca|sau|incl(?:uding|usive(?:\s+of)?|udes)?\.?|inc\.?|includes)\s+(?:\d{1,3}(?:[.,]\d+)?\s*%\s*)?(?:vat|gtgt|thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|sales\s+tax|tax|gst|hst)(?:\s+\d{1,3}(?:[.,]\d+)?\s*%)?(?:\s+(?:là|la|is)(?![\p{L}]))?\s*\)?\s*(?:[:=]\s*)?$/iu;
 const PRICE_SUBJECT_OPT = String.raw`(?:(?:(?:đơn\s+)?giá|don\s+gia|gia|unit\s+price|price)(?:\s+(?:bán|lẻ|sỉ|trên|này|đó|ban|le|si|tren|nay|do|nêu\s+trên|neu\s+tren))?\s+)?`;
-const TAX_INCLUSIVE_VERB = String.raw`(?:(?:đã|da)\s+(?:bao\s+)?(?:gồm|gom|có|co)|gồm|gom|bao\s+gồm|bao\s+gom|có\s+cả|co\s+ca|sau|incl(?:uding|usive\s+of)?\.?)`;
+const TAX_INCLUSIVE_VERB = String.raw`(?:(?:đã|da)\s+(?:bao\s+)?(?:gồm|gom|có|co)|gồm|gom|bao\s+gồm|bao\s+gom|có\s+cả|co\s+ca|sau|incl(?:uding|usive(?:\s+of)?|udes)?\.?|inc\.?|includes)`;
 const TAX_INCLUSIVE_NOUN = String.raw`(?:vat|gtgt|thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|sales\s+tax|tax|gst|hst)`;
 const TAX_SUBJECT_INCLUSIVE = new RegExp(
-  String.raw`(?<![\p{L}])${TAX_INCLUSIVE_NOUN}\s+(?:(?:\d{1,2}(?:[.,]\d+)?\s*%\s*)?(?:đã|da)\s+(?:(?:bao\s+)?gồm|gom|tính|tinh|cộng|cong|có|co)(?:\s+(?:trong|vào|vao)\s+(?:(?:đơn\s+)?giá|don\s+gia|gia|price))?|incl(?:uded|usive)?\.?)(?![\p{L}])`,
+  String.raw`(?<![\p{L}])${TAX_INCLUSIVE_NOUN}[-\s]+(?:(?:\d{1,3}(?:[.,]\d+)?\s*%[-\s]+)?(?:(?:đã|da)\s+(?:(?:bao\s+)?gồm|gom|tính|tinh|cộng|cong|có|co)(?:\s+(?:trong|vào|vao)\s+(?:(?:đơn\s+)?giá|don\s+gia|gia|price))?|incl(?:uded|usive)?\.?|inc\.?))(?![\p{L}])`,
   'iu',
 );
 const TAX_SUBJECT_INCLUSIVE_BEFORE = new RegExp(String.raw`${TAX_SUBJECT_INCLUSIVE.source}(?:\s*\)?\s*(?:[:=]\s*)?)$`, 'iu');
 const TAX_INCLUSIVE_AFTER = new RegExp(
-  String.raw`^\s*(?:đồng|dong|vnđ|vnd|đ|₫)?(?:\s*(?:\/\s*(?:1\s+)?[\p{L}][\p{L}\p{N}]*|each|ea\.?))?\s*(?:[,(-]\s*)?(?:${PRICE_SUBJECT_OPT}${TAX_INCLUSIVE_VERB}\s+(?:(?:\d{1,2}(?:[.,]\d+)?\s*%\s*)?${TAX_INCLUSIVE_NOUN})|${TAX_SUBJECT_INCLUSIVE.source})`,
+  String.raw`^\s*(?:đồng|dong|vnđ|vnd|đ|₫)?(?:\s*(?:\/\s*(?:1\s+)?[\p{L}][\p{L}\p{N}]*|each|ea\.?))?\s*(?:[,(-]\s*)?(?:${PRICE_SUBJECT_OPT}${TAX_INCLUSIVE_VERB}\s+(?:(?:\d{1,3}(?:[.,]\d+)?\s*%\s*)?${TAX_INCLUSIVE_NOUN}(?:\s+\d{1,3}(?:[.,]\d+)?\s*%)?)|${TAX_SUBJECT_INCLUSIVE.source})`,
   'iu',
 );
 const TAX_INCLUSIVE_PIECE = new RegExp(
-  String.raw`^\s*(?:${PRICE_SUBJECT_OPT}${TAX_INCLUSIVE_VERB}\s+(?:(?:\d{1,2}(?:[.,]\d+)?\s*%\s*)?${TAX_INCLUSIVE_NOUN})|${TAX_SUBJECT_INCLUSIVE.source})`,
+  String.raw`^\s*(?:${PRICE_SUBJECT_OPT}${TAX_INCLUSIVE_VERB}\s+(?:(?:\d{1,3}(?:[.,]\d+)?\s*%\s*)?${TAX_INCLUSIVE_NOUN}(?:\s+\d{1,3}(?:[.,]\d+)?\s*%)?)|${TAX_SUBJECT_INCLUSIVE.source})`,
   'iu',
 );
 const HAS_TAX_INCLUSIVE_NOTE = new RegExp(
-  String.raw`(?<![\p{L}])(?:(?:đã|da)\s+(?:bao\s+)?(?:gồm|gom|có|co)|bao\s+gồm|bao\s+gom|gồm|gom|có\s+cả|co\s+ca|sau|incl(?:uding|usive\s+of)?\.?)\s+(?:\d{1,2}(?:[.,]\d+)?\s*%\s*)?${TAX_INCLUSIVE_NOUN}(?![\p{L}])|${TAX_SUBJECT_INCLUSIVE.source}`,
+  String.raw`(?<![\p{L}])(?:(?:đã|da)\s+(?:bao\s+)?(?:gồm|gom|có|co)|bao\s+gồm|bao\s+gom|gồm|gom|có\s+cả|co\s+ca|sau|incl(?:uding|usive(?:\s+of)?|udes)?\.?|inc\.?|includes)\s+(?:\d{1,3}(?:[.,]\d+)?\s*%\s*)?${TAX_INCLUSIVE_NOUN}(?:\s+\d{1,3}(?:[.,]\d+)?\s*%)?(?![\p{L}])|${TAX_SUBJECT_INCLUSIVE.source}`,
   'iu',
 );
 const TAX_EXCLUSIVE_NOTE = new RegExp(
@@ -723,7 +731,7 @@ const hasUnsupportedVatText = (rawText: string, international = false): boolean 
     if (rawRate === undefined) continue;
     if (international && m[2] !== undefined && m.index !== undefined) {
       const afterEnd = m.index + m[0].length;
-      if (!/^\s*%/.test(text.slice(afterEnd)) && OWN_CURRENCY_SUFFIX_START.test(text.slice(afterEnd))) continue;
+      if (!/^\s*%/.test(text.slice(afterEnd)) && INTL_CURRENCY_SUFFIX_START.test(text.slice(afterEnd))) continue;
     }
     const rate = writtenVatRate(canonRate(rawRate));
     if (rateUnsupported(rate)) return true;
@@ -765,7 +773,7 @@ function excludedSpans(body: string, international = false): Span[] {
   for (const m of body.matchAll(rateAfterWord)) {
     if (m.index !== undefined && writtenVatRate(canonRate(m[1] ?? '')) !== null) {
       const spanEnd = m.index + m[0].length;
-      if (international && !/^\s*%/.test(body.slice(spanEnd)) && OWN_CURRENCY_SUFFIX_START.test(body.slice(spanEnd))) continue;
+      if (international && !/^\s*%/.test(body.slice(spanEnd)) && INTL_CURRENCY_SUFFIX_START.test(body.slice(spanEnd))) continue;
       spans.push([m.index, spanEnd]);
     }
   }
