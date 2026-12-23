@@ -4,13 +4,20 @@
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
-import { financeCommands, financeQueries, type TaxRiskAuditReport } from '@ludy/mod-finance';
+import {
+  financeCommands,
+  financeQueries,
+  readCitDecree441Candidates,
+  type TaxRiskAuditReport,
+} from '@ludy/mod-finance';
+import { contextToken } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -26,11 +33,17 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
   let orgId = '';
   let otherOrgId = '';
   let owner = '';
+  let member = '';
   let otherOwner = '';
   let companyEntity = '';
   let householdEntity = '';
 
-  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asUser = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = new pg.Client({ connectionString: adminUrl });
@@ -71,6 +84,7 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
     });
 
     owner = await person('owner');
+    member = await person('member');
     otherOwner = await person('other-owner');
     const created = await createOrg(rt, asUser(owner), 'Decree 441 Test Co', randomUUID());
     orgId = created.orgId;
@@ -78,6 +92,10 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
     otherOrgId = other.orgId;
 
     await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+        [orgId, member],
+      );
       companyEntity = (
         await c.query<{ id: string }>(
           `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
@@ -493,4 +511,311 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
     expect(otherReport.findings.find((f) => f.code === 'cit_decree441_cash_payroll_review')).toBeUndefined();
     expect(otherReport.decree441Candidates).toBeUndefined();
   });
+
+  it('scopes Dr 331 cash voucher dedup to settled documents and never lets Day 20 unpaid purchase doc swallow Day 5 prior-month AP cash voucher (#12060)', async () => {
+    const dedupEntity = randomUUID();
+    const priorApSellerId = randomUUID();
+    const explicitLinkSellerId = randomUUID();
+    const novDocPriorId = randomUUID();
+    const novDocExplicitId = randomUUID();
+    const day20UnpaidDocId = randomUUID();
+    const day02UnpaidDocId = randomUUID();
+    const day05CashVoucherId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+           VALUES ($1, $2, 'Cong ty AP Dedup Test', 'company', $3)`,
+          [orgId, dedupEntity, owner],
+        );
+        await c.query(
+          `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
+           VALUES ($1, $2, 'person', 'Ho Kinh Doanh Prior AP'),
+                  ($1, $3, 'person', 'Ho Kinh Doanh Explicit Link')`,
+          [orgId, priorApSellerId, explicitLinkSellerId],
+        );
+
+        const seedPurchaseDoc = async (docId: string, partyId: string, date: string, invNo: string, amount: string) => {
+          await c.query(
+            `INSERT INTO ludy_finance.purchase_document (
+               org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date,
+               currency, subtotal, vat_amount, total, payment_method, created_by
+             ) VALUES (
+               $1, $2, $3, 'purchase', $4, '', $5, $6::date,
+               'VND', $7, '0', $7, 'TM', $8
+             )`,
+            [orgId, docId, dedupEntity, partyId, invNo, date, amount, owner],
+          );
+          const jeId = randomUUID();
+          await c.query(
+            `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+             VALUES ($1, $2, $3::date, 'Mua hang AP 331', 'finance.purchase_document', $4, $5)`,
+            [orgId, jeId, date, docId, dedupEntity],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+             VALUES ($1, $2, 1, '152', $3, '0', NULL, $4),
+                    ($1, $2, 2, '331', '0', $3, $5, $4)`,
+            [orgId, jeId, amount, dedupEntity, partyId],
+          );
+        };
+
+        // Scenario A: Prior-month (Oct 2026) unpaid AP doc (6M) + Nov 5 unlinked Dr 331 cash voucher (6M)
+        // + Nov 20 unpaid purchase doc (6M) from the SAME supplier.
+        await seedPurchaseDoc(novDocPriorId, priorApSellerId, '2026-10-25', 'PRIOR-01', '6000000');
+        await seedPurchaseDoc(day20UnpaidDocId, priorApSellerId, '2026-11-20', 'NOV-20', '6000000');
+
+        await c.query(
+          `INSERT INTO ludy_finance.cash_voucher (
+             org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, created_by
+           ) VALUES ($1, $2, $3, 'cash_payment', 501, '2026-11-05', '1111', $4, 'Chi tien mat tra no ky truoc', '6000000', $5)`,
+          [orgId, day05CashVoucherId, dedupEntity, priorApSellerId, owner],
+        );
+        const day05JeId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2026-11-05', 'Tra no 331 ky truoc', 'finance.cash_voucher', $3, $4)`,
+          [orgId, day05JeId, day05CashVoucherId, dedupEntity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '331', '6000000', '0', $3, $4),
+                  ($1, $2, 2, '1111', '0', '6000000', NULL, $4)`,
+          [orgId, day05JeId, priorApSellerId, dedupEntity],
+        );
+
+        // Scenario B: Prior-month (Oct 2026) unpaid AP doc (6M) + Nov 2 unpaid purchase doc (6M) from the SAME supplier,
+        // plus a Nov 5 cash voucher explicitly allocated via proposal.payload.invoiceAllocations to the Oct doc.
+        await seedPurchaseDoc(novDocExplicitId, explicitLinkSellerId, '2026-10-20', 'PRIOR-02', '6000000');
+        await seedPurchaseDoc(day02UnpaidDocId, explicitLinkSellerId, '2026-11-02', 'NOV-02', '6000000');
+
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    // Post the Scenario B cash voucher through the real proposal + approval write path with explicit invoiceAllocations
+    // targeting the Oct prior-month doc so it must NOT swallow the earlier Nov 2 unpaid doc.
+    const req = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: 'finance.voucher.record',
+        input: {
+          type: 'cash_payment',
+          date: '2026-11-05',
+          cashAccount: '1111',
+          partyId: explicitLinkSellerId,
+          description: 'Chi tien mat tra hoa don thang 10',
+          lines: [{ account: '331', amount: '6000000' }],
+          invoiceAllocations: [{ documentId: novDocExplicitId, amount: '6000000' }],
+          legalEntityId: dedupEntity,
+        },
+      },
+      { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+    );
+    const detail = await rt.query<{ revision: number }>(
+      'kernel.inbox.get',
+      { id: req.proposalId },
+      { actor: asUser(owner), orgId },
+    );
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: req.proposalId, revision: detail.revision },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const reportNov = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2026-11', legalEntityId: dedupEntity },
+      { actor: asUser(owner), orgId },
+    );
+    const p7Nov = reportNov.pairs.find((p) => p.key === 'cit_deductibility_provisional');
+    // Scenario A: Day 5 voucher (6M) + Day 20 unpaid doc (6M) = 2 items (12M).
+    // Scenario B: Day 5 voucher explicitly allocated to Oct doc (6M) + Day 2 unpaid doc (6M) = 2 items (12M).
+    // Combined: 4 items, 24,000,000 VND.
+    expect(p7Nov?.findings.find((f) => f.code === 'cit_decree441_cash_purchase_review')).toMatchObject({
+      pair: 'cit_deductibility_provisional',
+      severity: 'medium',
+      hardBlocker: false,
+      count: 4,
+      amount: '24000000',
+      legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+    });
+    expect(reportNov.decree441Scan).toEqual({
+      vouchersScanned: 2,
+      purchaseDocumentsScanned: 2,
+      vouchersTruncated: false,
+      purchaseDocumentsTruncated: false,
+      truncated: false,
+    });
+  });
+
+  it('paginates periods with >1,000 cash vouchers and >1,000 purchase documents and reports explicit truncation on hardCap (#12060)', async () => {
+    const bulkCorpVendorId = randomUUID();
+    const page1FarmerId = randomUUID();
+    const page2FarmerId = randomUUID();
+    const page2DocSellerId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
+           VALUES ($1, $2, 'organization', 'Cong Ty Van Phong Pham Bulk'),
+                  ($1, $3, 'person', 'Nguyen Van Page 1'),
+                  ($1, $4, 'person', 'Tran Thi Page 2'),
+                  ($1, $5, 'person', 'Ho Kinh Doanh Bulk Doc')`,
+          [orgId, bulkCorpVendorId, page1FarmerId, page2FarmerId, page2DocSellerId],
+        );
+
+        // Seed 1,003 non-candidate cash vouchers on 2026-09-02..2026-09-25 plus:
+        // - 2 same-day agricultural vouchers (3M + 2.5M = 5.5M) on 2026-09-01 (Page 1)
+        // - 2 same-day agricultural vouchers (3M + 2.5M = 5.5M) on 2026-09-28 (Page 2, beyond row 1,000!)
+        // Total = 1,007 cash vouchers in 2026-09.
+        await c.query(
+          `WITH generated AS (
+             SELECT
+               gen_random_uuid() AS voucher_id,
+               gen_random_uuid() AS entry_id,
+               1000 + gs AS num,
+               ('2026-09-02'::date + ((gs - 1) % 24)) AS v_date
+             FROM pg_catalog.generate_series(1, 1003) AS gs
+           ),
+           ins_v AS (
+             INSERT INTO ludy_finance.cash_voucher (
+               org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, created_by
+             )
+             SELECT
+               $1, g.voucher_id, $2, 'cash_payment', g.num, g.v_date, '1111', $3, 'Chi phi van phong nho', '10000', $4
+             FROM generated g
+           ),
+           ins_je AS (
+             INSERT INTO ludy_finance.journal_entry (
+               org_id, id, entry_date, description, source_type, source_id, legal_entity_id
+             )
+             SELECT
+               $1, g.entry_id, g.v_date, 'Chi phi van phong nho', 'finance.cash_voucher', g.voucher_id, $2
+             FROM generated g
+           )
+           INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+           SELECT $1, g.entry_id, 1, '642', '10000', '0', $2 FROM generated g
+           UNION ALL
+           SELECT $1, g.entry_id, 2, '1111', '0', '10000', $2 FROM generated g`,
+          [orgId, companyEntity, bulkCorpVendorId, owner],
+        );
+
+        const seedCashPurchaseVoucher = async (num: number, date: string, partyId: string, amount: string) => {
+          const vId = randomUUID();
+          const jeId = randomUUID();
+          await c.query(
+            `INSERT INTO ludy_finance.cash_voucher (
+               org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, created_by
+             ) VALUES ($1, $2, $3, 'cash_payment', $4, $5::date, '1111', $6, 'Thu mua nong san 01/TNDN', $7, $8)`,
+            [orgId, vId, companyEntity, num, date, partyId, amount, owner],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+             VALUES ($1, $2, $3::date, 'Thu mua nong san', 'finance.cash_voucher', $4, $5)`,
+            [orgId, jeId, date, vId, companyEntity],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+             VALUES ($1, $2, 1, '152', $3, '0', $4),
+                    ($1, $2, 2, '1111', '0', $3, $4)`,
+            [orgId, jeId, amount, companyEntity],
+          );
+        };
+
+        await seedCashPurchaseVoucher(2101, '2026-09-01', page1FarmerId, '3000000');
+        await seedCashPurchaseVoucher(2102, '2026-09-01', page1FarmerId, '2500000');
+        await seedCashPurchaseVoucher(2103, '2026-09-28', page2FarmerId, '3000000');
+        await seedCashPurchaseVoucher(2104, '2026-09-28', page2FarmerId, '2500000');
+
+        // Seed 1,003 small (<5M) individual purchase documents on 2026-09-02..2026-09-25 plus
+        // 2 same-day split purchase documents (3M + 2.5M = 5.5M) on 2026-09-28 (Page 2, beyond row 1,000!).
+        // Total = 1,005 candidate purchase documents in 2026-09.
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (
+             org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date,
+             currency, subtotal, vat_amount, total, payment_method, created_by
+           )
+           SELECT
+             $1,
+             gen_random_uuid(),
+             $2,
+             'purchase',
+             $3,
+             '',
+             'BULK-' || gs::text,
+             ('2026-09-02'::date + ((gs - 1) % 24)),
+             'VND',
+             '10000',
+             '0',
+             '10000',
+             'TM',
+             $4
+           FROM pg_catalog.generate_series(1, 1003) AS gs`,
+          [orgId, companyEntity, page2DocSellerId, owner],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (
+             org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date,
+             currency, subtotal, vat_amount, total, payment_method, created_by
+           ) VALUES
+             ($1, $2, $3, 'purchase', $4, '', 'SPLIT-1', '2026-09-28', 'VND', '3000000', '0', '3000000', 'TM', $5),
+             ($1, $6, $3, 'purchase', $4, '', 'SPLIT-2', '2026-09-28', 'VND', '2500000', '0', '2500000', 'TM', $5)`,
+          [orgId, randomUUID(), companyEntity, page2DocSellerId, owner, randomUUID()],
+        );
+
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const reportSep = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2026-09', legalEntityId: companyEntity },
+      { actor: asUser(owner), orgId },
+    );
+    const p7Sep = reportSep.pairs.find((p) => p.key === 'cit_deductibility_provisional');
+    // All 6 split items across Page 1 + Page 2 are evaluated:
+    // 2 Page-1 vouchers (5.5M) + 2 Page-2 vouchers (5.5M) + 2 Page-2 purchase docs (5.5M) = 6 items, 16.5M.
+    expect(p7Sep?.findings.find((f) => f.code === 'cit_decree441_cash_purchase_review')).toMatchObject({
+      pair: 'cit_deductibility_provisional',
+      severity: 'medium',
+      hardBlocker: false,
+      count: 6,
+      amount: '16500000',
+      legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+    });
+    expect(reportSep.decree441Scan).toEqual({
+      vouchersScanned: 1007,
+      purchaseDocumentsScanned: 1005,
+      vouchersTruncated: false,
+      purchaseDocumentsTruncated: false,
+      truncated: false,
+    });
+
+    // When a hard cap is hit under caller RLS, readCitDecree441Candidates stops at the cap and explicitly flags truncated=true.
+    const cappedScan = await db.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.enter_user_context(${orgId}::uuid, ${contextToken(owner, orgId)}::text)`.execute(trx);
+      return readCitDecree441Candidates(
+        { trx, orgId },
+        companyEntity,
+        { month: '2026-09', from: '2026-09-01', next: '2026-10-01', last: '2026-09-30' },
+        { pageSize: 2, hardCap: 3 },
+      );
+    });
+    expect(cappedScan.vouchersScanned).toBe(3);
+    expect(cappedScan.purchaseDocumentsScanned).toBe(3);
+    expect(cappedScan.vouchersTruncated).toBe(true);
+    expect(cappedScan.purchaseDocumentsTruncated).toBe(true);
+    expect(cappedScan.truncated).toBe(true);
+  }, 60_000);
 });

@@ -21,7 +21,7 @@ import {
   type VoucherType,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { money } from '@ludy/l10n-vn';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bankBalanceChecks } from './bank-balance-check.ts';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
@@ -36,12 +36,16 @@ import {
   CIT_DECREE_441_EFFECTIVE_TAX_YEAR,
   DECREE_441_SCAN_CAP,
   evaluateCitDecree441Exceptions,
+  extractCitDecree441SettlementLinks,
   findCitDecree441PurchaseCandidates,
   isCashPayrollOrBonusCandidate,
   isExcludedPayrollRemittanceKind,
-  sliceDecree441ScanRows,
+  resolveCitDecree441VoucherPurchaseAmounts,
+  scanPaginatedDecree441Rows,
+  type CitDecree441ApVoucherDedupInput,
   type CitDecree441CashPayrollInput,
   type CitDecree441CashPurchaseInput,
+  type CitDecree441FlaggedDocBudget,
 } from './domain/cit-non-cash-decree-441.ts';
 import { monthBounds, monthOver, portalPeriods, type MonthBounds } from './domain/month-close.ts';
 import { salesNumberGaps } from './domain/number-gaps.ts';
@@ -93,6 +97,8 @@ import { vatLedgerTie } from './vat-ledger-tie.ts';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const INVOICE_SOURCE = 'finance.purchase_document';
 const BREAKDOWN_SQL_CAP = 500;
+export const DECREE_441_SCAN_PAGE_SIZE = DECREE_441_SCAN_CAP;
+export const DECREE_441_SCAN_HARD_CAP = 10_000;
 
 export const zTaxRiskAuditPeriodInput = z.object({
   month: zMonth,
@@ -514,7 +520,7 @@ async function readCashPaymentVouchersAboveThreshold(
 // Shared bounded lookup of verified bank settlements per purchase document:
 // latest input_vat_check = 'paid_by_bank', paid VND supplier_payment rows, and matched bank_debit vouchers.
 async function readVerifiedBankSettlementsByDoc(
-  ctx: QueryContext,
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   entity: string,
   docIds: readonly string[],
 ): Promise<{
@@ -709,177 +715,288 @@ async function readVerifiedBankSettlementsByDoc(
   return { paidByCheck, bankSettledByDoc };
 }
 
-// Pair 7 helper: Decree 441/2026/ND-CP CIT non-cash payment exception candidates (tax year 2026+, #11958).
-// Bounded, tenant-scoped read-only scan under caller RLS; never auto-concludes tax deductibility.
-async function readCitDecree441Candidates(
-  ctx: QueryContext,
-  entity: string,
-  b: MonthBounds,
-): Promise<{
+export interface CitDecree441ScanResult {
   purchaseCount: number;
   purchaseAmount: string;
   payrollCount: number;
   payrollAmount: string;
   candidates: TaxRiskDecree441Candidate[];
+  vouchersScanned: number;
+  purchaseDocumentsScanned: number;
+  vouchersTruncated: boolean;
+  purchaseDocumentsTruncated: boolean;
   truncated: boolean;
+}
+
+export interface CitDecree441ScanOptions {
+  pageSize?: number | undefined;
+  hardCap?: number | undefined;
+}
+
+async function readVerifiedBankSettlementsChunked(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  entity: string,
+  docIds: readonly string[],
+  chunkSize: number,
+): Promise<{
+  paidByCheck: Set<string>;
+  bankSettledByDoc: Map<string, ReturnType<typeof money>>;
 }> {
-  const [voucherRes, purchaseDocRes] = await Promise.all([
-    sql<{
-      id: string;
-      voucher_type: VoucherType;
-      number: number;
-      voucher_date: string;
-      amount: string;
-      party_id: string | null;
-      party_kind: string | null;
-      party_name: string | null;
-      party_tax_code: string | null;
-      person_name: string | null;
-      description: string | null;
-      payroll_run_id: string | null;
-      payroll_payment_kind: string | null;
-      supplier_payment_id: string | null;
-      debit_334_amount: string;
-      debit_purchase_amount: string;
-      debit_331_amount: string;
-      touches_141: boolean;
-      touches_remittance_333_338: boolean;
-    }>`
-      SELECT
-        v.id::text AS id,
-        v.voucher_type,
-        v.number,
-        pg_catalog.to_char(v.voucher_date, 'YYYY-MM-DD') AS voucher_date,
-        v.amount::text AS amount,
-        COALESCE(p.duplicate_of, v.party_id)::text AS party_id,
-        COALESCE(kp.kind, p.kind) AS party_kind,
-        COALESCE(kp.name, p.name) AS party_name,
-        COALESCE(NULLIF(pg_catalog.btrim(kp.tax_code), ''), NULLIF(pg_catalog.btrim(p.tax_code), '')) AS party_tax_code,
-        v.person_name,
-        v.description,
-        v.payroll_run_id::text AS payroll_run_id,
-        v.payroll_payment_kind,
-        v.supplier_payment_id::text AS supplier_payment_id,
-        COALESCE(je_stats.debit_334_amount, 0)::text AS debit_334_amount,
-        COALESCE(je_stats.debit_purchase_amount, 0)::text AS debit_purchase_amount,
-        COALESCE(je_stats.debit_331_amount, 0)::text AS debit_331_amount,
-        COALESCE(je_stats.touches_141, false) AS touches_141,
-        COALESCE(je_stats.touches_remittance_333_338, false) AS touches_remittance_333_338
-      FROM ludy_finance.cash_voucher v
-      LEFT JOIN ludy_kernel.party p
-        ON p.org_id = v.org_id AND p.id = v.party_id
-      LEFT JOIN ludy_kernel.party kp
-        ON kp.org_id = p.org_id AND kp.id = p.duplicate_of
-      LEFT JOIN LATERAL (
-        SELECT
-          COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '334')}), 0) AS debit_334_amount,
-          COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE
-            ${prefixConditionSql(sql.ref('jl.account_code'), '15')}
-            OR ${prefixConditionSql(sql.ref('jl.account_code'), '21')}
-            OR ${prefixConditionSql(sql.ref('jl.account_code'), '241')}
-            OR ${prefixConditionSql(sql.ref('jl.account_code'), '242')}
-            OR ${prefixConditionSql(sql.ref('jl.account_code'), '611')}
-            OR ${prefixConditionSql(sql.ref('jl.account_code'), '62')}
-            OR ${prefixConditionSql(sql.ref('jl.account_code'), '632')}
-            OR ${prefixConditionSql(sql.ref('jl.account_code'), '64')}
-          ), 0) AS debit_purchase_amount,
-          COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '331')}), 0) AS debit_331_amount,
-          COALESCE(pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '141')}), false) AS touches_141,
-          COALESCE(pg_catalog.bool_or(
-            ${prefixConditionSql(sql.ref('jl.account_code'), '333')}
-            OR ${prefixConditionSql(sql.ref('jl.account_code'), '338')}
-          ), false) AS touches_remittance_333_338
-        FROM ludy_finance.journal_entry e
-        JOIN ludy_finance.journal_line jl
-          ON jl.org_id = e.org_id AND jl.entry_id = e.id
-        WHERE e.org_id = v.org_id
-          AND e.legal_entity_id = v.legal_entity_id
-          AND e.source_type = ${VOUCHER_SOURCE}
-          AND e.source_id = v.id
-          AND e.reverses_entry_id IS NULL
-          AND ${latestRevision('e')}
-      ) je_stats ON true
-      WHERE v.org_id = ${ctx.orgId}::uuid
-        AND v.legal_entity_id = ${entity}::uuid
-        AND v.voucher_type = 'cash_payment'
-        AND v.cash_account LIKE '111%'
-        AND v.voucher_date >= ${b.from}::date
-        AND v.voucher_date <= ${b.last}::date
-        AND NOT ${reversedSource('v', VOUCHER_SOURCE)}
-      ORDER BY v.voucher_date DESC, v.id ASC
-      LIMIT ${DECREE_441_SCAN_CAP + 1}`.execute(ctx.trx),
-    sql<{
-      id: string;
-      invoice_date: string;
-      invoice_series: string;
-      invoice_number: string;
-      currency: string;
-      vat_amount: string;
-      total: string;
-      foreign_total: string | null;
-      exchange_rate: string | null;
-      payment_method: string | null;
-      party_id: string | null;
-      party_kind: string | null;
-      party_name: string | null;
-      party_tax_code: string | null;
-    }>`
-      SELECT
-        d.id::text AS id,
-        pg_catalog.to_char(d.invoice_date, 'YYYY-MM-DD') AS invoice_date,
-        d.invoice_series,
-        d.invoice_number,
-        d.currency,
-        d.vat_amount::text AS vat_amount,
-        d.total::text AS total,
-        d.foreign_total::text AS foreign_total,
-        d.exchange_rate::text AS exchange_rate,
-        d.payment_method,
-        COALESCE(p.duplicate_of, d.party_id)::text AS party_id,
-        COALESCE(kp.kind, p.kind) AS party_kind,
-        COALESCE(kp.name, p.name) AS party_name,
-        COALESCE(NULLIF(pg_catalog.btrim(kp.tax_code), ''), NULLIF(pg_catalog.btrim(p.tax_code), '')) AS party_tax_code
-      FROM ludy_finance.purchase_document d
-      LEFT JOIN ludy_kernel.party p
-        ON p.org_id = d.org_id AND p.id = d.party_id
-      LEFT JOIN ludy_kernel.party kp
-        ON kp.org_id = p.org_id AND kp.id = p.duplicate_of
-      WHERE d.org_id = ${ctx.orgId}::uuid
-        AND d.legal_entity_id = ${entity}::uuid
-        AND d.direction = 'purchase'
-        AND d.invoice_date >= ${b.from}::date
-        AND d.invoice_date <= ${b.last}::date
-        AND (
-          pg_catalog.lower(COALESCE(kp.kind, p.kind, '')) IN ('person', 'individual', 'household', 'household_business')
-          OR (pg_catalog.btrim(d.invoice_number) = '' AND d.vat_amount = 0)
-          OR pg_catalog.lower(COALESCE(kp.name, p.name, '')) LIKE '%hộ kinh doanh%'
-          OR pg_catalog.lower(COALESCE(kp.name, p.name, '')) LIKE '%ho kinh doanh%'
-          OR pg_catalog.lower(COALESCE(kp.name, p.name, '')) LIKE '%hkd %'
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM ludy_finance.purchase_document_void v
-          WHERE v.org_id = d.org_id AND v.document_id = d.id
-        )
-      ORDER BY d.invoice_date DESC, d.id ASC
-      LIMIT ${DECREE_441_SCAN_CAP + 1}`.execute(ctx.trx),
+  const paidByCheck = new Set<string>();
+  const bankSettledByDoc = new Map<string, ReturnType<typeof money>>();
+  const step = Math.max(1, Math.floor(chunkSize));
+  for (let i = 0; i < docIds.length; i += step) {
+    const part = await readVerifiedBankSettlementsByDoc(ctx, entity, docIds.slice(i, i + step));
+    for (const id of part.paidByCheck) paidByCheck.add(id);
+    for (const [id, amt] of part.bankSettledByDoc) {
+      const prev = bankSettledByDoc.get(id) ?? money(0);
+      bankSettledByDoc.set(id, prev.plus(amt));
+    }
+  }
+  return { paidByCheck, bankSettledByDoc };
+}
+
+// Pair 7 helper: Decree 441/2026/ND-CP CIT non-cash payment exception candidates (tax year 2026+, #11958, #12020, #12060).
+// Keyset-paginated, bounded, tenant-scoped read-only scan under caller RLS; never auto-concludes tax deductibility.
+export async function readCitDecree441Candidates(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  entity: string,
+  b: MonthBounds,
+  options?: CitDecree441ScanOptions,
+): Promise<CitDecree441ScanResult> {
+  const pageSize = Math.max(1, Math.floor(options?.pageSize ?? DECREE_441_SCAN_PAGE_SIZE));
+  const hardCap = Math.max(1, Math.floor(options?.hardCap ?? DECREE_441_SCAN_HARD_CAP));
+
+  interface Decree441VoucherRow {
+    id: string;
+    voucher_type: VoucherType;
+    number: number;
+    voucher_date: string;
+    amount: string;
+    party_id: string | null;
+    party_kind: string | null;
+    party_name: string | null;
+    party_tax_code: string | null;
+    person_name: string | null;
+    description: string | null;
+    payroll_run_id: string | null;
+    payroll_payment_kind: string | null;
+    supplier_payment_id: string | null;
+    fx_settlements: unknown;
+    invoice_allocations: unknown;
+    fee_settlement: unknown;
+    matched_invoice_series: string | null;
+    matched_invoice_number: string | null;
+    debit_334_amount: string;
+    debit_purchase_amount: string;
+    debit_331_amount: string;
+    touches_141: boolean;
+    touches_remittance_333_338: boolean;
+  }
+
+  interface Decree441PurchaseDocRow {
+    id: string;
+    invoice_date: string;
+    invoice_series: string;
+    invoice_number: string;
+    currency: string;
+    vat_amount: string;
+    total: string;
+    foreign_total: string | null;
+    exchange_rate: string | null;
+    payment_method: string | null;
+    party_id: string | null;
+    party_kind: string | null;
+    party_name: string | null;
+    party_tax_code: string | null;
+    has_live_je: boolean;
+    credit_331_amount: string;
+  }
+
+  const [voucherScan, purchaseDocScan] = await Promise.all([
+    scanPaginatedDecree441Rows<Decree441VoucherRow>({
+      pageSize,
+      hardCap,
+      cursorOf: (row) => ({ date: row.voucher_date, id: row.id }),
+      fetchPage: async (cursor, limit) => {
+        const cursorClause = cursor
+          ? sql`AND (v.voucher_date, v.id) > (${cursor.date}::date, ${cursor.id}::uuid)`
+          : sql``;
+        const { rows } = await sql<Decree441VoucherRow>`
+          SELECT
+            v.id::text AS id,
+            v.voucher_type,
+            v.number,
+            pg_catalog.to_char(v.voucher_date, 'YYYY-MM-DD') AS voucher_date,
+            v.amount::text AS amount,
+            COALESCE(p.duplicate_of, v.party_id)::text AS party_id,
+            COALESCE(kp.kind, p.kind) AS party_kind,
+            COALESCE(kp.name, p.name) AS party_name,
+            COALESCE(NULLIF(pg_catalog.btrim(kp.tax_code), ''), NULLIF(pg_catalog.btrim(p.tax_code), '')) AS party_tax_code,
+            v.person_name,
+            v.description,
+            v.payroll_run_id::text AS payroll_run_id,
+            v.payroll_payment_kind,
+            v.supplier_payment_id::text AS supplier_payment_id,
+            v.fx_settlements,
+            q.payload -> 'invoiceAllocations' AS invoice_allocations,
+            q.payload -> 'feeSettlement' AS fee_settlement,
+            q.payload #>> '{matchedBy,invoice,series}' AS matched_invoice_series,
+            q.payload #>> '{matchedBy,invoice,number}' AS matched_invoice_number,
+            COALESCE(je_stats.debit_334_amount, 0)::text AS debit_334_amount,
+            COALESCE(je_stats.debit_purchase_amount, 0)::text AS debit_purchase_amount,
+            COALESCE(je_stats.debit_331_amount, 0)::text AS debit_331_amount,
+            COALESCE(je_stats.touches_141, false) AS touches_141,
+            COALESCE(je_stats.touches_remittance_333_338, false) AS touches_remittance_333_338
+          FROM ludy_finance.cash_voucher v
+          LEFT JOIN ludy_kernel.party p
+            ON p.org_id = v.org_id AND p.id = v.party_id
+          LEFT JOIN ludy_kernel.party kp
+            ON kp.org_id = p.org_id AND kp.id = p.duplicate_of
+          LEFT JOIN ludy_kernel.proposal q
+            ON q.org_id = v.org_id AND q.id = v.proposal_id
+          LEFT JOIN LATERAL (
+            SELECT
+              COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '334')}), 0) AS debit_334_amount,
+              COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE
+                ${prefixConditionSql(sql.ref('jl.account_code'), '15')}
+                OR ${prefixConditionSql(sql.ref('jl.account_code'), '21')}
+                OR ${prefixConditionSql(sql.ref('jl.account_code'), '241')}
+                OR ${prefixConditionSql(sql.ref('jl.account_code'), '242')}
+                OR ${prefixConditionSql(sql.ref('jl.account_code'), '611')}
+                OR ${prefixConditionSql(sql.ref('jl.account_code'), '62')}
+                OR ${prefixConditionSql(sql.ref('jl.account_code'), '632')}
+                OR ${prefixConditionSql(sql.ref('jl.account_code'), '64')}
+              ), 0) AS debit_purchase_amount,
+              COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '331')}), 0) AS debit_331_amount,
+              COALESCE(pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '141')}), false) AS touches_141,
+              COALESCE(pg_catalog.bool_or(
+                ${prefixConditionSql(sql.ref('jl.account_code'), '333')}
+                OR ${prefixConditionSql(sql.ref('jl.account_code'), '338')}
+              ), false) AS touches_remittance_333_338
+            FROM ludy_finance.journal_entry e
+            JOIN ludy_finance.journal_line jl
+              ON jl.org_id = e.org_id AND jl.entry_id = e.id
+            WHERE e.org_id = v.org_id
+              AND e.legal_entity_id = v.legal_entity_id
+              AND e.source_type = ${VOUCHER_SOURCE}
+              AND e.source_id = v.id
+              AND e.reverses_entry_id IS NULL
+              AND ${latestRevision('e')}
+          ) je_stats ON true
+          WHERE v.org_id = ${ctx.orgId}::uuid
+            AND v.legal_entity_id = ${entity}::uuid
+            AND v.voucher_type = 'cash_payment'
+            AND v.cash_account LIKE '111%'
+            AND v.voucher_date >= ${b.from}::date
+            AND v.voucher_date <= ${b.last}::date
+            AND NOT ${reversedSource('v', VOUCHER_SOURCE)}
+            ${cursorClause}
+          ORDER BY v.voucher_date ASC, v.id ASC
+          LIMIT ${limit}`.execute(ctx.trx);
+        return rows;
+      },
+    }),
+    scanPaginatedDecree441Rows<Decree441PurchaseDocRow>({
+      pageSize,
+      hardCap,
+      cursorOf: (row) => ({ date: row.invoice_date, id: row.id }),
+      fetchPage: async (cursor, limit) => {
+        const cursorClause = cursor
+          ? sql`AND (d.invoice_date, d.id) > (${cursor.date}::date, ${cursor.id}::uuid)`
+          : sql``;
+        const { rows } = await sql<Decree441PurchaseDocRow>`
+          SELECT
+            d.id::text AS id,
+            pg_catalog.to_char(d.invoice_date, 'YYYY-MM-DD') AS invoice_date,
+            d.invoice_series,
+            d.invoice_number,
+            d.currency,
+            d.vat_amount::text AS vat_amount,
+            d.total::text AS total,
+            d.foreign_total::text AS foreign_total,
+            d.exchange_rate::text AS exchange_rate,
+            d.payment_method,
+            COALESCE(p.duplicate_of, d.party_id)::text AS party_id,
+            COALESCE(kp.kind, p.kind) AS party_kind,
+            COALESCE(kp.name, p.name) AS party_name,
+            COALESCE(NULLIF(pg_catalog.btrim(kp.tax_code), ''), NULLIF(pg_catalog.btrim(p.tax_code), '')) AS party_tax_code,
+            COALESCE(doc_je.has_live_je, false) AS has_live_je,
+            COALESCE(doc_je.credit_331_amount, 0)::text AS credit_331_amount
+          FROM ludy_finance.purchase_document d
+          LEFT JOIN ludy_kernel.party p
+            ON p.org_id = d.org_id AND p.id = d.party_id
+          LEFT JOIN ludy_kernel.party kp
+            ON kp.org_id = p.org_id AND kp.id = p.duplicate_of
+          LEFT JOIN LATERAL (
+            SELECT
+              pg_catalog.count(DISTINCT e.id) > 0 AS has_live_je,
+              GREATEST(
+                COALESCE(
+                  pg_catalog.sum(jl.credit - jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '331')}),
+                  0
+                ),
+                0
+              ) AS credit_331_amount
+            FROM ludy_finance.journal_entry e
+            JOIN ludy_finance.journal_line jl
+              ON jl.org_id = e.org_id AND jl.entry_id = e.id
+            WHERE e.org_id = d.org_id
+              AND e.legal_entity_id = d.legal_entity_id
+              AND e.source_type = ${INVOICE_SOURCE}
+              AND e.source_id = d.id
+              AND e.reverses_entry_id IS NULL
+              AND ${latestRevision('e')}
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_finance.journal_entry r
+                WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+              )
+          ) doc_je ON true
+          WHERE d.org_id = ${ctx.orgId}::uuid
+            AND d.legal_entity_id = ${entity}::uuid
+            AND d.direction = 'purchase'
+            AND d.invoice_date >= ${b.from}::date
+            AND d.invoice_date <= ${b.last}::date
+            AND (
+              pg_catalog.lower(COALESCE(kp.kind, p.kind, '')) IN ('person', 'individual', 'household', 'household_business')
+              OR (pg_catalog.btrim(d.invoice_number) = '' AND d.vat_amount = 0)
+              OR pg_catalog.lower(COALESCE(kp.name, p.name, '')) LIKE '%hộ kinh doanh%'
+              OR pg_catalog.lower(COALESCE(kp.name, p.name, '')) LIKE '%ho kinh doanh%'
+              OR pg_catalog.lower(COALESCE(kp.name, p.name, '')) LIKE '%hkd %'
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_finance.purchase_document_void v
+              WHERE v.org_id = d.org_id AND v.document_id = d.id
+            )
+            ${cursorClause}
+          ORDER BY d.invoice_date ASC, d.id ASC
+          LIMIT ${limit}`.execute(ctx.trx);
+        return rows;
+      },
+    }),
   ]);
 
-  const slicedVouchers = sliceDecree441ScanRows(voucherRes.rows, DECREE_441_SCAN_CAP);
-  const slicedDocs = sliceDecree441ScanRows(purchaseDocRes.rows, DECREE_441_SCAN_CAP);
-  const truncated = slicedVouchers.truncated || slicedDocs.truncated;
-  const voucherRows = slicedVouchers.rows;
-  const purchaseDocRows = slicedDocs.rows;
-
-  const docSettlements = await readVerifiedBankSettlementsByDoc(
+  const docSettlements = await readVerifiedBankSettlementsChunked(
     ctx,
     entity,
-    purchaseDocRows.map((d) => d.id),
+    purchaseDocScan.rows.map((d) => d.id),
+    pageSize,
   );
 
   const docPurchases: CitDecree441CashPurchaseInput[] = [];
-  const docPartyById = new Map<string, string | null>();
-  const docMetaById = new Map<string, { reference: string; counterparty: string | null }>();
-  for (const d of purchaseDocRows) {
+  const docMetaById = new Map<
+    string,
+    {
+      reference: string;
+      counterparty: string | null;
+      partyId: string | null;
+      invoiceDate: string;
+      invoiceSeries: string;
+      invoiceNumber: string;
+      apEligibleAmount: ReturnType<typeof money>;
+    }
+  >();
+  for (const d of purchaseDocScan.rows) {
     const isVnd = d.currency.trim().toUpperCase() === 'VND';
     const vndAmount = isVnd
       ? d.total
@@ -893,6 +1010,8 @@ async function readCitDecree441Candidates(
       : (docSettlements.bankSettledByDoc.get(d.id) ?? money(0));
     const hasVerifiedBankSettlement =
       docSettlements.paidByCheck.has(d.id) || (totalDec.greaterThan(0) && settledDec.greaterThanOrEqualTo(totalDec));
+    const unpaidDec = Decimal.max(money(0), totalDec.minus(settledDec));
+    const apEligibleAmount = d.has_live_je ? Decimal.min(unpaidDec, money(d.credit_331_amount)) : unpaidDec;
     const isForm01TndnDocument = d.invoice_number.trim() === '' && money(d.vat_amount).isZero();
     const series = d.invoice_series.trim();
     const num = d.invoice_number.trim();
@@ -900,8 +1019,12 @@ async function readCitDecree441Candidates(
     docMetaById.set(d.id, {
       reference,
       counterparty: d.party_name?.trim() || null,
+      partyId: d.party_id,
+      invoiceDate: d.invoice_date,
+      invoiceSeries: d.invoice_series,
+      invoiceNumber: d.invoice_number,
+      apEligibleAmount,
     });
-    docPartyById.set(d.id, d.party_id);
     docPurchases.push({
       id: d.id,
       sourceKind: 'purchase_document',
@@ -917,22 +1040,31 @@ async function readCitDecree441Candidates(
     });
   }
 
-  // Track already-flagged purchase_document totals per party so a Dr 331 cash voucher settling an already-flagged
-  // document is not double-counted, while uncovered 331 cash settlements (e.g. settling two 3M docs from different
-  // days or prior-month AP) ARE evaluated.
+  // Scope Dr 331 cash voucher deduplication strictly to explicitly linked flagged documents first,
+  // then chronologically to same-party flagged documents dated on or before the voucher date (#12060).
   const flaggedDocCandidates = findCitDecree441PurchaseCandidates(docPurchases);
-  const flaggedDocBudgetByParty = new Map<string, ReturnType<typeof money>>();
+  const flaggedDocBudgets: CitDecree441FlaggedDocBudget[] = [];
   for (const c of flaggedDocCandidates) {
-    const pid = docPartyById.get(c.id);
-    if (!pid) continue;
-    flaggedDocBudgetByParty.set(pid, (flaggedDocBudgetByParty.get(pid) ?? money(0)).plus(money(c.amount)));
+    const meta = docMetaById.get(c.id);
+    if (!meta) continue;
+    const budget = Decimal.min(money(c.amount), meta.apEligibleAmount);
+    if (!budget.greaterThan(0)) continue;
+    flaggedDocBudgets.push({
+      documentId: c.id,
+      partyId: meta.partyId,
+      invoiceDate: meta.invoiceDate,
+      invoiceSeries: meta.invoiceSeries,
+      invoiceNumber: meta.invoiceNumber,
+      apDedupBudget: canonical(budget),
+    });
   }
 
   const payrollPayments: CitDecree441CashPayrollInput[] = [];
-  const voucherPurchases: CitDecree441CashPurchaseInput[] = [];
+  const purchaseCandidateVouchers: Decree441VoucherRow[] = [];
+  const voucherDedupInputs: CitDecree441ApVoucherDedupInput[] = [];
   const voucherMetaById = new Map<string, { reference: string; counterparty: string | null }>();
 
-  for (const v of voucherRows) {
+  for (const v of voucherScan.rows) {
     voucherMetaById.set(v.id, {
       reference: voucherCode(v.voucher_type, Number(v.number)),
       counterparty: v.party_name?.trim() || v.person_name?.trim() || null,
@@ -961,24 +1093,32 @@ async function readCitDecree441Candidates(
 
     if (v.touches_141 || v.supplier_payment_id !== null) continue;
 
-    const debitPurchase = money(v.debit_purchase_amount);
-    const debit331 = money(v.debit_331_amount);
-    let purchaseAmt: string | null = null;
-    if (debitPurchase.greaterThan(0)) {
-      purchaseAmt = canonical(debitPurchase);
-    } else if (debit331.greaterThan(0)) {
-      const budget = v.party_id ? (flaggedDocBudgetByParty.get(v.party_id) ?? money(0)) : money(0);
-      if (v.party_id && budget.greaterThan(0)) {
-        const consumed = debit331.lessThan(budget) ? debit331 : budget;
-        flaggedDocBudgetByParty.set(v.party_id, budget.minus(consumed));
-        const uncovered = debit331.minus(consumed);
-        if (uncovered.greaterThan(0)) purchaseAmt = canonical(uncovered);
-      } else {
-        purchaseAmt = canonical(debit331);
-      }
-    }
-    if (purchaseAmt === null) continue;
+    purchaseCandidateVouchers.push(v);
+    voucherDedupInputs.push({
+      voucherId: v.id,
+      voucherDate: v.voucher_date,
+      partyId: v.party_id,
+      debitPurchaseAmount: v.debit_purchase_amount,
+      debit331Amount: v.debit_331_amount,
+      settlementLinks: extractCitDecree441SettlementLinks({
+        fxSettlements: v.fx_settlements,
+        invoiceAllocations: v.invoice_allocations,
+        feeSettlement: v.fee_settlement,
+        matchedInvoiceSeries: v.matched_invoice_series,
+        matchedInvoiceNumber: v.matched_invoice_number,
+      }),
+    });
+  }
 
+  const resolvedPurchaseAmountByVoucher = resolveCitDecree441VoucherPurchaseAmounts({
+    flaggedDocs: flaggedDocBudgets,
+    vouchers: voucherDedupInputs,
+  });
+
+  const voucherPurchases: CitDecree441CashPurchaseInput[] = [];
+  for (const v of purchaseCandidateVouchers) {
+    const purchaseAmt = resolvedPurchaseAmountByVoucher.get(v.id);
+    if (purchaseAmt === undefined) continue;
     voucherPurchases.push({
       id: v.id,
       sourceKind: 'cash_voucher',
@@ -1054,7 +1194,11 @@ async function readCitDecree441Candidates(
     payrollCount: evaluated.payrollCandidateCount,
     payrollAmount: evaluated.payrollCandidateTotal,
     candidates,
-    truncated,
+    vouchersScanned: voucherScan.rows.length,
+    purchaseDocumentsScanned: purchaseDocScan.rows.length,
+    vouchersTruncated: voucherScan.truncated,
+    purchaseDocumentsTruncated: purchaseDocScan.truncated,
+    truncated: voucherScan.truncated || purchaseDocScan.truncated,
   };
 }
 
@@ -1271,12 +1415,16 @@ async function readCitDeductibilityProvisionalFacts(
       : Promise.resolve({ rows: [] as { entry_date: string; debit: string; description: string }[] }),
     year >= CIT_DECREE_441_EFFECTIVE_TAX_YEAR
       ? readCitDecree441Candidates(ctx, entity, b)
-      : Promise.resolve({
+      : Promise.resolve<CitDecree441ScanResult>({
           purchaseCount: 0,
           purchaseAmount: '0',
           payrollCount: 0,
           payrollAmount: '0',
           candidates: [] as TaxRiskDecree441Candidate[],
+          vouchersScanned: 0,
+          purchaseDocumentsScanned: 0,
+          vouchersTruncated: false,
+          purchaseDocumentsTruncated: false,
           truncated: false,
         }),
   ]);
@@ -1336,6 +1484,11 @@ async function readCitDeductibilityProvisionalFacts(
     decree441PayrollCandidateAmount: decree441Res.payrollAmount,
     decree441Candidates: decree441Res.candidates,
     decree441Truncated: decree441Res.truncated,
+    decree441VouchersScanned: decree441Res.vouchersScanned,
+    decree441PurchaseDocumentsScanned: decree441Res.purchaseDocumentsScanned,
+    decree441VouchersTruncated: decree441Res.vouchersTruncated,
+    decree441PurchaseDocumentsTruncated: decree441Res.purchaseDocumentsTruncated,
+    decree441ScanTruncated: decree441Res.truncated,
   };
 }
 
