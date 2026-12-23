@@ -1997,7 +1997,7 @@ export const employeeErase = defineCommand({
     await ctx.trx
       .updateTable('ludy_hr.preboarding_invite')
       .set({
-        status: sql<'pending' | 'submitted' | 'approved' | 'rejected' | 'revoked'>`CASE WHEN status = 'pending' THEN 'revoked' ELSE status END`,
+        status: sql<'pending' | 'submitted' | 'approved' | 'rejected' | 'revoked'>`CASE WHEN status IN ('pending', 'submitted') THEN 'revoked' ELSE status END`,
         display_name: null,
         email: null,
         phone: null,

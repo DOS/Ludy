@@ -8914,6 +8914,8 @@ export const vi = {
         'hiring-budget-alert': 'Định biên tuyển dụng đã đầy hoặc vượt chỉ tiêu',
         'global-payroll-draft-open': 'Bảng lương nháp chế độ toàn cầu chưa chốt duyệt',
         'global-payroll-missing-payout-details': 'Nhân sự chưa cập nhật thông tin tài khoản nhận lương',
+        'hr-onboarding-missing-payroll-fields': 'Nhân sự thiếu thông tin hồ sơ chặn kỳ lương',
+        'hr-self-onboarding-pending-review': 'Hồ sơ nhân viên tự khai chờ HR duyệt',
       },
       brief: {
         probationOverdue: '{count, plural, other {# nhân sự đã quá hạn kết thúc thử việc (từ {date}).}}',
@@ -8948,6 +8950,8 @@ export const vi = {
         hiringBudgetAlert: '{count, plural, other {Có # phạm vi định biên tuyển dụng đã đầy hoặc vượt số suất được duyệt.}}',
         globalPayrollDraftOpen: '{count, plural, other {Có # bảng lương nháp chế độ toàn cầu đang mở cần rà soát.}}',
         globalPayrollMissingPayoutDetails: '{count, plural, other {Có # nhân sự đang làm việc chưa có thông tin tài khoản nhận lương.}}',
+        hrOnboardingMissingPayrollFields: '{count, plural, other {Có # nhân sự đang làm việc còn thiếu thông tin hồ sơ chặn kỳ lương tới.}}',
+        hrSelfOnboardingPendingReview: '{count, plural, other {Có # hồ sơ nhân viên tự khai đã gửi và đang chờ HR kiểm tra, phê duyệt.}}',
       },
     },
   },

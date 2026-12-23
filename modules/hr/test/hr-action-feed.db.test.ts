@@ -568,12 +568,16 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
       severity: 'warn',
     });
 
-    // legalEntityId filter isolation: branchId only sees branchContractEmp's expired contract + 01/PLI
+    // legalEntityId filter isolation: branchId only sees branchContractEmp's expired contract + 01/PLI + onboarding payroll blockers
     const branchFeed = await o.query<HrActionFeedResult>(o.owner, 'hr.action_feed', {
       legalEntityId: branchId,
       now: asOf,
     });
-    expect(branchFeed.items.map((i) => i.id)).toEqual(['contract-renewal-overdue', 'pli-01-window']);
+    expect(branchFeed.items.map((i) => i.id)).toEqual([
+      'contract-renewal-overdue',
+      'pli-01-window',
+      'hr-onboarding-missing-payroll-fields',
+    ]);
     expect(branchFeed.items.find((i) => i.id === 'contract-renewal-overdue')?.count).toBe(1);
 
     const defaultFeed = await o.query<HrActionFeedResult>(o.owner, 'hr.action_feed', {
