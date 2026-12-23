@@ -534,7 +534,7 @@ export function DocumentsPage() {
           rerecorded: t('status.rerecorded'),
         },
         truncatedRowLabel: t('csv.truncatedRowLabel'),
-        truncatedNotice: t('csv.truncatedNotice', { count: loadedDocs.length }),
+        truncatedNotice: t('csv.truncatedNotice', { exported: visibleDocs.length, loaded: loadedDocs.length }),
       },
     });
     const filename = documentsCsvFilename({

@@ -3295,7 +3295,8 @@ export const vi = {
         notes: 'Ghi chú',
       },
       truncatedRowLabel: 'Lưu ý: dữ liệu chưa đầy đủ',
-      truncatedNotice: 'Đang hiển thị {count, number} chứng từ mới nhất; tải thêm trước khi xuất để có đủ sổ chứng từ.',
+      truncatedNotice:
+        'Đã xuất {exported, number} dòng đã lọc trong {loaded, number} chứng từ mới nhất đã tải; tải thêm để xuất đủ sổ.',
     },
     columns: {
       issueDate: 'Ngày HĐ',

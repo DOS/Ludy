@@ -3273,7 +3273,8 @@ export const en = {
         notes: 'Notes',
       },
       truncatedRowLabel: 'Notice: partial data',
-      truncatedNotice: 'Showing the {count, number} newest documents; load more before exporting for the full register.',
+      truncatedNotice:
+        'Exported {exported, plural, one {# filtered row} other {# filtered rows}} from the {loaded, number} newest loaded documents; load more before exporting for the full register.',
     },
     columns: {
       issueDate: 'Invoice date',

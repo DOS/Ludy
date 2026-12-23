@@ -161,7 +161,8 @@ const EN_LABELS: DocumentsCsvLabels = {
     rerecorded: en.documents.status.rerecorded,
   },
   truncatedRowLabel: en.documents.csv.truncatedRowLabel,
-  truncatedNotice: 'Showing the 2 newest documents; load more before exporting for the full register.',
+  truncatedNotice:
+    'Exported 2 filtered rows from the 5 newest loaded documents; load more before exporting for the full register.',
 };
 
 function renderScreen(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
@@ -374,7 +375,7 @@ describe('All Documents formula-safe UTF-8 BOM CSV export (#12203)', () => {
     expect(lines[2]).toContain('\'\u200B+HYPERLINK(""https://evil.test"")');
     expect(lines[2]).toContain('"\'\t=SUM(A1:A2)"');
     expect(lines[3]).toBe(
-      'Notice: partial data,,,,,,,,VND,,,,,"Showing the 2 newest documents; load more before exporting for the full register."',
+      'Notice: partial data,,,,,,,,VND,,,,,"Exported 2 filtered rows from the 5 newest loaded documents; load more before exporting for the full register."',
     );
 
     const csvComplete = buildDocumentsCsv({
@@ -596,6 +597,7 @@ describe('DocumentsPage direction/status filters, summary strip, CSV export, and
       expect(csvText).toContain('Cong ty Ban Hang');
       expect(csvText).not.toContain('Cong ty Mua Hang');
       expect(csvText).toContain('Notice: partial data');
+      expect(csvText).toContain('Exported 1 filtered row from the 3 newest loaded documents');
 
       // Filter to Purchase + Voided -> shows voided total 5,500,000
       await act(async () => {
