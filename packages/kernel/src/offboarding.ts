@@ -79,6 +79,7 @@ export const EXPORT_TABLES = {
   // identities they wrote under, the org's internal notes on them and its retention. Read marks are per-member state and stay out.
   'kernel.channel_access': { from: 'ludy_kernel.channel_access', omit: [] },
   'kernel.conversation_setting': { from: 'ludy_kernel.conversation_setting', omit: [] },
+  'kernel.conversation_routing_rule': { from: 'ludy_kernel.conversation_routing_rule', omit: [] },
   // Cached platform avatar thumbnails (avatar_data_url, #11991) are omitted from org offboarding exports.
   'kernel.conversation_identity': { from: 'ludy_kernel.conversation_identity', omit: ['avatar_data_url'] },
   'kernel.conversation': { from: 'ludy_kernel.conversation', omit: [] },
@@ -484,6 +485,9 @@ export const EXPORT_TABLES = {
   'projects.project_cycle_task_history': { from: 'ludy_projects.project_cycle_task_history', omit: [] },
   'projects.project_expense': { from: 'ludy_projects.project_expense', omit: [] },
   'projects.project_goal': { from: 'ludy_projects.project_goal', omit: [] },
+  'projects.project_deliverable_proof': { from: 'ludy_projects.project_deliverable_proof', omit: ['decided_by_email_hash'] },
+  'projects.project_deliverable_proof_pin': { from: 'ludy_projects.project_deliverable_proof_pin', omit: ['author_email_hash'] },
+  'projects.project_deliverable_proof_revision': { from: 'ludy_projects.project_deliverable_proof_revision', omit: [] },
   'projects.project_goal_link': { from: 'ludy_projects.project_goal_link', omit: [] },
   'projects.project_handover_pack': { from: 'ludy_projects.project_handover_pack', omit: [] },
   'projects.project_issue_template': { from: 'ludy_projects.project_issue_template', omit: [] },

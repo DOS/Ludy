@@ -1216,6 +1216,7 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
             periodMonth: '2026-12',
             summary: {
               periodMonth: '2026-12',
+              eligibleRevenueVnd: '50000000',
               grossCommissionVnd: '2500000',
               totalClawbackVnd: '0',
               payableCommissionVnd: '2500000',

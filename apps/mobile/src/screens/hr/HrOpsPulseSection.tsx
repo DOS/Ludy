@@ -122,6 +122,7 @@ export interface HrOpsPulseSectionProps {
   headerContent?: ReactNode;
   onNavigateHrTab?: (tab: 'team') => void;
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onRefresh?: () => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
   localAuth?: LocalAuthPort;
 }
@@ -300,6 +301,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     headerContent,
     onNavigateHrTab,
     onFocusSelfOnboarding,
+    onRefresh,
     onScopeRevoked,
     localAuth = deviceLocalAuth,
   } = props;
@@ -821,6 +823,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setDigestNeedsMfa(false);
     setBranchWindow(currentBranchCoverageWindow());
     setKioskOfflineRefreshSignal((prev) => prev + 1);
+    onRefresh?.();
     void actionFeedQuery.refetch();
     void executiveQuery.refetch();
     void opsBranchSummaryQuery.refetch();
@@ -837,6 +840,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     executiveQuery.refetch,
     opsBranchSummaryQuery.refetch,
     opsBranchGapsQuery.refetch,
+    onRefresh,
     qc,
     serverUrl,
     orgSlug,

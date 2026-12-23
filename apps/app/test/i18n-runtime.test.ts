@@ -196,5 +196,29 @@ describe('catalog-source.browser (#8173)', () => {
     expect(enFirst.common.cancel).toBe('Cancel');
     expect(browserSource.isSourceCatalogLoaded('en')).toBe(true);
     expect(browserSource.getLoadedSourceCatalog('en')).toBe(enFirst);
+
+    // Loading a lazy app chunk after boot merges it into the active locale and marks the other locale incomplete
+    // until a switch downloads that same active chunk set (#12172).
+    const viWithProjects = await browserSource.loadSourceChunks('vi', ['projects']);
+    expect(browserSource.isSourceChunkLoaded('vi', 'projects')).toBe(true);
+    expect(viWithProjects.projects).toBeDefined();
+    expect(browserSource.isSourceCatalogLoaded('en')).toBe(false);
+
+    const enAfterSwitch = await browserSource.loadSourceCatalog('en');
+    expect(browserSource.isSourceChunkLoaded('en', 'projects')).toBe(true);
+    expect(browserSource.isSourceCatalogLoaded('en')).toBe(true);
+    expect(enAfterSwitch.projects).toBeDefined();
+  });
+
+  it('loads public-page chunks without pulling workspace core on /-/sign and /-/quote (#12172)', async () => {
+    vi.resetModules();
+    const browserSource = await import('../src/i18n/catalog-source.browser.ts');
+
+    const quoteCatalog = await browserSource.loadSourceCatalog('vi', '/-/quote');
+    expect(browserSource.isSourceChunkLoaded('vi', 'public-core')).toBe(true);
+    expect(browserSource.isSourceChunkLoaded('vi', 'public-quote')).toBe(true);
+    expect(browserSource.isSourceChunkLoaded('vi', 'core')).toBe(false);
+    expect(quoteCatalog.common.cancel).toBe('Hủy');
+    expect(quoteCatalog.quoteDocument).toBeDefined();
   });
 });

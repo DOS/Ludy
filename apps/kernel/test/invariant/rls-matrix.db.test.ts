@@ -258,9 +258,9 @@ const PENDING_TABLES = new Set<string>([
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #12124 (Wave D4, Step 0): org-scoped deterministic Inbox smart routing rules and round-robin cursor state (user/system read; owner/admin or system write). Land before their migration.
-  'ludy_kernel.conversation_routing_cursor',
-  'ludy_kernel.conversation_routing_rule',
+  // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
+  // #12196 (Phase A2, Step 0): per-member, per-org pinned AppRail sub-apps preference (UNIQUE (org_id, user_id), restrictive own-member RLS). Lands before its migration.
+  'ludy_kernel.member_nav_prefs',
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): external_mcp_action_proposal, external_mcp_server, external_mcp_server_secret (MACHINERY), and external_mcp_tool graduated to active RLS checks.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
@@ -295,10 +295,7 @@ const PENDING_TABLES = new Set<string>([
   // #11385 Step 0 (#11384) -> Slice 1 (Wave 36C): ludy_projects.project_cash_advance, project_cash_advance_settlement, project_material_issue, and project_material_return graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11763 Step 0 (#11746) -> Slice 1 (Wave 37A): ludy_projects.project_budget_line graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11829 Step 0 (#11799) -> Slice 1 (Wave 37C): ludy_projects.project_snag and ludy_projects.project_warranty graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_warranty).
-  // #12051 (Projects Wave 38A Step 0): visual deliverable proofing headers, revision snapshots, and coordinate markup pins under #2604 project_visibility + user/system read + briefing_sealed_closed. Land before their tables.
-  'ludy_projects.project_deliverable_proof',
-  'ludy_projects.project_deliverable_proof_pin',
-  'ludy_projects.project_deliverable_proof_revision',
+  // #12078 Step 0 (#12051) -> Slice 1 (Wave 38A): ludy_projects.project_deliverable_proof, project_deliverable_proof_revision, and project_deliverable_proof_pin graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -314,6 +311,9 @@ const PENDING_TABLES = new Set<string>([
   // #7835 Step 0 -> #7840 (eSign Wave 4B Slice 30; Refs #3318): ludy_sign.envelope_installment graduated to active RLS checks.
   // #8318 Step 0 -> Step 1: ludy_social.occasion_off graduated to active RLS checks (NO_UPDATE: insert and delete only).
   // #9894 Step 0 (#10002) -> Slice 1: ludy_social.listening_item, ludy_social.listening_source, and ludy_social.listening_source_secret graduated to active RLS checks.
+  // #12123 (Wave D3, Step 0): one-page campaign landing pages (/p/<slug>) and PII-free submission consent/attribution linkage. Land before their tables.
+  'ludy_social.landing_page',
+  'ludy_social.landing_page_submission',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -479,6 +479,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.meeting_platform_recording', () => 'false'], // A member's own suggested and imported platform recordings, read by that member, a user (C1, #3173).
   ['ludy_kernel.member_coworker_thread', () => 'false'], // A member's own external coworker chat threads (#5681); read and written by that member in a user context, never by an agent context.
   ['ludy_kernel.member_home_layout', () => 'false'], // A member's own Global Home layout preference (#4925); read by that member in a user context, never by an agent context.
+  ['ludy_kernel.member_nav_prefs', () => 'false'], // A member's own pinned AppRail sub-apps preference (#12196); read by that member in a user context, never by an agent context.
   ['ludy_kernel.member_permission_override', () => 'false'], // Read by the member and the admins in a user context.
   ['ludy_kernel.member_vy_memory', (m) => `t.member_user_id OPERATOR(pg_catalog.=) '${m}'::uuid`], // Catalog 'read': its own member's entries (the matrix seeds none for it).
   ['ludy_kernel.member_vy_result', (m) => `t.member_user_id OPERATOR(pg_catalog.=) '${m}'::uuid`], // Its own member's results (the matrix seeds none for it).
@@ -1458,6 +1459,14 @@ const socialListeningSourceRow = (o: { id: string; owner: string }) => ({
   updated_by: o.owner,
 });
 const socialBioPageRow = (o: { id: string; owner: string }) => ({ org_id: o.id, id: randomUUID(), slug: `rls-${tag()}`, title: 'RLS matrix bio', created_by: o.owner });
+const socialLandingPageRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  slug: `rls-lp-${tag()}`,
+  title: 'RLS matrix landing page',
+  headline: 'RLS matrix headline',
+  created_by: o.owner,
+});
 const socialIdeaRow = (o: { id: string; owner: string }) => ({ org_id: o.id, id: randomUUID(), title: 'RLS matrix idea', stage: 'new', created_by: o.owner });
 const socialReviewLinkRow = (o: { id: string; owner: string }) => {
   const post = socialPostRow(o);
@@ -7743,7 +7752,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12124 (Wave D4, Step 0): org-scoped deterministic round-robin cursor for Inbox smart routing (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12124 (Wave D4): org-scoped deterministic round-robin cursor for Inbox smart routing (user/system read; owner/admin or system write).
   'ludy_kernel.conversation_routing_cursor': {
     make: (o) => ({
       row: {
@@ -7754,7 +7763,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #12124 (Wave D4, Step 0): org-scoped deterministic Inbox smart routing rules (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12124 (Wave D4): org-scoped deterministic Inbox smart routing rules (user/system read; owner/admin or system write).
   'ludy_kernel.conversation_routing_rule': {
     make: (o) => ({
       row: {
@@ -8042,6 +8051,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // on a pending invite.
   'ludy_kernel.member_invite': {
     make: (o) => ({ row: { org_id: o.id, email: `invite-${tag()}@rls.test`, role: 'member', invited_by: o.owner } }),
+  },
+  // A member's own pinned AppRail sub-apps preference (#12196): one row per member (UNIQUE (org_id, user_id)), under a restrictive
+  // own-member policy (and system context); agents read and write none.
+  'ludy_kernel.member_nav_prefs': {
+    update: { set: 'pinned_paths = pinned_paths' },
+    noInsertControl: 'one row per member (UNIQUE (org_id, user_id)); a member writes their own through kernel.member_nav_prefs.set (member-nav-prefs.db.test.ts tests it)',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        user_id: o.owner,
+        pinned_paths: '{"/$slug/tasks"}',
+      },
+    }),
   },
   // A permission one member holds or lacks beyond their role presets (ADR-0049 decision 10): written only by the audited command kernel.member.permission.set, so tenant roles write it through that command, not directly.
   'ludy_kernel.member_permission_override': {
@@ -11797,6 +11819,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   'ludy_social.label': { make: (o) => ({ row: socialLabelRow(o) }) },
+  // #12123 (Wave D3, Step 0): one-page campaign landing page (/p/<slug>) and PII-free submission consent/attribution record; land in PENDING_TABLES before their migration.
+  'ludy_social.landing_page': { make: (o) => ({ row: socialLandingPageRow(o) }) },
+  'ludy_social.landing_page_submission': {
+    make: (o) => {
+      const page = socialLandingPageRow(o);
+      return {
+        setup: [{ table: 'ludy_social.landing_page', values: page }],
+        row: { org_id: o.id, id: randomUUID(), page_id: page.id, consent_version: 'v1-draft-pending-62' },
+      };
+    },
+  },
   // A link's preview card (#641), cached per org and URL: asked for by a member, filled in by the worker.
   'ludy_social.link_preview': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), url: `https://example.com/rls-${tag()}`, url_sha256: hex64(), status: 'pending', requested_at: new Date().toISOString() } }),

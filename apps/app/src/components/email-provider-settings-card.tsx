@@ -798,7 +798,7 @@ export function EmailProviderSettingsView({
   );
 }
 
-export function EmailProviderSettingsCard() {
+export function EmailProviderSettingsCard({ onProviderChanged }: { onProviderChanged?: () => void } = {}) {
   const t = useTranslations('email.provider');
   const query = useQuery(orpc.email.providerGet.queryOptions());
   const [stepUpAction, setStepUpAction] = useState<EmailProviderStepUpAction | null>(null);
@@ -807,6 +807,7 @@ export function EmailProviderSettingsCard() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: orpc.email.providerGet.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.email.deliverabilityHealth.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.email.domains.key() }),
     ]);
   };
 
@@ -815,6 +816,7 @@ export function EmailProviderSettingsCard() {
       onSuccess: async () => {
         setStepUpAction(null);
         toast(t('savedToast'));
+        onProviderChanged?.();
         await invalidate();
       },
       onError: (err) => {
@@ -845,6 +847,7 @@ export function EmailProviderSettingsCard() {
       onSuccess: async () => {
         setStepUpAction(null);
         toast(t('disconnectedToast'));
+        onProviderChanged?.();
         await invalidate();
       },
       onError: (err) => {
