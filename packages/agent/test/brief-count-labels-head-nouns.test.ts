@@ -7,7 +7,7 @@ import { briefFiguresPaired } from '../src/member-vy/brief-figure-pairing.ts';
 const KINDS: Readonly<Record<string, string>> = { 'Confirmed obligation': 'sign_obligation', 'Customer receivable': 'customer_receivable', 'Supplier payable': 'supplier_payable' };
 const kindsOf = (facts: readonly string[]): string[] => facts.map((fact) => Object.entries(KINDS).find(([prefix]) => fact.startsWith(prefix))?.[1] ?? 'item');
 const paired = (text: string, facts: readonly string[]): boolean => briefFiguresPaired(text, facts, undefined, kindsOf(facts));
-const OBLIGATION = (pending: number, overdue: number): string => `Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; renewal notice: 2027-05-01; ${pending} pending obligation${pending === 1 ? '' : 's'} (${overdue} overdue); Giao bơ trước tám giờ due 2026-12-01)`;
+const OBLIGATION = (pending: number, overdue: number, task = 'Giao bơ trước tám giờ'): string => `Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; renewal notice: 2027-05-01; ${pending} pending obligation${pending === 1 ? '' : 's'} (${overdue} overdue); ${task} due 2026-12-01)`;
 const RECEIVABLE = (open: number, overdue: number): string => `Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; ${open} open invoices; ${overdue} overdue; overdue: 8.000.000 VND; oldest overdue due: 2026-10-30; last paid: 2026-09-15`;
 const PAYABLE = (unpaid: number): string => `Supplier payable for Công ty Bột Sạch: 36.500.000 VND; ${unpaid} unpaid bills; since 2026-10-02`;
 const both = (text: string): string[] => [text, text.normalize('NFD')];
@@ -21,6 +21,23 @@ describe('"công nợ" and "chứng từ" count invoices and bills', () => {
   });
   it('keeps an honest count of unpaid ones over the payable that holds it', () => {
     for (const noun of ['công nợ', 'chứng từ']) for (const text of both(`Còn 3 ${noun} chưa trả.`)) expect(paired(text, [PAYABLE(3)]), text).toBe(true);
+  });
+});
+
+// (the Codex review of #12022) "công nợ" and "chứng từ" are read as head nouns only where no other head noun stands in the window: next to "nghĩa vụ" or "hóa đơn" they are the object of a verb (the task of an obligation, "Gửi chứng từ"), and the sentence is read exactly as on dev.
+describe('"công nợ" and "chứng từ" next to a known head noun are the object of a verb', () => {
+  it('keeps an honest count of obligations whose task is the object of a verb, as on dev', () => {
+    for (const noun of ['chứng từ', 'công nợ']) {
+      for (const verb of ['gửi', 'lập', 'xuất', 'nhận', 'giao', 'đối chiếu', 'kiểm tra', 'thu', 'xử lý', 'rà soát', 'chốt']) {
+        for (const opener of ['Có', 'Còn']) for (const text of both(`${opener} 1 nghĩa vụ ${verb} ${noun} quá hạn.`)) expect(paired(text, [OBLIGATION(1, 1, `${verb.charAt(0).toUpperCase()}${verb.slice(1)} ${noun}`)]), text).toBe(true);
+      }
+    }
+    for (const text of both('Có 1 nghĩa vụ gửi chứng từ quá hạn.')) expect(paired(text, [OBLIGATION(1, 1, 'Gửi chứng từ')]), text).toBe(true);
+    for (const text of both('Có 1 nghĩa vụ đối chiếu công nợ quá hạn.')) expect(paired(text, [OBLIGATION(1, 1, 'Đối chiếu công nợ')]), text).toBe(true);
+  });
+  it('still drops the wrong count there, as the known noun does', () => {
+    for (const text of both('Có 2 nghĩa vụ gửi chứng từ quá hạn.')) expect(paired(text, [OBLIGATION(1, 1, 'Gửi chứng từ')]), text).toBe(false);
+    for (const text of both('Có 1 nghĩa vụ gửi hóa đơn quá hạn.')) expect(paired(text, [RECEIVABLE(5, 1)]), text).toBe(false);
   });
 });
 

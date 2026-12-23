@@ -232,6 +232,8 @@ function phraseAt(tokens: readonly Token[], at: number): { cls: SentenceClass; l
 // "khoản" (an item: an expense, a debt), "đơn" (an order, and a part of "hóa đơn") and "hợp đồng" (the word of the signing domain) are NOT head nouns: they are said of too many kinds, and stay the fallback (measured on the gold sentences and the test files of the checks, #11407).
 // "việc" (a task) is not one either: it stands in "việc thanh toán ...", "làm việc", "công việc" and "xong việc" next to a count of invoices, and read as the obligations it dropped honest sentences (the review of the first head of #12022); a count of "việc" in the counted position needs its own measurement.
 const NOUNS = new Set(['hoa don', 'cong no', 'chung tu', 'nghia vu', 'invoices', 'invoice', 'bills', 'bill']);
+// "công nợ" and "chứng từ" are read as head nouns only where NO other head noun stands in the window: next to "hóa đơn" or "nghĩa vụ" ("Có 1 nghĩa vụ gửi chứng từ quá hạn.", "Có 1 nghĩa vụ đối chiếu công nợ quá hạn.") they are the object of a verb, and the window is read exactly as it was on dev (#11407, the review of #12022).
+const SOFT_NOUNS = new Set(['cong no', 'chung tu']);
 /** What a head noun counts: a count of "hóa đơn" is a count of invoices and bills, a count of "nghĩa vụ" of obligations, whatever qualifier stands beside it. */
 export type Subject = 'invoices' | 'obligations';
 const SUBJECT_OF_NOUN: Readonly<Record<string, Subject>> = { 'hoa don': 'invoices', 'cong no': 'invoices', 'chung tu': 'invoices', invoices: 'invoices', invoice: 'invoices', bills: 'invoices', bill: 'invoices', 'nghia vu': 'obligations' };
@@ -256,6 +258,8 @@ interface Found {
   readonly noun: boolean;
   /** What the head noun counts, when this wording is one. */
   readonly subject?: Subject;
+  /** A head noun that is only read when no other head noun stands in the window (see `SOFT_NOUNS`). */
+  readonly soft?: boolean;
   /** A wording of an orphan stretch (see `orphanAfter`): read only where it is about what the rest of the window is about. */
   readonly orphan?: boolean;
   /** The wording stands in front of the figure. */
@@ -338,7 +342,7 @@ function foundIn(tokens: readonly Token[], from: number, to: number, figureAt: n
     const noun = NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '));
     const weak = tokens[at]!.text === 'tong' && tokens[at - 1]?.text !== 'tren';
     const subject = noun ? SUBJECT_OF_NOUN[tokens.slice(at, at + hit.length).map((t) => t.text).join(' ')] : undefined;
-    out.push({ cls: hit.cls, distance: at > figureAt ? at - figureAt : figureAt - (at + hit.length - 1), noun, ...(at < figureAt ? { before: true } : {}), ...(weak ? { weak } : {}), ...(subject !== undefined ? { subject } : {}), ...(!noun && negatedAt(tokens, at, hit.length) ? { negated: true } : {}) });
+    out.push({ cls: hit.cls, distance: at > figureAt ? at - figureAt : figureAt - (at + hit.length - 1), noun, ...(at < figureAt ? { before: true } : {}), ...(weak ? { weak } : {}), ...(subject !== undefined ? { subject } : {}), ...(noun && SOFT_NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' ')) ? { soft: true } : {}), ...(!noun && negatedAt(tokens, at, hit.length) ? { negated: true } : {}) });
   }
 }
 
@@ -392,7 +396,7 @@ function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void
     const phrase = tokens.slice(k, k + hit.length).map((t) => t.text).join(' ');
     // A head noun of the stretch gives no class, only the kind of fact the count is of ("2 quá hạn nhưng là nghĩa vụ").
     if (!NOUNS.has(phrase)) found.push({ cls: hit.cls, distance: k - from + 1, noun: false, orphan: true, ...(negatedAt(tokens, k, hit.length) ? { negated: true } : {}) });
-    else found.push({ cls: hit.cls, distance: k - from + 1, noun: true, subject: SUBJECT_OF_NOUN[phrase] as Subject, orphan: true });
+    else found.push({ cls: hit.cls, distance: k - from + 1, noun: true, subject: SUBJECT_OF_NOUN[phrase] as Subject, orphan: true, ...(SOFT_NOUNS.has(phrase) ? { soft: true } : {}) });
   }
   out.push(...found);
 }
@@ -505,6 +509,8 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   if (!near) orphanAfter(tokens, afterFrom, found);
   const ownAfter = found.some((hit) => !hit.noun);
   if (from < i && !(cutByFigure && ownAfter)) foundIn(tokens, from, i - 1, i, found);
+  // A soft head noun next to a hard one is no head noun: the window is read as on dev.
+  if (found.some((hit) => hit.noun && hit.soft !== true)) for (let n = found.length - 1; n >= 0; n -= 1) if (found[n]!.soft === true) found.splice(n, 1);
   // The wordings of the window itself: "tổng" alone is no word of signing unless a signing wording stands beside it, and an orphan stretch counts only where it is about what the window is about.
   const own = found.filter((hit) => hit.orphan !== true);
   const signingFamily = (cls: SentenceClass): boolean => domainOf(cls) === 'signing';
@@ -587,15 +593,16 @@ export function orphanClassesOf(clause: string): SentenceClass[] {
 export function orphanSubjectsOf(clause: string): Subject[] {
   const tokens = tokensOf(clause);
   const subjects = new Set<Subject>();
+  const soft = new Set<Subject>();
   for (let at = 0; at < tokens.length; at += 1) {
     const token = tokens[at]!;
     if (token.figure || token.text === 'de' || token.text === 'tranh' || token.text === 'nham' || token.text === 'neu') break;
     if (token.barrier) continue;
     const hit = phraseAt(tokens, at);
     const phrase = hit === null ? '' : tokens.slice(at, at + hit.length).map((t) => t.text).join(' ');
-    if (NOUNS.has(phrase)) subjects.add(SUBJECT_OF_NOUN[phrase] as Subject);
+    if (NOUNS.has(phrase)) (SOFT_NOUNS.has(phrase) ? soft : subjects).add(SUBJECT_OF_NOUN[phrase] as Subject);
   }
-  return [...subjects];
+  return [...(subjects.size > 0 ? subjects : soft)];
 }
 
 export interface SentenceCount {
