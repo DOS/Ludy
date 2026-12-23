@@ -727,7 +727,17 @@ export function InboxPage() {
           {excludedCount > 0 && <p className="mb-3 text-xs text-subtle-foreground">{t('bulk.excludedSummary', { count: excludedCount })}</p>}
           {!items.isLoading && !items.error && (
             <p className="sr-only" role="status" aria-live="polite" data-testid="inbox-live-status">
-              {t('filter.all', { count: listed.length })}
+              {unclassifiedFilter && activeConfidenceFilter === 'all'
+                ? t('filter.unclassified', { count: listed.length })
+                : !unclassifiedFilter && activeConfidenceFilter === 'high'
+                  ? t('filter.confidenceHigh', { count: listed.length })
+                  : !unclassifiedFilter && activeConfidenceFilter === 'medium'
+                    ? t('filter.confidenceMedium', { count: listed.length })
+                    : !unclassifiedFilter && activeConfidenceFilter === 'low'
+                      ? t('filter.confidenceLow', { count: listed.length })
+                      : !unclassifiedFilter && activeConfidenceFilter === 'all'
+                        ? t('filter.all', { count: listed.length })
+                        : `${t(`tabs.${tab}`)}: ${listed.length}`}
             </p>
           )}
           {items.isLoading ? (

@@ -194,7 +194,7 @@ function OpeningBalanceForm() {
         </Card>
 
         {input && (
-          <Card className="accounting-panel-reveal block p-4">
+          <Card className="accounting-panel-reveal accounting-below-fold block p-4">
             <h2 className="text-sm font-medium text-foreground">{t('stepPreview')}</h2>
             {preview.isLoading ? (
               <div className="mt-3 space-y-3" data-testid="opening-balance-preview-skeleton">
@@ -339,9 +339,7 @@ function OpeningBalanceForm() {
             ) : null}
           </Card>
         )}
-        <div className="accounting-below-fold">
-          <OpeningInvoiceDraftPanel />
-        </div>
+        <OpeningInvoiceDraftPanel />
       </div>
     </>
   );

@@ -456,7 +456,7 @@ export function FinanceCostingPage() {
                       tabIndex: 0,
                       role: 'region',
                       'aria-label': t(`tabs.${activeTab}`),
-                      className: 'max-h-[480px] overflow-auto rounded-md border focus-visible:ring-2 focus-visible:ring-ring',
+                      className: 'max-h-[480px] overflow-auto rounded-md border focus-visible:ring-2 focus-visible:ring-ring print:max-h-none print:overflow-visible',
                     }}
                     data-testid={`costing-table-${activeTab}`}
                   >
