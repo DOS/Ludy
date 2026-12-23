@@ -2937,6 +2937,9 @@ async function appendBudgetWatches(
   }
 }
 
+const ONBOARDING_WATCH_EMPLOYEE_LIMIT = 2000;
+const EMPTY_DOC_KINDS: ReadonlySet<HrEmployeeDocumentKind> = new Set();
+
 async function appendGlobalPayrollWatches(
   ctx: QueryContext,
   items: HrActionFeedItem[],
@@ -2972,6 +2975,7 @@ async function appendGlobalPayrollWatches(
         eb.or([eb('e.erased_at', 'is not', null), eb('e.bank_account_sealed', 'is', null)]),
       )
       .where(leFilterSql('r.legal_entity_id', legalEntityId))
+      .limit(ONBOARDING_WATCH_EMPLOYEE_LIMIT)
       .execute(),
   ]);
 
@@ -3005,9 +3009,6 @@ async function appendGlobalPayrollWatches(
   }
   return missingPayoutEmployeeIds;
 }
-
-const ONBOARDING_WATCH_EMPLOYEE_LIMIT = 2000;
-const EMPTY_DOC_KINDS: ReadonlySet<HrEmployeeDocumentKind> = new Set();
 
 async function appendOnboardingWatches(
   ctx: QueryContext,

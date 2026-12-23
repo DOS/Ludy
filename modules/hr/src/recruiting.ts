@@ -78,6 +78,7 @@ import {
   type InterviewInterval,
 } from '@ludy/l10n-vn';
 import {
+  DEPENDENT_COLUMNS,
   EMPLOYEE_COLUMNS,
   EMPLOYMENT,
   EMPLOYMENT_COLUMNS,
@@ -2159,6 +2160,7 @@ export const candidateHire = defineCommand({
   target: (input) => ({ type: 'hr.candidate', id: input.candidateId }),
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', EMPLOYEE_COLUMNS),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_dependent', DEPENDENT_COLUMNS),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS),
     tableWrite(hrManifest.tables, 'ludy_hr', 'candidate', ['stage', 'agreed_wage', 'planned_start_on', 'hired_employee_id', 'hired_at', 'updated_at']),
     CANDIDATE_STAGE_TRANSITION_WRITE,

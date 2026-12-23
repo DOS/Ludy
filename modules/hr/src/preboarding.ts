@@ -684,8 +684,12 @@ export const preboardingInviteRevoke = defineCommand({
       .where('id', '=', existing.id)
       .execute();
 
+    let shreddedStagingKey = false;
     if (stagingRef !== null) {
-      await sql`SELECT ludy_kernel.subject_key_shred(${[stagingRef]}::text[]) AS n`.execute(ctx.trx);
+      const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(${[stagingRef]}::text[]) AS n`.execute(
+        ctx.trx,
+      );
+      shreddedStagingKey = Number(rows[0]?.n ?? 0) > 0;
     }
 
     ctx.audit({
@@ -693,7 +697,7 @@ export const preboardingInviteRevoke = defineCommand({
       legalEntityId: existing.legal_entity_id,
       previousStatus: existing.status,
       newStatus: 'revoked',
-      shreddedStagingKey: stagingRef !== null,
+      shreddedStagingKey,
     });
 
     return { inviteId: existing.id, status: 'revoked' };
@@ -762,9 +766,11 @@ export const preboardingInviteReject = defineCommand({
 
     let shreddedKey = false;
     if (stagingRef !== null) {
-      await sql`SELECT ludy_kernel.subject_key_shred(${[stagingRef]}::text[]) AS n`.execute(ctx.trx);
-      shreddedKey = true;
-    } else if (existing.employee_id === null) {
+      const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(${[stagingRef]}::text[]) AS n`.execute(
+        ctx.trx,
+      );
+      shreddedKey = Number(rows[0]?.n ?? 0) > 0;
+    } else if (existing.employee_id === null && ctx.role === 'owner') {
       const existingEmp = await ctx.trx
         .selectFrom('ludy_hr.payroll_employee')
         .select('id')
@@ -790,6 +796,72 @@ export const preboardingInviteReject = defineCommand({
     return { inviteId: existing.id, status: 'rejected' };
   },
 });
+
+/**
+ * Idempotently syncs submitted VN tax dependents from a preboarding invite into `ludy_hr.payroll_dependent`.
+ * Never creates VN tax dependents on Global Mode organizations.
+ */
+export async function syncVnPreboardingDependents(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  params: {
+    legalEntityId: string;
+    employeeId: string;
+    dependentsJson: unknown;
+    expectedStartDate: Date | string | null | undefined;
+    actorUserId: string;
+  },
+): Promise<number> {
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select('localization_pack')
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  if (tenant?.localization_pack === 'global') return 0;
+
+  const submittedDependents = parseDependentsJson(params.dependentsJson);
+  if (submittedDependents.length === 0) return 0;
+
+  const existingDeps = await ctx.trx
+    .selectFrom('ludy_hr.payroll_dependent')
+    .select(['display_name', 'relation', 'birth_date'])
+    .where('org_id', '=', ctx.orgId)
+    .where('employee_id', '=', params.employeeId)
+    .where('ended_on', 'is', null)
+    .execute();
+  const dedupeKey = (name: string, relation: string, birthDate: string | null) =>
+    `${name.trim().toLowerCase()}|${relation}|${birthDate ?? ''}`;
+  const seen = new Set<string>(
+    existingDeps.map((d) => dedupeKey(d.display_name, d.relation, toIsoDate(d.birth_date))),
+  );
+  const registeredOn = toIsoDate(params.expectedStartDate) ?? vietnamDay(ctx.now);
+  let dependentsCreated = 0;
+  for (const dep of submittedDependents) {
+    const cleanName = dep.fullName.trim();
+    if (!cleanName) continue;
+    const birthIso = dep.birthDate ?? null;
+    const key = dedupeKey(cleanName, dep.relationship, birthIso);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    await ctx.trx
+      .insertInto('ludy_hr.payroll_dependent')
+      .values({
+        org_id: ctx.orgId,
+        legal_entity_id: params.legalEntityId,
+        employee_id: params.employeeId,
+        display_name: cleanName,
+        relation: dep.relationship,
+        birth_date: birthIso,
+        registered_on: registeredOn,
+        national_id_sealed: null,
+        tax_code_sealed: null,
+        created_by: params.actorUserId,
+        created_at: ctx.now,
+      })
+      .execute();
+    dependentsCreated += 1;
+  }
+  return dependentsCreated;
+}
 
 export const preboardingInviteApprove = defineCommand({
   name: 'hr.preboarding.invite.approve',
@@ -831,13 +903,6 @@ export const preboardingInviteApprove = defineCommand({
       requestedFields && requestedFields.length > 0 ? new Set<HrPreboardingRequestableField>(requestedFields) : null;
     const fieldAllowed = (field: HrPreboardingRequestableField): boolean =>
       requestedSet === null || requestedSet.has(field);
-
-    const tenant = await ctx.trx
-      .selectFrom('ludy_kernel.tenant')
-      .select('localization_pack')
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirst();
-    const isGlobalOrg = tenant?.localization_pack === 'global';
 
     const resolvedBankCode = fieldAllowed('bankPayout')
       ? resolveEffectiveBankCode(existing.bank_code, existing.bank_routing_code)
@@ -1018,52 +1083,17 @@ export const preboardingInviteApprove = defineCommand({
         .execute();
     }
 
-    let dependentsCreated = 0;
-    if (!isGlobalOrg && fieldAllowed('dependents')) {
-      const submittedDependents = parseDependentsJson(existing.dependents_json);
-      if (submittedDependents.length > 0) {
-        const existingDeps = await ctx.trx
-          .selectFrom('ludy_hr.payroll_dependent')
-          .select(['display_name', 'relation', 'birth_date'])
-          .where('org_id', '=', ctx.orgId)
-          .where('employee_id', '=', employeeId)
-          .where('ended_on', 'is', null)
-          .execute();
-        const dedupeKey = (name: string, relation: string, birthDate: string | null) =>
-          `${name.trim().toLowerCase()}|${relation}|${birthDate ?? ''}`;
-        const seen = new Set<string>(
-          existingDeps.map((d) => dedupeKey(d.display_name, d.relation, toIsoDate(d.birth_date))),
-        );
-        const registeredOn = toIsoDate(existing.expected_start_date) ?? vietnamDay(ctx.now);
-        for (const dep of submittedDependents) {
-          const cleanName = dep.fullName.trim();
-          if (!cleanName) continue;
-          const birthIso = dep.birthDate ?? null;
-          const key = dedupeKey(cleanName, dep.relationship, birthIso);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          await ctx.trx
-            .insertInto('ludy_hr.payroll_dependent')
-            .values({
-              org_id: ctx.orgId,
-              legal_entity_id: existing.legal_entity_id,
-              employee_id: employeeId,
-              display_name: cleanName,
-              relation: dep.relationship,
-              birth_date: birthIso,
-              registered_on: registeredOn,
-              national_id_sealed: null,
-              tax_code_sealed: null,
-              created_by: actorUserId,
-              created_at: ctx.now,
-            })
-            .execute();
-          dependentsCreated += 1;
-        }
-        if (dependentsCreated > 0) {
-          changed.push('dependents');
-        }
-      }
+    const dependentsCreated = fieldAllowed('dependents')
+      ? await syncVnPreboardingDependents(ctx, {
+          legalEntityId: existing.legal_entity_id,
+          employeeId,
+          dependentsJson: existing.dependents_json,
+          expectedStartDate: existing.expected_start_date,
+          actorUserId,
+        })
+      : 0;
+    if (dependentsCreated > 0) {
+      changed.push('dependents');
     }
 
     await ctx.trx
@@ -1088,8 +1118,12 @@ export const preboardingInviteApprove = defineCommand({
       .where('id', '=', existing.id)
       .execute();
 
+    let shreddedStagingKey = false;
     if (stagingRef !== null) {
-      await sql`SELECT ludy_kernel.subject_key_shred(${[stagingRef]}::text[]) AS n`.execute(ctx.trx);
+      const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(${[stagingRef]}::text[]) AS n`.execute(
+        ctx.trx,
+      );
+      shreddedStagingKey = Number(rows[0]?.n ?? 0) > 0;
     }
 
     ctx.audit({
@@ -1097,7 +1131,7 @@ export const preboardingInviteApprove = defineCommand({
       employeeId,
       legalEntityId: existing.legal_entity_id,
       createdEmployee,
-      shreddedStagingKey: stagingRef !== null,
+      shreddedStagingKey,
       ...(dependentsCreated > 0 ? { dependentsCreated } : {}),
       ...(changed.length > 0 ? { changed } : {}),
     });

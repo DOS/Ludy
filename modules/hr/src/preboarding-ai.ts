@@ -121,7 +121,12 @@ export const preboardingAiReadinessSource = defineQuery({
       ])
       .where('pi.org_id', '=', ctx.orgId)
       .where(legalEntityScopeSql('pi.legal_entity_id'))
-      .where((eb) => eb.or([eb('pi.employee_id', 'is', null), eb('emp.erased_at', 'is', null)]));
+      .where((eb) =>
+        eb.or([
+          eb('pi.employee_id', 'is', null),
+          eb.and([eb('emp.erased_at', 'is', null), eb('emp.status', '=', 'active')]),
+        ]),
+      );
     if (input.legalEntityId !== undefined) {
       inviteQ = inviteQ.where('pi.legal_entity_id', '=', input.legalEntityId);
     }
@@ -134,7 +139,12 @@ export const preboardingAiReadinessSource = defineQuery({
       .select(sql<string>`COUNT(*)::text`.as('cnt'))
       .where('pi.org_id', '=', ctx.orgId)
       .where(legalEntityScopeSql('pi.legal_entity_id'))
-      .where((eb) => eb.or([eb('pi.employee_id', 'is', null), eb('emp.erased_at', 'is', null)]));
+      .where((eb) =>
+        eb.or([
+          eb('pi.employee_id', 'is', null),
+          eb.and([eb('emp.erased_at', 'is', null), eb('emp.status', '=', 'active')]),
+        ]),
+      );
     if (input.legalEntityId !== undefined) {
       countQ = countQ.where('pi.legal_entity_id', '=', input.legalEntityId);
     }
@@ -341,7 +351,7 @@ export const preboardingAiReadinessSource = defineQuery({
         if (missingConsent) counts.missingConsentCount += 1;
       }
       if (expiresSoon) counts.expiresSoonCount += 1;
-      if (inviteKind === 'employee_self_onboarding' && status === 'submitted') {
+      if (inviteKind === 'employee_self_onboarding' && status === 'submitted' && !missingConsent) {
         counts.selfOnboardingReadyForApprovalCount =
           (counts.selfOnboardingReadyForApprovalCount ?? 0) + 1;
       }

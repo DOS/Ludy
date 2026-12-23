@@ -219,7 +219,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       const inv = await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
         employeeId: emp.employeeId,
         inviteKind: 'employee_self_onboarding',
-        requestedFields: ['bank', 'taxId'],
+        requestedFields: ['bankPayout', 'taxCode'],
       });
       createdIds.push(inv.inviteId);
     }
@@ -229,13 +229,13 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
         employeeId: emp.employeeId,
         inviteKind: 'employee_self_onboarding',
-        requestedFields: ['bank'],
+        requestedFields: ['bankPayout'],
       });
     } catch (err) {
       caught = err;
     }
     expect(caught).toBeInstanceOf(DomainError);
-    expect((caught as DomainError).code).toBe('HR_PREBOARDING_MAX_ACTIVE_INVITES');
+    expect((caught as DomainError).code).toBe('HR_PREBOARDING_LIMIT');
     expect((caught as DomainError).status).toBe(409);
 
     // Revoking one frees a slot so a new invite succeeds
@@ -243,7 +243,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
     const sixth = await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
       employeeId: emp.employeeId,
       inviteKind: 'employee_self_onboarding',
-      requestedFields: ['bank'],
+      requestedFields: ['bankPayout'],
     });
     expect(sixth.inviteId).toBeTruthy();
   });
@@ -265,7 +265,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
     const inv1 = await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
       employeeId: vnEmp.employeeId,
       inviteKind: 'employee_self_onboarding',
-      requestedFields: ['bank', 'taxId', 'dependents'],
+      requestedFields: ['bankPayout', 'taxCode', 'dependents'],
     });
 
     const sub1 = await vnHttp.request('/api/hr/preboarding/submit', {
@@ -273,6 +273,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         token: inv1.token,
+        displayName: 'Nguyen Thi Phu Thuoc',
         pdplConsentAccepted: true,
         taxCode: '8234567891',
         bankCode: 'VCB',
@@ -307,17 +308,18 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
 
     // Audit event records dependentsCreated count only (zero plaintext dependent names)
     const auditRes = await withAdmin((c) =>
-      c.query<{ detail: string }>(
-        `SELECT detail::text AS detail
+      c.query<{ detail: Record<string, unknown> }>(
+        `SELECT detail
            FROM ludy_kernel.audit_event
           WHERE org_id = $1 AND command = 'hr.preboarding.invite.approve' AND outcome = 'ok'
           ORDER BY id DESC LIMIT 1`,
         [vn.orgId],
       ),
     );
-    expect(auditRes.rows[0]?.detail).toContain('"dependentsCreated":2');
-    expect(auditRes.rows[0]?.detail).not.toContain('Nguyen Be Mot');
-    expect(auditRes.rows[0]?.detail).not.toContain('Nguyen Me Hai');
+    expect(auditRes.rows[0]?.detail.dependentsCreated).toBe(2);
+    const auditText = JSON.stringify(auditRes.rows[0]?.detail ?? {});
+    expect(auditText).not.toContain('Nguyen Be Mot');
+    expect(auditText).not.toContain('Nguyen Me Hai');
 
     // Second invite with 1 duplicate dependent + 1 new dependent inserts only the new one (idempotent)
     const inv2 = await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
@@ -330,6 +332,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         token: inv2.token,
+        displayName: 'Nguyen Thi Phu Thuoc',
         pdplConsentAccepted: true,
         dependents: [
           { fullName: 'Nguyen Be Mot', relationship: 'child', birthDate: '2020-04-10' },
@@ -368,13 +371,14 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
     const glInv = await gl.exec<HrPreboardingInviteCreated>(gl.owner, 'hr.preboarding.invite.create', {
       employeeId: glEmp.employeeId,
       inviteKind: 'employee_self_onboarding',
-      requestedFields: ['bank', 'taxId', 'dependents'],
+      requestedFields: ['bankPayout', 'taxCode', 'dependents'],
     });
     const glSub = await glHttp.request('/api/hr/preboarding/submit', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         token: glInv.token,
+        displayName: 'Alex Global Dependents',
         pdplConsentAccepted: true,
         taxCode: 'US-TIN-9988',
         bankName: 'Chase Bank',
@@ -435,6 +439,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         token: invReject.token,
+        displayName: 'Sam Shredding Target',
         pdplConsentAccepted: true,
         emergencyContact: 'Reject Emergency 555-0199',
         bankName: 'Reject Bank',
@@ -455,7 +460,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
         emergency_contact: string | null;
         bank_name: string | null;
         bank_routing_code: string | null;
-        bank_account_sealed: Buffer | null;
+        bank_account_sealed: string | null;
         staging_subject_ref: string | null;
       }>(
         `SELECT status, emergency_contact, bank_name, bank_routing_code, bank_account_sealed, staging_subject_ref
@@ -472,12 +477,12 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       staging_subject_ref: null,
     });
     const stagingKeyRejected = await withAdmin((c) =>
-      c.query<{ destroyed_at: Date | null }>(
-        `SELECT destroyed_at FROM ludy_kernel.subject_key WHERE org_id = $1 AND subject = $2`,
+      c.query<{ ref: string }>(
+        `SELECT ref FROM ludy_kernel.subject_key WHERE org_id = $1 AND ref = $2`,
         [gl.orgId, `preboarding_invite:${invReject.inviteId}`],
       ),
     );
-    expect(stagingKeyRejected.rows[0]?.destroyed_at).not.toBeNull();
+    expect(stagingKeyRejected.rows).toEqual([]);
 
     // Employee's own sealed bank account is STILL intact after invite rejection
     const empAfterReject = await gl.query<HrEmployee>(
@@ -488,16 +493,17 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
     );
     expect(empAfterReject.accountNumber).toBe('INIT-ACCT-1234');
 
-    // 2) Reject legacy candidate invite (employee_id IS NULL): shreds candidate subject_key too
-    const legacyInv = await gl.exec<HrPreboardingInviteCreated>(gl.owner, 'hr.preboarding.invite.create', {
-      displayName: 'Legacy Candidate Reject',
+    // 2a) Owner rejecting legacy candidate invite (employee_id IS NULL): shreds candidate subject_key too
+    const legacyInvOwner = await gl.exec<HrPreboardingInviteCreated>(gl.owner, 'hr.preboarding.invite.create', {
+      displayName: 'Legacy Candidate Owner Reject',
       inviteKind: 'candidate',
     });
-    const legacySub = await http.request('/api/hr/preboarding/submit', {
+    const legacySubOwner = await http.request('/api/hr/preboarding/submit', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        token: legacyInv.token,
+        token: legacyInvOwner.token,
+        displayName: 'Legacy Candidate Owner Reject',
         pdplConsentAccepted: true,
         emergencyContact: 'Legacy Contact',
         bankName: 'Legacy Bank',
@@ -505,17 +511,53 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
         bankAccount: 'LEG-44556677',
       }),
     });
-    expect(legacySub.status).toBe(200);
-    await gl.exec(gl.admin, 'hr.preboarding.invite.reject', {
-      inviteId: legacyInv.inviteId,
+    expect(legacySubOwner.status).toBe(200);
+    await gl.exec(gl.owner, 'hr.preboarding.invite.reject', {
+      inviteId: legacyInvOwner.inviteId,
     });
     const legacyKey = await withAdmin((c) =>
-      c.query<{ destroyed_at: Date | null }>(
-        `SELECT destroyed_at FROM ludy_kernel.subject_key WHERE org_id = $1 AND subject = $2`,
-        [gl.orgId, `employee:${legacyInv.inviteId}`],
+      c.query<{ ref: string }>(
+        `SELECT ref FROM ludy_kernel.subject_key WHERE org_id = $1 AND ref = $2`,
+        [gl.orgId, `employee:${legacyInvOwner.inviteId}`],
       ),
     );
-    expect(legacyKey.rows[0]?.destroyed_at).not.toBeNull();
+    expect(legacyKey.rows).toEqual([]);
+
+    // 2b) Admin rejecting legacy candidate invite succeeds without SUBJECT_KEY_FORBIDDEN and clears PII columns
+    const legacyInvAdmin = await gl.exec<HrPreboardingInviteCreated>(gl.owner, 'hr.preboarding.invite.create', {
+      displayName: 'Legacy Candidate Admin Reject',
+      inviteKind: 'candidate',
+    });
+    const legacySubAdmin = await http.request('/api/hr/preboarding/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: legacyInvAdmin.token,
+        displayName: 'Legacy Candidate Admin Reject',
+        pdplConsentAccepted: true,
+        emergencyContact: 'Legacy Admin Contact',
+        bankName: 'Legacy Admin Bank',
+        bankRoutingCode: 'LEGBUS33',
+        bankAccount: 'LEG-88990011',
+      }),
+    });
+    expect(legacySubAdmin.status).toBe(200);
+    await gl.exec(gl.admin, 'hr.preboarding.invite.reject', {
+      inviteId: legacyInvAdmin.inviteId,
+    });
+    const legacyAdminRow = await withAdmin((c) =>
+      c.query<{ status: string; emergency_contact: string | null; bank_name: string | null; bank_account_sealed: string | null }>(
+        `SELECT status, emergency_contact, bank_name, bank_account_sealed
+           FROM ludy_hr.preboarding_invite WHERE org_id = $1 AND id = $2`,
+        [gl.orgId, legacyInvAdmin.inviteId],
+      ),
+    );
+    expect(legacyAdminRow.rows[0]).toEqual({
+      status: 'rejected',
+      emergency_contact: null,
+      bank_name: null,
+      bank_account_sealed: null,
+    });
 
     // 3) Revoke pending invite clears emergency_contact / bank_name / bank_routing_code
     const invRevoke = await gl.exec<HrPreboardingInviteCreated>(gl.owner, 'hr.preboarding.invite.create', {
@@ -547,6 +589,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         token: invBeforeErase.token,
+        displayName: 'Sam Shredding Target',
         pdplConsentAccepted: true,
         emergencyContact: 'Erase Emergency 555-0200',
         bankName: 'Erase Bank',
@@ -591,7 +634,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
         emergency_contact: string | null;
         bank_name: string | null;
         bank_routing_code: string | null;
-        bank_account_sealed: Buffer | null;
+        bank_account_sealed: string | null;
         staging_subject_ref: string | null;
       }>(
         `SELECT status, emergency_contact, bank_name, bank_routing_code, bank_account_sealed, staging_subject_ref
@@ -608,12 +651,12 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       staging_subject_ref: null,
     });
     const stagingKeyErased = await withAdmin((c) =>
-      c.query<{ destroyed_at: Date | null }>(
-        `SELECT destroyed_at FROM ludy_kernel.subject_key WHERE org_id = $1 AND subject = $2`,
+      c.query<{ ref: string }>(
+        `SELECT ref FROM ludy_kernel.subject_key WHERE org_id = $1 AND ref = $2`,
         [gl.orgId, `preboarding_invite:${invBeforeErase.inviteId}`],
       ),
     );
-    expect(stagingKeyErased.rows[0]?.destroyed_at).not.toBeNull();
+    expect(stagingKeyErased.rows).toEqual([]);
   });
 
   it('runs Global-aware Ly autonomous checks (llmCost: 0) on both VN and Global orgs with AI-off parity and zero VN leakage on Global', async () => {
@@ -633,13 +676,14 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
     const vnSubmittedInv = await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
       employeeId: vnEmpBlocked.employeeId,
       inviteKind: 'employee_self_onboarding',
-      requestedFields: ['bank', 'taxId'],
+      requestedFields: ['bankPayout', 'taxCode'],
     });
     const vnSubRes = await vnHttp.request('/api/hr/preboarding/submit', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         token: vnSubmittedInv.token,
+        displayName: 'Tran Van Thieu Ho So',
         pdplConsentAccepted: true,
         taxCode: '8234567999',
         bankCode: 'VCB',
@@ -652,7 +696,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
     const vnStaleInv = await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
       employeeId: vnEmpBlocked.employeeId,
       inviteKind: 'employee_self_onboarding',
-      requestedFields: ['cccd'],
+      requestedFields: ['nationalId'],
       expiresInHours: 24 * 10,
     });
     await withAdmin((c) =>
@@ -723,13 +767,14 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
     const glSubmittedInv = await gl.exec<HrPreboardingInviteCreated>(gl.owner, 'hr.preboarding.invite.create', {
       employeeId: glEmpBlocked.employeeId,
       inviteKind: 'employee_self_onboarding',
-      requestedFields: ['bank', 'taxId'],
+      requestedFields: ['bankPayout', 'taxCode'],
     });
     const glSubRes = await glHttp.request('/api/hr/preboarding/submit', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         token: glSubmittedInv.token,
+        displayName: 'Emma Global Incomplete',
         pdplConsentAccepted: true,
         taxCode: 'GB-NI-AB123456C',
         bankName: 'Barclays',
@@ -741,7 +786,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
     await gl.exec<HrPreboardingInviteCreated>(gl.owner, 'hr.preboarding.invite.create', {
       employeeId: glEmpBlocked.employeeId,
       inviteKind: 'employee_self_onboarding',
-      requestedFields: ['cccd'],
+      requestedFields: ['nationalId'],
       expiresInHours: 12,
     });
 
@@ -828,13 +873,14 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
     const vnInv = await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
       employeeId: vnEmp.employeeId,
       inviteKind: 'employee_self_onboarding',
-      requestedFields: ['bank'],
+      requestedFields: ['bankPayout'],
     });
     const vnSub = await vnHttp.request('/api/hr/preboarding/submit', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         token: vnInv.token,
+        displayName: 'Pham Thi Can Bo Sung',
         pdplConsentAccepted: true,
         bankCode: 'VCB',
         bankAccount: '007100223344',
@@ -914,6 +960,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         token: glInvB.token,
+        displayName: 'Global Missing Tax And Id',
         pdplConsentAccepted: true,
         taxCode: 'US-TIN-2002',
       }),
