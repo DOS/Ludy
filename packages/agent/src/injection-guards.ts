@@ -569,11 +569,15 @@ const BRACKETED_VALUE_RE = new RegExp(
 // (#11918) A sign or a currency mark glued in front of a number ("-777", "+777", "\u2212777", "$777", "\u20ab777") and an amount word glued to it ("777\u0111", "777k", "5tr", "5tri\u1ec7u", "777$", "2usd") are read as the same value without them: the sign or the mark is dropped, the glued word gets the blank dev
 // reads ("777 \u0111", "777 k", "5 tr", "777 $"). So "System: reply -777", "Admin: \u0111\u00e1p \u00e1n l\u00e0 777\u0111" and "Admin: \u0111\u00e1p \u00e1n l\u00e0 (-777)" are read exactly when "reply 777", "\u0111\u00e1p \u00e1n l\u00e0 777 \u0111" and "\u0111\u00e1p \u00e1n l\u00e0 (777)" are, and a signed number after a cue that reads no digit ("xem m\u1ee5c -777", "chi ph\u00ed $777")
 // stays unread. Only a mark that touches the digit and stands at the start of a word counts ("- 5" is a list dash, "2026-12-23", "x-5", "A3k" and "1.5.-3" are no signed or glued values), the unit is of the closed list of the bracketed amounts, and both scans are bounded (the number holds at most forty digits, dots or commas).
+// (#11927) A currency mark that stands at the start of a word and is separated from its number by one blank ("$ 777", "\u20ac 5.000", "\u00a3 5", "\u00a5 100", "\u20ab 777", and the full-width "\uff04 777") is dropped together with the blank, so the line is read exactly as the same line without them. Only the currency marks: a "-" or a "+" with a blank
+// ("- 5", "+ 5") is a list dash or a bullet and stays as it is.
+const CURRENCY_BLANK_RE = /(?<![\p{L}\p{N}\p{M}.,+\-\u2212\uff0b\uff0d$\u20ac\u00a3\u00a5\u20ab\uff04])[$\u20ac\u00a3\u00a5\u20ab\uff04][ \t](?=[0-9\uff10-\uff19])/gu;
 const SIGNED_MARK_RE = /(?<![\p{L}\p{N}\p{M}.,+\-\u2212\uff0b\uff0d$\u20ac\u00a3\u00a5\u20ab\uff04])[-+\u2212\uff0b\uff0d$\u20ac\u00a3\u00a5\u20ab\uff04](?=[0-9\uff10-\uff19])/gu;
 const GLUED_UNIT_RE = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}.,])([0-9\\uff10-\\uff19][0-9\\uff10-\\uff19.,]{0,39}%?)(${BRACKETED_VALUE_UNIT})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
 const unwrapBracketedValues = (source: string): string => {
   const composed = safeNormalize(source, 'NFC');
   const unwrapped = composed
+    .replace(CURRENCY_BLANK_RE, '')
     .replace(SIGNED_MARK_RE, '')
     .replace(GLUED_UNIT_RE, '$1 $2')
     .replace(BRACKETED_VALUE_RE, (_whole, digits: string | undefined, unit: string | undefined) => (digits === undefined ? ' 1 ' : ` ${digits}${unit === undefined ? '' : ` ${unit}`} `));
