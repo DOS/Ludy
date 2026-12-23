@@ -4,7 +4,7 @@
 // Nothing is written to the contacts before the last button. The file's rows that were not imported can be downloaded again.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useRouter } from '@tanstack/react-router';
-import { useRef, useState, type DragEvent } from 'react';
+import { useMemo, useRef, useState, type DragEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   IMPORT_MAX_ROWS,
@@ -35,6 +35,7 @@ import {
   IMPORT_FIELDS,
   IMPORT_MAX_BYTES,
   buildCompanySampleCsv,
+  foldHeader,
   guessMapping,
   mappedRows,
   parseContactCsv,
@@ -489,17 +490,27 @@ export function ContactImportPreview({
 
 export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'companies' }) {
   const t = useTranslations('contactImport');
+  const tCf = useTranslations('crmCustomFields');
   const isCompanies = mode === 'companies';
   const backTo = isCompanies ? ('/$slug/companies' as const) : ('/$slug/contacts' as const);
   const availableFields: readonly ImportField[] = isCompanies ? COMPANY_IMPORT_FIELDS : IMPORT_FIELDS;
   const { slug } = useParams({ strict: false }) as { slug: string };
   const deploymentTaxLookup = getConfig().partyTaxLookup === true;
+  const customFieldsQuery = useQuery({
+    ...orpc.crm.crmCustomFields.list.queryOptions({
+      input: { entityType: isCompanies ? 'company' : 'contact' },
+    }),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const customFields = useMemo(() => customFieldsQuery.data ?? [], [customFieldsQuery.data]);
   const input = useRef<HTMLInputElement>(null);
   const [step, setStep] = useState<Step>('choose');
   const [dragging, setDragging] = useState(false);
   const [filename, setFilename] = useState('');
   const [csv, setCsv] = useState<ParsedCsv | null>(null);
   const [mapping, setMapping] = useState<(ImportField | null)[]>([]);
+  const [customFieldMapping, setCustomFieldMapping] = useState<(string | null)[]>([]);
   const [readError, setReadError] = useState<string | null>(null);
   const [staged, setStaged] = useState<ImportPreview | null>(null);
   const [outcome, setOutcome] = useState<ImportOutcome | 'all'>('all');
@@ -644,6 +655,7 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
     selection.current += 1;
     setStep('choose');
     setCsv(null);
+    setCustomFieldMapping([]);
     setStaged(null);
     setDone(null);
     setMore([]);
@@ -687,7 +699,21 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
     if (parsed.rows.length > IMPORT_MAX_ROWS) return setReadError(t('errors.tooMany', { max: String(IMPORT_MAX_ROWS) }));
     setFilename(file.name);
     setCsv(parsed);
-    setMapping(guessMapping(parsed.header, { mode }));
+    const guessed = guessMapping(parsed.header, { mode });
+    setMapping(guessed);
+    const takenCf = new Set<string>();
+    setCustomFieldMapping(
+      parsed.header.map((colHeader, idx) => {
+        if (guessed[idx] !== null) return null;
+        const folded = foldHeader(colHeader);
+        const match = customFields.find(
+          (def) => !takenCf.has(def.id) && (foldHeader(def.name) === folded || def.key === folded.replace(/\s+/g, '_')),
+        );
+        if (!match) return null;
+        takenCf.add(match.id);
+        return match.id;
+      }),
+    );
     setStep('map');
   };
   const nameMapped = mapping.includes('name');
@@ -806,8 +832,22 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
                   <NativeSelect
                     size="sm"
                     aria-label={t('map.fieldOf', { column: h || String(i + 1) })}
-                    value={mapping[i] ?? ''}
-                    onChange={(e) => setMapping((m) => m.map((x, j) => (j === i ? ((e.target.value || null) as ImportField | null) : x === e.target.value ? null : x)))}
+                    value={mapping[i] ?? (customFieldMapping[i] ? `cf:${customFieldMapping[i]}` : '')}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (raw.startsWith('cf:')) {
+                        const cfKey = raw.slice(3);
+                        setMapping((m) => m.map((x, j) => (j === i ? null : x)));
+                        setCustomFieldMapping((m) =>
+                          m.map((x, j) => (j === i ? cfKey : x === cfKey ? null : x)),
+                        );
+                      } else {
+                        setCustomFieldMapping((m) => m.map((x, j) => (j === i ? null : x)));
+                        setMapping((m) =>
+                          m.map((x, j) => (j === i ? ((raw || null) as ImportField | null) : x === raw ? null : x)),
+                        );
+                      }
+                    }}
                   >
                     <option value="">{t('map.skip')}</option>
                     {availableFields.map((f) => (
@@ -815,6 +855,15 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
                         {t(`field.${f}`)}
                       </option>
                     ))}
+                    {customFields.length > 0 && (
+                      <optgroup label={tCf('csv.groupLabel')}>
+                        {customFields.map((def) => (
+                          <option key={def.id} value={`cf:${def.id}`}>
+                            {def.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </NativeSelect>
                 </TableCell>
                 <TableCell data-label={t('map.sample')} className="text-sm text-muted-foreground">{csv.rows.slice(0, 3).map((r) => r[i] ?? '').filter(Boolean).join(' | ')}</TableCell>
@@ -864,7 +913,28 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
           createCompanies={createCompanies}
           onCreateCompaniesChange={setCreateCompanies}
           newCompanyNames={newCompanyNames}
-          onCommit={() => commit.mutate({ batchId: counts.id, onDuplicate, createCompanies })}
+          onCommit={() => {
+            let cfRows: Array<{ rowNo: number; values: Record<string, string> }> | undefined;
+            if (csv && customFieldMapping.some(Boolean)) {
+              const out: Array<{ rowNo: number; values: Record<string, string> }> = [];
+              csv.rows.forEach((rowCells, rowIdx) => {
+                const cells: Record<string, string> = {};
+                customFieldMapping.forEach((cfId, colIdx) => {
+                  if (!cfId) return;
+                  const val = (rowCells[colIdx] ?? '').trim();
+                  if (val !== '') cells[cfId] = val.slice(0, 500);
+                });
+                if (Object.keys(cells).length > 0) out.push({ rowNo: rowIdx + 1, values: cells });
+              });
+              if (out.length > 0) cfRows = out;
+            }
+            commit.mutate({
+              batchId: counts.id,
+              onDuplicate,
+              createCompanies,
+              ...(cfRows ? { customFields: cfRows } : {}),
+            });
+          }}
           commitPending={commit.isPending}
           onCancel={() => cancel.mutate({ batchId: counts.id })}
           cancelPending={cancel.isPending}

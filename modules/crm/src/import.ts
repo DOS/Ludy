@@ -43,6 +43,7 @@ import {
 import { checkPartyFields, isEnterpriseTaxCode, readTaxLookupCacheBatch, readTaxLookupSwitch, type CachedTaxLookupEntry } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { applyCsvCustomFieldValues, type CsvCustomFieldRowAssignment } from './custom-fields.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const IMPORTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -711,6 +712,13 @@ export const importCommit = defineCommand({
     const taken = { email: new Set<string>(), phone: new Set<string>() };
     // The fields each filled party got, by name, for the audit row.
     const filled: { partyId: string; fields: string[] }[] = [];
+    const customFieldsByRowNo = new Map<number, Record<string, string>>();
+    if (input.customFields) {
+      for (const entry of input.customFields) {
+        if (Object.keys(entry.values).length > 0) customFieldsByRowNo.set(entry.rowNo, entry.values);
+      }
+    }
+    const customFieldAssignments: CsvCustomFieldRowAssignment[] = [];
     // The companies of the file go first, so a person's row that names one finds it made, wherever it stands in the file.
     const ordered = [...live.filter((c) => c.kind === 'organization'), ...live.filter((c) => c.kind !== 'organization')];
     for (const c of ordered) {
@@ -745,6 +753,15 @@ export const importCommit = defineCommand({
         if (c.email) taken.email.add(c.email.toLowerCase());
         const pk = phoneKey(c.phone);
         if (pk) taken.phone.add(pk);
+        const rowCf = customFieldsByRowNo.get(c.rowNo);
+        if (rowCf) {
+          customFieldAssignments.push({
+            entityType: c.kind === 'organization' ? 'company' : 'contact',
+            entityId: id,
+            cells: rowCf,
+            fillEmptyOnly: false,
+          });
+        }
         await ctx.activity('kernel.party', id, 'party.imported', 'Nhập từ tệp');
         continue;
       }
@@ -794,11 +811,32 @@ export const importCommit = defineCommand({
             if ('email' in set && c.email) taken.email.add(c.email.toLowerCase());
             if ('phone' in set && pk) taken.phone.add(pk);
             await ctx.activity('kernel.party', locked.id, 'party.import_filled', 'Bổ sung thông tin từ tệp');
+            const rowCf = customFieldsByRowNo.get(c.rowNo);
+            if (rowCf) {
+              customFieldAssignments.push({
+                entityType: locked.kind === 'organization' ? 'company' : 'contact',
+                entityId: locked.id,
+                cells: rowCf,
+                fillEmptyOnly: true,
+              });
+            }
             continue;
+          }
+          const rowCf = customFieldsByRowNo.get(c.rowNo);
+          if (rowCf) {
+            customFieldAssignments.push({
+              entityType: locked.kind === 'organization' ? 'company' : 'contact',
+              entityId: locked.id,
+              cells: rowCf,
+              fillEmptyOnly: true,
+            });
           }
         }
       }
       skipped.push({ rowNo: c.rowNo, reason: v.reason ?? 'DUPLICATE_IN_FILE' });
+    }
+    if (customFieldAssignments.length > 0) {
+      await applyCsvCustomFieldValues(ctx, userId, customFieldAssignments);
     }
     skipped.sort((a, b) => a.rowNo - b.rowNo);
     await ctx.trx.deleteFrom('ludy_crm.import_row').where('org_id', '=', ctx.orgId).where('batch_id', '=', batch.id).execute();

@@ -3,9 +3,12 @@
 // Reuses the shared formula neutralization and RFC 4180 quoting primitives from deal-csv-export.ts,
 // respects the organization's baseCurrency, and exports Vietnamese diacritics cleanly for Excel.
 import {
+  formatCustomFieldExportValue,
   vietnamDate,
   vietnamToday,
   type Contact,
+  type CrmCustomFieldDefinition,
+  type CrmCustomFieldScalarValue,
   type PartyLifecycleStage,
   type TargetAccountTier,
 } from '@ludy/kernel-contract';
@@ -48,18 +51,25 @@ export interface ContactCsvExportLabels {
   noLabel: string;
 }
 
+export interface ContactCsvCustomFields {
+  definitions: readonly CrmCustomFieldDefinition[];
+  byEntityId: Readonly<Record<string, Readonly<Record<string, CrmCustomFieldScalarValue>>>>;
+}
+
 export function buildContactsCsv(
   contacts: readonly Contact[],
   mode: 'people' | 'companies',
   members: readonly ContactCsvMember[],
   labels: ContactCsvExportLabels,
   baseCurrency = 'VND',
+  customFields?: ContactCsvCustomFields,
 ): string {
   const memberLabelById = new Map(members.map((m) => [m.userId, m.displayName || m.email]));
   const currency = baseCurrency.trim() || 'VND';
+  const cfDefs = customFields?.definitions ?? [];
 
-  const headerCells =
-    mode === 'companies'
+  const headerCells = [
+    ...(mode === 'companies'
       ? [
           labels.headers.name,
           labels.headers.taxCode,
@@ -90,7 +100,9 @@ export function buildContactsCsv(
           labels.headers.baseCurrency,
           labels.headers.archived,
           labels.headers.createdAt,
-        ];
+        ]),
+    ...cfDefs.map((d) => d.name),
+  ];
 
   const lines: string[] = [headerCells.map(escapeCsvCell).join(',')];
 
@@ -104,9 +116,16 @@ export function buildContactsCsv(
     const tagsCell = (contact.profile?.tags ?? []).join('; ');
     const archivedLabel = contact.profile?.archivedAt ? labels.yesLabel : labels.noLabel;
     const createdDate = vietnamDate(contact.createdAt);
+    const cfRow = cfDefs.length > 0 ? customFields?.byEntityId[contact.id] : undefined;
+    const cfCells = cfDefs.map((def) =>
+      formatCustomFieldExportValue(def, cfRow?.[def.id] ?? null, {
+        trueLabel: labels.yesLabel,
+        falseLabel: labels.noLabel,
+      }),
+    );
 
-    const rowCells =
-      mode === 'companies'
+    const rowCells = [
+      ...(mode === 'companies'
         ? [
             contact.name,
             contact.taxCode ?? '',
@@ -137,7 +156,9 @@ export function buildContactsCsv(
             currency,
             archivedLabel,
             createdDate,
-          ];
+          ]),
+      ...cfCells,
+    ];
 
     lines.push(rowCells.map(escapeCsvCell).join(','));
   }

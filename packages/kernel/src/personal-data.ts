@@ -88,6 +88,8 @@ import {
   PROJECT_MATERIAL_NOTE_MAX,
   PROJECT_MATERIAL_RETURN_NOTE_MAX,
   PROJECT_COLUMN_NAME_MAX,
+  CRM_CUSTOM_FIELD_NAME_MAX,
+  CRM_CUSTOM_FIELD_TEXT_MAX,
   PROJECT_CUSTOM_FIELD_NAME_MAX,
   PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES,
   PROJECT_CUSTOM_FIELD_OPTION_LABEL_MAX,
@@ -344,6 +346,22 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     list: true,
     reason: 'Free-text tags on a contact or company profile that may name or hold contact details of a person (#11198)',
+  },
+  // CRM Custom Fields (#12122): field names, select option labels, and custom field values. Values of data_class = 'pii' on an erased person contact (or their deals) are deleted on erasure; matching free-text mentions are redacted in place.
+  'ludy_crm.custom_field_definition.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A CRM custom field's label, which may mention a person: mentions are replaced with a redaction marker (#12122)",
+  },
+  'ludy_crm.custom_field_definition.options': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Select option labels stored on a CRM custom field, which may mention a person: matching option labels are replaced with a redaction marker (#12122)',
+  },
+  'ludy_crm.custom_field_value.text_value': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Custom field value stored on a CRM Contact, Company, or Deal: values for data_class = pii fields on an erased person (or their deals) are deleted, and matching free-text mentions are redacted (#12122)',
   },
   // Per-rep Dy writing style optional sign-off (#9314): user-typed short sign-off line (<= 120 chars) that may hold a person's name, phone, or email.
   'ludy_crm.rep_style_profile.default_sign_off': {
@@ -4558,7 +4576,9 @@ async function findPersonalData(
             ? dyBundleItemsMatch(probe, ref)
             : key === 'ludy_projects.project_saved_view.filters' || key === 'ludy_projects.project_automation_proposal.payload'
               ? projectSavedViewFiltersMatch(probe, ref)
-              : key === 'ludy_projects.project_custom_field.options' || key === 'ludy_projects.project_meta_field.options_json'
+              : key === 'ludy_projects.project_custom_field.options' ||
+                  key === 'ludy_projects.project_meta_field.options_json' ||
+                  key === 'ludy_crm.custom_field_definition.options'
               ? projectCustomFieldOptionsMatch(probe, ref)
               : key === 'ludy_projects.project_intake_form.custom_questions'
                 ? projectIntakeCustomQuestionsMatch(probe, ref)
@@ -5254,6 +5274,71 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  // CRM Custom Fields marked data_class = 'pii' (#12122): add person-linked values (on the person contact or their deals) not already matched by the generic free-text scan above.
+  const seenCrmCustomFieldValueIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.custom_field_value.text_value' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const crmCustomFieldValueEntry = PERSONAL_DATA_COLUMNS['ludy_crm.custom_field_value.text_value'];
+  const crmPiiCustomFieldValues = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT cfv.id,
+           pg_catalog.jsonb_build_object(
+             'id', cfv.id,
+             'field_id', cfv.field_id,
+             'field_name', cfd.name,
+             'data_class', cfd.data_class,
+             'entity_type', cfv.entity_type,
+             'entity_id', cfv.entity_id,
+             'field_type', cfd.field_type,
+             'text_value', cfv.text_value,
+             'numeric_value', cfv.numeric_value,
+             'date_value', cfv.date_value,
+             'bool_value', cfv.bool_value,
+             'option_key', cfv.option_key
+           ) AS row
+      FROM ludy_crm.custom_field_value cfv
+      JOIN ludy_crm.custom_field_definition cfd
+        ON cfd.org_id = cfv.org_id
+       AND cfd.id = cfv.field_id
+     WHERE cfv.org_id = ${orgId}::uuid
+       AND cfd.data_class = 'pii'
+       AND (
+         (
+           cfv.entity_type = 'contact'
+           AND EXISTS (
+             SELECT 1
+               FROM ludy_kernel.party p
+              WHERE p.org_id = cfv.org_id
+                AND p.id = cfv.entity_id
+                AND p.kind = 'person'
+                AND ${partySignalFilter}
+           )
+         )
+         OR (
+           cfv.entity_type = 'deal'
+           AND EXISTS (
+             SELECT 1
+               FROM ludy_crm.deal d
+               JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
+              WHERE d.org_id = cfv.org_id
+                AND d.id = cfv.entity_id
+                AND p.kind = 'person'
+                AND ${partySignalFilter}
+           )
+         )
+       )
+     ORDER BY cfv.updated_at DESC, cfv.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (crmPiiCustomFieldValues.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of crmPiiCustomFieldValues.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenCrmCustomFieldValueIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_crm.custom_field_value.text_value',
+      handling: crmCustomFieldValueEntry.handling,
+      reason: crmCustomFieldValueEntry.reason,
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   // Meeting text the owner cannot read (an attendees-only meeting, a draft that is not theirs): counted per recorder, never listed (#2594, ADR-0047 points 2 and 7).
   let meetingText: PersonalDataResult['meetingText'] = null;
   if (privateCounts) {
@@ -5589,6 +5674,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.company_dossier.unverified_and_questions',
   'ludy_crm.party_profile.target_notes',
   'ludy_crm.party_profile.tags',
+  'ludy_crm.custom_field_definition.name',
+  'ludy_crm.custom_field_definition.options',
+  'ludy_crm.custom_field_value.text_value',
   'ludy_crm.pre_meeting_brief.summary',
   'ludy_crm.pre_meeting_brief.points',
   'ludy_crm.pre_meeting_brief.facts',
@@ -6270,6 +6358,35 @@ export const personalDataErase = defineCommand({
                    (pg_catalog.cardinality(o.tags) > 0) AS had_tags`.execute(ctx.trx);
       add('ludy_crm.party_profile.target_notes', clearedPersonProfiles.filter((r) => r.had_notes).length);
       add('ludy_crm.party_profile.tags', clearedPersonProfiles.filter((r) => r.had_tags).length);
+      // CRM Custom Fields marked data_class = 'pii' (#12122): delete values belonging to erased person contacts or their deals.
+      const { rows: deletedPiiCustomFieldValues } = await sql<{ id: string }>`
+        DELETE FROM ludy_crm.custom_field_value cfv
+         USING ludy_crm.custom_field_definition cfd
+         WHERE cfv.org_id = ${ctx.orgId}::uuid
+           AND cfd.org_id = cfv.org_id
+           AND cfd.id = cfv.field_id
+           AND cfd.data_class = 'pii'
+           AND (
+             (
+               cfv.entity_type = 'contact'
+               AND cfv.entity_id IN (
+                 SELECT lp.id
+                   FROM ludy_kernel.party lp
+                  WHERE lp.org_id = cfv.org_id AND lp.id = ANY(${linkedPartyIds}::uuid[]) AND lp.kind = 'person'
+               )
+             )
+             OR (
+               cfv.entity_type = 'deal'
+               AND cfv.entity_id IN (
+                 SELECT d.id
+                   FROM ludy_crm.deal d
+                   JOIN ludy_kernel.party lp ON lp.org_id = d.org_id AND lp.id = d.party_id
+                  WHERE d.org_id = cfv.org_id AND lp.id = ANY(${linkedPartyIds}::uuid[]) AND lp.kind = 'person'
+               )
+             )
+           )
+         RETURNING cfv.id`.execute(ctx.trx);
+      add('ludy_crm.custom_field_value.text_value', deletedPiiCustomFieldValues.length);
     }
     // The calendar events a cleared booking holds are titled "<event type>: <visitor name>": the title goes back to the event type's alone (the booking's own name column may be cleared already, so every
     // cleared booking's events are looked at, not only those that held a name just now).
@@ -10396,6 +10513,57 @@ export const personalDataErase = defineCommand({
            AND ${freeTextMatch(probe, profileTagsText)}
          RETURNING pp.id`.execute(ctx.trx);
       add('ludy_crm.party_profile.tags', redactedProfileTags.length);
+
+      // CRM Custom Fields (#12122): redact free-text mentions in field names, select option labels, and text values (guarded against short numbers).
+      const crmCfNameMatch = freeTextMatch(probe, sql.ref('cfd.name'));
+      const crmCfOptionsMatch = projectCustomFieldOptionsMatch(probe, sql.ref('cfd.options'));
+      const { rows: redactedCrmCfDefs } = await sql<{ name: boolean; options: boolean }>`
+        WITH matched AS (
+          SELECT cfd.org_id,
+                 cfd.id,
+                 (${crmCfNameMatch}) AS name_matched,
+                 (cfd.options IS NOT NULL AND coalesce(${crmCfOptionsMatch}, false)) AS options_matched,
+                 CASE
+                   WHEN ${crmCfNameMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('cfd.name'), REDACTED_MARK)}, ${CRM_CUSTOM_FIELD_NAME_MAX}::int)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE cfd.name
+                 END AS next_name,
+                 CASE
+                   WHEN cfd.options IS NOT NULL AND coalesce(${crmCfOptionsMatch}, false)
+                     THEN ${projectCustomFieldOptionsRedact(probe, sql.ref('cfd.options'), REDACTED_MARK)}
+                   ELSE cfd.options
+                 END AS next_options
+            FROM ludy_crm.custom_field_definition cfd
+           WHERE cfd.org_id = ${ctx.orgId}::uuid
+             AND (${crmCfNameMatch} OR (cfd.options IS NOT NULL AND coalesce(${crmCfOptionsMatch}, false)))
+        )
+        UPDATE ludy_crm.custom_field_definition cfd
+           SET name = m.next_name,
+               options = m.next_options,
+               updated_at = ${ctx.now}
+          FROM matched m
+         WHERE cfd.org_id = m.org_id
+           AND cfd.id = m.id
+         RETURNING m.name_matched AS name, m.options_matched AS options`.execute(ctx.trx);
+      add('ludy_crm.custom_field_definition.name', redactedCrmCfDefs.filter((r) => r.name).length);
+      add('ludy_crm.custom_field_definition.options', redactedCrmCfDefs.filter((r) => r.options).length);
+
+      const crmCfValueMatch = freeTextMatch(probe, sql.ref('cfv.text_value'));
+      const { rows: redactedCrmCfValues } = await sql<{ id: string }>`
+        UPDATE ludy_crm.custom_field_value cfv
+           SET text_value = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('cfv.text_value'), REDACTED_MARK)}, ${CRM_CUSTOM_FIELD_TEXT_MAX}::int)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+         WHERE cfv.org_id = ${ctx.orgId}::uuid
+           AND cfv.text_value IS NOT NULL
+           AND ${crmCfValueMatch}
+         RETURNING cfv.id`.execute(ctx.trx);
+      add('ludy_crm.custom_field_value.text_value', redactedCrmCfValues.length);
 
       // Org Uy ad-draft style optional brand-voice tagline (#2474): clear when mentioning an erased person's name/contact (guarded against short numbers).
       const adTaglinePred = freeTextMatch(probe, sql.ref('asp.brand_tagline'));

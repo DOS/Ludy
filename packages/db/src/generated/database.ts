@@ -47,6 +47,8 @@ export interface LudyCrmSchema {
   'ludy_crm.booking_zns_config': CrmBookingZnsConfigTable;
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
+  'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
+  'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.deal_setting': CrmDealSettingTable;
@@ -1204,6 +1206,44 @@ export interface CrmCompanyDossierTable {
   unverified_and_questions: ColumnType<unknown, string | undefined, string>;
   created_by_user_id: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.custom_field_definition */
+export interface CrmCustomFieldDefinitionTable {
+  org_id: string;
+  id: Generated<string>;
+  entity_type: string;
+  key: string;
+  name: string;
+  field_type: string;
+  data_class: Generated<string>;
+  options: ColumnType<unknown, string | null | undefined, string | null>;
+  position: Generated<number>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.custom_field_value */
+export interface CrmCustomFieldValueTable {
+  org_id: string;
+  id: Generated<string>;
+  field_id: string;
+  entity_type: string;
+  entity_id: string;
+  party_id: string | null;
+  deal_id: string | null;
+  text_value: string | null;
+  numeric_value: string | null;
+  date_value: string | null;
+  bool_value: boolean | null;
+  option_key: string | null;
+  source: Generated<string>;
+  human_verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

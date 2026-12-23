@@ -3,6 +3,7 @@
 // columns, and posts the rows. The server stages them with how each one was classified, the person looks at the preview,
 // and only then commits, which creates the new parties. Nothing is written to `party` before the commit.
 import { z } from 'zod';
+import { zCrmCustomFieldImportCells } from './crm-custom-fields.ts';
 import { zId } from './schemas.ts';
 
 export const IMPORT_MAX_ROWS = 2000;
@@ -66,7 +67,20 @@ export type ImportStage = z.infer<typeof zImportStage>;
 
 export const zImportRef = z.strictObject({ batchId: zId });
 // createCompanies: make the companies the file names that the org does not have (the preview counts them); without it those people are imported with no company.
-export const zImportCommit = z.strictObject({ batchId: zId, onDuplicate: z.enum(IMPORT_ON_DUPLICATE), createCompanies: z.boolean().default(false) });
+export const zImportCommit = z.strictObject({
+  batchId: zId,
+  onDuplicate: z.enum(IMPORT_ON_DUPLICATE),
+  createCompanies: z.boolean().default(false),
+  customFields: z
+    .array(
+      z.strictObject({
+        rowNo: z.number().int().min(1).max(IMPORT_MAX_ROWS),
+        values: zCrmCustomFieldImportCells,
+      }),
+    )
+    .max(IMPORT_MAX_ROWS)
+    .optional(),
+});
 export const zImportPreviewQuery = z.strictObject({
   batchId: zId,
   outcome: z.enum(IMPORT_OUTCOMES).optional(),

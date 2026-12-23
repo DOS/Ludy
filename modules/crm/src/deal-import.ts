@@ -23,6 +23,7 @@ import {
 import { checkPartyFields, memberProfiles } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { applyCsvCustomFieldValues, type CsvCustomFieldRowAssignment } from './custom-fields.ts';
 import { ensureStages } from './deals.ts';
 import { loadOrgBaseCurrency } from './org-currency.ts';
 
@@ -131,6 +132,7 @@ interface ValidatedRow {
   contactPhone: string | null;
   contactPhoneKey: string | null;
   ownerRaw: string | null;
+  customFields: Record<string, string> | null;
 }
 
 type RowPrecheck =
@@ -222,6 +224,7 @@ function precheckRow(index: number, raw: DealImportRowInput, stages: StageResolv
       contactPhone,
       contactPhoneKey,
       ownerRaw,
+      customFields: raw.customFields && Object.keys(raw.customFields).length > 0 ? raw.customFields : null,
     },
   };
 }
@@ -335,6 +338,7 @@ interface PlannedDeal {
   stageFallback: boolean;
   expectedClose: string | null;
   ownerUserId: string;
+  customFields: Record<string, string> | null;
 }
 
 async function rebalanceStageDeals(ctx: CommandContext, stageId: string): Promise<string | null> {
@@ -635,6 +639,7 @@ export const dealImportCsv = defineCommand({
         stageFallback: row.stageFallback,
         expectedClose: row.expectedClose,
         ownerUserId: ownerResolver.resolve(row.ownerRaw, userId),
+        customFields: row.customFields,
       });
       resultsByIndex[row.index] = {
         rowNo: row.rowNo,
@@ -823,6 +828,21 @@ export const dealImportCsv = defineCommand({
 
       for (const d of dealsToCreate) {
         await ctx.activity('kernel.party', d.partyId, 'deal.created', 'Nhập cơ hội từ CSV');
+      }
+
+      const customFieldAssignments: CsvCustomFieldRowAssignment[] = [];
+      for (const d of dealsToCreate) {
+        if (d.customFields) {
+          customFieldAssignments.push({
+            entityType: 'deal',
+            entityId: d.id,
+            cells: d.customFields,
+            fillEmptyOnly: false,
+          });
+        }
+      }
+      if (customFieldAssignments.length > 0) {
+        await applyCsvCustomFieldValues(ctx, userId, customFieldAssignments);
       }
     }
 

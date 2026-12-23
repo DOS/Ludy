@@ -37,6 +37,7 @@ import {
   DEAL_IMPORT_FIELDS,
   DEAL_SAMPLE_FILENAME,
   buildDealSampleCsv,
+  foldHeader,
   parseDealCsvFile,
   previewDealCsvRows,
   rejectsCsv,
@@ -211,6 +212,7 @@ function DealImportDialogBody({
   onClose: () => void;
 }) {
   const t = useTranslations('deals');
+  const tCf = useTranslations('crmCustomFields');
   const common = useTranslations('common');
   const { locale } = useLocaleSetting();
   const fileInputId = useId();
@@ -248,11 +250,19 @@ function DealImportDialogBody({
     ? (pipelineStagesQuery.data ?? [])
     : stagesForPipeline(stages, selectedPipelineId);
 
+  const dealCustomFieldsQuery = useQuery({
+    ...orpc.crm.crmCustomFields.list.queryOptions({ input: { entityType: 'deal' } }),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const dealCustomFields = useMemo(() => dealCustomFieldsQuery.data ?? [], [dealCustomFieldsQuery.data]);
+
   const [step, setStep] = useState<Step>('upload');
   const [dragging, setDragging] = useState(false);
   const [filename, setFilename] = useState<string>('');
   const [parsed, setParsed] = useState<ParsedCsv | null>(null);
   const [mapping, setMapping] = useState<(DealImportField | null)[]>([]);
+  const [customFieldMapping, setCustomFieldMapping] = useState<(string | null)[]>([]);
   const [fileError, setFileError] = useState<{ code: DealCsvFileError; rowCount?: number } | null>(null);
   const [createMissingParties, setCreateMissingParties] = useState(true);
   const [skipDuplicates, setSkipDuplicates] = useState(true);
@@ -266,8 +276,8 @@ function DealImportDialogBody({
 
   const preview = useMemo(() => {
     if (!parsed) return null;
-    return previewDealCsvRows(parsed.rows, mapping, effectiveStages, baseCurrency);
-  }, [parsed, mapping, effectiveStages, baseCurrency]);
+    return previewDealCsvRows(parsed.rows, mapping, effectiveStages, baseCurrency, customFieldMapping);
+  }, [parsed, mapping, effectiveStages, baseCurrency, customFieldMapping]);
 
   const fieldLabel = (field: DealImportField): string => t(`importCsv.fields.${field}`);
   const reasonLabel = (code: DealImportErrorCode): string => t(`importCsv.reasons.${code}`);
@@ -304,6 +314,19 @@ function DealImportDialogBody({
     setFilename(file.name);
     setParsed(res.parsed);
     setMapping(res.mapping);
+    const takenCf = new Set<string>();
+    setCustomFieldMapping(
+      res.parsed.header.map((colHeader, idx) => {
+        if (res.mapping[idx] !== null) return null;
+        const folded = foldHeader(colHeader);
+        const match = dealCustomFields.find(
+          (def) => !takenCf.has(def.id) && (foldHeader(def.name) === folded || def.key === folded.replace(/\s+/g, '_')),
+        );
+        if (!match) return null;
+        takenCf.add(match.id);
+        return match.id;
+      }),
+    );
     setSummary(null);
     setStep('map');
   };
@@ -321,7 +344,21 @@ function DealImportDialogBody({
     void handleFile(file);
   };
 
-  const updateMapping = (colIndex: number, nextField: DealImportField | null) => {
+  const updateMapping = (colIndex: number, rawValue: string) => {
+    if (rawValue.startsWith('cf:')) {
+      const cfKey = rawValue.slice(3);
+      setMapping((prev) => prev.map((current, idx) => (idx === colIndex ? null : current)));
+      setCustomFieldMapping((prev) =>
+        prev.map((current, idx) => {
+          if (idx === colIndex) return cfKey;
+          if (current === cfKey) return null;
+          return current;
+        }),
+      );
+      return;
+    }
+    const nextField = rawValue === '' ? null : (rawValue as DealImportField);
+    setCustomFieldMapping((prev) => prev.map((current, idx) => (idx === colIndex ? null : current)));
     setMapping((prev) =>
       prev.map((current, idx) => {
         if (idx === colIndex) return nextField;
@@ -520,6 +557,8 @@ function DealImportDialogBody({
                 {parsed.header.map((colHeader, idx) => {
                   const sampleVal = parsed.rows[0]?.[idx] ?? '';
                   const current = mapping[idx] ?? null;
+                  const currentCf = customFieldMapping[idx] ?? null;
+                  const selectValue = current ?? (currentCf ? `cf:${currentCf}` : '');
                   return (
                     <div key={`${colHeader}-${idx}`} className="rounded-lg border border-border/70 bg-card p-2.5">
                       <label className="block space-y-1">
@@ -529,11 +568,10 @@ function DealImportDialogBody({
                         <NativeSelect
                           aria-label={t('importCsv.map.selectAria', { column: colHeader || String(idx + 1) })}
                           data-testid={`deal-import-map-col-${idx}`}
-                          value={current ?? ''}
+                          value={selectValue}
                           disabled={importMutation.isPending}
                           onChange={(e) => {
-                            const next = e.target.value === '' ? null : (e.target.value as DealImportField);
-                            updateMapping(idx, next);
+                            updateMapping(idx, e.target.value);
                           }}
                           className="w-full text-xs max-md:min-h-11"
                         >
@@ -543,6 +581,15 @@ function DealImportDialogBody({
                               {fieldLabel(field)}
                             </option>
                           ))}
+                          {dealCustomFields.length > 0 && (
+                            <optgroup label={tCf('csv.groupLabel')}>
+                              {dealCustomFields.map((def) => (
+                                <option key={def.id} value={`cf:${def.id}`}>
+                                  {def.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
                         </NativeSelect>
                       </label>
                       {sampleVal && (

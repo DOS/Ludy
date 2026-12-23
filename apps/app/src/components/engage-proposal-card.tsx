@@ -69,6 +69,7 @@ const KIND_KEYS = [
   "crm_order_shipment_create",
   "crm_sales_order_deliver",
   "crm_sales_order_cancel",
+  "crm_custom_field_fill",
   "social_post_submit",
   "social_variant_schedule",
   "social_occasion_pack_apply",
@@ -170,6 +171,9 @@ const FIELD_KEYS = [
   "utmCampaign",
   "utmContent",
   "steps",
+  "entityType",
+  "entityId",
+  "values",
 ] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ["startsAt", "at", "slotAt", "due", "sendAt"] as const;
@@ -251,6 +255,8 @@ const ABOUT_KEYS = [
   "suppressionDetector",
   "itemFiguresCheck",
   "stockPromiseFlag",
+  "customFieldTarget",
+  "customFieldUpdates",
 ] as const satisfies readonly EngageProposalView["about"][number]["label"][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView["about"][number]["label"] extends (typeof ABOUT_KEYS)[number]

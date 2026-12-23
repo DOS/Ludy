@@ -3,7 +3,16 @@
 // Prepends UTF-8 BOM so Vietnamese diacritics render cleanly in Excel, formats VND amounts as exact
 // decimal strings via decimal.js (never JS floats), and prefixes leading formula triggers (=, +, -, @, \t, \r)
 // with a single quote before RFC 4180 quoting.
-import { vietnamDate, vietnamToday, type Deal, type DealStageKind, type PipelineStage } from '@ludy/kernel-contract';
+import {
+  formatCustomFieldExportValue,
+  vietnamDate,
+  vietnamToday,
+  type CrmCustomFieldDefinition,
+  type CrmCustomFieldScalarValue,
+  type Deal,
+  type DealStageKind,
+  type PipelineStage,
+} from '@ludy/kernel-contract';
 import { money, toMoney } from '@ludy/l10n-vn';
 
 export const DEAL_CSV_UTF8_BOM = '\uFEFF';
@@ -51,14 +60,23 @@ export function formatDealCsvAmount(amount: string): string {
   return toMoney(money(amount));
 }
 
+export interface DealCsvCustomFields {
+  definitions: readonly CrmCustomFieldDefinition[];
+  byEntityId: Readonly<Record<string, Readonly<Record<string, CrmCustomFieldScalarValue>>>>;
+  yesLabel?: string;
+  noLabel?: string;
+}
+
 export function buildDealsCsv(
   deals: readonly Deal[],
   stages: readonly PipelineStage[],
   members: readonly DealCsvMember[],
   labels: DealCsvExportLabels,
+  customFields?: DealCsvCustomFields,
 ): string {
   const stageNameById = new Map(stages.map((s) => [s.id, s.name]));
   const memberLabelById = new Map(members.map((m) => [m.userId, m.displayName ?? m.email]));
+  const cfDefs = customFields?.definitions ?? [];
 
   const headerCells = [
     labels.headers.title,
@@ -72,6 +90,7 @@ export function buildDealsCsv(
     labels.headers.lostReason,
     labels.headers.closedAt,
     labels.headers.createdAt,
+    ...cfDefs.map((d) => d.name),
   ];
 
   const lines: string[] = [headerCells.map(escapeCsvCell).join(',')];
@@ -80,6 +99,13 @@ export function buildDealsCsv(
     const stageName = stageNameById.get(deal.stageId) ?? '';
     const statusLabel = labels.statusLabels[deal.stageKind] ?? deal.stageKind;
     const ownerLabel = deal.ownerUserId !== null ? (memberLabelById.get(deal.ownerUserId) ?? '') : '';
+    const cfRow = cfDefs.length > 0 ? customFields?.byEntityId[deal.id] : undefined;
+    const cfCells = cfDefs.map((def) =>
+      formatCustomFieldExportValue(def, cfRow?.[def.id] ?? null, {
+        ...(customFields?.yesLabel ? { trueLabel: customFields.yesLabel } : {}),
+        ...(customFields?.noLabel ? { falseLabel: customFields.noLabel } : {}),
+      }),
+    );
     const rowCells = [
       deal.title,
       deal.partyName,
@@ -92,6 +118,7 @@ export function buildDealsCsv(
       deal.lostReason ?? '',
       deal.closedAt ? vietnamDate(deal.closedAt) : '',
       vietnamDate(deal.createdAt),
+      ...cfCells,
     ];
     lines.push(rowCells.map(escapeCsvCell).join(','));
   }

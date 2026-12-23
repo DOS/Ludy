@@ -42,6 +42,7 @@ import { CompanyAvatar } from '../components/company-avatar.tsx';
 import { ConditionChips } from '../components/condition-chips.tsx';
 import { ContactBulkBar, buildContactCsvLabels } from '../components/contact-bulk-bar.tsx';
 import { ContactLifecycleBadges } from '../components/contact-lifecycle.tsx';
+import { buildCustomFieldNameMap, CrmCustomFieldFilterControls } from '../components/crm-custom-field-filter-controls.tsx';
 import { CrmEnrichmentPanel } from '../components/crm-enrichment-panel.tsx';
 import { ContactHygieneBadges, indexHygieneBatch } from '../components/crm-hygiene-badge.tsx';
 import { DataTable, Empty, ErrorText, LoadError, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
@@ -315,6 +316,16 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
       return next;
     });
   };
+  const customFieldsQuery = useQuery({
+    ...orpc.crm.crmCustomFields.list.queryOptions({
+      input: { entityType: mode === 'companies' ? 'company' : 'contact' },
+    }),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const customFields = useMemo(() => customFieldsQuery.data ?? [], [customFieldsQuery.data]);
+  const customFieldChipNames = useMemo(() => buildCustomFieldNameMap(customFields), [customFields]);
+  const customFieldFilterCount = bar.rest.filter((c) => c.field.startsWith('cf:')).length;
   const handleExportFilteredCsv = async () => {
     if (exportingCsv || actionsDisabled) return;
     const runId = exportRunIdRef.current + 1;
@@ -347,12 +358,43 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         cursor = page.next;
       }
       if (exportRunIdRef.current !== runId) return;
+      const exportEntityType = mode === 'companies' ? 'company' : 'contact';
+      let customFieldsExport:
+        | {
+            definitions: Awaited<ReturnType<typeof orgClient.crm.crmCustomFields.valuesBatch>>['definitions'];
+            byEntityId: Record<
+              string,
+              Awaited<ReturnType<typeof orgClient.crm.crmCustomFields.valuesBatch>>['byEntityId'][string]
+            >;
+          }
+        | undefined;
+      if (customFields.length > 0 && collected.length > 0) {
+        const mergedValues: Record<
+          string,
+          Awaited<ReturnType<typeof orgClient.crm.crmCustomFields.valuesBatch>>['byEntityId'][string]
+        > = {};
+        let defsSnapshot = customFields;
+        for (let i = 0; i < collected.length; i += 200) {
+          const batchIds = collected.slice(i, i + 200).map((c) => c.id);
+          const batch = await orgClient.crm.crmCustomFields.valuesBatch({
+            entityType: exportEntityType,
+            entityIds: batchIds,
+          });
+          if (exportRunIdRef.current !== runId) return;
+          defsSnapshot = batch.definitions;
+          Object.assign(mergedValues, batch.byEntityId);
+        }
+        if (defsSnapshot.length > 0) {
+          customFieldsExport = { definitions: defsSnapshot, byEntityId: mergedValues };
+        }
+      }
       const csv = buildContactsCsv(
         collected,
         mode,
         members,
         buildContactCsvLabels((key, values) => t(key as never, values as never)),
         baseCurrency,
+        customFieldsExport,
       );
       downloadContactsCsv(contactsCsvFilename(mode, slug), csv);
       shouldFocusExportNoticeRef.current = true;
@@ -387,6 +429,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     (bar.targetTier !== '' ? 1 : 0) +
     ((bar.tag ?? '').trim() !== '' ? 1 : 0) +
     (bar.archived === true ? 1 : 0) +
+    customFieldFilterCount +
     (sort !== null ? 1 : 0);
 
   const openPartyDetail = (id: string) => {
@@ -643,6 +686,12 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
                         ))}
                       </NativeSelect>
                     </div>
+                    <CrmCustomFieldFilterControls
+                      definitions={customFields}
+                      rest={bar.rest}
+                      onChange={(rest) => setBar({ ...bar, rest })}
+                      idPrefix="contact"
+                    />
                     {popoverFilterCount > 0 && (
                       <Button
                         type="button"
@@ -670,7 +719,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             }
             activeChips={
               bar.rest.length > 0 ? (
-                <ConditionChips scope="party" rest={bar.rest} onChange={(rest) => setBar({ ...bar, rest })} listLabel={t('filters.other')} removeLabel={(condition) => t('filters.remove', { condition })} />
+                <ConditionChips scope="party" rest={bar.rest} onChange={(rest) => setBar({ ...bar, rest })} names={customFieldChipNames} listLabel={t('filters.other')} removeLabel={(condition) => t('filters.remove', { condition })} />
               ) : undefined
             }
           />

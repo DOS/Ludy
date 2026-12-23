@@ -29,7 +29,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { activePipelinesOf, activeStagesOf } from '../lib/pipelines.ts';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { client, errorMessage, orpc } from '../lib/api.ts';
 import { buildDealsCsv, dealsCsvFilename, downloadDealsCsv } from '../lib/deal-csv-export.ts';
 import { formatDate } from '../lib/format.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -212,28 +212,54 @@ export function DealBulkBar({
     }
   };
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     if (count === 0) return;
-    const csv = buildDealsCsv(selectedDeals, stages, members, {
-      headers: {
-        title: t('bulk.csvHeaders.title'),
-        party: t('bulk.csvHeaders.party'),
-        stage: t('bulk.csvHeaders.stage'),
-        status: t('bulk.csvHeaders.status'),
-        amount: t('bulk.csvHeaders.amount'),
-        currency: t('bulk.csvHeaders.currency'),
-        expectedClose: t('bulk.csvHeaders.expectedClose'),
-        owner: t('bulk.csvHeaders.owner'),
-        lostReason: t('bulk.csvHeaders.lostReason'),
-        closedAt: t('bulk.csvHeaders.closedAt'),
-        createdAt: t('bulk.csvHeaders.createdAt'),
+    let customFieldsExport:
+      | {
+          definitions: Awaited<ReturnType<typeof client.crm.crmCustomFields.valuesBatch>>['definitions'];
+          byEntityId: Awaited<ReturnType<typeof client.crm.crmCustomFields.valuesBatch>>['byEntityId'];
+        }
+      | undefined;
+    try {
+      const batch = await client.crm.crmCustomFields.valuesBatch({
+        entityType: 'deal',
+        entityIds: selectedDeals.map((d) => d.id),
+      });
+      if (batch.definitions.length > 0) {
+        customFieldsExport = {
+          definitions: batch.definitions,
+          byEntityId: batch.byEntityId,
+        };
+      }
+    } catch {
+      // Fall back cleanly to standard columns if custom fields batch read is unavailable.
+    }
+    const csv = buildDealsCsv(
+      selectedDeals,
+      stages,
+      members,
+      {
+        headers: {
+          title: t('bulk.csvHeaders.title'),
+          party: t('bulk.csvHeaders.party'),
+          stage: t('bulk.csvHeaders.stage'),
+          status: t('bulk.csvHeaders.status'),
+          amount: t('bulk.csvHeaders.amount'),
+          currency: t('bulk.csvHeaders.currency'),
+          expectedClose: t('bulk.csvHeaders.expectedClose'),
+          owner: t('bulk.csvHeaders.owner'),
+          lostReason: t('bulk.csvHeaders.lostReason'),
+          closedAt: t('bulk.csvHeaders.closedAt'),
+          createdAt: t('bulk.csvHeaders.createdAt'),
+        },
+        statusLabels: {
+          open: t('bulk.csvStatus.open'),
+          won: t('bulk.csvStatus.won'),
+          lost: t('bulk.csvStatus.lost'),
+        },
       },
-      statusLabels: {
-        open: t('bulk.csvStatus.open'),
-        won: t('bulk.csvStatus.won'),
-        lost: t('bulk.csvStatus.lost'),
-      },
-    });
+      customFieldsExport,
+    );
     downloadDealsCsv(dealsCsvFilename(orgSlug), csv);
     setNotice(t('bulk.exportedCsv', { count }));
   };

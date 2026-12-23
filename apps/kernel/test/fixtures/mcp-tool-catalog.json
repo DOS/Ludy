@@ -202,6 +202,24 @@
       "outputSchemaSha256": "f08ff8308646a15f3aa6a9257730db5713b44f201d6638ca55961934ce0ed518"
     },
     {
+      "name": "ludy_crm_custom_fields",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "entityId",
+        "entityType"
+      ],
+      "required": [],
+      "inputSchemaSha256": "76b57fa817861e15a188d7cc6c41bcad85b10cfc42798cc53bf15320adf3a262",
+      "outputSchemaSha256": "5a060a999eda7e6b38dd46ec954cad7498e148b4b836d77a945c755802f49af5"
+    },
+    {
       "name": "ludy_deal",
       "module": "crm",
       "writeScope": null,
@@ -1909,6 +1927,48 @@
       "required": [],
       "inputSchemaSha256": "73caea111736802d1ef8a16cdf2682c95a1d5ca53699c8dd468cbe4451bfa7ce",
       "outputSchemaSha256": "f08ff8308646a15f3aa6a9257730db5713b44f201d6638ca55961934ce0ed518"
+    },
+    {
+      "name": "ludy_crm_custom_field_fill_propose",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "entityId",
+        "entityType",
+        "reason",
+        "values"
+      ],
+      "required": [
+        "entityId",
+        "entityType",
+        "values"
+      ],
+      "inputSchemaSha256": "78688464b91adf0d57644053ed95837e7fa5f7269610f490b83453c1ab585b2f",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
+      "name": "ludy_crm_custom_fields",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "entityId",
+        "entityType"
+      ],
+      "required": [],
+      "inputSchemaSha256": "76b57fa817861e15a188d7cc6c41bcad85b10cfc42798cc53bf15320adf3a262",
+      "outputSchemaSha256": "5a060a999eda7e6b38dd46ec954cad7498e148b4b836d77a945c755802f49af5"
     },
     {
       "name": "ludy_crm_dossier_attach_research",

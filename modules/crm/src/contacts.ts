@@ -25,6 +25,7 @@ import {
   type TargetAccountTier,
 } from '@ludy/kernel-contract';
 import { filterCondition, flagIs, hasText, resolvePartyReferralCounts, sortTerms, valueIs, withinLastDays, ZERO_REFERRAL_COUNTS, type FieldCondition } from '@ludy/kernel';
+import { crmCustomFieldFilterResolver } from './custom-fields.ts';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 
@@ -230,7 +231,13 @@ export const contactList = defineQuery({
     const me = ctx.actor.type === 'user' ? ctx.actor.userId : null;
     // A query has no command clock: one read takes the process clock once, for "created within the last N days".
     const now = new Date();
-    const where = filterCondition('crm.party', filters, contactFields(), { me, today: vietnamToday(now), now });
+    const where = filterCondition(
+      'crm.party',
+      filters,
+      contactFields(),
+      { me, today: vietnamToday(now), now },
+      crmCustomFieldFilterResolver('party', sql`p.id`, sql`p.org_id`, sql`p.kind`),
+    );
     const sorted = sort ?? CONTACT_DEFAULT_SORT;
     const order = sortTerms('crm.party', sort, Object.fromEntries(Object.entries(SORT_COLUMNS).map(([k, v]) => [k, v.column])), sql`p.id`, CONTACT_DEFAULT_SORT);
     const by = SORT_COLUMNS[sorted.field];

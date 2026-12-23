@@ -3,7 +3,7 @@
 // `ludy.engage.write` calls `crm.quote.send_approved` and the like; the call never runs, it leaves a pending proposal (tainted) that a person approves in Ludy, and the approval runs the
 // original command as the approver, so every check the original has runs then, on what stands then (a quote that was edited since is refused as stale, a booking that already started is not
 // changeable). The payload is the original's own strict input.
-import { resolveBookingTypeCreateInput, vietnamDate, zApprovedCall, zBookingTypeCreateProposal, zQuoteAcceptProposal } from '@ludy/kernel-contract';
+import { resolveBookingTypeCreateInput, vietnamDate, zApprovedCall, zBookingTypeCreateProposal, zCrmCustomFieldFillProposal, zQuoteAcceptProposal } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { requireApprover } from '@ludy/kernel';
 import { sql } from 'kysely';
@@ -336,6 +336,41 @@ export const whatsappTemplateSendApproved = defineCommand({
   },
 });
 
+// Proposal-only twin for Dy structured custom field auto-fill (#12122, Wave D2):
+// An AI coworker proposes typed custom field values with citations via `ludy_crm_custom_field_fill_propose`;
+// a human approves in the Inbox before `crm.custom_field.set_values` applies them with source = 'ai_accepted'
+// and confirmOverwriteVerified = false (never silently overwriting a human-verified value).
+export const customFieldFillApproved = defineCommand({
+  name: 'crm.custom_field.fill_approved',
+  input: zApprovedCall(zCrmCustomFieldFillProposal),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'crm.custom_field_fill',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({
+    type: input.payload.entityType === 'deal' ? 'crm.deal' : 'kernel.party',
+    id: input.payload.entityId,
+  }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const result = await ctx.run<Record<string, unknown>>('crm.custom_field.set_values', {
+      entityType: input.payload.entityType,
+      entityId: input.payload.entityId,
+      values: input.payload.values.map((entry) => ({ fieldId: entry.fieldId, value: entry.value })),
+      source: 'ai_accepted',
+      confirmOverwriteVerified: false,
+    });
+    ctx.audit({
+      approved_command: 'crm.custom_field.set_values',
+      entityType: input.payload.entityType,
+      entityId: input.payload.entityId,
+      fieldCount: input.payload.values.length,
+    });
+    return result;
+  },
+});
+
 export const crmEngageProposalCommands = [
   quoteSendApproved,
   quoteAcceptApproved,
@@ -350,4 +385,5 @@ export const crmEngageProposalCommands = [
   orderShipmentCreateApproved,
   salesOrderDeliverApproved,
   salesOrderCancelApproved,
+  customFieldFillApproved,
 ];

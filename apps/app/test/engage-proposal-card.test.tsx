@@ -1022,4 +1022,38 @@ describe('the occasion pack apply card (#8435)', () => {
     expect(engageApproveKey('email.sequence_pause')).toBe('engageApprove.email_sequence_pause');
     expect(engageApproveKey('email.campaign_pause')).toBe('engageApprove.email_campaign_pause');
   });
+
+  it('renders CRM custom field fill proposal cards in VI and EN with escaped text and zero coworker chat buttons (#12122)', () => {
+    const fieldId = '77777777-7777-4777-8777-777777777777';
+    const entityId = '88888888-8888-4888-8888-888888888888';
+    const fillView: EngageProposalView = {
+      command: 'crm.custom_field.fill_approved',
+      about: [
+        { label: 'party', value: 'Công ty TNHH Minh Khang' },
+        { label: 'customFieldTarget', value: 'contact' },
+        { label: 'customFieldUpdates', value: 'Ngành hàng: F&B <script>alert(1)</script>' },
+        { label: 'fillEvidence', value: 'Trích dẫn từ hội thoại khách hàng' },
+      ],
+      fields: [
+        { key: 'entityType', value: 'contact', long: false },
+        { key: 'entityId', value: entityId, long: false },
+        { key: 'values', value: JSON.stringify([{ fieldId, value: 'F&B' }]), long: true },
+      ],
+    };
+
+    const viHtml = render('vi', 'pending', fillView, 'crm.custom_field_fill');
+    expect(viHtml).toContain('Điền giá trị trường tùy chỉnh CRM');
+    expect(viHtml).toContain('Công ty TNHH Minh Khang');
+    expect(viHtml).toContain('Loại bản ghi CRM');
+    expect(viHtml).toContain('Các trường đề xuất điền');
+    expect(viHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(viHtml).not.toContain('<script>');
+    expect(viHtml).not.toContain('Hỏi Dy');
+
+    const enHtml = render('en', 'pending', fillView, 'crm.custom_field_fill');
+    expect(enHtml).toContain('Fill CRM custom field values');
+    expect(enHtml).toContain('CRM record type');
+    expect(enHtml).toContain('Proposed field updates');
+    expect(engageApproveKey('crm.custom_field_fill')).toBe('engageApprove.crm_custom_field_fill');
+  });
 });

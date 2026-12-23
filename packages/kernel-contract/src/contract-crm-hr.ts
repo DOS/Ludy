@@ -330,6 +330,20 @@ import {
   zHrMinutesCopyView,
 } from './hr-minutes-copy.ts';
 import {
+  zCrmCustomFieldArchive,
+  zCrmCustomFieldCreate,
+  zCrmCustomFieldDefinition,
+  zCrmCustomFieldList,
+  zCrmCustomFieldSetValues,
+  zCrmCustomFieldSuggestInput,
+  zCrmCustomFieldSuggestOutput,
+  zCrmCustomFieldUpdate,
+  zCrmCustomFieldValuesBatch,
+  zCrmCustomFieldValuesBatchOutput,
+  zCrmCustomFieldValuesGet,
+  zCrmCustomFieldValuesGetOutput,
+} from './crm-custom-fields.ts';
+import {
   zImportBatch,
   zImportCommit,
   zImportCommitted,
@@ -1450,6 +1464,17 @@ export const crmContract = {
     batchRuns: oc.input(zEnrichmentBatchRunsListInput).output(zEnrichmentBatchRunsListOutput),
     batchRunGet: oc.input(zEnrichmentBatchRunGetInput).output(zEnrichmentBatchRunGetOutput),
     batchStart: oc.input(zEnrichmentBatchStartRpcInput).output(zEnrichmentBatchRunSummary),
+  },
+  // CRM custom fields for Contacts, Companies, and Deals with Dy structured auto-fill proposals (#12122, Wave D2).
+  crmCustomFields: {
+    list: oc.input(zCrmCustomFieldList).output(z.array(zCrmCustomFieldDefinition)),
+    create: oc.input(zCrmCustomFieldCreate).output(zCrmCustomFieldDefinition),
+    update: oc.input(zCrmCustomFieldUpdate).output(zCrmCustomFieldDefinition),
+    archive: oc.input(zCrmCustomFieldArchive).output(zCrmCustomFieldDefinition),
+    valuesGet: oc.input(zCrmCustomFieldValuesGet).output(zCrmCustomFieldValuesGetOutput),
+    valuesBatch: oc.input(zCrmCustomFieldValuesBatch).output(zCrmCustomFieldValuesBatchOutput),
+    setValues: oc.input(zCrmCustomFieldSetValues).output(zCrmCustomFieldValuesGetOutput),
+    suggest: oc.input(zCrmCustomFieldSuggestInput).output(zCrmCustomFieldSuggestOutput),
   },
   // Contact import (K5, #2229): rows read from a CSV in the browser are staged and classified without writing a party; the
   // person reads the preview, then commits (creating the new parties) or cancels. Owners, admins and members; every

@@ -96,6 +96,8 @@ export async function engageAboutOf(
     case 'crm.sales_order.deliver_approved':
     case 'crm.sales_order.cancel_approved':
       return salesOrderAbout(trx, orgId, p);
+    case 'crm.custom_field.fill_approved':
+      return crmCustomFieldFillAbout(trx, orgId, p);
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
@@ -1012,5 +1014,48 @@ async function zaloBroadcastAbout(trx: Transaction<Database>, orgId: string, p: 
   push(out, 'zaloBroadcastCost', `${cost.toFixed(2)} VND`);
   push(out, 'zaloBroadcastCap', `${cap.toFixed(2)} VND`);
   if (cooldownActive && nextAllowed) push(out, 'zaloBroadcastCooldown', nextAllowed.toISOString());
+  return out;
+}
+
+// Dy structured CRM custom field auto-fill proposal (#12122): resolves the target Contact, Company, or Deal name
+// and each proposed field's label, value, and citation so a human approves with full context.
+async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const entityType = typeof p.entityType === 'string' ? p.entityType : null;
+  const entityId = idOf(p.entityId);
+  if (!entityType || !entityId) return [];
+  const out: About = [];
+  if (entityType === 'deal') {
+    const { rows } = await sql<{ title: string | null }>`
+      SELECT title FROM ludy_crm.deal WHERE org_id = ${orgId}::uuid AND id = ${entityId}::uuid LIMIT 1`.execute(trx);
+    push(out, 'customFieldTarget', rows[0]?.title ? `deal: ${rows[0].title}` : 'deal');
+  } else {
+    const { rows } = await sql<{ name: string | null }>`
+      SELECT name FROM ludy_kernel.party WHERE org_id = ${orgId}::uuid AND id = ${entityId}::uuid LIMIT 1`.execute(trx);
+    push(out, 'party', rows[0]?.name);
+    push(out, 'customFieldTarget', entityType);
+  }
+  const entries = Array.isArray(p.values) ? p.values : [];
+  const fieldIds = entries
+    .map((e) => (e && typeof e === 'object' ? idOf((e as Record<string, unknown>).fieldId) : null))
+    .filter((id): id is string => id !== null);
+  if (fieldIds.length > 0) {
+    const { rows: defs } = await sql<{ id: string; name: string; data_class: string }>`
+      SELECT id, name, data_class
+      FROM ludy_crm.custom_field_definition
+      WHERE org_id = ${orgId}::uuid AND id = ANY(${fieldIds}::uuid[])`.execute(trx);
+    const nameById = new Map(defs.map((d) => [d.id, d.name]));
+    const summaryParts: string[] = [];
+    for (const raw of entries.slice(0, 8)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as Record<string, unknown>;
+      const fid = idOf(item.fieldId);
+      const label = (fid ? nameById.get(fid) : null) ?? fid ?? 'field';
+      const val = typeof item.value === 'boolean' ? (item.value ? 'true' : 'false') : String(item.value ?? '');
+      const cite = typeof item.citation === 'string' ? item.citation.trim() : '';
+      summaryParts.push(cite ? `${label}: ${val} ("${cite.slice(0, 80)}")` : `${label}: ${val}`);
+    }
+    if (summaryParts.length > 0) push(out, 'customFieldUpdates', summaryParts.join(' | '), 1200);
+  }
+  if (typeof p.reason === 'string' && p.reason.trim()) push(out, 'fillEvidence', p.reason, 240);
   return out;
 }

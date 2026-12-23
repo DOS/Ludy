@@ -417,6 +417,12 @@ export function DealsPage() {
     setBar(astToDealFilter(next));
     setSort(nextSort);
   };
+  const dealCustomFieldsQuery = useQuery({
+    ...orpc.crm.crmCustomFields.list.queryOptions({ input: { entityType: 'deal' } }),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const dealCustomFields = dealCustomFieldsQuery.data ?? [];
   const deals = useInfiniteQuery({
     ...orpc.crm.deals.list.infiniteOptions({
       // With a filter or a sort the list pages by the last deal and its sort value; without, the newest-first cursor of before.
@@ -621,6 +627,7 @@ export function DealsPage() {
               cardFields={displayPrefs.cardFields}
               onToggleCardField={displayPrefsActions.toggleCardField}
               onResetCardFields={displayPrefsActions.resetCardFields}
+              customFields={dealCustomFields}
               onClearAll={() => {
                 setBar(EMPTY_DEAL_FILTER);
                 setSort(null);

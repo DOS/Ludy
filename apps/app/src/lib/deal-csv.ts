@@ -375,6 +375,7 @@ export function previewDealCsvRows(
   mapping: readonly (DealImportField | null)[],
   stages: readonly PipelineStage[],
   baseCurrency = 'VND',
+  customFieldMapping?: readonly (string | null)[],
 ): DealCsvPreviewSummary {
   const resolveStage = buildStageLookup(stages);
   const indexOf = (field: DealImportField): number => mapping.indexOf(field);
@@ -433,6 +434,16 @@ export function previewDealCsvRows(
       errorCount++;
     }
 
+    const customFields: Record<string, string> = {};
+    if (customFieldMapping && customFieldMapping.length > 0) {
+      for (let colIdx = 0; colIdx < customFieldMapping.length; colIdx++) {
+        const cfKey = customFieldMapping[colIdx];
+        if (!cfKey) continue;
+        const cellVal = (cells[colIdx] ?? '').trim();
+        if (cellVal !== '') customFields[cfKey] = cellVal.slice(0, 500);
+      }
+    }
+
     const payload: DealImportRowInput = {
       rowNo,
       title: rawTitle.slice(0, 400),
@@ -444,6 +455,7 @@ export function previewDealCsvRows(
       contactEmail: contactEmail ? contactEmail.slice(0, 320) : null,
       contactPhone: contactPhone ? contactPhone.slice(0, 60) : null,
       ownerName: ownerName ? ownerName.slice(0, 320) : null,
+      ...(Object.keys(customFields).length > 0 ? { customFields } : {}),
     };
 
     return {

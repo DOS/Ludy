@@ -26,7 +26,31 @@ const ids = z.array(zId).min(1).max(20);
 const days = z.number().int().min(1).max(3650);
 // A decimal string, never a JS number: at most 16 integer digits and 2 decimals, as numeric(20,2).
 const amount = z.string().regex(/^\d{1,16}(\.\d{1,2})?$/, 'decimal string');
+const customDecimal = z.string().regex(/^-?\d{1,16}(\.\d{1,4})?$/, 'decimal string');
 const yesNo = z.boolean();
+
+// Dynamic custom field filter keys for CRM Saved Views (`cf:<uuid>`, 39 chars <= 40, #12122).
+export const CUSTOM_FIELD_FILTER_PREFIX = 'cf:';
+const CUSTOM_FIELD_FILTER_RE = /^cf:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const CUSTOM_FIELD_SCOPES = new Set<string>(['crm.deal', 'crm.party']);
+const CUSTOM_FIELD_OPS: Readonly<Record<string, z.ZodType | null>> = {
+  contains: text,
+  is: z.union([z.string().trim().min(1).max(100), yesNo]),
+  gte: customDecimal,
+  lte: customDecimal,
+  before: zLocalDate,
+  after: zLocalDate,
+  is_empty: none,
+  is_not_empty: none,
+};
+
+export function isCustomFieldFilterKey(field: string): boolean {
+  return CUSTOM_FIELD_FILTER_RE.test(field);
+}
+
+export function customFieldFilterId(field: string): string | null {
+  return CUSTOM_FIELD_FILTER_RE.test(field) ? field.slice(CUSTOM_FIELD_FILTER_PREFIX.length) : null;
+}
 
 interface FieldSpec {
   /** The label of the field in Vietnamese, for the filter bar. */
@@ -139,12 +163,14 @@ export function filterIssues(scope: string, ast: FilterAst): FilterIssue[] {
   const seen = new Set<string>();
   ast.all.forEach((condition, i) => {
     const path = `filters.all.${i}`;
+    const isCf = CUSTOM_FIELD_SCOPES.has(scope) && isCustomFieldFilterKey(condition.field);
     const field = Object.hasOwn(fields, condition.field) ? fields[condition.field] : undefined;
-    if (!field) {
+    if (!field && !isCf) {
       issues.push({ path: `${path}.field`, code: 'unknown_field' });
       return;
     }
-    const schema = Object.hasOwn(field.ops, condition.op) ? field.ops[condition.op] : undefined;
+    const ops = field ? field.ops : CUSTOM_FIELD_OPS;
+    const schema = Object.hasOwn(ops, condition.op) ? ops[condition.op] : undefined;
     if (schema === undefined) {
       issues.push({ path: `${path}.op`, code: 'unknown_op' });
       return;
@@ -174,8 +200,10 @@ export function normalizeFilter(scope: SavedViewScope, ast: FilterAst): FilterAs
   return {
     v: FILTER_AST_VERSION,
     all: ast.all.map((c) => {
+      const isCf = CUSTOM_FIELD_SCOPES.has(scope) && isCustomFieldFilterKey(c.field);
       const field = Object.hasOwn(fields, c.field) ? fields[c.field] : undefined;
-      const schema = field && Object.hasOwn(field.ops, c.op) ? field.ops[c.op] : undefined;
+      const ops = field ? field.ops : isCf ? CUSTOM_FIELD_OPS : undefined;
+      const schema = ops && Object.hasOwn(ops, c.op) ? ops[c.op] : undefined;
       const value = schema ? schema.parse(c.value) : undefined;
       return value === undefined ? { field: c.field, op: c.op } : { field: c.field, op: c.op, value };
     }),
