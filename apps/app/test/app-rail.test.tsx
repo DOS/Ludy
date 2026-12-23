@@ -446,6 +446,25 @@ describe('AppRail', () => {
     const activeCount = (html.match(/aria-current="page"/g) || []).length;
     expect(activeCount).toBe(1);
 
+    // Collapsed 72px desktop rail renders stacked label under icon via RailItemBody (#11989 + #11990).
+    mockCollapsed = true;
+    const collapsedHtml = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        currentAppId={'finance' as AppId}
+        badges={{ inbox: 7 }}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+      />,
+    );
+    expect(collapsedHtml).toContain('md:w-[72px]');
+    expect(collapsedHtml).toContain('data-testid="rail-inbox-link"');
+    expect(collapsedHtml).toContain('<span class="w-full truncate text-center text-xs leading-4 font-medium">inboxRail</span>');
+    expect(collapsedHtml).toContain('-top-1 left-3');
+
+    mockCollapsed = false;
     mockPathname = '/acme/tasks';
     const drawerHtml = renderToStaticMarkup(
       <AppRail

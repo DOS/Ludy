@@ -192,23 +192,33 @@ export function AppRail({
                   isInboxCurrent ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
                 )}
               >
-                <NavIcon
-                  name="inbox"
-                  className={cn(
-                    'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
-                    isInboxCurrent ? 'text-primary' : 'group-hover:text-foreground',
-                  )}
+                <RailItemBody
+                  layout={layout}
+                  label={inboxLabel}
+                  icon={
+                    <NavIcon
+                      name="inbox"
+                      className={cn(
+                        'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
+                        isInboxCurrent ? 'text-primary' : 'group-hover:text-foreground',
+                      )}
+                    />
+                  }
+                  badge={
+                    inboxBadge !== null && (
+                      <span
+                        data-testid="rail-inbox-badge"
+                        className={cn(
+                          'absolute flex h-3 min-w-[12px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground ring-2 ring-sidebar',
+                          layout === 'stacked' ? '-top-1 left-3' : 'right-1.5 top-1.5',
+                        )}
+                        aria-hidden="true"
+                      >
+                        {inboxBadge}
+                      </span>
+                    )
+                  }
                 />
-                {!isCollapsed && <span className="truncate text-sm font-medium">{inboxLabel}</span>}
-                {inboxBadge !== null && (
-                  <span
-                    data-testid="rail-inbox-badge"
-                    className="absolute right-1.5 top-1.5 flex h-3 min-w-[12px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground ring-2 ring-sidebar"
-                    aria-hidden="true"
-                  >
-                    {inboxBadge}
-                  </span>
-                )}
               </Link>
             }
           />
