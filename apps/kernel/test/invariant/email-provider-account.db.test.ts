@@ -72,7 +72,7 @@ const queueTestMail = defineCommand({
     source: z.string().optional(),
   }),
   risk: 'R1',
-  access: ['owner', 'admin', 'member', 'viewer'],
+  access: 'system',
   handler: async (ctx, input) =>
     createMailMessage(ctx, {
       stream: input.stream,
@@ -629,7 +629,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       rawBody: '{not-json',
       bodyBytes: 9,
     });
-    expect(badSig).toEqual({ status: 401, code: 'WEBHOOK_SIGNATURE' });
+    expect(badSig).toEqual({ status: 401, code: 'WEBHOOK_SIGNATURE', knownAccount: true });
 
     // Unentitled org returns opaque 404.
     const unentitled = await acceptEmailProviderWebhook(
@@ -651,7 +651,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     const orgBMsg = await worker.execute<{ id: string }>(
       'kernel.byo_test.queue',
       { stream: 'marketing', templateKey: 'email.test_byo', to: 'victim@orgb.test' },
-      { actor: asFreshOwner(orgB.owner), orgId: orgB.orgId },
+      { actor: { type: 'system', component: 'test.mail' }, orgId: orgB.orgId },
     );
     const begunB = await worker.execute<{ action: string; attempt: number }>(
       'kernel.mail.queue.begin',
@@ -740,7 +740,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     const nonEmailMsg = await worker.execute<{ id: string }>(
       'kernel.byo_test.queue',
       { stream: 'system', templateKey: 'kernel.test_system', to: 'auth-user@example.test' },
-      { actor: asFreshOwner(owner), orgId },
+      { actor: { type: 'system', component: 'test.mail' }, orgId },
     );
     let byoCalls = 0;
     const nonEmailOutcome = await runMailJob(
@@ -767,7 +767,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     const msg1 = await worker.execute<{ id: string }>(
       'kernel.byo_test.queue',
       { stream: 'transactional', templateKey: 'email.test_byo', to: 'customer1@example.test' },
-      { actor: asFreshOwner(owner), orgId },
+      { actor: { type: 'system', component: 'test.mail' }, orgId },
     );
     let seenAuthHeader = '';
     const okOutcome = await runMailJob(
@@ -795,7 +795,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     const msg2 = await worker.execute<{ id: string }>(
       'kernel.byo_test.queue',
       { stream: 'transactional', templateKey: 'email.test_byo', to: 'customer2@example.test' },
-      { actor: asFreshOwner(owner), orgId },
+      { actor: { type: 'system', component: 'test.mail' }, orgId },
     );
     const failOutcome = await runMailJob(
       {
@@ -823,7 +823,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     const msg3 = await worker.execute<{ id: string }>(
       'kernel.byo_test.queue',
       { stream: 'transactional', templateKey: 'email.test_byo', to: 'customer3@example.test' },
-      { actor: asFreshOwner(owner), orgId },
+      { actor: { type: 'system', component: 'test.mail' }, orgId },
     );
     const sweptWhilePaused: MailJob[] = [];
     await sweepMail(
@@ -881,7 +881,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     const sesMsg = await worker.execute<{ id: string }>(
       'kernel.byo_test.queue',
       { stream: 'transactional', templateKey: 'email.test_byo', to: 'ses-ambig@example.test' },
-      { actor: asFreshOwner(sesOrg.owner), orgId: sesOrg.orgId },
+      { actor: { type: 'system', component: 'test.mail' }, orgId: sesOrg.orgId },
     );
     const sesAmbig = await runMailJob(
       {
@@ -933,7 +933,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     const unentitledMsg = await worker.execute<{ id: string }>(
       'kernel.byo_test.queue',
       { stream: 'transactional', templateKey: 'email.test_byo', to: 'lapsed@example.test' },
-      { actor: asFreshOwner(sesOrg.owner), orgId: sesOrg.orgId },
+      { actor: { type: 'system', component: 'test.mail' }, orgId: sesOrg.orgId },
     );
     const unentitledOutcome = await runMailJob(
       {
@@ -956,7 +956,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     const brokerMissingMsg = await worker.execute<{ id: string }>(
       'kernel.byo_test.queue',
       { stream: 'transactional', templateKey: 'email.test_byo', to: 'broker-missing@example.test' },
-      { actor: asFreshOwner(sesOrg.owner), orgId: sesOrg.orgId },
+      { actor: { type: 'system', component: 'test.mail' }, orgId: sesOrg.orgId },
     );
     const sweptWithoutBroker: MailJob[] = [];
     await sweepMail(
@@ -1144,6 +1144,22 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       { accountId: sesAccRow.account!.id, code: 'SES_400_MessageRejected', expectedCredentialGeneration: 1 },
       { actor: { type: 'system', component: 'test.mail' }, orgId: sesOrg.orgId },
     );
+    // Verify transient HTTP 500 during health test does NOT erase SES_400_MessageRejected pause cause,
+    // so a subsequent GetAccount SES_OK still keeps the account paused.
+    const sesTransientWhilePaused = await testEmailProviderAccount({
+      runtime: api,
+      broker: vault1,
+      orgId: sesOrg.orgId,
+      actor: asFreshOwner(sesOrg.owner),
+      idempotencyKey: randomUUID(),
+      apiBaseUrl: 'https://api.ludy.test',
+      fetch: async () => new Response('upstream error', { status: 500 }),
+    });
+    expect(sesTransientWhilePaused.ok).toBe(false);
+    expect(sesTransientWhilePaused.status).toBe('error');
+    expect(sesTransientWhilePaused.account.status).toBe('auth_error');
+    expect(sesTransientWhilePaused.account.lastErrorCode).toBe('SES_400_MessageRejected');
+
     const sesUnverifiedWhilePaused = await testEmailProviderAccount({
       runtime: api,
       broker: vault1,
@@ -1205,6 +1221,25 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     expect(resendSendOnlyWhilePaused.account.status).toBe('auth_error');
     expect(resendSendOnlyWhilePaused.account.lastErrorCode).toBe('RESEND_403');
 
+    // Verify Resend multi-domain check rejects un-pausing when a secondary verified Ludy domain is not verified on Resend.
+    const secondResendDomain = `secondary-${resendPausedOrg.orgId.slice(-12)}.example.test`;
+    await seedVerifiedDomain(resendPausedOrg.orgId, resendPausedOrg.owner, secondResendDomain, { setDefault: false });
+    const resendMissingSecond = await testEmailProviderAccount({
+      runtime: api,
+      broker: vault1,
+      orgId: resendPausedOrg.orgId,
+      actor: asFreshOwner(resendPausedOrg.owner),
+      idempotencyKey: randomUUID(),
+      apiBaseUrl: 'https://api.ludy.test',
+      fetch: async () =>
+        new Response(JSON.stringify({ data: [{ name: resendPausedOrg.domain, status: 'verified' }] }), {
+          status: 200,
+        }),
+    });
+    expect(resendMissingSecond.ok).toBe(false);
+    expect(resendMissingSecond.code).toBe('RESEND_DOMAIN_NOT_VERIFIED');
+    expect(resendMissingSecond.account.status).toBe('auth_error');
+
     // Reject partial Postmark Basic Auth updates (username without password) instead of pairing new+old.
     await expect(
       configureEmailProviderAccount({
@@ -1236,7 +1271,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     const rotMsg = await worker.execute<{ id: string }>(
       'kernel.byo_test.queue',
       { stream: 'transactional', templateKey: 'email.test_byo', to: 'rot-ambig@example.test' },
-      { actor: asFreshOwner(rotOrg.owner), orgId: rotOrg.orgId },
+      { actor: { type: 'system', component: 'test.mail' }, orgId: rotOrg.orgId },
     );
     const rotAmbig = await runMailJob(
       {
@@ -1308,7 +1343,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     const workerWireMsg = await worker.execute<{ id: string }>(
       'kernel.byo_test.queue',
       { stream: 'transactional', templateKey: 'email.test_byo', to: 'worker-wire@example.test' },
-      { actor: asFreshOwner(workerWireOrg.owner), orgId: workerWireOrg.orgId },
+      { actor: { type: 'system', component: 'test.mail' }, orgId: workerWireOrg.orgId },
     );
     const workerByoRecipients: string[] = [];
     const workerPlatformRecipients: string[] = [];
@@ -1379,12 +1414,12 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     const unverMsg1 = await worker.execute<{ id: string }>(
       'kernel.byo_test.queue',
       { stream: 'marketing', templateKey: 'email.test_byo', to: 'unver-1@example.test' },
-      { actor: asFreshOwner(unverifiedOrg.owner), orgId: unverifiedOrg.orgId },
+      { actor: { type: 'system', component: 'test.mail' }, orgId: unverifiedOrg.orgId },
     );
     const unverMsg2 = await worker.execute<{ id: string }>(
       'kernel.byo_test.queue',
       { stream: 'marketing', templateKey: 'email.test_byo', to: 'unver-2@example.test' },
-      { actor: asFreshOwner(unverifiedOrg.owner), orgId: unverifiedOrg.orgId },
+      { actor: { type: 'system', component: 'test.mail' }, orgId: unverifiedOrg.orgId },
     );
     let unverFetchCalls = 0;
     const unverOutcome1 = await runMailJob(

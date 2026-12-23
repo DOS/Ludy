@@ -289,12 +289,14 @@ async function readBoundedDomainsJson(response: Response, maxBytes = 128 * 1024)
 
 /**
  * Verifies a Resend API key with a read-only GET https://api.resend.com/domains call.
- * When expectedDomain is provided, also checks that the domain is listed with status 'verified' in Resend.
+ * When expectedDomain or expectedDomains is provided, checks that every named domain is listed
+ * with status 'verified' in Resend.
  * Never logs or returns raw credentials or provider error messages.
  */
 export async function testResendConnection(options: {
   apiKey: string;
   expectedDomain?: string | null;
+  expectedDomains?: string[];
   fetch?: typeof fetch;
   timeoutMs?: number;
 }): Promise<EmailProviderHealthCheckResult> {
@@ -325,20 +327,29 @@ export async function testResendConnection(options: {
     };
   }
   if (response.ok) {
-    const expected = options.expectedDomain?.trim().toLowerCase();
-    if (expected) {
+    const requiredDomains = Array.from(
+      new Set(
+        [...(options.expectedDomain ? [options.expectedDomain] : []), ...(options.expectedDomains ?? [])]
+          .map((d) => d.trim().toLowerCase())
+          .filter((d) => d.length > 0),
+      ),
+    );
+    if (requiredDomains.length > 0) {
       const domains = await readBoundedDomainsJson(response);
       if (!domains) {
         return { ok: false, status: 'error', code: 'RESEND_DOMAIN_CHECK_FAILED' };
       }
-      const verified = domains.some(
-        (d) =>
-          typeof d?.name === 'string' &&
-          d.name.trim().toLowerCase() === expected &&
-          typeof d?.status === 'string' &&
-          d.status.trim().toLowerCase() === 'verified',
+      const verifiedSet = new Set(
+        domains
+          .filter(
+            (d): d is { name: string; status: string } =>
+              typeof d?.name === 'string' &&
+              typeof d?.status === 'string' &&
+              d.status.trim().toLowerCase() === 'verified',
+          )
+          .map((d) => d.name.trim().toLowerCase()),
       );
-      if (!verified) {
+      if (requiredDomains.some((expected) => !verifiedSet.has(expected))) {
         return { ok: false, status: 'error', code: 'RESEND_DOMAIN_NOT_VERIFIED' };
       }
     } else {

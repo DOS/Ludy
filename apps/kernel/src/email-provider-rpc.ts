@@ -531,12 +531,15 @@ export async function testEmailProviderAccount(args: {
             if (aCre !== bCre) return aCre - bCre;
             return a.domain.localeCompare(b.domain);
           });
-        const expectedDomain = verifiedDomains[0]?.domain ?? null;
-        check = await testResendConnection({
-          apiKey: payload.apiKey,
-          expectedDomain,
-          ...(args.fetch ? { fetch: args.fetch } : {}),
-        });
+        if (verifiedDomains.length === 0) {
+          check = { ok: false, status: 'error', code: 'BYO_SENDER_DOMAIN_REQUIRED' };
+        } else {
+          check = await testResendConnection({
+            apiKey: payload.apiKey,
+            expectedDomains: verifiedDomains.map((d) => d.domain),
+            ...(args.fetch ? { fetch: args.fetch } : {}),
+          });
+        }
       } else if (payload.provider === 'ses') {
         if (!existing.account.sesRegion) {
           check = { ok: false, status: 'error', code: 'SES_INVALID_REGION' };

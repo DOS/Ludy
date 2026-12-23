@@ -463,6 +463,11 @@ export const emailProviderRecordHealth = defineCommand({
       (input.code === 'SES_SEND_ONLY_OK' ||
         input.code === 'RESEND_SEND_ONLY_OK' ||
         (isUnverifiedSenderPause && input.code !== 'RESEND_OK'));
+    // A transient probe failure (network/5xx) while already paused in auth_error must not overwrite
+    // the original pause root cause (e.g. SES_400_MessageRejected), otherwise a subsequent SES_OK
+    // probe would lose track of the unverified-sender pause and re-enable broken outbound sending.
+    const preservePauseCause =
+      keepAuthPause || (existing.status === 'auth_error' && input.status === 'error' && existing.last_error_code !== null);
     const nextStatus: EmailProviderAccountStatus =
       input.status === 'auth_error'
         ? 'auth_error'
@@ -475,8 +480,8 @@ export const emailProviderRecordHealth = defineCommand({
         status: nextStatus,
         last_health_check_at: ctx.now,
         last_health_check_status: keepAuthPause ? 'auth_error' : input.status,
-        last_error_code: keepAuthPause ? existing.last_error_code : input.ok ? null : input.code,
-        last_error_at: keepAuthPause ? existing.last_error_at : input.ok ? null : ctx.now,
+        last_error_code: preservePauseCause ? existing.last_error_code : input.ok ? null : input.code,
+        last_error_at: preservePauseCause ? existing.last_error_at : input.ok ? null : ctx.now,
         updated_by: ctx.actor.userId,
         updated_at: ctx.now,
       })
