@@ -4613,7 +4613,11 @@ export function SignEnvelopesPage() {
             ] as const
           ).map((chip) => {
             const isActive = quickView === chip.key;
-            const count = quickViewCounts[chip.key];
+            const depositCountUnavailable =
+              chip.key === 'deposit_pending' &&
+              !renewalsQuery.data &&
+              (renewalsQuery.isLoading || renewalsQuery.isError);
+            const countDisplay = depositCountUnavailable ? '-' : String(quickViewCounts[chip.key]);
             return (
               <Button
                 key={chip.key}
@@ -4646,7 +4650,7 @@ export function SignEnvelopesPage() {
                     isActive ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground',
                   )}
                 >
-                  {count}
+                  {countDisplay}
                 </span>
               </Button>
             );

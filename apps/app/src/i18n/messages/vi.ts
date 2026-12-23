@@ -58330,7 +58330,7 @@ export const vi = {
       all: 'Tất cả',
       awaiting: 'Chờ khách ký',
       stalled: 'Quá hạn >48h',
-      changeRequested: 'Có góp ý sửa',
+      changeRequested: 'Có góp ý sửa (duyệt nội bộ)',
       depositPending: 'Chờ thu cọc',
       expiring: 'Sắp hết hạn',
       clear: 'Xóa bộ lọc',

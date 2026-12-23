@@ -36,8 +36,6 @@ export interface EnvelopeQuickViewOptions {
   nowMs?: number | null | undefined;
   /** Envelope IDs with pending/unreconciled deposits (derived from already-loaded radar deposits). */
   depositPendingEnvelopeIds?: ReadonlySet<string> | undefined;
-  /** Optional additional envelope IDs flagged with signer/reviewer change requests. */
-  changeRequestedEnvelopeIds?: ReadonlySet<string> | undefined;
 }
 
 /**
@@ -91,11 +89,9 @@ function isStalledOver48h(
 }
 
 function hasChangeRequested(
-  item: Pick<SignEnvelopeSummary, 'id' | 'status' | 'approvalStatus'>,
-  changeRequestedEnvelopeIds?: ReadonlySet<string>,
+  item: Pick<SignEnvelopeSummary, 'status' | 'approvalStatus'>,
 ): boolean {
-  const isDraftChangesRequested = item.status === 'draft' && item.approvalStatus === 'changes_requested';
-  return isDraftChangesRequested || Boolean(changeRequestedEnvelopeIds?.has(item.id));
+  return item.status === 'draft' && item.approvalStatus === 'changes_requested';
 }
 
 function hasDepositPending(
@@ -125,7 +121,7 @@ export function matchesEnvelopeQuickView(
     case 'stalled':
       return isStalledOver48h(item, resolveNowMs(options));
     case 'change_requested':
-      return hasChangeRequested(item, options?.changeRequestedEnvelopeIds);
+      return hasChangeRequested(item);
     case 'deposit_pending':
       return hasDepositPending(item, options?.depositPendingEnvelopeIds);
     case 'expiring':
@@ -143,7 +139,6 @@ export function computeEnvelopeQuickViewCounts(
 ): EnvelopeQuickViewCounts {
   const nowMs = resolveNowMs(options);
   const depositPendingIds = options?.depositPendingEnvelopeIds;
-  const changeRequestedIds = options?.changeRequestedEnvelopeIds;
 
   let awaiting = 0;
   let stalled = 0;
@@ -161,7 +156,7 @@ export function computeEnvelopeQuickViewCounts(
         expiring += 1;
       }
     }
-    if (hasChangeRequested(item, changeRequestedIds)) {
+    if (hasChangeRequested(item)) {
       changeRequested += 1;
     }
     if (hasDepositPending(item, depositPendingIds)) {
@@ -195,7 +190,6 @@ export function filterEnvelopesByQuickView(
   const resolved: EnvelopeQuickViewOptions = {
     nowMs,
     depositPendingEnvelopeIds: options?.depositPendingEnvelopeIds,
-    changeRequestedEnvelopeIds: options?.changeRequestedEnvelopeIds,
   };
   return envelopes.filter((item) => matchesEnvelopeQuickView(item, view, resolved));
 }

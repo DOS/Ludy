@@ -58304,7 +58304,7 @@ export const en = {
       all: 'All',
       awaiting: 'Awaiting signer',
       stalled: 'Stalled >48h',
-      changeRequested: 'Changes requested',
+      changeRequested: 'Approval changes requested',
       depositPending: 'Deposit pending',
       expiring: 'Expiring soon',
       clear: 'Clear filters',
