@@ -1,0 +1,936 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Direct Sales Order creation and order list inside the Inbox right pane (#12121, Wave D1 Chat Commerce).
+// - Works 100% with AI off and zero setup: create a confirmed DH-YYYY-NNNN sales order directly from an Inbox
+//   conversation without a deal or quote (auto-creates and links a CRM contact when the thread has none).
+// - Optional Dy tainted order-draft suggestion ("Goi y don tu tin nhan") runs only on user click, renders inside
+//   ProposalSurface marked untrusted, and only pre-fills the editable form (never auto-creates or adds a chat UI).
+// - Reuses DeliveryPanel (#11937), OrderShippingPanel (GHN #6823), and Finance invoice handoff (#2818) per order.
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link, useParams } from '@tanstack/react-router';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useTranslations } from 'use-intl';
+import {
+  CURRENCY_MINOR_UNITS,
+  QUOTE_DEFAULT_VAT,
+  QUOTE_DESCRIPTION_MAX,
+  QUOTE_LINES_MAX,
+  QUOTE_UNIT_MAX,
+  zBaseCurrency,
+  type ChatOrderSuggested,
+  type DirectOrderLineInput,
+  type QuoteStockCatalogItem,
+  type SalesOrderSourceChannel,
+  type SalesOrderSummary,
+} from '@ludy/kernel-contract';
+import { sumLineTotals, tryComputeLineTotals } from '@ludy/l10n-vn';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { Input } from '@ludy/ui/components/input';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { useLocaleSetting } from '../i18n/provider.tsx';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { handleInlineEscape } from '../lib/conversation-focus.ts';
+import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
+import { formatDate, formatMoney } from '../lib/format.ts';
+import { DeliveryPanel } from './deal-orders.tsx';
+import { OrderShippingPanel } from './order-shipping-card.tsx';
+import { ProposalSurface } from './proposal-surface.tsx';
+import { financeModuleInstalled, useOrderInvoiceDraft } from './quote-sign-handoff.tsx';
+import { buildStockLineDraft, computeLineStockWarning, QuoteStockPicker } from './quote-stock-picker.tsx';
+import { ErrorText, Field, MoneyText } from './ui.tsx';
+
+const VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
+
+type DirectLineDraft = {
+  key: number;
+  description: string;
+  unit: string;
+  quantity: string;
+  unitPrice: string;
+  vatRate: string;
+  stockItemId: string | null;
+  stockSku: string | null;
+  stockOnHand: string | null;
+  stockWarning: 'out_of_stock' | 'low_stock' | null;
+};
+
+type CreateDirectBody = {
+  conversationId: string;
+  partyId?: string;
+  buyerName?: string;
+  buyerPhone?: string;
+  buyerAddress?: string;
+  currency?: string;
+  lines: DirectOrderLineInput[];
+};
+
+type PendingSubmitAttempt = {
+  key: string;
+  formFingerprint: string;
+  body: CreateDirectBody;
+};
+
+let nextDraftKey = 1;
+
+function emptyLine(defaultVat: string): DirectLineDraft {
+  return {
+    key: nextDraftKey++,
+    description: '',
+    unit: '',
+    quantity: '1',
+    unitPrice: '',
+    vatRate: defaultVat,
+    stockItemId: null,
+    stockSku: null,
+    stockOnHand: null,
+    stockWarning: null,
+  };
+}
+
+const QUANTITY_DECIMAL = /^\d{1,14}(?:\.\d{1,6})?$/;
+const PRICE_DECIMAL = /^\d{1,16}(?:\.\d{1,8})?$/;
+const PRICE_INTEGER = /^\d{1,16}$/;
+const GROUPED_DOT_THOUSANDS = /^[1-9]\d{0,2}(?:\.\d{3})+$/;
+const GROUPED_COMMA_THOUSANDS = /^[1-9]\d{0,2}(?:,\d{3})+$/;
+
+function isGroupedThousands(value: string): boolean {
+  return GROUPED_DOT_THOUSANDS.test(value) || GROUPED_COMMA_THOUSANDS.test(value);
+}
+
+function parseQuantityInput(raw: string): string | null {
+  const compact = raw.trim().replace(/\s+/g, '');
+  if (compact === '') return null;
+  // Reject ambiguous grouped thousands like "1.000" or "1,000" so Vietnamese users never get 1 instead of 1000.
+  if (isGroupedThousands(compact)) return null;
+  const cleaned = compact.replace(',', '.');
+  return QUANTITY_DECIMAL.test(cleaned) ? cleaned : null;
+}
+
+function parseUnitPriceInput(raw: string, minorUnits: number): string | null {
+  const compact = raw.trim().replace(/\s+/g, '');
+  if (compact === '') return null;
+  if (minorUnits === 0) {
+    const normalized = isGroupedThousands(compact) ? compact.replace(/[.,]/g, '') : compact;
+    return PRICE_INTEGER.test(normalized) ? normalized : null;
+  }
+  // For fractional currencies (e.g. USD), canonical dot-decimals ("0.125", "1.125") are always decimals, never grouped thousands.
+  if (PRICE_DECIMAL.test(compact)) return compact;
+  // Reject ambiguous comma-grouped thousands like "1,000" in fractional currencies; allow unambiguous comma decimals like "1,25".
+  if (GROUPED_COMMA_THOUSANDS.test(compact)) return null;
+  const commaDecimal = compact.replace(',', '.');
+  return PRICE_DECIMAL.test(commaDecimal) ? commaDecimal : null;
+}
+
+function computeDraftTotals(
+  lines: readonly DirectLineDraft[],
+  currency: string,
+): { subtotal: string; vatAmount: string; total: string } {
+  const minorUnits = CURRENCY_MINOR_UNITS[currency.trim().toUpperCase()] ?? 0;
+  const computed: Array<{ amount: string; vatAmount: string }> = [];
+  for (const line of lines) {
+    const qty = parseQuantityInput(line.quantity);
+    const price = parseUnitPriceInput(line.unitPrice, minorUnits);
+    if (!qty || !price) continue;
+    const calc = tryComputeLineTotals({
+      quantity: qty,
+      unitPrice: price,
+      discountPercent: '0',
+      vatRate: line.vatRate,
+      minorUnits,
+    });
+    if (calc) {
+      computed.push({ amount: calc.amount, vatAmount: calc.vatAmount });
+    }
+  }
+  return sumLineTotals(computed);
+}
+
+function sourceChannelBadgeLabel(
+  tOrders: ReturnType<typeof useTranslations<'quotes.orders'>>,
+  channel: SalesOrderSourceChannel | null | undefined,
+): string | null {
+  if (!channel) return null;
+  return tOrders(`sourceChannel.${channel}`);
+}
+
+type InboxOrderActionPanel = 'delivery' | 'shipping' | null;
+
+function InboxOrderInvoiceButton({ orderId, canEdit }: { orderId: string; canEdit: boolean }) {
+  const tOrders = useTranslations('quotes.orders');
+  const { slug = '' } = useParams({ strict: false }) as { slug?: string };
+  const withFinance = financeModuleInstalled();
+  // Keep handoff lazy (enabled = false) so listing orders in Inbox never triggers N+1 handoff queries;
+  // clicking the button fetches handoff + orderLines fresh inside draft.invoice.mutate().
+  const draft = useOrderInvoiceDraft(orderId, false, undefined);
+  if (!withFinance || !canEdit) return null;
+  return (
+    <div className="space-y-1">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className={TOUCH_BUTTON}
+        loading={draft.invoice.isPending}
+        disabled={draft.allSkipped}
+        onClick={() => draft.invoice.mutate()}
+        data-testid="inbox-order-invoice"
+      >
+        {tOrders('invoice')}
+      </Button>
+      {draft.invoice.isSuccess && (
+        <p className="text-xs text-muted-foreground" data-testid="inbox-order-invoice-done">
+          {tOrders('invoiceDone')}{' '}
+          <Link to="/$slug/sales-invoices" params={{ slug }} className="text-link hover:underline">
+            {tOrders('invoiceOpen')}
+          </Link>
+        </p>
+      )}
+      {draft.invoice.error && <ErrorText>{errorMessage(draft.invoice.error)}</ErrorText>}
+    </div>
+  );
+}
+
+function InboxOrderItem({
+  order,
+  canEdit,
+  fallbackCurrency,
+}: {
+  order: SalesOrderSummary;
+  canEdit: boolean;
+  fallbackCurrency: string;
+}) {
+  const tOrders = useTranslations('quotes.orders');
+  const { locale } = useLocaleSetting();
+  const [panel, setPanel] = useState<InboxOrderActionPanel>(null);
+  const confirmed = order.status === 'confirmed';
+  const channelLabel = sourceChannelBadgeLabel(tOrders, order.sourceChannel);
+  const toggle = (next: Exclude<InboxOrderActionPanel, null>) => {
+    setPanel((cur) => (cur === next ? null : next));
+  };
+  return (
+    <li className="space-y-2 rounded-md border border-border bg-card p-2.5 text-xs" data-testid="inbox-order-row">
+      <div className="flex flex-wrap items-start justify-between gap-1.5">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="font-semibold text-foreground">{order.number}</span>
+            <Badge variant={confirmed ? 'success' : 'destructive'}>{tOrders(`status.${order.status}`)}</Badge>
+            {channelLabel && <Badge variant="outline">{channelLabel}</Badge>}
+          </div>
+          <p className="text-muted-foreground">
+            {tOrders('dateAndLines', { date: formatDate(order.orderDate, locale), count: String(order.lineCount) })}
+          </p>
+        </div>
+        <MoneyText className="font-semibold text-foreground">
+          {formatMoney(order.total, locale, order.currency ?? fallbackCurrency)}
+        </MoneyText>
+      </div>
+      {confirmed && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant={panel === 'delivery' ? 'secondary' : 'outline'}
+            className={TOUCH_BUTTON}
+            aria-expanded={panel === 'delivery'}
+            onClick={() => toggle('delivery')}
+            data-testid="inbox-order-delivery-toggle"
+          >
+            {tOrders('delivery.open')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={panel === 'shipping' ? 'secondary' : 'outline'}
+            className={TOUCH_BUTTON}
+            aria-expanded={panel === 'shipping'}
+            onClick={() => toggle('shipping')}
+            data-testid="inbox-order-shipping-toggle"
+          >
+            {tOrders('shipping.open')}
+          </Button>
+          <InboxOrderInvoiceButton orderId={order.id} canEdit={canEdit} />
+        </div>
+      )}
+      {confirmed && panel === 'delivery' && <DeliveryPanel orderId={order.id} canEdit={canEdit} />}
+      {confirmed && panel === 'shipping' && <OrderShippingPanel orderId={order.id} orderNumber={order.number} canEdit={canEdit} />}
+    </li>
+  );
+}
+
+export function InboxDirectOrderSection({
+  conversationId,
+  partyId,
+  defaultBuyerName,
+  canWrite,
+  paused = false,
+}: {
+  conversationId: string;
+  partyId: string | null;
+  defaultBuyerName: string;
+  canWrite: boolean;
+  paused?: boolean;
+}) {
+  const t = useTranslations('quotes.chatOrder');
+  const tc = useTranslations('common');
+  const { locale } = useLocaleSetting();
+  const { slug = '' } = useParams({ strict: false }) as { slug?: string };
+  const formId = useId();
+  const withFinance = financeModuleInstalled();
+
+  const org = useQuery(orpc.org.get.queryOptions());
+  const quoteSetting = useQuery({
+    ...orpc.crm.quotes.setting.queryOptions({ input: {} }),
+    enabled: !paused,
+  });
+  const orgCurrency = org.data?.baseCurrency ?? 'VND';
+  const orgMinorUnits = CURRENCY_MINOR_UNITS[orgCurrency.trim().toUpperCase()] ?? 0;
+  const isGlobalPack = org.data?.localizationPack === 'global';
+  const defaultVat = quoteSetting.data?.defaultVat ?? (isGlobalPack ? '0%' : QUOTE_DEFAULT_VAT);
+
+  const ordersQuery = useQuery({
+    ...orpc.crm.salesOrders.list.queryOptions({ input: { conversationId } }),
+    enabled: !paused,
+  });
+  const orders = ordersQuery.data?.items ?? [];
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [stockPickerOpen, setStockPickerOpen] = useState(false);
+  const [buyerName, setBuyerName] = useState(defaultBuyerName);
+  const [buyerPhone, setBuyerPhone] = useState('');
+  const [buyerAddress, setBuyerAddress] = useState('');
+  const [lines, setLines] = useState<DirectLineDraft[]>(() => [emptyLine(defaultVat)]);
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [createdOrderNumber, setCreatedOrderNumber] = useState<string | null>(null);
+
+  // Dy tainted order-draft state (never auto-runs; strictly user-triggered).
+  const [suggestion, setSuggestion] = useState<ChatOrderSuggested | null>(null);
+  const [suggestError, setSuggestError] = useState<unknown>(null);
+  const [suggestionApplied, setSuggestionApplied] = useState(false);
+  const suggestSeqRef = useRef(0);
+  const submitAttempt = useRef<PendingSubmitAttempt | null>(null);
+  const buyerNameDirtyRef = useRef(false);
+  const linesTouchedRef = useRef(false);
+  const latestDefaultsRef = useRef({ defaultBuyerName, defaultVat });
+  latestDefaultsRef.current = { defaultBuyerName, defaultVat };
+
+  useEffect(() => {
+    suggestSeqRef.current += 1;
+    submitAttempt.current = null;
+    buyerNameDirtyRef.current = false;
+    linesTouchedRef.current = false;
+    setFormOpen(false);
+    setStockPickerOpen(false);
+    setBuyerName(latestDefaultsRef.current.defaultBuyerName);
+    setBuyerPhone('');
+    setBuyerAddress('');
+    setLines([emptyLine(latestDefaultsRef.current.defaultVat)]);
+    setValidationError(null);
+    setCreatedOrderNumber(null);
+    setSuggestion(null);
+    setSuggestError(null);
+    setSuggestionApplied(false);
+  }, [conversationId]);
+
+  useEffect(() => {
+    if (!buyerNameDirtyRef.current) {
+      setBuyerName(defaultBuyerName);
+    }
+  }, [defaultBuyerName]);
+
+  useEffect(() => {
+    if (!linesTouchedRef.current) {
+      setLines((prev) => prev.map((row) => ({ ...row, vatRate: defaultVat })));
+    }
+  }, [defaultVat]);
+
+  const suggestMutation = useMutation({
+    mutationFn: async (seq: number) => {
+      const parsedCurrency = zBaseCurrency.safeParse(orgCurrency);
+      const res = await client.crm.salesOrders.chatSuggest({
+        conversationId,
+        ...(parsedCurrency.success ? { currency: parsedCurrency.data } : {}),
+      });
+      return { res, seq };
+    },
+    onMutate: () => {
+      setSuggestError(null);
+    },
+    onSuccess: ({ res, seq }) => {
+      if (suggestSeqRef.current !== seq) return;
+      setSuggestion(res);
+      setSuggestionApplied(false);
+    },
+    onError: (err, seq) => {
+      if (suggestSeqRef.current !== seq) return;
+      setSuggestError(err);
+    },
+  });
+
+  const createMutation = useMutation({
+    mutationFn: (payload: {
+      conversationId: string;
+      partyId?: string;
+      buyerName?: string;
+      buyerPhone?: string;
+      buyerAddress?: string;
+      currency?: string;
+      lines: DirectOrderLineInput[];
+      idempotencyKey: string;
+    }) => {
+      const parsedCurrency = payload.currency ? zBaseCurrency.safeParse(payload.currency) : null;
+      return client.crm.salesOrders.createDirect({
+        conversationId: payload.conversationId,
+        ...(payload.partyId ? { partyId: payload.partyId } : {}),
+        ...(payload.buyerName ? { buyerName: payload.buyerName } : {}),
+        ...(payload.buyerPhone ? { buyerPhone: payload.buyerPhone } : {}),
+        ...(payload.buyerAddress ? { buyerAddress: payload.buyerAddress } : {}),
+        ...(parsedCurrency?.success ? { currency: parsedCurrency.data } : {}),
+        lines: payload.lines,
+        idempotencyKey: payload.idempotencyKey,
+      });
+    },
+    onSuccess: (created) => {
+      submitAttempt.current = null;
+      buyerNameDirtyRef.current = false;
+      linesTouchedRef.current = false;
+      setCreatedOrderNumber(created.number);
+      setFormOpen(false);
+      setStockPickerOpen(false);
+      setBuyerName(latestDefaultsRef.current.defaultBuyerName);
+      setLines([emptyLine(defaultVat)]);
+      setBuyerPhone('');
+      setBuyerAddress('');
+      setSuggestion(null);
+      setSuggestionApplied(false);
+      setValidationError(null);
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.conversations.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.conversations.key() });
+    },
+    onError: (err) => {
+      // Clear saved attempt only on a definitive 4xx server refusal (not timeout/rate-limit/5xx/network drop),
+      // so retrying after a lost response replays the exact original idempotencyKey + body even if partyId refreshed.
+      const status = typeof err === 'object' && err !== null && 'status' in err ? Number((err as { status?: unknown }).status) : Number.NaN;
+      if (Number.isFinite(status) && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+        submitAttempt.current = null;
+      }
+    },
+  });
+
+  const totals = useMemo(() => computeDraftTotals(lines, orgCurrency), [lines, orgCurrency]);
+
+  const updateLine = (key: number, patch: Partial<DirectLineDraft>) => {
+    linesTouchedRef.current = true;
+    setLines((prev) => prev.map((row) => (row.key === key ? { ...row, ...patch } : row)));
+    setValidationError(null);
+  };
+
+  const removeLine = (key: number) => {
+    linesTouchedRef.current = true;
+    setLines((prev) => (prev.length <= 1 ? prev : prev.filter((row) => row.key !== key)));
+    setValidationError(null);
+  };
+
+  const insertStockItem = (item: QuoteStockCatalogItem) => {
+    linesTouchedRef.current = true;
+    const built = buildStockLineDraft(item, orgCurrency, defaultVat);
+    const nextRow: DirectLineDraft = {
+      key: nextDraftKey++,
+      description: built.description,
+      unit: built.unit ?? '',
+      quantity: built.quantity,
+      unitPrice: built.unitPrice,
+      vatRate: defaultVat,
+      stockItemId: built.stockItemId,
+      stockSku: built.stockSku,
+      stockOnHand: built.stockOnHand ?? null,
+      stockWarning: built.stockWarning,
+    };
+    setLines((prev) => {
+      const onlyBlank = prev.length === 1 && prev[0]!.description.trim() === '' && prev[0]!.unitPrice.trim() === '';
+      if (onlyBlank) return [nextRow];
+      if (prev.length >= QUOTE_LINES_MAX) return prev;
+      return [...prev, nextRow];
+    });
+    setValidationError(null);
+  };
+
+  const applySuggestion = () => {
+    if (!suggestion || suggestion.ai !== 'used') return;
+    if (suggestion.buyerName && suggestion.buyerName.trim() !== '') {
+      buyerNameDirtyRef.current = true;
+      setBuyerName(suggestion.buyerName);
+    }
+    if (partyId === null && suggestion.buyerPhone && suggestion.buyerPhone.trim() !== '') {
+      setBuyerPhone(suggestion.buyerPhone);
+    }
+    if (suggestion.buyerAddress && suggestion.buyerAddress.trim() !== '') setBuyerAddress(suggestion.buyerAddress);
+    if (suggestion.lines.length > 0) {
+      linesTouchedRef.current = true;
+      setLines(
+        suggestion.lines.slice(0, QUOTE_LINES_MAX).map((l) => ({
+          key: nextDraftKey++,
+          description: l.description,
+          unit: l.unit ?? '',
+          quantity: l.quantity,
+          unitPrice: l.unitPrice ?? '',
+          vatRate: l.vatRate ?? defaultVat,
+          stockItemId: l.stockItemId ?? null,
+          stockSku: l.stockSku ?? null,
+          stockOnHand: l.stockOnHand ?? null,
+          stockWarning: l.stockWarning ?? null,
+        })),
+      );
+    }
+    setSuggestionApplied(true);
+    setValidationError(null);
+  };
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const cleanedName = buyerName.trim();
+    if (!partyId && cleanedName === '') {
+      setValidationError(t('buyerNameRequired'));
+      return;
+    }
+    const prepared: DirectOrderLineInput[] = [];
+    for (const line of lines) {
+      const desc = line.description.trim();
+      const qty = parseQuantityInput(line.quantity);
+      const price = parseUnitPriceInput(line.unitPrice, orgMinorUnits);
+      if (!desc) {
+        setValidationError(t('lineDescRequired'));
+        return;
+      }
+      if (!qty || !price) {
+        setValidationError(t('lineNumbersInvalid'));
+        return;
+      }
+      prepared.push({
+        kind: 'item',
+        description: desc,
+        ...(line.unit.trim() ? { unit: line.unit.trim() } : {}),
+        quantity: qty,
+        unitPrice: price,
+        discountPercent: '0',
+        vatRate: line.vatRate,
+        ...(line.stockItemId ? { stockItemId: line.stockItemId } : {}),
+      });
+    }
+    if (prepared.length === 0) {
+      setValidationError(t('lineDescRequired'));
+      return;
+    }
+    setValidationError(null);
+    // Fingerprint only user-entered fields (excluding server-refetched partyId) so a retry after a lost response
+    // on an auto-linked thread replays the exact original body + idempotencyKey without creating a duplicate order.
+    const formFingerprint = JSON.stringify({
+      conversationId,
+      buyerName: cleanedName,
+      buyerPhone: buyerPhone.trim(),
+      buyerAddress: buyerAddress.trim(),
+      currency: orgCurrency,
+      lines: prepared,
+    });
+    if (submitAttempt.current !== null && submitAttempt.current.formFingerprint === formFingerprint) {
+      createMutation.mutate({ ...submitAttempt.current.body, idempotencyKey: submitAttempt.current.key });
+      return;
+    }
+    const body: CreateDirectBody = {
+      conversationId,
+      ...(partyId ? { partyId } : {}),
+      ...(cleanedName ? { buyerName: cleanedName } : {}),
+      ...(partyId === null && buyerPhone.trim() ? { buyerPhone: buyerPhone.trim() } : {}),
+      ...(buyerAddress.trim() ? { buyerAddress: buyerAddress.trim() } : {}),
+      currency: orgCurrency,
+      lines: prepared,
+    };
+    const key = crypto.randomUUID();
+    submitAttempt.current = { key, formFingerprint, body };
+    createMutation.mutate({ ...body, idempotencyKey: key });
+  };
+
+  return (
+    <DisclosureCard
+      title={t('sectionTitle')}
+      badge={orders.length > 0 ? <Badge variant="outline" className="tabular-nums">{orders.length}</Badge> : undefined}
+      defaultOpen={orders.length > 0 || formOpen}
+    >
+      <div className="space-y-2.5" data-testid="inbox-direct-order-section">
+        {createdOrderNumber && (
+          <p role="status" className="rounded-md border border-border bg-muted/40 p-2 text-xs text-foreground" data-testid="inbox-order-created-status">
+            {t('createdNotice', { number: createdOrderNumber })}
+          </p>
+        )}
+
+        {canWrite && !paused && !formOpen && (
+          <Button
+            type="button"
+            size="sm"
+            variant="default"
+            className={`w-full ${TOUCH_BUTTON}`}
+            onClick={() => {
+              setFormOpen(true);
+              setCreatedOrderNumber(null);
+            }}
+            data-testid="inbox-order-open-form"
+          >
+            {t('openForm')}
+          </Button>
+        )}
+
+        {canWrite && !paused && formOpen && (
+          <form
+            id={formId}
+            className="space-y-2.5 rounded-md border border-border bg-muted/20 p-2.5"
+            aria-label={t('formTitle')}
+            data-testid="inbox-direct-order-form"
+            onKeyDown={(e) => handleInlineEscape(e, () => setFormOpen(false), createMutation.isPending)}
+            onSubmit={handleSubmit}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <h4 className="text-xs font-semibold text-foreground">{t('formTitle')}</h4>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className={TOUCH_BUTTON}
+                disabled={createMutation.isPending}
+                onClick={() => setFormOpen(false)}
+                data-testid="inbox-order-close-form"
+              >
+                {tc('cancel')}
+              </Button>
+            </div>
+
+            {/* Optional Dy tainted order-draft suggestion: strictly user-triggered, never auto-creates, zero chat UI. */}
+            <ProposalSurface proposed className="space-y-2 p-2.5" data-testid="inbox-order-suggest-panel">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={TOUCH_BUTTON}
+                  loading={suggestMutation.isPending}
+                  disabled={suggestMutation.isPending || createMutation.isPending}
+                  onClick={() => {
+                    const seq = suggestSeqRef.current + 1;
+                    suggestSeqRef.current = seq;
+                    suggestMutation.mutate(seq);
+                  }}
+                  data-testid="inbox-order-suggest-button"
+                >
+                  {t('suggest.button')}
+                </Button>
+                <span className="text-xs text-muted-foreground">{t('suggest.hint')}</span>
+              </div>
+              {suggestError !== null && <ErrorText>{errorMessage(suggestError)}</ErrorText>}
+              {suggestion !== null && (
+                <p className="text-xs text-foreground" role="status" data-testid="inbox-order-suggest-state" data-state={suggestion.ai}>
+                  {t(`suggest.state.${suggestion.ai}`)}
+                </p>
+              )}
+              {suggestion !== null && suggestion.ai === 'used' && (
+                <div className="space-y-1.5 text-xs" data-testid="inbox-order-suggest-card">
+                  {(suggestion.buyerName || suggestion.buyerPhone || suggestion.buyerAddress) && (
+                    <dl className="space-y-0.5 rounded border border-border/70 bg-background p-2">
+                      {suggestion.buyerName && (
+                        <div>
+                          <dt className="inline text-muted-foreground">{t('buyerName')}: </dt>
+                          <dd className="inline font-medium text-foreground">{suggestion.buyerName}</dd>
+                        </div>
+                      )}
+                      {suggestion.buyerPhone && (
+                        <div>
+                          <dt className="inline text-muted-foreground">{t('buyerPhone')}: </dt>
+                          <dd className="inline font-medium text-foreground">{suggestion.buyerPhone}</dd>
+                        </div>
+                      )}
+                      {suggestion.buyerAddress && (
+                        <div>
+                          <dt className="inline text-muted-foreground">{t('buyerAddress')}: </dt>
+                          <dd className="inline font-medium text-foreground">{suggestion.buyerAddress}</dd>
+                        </div>
+                      )}
+                    </dl>
+                  )}
+                  {suggestion.lines.length > 0 && (
+                    <ul className="space-y-1" aria-label={t('suggest.linesLabel')}>
+                      {suggestion.lines.map((line, idx) => (
+                        <li key={`${line.description}-${idx}`} className="rounded border border-border/70 bg-background p-2">
+                          <div className="flex flex-wrap items-center justify-between gap-1">
+                            <span className="font-medium text-foreground">{line.description}</span>
+                            {line.stockWarning && (
+                              <Badge variant={line.stockWarning === 'out_of_stock' ? 'destructive' : 'warning'}>
+                                {t(`suggest.stock.${line.stockWarning}`)}
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="text-muted-foreground">
+                            {line.quantity} {line.unit ?? ''} ·{' '}
+                            {line.unitPrice !== null
+                              ? `${formatMoney(line.unitPrice, locale, orgCurrency)}${line.priceFrom ? ` (${t(`suggest.priceFrom.${line.priceFrom}`)})` : ''}`
+                              : t('suggest.priceEmpty')}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={TOUCH_BUTTON}
+                      onClick={applySuggestion}
+                      data-testid="inbox-order-suggest-apply"
+                    >
+                      {t('suggest.apply')}
+                    </Button>
+                    {suggestionApplied && (
+                      <span className="text-xs text-muted-foreground" role="status">
+                        {t('suggest.applied')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </ProposalSurface>
+
+            {partyId === null && <p className="text-xs text-muted-foreground">{t('autoContactHint')}</p>}
+
+            <div className="space-y-2">
+              <Field label={t('buyerName')}>
+                {(c) => (
+                  <Input
+                    {...c}
+                    value={buyerName}
+                    maxLength={400}
+                    required={partyId === null}
+                    placeholder={t('buyerNamePlaceholder')}
+                    onChange={(e) => {
+                      buyerNameDirtyRef.current = true;
+                      setBuyerName(e.target.value);
+                      setValidationError(null);
+                    }}
+                    data-testid="inbox-order-buyer-name"
+                  />
+                )}
+              </Field>
+              {partyId === null && (
+                <Field label={t('buyerPhone')}>
+                  {(c) => (
+                    <Input
+                      {...c}
+                      type="tel"
+                      value={buyerPhone}
+                      maxLength={40}
+                      placeholder={t('buyerPhonePlaceholder')}
+                      onChange={(e) => setBuyerPhone(e.target.value)}
+                      data-testid="inbox-order-buyer-phone"
+                    />
+                  )}
+                </Field>
+              )}
+              <Field label={t('buyerAddress')}>
+                {(c) => (
+                  <Input
+                    {...c}
+                    value={buyerAddress}
+                    maxLength={500}
+                    placeholder={t('buyerAddressPlaceholder')}
+                    onChange={(e) => setBuyerAddress(e.target.value)}
+                    data-testid="inbox-order-buyer-address"
+                  />
+                )}
+              </Field>
+            </div>
+
+            {withFinance && (
+              <div className="space-y-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={TOUCH_BUTTON}
+                  aria-expanded={stockPickerOpen}
+                  onClick={() => setStockPickerOpen((open) => !open)}
+                  data-testid="inbox-order-stock-picker-toggle"
+                >
+                  {stockPickerOpen ? t('hideStockPicker') : t('showStockPicker')}
+                </Button>
+                {stockPickerOpen && (
+                  <QuoteStockPicker
+                    partyId={partyId ?? undefined}
+                    currency={orgCurrency}
+                    room={QUOTE_LINES_MAX - lines.length}
+                    onInsert={insertStockItem}
+                  />
+                )}
+              </div>
+            )}
+
+            <div className="space-y-2" data-testid="inbox-order-lines">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-foreground">{t('linesTitle')}</span>
+                {lines.length < QUOTE_LINES_MAX && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className={TOUCH_BUTTON}
+                    onClick={() => setLines((prev) => [...prev, emptyLine(defaultVat)])}
+                    data-testid="inbox-order-add-line"
+                  >
+                    {t('addLine')}
+                  </Button>
+                )}
+              </div>
+              {lines.map((line, index) => (
+                <div key={line.key} className="space-y-1.5 rounded-md border border-border bg-background p-2" data-testid="inbox-order-line">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      {t('lineLabel', { no: String(index + 1) })}
+                      {line.stockSku ? ` · ${line.stockSku}` : ''}
+                    </span>
+                    {lines.length > 1 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className={TOUCH_BUTTON}
+                        aria-label={t('removeLineOf', { no: String(index + 1) })}
+                        onClick={() => removeLine(line.key)}
+                        data-testid="inbox-order-remove-line"
+                      >
+                        {t('removeLine')}
+                      </Button>
+                    )}
+                  </div>
+                  <Input
+                    aria-label={t('lineDescriptionLabel', { no: String(index + 1) })}
+                    placeholder={t('lineDescriptionPlaceholder')}
+                    maxLength={QUOTE_DESCRIPTION_MAX}
+                    value={line.description}
+                    onChange={(e) => updateLine(line.key, { description: e.target.value })}
+                    data-testid={`inbox-order-line-desc-${index}`}
+                  />
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <Input
+                      aria-label={t('lineQuantityLabel', { no: String(index + 1) })}
+                      placeholder={t('lineQuantityPlaceholder')}
+                      inputMode="decimal"
+                      value={line.quantity}
+                      onChange={(e) => updateLine(line.key, { quantity: e.target.value })}
+                      data-testid={`inbox-order-line-qty-${index}`}
+                    />
+                    <Input
+                      aria-label={t('lineUnitLabel', { no: String(index + 1) })}
+                      placeholder={t('lineUnitPlaceholder')}
+                      maxLength={QUOTE_UNIT_MAX}
+                      value={line.unit}
+                      onChange={(e) => updateLine(line.key, { unit: e.target.value })}
+                      data-testid={`inbox-order-line-unit-${index}`}
+                    />
+                  </div>
+                  <div className="grid grid-cols-[minmax(0,1fr)_5.5rem] gap-1.5">
+                    <Input
+                      aria-label={t('linePriceLabel', { no: String(index + 1) })}
+                      placeholder={t('linePricePlaceholder', { currency: orgCurrency })}
+                      inputMode="decimal"
+                      value={line.unitPrice}
+                      onChange={(e) => updateLine(line.key, { unitPrice: e.target.value })}
+                      data-testid={`inbox-order-line-price-${index}`}
+                    />
+                    <NativeSelect
+                      aria-label={t('lineVatLabel', { no: String(index + 1) })}
+                      value={line.vatRate}
+                      onChange={(e) => updateLine(line.key, { vatRate: e.target.value })}
+                      data-testid={`inbox-order-line-vat-${index}`}
+                    >
+                      {(VAT_RATES as readonly string[]).includes(line.vatRate) ? null : (
+                        <NativeSelectOption value={line.vatRate}>{line.vatRate}</NativeSelectOption>
+                      )}
+                      {VAT_RATES.map((rate) => (
+                        <NativeSelectOption key={rate} value={rate}>
+                          {rate}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                  {(() => {
+                    const effectiveWarning =
+                      line.stockOnHand !== null
+                        ? computeLineStockWarning(parseQuantityInput(line.quantity) ?? line.quantity, line.stockOnHand)
+                        : line.stockWarning;
+                    return effectiveWarning ? (
+                      <Badge
+                        variant={effectiveWarning === 'out_of_stock' ? 'destructive' : 'warning'}
+                        data-testid={`inbox-order-line-stock-warning-${index}`}
+                      >
+                        {t(`suggest.stock.${effectiveWarning}`)}
+                      </Badge>
+                    ) : null;
+                  })()}
+                </div>
+              ))}
+            </div>
+
+            <dl className="space-y-0.5 rounded-md border border-border bg-background p-2 text-xs" data-testid="inbox-order-totals">
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-muted-foreground">{t('subtotal')}</dt>
+                <dd><MoneyText>{formatMoney(totals.subtotal, locale, orgCurrency)}</MoneyText></dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-muted-foreground">{t('vat')}</dt>
+                <dd data-testid="inbox-order-vat-value"><MoneyText>{formatMoney(totals.vatAmount, locale, orgCurrency)}</MoneyText></dd>
+              </div>
+              <div className="flex items-center justify-between gap-2 font-semibold text-foreground">
+                <dt>{t('total')}</dt>
+                <dd data-testid="inbox-order-total-value"><MoneyText>{formatMoney(totals.total, locale, orgCurrency)}</MoneyText></dd>
+              </div>
+            </dl>
+
+            {validationError && <ErrorText>{validationError}</ErrorText>}
+            {createMutation.error && <ErrorText>{errorMessage(createMutation.error)}</ErrorText>}
+
+            <Button
+              type="submit"
+              size="sm"
+              className={`w-full ${TOUCH_BUTTON}`}
+              loading={createMutation.isPending}
+              data-testid="inbox-order-submit"
+            >
+              {t('submit')}
+            </Button>
+          </form>
+        )}
+
+        {ordersQuery.error && <ErrorText>{errorMessage(ordersQuery.error)}</ErrorText>}
+        {!ordersQuery.isPending && orders.length === 0 && !formOpen && (
+          <p className="text-xs text-muted-foreground" data-testid="inbox-orders-empty">
+            {t('empty')}
+          </p>
+        )}
+        {orders.length > 0 && (
+          <ul className="space-y-2" aria-label={t('listLabel')} data-testid="inbox-orders-list">
+            {orders.map((order) => (
+              <InboxOrderItem key={order.id} order={order} canEdit={canWrite} fallbackCurrency={orgCurrency} />
+            ))}
+          </ul>
+        )}
+        {orders.length > 0 && slug && (
+          <Link
+            to="/$slug/orders"
+            params={{ slug }}
+            className="inline-flex min-h-11 items-center text-xs text-link hover:underline"
+            data-testid="inbox-orders-open-workspace"
+          >
+            {t('openOrdersWorkspace')}
+          </Link>
+        )}
+      </div>
+    </DisclosureCard>
+  );
+}

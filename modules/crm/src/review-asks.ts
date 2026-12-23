@@ -207,11 +207,11 @@ export async function queryDueReviewAsks(
     WITH candidate_orders AS (
       SELECT o.id, o.org_id, o.party_id
       FROM ludy_crm.sales_order o
-      JOIN ludy_crm.deal dl
+      LEFT JOIN ludy_crm.deal dl
         ON dl.org_id = o.org_id AND dl.id = o.deal_id
       WHERE o.org_id = ${ctx.orgId}::uuid
         AND o.status = 'confirmed'
-        AND (${viewerId}::uuid IS NULL OR dl.owner_user_id = ${viewerId}::uuid)
+        AND (${viewerId}::uuid IS NULL OR COALESCE(dl.owner_user_id, o.created_by) = ${viewerId}::uuid)
         ${orderScopeSql}
         AND EXISTS (
           SELECT 1

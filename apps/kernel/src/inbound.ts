@@ -5,6 +5,7 @@
 // (acceptInboundEmail). Resolving the org and kernel.inbound.receive run in the worker (processInboundEmail),
 // the only role that may enter system context (External-tenant gate T5). The worker does not parse the MIME
 // message itself: crove-extract does, and its answer is validated and treated as untrusted (gate T12).
+import { inboundAuthservId, setInboundAuthservId } from './inbound-authserv.ts';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { sql } from 'kysely';
 import { EXTRACT_LIMIT_RETRIES, type ExtractClient, type ExtractedEmail } from '@ludy/extract-contract';
@@ -15,6 +16,7 @@ import {
   EMAIL_REFS_MAX,
   EMAIL_SUBJECT_MAX,
   hasAutoReplyHeaders,
+  isFollowupStopReply,
   isMailAddress,
   MAX_EMAIL_ARCHIVES,
   MAX_UPLOAD_BYTES,
@@ -167,11 +169,8 @@ export interface InboundJob {
 }
 
 // The name the receiving mail server writes in its Authentication-Results (INBOUND_AUTHSERV_ID), set once at start as the Message-ID domain is, so the worker's
-// dependencies stay as declared (the job egress invariant). A test passes its own through the deps.
-let configuredAuthservId: string | undefined;
-export function setInboundAuthservId(value: string | null | undefined): void {
-  configuredAuthservId = value ?? undefined;
-}
+// dependencies stay as declared (the job egress invariant). A test passes its own through the deps. Kept in inbound-authserv.ts, which the mail templates read too.
+export { setInboundAuthservId };
 
 export interface InboundProcessDeps {
   runtime: Runtime;
@@ -519,6 +518,29 @@ export function senderVerified(results: readonly string[], authservId: string | 
 export interface ConversationMailResult {
   conversation: 'stored' | 'duplicate' | 'ignored';
   reason?: string;
+  // The opt-out of a follow-up mail by reply (#12178), present only when the reply's first line was a stop word: what `kernel.mail.reply_stop` answered ('applied', 'already', 'no_mail', 'unverified', 'auto_reply'), or 'failed'
+  // when it threw (the reply is in the Inbox all the same; the recorder can add the address by hand).
+  followupStop?: string;
+}
+
+// A reply to a follow-up mail that says stop (#12178): after the Inbox has the reply, the kernel checks that it answers (its In-Reply-To, the direct parent) a follow-up mail of this org to this very address, from a sender the
+// receiving server vouched for, and puts the address on the org's suppression list with the narrow scope `followup`. The text is read here first so that no other reply costs a command; the command reads it again. A failure
+// never loses the reply and never retries the job (the Inbox copy is stored).
+export async function applyFollowupStop(deps: InboundProcessDeps, orgId: string, event: ConversationEvent, inReplyTo: string | null | undefined): Promise<string | null> {
+  if (event.kind !== 'email' || event.direction !== 'in' || !isFollowupStopReply(event.text)) return null;
+  const sender = event.contact.id.trim();
+  const parent = (inReplyTo ?? '').trim();
+  if (!isMailAddress(sender) || parent === '' || parent.length > 998) return null;
+  try {
+    const answer = await deps.runtime.execute<{ outcome: string }>(
+      'kernel.mail.reply_stop',
+      { sender, inReplyTo: parent, replyMessageId: event.messageId, text: event.text, verified: event.verified === true, autoReply: event.isAutoReply === true },
+      { actor: { type: 'system' as const, component: 'inbound.followup_stop' }, orgId },
+    );
+    return answer.outcome;
+  } catch {
+    return 'failed';
+  }
 }
 
 // A customer's mail to the org's conversation address: the intake of the Inbox, in the org the address names, as the system. Idempotent: a redelivery
@@ -532,7 +554,7 @@ async function processConversationEmail(
 ): Promise<ConversationMailResult | InboundDeferred> {
   const options = { actor: { type: 'system' as const, component: 'inbound.conversation' }, orgId };
   const now = new Date();
-  const authservId = deps.authservId ?? configuredAuthservId;
+  const authservId = deps.authservId ?? inboundAuthservId();
   let made = conversationEventOf(email, rawSha256, domain, now, authservId, true);
   if ('ignored' in made) return { conversation: 'ignored', reason: made.ignored };
   let conversationEmailReserved = false;
@@ -579,7 +601,10 @@ async function processConversationEmail(
     options,
   );
   await storeMailImages(deps, made.images, out.images ?? [], options);
-  return { conversation: out.stored > 0 ? 'stored' : out.duplicates > 0 ? 'duplicate' : 'ignored' };
+  const conversation = out.stored > 0 ? ('stored' as const) : out.duplicates > 0 ? ('duplicate' as const) : ('ignored' as const);
+  // A stored reply or a redelivered one (the stop is idempotent, so a job that died after storing is finished by the redelivery): the opt-out by reply is tried.
+  const followupStop = conversation === 'ignored' ? null : await applyFollowupStop(deps, orgId, made.event, email.inReplyTo);
+  return { conversation, ...(followupStop !== null ? { followupStop } : {}) };
 }
 
 // Writes the bytes of a mail's images under the keys the core reserved and records them (#2758). The reserved rows are the mail's last ones: a redelivery

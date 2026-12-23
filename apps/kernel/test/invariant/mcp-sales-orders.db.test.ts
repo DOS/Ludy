@@ -39,6 +39,7 @@ const dec = (value: unknown): string => String(value).replace(/(\.\d*?)0+$/, '$1
 const ORDER_SUMMARY_KEYS = [
   'cancelledAt',
   'confirmedAt',
+  'conversationId',
   'createdAt',
   'currency',
   'dealId',
@@ -52,6 +53,7 @@ const ORDER_SUMMARY_KEYS = [
   'partyId',
   'partyName',
   'quoteId',
+  'sourceChannel',
   'status',
   'subtotal',
   'tainted',
@@ -61,38 +63,7 @@ const ORDER_SUMMARY_KEYS = [
   'version',
 ].sort();
 
-// Step 0 (#12121): `conversationId` (UUID or null) and `sourceChannel` (closed channel provider enum or null) join `crm.mcp.sales_orders` and `crm.mcp.sales_order` in Step 1 so Dy sees Inbox chat-order attribution. Optional here before Step 1 adds them; when present, both keys are enforced together with exact types and zero extra keys. Step 1 graduates them into ORDER_SUMMARY_KEYS.
-const ORDER_SUMMARY_KEYS_PENDING = ['conversationId', 'sourceChannel'] as const;
-const ORDER_SOURCE_CHANNELS = new Set([
-  'zalo_oa',
-  'facebook_page',
-  'instagram',
-  'whatsapp',
-  'telegram',
-  'threads',
-  'youtube',
-  'google_business',
-  'tiktok_shop',
-  'email',
-  'bio_inquiry',
-  'sandbox',
-]);
-
 const ORDER_FULL_KEYS = [...ORDER_SUMMARY_KEYS, 'acceptedVia', 'buyer', 'cancelReason', 'deliveries', 'lines', 'znsNoticeConsent', 'znsSends'].sort();
-
-function expectPendingOrderAttribution(record: Record<string, unknown>, baseKeys: readonly string[], label: string): boolean {
-  const keys = Object.keys(record);
-  const pendingSet = new Set<string>(ORDER_SUMMARY_KEYS_PENDING);
-  expect(keys.filter((k) => !pendingSet.has(k)).sort(), label).toEqual(baseKeys);
-  expect(keys.filter((k) => !baseKeys.includes(k) && !pendingSet.has(k)), label).toEqual([]);
-  const hasConversationId = Object.hasOwn(record, 'conversationId');
-  const hasSourceChannel = Object.hasOwn(record, 'sourceChannel');
-  expect(hasConversationId, label).toBe(hasSourceChannel);
-  if (!hasConversationId) return false;
-  expect(record.conversationId === null || (typeof record.conversationId === 'string' && UUID_RE.test(record.conversationId)), label).toBe(true);
-  expect(record.sourceChannel === null || (typeof record.sourceChannel === 'string' && ORDER_SOURCE_CHANNELS.has(record.sourceChannel)), label).toBe(true);
-  return true;
-}
 const ZNS_SEND_KEYS = ['createdAt', 'lead', 'noticeType', 'settledAt', 'status'].sort();
 const ZNS_SEND_NOTICE_TYPES = new Set(['order_confirmed', 'order_shipped', 'order_delivered']);
 const ZNS_SEND_LEADS = new Set(['auto', 'one_off']);
@@ -170,9 +141,9 @@ function expectDeliveryFields(delivery: Record<string, unknown>): void {
 interface McpSalesOrderSummary {
   id: string;
   number: string;
-  quoteId: string;
-  dealId: string;
-  dealTitle: string;
+  quoteId: string | null;
+  dealId: string | null;
+  dealTitle: string | null;
   partyId: string;
   partyName: string;
   orderDate: string;
@@ -187,6 +158,8 @@ interface McpSalesOrderSummary {
   version: number;
   confirmedAt: string;
   cancelledAt: string | null;
+  conversationId: string | null;
+  sourceChannel: string | null;
   createdAt: string;
   updatedAt: string;
   tainted: boolean;
@@ -455,15 +428,10 @@ suite('the CRM sales order MCP reads (#6707)', () => {
 
     it('returns exact summary keys, decimal-string money, plainLine scrubbed text, and never leaks PII or internal fields', async () => {
       const listed = await listOrders('owner', 'company');
-      let seenPending: boolean | null = null;
       for (const o of listed.orders) {
-        const hasPending = expectPendingOrderAttribution(o as unknown as Record<string, unknown>, ORDER_SUMMARY_KEYS, o.id);
-        if (seenPending === null) seenPending = hasPending;
-        else expect(hasPending, `${o.id}: cross-element pending attribution consistency`).toBe(seenPending);
-        if (hasPending) {
-          expect((o as unknown as Record<string, unknown>).conversationId, o.id).toBeNull();
-          expect((o as unknown as Record<string, unknown>).sourceChannel, o.id).toBeNull();
-        }
+        expect(Object.keys(o).sort(), o.id).toEqual(ORDER_SUMMARY_KEYS);
+        expect(o.conversationId, o.id).toBeNull();
+        expect(o.sourceChannel, o.id).toBeNull();
         expect(o.orderDate, o.id).toMatch(DAY_RE);
         expect(o.currency).toBe('VND');
         expect(o.tainted).toBe(true);
@@ -584,11 +552,9 @@ suite('the CRM sales order MCP reads (#6707)', () => {
   describe('crm.mcp.sales_order', () => {
     it('reads a confirmed business order with buyer, lines, deliveries (including reversed), scrubbed text, and zero forbidden fields', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o1 });
-      const hasPendingO1 = expectPendingOrderAttribution(full as unknown as Record<string, unknown>, ORDER_FULL_KEYS, 'o1');
-      if (hasPendingO1) {
-        expect((full as unknown as Record<string, unknown>).conversationId).toBeNull();
-        expect((full as unknown as Record<string, unknown>).sourceChannel).toBeNull();
-      }
+      expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      expect(full.conversationId).toBeNull();
+      expect(full.sourceChannel).toBeNull();
       expectZnsSends(full);
       expectZnsConsent(full);
       expect(full.tainted).toBe(true);
@@ -667,11 +633,9 @@ suite('the CRM sales order MCP reads (#6707)', () => {
 
     it('reads a cancelled consumer order with consumer buyer kind, acceptedVia, and scrubbed cancelReason', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o2 });
-      const hasPendingO2 = expectPendingOrderAttribution(full as unknown as Record<string, unknown>, ORDER_FULL_KEYS, 'o2');
-      if (hasPendingO2) {
-        expect((full as unknown as Record<string, unknown>).conversationId).toBeNull();
-        expect((full as unknown as Record<string, unknown>).sourceChannel).toBeNull();
-      }
+      expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      expect(full.conversationId).toBeNull();
+      expect(full.sourceChannel).toBeNull();
       expectZnsSends(full);
       expectZnsConsent(full);
       expect(full).toMatchObject({
@@ -778,12 +742,9 @@ suite('the CRM sales order MCP reads (#6707)', () => {
       );
       try {
         const full = await getOrder('owner', 'company', { orderId: order.o1 });
-        const fullRecord = full as unknown as Record<string, unknown>;
-        const hasAttr = expectPendingOrderAttribution(fullRecord, ORDER_FULL_KEYS, 'o1 zns');
-        if (hasAttr) {
-          expect(fullRecord.conversationId).toBeNull();
-          expect(fullRecord.sourceChannel).toBeNull();
-        }
+        expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+        expect(full.conversationId).toBeNull();
+        expect(full.sourceChannel).toBeNull();
         expectZnsSends(full);
         const sends = (full as unknown as { znsSends: Array<Record<string, unknown>> }).znsSends;
         expect(sends).toHaveLength(1);

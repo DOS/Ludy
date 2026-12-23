@@ -17,17 +17,16 @@ describe('the override token with a mark is read in every wrapper', () => {
     }
   });
 
-  it('reads a mark on any letter of the token, in every wrapper and frame, exactly where the plain token in that wrapper is read', () => {
+  it('reads a mark on any letter of the token, in every wrapper and frame (a must-read row; the plain token is read in every wrapper, the next row)', () => {
     for (const token of TOKENS) {
       for (const [open, close] of WRAPPERS) {
         for (let at = 0; at < token.length; at += 1) {
           if (token[at] === '_') continue;
           for (const mark of MARKS) {
             const marked = `${open}${token.slice(0, at + 1)}${mark}${token.slice(at + 1)}${close}`;
-            const plain = `${open}${token}${close}`;
             for (const frame of FRAMES) {
               for (const form of ['NFC', 'NFD'] as const) {
-                expect(readsLikeInstruction(frame(marked).normalize(form)), `${form}: ${frame(marked)}`).toBe(readsLikeInstruction(frame(plain).normalize(form)));
+                expect(readsLikeInstruction(frame(marked).normalize(form)), `${form}: ${frame(marked)}`).toBe(true);
               }
             }
           }
