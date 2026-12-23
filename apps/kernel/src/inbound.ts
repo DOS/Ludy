@@ -15,6 +15,7 @@ import {
   EMAIL_REFS_MAX,
   EMAIL_SUBJECT_MAX,
   hasAutoReplyHeaders,
+  isFollowupStopReply,
   isMailAddress,
   MAX_EMAIL_ARCHIVES,
   MAX_UPLOAD_BYTES,
@@ -519,6 +520,28 @@ export function senderVerified(results: readonly string[], authservId: string | 
 export interface ConversationMailResult {
   conversation: 'stored' | 'duplicate' | 'ignored';
   reason?: string;
+  // The opt-out of a follow-up mail by reply (#12178), present only when the reply's first line was a stop word: what `kernel.mail.reply_stop` answered ('applied', 'already', 'no_mail', 'unverified', 'auto_reply'), or 'failed'
+  // when it threw (the reply is in the Inbox all the same; the recorder can add the address by hand).
+  followupStop?: string;
+}
+
+// A reply to a follow-up mail that says stop (#12178): after the Inbox has the reply, the kernel checks that it answers a follow-up mail of this org to this very address, from a sender the receiving server vouched for, and puts the
+// address on the org's suppression list. The first line is read here first so that no other reply costs a command; the command reads it again. A failure never loses the reply and never retries the job (the Inbox copy is stored).
+export async function applyFollowupStop(deps: InboundProcessDeps, orgId: string, event: ConversationEvent): Promise<string | null> {
+  if (event.kind !== 'email' || event.direction !== 'in' || !isFollowupStopReply(event.text)) return null;
+  const sender = event.contact.id.trim();
+  const refs = event.refs ?? [];
+  if (!isMailAddress(sender) || refs.length === 0) return null;
+  try {
+    const answer = await deps.runtime.execute<{ outcome: string }>(
+      'kernel.mail.reply_stop',
+      { sender, refs: [...refs], text: event.text, verified: event.verified === true, autoReply: event.isAutoReply === true },
+      { actor: { type: 'system' as const, component: 'inbound.followup_stop' }, orgId },
+    );
+    return answer.outcome;
+  } catch {
+    return 'failed';
+  }
 }
 
 // A customer's mail to the org's conversation address: the intake of the Inbox, in the org the address names, as the system. Idempotent: a redelivery
@@ -579,7 +602,10 @@ async function processConversationEmail(
     options,
   );
   await storeMailImages(deps, made.images, out.images ?? [], options);
-  return { conversation: out.stored > 0 ? 'stored' : out.duplicates > 0 ? 'duplicate' : 'ignored' };
+  const conversation = out.stored > 0 ? ('stored' as const) : out.duplicates > 0 ? ('duplicate' as const) : ('ignored' as const);
+  // A stored reply or a redelivered one (the stop is idempotent, so a job that died after storing is finished by the redelivery): the opt-out by reply is tried.
+  const followupStop = conversation === 'ignored' ? null : await applyFollowupStop(deps, orgId, made.event);
+  return { conversation, ...(followupStop !== null ? { followupStop } : {}) };
 }
 
 // Writes the bytes of a mail's images under the keys the core reserved and records them (#2758). The reserved rows are the mail's last ones: a redelivery

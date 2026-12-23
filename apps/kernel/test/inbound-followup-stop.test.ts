@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The hook of the opt-out by reply in the inbound mail worker (#12178): after the Inbox has a customer's reply, `applyFollowupStop` asks the kernel to put the sender on the suppression list ONLY when the first line of the reply is a stop
+// word and the reply names mail (refs) from a valid sender; the kernel command decides the rest (see followup-optout.db.test.ts). No other reply costs a command, and a failing command never loses the reply.
+import { describe, expect, it } from 'vitest';
+import type { ConversationEvent } from '@ludy/kernel-contract';
+import { applyFollowupStop, type InboundProcessDeps } from '../src/inbound.ts';
+
+const REFS = ['<followup-1@ludy.test>'];
+const event = (over: Record<string, unknown> = {}): ConversationEvent =>
+  ({
+    kind: 'email',
+    threadId: '<reply-1@client.test>',
+    messageId: '<reply-1@client.test>',
+    direction: 'in',
+    contact: { id: 'khach@client.test', name: 'Khách' },
+    text: 'STOP',
+    at: '2026-12-23T10:00:00.000Z',
+    refs: REFS,
+    verified: true,
+    ...over,
+  }) as unknown as ConversationEvent;
+
+function harness(behaviour: 'ok' | 'throw' = 'ok') {
+  const calls: Array<{ name: string; input: Record<string, unknown>; options: Record<string, unknown> }> = [];
+  const deps = {
+    runtime: {
+      execute: async (name: string, input: Record<string, unknown>, options: Record<string, unknown>) => {
+        calls.push({ name, input, options });
+        if (behaviour === 'throw') throw new Error('boom');
+        return { outcome: 'applied' };
+      },
+    },
+  } as unknown as InboundProcessDeps;
+  return { deps, calls };
+}
+
+const ORG = '00000000-0000-4000-8000-0000000000aa';
+
+describe('applyFollowupStop', () => {
+  it('asks the kernel to stop the sender for a reply whose first line is a stop word, as the system, with what the Inbox read', async () => {
+    const h = harness();
+    expect(await applyFollowupStop(h.deps, ORG, event())).toBe('applied');
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0]?.name).toBe('kernel.mail.reply_stop');
+    expect(h.calls[0]?.input).toEqual({ sender: 'khach@client.test', refs: REFS, text: 'STOP', verified: true, autoReply: false });
+    expect(h.calls[0]?.options).toEqual({ actor: { type: 'system', component: 'inbound.followup_stop' }, orgId: ORG });
+  });
+
+  it('passes what the Inbox knew of the reply: unverified and auto-reply stay unverified and auto-reply (the command refuses them)', async () => {
+    const h = harness();
+    await applyFollowupStop(h.deps, ORG, event({ verified: false, isAutoReply: true }));
+    expect(h.calls[0]?.input).toMatchObject({ verified: false, autoReply: true });
+  });
+
+  it('costs no command for a reply that is no stop, however it mentions stopping', async () => {
+    for (const text of ['Cảm ơn bạn', 'không dừng được', 'đừng dừng lại', "please don't stop", 'Chào bạn,\nSTOP', 'OK\n> STOP', 'stop by tomorrow', '', 'Dừng lại']) {
+      const h = harness();
+      expect(await applyFollowupStop(h.deps, ORG, event({ text })), JSON.stringify(text)).toBeNull();
+      expect(h.calls, JSON.stringify(text)).toHaveLength(0);
+    }
+  });
+
+  it('costs no command for a stop that names no mail, from no valid sender, or that is not an inbound email', async () => {
+    for (const over of [{ refs: [] }, { refs: undefined }, { contact: { id: 'không phải thư', name: 'x' } }, { contact: { id: '', name: 'x' } }, { direction: 'out' }, { kind: 'zalo' }]) {
+      const h = harness();
+      expect(await applyFollowupStop(h.deps, ORG, event(over)), JSON.stringify(over)).toBeNull();
+      expect(h.calls, JSON.stringify(over)).toHaveLength(0);
+    }
+  });
+
+  it('reports a failing command as failed and throws nothing, so the reply stays in the Inbox', async () => {
+    const h = harness('throw');
+    expect(await applyFollowupStop(h.deps, ORG, event())).toBe('failed');
+    expect(h.calls).toHaveLength(1);
+  });
+});

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The follow-up mail of a meeting (L3, #2590): rendered from the stored words and facts, every text escaped, in the meeting's language, with no link.
 import { describe, expect, it } from 'vitest';
+import { FOLLOWUP_OPTOUT_LINE } from '@ludy/kernel-contract';
 import { renderFollowupMail } from '../src/followup-mail.ts';
 
 const MAIL = {
@@ -140,3 +141,52 @@ describe('renderFollowupMail', () => {
     expect(reverse.text).toContain('Tóm tắt:\nChốt giá.');
   });
 });
+
+describe('the opt-out line of the follow-up mail (#12178)', () => {
+  const NOTE = { style: 'personal_note', lang: 'vi', org: 'Công ty', batch: MAIL.batch, body: 'Cảm ơn bạn đã dành thời gian.' };
+  const BILINGUAL = { ...MAIL, secondary: { lang: 'en', facts: { summary: 'Quote agreed.', decisions: [], items: [] } } };
+
+  it('says that a reply stops the mail, in the mail\'s language, when a reply can reach the Inbox', () => {
+    const vi = renderFollowupMail(MAIL, { replyTo: 'inbox@reply.test', brand: 'Ludy' });
+    expect(vi.text).toContain(`\n${FOLLOWUP_OPTOUT_LINE.vi}`);
+    expect(vi.html).toContain(escapeForHtml(FOLLOWUP_OPTOUT_LINE.vi));
+    expect(vi.text).not.toContain(FOLLOWUP_OPTOUT_LINE.en);
+    const en = renderFollowupMail({ ...MAIL, lang: 'en' }, { replyTo: 'inbox@reply.test', brand: 'Ludy' });
+    expect(en.text).toContain(FOLLOWUP_OPTOUT_LINE.en);
+    expect(en.html).toContain(FOLLOWUP_OPTOUT_LINE.en);
+    expect(en.text).not.toContain(FOLLOWUP_OPTOUT_LINE.vi);
+  });
+
+  it('prints it in the personal note too, and in both languages of a bilingual mail', () => {
+    const note = renderFollowupMail(NOTE, { replyTo: 'inbox@reply.test', brand: 'Ludy' });
+    expect(note.text).toContain(FOLLOWUP_OPTOUT_LINE.vi);
+    expect(note.html).toContain(escapeForHtml(FOLLOWUP_OPTOUT_LINE.vi));
+    const both = renderFollowupMail(BILINGUAL, { replyTo: 'inbox@reply.test', brand: 'Ludy' });
+    expect(both.text).toContain(FOLLOWUP_OPTOUT_LINE.vi);
+    expect(both.text).toContain(FOLLOWUP_OPTOUT_LINE.en);
+    expect(both.html).toContain(escapeForHtml(FOLLOWUP_OPTOUT_LINE.vi));
+    expect(both.html).toContain(`<span lang="en">${FOLLOWUP_OPTOUT_LINE.en}</span>`);
+  });
+
+  it('leaves it out when no reply can reach the Inbox, so the mail promises nothing that nothing reads', () => {
+    for (const mail of [MAIL, NOTE, BILINGUAL]) {
+      const out = renderFollowupMail(mail, { replyTo: null, brand: 'Ludy' });
+      expect(out.text).not.toContain(FOLLOWUP_OPTOUT_LINE.vi);
+      expect(out.text).not.toContain(FOLLOWUP_OPTOUT_LINE.en);
+      expect(out.html).not.toContain(FOLLOWUP_OPTOUT_LINE.en);
+    }
+  });
+
+  it('adds no link, no mailto, no token and no address: the line is words only', () => {
+    for (const mail of [MAIL, { ...MAIL, lang: 'en' }, NOTE, BILINGUAL]) {
+      const out = renderFollowupMail(mail, { replyTo: 'inbox@reply.test', brand: 'Ludy' });
+      expect(out.html).not.toContain('href=');
+      expect(out.html + out.text).not.toContain('mailto:');
+      expect(out.html + out.text).not.toMatch(/unsubscribe|https?:\/\//i);
+      // The Reply-To address is a header, never printed in the body.
+      expect(out.html + out.text).not.toContain('inbox@reply.test');
+    }
+  });
+});
+
+const escapeForHtml = (value: string): string => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
