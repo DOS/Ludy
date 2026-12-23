@@ -85,12 +85,23 @@ type FillCoworkersIfPresent<S extends string> = S extends HasCoworkerToken ? Fil
 type FillBranded<S extends string> = S extends HasBrandedToken
   ? FillCoworkersIfPresent<FillSlug<FillBrand<S>>>
   : S;
-// Guard with a single `{` check before expanding the 8-way BrandedToken union so plain leaves (~83% of the catalog)
-// avoid unnecessary type instantiations inside use-intl's NamespaceKeys / NestedKeyOf (#11162).
+type FillSingleOrMulti<S extends string> = S extends `${infer Head}{${infer Key}}${infer Tail}`
+  ? Tail extends HasBrace
+    ? FillBranded<S>
+    : Key extends 'brand'
+      ? `${Head}Ludy${Tail}`
+      : Key extends 'brandSlug'
+        ? `${Head}ludy${Tail}`
+        : Key extends CoworkerKey
+          ? `${Head}Ludy${Tail}`
+          : S
+  : S;
+// Guard with a single `{` check and a single-placeholder fast path before expanding the 8-way BrandedToken union so
+// plain leaves (~83%) and single-ICU-arg leaves avoid unnecessary type instantiations inside use-intl (#11162).
 export type Branded<T> = {
   readonly [K in keyof T]: T[K] extends string
     ? T[K] extends HasBrace
-      ? FillBranded<T[K]>
+      ? FillSingleOrMulti<T[K]>
       : T[K]
     : Branded<T[K]>;
 };

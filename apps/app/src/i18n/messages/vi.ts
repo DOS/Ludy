@@ -52770,6 +52770,13 @@ export const vi = {
         create_revision: 'Tạo bản sửa đổi có theo dõi từ hồ sơ ký chưa hoàn tất',
         duplicate: 'Nhân bản hồ sơ ký thành một bản nháp mới',
         engagement: 'Xem mức độ đọc từng trang của người ký trên hồ sơ ký',
+        change_requests: {
+          list: 'Xem danh sách góp ý chỉnh sửa điều khoản của đối tác trước khi ký',
+          summary_source: 'Đọc dữ liệu góp ý điều khoản và sổ tay hợp đồng để tóm tắt',
+        },
+        change_request: {
+          resolve: 'Đánh dấu đã xử lý hoặc bỏ qua góp ý điều khoản của đối tác',
+        },
         pulse: 'Xem nhịp độ chuyển đổi ký kết và các hồ sơ đã xem quá 48 giờ chưa ký',
         signer_progress: 'Xem tiến độ theo từng người ký trên các hồ sơ đang chờ ký',
         document: {

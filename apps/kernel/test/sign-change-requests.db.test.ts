@@ -29,7 +29,7 @@ import {
 } from '@ludy/kernel-runtime';
 import { signCommands, signQueries } from '@ludy/mod-sign';
 import { AVAILABLE_MODULES } from '../src/config.ts';
-import { DraftBudget } from '../src/draft-budget.ts';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { orgPurgeCommand } from '../src/org-purge.ts';
 import { signAi, summarizeSignChangeRequests } from '../src/sign-ai.ts';
 import { runSignChangeRequest, type SignBilling } from '../src/sign-link.ts';
@@ -463,7 +463,7 @@ suite('eSign Wave 38B counterparty clause change-requests on PostgreSQL 17 (#118
     ).rejects.toThrow(DomainError);
 
     // AI Playbook summary is forbidden on hr_contract and returns ai: 'off' cleanly when AI is disabled.
-    const aiOff = signAi(null, new DraftBudget({ perOrgPerMinute: 10, maxConcurrent: 2 }));
+    const aiOff = signAi(null, new DraftBudget({ perOrgPerMinute: 10, perUserPerMinute: 5 }));
     await expect(
       summarizeSignChangeRequests({
         ai: aiOff,

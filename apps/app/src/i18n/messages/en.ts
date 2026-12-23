@@ -52746,6 +52746,13 @@ export const en = {
         create_revision: 'Create a tracked draft revision from an active or uncompleted signing envelope',
         duplicate: 'Duplicate a signing envelope into a fresh draft copy',
         engagement: 'Read privacy-preserving per-page signer engagement on a signing envelope',
+        change_requests: {
+          list: 'List counterparty clause change requests on a signing envelope',
+          summary_source: 'Read open counterparty clause change requests and Playbook rules for summary',
+        },
+        change_request: {
+          resolve: 'Mark a counterparty clause change request as addressed or dismissed',
+        },
         pulse: 'Read signing conversion pulse metrics and >48h viewed-not-signed deals',
         signer_progress: 'Read signer-level progress across waiting signing envelopes',
         document: {
