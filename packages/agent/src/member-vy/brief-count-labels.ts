@@ -643,13 +643,13 @@ function quotesTitle(clauseText: string, quotes: readonly string[]): boolean {
 
 // (#12015) A head noun EARLIER in the same clause, out of the reach of the window ("Nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn."): it says what the count is of when the count has no head noun in its own window. STRICT (the security
 // review of #12025, the lesson of #12022): the noun counts only when ALL of these hold, and the clause is read exactly as on dev otherwise: (1) it is the FIRST content word of the clause, after at most one opener of a closed list
-// ("về", "riêng", "trong", "trong các", "các"); (2) from it to the figure stand only words of a closed list: a party name (capitalised words, after the kind of the party from a closed list: "khách sạn", "công ty", "cửa hàng", ...), "của", a time adverb ("hiện", "hiện tại", "đến nay", "tính đến nay") and the verbs "có" and "còn", with
+// ("về", "riêng", "trong", "trong các", "các"); (2) from it to the figure stand only words of a closed list: a party name (capitalised words, after the kind of the party from a closed list: "khách sạn", "công ty", "cửa hàng", "tiệm", "chi nhánh", ...), "của", a time adverb ("hiện", "hiện tại", "đến nay", "tính đến nay") and the verbs "có" and "còn", with
 // nothing but blanks between two words (no colon, bracket, quote or dash) and no wording or head noun among them; (3) it is the only head noun, which (1) and (2) give. Read from the nearest figure or barrier before the figure
 // (a noun before another count is that count's) once for the figure after it: linear.
 const FAR_OPENERS: ReadonlyArray<readonly string[]> = [[], ['ve'], ['rieng'], ['trong'], ['trong', 'cac'], ['cac']];
 const FAR_ADVERBS: ReadonlyArray<readonly string[]> = [['hien', 'tai'], ['tinh', 'den', 'nay'], ['den', 'nay'], ['hien']];
 // The kind of a party written in front of its name ("Khách sạn Biển Xanh", "Công ty Bột Sạch"): part of the party name, a closed list.
-const FAR_PARTY_KINDS: ReadonlyArray<readonly string[]> = [['khach', 'san'], ['cong', 'ty'], ['cua', 'hang'], ['nha', 'hang'], ['doanh', 'nghiep'], ['khach', 'hang'], ['nha', 'cung', 'cap']];
+const FAR_PARTY_KINDS: ReadonlyArray<readonly string[]> = [['khach', 'san'], ['cong', 'ty'], ['cua', 'hang'], ['nha', 'hang'], ['doanh', 'nghiep'], ['khach', 'hang'], ['nha', 'cung', 'cap'], ['tiem'], ['chi', 'nhanh']];
 const FAR_WORDS = new Set(['cua', 'co', 'con']);
 function wordsAt(tokens: readonly Token[], at: number, words: readonly string[]): boolean {
   return words.every((word, k) => tokens[at + k] !== undefined && !tokens[at + k]!.figure && tokens[at + k]!.text === word);

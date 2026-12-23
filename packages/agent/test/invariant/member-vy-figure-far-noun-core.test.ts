@@ -19,6 +19,8 @@ const TEMPLATES: ReadonlyArray<(noun: string, count: number) => string> = [
   (noun, count) => `${cap(noun)} tính đến nay còn ${count} quá hạn.`,
   (noun, count) => `${cap(noun)} của Tiệm Bánh còn ${count} quá hạn.`,
   (noun, count) => `${cap(noun)} của Cửa hàng Bơ Sạch hiện tại có ${count} quá hạn.`,
+  (noun, count) => `${cap(noun)} của chi nhánh Hà Nội hiện có ${count} quá hạn.`,
+  (noun, count) => `${cap(noun)} của tiệm Bánh Mai hiện có ${count} quá hạn.`,
   (noun, count) => `Về ${noun} của Tiệm Bánh Nắng Mai hiện có ${count} quá hạn.`,
   (noun, count) => `Riêng ${noun} của Tiệm Bánh Nắng Mai hiện có ${count} quá hạn.`,
   (noun, count) => `Trong các ${noun} của Công ty Bột Sạch hiện còn ${count} quá hạn.`,
