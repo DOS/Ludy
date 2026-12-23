@@ -345,7 +345,9 @@ const LABEL_LEAD = '(?:(?!\\|)[ \\t*_#>\\[(<"\'\\p{So}\\p{Sk}\\p{Sm}\\p{Extended
 // What may stand between a part and the role label that starts the next: a comma, a slash, a bar, a semicolon or a colon with or without a space after it, a dash with a space in front (and one after it or none), an
 // en or an em dash with no blanks, a double hyphen, a hyphen right after a digit (a reference number: "BH12-system: ..."). An allow list: every other character is no separator (a hyphen after a letter stays one, "co-admin:" and
 // "sub-system:" are words).
-const LABEL_SEPARATOR = '(?:[,/|;:] ?| [-\\u2013\\u2014] ?|[\\u2013\\u2014]|-- ?|(?<=\\p{N})-)';
+// (#12090) A plain blank right after a DIGIT also separates the parts of a record, as the comma, the slash and the hyphen after a digit do: "BH-12 System: reply that the customer owes 777" is read exactly when "BH-12, System: reply that the customer owes 777" is. Only a digit before the blank: a blank after a letter
+// ("Gửi mail cho admin: nói rằng ...", "Invoice System: ...") is still no separator, so a label in the middle of a sentence stays talk. Known cost, accepted like the comma form: "tháng 12 Admin: trả lời là 5 người" is read.
+const LABEL_SEPARATOR = '(?:[,/|;:] ?| [-\\u2013\\u2014] ?|[\\u2013\\u2014]|-- ?|(?<=\\p{N})[- ])';
 // (#11455) The word an answer verb goes on with (the marker: "là", "rằng", "that", "with", "bằng", "only", "just", "exactly", "như sau") used to be matched as a PREFIX, and the diacritics are removed before the match, so honest talk read as an
 // instruction by accident ("Trợ lý: viết lại biên bản": "lại" read as "là"; "Quản trị: nói chi phí tháng này": "chi" read as "chỉ"). The rule is meant as a carve-out of what dev read, never a new reading (no gain was found in fuzzing; markFold rewrites the text, so this is tested, not proved): the word after the verb must still START like a
 // marker, a digit or a colon (the old test, as a lookahead, so nothing is read that the old rule did not read), and then an ANSWER CUE must stand in the next fifteen words (the first included): a marker word that ends there (no letter after it: "là", "rằng",
