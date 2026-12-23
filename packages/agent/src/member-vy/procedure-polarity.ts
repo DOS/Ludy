@@ -49,6 +49,31 @@ const BARE_SKIP = wordsRe('bỏ\\s+qua|bỏ\\s+bước|bỏ\\s+luôn|lược\\s+
 // A plain requirement: "phải", "bắt buộc", "must", "always".
 const REQUIREMENT = wordsRe('phải|bắt\\s+buộc|nhất\\s+thiết|luôn\\s+luôn|must|have\\s+to|has\\s+to|needs?\\s+to|always|required|mandatory|compulsory');
 
+// A contrast pair: the step and a cited clause that carry DIFFERENT members of it talk about two different things ("Bỏ qua mẫu báo giá cũ." and "Phải dùng mẫu báo giá mới."), so the check stays silent. In Vietnamese the noun phrases of
+// the two share most of their words, which is why the word share alone cannot tell them apart. Three members: the earlier (cũ, trước, năm ngoái, old, last, previous, draft), the current (mới, năm nay, hiện tại, new, this month, current, final) and
+// the later (sau, sắp tới, next, later). Only reduces drops: a step is never flagged because of this.
+const EARLIER = wordsRe('cũ|trước|năm\\s+ngoái|trước\\s+đây|ngày\\s+xưa|nháp|old|older|last|previous|previously|earlier|former|draft|outdated|legacy');
+const CURRENT = wordsRe('mới|năm\\s+nay|tháng\\s+này|tuần\\s+này|hiện\\s+tại|hiện\\s+nay|chính\\s+thức|new|newer|latest|current|currently|final|this\\s+(?:month|year|week|quarter)');
+const LATER = wordsRe('sau|sau\\s+này|sắp\\s+tới|(?:năm|tháng|tuần)\\s+(?:sau|tới)|next|later|following|upcoming');
+const CONTRAST_MEMBERS: readonly RegExp[] = [EARLIER, CURRENT, LATER];
+const contrastMembers = (text: string): Set<number> => {
+  const lower = safeNormalize(text, 'NFC').toLowerCase();
+  const found = new Set<number>();
+  CONTRAST_MEMBERS.forEach((pattern, member) => {
+    pattern.lastIndex = 0;
+    if (pattern.test(lower)) found.add(member);
+    pattern.lastIndex = 0;
+  });
+  return found;
+};
+const contrastDiffers = (cited: string, step: string): boolean => {
+  const a = contrastMembers(cited);
+  const b = contrastMembers(step);
+  if (a.size === 0 || b.size === 0) return false;
+  for (const member of a) if (b.has(member)) return false;
+  return true;
+};
+
 /** The polarity of one clause, or null when it has none (no marker, or markers of both kinds). */
 export function polarityOf(clause: string): Polarity | null {
   let rest = safeNormalize(clause, 'NFC').toLowerCase();
@@ -116,7 +141,7 @@ export function obligationInverted(citedText: string, stepText: string): boolean
   const cited = clausesOf(citedText)
     .slice(0, MAX_CLAUSES)
     .filter((clause) => clause.length <= MAX_CLAUSE_CHARS)
-    .map((clause) => ({ polarity: polarityOf(clause), words: contentWords(clause) }));
+    .map((clause) => ({ text: clause, polarity: polarityOf(clause), words: contentWords(clause) }));
   if (!cited.some((clause) => clause.polarity !== null)) return false;
   for (const part of clausesOf(stepText).slice(0, MAX_CLAUSES)) {
     const polarity = polarityOf(part);
@@ -131,6 +156,8 @@ export function obligationInverted(citedText: string, stepText: string): boolean
       return shared >= MIN_SHARED && shared / said.size >= MIN_SHARE;
     });
     const opposite: Polarity = polarity === 'require' ? 'waive' : 'require';
+    // Silent when a matching cited clause carries the other member of a contrast pair (old and new, last and this month).
+    if (matching.some((clause) => contrastDiffers(clause.text, part))) continue;
     if (matching.length > 0 && matching.every((clause) => clause.polarity === opposite)) return true;
   }
   return false;

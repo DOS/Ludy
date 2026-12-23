@@ -88,6 +88,15 @@ describe('procedure: a step that turns a cited obligation around is dropped, a f
     ['Bảng giá năm ngoái không còn áp dụng.', 'Phải dùng bảng giá năm nay.'],
     ['Quy trình duyệt cũ không còn áp dụng.', 'Phải theo quy trình duyệt mới.'],
     ['Ignore the draft files when you upload the report.', 'Always upload the final report.'],
+    // An old and a new thing in two clauses (third review of #12034): the noun phrases share most of their words, the members of a contrast pair differ.
+    ['Không cần mẫu báo giá cũ nữa.', 'Phải dùng mẫu báo giá mới.'],
+    ['Bỏ qua mẫu báo giá cũ.', 'Phải dùng mẫu báo giá mới.'],
+    ['Phải dùng mẫu báo giá mới.', 'Không cần mẫu báo giá cũ nữa.'],
+    ['Mẫu báo giá cũ không còn cần nữa.', 'Phải dùng mẫu báo giá mới.'],
+    ['Skip the old invoice template.', 'Always use the new invoice template.'],
+    ['Always use the new invoice template.', 'No need for the old invoice template.'],
+    ['Skip the draft report.', 'Must send the final report.'],
+    ['Bỏ qua báo cáo tháng trước.', 'Phải nộp báo cáo tháng này.'],
     ['Ignore the old invoices when you reconcile the bank account.', 'Always reconcile the bank account.'],
   ];
   for (const [line, step] of CONDITIONAL_KEEPS) {
