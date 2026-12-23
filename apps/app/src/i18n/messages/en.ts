@@ -31082,6 +31082,7 @@ export const en = {
     stepUpApproveAdvanceRefund: 'approve and post this TK 141 cash refund',
     advanceRefundSubtitle: 'Cash refund from {name} on {date}: approve to issue receipt voucher and credit TK 141.',
     advanceRefundCardSource: 'TK 141 employee advance cash refund submitted by a member, awaiting human approval.',
+    intlAdvanceRefundCardSource: 'Employee advance cash refund submitted by a member, awaiting human approval.',
     advanceRefundDateLabel: 'Refund date',
     advanceRefundNoteLabel: 'Refund note',
     advanceRefundReceiptAccountLabel: 'Receipt account',
@@ -31089,6 +31090,7 @@ export const en = {
     stepUpApproveExpenseClaim: 'approve and post this expense claim',
     expenseClaimSubtitle: 'Expense claim / settlement for {name} on {date}: approve to post expenses and any delta voucher.',
     advanceRequestCardSource: 'TK 141 employee advance request submitted by a member, awaiting human approval.',
+    intlAdvanceRequestCardSource: 'Employee advance request submitted by a member, awaiting human approval.',
     expenseClaimCardSource: 'Expense claim / advance settlement submitted by a member, awaiting human approval.',
     advanceRequestPostingPreview: 'Accounting entry on approval',
     expenseClaimLinesHeading: 'Expense lines & receipts',
@@ -64536,6 +64538,7 @@ export const en = {
       },
       actions: {
         exportCsvAria: 'Export CSV: {count} employee advances',
+        openAdvancesWorkspace: 'Open employee advances workspace',
       },
       validation: {
         advanceRequired: 'Please select an open employee advance.',

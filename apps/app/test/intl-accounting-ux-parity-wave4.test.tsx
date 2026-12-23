@@ -4,10 +4,11 @@
 // Verifies Global orgs (us_gaap, uk_gaap, ifrs_sme; USD/EUR) and Vietnam orgs (tt133; VND),
 // org-switch slug guards, currency-aware decimal validation, bilingual vi/en parity, and zero VN regressions.
 import { QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { vietnamToday, type EmployeeAdvanceView, type ExpenseClaimView, type FixedAsset, type UnregisteredAsset } from '@ludy/kernel-contract';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
@@ -154,6 +155,11 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
 const { I18nProvider, OrgCurrencyProvider } = await import('../src/i18n/provider.tsx');
 const { AssetFormPanel, EndPanel, FixedAssetsPage, OpeningCheck, UnregisteredLines } = await import(
   '../src/routes/fixed-assets.tsx'
@@ -165,7 +171,7 @@ const {
   NewExpenseClaimSheet,
   ReturnCashRefundSheet,
 } = await import('../src/routes/accounting-advances.tsx');
-const { AdvanceRefundProposalCard, AdvanceRequestProposalCard } = await import(
+const { AdvanceRefundProposalCard, AdvanceRequestProposalCard, ExpenseClaimProposalCard } = await import(
   '../src/components/employee-advance-proposal-cards.tsx'
 );
 const { JournalPage } = await import('../src/routes/journal.tsx');
@@ -824,6 +830,7 @@ describe('Employee Advances regime & currency parity (#12202)', () => {
       );
       expect(reqCardHtml).toContain('1130');
       expect(reqCardHtml).not.toContain('>141<');
+      expect(reqCardHtml).not.toMatch(/TK\s*141|111\*|112\*/);
 
       const refCardHtml = render(
         <AdvanceRefundProposalCard
@@ -848,8 +855,102 @@ describe('Employee Advances regime & currency parity (#12202)', () => {
       );
       expect(refCardHtml).toContain('1130');
       expect(refCardHtml).not.toContain('>141<');
+      expect(refCardHtml).not.toMatch(/TK\s*141/);
+
+      const claimCardHtml = render(
+        <ExpenseClaimProposalCard
+          claim={{
+            claimId: sampleUsdClaim.id,
+            legalEntityId: sampleUsdClaim.legalEntityId,
+            partyId: sampleUsdClaim.partyId,
+            partyName: 'Alex Rivera',
+            kind: 'advance_settlement',
+            advanceId: sampleUsdAdvance.id,
+            date: '2026-11-15',
+            title: 'Client travel settlement',
+            totalNet: '300.00',
+            totalVat: '25.50',
+            totalAmount: '325.50',
+            total: '325.50',
+            deltaAmount: '-74.75',
+            deltaMode: 'keep_open',
+            payoutAccount: '1010',
+            hasVatNonCashRisk: false,
+            hasMissingInvoice: true,
+            acknowledgeNonCashVatRisk: false,
+            lyFlags: [{ code: 'missing_vat_invoice', severity: 'warning', lineNos: [1] }],
+            lineCount: 1,
+            regime: 'us_gaap',
+          }}
+          slug="acme"
+          accountName={(code) => code}
+          linesOverride={[]}
+        />,
+        locale,
+        'USD',
+      );
+      expect(claimCardHtml).not.toMatch(/TK\s*141|\(141\)|111\*|112\*|Decree 181|Nghị định 181/);
     },
   );
+
+  it('resolves untouched claim line to 6200 (not 6100) when accounts arrive before regime resolves', async () => {
+    const domHarness = createScopedDomHarness();
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const intlAccounts = [
+      { code: '1200', name: 'Merchandise Inventory' },
+      { code: '1300', name: 'Prepaid Expenses' },
+      { code: '5000', name: 'Cost of Goods Sold' },
+      { code: '6100', name: 'Selling and Marketing Expenses' },
+      { code: '6200', name: 'General and Administrative Expenses' },
+    ];
+    const cashAccounts = [{ code: '1010', name: 'Cash in Bank' }];
+
+    const wrap = (regime: 'us_gaap' | undefined) => (
+      <QueryClientProvider client={state.qc}>
+        <I18nProvider>
+          <OrgCurrencyProvider currency="USD">
+            <NewExpenseClaimSheet
+              open
+              onOpenChange={() => undefined}
+              initialKind="direct_reimbursement"
+              initialAdvance={null}
+              openAdvances={[]}
+              parties={[{ id: sampleUsdAdvance.partyId, name: 'Alex Rivera' }]}
+              cashBankAccounts={cashAccounts}
+              expenseAccounts={intlAccounts}
+              regime={regime}
+              bookCurrency="USD"
+              isGlobalOrg
+              defaultDate="2026-12-23"
+              onCompleted={() => undefined}
+            />
+          </OrgCurrencyProvider>
+        </I18nProvider>
+      </QueryClientProvider>
+    );
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    try {
+      setActiveLocale('en');
+      await act(async () => {
+        root.render(wrap(undefined));
+      });
+      await act(async () => {
+        root.render(wrap('us_gaap'));
+      });
+      const selects = container.querySelectorAll('select');
+      const expenseSelect = selects.find((el) =>
+        el.options.some((opt) => opt.getAttribute('value') === '6200'),
+      );
+      expect(expenseSelect?.value).toBe('6200');
+    } finally {
+      await domHarness.teardownScopedDom();
+      setActiveLocale('vi');
+    }
+  });
 
   it('preserves VN 5M VAT KPI and org-switch slug guard on AccountingAdvancesPage', () => {
     state.qc.setQueryData(['org', 'get'], {

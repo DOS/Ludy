@@ -31102,6 +31102,7 @@ export const vi = {
     stepUpApproveAdvanceRefund: 'duyệt thu hoàn ứng TK 141 này',
     advanceRefundSubtitle: 'Đề nghị thu hoàn ứng từ {name} ngày {date}: duyệt để lập phiếu thu và ghi Có 141.',
     advanceRefundCardSource: 'Đề nghị thu hoàn ứng tiền mặt/ngân hàng TK 141 do thành viên lập, chờ người có thẩm quyền duyệt.',
+    intlAdvanceRefundCardSource: 'Đề nghị thu hoàn ứng tiền mặt/ngân hàng do thành viên lập, chờ người có thẩm quyền duyệt.',
     advanceRefundDateLabel: 'Ngày thu hoàn ứng',
     advanceRefundNoteLabel: 'Diễn giải hoàn ứng',
     advanceRefundReceiptAccountLabel: 'Tài khoản thu hoàn ứng',
@@ -31109,6 +31110,7 @@ export const vi = {
     stepUpApproveExpenseClaim: 'duyệt bảng quyết toán chi phí này',
     expenseClaimSubtitle: 'Bảng quyết toán / hoàn chi cho {name} ngày {date}: duyệt để hạch toán và lập chứng từ chênh lệch.',
     advanceRequestCardSource: 'Đề nghị chi tạm ứng TK 141 do thành viên lập, chờ người có thẩm quyền duyệt.',
+    intlAdvanceRequestCardSource: 'Đề nghị chi tạm ứng nhân viên do thành viên lập, chờ người có thẩm quyền duyệt.',
     expenseClaimCardSource: 'Bảng quyết toán tạm ứng / hoàn chi do thành viên lập, chờ người có thẩm quyền duyệt.',
     advanceRequestPostingPreview: 'Bút toán dự kiến khi duyệt',
     expenseClaimLinesHeading: 'Chi tiết dòng chi phí & hóa đơn',
@@ -64542,6 +64544,7 @@ export const vi = {
       },
       actions: {
         exportCsvAria: 'Xuất CSV: {count} khoản tạm ứng nhân viên',
+        openAdvancesWorkspace: 'Mở danh sách tạm ứng nhân viên',
       },
       validation: {
         advanceRequired: 'Vui lòng chọn khoản tạm ứng đang mở.',

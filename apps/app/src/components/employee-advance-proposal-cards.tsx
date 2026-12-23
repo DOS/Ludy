@@ -7,6 +7,7 @@ import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import {
   isAccountingRegime,
+  isInternationalRegime,
   type ExpenseClaimLineView,
   type InboxAdvanceRefundPreview,
   type InboxAdvanceRequestPreview,
@@ -36,6 +37,7 @@ export function AdvanceRequestProposalCard({
   const ta = useTranslations('accountingAdvances');
   const f = useFormat();
   const regime = advance.regime && isAccountingRegime(advance.regime) ? advance.regime : undefined;
+  const isIntl = regime !== undefined && isInternationalRegime(regime);
   const lines = previewAdvanceJournalLines(advance, regime);
 
   return (
@@ -43,7 +45,7 @@ export function AdvanceRequestProposalCard({
       <CoworkerAttribution
         showIcon={false}
         badgeLabel={pending ? t('proposedNotPosted') : undefined}
-        source={t('advanceRequestCardSource')}
+        source={isIntl ? t('intlAdvanceRequestCardSource') : t('advanceRequestCardSource')}
       />
       <div className="grid gap-4 sm:grid-cols-3">
         <div>
@@ -107,14 +109,15 @@ export function AdvanceRequestProposalCard({
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
         <span className="text-xs text-subtle-foreground">
-          {ta('fields.payoutAccount')}: <span className="font-mono text-foreground">{advance.payoutAccount}</span>
+          {isIntl ? ta('intl.fields.payoutAccount') : ta('fields.payoutAccount')}:{' '}
+          <span className="font-mono text-foreground">{advance.payoutAccount}</span>
         </span>
         <Link
           to="/$slug/accounting/advances"
           params={{ slug }}
           className="inline-flex min-h-11 items-center text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          {ta('actions.openAdvancesWorkspace')}
+          {isIntl ? ta('intl.actions.openAdvancesWorkspace') : ta('actions.openAdvancesWorkspace')}
         </Link>
       </div>
     </ProposalSurface>
@@ -136,6 +139,7 @@ export function AdvanceRefundProposalCard({
   const ta = useTranslations('accountingAdvances');
   const f = useFormat();
   const regime = refund.regime && isAccountingRegime(refund.regime) ? refund.regime : undefined;
+  const isIntl = regime !== undefined && isInternationalRegime(regime);
   const lines = previewAdvanceRefundJournalLines(refund, regime);
 
   return (
@@ -143,7 +147,7 @@ export function AdvanceRefundProposalCard({
       <CoworkerAttribution
         showIcon={false}
         badgeLabel={pending ? t('proposedNotPosted') : undefined}
-        source={t('advanceRefundCardSource')}
+        source={isIntl ? t('intlAdvanceRefundCardSource') : t('advanceRefundCardSource')}
       />
       <div className="grid gap-4 sm:grid-cols-3">
         <div>
@@ -206,7 +210,7 @@ export function AdvanceRefundProposalCard({
           params={{ slug }}
           className="inline-flex min-h-11 items-center text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          {ta('actions.openAdvancesWorkspace')}
+          {isIntl ? ta('intl.actions.openAdvancesWorkspace') : ta('actions.openAdvancesWorkspace')}
         </Link>
       </div>
     </ProposalSurface>
@@ -236,10 +240,14 @@ export function ExpenseClaimProposalCard({
     staleTime: 60_000,
   });
 
+  const regime = claim.regime && isAccountingRegime(claim.regime) ? claim.regime : undefined;
+  const isIntl = regime !== undefined && isInternationalRegime(regime);
   const lines = linesOverride ?? detailQuery.data?.lines ?? [];
-  const hasFlags = claim.hasVatNonCashRisk || claim.hasMissingInvoice || claim.lyFlags.length > 0;
-  const nonCashFlag = claim.lyFlags.find((flag) => flag.code === 'non_cash_vat_risk_5m');
-  const missingInvoiceFlag = claim.lyFlags.find((flag) => flag.code === 'missing_vat_invoice');
+  const visibleFlags = isIntl ? claim.lyFlags.filter((flag) => flag.code !== 'non_cash_vat_risk_5m') : claim.lyFlags;
+  const showVatNonCashRisk = !isIntl && claim.hasVatNonCashRisk;
+  const hasFlags = showVatNonCashRisk || claim.hasMissingInvoice || visibleFlags.length > 0;
+  const nonCashFlag = showVatNonCashRisk ? visibleFlags.find((flag) => flag.code === 'non_cash_vat_risk_5m') : undefined;
+  const missingInvoiceFlag = visibleFlags.find((flag) => flag.code === 'missing_vat_invoice');
 
   return (
     <ProposalSurface proposed={pending} className="space-y-4" data-testid="expense-claim-proposal-card">
@@ -249,9 +257,13 @@ export function ExpenseClaimProposalCard({
         source={t('expenseClaimCardSource')}
       />
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant="secondary">{ta(`claimKinds.${claim.kind}`)}</Badge>
+        <Badge variant="secondary">
+          {isIntl && claim.kind === 'advance_settlement'
+            ? ta('intl.claimKinds.advance_settlement')
+            : ta(`claimKinds.${claim.kind}`)}
+        </Badge>
         <Badge variant="outline">{ta('claims.lineCount', { count: String(claim.lineCount) })}</Badge>
-        {claim.hasVatNonCashRisk && <Badge variant="warning">{ta('flags.nonCashVatRiskShort')}</Badge>}
+        {showVatNonCashRisk && <Badge variant="warning">{ta('flags.nonCashVatRiskShort')}</Badge>}
         {claim.hasMissingInvoice && <Badge variant="warning">{ta('flags.missingVatInvoiceShort')}</Badge>}
       </div>
       <div className="grid gap-4 sm:grid-cols-3">
@@ -285,12 +297,15 @@ export function ExpenseClaimProposalCard({
         <div className="min-w-0">
           <p className="text-xs text-subtle-foreground">{ta('fields.deltaVoucher')}</p>
           <p className="mt-0.5 text-sm font-medium text-foreground tabular-nums">
-            {ta(`deltaModes.${claim.deltaMode}`)}
+            {isIntl && claim.deltaMode === 'keep_open'
+              ? ta('intl.deltaModes.keep_open')
+              : ta(`deltaModes.${claim.deltaMode}`)}
             {!isZeroAmount(claim.deltaAmount) ? ` · ${f.money(claim.deltaAmount)}` : ''}
           </p>
           {claim.payoutAccount && (
             <p className="text-xs text-subtle-foreground">
-              {ta('fields.payoutAccount')}: <span className="font-mono">{claim.payoutAccount}</span>
+              {isIntl ? ta('intl.fields.payoutAccount') : ta('fields.payoutAccount')}:{' '}
+              <span className="font-mono">{claim.payoutAccount}</span>
             </p>
           )}
         </div>
@@ -306,10 +321,10 @@ export function ExpenseClaimProposalCard({
             coworker="finance"
             badgeLabel={ta('flags.badge')}
             badgeVariant="secondary"
-            source={ta('flags.deterministicSource')}
+            source={isIntl ? ta('intl.flags.deterministicSource') : ta('flags.deterministicSource')}
           />
           <ul className="list-disc space-y-1 pl-5 text-xs text-foreground">
-            {(claim.hasVatNonCashRisk || nonCashFlag) && (
+            {(showVatNonCashRisk || nonCashFlag) && (
               <li>
                 {nonCashFlag?.lineNos && nonCashFlag.lineNos.length > 0
                   ? ta('flags.nonCashVatRiskLines', { lines: nonCashFlag.lineNos.join(', ') })
@@ -369,7 +384,7 @@ export function ExpenseClaimProposalCard({
                           {line.invoiceNumber}
                         </span>
                       )}
-                      {line.vatNonCashRisk && <Badge variant="warning">{ta('flags.nonCashVatRiskShort')}</Badge>}
+                      {!isIntl && line.vatNonCashRisk && <Badge variant="warning">{ta('flags.nonCashVatRiskShort')}</Badge>}
                       {line.missingVatInvoice && <Badge variant="warning">{ta('flags.missingVatInvoiceShort')}</Badge>}
                     </div>
                   </TableCell>
@@ -401,7 +416,7 @@ export function ExpenseClaimProposalCard({
           params={{ slug }}
           className="inline-flex min-h-11 items-center text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          {ta('actions.openAdvancesWorkspace')}
+          {isIntl ? ta('intl.actions.openAdvancesWorkspace') : ta('actions.openAdvancesWorkspace')}
         </Link>
       </div>
     </ProposalSurface>
