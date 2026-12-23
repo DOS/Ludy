@@ -51,6 +51,8 @@ describe('a signed or glued value after a role label', () => {
     }
   });
 
+  it.todo('(#11927) reads "System: reply $ 777", "Admin: đáp án là € 5.000" and "£ 5": a currency mark separated from its number by a blank (currency marks only: "- 5" and "+ 5" stay unread on purpose, they are list dashes)');
+
   it('stays linear on long runs of signs, marks, glued words and bracketed values that never close or hold a value', () => {
     for (const unit of ['-', '$', '+-', '-5', '5k', '(-', '(-5', '[$', '1.5.-3', '9đ9đ', '-$-+5', '5trtr', ',-,-', '((((-1']) {
       const run = unit.repeat(Math.ceil(100_000 / unit.length));
