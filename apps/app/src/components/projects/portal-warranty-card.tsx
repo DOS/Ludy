@@ -311,29 +311,34 @@ export function PortalWarrantyCard({
 
       let photoUploadWarning: string | null = null;
       if (photoToUpload) {
-        const uploadRes = await uploadPortalDefectPhoto(
-          {
-            token: capturedToken,
-            snagId: finalTicket.id,
-            file: photoToUpload,
-          },
-          doFetch,
-        );
-        if (!mountedRef.current || activeTokenRef.current !== capturedToken) return;
-        if (uploadRes.kind === 'ok') {
-          finalTicket = uploadRes.defectTicket;
-          upsertLocalTicket(finalTicket);
-          onDefectUpdated?.(finalTicket);
-        } else if (uploadRes.kind === 'otpRequired') {
-          photoUploadWarning = t('errors.otpRequired');
-          onOtpRequired?.();
-        } else if (uploadRes.kind === 'tooLarge') {
-          photoUploadWarning = t('errors.photoTooLarge');
-        } else if (uploadRes.kind === 'unsupportedType') {
-          photoUploadWarning = t('errors.photoUnsupported');
-        } else if (uploadRes.kind === 'rateLimited') {
-          photoUploadWarning = t('errors.rateLimited');
-        } else {
+        try {
+          const uploadRes = await uploadPortalDefectPhoto(
+            {
+              token: capturedToken,
+              snagId: finalTicket.id,
+              file: photoToUpload,
+            },
+            doFetch,
+          );
+          if (!mountedRef.current || activeTokenRef.current !== capturedToken) return;
+          if (uploadRes.kind === 'ok') {
+            finalTicket = uploadRes.defectTicket;
+            upsertLocalTicket(finalTicket);
+            onDefectUpdated?.(finalTicket);
+          } else if (uploadRes.kind === 'otpRequired') {
+            photoUploadWarning = t('errors.otpRequired');
+            onOtpRequired?.();
+          } else if (uploadRes.kind === 'tooLarge') {
+            photoUploadWarning = t('errors.photoTooLarge');
+          } else if (uploadRes.kind === 'unsupportedType') {
+            photoUploadWarning = t('errors.photoUnsupported');
+          } else if (uploadRes.kind === 'rateLimited') {
+            photoUploadWarning = t('errors.rateLimited');
+          } else {
+            photoUploadWarning = t('errors.photoUploadPartial');
+          }
+        } catch {
+          if (!mountedRef.current || activeTokenRef.current !== capturedToken) return;
           photoUploadWarning = t('errors.photoUploadPartial');
         }
       }
@@ -819,7 +824,13 @@ export function PortalWarrantyCard({
                     </div>
                   ) : effectiveAllowDefectIntake ? (
                     <div className="space-y-1.5 pt-1">
-                      <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent">
+                      <label
+                        className={`inline-flex min-h-11 items-center gap-2 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground ${
+                          uploadingTicketId !== null
+                            ? 'cursor-not-allowed opacity-50'
+                            : 'cursor-pointer hover:bg-accent'
+                        }`}
+                      >
                         <ProjectIcon name="upload" className="size-3.5" />
                         <span>
                           {isUploading ? t('uploadingPhotoBtn') : t('attachPhotoBtn')}
@@ -827,7 +838,7 @@ export function PortalWarrantyCard({
                         <input
                           type="file"
                           accept={PORTAL_DEFECT_PHOTO_ACCEPT_ATTR}
-                          disabled={isUploading}
+                          disabled={uploadingTicketId !== null}
                           className="sr-only"
                           data-testid={`portal-defect-ticket-photo-input-${ticket.id}`}
                           onChange={(e) => void handleAttachPhotoToExistingTicket(ticket.id, e)}

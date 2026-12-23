@@ -595,6 +595,84 @@ describe('Wave 37C Slice 2: PortalWarrantyCard, PublicPortalView, and Portal Adm
     expect(container.querySelector(`[data-testid="portal-defect-ticket-${TICKET_2}"]`)).not.toBeNull();
   });
 
+  it('clears form and preserves ticket notice without submitFailed when photo upload throws after 201 submit', async () => {
+    const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    let fetchCount = 0;
+    const customFetch = (async (input: RequestInfo | URL) => {
+      fetchCount += 1;
+      const url = String(input);
+      if (url.endsWith('/defect')) {
+        return new Response(
+          JSON.stringify({
+            defectTicket: makeTicket({
+              id: TICKET_2,
+              code: 'SNAG-002',
+              title: 'Rò nước trần nhà',
+              hasPhoto: false,
+            }),
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      throw new TypeError('Network dropped during photo upload');
+    }) as typeof fetch;
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <PortalWarrantyCard
+            warrantyCard={makeWarrantyCard({ allowDefectIntake: true })}
+            defectTickets={[]}
+            token={VALID_TOKEN}
+            doFetch={customFetch}
+          />,
+        ),
+      );
+      await flushAsync();
+    });
+
+    const titleInput = container.querySelector('[data-testid="portal-defect-title-input"]');
+    const reporterInput = container.querySelector('[data-testid="portal-defect-reporter-name-input"]');
+    const photoInput = container.querySelector('[data-testid="portal-defect-photo-input"]');
+    expect(titleInput).not.toBeNull();
+    expect(reporterInput).not.toBeNull();
+    expect(photoInput).not.toBeNull();
+
+    const file = new File([new Uint8Array([1, 2, 3, 4])], 'leak.png', { type: 'image/png' });
+    await act(async () => {
+      setFakeInputValue(titleInput!, 'Rò nước trần nhà');
+      setFakeInputValue(reporterInput!, 'Nguyễn Văn B');
+      (photoInput as unknown as { files: File[] }).files = [file];
+      photoInput!.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+
+    await act(async () => {
+      titleInput!.closest('form')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync(8);
+    });
+
+    expect(fetchCount).toBe(2);
+    expect((titleInput as unknown as { value?: string }).value).toBe('');
+    const successEl = container.querySelector('[data-testid="portal-defect-success"]');
+    expect(successEl).not.toBeNull();
+    expect(successEl!.textContent).toContain('SNAG-002');
+    expect(container.querySelector('[data-testid="portal-defect-photo-error"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="portal-defect-form-error"]')).toBeNull();
+  });
+
   it('wires manager-gated showWarrantyCard and allowDefectIntake toggles with private-project guard in ProjectPortalPanelView', async () => {
     const body = domHarness.installScopedDom();
     (globalThis.document as unknown as Record<string, unknown>).oninput = null;
