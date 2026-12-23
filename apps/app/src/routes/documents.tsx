@@ -3,7 +3,7 @@ import { Link, useParams, useSearch } from '@tanstack/react-router';
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { z } from 'zod';
-import { UNCLASSIFIED_ACCOUNT_CODE, type zPurchaseDocument } from '@ludy/kernel-contract';
+import { UNCLASSIFIED_ACCOUNT_CODE, vietnamToday, type zPurchaseDocument } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -18,11 +18,23 @@ import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText, PageHeader
 import { errorMessage, fetchFile, orpc } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { isXmlInvoiceFile, parseEInvoiceXmlPreview, type EInvoiceXmlPreview } from '../lib/einvoice-xml-preview.ts';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
+import {
+  DOCUMENT_DIRECTION_FILTERS,
+  DOCUMENT_STATUS_FILTERS,
+  buildDocumentsCsv,
+  documentsCsvFilename,
+  downloadDocumentsCsv,
+  filterDocuments,
+  summarizeDocumentDirections,
+  summarizeDocuments,
+  type DocumentDirectionFilter,
+  type DocumentStatusFilter,
+} from '../lib/documents-csv.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { proposalSource } from '../lib/proposed-by.ts';
-import { documentNumber, matchesDocument } from '../lib/search.ts';
+import { documentNumber } from '../lib/search.ts';
 import { InvoiceCorrections } from '../components/invoice-corrections.tsx';
 import { VoucherPrintSheet } from '../components/voucher-print-sheet.tsx';
 
@@ -32,15 +44,15 @@ function DocumentStatusBadge({ d }: { d: PurchaseDocument }) {
   const t = useTranslations('documents');
   if (d.voided) {
     return (
-      <Badge variant="destructive" title={t('voidReason', { reason: d.voided.reason })}>
+      <Badge variant="destructive" className="accounting-status-badge" title={t('voidReason', { reason: d.voided.reason })}>
         {t('status.voided')}
       </Badge>
     );
   }
   if (d.replacesDocumentId) {
-    return <Badge variant="secondary">{t('status.rerecorded')}</Badge>;
+    return <Badge variant="secondary" className="accounting-status-badge">{t('status.rerecorded')}</Badge>;
   }
-  return <Badge variant="success">{t('status.recorded')}</Badge>;
+  return <Badge variant="success" className="accounting-status-badge">{t('status.recorded')}</Badge>;
 }
 
 function DocumentPeekContent({
@@ -428,6 +440,7 @@ export function DocumentsPage() {
   const t = useTranslations('documents');
   const common = useTranslations('common');
   const f = useFormat();
+  const orgCurrency = useOrgCurrency();
   const { slug } = useParams({ strict: false }) as { slug: string };
   // The documents of the entity chosen in the shell (#1280), cursor-paginated (#8361, #8504).
   const entity = useChosenEntity();
@@ -462,11 +475,79 @@ export function DocumentsPage() {
   // A filter over the documents shown, started by ?q= from a link (a document found by the command palette, #673).
   const search: { q?: string } = useSearch({ strict: false });
   const [q, setQ] = useState(search.q ?? '');
+  const [directionFilter, setDirectionFilter] = useState<DocumentDirectionFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<DocumentStatusFilter>('all');
+  const [exportAnnouncement, setExportAnnouncement] = useState<string | null>(null);
   useEffect(() => {
     if (search.q !== undefined) setQ(search.q);
   }, [search.q]);
   const term = useDeferredValue(q.trim());
-  const visibleDocs = term ? loadedDocs.filter((d) => matchesDocument(d, term)) : loadedDocs;
+  const directionCounts = useMemo(() => summarizeDocumentDirections(loadedDocs), [loadedDocs]);
+  const visibleDocs = useMemo(
+    () => filterDocuments(loadedDocs, { direction: directionFilter, status: statusFilter, query: term }),
+    [loadedDocs, directionFilter, statusFilter, term],
+  );
+  const summary = useMemo(
+    () => summarizeDocuments(visibleDocs, { includeVoided: statusFilter === 'voided' }),
+    [visibleDocs, statusFilter],
+  );
+  const hasActiveFilters = q.trim().length > 0 || directionFilter !== 'all' || statusFilter !== 'all';
+  const resetFilters = () => {
+    setQ('');
+    setDirectionFilter('all');
+    setStatusFilter('all');
+    setExportAnnouncement(null);
+  };
+  useEffect(() => {
+    setExportAnnouncement(null);
+  }, [directionFilter, statusFilter, term, slug, entity.legalEntityId, loadedDocs.length]);
+  const handleExportCsv = () => {
+    if (visibleDocs.length === 0) return;
+    const csv = buildDocumentsCsv({
+      docs: visibleDocs,
+      currency: orgCurrency,
+      isTruncated,
+      labels: {
+        headers: {
+          issueDate: t('csv.headers.issueDate'),
+          dueDate: t('csv.headers.dueDate'),
+          number: t('csv.headers.number'),
+          direction: t('csv.headers.direction'),
+          party: t('csv.headers.party'),
+          subtotal: t('csv.headers.subtotal'),
+          vat: t('csv.headers.vat'),
+          total: t('csv.headers.total'),
+          currency: t('csv.headers.currency'),
+          foreignTotal: t('csv.headers.foreignTotal'),
+          foreignCurrency: t('csv.headers.foreignCurrency'),
+          exchangeRate: t('csv.headers.exchangeRate'),
+          status: t('csv.headers.status'),
+          notes: t('csv.headers.notes'),
+        },
+        directions: {
+          purchase: t('direction.purchase'),
+          sale: t('direction.sale'),
+        },
+        statuses: {
+          recorded: t('status.recorded'),
+          voided: t('status.voided'),
+          rerecorded: t('status.rerecorded'),
+        },
+        truncatedRowLabel: t('csv.truncatedRowLabel'),
+        truncatedNotice: t('csv.truncatedNotice', { count: loadedDocs.length }),
+      },
+    });
+    const filename = documentsCsvFilename({
+      todayIso: vietnamToday(),
+      direction: directionFilter,
+      status: statusFilter,
+      orgSlug: slug,
+    });
+    const exported = downloadDocumentsCsv(filename, csv);
+    if (exported) {
+      setExportAnnouncement(t('summary.exported', { count: visibleDocs.length }));
+    }
+  };
   const notes = notesInstalled();
   const tableRef = useRef<HTMLDivElement>(null);
   const peek = useListPeekNav({
@@ -581,13 +662,13 @@ export function DocumentsPage() {
     <>
       <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
       {docs.isPending ? (
-        <TableSkeleton columns={6} />
+        <TableSkeleton columns={9} rows={6} rowClassName="min-h-11 py-2" />
       ) : docs.error && loadedDocs.length === 0 ? (
         <LoadError error={docs.error} refetch={docs.refetch} isFetching={docs.isFetching} />
       ) : loadedDocs.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
-        <Card className="overflow-hidden gap-0 py-0">
+        <Card className="accounting-entry-reveal overflow-hidden gap-0 py-0">
           <CardHeader className="border-b py-3">
             <CardTitle className="text-sm font-medium">{t('listTitle')}</CardTitle>
           </CardHeader>
@@ -595,23 +676,171 @@ export function DocumentsPage() {
             variant="embedded"
             search={
               <Input
-                className="w-full max-w-sm"
+                className="w-full max-w-sm max-md:min-h-11"
                 placeholder={t('search')}
                 aria-label={t('search')}
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
+                data-testid="documents-search-input"
               />
             }
-            hasActiveFilters={q.trim().length > 0}
-            onClearAll={() => setQ('')}
+            filters={
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  role="group"
+                  aria-label={t('filters.directionLabel')}
+                  className="flex flex-wrap items-center gap-1.5"
+                  data-testid="documents-direction-filters"
+                >
+                  {DOCUMENT_DIRECTION_FILTERS.map((key) => {
+                    const active = directionFilter === key;
+                    const label =
+                      key === 'all'
+                        ? t('filters.directionAll', { count: directionCounts.all })
+                        : key === 'purchase'
+                          ? t('filters.directionPurchase', { count: directionCounts.purchase })
+                          : t('filters.directionSale', { count: directionCounts.sale });
+                    return (
+                      <Button
+                        key={key}
+                        type="button"
+                        size="sm"
+                        variant={active ? 'default' : 'outline'}
+                        aria-pressed={active}
+                        className="max-md:min-h-11 tabular-nums focus-visible:ring-2"
+                        onClick={() => setDirectionFilter(key)}
+                        data-testid={`documents-direction-filter-${key}`}
+                      >
+                        {label}
+                      </Button>
+                    );
+                  })}
+                </div>
+                <div
+                  role="group"
+                  aria-label={t('filters.statusLabel')}
+                  className="flex flex-wrap items-center gap-1.5"
+                  data-testid="documents-status-filters"
+                >
+                  {DOCUMENT_STATUS_FILTERS.map((key) => {
+                    const active = statusFilter === key;
+                    const label =
+                      key === 'all'
+                        ? t('filters.statusAll')
+                        : key === 'recorded'
+                          ? t('filters.statusRecorded')
+                          : key === 'voided'
+                            ? t('filters.statusVoided')
+                            : t('filters.statusRerecorded');
+                    return (
+                      <Button
+                        key={key}
+                        type="button"
+                        size="sm"
+                        variant={active ? 'default' : 'outline'}
+                        aria-pressed={active}
+                        className="max-md:min-h-11 focus-visible:ring-2"
+                        onClick={() => setStatusFilter(key)}
+                        data-testid={`documents-status-filter-${key}`}
+                      >
+                        {label}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            }
+            actions={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="max-md:min-h-11 focus-visible:ring-2"
+                disabled={visibleDocs.length === 0}
+                aria-label={t('csv.exportAria', { count: visibleDocs.length })}
+                onClick={handleExportCsv}
+                data-testid="documents-export-csv-btn"
+              >
+                {t('csv.export')}
+              </Button>
+            }
+            hasActiveFilters={hasActiveFilters}
+            onClearAll={resetFilters}
             clearLabel={t('clearFilter')}
           />
+          <div
+            data-testid="documents-summary-strip"
+            className="accounting-panel-reveal flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-border bg-muted/20 px-4 py-2.5 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <p
+                role="status"
+                aria-live="polite"
+                data-testid="documents-live-status"
+                className="text-muted-foreground tabular-nums"
+              >
+                {t('summary.showing', { shown: visibleDocs.length, total: loadedDocs.length })}
+                {exportAnnouncement ? ` · ${exportAnnouncement}` : ''}
+              </p>
+              {summary.voidedExcludedCount > 0 && (
+                <span data-testid="documents-summary-voided-note" className="text-subtle-foreground tabular-nums">
+                  {t('summary.voidedExcluded', { count: summary.voidedExcludedCount })}
+                </span>
+              )}
+              {isTruncated && (
+                <span data-testid="documents-summary-loaded-only" className="text-subtle-foreground">
+                  {t('summary.loadedOnly')}
+                </span>
+              )}
+            </div>
+            <dl className="flex flex-wrap items-center gap-x-5 gap-y-1">
+              <div className="flex items-baseline gap-1.5">
+                <dt className="text-subtle-foreground">{t('summary.subtotal')}:</dt>
+                <dd data-testid="documents-summary-subtotal" className="font-medium text-foreground tabular-nums">
+                  {f.money(summary.subtotal)}
+                </dd>
+              </div>
+              <div className="flex items-baseline gap-1.5">
+                <dt className="text-subtle-foreground">{t('summary.vat')}:</dt>
+                <dd data-testid="documents-summary-vat" className="font-medium text-foreground tabular-nums">
+                  {f.money(summary.vatAmount)}
+                </dd>
+              </div>
+              <div className="flex items-baseline gap-1.5">
+                <dt className="text-subtle-foreground">{t('summary.total')}:</dt>
+                <dd data-testid="documents-summary-total" className="font-semibold text-foreground tabular-nums">
+                  {f.money(summary.total)}
+                </dd>
+              </div>
+            </dl>
+          </div>
           {visibleDocs.length === 0 ? (
             <div className="p-4">
-              <Empty title={t('noMatch')} compact />
+              <Empty
+                title={t('noMatch')}
+                compact
+                action={
+                  hasActiveFilters ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="max-md:min-h-11 focus-visible:ring-2"
+                      onClick={resetFilters}
+                      data-testid="documents-empty-clear-filters"
+                    >
+                      {t('clearFilter')}
+                    </Button>
+                  ) : undefined
+                }
+              />
             </div>
           ) : (
-            <div ref={tableRef} data-testid="documents-list" className="ludy-cv-section [&>div]:rounded-none [&>div]:border-0">
+            <div
+              ref={tableRef}
+              data-testid="documents-list"
+              className="accounting-table-region accounting-stacked-cv [&>div]:rounded-none [&>div]:border-0"
+            >
               <DataTable
                 stacked
                 numeric={[4, 5, 6]}
