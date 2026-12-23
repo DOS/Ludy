@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Full-screen 3-pane Prepare Studio and DocuSign/eSign.com 2-column field palette (Slice 87, #8763).
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -17,6 +17,7 @@ import {
   INITIAL_PAGE_SCOPES,
   SIGN_ATTACHMENT_CHECKLIST_PACKS,
   SIGN_FIELD_PREFILL_MAX_CHARS,
+  clampFieldBox,
   signerChipStyle,
   type DraftFieldPlacement,
   type InitialAllPosition,
@@ -25,6 +26,15 @@ import {
   type SignAttachmentChecklistPackKey,
   type SignFieldType,
 } from '../../lib/sign-fields.ts';
+import {
+  alignFields,
+  duplicateFieldWithinBounds,
+  matchFieldWidth,
+  matchStudioFieldShortcut,
+  nudgeFieldWithinBounds,
+  type StudioAlignAxis,
+  type StudioNudgeDirection,
+} from '../../features/sign/studio-field-geometry.ts';
 import {
   STUDIO_CONTACT_PRESETS,
   STUDIO_DRAG_MIME,
@@ -671,6 +681,10 @@ export interface SignPrepareStudioProps {
   onUpdateFieldPrefill?: (fieldId: string, prefillValue: string | null) => void;
   onUpdateFieldBox: (fieldId: string, box: NormalizedBox) => void;
   onCommitFieldBox?: (fieldId: string, originBox: NormalizedBox, finalBox: NormalizedBox) => void;
+  onDuplicateField?: (fieldId: string, nextBox: NormalizedBox) => void;
+  onBatchUpdateFieldBoxes?: (
+    updates: readonly { readonly fieldId: string; readonly box: NormalizedBox }[],
+  ) => void;
   onDeleteField: (fieldId: string) => void;
   onApplyProposal: (proposal: SignProposedField, adjustedBox?: NormalizedBox) => void;
   onDismissProposal: (proposalId: string) => void;
@@ -806,6 +820,8 @@ export function SignPrepareStudio({
   onUpdateFieldPrefill,
   onUpdateFieldBox,
   onCommitFieldBox,
+  onDuplicateField,
+  onBatchUpdateFieldBoxes,
   onDeleteField,
   onApplyProposal,
   onDismissProposal,
@@ -866,6 +882,30 @@ export function SignPrepareStudio({
   const [mobilePane, setMobilePane] = useState<'fields' | 'canvas' | 'right'>('canvas');
   const [senderPrefillMode, setSenderPrefillMode] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+  const [extraSelectedFieldIds, setExtraSelectedFieldIds] = useState<string[]>([]);
+
+  const selectedField = useMemo(
+    () => (selectedFieldId ? fieldsOnDoc.find((field) => field.localId === selectedFieldId) ?? null : null),
+    [fieldsOnDoc, selectedFieldId],
+  );
+  const samePageFields = useMemo(
+    () => (selectedField ? fieldsOnDoc.filter((field) => field.pageNumber === selectedField.pageNumber) : []),
+    [fieldsOnDoc, selectedField],
+  );
+  const activeSelectedIdSet = useMemo(() => {
+    if (!selectedField) return new Set<string>();
+    const samePageIds = new Set(samePageFields.map((field) => field.localId));
+    const ids = new Set<string>([selectedField.localId]);
+    for (const id of extraSelectedFieldIds) {
+      if (samePageIds.has(id)) ids.add(id);
+    }
+    return ids;
+  }, [extraSelectedFieldIds, samePageFields, selectedField]);
+  const activeSelectedFields = useMemo(
+    () => samePageFields.filter((field) => activeSelectedIdSet.has(field.localId)),
+    [activeSelectedIdSet, samePageFields],
+  );
+  const canAlign = activeSelectedFields.length >= 2;
 
   const textFieldsOnDoc = useMemo(
     () => fieldsOnDoc.filter((field) => field.fieldType === 'text'),
@@ -893,8 +933,177 @@ export function SignPrepareStudio({
       setRightTab('properties');
     } else {
       setRightTab('pages');
+      setExtraSelectedFieldIds([]);
     }
   }, [selectedFieldId]);
+
+  const applyFieldBoxUpdates = useCallback(
+    (
+      updates: readonly {
+        readonly fieldId: string;
+        readonly originBox: NormalizedBox;
+        readonly box: NormalizedBox;
+      }[],
+    ): boolean => {
+      const changed = updates.filter(
+        (item) =>
+          item.originBox.xNorm !== item.box.xNorm ||
+          item.originBox.yNorm !== item.box.yNorm ||
+          item.originBox.wNorm !== item.box.wNorm ||
+          item.originBox.hNorm !== item.box.hNorm,
+      );
+      if (changed.length === 0) return false;
+      if (onBatchUpdateFieldBoxes) {
+        onBatchUpdateFieldBoxes(changed.map((item) => ({ fieldId: item.fieldId, box: item.box })));
+      } else {
+        for (const item of changed) {
+          onUpdateFieldBox(item.fieldId, item.box);
+          onCommitFieldBox?.(item.fieldId, item.originBox, item.box);
+        }
+      }
+      return true;
+    },
+    [onBatchUpdateFieldBoxes, onCommitFieldBox, onUpdateFieldBox],
+  );
+
+  const handleDuplicateSelected = useCallback(() => {
+    if (!selectedField) return;
+    const duplicated = duplicateFieldWithinBounds(selectedField);
+    const nextBox = clampFieldBox(duplicated);
+    if (onDuplicateField) {
+      onDuplicateField(selectedField.localId, nextBox);
+    } else {
+      onAddField(
+        selectedField.fieldType,
+        {
+          pageNumber: selectedField.pageNumber,
+          xCenterNorm: nextBox.xNorm + nextBox.wNorm / 2,
+          yCenterNorm: nextBox.yNorm + nextBox.hNorm / 2,
+        },
+        selectedField.label ?? undefined,
+      );
+    }
+    setExtraSelectedFieldIds([]);
+    setAnnouncement(tStudio('selectionBar.announceDuplicated'));
+  }, [onAddField, onDuplicateField, selectedField, tStudio]);
+
+  const handleDeleteSelected = useCallback(() => {
+    if (activeSelectedFields.length === 0) return;
+    const count = activeSelectedFields.length;
+    for (const field of activeSelectedFields) {
+      onDeleteField(field.localId);
+    }
+    setExtraSelectedFieldIds([]);
+    setAnnouncement(tStudio('selectionBar.announceDeleted', { count: String(count) }));
+  }, [activeSelectedFields, onDeleteField, tStudio]);
+
+  const handleNudgeSelected = useCallback(
+    (direction: StudioNudgeDirection, coarse: boolean) => {
+      if (activeSelectedFields.length === 0) return;
+      const updates = activeSelectedFields.map((field) => {
+        const originBox = clampFieldBox(field);
+        const box = nudgeFieldWithinBounds(originBox, direction, { coarse });
+        return { fieldId: field.localId, originBox, box };
+      });
+      applyFieldBoxUpdates(updates);
+    },
+    [activeSelectedFields, applyFieldBoxUpdates],
+  );
+
+  const handleAlignSelected = useCallback(
+    (axis: StudioAlignAxis) => {
+      if (!selectedField || activeSelectedFields.length < 2) return;
+      const aligned = alignFields(samePageFields, activeSelectedIdSet, axis, selectedField.localId);
+      const updates = aligned
+        .filter((field) => activeSelectedIdSet.has(field.localId))
+        .map((field) => {
+          const original = samePageFields.find((item) => item.localId === field.localId)!;
+          return {
+            fieldId: field.localId,
+            originBox: clampFieldBox(original),
+            box: clampFieldBox(field),
+          };
+        });
+      applyFieldBoxUpdates(updates);
+      setAnnouncement(
+        tStudio(axis === 'left' ? 'selectionBar.announceAlignedLeft' : 'selectionBar.announceAlignedTop', {
+          count: String(activeSelectedFields.length),
+        }),
+      );
+    },
+    [activeSelectedFields.length, activeSelectedIdSet, applyFieldBoxUpdates, samePageFields, selectedField, tStudio],
+  );
+
+  const handleMatchWidthSelected = useCallback(() => {
+    if (!selectedField || activeSelectedFields.length < 2) return;
+    const matched = matchFieldWidth(samePageFields, activeSelectedIdSet, selectedField.localId);
+    const updates = matched
+      .filter((field) => activeSelectedIdSet.has(field.localId))
+      .map((field) => {
+        const original = samePageFields.find((item) => item.localId === field.localId)!;
+        return {
+          fieldId: field.localId,
+          originBox: clampFieldBox(original),
+          box: clampFieldBox(field),
+        };
+      });
+    applyFieldBoxUpdates(updates);
+    setAnnouncement(
+      tStudio('selectionBar.announceMatchedWidth', {
+        count: String(activeSelectedFields.length),
+      }),
+    );
+  }, [activeSelectedFields.length, activeSelectedIdSet, applyFieldBoxUpdates, samePageFields, selectedField, tStudio]);
+
+  const handleSelectAllOnPage = useCallback(() => {
+    if (!selectedField || samePageFields.length < 2) return;
+    const extraIds = samePageFields
+      .map((field) => field.localId)
+      .filter((id) => id !== selectedField.localId);
+    setExtraSelectedFieldIds(extraIds);
+    setAnnouncement(
+      tStudio('selectionBar.announceSelectedPage', {
+        count: String(samePageFields.length),
+        page: String(selectedField.pageNumber),
+      }),
+    );
+  }, [samePageFields, selectedField, tStudio]);
+
+  const handleSelectSingleField = useCallback(
+    (fieldId: string | null) => {
+      setExtraSelectedFieldIds([]);
+      onSelectField(fieldId);
+    },
+    [onSelectField],
+  );
+
+  const handleToggleFieldSelection = useCallback(
+    (fieldId: string) => {
+      if (!selectedField) {
+        setExtraSelectedFieldIds([]);
+        onSelectField(fieldId);
+        return;
+      }
+      if (fieldId === selectedField.localId) {
+        if (extraSelectedFieldIds.length > 0) {
+          const [nextPrimary, ...rest] = extraSelectedFieldIds;
+          setExtraSelectedFieldIds(rest);
+          onSelectField(nextPrimary ?? null);
+        }
+        return;
+      }
+      const target = fieldsOnDoc.find((field) => field.localId === fieldId);
+      if (!target || target.pageNumber !== selectedField.pageNumber) {
+        setExtraSelectedFieldIds([]);
+        onSelectField(fieldId);
+        return;
+      }
+      setExtraSelectedFieldIds((prev) =>
+        prev.includes(fieldId) ? prev.filter((id) => id !== fieldId) : [...prev, fieldId],
+      );
+    },
+    [extraSelectedFieldIds, fieldsOnDoc, onSelectField, selectedField],
+  );
 
   // Focus management: focus studio heading on open; restore triggerRef on close.
   useEffect(() => {
@@ -982,13 +1191,40 @@ export function SignPrepareStudio({
           onRedo();
           setAnnouncement(tStudio('announceRedo'));
         }
+        return;
+      }
+      if (selectedField) {
+        const fieldAction = matchStudioFieldShortcut(event);
+        if (fieldAction) {
+          event.preventDefault();
+          if (fieldAction.type === 'duplicate') {
+            handleDuplicateSelected();
+          } else if (fieldAction.type === 'delete') {
+            handleDeleteSelected();
+          } else if (fieldAction.type === 'nudge') {
+            handleNudgeSelected(fieldAction.direction, fieldAction.coarse);
+          }
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, nestedDialogOpen, onClose, canUndo, canRedo, onUndo, onRedo, tStudio]);
+  }, [
+    open,
+    nestedDialogOpen,
+    onClose,
+    canUndo,
+    canRedo,
+    onUndo,
+    onRedo,
+    tStudio,
+    selectedField,
+    handleDuplicateSelected,
+    handleDeleteSelected,
+    handleNudgeSelected,
+  ]);
 
   if (!open) return null;
 
@@ -1456,6 +1692,116 @@ export function SignPrepareStudio({
               )}
             </section>
           ) : null}
+          {selectedField ? (
+            <div
+              role="toolbar"
+              aria-label={tStudio('selectionBar.toolbarLabel')}
+              data-testid="studio-field-align-bar"
+              className="mb-3 flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1.5 shadow-xs"
+            >
+              <Badge
+                variant="secondary"
+                className="shrink-0 text-xs tabular-nums"
+                data-testid="studio-selected-count-badge"
+              >
+                {tStudio('selectionBar.selectedCount', { count: String(activeSelectedFields.length) })}
+              </Badge>
+              {samePageFields.length >= 2 && activeSelectedFields.length < samePageFields.length ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 shrink-0 text-xs"
+                  aria-label={tStudio('selectionBar.selectAllOnPageTitle')}
+                  onClick={handleSelectAllOnPage}
+                  data-testid="studio-select-page-fields-btn"
+                >
+                  {tStudio('selectionBar.selectAllOnPageButton')}
+                </Button>
+              ) : null}
+              <div
+                role="group"
+                aria-label={tStudio('selectionBar.toolbarLabel')}
+                className="flex flex-wrap items-center gap-1"
+              >
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                  aria-disabled={!canAlign || undefined}
+                  aria-label={canAlign ? tStudio('selectionBar.alignLeftTitle') : tStudio('selectionBar.multiSelectHint')}
+                  onClick={() => {
+                    if (!canAlign) return;
+                    handleAlignSelected('left');
+                  }}
+                  data-testid="studio-align-left-btn"
+                >
+                  {tStudio('selectionBar.alignLeftButton')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                  aria-disabled={!canAlign || undefined}
+                  aria-label={canAlign ? tStudio('selectionBar.alignTopTitle') : tStudio('selectionBar.multiSelectHint')}
+                  onClick={() => {
+                    if (!canAlign) return;
+                    handleAlignSelected('top');
+                  }}
+                  data-testid="studio-align-top-btn"
+                >
+                  {tStudio('selectionBar.alignTopButton')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                  aria-disabled={!canAlign || undefined}
+                  aria-label={canAlign ? tStudio('selectionBar.matchWidthTitle') : tStudio('selectionBar.multiSelectHint')}
+                  onClick={() => {
+                    if (!canAlign) return;
+                    handleMatchWidthSelected();
+                  }}
+                  data-testid="studio-match-width-btn"
+                >
+                  {tStudio('selectionBar.matchWidthButton')}
+                </Button>
+              </div>
+              <span
+                role="separator"
+                aria-orientation="vertical"
+                className="hidden h-5 border-l border-border sm:inline-block"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                className="min-h-11 shrink-0 text-xs"
+                aria-label={tStudio('selectionBar.duplicateTitle')}
+                onClick={handleDuplicateSelected}
+                data-testid="studio-duplicate-field-btn"
+              >
+                {tStudio('selectionBar.duplicateButton')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="min-h-11 shrink-0 text-xs text-destructive hover:text-destructive"
+                aria-label={tStudio('selectionBar.deleteTitle')}
+                onClick={handleDeleteSelected}
+                data-testid="studio-delete-field-btn"
+              >
+                {tStudio('selectionBar.deleteButton')}
+              </Button>
+              <span className="ml-auto hidden text-xs text-muted-foreground xl:inline">
+                {tStudio('selectionBar.shortcutHint')}
+              </span>
+            </div>
+          ) : null}
           <PdfCanvasViewer
             pdfBytes={pdfBytes}
             pageNumber={pageNumber}
@@ -1473,9 +1819,11 @@ export function SignPrepareStudio({
                 proposals={proposals}
                 signers={signers}
                 selectedFieldId={selectedFieldId}
+                selectedFieldIds={activeSelectedIdSet}
                 editable
                 snappingEnabled={snappingEnabled}
-                onSelectField={onSelectField}
+                onSelectField={handleSelectSingleField}
+                onToggleFieldSelection={handleToggleFieldSelection}
                 onUpdateFieldBox={onUpdateFieldBox}
                 {...(onCommitFieldBox ? { onCommitFieldBox } : {})}
                 onDeleteField={onDeleteField}

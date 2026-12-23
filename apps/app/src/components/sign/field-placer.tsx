@@ -15,6 +15,10 @@ import {
   type NormalizedBox,
 } from '../../lib/sign-fields.ts';
 import { snapFieldBoxToPeers, type SnapGuide } from '../../lib/sign-prepare-studio.ts';
+import {
+  nudgeFieldWithinBounds,
+  type StudioNudgeDirection,
+} from '../../features/sign/studio-field-geometry.ts';
 export { PricingTableConfigEditor } from './pricing-table-config-editor.tsx';
 
 export interface FieldOverlayProps {
@@ -23,9 +27,11 @@ export interface FieldOverlayProps {
   proposals: readonly SignProposedField[];
   signers: readonly SignSignerRecord[];
   selectedFieldId: string | null;
+  selectedFieldIds?: ReadonlySet<string>;
   editable: boolean;
   snappingEnabled?: boolean;
   onSelectField: (fieldId: string | null) => void;
+  onToggleFieldSelection?: (fieldId: string) => void;
   onUpdateFieldBox: (fieldId: string, box: NormalizedBox) => void;
   onCommitFieldBox?: (fieldId: string, originBox: NormalizedBox, finalBox: NormalizedBox) => void;
   onDeleteField: (fieldId: string) => void;
@@ -50,9 +56,11 @@ export function FieldOverlayLayer({
   proposals,
   signers,
   selectedFieldId,
+  selectedFieldIds,
   editable,
   snappingEnabled = false,
   onSelectField,
+  onToggleFieldSelection,
   onUpdateFieldBox,
   onCommitFieldBox,
   onDeleteField,
@@ -96,7 +104,9 @@ export function FieldOverlayLayer({
     if (rect.width <= 0 || rect.height <= 0) return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     if (kind === 'field' || kind === 'resize') {
-      onSelectField(id);
+      if (!(event.shiftKey && onToggleFieldSelection)) {
+        onSelectField(id);
+      }
       lastDragBoxRef.current = originBox;
       setDragBox(originBox);
     }
@@ -197,7 +207,10 @@ export function FieldOverlayLayer({
       return;
     }
     if (!editable) return;
-    const step = event.shiftKey ? 0.05 : 0.01;
+    // When multiple fields are selected, let Arrow / Delete bubble to Prepare Studio's multi-field handler.
+    if (selectedFieldIds && selectedFieldIds.size > 1 && !event.altKey) {
+      return;
+    }
     const isArrow = event.key.startsWith('Arrow');
     if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault();
@@ -206,10 +219,24 @@ export function FieldOverlayLayer({
     }
     if (!isArrow) return;
     event.preventDefault();
-    const dx = event.key === 'ArrowRight' ? step : event.key === 'ArrowLeft' ? -step : 0;
-    const dy = event.key === 'ArrowDown' ? step : event.key === 'ArrowUp' ? -step : 0;
     const originBox = clampFieldBox(field);
-    const nextBox = event.altKey ? resizeFieldBox(originBox, dx, dy) : nudgeFieldBox(originBox, dx, dy);
+    let nextBox: NormalizedBox;
+    if (event.altKey) {
+      const resizeStep = event.shiftKey ? 0.05 : 0.01;
+      const dx = event.key === 'ArrowRight' ? resizeStep : event.key === 'ArrowLeft' ? -resizeStep : 0;
+      const dy = event.key === 'ArrowDown' ? resizeStep : event.key === 'ArrowUp' ? -resizeStep : 0;
+      nextBox = resizeFieldBox(originBox, dx, dy);
+    } else {
+      const direction: StudioNudgeDirection =
+        event.key === 'ArrowRight'
+          ? 'right'
+          : event.key === 'ArrowLeft'
+            ? 'left'
+            : event.key === 'ArrowDown'
+              ? 'down'
+              : 'up';
+      nextBox = nudgeFieldWithinBounds(originBox, direction, { coarse: event.shiftKey });
+    }
     if (
       nextBox.xNorm === originBox.xNorm &&
       nextBox.yNorm === originBox.yNorm &&
@@ -306,7 +333,7 @@ export function FieldOverlayLayer({
         const idx = signerIndexById.get(field.signerId) ?? 0;
         const signerName = signerNameById.get(field.signerId) ?? '';
         const palette = signerChipStyle(idx);
-        const isSelected = field.localId === selectedFieldId;
+        const isSelected = field.localId === selectedFieldId || Boolean(selectedFieldIds?.has(field.localId));
         const prefillPreview = field.fieldType === 'text' ? (field.prefillValue?.trim() ?? '') : '';
         const displayBox =
           drag && (drag.kind === 'field' || drag.kind === 'resize') && drag.id === field.localId && dragBox
@@ -319,8 +346,13 @@ export function FieldOverlayLayer({
             tabIndex={0}
             aria-label={`${field.label?.trim() || t(`fields.types.${field.fieldType}`)}${prefillPreview ? `: ${prefillPreview}` : ''}${signerName ? ` - ${signerName}` : ''}`}
             data-testid={`placed-field-${field.localId}`}
+            data-selected={isSelected ? 'true' : undefined}
             onClick={(e) => {
               e.stopPropagation();
+              if ((e.shiftKey || e.ctrlKey || e.metaKey) && onToggleFieldSelection) {
+                onToggleFieldSelection(field.localId);
+                return;
+              }
               onSelectField(field.localId);
             }}
             onKeyDown={(e) => handleFieldKeyDown(e, field)}
