@@ -507,6 +507,49 @@ suite('Email CRM-triggered drip sequences (#11817)', () => {
     expect(edited.triggerConfig).toEqual({ tag: 'Winback' });
   });
 
+  it('treats a followup suppression (a stop reply to a follow-up email, #12178) as no bar to any sequence reader, while a marketing one still is (#12195)', async () => {
+    const org = await makeOrg('followup-scope');
+    const tagSeq = await org.createAndActivate({ name: 'Follow-up scope VIP', triggerKind: 'tag_added', triggerConfig: { tag: 'VIP' } });
+    const manualSeq = await org.createAndActivate({ name: 'Follow-up scope manual', triggerKind: 'manual_api' });
+    const topicSeq = await org.createAndActivate({ name: 'Follow-up scope topic', triggerKind: 'topic_subscribed' });
+    const contact = (email: string, name: string) =>
+      org.exec<{ id: string; partyId: string }>('email.contact.create', { email, name, topicIds: [org.topic.id], consentBasis: 'in_person', consentSource: 'front_desk' });
+    const suppress = (email: string, scope: 'followup' | 'marketing', reason: 'manual' | 'hard_bounce') =>
+      admin((c) =>
+        c.query(`INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash($2), $3, $4)`, [org.orgId, email, scope, reason]),
+      );
+
+    // A contact whose only suppression is a follow-up stop, and a control with a marketing one.
+    const fu = await contact('fu-scope@example.com', 'Chỉ dừng thư theo dõi');
+    const mk = await contact('mk-scope@example.com', 'Bị chặn tiếp thị');
+    await suppress('fu-scope@example.com', 'followup', 'manual');
+    await suppress('mk-scope@example.com', 'marketing', 'hard_bounce');
+
+    // The CRM tag trigger enrolls the first and skips the second.
+    await org.exec('crm.contact.bulk_update', { action: 'add_tags', partyIds: [fu.partyId, mk.partyId], tags: ['VIP'] });
+    const afterTag = await org.query<EmailSequenceDetail>('email.sequence.get', { id: tagSeq.id });
+    expect(afterTag.enrollments.map((e) => e.contactPointId)).toEqual([fu.id]);
+
+    // The manual enroll accepts the first and refuses the second.
+    const manual = await org.exec<EmailSequenceEnrollResult>('email.sequence.enroll', { sequenceId: manualSeq.id, contactPointId: fu.id });
+    expect(manual.enrollment.status).toBe('active');
+    await expect(org.exec('email.sequence.enroll', { sequenceId: manualSeq.id, contactPointId: mk.id })).rejects.toMatchObject({ status: 409 });
+
+    // The topic-subscribed trigger (a database trigger) enrolls a contact that signs up with only a follow-up stop on its address.
+    await suppress('fu-topic@example.com', 'followup', 'manual');
+    const topical = await contact('fu-topic@example.com', 'Đăng ký sau khi dừng thư theo dõi');
+    const afterTopic = await org.query<EmailSequenceDetail>('email.sequence.get', { id: topicSeq.id });
+    expect(afterTopic.enrollments.map((e) => e.contactPointId)).toEqual([topical.id]);
+
+    // The worker's live check before a step does not stop the enrollment of the follow-up contact: it sends and completes.
+    await admin((c) => c.query(`UPDATE ludy_email.sequence_enrollment SET next_send_at = now() - interval '1 minute' WHERE org_id = $1`, [org.orgId]));
+    await sweepEmailSequences(workerDb, worker);
+    const states = await admin((c) =>
+      c.query<{ status: string }>(`SELECT DISTINCT status FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND contact_point_id = ANY($2::uuid[])`, [org.orgId, [fu.id, topical.id]]),
+    );
+    expect(states.rows.map((r) => r.status)).toEqual(['completed']);
+  });
+
   it('supports manual_api enrollment, enforces DB CHECK & topic_subscribed backward compatibility, and exposes MCP parity', async () => {
     const org = await makeOrg('manual-mcp');
 
