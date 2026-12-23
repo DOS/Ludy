@@ -221,12 +221,14 @@ function tokensOf(clause: string): Token[] {
 
 // A soft noun ("công nợ", "chứng từ") is a wording only to `foundIn` (`soft`): every other reader of the wordings (the people words, the orphan stretch, the orphan classes and subjects, a title) sees the list of dev, so a word that follows "người", "bên" or "chữ ký" is no head noun
 // there and no helper counts a soft noun by accident (the security review of #12022).
-function phraseAt(tokens: readonly Token[], at: number, soft = false): { cls: SentenceClass; length: number } | null {
-  for (const [cls, phrase] of PHRASES) {
-    if (!soft && phrase.length === 2 && SOFT_NOUNS.has(`${phrase[0]} ${phrase[1]}`)) continue;
+function phraseIn(list: ReadonlyArray<readonly [SentenceClass, readonly string[]]>, tokens: readonly Token[], at: number): { cls: SentenceClass; length: number } | null {
+  for (const [cls, phrase] of list) {
     if (phrase.every((word, k) => tokens[at + k] !== undefined && !tokens[at + k]!.figure && !tokens[at + k]!.barrier && tokens[at + k]!.text === word)) return { cls, length: phrase.length };
   }
   return null;
+}
+function phraseAt(tokens: readonly Token[], at: number, soft = false): { cls: SentenceClass; length: number } | null {
+  return phraseIn(soft ? PHRASES : VISIBLE_PHRASES, tokens, at);
 }
 
 // A head noun of the documents ("hóa đơn", "invoice", "bill"): the words around it say which ones ("hóa đơn quá hạn", "hóa đơn mở"), so any other wording of the clause wins over it, and among those the nearest.
@@ -237,6 +239,8 @@ function phraseAt(tokens: readonly Token[], at: number, soft = false): { cls: Se
 const NOUNS = new Set(['hoa don', 'cong no', 'chung tu', 'nghia vu', 'invoices', 'invoice', 'bills', 'bill']);
 // "công nợ" and "chứng từ" are read as head nouns only as the counted noun right after the figure, and only where NO other head noun stands in the window: next to "hóa đơn" or "nghĩa vụ" ("Có 1 nghĩa vụ gửi chứng từ quá hạn."), in another clause ("Còn 1 nghĩa vụ quá hạn, cần gửi chứng từ.") or in an orphan stretch they are the object of a verb, and the sentence is read exactly as it was on dev (#11407, the reviews of #12022). The figure must be a DIGIT as written: after a count in words ("hai công nợ quá hạn") the clause is read as on dev too (`spokenBeforeSoftNoun`, the strict design).
 const SOFT_NOUNS = new Set(['cong no', 'chung tu']);
+// The wordings without the soft nouns, built once: every reader but the counted-noun reader walks this list, so it costs nothing per call.
+const VISIBLE_PHRASES = PHRASES.filter(([, phrase]) => !(phrase.length === 2 && SOFT_NOUNS.has(`${phrase[0]} ${phrase[1]}`)));
 /** What a head noun counts: a count of "hóa đơn" is a count of invoices and bills, a count of "nghĩa vụ" of obligations, whatever qualifier stands beside it. */
 export type Subject = 'invoices' | 'obligations';
 const SUBJECT_OF_NOUN: Readonly<Record<string, Subject>> = { 'hoa don': 'invoices', 'cong no': 'invoices', 'chung tu': 'invoices', invoices: 'invoices', invoice: 'invoices', bills: 'invoices', bill: 'invoices', 'nghia vu': 'obligations' };
