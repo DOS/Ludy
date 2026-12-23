@@ -66,6 +66,7 @@ import {
   GntReceiptAutoPrefill,
   buildGntPrefillPatch,
   isValidTaxFilingPeriodClient,
+  resetUnmodifiedGntField,
 } from '../components/tax-receipt-gnt-prefill.tsx';
 import { WormVerifierPanel } from '../components/worm-verifier-panel.tsx';
 import { VnOnlyRouteNotice } from '../components/vn-only-notice.tsx';
@@ -78,6 +79,8 @@ import {
   Notice,
   PageCanvas,
   PageHeader,
+  RowsSkeleton,
+  TableSkeleton,
 } from '../components/ui.tsx';
 import { useOrgCurrency } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
@@ -111,7 +114,7 @@ import { canEnterVoucher } from '../lib/vouchers.ts';
 
 type TaxFilingReturnKind = (typeof TAX_FILING_RETURN_KIND_VALUES)[number];
 
-const LINK_CLASS = 'inline-flex min-h-11 items-center text-sm font-medium text-link hover:underline';
+const LINK_CLASS = 'inline-flex min-h-11 items-center rounded-sm text-sm font-medium text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 function riskBandVariant(band: TaxRiskBandContract): 'success' | 'warning' | 'destructive' {
   if (band === 'low_risk') return 'success';
@@ -301,20 +304,20 @@ export function TaxRiskExplanationBadge({ finding }: { finding: TaxRiskFindingCo
   const state = finding.explanationState ?? 'unexplained';
   if (state === 'explained') {
     return (
-      <Badge variant="success" data-testid={`finding-explanation-badge-${finding.code}`} data-explanation-state="explained">
+      <Badge variant="success" className="accounting-status-badge" data-testid={`finding-explanation-badge-${finding.code}`} data-explanation-state="explained">
         {t('badgeExplained', { version: String(finding.latestVersion ?? 1) })}
       </Badge>
     );
   }
   if (state === 'reopened') {
     return (
-      <Badge variant="warning" data-testid={`finding-explanation-badge-${finding.code}`} data-explanation-state="reopened">
+      <Badge variant="warning" className="accounting-status-badge" data-testid={`finding-explanation-badge-${finding.code}`} data-explanation-state="reopened">
         {t('badgeReopened')}
       </Badge>
     );
   }
   return (
-    <Badge variant="outline" data-testid={`finding-explanation-badge-${finding.code}`} data-explanation-state="unexplained">
+    <Badge variant="outline" className="accounting-status-badge" data-testid={`finding-explanation-badge-${finding.code}`} data-explanation-state="unexplained">
       {t('badgeUnexplained')}
     </Badge>
   );
@@ -411,8 +414,9 @@ export function TaxRiskExplanationDrawerContent({
 
       {isReopened && (
         <div
-          className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-foreground"
+          className="accounting-panel-reveal rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-foreground"
           role="status"
+          aria-live="polite"
           data-testid="explanation-reopened-banner"
         >
           <p className="font-medium text-warning">{te('reopenedBanner')}</p>
@@ -556,7 +560,7 @@ export function TaxRiskExplanationDrawerContent({
 
             {saveError && <ErrorText>{saveError}</ErrorText>}
             {savedVersion !== null && (
-              <p className="text-xs text-success" role="status" data-testid="explanation-save-success">
+              <p className="text-xs text-success" role="status" aria-live="polite" data-testid="explanation-save-success">
                 {te('saveSuccess', { version: String(savedVersion) })}
               </p>
             )}
@@ -576,6 +580,7 @@ export function TaxRiskExplanationDrawerContent({
         <p
           className="rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground"
           role="status"
+          aria-live="polite"
           data-testid="explanation-readonly-notice"
         >
           {te('readOnlyHint')}
@@ -840,7 +845,7 @@ function HardBlockerStrip({
   return (
     <section
       aria-label={t('title', { count: String(blockers.length) })}
-      className="mb-4 rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-destructive"
+      className="accounting-panel-reveal mb-4 rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-destructive"
       data-testid="month-end-hard-blockers"
     >
       <div className="flex items-start gap-2.5">
@@ -938,7 +943,7 @@ function LySummaryCard({
     <ProposalSurface
       as="section"
       proposed={aiUsed}
-      className="mb-4"
+      className="accounting-panel-reveal mb-4"
       data-testid="month-end-ly-summary"
       data-ai-mode={aiUsed ? 'ai' : 'fallback'}
     >
@@ -1041,17 +1046,17 @@ export function CrossAuditPanel({
                     <p className="text-xs leading-relaxed text-foreground">{pairHelp}</p>
                   </InfoPopover>
                   {pair.status === 'clean' && (
-                    <Badge variant="success" data-testid={`pair-status-${pair.key}`}>
+                    <Badge variant="success" className="accounting-status-badge" data-testid={`pair-status-${pair.key}`}>
                       {t('statusClean')}
                     </Badge>
                   )}
                   {pair.status === 'not_applicable' && (
-                    <Badge variant="secondary" data-testid={`pair-status-${pair.key}`}>
+                    <Badge variant="secondary" className="accounting-status-badge" data-testid={`pair-status-${pair.key}`}>
                       {t('statusNotApplicable')}
                     </Badge>
                   )}
                   {pair.status === 'finding' && (
-                    <Badge variant={severityVariant(pair.highestSeverity)} data-testid={`pair-status-${pair.key}`}>
+                    <Badge variant={severityVariant(pair.highestSeverity)} className="accounting-status-badge" data-testid={`pair-status-${pair.key}`}>
                       {pair.highestSeverity === 'high'
                         ? t('severityHigh')
                         : pair.highestSeverity === 'medium'
@@ -1087,7 +1092,7 @@ export function CrossAuditPanel({
                       data-testid={`pair-toggle-${pair.key}`}
                     >
                       <span>{t('findingsCount', { count: String(pair.findings.length) })}</span>
-                      <NavIcon name="expand" className={cn('size-4 transition-transform', isOpen && 'rotate-180')} />
+                      <NavIcon name="expand" className={cn('size-4 motion-safe:transition-transform motion-reduce:transition-none', isOpen && 'rotate-180')} />
                     </Button>
                   )}
 
@@ -1103,7 +1108,7 @@ export function CrossAuditPanel({
               </div>
 
               {isOpen && pair.findings.length > 0 && (
-                <ul className="mt-2.5 space-y-2 rounded-lg bg-muted/40 p-3" data-testid={`pair-findings-${pair.key}`}>
+                <ul className="accounting-panel-reveal mt-2.5 space-y-2 rounded-lg bg-muted/40 p-3" data-testid={`pair-findings-${pair.key}`}>
                   {pair.findings.map((finding) => (
                     <li
                       key={`${pair.key}-${finding.code}`}
@@ -1292,7 +1297,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
                 aria-label={sortDir === 'desc' ? t('sortDirectionDesc') : t('sortDirectionAsc')}
                 data-testid="managerial-pnl-sort-dir"
               >
-                <NavIcon name="expand" className={cn('size-4 transition-transform', sortDir === 'asc' && 'rotate-180')} />
+                <NavIcon name="expand" className={cn('size-4 motion-safe:transition-transform motion-reduce:transition-none', sortDir === 'asc' && 'rotate-180')} />
               </Button>
             </div>
           }
@@ -1308,6 +1313,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
             {filteredChannels.length === 0 ? (
               <Empty title={t('empty')} />
             ) : (
+              <div className="accounting-table-region">
               <Table
                 container={{ tabIndex: 0, role: 'region', 'aria-labelledby': channelHeadingId }}
                 data-testid="managerial-pnl-table-channel"
@@ -1344,6 +1350,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
                   ))}
                 </TableBody>
               </Table>
+              </div>
             )}
           </div>
         )}
@@ -1356,6 +1363,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
             {filteredSkus.length === 0 ? (
               <Empty title={t('empty')} />
             ) : (
+              <div className="accounting-table-region">
               <Table
                 container={{ tabIndex: 0, role: 'region', 'aria-labelledby': skuHeadingId }}
                 data-testid="managerial-pnl-table-sku"
@@ -1397,6 +1405,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
                   ))}
                 </TableBody>
               </Table>
+              </div>
             )}
           </div>
         )}
@@ -1409,6 +1418,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
             {filteredCustomers.length === 0 ? (
               <Empty title={t('empty')} />
             ) : (
+              <div className="accounting-table-region">
               <Table
                 container={{ tabIndex: 0, role: 'region', 'aria-labelledby': customerHeadingId }}
                 data-testid="managerial-pnl-table-customer"
@@ -1446,6 +1456,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
                   ))}
                 </TableBody>
               </Table>
+              </div>
             )}
           </div>
         )}
@@ -1500,6 +1511,18 @@ export function TaxFilingReceiptsPanel({
   const [manualPickCount, setManualPickCount] = useState(0);
   const defaultSubmittedOnRef = useRef(vietnamToday(today));
   defaultSubmittedOnRef.current = vietnamToday(today);
+  const gntParsedRef = useRef<TaxFilingReceiptParseOut | null>(null);
+
+  const resetUnmodifiedPrefillFields = (prevParsed: TaxFilingReceiptParseOut | null) => {
+    if (!prevParsed) return;
+    const prevPatch = buildGntPrefillPatch(prevParsed);
+    setReceiptNumber((curr) => resetUnmodifiedGntField(curr, prevPatch.receiptNumber, ''));
+    setSubmittedOn((curr) =>
+      resetUnmodifiedGntField(curr, prevPatch.submittedOn, defaultSubmittedOnRef.current),
+    );
+    setReturnKind((curr) => resetUnmodifiedGntField(curr, prevPatch.returnKind, 'vat_01_gtgt'));
+    setReceiptPeriod((curr) => resetUnmodifiedGntField(curr, prevPatch.period, month));
+  };
 
   // Clear uploaded/prefilled receipt state and cancel pending hashes when switching period or legal entity.
   useEffect(() => {
@@ -1507,6 +1530,7 @@ export function TaxFilingReceiptsPanel({
     setSelectedFile(null);
     setComputedSha256(null);
     setUploadedPrefill(null);
+    gntParsedRef.current = null;
     setGntParsed(null);
     setReceiptNumber('');
     setSubmittedOn(defaultSubmittedOnRef.current);
@@ -1524,6 +1548,8 @@ export function TaxFilingReceiptsPanel({
     setFileError(null);
     setComputedSha256(null);
     setUploadedPrefill(null);
+    resetUnmodifiedPrefillFields(gntParsedRef.current);
+    gntParsedRef.current = null;
     setGntParsed(null);
     setSelectedFile(null);
     setHashing(false);
@@ -1551,6 +1577,8 @@ export function TaxFilingReceiptsPanel({
     setHashing(false);
     setUploadNotice(null);
     setFileError(null);
+    resetUnmodifiedPrefillFields(gntParsedRef.current);
+    gntParsedRef.current = result;
     setGntParsed(result);
     setSelectedFile(file);
     setComputedSha256(result.fileSha256);
@@ -1571,11 +1599,12 @@ export function TaxFilingReceiptsPanel({
   const handleClearGntPrefill = () => {
     fileSeqRef.current += 1;
     setHashing(false);
+    resetUnmodifiedPrefillFields(gntParsedRef.current);
+    gntParsedRef.current = null;
     setGntParsed(null);
     setUploadedPrefill(null);
     setSelectedFile(null);
     setComputedSha256(null);
-    setReceiptPeriod(month);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -1620,8 +1649,11 @@ export function TaxFilingReceiptsPanel({
       setSelectedFile(null);
       setComputedSha256(null);
       setUploadedPrefill(null);
+      gntParsedRef.current = null;
       setGntParsed(null);
       setReceiptNumber('');
+      setSubmittedOn(defaultSubmittedOnRef.current);
+      setReturnKind('vat_01_gtgt');
       setReceiptPeriod(month);
       if (fileInputRef.current) fileInputRef.current.value = '';
       setUploadNotice(t('uploadSuccess'));
@@ -1674,7 +1706,7 @@ export function TaxFilingReceiptsPanel({
             <p className="mt-0.5 text-xs text-muted-foreground">{t('subtitle')}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={filingStatusVariant(status)} data-testid="receipt-lifecycle-badge">
+            <Badge variant={filingStatusVariant(status)} className="accounting-status-badge" data-testid="receipt-lifecycle-badge">
               {tStatus(status)}
             </Badge>
             <Badge variant="outline" data-testid="receipt-immutable-badge">
@@ -1818,7 +1850,7 @@ export function TaxFilingReceiptsPanel({
             </div>
 
             {hashing && (
-              <p className="text-xs text-muted-foreground" role="status">
+              <p className="text-xs text-muted-foreground" role="status" aria-live="polite">
                 {t('computingHash')}
               </p>
             )}
@@ -2134,7 +2166,7 @@ export function MonthEndHubView({
                 params={{ slug }}
                 search={{ month, docRequests: 'open' }}
                 data-testid="month-end-doc-req-received"
-                className="inline-flex min-h-11 items-center justify-center rounded-md border border-warning/30 bg-warning/10 px-4 text-sm font-medium text-warning transition-colors hover:bg-warning/15 dark:border-warning/40 dark:bg-warning/15 dark:text-foreground dark:hover:bg-warning/20"
+                className="inline-flex min-h-11 items-center justify-center rounded-md border border-warning/30 bg-warning/10 px-4 text-sm font-medium text-warning transition-colors hover:bg-warning/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:border-warning/40 dark:bg-warning/15 dark:text-foreground dark:hover:bg-warning/20"
               >
                 {t('docRequests.receivedPendingReview')}
                 <span className="ml-2 rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">
@@ -2148,7 +2180,7 @@ export function MonthEndHubView({
                 params={{ slug }}
                 search={{ month, docRequests: 'open' }}
                 data-testid="month-end-doc-req-overdue"
-                className="inline-flex min-h-11 items-center justify-center rounded-md border border-destructive/30 bg-destructive/10 px-4 text-sm font-medium text-destructive transition-colors hover:bg-destructive/15 dark:border-destructive/40 dark:bg-destructive/15 dark:text-foreground dark:hover:bg-destructive/25"
+                className="inline-flex min-h-11 items-center justify-center rounded-md border border-destructive/30 bg-destructive/10 px-4 text-sm font-medium text-destructive transition-colors hover:bg-destructive/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:border-destructive/40 dark:bg-destructive/15 dark:text-foreground dark:hover:bg-destructive/25"
               >
                 {t('docRequests.overdueCount')}
                 <span className="ml-2 rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">
@@ -2211,6 +2243,7 @@ export function MonthEndHubView({
 
       <StatStrip columns={4} className="mb-4" data-testid="month-end-stat-strip">
         <StatCard
+          className="accounting-card-hover"
           label={t('stats.riskScore')}
           value={
             audit ? (
@@ -2218,7 +2251,7 @@ export function MonthEndHubView({
                 <span className="font-mono tabular-nums" data-testid="stat-risk-score">
                   {t('stats.riskScoreValue', { score: String(audit.score) })}
                 </span>
-                <Badge variant={riskBandVariant(audit.riskBand)} data-testid="stat-risk-band">
+                <Badge variant={riskBandVariant(audit.riskBand)} className="accounting-status-badge" data-testid="stat-risk-band">
                   {t(`riskBand.${audit.riskBand}`)}
                 </Badge>
               </span>
@@ -2240,6 +2273,7 @@ export function MonthEndHubView({
         />
 
         <StatCard
+          className="accounting-card-hover"
           label={t('stats.managerialMargin')}
           value={
             pnl ? (
@@ -2268,6 +2302,7 @@ export function MonthEndHubView({
         />
 
         <StatCard
+          className="accounting-card-hover"
           label={t('stats.filedReceipts')}
           value={
             receipts ? (
@@ -2276,7 +2311,7 @@ export function MonthEndHubView({
                   {t('stats.receiptCount', { count: String(receipts.receipts.length) })}
                 </span>
                 {filingStatus && (
-                  <Badge variant={filingStatusVariant(filingStatus)}>{t(`filingStatus.${filingStatus}`)}</Badge>
+                  <Badge variant={filingStatusVariant(filingStatus)} className="accounting-status-badge">{t(`filingStatus.${filingStatus}`)}</Badge>
                 )}
               </span>
             ) : (
@@ -2288,6 +2323,7 @@ export function MonthEndHubView({
         />
 
         <StatCard
+          className="accounting-card-hover"
           label={t('stats.checklistProgress')}
           value={
             checklist ? (
@@ -2373,6 +2409,7 @@ export function MonthEndHubView({
         <TabsContent
           id="month-end-tabpanel-checklist"
           value="checklist"
+          className="accounting-entry-reveal"
           aria-labelledby="month-end-tab-checklist"
           data-testid="month-end-tabpanel-checklist"
         >
@@ -2404,10 +2441,10 @@ export function MonthEndHubView({
                     isFetching={checklistQuery.isFetching}
                   />
                 )}
-                {!checklist && !checklistQuery.isError && <CardSkeleton />}
+                {!checklist && !checklistQuery.isError && <RowsSkeleton rows={8} />}
                 {checklist && (
                   <>
-                    <p className="mb-2 text-xs text-muted-foreground" role="status">
+                    <p className="mb-2 text-xs text-muted-foreground" role="status" aria-live="polite">
                       {checklistOpen === 0
                         ? t('checklist.allDone')
                         : t('checklist.openSummary', { open: String(checklistOpen), total: String(checklistTotal) })}
@@ -2459,6 +2496,7 @@ export function MonthEndHubView({
         <TabsContent
           id="month-end-tabpanel-cross_audit"
           value="cross_audit"
+          className="accounting-entry-reveal"
           aria-labelledby="month-end-tab-cross_audit"
           data-testid="month-end-tabpanel-cross_audit"
         >
@@ -2471,7 +2509,11 @@ export function MonthEndHubView({
                   isFetching={crossAuditQuery.isFetching}
                 />
               )}
-              {!audit && !crossAuditQuery.isError && <CardSkeleton />}
+              {!audit && !crossAuditQuery.isError && (
+                <Card className="p-4">
+                  <RowsSkeleton rows={7} className="mt-0" />
+                </Card>
+              )}
               {audit && (
                 <CrossAuditPanel
                   audit={audit}
@@ -2489,6 +2531,7 @@ export function MonthEndHubView({
         <TabsContent
           id="month-end-tabpanel-managerial_pnl"
           value="managerial_pnl"
+          className="accounting-entry-reveal"
           aria-labelledby="month-end-tab-managerial_pnl"
           data-testid="month-end-tabpanel-managerial_pnl"
         >
@@ -2501,7 +2544,14 @@ export function MonthEndHubView({
                   isFetching={managerialPnlQuery.isFetching}
                 />
               )}
-              {!pnl && !managerialPnlQuery.isError && <CardSkeleton />}
+              {!pnl && !managerialPnlQuery.isError && (
+                <div className="space-y-4">
+                  <Card className="p-4">
+                    <RowsSkeleton rows={6} className="mt-0" />
+                  </Card>
+                  <TableSkeleton columns={7} rows={6} />
+                </div>
+              )}
               {pnl && <ManagerialPnlPanel pnl={pnl} />}
             </>
           )}
@@ -2510,6 +2560,7 @@ export function MonthEndHubView({
         <TabsContent
           id="month-end-tabpanel-receipts"
           value="receipts"
+          className="accounting-entry-reveal"
           aria-labelledby="month-end-tab-receipts"
           data-testid="month-end-tabpanel-receipts"
         >
@@ -2522,7 +2573,14 @@ export function MonthEndHubView({
                   isFetching={receiptsQuery.isFetching}
                 />
               )}
-              {!receipts && !receiptsQuery.isError && <CardSkeleton />}
+              {!receipts && !receiptsQuery.isError && (
+                <div className="space-y-4">
+                  <CardSkeleton className="min-h-36" />
+                  <Card className="p-4">
+                    <RowsSkeleton rows={4} className="mt-0" />
+                  </Card>
+                </div>
+              )}
               {receipts && (
                 <TaxFilingReceiptsPanel
                   receiptsData={receipts}
@@ -2542,6 +2600,7 @@ export function MonthEndHubView({
         <TabsContent
           id="month-end-tabpanel-dossier"
           value="dossier"
+          className="accounting-entry-reveal"
           aria-labelledby="month-end-tab-dossier"
           data-testid="month-end-tabpanel-dossier"
         >

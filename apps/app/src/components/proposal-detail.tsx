@@ -932,7 +932,8 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
 
   // (#12077) The page is never without its one h1: while the proposal loads, when it fails and when it is not there, the screen is named for assistive technology (and the 360px axe walk, page-has-heading-one); the
   // proposal's own header below is the h1 once it is loaded. Embedded in the Inbox it is an h2 under that page's own h1, so only the page mode names itself here.
-  const screenName = mode === 'page' ? <h1 className="sr-only">{ti('title')}</h1> : null;
+  // The placeholder has NO size, not the 1px of `sr-only`: a browser test that waits for the first visible `main h1` (screen-titles.spec.ts) treats a box with no area as not there yet, so it reads the real title and not this placeholder.
+  const screenName = mode === 'page' ? <h1 className="absolute size-0 overflow-hidden">{ti('title')}</h1> : null;
   if (detail.isLoading) {
     return (
       <>

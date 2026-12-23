@@ -193,6 +193,7 @@ function PreviousInvoice({ date, legalEntityId, onCopy, onPicked }: { date: stri
             type="button"
             variant="outline"
             size="sm"
+            className="max-md:min-h-11"
             disabled={copied?.draftId === invoice.draftId}
             onClick={() => {
               const done = onCopy(invoice);
@@ -205,7 +206,7 @@ function PreviousInvoice({ date, legalEntityId, onCopy, onPicked }: { date: stri
         </div>
       )}
       {copied && copied.draftId === invoice?.draftId && (
-        <p className="text-xs text-foreground" role="status" data-testid="invoice-previous-copied">
+        <p className="text-xs text-foreground" role="status" aria-live="polite" data-testid="invoice-previous-copied">
           {t('copied', { count: String(copied.count) })} {copied.rateChanged > 0 && t('rateChanged', { count: String(copied.rateChanged) })}
         </p>
       )}
@@ -398,7 +399,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
   const selectedSeriesKind = seriesKindOf(selectedSeries?.symbol);
   const missingCashSeries = quickRetail && series.length > 0 && !defaultCashRegisterSeries(series);
   return (
-    <Card className="mb-6 block p-4" aria-label={t('formTitle')} data-testid="invoice-form">
+    <Card className="accounting-panel-reveal mb-6 block p-4" aria-label={t('formTitle')} data-testid="invoice-form">
       <h2 className="text-base font-medium text-foreground">{form.draftId ? t('editTitle') : t('newTitle')}</h2>
       {quickRetail && (
         <Alert className="mt-2" data-testid="invoice-quick-retail-banner">
@@ -769,7 +770,7 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
           )}
         </>
       ) : (
-        <Card className="block p-3" data-testid="invoice-correction-panel">
+        <Card className="accounting-panel-reveal block p-3" data-testid="invoice-correction-panel">
           <p className="text-sm font-medium">{kind === 'adjustment' ? t('correction.panelAdjust', { number }) : t('correction.panelReplace', { number })}</p>
           {isCashRegister && (
             <p className="mt-1 text-xs text-subtle-foreground" data-testid="invoice-correction-cash-register-note">
@@ -781,7 +782,7 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
             <div className="mt-2" data-testid="invoice-correction-options-error">
               <ErrorText>{errorMessage(options.error)}</ErrorText>
               <p className="text-xs text-subtle-foreground">{t('correction.optionsRetryHint')}</p>
-              <Button className="mt-1" size="sm" variant="outline" loading={options.isFetching} onClick={() => void options.refetch()} data-testid="invoice-correction-options-retry">
+              <Button className="mt-1 max-md:min-h-11" size="sm" variant="outline" loading={options.isFetching} onClick={() => void options.refetch()} data-testid="invoice-correction-options-retry">
                 {t('correction.optionsRetry')}
               </Button>
             </div>
@@ -824,6 +825,7 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
                     type="button"
                     variant="outline"
                     size="sm"
+                    className="max-md:min-h-11"
                     loading={suggest.isPending}
                     disabled={reasonButtonOff({ note: errorNote, pending: suggest.isPending, last: reasonAi })}
                     onClick={() => suggest.mutate({ method: kind, ticket: ticket.current })}
@@ -832,13 +834,13 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
                     {t('correction.reasonSuggest')}
                   </Button>
                   {reasonAi !== null && reasonAi !== 'used' && (
-                    <p className="text-xs text-subtle-foreground" role="status" data-testid="invoice-correction-reason-state" data-state={reasonAi}>
+                    <p className="text-xs text-subtle-foreground" role="status" aria-live="polite" data-testid="invoice-correction-reason-state" data-state={reasonAi}>
                       {t(`correction.reasonState.${reasonAi}`)}
                     </p>
                   )}
                 </div>
                 {reasonWhy !== null && (
-                  <p className="text-xs text-foreground" role="status" data-testid="invoice-correction-reason-why">
+                  <p className="text-xs text-foreground" role="status" aria-live="polite" data-testid="invoice-correction-reason-why">
                     {t('ai.reasonWhy', { why: reasonWhy })}
                   </p>
                 )}
@@ -920,6 +922,7 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
             <Button
               size="sm"
               variant="ghost"
+              className="max-md:min-h-11"
               onClick={() => {
                 // Closing forgets the agreement picked: a reopened panel shows an empty picker, so nothing hidden is uploaded.
                 setKind(null);
@@ -1021,11 +1024,11 @@ function NoticeCard({ notice, reference, draftId }: { notice: EInvoiceNotice; re
       <Textarea id={`notice-${notice.id}`} readOnly rows={7} value={text} data-testid="invoice-notice-text" />
       <p className="mt-1 text-xs text-subtle-foreground">{buyerEmail ? t('notice.buyerEmail', { email: buyerEmail }) : t('notice.noEmail')}</p>
       <div className="mt-1 flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" onClick={copy}>
+        <Button size="sm" variant="outline" className="max-md:min-h-11" onClick={copy}>
           {copied ? t('notice.copied') : t('notice.copy')}
         </Button>
         {canSendEmail && !confirmOpen && (
-          <Button ref={sendOpenRef} size="sm" onClick={openConfirm} data-testid="invoice-notice-send-open">
+          <Button ref={sendOpenRef} size="sm" className="max-md:min-h-11" onClick={openConfirm} data-testid="invoice-notice-send-open">
             {notice.buyerNoticeMailStatus ? t('notice.sendRetry') : t('notice.sendOpen')}
           </Button>
         )}
@@ -1045,23 +1048,23 @@ function NoticeCard({ notice, reference, draftId }: { notice: EInvoiceNotice; re
             e.stopPropagation();
             closeConfirm();
           }}
-          className="mt-2 space-y-2 rounded-md border border-border p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/50" data-testid="invoice-notice-send-confirm">
+          className="accounting-panel-reveal mt-2 space-y-2 rounded-md border border-border p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/50" data-testid="invoice-notice-send-confirm">
           <p id={confirmHeadingId} className="text-sm font-medium">{t('notice.sendConfirmTitle')}</p>
           <p className="text-xs text-subtle-foreground">{t('notice.sendSubject', { subject })}</p>
           <p className="text-xs text-subtle-foreground">{t('notice.sendConfirmNote', { email: buyerEmail })}</p>
           {sendMail.error && <ErrorText>{errorMessage(sendMail.error)}</ErrorText>}
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" loading={sendMail.isPending} onClick={() => sendMail.mutate()} data-testid="invoice-notice-send-confirm-button">
+            <Button size="sm" className="max-md:min-h-11" loading={sendMail.isPending} onClick={() => sendMail.mutate()} data-testid="invoice-notice-send-confirm-button">
               {t('notice.sendConfirm')}
             </Button>
-            <Button size="sm" variant="ghost" disabled={sendMail.isPending} onClick={closeConfirm}>
+            <Button size="sm" variant="ghost" className="max-md:min-h-11" disabled={sendMail.isPending} onClick={closeConfirm}>
               {t('notice.close')}
             </Button>
           </div>
         </div>
       )}
       {mailStatusKey && (
-        <p className="mt-2 text-xs text-subtle-foreground" role="status" data-testid="invoice-notice-mail-status">
+        <p className="mt-2 text-xs text-subtle-foreground" role="status" aria-live="polite" data-testid="invoice-notice-mail-status">
           {t(mailStatusKey)}
         </p>
       )}
@@ -1072,7 +1075,7 @@ function NoticeCard({ notice, reference, draftId }: { notice: EInvoiceNotice; re
           ) : (
             <>
               <span className="text-sm">{t('notice.stepBuyer')}</span>
-              <Button size="sm" loading={tick.isPending} onClick={() => tick.mutate('buyer_notice')}>
+              <Button size="sm" className="max-md:min-h-11" loading={tick.isPending} onClick={() => tick.mutate('buyer_notice')}>
                 {t('notice.stepBuyerTick')}
               </Button>
             </>
@@ -1084,7 +1087,7 @@ function NoticeCard({ notice, reference, draftId }: { notice: EInvoiceNotice; re
           ) : (
             <>
               <span className="text-sm">{t('notice.stepForm')}</span>
-              <Button size="sm" loading={tick.isPending} onClick={() => tick.mutate('tax_form')}>
+              <Button size="sm" className="max-md:min-h-11" loading={tick.isPending} onClick={() => tick.mutate('tax_form')}>
                 {t('notice.stepFormTick')}
               </Button>
             </>
@@ -1126,14 +1129,14 @@ export function NoticeAction({ draft, openWith = false }: { draft: EInvoiceDraft
   if (!open) {
     return (
       <div className="mt-2">
-        <Button size="sm" variant="ghost" onClick={() => setOpen(true)} data-testid="invoice-notice-open">
+        <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setOpen(true)} data-testid="invoice-notice-open">
           {t('notice.open')}
         </Button>
       </div>
     );
   }
   return (
-    <Card className="mt-2 block p-3" data-testid="invoice-notice-panel">
+    <Card className="accounting-panel-reveal mt-2 block p-3" data-testid="invoice-notice-panel">
       <div className="flex items-center gap-1.5">
         <p className="text-sm font-medium">{t('notice.title', { number: draft.issuedNumber ?? '-' })}</p>
         <InfoPopover label={t('notice.title', { number: draft.issuedNumber ?? '-' })} side="top" align="start">
@@ -1161,10 +1164,10 @@ export function NoticeAction({ draft, openWith = false }: { draft: EInvoiceDraft
       </div>
       {record.error && <ErrorText>{errorMessage(record.error)}</ErrorText>}
       <div className="mt-3 flex flex-wrap gap-2">
-        <Button size="sm" loading={record.isPending} disabled={correctText.trim() === ''} onClick={() => record.mutate(correctText.trim())} data-testid="invoice-notice-record">
+        <Button size="sm" className="max-md:min-h-11" loading={record.isPending} disabled={correctText.trim() === ''} onClick={() => record.mutate(correctText.trim())} data-testid="invoice-notice-record">
           {t('notice.record')}
         </Button>
-        <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
+        <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setOpen(false)}>
           {t('notice.close')}
         </Button>
       </div>
@@ -1202,7 +1205,7 @@ export function DraftDeleteAction({ draft, pending, onDelete }: { draft: EInvoic
       confirm={t('deleteConfirm.yes')}
       cancel={t('deleteConfirm.keep')}
       destructive
-      render={<Button variant="ghost" size="sm" loading={pending} data-testid="invoice-delete" />}
+      render={<Button variant="ghost" size="sm" className="min-h-11" loading={pending} data-testid="invoice-delete" />}
       onConfirm={onDelete}
     >
       {t('delete')}
@@ -1263,8 +1266,8 @@ export function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary
         </div>
       )}
       {stepUp && proposalId !== null && <StepUpPrompt action={t('issueStepUp', { total: f.money(draft.total, 'VND') })} onVerified={() => approve.mutate(proposalId)} onCancel={() => approve.reset()} />}
-      {notice === 'awaiting' && <p className="text-xs text-subtle-foreground" data-testid="invoice-issue-awaiting">{t('issueAwaiting')}</p>}
-      {notice === 'sent' && <p className="text-xs text-subtle-foreground" data-testid="invoice-issue-sent">{t('issueSent')}</p>}
+      {notice === 'awaiting' && <p role="status" aria-live="polite" className="text-xs text-subtle-foreground" data-testid="invoice-issue-awaiting">{t('issueAwaiting')}</p>}
+      {notice === 'sent' && <p role="status" aria-live="polite" className="text-xs text-subtle-foreground" data-testid="invoice-issue-sent">{t('issueSent')}</p>}
       {request.error && <ErrorText>{errorMessage(request.error)}</ErrorText>}
       {approve.error && !stepUp && notice === null && <ErrorText>{errorMessage(approve.error)}</ErrorText>}
     </div>
@@ -1325,7 +1328,7 @@ function EodTransmissionBadge({ draft }: { draft: EInvoiceDraftSummary }) {
   return (
     <Badge
       variant={variant}
-      className="ml-2"
+      className="accounting-status-badge ml-2"
       data-testid="invoice-eod-badge"
       data-eod-state={draft.eodTransmissionState}
       data-eod-overdue={overdue ? 'true' : 'false'}
@@ -1578,7 +1581,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
         }
       />
       {series.length === 0 && !seriesQuery.isPending && (
-        <Card className="mb-4 block p-4" data-testid="invoice-no-series">
+        <Card className="accounting-panel-reveal mb-4 block p-4" data-testid="invoice-no-series">
           <p className="text-sm text-foreground">{t('noSeries')}</p>
           {/* The next step (#3602): the provider is connected in Cài đặt, section Kết nối; a deployment that runs the offline sandbox can also read its sample series. */}
           <p className="mt-2 text-sm text-muted-foreground">
@@ -1586,14 +1589,14 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             {(providers.data?.length ?? 0) > 0 && (
               <>
                 {' '}
-                <Link to="/$slug/settings/connections" params={{ slug }} hash="integrations" className="text-link underline underline-offset-2" data-testid="invoice-open-connections">
+                <Link to="/$slug/settings/connections" params={{ slug }} hash="integrations" className="inline-flex min-h-11 items-center rounded-sm text-link underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0" data-testid="invoice-open-connections">
                   {t('openConnections')}
                 </Link>
               </>
             )}
           </p>
           {status.data?.sandbox && canSync && (
-            <Button className="mt-3" variant="outline" size="sm" loading={sync.isPending} onClick={() => sync.mutate()} data-testid="invoice-sync">
+            <Button className="mt-3 max-md:min-h-11" variant="outline" size="sm" loading={sync.isPending} onClick={() => sync.mutate()} data-testid="invoice-sync">
               {t('syncSandbox')}
             </Button>
           )}
@@ -1625,7 +1628,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
         />
       )}
       {drafts.isPending ? (
-        <TableSkeleton columns={5} />
+        <TableSkeleton columns={5} rows={6} rowClassName="min-h-11 py-2" />
       ) : drafts.error && loadedDrafts.length === 0 ? (
         <LoadError error={drafts.error} refetch={drafts.refetch} isFetching={drafts.isFetching} />
       ) : loadedDrafts.length === 0 ? (
@@ -1639,7 +1642,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             variant="embedded"
             search={
               <Input
-                className="w-full max-w-xs"
+                className="w-full max-w-xs max-md:min-h-11"
                 placeholder={t('filterSearch')}
                 aria-label={t('filterSearch')}
                 value={filterQuery}
@@ -1649,7 +1652,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             filters={
               <NativeSelect
                 aria-label={t('filterState')}
-                className="w-44"
+                className="w-44 [&_select]:max-md:min-h-11"
                 value={filterState}
                 onChange={(e) => setFilterState(e.target.value)}
               >
@@ -1673,7 +1676,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
               <Empty title={t('noMatch')} compact />
             </div>
           ) : (
-            <div className="[&>div]:rounded-none [&>div]:border-0">
+            <div className="accounting-table-region accounting-stacked-cv [&>div]:rounded-none [&>div]:border-0">
               <DataTable stacked head={[t('date'), t('buyer'), t('total'), t('status'), '']} numeric={[2]}>
                 {filteredDrafts.map((d) => (
             <TableRow key={d.id} data-testid="invoice-draft">
@@ -1681,7 +1684,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
               <TableCell data-label={t('buyer')}>{d.buyerName ?? t('consumerName')}</TableCell>
               <TableCell data-label={t('total')} className={NUM}>{f.money(d.total, 'VND')}</TableCell>
               <TableCell data-label={t('status')}>
-                <Badge variant="secondary">{t(STATE_KEY[d.state as keyof typeof STATE_KEY] ?? 'states.failed')}</Badge>
+                <Badge variant="secondary" className="accounting-status-badge">{t(STATE_KEY[d.state as keyof typeof STATE_KEY] ?? 'states.failed')}</Badge>
                 {(d.seriesSymbol !== null || d.seriesKind !== null) && (
                   <span className="ml-2 inline-flex flex-wrap items-center gap-1" data-testid="invoice-draft-series">
                     {d.seriesSymbol && <span className="text-xs text-subtle-foreground tabular-nums">{d.seriesSymbol}</span>}
@@ -1692,7 +1695,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                 {d.state === 'issued' && !d.evidenceStored && <span className="ml-2 text-xs text-subtle-foreground">{t('evidencePending')}</span>}
                 {d.issueCount > 0 && <span className="ml-2 text-xs text-subtle-foreground">{t('issueCount', { count: String(d.issueCount) })}</span>}
                 {d.correction && (
-                  <Badge variant="outline" className="ml-2" data-testid="invoice-correction-badge">
+                  <Badge variant="outline" className="accounting-status-badge ml-2" data-testid="invoice-correction-badge">
                     {d.correction.kind === 'adjustment' ? t('correction.badgeAdjustment') : t('correction.badgeReplacement')}
                   </Badge>
                 )}
@@ -1748,7 +1751,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
               data-testid="sales-invoices-truncated-notice"
               className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/30 px-4 py-3"
             >
-              <p role="status" className="text-xs text-muted-foreground">
+              <p role="status" aria-live="polite" className="text-xs text-muted-foreground">
                 {t('truncatedNotice', { count: loadedDrafts.length })}
               </p>
               {drafts.hasNextPage && (
