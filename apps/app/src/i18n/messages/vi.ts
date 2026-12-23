@@ -60755,10 +60755,11 @@ export const vi = {
     },
     filters: {
       all: 'Tất cả',
-      flagged: 'Từ 80% trở lên',
-      over: 'Vượt 100%',
+      flagged: 'Tiệm cận (>= 80%)',
+      over: 'Vượt ngân sách (>= 100%)',
       statusLabel: 'Trạng thái',
       clearAll: 'Xóa bộ lọc',
+      removeStatus: 'Bỏ lọc trạng thái',
     },
     kpi: {
       totalBudget: 'Tổng ngân sách tháng',
@@ -60805,6 +60806,8 @@ export const vi = {
       progressLabel: 'Mức sử dụng ngân sách nhóm {category}',
     },
     actions: {
+      exportCsv: 'Xuất CSV',
+      exportCsvDone: 'Đã xuất {count} nhóm chi phí tháng {month} ra tệp CSV.',
       resetDefaults: 'Khôi phục TB 3 tháng',
       resetConfirmTitle: 'Khôi phục ngân sách về trung bình 3 tháng?',
       resetConfirmDesc: 'Các hạn mức đặt tay của tháng {month} sẽ được xóa để quay về mức trung bình 3 tháng gần nhất.',
@@ -60815,6 +60818,20 @@ export const vi = {
       generateSelected: 'Tạo {count} chứng từ nháp cho {month}',
       selectAllDue: 'Chọn tất cả mẫu chưa tạo tháng này',
       openInbox: 'Mở Chứng từ chờ duyệt',
+    },
+    csv: {
+      headers: {
+        period: 'Kỳ',
+        categoryCode: 'Mã nhóm',
+        accountCodes: 'Mã tài khoản',
+        categoryName: 'Tên nhóm chi phí',
+        currency: 'Tiền tệ',
+        budget: 'Ngân sách',
+        actual: 'Thực chi',
+        variance: 'Chênh lệch còn lại',
+        utilizationPct: 'Mức sử dụng (%)',
+        status: 'Trạng thái',
+      },
     },
     editDialog: {
       title: 'Đặt hạn mức tháng {month}',

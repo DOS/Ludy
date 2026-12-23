@@ -60729,10 +60729,11 @@ export const en = {
     },
     filters: {
       all: 'All',
-      flagged: '80% or more',
-      over: 'Over 100%',
+      flagged: 'Near limit (>= 80%)',
+      over: 'Over budget (>= 100%)',
       statusLabel: 'Status',
       clearAll: 'Clear filters',
+      removeStatus: 'Remove status filter',
     },
     kpi: {
       totalBudget: 'Total monthly budget',
@@ -60779,6 +60780,8 @@ export const en = {
       progressLabel: 'Budget utilization for {category}',
     },
     actions: {
+      exportCsv: 'Export CSV',
+      exportCsvDone: 'Exported {count} expense categories for {month} to CSV.',
       resetDefaults: 'Reset to 3m defaults',
       resetConfirmTitle: 'Reset monthly budgets to 3-month averages?',
       resetConfirmDesc: 'Custom caps for {month} will be removed so categories fall back to trailing 3-month posted averages.',
@@ -60789,6 +60792,20 @@ export const en = {
       generateSelected: 'Generate {count} drafts for {month}',
       selectAllDue: 'Select all ungenerated templates for this month',
       openInbox: 'Open Pending approval',
+    },
+    csv: {
+      headers: {
+        period: 'Period',
+        categoryCode: 'Category code',
+        accountCodes: 'Account codes',
+        categoryName: 'Category name',
+        currency: 'Currency',
+        budget: 'Budgeted amount',
+        actual: 'Actual spend',
+        variance: 'Variance amount',
+        utilizationPct: 'Utilization (%)',
+        status: 'Status',
+      },
     },
     editDialog: {
       title: 'Set budget cap for {month}',
