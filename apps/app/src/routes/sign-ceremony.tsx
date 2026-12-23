@@ -2245,6 +2245,7 @@ export function SignCeremonyPage() {
             onDelegateReasonChange={setDelegateReason}
             onDelegateSubmit={(event) => void handleDelegate(event)}
             onOpenQr={qrHandoffEligible ? () => setQrOpen(true) : undefined}
+            qrOpen={qrOpen}
             qrButtonRef={qrButtonRef}
             commentsOpen={commentsOpen}
             commentsTriggerRef={commentsButtonRef}
@@ -2475,6 +2476,7 @@ export interface SignCeremonyReadyViewProps {
   onDelegateReasonChange?: (reason: string) => void;
   onDelegateSubmit?: (event: React.FormEvent<HTMLFormElement>) => void;
   onOpenQr?: (() => void) | undefined;
+  qrOpen?: boolean | undefined;
   qrButtonRef?: RefObject<HTMLButtonElement | null> | undefined;
   commentsOpen?: boolean | undefined;
   commentsTriggerRef?: RefObject<HTMLButtonElement | null> | undefined;
@@ -2799,6 +2801,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     setResolvedValidationTriggered(true);
     const nextMissing = pickNextMissingField(missingSummary.items, resolvedActiveFieldId);
     if (nextMissing) {
+      setLastJumpedFieldId(nextMissing.fieldId);
       setFieldNavAnnouncement(
         t('submitMissingAnnouncement', { count: String(missingSummary.totalMissing) }),
       );
@@ -2814,6 +2817,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         t('submitMissingAnnouncement', { count: String(missingSummary.totalMissing) }),
       );
       if (firstMissing) {
+        setLastJumpedFieldId(firstMissing.fieldId);
         handleJumpToField(firstMissing.fieldId);
       }
       return;
@@ -2878,6 +2882,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         props.padFieldId !== null ||
         props.declineOpen ||
         Boolean(props.delegateOpen) ||
+        Boolean(props.qrOpen) ||
         mobileTermsOpen ||
         draftPreviewOpen ||
         changeRequestOpen ||
@@ -2898,6 +2903,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     props.padFieldId,
     props.declineOpen,
     props.delegateOpen,
+    props.qrOpen,
     props.commentsOpen,
     mobileTermsOpen,
     draftPreviewOpen,

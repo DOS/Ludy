@@ -690,11 +690,11 @@ export function SignDirectReadyView({
 
   const jumpToDirectField = useCallback((target: PublicSignNavField) => {
     setActiveNavFieldId(target.id);
-    setHighlightedFieldId(target.id);
     const el = document.getElementById(target.id);
     if (el) {
       el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
       el.focus?.();
+      setHighlightedFieldId(target.id);
       return;
     }
     const radioFirst = document.getElementById(`${target.id}-opt-0`);
@@ -702,6 +702,7 @@ export function SignDirectReadyView({
       radioFirst.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
       radioFirst.focus?.();
     }
+    setHighlightedFieldId(target.id);
   }, []);
 
   const handleJumpToNextDirectField = useCallback(() => {
@@ -920,7 +921,11 @@ export function SignDirectReadyView({
                     value={emailLocked && viewState.verifiedEmail ? viewState.verifiedEmail : email}
                     readOnly={emailLocked}
                     disabled={emailLocked}
-                    onChange={(e) => onEmailChange(e.target.value)}
+                    onBlur={() => markFieldTouched('__email__')}
+                    onChange={(e) => {
+                      markFieldTouched('__email__');
+                      onEmailChange(e.target.value);
+                    }}
                     className="min-h-11"
                     data-testid="direct-recipient-email-input"
                   />

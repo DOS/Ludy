@@ -469,6 +469,25 @@ describe('Wave 39A: Public signing ceremony & direct link field progress pill an
     const statusNode = byTestId(container, 'direct-field-nav-status');
     expect(statusNode?.textContent).toBe('');
 
+    // Focus name input, fire Alt+N -> moves highlight ring to email without blur wiping it
+    const nameInput = byTestId(container, 'direct-recipient-name-input');
+    const emailInput = byTestId(container, 'direct-recipient-email-input');
+    await act(async () => {
+      nameInput?.focus();
+    });
+    await act(async () => {
+      (globalThis.window as unknown as { dispatchEvent: (e: unknown) => void }).dispatchEvent({
+        type: 'keydown',
+        altKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        key: 'n',
+        code: 'KeyN',
+        preventDefault: vi.fn(),
+      });
+    });
+    expect(emailInput?.parentNode?.getAttribute('class')).toContain('ring-2 ring-primary ring-offset-2');
+
     // Submit form with 2 missing required fields -> scrolls, focuses first missing, announces count
     const form = byTestId(container, 'sign-direct-start-form');
     await act(async () => {
