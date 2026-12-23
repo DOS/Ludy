@@ -157,7 +157,7 @@ describe('Wave 3 routes: containment, motion, live regions and focus (#12109)', 
     },
     {
       file: 'payment-reminders.tsx',
-      tables: 2,
+      tables: 1,
       contain: [
         'accounting-entry-reveal',
         'accounting-panel-reveal',

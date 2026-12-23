@@ -421,7 +421,7 @@ export function DraftCard({
         <div>
           <p className="text-sm font-medium text-muted-foreground">{t('factsHeading')}</p>
           <p className="mt-1 text-xs text-subtle-foreground">{t('factsHint')}</p>
-          <div className="accounting-table-region mt-2">
+          <div className="mt-2">
             <DataTable head={[t('invoice'), t('invoiceDate'), t('dueDate'), t('overdue'), t('amountDue')]} numeric={[4]} foot={<FactsTotal draft={draft} />}>
               {draft.invoices.map((i) => (
                 <TableRow key={i.id}>
@@ -1187,9 +1187,9 @@ function PausedCustomers({ paused, currency, canEdit }: { paused: PausedCustomer
   const resume = useMutation(orpc.paymentReminders.customer.set.mutationOptions({ onSuccess: refreshReminders }));
   if (paused.length === 0) return null;
   return (
-    <section className="accounting-below-fold" aria-label={t('paused.title', { count: paused.length })} data-testid="reminder-paused">
+    <section aria-label={t('paused.title', { count: paused.length })} data-testid="reminder-paused">
       <h2 className="text-sm font-medium text-muted-foreground">{t('paused.title', { count: paused.length })}</h2>
-      <ul className="mt-2 divide-y rounded-xl border bg-card">
+      <ul className="accounting-below-fold mt-2 divide-y rounded-xl border bg-card">
         {paused.map((c) => {
           const foreignText = c.foreignTotals.map((ft) => f.money(ft.amountDue, ft.currency)).join(' + ');
           const pausedTotal =
@@ -1401,16 +1401,16 @@ export function CustomerTermsSection({ canEdit }: { canEdit: boolean }) {
   if (customers.length === 0) return null;
   const focusHeading = () => requestAnimationFrame(() => headingRef.current?.focus());
   return (
-    <section className="accounting-below-fold" aria-label={t('customTerms.title', { count: customers.length })} data-testid="reminder-custom-terms">
+    <section aria-label={t('customTerms.title', { count: customers.length })} data-testid="reminder-custom-terms">
       <h2
         ref={headingRef}
         tabIndex={-1}
-        className="rounded-sm text-sm font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="rounded-sm text-sm font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         {t('customTerms.title', { count: customers.length })}
       </h2>
       <p className="mt-1 text-xs text-subtle-foreground">{t('customTerms.subtitle', { days: orgTermsDays })}</p>
-      <ul className="mt-2 divide-y rounded-xl border bg-card">
+      <ul className="accounting-below-fold mt-2 divide-y rounded-xl border bg-card">
         {customers.map((c) => (
           <CustomerTermsRow key={c.partyId} item={c} orgTermsDays={orgTermsDays} canEdit={canEdit} onCleared={focusHeading} />
         ))}
