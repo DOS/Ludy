@@ -97,6 +97,7 @@ export async function suggestEInvoiceDraft(ai: EInvoiceAi, orgId: string, userId
       parties: source.parties.map((p) => ({ name: p.name })),
       ...(trustedNumbers.length > 0 ? { trustedNumbers } : {}),
       ...(international ? { international: true } : {}),
+      ...(international && source.currency ? { currency: source.currency } : {}),
     };
     const result = await ask(request);
     if (result.kind === 'none') {

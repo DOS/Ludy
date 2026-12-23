@@ -177,6 +177,7 @@ describe('suggestEInvoiceDraft', () => {
       invoice: null,
       formBuyerRates: null,
       international: true,
+      currency: 'GBP',
     };
     const unstated = setup({
       ask: async () => ({
@@ -187,6 +188,7 @@ describe('suggestEInvoiceDraft', () => {
     });
     const withHistory = await suggestEInvoiceDraft(unstated.ai, ORG, USER, intlSource, { text: '2 hours Advisory at 150 for Acme UK Ltd', date: '2026-11-05' });
     expect(unstated.asked[0]?.international).toBe(true);
+    expect(unstated.asked[0]?.currency).toBe('GBP');
     expect(withHistory.lines[0]).toMatchObject({ vatRate: '20%', vatFrom: 'earlier' });
     expect(withHistory.buyer?.taxCode).toBe('GB123456789');
 

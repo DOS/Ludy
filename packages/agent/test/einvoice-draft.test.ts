@@ -3063,4 +3063,62 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
       buyerIndex: null,
     });
   });
+
+  it('accepts English placeholder, at/each unit prices, and own book currency while refusing mismatched currencies in Global orgs', () => {
+    const placeholder = '10 units of Consulting Package A at 120 each for Acme Corp, tax 0%';
+    expect(
+      checkEInvoiceDraft(
+        { text: placeholder, date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting Package A', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '0%' })], 1),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting Package A', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '0%' }],
+      buyerIndex: 0,
+    });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting Package A at $120 each for Acme Corp, tax 0%', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting Package A', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '0%' })], 1),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting Package A', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '0%' }],
+      buyerIndex: 0,
+    });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hours Advisory at 120 USD for Acme Corp, VAT 20%', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '120', vatRate: '20%' })], 1),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '120', vatRate: '20%' }],
+      buyerIndex: 0,
+    });
+
+    // Mismatched foreign currencies (EUR, VND/đ) are still refused in a USD Global org.
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hours Advisory at EUR 50 for Acme Corp', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '50', vatRate: null })], 1),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hours Advisory at 50000 VND for Acme Corp', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '50000', vatRate: null })], 1),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hours Advisory at 50000đ for Acme Corp', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '50000', vatRate: null })], 1),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+  });
 });
