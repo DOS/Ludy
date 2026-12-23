@@ -87,13 +87,14 @@ export const PROVIDER_NAMES: Record<Exclude<Provider, 'sandbox'>, string> = {
 };
 
 // The messaging-only channels of the Inbox: they never publish, so they are not a Social Provider, but a screen that lists connections names them.
-const MESSAGING_PROVIDER_NAMES: Readonly<Record<string, string>> = { whatsapp: 'WhatsApp', bio_inquiry: 'Trang Bio', tiktok_shop: 'TikTok Shop' };
+const MESSAGING_PROVIDER_NAMES: Readonly<Record<string, string>> = { whatsapp: 'WhatsApp', bio_inquiry: 'Trang Bio', landing_page: 'Trang đích', tiktok_shop: 'TikTok Shop' };
 // A connection of one of these has no queue, voice, signature, review policy or banned words to set: the Channels screen shows its name, state and disconnect only.
 export const isMessagingOnly = (provider: string): boolean => Object.hasOwn(MESSAGING_PROVIDER_NAMES, provider);
 
 export function providerName(provider: string): string {
   if (provider === 'sandbox') return translator()('social.providerSandbox');
   if (provider === 'bio_inquiry') return translator()('social.providerBioInquiry');
+  if (provider === 'landing_page') return translator()('social.providerLandingPage');
   return isProvider(provider) && provider !== 'sandbox' ? PROVIDER_NAMES[provider] : (MESSAGING_PROVIDER_NAMES[provider] ?? provider);
 }
 

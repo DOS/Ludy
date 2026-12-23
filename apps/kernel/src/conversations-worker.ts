@@ -12,6 +12,7 @@
 // recorded. A reply is never repeated after an unclear answer (no platform send call has an idempotency key); a hide is
 // idempotent, so its job may repeat it.
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import {
   ConversationNoticeError,
   isZaloBroadcastStopText,
@@ -32,7 +33,15 @@ import {
 } from '@ludy/channel';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
-import { BIO_INQUIRY_PROVIDER, conversationAttachmentMaxBytes, zConversationBioInquiryIngest, zId, type ConversationLeadIngested } from '@ludy/kernel-contract';
+import {
+  BIO_INQUIRY_PROVIDER,
+  LANDING_PAGE_PROVIDER,
+  conversationAttachmentMaxBytes,
+  zConversationBioInquiryIngest,
+  zConversationLandingPageLeadIngest,
+  zId,
+  type ConversationLeadIngested,
+} from '@ludy/kernel-contract';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { BlobConflictError, DomainError, egressFetch, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
@@ -57,6 +66,13 @@ import { opsAlert } from './ops-alert.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'conversations' };
 const zBioInquiryNotice = zConversationBioInquiryIngest.extend({ orgId: zId });
+const zLandingPageNotice = zConversationLandingPageLeadIngest.extend({
+  orgId: zId,
+  pipelineId: zId.nullable().optional(),
+  stageId: zId.nullable().optional(),
+  emailSequenceId: zId.nullable().optional(),
+  emailConsentTextVersion: z.string().trim().min(1).max(64).nullable().optional(),
+});
 
 // A notice is claimed for this long; a worker that dies holding it lets it go to the next claim.
 export const CONVERSATION_LEASE_SECONDS = 120;
@@ -253,6 +269,24 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
     if (notice.dropped || notice.body === null) {
       out.dropped++;
       lost.push(notice);
+      if (notice.provider === LANDING_PAGE_PROVIDER && notice.body !== null && deps.runtime.installed('social')) {
+        try {
+          const raw = JSON.parse(notice.body.toString('utf8')) as { orgId?: unknown; submissionId?: unknown };
+          const orgId = zId.safeParse(raw.orgId);
+          const submissionId = zId.safeParse(raw.submissionId);
+          if (orgId.success && submissionId.success) {
+            await deps.runtime
+              .execute(
+                'social.landing_page.submission_link',
+                { submissionId: submissionId.data, status: 'failed' },
+                { actor: SYSTEM, orgId: orgId.data },
+              )
+              .catch(() => {});
+          }
+        } catch {
+          // Body already unreadable; nothing to link.
+        }
+      }
       log(`dropped notice ${notice.seq} (${notice.provider}, ${notice.reason ?? 'unknown'}) after ${notice.attempts} attempt(s)`);
       continue;
     }
@@ -288,6 +322,198 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
       } catch (error) {
         if (isPermanent(error)) {
           log(`a ${notice.provider} notice was refused by ingest (${(error as DomainError).code})`);
+          await finishNotice(deps.workerDb, notice.seq);
+        }
+      }
+      continue;
+    }
+    if (notice.provider === LANDING_PAGE_PROVIDER) {
+      let parsedLp: ReturnType<typeof zLandingPageNotice.safeParse> | null = null;
+      try {
+        parsedLp = zLandingPageNotice.safeParse(JSON.parse(notice.body.toString('utf8')));
+      } catch {
+        parsedLp = null;
+      }
+      if (!parsedLp?.success) {
+        if (deps.runtime.installed('social')) {
+          try {
+            const raw = JSON.parse(notice.body.toString('utf8')) as { orgId?: unknown; submissionId?: unknown };
+            const orgId = zId.safeParse(raw.orgId);
+            const submissionId = zId.safeParse(raw.submissionId);
+            if (orgId.success && submissionId.success) {
+              await deps.runtime
+                .execute(
+                  'social.landing_page.submission_link',
+                  { submissionId: submissionId.data, status: 'failed' },
+                  { actor: SYSTEM, orgId: orgId.data },
+                )
+                .catch(() => {});
+            }
+          } catch {
+            // Unparseable JSON; drop notice cleanly.
+          }
+        }
+        await finishNotice(deps.workerDb, notice.seq);
+        out.dropped++;
+        log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
+        continue;
+      }
+      const { orgId, pipelineId, stageId, emailSequenceId, emailConsentTextVersion, ...leadInput } = parsedLp.data;
+      let failed = false;
+      let crmFailedPermanent = false;
+      try {
+        const done = await deps.runtime.execute<ConversationLeadIngested>(
+          'kernel.conversation.landing_page_lead_ingest',
+          leadInput,
+          { actor: SYSTEM, orgId },
+        );
+        out.stored += done.stored;
+        let dealId: string | null = null;
+        if (done.conversationId && done.partyId && deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
+          try {
+            const deal = await deps.runtime.execute<{ dealId: string; created: boolean }>(
+              'crm.deal.create_from_lead',
+              {
+                conversationId: done.conversationId,
+                partyId: done.partyId,
+                formName: done.formName ?? leadInput.pageTitle,
+                pipelineId: pipelineId ?? null,
+                stageId: stageId ?? null,
+                sourceTag: leadInput.sourceTag ?? null,
+              },
+              { actor: SYSTEM, orgId },
+            );
+            dealId = deal.dealId;
+          } catch (error) {
+            const code = error instanceof DomainError ? error.code : 'DEAL_ERROR';
+            log(`landing page deal creation failed (${code})`);
+            if (isPermanent(error)) {
+              crmFailedPermanent = true;
+            } else {
+              failed = true;
+            }
+          }
+        }
+        let alreadyLinkedEnrollmentId: string | null = null;
+        if (!failed && deps.runtime.installed('social')) {
+          const initialLink = await deps.runtime.execute<{ linked: boolean; emailEnrollmentId: string | null }>(
+            'social.landing_page.submission_link',
+            {
+              submissionId: leadInput.submissionId,
+              conversationId: done.conversationId,
+              partyId: done.partyId,
+              dealId,
+            },
+            { actor: SYSTEM, orgId },
+          );
+          alreadyLinkedEnrollmentId = initialLink.emailEnrollmentId;
+        }
+        let emailContactPointId: string | null = null;
+        let emailEnrollmentId: string | null = alreadyLinkedEnrollmentId;
+        let emailPendingConfirmation = false;
+        let emailFailedPermanent = false;
+        const emailEnrollArgs =
+          leadInput.emailMarketingConsent && emailSequenceId && leadInput.email && done.partyId
+            ? {
+                submissionId: leadInput.submissionId,
+                sequenceId: emailSequenceId,
+                partyId: done.partyId,
+                email: leadInput.email,
+                name: leadInput.name ?? null,
+                consentVersion: leadInput.consentVersion,
+                emailConsentTextVersion: emailConsentTextVersion ?? null,
+                consentedAt: leadInput.consentedAt,
+                pageSlug: leadInput.slug,
+                pageTitle: leadInput.pageTitle,
+              }
+            : null;
+        if (
+          !failed &&
+          !alreadyLinkedEnrollmentId &&
+          emailEnrollArgs &&
+          deps.runtime.installed('email') &&
+          (await deps.runtime.appOn(orgId, 'email', { fresh: true }))
+        ) {
+          try {
+            const enrolled = await deps.runtime.execute<{
+              enrolled: boolean;
+              pendingConfirmation: boolean;
+              contactPointId: string | null;
+              enrollmentId: string | null;
+            }>('email.sequence.enroll_from_landing_page', emailEnrollArgs, { actor: SYSTEM, orgId });
+            emailContactPointId = enrolled.contactPointId;
+            emailEnrollmentId = enrolled.enrollmentId;
+            emailPendingConfirmation = enrolled.pendingConfirmation;
+          } catch (error) {
+            const code = error instanceof DomainError ? error.code : 'EMAIL_ENROLL_ERROR';
+            log(`landing page email sequence enrollment failed (${code})`);
+            if (isPermanent(error)) {
+              emailFailedPermanent = true;
+            } else {
+              failed = true;
+            }
+          }
+        }
+        if (!failed && deps.runtime.installed('social')) {
+          const linked = await deps.runtime.execute<{ linked: boolean; emailEnrollmentId: string | null }>(
+            'social.landing_page.submission_link',
+            {
+              submissionId: leadInput.submissionId,
+              conversationId: done.conversationId,
+              partyId: done.partyId,
+              dealId,
+              emailContactPointId,
+              emailEnrollmentId,
+              status: crmFailedPermanent || emailFailedPermanent ? 'failed' : 'processed',
+            },
+            { actor: SYSTEM, orgId },
+          );
+          if (emailPendingConfirmation && !linked.emailEnrollmentId && emailEnrollArgs && deps.runtime.installed('email')) {
+            // Reconcile the narrow race window where the visitor confirmed DOI between sending the confirmation
+            // mail and linking email_contact_point_id (so landing_page_subscription_sync missed this submission).
+            try {
+              const reconciled = await deps.runtime.execute<{
+                enrolled: boolean;
+                pendingConfirmation: boolean;
+                contactPointId: string | null;
+                enrollmentId: string | null;
+              }>(
+                'email.sequence.enroll_from_landing_page',
+                { ...emailEnrollArgs, reconcileOnly: true },
+                { actor: SYSTEM, orgId },
+              );
+              if (reconciled.enrollmentId) {
+                await deps.runtime.execute(
+                  'social.landing_page.submission_link',
+                  {
+                    submissionId: leadInput.submissionId,
+                    emailEnrollmentId: reconciled.enrollmentId,
+                  },
+                  { actor: SYSTEM, orgId },
+                );
+              }
+            } catch (error) {
+              const code = error instanceof DomainError ? error.code : 'EMAIL_ENROLL_RECONCILE_ERROR';
+              log(`landing page email sequence reconcile failed (${code})`);
+              if (!isPermanent(error)) {
+                failed = true;
+              }
+            }
+          }
+        }
+        if (!failed) await finishNotice(deps.workerDb, notice.seq);
+      } catch (error) {
+        if (isPermanent(error)) {
+          log(`a ${notice.provider} notice was refused by ingest (${(error as DomainError).code})`);
+          if (deps.runtime.installed('social')) {
+            await deps.runtime
+              .execute(
+                'social.landing_page.submission_link',
+                { submissionId: leadInput.submissionId, status: 'failed' },
+                { actor: SYSTEM, orgId },
+              )
+              .catch(() => {});
+          }
           await finishNotice(deps.workerDb, notice.seq);
         }
       }

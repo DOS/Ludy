@@ -245,6 +245,9 @@ describe('CRM and Marketing secondary sidebar collapsible trees', () => {
     expect(mktHtml).toContain('data-testid="sidebar-engage-social-bio"');
     expect(mktHtml).toContain('href="/acme/social/bio"');
     expect(mktHtml).toContain('>Trang bio</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-social-landingPages"');
+    expect(mktHtml).toContain('href="/acme/social/landing-pages"');
+    expect(mktHtml).toContain('>Trang đích</span>');
     expect(mktHtml).toContain('data-testid="sidebar-engage-social-feeds"');
     expect(mktHtml).toContain('href="/acme/social/feeds"');
     expect(mktHtml).toContain('>Nguồn tin</span>');

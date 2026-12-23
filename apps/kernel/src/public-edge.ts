@@ -759,7 +759,7 @@ ${footer}
 }
 
 export interface FormErrorOptions {
-  readonly status?: 400 | 403 | 404 | 413 | 422 | 429 | 500 | 503 | undefined;
+  readonly status?: 400 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503 | undefined;
   readonly code?: string | undefined;
   readonly retryAfterSeconds?: number | undefined;
   readonly challenge?: EdgeChallengePrompt | null | undefined;
@@ -781,7 +781,7 @@ export async function formError(
   options: FormErrorOptions = {},
 ): Promise<Response> {
   const status = options.status ?? 422;
-  const code = options.code ?? (status === 429 ? 'RATE_LIMITED' : status === 413 ? 'TOO_LARGE' : status === 503 ? 'BUSY' : status >= 500 ? 'INTERNAL' : 'VALIDATION');
+  const code = options.code ?? (status === 429 ? 'RATE_LIMITED' : status === 413 ? 'TOO_LARGE' : status === 409 ? 'CONFLICT' : status === 503 ? 'BUSY' : status >= 500 ? 'INTERNAL' : 'VALIDATION');
   const retryAfter = options.retryAfterSeconds && options.retryAfterSeconds > 0 ? String(Math.ceil(options.retryAfterSeconds)) : undefined;
 
   if (wantsJson(c)) {

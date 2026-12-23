@@ -1484,6 +1484,13 @@ export const SOCIAL_REVIEW_LINK_KINDS = ['post', 'plan'] as const;
 // What an in-app notification is about (#637); a member may turn each kind off. weekly_digest is the weekly email
 // digest (#1104): never a notification row, only a member's switch to turn the digest off.
 export const SOCIAL_NOTIFICATION_KINDS = ['review_requested', 'decided', 'failed', 'needs_attention', 'channel_expired', 'comment', 'client_answer', 'assigned', 'review_reminder', 'feed_paused', 'mention', 'publishing_hold', 'queue_low', 'weekly_digest', 'post_outperforming', 'assignment_due', 'listening_urgent'] as const;
+// Campaign landing pages (#12123).
+export const SOCIAL_LANDING_PAGE_STATUSES = ['draft', 'published', 'archived'] as const;
+export const SOCIAL_LANDING_PAGE_ACCENTS = ['brand', 'emerald', 'amber', 'rose', 'slate'] as const;
+export const SOCIAL_LANDING_PAGE_SUBMISSION_STATUSES = ['queued', 'processed', 'failed'] as const;
+export type SocialLandingPageStatus = (typeof SOCIAL_LANDING_PAGE_STATUSES)[number];
+export type SocialLandingPageAccent = (typeof SOCIAL_LANDING_PAGE_ACCENTS)[number];
+export type SocialLandingPageSubmissionStatus = (typeof SOCIAL_LANDING_PAGE_SUBMISSION_STATUSES)[number];
 // BYO social listening & review connector enums (#9894).
 export const SOCIAL_LISTENING_SOURCE_KINDS = ['webhook', 'mcp', 'rss', 'owned_mentions'] as const;
 export const SOCIAL_LISTENING_INGEST_CHANNELS = ['webhook', 'mcp_external', 'rss', 'owned_scan', 'manual'] as const;
@@ -1568,6 +1575,19 @@ export type SocialReportRunKind = (typeof SOCIAL_REPORT_RUN_KINDS)[number];
 export type SocialReportSection = (typeof SOCIAL_REPORT_SECTIONS)[number];
 export type SocialBannedWordLevel = (typeof SOCIAL_BANNED_WORD_LEVELS)[number];
 
+export type SocialLandingPageTable = Refine<
+  G.SocialLandingPageTable,
+  {
+    status: Generated<SocialLandingPageStatus>;
+    accent: Generated<SocialLandingPageAccent>;
+  }
+>;
+export type SocialLandingPageSubmissionTable = Refine<
+  G.SocialLandingPageSubmissionTable,
+  {
+    status: Generated<SocialLandingPageSubmissionStatus>;
+  }
+>;
 export type SocialListeningSourceTable = Refine<
   G.SocialListeningSourceTable,
   {
@@ -1894,6 +1914,7 @@ export const CONVERSATION_ROUTING_PROVIDERS = [
   'tiktok_shop',
   'email',
   'bio_inquiry',
+  'landing_page',
 ] as const;
 export type ConversationSettingTable = Refine<
   G.KernelConversationSettingTable,
@@ -5437,6 +5458,8 @@ type Refined = Tables<{
   'ludy_social.review_link': SocialReviewLinkTable;
   'ludy_social.account_snapshot': SocialAccountSnapshotTable;
   'ludy_social.external_import': SocialExternalImportTable;
+  'ludy_social.landing_page': SocialLandingPageTable;
+  'ludy_social.landing_page_submission': SocialLandingPageSubmissionTable;
   'ludy_social.link_preview': SocialLinkPreviewTable;
   'ludy_social.listening_item': SocialListeningItemTable;
   'ludy_social.listening_source': SocialListeningSourceTable;

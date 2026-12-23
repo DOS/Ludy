@@ -631,8 +631,8 @@ export function ShellNav({
         ] as const
       ).filter((entry) => isPathVisible(entry.to));
       const engageSocialItems: ReadonlyArray<{
-        key: 'calendar' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'feeds';
-        to: '/$slug/social' | '/$slug/social/notifications' | '/$slug/social/channels' | '/$slug/social/ideas' | '/$slug/social/bio' | '/$slug/social/feeds';
+        key: 'calendar' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'landingPages' | 'feeds';
+        to: '/$slug/social' | '/$slug/social/notifications' | '/$slug/social/channels' | '/$slug/social/ideas' | '/$slug/social/bio' | '/$slug/social/landing-pages' | '/$slug/social/feeds';
         label: string;
         icon: 'calendar' | 'alerts' | 'link' | 'sparkles' | 'file' | 'list';
         badge?: string | number | null | undefined;
@@ -643,9 +643,10 @@ export function ShellNav({
           { key: 'channels', to: '/$slug/social/channels', label: t('engageSidebar.socialChannels'), icon: 'link' },
           { key: 'ideas', to: '/$slug/social/ideas', label: t('engageSidebar.socialIdeas'), icon: 'sparkles' },
           { key: 'bio', to: '/$slug/social/bio', label: t('engageSidebar.socialBio'), icon: 'file' },
+          { key: 'landingPages', to: '/$slug/social/landing-pages', label: t('engageSidebar.socialLandingPages'), icon: 'file' },
           { key: 'feeds', to: '/$slug/social/feeds', label: t('engageSidebar.socialFeeds'), icon: 'list' },
         ] as const
-      ).filter((entry) => entry.key === 'calendar' || entry.key === 'channels' || entry.key === 'ideas' || entry.key === 'bio' || entry.key === 'feeds' || isPathVisible(entry.to));
+      ).filter((entry) => entry.key === 'calendar' || entry.key === 'channels' || entry.key === 'ideas' || entry.key === 'bio' || entry.key === 'landingPages' || entry.key === 'feeds' || isPathVisible(entry.to));
       const engageAdsItems: ReadonlyArray<{
         key: 'figures' | 'campaigns';
         to: '/$slug/ads' | '/$slug/ads/campaigns';
