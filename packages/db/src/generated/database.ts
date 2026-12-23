@@ -1708,12 +1708,12 @@ export interface CrmSalesOrderDeliveryTable {
   order_id: ColumnType<string, string, NotGranted>;
   line_no: ColumnType<number, number, NotGranted>;
   kind: ColumnType<string, string, NotGranted>;
-  quantity: ColumnType<string, string | undefined, NotGranted>;
   delivered_on: ColumnType<string | null, string | null, NotGranted>;
   reverses_id: ColumnType<string | null, string | null, NotGranted>;
   reverses_kind: ColumnType<string | null, never, NotGranted>;
   created_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  quantity: ColumnType<string, string, NotGranted>;
 }
 
 /** ludy_crm.sales_order_line */

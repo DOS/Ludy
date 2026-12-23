@@ -128,7 +128,7 @@ Statuses are as of 2026-11-08. The Accounting PO's final answers are in the [#26
 ## Left out
 
 - The customer's own accept button on the quote link (O1); e-signature, contracts, deposits and payment links.
-- Partial quantities of a line, in invoicing and in delivery (A6); delivery documents, carriers and tracking; delivering a line again after its delivery was reversed (a line that really left later is handled in the quote or with a new order).
+- Partial quantities of a line in invoicing (A6); delivery documents, carriers and tracking (updated in #11937: CRM `ludy_crm.sales_order_delivery` now supports partial-quantity delivery batches, specific-batch `deliveryId` reversal, and post-reversal re-delivery under a serialized DB guard; Finance `finance.stock.move_from_order_line` remains whole-line per A5 in this slice: stock-out runs when a line first reaches full quantity, whole-line stock return runs when reversing off a fully delivered line, and re-delivery after a stock return instructs a manual stock-out in Inventory until Finance adds multi-batch/re-delivery stock moves in a follow-up).
 - "Confirm and invoice now" as one click (O4); a discount above a threshold needing a second person (O2).
 - Invoicing a discounted line (A2); multi-currency; editing an order (change it by cancelling and making a new quote).
 - A signed hand-off payload, and a reconciliation read comparing orders with their drafts.

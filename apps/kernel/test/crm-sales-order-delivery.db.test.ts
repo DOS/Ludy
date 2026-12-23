@@ -23,6 +23,7 @@ import {
   type SalesOrderSummary,
 } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { enterUser } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -231,8 +232,47 @@ suite('crm sales order delivery on PostgreSQL (#2697)', () => {
     expect((rawRejected[0] as PromiseRejectedResult).reason).toMatchObject({ code: '23514' });
 
     const fetched = await o.query<SalesOrder>(o.viewer, 'crm.sales_order.get', { orderId: order.id });
-    const activeTotal = fetched.deliveries.filter((d) => !d.reversed).reduce((sum, d) => sum + Number(d.quantity), 0);
-    expect(activeTotal).toBe(90);
+    const activeTotal = fetched.deliveries.filter((d) => !d.reversed).reduce((sum, d) => sum.plus(money(d.quantity)), money('0'));
+    expect(activeTotal.toFixed()).toBe('90');
+
+    // Concurrent REPEATABLE READ transactions sharing a snapshot are also serialized by the guard's parent row update.
+    const rrOrder = await acceptedOrder(o, [item({ quantity: '100' })]);
+    let arrived = 0;
+    let releaseBarrier = () => {};
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+    const rrInsert = async (user: string, qty: string) => {
+      const c = await pool.connect();
+      try {
+        await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        await enterUser(c, user, o.orgId);
+        // Establish the REPEATABLE READ snapshot before either transaction writes.
+        await c.query('SELECT status FROM ludy_crm.sales_order WHERE org_id = $1 AND id = $2', [o.orgId, rrOrder.id]);
+        arrived += 1;
+        if (arrived === 2) releaseBarrier();
+        await barrier;
+        await c.query(
+          "INSERT INTO ludy_crm.sales_order_delivery (org_id, order_id, line_no, kind, quantity, delivered_on, created_by) VALUES ($1, $2, 1, 'delivery', $3, $4, $5)",
+          [o.orgId, rrOrder.id, qty, today, user],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      } finally {
+        c.release();
+      }
+    };
+    const rrResults = await Promise.allSettled([rrInsert(o.member, '60'), rrInsert(o.owner, '60')]);
+    const rrFulfilled = rrResults.filter((r) => r.status === 'fulfilled');
+    const rrRejected = rrResults.filter((r) => r.status === 'rejected');
+    expect(rrFulfilled).toHaveLength(1);
+    expect(rrRejected).toHaveLength(1);
+    expect(['40001', '23514']).toContain(((rrRejected[0] as PromiseRejectedResult).reason as { code?: string })?.code);
+    const rrFetched = await o.query<SalesOrder>(o.viewer, 'crm.sales_order.get', { orderId: rrOrder.id });
+    const rrTotal = rrFetched.deliveries.filter((d) => !d.reversed).reduce((sum, d) => sum.plus(money(d.quantity)), money('0'));
+    expect(rrTotal.toFixed()).toBe('60');
   });
 
   it('refuses a note line, a line the order does not have, a future date, a date before the order and a bad date', async () => {
@@ -282,6 +322,11 @@ suite('crm sales order delivery on PostgreSQL (#2697)', () => {
     const b3 = await deliver(o, o.member, order.id, 1, { quantity: '65' });
     expect(b3.deliveredQuantity).toBe('100');
     expect(b3.remainingQuantity).toBe('0');
+    // Uppercase UUID deliveryId matches the stored delivery cleanly.
+    const back3 = await undeliver(o, o.member, order.id, 1, { deliveryId: b3.delivery.id.toUpperCase() });
+    expect(back3.delivery).toEqual({ id: b3.delivery.id, lineNo: 1, quantity: '65', deliveredOn: vietnamToday(), reversed: true });
+    expect(back3.deliveredQuantity).toBe('35');
+    expect(back3.remainingQuantity).toBe('65');
 
     // Reversing a single active delivery without deliveryId still works for backward compatibility.
     const singleOrder = await acceptedOrder(o);
@@ -383,7 +428,10 @@ suite('crm sales order delivery on PostgreSQL (#2697)', () => {
     const countZnsEvents = () =>
       admin((c) =>
         c
-          .query<{ n: string }>("SELECT count(*)::text AS n FROM ludy_kernel.outbox WHERE org_id = $1 AND event = 'crm.order.zns_auto_trigger' AND payload->>'orderId' = $2", [o.orgId, order.id])
+          .query<{ n: string }>(
+            "SELECT count(*)::text AS n FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'crm.order.zns_auto_trigger' AND payload->>'orderId' = $2 AND payload->>'noticeType' = 'order_delivered'",
+            [o.orgId, order.id],
+          )
           .then((r) => Number(r.rows[0]!.n)),
       );
     await deliver(o, o.member, order.id, 1, { quantity: '6' });

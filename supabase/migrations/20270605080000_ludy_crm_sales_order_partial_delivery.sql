@@ -95,10 +95,11 @@ ALTER TABLE ludy_crm.sales_order_delivery ENABLE ALWAYS TRIGGER a_sales_order_de
 -- 3. Serialized over-delivery & reversal-quantity integrity guard
 -- ---------------------------------------------------------------------------
 -- Runs AFTER INSERT (after NOT NULL, CHECK, RLS WITH CHECK, UNIQUE, and FK checks) and
--- locks the parent `ludy_crm.sales_order` row `FOR UPDATE` (matching `sales_order.deliver`,
--- `undeliver`, and `cancel` lock order, and permitted by `sales_order` UPDATE column grant)
--- so concurrent transactions serialize and can never over-deliver a line or deliver onto a
--- concurrently cancelled order.
+-- touches the parent `ludy_crm.sales_order` row with a no-op `UPDATE ... RETURNING status`
+-- (matching `sales_order.deliver`, `undeliver`, and `cancel` lock order, permitted by the
+-- `sales_order` UPDATE column grant and `sales_order_guard` `v_keep` allowlist) so concurrent
+-- transactions serialize under both `READ COMMITTED` and `REPEATABLE READ`/`SERIALIZABLE`
+-- and can never over-deliver a line or deliver onto a concurrently cancelled order.
 CREATE OR REPLACE FUNCTION ludy_crm.sales_order_delivery_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -109,11 +110,11 @@ DECLARE
   v_target_qty numeric(20, 6);
   v_active_qty numeric;
 BEGIN
-  SELECT o.status INTO v_order_status
-  FROM ludy_crm.sales_order o
-  WHERE o.org_id = NEW.org_id
-    AND o.id = NEW.order_id
-  FOR UPDATE;
+  UPDATE ludy_crm.sales_order
+  SET updated_at = updated_at
+  WHERE org_id = NEW.org_id
+    AND id = NEW.order_id
+  RETURNING status INTO v_order_status;
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'ORDER_NOT_FOUND'
