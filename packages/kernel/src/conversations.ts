@@ -8100,6 +8100,30 @@ export interface ProfileWork {
   connectionVersion?: string;
 }
 
+async function identityHasErasedParty(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  identityId: string,
+  identityPartyId: string | null,
+): Promise<boolean> {
+  const { rows } = await sql<{ erased: boolean }>`
+    SELECT (
+      EXISTS (
+        SELECT 1 FROM ludy_kernel.party ip
+         WHERE ip.org_id = ${ctx.orgId}::uuid
+           AND ip.id = ${identityPartyId}::uuid
+           AND ip.erased_at IS NOT NULL
+      )
+      OR EXISTS (
+        SELECT 1 FROM ludy_kernel.conversation c
+         JOIN ludy_kernel.party cp ON cp.org_id = c.org_id AND cp.id = c.party_id
+         WHERE c.org_id = ${ctx.orgId}::uuid
+           AND c.identity_id = ${identityId}::uuid
+           AND cp.erased_at IS NOT NULL
+      )
+    ) AS erased`.execute(ctx.trx);
+  return rows[0]?.erased === true;
+}
+
 export const conversationProfileBegin = defineCommand({
   name: 'kernel.conversation.profile_begin',
   input: zConversationProfileBegin,
@@ -8111,14 +8135,15 @@ export const conversationProfileBegin = defineCommand({
     requireSystem(ctx);
     const identity = await ctx.trx
       .selectFrom('ludy_kernel.conversation_identity')
-      .select(['provider', 'account_scope', 'external_user_id', 'display_name', 'profile_checked_at', 'avatar_synced_at', 'erased_at'])
+      .select(['provider', 'account_scope', 'external_user_id', 'party_id', 'display_name', 'profile_checked_at', 'avatar_synced_at', 'erased_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.identityId)
       .executeTakeFirst();
     const connection = await connectionOf(ctx, input.connectionId);
     const needsName = identity !== undefined && !identity.display_name && !identity.profile_checked_at;
     const needsAvatar = identity !== undefined && !identity.avatar_synced_at;
-    // A customer erased, already synced for both name and avatar, synthetic placeholder, or with no live connection is not asked about.
+    // A customer erased (directly or via an erased linked party), already synced for both name and avatar,
+    // synthetic placeholder, or with no live connection is not asked about.
     if (
       !identity ||
       identity.erased_at ||
@@ -8128,7 +8153,8 @@ export const conversationProfileBegin = defineCommand({
       !connection ||
       connection.status !== 'active' ||
       connection.provider !== identity.provider ||
-      (identity.account_scope !== '' && identity.account_scope !== conversationAccountScope(connection.provider, connection))
+      (identity.account_scope !== '' && identity.account_scope !== conversationAccountScope(connection.provider, connection)) ||
+      (await identityHasErasedParty(ctx, input.identityId, identity.party_id))
     ) {
       return { action: 'none' };
     }
@@ -8149,12 +8175,17 @@ export const conversationProfileApply = defineCommand({
     requireSystem(ctx);
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.conversation_identity')
-      .select(['display_name', 'profile_checked_at', 'avatar_synced_at', 'avatar_first_attempt_at', 'erased_at', 'external_user_id'])
+      .select(['party_id', 'display_name', 'profile_checked_at', 'avatar_synced_at', 'avatar_first_attempt_at', 'erased_at', 'external_user_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.identityId)
       .forUpdate()
       .executeTakeFirst();
-    if (!existing || existing.erased_at !== null || TOMBSTONE_KEY_RE.test(existing.external_user_id)) {
+    if (
+      !existing ||
+      existing.erased_at !== null ||
+      TOMBSTONE_KEY_RE.test(existing.external_user_id) ||
+      (await identityHasErasedParty(ctx, input.identityId, existing.party_id))
+    ) {
       ctx.audit({ identity_id: input.identityId, named: false, avatar_updated: false, retry: input.retry });
       return { named: false, avatarUpdated: false };
     }

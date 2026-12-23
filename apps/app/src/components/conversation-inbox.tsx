@@ -1634,7 +1634,9 @@ function cacheConversationAvatar(key: string, dataUrl: string, activeKeys: Reado
 // keeping `conversations.list` payloads tiny across 6s polls (#11991).
 function useConversationListAvatars(items: readonly ConversationSummary[], enabled: boolean): ConversationSummary[] {
   const orgKey = activeOrg() ?? '';
+  const [cacheVersion, setCacheVersion] = useState(0);
   const { missingIds, missingKeyById, activeKeys, batchKey } = useMemo(() => {
+    void cacheVersion;
     const active = new Set<string>();
     const keyById = new Map<string, string>();
     const ids: string[] = [];
@@ -1664,7 +1666,7 @@ function useConversationListAvatars(items: readonly ConversationSummary[], enabl
       activeKeys: active,
       batchKey: ids.map((id) => keyById.get(id) ?? id).join('|'),
     };
-  }, [items, orgKey]);
+  }, [items, orgKey, cacheVersion]);
 
   const canFetch = enabled && missingIds.length > 0 && typeof client.conversations?.avatars === 'function';
   const fetched = useQuery({
@@ -1672,7 +1674,7 @@ function useConversationListAvatars(items: readonly ConversationSummary[], enabl
     queryFn: () => client.conversations.avatars({ identityIds: missingIds }),
     enabled: canFetch,
     staleTime: Number.POSITIVE_INFINITY,
-    retry: false,
+    retry: 2,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
@@ -1680,13 +1682,17 @@ function useConversationListAvatars(items: readonly ConversationSummary[], enabl
   useEffect(() => {
     const avatars = fetched.data?.avatars;
     if (!avatars) return;
-    for (const [id, dataUrl] of Object.entries(avatars)) {
-      const cacheKey = missingKeyById.get(id);
-      if (cacheKey && dataUrl) cacheConversationAvatar(cacheKey, dataUrl, activeKeys);
+    let added = false;
+    for (const [id, cacheKey] of missingKeyById) {
+      const dataUrl = avatars[id] ?? '';
+      if (!conversationAvatarCache.has(cacheKey)) added = true;
+      cacheConversationAvatar(cacheKey, dataUrl, activeKeys);
     }
+    if (added) setCacheVersion((v) => v + 1);
   }, [fetched.data, missingKeyById, activeKeys]);
 
   return useMemo(() => {
+    void cacheVersion;
     const fresh = fetched.data?.avatars;
     let changed = false;
     const next = items.map((c) => {
@@ -1694,13 +1700,13 @@ function useConversationListAvatars(items: readonly ConversationSummary[], enabl
       const id = c.contact.identityId;
       const cacheKey = conversationAvatarCacheKey(orgKey, c);
       if (!id || !cacheKey) return c;
-      const dataUrl = conversationAvatarCache.get(cacheKey) ?? fresh?.[id] ?? null;
+      const dataUrl = (conversationAvatarCache.get(cacheKey) || fresh?.[id]) ?? null;
       if (!dataUrl) return c;
       changed = true;
       return { ...c, contact: { ...c.contact, avatarDataUrl: dataUrl } };
     });
     return changed ? next : (items as ConversationSummary[]);
-  }, [items, orgKey, fetched.data]);
+  }, [items, orgKey, fetched.data, cacheVersion]);
 }
 
 // The threads of a list as pages (#2339): the first page and every older page asked for with "load older", refreshed on

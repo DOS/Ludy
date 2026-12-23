@@ -360,6 +360,15 @@ BEGIN
                   WHERE m2.org_id = cc.org_id AND m2.author_identity_id = i.id AND m2.channel_connection_id = cc.id
                 )
               )
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_kernel.party ip
+                WHERE ip.org_id = cc.org_id AND ip.id = i.party_id AND ip.erased_at IS NOT NULL
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_kernel.conversation ce
+                JOIN ludy_kernel.party cp ON cp.org_id = ce.org_id AND cp.id = ce.party_id
+                WHERE ce.org_id = cc.org_id AND ce.identity_id = i.id AND cp.erased_at IS NOT NULL
+              )
             ORDER BY i.profile_requested_at ASC NULLS FIRST, i.created_at ASC, i.id ASC
             LIMIT 5)
            UNION ALL
@@ -383,6 +392,15 @@ BEGIN
                   SELECT 1 FROM ludy_kernel.conversation_message m2
                   WHERE m2.org_id = cc.org_id AND m2.author_identity_id = i.id AND m2.channel_connection_id = cc.id
                 )
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_kernel.party ip
+                WHERE ip.org_id = cc.org_id AND ip.id = i.party_id AND ip.erased_at IS NOT NULL
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_kernel.conversation ce
+                JOIN ludy_kernel.party cp ON cp.org_id = ce.org_id AND cp.id = ce.party_id
+                WHERE ce.org_id = cc.org_id AND ce.identity_id = i.id AND cp.erased_at IS NOT NULL
               )
             ORDER BY i.profile_requested_at ASC NULLS FIRST, i.created_at ASC, i.id ASC
             LIMIT 5)
@@ -408,6 +426,15 @@ BEGIN
                   WHERE m2.org_id = cc.org_id AND m2.author_identity_id = i.id AND m2.channel_connection_id = cc.id
                 )
               )
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_kernel.party ip
+                WHERE ip.org_id = cc.org_id AND ip.id = i.party_id AND ip.erased_at IS NOT NULL
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_kernel.conversation ce
+                JOIN ludy_kernel.party cp ON cp.org_id = ce.org_id AND cp.id = ce.party_id
+                WHERE ce.org_id = cc.org_id AND ce.identity_id = i.id AND cp.erased_at IS NOT NULL
+              )
             ORDER BY i.profile_requested_at ASC NULLS FIRST, i.created_at ASC, i.id ASC
             LIMIT 5)
            UNION ALL
@@ -432,6 +459,15 @@ BEGIN
                   WHERE m2.org_id = cc.org_id AND m2.author_identity_id = i.id AND m2.channel_connection_id = cc.id
                 )
               )
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_kernel.party ip
+                WHERE ip.org_id = cc.org_id AND ip.id = i.party_id AND ip.erased_at IS NOT NULL
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_kernel.conversation ce
+                JOIN ludy_kernel.party cp ON cp.org_id = ce.org_id AND cp.id = ce.party_id
+                WHERE ce.org_id = cc.org_id AND ce.identity_id = i.id AND cp.erased_at IS NOT NULL
+              )
             ORDER BY i.profile_requested_at ASC NULLS FIRST, i.created_at ASC, i.id ASC
             LIMIT 5)
          ) cand
@@ -445,8 +481,67 @@ BEGIN
    LIMIT LEAST(GREATEST(p_limit, 1), 200));
 END $$;
 
+-- Sealed-context owner-only PDPL erasure helper (#11991): clears cached customer avatars on conversation identities
+-- linked to erased person parties (either via conversation_identity.party_id or conversation.party_id) and stamps
+-- avatar_synced_at so background backfill never re-downloads an erased person's photo.
+CREATE OR REPLACE FUNCTION ludy_kernel.personal_data_erase_conversation_avatars(
+  p_party_ids uuid[]
+) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_party_ids uuid[] := COALESCE(p_party_ids, ARRAY[]::uuid[]);
+  v_cleared integer := 0;
+BEGIN
+  IF v_org IS NULL
+     OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user'
+     OR (ludy_kernel.ctx_verified() ->> 'role') IS DISTINCT FROM 'owner' THEN
+    RAISE EXCEPTION 'PERSONAL_DATA_OWNER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF pg_catalog.cardinality(v_party_ids) = 0 THEN
+    RETURN 0;
+  END IF;
+  WITH updated AS (
+    UPDATE ludy_kernel.conversation_identity i
+       SET avatar_data_url = NULL,
+           avatar_synced_at = COALESCE(i.avatar_synced_at, pg_catalog.clock_timestamp()),
+           updated_at = pg_catalog.clock_timestamp()
+      FROM ludy_kernel.conversation_identity o
+     WHERE o.org_id = i.org_id
+       AND o.id = i.id
+       AND i.org_id = v_org
+       AND i.erased_at IS NULL
+       AND i.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
+       AND (i.avatar_data_url IS NOT NULL OR i.avatar_synced_at IS NULL)
+       AND (
+         EXISTS (
+           SELECT 1 FROM ludy_kernel.party lp
+           WHERE lp.org_id = v_org
+             AND lp.id = i.party_id
+             AND lp.kind = 'person'
+             AND lp.id = ANY (v_party_ids)
+         )
+         OR EXISTS (
+           SELECT 1
+           FROM ludy_kernel.conversation c
+           JOIN ludy_kernel.party lp
+             ON lp.org_id = v_org
+            AND lp.id = c.party_id
+            AND lp.kind = 'person'
+            AND lp.id = ANY (v_party_ids)
+           WHERE c.org_id = v_org
+             AND c.identity_id = i.id
+         )
+       )
+     RETURNING (o.avatar_data_url IS NOT NULL) AS had_avatar
+  )
+  SELECT pg_catalog.count(*) FILTER (WHERE had_avatar) INTO v_cleared FROM updated;
+  RETURN COALESCE(v_cleared, 0);
+END $$;
+
 REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_erased_guard() FROM PUBLIC;
 REVOKE ALL ON FUNCTION ludy_kernel.conversation_sync_due(text[], text[], integer, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_kernel.personal_data_erase_conversation_avatars(uuid[]) FROM PUBLIC;
 DO $$
 DECLARE
   v_role name;
@@ -457,6 +552,8 @@ BEGIN
   LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.conversation_identity_erased_guard() FROM %I', v_role);
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.conversation_sync_due(text[], text[], integer, integer) FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.personal_data_erase_conversation_avatars(uuid[]) FROM %I', v_role);
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_kernel.conversation_sync_due(text[], text[], integer, integer) TO ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_kernel.personal_data_erase_conversation_avatars(uuid[]) TO ludy_app;

@@ -6090,17 +6090,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               // answer, and a retry only covers a failure before the call began; a hide is idempotent.
               if (row.type === 'kernel.conversation.sync_queued' && deps.channels?.publishers && deps.channels.broker) {
                 // A read of an account's history or a customer's profile/avatar (CV5b, #11991): ids only in the job.
-                // Keyed per identity/connection (not event_id) with lower priority than live replies/hides so backfills
-                // never accumulate duplicates or starve customer replies.
+                // Profile sync uses a 10-minute per-identity singleton window (matching the standard-policy queue's cooldown)
+                // and lowest priority so backfills never starve live replies/hides or pile up duplicates; history stays keyed
+                // per event_id so continuation polls are never throttled.
                 const action = row.payload.action === 'profile' ? 'profile' : 'history';
                 const syncJob: ConversationSyncJob =
                   action === 'profile'
                     ? { orgId: row.org_id, connectionId: String(row.payload.connectionId), action, identityId: String(row.payload.identityId) }
                     : { orgId: row.org_id, connectionId: String(row.payload.connectionId), action };
-                const syncTarget = syncJob.action === 'profile' ? syncJob.identityId : syncJob.connectionId;
                 await boss.send(QUEUES.conversationsReply, syncJob, {
-                  singletonKey: jobKey(row.org_id, QUEUES.conversationsReply, `${action}:${syncTarget}`),
-                  priority: action === 'profile' ? 1 : 20,
+                  singletonKey:
+                    syncJob.action === 'profile'
+                      ? jobKey(row.org_id, QUEUES.conversationsReply, `profile:${syncJob.identityId}`)
+                      : jobKey(row.org_id, QUEUES.conversationsReply, `history:${row.event_id}`),
+                  ...(syncJob.action === 'profile' ? { singletonSeconds: 600 } : {}),
+                  priority: syncJob.action === 'profile' ? 1 : 20,
                   retryLimit: 2,
                   retryDelay: 60,
                   retryBackoff: true,

@@ -1281,15 +1281,12 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
       );
       return answer.displayName ? 'named' : avatarDataUrl ? 'avatar' : avatarRetry ? 'avatar_retry' : 'no_name';
     }
-    // Expired or missing connection credentials must never permanently stamp profile_checked_at / avatar_synced_at:
-    // mark the connection expired so reconnecting automatically resumes customer profile & avatar sync (#11991).
-    if (!answer.retry && answer.code && PROFILE_TOKEN_EXPIRED_CODES.has(answer.code)) {
+    // Expired or missing connection credentials must never permanently stamp profile_checked_at / avatar_synced_at
+    // and must expire the connection so it stops spinning sync_request every 10 minutes until reconnected (#11991).
+    if (!answer.retry && answer.code && (PROFILE_TOKEN_EXPIRED_CODES.has(answer.code) || PROFILE_NO_TOKEN_CODES.has(answer.code))) {
       if (work.connectionVersion) {
         await expire(deps, { orgId: job.orgId, connectionId: job.connectionId }, 'token_expired', work.connectionVersion);
       }
-      return 'refused';
-    }
-    if (!answer.retry && answer.code && PROFILE_NO_TOKEN_CODES.has(answer.code)) {
       return 'refused';
     }
     // A refusal that asking again will not change is final (the customer is marked checked); the rest is asked again later.

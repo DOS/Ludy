@@ -610,4 +610,81 @@ suite('conversation customer avatars on PostgreSQL (#11991)', () => {
     expect(afterLate[0]?.avatar_data_url).toBeNull();
     expect(afterLate[0]?.avatar_synced_at).toBeNull();
   });
+
+  it('clears cached avatars on linked-person kernel.personal_data.erase and prevents backfill or late profile_apply from re-downloading them', async () => {
+    const o = await makeOrg('zalo_oa');
+    await ingest(o, [
+      makeEvent('z-pd-ident', 'pd-m1', 'Xin chào 1', 'Người Bị Xóa 1'),
+      makeEvent('z-pd-conv', 'pd-m2', 'Xin chào 2', 'Người Bị Xóa 2'),
+      makeEvent('z-pd-unsynced', 'pd-m3', 'Xin chào 3', 'Người Chưa Sync'),
+    ]);
+    const idViaIdentity = await identityOf(o, 'z-pd-ident');
+    const idViaConv = await identityOf(o, 'z-pd-conv');
+    const idUnsynced = await identityOf(o, 'z-pd-unsynced');
+    const convViaConv = await threadOf(o, 'z-pd-conv');
+    const convUnsynced = await threadOf(o, 'z-pd-unsynced');
+
+    // Sync avatars for the first two identities; leave the third unsynced (avatar_synced_at IS NULL).
+    await worker.execute(
+      'kernel.conversation.profile_apply',
+      { identityId: idViaIdentity, displayName: null, avatarDataUrl: PNG_DATA_URL, retry: false },
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    await worker.execute(
+      'kernel.conversation.profile_apply',
+      { identityId: idViaConv, displayName: null, avatarDataUrl: JPEG_DATA_URL, retry: false },
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+
+    const partyEmail = `pd-erase-${randomUUID().slice(0, 8)}@ludy.test`;
+    const partyId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email) VALUES ($1, $2, 'person', 'Nguyễn Văn Xóa', $3)`,
+      [o.orgId, partyId, partyEmail],
+    );
+    // Link via both paths: conversation_identity.party_id and conversation.party_id.
+    await rows(`UPDATE ludy_kernel.conversation_identity SET party_id = $1 WHERE org_id = $2 AND id = $3`, [partyId, o.orgId, idViaIdentity]);
+    await rows(`UPDATE ludy_kernel.conversation SET party_id = $1 WHERE org_id = $2 AND id IN ($3, $4)`, [partyId, o.orgId, convViaConv, convUnsynced]);
+
+    // Execute the real PDPL personal-data erasure command.
+    await rt.execute(
+      'kernel.personal_data.erase',
+      { value: partyEmail },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Raw DB bytes must be NULL and avatar_synced_at stamped on all three identities.
+    const dbRows = await rows<{ id: string; avatar_data_url: string | null; avatar_synced_at: Date | null }>(
+      'SELECT id, avatar_data_url, avatar_synced_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = ANY($2::uuid[])',
+      [o.orgId, [idViaIdentity, idViaConv, idUnsynced]],
+    );
+    expect(dbRows).toHaveLength(3);
+    for (const r of dbRows) {
+      expect(r.avatar_data_url).toBeNull();
+      expect(r.avatar_synced_at).not.toBeNull();
+    }
+
+    // Even if avatar_synced_at were NULL on an erased-party identity, dueConversationSync, profile_begin, and profile_apply all refuse it.
+    await rows('UPDATE ludy_kernel.conversation_identity SET avatar_synced_at = NULL WHERE org_id = $1 AND id = $2', [o.orgId, idUnsynced]);
+    expect((await dueConversationSync(workerDb, { history: [], profile: ['zalo_oa'] })).filter((j) => j.orgId === o.orgId)).toHaveLength(0);
+
+    const begin = await worker.execute<{ action: string }>(
+      'kernel.conversation.profile_begin',
+      { identityId: idUnsynced, connectionId: o.connectionId },
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    expect(begin).toEqual({ action: 'none' });
+
+    const lateApply = await worker.execute<{ named: boolean; avatarUpdated: boolean }>(
+      'kernel.conversation.profile_apply',
+      { identityId: idUnsynced, displayName: 'New Name', avatarDataUrl: PNG_DATA_URL, retry: false },
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    expect(lateApply).toEqual({ named: false, avatarUpdated: false });
+    const afterLateApply = await rows<{ avatar_data_url: string | null }>(
+      'SELECT avatar_data_url FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2',
+      [o.orgId, idUnsynced],
+    );
+    expect(afterLateApply[0]?.avatar_data_url).toBeNull();
+  });
 });
