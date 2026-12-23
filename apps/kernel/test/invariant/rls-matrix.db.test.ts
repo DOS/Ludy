@@ -311,6 +311,9 @@ const PENDING_TABLES = new Set<string>([
   // #7835 Step 0 -> #7840 (eSign Wave 4B Slice 30; Refs #3318): ludy_sign.envelope_installment graduated to active RLS checks.
   // #8318 Step 0 -> Step 1: ludy_social.occasion_off graduated to active RLS checks (NO_UPDATE: insert and delete only).
   // #9894 Step 0 (#10002) -> Slice 1: ludy_social.listening_item, ludy_social.listening_source, and ludy_social.listening_source_secret graduated to active RLS checks.
+  // #12123 (Wave D3, Step 0): one-page campaign landing pages (/p/<slug>) and PII-free submission consent/attribution linkage. Land before their tables.
+  'ludy_social.landing_page',
+  'ludy_social.landing_page_submission',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -1455,6 +1458,14 @@ const socialListeningSourceRow = (o: { id: string; owner: string }) => ({
   updated_by: o.owner,
 });
 const socialBioPageRow = (o: { id: string; owner: string }) => ({ org_id: o.id, id: randomUUID(), slug: `rls-${tag()}`, title: 'RLS matrix bio', created_by: o.owner });
+const socialLandingPageRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  slug: `rls-lp-${tag()}`,
+  title: 'RLS matrix landing page',
+  headline: 'RLS matrix headline',
+  created_by: o.owner,
+});
 const socialIdeaRow = (o: { id: string; owner: string }) => ({ org_id: o.id, id: randomUUID(), title: 'RLS matrix idea', stage: 'new', created_by: o.owner });
 const socialReviewLinkRow = (o: { id: string; owner: string }) => {
   const post = socialPostRow(o);
@@ -11794,6 +11805,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   'ludy_social.label': { make: (o) => ({ row: socialLabelRow(o) }) },
+  // #12123 (Wave D3, Step 0): one-page campaign landing page (/p/<slug>) and PII-free submission consent/attribution record; land in PENDING_TABLES before their migration.
+  'ludy_social.landing_page': { make: (o) => ({ row: socialLandingPageRow(o) }) },
+  'ludy_social.landing_page_submission': {
+    make: (o) => {
+      const page = socialLandingPageRow(o);
+      return {
+        setup: [{ table: 'ludy_social.landing_page', values: page }],
+        row: { org_id: o.id, id: randomUUID(), page_id: page.id, consent_version: 'v1-draft-pending-62' },
+      };
+    },
+  },
   // A link's preview card (#641), cached per org and URL: asked for by a member, filled in by the worker.
   'ludy_social.link_preview': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), url: `https://example.com/rls-${tag()}`, url_sha256: hex64(), status: 'pending', requested_at: new Date().toISOString() } }),
