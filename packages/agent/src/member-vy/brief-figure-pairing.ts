@@ -467,7 +467,7 @@ function genericClaimDrops(sentenceText: string, citedTexts: readonly string[], 
       const alone = [citedTexts[at] as string];
       const pieces = [typedPieces?.[at]];
       const kind = [kinds[at]];
-      return figuresPaired(sentenceText, alone) && countLabelsAgree(sentenceText, alone, pieces) && (honestShape(sentenceText, alone, kind) || countLabelsAgreeBase(sentenceText, alone, pieces));
+      return figuresPaired(sentenceText, alone) && countLabelsAgree(sentenceText, alone, pieces, false) && (honestShape(sentenceText, alone, kind) || countLabelsAgreeBase(sentenceText, alone, pieces));
     };
     // The lines of ONE kind must all prove it (two contracts, one proves and one contradicts: it drops). A wording that two kinds can carry ("chưa trả": a customer's open invoices, a supplier's unpaid bills) is about whichever kind a line proves it for: it
     // is exempt when all the cited lines of one of its kinds prove it, and the lines of the other kind are other facts.

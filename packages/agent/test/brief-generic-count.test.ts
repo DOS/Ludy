@@ -55,6 +55,7 @@ describe('the generic count wordings that their own line proves stay kept', () =
 
   it('reads the callers that pass no kinds as before (the gate is for the brief path only)', () => {
     expect(briefFiguresPaired('Có 3 hóa đơn mở.', [decision('Có 3 hóa đơn mở')])).toBe(true);
-    expect(briefFiguresPaired('Có 5 hóa đơn mở.', [receivable(5, 2)])).toBe(true);
+    // a caller that gives the typed pieces but no kinds reads as before (#11771: with neither, a count against a builder line is dropped)
+    expect(briefFiguresPaired('Có 5 hóa đơn mở.', [receivable(5, 2)], [['Công ty A']])).toBe(true);
   });
 });
