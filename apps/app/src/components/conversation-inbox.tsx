@@ -8,7 +8,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type Re
 import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
-import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
+import { CONVERSATION_AVATARS_BATCH_MAX, CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -1598,6 +1598,117 @@ export function conversationDetailQueryOptions(conversationId: string, streamLiv
   };
 }
 
+const CONVERSATION_AVATAR_CACHE_SOFT_MAX = 500;
+const CONVERSATION_AVATAR_CACHE_HARD_MAX = 2_000;
+const conversationAvatarCache = new Map<string, string>();
+
+function conversationAvatarCacheKey(orgKey: string, c: ConversationSummary): string | null {
+  const id = c.contact.identityId;
+  const ver = c.contact.avatarVersion;
+  if (!id || !ver) return null;
+  // Scope by active org (or connectionId fallback, which is unique per org) + version so org switches and avatar updates never collide.
+  return `${orgKey || c.channel.connectionId}:${id}:${ver}`;
+}
+
+function cacheConversationAvatar(key: string, dataUrl: string, activeKeys: ReadonlySet<string>): void {
+  if (conversationAvatarCache.has(key)) {
+    conversationAvatarCache.delete(key);
+    conversationAvatarCache.set(key, dataUrl);
+    return;
+  }
+  const targetMax = Math.min(CONVERSATION_AVATAR_CACHE_HARD_MAX, Math.max(CONVERSATION_AVATAR_CACHE_SOFT_MAX, activeKeys.size));
+  if (conversationAvatarCache.size >= targetMax) {
+    // Evict only inactive entries first so loaded rows never thrash or flicker back to initials.
+    for (const candidate of conversationAvatarCache.keys()) {
+      if (!activeKeys.has(candidate)) {
+        conversationAvatarCache.delete(candidate);
+        if (conversationAvatarCache.size < targetMax) break;
+      }
+    }
+  }
+  if (conversationAvatarCache.size >= CONVERSATION_AVATAR_CACHE_HARD_MAX) return;
+  conversationAvatarCache.set(key, dataUrl);
+}
+
+// Hydrates Inbox list avatars once per `(org, identityId, avatarVersion)` via `conversations.avatars`,
+// keeping `conversations.list` payloads tiny across 6s polls (#11991).
+function useConversationListAvatars(items: readonly ConversationSummary[], enabled: boolean): ConversationSummary[] {
+  const orgKey = activeOrg() ?? '';
+  const [cacheVersion, setCacheVersion] = useState(0);
+  const { missingIds, missingKeyById, activeKeys, batchKey } = useMemo(() => {
+    void cacheVersion;
+    const active = new Set<string>();
+    const keyById = new Map<string, string>();
+    const ids: string[] = [];
+    for (const c of items) {
+      const cacheKey = conversationAvatarCacheKey(orgKey, c);
+      if (cacheKey) active.add(cacheKey);
+    }
+    let cachedActiveCount = 0;
+    for (const key of active) {
+      if (conversationAvatarCache.has(key)) cachedActiveCount += 1;
+    }
+    const remainingBudget = Math.max(0, CONVERSATION_AVATAR_CACHE_HARD_MAX - cachedActiveCount);
+    const maxFetch = Math.min(CONVERSATION_AVATARS_BATCH_MAX, remainingBudget);
+    for (const c of items) {
+      if (ids.length >= maxFetch) break;
+      if (c.contact.avatarDataUrl) continue;
+      const id = c.contact.identityId;
+      const cacheKey = conversationAvatarCacheKey(orgKey, c);
+      if (!id || !cacheKey || conversationAvatarCache.has(cacheKey) || keyById.has(id)) continue;
+      keyById.set(id, cacheKey);
+      ids.push(id);
+    }
+    ids.sort();
+    return {
+      missingIds: ids,
+      missingKeyById: keyById,
+      activeKeys: active,
+      batchKey: ids.map((id) => keyById.get(id) ?? id).join('|'),
+    };
+  }, [items, orgKey, cacheVersion]);
+
+  const canFetch = enabled && missingIds.length > 0 && typeof client.conversations?.avatars === 'function';
+  const fetched = useQuery({
+    queryKey: ['conversation-list-avatars', orgKey, batchKey],
+    queryFn: () => client.conversations.avatars({ identityIds: missingIds }),
+    enabled: canFetch,
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: 2,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+
+  useEffect(() => {
+    const avatars = fetched.data?.avatars;
+    if (!avatars) return;
+    let added = false;
+    for (const [id, cacheKey] of missingKeyById) {
+      const dataUrl = avatars[id] ?? '';
+      if (!conversationAvatarCache.has(cacheKey)) added = true;
+      cacheConversationAvatar(cacheKey, dataUrl, activeKeys);
+    }
+    if (added) setCacheVersion((v) => v + 1);
+  }, [fetched.data, missingKeyById, activeKeys]);
+
+  return useMemo(() => {
+    void cacheVersion;
+    const fresh = fetched.data?.avatars;
+    let changed = false;
+    const next = items.map((c) => {
+      if (c.contact.avatarDataUrl) return c;
+      const id = c.contact.identityId;
+      const cacheKey = conversationAvatarCacheKey(orgKey, c);
+      if (!id || !cacheKey) return c;
+      const dataUrl = (conversationAvatarCache.get(cacheKey) || fresh?.[id]) ?? null;
+      if (!dataUrl) return c;
+      changed = true;
+      return { ...c, contact: { ...c.contact, avatarDataUrl: dataUrl } };
+    });
+    return changed ? next : (items as ConversationSummary[]);
+  }, [items, orgKey, fetched.data, cacheVersion]);
+}
+
 // The threads of a list as pages (#2339): the first page and every older page asked for with "load older", refreshed on
 // `conversation` stream hints while the SSE stream is live and falling back to POLL_MS only while disconnected and the
 // tab is visible (#8202). A page starts after the last thread of the one before it (last message time and id), so a
@@ -1733,7 +1844,8 @@ export function useConversationPages(input: ListInput, { enabled = true, paused 
     pages.data !== undefined,
   );
   const mergedItems = useMemo(() => mergeConversationPages(pages.data?.pages ?? []), [pages.data]);
-  const items = accessDenied ? EMPTY_CONVERSATION_PAGES : mergedItems;
+  const hydratedItems = useConversationListAvatars(mergedItems, active && !accessDenied);
+  const items = accessDenied ? EMPTY_CONVERSATION_PAGES : hydratedItems;
   const pageCount = accessDenied ? 0 : (pages.data?.pages.length ?? 0);
   // A search that read all of its window may have missed an older message (#8202): the first page says so.
   const searchPartial = !accessDenied && pages.data?.pages[0]?.searchPartial === true;
@@ -1778,7 +1890,8 @@ export function useOlderSearch(input: ListInput, enabled: boolean) {
       refetchOnReconnect: false,
     })),
   });
-  const items = reads.flatMap((r) => r.data?.conversations ?? []);
+  const rawItems = useMemo(() => reads.flatMap((r) => r.data?.conversations ?? []), [reads]);
+  const items = useConversationListAvatars(rawItems, enabled);
   const loading = reads.some((r) => r.isPending || r.isFetching);
   return {
     items,
@@ -2028,7 +2141,7 @@ export function ConversationListItem({
         )}
         onClick={onOpen}
       >
-        <ConversationAvatar name={name} provider={c.channel.provider} size="md" className="mt-0.5" />
+        <ConversationAvatar name={name} avatarUrl={c.contact.avatarDataUrl} provider={c.channel.provider} size="md" className="mt-0.5" />
         <span className="min-w-0 flex-1 space-y-0.5">
           <span className="flex items-center justify-between gap-2">
             <span className={cn('truncate text-sm', c.unread ? 'font-semibold text-foreground' : 'font-medium text-foreground')}>
@@ -2423,7 +2536,7 @@ export function ConversationThread({
             <header className="shrink-0 space-y-2 border-b border-border/60 bg-card px-4 py-2.5">
               <div className="ludy-thread-header-row flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <ConversationAvatar name={name} provider={c.channel.provider} size="sm" />
+                  <ConversationAvatar name={name} avatarUrl={c.contact.avatarDataUrl} provider={c.channel.provider} size="sm" />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <h2 className="truncate text-sm font-semibold text-foreground">{name}</h2>
@@ -2845,7 +2958,20 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
     Boolean(supportsPrivateReply && (m.privateReplyConversationId || (canWriteDirect && withinPrivateWindow)));
   return (
     <li className={cn('ludy-cv-row group flex items-end gap-2 py-1', mine ? 'justify-end' : 'justify-start')} data-testid="conversation-message" data-direction={m.direction}>
-      {!mine && <ConversationAvatar name={customer} size="xs" showChannelBadge={false} className="mb-1" />}
+      {!mine && (
+        <ConversationAvatar
+          name={customer}
+          avatarUrl={
+            (m.authorIdentityId ? detail.authorAvatars?.[m.authorIdentityId] : null) ??
+            (m.authorIdentityId === detail.conversation.contact.identityId || detail.conversation.kind !== 'comment_thread'
+              ? detail.conversation.contact.avatarDataUrl
+              : null)
+          }
+          size="xs"
+          showChannelBadge={false}
+          className="mb-1"
+        />
+      )}
       <div className={cn('ludy-msg-bubble flex max-w-[82%] flex-col gap-1', mine ? 'items-end' : 'items-start')}>
         <div
           className={cn(
