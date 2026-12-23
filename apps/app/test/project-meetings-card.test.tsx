@@ -379,7 +379,8 @@ describe('ProjectMeetingsCard bidirectional actions & invariants (#12116)', () =
       <ProjectMeetingsCard projectId={PROJECT_1} projectName="Triển khai ERP" showEmptyActions />,
     );
 
-    expect(container.querySelector('[data-testid="project-meetings"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="project-meetings"]')).toBeNull();
+    expect(container.querySelector('[data-testid="project-meetings-empty-card"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="project-meetings-empty"]')?.textContent).toContain(
       viMessages.projects.meetingsCard.empty,
     );
@@ -430,6 +431,7 @@ describe('ProjectMeetingsCard bidirectional actions & invariants (#12116)', () =
       />,
     );
 
+    expect(container.querySelector('[data-testid="project-meetings"]')).not.toBeNull();
     const btn = container.querySelector('[data-testid="project-meeting-extract-tasks"]');
     expect(btn).not.toBeNull();
     expect(btn?.className).toContain('max-md:min-h-11');

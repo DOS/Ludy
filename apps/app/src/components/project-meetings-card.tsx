@@ -258,7 +258,7 @@ export function ProjectMeetingsCard({
   };
 
   return (
-    <Card data-testid="project-meetings">
+    <Card data-testid={rows.length > 0 ? 'project-meetings' : 'project-meetings-empty-card'}>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <CardTitle role="heading" aria-level={2} className="text-sm font-medium">
           {t('links.forProject')}
