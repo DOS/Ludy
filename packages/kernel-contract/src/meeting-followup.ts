@@ -900,7 +900,7 @@ export const zFollowupRecipient = z.strictObject({
   email: z.string(),
   // A mail for this meeting already went to this address (queued, sent or delivered): sending again needs the recorder's tick.
   alreadySent: z.boolean(),
-  // The address is on a domain that is not one of the org's own, or on a free-mail domain (#12169): the recorder ticks it like any outsider before the send. Left out by a server that does not flag.
+  // The address is on a domain that is not one of the org's own, or on a free-mail domain (#12169): the dialog labels it. A reader flagged so needs the recorder's tick like any outsider before the send; a contact linked to the meeting needs none. Left out by a server that does not flag.
   external: z.boolean().optional(),
 });
 export type FollowupRecipient = z.infer<typeof zFollowupRecipient>;

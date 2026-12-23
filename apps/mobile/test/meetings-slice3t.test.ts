@@ -354,18 +354,19 @@ describe('Slice 3t - Recipient & outsider validation, deduplication, and 20-reci
     expect(classified.overLimit).toBe(false);
   });
 
-  it('treats a suggested recipient flagged as outside the company domain as an outsider that needs its own tick (#12169)', () => {
+  it('treats a suggested reader flagged as outside the company domain as an outsider that needs its own tick, and a linked contact as none (#12169)', () => {
     const suggested: MeetingFollowupRecipient[] = [
-      { kind: 'party', id: USER_2, name: 'Anh Nam', email: 'nam@client.test', alreadySent: false, external: true },
+      { kind: 'attendee', id: USER_2, name: 'Anh Nam', email: 'nam@client.test', alreadySent: false, external: true },
+      { kind: 'party', id: USER_1, name: 'Công ty Khách', email: 'khach@client.test', alreadySent: false, external: true },
       { kind: 'attendee', id: USER_1, name: 'Chị Lan', email: 'lan@example.com', alreadySent: false, external: false },
       { kind: 'attendee', id: USER_1, name: 'Chị Hoa', email: 'hoa@example.com', alreadySent: false },
     ];
-    const chosenEmails = ['nam@client.test', 'lan@example.com', 'hoa@example.com'];
+    const chosenEmails = ['nam@client.test', 'khach@client.test', 'lan@example.com', 'hoa@example.com'];
     const open = classifyFollowupRecipients({ suggested, chosenEmails, confirmedOutsiderEmails: [], recorderEmail: 'an@example.com' });
     expect(open.outsiders).toEqual(['nam@client.test']);
     expect(open.unconfirmedOutsiders).toEqual(['nam@client.test']);
     // The tick of another address does not cover it; its own tick does, in any case.
-    const other = classifyFollowupRecipients({ suggested, chosenEmails, confirmedOutsiderEmails: ['lan@example.com'], recorderEmail: 'an@example.com' });
+    const other = classifyFollowupRecipients({ suggested, chosenEmails, confirmedOutsiderEmails: ['khach@client.test'], recorderEmail: 'an@example.com' });
     expect(other.unconfirmedOutsiders).toEqual(['nam@client.test']);
     const ticked = classifyFollowupRecipients({ suggested, chosenEmails, confirmedOutsiderEmails: ['NAM@Client.test'], recorderEmail: 'an@example.com' });
     expect(ticked.confirmedOutsiders).toEqual(['nam@client.test']);

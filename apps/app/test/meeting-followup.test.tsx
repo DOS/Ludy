@@ -269,18 +269,28 @@ describe('FollowupForm external-domain flag (#12169)', () => {
     internalDomains: ['example.test'],
     recipients: [
       { kind: 'attendee', id: 'u1', name: 'Chị Lan', email: 'lan@example.test', alreadySent: false, external: false },
+      { kind: 'attendee', id: 'u2', name: 'Anh Hùng', email: 'hung@client.test', alreadySent: false, external: true },
       { kind: 'party', id: 'p1', name: 'Công ty Khách', email: 'khach@client.test', alreadySent: false, external: true },
     ],
   };
 
-  it('labels a recipient the server flags, asks its own tick, and keeps the send closed until it is ticked', () => {
+  it('labels every recipient the server flags, asks the tick of a reader only, and keeps the send closed until it is ticked', () => {
     const html = form(flaggedDraft);
     expect(html).toContain(en.meetings.followup.externalDomain);
+    // The label is on the reader and on the linked contact.
+    expect(html.split(`>${en.meetings.followup.externalDomain}<`).length - 1).toBe(2);
     expect(html).toContain('data-testid="followup-external-confirm"');
     expect(html).toContain(en.meetings.followup.confirmExternal);
     expect(html).toMatch(SEND_DISABLED);
-    // One tick only: the reader on the org's domain asks none.
+    // One tick only: the reader on the org's domain and the linked contact ask none.
     expect(html.split('data-testid="followup-external-confirm"').length - 1).toBe(1);
+  });
+
+  it('keeps the send open for a linked contact on an outside domain: a label, no tick', () => {
+    const html = form({ ...flaggedDraft, recipients: [flaggedDraft.recipients[0]!, flaggedDraft.recipients[2]!] });
+    expect(html.split(`>${en.meetings.followup.externalDomain}<`).length - 1).toBe(1);
+    expect(html).not.toContain('data-testid="followup-external-confirm"');
+    expect(html).not.toMatch(SEND_DISABLED);
   });
 
   it('asks no tick when no recipient is flagged, and leaves the send open', () => {

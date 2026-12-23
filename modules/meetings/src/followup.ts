@@ -773,12 +773,17 @@ export const followupSend = defineCommand({
     }
     if (addresses.length > FOLLOWUP_RECIPIENTS_MAX) throw new DomainError('TOO_MANY_RECIPIENTS', 422, `Một thư cảm ơn gửi tối đa cho ${FOLLOWUP_RECIPIENTS_MAX} người`);
     // Anyone who is not a suggested recipient for this stage (and not the recorder) is flagged: the recorder ticks each such address before the send.
-    const known = new Set((await candidates(ctx.trx, ctx.orgId, input.meetingId, userId, input.stage)).map((c) => c.email));
+    const suggestedNow = await candidates(ctx.trx, ctx.orgId, input.meetingId, userId, input.stage);
+    const known = new Set(suggestedNow.map((c) => c.email));
+    // A contact linked to the meeting (a person the recorder linked on purpose) is exempt from the domain rule and keeps no tick, but carries the "external" label in the dialog; a contact that is also a reader is read as a reader (#12169).
+    const attendees = new Set(suggestedNow.filter((c) => c.kind === 'attendee').map((c) => c.email));
+    const linkedContacts = new Set(suggestedNow.filter((c) => c.kind === 'party' && !attendees.has(c.email)).map((c) => c.email));
     const confirmed = new Set(input.confirmedOutsiders.map((a) => followupAddress(a)).filter((a): a is string => a !== null));
     const own = (await memberProfiles(ctx.trx, [userId])).map((p) => followupAddress(p.email));
-    // (#12169) A reader or a linked contact on a domain outside the org's own, or on free mail, needs the tick too: the flag is the domain's as well as the meeting's. The recorder's own address is the only exemption.
+    // (#12169) A reader on a domain outside the org's own, or on free mail, needs the tick like an address typed or taken from the invite: the flag is the domain's as well as the meeting's, decided here whatever the client sent. The recorder's own
+    // address and the contacts linked to the meeting need none.
     const orgDomains = await internalDomains(ctx);
-    const outsiders = addresses.filter((a) => !own.includes(a) && (!known.has(a) || followupIsExternalAddress(a, orgDomains)));
+    const outsiders = addresses.filter((a) => !own.includes(a) && !linkedContacts.has(a) && (!known.has(a) || followupIsExternalAddress(a, orgDomains)));
     const unconfirmed = outsiders.filter((a) => !confirmed.has(a));
     if (unconfirmed.length > 0) {
       throw new DomainError('RECIPIENT_NOT_CONFIRMED', 409, 'Có người nhận ngoài cuộc họp hoặc ngoài tên miền của tổ chức; hãy đánh dấu từng địa chỉ để xác nhận', undefined, { audit: { outsiders: unconfirmed.length } });

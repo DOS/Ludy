@@ -9482,8 +9482,12 @@ export function classifyFollowupRecipients(input: {
     picked.push(normalized);
   }
 
-  // (#12169) A suggested recipient on a domain outside the org (or on free mail), flagged by the server, needs the tick like a typed outsider; the recorder's own address needs none.
-  const outsiders = picked.filter((email) => email !== ownEmail && (!suggestedMap.has(email) || suggestedMap.get(email)?.external === true));
+  // (#12169) A suggested reader on a domain outside the org (or on free mail), flagged by the server, needs the tick like a typed outsider; the recorder's own address and a contact linked to the meeting need none.
+  const outsiders = picked.filter((email) => {
+    if (email === ownEmail) return false;
+    const suggestion = suggestedMap.get(email);
+    return suggestion === undefined || (suggestion.external === true && suggestion.kind === 'attendee');
+  });
   const confirmedOutsiders = outsiders.filter((email) => confirmedSet.has(email));
   const unconfirmedOutsiders = outsiders.filter((email) => !confirmedSet.has(email));
   const repeats: MeetingFollowupRecipient[] = [];

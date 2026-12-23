@@ -243,7 +243,7 @@ suite('the follow-up email of a meeting (#2590)', () => {
     expect(audit.rows[0]?.detail).toMatchObject({ recipientCount: 2, outsiders: 1 });
   });
 
-  it('flags a reader or a linked contact on a domain outside the org, and free mail, until the recorder ticks it (#12169)', async () => {
+  it('flags a recipient on a domain outside the org: a linked contact is labelled and needs no tick, a reader on free mail and a typed address do (#12169)', async () => {
     const m = await seedPublished(['attendee']);
     const FREE_MAIL = ['lan.free', 'gmail.com'].join('@');
     const partyId = (await sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, 'Khách Ngoài Miền', 'organization', 'Khach+Biz@Ngoai-Mien.test') RETURNING id", [orgId])).rows[0]!.id;
@@ -256,20 +256,24 @@ suite('the follow-up email of a meeting (#2590)', () => {
     const draft = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m });
     // The own domains are the members' domains, free mail left out; domains only, never an address.
     expect(draft.internalDomains).toEqual(['followup.test']);
-    expect(Object.fromEntries(draft.recipients.map((r) => [r.email, r.external]))).toEqual({
-      'attendee@followup.test': false,
-      [FREE_MAIL]: true,
-      'khach+biz@ngoai-mien.test': true,
+    // Every recipient on a domain outside the org carries the label, the linked contact too.
+    expect(Object.fromEntries(draft.recipients.map((r) => [r.email, [r.kind, r.external]]))).toEqual({
+      'attendee@followup.test': ['attendee', false],
+      [FREE_MAIL]: ['attendee', true],
+      'khach+biz@ngoai-mien.test': ['party', true],
     });
     // No change for a reader on the org's domain: no tick.
     expect(await send(m, { recipients: ['attendee@followup.test'] })).toMatchObject({ queued: 1 });
-    // The linked contact and the free-mail reader cannot go out without their own tick, one address at a time.
-    expect(await refuses(send(m, { recipients: ['khach+biz@ngoai-mien.test'] }))).toBe('RECIPIENT_NOT_CONFIRMED');
+    // The free-mail reader and a typed address outside the org are refused until each is ticked, whatever the client sent; a tick on another address does not cover them.
     expect(await refuses(send(m, { recipients: [FREE_MAIL] }))).toBe('RECIPIENT_NOT_CONFIRMED');
-    expect(await refuses(send(m, { recipients: ['khach+biz@ngoai-mien.test', FREE_MAIL], confirmedOutsiders: [FREE_MAIL] }))).toBe('RECIPIENT_NOT_CONFIRMED');
+    expect(await refuses(send(m, { recipients: ['typed@ngoai-khac.test'] }))).toBe('RECIPIENT_NOT_CONFIRMED');
+    expect(await refuses(send(m, { recipients: [FREE_MAIL, 'typed@ngoai-khac.test'], confirmedOutsiders: [FREE_MAIL] }))).toBe('RECIPIENT_NOT_CONFIRMED');
+    expect(await refuses(send(m, { recipients: [FREE_MAIL], confirmedOutsiders: ['typed@ngoai-khac.test'] }))).toBe('RECIPIENT_NOT_CONFIRMED');
     expect((await mails(m)).map((r) => r.to_address)).toEqual(['attendee@followup.test']);
-    expect(await send(m, { recipients: ['khach+biz@ngoai-mien.test', FREE_MAIL], confirmedOutsiders: ['Khach+Biz@Ngoai-Mien.test', FREE_MAIL] })).toMatchObject({ queued: 2 });
-    expect((await mails(m)).map((r) => r.to_address).sort()).toEqual(['attendee@followup.test', 'khach+biz@ngoai-mien.test', FREE_MAIL]);
+    // The linked contact on another domain goes out with no tick.
+    expect(await send(m, { recipients: ['khach+biz@ngoai-mien.test'] })).toMatchObject({ queued: 1 });
+    expect(await send(m, { recipients: [FREE_MAIL, 'typed@ngoai-khac.test'], confirmedOutsiders: [FREE_MAIL, 'Typed@Ngoai-Khac.test'] })).toMatchObject({ queued: 2 });
+    expect((await mails(m)).map((r) => r.to_address).sort()).toEqual(['attendee@followup.test', 'khach+biz@ngoai-mien.test', 'typed@ngoai-khac.test', FREE_MAIL].sort());
   });
 
   it('records a suppressed address as suppressed and never queues it', async () => {
@@ -379,7 +383,7 @@ suite('the follow-up email of a meeting (#2590)', () => {
       stage: 'draft',
       confirmUnpublished: true,
       recipients: ['doitac@draft.test', 'attendee@followup.test'],
-      confirmedOutsiders: ['attendee@followup.test', 'doitac@draft.test'],
+      confirmedOutsiders: ['attendee@followup.test'],
     });
     expect(sent).toMatchObject({ meetingId: m, queued: 2, suppressed: 0 });
 
@@ -712,7 +716,7 @@ suite('the follow-up email of a meeting (#2590)', () => {
             subject: 'Tóm tắt cuộc họp',
             ...WORDS,
             recipients: ['doitac@taint-draft.test'],
-            confirmedOutsiders: ['doitac@taint-draft.test'],
+            confirmedOutsiders: [],
             confirmRepeat: false,
             fromVy: false,
             reviewed: false,
@@ -735,7 +739,7 @@ suite('the follow-up email of a meeting (#2590)', () => {
             subject: 'Tóm tắt cuộc họp',
             body: 'Chào bạn, cảm ơn bạn đã dành thời gian cho cuộc họp hôm nay.',
             recipients: ['doitac@taint-draft.test'],
-            confirmedOutsiders: ['doitac@taint-draft.test'],
+            confirmedOutsiders: [],
             confirmRepeat: false,
             fromVy: false,
             reviewed: false,
@@ -770,7 +774,7 @@ suite('the follow-up email of a meeting (#2590)', () => {
         subject: 'Tóm tắt cuộc họp',
         ...WORDS,
         recipients: ['doitac@taint-draft.test'],
-        confirmedOutsiders: ['doitac@taint-draft.test'],
+        confirmedOutsiders: [],
         confirmRepeat: false,
         fromVy: false,
         reviewed: false,

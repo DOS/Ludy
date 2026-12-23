@@ -252,8 +252,10 @@ export function FollowupForm({
   const [extraError, setExtraError] = useState(false);
   const [confirmed, setConfirmed] = useState<Set<string>>(() => new Set());
   const [confirmRepeat, setConfirmRepeat] = useState(false);
-  // A suggested recipient on a domain outside the org (or on free mail) needs the same tick as a typed outsider (#12169): the server flags it, and the send refuses it without the tick.
-  const flagged = new Set(draft.recipients.filter((r) => r.external === true).map((r) => r.email));
+  // A suggested reader on a domain outside the org (or on free mail) needs the same tick as a typed outsider (#12169): the server flags it, and the send refuses it without the tick. A contact linked to the meeting is labelled the same
+  // way and needs none.
+  const external = new Set(draft.recipients.filter((r) => r.external === true).map((r) => r.email));
+  const flagged = new Set(draft.recipients.filter((r) => r.external === true && r.kind === 'attendee').map((r) => r.email));
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   // One key per version of the form: a double click or a retry of the same send is the same request, and any edit is a new one.
   const key = useRef<string>(crypto.randomUUID());
@@ -1145,7 +1147,7 @@ export function FollowupForm({
                   <span>{safeName}</span>
                   <span className="text-xs text-muted-foreground">{safeEmail}</span>
                   {r.alreadySent && <Badge variant="outline">{t('alreadySent')}</Badge>}
-                  {flagged.has(r.email) && <Badge variant="outline">{t('externalDomain')}</Badge>}
+                  {external.has(r.email) && <Badge variant="outline">{t('externalDomain')}</Badge>}
                 </label>
                 {flagged.has(r.email) && chosen.has(r.email) && (
                   <label className="flex cursor-pointer items-center gap-2 pl-6 text-xs max-md:min-h-11" data-testid="followup-external-confirm">
