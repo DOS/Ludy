@@ -474,7 +474,7 @@ suite('eSign Wave 38C Bulk Send Operations Console on PostgreSQL 17 (#11872)', (
     const cancelled = await runtime.execute<SignBulkCancelPendingResult>(
       'sign.bulk.cancel_pending',
       { bulkSendId: created.bulkSendId, reason: 'Stop remaining rows', idempotencyKey: cancelKey },
-      { actor: asUser(memberA), orgId: orgA },
+      { actor: asUser(memberA), orgId: orgA, idempotencyKey: cancelKey },
     );
     expect(cancelled.status).toBe('cancelled');
     expect(cancelled.cancelledCount).toBe(1);
@@ -541,12 +541,12 @@ suite('eSign Wave 38C Bulk Send Operations Console on PostgreSQL 17 (#11872)', (
     const retry1 = await runtime.execute<SignBulkRetryFailedResult>(
       'sign.bulk.retry_failed',
       { bulkSendId: batch2.bulkSendId, idempotencyKey: retryKey },
-      { actor: asUser(ownerA), orgId: orgA },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: retryKey },
     );
     const retry2 = await runtime.execute<SignBulkRetryFailedResult>(
       'sign.bulk.retry_failed',
       { bulkSendId: batch2.bulkSendId, idempotencyKey: retryKey },
-      { actor: asUser(ownerA), orgId: orgA },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: retryKey },
     );
     expect(retry1.retriedCount).toBe(1);
     expect(retry2).toEqual(retry1);
