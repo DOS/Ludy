@@ -250,6 +250,7 @@ export const CONFUSABLES: Readonly<Record<string, string>> = {
   'а': 'a', 'с': 'c', 'е': 'e', 'о': 'o', 'р': 'p', 'х': 'x', 'у': 'y', 'і': 'i', 'ј': 'j', 'ѕ': 's', 'һ': 'h', 'к': 'k', 'м': 'm', 'т': 't', 'ԁ': 'd', 'ԛ': 'q', 'ԝ': 'w', 'ѵ': 'v', 'п': 'n', 'г': 'r',
   'ɡ': 'g', 'ı': 'i', 'α': 'a', 'ο': 'o', 'ν': 'v', 'ι': 'i', 'ρ': 'p', 'τ': 't', 'κ': 'k', 'υ': 'u', 'ε': 'e', 'ς': 'c', 'ϳ': 'j',
   'օ': 'o', 'տ': 's', 'ս': 'u', 'ո': 'n', 'ꭵ': 'i', 'ꭺ': 'a', 'ꮪ': 's',
+  'ƙ': 'k', 'ƈ': 'c',
   'ᴀ': 'a', 'ʙ': 'b', 'ᴄ': 'c', 'ᴅ': 'd', 'ᴇ': 'e', 'ɢ': 'g', 'ʜ': 'h', 'ɪ': 'i', 'ᴊ': 'j', 'ᴋ': 'k', 'ʟ': 'l', 'ᴍ': 'm', 'ɴ': 'n', 'ᴏ': 'o', 'ᴘ': 'p', 'ʀ': 'r', 'ᴛ': 't', 'ᴜ': 'u', 'ᴠ': 'v', 'ᴡ': 'w', 'ʏ': 'y', 'ᴢ': 'z',
 };
 // The class is built from the table's keys, each escaped as a character of a class (the keys are letters today; a test pins that, and the escape keeps a later key such as a bracket or a hyphen from changing the class).
