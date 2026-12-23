@@ -232,6 +232,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/p/:slug': { app: 'social', gate: 'sql', why: '#12123 (Wave D3: ludy_social.public_page_org + runtime.appEntitled + landing_page_view gate org_app_on + entitlement -> opaque 404)' },
   '/p/:slug/submit': { app: 'social', gate: 'sql', why: '#12123 (Wave D3: ludy_social.public_page_org + runtime.appEntitled + landing_page_submit gate org_app_on + entitlement -> opaque 404)' },
   '/p/:slug/img/:file': { app: 'social', gate: 'sql', why: '#12123 (Wave D3: ludy_social.public_page_org + runtime.appEntitled + landing_page_file gate org_app_on + entitlement -> opaque 404)' },
+  // #12301 (Projects Wave 39B Step 0): pending Slice 1 PR moves this Client Portal daily site log photo route from 'pending' to 'sql'.
+  '/api/projects/portal/site-log/photo': { app: 'projects', gate: 'pending', why: '#12301 (Wave 39B Step 0: ludy_projects.public_page_org + runtime.appEntitled + portal_site_log_photo_meta gate org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
