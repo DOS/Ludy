@@ -69,6 +69,7 @@ import { useRouteFocus } from '../lib/route-focus.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { SAFETY_POLL_MS, pollEvery, useInvalidationStream, useStreamLive } from '../lib/stream-hook.ts';
 import { totalMessengerUnread } from '../lib/messenger.ts';
+import { aggregateInboxCounts, formatInboxBadge } from '../lib/unified-inbox.ts';
 import { unreadLabel } from '../lib/social-notifications.ts';
 import { canUseVy as hasVyPermission, isVyWorkspacePath } from '../lib/vy.ts';
 import {
@@ -327,12 +328,42 @@ export function OrgLayout() {
         : undefined,
     [notesOn, sidebarNotesQuery.data?.allCount, sidebarNotesQuery.data?.notebooks],
   );
+  const crmOn = installedModules().includes('crm');
   const sidebarEngageQuery = useQuery({
     ...orpc.conversations.counts.queryOptions({ input: {} }),
-    enabled: socialOn && Boolean(org) && screenApp === 'crm',
+    enabled: socialOn && Boolean(org),
     staleTime: 30_000,
     refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS),
   });
+  const inboxQuotesReportQuery = useQuery({
+    ...orpc.crm.quotes.report.queryOptions({ input: { days: null } }),
+    enabled: crmOn && Boolean(org),
+    staleTime: 60_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const declinedQuotesCount =
+    inboxQuotesReportQuery.data?.byStatus.find((entry) => entry.status === 'declined')?.count ?? 0;
+  const unifiedInboxBadge = useMemo(() => {
+    const counts = aggregateInboxCounts({
+      modules: installedModules(),
+      pendingApprovals: pending.data?.length ?? 0,
+      failedJobs: failedJobs.data?.total ?? 0,
+      socialUnread: sidebarEngageQuery.data?.unread ?? (sidebarEngageQuery.data?.new ?? 0),
+      socialAttention: attention.data?.total ?? 0,
+      socialReviews: reviews.data?.total ?? 0,
+      quotesAction: declinedQuotesCount,
+    });
+    return formatInboxBadge(counts.all);
+  }, [
+    modulesVersion, // oxlint-disable-line react-hooks/exhaustive-deps
+    pending.data?.length,
+    failedJobs.data?.total,
+    sidebarEngageQuery.data?.unread,
+    sidebarEngageQuery.data?.new,
+    attention.data?.total,
+    reviews.data?.total,
+    declinedQuotesCount,
+  ]);
   const sidebarEngage: SidebarEngageData | undefined = useMemo(
     () =>
       socialOn
@@ -955,7 +986,7 @@ export function OrgLayout() {
           slug={slug}
           apps={apps}
           currentAppId={screenApp ?? null}
-          badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
+          badges={{ inbox: unifiedInboxBadge, documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
           appDots={{ marketing: unread !== null }}
           canUseVy={canUseVy}
           gmName={gmName}
@@ -986,7 +1017,7 @@ export function OrgLayout() {
                 slug={slug}
                 apps={apps}
                 currentAppId={screenApp ?? null}
-                badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
+                badges={{ inbox: unifiedInboxBadge, documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
                 appDots={{ marketing: unread !== null }}
                 onNavigate={() => setMenuOpen(false)}
                 canUseVy={canUseVy}

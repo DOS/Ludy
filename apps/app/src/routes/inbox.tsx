@@ -23,6 +23,14 @@ import { ProposalBadges } from '../components/proposal-badges.tsx';
 import { ProposalDetail } from '../components/proposal-detail.tsx';
 import { ProposalGroups } from '../components/proposal-groups.tsx';
 import { StepUpPrompt, TwoFactorOffer } from '../components/two-factor.tsx';
+import {
+  EmailInboxCategoryPanel,
+  QuotesEsignCategoryPanel,
+  SocialInboxCategoryPanel,
+  UnifiedAllSummaryStrip,
+  UnifiedInboxSidebar,
+  useUnifiedInboxData,
+} from '../components/unified-inbox-panels.tsx';
 import { DataTable, Empty, ErrorText, LoadError, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { listedEntity } from '../lib/legal-entity-choice.ts';
@@ -60,6 +68,7 @@ import {
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
+import { resolveInboxCategory, type UnifiedInboxCategory } from '../lib/unified-inbox.ts';
 
 // What the upload takes, and what a photo of a receipt is taken as.
 const PHOTO_ACCEPT = 'image/jpeg,image/png,image/webp';
@@ -150,8 +159,32 @@ export function InboxPage() {
   // The tab lives in the address (#1513), left out for the pending proposals.
   const search: InboxSearch = useSearch({ strict: false });
   const navigate = useNavigate();
+  useModulesVersion(); // the apps of the org can change while this screen is open
+  const modules = installedModules();
+  const activeCategory: UnifiedInboxCategory = resolveInboxCategory(search.category, modules);
   const tab: InboxTab = search.status ?? 'pending';
-  const setTab = (next: InboxTab) => void navigate({ to: '/$slug/inbox', params: { slug }, search: next === 'pending' ? {} : { status: next } });
+  const setTab = (next: InboxTab) =>
+    void navigate({
+      to: '/$slug/inbox',
+      params: { slug },
+      search: {
+        ...(activeCategory === 'approvals' ? { category: 'approvals' as const } : {}),
+        ...(next === 'pending' ? {} : { status: next }),
+      },
+    });
+  const setCategory = (next: UnifiedInboxCategory) =>
+    void navigate({
+      to: '/$slug/inbox',
+      params: { slug },
+      search:
+        next === 'all'
+          ? tab === 'pending'
+            ? {}
+            : { status: tab }
+          : next === 'approvals'
+            ? { category: 'approvals', ...(tab === 'pending' ? {} : { status: tab }) }
+            : { category: next },
+    });
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   // Where focus goes once the two-factor offer is gone (#3599).
@@ -169,6 +202,31 @@ export function InboxPage() {
     refetchInterval: (query) => pollEvery(live, (query.state.data ?? []).some((f) => f.status === 'processing') ? 2000 : 30_000, SAFETY_POLL_MS),
   });
   const items = useQuery({ ...orpc.inbox.list.queryOptions({ input: { status: tab } }), refetchInterval: pollEvery(live, 5000, SAFETY_POLL_MS) });
+  const pendingForBadge = useQuery({
+    ...orpc.inbox.list.queryOptions({ input: { status: 'pending' } }),
+    enabled: tab !== 'pending',
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS),
+  });
+  const isManager = org.data?.role === 'owner' || org.data?.role === 'admin';
+  const raisedJobs = useQuery({
+    ...orpc.inbox.raised.queryOptions({ input: {} }),
+    enabled: isManager,
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const pendingApprovalsCount = tab === 'pending' ? (items.data?.length ?? 0) : (pendingForBadge.data?.length ?? 0);
+  const failedJobsCount = raisedJobs.data?.total ?? 0;
+  const bookCurrency = org.data?.baseCurrency ?? 'VND';
+  const unifiedData = useUnifiedInboxData({
+    slug,
+    modules,
+    activeCategory,
+    isManager,
+    pendingApprovalsCount,
+    failedJobsCount,
+    bookCurrency,
+  });
 
   // The "Chưa phân loại" filter (#2091) and deterministic 3-tier confidence triage filter (#8837).
   const [unclassifiedOnly, setUnclassifiedOnly] = useState(false);
@@ -259,8 +317,7 @@ export function InboxPage() {
   const highSelectable = bulkEnabled ? highConfidenceSelectable(listed, REVERSAL_KIND) : [];
   // Clean purchases grouped by vendor and learned rule (#2379), with the rules behind them of the entity chosen in the shell.
   const shellEntity = useChosenEntity();
-  useModulesVersion(); // the apps of the org can change while this screen is open
-  const groupsOn = bulkEnabled && installedModules().includes('finance');
+  const groupsOn = bulkEnabled && modules.includes('finance');
   const groups = groupsOn ? cleanGroups(listed, REVERSAL_KIND) : [];
   const groupRules = useQuery({ ...orpc.accountRules.list.queryOptions({ input: { legalEntityId: shellEntity.legalEntityId } }), enabled: groupsOn && groups.length > 0 && shellEntity.ready, staleTime: 30_000 });
   const chosen = selectable.filter((item) => selected.has(item.id));
@@ -411,8 +468,25 @@ export function InboxPage() {
     tab === 'pending';
 
   return (
-    <>
-      <PageHeader
+    <div className="flex min-h-[calc(100dvh-3rem)] w-full min-w-0 flex-col md:flex-row" data-testid="unified-inbox-workspace">
+      <UnifiedInboxSidebar
+        slug={slug}
+        activeCategory={activeCategory}
+        modules={modules}
+        counts={unifiedData.counts}
+        onSelectCategory={setCategory}
+      />
+      <div className="min-w-0 flex-1 px-4 py-6 md:px-8 md:py-8">
+        <div className="mx-auto w-full max-w-6xl">
+          {activeCategory === 'social' ? (
+            <SocialInboxCategoryPanel slug={slug} data={unifiedData} />
+          ) : activeCategory === 'email' ? (
+            <EmailInboxCategoryPanel slug={slug} data={unifiedData} />
+          ) : activeCategory === 'quotes-esign' ? (
+            <QuotesEsignCategoryPanel slug={slug} modules={modules} bookCurrency={bookCurrency} data={unifiedData} />
+          ) : (
+            <>
+              <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
         info={t('subtitleInfo')}
@@ -535,6 +609,10 @@ export function InboxPage() {
         reextractPending={reextract.isPending}
         reextractError={reextract.error}
       />
+
+      {activeCategory === 'all' && (
+        <UnifiedAllSummaryStrip streamItems={unifiedData.streamItems} onOpenCategory={setCategory} />
+      )}
 
       <Tabs
         className="mt-4 gap-4"
@@ -931,6 +1009,10 @@ export function InboxPage() {
           )}
         </TabsContent>
       </Tabs>
-    </>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }

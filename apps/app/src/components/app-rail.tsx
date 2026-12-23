@@ -8,6 +8,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { ADMIN_ITEMS, isSettingsPath, TOP_ITEMS, type AppId, type InstalledApp } from '../lib/apps.ts';
 import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
 import { useAppRailCollapsed } from '../lib/app-rail-prefs.ts';
+import { isInboxWorkspacePath } from '../lib/unified-inbox.ts';
 import { isVyWorkspacePath } from '../lib/vy.ts';
 
 export interface AppRailProps {
@@ -85,6 +86,11 @@ export function AppRail({
       pathname === `/${slug}/overview` ||
       pathname === `/${encodedSlug}/overview`);
   const isVyCurrent = isVyWorkspacePath(pathname) || isHomeOrOverview;
+  const isInboxCurrent = isInboxWorkspacePath(pathname);
+  const inboxLabel = t('inboxRail');
+  const rawInboxBadge = badges.inbox;
+  const inboxBadge = rawInboxBadge != null && rawInboxBadge !== 0 && rawInboxBadge !== '' ? rawInboxBadge : null;
+  const inboxAriaLabel = inboxBadge ? `${inboxLabel} (${inboxBadge})` : inboxLabel;
   const settingsSelected = currentAppId === null && isSettingsPath(pathname);
   const topItems = TOP_ITEMS.filter((item) => item.label !== 'overview');
 
@@ -170,6 +176,45 @@ export function AppRail({
           {!isDrawer && isCollapsed && <TooltipContent side="right">{gmName}</TooltipContent>}
         </Tooltip>
 
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Link
+                to="/$slug/inbox"
+                params={{ slug }}
+                data-testid="rail-inbox-link"
+                aria-current={isInboxCurrent ? 'page' : undefined}
+                aria-label={inboxAriaLabel}
+                onClick={onNavigate}
+                className={cn(
+                  'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                  itemSizeClass,
+                  isInboxCurrent ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
+                )}
+              >
+                <NavIcon
+                  name="inbox"
+                  className={cn(
+                    'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
+                    isInboxCurrent ? 'text-primary' : 'group-hover:text-foreground',
+                  )}
+                />
+                {!isCollapsed && <span className="truncate text-sm font-medium">{inboxLabel}</span>}
+                {inboxBadge !== null && (
+                  <span
+                    data-testid="rail-inbox-badge"
+                    className="absolute right-1.5 top-1.5 flex h-3 min-w-[12px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground ring-2 ring-sidebar"
+                    aria-hidden="true"
+                  >
+                    {inboxBadge}
+                  </span>
+                )}
+              </Link>
+            }
+          />
+          {!isDrawer && isCollapsed && <TooltipContent side="right">{inboxLabel}</TooltipContent>}
+        </Tooltip>
+
         {topItems.map((item) => {
           const resolvedPath = item.to.replace('/$slug', `/${slug}`);
           const isSelected = currentAppId === null && pathname === resolvedPath;
@@ -211,7 +256,7 @@ export function AppRail({
         })}
 
         {apps.map((a) => {
-          const selected = a.id === currentAppId;
+          const selected = a.id === currentAppId && !isInboxCurrent;
           const showDot = appDots?.[a.id] === true;
           const badgeValues = a.groups
             .flatMap((g) => g.items)
