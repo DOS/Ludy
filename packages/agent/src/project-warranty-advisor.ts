@@ -262,7 +262,7 @@ const CURRENCY_PATTERNS: Record<ProjectWarrantyAdvisorCurrencyAgent, RegExp> = {
 const FREE_WARRANTY_CLAIM_RE =
   /(?:thuộc\s+phạm\s+vi\s+bảo\s+hành|được\s+bảo\s+hành\s+miễn\s+phí|sửa\s+chữa\s+miễn\s+phí|miễn\s+phí\s+bảo\s+hành|qualifies\s+for\s+(?:free\s+)?warranty|covered\s+under\s+(?:the\s+)?warranty|free\s+of\s+charge|at\s+no\s+cost)/giu;
 const NEGATION_OR_CONDITIONAL_RE =
-  /(?<![\p{L}\p{N}])(?:không|khong|ngoài|ngoai|chưa|chua|liệu|lieu|nếu|neu|xác\s+minh|kiểm\s+tra|đánh\s+giá|not|outside|whether|if|verify|confirm|assess|determine)(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:không|khong|ngoài|ngoai|chưa|chua|liệu|lieu|nếu|neu|not|outside|whether|if|(?:xác\s+minh|kiểm\s+tra|đánh\s+giá)\s+(?:xem|liệu|có|phạm\s+vi|điều\s+kiện)|(?:verify|confirm|assess|determine)\s+(?:whether|if|eligibility|coverage))(?![\p{L}\p{N}])/iu;
 
 function hasUnqualifiedFreeCoverageClaim(text: string): boolean {
   FREE_WARRANTY_CLAIM_RE.lastIndex = 0;

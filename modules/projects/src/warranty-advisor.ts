@@ -143,13 +143,16 @@ const EXCLUSION_GENERIC_WORDS = new Set([
 const EXCLUSION_TRIGGER_RE =
   /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?:exclusions?|exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))(?![\p{L}\p{N}])/iu;
 
-const BULLET_PREFIX_RE = /^(?:[-*•+]|\d+[.)])\s+/;
+const UNORDERED_BULLET_RE = /^[-*•+]\s+/;
+const ORDERED_BULLET_RE = /^\d+[.)]\s+/;
 const MARKDOWN_HEADING_RE = /^#{1,6}\s+/;
 const INLINE_SENTENCE_END_RE = /(?<!\d)\.(?=\s|$)|!/;
 
 // Linear O(N) line-by-line parser separating positive scope text from excluded scope clauses/blocks.
 // Handles semicolon lists, inline numbered lists (1. ... 2. ...), unbulleted blocks after headings
-// ending in ":", markdown headings/bold headings, and nested bullet lists without regex ReDoS.
+// ending in ":", lead-in headings with words before ":", loose markdown lists separated by blank
+// lines, numbered headings followed by unindented unordered bullets, and nested bullet lists
+// without regex ReDoS.
 export function splitWarrantyScopeClauses(rawScope: string): {
   positiveScope: string;
   excludedScope: string;
@@ -161,30 +164,44 @@ export function splitWarrantyScopeClauses(rawScope: string): {
   let mode: 'none' | 'heading_bullets' | 'heading_lines' | 'bullet_children' = 'none';
   let seenBlockContent = false;
   let parentIndent = 0;
+  let allowSameIndentUnordered = false;
 
   for (const line of lines) {
     const trimmed = line.trim();
     const indent = line.length - line.trimStart().length;
-    const isBullet = BULLET_PREFIX_RE.test(trimmed);
+    const bulletKind: 'unordered' | 'ordered' | null = UNORDERED_BULLET_RE.test(trimmed)
+      ? 'unordered'
+      : ORDERED_BULLET_RE.test(trimmed)
+        ? 'ordered'
+        : null;
+    const isBullet = bulletKind !== null;
     const isHeadingLine =
       MARKDOWN_HEADING_RE.test(trimmed) ||
       (!isBullet && /:\s*[*_`]*$/.test(trimmed) && !EXCLUSION_TRIGGER_RE.test(trimmed));
 
     if (mode !== 'none') {
       if (trimmed === '') {
-        if (mode === 'heading_bullets' && !seenBlockContent) {
+        // In bullet modes, keep the block pending across blank lines so loose Markdown lists
+        // ("Không bao gồm:\n- Bóng đèn\n\n- Công tắc") stay grouped until a non-qualifying line.
+        if (mode === 'heading_bullets' || mode === 'bullet_children') {
           continue;
         }
         mode = 'none';
         seenBlockContent = false;
+        allowSameIndentUnordered = false;
         continue;
       }
       if (mode === 'bullet_children') {
-        if (isBullet && indent > parentIndent) {
+        const qualifiesAsChild =
+          isBullet &&
+          (indent > parentIndent ||
+            (allowSameIndentUnordered && bulletKind === 'unordered' && indent === parentIndent));
+        if (qualifiesAsChild) {
           excludedParts.push(trimmed);
           continue;
         }
         mode = 'none';
+        allowSameIndentUnordered = false;
       } else if (mode === 'heading_bullets') {
         if (isBullet) {
           seenBlockContent = true;
@@ -220,17 +237,22 @@ export function splitWarrantyScopeClauses(rawScope: string): {
     const before = line.slice(0, firstMatch.index);
     const after = line.slice(firstMatch.index + firstMatch[0].length);
     const afterStripped = after.replace(/[*_`:\s]+/g, '');
+    const isColonLeadIn = /:\s*[*_`]*$/.test(after.trim());
 
-    if (afterStripped === '') {
-      const cleanBefore = before.replace(/^[#*\s_-]+|[#*\s_-]+$/g, '');
+    if (afterStripped === '' || isColonLeadIn) {
+      const cleanBefore = before
+        .replace(/^\s*(?:[-*•+]|\d+[.)])\s+/, '')
+        .replace(/^[#*\s_-]+|[#*\s_-]+$/g, '');
       if (cleanBefore) positiveParts.push(cleanBefore);
-      excludedParts.push(firstMatch[0]);
+      excludedParts.push(`${firstMatch[0]}${after}`);
       if (isBullet) {
         mode = 'bullet_children';
         parentIndent = indent;
+        allowSameIndentUnordered = bulletKind === 'ordered';
       } else {
         mode = 'heading_bullets';
         seenBlockContent = false;
+        allowSameIndentUnordered = false;
       }
       continue;
     }
@@ -265,6 +287,7 @@ export function splitWarrantyScopeClauses(rawScope: string): {
     if (isBullet) {
       mode = 'bullet_children';
       parentIndent = indent;
+      allowSameIndentUnordered = false;
     }
   }
 

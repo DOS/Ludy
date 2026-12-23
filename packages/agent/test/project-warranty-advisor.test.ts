@@ -448,6 +448,8 @@ describe('project-warranty-advisor (#11969, Wave 37C Slice 3)', () => {
       'Chi phí dự kiến là $500 cho lỗi SNAG-001.',
       'Chi phí dự kiến là 500€ cho lỗi SNAG-001.',
       'Hạng mục SNAG-001 thuộc phạm vi bảo hành và sẽ được sửa chữa miễn phí.',
+      'Đội kỹ thuật sẽ kiểm tra và sửa chữa miễn phí cho Quý khách.',
+      'Our team will confirm and repair SNAG-001 free of charge.',
     ];
     for (const draft of poisonedDrafts) {
       expect(

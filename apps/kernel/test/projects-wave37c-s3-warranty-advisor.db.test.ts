@@ -921,6 +921,30 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
         excludedSnagTitle: 'Bóng đèn phòng họp bị cháy',
         coveredSnagTitle: 'Thấm nước sàn mái khu vực sân thượng',
       },
+      {
+        // Lead-in phrase with words between trigger and colon (VI)
+        scopeMd: 'Hệ thống dây dẫn điện.\nKhông bao gồm các hạng mục sau:\n- Bóng đèn\n- Công tắc',
+        excludedSnagTitle: 'Hỏng công tắc phòng họp',
+        coveredSnagTitle: 'Đứt dây dẫn điện tầng 2',
+      },
+      {
+        // Lead-in phrase with words between trigger and colon (EN)
+        scopeMd: 'Wiring and electrical panels.\nExclusions include:\n- Light bulbs\n- Wall switches',
+        excludedSnagTitle: 'Broken wall switches in meeting room',
+        coveredSnagTitle: 'Faulty electrical panels on floor 2',
+      },
+      {
+        // Numbered exclusion heading followed by unindented unordered bullets
+        scopeMd: '1. Phạm vi: dây dẫn điện\n2. Không bao gồm:\n- Bóng đèn\n- Công tắc\n3. Chống thấm sàn mái',
+        excludedSnagTitle: 'Hỏng công tắc hành lang',
+        coveredSnagTitle: 'Thấm nước sàn mái khu vực sân thượng',
+      },
+      {
+        // Loose Markdown list with blank lines between excluded bullets
+        scopeMd: 'Phạm vi: hệ thống dây dẫn điện.\nKhông bao gồm:\n- Bóng đèn\n\n- Công tắc\n\nChống thấm sàn mái.',
+        excludedSnagTitle: 'Hỏng công tắc tầng 1',
+        coveredSnagTitle: 'Thấm nước sàn mái khu vực sân thượng',
+      },
     ].entries()) {
       const fmtProj = await exec<{ projectId: string }>(
         orgId,
@@ -928,7 +952,7 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
         'projects.project.create',
         { name: `Du an exclusion format ${idx + 1}`, budgetCurrency: 'VND' },
       );
-      await exec<ProjectWarrantyMutateResult>(orgId, owner.userId, 'projects.warranty.create', {
+      const fmtWar = await exec<ProjectWarrantyMutateResult>(orgId, owner.userId, 'projects.warranty.create', {
         projectId: fmtProj.projectId,
         title: `Bao hanh format ${idx + 1}`,
         scopeMd: fmt.scopeMd,
@@ -939,20 +963,28 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
         retentionAmount: '0.0000',
         retentionCurrency: 'VND',
       });
-      const exclSnag = await exec<ProjectSnagMutateResult>(
-        orgId,
-        owner.userId,
-        'projects.snag.create',
-        { projectId: fmtProj.projectId, title: fmt.excludedSnagTitle, severity: 'minor' },
-      );
-      const exclSource = await query<ProjectWarrantyAdvisorSource>(
-        orgId,
-        owner.userId,
-        'projects.warranty.advisor_source',
-        { projectId: fmtProj.projectId, snagId: exclSnag.snag.id, locale: 'vi' },
-      );
-      expect(exclSource.deterministicCoverageVerdict).toBe('needs_inspection');
-      expect(exclSource.verifiedFlagCodes).toContain('OUT_OF_SCOPE_SIGNAL');
+      // Both unlinked and explicitly linked excluded snags must raise OUT_OF_SCOPE_SIGNAL -> needs_inspection
+      for (const linkWarranty of [false, true]) {
+        const exclSnag = await exec<ProjectSnagMutateResult>(
+          orgId,
+          owner.userId,
+          'projects.snag.create',
+          {
+            projectId: fmtProj.projectId,
+            title: fmt.excludedSnagTitle,
+            severity: 'minor',
+            ...(linkWarranty ? { warrantyId: fmtWar.warranty.id } : {}),
+          },
+        );
+        const exclSource = await query<ProjectWarrantyAdvisorSource>(
+          orgId,
+          owner.userId,
+          'projects.warranty.advisor_source',
+          { projectId: fmtProj.projectId, snagId: exclSnag.snag.id, locale: 'vi' },
+        );
+        expect(exclSource.deterministicCoverageVerdict).toBe('needs_inspection');
+        expect(exclSource.verifiedFlagCodes).toContain('OUT_OF_SCOPE_SIGNAL');
+      }
 
       const covSnag = await exec<ProjectSnagMutateResult>(
         orgId,
