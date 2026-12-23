@@ -64,6 +64,7 @@ export interface LudyCrmSchema {
   'ludy_crm.party_profile': CrmPartyProfileTable;
   'ludy_crm.party_whatsapp_consent': CrmPartyWhatsappConsentTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
+  'ludy_crm.pipeline': CrmPipelineTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
   'ludy_crm.quote': CrmQuoteTable;
@@ -1528,6 +1529,19 @@ export interface CrmPipelineStageTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   win_probability: number | null;
+  pipeline_id: string;
+}
+
+/** ludy_crm.pipeline */
+export interface CrmPipelineTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  is_default: Generated<boolean>;
+  position: number;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.pre_meeting_brief */

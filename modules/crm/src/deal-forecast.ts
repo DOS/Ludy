@@ -75,20 +75,31 @@ export function forecastMonthSequence(todayVn: string): { months: string[]; last
 export function computeDealForecast(params: {
   days: number | null;
   ownerUserId: string | null;
+  pipelineId?: string | null | undefined;
   todayVn: string;
   currency?: string;
   otherCurrencyCount?: number;
   otherCurrencies?: readonly string[];
   stages: readonly PipelineStage[];
+  pipelineNames?: ReadonlyMap<string, string>;
   rows: readonly DealForecastAggRow[];
   ownerNames: ReadonlyMap<string, string>;
 }): DealForecast {
   const { months } = forecastMonthSequence(params.todayVn);
   const monthSet = new Set(months);
 
+  const pipelineOrder = new Map<string, number>();
+  for (const stage of params.stages) {
+    const key = stage.pipelineId ?? '';
+    if (!pipelineOrder.has(key)) pipelineOrder.set(key, pipelineOrder.size);
+  }
   const openStages = [...params.stages]
     .filter((s) => s.kind === 'open')
-    .sort((a, b) => (a.position !== b.position ? a.position - b.position : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    .sort((a, b) => {
+      const pDiff = (pipelineOrder.get(a.pipelineId ?? '') ?? 0) - (pipelineOrder.get(b.pipelineId ?? '') ?? 0);
+      if (pDiff !== 0) return pDiff;
+      return a.position !== b.position ? a.position - b.position : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
 
   const stageById = new Map<string, PipelineStage>();
   for (const stage of params.stages) stageById.set(stage.id, stage);
@@ -192,8 +203,11 @@ export function computeDealForecast(params: {
 
   const pipelineByStage: DealForecastStage[] = openStages.map((stage) => {
     const acc = stageAcc.get(stage.id)!;
+    const pipelineName = stage.pipelineId ? params.pipelineNames?.get(stage.pipelineId) : undefined;
     return {
       stageId: stage.id,
+      ...(stage.pipelineId ? { pipelineId: stage.pipelineId } : {}),
+      ...(pipelineName ? { pipelineName } : {}),
       name: stage.name,
       position: stage.position,
       winProbability: stage.winProbability,
@@ -284,6 +298,7 @@ export function computeDealForecast(params: {
   return {
     days: params.days,
     ownerUserId: params.ownerUserId,
+    ...(params.pipelineId !== undefined ? { pipelineId: params.pipelineId } : {}),
     asOfDate: params.todayVn,
     currency,
     otherCurrencyCount,
@@ -309,11 +324,12 @@ export function computeDealForecast(params: {
 
 export async function loadDealForecast(
   ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor' | 'role'>,
-  input: { days?: 30 | 90 | 365 | null | undefined; ownerUserId?: string | null | undefined },
+  input: { days?: 30 | 90 | 365 | null | undefined; ownerUserId?: string | null | undefined; pipelineId?: string | null | undefined },
   now: Date = new Date(),
 ): Promise<DealForecast> {
   const days = input.days === undefined ? DEFAULT_DAYS : input.days;
   const ownerUserId = input.ownerUserId ?? null;
+  const pipelineId = input.pipelineId ?? null;
   const todayVn = vietnamToday(now);
   const nowIso = now.toISOString();
   const { lastMonthEnd } = forecastMonthSequence(todayVn);
@@ -323,6 +339,8 @@ export async function loadDealForecast(
   // avoiding cross-statement READ COMMITTED skew if a stage is created, retyped, or removed concurrently.
   // Sums are strictly scoped to the org's base_currency; deals in other currencies are counted separately (#11193).
   const snapshotRes = await sql<{
+    pipeline_id: string;
+    pipeline_name: string;
     stage_id: string;
     stage_name: string;
     stage_kind: string;
@@ -335,6 +353,8 @@ export async function loadDealForecast(
     raw_amount: string;
   }>`
     SELECT
+      s.pipeline_id AS pipeline_id,
+      p.name AS pipeline_name,
       s.id AS stage_id,
       s.name AS stage_name,
       s.kind AS stage_kind,
@@ -346,6 +366,9 @@ export async function loadDealForecast(
       coalesce(agg.deal_count, 0)::int AS deal_count,
       coalesce(agg.raw_amount, 0)::text AS raw_amount
     FROM ludy_crm.pipeline_stage s
+    JOIN ludy_crm.pipeline p
+      ON p.org_id = s.org_id
+     AND p.id = s.pipeline_id
     LEFT JOIN (
       SELECT
         d.stage_id,
@@ -366,6 +389,7 @@ export async function loadDealForecast(
         ON ps.org_id = d.org_id
        AND ps.id = d.stage_id
       WHERE d.org_id = ${ctx.orgId}::uuid
+        AND (${pipelineId}::uuid IS NULL OR ps.pipeline_id = ${pipelineId}::uuid)
         AND (${ownerUserId}::uuid IS NULL OR d.owner_user_id = ${ownerUserId}::uuid)
         AND (
           ps.kind = 'open'
@@ -377,18 +401,23 @@ export async function loadDealForecast(
       GROUP BY d.stage_id, d.owner_user_id, 3, 4
     ) agg ON agg.stage_id = s.id
     WHERE s.org_id = ${ctx.orgId}::uuid
-    ORDER BY s.position ASC, s.id ASC
+      AND (${pipelineId}::uuid IS NULL OR s.pipeline_id = ${pipelineId}::uuid)
+      AND (${pipelineId}::uuid IS NOT NULL OR p.archived_at IS NULL OR agg.stage_id IS NOT NULL)
+    ORDER BY (p.archived_at IS NOT NULL) ASC, p.position ASC, s.position ASC, s.id ASC
   `.execute(ctx.trx);
 
   const stageMap = new Map<string, PipelineStage>();
+  const pipelineNames = new Map<string, string>();
   const aggRows: DealForecastAggRow[] = [];
   let otherCurrencyCount = 0;
   const otherCurrencySet = new Set<string>();
   for (const row of snapshotRes.rows) {
+    if (!pipelineNames.has(row.pipeline_id)) pipelineNames.set(row.pipeline_id, row.pipeline_name);
     if (!stageMap.has(row.stage_id)) {
       const kind = row.stage_kind as DealStageKind;
       stageMap.set(row.stage_id, {
         id: row.stage_id,
+        pipelineId: row.pipeline_id,
         name: row.stage_name,
         kind,
         position: row.stage_position,
@@ -427,11 +456,13 @@ export async function loadDealForecast(
   return computeDealForecast({
     days,
     ownerUserId,
+    pipelineId,
     todayVn,
     currency: baseCurrency,
     otherCurrencyCount,
     otherCurrencies: [...otherCurrencySet].sort(),
     stages,
+    pipelineNames,
     rows: aggRows,
     ownerNames,
   });

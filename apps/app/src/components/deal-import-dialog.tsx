@@ -13,6 +13,7 @@ import {
   type DealImportErrorCode,
   type DealImportRowResult,
   type PipelineStage,
+  type SalesPipeline,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -45,6 +46,7 @@ import {
   type ParsedCsv,
 } from '../lib/deal-csv.ts';
 import { formatMoney } from '../lib/format.ts';
+import { activePipelinesOf, defaultPipelineOf, stagesForPipeline } from '../lib/pipelines.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 type Step = 'upload' | 'map' | 'summary';
@@ -56,6 +58,8 @@ export interface DealImportDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   stages: readonly PipelineStage[];
+  pipelines?: readonly SalesPipeline[] | undefined;
+  pipelineId?: string | null | undefined;
   baseCurrency?: string | undefined;
 }
 
@@ -193,11 +197,15 @@ function combineSummary(
 
 function DealImportDialogBody({
   stages,
+  pipelines,
+  initialPipelineId,
   baseCurrency,
   onPendingChange,
   onClose,
 }: {
   stages: readonly PipelineStage[];
+  pipelines: readonly SalesPipeline[];
+  initialPipelineId: string | null;
   baseCurrency: string;
   onPendingChange: (pending: boolean) => void;
   onClose: () => void;
@@ -208,9 +216,37 @@ function DealImportDialogBody({
   const fileInputId = useId();
   const createMissingId = useId();
   const skipDuplicatesId = useId();
+  const pipelineSelectId = useId();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const stepHeadingRef = useRef<HTMLHeadingElement>(null);
+
+  const activePipelines = activePipelinesOf(pipelines);
+  const hasMultiplePipelines = activePipelines.length >= 2;
+  const defaultPipeline = defaultPipelineOf(activePipelines);
+  const [pickedPipelineId, setPickedPipelineId] = useState<string | null>(
+    () => initialPipelineId ?? defaultPipeline?.id ?? null,
+  );
+  const selectedPipelineId = hasMultiplePipelines
+    ? (pickedPipelineId && activePipelines.some((p) => p.id === pickedPipelineId)
+        ? pickedPipelineId
+        : (defaultPipeline?.id ?? null))
+    : (initialPipelineId && activePipelines.some((p) => p.id === initialPipelineId)
+        ? initialPipelineId
+        : (defaultPipeline?.id ?? initialPipelineId ?? null));
+
+  const needsPipelineStages =
+    Boolean(selectedPipelineId) &&
+    !stages.some((s) => s.pipelineId === selectedPipelineId);
+  const pipelineStagesQuery = useQuery({
+    ...orpc.crm.pipeline.stages.queryOptions({
+      input: selectedPipelineId ? { pipelineId: selectedPipelineId } : {},
+    }),
+    enabled: needsPipelineStages,
+  });
+  const effectiveStages = needsPipelineStages
+    ? (pipelineStagesQuery.data ?? [])
+    : stagesForPipeline(stages, selectedPipelineId);
 
   const [step, setStep] = useState<Step>('upload');
   const [dragging, setDragging] = useState(false);
@@ -230,8 +266,8 @@ function DealImportDialogBody({
 
   const preview = useMemo(() => {
     if (!parsed) return null;
-    return previewDealCsvRows(parsed.rows, mapping, stages, baseCurrency);
-  }, [parsed, mapping, stages, baseCurrency]);
+    return previewDealCsvRows(parsed.rows, mapping, effectiveStages, baseCurrency);
+  }, [parsed, mapping, effectiveStages, baseCurrency]);
 
   const fieldLabel = (field: DealImportField): string => t(`importCsv.fields.${field}`);
   const reasonLabel = (code: DealImportErrorCode): string => t(`importCsv.reasons.${code}`);
@@ -306,6 +342,7 @@ function DealImportDialogBody({
           rows: validPayloads,
           createMissingParties,
           skipDuplicates,
+          ...(selectedPipelineId ? { pipelineId: selectedPipelineId } : {}),
         });
         return { result, snapshotItems };
       } finally {
@@ -520,6 +557,27 @@ function DealImportDialogBody({
             </section>
 
             <section aria-label={t('importCsv.map.optionsHeading')} className="grid gap-3 rounded-lg border border-border/70 bg-muted/20 p-3.5 sm:grid-cols-2">
+              {hasMultiplePipelines && (
+                <div className="space-y-1 sm:col-span-2">
+                  <label htmlFor={pipelineSelectId} className="block text-sm font-medium text-foreground">
+                    {t('form.pipeline')}
+                  </label>
+                  <NativeSelect
+                    id={pipelineSelectId}
+                    data-testid="deal-import-pipeline"
+                    className={`w-full sm:max-w-xs ${PHONE_TARGET}`}
+                    value={selectedPipelineId ?? ''}
+                    disabled={importMutation.isPending}
+                    onChange={(e) => setPickedPipelineId(e.target.value || null)}
+                  >
+                    {activePipelines.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </div>
+              )}
               <div className="flex items-start justify-between gap-3">
                 <label htmlFor={createMissingId} className="cursor-pointer space-y-0.5 text-sm">
                   <span className="block font-medium text-foreground">{t('importCsv.map.createMissingLabel')}</span>
@@ -771,7 +829,14 @@ function DealImportDialogBody({
   );
 }
 
-export function DealImportDialog({ open, onOpenChange, stages, baseCurrency: baseCurrencyProp }: DealImportDialogProps) {
+export function DealImportDialog({
+  open,
+  onOpenChange,
+  stages,
+  pipelines = [],
+  pipelineId = null,
+  baseCurrency: baseCurrencyProp,
+}: DealImportDialogProps) {
   const orgQuery = useQuery({
     ...orpc.org.get.queryOptions(),
     enabled: open && baseCurrencyProp === undefined,
@@ -793,6 +858,8 @@ export function DealImportDialog({ open, onOpenChange, stages, baseCurrency: bas
       {open ? (
         <DealImportDialogBody
           stages={stages}
+          pipelines={pipelines}
+          initialPipelineId={pipelineId}
           baseCurrency={baseCurrency}
           onPendingChange={handlePendingChange}
           onClose={() => handleOpenChange(false)}

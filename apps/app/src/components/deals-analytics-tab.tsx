@@ -7,7 +7,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { DealForecastMonthBucket, PipelineInsightsResult } from '@ludy/kernel-contract';
+import type { DealForecastMonthBucket, PipelineInsightsResult, SalesPipeline } from '@ludy/kernel-contract';
 import { money, type DecimalValue } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -30,6 +30,8 @@ export type AnalyticsPeriod = (typeof ANALYTICS_PERIODS)[number];
 
 export interface DealsAnalyticsTabProps {
   members: readonly Member[];
+  pipelineId?: string | null | undefined;
+  pipelines?: readonly SalesPipeline[] | undefined;
   canUseInsights?: boolean;
   onOpenDeal?: (dealId: string) => void;
   onOpenStatus?: (status: 'open' | 'won' | 'lost', ownerUserId?: string | null) => void;
@@ -60,6 +62,8 @@ function maxDecimal(values: readonly string[]): DecimalValue {
 
 export function DealsAnalyticsTab({
   members,
+  pipelineId = null,
+  pipelines = [],
   canUseInsights = true,
   onOpenDeal,
   onOpenStatus,
@@ -70,42 +74,65 @@ export function DealsAnalyticsTab({
   const { locale } = useLocaleSetting();
   const [period, setPeriod] = useState<AnalyticsPeriod>('90');
   const [ownerUserId, setOwnerUserId] = useState<string>('');
-  const [insightsByPeriod, setInsightsByPeriod] = useState<Partial<Record<AnalyticsPeriod, PipelineInsightsResult>>>({});
-  const [insightsErrorByPeriod, setInsightsErrorByPeriod] = useState<Partial<Record<AnalyticsPeriod, unknown>>>({});
+  const [insightsByKey, setInsightsByKey] = useState<Record<string, PipelineInsightsResult>>({});
+  const [insightsErrorByKey, setInsightsErrorByKey] = useState<Record<string, unknown>>({});
 
   const days = periodToDays(period);
   const activeOwnerId = ownerUserId || null;
+  const activePipelineId = pipelineId || null;
+  const insightsKey = `${activePipelineId ?? 'all'}:${period}`;
+  const pipelineNameById = useMemo(() => new Map(pipelines.map((p) => [p.id, p.name])), [pipelines]);
 
   const forecast = useQuery(
     orpc.crm.deals.forecast.queryOptions({
-      input: { days, ownerUserId: activeOwnerId },
+      input: {
+        days,
+        ownerUserId: activeOwnerId,
+        ...(activePipelineId ? { pipelineId: activePipelineId } : {}),
+      },
     }),
   );
   const analytics = useQuery(
     orpc.crm.deals.analytics.queryOptions({
-      input: { days },
+      input: {
+        days,
+        ...(activePipelineId ? { pipelineId: activePipelineId } : {}),
+      },
     }),
   );
 
   const askInsights = useMutation({
-    mutationFn: (reqPeriod: AnalyticsPeriod) => client.crm.deals.insights({ days: periodToDays(reqPeriod) }),
-    onMutate: (reqPeriod) => {
-      setInsightsErrorByPeriod((prev) => {
+    mutationFn: (req: { key: string; period: AnalyticsPeriod; pipelineId: string | null }) =>
+      client.crm.deals.insights({
+        days: periodToDays(req.period),
+        ...(req.pipelineId ? { pipelineId: req.pipelineId } : {}),
+      }),
+    onMutate: (req) => {
+      setInsightsErrorByKey((prev) => {
         const next = { ...prev };
-        delete next[reqPeriod];
+        delete next[req.key];
         return next;
       });
     },
-    onSuccess: (res, reqPeriod) => {
-      setInsightsByPeriod((prev) => ({ ...prev, [reqPeriod]: res }));
+    onSuccess: (res, req) => {
+      setInsightsByKey((prev) => ({ ...prev, [req.key]: res }));
     },
-    onError: (err, reqPeriod) => {
-      setInsightsErrorByPeriod((prev) => ({ ...prev, [reqPeriod]: err }));
+    onError: (err, req) => {
+      setInsightsErrorByKey((prev) => ({ ...prev, [req.key]: err }));
     },
   });
 
-  const insightsResult = insightsByPeriod[period] ?? null;
-  const insightsError = insightsErrorByPeriod[period];
+  const insightsResult = insightsByKey[insightsKey] ?? null;
+  const insightsError = insightsErrorByKey[insightsKey];
+  const distinctFunnelPipelines = useMemo(() => {
+    const ids = new Set<string>();
+    for (const row of analytics.data?.funnel ?? []) {
+      if (row.pipelineId) ids.add(row.pipelineId);
+    }
+    return ids.size;
+  }, [analytics.data?.funnel]);
+  const showPipelineNames = !activePipelineId && pipelines.length >= 2;
+  const showFunnelPipelineNames = !activePipelineId && (pipelines.length >= 2 || distinctFunnelPipelines >= 2);
 
   const pct = (value: number | null) => (value === null ? t('dash') : t('pct', { value: f.number(value) }));
   const forecastCurrency = forecast.data?.currency ?? 'VND';
@@ -279,7 +306,12 @@ export function DealsAnalyticsTab({
                     return (
                       <div key={stage.stageId} className="space-y-1.5" data-testid="deals-stage-bar-row">
                         <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {showPipelineNames && stage.pipelineId && pipelineNameById.get(stage.pipelineId) && (
+                              <Badge variant="outline" className="text-xs font-normal text-muted-foreground">
+                                {pipelineNameById.get(stage.pipelineId)}
+                              </Badge>
+                            )}
                             <span className="font-medium text-foreground">{stage.name}</span>
                             <Badge variant="secondary">{t('pct', { value: f.number(stage.winProbability) })}</Badge>
                             <span className="text-xs tabular-nums text-subtle-foreground">
@@ -533,7 +565,14 @@ export function DealsAnalyticsTab({
                     return (
                       <TableRow key={row.stageId} data-testid="deals-funnel-row">
                         <TableCell className="text-sm">
-                          <span>{row.name}</span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {showFunnelPipelineNames && (row.pipelineName || (row.pipelineId && pipelineNameById.get(row.pipelineId))) && (
+                              <Badge variant="outline" className="text-xs font-normal text-muted-foreground">
+                                {row.pipelineName ?? pipelineNameById.get(row.pipelineId!)}
+                              </Badge>
+                            )}
+                            <span>{row.name}</span>
+                          </div>
                           <div aria-hidden="true" className="mt-1 h-1.5 w-full max-w-36 overflow-hidden rounded-full bg-muted">
                             <div className="h-full rounded-full bg-primary" style={{ width: `${barPct}%` }} />
                           </div>
@@ -600,7 +639,7 @@ export function DealsAnalyticsTab({
                     className={PHONE_TARGET}
                     loading={askInsights.isPending}
                     disabled={askInsights.isPending}
-                    onClick={() => askInsights.mutate(period)}
+                    onClick={() => askInsights.mutate({ key: insightsKey, period, pipelineId: activePipelineId })}
                     data-testid="deals-analytics-insights-ask"
                   >
                     {t('insights.button')}
