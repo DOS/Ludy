@@ -173,6 +173,10 @@ html.ludy-theme-switching *::after {
   size: A6 portrait;
   margin: 6mm;
 }
+@page sign-receipt {
+  size: A4 portrait;
+  margin: 14mm;
+}
 @media print {
   .app-shell-header,
   .app-shell-sidebar {
@@ -236,6 +240,17 @@ html.ludy-theme-switching *::after {
   }
   .sign-dossier-sheet {
     page: sign-dossier;
+  }
+  body:has(.sign-post-sign-receipt-sheet) header,
+  body:has(.sign-post-sign-receipt-sheet) footer {
+    display: none !important;
+  }
+  .sign-post-sign-receipt-sheet {
+    page: sign-receipt;
+    color-scheme: light;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: none !important;
   }
   .minutes-sheet {
     page: minutes;

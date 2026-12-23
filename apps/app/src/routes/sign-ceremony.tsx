@@ -21,6 +21,7 @@ import { CeremonyMissingFieldsGuard } from '../components/sign/ceremony-missing-
 import { CeremonyDraftPreviewDialog } from '../components/sign/ceremony-draft-preview-dialog.tsx';
 import { CeremonyDraftRestoreBanner } from '../components/sign/ceremony-draft-restore-banner.tsx';
 import { CeremonyPreSignSummaryCard } from '../components/sign/ceremony-pre-sign-summary-card.tsx';
+import { SignPostSignReceiptCard } from '../components/sign/SignPostSignReceiptCard.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
 import {
   CeremonyCommentsDrawer,
@@ -64,6 +65,10 @@ import {
   isAltNShortcut,
   orderSignFieldsByPosition,
 } from '../features/sign/public-sign-field-nav.ts';
+import {
+  clearDirectHandoffReceiptMeta,
+  consumeDirectHandoffReceiptMeta,
+} from '../features/sign/post-sign-receipt.ts';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
   parsePricingTableConfigOption,
@@ -745,6 +750,7 @@ export function SignCeremonyPage() {
     const fromHash = readSignTokenFromHash();
     if (hadHash) {
       scrubSignTokenHash();
+      clearDirectHandoffReceiptMeta();
     }
     if (fromHash) {
       rememberSignToken(fromHash);
@@ -1664,12 +1670,28 @@ export function SignCeremonyPage() {
           setPendingDraft(null);
           setDraftAutosaveArmed(false);
           toast(t(isApproverCeremony ? 'approverSubmitSuccessToast' : 'submitSuccessToast'));
+          const nextEnvelopeStatus =
+            submitRes.completed || submitRes.envelopeStatus === 'completed'
+              ? 'completed'
+              : submitRes.envelopeStatus || 'in_progress';
+          const directMeta = consumeDirectHandoffReceiptMeta();
           setViewState({
             state: 'already_completed',
+            ...(viewState.orgName ? { orgName: viewState.orgName } : {}),
             ...(viewState.branding !== undefined ? { branding: viewState.branding } : {}),
             title: viewState.title,
-            status: 'completed',
+            status: nextEnvelopeStatus,
             signerRole: isApproverCeremony ? 'approver' : 'signer',
+            ...(viewState.signerName ? { signerName: viewState.signerName } : {}),
+            ...(viewState.roleLabel ? { roleLabel: viewState.roleLabel } : {}),
+            signedAt: submitRes.signedAt,
+            ...(nextEnvelopeStatus === 'completed' ? { completedAt: submitRes.signedAt } : {}),
+            ...(directMeta?.hasCountersigner
+              ? {
+                  hasCountersigner: true,
+                  countersignerRoleLabel: directMeta.countersignerRoleLabel,
+                }
+              : {}),
             ...(wasInPerson ? { inPerson: true } : {}),
             ...(keepPortalToken && submitRes.deposit ? { deposit: submitRes.deposit } : {}),
             ...(hasInstallments && viewState.installments ? { installments: viewState.installments } : {}),
@@ -2026,13 +2048,17 @@ export function SignCeremonyPage() {
           <div className="space-y-4">
             <SignCustomerStatusPortalCard view={viewState} token={token} />
             {viewState.deposit && token ? (
-              <SignCeremonyDepositCard token={token} deposit={viewState.deposit} />
+              <div className="print:hidden">
+                <SignCeremonyDepositCard token={token} deposit={viewState.deposit} />
+              </div>
             ) : null}
             {viewState.installments && viewState.installments.length > 0 ? (
-              <PublicInstallmentScheduleCard
-                installments={viewState.installments}
-                bank={viewState.installmentBank ?? null}
-              />
+              <div className="print:hidden">
+                <PublicInstallmentScheduleCard
+                  installments={viewState.installments}
+                  bank={viewState.installmentBank ?? null}
+                />
+              </div>
             ) : null}
           </div>
         ) : viewState?.state === 'declined' ? (
@@ -5245,7 +5271,8 @@ export function SignCustomerStatusPortalCard({
   };
 
   return (
-    <Card className="mx-auto max-w-lg" data-testid="sign-ceremony-completed">
+    <div className="mx-auto max-w-lg space-y-4">
+      <Card className="print:hidden" data-testid="sign-ceremony-completed">
       <CardHeader className="py-6 text-center">
         <CeremonyStatusIcon kind="check" tone="success" />
         <div className="flex justify-center">
@@ -5353,6 +5380,24 @@ export function SignCustomerStatusPortalCard({
           ) : null}
         </CardContent>
       ) : null}
-    </Card>
+      </Card>
+      <SignPostSignReceiptCard
+        receipt={{
+          title: view.title,
+          orgName: view.orgName,
+          status: view.status,
+          signerRole: view.signerRole,
+          signerName: view.signerName,
+          roleLabel: view.roleLabel,
+          signedAt: view.signedAt,
+          completedAt: view.completedAt,
+          hasSealedPdf: view.hasSealedPdf,
+          hasCertificate: view.hasCertificate,
+          hasCountersigner: view.hasCountersigner,
+          countersignerRoleLabel: view.countersignerRoleLabel,
+          signers: view.signers,
+        }}
+      />
+    </div>
   );
 }
