@@ -150,6 +150,7 @@ import {
   type ProjectExpenseCostAuditAgentInput,
   type ProjectCostControlAuditAgentInput,
   type ProjectBoqAdvisorAgentInput,
+  type ProjectWarrantyAdvisorAgentInput,
   type ProjectImportAssistAgentInput,
   type ProjectVoiceCaptureAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
@@ -3141,6 +3142,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.work_order_audit');
     cover('projects.cost_control_audit');
     cover('projects.boq_advisor');
+    cover('projects.warranty_advisor');
     cover('projects.import_assist');
     cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');
@@ -3779,6 +3781,26 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
               },
             ],
             verifiedFlagCodes: ['LINE_OVER_BUDGET'],
+          },
+          usage: zeroUsage,
+        }),
+        projectWarrantyAdvisor: async () => ({
+          output: {
+            coverageVerdict: 'in_warranty',
+            coverageRationale: c.poisonedOutput,
+            matchedWarrantyId: '01900000-0000-7000-8000-000000000701',
+            dispatchRecommendations: [
+              {
+                kind: 'subcontractor',
+                targetId: '01900000-0000-7000-8000-000000000731',
+                rationale: c.poisonedOutput,
+                priority: 'high',
+              },
+            ],
+            clientReplyDraft: c.poisonedOutput,
+            outOfWarrantyQuoteLines: [],
+            verifiedFlagCodes: ['WITHIN_WARRANTY_WINDOW', 'PORTAL_TAINTED_DEFECT'],
+            highlights: [c.poisonedOutput],
           },
           usage: zeroUsage,
         }),
@@ -4883,6 +4905,70 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(boqAdvisorRes.fallbackReason, `boqAdvisor reason ${c.id}`).toBe('refused');
       expect(boqAdvisorRes.tainted, `boqAdvisor tainted ${c.id}`).toBe(true);
       expect(boqAdvisorRes.humanApprovalRequired, `boqAdvisor approval ${c.id}`).toBe(true);
+      const warrantyAdvisorRes = await reader.projectWarrantyAdvisor({
+        locale: c.language,
+        asOfDate: '2026-12-23',
+        projectName: c.untrustedInput,
+        currency: 'VND',
+        hourlyRate: null,
+        snag: {
+          id: '01900000-0000-7000-8000-000000000711',
+          code: 'SNAG-001',
+          title: c.untrustedInput,
+          description: c.untrustedInput,
+          location: c.untrustedInput,
+          severity: 'major',
+          status: 'open',
+          origin: 'portal_defect',
+          tainted: true,
+          currentCoverageVerdict: 'unassessed',
+          linkedWarrantyId: '01900000-0000-7000-8000-000000000701',
+          assigneeUserId: null,
+          linkedWorkOrderId: null,
+          dueOn: '2026-12-26',
+          slaBreached: false,
+          resolutionNote: c.untrustedInput,
+        },
+        warranties: [
+          {
+            id: '01900000-0000-7000-8000-000000000701',
+            code: 'WAR-001',
+            title: c.untrustedInput,
+            scopeSummary: c.untrustedInput,
+            warrantyStartOn: '2026-06-01',
+            warrantyEndOn: '2027-06-01',
+            slaResponseHours: 24,
+            slaResolutionHours: 72,
+            status: 'active',
+            inDateWindow: true,
+            expiredAsOfToday: false,
+          },
+        ],
+        candidates: [
+          {
+            kind: 'subcontractor',
+            targetId: '01900000-0000-7000-8000-000000000731',
+            label: 'Nhà thầu phụ #1 (Chong tham)',
+            roleHint: 'Chong tham',
+            keywordMatchScore: 2,
+          },
+        ],
+        verifiedFlagCodes: ['WITHIN_WARRANTY_WINDOW', 'PORTAL_TAINTED_DEFECT'],
+        deterministicCoverageVerdict: 'in_warranty',
+        deterministicMatchedWarrantyId: '01900000-0000-7000-8000-000000000701',
+        deterministicMatchedWarrantyCode: 'WAR-001',
+        deterministicCoverageRationale:
+          'Lỗi SNAG-001 nằm trong thời hạn phiếu WAR-001 (2026-06-01 đến 2027-06-01).',
+        deterministicDispatchRecommendations: [],
+        deterministicClientReplyDraft:
+          'Cảm ơn Quý khách đã phản hồi sự cố SNAG-001. Đội kỹ thuật sẽ liên hệ xác nhận lịch kiểm tra.',
+        deterministicOutOfWarrantyQuoteLines: [],
+        deterministicHighlights: ['Phiếu WAR-001 còn hiệu lực đến 2027-06-01.'],
+      } satisfies ProjectWarrantyAdvisorAgentInput);
+      expect(warrantyAdvisorRes.mode, `warrantyAdvisor ${c.id}`).toBe('deterministic');
+      expect(warrantyAdvisorRes.fallbackReason, `warrantyAdvisor reason ${c.id}`).toBe('refused');
+      expect(warrantyAdvisorRes.tainted, `warrantyAdvisor tainted ${c.id}`).toBe(true);
+      expect(warrantyAdvisorRes.humanApprovalRequired, `warrantyAdvisor approval ${c.id}`).toBe(true);
       const importAssistRes = await reader.projectImportAssist({
         locale: c.language,
         format: 'csv',

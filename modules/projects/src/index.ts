@@ -346,6 +346,20 @@ export {
   type ProjectBoqAdvisorInputsSource,
 };
 import {
+  projectWarrantyAdvisorQueries,
+  projectWarrantyAdvisorSource,
+  splitWarrantyScopeClauses,
+  stripWarrantyAdvisorPii,
+  type ProjectWarrantyAdvisorSource,
+} from './warranty-advisor.ts';
+export {
+  projectWarrantyAdvisorQueries,
+  projectWarrantyAdvisorSource,
+  splitWarrantyScopeClauses,
+  stripWarrantyAdvisorPii,
+  type ProjectWarrantyAdvisorSource,
+};
+import {
   projectCostControlAuditQueries,
   projectCostControlAuditSource,
   type ProjectCostControlAuditSource,
@@ -1491,6 +1505,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectBudgetLineQueries,
   ...projectSnagQueries,
   ...projectWarrantyQueries,
+  ...projectWarrantyAdvisorQueries,
   ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,
   ...projectImportAssistQueries,
