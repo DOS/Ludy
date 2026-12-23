@@ -2034,6 +2034,8 @@ export function usePostMeetingHubData({
     queryKey: [POST_HUB_ZALO_HANDLED_KEY, meetingId],
     queryFn: () => false,
     enabled: false,
+    gcTime: Infinity,
+    staleTime: Infinity,
   });
   // Persist per-meeting sticky completion & chat-preview flags in queryClient cache so state stays
   // synchronized across inline/header hubs, tab switches, MutationCache GC, and chat.preview gcTime: 0.
@@ -2215,14 +2217,30 @@ export function usePostMeetingHubData({
     ...orpc.meetings.minutesHr.list.queryOptions({ input: { meetingId } }),
     enabled: false,
   });
-  const signEnvelopeQuery = useQuery({
-    ...orpc.sign.envelope.by_source.queryOptions({
-      input: { sourceKind: 'meeting_minutes', sourceIds: [meetingId] },
-    }),
+  const orgAppsQuery = useQuery({
+    ...orpc.org.apps.queryOptions(),
     enabled: false,
   });
 
   const modules = safeInstalledModules();
+  const hasSignModule = modules.includes('sign');
+  const orgSignAppEntry = orgAppsQuery.data?.apps.find((app) => app.id === 'sign');
+  const signAppAvailableForOrg =
+    hasSignModule && (orgSignAppEntry === undefined || orgSignAppEntry.effective === true);
+  const canObserveSignEnvelope = Boolean(
+    hasSignInfo && minutesEsignOn && hasPublishedAny && signAppAvailableForOrg,
+  );
+  const signEnvelopeQuery = useQuery<{
+    items: ReadonlyArray<{ sourceId: string; status: string; stale?: boolean }>;
+  }>({
+    queryKey: canObserveSignEnvelope
+      ? orpc.sign.envelope.by_source.queryOptions({
+          input: { sourceKind: 'meeting_minutes', sourceIds: [meetingId] },
+        }).queryKey
+      : (['meetings', 'postHub', 'signEnvelopeDisabled', meetingId] as const),
+    queryFn: async () => ({ items: [] }),
+    enabled: false,
+  });
 
   const unread =
     Boolean(draft?.tainted) ||
@@ -2338,7 +2356,6 @@ export function usePostMeetingHubData({
   const minutesLinkEnabled = Boolean(minutesLinkData?.enabled);
   const minutesLinkCount = (minutesLinkData?.items ?? []).filter((item) => item.state === 'live').length;
 
-  const hasSignModule = modules.includes('sign');
   const latestEsignEnvelope =
     signEnvelopeQuery.data?.items.find((item) => item.sourceId === meetingId) ?? null;
   const esignSent = Boolean(
@@ -2351,14 +2368,14 @@ export function usePostMeetingHubData({
     hasSignInfo &&
       minutesEsignOn &&
       hasPublishedAny &&
-      hasSignModule &&
+      signAppAvailableForOrg &&
       (effectiveCanEditEsign || esignSent),
   );
   const hasEsignCard = Boolean(
     hasSignInfo &&
       minutesEsignOn &&
       hasPublishedAny &&
-      hasSignModule &&
+      signAppAvailableForOrg &&
       (effectiveCanEditEsign || latestEsignEnvelope !== null),
   );
 

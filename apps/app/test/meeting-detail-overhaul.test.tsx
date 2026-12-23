@@ -66,7 +66,10 @@ vi.mock('../src/lib/api.ts', async () => {
   const origInvalidate = qc.invalidateQueries.bind(qc);
   qc.invalidateQueries = ((filters?: { queryKey?: unknown }) => {
     if (filters?.queryKey !== undefined) state.invalidatedKeys.push(filters.queryKey);
-    return origInvalidate(filters as Parameters<QueryClient['invalidateQueries']>[0]);
+    return origInvalidate({
+      ...(filters ?? {}),
+      refetchType: 'none',
+    } as Parameters<QueryClient['invalidateQueries']>[0]);
   }) as QueryClient['invalidateQueries'];
   state.client = qc;
 
@@ -440,13 +443,17 @@ function qk(path: readonly string[], input?: Record<string, unknown>): readonly 
 
 function seedRichPublishedCache(options: { includeSecondaryHandoffs?: boolean } = {}): void {
   const includeSecondary = options.includeSecondaryHandoffs ?? true;
-  state.client.setQueryData(qk(['me', 'get']), { userId: RECORDER_ID, email: 'lan@acme.vn' });
+  state.client.setQueryData(qk(['me', 'get']), {
+    userId: RECORDER_ID,
+    email: 'lan@example.com',
+    orgs: [{ slug: 'acme', role: 'owner' }],
+  });
   state.client.setQueryData(qk(['org', 'get']), {
     orgId: 'org-1',
     slug: 'acme',
     name: 'Acme VN',
     role: 'owner',
-    members: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@acme.vn', role: 'owner' }],
+    members: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@example.com', role: 'owner' }],
   });
   state.client.setQueryData(qk(['meetings', 'get'], { meetingId: MEETING_ID }), makeMeetingDetail());
   state.client.setQueryData(qk(['meetings', 'results', 'get'], { meetingId: MEETING_ID }), makePublishedResults());
@@ -562,6 +569,12 @@ function clickNode(node: FakeDomNode | null): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 12; i += 1) {
+    await Promise.resolve();
+  }
+}
+
 function isHiddenNode(node: FakeDomNode | null): boolean {
   if (!node) return true;
   return node.hasAttribute('hidden') || (node as unknown as { hidden?: boolean }).hidden === true;
@@ -607,7 +620,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
               endedAt: '2026-12-20T02:45:00.000Z',
               recorderUserId: RECORDER_ID,
               companyName: 'Acme VN',
-              orgMembers: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@acme.vn' }],
+              orgMembers: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@example.com' }],
               canEdit: true,
             }}
           />
@@ -663,7 +676,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
       slug: 'acme',
       name: 'Acme VN',
       role: 'viewer',
-      members: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@acme.vn', role: 'viewer' }],
+      members: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@example.com', role: 'viewer' }],
     });
     state.client.setQueryData(
       qk(['meetings', 'results', 'get'], { meetingId: MEETING_ID }),
@@ -690,7 +703,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
               endedAt: '2026-12-20T02:45:00.000Z',
               recorderUserId: RECORDER_ID,
               companyName: 'Acme VN',
-              orgMembers: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@acme.vn' }],
+              orgMembers: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@example.com' }],
               canEdit: false,
             }}
           />
@@ -867,8 +880,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
 
     await act(async () => {
       clickNode(sheetRunBtn);
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushMicrotasks();
     });
 
     expect(state.acceptCleanCalls).toHaveLength(0);
@@ -896,7 +908,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
       actionItemTodos: [],
     });
     state.client.setQueryData(qk(['meetings', 'followup', 'replies'], { meetingId: MEETING_ID }), {
-      recipients: [{ email: 'client@acme.vn', repliedAt: '2026-12-21T02:00:00.000Z' }],
+      recipients: [{ email: 'client@example.com', repliedAt: '2026-12-21T02:00:00.000Z' }],
     });
     state.client.setQueryData(qk(['meetings', 'minutesLink', 'list'], { meetingId: MEETING_ID }), {
       enabled: true,
@@ -940,7 +952,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
       slug: 'acme',
       name: 'Acme VN',
       role: 'member',
-      members: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@acme.vn', role: 'member' }],
+      members: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@example.com', role: 'member' }],
     });
     state.client.setQueryData(
       qk(['meetings', 'results', 'get'], { meetingId: MEETING_ID }),
@@ -957,7 +969,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
       actionItemTodos: [],
     });
     state.client.setQueryData(qk(['meetings', 'followup', 'replies'], { meetingId: MEETING_ID }), {
-      recipients: [{ email: 'client@acme.vn', repliedAt: '2026-12-21T02:00:00.000Z' }],
+      recipients: [{ email: 'client@example.com', repliedAt: '2026-12-21T02:00:00.000Z' }],
     });
     state.client.setQueryData(qk(['meetings', 'minutesLink', 'list'], { meetingId: MEETING_ID }), {
       enabled: true,
@@ -1162,7 +1174,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
       endedAt: '2026-12-20T02:45:00.000Z',
       recorderUserId: RECORDER_ID,
       companyName: 'Acme VN',
-      orgMembers: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@acme.vn' }],
+      orgMembers: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@example.com' }],
       canEdit: true,
     };
 
@@ -1184,7 +1196,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
         actionItemTodos: [],
       });
       state.client.setQueryData(qk(['meetings', 'followup', 'replies'], { meetingId: MEETING_ID }), {
-        recipients: [{ email: 'client@acme.vn', repliedAt: '2026-12-21T02:00:00.000Z' }],
+        recipients: [{ email: 'client@example.com', repliedAt: '2026-12-21T02:00:00.000Z' }],
       });
       state.client.setQueryData(qk(['meetings', 'minutesLink', 'list'], { meetingId: MEETING_ID }), {
         enabled: true,
@@ -1260,7 +1272,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
       actionItemTodos: [],
     });
     state.client.setQueryData(qk(['meetings', 'followup', 'replies'], { meetingId: MEETING_ID }), {
-      recipients: [{ email: 'client@acme.vn', repliedAt: '2026-12-21T02:00:00.000Z' }],
+      recipients: [{ email: 'client@example.com', repliedAt: '2026-12-21T02:00:00.000Z' }],
     });
     state.client.setQueryData(qk(['meetings', 'minutesLink', 'list'], { meetingId: MEETING_ID }), {
       enabled: true,
@@ -1365,8 +1377,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
 
     await act(async () => {
       clickNode(runBtn);
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushMicrotasks();
     });
 
     expect(state.acceptCleanCalls).toEqual([{ meetingId: MEETING_ID, confirmed: true }]);

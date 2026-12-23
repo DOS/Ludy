@@ -926,7 +926,10 @@ export function MeetingDetailPage() {
 
   const [activeTab, setActiveTab] = useState<MeetingDetailTab>(() => {
     try {
-      return parseMeetingDetailTab(typeof window !== 'undefined' ? window.location.search : '', seg);
+      return parseMeetingDetailTab(
+        typeof window !== 'undefined' && window.location ? window.location.search : '',
+        seg,
+      );
     } catch {
       return seg ? 'transcript' : 'summary';
     }
@@ -942,7 +945,7 @@ export function MeetingDetailPage() {
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     const onPopState = () => {
-      setActiveTab(parseMeetingDetailTab(window.location.search));
+      setActiveTab(parseMeetingDetailTab(window.location ? window.location.search : ''));
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -986,7 +989,8 @@ export function MeetingDetailPage() {
   const [hasUnsavedDraftForNote, setHasUnsavedDraftForNote] = useState(false);
   const [selectedNotebookId, setSelectedNotebookId] = useState('');
   const tRoadmap = useTranslations('projects.roadmap.admin');
-  // The page links to another meeting in place: a jump to a line of one meeting never carries over to the next.
+  // The page links to another meeting in place: reset meeting-scoped state only when slug or id changes,
+  // preserving mounted child form/draft flags when only the transcript segment (?seg=) changes.
   useEffect(() => {
     setJump(undefined);
     setExternalSeek(undefined);
@@ -997,7 +1001,9 @@ export function MeetingDetailPage() {
     setHasActiveItemEdit(false);
     setHasUnsavedDraftForNote(false);
     setSelectedNotebookId('');
-    const search = typeof window !== 'undefined' ? window.location.search : '';
+  }, [slug, id]);
+  useEffect(() => {
+    const search = typeof window !== 'undefined' && window.location ? window.location.search : '';
     setActiveTab(parseMeetingDetailTab(search, seg));
   }, [slug, id, seg]);
   // The speed of the recording player (#4816), remembered in this browser; a browser resets it when a source loads, so it is applied again then.
@@ -1510,6 +1516,7 @@ export function MeetingDetailPage() {
             <>
               {resultsData && !postHubModel.isEmpty && (
                 <PostMeetingHubTrigger
+                  key={`${slug}:${id}`}
                   input={postHubInput}
                   model={postHubModel}
                   onAcceptCleanTasks={handleHubAcceptCleanTasks}
