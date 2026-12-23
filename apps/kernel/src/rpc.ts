@@ -6157,7 +6157,11 @@ export function createRpcHandler(
     },
     crm: {
       pipeline: {
-        stages: os.crm.pipeline.stages.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.stage.list', {}, { actor, orgId }))),
+        list: os.crm.pipeline.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.pipeline.list', input, { actor, orgId }))),
+        create: os.crm.pipeline.create.handler(crmCommand('crm.pipeline.create')),
+        update: os.crm.pipeline.update.handler(crmCommand('crm.pipeline.update')),
+        archive: os.crm.pipeline.archive.handler(crmCommand('crm.pipeline.archive')),
+        stages: os.crm.pipeline.stages.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.stage.list', input, { actor, orgId }))),
         setup: os.crm.pipeline.setup.handler(crmCommand('crm.pipeline.setup')),
         addStage: os.crm.pipeline.addStage.handler(crmCommand('crm.stage.add')),
         renameStage: os.crm.pipeline.renameStage.handler(crmCommand('crm.stage.rename')),
@@ -8777,6 +8781,7 @@ export function createRpcHandler(
     },
     conversations: {
       list: os.conversations.list.handler(({ context, input }) => inOrg(context, async (orgId, actor) => markableListed((await runtime.query('kernel.conversation.list', input, { actor, orgId })) as ConversationListed, channels?.emailSenderCheck === true))),
+      avatars: os.conversations.avatars.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.avatars', input, { actor, orgId }))),
       counts: os.conversations.counts.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.counts', input, { actor, orgId }))),
       postCounts: os.conversations.postCounts.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.post_counts', input, { actor, orgId }))),
       get: os.conversations.get.handler(({ context, input }) => inOrg(context, async (orgId, actor) => markableDetail((await runtime.query('kernel.conversation.get', input, { actor, orgId })) as ConversationDetail, channels?.emailSenderCheck === true))),

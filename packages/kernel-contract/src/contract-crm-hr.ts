@@ -450,7 +450,6 @@ import {
   zDealSetting,
   zDealSettingSet,
   zDealUpdate,
-  zPipelineInsightsResult,
   zNextStepChanged,
   zNextStepDone,
   zNextStepListQuery,
@@ -459,8 +458,16 @@ import {
   zPartyChoice,
   zPartyDealsQuery,
   zPartySearchQuery,
+  zPipelineArchive,
+  zPipelineCreate,
+  zPipelineInsightsResult,
+  zPipelineListQuery,
+  zPipelineSetupInput,
   zPipelineStage,
+  zPipelineUpdate,
+  zSalesPipeline,
   zStageAdd,
+  zStageListQuery,
   zStageRemove,
   zStageRename,
   zStageSetProbability,
@@ -1455,12 +1462,16 @@ export const crmContract = {
     commit: oc.input(zImportCommit).output(zImportCommitted),
     cancel: oc.input(zImportRef).output(zImportBatch),
   },
-  // The org's one pipeline and its deals (#2225, docs/plan/crm.md): everyone reads; owners, admins and members write.
+  // The org's sales pipelines and deals (#2225, #11938, docs/plan/crm.md): everyone reads; owners, admins and members write deals; owners and admins manage pipelines and stages.
   pipeline: {
-    stages: oc.input(z.strictObject({})).output(z.array(zPipelineStage)),
-    // Creates the default stages when the org has none; answers the stages either way.
-    setup: oc.input(z.strictObject({})).output(z.array(zPipelineStage)),
-    // Owners and admins edit the open stages; each answers the stages afterwards.
+    list: oc.input(zPipelineListQuery).output(z.array(zSalesPipeline)),
+    create: oc.input(zPipelineCreate).output(zSalesPipeline),
+    update: oc.input(zPipelineUpdate).output(zSalesPipeline),
+    archive: oc.input(zPipelineArchive).output(zSalesPipeline),
+    stages: oc.input(zStageListQuery).output(z.array(zPipelineStage)),
+    // Creates the default pipeline and stages when the org has none; answers the target pipeline's stages either way.
+    setup: oc.input(zPipelineSetupInput).output(z.array(zPipelineStage)),
+    // Owners and admins edit the open stages; each answers the pipeline's stages afterwards.
     addStage: oc.input(zStageAdd).output(z.array(zPipelineStage)),
     renameStage: oc.input(zStageRename).output(z.array(zPipelineStage)),
     reorderStages: oc.input(zStageReorder).output(z.array(zPipelineStage)),

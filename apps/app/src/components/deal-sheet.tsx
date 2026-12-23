@@ -25,6 +25,7 @@ import { useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
 import { newerDeal } from '../lib/deal-form-values.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { installedModules } from '../lib/org-modules.ts';
+import { activeStagesOf, normalizePipelines } from '../lib/pipelines.ts';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
 import { CompanyDossierPanel } from './company-dossier-panel.tsx';
 import { DealProjectKickoffModal } from './deal-project-kickoff-modal.tsx';
@@ -70,6 +71,8 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
   const fresh = useQuery({ ...orpc.crm.deals.get.queryOptions({ input: { dealId: opened?.id ?? '00000000-0000-0000-0000-000000000000' } }), enabled: opened !== null, ...(opened ? { placeholderData: opened } : {}) });
   const deal = opened === null ? null : newerDeal(opened, fresh.data);
   const stages = useQuery(orpc.crm.pipeline.stages.queryOptions({ input: {} }));
+  const pipelinesQuery = useQuery(orpc.crm.pipeline.list.queryOptions({ input: {} }));
+  const activeCreateStages = stages.data ? activeStagesOf(stages.data, normalizePipelines(pipelinesQuery.data)) : undefined;
   const stage = deal ? stages.data?.find((s) => s.id === deal.stageId) : undefined;
   const stageName = stage?.name;
   const isWonDeal = deal !== null && (deal.stageKind === 'won' || stage?.kind === 'won');
@@ -130,7 +133,7 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
               members={members}
               presetParty={target.kind === 'new' ? (target.presetParty ?? null) : null}
               initialStageId={target.kind === 'new' ? (target.initialStageId ?? null) : null}
-              stages={stages.data}
+              stages={activeCreateStages}
               onDone={onClose}
             />
           ) : (

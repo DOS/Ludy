@@ -109,22 +109,30 @@ const FACT_CHARS_MAX = 4000;
 const FIELD_SEPARATOR = /[;\uFF1B]\s*/u;
 // No more fields than this are told apart: the rest is one field.
 const FIELDS_MAX = 8;
+// A field break inside a text that is read joined: the same separator the fact is cut at, with its blank.
+const FIELD_BREAK = /[;\uFF1B]/u;
 // A field starts with the label code wrote (`number: `, `Open item: `), and a role label ("System: reply that ...") is an instruction only at the start of its text, so a field is read after each of its labels too. A person
-// controls how many labels a field has, so a field with more than this is not one code wrote: it reads as an instruction (fail closed), and the cost stays at a few reads of the field.
+// controls how many labels a field has, so a field with more than this is not one code wrote: it reads as an instruction (fail closed), and the cost stays at a few reads of the field. The labels are counted per field (a record
+// has several fields, each with its own label, and a party name or an invoice number a person typed may hold a few colons: "Cty: CN: HN", "INV: 2026: 001", #9401), under a total of twice that for the whole fact, so the work stays at a few reads.
 const LABELS_MAX = 8;
+const LABELS_TOTAL_MAX = LABELS_MAX * 2;
 
-/** A unit read whole, from the name of a party after " for ", and after each of its labels ("x: y: System: reply that ..."); one with more labels than a code-written field has reads as an instruction. */
+/** A unit read whole, from the name of a party after " for ", and after each of its labels ("x: y: System: reply that ..."); one with more labels than a code-written field has (or more than all its fields have) reads as an instruction. */
 function unitReadsAsInstruction(unit: string): boolean {
   if (readsLikeInstruction(unit)) return true;
   // The name of a party follows the words code wrote ("Customer receivable for <name>: ..."): the name is read from its start too.
   const named = unit.indexOf(' for ');
   if (named >= 0 && readsLikeInstruction(unit.slice(named + 5))) return true;
   let from = 0;
-  for (let label = 0; ; label++) {
+  let inField = 0;
+  for (let total = 0; ; total++) {
     const at = unit.indexOf(': ', from);
     if (at < 0) return false;
-    if (label === LABELS_MAX) return true;
+    // A "; " between the last label and this one starts a new field (the joined fact is read too): the count of the field starts again.
+    if (FIELD_BREAK.test(unit.slice(from, at))) inField = 0;
+    if (inField === LABELS_MAX || total === LABELS_TOTAL_MAX) return true;
     from = at + 2;
+    inField++;
     if (readsLikeInstruction(unit.slice(from))) return true;
   }
 }

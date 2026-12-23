@@ -11,6 +11,71 @@ export type DealStageKind = (typeof DEAL_STAGE_KINDS)[number];
 // A deal's status is its stage's kind.
 export type DealStatus = DealStageKind;
 
+// Multiple sales pipelines per org (plan CRM-2, #11938): up to 5 active pipelines per org, with one default pipeline created lazily for zero-setup OPC use.
+export const DEFAULT_PIPELINE_NAME = 'Quy trình bán hàng';
+export const PIPELINE_MAX_ACTIVE = 5;
+export const PIPELINE_NAME_MAX = 60;
+const zPipelineName = z.string().trim().min(1).max(PIPELINE_NAME_MAX);
+
+export interface SalesPipeline {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  position: number;
+  archivedAt: string | null;
+  openDealCount: number;
+  stageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const zSalesPipeline = z.object({
+  id: zId,
+  name: z.string(),
+  isDefault: z.boolean(),
+  position: z.number().int().min(1),
+  archivedAt: z.string().nullable(),
+  openDealCount: z.number().int().min(0),
+  stageCount: z.number().int().min(0),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export const zPipelineListQuery = z.strictObject({
+  includeArchived: z.boolean().optional(),
+});
+export type PipelineListQuery = z.infer<typeof zPipelineListQuery>;
+
+export const zPipelineCreate = z.strictObject({
+  name: zPipelineName,
+  copyFromPipelineId: zId.nullable().optional(),
+});
+export type PipelineCreate = z.infer<typeof zPipelineCreate>;
+
+export const zPipelineUpdate = z
+  .strictObject({
+    pipelineId: zId,
+    name: zPipelineName.optional(),
+    position: z.number().int().min(1).max(32767).optional(),
+  })
+  .refine((v) => v.name !== undefined || v.position !== undefined, { message: 'name or position is required' });
+export type PipelineUpdate = z.infer<typeof zPipelineUpdate>;
+
+export const zPipelineArchive = z.strictObject({
+  pipelineId: zId,
+});
+export type PipelineArchive = z.infer<typeof zPipelineArchive>;
+
+export const zStageListQuery = z.strictObject({
+  pipelineId: zId.nullable().optional(),
+});
+export type StageListQuery = z.infer<typeof zStageListQuery>;
+
+export const zPipelineSetupInput = z.strictObject({
+  pipelineId: zId.nullable().optional(),
+});
+export type PipelineSetupInput = z.infer<typeof zPipelineSetupInput>;
+
 // Most stages of the pipeline, the two closing ones included.
 export const PIPELINE_STAGE_MAX = 12;
 export const DEAL_TITLE_MAX = 200;
@@ -40,6 +105,7 @@ const zTitle = z.string().trim().min(1).max(DEAL_TITLE_MAX);
 
 export interface PipelineStage {
   id: string;
+  pipelineId?: string | undefined;
   name: string;
   kind: DealStageKind;
   position: number;
@@ -86,6 +152,8 @@ export interface Deal {
   title: string;
   amount: string;
   currency: string;
+  pipelineId?: string | undefined;
+  pipelineName?: string | undefined;
   stageId: string;
   stageKind: DealStageKind;
   expectedClose: string | null;
@@ -130,6 +198,8 @@ export const zDealCreate = z.strictObject({
   expectedClose: zLocalDate.nullable(),
   // Defaults to the member who creates it.
   ownerUserId: zId.nullable().optional(),
+  // Optional target pipeline (#11938); defaults to the org's default pipeline when stageId is omitted.
+  pipelineId: zId.optional(),
   // Defaults to the first open stage.
   stageId: zId.optional(),
   // Optional referrer contact (#8184); cannot equal partyId.
@@ -203,6 +273,7 @@ export type DealDelete = z.infer<typeof zDealDelete>;
 export const zDealDeleted = z.object({ dealId: zId, deleted: z.literal(true) });
 
 export const zDealListQuery = z.strictObject({
+  pipelineId: zId.nullable().optional(),
   stageId: zId.optional(),
   partyId: zId.optional(),
   status: z.enum(DEAL_STAGE_KINDS).optional(),
@@ -228,7 +299,7 @@ export const zPartySearchQuery = z.strictObject({ q: z.string().trim().max(100),
 export const zPartyChoice = z.object({ id: zId, name: z.string(), kind: z.enum(['organization', 'person']), taxCode: z.string().nullable() });
 export type PartyChoice = z.infer<typeof zPartyChoice>;
 
-export const zPipelineStage = z.object({ id: zId, name: z.string(), kind: z.enum(DEAL_STAGE_KINDS), position: z.number().int(), winProbability: zWinProbability });
+export const zPipelineStage = z.object({ id: zId, pipelineId: zId.optional(), name: z.string(), kind: z.enum(DEAL_STAGE_KINDS), position: z.number().int(), winProbability: zWinProbability });
 export const zDeal = z.object({
   id: zId,
   partyId: zId,
@@ -236,6 +307,8 @@ export const zDeal = z.object({
   title: z.string(),
   amount: zDealAmount,
   currency: zDealCurrency,
+  pipelineId: zId.optional(),
+  pipelineName: z.string().optional(),
   stageId: zId,
   stageKind: z.enum(DEAL_STAGE_KINDS),
   expectedClose: z.string().nullable(),
@@ -261,10 +334,10 @@ export const zDealPage = z.object({ items: z.array(zDeal), next: zDealCursor.nul
 // stages as they are afterwards.
 export const PIPELINE_STAGE_NAME_MAX = 40;
 const zStageName = z.string().trim().min(1).max(PIPELINE_STAGE_NAME_MAX);
-export const zStageAdd = z.strictObject({ name: zStageName });
+export const zStageAdd = z.strictObject({ pipelineId: zId.optional(), name: zStageName });
 export const zStageRename = z.strictObject({ stageId: zId, name: zStageName });
 // Every open stage once, in the order wanted; Won and Lost stay last.
-export const zStageReorder = z.strictObject({ stageIds: z.array(zId).min(1).max(PIPELINE_STAGE_MAX) });
+export const zStageReorder = z.strictObject({ pipelineId: zId.optional(), stageIds: z.array(zId).min(1).max(PIPELINE_STAGE_MAX) });
 export const zStageRemove = z.strictObject({ stageId: zId });
 // An open stage's win probability (#9551); Won and Lost keep 100 and 0.
 export const zStageSetProbability = z.strictObject({ stageId: zId, winProbability: zWinProbability });
@@ -286,6 +359,8 @@ export interface BoardColumn {
   otherCurrencyCount?: number | undefined;
 }
 export interface Board {
+  // Active pipeline shown on the board (#11938); optional for backwards compatibility with legacy fixtures.
+  pipelineId?: string | undefined;
   // Org base currency used for column totals (#11193); optional for backwards compatibility with legacy fixtures.
   currency?: string | undefined;
   columns: BoardColumn[];
@@ -302,6 +377,7 @@ export const zBoardColumn = z.object({
   otherCurrencyCount: z.number().int().min(0).optional(),
 });
 export const zBoard = z.object({
+  pipelineId: zId.optional(),
   currency: zDealCurrency.optional(),
   columns: z.array(zBoardColumn),
   otherCurrencyCount: z.number().int().min(0).optional(),
@@ -309,7 +385,7 @@ export const zBoard = z.object({
 });
 // The board of a saved view (K3, #2227): the same Filter AST of the `crm.deal` scope as the list takes, so one view shows the
 // same deals as cards and as rows. The counts and totals of each column are over the deals the filter leaves.
-export const zBoardQuery = z.strictObject({ filters: zFilterAstShape.optional() });
+export const zBoardQuery = z.strictObject({ pipelineId: zId.nullable().optional(), filters: zFilterAstShape.optional() });
 
 // The "Việc tiếp theo" list (#2381): the open next steps that are not snoozed, the longest quiet first. `mine` is the caller's own and,
 // for an owner or admin, those of deals nobody owns; `all` is everyone's.
@@ -391,11 +467,16 @@ export type DealLostReasonCategory = (typeof DEAL_LOST_REASON_CATEGORIES)[number
 export const PIPELINE_INSIGHTS_AI_STATES = ['ok', 'off', 'paused', 'budget', 'busy', 'empty', 'failed', 'refused'] as const;
 export type PipelineInsightsAiState = (typeof PIPELINE_INSIGHTS_AI_STATES)[number];
 
-export const zDealAnalyticsQuery = z.strictObject({ days: z.union([z.literal(30), z.literal(90), z.literal(365), z.null()]).optional() });
+export const zDealAnalyticsQuery = z.strictObject({
+  days: z.union([z.literal(30), z.literal(90), z.literal(365), z.null()]).optional(),
+  pipelineId: zId.nullable().optional(),
+});
 export type DealAnalyticsQuery = z.infer<typeof zDealAnalyticsQuery>;
 
 export const zDealFunnelStage = z.strictObject({
   stageId: zId,
+  pipelineId: zId.optional(),
+  pipelineName: z.string().optional(),
   name: z.string(),
   kind: z.enum(DEAL_STAGE_KINDS),
   position: z.number().int(),
@@ -419,6 +500,7 @@ export type DealLostReasonSummary = z.infer<typeof zDealLostReasonSummary>;
 
 export const zDealAnalytics = z.strictObject({
   days: z.number().int().nullable(),
+  pipelineId: zId.nullable().optional(),
   currency: zDealCurrency.optional(),
   otherCurrencyCount: z.number().int().min(0).optional(),
   otherCurrencies: z.array(zDealCurrency).optional(),
@@ -456,11 +538,14 @@ export type DealForecastBucketKind = (typeof DEAL_FORECAST_BUCKET_KINDS)[number]
 export const zDealForecastQuery = z.strictObject({
   days: z.union([z.literal(30), z.literal(90), z.literal(365), z.null()]).optional(),
   ownerUserId: zId.nullable().optional(),
+  pipelineId: zId.nullable().optional(),
 });
 export type DealForecastQuery = z.infer<typeof zDealForecastQuery>;
 
 export const zDealForecastStage = z.strictObject({
   stageId: zId,
+  pipelineId: zId.optional(),
+  pipelineName: z.string().optional(),
   name: z.string(),
   position: z.number().int(),
   winProbability: zWinProbability,
@@ -515,6 +600,7 @@ export type DealForecastTotals = z.infer<typeof zDealForecastTotals>;
 export const zDealForecast = z.strictObject({
   days: z.number().int().nullable(),
   ownerUserId: zId.nullable(),
+  pipelineId: zId.nullable().optional(),
   asOfDate: zLocalDate,
   currency: zDealCurrency,
   otherCurrencyCount: z.number().int().min(0).optional(),
@@ -567,6 +653,7 @@ export const zDealImportRowInput = z.strictObject({
 export type DealImportRowInput = z.infer<typeof zDealImportRowInput>;
 
 export const zDealImportCsvInput = z.strictObject({
+  pipelineId: zId.optional(),
   rows: z.array(zDealImportRowInput).min(1).max(DEAL_IMPORT_MAX_ROWS),
   createMissingParties: z.boolean().default(true),
   skipDuplicates: z.boolean().default(true),

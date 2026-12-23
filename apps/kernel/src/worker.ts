@@ -5379,6 +5379,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       })
       .catch((error: unknown) => console.error(`[social-chat-alert] event ${row.event_id.slice(0, 8)}: not queued (${error instanceof Error ? error.name : typeof error})`));
 
+  const CONVERSATION_SYNC_SWEEP_INTERVAL_MS = 15_000;
+  let lastConversationSyncAt = 0;
   let running = false;
   const relay = async () => {
     if (running || stopped) return;
@@ -6087,25 +6089,48 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               // with the connection's credential and records the answer. A reply is never repeated by a job after an unclear
               // answer, and a retry only covers a failure before the call began; a hide is idempotent.
               if (row.type === 'kernel.conversation.sync_queued' && deps.channels?.publishers && deps.channels.broker) {
-                // A read of an account's history or a customer's name (CV5b): ids only in the job.
+                // A read of an account's history or a customer's profile/avatar (CV5b, #11991): ids only in the job.
+                // Profile sync uses a 10-minute per-identity singleton window (matching the standard-policy queue's cooldown)
+                // and lowest priority so backfills never starve live replies/hides or pile up duplicates; history stays keyed
+                // per event_id so continuation polls are never throttled.
                 const action = row.payload.action === 'profile' ? 'profile' : 'history';
                 const syncJob: ConversationSyncJob =
                   action === 'profile'
                     ? { orgId: row.org_id, connectionId: String(row.payload.connectionId), action, identityId: String(row.payload.identityId) }
                     : { orgId: row.org_id, connectionId: String(row.payload.connectionId), action };
-                await boss.send(QUEUES.conversationsReply, syncJob, { singletonKey: jobKey(row.org_id, QUEUES.conversationsReply, `${action}:${row.event_id}`), retryLimit: 2, retryDelay: 60, retryBackoff: true });
+                await boss.send(QUEUES.conversationsReply, syncJob, {
+                  singletonKey:
+                    syncJob.action === 'profile'
+                      ? jobKey(row.org_id, QUEUES.conversationsReply, `profile:${syncJob.identityId}`)
+                      : jobKey(row.org_id, QUEUES.conversationsReply, `history:${row.event_id}`),
+                  ...(syncJob.action === 'profile' ? { singletonSeconds: 600 } : {}),
+                  priority: syncJob.action === 'profile' ? 1 : 20,
+                  retryLimit: 2,
+                  retryDelay: 60,
+                  retryBackoff: true,
+                });
               }
               // A customer's image to fetch (CV5c, #2357): ids only in the job, never the platform's address.
               if (row.type === 'kernel.conversation.attachment_queued' && deps.channels?.publishers && deps.channels.broker) {
                 const attachmentJob: ConversationAttachmentJob = { orgId: row.org_id, connectionId: String(row.payload.connectionId), action: 'attachment', attachmentId: String(row.payload.attachmentId) };
-                await boss.send(QUEUES.conversationsReply, attachmentJob, { singletonKey: jobKey(row.org_id, QUEUES.conversationsReply, `attachment:${attachmentJob.attachmentId}:${row.event_id}`), retryLimit: 2, retryDelay: 60, retryBackoff: true });
+                await boss.send(QUEUES.conversationsReply, attachmentJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.conversationsReply, `attachment:${attachmentJob.attachmentId}:${row.event_id}`),
+                  priority: 50,
+                  retryLimit: 2,
+                  retryDelay: 60,
+                  retryBackoff: true,
+                });
               }
               // Telegram bot chats switched on or off (#3132): the job sets or deletes the webhook; ids only (never the hook), and no retry: a failure is
               // recorded for the screen and a person turns it on again. With no channel here the attempt is recorded as failed at once.
               if (row.type === 'kernel.channel.chat_queued') {
                 const chatJob: ConversationChatJob = { orgId: row.org_id, connectionId: String(row.payload.connectionId), action: 'chat', on: row.payload.action !== 'disable' };
                 if (deps.channels?.publishers && deps.channels.broker) {
-                  await boss.send(QUEUES.conversationsReply, chatJob, { singletonKey: jobKey(row.org_id, QUEUES.conversationsReply, `chat:${chatJob.on ? 'on' : 'off'}:${row.event_id}`), retryLimit: 0 });
+                  await boss.send(QUEUES.conversationsReply, chatJob, {
+                    singletonKey: jobKey(row.org_id, QUEUES.conversationsReply, `chat:${chatJob.on ? 'on' : 'off'}:${row.event_id}`),
+                    priority: 80,
+                    retryLimit: 0,
+                  });
                 } else {
                   await failChatHook(deps.runtime, chatJob);
                 }
@@ -6168,6 +6193,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 if (deps.channels?.publishers && deps.channels.broker) {
                   await boss.send(QUEUES.conversationsReply, job, {
                     singletonKey: jobKey(row.org_id, QUEUES.conversationsReply, `${action}:${messageId}:${row.event_id}`),
+                    priority: 100,
                     retryLimit: action === 'hide' ? 3 : 2,
                     retryDelay: 5,
                     retryBackoff: true,
@@ -7130,8 +7156,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           }
           return [...matched];
         };
-        const due = await dueConversationSync(deps.workerDb, { history: withMethod('history'), profile: withMethod('profile') });
-        await requestConversationSync(deps.runtime, due);
+        if (Date.now() - lastConversationSyncAt >= CONVERSATION_SYNC_SWEEP_INTERVAL_MS) {
+          lastConversationSyncAt = Date.now();
+          try {
+            const due = await dueConversationSync(deps.workerDb, { history: withMethod('history'), profile: withMethod('profile') }, 20);
+            await requestConversationSync(deps.runtime, due);
+          } catch (error) {
+            console.error('[relay] conversation sync sweep failed', error);
+          }
+        }
         // The images customers sent that wait to be fetched (CV5c, #2357); images that will never be fetched are dropped in the same call.
         await requestConversationAttachments(deps.runtime, await dueConversationAttachments(deps.workerDb));
       }
