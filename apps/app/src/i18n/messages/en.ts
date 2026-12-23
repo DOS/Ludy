@@ -13158,6 +13158,8 @@ export const en = {
     aging: {
       sectionLabel: 'Overdue aging buckets',
       title: 'Overdue aging buckets',
+      byOldestHint: 'Grouped by oldest overdue invoice',
+      truncatedHint: 'First 200 priority customers only',
       filterLabel: 'Filter by overdue aging bucket',
       overdueCount: '{count, plural, one {# overdue customer} other {# overdue customers}}',
       buckets: {
@@ -13171,6 +13173,7 @@ export const en = {
     exportCsv: {
       button: 'Export CSV',
       done: 'Exported {count, plural, one {# customer} other {# customers}} to CSV.',
+      doneTruncated: 'Exported {count, plural, one {# customer} other {# customers}} to CSV (capped at first 200 customers).',
       headers: {
         customerName: 'Customer',
         customerId: 'Customer ID',
@@ -13180,7 +13183,7 @@ export const en = {
         invoiceCount: 'Invoices',
         daysOverdue: 'Days overdue',
         overdueAmount: 'Overdue amount',
-        totalOpenBalance: 'Total open balance',
+        reminderAndUninvoicedBalance: 'Stage + uninvoiced balance',
         currency: 'Currency',
         defaultChannel: 'Default channel',
         lastRemindedDate: 'Last reminded',
@@ -13194,7 +13197,6 @@ export const en = {
       statuses: {
         ready: 'Ready',
         repeat_guard: 'Repeat guard (3d)',
-        paused: 'Paused',
       },
     },
     daysUntil: '{count, plural, one {In # day} other {In # days}}',

@@ -1403,17 +1403,25 @@ export function AgingBucketStrip({
   currency,
   activeBucket,
   onSelect,
+  truncated = false,
 }: {
   summary: ReminderAgingSummary;
   currency: string;
   activeBucket: ReminderAgingBucketFilter;
   onSelect: (bucket: ReminderAgingBucketFilter) => void;
+  truncated?: boolean;
 }) {
   const t = useTranslations('paymentReminders');
   const f = useFormat();
   return (
     <section aria-label={t('aging.sectionLabel')} className="space-y-2" data-testid="reminder-aging-strip">
-      <h2 className="text-xs font-medium text-muted-foreground">{t('aging.title')}</h2>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-xs font-medium text-muted-foreground">{t('aging.title')}</h2>
+        <p className="text-xs text-subtle-foreground">
+          {t('aging.byOldestHint')}
+          {truncated ? ` · ${t('aging.truncatedHint')}` : ''}
+        </p>
+      </div>
       <div
         role="group"
         aria-label={t('aging.filterLabel')}
@@ -1469,7 +1477,6 @@ export function PaymentRemindersPage() {
   const customers = useMemo(() => list.data?.customers ?? [], [list.data?.customers]);
   const currency = list.data?.currency ?? bookCurrency;
   const pausedCount = list.data?.paused.length ?? 0;
-  const pausedPartyIds = useMemo(() => new Set((list.data?.paused ?? []).map((p) => p.partyId)), [list.data?.paused]);
 
   const counts = useMemo(() => {
     if (list.data?.stageCounts) return list.data.stageCounts;
@@ -1536,7 +1543,6 @@ export function PaymentRemindersPage() {
         currency,
         today,
         defaultChannel: list.data?.defaultChannel,
-        pausedPartyIds,
         headers: {
           customerName: t('exportCsv.headers.customerName'),
           customerId: t('exportCsv.headers.customerId'),
@@ -1546,7 +1552,7 @@ export function PaymentRemindersPage() {
           invoiceCount: t('exportCsv.headers.invoiceCount'),
           daysOverdue: t('exportCsv.headers.daysOverdue'),
           overdueAmount: t('exportCsv.headers.overdueAmount'),
-          totalOpenBalance: t('exportCsv.headers.totalOpenBalance'),
+          reminderAndUninvoicedBalance: t('exportCsv.headers.reminderAndUninvoicedBalance'),
           currency: t('exportCsv.headers.currency'),
           defaultChannel: t('exportCsv.headers.defaultChannel'),
           lastRemindedDate: t('exportCsv.headers.lastRemindedDate'),
@@ -1572,7 +1578,6 @@ export function PaymentRemindersPage() {
           statuses: {
             ready: t('exportCsv.statuses.ready'),
             repeat_guard: t('exportCsv.statuses.repeat_guard'),
-            paused: t('exportCsv.statuses.paused'),
           },
         },
       });
@@ -1582,7 +1587,10 @@ export function PaymentRemindersPage() {
         org.data?.slug,
       );
       if (downloadPaymentRemindersCsv(filename, csv)) {
-        toast(t('exportCsv.done', { count: visibleCustomers.length }), 'success');
+        toast(
+          t(list.data?.more ? 'exportCsv.doneTruncated' : 'exportCsv.done', { count: visibleCustomers.length }),
+          'success',
+        );
       }
     } catch (err) {
       toast(errorMessage(err), 'error');
@@ -1686,6 +1694,7 @@ export function PaymentRemindersPage() {
             currency={currency}
             activeBucket={agingBucketFilter}
             onSelect={handleAgingBucketChange}
+            truncated={list.data?.more === true}
           />
 
           <FilterBar

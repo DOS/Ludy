@@ -13180,6 +13180,8 @@ export const vi = {
     aging: {
       sectionLabel: 'Nhóm tuổi nợ quá hạn',
       title: 'Tuổi nợ quá hạn',
+      byOldestHint: 'Nhóm theo hóa đơn quá hạn lâu nhất',
+      truncatedHint: 'Tính trên 200 khách ưu tiên đầu tiên',
       filterLabel: 'Lọc theo nhóm tuổi nợ quá hạn',
       overdueCount: '{count, plural, other {# khách quá hạn}}',
       buckets: {
@@ -13193,6 +13195,7 @@ export const vi = {
     exportCsv: {
       button: 'Xuất CSV',
       done: 'Đã xuất {count, plural, other {# khách hàng}} ra tệp CSV.',
+      doneTruncated: 'Đã xuất {count, plural, other {# khách hàng}} ra CSV (danh sách dừng ở 200 khách đầu tiên).',
       headers: {
         customerName: 'Khách hàng',
         customerId: 'Mã khách hàng',
@@ -13202,7 +13205,7 @@ export const vi = {
         invoiceCount: 'Số hóa đơn',
         daysOverdue: 'Số ngày quá hạn',
         overdueAmount: 'Số tiền quá hạn',
-        totalOpenBalance: 'Tổng dư nợ mở',
+        reminderAndUninvoicedBalance: 'Dư nợ kỳ này + chưa gắn HĐ',
         currency: 'Tiền tệ',
         defaultChannel: 'Kênh mặc định',
         lastRemindedDate: 'Nhắc gần nhất',
@@ -13216,7 +13219,6 @@ export const vi = {
       statuses: {
         ready: 'Sẵn sàng',
         repeat_guard: 'Chặn nhắc trùng (3 ngày)',
-        paused: 'Đang tạm dừng',
       },
     },
     daysUntil: '{count, plural, other {Còn # ngày}}',

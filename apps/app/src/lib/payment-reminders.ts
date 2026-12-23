@@ -4,7 +4,13 @@
 // aging bucket, channel, repeat-guard, transfer-tag, formula-safe CSV export, and decimal total logic
 // deterministic and unit-testable.
 import { Decimal } from '@ludy/l10n-vn';
-import type { PaymentReminderCustomer, PaymentReminderDraft, ReminderChannel, ReminderStage } from '@ludy/kernel-contract';
+import {
+  vietnamDate,
+  type PaymentReminderCustomer,
+  type PaymentReminderDraft,
+  type ReminderChannel,
+  type ReminderStage,
+} from '@ludy/kernel-contract';
 import { sanitizeDownloadFilename } from './save-file.ts';
 
 export type ReminderStageFilter = 'all' | ReminderStage;
@@ -127,7 +133,7 @@ export function filterReminderCustomers(
   filters: {
     stage: ReminderStageFilter;
     channel: ReminderChannelFilter;
-    agingBucket?: ReminderAgingBucketFilter;
+    agingBucket?: ReminderAgingBucketFilter | undefined;
     search: string;
   },
 ): PaymentReminderCustomer[] {
@@ -207,11 +213,11 @@ export function summarizeReminderAgingBuckets(customers: readonly PaymentReminde
 }
 
 export type PaymentReminderExportChannel = ReminderChannel | 'none';
-export type PaymentReminderExportStatus = 'ready' | 'repeat_guard' | 'paused';
+export type PaymentReminderExportStatus = 'ready' | 'repeat_guard';
 
 export function resolveCustomerDefaultChannel(
   customer: Pick<PaymentReminderCustomer, 'email' | 'zaloAvailable'>,
-  orgDefaultChannel?: ReminderChannel,
+  orgDefaultChannel?: ReminderChannel | undefined,
 ): PaymentReminderExportChannel {
   if (orgDefaultChannel === 'zalo_oa' && customer.zaloAvailable === true) return 'zalo_oa';
   if (customer.email !== null) return 'email';
@@ -271,7 +277,7 @@ export interface PaymentRemindersCsvHeaders {
   invoiceCount: string;
   daysOverdue: string;
   overdueAmount: string;
-  totalOpenBalance: string;
+  reminderAndUninvoicedBalance: string;
   currency: string;
   defaultChannel: string;
   lastRemindedDate: string;
@@ -289,20 +295,21 @@ export interface BuildPaymentRemindersCsvInput {
   customers: readonly PaymentReminderCustomer[];
   currency: string;
   today: string;
-  defaultChannel?: ReminderChannel;
-  pausedPartyIds?: ReadonlySet<string>;
+  defaultChannel?: ReminderChannel | undefined;
   headers: PaymentRemindersCsvHeaders;
-  labels?: PaymentRemindersCsvLabels;
+  labels?: PaymentRemindersCsvLabels | undefined;
 }
 
 function formatLastRemindedDate(raw: string | null | undefined): string {
   if (!raw) return '';
   const trimmed = raw.trim();
-  const match = /^(\d{4}-\d{2}-\d{2})(?:$|[T\s])/.exec(trimmed);
-  return match ? match[1]! : trimmed;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) return vietnamDate(parsed);
+  return trimmed;
 }
 
-function computeTotalOpenBalance(customer: Pick<PaymentReminderCustomer, 'total' | 'other'>): string {
+function computeReminderAndUninvoicedBalance(customer: Pick<PaymentReminderCustomer, 'total' | 'other'>): string {
   const totalTrimmed = customer.total.trim();
   const otherTrimmed = customer.other.trim();
   if (CANONICAL_DECIMAL_RE.test(totalTrimmed) && CANONICAL_DECIMAL_RE.test(otherTrimmed)) {
@@ -325,7 +332,7 @@ export function buildPaymentRemindersCsv(input: BuildPaymentRemindersCsvInput): 
     input.headers.invoiceCount,
     input.headers.daysOverdue,
     input.headers.overdueAmount,
-    input.headers.totalOpenBalance,
+    input.headers.reminderAndUninvoicedBalance,
     input.headers.currency,
     input.headers.defaultChannel,
     input.headers.lastRemindedDate,
@@ -337,13 +344,11 @@ export function buildPaymentRemindersCsv(input: BuildPaymentRemindersCsvInput): 
     const stage = resolveCustomerStage(customer);
     const bucket = classifyReminderAgingBucket(customer);
     const channel = resolveCustomerDefaultChannel(customer, input.defaultChannel);
-    const status: PaymentReminderExportStatus = input.pausedPartyIds?.has(customer.partyId)
-      ? 'paused'
-      : isWithinRepeatGuard(customer.lastReminder?.at, input.today)
-        ? 'repeat_guard'
-        : 'ready';
+    const status: PaymentReminderExportStatus = isWithinRepeatGuard(customer.lastReminder?.at, input.today)
+      ? 'repeat_guard'
+      : 'ready';
     const overdueAmount = stage === 'overdue' ? customer.total : '0';
-    const totalOpenBalance = computeTotalOpenBalance(customer);
+    const reminderAndUninvoicedBalance = computeReminderAndUninvoicedBalance(customer);
 
     const rowCells = [
       escapeReminderCsvTextCell(customer.name),
@@ -354,7 +359,7 @@ export function buildPaymentRemindersCsv(input: BuildPaymentRemindersCsvInput): 
       escapeReminderCsvDecimalCell(Number.isFinite(customer.invoiceCount) ? String(customer.invoiceCount) : ''),
       escapeReminderCsvDecimalCell(Number.isFinite(customer.daysOverdue) ? String(customer.daysOverdue) : ''),
       escapeReminderCsvDecimalCell(overdueAmount),
-      escapeReminderCsvDecimalCell(totalOpenBalance),
+      escapeReminderCsvDecimalCell(reminderAndUninvoicedBalance),
       escapeReminderCsvTextCell(currency),
       escapeReminderCsvTextCell(input.labels?.channels[channel] ?? channel),
       escapeReminderCsvTextCell(formatLastRemindedDate(customer.lastReminder?.at)),
@@ -387,11 +392,11 @@ const CHANNEL_SLUG: Record<ReminderChannel, string> = {
 export function paymentRemindersCsvFilename(
   todayIso: string,
   filters: {
-    stage?: ReminderStageFilter;
-    agingBucket?: ReminderAgingBucketFilter;
-    channel?: ReminderChannelFilter;
+    stage?: ReminderStageFilter | undefined;
+    agingBucket?: ReminderAgingBucketFilter | undefined;
+    channel?: ReminderChannelFilter | undefined;
   } = {},
-  orgSlug?: string,
+  orgSlug?: string | undefined,
 ): string {
   const cleanSlug = (orgSlug ?? '')
     .normalize('NFD')
@@ -411,6 +416,16 @@ export function paymentRemindersCsvFilename(
   const filterSuffix = suffixes.length > 0 ? `-${suffixes.join('-')}` : '';
   const rawName = `${cleanSlug ? `${cleanSlug}-` : ''}payment-reminders-${safeDate}${filterSuffix}.csv`;
   return sanitizeDownloadFilename(rawName);
+}
+
+function revokeObjectUrlSafely(url: string): void {
+  if (typeof URL !== 'undefined' && URL !== null && typeof URL.revokeObjectURL === 'function') {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
 }
 
 export function downloadPaymentRemindersCsv(filename: string, csvContent: string): boolean {
@@ -457,24 +472,14 @@ export function downloadPaymentRemindersCsv(filename: string, csvContent: string
   } finally {
     try {
       if (typeof setTimeout === 'function') {
-        setTimeout(() => {
-          try {
-            URL.revokeObjectURL(url);
-          } catch {
-            // Best-effort cleanup.
-          }
-        }, 10_000);
+        setTimeout(() => revokeObjectUrlSafely(url), 10_000);
         revokeScheduled = true;
       }
     } catch {
       // Fall through to immediate revoke below.
     }
     if (!revokeScheduled) {
-      try {
-        URL.revokeObjectURL(url);
-      } catch {
-        // Best-effort cleanup.
-      }
+      revokeObjectUrlSafely(url);
     }
   }
 }

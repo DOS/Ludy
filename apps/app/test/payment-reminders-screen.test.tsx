@@ -896,7 +896,7 @@ describe('Payment Reminders overdue aging buckets & formula-safe CSV export (#12
     expect(escapeReminderCsvDecimalCell('+100')).toBe("'+100");
   });
 
-  it('builds RFC 4180 UTF-8 BOM CSV with canonical decimals, channel/status logic, and formula safety', () => {
+  it('builds RFC 4180 UTF-8 BOM CSV with canonical decimals, Vietnam date formatting, channel/status logic, and formula safety', () => {
     const c1 = sampleCustomer({
       partyId: '0195a1b2-c3d4-7000-8000-000000000301',
       name: '=HYPERLINK("http://evil","Click, now")',
@@ -905,7 +905,8 @@ describe('Payment Reminders overdue aging buckets & formula-safe CSV export (#12
       invoiceCount: 2,
       total: '1000000.10',
       other: '250000.20',
-      lastReminder: { at: '2026-12-22T09:00:00Z', level: 2, stage: 'overdue', channel: 'email' },
+      // 18:00 UTC on Dec 22 is 01:00 ICT on Dec 23 in Vietnam (UTC+7).
+      lastReminder: { at: '2026-12-22T18:00:00Z', level: 2, stage: 'overdue', channel: 'email' },
       zaloAvailable: false,
     });
     const c2 = sampleCustomer({
@@ -917,7 +918,7 @@ describe('Payment Reminders overdue aging buckets & formula-safe CSV export (#12
       invoiceCount: 1,
       total: '500000',
       other: '0',
-      lastReminder: null,
+      lastReminder: { at: '2026-12-10', level: 1, stage: 'pre_due_3d', channel: 'zalo_oa' },
       zaloAvailable: true,
     });
     const c3 = sampleCustomer({
@@ -942,7 +943,6 @@ describe('Payment Reminders overdue aging buckets & formula-safe CSV export (#12
       currency: 'vnd',
       today: '2026-12-23',
       defaultChannel: 'email',
-      pausedPartyIds: new Set([c3.partyId]),
       headers: en.paymentReminders.exportCsv.headers,
     });
 
@@ -950,13 +950,13 @@ describe('Payment Reminders overdue aging buckets & formula-safe CSV export (#12
     expect(csv.endsWith('\r\n')).toBe(true);
     const lines = csv.slice(1, -2).split('\r\n');
     expect(lines).toHaveLength(4);
-    expect(lines[0]).toBe('Customer,Customer ID,Email,Stage,Aging bucket,Invoices,Days overdue,Overdue amount,Total open balance,Currency,Default channel,Last reminded,Status');
-    // Formula payload neutralized with leading quote and RFC 4180 double-quote escaping.
-    expect(lines[1]).toBe(`"'=HYPERLINK(""http://evil"",""Click, now"")",${c1.partyId},a@example.com,overdue,31_60d,2,45,1000000.10,1250000.3,VND,email,2026-12-22,repeat_guard`);
-    // Pre-due customer has overdueAmount 0, totalOpenBalance 500000, empty agingBucket, zalo_oa channel.
-    expect(lines[2]).toBe(`"Công ty ""Bình Minh"", TNHH",${c2.partyId},,pre_due_3d,,1,-2,0,500000,VND,zalo_oa,,ready`);
-    // Masked formula payload neutralized, channel none, paused status.
-    expect(lines[3]).toBe(`' \u200B+Evil,${c3.partyId},,overdue,over_90d,3,95,3000000,3000000,VND,none,,paused`);
+    expect(lines[0]).toBe('Customer,Customer ID,Email,Stage,Aging bucket,Invoices,Days overdue,Overdue amount,Stage + uninvoiced balance,Currency,Default channel,Last reminded,Status');
+    // Formula payload neutralized with leading quote, RFC 4180 double-quote escaping, and UTC->Vietnam date conversion.
+    expect(lines[1]).toBe(`"'=HYPERLINK(""http://evil"",""Click, now"")",${c1.partyId},a@example.com,overdue,31_60d,2,45,1000000.10,1250000.3,VND,email,2026-12-23,repeat_guard`);
+    // Pre-due customer has overdueAmount 0, stage + uninvoiced balance 500000, date-only preserved, zalo_oa channel.
+    expect(lines[2]).toBe(`"Công ty ""Bình Minh"", TNHH",${c2.partyId},,pre_due_3d,,1,-2,0,500000,VND,zalo_oa,2026-12-10,ready`);
+    // Masked formula payload neutralized, channel none, ready status.
+    expect(lines[3]).toBe(`' \u200B+Evil,${c3.partyId},,overdue,over_90d,3,95,3000000,3000000,VND,none,,ready`);
   });
 
   it('sanitizes exported CSV filenames and triggers Blob download safely', () => {
@@ -965,29 +965,66 @@ describe('Payment Reminders overdue aging buckets & formula-safe CSV export (#12
     ).toBe('cong-ty-da-nang-evil-payment-reminders-2026-12-23-overdue-90d-plus-zalo-oa.csv');
     expect(paymentRemindersCsvFilename('not-a-date', {}, '')).toBe('payment-reminders-export.csv');
 
-    const domHarness = createScopedDomHarness();
-    domHarness.installScopedDom();
+    const prevDocument = globalThis.document;
     const originalCreateObjectURL = URL.createObjectURL;
     const originalRevokeObjectURL = URL.revokeObjectURL;
+    const origSetTimeout = globalThis.setTimeout;
     const createdBlobs: Blob[] = [];
     const revokedUrls: string[] = [];
-    URL.createObjectURL = ((blob: Blob) => {
-      createdBlobs.push(blob);
-      return 'blob:reminder-csv-test';
-    }) as typeof URL.createObjectURL;
-    URL.revokeObjectURL = ((url: string) => {
-      revokedUrls.push(url);
-    }) as typeof URL.revokeObjectURL;
-    const origSetTimeout = globalThis.setTimeout;
     const scheduled: Array<() => void> = [];
-    globalThis.setTimeout = ((fn: () => void) => {
-      scheduled.push(fn);
-      return 1 as unknown as ReturnType<typeof setTimeout>;
-    }) as typeof setTimeout;
+    let clicked = false;
+    let appended = false;
+    let removed = false;
+    const fakeLink = {
+      href: '',
+      download: '',
+      rel: '',
+      style: { display: '' },
+      click: () => {
+        clicked = true;
+      },
+      remove: () => {
+        removed = true;
+      },
+    };
 
     try {
+      (globalThis as unknown as { document?: unknown }).document = undefined;
+      expect(downloadPaymentRemindersCsv('test.csv', '\uFEFFa,b\r\n')).toBe(false);
+
+      (globalThis as unknown as { document?: unknown }).document = {
+        createElement: (tag: string) => {
+          expect(tag).toBe('a');
+          return fakeLink;
+        },
+        body: {
+          appendChild: (node: unknown) => {
+            expect(node).toBe(fakeLink);
+            appended = true;
+          },
+        },
+      };
+      URL.createObjectURL = ((blob: Blob) => {
+        createdBlobs.push(blob);
+        return 'blob:reminder-csv-test';
+      }) as typeof URL.createObjectURL;
+      URL.revokeObjectURL = ((url: string) => {
+        revokedUrls.push(url);
+      }) as typeof URL.revokeObjectURL;
+      globalThis.setTimeout = ((fn: () => void) => {
+        scheduled.push(fn);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      }) as typeof setTimeout;
+
       const ok = downloadPaymentRemindersCsv('../evil\u202E.csv', '\uFEFFa,b\r\n');
       expect(ok).toBe(true);
+      expect(appended).toBe(true);
+      expect(clicked).toBe(true);
+      expect(removed).toBe(true);
+      expect(fakeLink.href).toBe('blob:reminder-csv-test');
+      expect(fakeLink.download).toBe('evil.csv');
+      expect(fakeLink.rel).toBe('noopener noreferrer');
+      expect(fakeLink.style.display).toBe('none');
       expect(createdBlobs).toHaveLength(1);
       expect(createdBlobs[0]?.type).toBe('text/csv;charset=utf-8');
       expect(scheduled).toHaveLength(1);
@@ -997,11 +1034,11 @@ describe('Payment Reminders overdue aging buckets & formula-safe CSV export (#12
       globalThis.setTimeout = origSetTimeout;
       URL.createObjectURL = originalCreateObjectURL;
       URL.revokeObjectURL = originalRevokeObjectURL;
-      void domHarness.teardownScopedDom();
+      (globalThis as unknown as { document?: unknown }).document = prevDocument;
     }
   });
 
-  it('renders AgingBucketStrip with aria-pressed, >= 44px mobile touch targets, bilingual labels, and AI-off support', () => {
+  it('renders AgingBucketStrip with aria-pressed, >= 44px mobile touch targets, bilingual labels, truncation notice, and AI-off support', () => {
     client.current.clear();
     client.current.setQueryData(['ai', 'meter'], { aiOn: false, state: 'ok', resetAt: null, percent: null });
     const summary = summarizeReminderAgingBuckets([
@@ -1011,13 +1048,13 @@ describe('Payment Reminders overdue aging buckets & formula-safe CSV export (#12
       sampleCustomer({ partyId: '0195a1b2-c3d4-7000-8000-000000000404', daysOverdue: 120, total: '4000000' }),
     ]);
 
-    const renderStrip = (activeBucket: 'all' | '1_30d' | '31_60d' | '61_90d' | 'over_90d', locale: 'vi' | 'en') => {
+    const renderStrip = (activeBucket: 'all' | '1_30d' | '31_60d' | '61_90d' | 'over_90d', locale: 'vi' | 'en', truncated = false) => {
       setActiveLocale(locale);
       try {
         return renderToStaticMarkup(
           <QueryClientProvider client={client.current}>
             <I18nProvider>
-              <AgingBucketStrip summary={summary} currency="VND" activeBucket={activeBucket} onSelect={() => undefined} />
+              <AgingBucketStrip summary={summary} currency="VND" activeBucket={activeBucket} onSelect={() => undefined} truncated={truncated} />
             </I18nProvider>
           </QueryClientProvider>,
         );
@@ -1026,7 +1063,7 @@ describe('Payment Reminders overdue aging buckets & formula-safe CSV export (#12
       }
     };
 
-    const viHtml = renderStrip('31_60d', 'vi');
+    const viHtml = renderStrip('31_60d', 'vi', true);
     expect(viHtml).toContain('data-testid="reminder-aging-strip"');
     expect(viHtml).toContain('role="group"');
     expect(viHtml).toContain('data-testid="reminder-aging-bucket-all"');
@@ -1041,11 +1078,15 @@ describe('Payment Reminders overdue aging buckets & formula-safe CSV export (#12
     expect(viHtml).toContain('31-60 ngày');
     expect(viHtml).toContain('61-90 ngày');
     expect(viHtml).toContain('Trên 90 ngày');
+    expect(viHtml).toContain('Nhóm theo hóa đơn quá hạn lâu nhất');
+    expect(viHtml).toContain('Tính trên 200 khách ưu tiên đầu tiên');
     expect(viHtml).toContain('4 khách quá hạn');
     expect(viHtml).not.toContain('Hỏi Ly');
 
-    const enHtml = renderStrip('over_90d', 'en');
+    const enHtml = renderStrip('over_90d', 'en', false);
     expect(enHtml).toContain('Overdue aging buckets');
+    expect(enHtml).toContain('Grouped by oldest overdue invoice');
+    expect(enHtml).not.toContain('First 200 priority customers only');
     expect(enHtml).toContain('1-30 days');
     expect(enHtml).toContain('31-60 days');
     expect(enHtml).toContain('61-90 days');
