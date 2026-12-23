@@ -109,14 +109,33 @@ export const FOLLOWUP_STOP_LINE_MAX = 80;
 // What may follow the stop line, after a blank line: a polite closing or a mail client's signature line ("Thanks,", "Trân trọng", "Sent from my iPhone"), then at most a few short lines (a name, a title). Anything else is a
 // second sentence, so the reply is a message and no stop ("Dừng" then "lại dự án nhé", "Stop" then "the project now"). Compared folded (no accents), lower case, no punctuation.
 const CLOSINGS = ['thanks', 'thank you', 'thx', 'tks', 'cam on', 'xin cam on', 'tran trong', 'tran trong cam on', 'best regards', 'kind regards', 'regards', 'best', 'sincerely', 'cheers', 'sent from', 'get outlook', 'gui tu'];
-const SIGNATURE_LINES_MAX = 6;
-const SIGNATURE_LINE_MAX = 100;
+const SIGNATURE_LINES_MAX = 3;
+const SIGNATURE_LINE_MAX = 60;
 
 // A closing word, then at most a name or a device after it ("thanks an", "best regards nguyen van a", "sent from my iphone"): a longer line is a sentence.
 const CLOSING_TAIL_WORDS_MAX = 4;
 function closing(line: string): boolean {
   const folded = fold(key(line));
   return CLOSINGS.some((word) => folded === word || (folded.startsWith(`${word} `) && folded.slice(word.length + 1).split(' ').length <= CLOSING_TAIL_WORDS_MAX));
+}
+
+// Words that make a line a sentence and not a name or a title (folded: no accents, lower case): pronouns, negations, requests, and the words of a stop or of a project talk. A name line that holds one is no signature, so a short
+// second sentence under a closing ("Thanks" then "stop the project") stops nothing. A real name that holds one ("Dũng") is a miss, never a false stop. The check does not read capitals: a reply typed in upper or lower case reads the same.
+const SENTENCE_WORDS = new Set([
+  'i', 'me', 'my', 'we', 'you', 'your', 'the', 'is', 'are', 'was', 'be', 'to', 'it', 'this', 'that', 'please', 'pls', 'plz', 'stop', 'mean', 'call', 'back', 'not', 'no', 'do', 'dont', 'cant', 'can', 'will', 'want', 'need', 'but', 'now', 'today', 'tomorrow', 'project', 'unsubscribe', 'remove',
+  'dung', 'ngung', 'khong', 'chua', 'hay', 'toi', 'minh', 'xin', 'muon', 'nhe', 'nha', 'duoc', 'du', 'lai', 'gui', 'nhan', 'thu', 'viec', 'cho', 'dau', 'roi', 'va',
+]);
+const PHONE_LINE = /^(?:(?:tel|phone|mobile|zalo|sđt|đt|dt)\s*[:.]?\s*)?\+?[\d\s().-]{6,20}$/iu;
+const NAME_WORDS_MAX = 5;
+
+// A line that looks like what stands under a closing: a closing, a phone number, or a name or title of a few words that holds none of the words of a sentence and no sentence punctuation.
+function signatureLine(line: string): boolean {
+  const text = line.normalize('NFKC').replace(/\p{Cf}+/gu, '').trim();
+  if (text === '' || text.length > SIGNATURE_LINE_MAX) return false;
+  if (closing(text) || PHONE_LINE.test(text)) return true;
+  if (/[.!?;:@/\\]/u.test(text)) return false;
+  const words = fold(text.toLowerCase()).replace(/[,'’]/gu, ' ').split(/\s+/u).filter((w) => w !== '');
+  return words.length > 0 && words.length <= NAME_WORDS_MAX && !words.some((w) => SENTENCE_WORDS.has(w));
 }
 
 /**
@@ -130,13 +149,14 @@ export function isFollowupStopReply(body: string): boolean {
   const at = lines.findIndex((line) => line.trim() !== '');
   if (at < 0) return false;
   const first = lines[at] as string;
-  if (first.length > FOLLOWUP_STOP_LINE_MAX || /[?？]\s*$/u.test(first.normalize('NFKC').replace(/\p{Cf}+/gu, '').trim())) return false;
+  // A line that asks is no stop, wherever the mark stands ("Dừng?", "Stop? please", "Dừng?!").
+  if (first.length > FOLLOWUP_STOP_LINE_MAX || /[?？‽⁇⁈⁉]/u.test(first.normalize('NFKC').replace(/\p{Cf}+/gu, ''))) return false;
   const rest = lines.slice(at + 1);
   const next = rest.findIndex((line) => line.trim() !== '');
   if (next >= 0) {
     const tail = rest.slice(next).filter((line) => line.trim() !== '');
-    // The next words come after a blank line, open with a closing or a signature line, and stay short.
-    if (next === 0 || !closing(rest[next] as string) || tail.length > SIGNATURE_LINES_MAX || tail.some((line) => line.length > SIGNATURE_LINE_MAX)) return false;
+    // The next words come after a blank line, open with a closing, and every line of them is a closing, a name, a title, a phone or a device line (at most three): a second sentence is no signature.
+    if (next === 0 || !closing(rest[next] as string) || tail.length > SIGNATURE_LINES_MAX || !tail.every(signatureLine)) return false;
   }
   let phrase = key(first);
   if (phrase === '') return false;

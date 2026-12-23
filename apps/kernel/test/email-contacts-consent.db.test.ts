@@ -119,6 +119,22 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     await root.end();
   });
 
+  it('treats a followup suppression (a stop reply to a follow-up email, #12178) as no bar to opting in, while a manual marketing suppression still is', async () => {
+    const topic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: `Theo dõi ${randomUUID().slice(0, 6)}`, preferenceText: 'Kiểm thử phạm vi followup', isDefault: false },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    await admin(
+      "INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash('fu-optin@example.com'), 'followup', 'manual'), ($1, ludy_kernel.mail_address_hash('fu-blocked@example.com'), 'marketing', 'manual')",
+      [a.orgId],
+    );
+    const create = (email: string) =>
+      api.execute<EmailContact>('email.contact.create', { email, name: 'Khách Theo Dõi', topicIds: [topic.id], consentBasis: 'in_person' }, { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() });
+    await expect(create('fu-optin@example.com')).resolves.toMatchObject({ valueNorm: 'fu-optin@example.com' });
+    await expect(create('fu-blocked@example.com')).rejects.toMatchObject({ code: 'CONTACT_SUPPRESSED' });
+  });
+
   it('syncs contact_point from party edits and allows SME non-unique addresses across parties', async () => {
     const p1 = await api.execute<{ partyId: string }>('kernel.party.create', { kind: 'person', name: 'Lan Một', email: 'shared@example.com' }, { actor: asUser(a.userId), orgId: a.orgId });
     const p2 = await api.execute<{ partyId: string }>('kernel.party.create', { kind: 'person', name: 'Lan Hai', email: 'SHARED@example.com' }, { actor: asUser(a.userId), orgId: a.orgId });

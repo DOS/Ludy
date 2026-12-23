@@ -372,7 +372,7 @@ export const zEmailContact = z.strictObject({
   verifiedAt: z.iso.datetime({ offset: true }).nullable(),
   erasedAt: z.iso.datetime({ offset: true }).nullable(),
   suppressed: z.boolean(),
-  suppressionScope: z.enum(['all', 'marketing']).nullable(),
+  suppressionScope: z.enum(['all', 'marketing', 'followup']).nullable(),
   suppressionReason: z.string().nullable(),
   subscriptions: z.array(zEmailSubscriptionSummary),
   createdAt: z.iso.datetime({ offset: true }),

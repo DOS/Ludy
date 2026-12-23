@@ -25,7 +25,7 @@ const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 export type MailStream = 'system' | 'transactional' | 'marketing';
-// `followup` (#12178) stops only the mail of source `meetings.followup`: the thank-you email after a meeting, and nothing else the org sends to the address.
+// `followup` (#12178) stops only the mail of source `meetings.followup`, the thank-you email after a meeting, on the kernel send path (`isSuppressed`, `createMailMessage`); the sign-up confirmation, the opt-in, sequence enrolment and the quote preflight ignore it. The Email module's campaign, audience and consent-import readers still read ANY live row as a block (#12195).
 export type MailScope = 'all' | 'marketing' | 'followup';
 
 // The right-hand side of the Message-ID when the deployment names none: a reserved name (RFC 2606) no mail system
@@ -428,6 +428,8 @@ export const recordDirectMail = defineCommand({
 
 const zMailAddress = z.email().max(320);
 const zScope = z.enum(['all', 'marketing']);
+// What a person may lift: the two they can add by hand and `followup`, which only a stop reply to a follow-up email makes (#12178).
+const zLiftScope = z.enum(['all', 'marketing', 'followup']);
 
 // An owner or admin stops mail to an address (the recipient asked, or the address is known to be wrong). Scope 'all'
 // stops every mail but the ones a person asks for on the spot; 'marketing' only campaigns. Adding a live suppression
@@ -456,7 +458,7 @@ export const addMailSuppression = defineCommand({
 // A complaint is never lifted this way: only the recipient's own new opt-in may undo it (Email plan §3.3).
 export const liftMailSuppression = defineCommand({
   name: 'kernel.mail.suppression.lift',
-  input: z.object({ email: zMailAddress, scope: zScope, reason: z.string().trim().min(1).max(500) }),
+  input: z.object({ email: zMailAddress, scope: zLiftScope, reason: z.string().trim().min(1).max(500) }),
   risk: 'R2',
   sideEffect: 'internal',
   access: ADMINS,
@@ -578,7 +580,7 @@ export const recordMailEvent = defineCommand({
     if (input.kind === 'bounce_hard') await settleConversationReply(ctx, mail.id, 'failed', 'BOUNCED');
     // A complaint (the customer marked it as spam) fails it too, though the mailer had taken it.
     if (input.kind === 'complaint') await settleConversationReply(ctx, mail.id, 'failed', 'COMPLAINED');
-    let suppressed: MailScope | null = null;
+    let suppressed: 'all' | 'marketing' | null = null;
     if (suppression) {
       const added = await ctx.trx
         .insertInto('ludy_kernel.mail_suppression')

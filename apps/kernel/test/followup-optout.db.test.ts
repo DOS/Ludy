@@ -12,6 +12,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { createMailMessage, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { checkEmailSuppressionDirect } from '@ludy/mod-crm';
 import { Runtime, defineCommand, inboundKey, newInboundBlobId, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { z } from 'zod';
 import { processInboundEmail, type InboundProcessDeps } from '../src/inbound.ts';
@@ -302,6 +303,35 @@ suite('the opt-out of the follow-up email by reply (#12178)', () => {
     const newer = await seedMail(orgId, 'lifted@khachhang.test');
     expect(await stop({ sender: 'lifted@khachhang.test', inReplyTo: newer.header })).toEqual({ outcome: 'applied' });
     expect((await suppressions('lifted@khachhang.test')).filter((r) => r.lifted_at === null)).toHaveLength(1);
+  });
+
+  it('lets an owner lift a followup stop, and the quote preflight and the kernel send path judge it by its scope', async () => {
+    const mail = await seedMail(orgId, 'lift-scope@khachhang.test');
+    expect(await stop({ sender: 'lift-scope@khachhang.test', inReplyTo: mail.header })).toEqual({ outcome: 'applied' });
+    // The quote preflight (a typed address): a `followup` row is no bar, while a `marketing` row on another address is.
+    const adminPool = createPool({ connectionString: adminUrl, max: 1 });
+    try {
+      const preflight = (address: string) => createDb(adminPool).transaction().execute((trx) => checkEmailSuppressionDirect({ trx, orgId }, address));
+      expect(await preflight('lift-scope@khachhang.test')).toBeNull();
+      await sqlAdmin("INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash('quote-block@khachhang.test'), 'marketing', 'manual')", [orgId]);
+      expect(await preflight('quote-block@khachhang.test')).toMatchObject({ scope: 'marketing' });
+    } finally {
+      await adminPool.end();
+    }
+    // An owner lifts the followup row (the lift takes the scope), and mail of the follow-up source goes to the address again.
+    await runtime.execute('kernel.mail.suppression.lift', { email: 'lift-scope@khachhang.test', scope: 'followup', reason: 'Khách xin nhận lại' }, { actor: asUser('owner'), orgId });
+    expect((await suppressions('lift-scope@khachhang.test'))[0]?.lifted_at).not.toBeNull();
+    expect(await worker.execute<{ status: string }>('test.queue_mail', { source: 'meetings.followup', to: 'lift-scope@khachhang.test' }, { actor: SYSTEM, orgId }).then((r) => r.status)).toBe('queued');
+  });
+
+  it('tells nobody when the reply\'s Message-ID belongs to a message of another sender (the thread is found by the Message-ID and its sender)', async () => {
+    const victim = await seedMail(orgId, 'nan-nhan@mau.test');
+    const forgedId = `<forged-${randomUUID()}@mau.test>`;
+    // A message from another address with that Message-ID is in the Inbox; a stop that names its id but comes from the recipient opens no thread of that message.
+    expect(await deliver(raw({ from: 'Khác <ke-gia@mau.test>', messageId: forgedId, body: 'Xin chào' }))).toMatchObject({ conversation: 'stored' });
+    const before = (await toldOf()).length;
+    expect(await stop({ sender: 'nan-nhan@mau.test', inReplyTo: victim.header, replyMessageId: forgedId })).toEqual({ outcome: 'applied' });
+    expect((await toldOf()).length).toBe(before);
   });
 
   describe('through the inbound worker, with real mail', () => {

@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- A narrow suppression scope for the follow-up email (#12178): `followup` stops only the mail of source `meetings.followup` to an address, so a person who asks to stop thank-you emails after a meeting still gets
--- the invoices and quotes the org sends them (which can be legally required). `all` and `marketing` are unchanged. Idempotent: the scope CHECK is replaced only while it does not name `followup`.
+-- A narrow suppression scope for the follow-up email (#12178): `followup` stops only the mail of source `meetings.followup` to an address on the kernel send path, so a person who asks to stop thank-you emails after a meeting still gets
+-- the invoices and quotes the org sends them (which can be legally required). Readers outside the send path (campaigns, audiences, #12195) still treat any live row as a block. `all` and `marketing` are unchanged. Idempotent: the scope CHECK is replaced only while it does not name `followup`.
 SET LOCAL lock_timeout = '2s';
 
 DO $$

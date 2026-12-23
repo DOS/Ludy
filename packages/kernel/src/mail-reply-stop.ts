@@ -5,7 +5,7 @@
 //   - the reply answers, in its In-Reply-To (the direct parent, never an older mail of the thread), a follow-up mail of THIS org (`source` meetings.followup, one that went out) addressed to the very address that wrote:
 //     the Message-ID, or the SES form of it;
 //   - the receiving server vouched for the sender (`verified`), as for the campaign replies of #9834: a sender it did not vouch for may be anyone writing as the customer.
-// Then the address is put on the org's suppression list with the narrow scope `followup` (it stops the follow-up email alone: an invoice or a quote still goes), pointing at the mail it answers; every later follow-up to it
+// Then the address is put on the org's suppression list with the narrow scope `followup` (it stops the follow-up email on the kernel send path, so an invoice or a quote by mail still goes; the Email module's campaign and audience readers still read any live row as a block until #12195), pointing at the mail it answers; every later follow-up to it
 // is recorded as suppressed and never queued. Nothing else changes: an address that is not on the list is not touched, a second reply adds nothing (the live row is unique) and a stop that a person lifted is not made
 // again by the same mail. The sender of the follow-up mail (the recorder) is told by a notification that opens the Inbox thread of the reply: a stop was applied, or one was read and could not be applied (the sender is not verified), so
 // the address can be added by hand. The notification holds ids and the outcome only, once per reply. The audit row holds ids only.
@@ -68,7 +68,7 @@ export const replyStopMail = defineCommand({
     if (!mail) return { outcome: 'no_mail' };
     // A stop the receiving server did not vouch for is not applied, and the thread says so: the recorder may add the address by hand.
     if (!input.verified) {
-      const told = await tellSender(ctx, mail.created_by, input.replyMessageId, 'unverified');
+      const told = await tellSender(ctx, mail.created_by, input.replyMessageId, input.sender, 'unverified');
       ctx.audit({ message_id: mail.id, outcome: 'unverified', told });
       return { outcome: 'unverified' };
     }
@@ -110,7 +110,7 @@ export const replyStopMail = defineCommand({
       .onConflict((oc) => oc.columns(['org_id', 'to_hash', 'scope']).where('lifted_at', 'is', null).doNothing())
       .returning('id')
       .executeTakeFirst();
-    const told = added ? await tellSender(ctx, mail.created_by, input.replyMessageId, 'applied') : 0;
+    const told = added ? await tellSender(ctx, mail.created_by, input.replyMessageId, input.sender, 'applied') : 0;
     ctx.audit({ message_id: mail.id, ...(added ? { suppression_id: added.id } : {}), outcome: added ? 'applied' : 'already', told });
     return { outcome: added ? 'applied' : 'already' };
   },
@@ -119,20 +119,24 @@ export const replyStopMail = defineCommand({
 // Tells the sender of the follow-up mail (once per reply and outcome: the key is a hash of the reply's Message-ID) with a notification that opens the thread of the reply. The text is fixed in the app and holds no address, no
 // word of the reply and no title; the detail is the outcome. Not told: a sender no longer a member, a reply with no thread (the notification then has nothing to open). `unverified` is sent even to a member who turned the kind off, because
 // the address waits on them. Returns how many were told.
-async function tellSender(ctx: CommandContext, sender: string | null, replyMessageId: string, outcome: 'applied' | 'unverified'): Promise<number> {
-  if (sender === null) return 0;
-  const message = await ctx.trx
-    .selectFrom('ludy_kernel.conversation_message')
-    .select('conversation_id')
-    .where('org_id', '=', ctx.orgId)
-    .where('external_message_id', '=', replyMessageId)
-    .where('direction', '=', 'in')
-    .limit(1)
-    .executeTakeFirst();
+async function tellSender(ctx: CommandContext, author: string | null, replyMessageId: string, replySender: string, outcome: 'applied' | 'unverified'): Promise<number> {
+  if (author === null) return 0;
+  // The thread is found by the reply's Message-ID AND its sender: the same Message-ID written by another address (a forged one, a copy) opens no thread of this stop.
+  const { rows } = await sql<{ conversation_id: string }>`
+    SELECT m.conversation_id
+      FROM ludy_kernel.conversation_message m
+      JOIN ludy_kernel.conversation_identity i ON i.org_id = m.org_id AND i.id = m.author_identity_id
+     WHERE m.org_id = ${ctx.orgId}::uuid
+       AND m.external_message_id = ${replyMessageId}
+       AND m.direction = 'in'
+       AND i.provider = 'email'
+       AND pg_catalog.lower(i.external_user_id) = ${replySender.trim().toLowerCase()}
+     LIMIT 1`.execute(ctx.trx);
+  const message = rows[0];
   if (!message) return 0;
   return notifyMembers(ctx, {
     kind: FOLLOWUP_STOP_KIND,
-    users: [sender],
+    users: [author],
     key: `followup_stop:${sha256Hex(replyMessageId).slice(0, 32)}:${outcome}`,
     subject: { type: 'kernel.conversation', id: message.conversation_id },
     detail: { outcome },
