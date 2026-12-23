@@ -13416,6 +13416,7 @@ export const en = {
       truncatedRowLabel: 'Notice: partial data',
       truncatedNotice: 'Exported {exported, number} filtered rows from the {loaded, number} newest loaded invoices. Load more before exporting the full list.',
       notesReplaced: 'Replaced',
+      eodOverdue: 'Overdue EOD tax transmission',
       headers: {
         date: 'Invoice date',
         buyer: 'Buyer',

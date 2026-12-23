@@ -1790,6 +1790,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
           }
           if (row.eodTransmissionState === 'transmitted') return t('eod.transmitted');
           if (row.eodTransmissionState === 'failed') return t('eod.failed');
+          if (isEInvoiceEodOverdue(row)) return t('csv.eodOverdue');
           return t('eod.pending');
         },
         resolveErrorLabel: (code) => (isDraftError(code) ? t(`draftErrors.${code}`) : t('draftErrors.UNKNOWN')),

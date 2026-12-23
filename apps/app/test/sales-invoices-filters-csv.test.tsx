@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { vietnamToday, type EInvoiceDraftSummary } from '@ludy/kernel-contract';
+import { isEInvoiceEodOverdue, vietnamToday, type EInvoiceDraftSummary } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
@@ -170,6 +170,7 @@ function makeCsvLabels(isGlobal = false): SalesInvoicesCsvLabels {
       }
       if (row.eodTransmissionState === 'transmitted') return en.salesInvoices.eod.transmitted;
       if (row.eodTransmissionState === 'failed') return en.salesInvoices.eod.failed;
+      if (isEInvoiceEodOverdue(row)) return en.salesInvoices.csv.eodOverdue;
       return en.salesInvoices.eod.pending;
     },
     resolveErrorLabel: (code) =>
@@ -344,6 +345,12 @@ describe('sales-invoices-csv pure filters, multi-currency decimal.js summary, an
       issueCount: 0,
       errorCode: 'FILES_UNAVAILABLE',
     });
+    const issuedBrokenConnection = makeDraft({
+      id: '00000000-0000-4000-8000-000000000013',
+      state: 'issued',
+      issueCount: 0,
+      errorCode: 'PROVIDER_NOT_READY',
+    });
     const adjustmentDraft = makeDraft({
       id: '00000000-0000-4000-8000-000000000011',
       issueCount: 1,
@@ -367,6 +374,7 @@ describe('sales-invoices-csv pure filters, multi-currency decimal.js summary, an
     expect(isSalesInvoiceNeedsAttention(eodOverdueInvoice, now)).toBe(true);
     expect(isSalesInvoiceNeedsAttention(eodSameDayPending, now)).toBe(false);
     expect(isSalesInvoiceNeedsAttention(issuedFilesRetrying, now)).toBe(false);
+    expect(isSalesInvoiceNeedsAttention(issuedBrokenConnection, now)).toBe(true);
     expect(isSalesInvoiceCorrection(cleanDraft)).toBe(false);
     expect(isSalesInvoiceCorrection(adjustmentDraft)).toBe(true);
     expect(isSalesInvoiceCorrection(replacementIssued)).toBe(true);
@@ -382,12 +390,13 @@ describe('sales-invoices-csv pure filters, multi-currency decimal.js summary, an
       eodOverdueInvoice,
       eodSameDayPending,
       issuedFilesRetrying,
+      issuedBrokenConnection,
       adjustmentDraft,
       replacementIssued,
     ];
     expect(countSalesInvoiceQuickFilters(rows, now)).toEqual({
-      all: 12,
-      needs_attention: 8,
+      all: 13,
+      needs_attention: 9,
       corrections: 2,
     });
 
@@ -537,9 +546,23 @@ describe('sales-invoices-csv pure filters, multi-currency decimal.js summary, an
       errorCode: 'PROVIDER_UNAVAILABLE',
     });
 
+    const overdueCashRow = makeDraft({
+      id: '00000000-0000-4000-8000-000000000051',
+      buyerName: 'Cash Register Customer',
+      state: 'issued',
+      date: '2025-01-10',
+      issuedAt: '2025-01-10T04:00:00.000Z',
+      issuedNumber: '0000124',
+      total: '550000',
+      currency: 'VND',
+      seriesSymbol: '1C25MAA',
+      seriesKind: 'cash_register',
+      eodTransmissionState: 'pending_eod',
+    });
+
     // VN CSV: 13 columns including series, seriesKind, eodTransmission, and VN tax-authority pending wording
     const vnCsv = buildSalesInvoicesCsv({
-      rows: [row],
+      rows: [row, overdueCashRow],
       defaultCurrency: 'VND',
       isGlobal: false,
       isTruncated: true,
@@ -547,18 +570,19 @@ describe('sales-invoices-csv pure filters, multi-currency decimal.js summary, an
     });
     expect(vnCsv.startsWith(SALES_INVOICES_CSV_UTF8_BOM)).toBe(true);
     const vnLines = vnCsv.slice(1).split('\r\n').filter((l) => l.length > 0);
-    expect(vnLines).toHaveLength(3);
+    expect(vnLines).toHaveLength(4);
     expect(vnLines[0]).toContain('Invoice series');
     expect(vnLines[0]).toContain('Series type');
     expect(vnLines[0]).toContain('Tax-authority EOD transmission');
     expect(vnLines[1]).toContain('"\'=IMPORTXML(""https://evil.test"")"');
     expect(vnLines[1]).toContain(',1C26TAA,');
     expect(vnLines[1]).toContain(',2200000,VND,Waiting for the tax authority,');
-    expect(vnLines[2]).toContain('Notice: partial data');
-    expect(vnLines[2]).toContain('Exported 2 filtered rows from the 5 newest loaded invoices.');
+    expect(vnLines[2]).toContain(',Overdue EOD tax transmission,');
+    expect(vnLines[3]).toContain('Notice: partial data');
+    expect(vnLines[3]).toContain('Exported 2 filtered rows from the 5 newest loaded invoices.');
     // Truncation row column count matches header column count (13 columns => 12 commas outside quotes)
     expect(vnLines[0]!.split(',').length).toBe(13);
-    expect(vnLines[2]!.split(',').length).toBe(13);
+    expect(vnLines[3]!.split(',').length).toBe(13);
 
     // Global CSV: 10 columns, omits VN-only e-invoice series & tax-authority wording
     const globalRow = makeDraft({

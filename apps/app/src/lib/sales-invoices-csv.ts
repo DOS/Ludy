@@ -132,8 +132,8 @@ export function resolveSalesInvoiceCurrency(
  * True when an invoice requires human action before or after issuance:
  * - validation issues on a draft (`issueCount > 0`),
  * - provider/tax-authority failure or rejection (`state` is `failed`/`rejected`),
- * - held or returned submission (`errorCode !== null` while `draft`, `submitting`, or `pending`;
- *   excludes `issued` + `FILES_UNAVAILABLE` which retries automatically),
+ * - any non-null `errorCode` except `issued` + `FILES_UNAVAILABLE` (which retries automatically;
+ *   issued invoices with `PROVIDER_NOT_READY` still require reconnecting the provider),
  * - failed or overdue end-of-day tax transmission on an issued cash-register invoice.
  */
 export function isSalesInvoiceNeedsAttention(
@@ -152,10 +152,7 @@ export function isSalesInvoiceNeedsAttention(
 ): boolean {
   if (row.issueCount > 0) return true;
   if (row.state === 'failed' || row.state === 'rejected') return true;
-  if (
-    row.errorCode !== null &&
-    (row.state === 'draft' || row.state === 'submitting' || row.state === 'pending')
-  ) {
+  if (row.errorCode !== null && !(row.state === 'issued' && row.errorCode === 'FILES_UNAVAILABLE')) {
     return true;
   }
   if (row.state === 'issued' && row.eodTransmissionState === 'failed') return true;
