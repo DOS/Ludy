@@ -125,6 +125,7 @@ const FIELD_KEYS = [
   "sendAt",
   "orderId",
   "lineNo",
+  "quantity",
   "deliveredOn",
   "reason",
   "shipmentId",
@@ -978,6 +979,15 @@ export function EngageProposalCard({
           )}
         </div>
       )}
+      {kindKey === "crm_sales_order_deliver" &&
+        !engage.fields.some((f) => f.key === "quantity") && (
+          <p
+            className="text-sm text-muted-foreground"
+            data-testid="engage-deliver-full-remaining"
+          >
+            {t("engageDeliverFullRemaining")}
+          </p>
+        )}
       {client && !coworker && (
         <p className="text-sm text-muted-foreground">
           {t("engageWhoAsked", { client: client.client, host: client.host })}
