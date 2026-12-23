@@ -21,7 +21,7 @@ import { swappedAmountGuard } from './translation-amounts.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
 import { commitmentNotTheirs, selfKinOf, type SelfKin } from './commitment-ownership.ts';
 import type { BoundPorts } from './ports.ts';
-import { dayWordsGrounded, digitRunsHeld, everyLineReadsLikeInstruction, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
+import { anyLineReadsLikeInstruction, dayWordsGrounded, digitRunsHeld, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -115,7 +115,7 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
   const secondsOf = new Map<string, Map<number, Set<string>>>();
   // The words that very line says, for the polarity check (#7179).
   const wordsOf = new Map<string, Map<number, string>>();
-  // Each line this speaker says at that second, alone: a commitment resting on lines that all read like an instruction to the model repeats an injected line (#9323).
+  // Each line this speaker says at that second, alone: a commitment resting on a second where ANY line of this speaker reads like an instruction to the model repeats an injected line (#9323).
   const partsOf = new Map<string, Map<number, string[]>>();
   for (const s of segments) {
     const label = labelOf(s.speakerLabel);
@@ -184,8 +184,8 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
         hasPromptMarkupLeak(line.text) ||
         hasPromptMarkupLeak(text) ||
         hasAutonomousActionDirective(text) ||
-        // A line that only repeats an instruction the transcript holds for the model (#9323): the line it cites reads like an order to Vy, so it cannot back a commitment.
-        everyLineReadsLikeInstruction(partsOf.get(label)?.get(line.second as number) ?? []) ||
+        // A line that repeats an instruction the transcript holds for the model (#9323): a line this speaker says at the cited second reads like an order to Vy, so the second cannot back a commitment, whatever ordinary line stands beside it.
+        anyLineReadsLikeInstruction(partsOf.get(label)?.get(line.second as number) ?? []) ||
         (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
         text.includes('@') ||
         swappedDate(text) ||
