@@ -4,7 +4,7 @@
 // with safe 1-click "Recreate as new draft" preserving 100% ledger immutability and human approval.
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type {
   LyActionDraftContract,
@@ -14,6 +14,7 @@ import type {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
@@ -24,8 +25,16 @@ import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { formatMoney } from '../lib/format.ts';
 import { saveLyVoucherPrefill } from '../lib/ly-action-prefill.ts';
+import {
+  buildVoucherRecoveryCsv,
+  downloadVoucherRecoveryCsv,
+  filterVoucherRecoveryItems,
+  voucherRecoveryCsvFilename,
+  type VoucherRecoveryCsvLabels,
+} from '../lib/voucher-recovery-csv.ts';
 
 const DAY_WINDOW_OPTIONS = [30, 90, 180, 365] as const;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const FILTER_TABS: readonly VoucherRecoveryFilterKind[] = [
   'all',
   'document',
@@ -76,8 +85,10 @@ export function VoucherRecoveryPage() {
 
   const [days, setDays] = useState<number>(90);
   const [activeKind, setActiveKind] = useState<VoucherRecoveryFilterKind>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchInputId = useId();
 
   useEffect(() => {
     return () => {
@@ -98,12 +109,51 @@ export function VoucherRecoveryPage() {
 
   const data = recoveryQuery.data;
   const counts = data?.counts;
+  const allItems = useMemo(() => data?.items ?? [], [data?.items]);
 
-  const visibleItems = useMemo(() => {
-    const items = data?.items ?? [];
-    if (activeKind === 'all') return items;
-    return items.filter((item) => item.kind === activeKind);
-  }, [data?.items, activeKind]);
+  const visibleItems = useMemo(
+    () => filterVoucherRecoveryItems(allItems, activeKind, searchQuery),
+    [allItems, activeKind, searchQuery],
+  );
+
+  const hasSearch = searchQuery.trim() !== '';
+  const hasActiveFilters = hasSearch || activeKind !== 'all';
+  const canExportCsv = !recoveryQuery.isLoading && !recoveryQuery.isError && visibleItems.length > 0;
+
+  const handleExportCsv = () => {
+    if (!canExportCsv) return;
+    const labels: VoucherRecoveryCsvLabels = {
+      headers: {
+        reference: t('csv.headers.reference'),
+        kind: t('csv.headers.kind'),
+        voucherDate: t('csv.headers.voucherDate'),
+        reversedDate: t('csv.headers.reversedDate'),
+        reversedAt: t('csv.headers.reversedAt'),
+        partyName: t('csv.headers.partyName'),
+        amount: t('csv.headers.amount'),
+        currency: t('csv.headers.currency'),
+        cashAccount: t('csv.headers.cashAccount'),
+        originalMemo: t('csv.headers.originalMemo'),
+        reason: t('csv.headers.reason'),
+        originalEntryId: t('csv.headers.originalEntryId'),
+        reversalEntryId: t('csv.headers.reversalEntryId'),
+        voucherId: t('csv.headers.voucherId'),
+      },
+      itemKind: {
+        purchaseDocument: t('itemKind.purchaseDocument'),
+        saleDocument: t('itemKind.saleDocument'),
+        cashVoucher: t('itemKind.cashVoucher'),
+        journalVoucher: t('itemKind.journalVoucher'),
+      },
+    };
+    const csv = buildVoucherRecoveryCsv(visibleItems, labels);
+    const filename = voucherRecoveryCsvFilename({
+      orgSlug: slug,
+      days,
+      kind: activeKind,
+    });
+    downloadVoucherRecoveryCsv(filename, csv);
+  };
 
   const handleRecreate = (item: VoucherRecoveryItem) => {
     if (item.kind === 'cash_voucher') {
@@ -173,6 +223,17 @@ export function VoucherRecoveryPage() {
                 </NativeSelectOption>
               ))}
             </NativeSelect>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 max-md:min-h-11"
+              disabled={!canExportCsv}
+              onClick={handleExportCsv}
+              data-testid="recovery-export-csv"
+            >
+              {t('exportCsvAction')}
+            </Button>
             <Link
               to="/$slug/accounting"
               params={{ slug }}
@@ -185,7 +246,7 @@ export function VoucherRecoveryPage() {
         }
       />
 
-      <Card className="mb-4 border-border bg-muted/30 p-3.5" data-testid="recovery-immutability-notice">
+      <Card className="accounting-panel-reveal mb-4 border-border bg-muted/30 p-3.5" data-testid="recovery-immutability-notice">
         <p className="text-xs leading-relaxed text-muted-foreground">{t('immutabilityNotice')}</p>
       </Card>
 
@@ -220,6 +281,48 @@ export function VoucherRecoveryPage() {
         />
       </StatStrip>
 
+      <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <label htmlFor={searchInputId} className="sr-only">
+            {t('searchLabel')}
+          </label>
+          <Input
+            id={searchInputId}
+            type="search"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            placeholder={t('searchPlaceholder')}
+            className="min-h-11 min-w-56 flex-1 max-md:min-h-11"
+            data-testid="recovery-search-input"
+          />
+          {searchQuery !== '' && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-h-11 max-md:min-h-11"
+              onClick={() => setSearchQuery('')}
+              data-testid="recovery-search-clear"
+            >
+              {t('clearSearch')}
+            </Button>
+          )}
+        </div>
+        {!recoveryQuery.isLoading && !recoveryQuery.isError && (
+          <p
+            className="text-xs text-muted-foreground tabular-nums"
+            role="status"
+            aria-live="polite"
+            data-testid="recovery-result-count"
+          >
+            {t('resultCount', {
+              shown: String(visibleItems.length),
+              total: String(allItems.length),
+            })}
+          </p>
+        )}
+      </div>
+
       <Tabs
         className="gap-4"
         value={activeKind}
@@ -229,7 +332,7 @@ export function VoucherRecoveryPage() {
           <TabsList
             variant="line"
             aria-label={t('tabsAria')}
-            className="w-max min-w-full justify-start border-b"
+            className="h-auto w-max min-w-full justify-start border-b group-data-horizontal/tabs:h-auto"
             data-testid="recovery-kind-tabs"
           >
             {FILTER_TABS.map((tab) => {
@@ -247,7 +350,7 @@ export function VoucherRecoveryPage() {
                 <TabsTrigger
                   key={tab}
                   value={tab}
-                  className="flex-none px-3"
+                  className="min-h-11 flex-none px-3 max-md:min-h-11"
                   data-testid={`recovery-tab-${tab}`}
                 >
                   <span>{t(`tabs.${tab}`)}</span>
@@ -264,9 +367,9 @@ export function VoucherRecoveryPage() {
         </div>
 
         {FILTER_TABS.map((tab) => (
-          <TabsContent key={tab} value={tab}>
+          <TabsContent key={tab} value={tab} className="accounting-entry-reveal">
             {tab !== activeKind ? null : recoveryQuery.isError ? (
-              <Card className="border-destructive/40 bg-destructive/5 p-5" data-testid="recovery-error-state">
+              <Card className="accounting-panel-reveal border-destructive/40 bg-destructive/5 p-5" data-testid="recovery-error-state">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <p className="text-sm text-destructive">{t('errorLoading')}</p>
                   <Button
@@ -282,18 +385,44 @@ export function VoucherRecoveryPage() {
                 </div>
               </Card>
             ) : recoveryQuery.isLoading ? (
-              <div className="space-y-3" data-testid="recovery-loading-state">
+              <div className="space-y-3" data-testid="recovery-loading-state" aria-busy="true">
                 <Skeleton className="h-24 w-full rounded-lg" />
                 <Skeleton className="h-24 w-full rounded-lg" />
                 <Skeleton className="h-24 w-full rounded-lg" />
               </div>
             ) : visibleItems.length === 0 ? (
-              <Empty
-                title={t('empty.title')}
-                hint={t('empty.description', { days: String(days) })}
-              />
+              hasActiveFilters && allItems.length > 0 ? (
+                <div className="accounting-panel-reveal space-y-3" data-testid="recovery-empty-filtered">
+                  <Empty
+                    title={t('emptyFiltered.title')}
+                    hint={t('emptyFiltered.description')}
+                  />
+                  <div className="flex justify-center">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 max-md:min-h-11"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setActiveKind('all');
+                      }}
+                      data-testid="recovery-clear-filters"
+                    >
+                      {t('clearFilters')}
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="accounting-panel-reveal">
+                  <Empty
+                    title={t('empty.title')}
+                    hint={t('empty.description', { days: String(days) })}
+                  />
+                </div>
+              )
             ) : (
-              <div className="space-y-3" data-testid="recovery-items-list">
+              <div className="accounting-table-region space-y-3" data-testid="recovery-items-list">
                 {visibleItems.map((item) => (
                   <Card
                     key={`${item.kind}-${item.id}-${item.reversalEntryId}`}
@@ -343,6 +472,13 @@ export function VoucherRecoveryPage() {
                           <Link
                             to="/$slug/journal"
                             params={{ slug }}
+                            {...(ISO_DATE_RE.test(item.reversedDate)
+                              ? { search: { from: item.reversedDate, to: item.reversedDate } }
+                              : {})}
+                            {...(item.reversalEntryId ? { hash: `entry-${item.reversalEntryId}` } : {})}
+                            aria-label={t('inspectLedgerAria', {
+                              reference: item.reference || item.id.slice(0, 8),
+                            })}
                             className="inline-flex min-h-11 items-center rounded-md border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             data-testid={`recovery-inspect-${item.id}`}
                           >
