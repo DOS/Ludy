@@ -381,7 +381,7 @@ describe('mail configuration', () => {
     expect(loadConfig(base).MAIL_PROVIDER).toBe('smtp');
     expect(() => loadConfig({ ...base, MAIL_PROVIDER: 'resend' })).toThrow(/RESEND_API_KEY/);
     expect(() => loadConfig({ ...base, MAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_test' })).toThrow(/SMTP_FROM/);
-    expect(() => loadConfig({ ...base, MAIL_PROVIDER: 'postmark' })).toThrow(/MAIL_PROVIDER/);
+    expect(() => loadConfig({ ...base, MAIL_PROVIDER: 'mailgun' })).toThrow(/MAIL_PROVIDER/);
     expect(() => loadConfig({ ...base, RESEND_WEBHOOK_SECRET: 'not-a-secret' })).toThrow(/RESEND_WEBHOOK_SECRET/);
     const resend = loadConfig({ ...base, MAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_test', SMTP_FROM: 'noreply@mail.example.com', RESEND_WEBHOOK_SECRET: `whsec_${Buffer.alloc(24, 1).toString('base64')}` });
     const provider = createMailer(resend);
@@ -433,6 +433,89 @@ describe('mail configuration', () => {
     const hookProvider = createMailer(sesWithWebhook);
     expect(hookProvider).toMatchObject({ name: 'ses', enabled: true, sendRetrySafety: 'never' });
     expect(hookProvider.parseWebhook).toBeTypeOf('function');
+  });
+
+  it('sends through Postmark with MAIL_PROVIDER=postmark and constant-time webhook auth (#11939)', async () => {
+    expect(() => loadConfig({ ...base, MAIL_PROVIDER: 'postmark' })).toThrow(/POSTMARK_SERVER_TOKEN/);
+    expect(() => loadConfig({ ...base, MAIL_PROVIDER: 'postmark', POSTMARK_SERVER_TOKEN: 'pm-token-test' })).toThrow(/SMTP_FROM/);
+    expect(() => loadConfig({ ...base, POSTMARK_MESSAGE_STREAM: 'bad stream!' })).toThrow(/POSTMARK_MESSAGE_STREAM/);
+    expect(() => loadConfig({ ...base, POSTMARK_WEBHOOK_SECRET: 'too-short' })).toThrow(/POSTMARK_WEBHOOK_SECRET/);
+    expect(() => loadConfig({ ...base, POSTMARK_WEBHOOK_SECRET: 'change-me-in-production-1234' })).toThrow(/sample value/);
+    expect(() => loadConfig({ ...base, POSTMARK_WEBHOOK_BASIC_USER: 'only-user' })).toThrow(/POSTMARK_WEBHOOK_BASIC_PASS/);
+    expect(() => loadConfig({ ...base, POSTMARK_WEBHOOK_BASIC_USER: 'bad:user', POSTMARK_WEBHOOK_BASIC_PASS: 'long-enough-secret-1234' })).toThrow(
+      /POSTMARK_WEBHOOK_BASIC_USER/,
+    );
+    expect(() => loadConfig({ ...base, POSTMARK_WEBHOOK_BASIC_USER: 'user', POSTMARK_WEBHOOK_BASIC_PASS: 'change-me-basic-pass-1234' })).toThrow(
+      /sample value/,
+    );
+
+    const noHook = loadConfig({
+      ...base,
+      MAIL_PROVIDER: 'postmark',
+      POSTMARK_SERVER_TOKEN: 'pm-token-secret-123456',
+      POSTMARK_MESSAGE_STREAM: 'outbound',
+      SMTP_FROM: 'noreply@mail.example.com',
+    });
+    const noHookProvider = createMailer(noHook);
+    expect(noHookProvider).toMatchObject({ name: 'postmark', enabled: true, sendRetrySafety: 'never' });
+    expect(noHookProvider.parseWebhook).toBeUndefined();
+    expect(describeMailer(noHook)).toBe('Postmark (api.postmarkapp.com)');
+    expect(describeMailer(noHook)).not.toContain('pm-token-secret-123456');
+
+    const withSecret = loadConfig({
+      ...base,
+      MAIL_PROVIDER: 'postmark',
+      POSTMARK_SERVER_TOKEN: 'pm-token-secret-123456',
+      POSTMARK_WEBHOOK_SECRET: 'pm-webhook-secret-0123456789',
+      SMTP_FROM: 'noreply@mail.example.com',
+    });
+    const secretProvider = createMailer(withSecret);
+    expect(secretProvider).toMatchObject({ name: 'postmark', enabled: true, sendRetrySafety: 'never' });
+    expect(secretProvider.parseWebhook).toBeTypeOf('function');
+
+    const runtime = { orgless: async () => 1 } as unknown as Runtime;
+    expect(
+      await acceptMailWebhook(runtime, secretProvider, {
+        headers: { 'x-postmark-webhook-secret': 'pm-webhook-secret-0123456789' },
+        body: JSON.stringify({
+          RecordType: 'Bounce',
+          ID: 101,
+          Type: 'HardBounce',
+          TypeCode: 1,
+          MessageID: 'pm-msg-1',
+          BouncedAt: '2026-12-23T08:00:00Z',
+        }),
+      }),
+    ).toEqual({ status: 202, queued: 1 });
+    expect(
+      await acceptMailWebhook(runtime, secretProvider, {
+        headers: { 'x-postmark-webhook-secret': 'pm-webhook-secret-0123456789' },
+        body: JSON.stringify({ RecordType: 'Click', MessageID: 'pm-msg-1' }),
+      }),
+    ).toEqual({ status: 200, queued: 0 });
+    expect(
+      await acceptMailWebhook(runtime, secretProvider, {
+        headers: { 'x-postmark-webhook-secret': 'wrong-secret' },
+        body: 'not-json',
+      }),
+    ).toEqual({ status: 401, code: 'WEBHOOK_SIGNATURE' });
+    expect(
+      await acceptMailWebhook(runtime, secretProvider, {
+        headers: { 'x-postmark-webhook-secret': 'pm-webhook-secret-0123456789' },
+        body: 'not-json',
+      }),
+    ).toEqual({ status: 400, code: 'WEBHOOK_MALFORMED' });
+
+    const withBasic = loadConfig({
+      ...base,
+      MAIL_PROVIDER: 'postmark',
+      POSTMARK_SERVER_TOKEN: 'pm-token-secret-123456',
+      POSTMARK_WEBHOOK_BASIC_USER: 'ludy-hook',
+      POSTMARK_WEBHOOK_BASIC_PASS: 'basic-pass-secret-0123456789',
+      SMTP_FROM: 'noreply@mail.example.com',
+    });
+    const basicProvider = createMailer(withBasic);
+    expect(basicProvider.parseWebhook).toBeTypeOf('function');
   });
 
   it('awaits async MailProvider.parseWebhook in acceptMailWebhook (#4960)', async () => {

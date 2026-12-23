@@ -428,7 +428,7 @@ export function moduleDefinitions(
   configureEmail({
     spfInclude: config.MAIL_SPF_INCLUDE,
     deploymentFrom: config.SMTP_FROM,
-    complaintsSupported: config.MAIL_PROVIDER === 'resend' || config.MAIL_PROVIDER === 'ses',
+    complaintsSupported: config.MAIL_PROVIDER === 'resend' || config.MAIL_PROVIDER === 'ses' || config.MAIL_PROVIDER === 'postmark',
     brandName: config.BRAND_NAME,
     defaultMonthlySendCap: config.EMAIL_DEFAULT_MONTHLY_SEND_CAP,
     requireVerifiedApiDomain: !isLocalUrl(config.PUBLIC_URL) || config.MAIL_PROVIDER !== 'smtp',

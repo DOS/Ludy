@@ -9,7 +9,7 @@
 import { randomBytes } from 'node:crypto';
 import { ORG_HEADER } from '@ludy/kernel-contract';
 import { S3BlobStore, contextTokenKeyBytes, parseVaultKey, type S3Sender } from '@ludy/kernel-runtime';
-import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
+import { POSTMARK_MESSAGE_STREAM_PATTERN, SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
 import { AVAILABLE_MODULES, SAMPLE_DB_PASSWORDS, isLocalUrl, parseAppUrlAliases, parsePublicUrlAliases } from './config.ts';
 import { parseAllowedOrigins } from './cors.ts';
 import { parseUnsubscribeKey } from './email-unsubscribe-tokens.ts';
@@ -625,7 +625,7 @@ export function checkEnv(env: Env, now: number = Date.now()): CheckResult[] {
     else if (inboundPrevious === value(env, 'INBOUND_SECRET')) secrets.push('INBOUND_SECRET_PREVIOUS is the same as INBOUND_SECRET');
   }
   // Optional secrets: only a shipped sample value is wrong.
-  for (const name of ['INBOUND_SECRET', 'S3_SECRET_ACCESS_KEY', 'SMTP_PASS', 'RESEND_API_KEY', 'RESEND_WEBHOOK_SECRET', 'SES_SECRET_ACCESS_KEY', 'AI_API_KEY', 'TRANSCRIBE_API_KEY', 'CREDENTIAL_KEY', 'CREDENTIAL_KEY_PREVIOUS', 'CHANNEL_META_APP_SECRET', 'CHANNEL_META_APP_SECRET_PREVIOUS', 'MISA_AMIS_CLIENT_ID', 'MISA_ASP_CLIENT_ID', 'CHANNEL_INSTAGRAM_APP_SECRET', 'CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS', 'CHANNEL_META_WEBHOOK_VERIFY_TOKEN', 'CHANNEL_META_ADS_APP_SECRET', 'CHANNEL_META_ADS_APP_SECRET_PREVIOUS', 'CHANNEL_META_ADS_WRITE_APP_SECRET', 'CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS', 'CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET', 'CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN', 'CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET', 'CHANNEL_X_ADS_WRITE_CLIENT_SECRET', 'CHANNEL_OAUTH_HUB_API_KEY', 'CHANNEL_ZALO_APP_SECRET', 'CHANNEL_ZALO_OA_SECRET_KEY', 'CHANNEL_ZALO_OA_SECRET_KEY_PREVIOUS', 'CHANNEL_WHATSAPP_APP_SECRET', 'CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS', 'CHANNEL_WHATSAPP_VERIFY_TOKEN', 'CHANNEL_THREADS_APP_SECRET', 'CHANNEL_THREADS_APP_SECRET_PREVIOUS', 'CHANNEL_LINKEDIN_CLIENT_SECRET', 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET', 'CHANNEL_GOOGLE_CLIENT_SECRET', 'CHANNEL_TIKTOK_CLIENT_SECRET', 'CHANNEL_X_CLIENT_SECRET', 'CHANNEL_PINTEREST_APP_SECRET', 'MARKETPLACE_LAZADA_APP_SECRET', 'MARKETPLACE_TIKTOK_APP_KEY', 'MARKETPLACE_TIKTOK_APP_SECRET', 'MARKETPLACE_SHOPEE_PARTNER_KEY', 'MEDIA_PEXELS_API_KEY', 'VAPID_PRIVATE_KEY']) {
+  for (const name of ['INBOUND_SECRET', 'S3_SECRET_ACCESS_KEY', 'SMTP_PASS', 'RESEND_API_KEY', 'RESEND_WEBHOOK_SECRET', 'SES_SECRET_ACCESS_KEY', 'POSTMARK_SERVER_TOKEN', 'POSTMARK_WEBHOOK_SECRET', 'POSTMARK_WEBHOOK_BASIC_PASS', 'AI_API_KEY', 'TRANSCRIBE_API_KEY', 'CREDENTIAL_KEY', 'CREDENTIAL_KEY_PREVIOUS', 'CHANNEL_META_APP_SECRET', 'CHANNEL_META_APP_SECRET_PREVIOUS', 'MISA_AMIS_CLIENT_ID', 'MISA_ASP_CLIENT_ID', 'CHANNEL_INSTAGRAM_APP_SECRET', 'CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS', 'CHANNEL_META_WEBHOOK_VERIFY_TOKEN', 'CHANNEL_META_ADS_APP_SECRET', 'CHANNEL_META_ADS_APP_SECRET_PREVIOUS', 'CHANNEL_META_ADS_WRITE_APP_SECRET', 'CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS', 'CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET', 'CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN', 'CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET', 'CHANNEL_X_ADS_WRITE_CLIENT_SECRET', 'CHANNEL_OAUTH_HUB_API_KEY', 'CHANNEL_ZALO_APP_SECRET', 'CHANNEL_ZALO_OA_SECRET_KEY', 'CHANNEL_ZALO_OA_SECRET_KEY_PREVIOUS', 'CHANNEL_WHATSAPP_APP_SECRET', 'CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS', 'CHANNEL_WHATSAPP_VERIFY_TOKEN', 'CHANNEL_THREADS_APP_SECRET', 'CHANNEL_THREADS_APP_SECRET_PREVIOUS', 'CHANNEL_LINKEDIN_CLIENT_SECRET', 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET', 'CHANNEL_GOOGLE_CLIENT_SECRET', 'CHANNEL_TIKTOK_CLIENT_SECRET', 'CHANNEL_X_CLIENT_SECRET', 'CHANNEL_PINTEREST_APP_SECRET', 'MARKETPLACE_LAZADA_APP_SECRET', 'MARKETPLACE_TIKTOK_APP_KEY', 'MARKETPLACE_TIKTOK_APP_SECRET', 'MARKETPLACE_SHOPEE_PARTNER_KEY', 'MEDIA_PEXELS_API_KEY', 'VAPID_PRIVATE_KEY']) {
     if (name === 'INBOUND_SECRET' && value(env, 'INBOUND_DOMAIN')) continue;
     const secret = value(env, name);
     if (secret && (KNOWN_DEFAULTS.has(secret) || /change-?me/i.test(secret))) secrets.push(`${name} still has a sample value`);
@@ -666,7 +666,9 @@ export function checkEnv(env: Env, now: number = Date.now()): CheckResult[] {
     auth.push(
       mailProvider === 'ses'
         ? `SMTP_HOST is ${smtpHost ?? 'unset (docker compose then uses the local Mailpit)'}: bundled Supabase Auth still sends confirmation and recovery emails over SMTP even when MAIL_PROVIDER=ses; set SMTP_HOST to Amazon SES SMTP (for example email-smtp.${value(env, 'SES_REGION') ?? 'ap-southeast-1'}.amazonaws.com)`
-        : `SMTP_HOST is ${smtpHost ?? 'unset (docker compose then uses the local Mailpit)'}: with confirmations on, set a real SMTP server or nobody can confirm an email`,
+        : mailProvider === 'postmark'
+          ? `SMTP_HOST is ${smtpHost ?? 'unset (docker compose then uses the local Mailpit)'}: bundled Supabase Auth still sends confirmation and recovery emails over SMTP even when MAIL_PROVIDER=postmark; set SMTP_HOST to Postmark SMTP (smtp.postmarkapp.com)`
+          : `SMTP_HOST is ${smtpHost ?? 'unset (docker compose then uses the local Mailpit)'}: with confirmations on, set a real SMTP server or nobody can confirm an email`,
     );
   }
   if (!ownProvider && smtpHost && /^email-smtp\.[a-z0-9-]+\.amazonaws\.com$/i.test(smtpHost)) {
@@ -688,7 +690,7 @@ export function checkEnv(env: Env, now: number = Date.now()): CheckResult[] {
   if (stepUp !== undefined && stepUp !== 'required') auth.push(`AUTH_STEP_UP=${stepUp}: approvals and member changes must need MFA; set AUTH_STEP_UP=required`);
   add('Email confirmation and MFA step-up', auth, 'AUTH_AUTOCONFIRM=false with an SMTP server, and AUTH_STEP_UP=required');
 
-  // Outbound mail provider checks for HTTP providers (Resend / Amazon SES v2).
+  // Outbound mail provider checks for HTTP providers (Resend / Amazon SES v2 / Postmark).
   if (mailProvider === 'ses') {
     const sesProblems: (string | null)[] = [];
     const sesRegion = value(env, 'SES_REGION');
@@ -729,8 +731,44 @@ export function checkEnv(env: Env, now: number = Date.now()): CheckResult[] {
     if (!value(env, 'RESEND_API_KEY')) resendProblems.push('MAIL_PROVIDER=resend needs RESEND_API_KEY');
     if (!value(env, 'SMTP_FROM')) resendProblems.push('MAIL_PROVIDER=resend needs SMTP_FROM on a domain verified at Resend');
     add('Outbound mail', resendProblems, 'MAIL_PROVIDER=resend');
+  } else if (mailProvider === 'postmark') {
+    const postmarkProblems: (string | null)[] = [];
+    const serverToken = value(env, 'POSTMARK_SERVER_TOKEN');
+    if (!serverToken) postmarkProblems.push('MAIL_PROVIDER=postmark needs POSTMARK_SERVER_TOKEN');
+    else if (!/^[\x21-\x7e]{1,256}$/.test(serverToken)) postmarkProblems.push('POSTMARK_SERVER_TOKEN must be printable ASCII without whitespace');
+    const bareSmtpFrom = rawSmtpFrom ? (/<([^<>\s]+)>/.exec(rawSmtpFrom)?.[1] ?? rawSmtpFrom).trim().toLowerCase() : '';
+    if (!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(bareSmtpFrom) || bareSmtpFrom.endsWith('.local')) {
+      postmarkProblems.push('MAIL_PROVIDER=postmark needs SMTP_FROM set to a sender address on a domain verified in Postmark');
+    }
+    const stream = value(env, 'POSTMARK_MESSAGE_STREAM');
+    if (stream && !POSTMARK_MESSAGE_STREAM_PATTERN.test(stream)) {
+      postmarkProblems.push('POSTMARK_MESSAGE_STREAM is invalid (letters, digits, ., - and _, at most 64 characters)');
+    }
+    const webhookSecret = value(env, 'POSTMARK_WEBHOOK_SECRET');
+    if (webhookSecret && !/^[\x21-\x7e]{16,256}$/.test(webhookSecret)) {
+      postmarkProblems.push('POSTMARK_WEBHOOK_SECRET must be 16 to 256 printable ASCII characters without whitespace');
+    }
+    const basicUser = value(env, 'POSTMARK_WEBHOOK_BASIC_USER');
+    const basicPass = value(env, 'POSTMARK_WEBHOOK_BASIC_PASS');
+    if (Boolean(basicUser) !== Boolean(basicPass)) {
+      postmarkProblems.push('set both POSTMARK_WEBHOOK_BASIC_USER and POSTMARK_WEBHOOK_BASIC_PASS, or neither');
+    }
+    if (basicUser && !/^[\x21-\x39\x3b-\x7e]{1,128}$/.test(basicUser)) {
+      postmarkProblems.push('POSTMARK_WEBHOOK_BASIC_USER must be 1 to 128 printable ASCII characters without whitespace or colons');
+    }
+    if (basicPass && !/^[\x21-\x7e]{16,256}$/.test(basicPass)) {
+      postmarkProblems.push('POSTMARK_WEBHOOK_BASIC_PASS must be 16 to 256 printable ASCII characters without whitespace');
+    }
+    const hasPostmarkWebhook = Boolean(webhookSecret) || Boolean(basicUser && basicPass);
+    add(
+      'Outbound mail',
+      postmarkProblems,
+      hasPostmarkWebhook
+        ? `MAIL_PROVIDER=postmark${stream ? ` (stream ${stream})` : ''} with authenticated webhooks`
+        : `MAIL_PROVIDER=postmark${stream ? ` (stream ${stream})` : ''}`,
+    );
   } else if (mailProvider !== 'smtp') {
-    add('Outbound mail', [`MAIL_PROVIDER=${mailProvider} is unknown (expected smtp, resend or ses)`], 'MAIL_PROVIDER=smtp');
+    add('Outbound mail', [`MAIL_PROVIDER=${mailProvider} is unknown (expected smtp, resend, ses or postmark)`], 'MAIL_PROVIDER=smtp');
   }
 
   // Ads live launch (ADR-0043, #2296 W2-3): with ADS_LIVE_LAUNCH on the worker creates campaign objects at Meta (every one paused). That is for the owner's own live
@@ -1146,6 +1184,16 @@ export function checkEnv(env: Env, now: number = Date.now()): CheckResult[] {
             message: !value(env, 'SES_SNS_TOPIC_ARN')
               ? 'SES_SNS_TOPIC_ARN is unset: bounce and complaint webhooks (/webhooks/mail/ses) are off, so hard bounces and complaints will not update mail_suppression automatically; configure an SNS topic and SES Configuration Set (docs/runbooks/email-ses-pilot-cutover.md)'
               : 'SES_SNS_TOPIC_ARN is set without SES_CONFIGURATION_SET: set SES_CONFIGURATION_SET to your event-publishing configuration set or confirm a default configuration set is assigned on the verified Amazon SES identity so bounce and complaint events are published to SNS (docs/runbooks/email-ses-pilot-cutover.md)',
+          },
+        ]
+      : []),
+    ...(mailProvider === 'postmark' && !value(env, 'POSTMARK_WEBHOOK_SECRET') && !(value(env, 'POSTMARK_WEBHOOK_BASIC_USER') && value(env, 'POSTMARK_WEBHOOK_BASIC_PASS'))
+      ? [
+          {
+            item: 'Outbound mail',
+            status: 'manual' as const,
+            message:
+              'POSTMARK_WEBHOOK_SECRET and POSTMARK_WEBHOOK_BASIC_USER/PASS are unset: delivery, bounce and complaint webhooks (/webhooks/mail/postmark) are off, so hard bounces and spam complaints will not update mail_suppression automatically',
           },
         ]
       : []),

@@ -32,6 +32,9 @@ export interface OutboundMail {
   // RFC 2919 mailing list identifier (e.g. "<topic-id.domain>") and Gmail Feedback-ID for bulk campaign mail (#544).
   listId?: string;
   feedbackId?: string;
+  // Optional provider-level categorization tag and bounded string metadata (e.g. Postmark Tag / Metadata, #11939).
+  tag?: string;
+  metadata?: Readonly<Record<string, string>>;
   // Optional org DKIM key for direct SMTP signing (#540, #544); never logged.
   dkim?: { domainName: string; keySelector: string; privateKey: string };
 }
