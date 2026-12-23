@@ -986,6 +986,37 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Uy AI suggested reply draft on a social listening mention or review (#9894): cleared on erasure while keeping the row structure',
   },
+  // Campaign landing pages and PII-free submission metadata (#12123): visitor PII lives only in Hộp thư conversation and CRM party.
+  'ludy_social.landing_page.email_consent_label': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Org-configured email opt-in checkbox copy on a campaign landing page (#12123), not personal data of a person',
+  },
+  'ludy_social.landing_page.email_sequence_id': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'UUID reference to an org-configured email sequence on a campaign landing page (#12123), not personal data',
+  },
+  'ludy_social.landing_page_submission.email_contact_point_id': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'UUID reference to ludy_kernel.contact_point (#12123); the email value itself lives on contact_point and is erased there',
+  },
+  'ludy_social.landing_page_submission.email_sequence_id': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Snapshot UUID of the email sequence selected on the landing page at submission time (#12123), not personal data',
+  },
+  'ludy_social.landing_page_submission.email_enrollment_id': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'UUID reference to ludy_email.sequence_enrollment (#12123), not personal data',
+  },
+  'ludy_social.landing_page_submission.email_marketing_consent': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Boolean marketing opt-in flag on a PII-free landing page submission row (#12123), not personal data',
+  },
   // Notes and to-dos (#1678, notes step N9, ADR-0037 section 5): free text a member wrote, which may name or describe a
   // person. A shared note is listed with its text; a private note and every to-do (always private) are counted per
   // author, never shown, and the erasure deletes them once their author was told. The folded search words are rebuilt

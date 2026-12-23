@@ -115,6 +115,7 @@ import {
   zSocialSavedViewSave,
 } from './schemas.ts';
 import { SOCIAL_PACK_OCCASIONS, zEngageWakeOccasions, zSocialPackOccasion } from './engage-wake.ts';
+import { socialLandingPagesContract } from './social-landing-pages.ts';
 import { socialListeningContract } from './social-listening.ts';
 
 export const AI_DRAFT_IMAGES_MAX = 4;
@@ -821,4 +822,6 @@ export const socialContract = {
   },
   // BYO social listening & review connector (#9894).
   listening: socialListeningContract,
+  // Campaign landing pages & lead forms (/p/<slug>) feeding CRM pipelines (#12123).
+  landingPages: socialLandingPagesContract,
 };

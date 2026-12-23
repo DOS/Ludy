@@ -32,6 +32,8 @@ export const AI_FEATURES = {
   'social.label_suggest': 'social',
   // Uy operational coworker Inbox response-time bottleneck & workload imbalance digest + human-approved routing proposals (#12124, Wave D4): strictly PII-free aliases & aggregate counts, zero DB writes.
   'social.inbox_bottleneck_digest': 'social',
+  // Uy operational coworker one-page campaign landing page copy draft (#12123): structured headline/benefits/offer/FAQ/CTA tainted draft, zero DB writes, human approves before Publish.
+  'social.landing_page_draft': 'social',
   'crm.booking_schedule': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',

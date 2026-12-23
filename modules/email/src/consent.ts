@@ -2085,7 +2085,8 @@ export const emailOptInTokenIssue = defineCommand({
         !mailRow ||
         (mailRow.source !== 'email.import.commit' &&
           mailRow.source !== 'email.contact.invite' &&
-          mailRow.source !== 'email.api_v1.doi') ||
+          mailRow.source !== 'email.api_v1.doi' &&
+          mailRow.source !== 'email.landing_page.doi') ||
         mailRow.template_key !== 'email.signup_confirm' ||
         mailRow.to_hash !== emailHash ||
         normalizedMailTo !== normalizedCpEmail ||

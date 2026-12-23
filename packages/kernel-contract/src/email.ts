@@ -3362,5 +3362,23 @@ export const zEmailProviderWebhookSecretPayload = z.discriminatedUnion('provider
 ]);
 export type EmailProviderWebhookSecretPayload = z.infer<typeof zEmailProviderWebhookSecretPayload>;
 
+// System-only opt-in sequence enrollment from a published campaign landing page (#12123): runs only when the visitor
+// checked the explicit email marketing consent box. New or unconfirmed emails enter double opt-in (pending + confirm
+// mail) and enroll only after confirmation; already-subscribed contacts enroll idempotently per submissionId.
+export const zEmailSequenceEnrollFromLandingPageInput = z.strictObject({
+  submissionId: zId,
+  sequenceId: zId,
+  partyId: zId,
+  email: z.string().trim().min(3).max(254),
+  name: z.string().trim().max(120).nullable().optional(),
+  consentVersion: z.string().trim().min(1).max(64),
+  emailConsentTextVersion: z.string().trim().min(1).max(64).nullable().optional(),
+  consentedAt: z.iso.datetime({ offset: true }),
+  pageSlug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$/),
+  pageTitle: z.string().trim().min(1).max(120),
+  reconcileOnly: z.boolean().optional(),
+});
+export type EmailSequenceEnrollFromLandingPageInput = z.infer<typeof zEmailSequenceEnrollFromLandingPageInput>;
+
 
 

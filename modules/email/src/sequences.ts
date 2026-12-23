@@ -18,6 +18,7 @@ import {
   zEmailSequenceCrmTriggerInput,
   zEmailSequenceDecideCall,
   zEmailSequenceEnrollCall,
+  zEmailSequenceEnrollFromLandingPageInput,
   zEmailSequenceFunnelInput,
   zEmailSequenceGetInput,
   zEmailSequenceListInput,
@@ -70,6 +71,7 @@ import {
   type MarketingFooterContext,
   type SequenceFunnelStepDeliveryMetrics,
 } from './domain/index.ts';
+import { appendConsentAndSyncSubscription } from './consent.ts';
 import { emailManifest } from './manifest.ts';
 import { readOrgEmailLocale } from './org-locale.ts';
 import { deploymentPublicUrl } from './settings.ts';
@@ -2651,6 +2653,497 @@ export const emailSequenceEnrollForCrmTrigger = defineCommand({
   },
 });
 
+export const emailSequenceEnrollFromLandingPage = defineCommand({
+  name: 'email.sequence.enroll_from_landing_page',
+  input: zEmailSequenceEnrollFromLandingPageInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  writes: [
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'contact_point', [
+      'org_id',
+      'party_id',
+      'kind',
+      'value_norm',
+      'source_trust',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', [
+      'org_id',
+      'contact_point_id',
+      'topic_id',
+      'action',
+      'basis',
+      'source',
+      'evidence',
+      'occurred_at',
+    ]),
+    tableWrite(emailManifest.tables, 'ludy_email', 'subscription', [
+      'org_id',
+      'contact_point_id',
+      'topic_id',
+      'status',
+      'latest_event_id',
+      'operator_note',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(emailManifest.tables, 'ludy_email', 'sequence_enrollment', [
+      'sequence_id',
+      'contact_point_id',
+      'status',
+      'current_step',
+      'next_send_at',
+      'enrolled_at',
+      'completed_at',
+      'stopped_at',
+      'updated_at',
+    ]),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_message', [
+      'org_id',
+      'id',
+      'stream',
+      'source',
+      'source_id',
+      'template_key',
+      'to_address',
+      'to_hash',
+      'subject',
+      'payload',
+      'message_id_header',
+      'status',
+      'error_code',
+      'created_by',
+    ]),
+  ],
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{
+    enrolled: boolean;
+    pendingConfirmation: boolean;
+    contactPointId: string | null;
+    enrollmentId: string | null;
+    skippedReason: string | null;
+  }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    }
+    const emailNorm = input.email.trim().toLowerCase();
+    if (!emailNorm || !z.email().safeParse(emailNorm).success) {
+      return { enrolled: false, pendingConfirmation: false, contactPointId: null, enrollmentId: null, skippedReason: 'invalid_email' };
+    }
+
+    const sequence = await ctx.trx
+      .selectFrom('ludy_email.sequence')
+      .select([
+        'id',
+        'name',
+        'topic_id',
+        'trigger_kind',
+        'trigger_config',
+        'stop_on_reply',
+        'stop_on_unsubscribe',
+        'utm_enabled',
+        'utm_source',
+        'utm_medium',
+        'utm_campaign',
+        'utm_content',
+        'status',
+        'approved_content_hash',
+        'approved_by',
+        'approved_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.sequenceId)
+      .executeTakeFirst();
+
+    if (!sequence || sequence.status !== 'active' || !sequence.approved_content_hash || !sequence.approved_by || !sequence.approved_at) {
+      return { enrolled: false, pendingConfirmation: false, contactPointId: null, enrollmentId: null, skippedReason: 'sequence_inactive' };
+    }
+
+    const topic = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select(['id', 'name', 'preference_text', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', sequence.topic_id)
+      .executeTakeFirst();
+    if (!topic || topic.archived_at !== null) {
+      return { enrolled: false, pendingConfirmation: false, contactPointId: null, enrollmentId: null, skippedReason: 'topic_archived' };
+    }
+
+    const stepRows = await ctx.trx
+      .selectFrom('ludy_email.sequence_step')
+      .select(['id', 'step_order', 'delay_hours', 'locale', 'subject', 'preheader', 'blocks', 'content_hash', 'created_at', 'updated_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('sequence_id', '=', sequence.id)
+      .orderBy('step_order', 'asc')
+      .execute();
+    if (stepRows.length === 0) {
+      return { enrolled: false, pendingConfirmation: false, contactPointId: null, enrollmentId: null, skippedReason: 'no_steps' };
+    }
+    const steps = stepRows.map(mapStepRow);
+    const currentHash = computeSequenceContentHash({
+      name: sequence.name,
+      topicId: sequence.topic_id,
+      triggerKind: sequence.trigger_kind,
+      triggerConfig: parseTriggerConfig(sequence.trigger_config),
+      stopOnReply: sequence.stop_on_reply,
+      stopOnUnsubscribe: sequence.stop_on_unsubscribe,
+      utmEnabled: sequence.utm_enabled,
+      utmSource: sequence.utm_source,
+      utmMedium: sequence.utm_medium,
+      utmCampaign: sequence.utm_campaign,
+      utmContent: sequence.utm_content,
+      steps,
+    });
+    if (currentHash !== sequence.approved_content_hash) {
+      return { enrolled: false, pendingConfirmation: false, contactPointId: null, enrollmentId: null, skippedReason: 'hash_mismatch' };
+    }
+
+    // Never enroll an erased party or a suppressed email address (hard bounce, complaint, unsubscribe_all, manual, PDPL erasure).
+    const party = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'email', 'erased_at', 'duplicate_of'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.partyId)
+      .executeTakeFirst();
+    if (!party || party.erased_at !== null || party.duplicate_of !== null) {
+      return { enrolled: false, pendingConfirmation: false, contactPointId: null, enrollmentId: null, skippedReason: 'party_unavailable' };
+    }
+
+    const addressHash = await mailAddressHash(ctx, emailNorm);
+    const activeSup = await ctx.trx
+      .selectFrom('ludy_kernel.mail_suppression')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('to_hash', '=', addressHash)
+      .where('lifted_at', 'is', null)
+      .limit(1)
+      .executeTakeFirst();
+    if (activeSup) {
+      ctx.audit({ sequenceId: sequence.id, partyId: party.id, enrolled: false, skippedReason: 'suppressed' });
+      return { enrolled: false, pendingConfirmation: false, contactPointId: null, enrollmentId: null, skippedReason: 'suppressed' };
+    }
+
+    // Fail-closed anti-hijack guard: never attach an unverified visitor email to an existing phone-matched party
+    // that has no email or a different email, and never link an email already owned by a different party.
+    // Newly created landing-page parties already carry `party.email = emailNorm` (persisted across retries).
+    const partyEmailNorm = party.email?.trim().toLowerCase() || null;
+    const existingOrgEmailCp = await ctx.trx
+      .selectFrom('ludy_kernel.contact_point')
+      .select(['id', 'party_id', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('kind', '=', 'email')
+      .where('value_norm', '=', emailNorm)
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .limit(1)
+      .executeTakeFirst();
+    if (existingOrgEmailCp && existingOrgEmailCp.party_id !== party.id) {
+      ctx.audit({ sequenceId: sequence.id, partyId: party.id, enrolled: false, skippedReason: 'contact_email_mismatch' });
+      return { enrolled: false, pendingConfirmation: false, contactPointId: null, enrollmentId: null, skippedReason: 'contact_email_mismatch' };
+    }
+    const partyOwnsEmail =
+      partyEmailNorm === emailNorm ||
+      (existingOrgEmailCp !== undefined && existingOrgEmailCp.party_id === party.id);
+    if (!partyOwnsEmail) {
+      ctx.audit({ sequenceId: sequence.id, partyId: party.id, enrolled: false, skippedReason: 'contact_email_mismatch' });
+      return { enrolled: false, pendingConfirmation: false, contactPointId: null, enrollmentId: null, skippedReason: 'contact_email_mismatch' };
+    }
+    const otherPartyEmailCp = await ctx.trx
+      .selectFrom('ludy_kernel.contact_point')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('party_id', '=', party.id)
+      .where('kind', '=', 'email')
+      .where('erased_at', 'is', null)
+      .where('value_norm', '<>', emailNorm)
+      .limit(1)
+      .executeTakeFirst();
+    if (otherPartyEmailCp) {
+      ctx.audit({ sequenceId: sequence.id, partyId: party.id, enrolled: false, skippedReason: 'contact_email_mismatch' });
+      return { enrolled: false, pendingConfirmation: false, contactPointId: null, enrollmentId: null, skippedReason: 'contact_email_mismatch' };
+    }
+
+    let cp = existingOrgEmailCp;
+    if (cp && cp.erased_at !== null) {
+      return { enrolled: false, pendingConfirmation: false, contactPointId: null, enrollmentId: null, skippedReason: 'erased' };
+    }
+    if (!cp) {
+      cp = await ctx.trx
+        .insertInto('ludy_kernel.contact_point')
+        .values({
+          org_id: ctx.orgId,
+          party_id: party.id,
+          kind: 'email',
+          value_norm: emailNorm,
+          source_trust: 'external',
+          created_by: null,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning(['id', 'party_id', 'erased_at'])
+        .executeTakeFirstOrThrow();
+    }
+
+    // Serialize DOI rate checks and subscription sync per recipient + topic.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_email.lp_doi:${ctx.orgId}:${addressHash}:${sequence.topic_id}`}, 0))`.execute(ctx.trx);
+
+    const currentSub = await ctx.trx
+      .selectFrom('ludy_email.subscription')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('contact_point_id', '=', cp.id)
+      .where('topic_id', '=', sequence.topic_id)
+      .forUpdate()
+      .executeTakeFirst();
+
+    // Case 1: Contact already has verified subscribed consent for this topic -> enroll immediately (idempotently per submission).
+    if (currentSub?.status === 'subscribed') {
+      const priorForSubmission = await ctx.trx
+        .selectFrom('ludy_email.consent_event')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('contact_point_id', '=', cp.id)
+        .where('topic_id', '=', sequence.topic_id)
+        .where('basis', '=', 'form')
+        .where(sql<boolean>`evidence->>'messageId' = ${input.submissionId}`)
+        .limit(1)
+        .executeTakeFirst();
+      if (priorForSubmission) {
+        const existingEnr = await ctx.trx
+          .selectFrom('ludy_email.sequence_enrollment')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('sequence_id', '=', sequence.id)
+          .where('contact_point_id', '=', cp.id)
+          .orderBy('enrolled_at', 'desc')
+          .orderBy('id', 'desc')
+          .limit(1)
+          .executeTakeFirst();
+        return {
+          enrolled: existingEnr !== undefined,
+          pendingConfirmation: false,
+          contactPointId: cp.id,
+          enrollmentId: existingEnr?.id ?? null,
+          skippedReason: 'already_enrolled',
+        };
+      }
+
+      const rawConsentVersion = input.emailConsentTextVersion?.trim() || input.consentVersion;
+      const { rows: normVerRows } = await sql<{ ver: string }>`
+        SELECT ludy_email.normalize_consent_text_version(${ctx.orgId}::uuid, ${rawConsentVersion}) AS ver
+      `.execute(ctx.trx);
+      const consentTextVersion = normVerRows[0]?.ver ?? 'v1';
+      const consentedAt = new Date(input.consentedAt);
+      await ctx.trx
+        .insertInto('ludy_email.consent_event')
+        .values({
+          org_id: ctx.orgId,
+          contact_point_id: cp.id,
+          topic_id: sequence.topic_id,
+          action: 'opt_in',
+          basis: 'form',
+          source: 'origin:web_form',
+          evidence: JSON.stringify({
+            channel: 'web_form',
+            origin: 'web_form',
+            consentTextVersion,
+            messageId: input.submissionId,
+          }),
+          occurred_at: Number.isFinite(consentedAt.getTime()) ? consentedAt : ctx.now,
+        })
+        .execute();
+
+      const firstDelayHours = steps[0]?.delayHours ?? 0;
+      const nextSendAt = new Date(ctx.now.getTime() + firstDelayHours * 3_600_000);
+      const { rows: inserted } = await sql<{ id: string }>`
+        INSERT INTO ludy_email.sequence_enrollment (
+          org_id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, completed_at, stopped_at, updated_at
+        )
+        VALUES (
+          ${ctx.orgId}::uuid,
+          ${sequence.id}::uuid,
+          ${cp.id}::uuid,
+          'active',
+          0,
+          ${nextSendAt}::timestamptz,
+          ${ctx.now}::timestamptz,
+          NULL,
+          NULL,
+          ${ctx.now}::timestamptz
+        )
+        ON CONFLICT (org_id, sequence_id, contact_point_id) WHERE status = 'active' DO NOTHING
+        RETURNING id
+      `.execute(ctx.trx);
+
+      let enrollmentId = inserted[0]?.id ?? null;
+      const alreadyEnrolled = enrollmentId === null;
+      if (!enrollmentId) {
+        const existingEnr = await ctx.trx
+          .selectFrom('ludy_email.sequence_enrollment')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('sequence_id', '=', sequence.id)
+          .where('contact_point_id', '=', cp.id)
+          .where('status', '=', 'active')
+          .executeTakeFirst();
+        enrollmentId = existingEnr?.id ?? null;
+      }
+
+      ctx.audit({
+        sequenceId: sequence.id,
+        partyId: party.id,
+        contactPointId: cp.id,
+        enrolled: enrollmentId !== null,
+        alreadyEnrolled,
+        enrollmentId,
+      });
+      return {
+        enrolled: enrollmentId !== null,
+        pendingConfirmation: false,
+        contactPointId: cp.id,
+        enrollmentId,
+        skippedReason: alreadyEnrolled ? 'already_enrolled' : null,
+      };
+    }
+
+    // Case 2: Unconfirmed or previously unsubscribed address -> genuine double opt-in (pending + confirm email).
+    // Never mark an anonymous form submission as subscribed or override an opt-out without inbox confirmation.
+    if (input.reconcileOnly === true) {
+      return {
+        enrolled: false,
+        pendingConfirmation: true,
+        contactPointId: cp.id,
+        enrollmentId: null,
+        skippedReason: 'pending_confirmation',
+      };
+    }
+
+    const priorForSubmission = await ctx.trx
+      .selectFrom('ludy_email.consent_event')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('contact_point_id', '=', cp.id)
+      .where('topic_id', '=', sequence.topic_id)
+      .where(sql<boolean>`evidence->>'messageId' = ${input.submissionId}`)
+      .limit(1)
+      .executeTakeFirst();
+    if (priorForSubmission) {
+      return {
+        enrolled: false,
+        pendingConfirmation: true,
+        contactPointId: cp.id,
+        enrollmentId: null,
+        skippedReason: 'pending_confirmation',
+      };
+    }
+
+    // Per-recipient hourly cap matching public signup forms (5 DOI mails/hour per recipient + topic)
+    // to prevent public landing pages from mail-bombing unconfirmed addresses.
+    const oneHourAgo = new Date(ctx.now.getTime() - 3_600_000);
+    const { rows: recentDoiRows } = await sql<{ total: string }>`
+      SELECT pg_catalog.count(*)::text AS total
+      FROM ludy_kernel.mail_message m
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.source = 'email.landing_page.doi'
+        AND m.to_hash = ${addressHash}
+        AND m.payload->>'topicId' = ${sequence.topic_id}
+        AND m.created_at > ${oneHourAgo}::timestamptz
+    `.execute(ctx.trx);
+    if (Number(recentDoiRows[0]?.total ?? '0') >= 5) {
+      ctx.audit({
+        sequenceId: sequence.id,
+        partyId: party.id,
+        contactPointId: cp.id,
+        enrolled: false,
+        pendingConfirmation: false,
+        skippedReason: 'rate_limited',
+      });
+      return {
+        enrolled: false,
+        pendingConfirmation: false,
+        contactPointId: cp.id,
+        enrollmentId: null,
+        skippedReason: 'rate_limited',
+      };
+    }
+
+    const rawConsentVersion = input.emailConsentTextVersion?.trim() || input.consentVersion;
+    const { rows: normVerRows } = await sql<{ ver: string }>`
+      SELECT ludy_email.normalize_consent_text_version(${ctx.orgId}::uuid, ${rawConsentVersion}) AS ver
+    `.execute(ctx.trx);
+    const consentTextVersion = normVerRows[0]?.ver ?? 'v1';
+    const consentedAt = new Date(input.consentedAt);
+    const { eventId } = await appendConsentAndSyncSubscription(ctx, {
+      contactPointId: cp.id,
+      topicId: sequence.topic_id,
+      action: 'opt_in',
+      basis: 'double_opt_in',
+      source: 'origin:web_form',
+      evidence: {
+        channel: 'web_form',
+        origin: 'web_form',
+        consentTextVersion,
+        messageId: input.submissionId,
+      },
+      occurredAt: Number.isFinite(consentedAt.getTime()) ? consentedAt : ctx.now,
+    });
+
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('name')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const orgName = (tenant?.name ?? 'Ludy').replace(/\s+/g, ' ').trim().slice(0, 200);
+    const topicName = topic.name.replace(/\s+/g, ' ').trim().slice(0, 120);
+    const formTitle = input.pageTitle.replace(/\s+/g, ' ').trim().slice(0, 120);
+    const subject = `[${orgName}] Xác nhận đăng ký nhận email: ${topicName}`;
+
+    const mailRecords = await batchCreateMailMessages(ctx, [
+      {
+        stream: 'transactional',
+        source: 'email.landing_page.doi',
+        sourceId: eventId,
+        templateKey: 'email.signup_confirm',
+        to: emailNorm,
+        subject,
+        status: 'queued',
+        payload: {
+          contactPointId: cp.id,
+          topicId: sequence.topic_id,
+          orgName,
+          topicName,
+          preferenceText: topic.preference_text,
+          formTitle,
+          source: 'origin:web_form',
+          consentTextVersion,
+        },
+      },
+    ]);
+
+    const queued = mailRecords[0]?.status === 'queued';
+    ctx.audit({
+      sequenceId: sequence.id,
+      partyId: party.id,
+      contactPointId: cp.id,
+      enrolled: false,
+      pendingConfirmation: queued,
+      skippedReason: queued ? 'pending_confirmation' : 'suppressed',
+    });
+    return {
+      enrolled: false,
+      pendingConfirmation: queued,
+      contactPointId: cp.id,
+      enrollmentId: null,
+      skippedReason: queued ? 'pending_confirmation' : 'suppressed',
+    };
+  },
+});
+
 export const sequenceCommands = [
   emailSequenceCreate,
   emailSequenceUpdate,
@@ -2660,6 +3153,7 @@ export const sequenceCommands = [
   emailSequenceResume,
   emailSequenceEnroll,
   emailSequenceEnrollForCrmTrigger,
+  emailSequenceEnrollFromLandingPage,
   emailSequenceStopEnrollment,
   emailSequenceDispatchEnrollment,
 ];
