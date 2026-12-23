@@ -85,7 +85,7 @@ import { apiFetch, errorMessage, fetchVideoTicket, isStepUpRequired, orpc, query
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { isImeComposing } from '../lib/ime.ts';
 import { isMeetingDetailTab, parseMeetingDetailTab, syncMeetingDetailTabUrl, type MeetingDetailTab } from '../lib/meeting-detail-tab.ts';
-import type { PostMeetingHubAnchor } from '../lib/meeting-post-hub.ts';
+import { buildPostMeetingHubModel, type PostMeetingHubAnchor } from '../lib/meeting-post-hub.ts';
 import { useMediaQuery } from '../lib/media.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { applyRate, readStoredRate, seekPlayers, storeRate, type PlaybackRate } from '../lib/playback.ts';
@@ -1077,6 +1077,7 @@ export function MeetingDetailPage() {
     savedSummaryNoteId: handoffQuery.data?.summaryNoteId ?? null,
     actionItemTodos: handoffQuery.data?.actionItemTodos,
   });
+  const postHubModel = useMemo(() => buildPostMeetingHubModel(postHubInput), [postHubInput]);
   const {
     handleAcceptCleanTasks: handleHubAcceptCleanTasks,
     handleSaveMinutesNote: handleHubSaveMinutesNote,
@@ -1498,9 +1499,10 @@ export function MeetingDetailPage() {
           }
           actions={
             <>
-              {resultsData && (
+              {resultsData && !postHubModel.isEmpty && (
                 <PostMeetingHubTrigger
                   input={postHubInput}
+                  model={postHubModel}
                   onAcceptCleanTasks={handleHubAcceptCleanTasks}
                   onSaveMinutesNote={notesOn ? handleHubSaveMinutesNote : undefined}
                   onSavePersonalTodos={notesOn ? handleHubSavePersonalTodos : undefined}
@@ -1772,6 +1774,7 @@ export function MeetingDetailPage() {
             <section
               aria-labelledby={followupAnalysisHeadingId}
               hidden={followupGroup !== 'all' && followupGroup !== 'analysis'}
+              data-has-visible="true"
               className="meetings-handoff-group space-y-6"
               data-testid="meeting-followup-group-analysis"
             >
@@ -1805,6 +1808,7 @@ export function MeetingDetailPage() {
             <section
               aria-labelledby={followupHistoryHeadingId}
               hidden={followupGroup !== 'all' && followupGroup !== 'history'}
+              data-has-visible="true"
               className="meetings-handoff-group space-y-6"
               data-testid="meeting-followup-group-history"
             >

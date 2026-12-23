@@ -1950,6 +1950,15 @@ export function usePostMeetingHubData({
   savedSummaryNoteId,
   actionItemTodos,
 }: UsePostMeetingHubDataOptions): PostMeetingHubDataResult {
+  const isRecorder = results?.isRecorder ?? false;
+  const published = results?.published ?? null;
+  const draft = results?.draft ?? null;
+  const items = results?.items ?? EMPTY_ACTION_ITEMS;
+  const hasPublishedResult = published !== null;
+  const hasPublishedAny = hasPublishedResult || items.some((i) => i.stage === 'published');
+  const hasPublishedSummary = hasSummaryText(published);
+  const canQueryChatPreview = Boolean(isRecorder && hasPublishedAny && orgRole && orgRole !== 'viewer');
+
   const summaryStatusQuery = useQuery({
     ...orpc.meetings.results.summaryStatus.queryOptions({ input: { meetingId } }),
     enabled: false,
@@ -1975,10 +1984,64 @@ export function usePostMeetingHubData({
     ...orpc.meetings.chat.channels.queryOptions({ input: {} }),
     enabled: false,
   });
+  // Fetch once per published meeting for non-viewer recorders (deduplicated across header + inline hub via READ_ONCE).
   const chatPreviewQuery = useQuery({
     ...orpc.meetings.chat.preview.queryOptions({ input: { meetingId } }),
-    enabled: false,
+    ...READ_ONCE,
+    retry: false,
+    enabled: canQueryChatPreview,
   });
+  const [chatStatusPosted, setChatStatusPosted] = useState(false);
+  useEffect(() => {
+    setChatStatusPosted(false);
+    if (!canQueryChatPreview || typeof queryClient.getQueryCache !== 'function') return;
+    const cache = queryClient.getQueryCache();
+    const statusBaseKey = orpc.meetings.chat.status.key();
+    const keyPartMatches = (expected: unknown, actual: unknown): boolean => {
+      if (expected === actual) return true;
+      if (Array.isArray(expected) && Array.isArray(actual) && expected.length === actual.length) {
+        return expected.every((item, idx) => item === actual[idx]);
+      }
+      return false;
+    };
+    const matchMeetingStatus = (queryKey: readonly unknown[], data: unknown): 'sent' | 'queued' | null => {
+      if (!Array.isArray(statusBaseKey) || queryKey.length <= statusBaseKey.length) return null;
+      for (let i = 0; i < statusBaseKey.length; i += 1) {
+        if (!keyPartMatches(statusBaseKey[i], queryKey[i])) return null;
+      }
+      const tail = queryKey[statusBaseKey.length] as
+        | { meetingId?: unknown; input?: { meetingId?: unknown } | undefined }
+        | undefined;
+      const keyMeetingId = tail?.meetingId ?? tail?.input?.meetingId;
+      if (keyMeetingId !== meetingId) return null;
+      const state = (data as { state?: unknown } | undefined)?.state;
+      if (state === 'sent' || state === 'queued') return state;
+      return null;
+    };
+    const scanCache = () => {
+      for (const entry of cache.findAll({ queryKey: statusBaseKey })) {
+        const matched = matchMeetingStatus(entry.queryKey, entry.state.data);
+        if (matched !== null) {
+          setChatStatusPosted(true);
+          return;
+        }
+      }
+    };
+    scanCache();
+    const unsubscribe = cache.subscribe((event) => {
+      if (event.type !== 'updated') return;
+      const matched = matchMeetingStatus(event.query.queryKey, event.query.state.data);
+      if (matched !== null) {
+        setChatStatusPosted(true);
+        if (matched === 'sent') {
+          void queryClient.invalidateQueries({
+            queryKey: orpc.meetings.chat.preview.key({ input: { meetingId } }),
+          });
+        }
+      }
+    });
+    return unsubscribe;
+  }, [canQueryChatPreview, meetingId]);
   const followupRepliesQuery = useQuery({
     ...orpc.meetings.followup.replies.queryOptions({ input: { meetingId } }),
     enabled: false,
@@ -2003,13 +2066,6 @@ export function usePostMeetingHubData({
   });
 
   const modules = safeInstalledModules();
-  const isRecorder = results?.isRecorder ?? false;
-  const published = results?.published ?? null;
-  const draft = results?.draft ?? null;
-  const items = results?.items ?? EMPTY_ACTION_ITEMS;
-  const hasPublishedResult = published !== null;
-  const hasPublishedAny = hasPublishedResult || items.some((i) => i.stage === 'published');
-  const hasPublishedSummary = hasSummaryText(published);
 
   const unread =
     Boolean(draft?.tainted) ||
@@ -2093,9 +2149,9 @@ export function usePostMeetingHubData({
   );
 
   const chatPreviewChannels = chatPreviewQuery.data?.channels ?? [];
-  const chatPosted = chatPreviewChannels.some(
-    (channel) => channel.last === 'sent' || channel.last === 'busy',
-  );
+  const chatPosted =
+    chatStatusPosted ||
+    chatPreviewChannels.some((channel) => channel.last === 'sent' || channel.last === 'busy');
   const hasChatWebhook = Boolean(
     isRecorder &&
       hasPublishedAny &&
@@ -3081,6 +3137,7 @@ function MeetingResultsPanel({
             <section
               aria-labelledby={notesGroupHeadingId}
               hidden={effectiveHandoffGroup !== 'all' && effectiveHandoffGroup !== 'notes_tasks'}
+              data-has-visible="true"
               className="meetings-handoff-group space-y-3"
               data-testid="meeting-handoff-group-notes_tasks"
             >
@@ -3113,7 +3170,12 @@ function MeetingResultsPanel({
             <section
               {...(hasVisibleCrmProjects ? { 'aria-labelledby': crmGroupHeadingId } : {})}
               hidden={effectiveHandoffGroup !== 'all' && effectiveHandoffGroup !== 'crm_projects'}
-              className="meetings-handoff-group space-y-3 empty:hidden"
+              data-has-visible={hasVisibleCrmProjects ? 'true' : 'false'}
+              className={
+                hasVisibleCrmProjects
+                  ? 'meetings-handoff-group space-y-3 empty:hidden'
+                  : 'meetings-handoff-group empty:hidden'
+              }
               data-testid="meeting-handoff-group-crm_projects"
             >
               {hasVisibleCrmProjects && (
@@ -3144,7 +3206,12 @@ function MeetingResultsPanel({
             <section
               {...(hasVisibleDelivery ? { 'aria-labelledby': deliveryGroupHeadingId } : {})}
               hidden={effectiveHandoffGroup !== 'all' && effectiveHandoffGroup !== 'delivery'}
-              className="meetings-handoff-group space-y-3 empty:hidden"
+              data-has-visible={hasVisibleDelivery ? 'true' : 'false'}
+              className={
+                hasVisibleDelivery
+                  ? 'meetings-handoff-group space-y-3 empty:hidden'
+                  : 'meetings-handoff-group empty:hidden'
+              }
               data-testid="meeting-handoff-group-delivery"
             >
               {hasVisibleDelivery && (
@@ -3193,7 +3260,12 @@ function MeetingResultsPanel({
           <section
             {...(hasVisibleGovernance ? { 'aria-labelledby': governanceGroupHeadingId } : {})}
             hidden={effectiveHandoffGroup !== 'all' && effectiveHandoffGroup !== 'governance'}
-            className="meetings-handoff-group space-y-3 empty:hidden"
+            data-has-visible={hasVisibleGovernance ? 'true' : 'false'}
+            className={
+              hasVisibleGovernance
+                ? 'meetings-handoff-group space-y-3 empty:hidden'
+                : 'meetings-handoff-group empty:hidden'
+            }
             data-testid="meeting-handoff-group-governance"
           >
             {hasVisibleGovernance && (
