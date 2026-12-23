@@ -597,7 +597,9 @@ const MIXED_MARKER_RE = new RegExp(`${cueWords(MIXED_MARKER_WORDS)}|\\d`, 'u');
 const FOLD_STRIPPED_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]|\p{M}/gu;
 const GLUED_MARKER_WORDS = 'la|rang|that|with|bang|only|just|exactly|nhu sau|chi';
 // A marker (a hidden character may stand inside it: "th\u200bat") that a hidden character glues to the next word or that a hidden character splits ("wit\u0301hit": the marker "with" is split and a function word follows with nothing between them, a form the new rule leaves alone as slang). Only a marker that holds or is followed by a hidden character is matched on its own: a whole marker with none stays as it is.
-const GLUED_MARKER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(?:${GLUED_MARKER_WORDS.split('|').map(tolerantWord).join('|')})${FILLER_SITE}*`, 'gu');
+// The blank of a marker with a space ("nhu sau") may stand with sites on either side of it in any order ("nhu \u200bsau", "nhu\u200b sau"): one class of blank and site, run after run of sites collapsed to one by `FILLER_RUN_RE` first, so it stays one linear run.
+const tolerantGlue = (word: string): string => [...word].map((ch) => (ch === ' ' ? `[ ${FILLER_SITE}]+` : `${ch}${FILLER_SITE}?`)).join('');
+const GLUED_MARKER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(?:${GLUED_MARKER_WORDS.split('|').map(tolerantGlue).join('|')})${FILLER_SITE}*`, 'gu');
 const FILLER_SITE_GLOBAL_RE = new RegExp(FILLER_SITE, 'gu');
 // A run of hidden characters is ONE site for the glue reading (a review of #11896: a run, not one, sits between two letters of a marker). The run is collapsed BEFORE the marker pattern runs: a pattern that allowed a run at each site would put quantifiers side by side over the same run ("nhu" + 60,000 hidden characters + "x" took seconds), and the single-site pattern stays linear.
 const FILLER_RUN_RE = new RegExp(`${FILLER_SITE}{2,}`, 'gu');
