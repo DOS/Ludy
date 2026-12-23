@@ -29,6 +29,7 @@ export const LEGAL_CITATION_IDS = [
   'vn/luat/qlt-38-2019-qh14/art-17',
   'vn/tt/133-2016-btc/art-12',
   'vn/tt/99-2025-btc/art-1',
+  'vn/nd/441-2026-nd-cp/art-1',
 ] as const;
 export type LegalCitationId = (typeof LEGAL_CITATION_IDS)[number];
 
@@ -354,6 +355,22 @@ export const LEGAL_CITATION_REGISTRY: Readonly<Record<LegalCitationId, LegalCita
     amendedNoteVi: null,
     amendedNoteEn: null,
     officialSourceLabel: 'Bộ Tài chính - Thông tư số 99/2025/TT-BTC',
+  },
+  'vn/nd/441-2026-nd-cp/art-1': {
+    id: 'vn/nd/441-2026-nd-cp/art-1',
+    shortCode: 'NĐ 441/2026/NĐ-CP',
+    titleVi: 'Ngoại lệ thanh toán không dùng tiền mặt khi tính chi phí được trừ thuế TNDN (từ kỳ thuế 2026)',
+    titleEn: 'CIT deductible-expense non-cash payment exceptions (Decree 441/2026/ND-CP, tax year 2026+)',
+    summaryVi:
+      'Ban hành và có hiệu lực ngày 14/12/2026, áp dụng từ kỳ tính thuế TNDN năm 2026: cần kế toán xác minh riêng các ngoại lệ chi bằng tiền mặt khi tính chi phí được trừ thuế TNDN (gồm thu mua nông sản trực tiếp từ người sản xuất hoặc lập bảng kê 01/TNDN của cá nhân, hộ kinh doanh có tổng từ 5 triệu đồng trở lên cùng người bán trong ngày, và chi lương, thưởng tiền mặt tại địa bàn kinh tế - xã hội khó khăn hoặc đặc biệt khó khăn). Tách biệt với điều kiện khấu trừ thuế GTGT đầu vào theo NĐ 181/2025/NĐ-CP.',
+    summaryEn:
+      'Issued and effective 2026-12-14, applicable from the 2026 CIT tax period: accountants must separately verify CIT cash-payment exception candidates (direct purchases of agricultural products from producers or 01/TNDN list-based purchases from individuals/household businesses totaling 5,000,000 VND or more from the same seller on the same day, and cash salary/bonus payments where workplace or current residence may fall in an eligible difficult or specially difficult socio-economic area). Distinct from input VAT deduction rules under Decree 181/2025/ND-CP.',
+    effectiveFrom: '2026-12-14',
+    effectiveTo: null,
+    supersededById: null,
+    amendedNoteVi: null,
+    amendedNoteEn: null,
+    officialSourceLabel: 'Chính phủ - Nghị định số 441/2026/NĐ-CP (áp dụng từ kỳ thuế 2026)',
   },
 };
 

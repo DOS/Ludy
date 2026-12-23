@@ -60521,7 +60521,7 @@ export const vi = {
         },
         cit_deductibility_provisional: {
           name: '7. Chi phí được trừ thuế TNDN và thuế tạm nộp 80%',
-          help: 'Kiểm tra trần lãi vay 30% EBITDA (NĐ 132), TK 811, vốn điều lệ chưa góp đủ, phúc lợi (TT 96) và tạm nộp 80% thuế TNDN.',
+          help: 'Kiểm tra lãi vay NĐ 132, TK 811, vốn góp, phúc lợi TT 96, ngoại lệ chi tiền mặt NĐ 441/2026 và tạm nộp 80% TNDN.',
           linkLabel: 'Mở Kế toán',
         },
       },
@@ -60550,7 +60550,7 @@ export const vi = {
         stock_156_inventory_mismatch: 'Lệch tổng giá trị tồn kho so với sổ cái 156 ({count})',
         stock_1381_waiting_shortage: 'Còn số dư tài sản thiếu chờ xử lý (TK 1381) ({count})',
         stock_632_cogs_variance: 'Chênh lệch giá vốn xuất kho so với tài khoản 632 ({count})',
-        non_cash_invoice_unchecked: 'Hóa đơn mua vào vượt ngưỡng chưa xác nhận thanh toán không tiền mặt ({count})',
+        non_cash_invoice_unchecked: 'Hóa đơn mua vào vượt ngưỡng chưa xác nhận thanh toán không tiền mặt để khấu trừ GTGT ({count})',
         cash_voucher_above_threshold: 'Phiếu chi tiền mặt 111 đạt hoặc vượt ngưỡng quy định ({count})',
         unusual_duplicate_invoice: 'Bút toán trùng hóa đơn chưa rà soát ({count})',
         unusual_control_manual: 'Bút toán nhập tay vào tài khoản tổng hợp chưa rà soát ({count})',
@@ -60563,6 +60563,8 @@ export const vi = {
         cit_tt96_unpaid_charter_capital: 'Có lãi vay TK 6351 khi vốn điều lệ góp (TK 4111) chưa đủ hoặc chưa khai báo ({count})',
         cit_tt96_welfare_cap: 'Chi phúc lợi vượt mức 1 tháng lương bình quân thực hiện (TT 96/2015) ({count})',
         cit_provisional_under_80pct: 'Thuế TNDN tạm nộp (TK 3334) thấp hơn 80% số ước tính cả năm ({count})',
+        cit_decree441_cash_purchase_review: 'Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP: chi tiền mặt thu mua nông sản / bảng kê 01/TNDN từ 5 triệu/ngày ({count})',
+        cit_decree441_cash_payroll_review: 'Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP: chi lương, thưởng tiền mặt cần xác minh địa bàn khó khăn ({count})',
         generic: 'Phát hiện {code} ({count})',
       },
       explanation: {
@@ -61133,6 +61135,9 @@ export const vi = {
         notApplicablePair: 'Không áp dụng',
         noFindings: 'Không phát hiện chênh lệch trong kỳ.',
         findingsSummary: 'Phát hiện {count} điểm cần kiểm tra.',
+        vatScopeBadge: 'Khấu trừ thuế GTGT đầu vào',
+        decree441VerifyBadge: 'Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP',
+        decree441NoAutoApproveNote: 'Không tự duyệt chi phí được trừ. Kế toán cần đối chiếu bảng kê 01/TNDN, xác nhận địa bàn và phiếu chi.',
       },
     },
     pairs: {
