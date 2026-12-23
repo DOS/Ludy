@@ -1214,5 +1214,23 @@ describe('reply-item-check (#6821)', () => {
     const cupHundredTwentyFive: VerifiedReplyItemSource = { ...cupZeroSource, onHand: '10', lastSoldPrice: '125', currency: 'USD' };
     expect(checkReplyItemFigures('Cốc giá 0.125 USD ạ.', [cupSubDollar]).status).toBe('verified');
     expect(checkReplyItemFigures('Cốc giá 0.125 USD ạ.', [cupHundredTwentyFive]).status).toBe('mismatch');
+
+    // 39. Prototype-property suffixes (e.g. `100constructor`, `1toString`, `2valueOf`, `3__proto__`)
+    // must never resolve Object.prototype methods or throw an uncaught DecimalError.
+    for (const protoBody of [
+      'Cà phê Arabica 500g mã 100constructor giá 250.000đ ạ.',
+      'Cà phê Arabica 500g mã 1toString giá 250.000đ ạ.',
+      'Cà phê Arabica 500g mã 2valueOf giá 250.000đ ạ.',
+      'Cà phê Arabica 500g mã 3__proto__ giá 250.000đ ạ.',
+    ]) {
+      expect(() => checkReplyItemFigures(protoBody, [COFFEE]), protoBody).not.toThrow();
+      expect(checkReplyItemFigures(protoBody, [COFFEE]).status, protoBody).toBe('verified');
+      const protoEval = await evaluateReplyItemGrounding(protoBody, [COFFEE_ID], fullCatalogQuery);
+      expect(protoEval.checkStatus, protoBody).toBe('verified');
+      expect(protoEval.blocked, protoBody).toBe(false);
+    }
+    const protoNoPrice = await evaluateReplyItemGrounding('Mã đơn 100constructor hoặc 1toString ạ.', undefined, fullCatalogQuery);
+    expect(protoNoPrice.checkStatus).toBe('not_applicable');
+    expect(protoNoPrice.blocked).toBe(false);
   });
 });

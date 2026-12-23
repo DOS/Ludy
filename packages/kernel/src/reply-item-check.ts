@@ -241,20 +241,28 @@ const SAVED_REPLY_STOPWORDS = new Set([
   'the', 'is', 'are', 'for', 'and', 'with', 'from', 'this', 'that', 'our', 'your', 'price', 'only',
 ]);
 
-const MULTIPLIER_SCALE: Readonly<Record<string, string>> = {
-  k: '1000',
-  nghin: '1000',
-  'nghìn': '1000',
-  ngan: '1000',
-  'ngàn': '1000',
-  m: '1000000',
-  tr: '1000000',
-  trieu: '1000000',
-  'triệu': '1000000',
-  b: '1000000000',
-  ty: '1000000000',
-  'tỷ': '1000000000',
-};
+const MULTIPLIER_SCALE: ReadonlyMap<string, string> = new Map<string, string>([
+  ['k', '1000'],
+  ['nghin', '1000'],
+  ['nghìn', '1000'],
+  ['ngan', '1000'],
+  ['ngàn', '1000'],
+  ['m', '1000000'],
+  ['tr', '1000000'],
+  ['trieu', '1000000'],
+  ['triệu', '1000000'],
+  ['b', '1000000000'],
+  ['ty', '1000000000'],
+  ['tỷ', '1000000000'],
+]);
+
+function scaleDecimal(raw: string, scale: string): string | null {
+  try {
+    return canonicalNumber(new Decimal(raw).times(scale).toFixed());
+  } catch {
+    return null;
+  }
+}
 
 const VND_CURRENCY_SUFFIXES = new Set(['đ', '₫', 'd', 'đồng', 'dong', 'vnđ', 'vnd']);
 const VND_ONLY_MULTIPLIERS = new Set(['nghìn', 'nghin', 'ngàn', 'ngan', 'tr', 'triệu', 'trieu', 'tỷ', 'ty']);
@@ -1221,9 +1229,9 @@ function extractFiguresFromClause(
     // Compound Vietnamese shorthand (e.g. `1tr5` = 1,500,000, `2k5` = 2,500).
     if (match.groups?.compLead && match.groups?.compMul && match.groups?.compFrac) {
       const mulLower = match.groups.compMul.toLowerCase();
-      const scale = MULTIPLIER_SCALE[mulLower];
+      const scale = MULTIPLIER_SCALE.get(mulLower);
       if (!scale) continue;
-      const val = canonicalNumber(new Decimal(`${match.groups.compLead}.${match.groups.compFrac}`).times(scale).toFixed());
+      const val = scaleDecimal(`${match.groups.compLead}.${match.groups.compFrac}`, scale);
       if (val !== null) {
         out.push({
           raw,
@@ -1289,9 +1297,9 @@ function extractFiguresFromClause(
     const isMeterItemUnit = attached !== undefined && suffixLower === 'm' && (itemUnits.has('m') || itemUnitsFolded.has('m'));
     const compoundMoneyMatch = suffixLower ? COMPOUND_MONEY_SUFFIX_RE.exec(suffixLower) : null;
     const mulScale = compoundMoneyMatch?.[1]
-      ? MULTIPLIER_SCALE[compoundMoneyMatch[1].toLowerCase()]
+      ? MULTIPLIER_SCALE.get(compoundMoneyMatch[1].toLowerCase())
       : suffixLower && !isMeterItemUnit
-        ? MULTIPLIER_SCALE[suffixLower]
+        ? MULTIPLIER_SCALE.get(suffixLower)
         : undefined;
     const isCurrencySuffix =
       compoundMoneyMatch !== null ||
@@ -1352,7 +1360,7 @@ function extractFiguresFromClause(
       const explicitCurrency = rawExplicitCurrency;
       const base = tokenCandidates(numPart);
       const candidates = mulScale
-        ? [...new Set(base.map((c) => canonicalNumber(new Decimal(c).times(mulScale).toFixed())).filter((v): v is string => v !== null))]
+        ? [...new Set(base.map((c) => scaleDecimal(c, mulScale)).filter((v): v is string => v !== null))]
         : base;
       if (candidates.length > 0) {
         out.push({
