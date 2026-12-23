@@ -1,6 +1,5 @@
 import type { ArgumentMismatches, AssertNone, CatalogShape } from '../catalog.ts';
 import type { Messages } from './vi.ts';
-
 // English messages. Checked against the Vietnamese catalog: a missing or extra key, or a message whose ICU arguments
 // or tags differ from the Vietnamese one, fails the typecheck.
 export const en = {
@@ -52,7 +51,6 @@ export const en = {
       system: 'Match the system',
       light: 'Light',
       dark: 'Dark',
-
   },
     orgLeft: 'The owner of {org} revoked this session in that organization, so you have left it. Your other organizations still work.',
     peek: {
@@ -23388,7 +23386,6 @@ export const en = {
     s2eNoAccounts: 'No cash or bank balance or movement in this period.',
     unmappedGroupName: 'No group yet',
     groupNames: { materials_goods: 'Materials and goods', wages_insurance: 'Wages and insurance', depreciation: 'Depreciation', outside_services: 'Outside services', interest: 'Interest', other: 'Other expenses' },
-
   },
   minutesTemplates: {
     title: 'Company minutes templates',
@@ -24358,7 +24355,6 @@ export const en = {
       emptyHint: 'Connect one on the Ads screen and its figures will show here.',
     },
   },
-
   // Email (#540, email plan 3.4): the sender domains an org sends from.
   email: {
     title: 'Email Marketing',
@@ -26948,9 +26944,7 @@ export const en = {
   memberRoles: {
     roles: {
       finance: {
-
-      mcp: { stock_items: 'Read stock on hand (internal)' },
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },        chief_accountant: 'Chief accountant', accountant: 'Accountant', viewer: 'Accounting viewer', entity_chief_accountant: 'Entity chief accountant' },
+        chief_accountant: 'Chief accountant', accountant: 'Accountant', viewer: 'Accounting viewer', entity_chief_accountant: 'Entity chief accountant' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Sales' },
       desk: { agent: 'Customer support' },
@@ -26959,7 +26953,6 @@ export const en = {
     },
     hints: {
       finance: {
-
         chief_accountant: 'Approves posting proposals, unlocks locked months and marks VAT returns filed, as an owner does.',
         accountant: 'Says the member keeps the books. Adds no permission beyond the base role yet, except working with Vy, unless an owner denies it.',
         viewer: 'Says the member only follows the accounting figures. Adds no permission beyond the base role yet.',
@@ -30903,7 +30896,6 @@ export const en = {
         session: { revoke: 'Signed out a session' },
       },
       finance: {
-
         journal: { reverse: 'Reversed a journal entry' },
         journal_voucher: {
         record: 'Posted an accounting voucher' },
@@ -30957,7 +30949,6 @@ export const en = {
         calendar_connection: 'Calendar connection',
       },
       finance: {
-
         document: 'Document',
         purchase_document: 'Purchase invoice',
         journal_entry: 'Journal entry',
@@ -40301,7 +40292,6 @@ export const en = {
       dismissBtn: 'Cancel',
       stagedToast: 'Staged {gm} proposal into the bulk bar. Review and click Apply when ready.',
     },
-
   },
   tasks: {
     title: 'Team tasks',
@@ -45569,7 +45559,6 @@ export const en = {
       HOUSEHOLD_RATE_MISSING: 'There is no tax percentage for one of the trades in the profile',
       HOUSEHOLD_SPLIT_INVALID: 'The split of revenue by trade does not fit: each trade once, none negative, together no more than the ledger revenue, and nothing to split for a single trade',
       HOUSEHOLD_DEDUCTION_INVALID: 'The PIT threshold deduction allocation is not valid: each trade once, none negative, each no more than that trade\'s positive year-to-date revenue, and together no more than the yearly threshold',
-
       NOTE_NOT_FOUND: 'This note was not found.',
       NOTE_AUTHOR_ONLY: 'Only the author can do this; owners and admins may also pin, archive or delete a shared note.',
       NOTE_IN_TRASH: 'This note is in the trash; restore it first.',
@@ -48369,6 +48358,9 @@ export const en = {
       },
     },
     crm: {
+      items: {
+        last_sold_prices: 'Read last sold prices',
+      },
       booking: {
         brief_target: 'Check whether you may read the pre-meeting facts for a booking',
         cancel: 'Cancel a booking',
@@ -48729,6 +48721,7 @@ export const en = {
         summary: 'View the weekly sales summary (Monday to Sunday)',
       },
       mcp: {
+        items_list: 'Read items, prices and stock for AI',
         deal_create: 'Lets a connected AI app create a sales deal',
         deal_context: 'Let a company AI app read combined deal, contact, quote, and thread context',
         deal_move: 'Lets a connected AI app move a deal to another stage',
@@ -48862,36 +48855,18 @@ export const en = {
       ad_invoice: {
         posting_status: 'Read the posting status of ad invoices',
       },
-
       sales_order: {
         period_activity: 'Read sales orders with sales invoice or AR 131 receipt activity in a period',
         settlement: 'Read sales order details, payment documents, and remaining amount',
       },
-
       customer: {
         brief_summary: "Read a customer's open/overdue receivables and last 3 sales invoices",
       },
       party: {
         balance_confirmation: 'Generate a balance confirmation letter for a customer or supplier',
-
-
-
-
-
-
-
-
-
         invoice_summary: 'Read a customer\'s open invoice count, overdue amount, and latest invoice and payment dates',
-
       },
-
       supplier: {
-
-
-
-
-
         brief_summary: "Read a supplier's unpaid payables and last 3 purchase bills",
       },
       expense_variance: 'View the expense lines that moved in a month against last month and the 3-month average',
@@ -49476,6 +49451,7 @@ export const en = {
         list: 'List legal entities for the finance screens',
       },
       mcp: {
+        stock_items: 'Read stock on hand (internal)',
         cash_forecast: 'Let an AI app read the 30, 60 and 90-day cash forecast',
         invoices: 'Show an AI app the list of recorded invoices',
         marketplace_order: 'Let an AI app read the status and item lines of one linked marketplace order',
@@ -63181,7 +63157,6 @@ export const en = {
     },
   },
 } as const satisfies CatalogShape<Messages>;
-
 // Names every English message whose arguments differ from the Vietnamese one. The check runs over the sections of the catalog in five groups, by the first letter of the section's name, because one assertion over the whole
 // catalog reached TypeScript's limit on instantiations (TS2589, "excessively deep") once the catalog grew past it, and each statement gets its own budget. The last group takes every section the letter groups
 // leave out, so a section is checked whatever it is called. A message missing from English is still reported by `satisfies CatalogShape<Messages>` above.
