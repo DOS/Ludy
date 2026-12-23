@@ -474,7 +474,6 @@ function lineShare(unit: NoteUnit, line: MinutesLine): number | null {
   if (!line.figures.every((f) => unit.figures.some((k) => sameFigure(k, f)))) return null;
   return line.days.every((d) => unit.days.some((k) => sameDay(d, k))) ? held : null;
 }
-const unitSaysLine = (unit: NoteUnit, line: MinutesLine): boolean => lineShare(unit, line) !== null;
 
 // Whether two lines are about the same thing, one holding most of the other's words: only these compete for a sentence.
 function linesCompete(a: MinutesLine, b: MinutesLine): boolean {
@@ -656,32 +655,56 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
     }
     return known;
   };
-  const saidBy = said.map((_, n) =>
-    units.flatMap((_u, at) => {
-      const mine = (shares[at] as Array<number | null>)[n];
-      if (mine === null || mine === undefined) return [];
-      const beaten = (shares[at] as Array<number | null>).some((other, m) => m !== n && other !== null && other > mine && compete(n, m));
-      return beaten ? [] : [at];
-    }),
-  );
+  // Per sentence, once: the items it matches at all and the best of those shares. The pair bound is checked on these counts before any pair of items is compared.
+  const candidates = shares.map((row) => row.flatMap((v, n) => (v === null ? [] : [n])));
+  const bestShare = shares.map((row) => row.reduce<number>((top, v) => (v !== null && v > top ? v : top), 0));
+  const candidateWork = candidates.reduce((sum, list, at) => sum + (list.length * list.length + 20 * list.length) * ((units[at] as NoteUnit).seq.length + 1), 0);
+  if (candidateWork > PAIR_WORK_CAP) return refusedUnread(items.length, decisions.length);
+  const saidBy: number[][] = said.map(() => []);
+  units.forEach((_u, at) => {
+    const row = shares[at] as Array<number | null>;
+    for (const n of candidates[at] as number[]) {
+      const mine = row[n] as number;
+      // The sentence's best matches are kept; a weaker match is kept unless a competing title matches it better.
+      const beaten = mine < (bestShare[at] as number) && (candidates[at] as number[]).some((m) => m !== n && (row[m] as number) > mine && compete(n, m));
+      if (!beaten) (saidBy[n] as number[]).push(at);
+    }
+  });
   // A sentence that says k items costs k squared in the nearest-owner check, times its length: past this bound the note is not read.
   const perUnit: number[] = Array.from({ length: units.length }, () => 0);
   for (const at of saidBy.flat()) perUnit[at] = (perUnit[at] as number) + 1;
   const pairWork = perUnit.reduce((sum, k, at) => sum + (k * k + 20 * k) * ((units[at] as NoteUnit).seq.length + 1), 0);
   if (pairWork > PAIR_WORK_CAP) return refusedUnread(items.length, decisions.length);
   const flippedLines = new Set<string>();
+  // The decisions the same way: per sentence, once, the decisions it matches and the best share; the pair bound first.
+  const decisionShares = units.map((u) => decisions.map((decision) => lineShare(u, decision)));
+  const decisionCandidates = decisionShares.map((row) => row.flatMap((v, d) => (v === null ? [] : [d])));
+  const decisionBest = decisionShares.map((row) => row.reduce<number>((top, v) => (v !== null && v > top ? v : top), 0));
+  const decisionWork = decisionCandidates.reduce((sum, list, at) => sum + (list.length * list.length + 20 * list.length) * ((units[at] as NoteUnit).seq.length + 1), 0);
+  if (decisionWork > PAIR_WORK_CAP) return refusedUnread(items.length, decisions.length);
+  const decisionRivals = new Map<string, boolean>();
+  const decisionsCompete = (a: number, b: number): boolean => {
+    const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+    let known = decisionRivals.get(key);
+    if (known === undefined) {
+      known = linesCompete(decisions[a] as MinutesLine, decisions[b] as MinutesLine);
+      decisionRivals.set(key, known);
+    }
+    return known;
+  };
   decisions.forEach((decision, d) => {
-    const saying = units.filter((u) => unitSaysLine(u, decision));
+    const saying = units.flatMap((u, at) => ((decisionShares[at] as Array<number | null>)[d] !== null ? [at] : []));
     if (saying.length === 0) {
       gaps.decisionsMissing += 1;
       return;
     }
     // The negation is read only in a sentence that is about this decision and not a closer one ("Gửi báo giá cho khách An" and "Không gửi báo giá cho khách Bình" are two decisions, not one turned around).
-    const about = saying.filter((u) => {
-      const mine = lineShare(u, decision) as number;
-      return !decisions.some((other, e) => e !== d && linesCompete(decision, other) && (lineShare(u, other) ?? 0) > mine);
+    const about = saying.filter((at) => {
+      const row = decisionShares[at] as Array<number | null>;
+      const mine = row[d] as number;
+      return mine >= (decisionBest[at] as number) || !(decisionCandidates[at] as number[]).some((e) => e !== d && (row[e] as number) > mine && decisionsCompete(d, e));
     });
-    if (about.some((u) => followupNoteFlipsNegation(decision.text, u.text))) flippedLines.add(`d:${d}`);
+    if (about.some((at) => followupNoteFlipsNegation(decision.text, (units[at] as NoteUnit).text))) flippedLines.add(`d:${d}`);
   });
   items.forEach((item, n) => {
     const me = said[n] as SaidItem;

@@ -117,6 +117,7 @@ describe('known gaps (#12192)', () => {
   const facts: FollowupNoteFacts = { summary: '', decisions: ['Duyệt đề xuất giá mới'], items: [{ title: 'Kiểm kê kho bột', who: 'Hương', when: 'trước thứ năm' }] };
   it.todo('refuses "Hương hủy việc kiểm kê kho bột trước thứ năm" for "Hương kiểm kê kho bột trước thứ năm" (#12192)');
   it.todo('refuses "Hủy đề xuất giá mới" for "Duyệt đề xuất giá mới" (#12192)');
+  it.todo('refuses "Không giữ giá bơ đến hết tháng năm." for the decision "Giữ giá bơ đến hết tháng năm." (the negation check misses it; #12192)');
   it('is silent on them today (pinned only so a change is seen)', () => {
     expect(noteOmitsOrMisattributes(facts, '- Duyệt đề xuất giá mới.\n- Hương hủy việc kiểm kê kho bột trước thứ năm.')).toBe(false);
   });
@@ -153,5 +154,15 @@ describe('the work bounds', () => {
     const honorifics: FollowupNoteFacts = { summary: '', decisions: [], items: [{ title: 'Gửi cho chị Nguyễn', who: 'Anh Nguyễn', when: '' }, { title: 'Gửi cho anh Nguyễn', who: 'Chị Nguyễn', when: '' }] };
     expect(noteOmitsOrMisattributes(honorifics, '- Chị Nguyễn: Gửi cho chị Nguyễn.\n- Anh Nguyễn: Gửi cho anh Nguyễn.')).toBe(true);
 });
+  it('refuses 100 short sentences against 4,000 identical items, or 4,000 identical decisions, in well under a second (the best match is worked out once per sentence)', () => {
+    // The first version of the best match compared every pair of an item and a sentence that says it: 10 s for this shape.
+    const body = Array.from({ length: 100 }, () => 'kiểm kê.').join('\n');
+    const items = Array.from({ length: 4_000 }, () => ({ title: 'kiểm kê', who: 'Bách', when: '' }));
+    const decisions = Array.from({ length: 4_000 }, () => 'kiểm kê');
+    const started = Date.now();
+    expect(noteOmitsOrMisattributes({ summary: '', decisions: [], items }, body)).toBe(true);
+    expect(noteOmitsOrMisattributes({ summary: '', decisions, items: [] }, body)).toBe(true);
+    expect(Date.now() - started < 1_000, 'takes well under a second').toBe(true);
+  });
 });
 
