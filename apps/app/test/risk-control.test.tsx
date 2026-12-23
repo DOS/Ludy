@@ -637,6 +637,7 @@ describe('RiskControlView (#8259)', () => {
       highValueThresholdVnd: '5000000',
       thresholdCitation: RISK_CONTROL_CURRENT_THRESHOLD_CITATION,
       staleDays: 7,
+      totalFindings: 0,
       severityCounts: { high: 0, medium: 0, low: 0 },
       scannedPurchaseInvoices: 3,
       totalPurchaseInvoices: 3,

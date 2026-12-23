@@ -60297,7 +60297,7 @@ export const vi = {
         },
         cit_deductibility_provisional: {
           name: '7. Chi phí được trừ thuế TNDN và thuế tạm nộp 80%',
-          help: 'Kiểm tra trần lãi vay 30% EBITDA (NĐ 132), TK 811, vốn điều lệ chưa góp đủ, phúc lợi (TT 96), ngoại lệ chi tiền mặt NĐ 441/2026 và tạm nộp 80% thuế TNDN.',
+          help: 'Kiểm tra lãi vay NĐ 132, TK 811, vốn góp, phúc lợi TT 96, ngoại lệ chi tiền mặt NĐ 441/2026 và tạm nộp 80% TNDN.',
           linkLabel: 'Mở Kế toán',
         },
       },
@@ -60913,7 +60913,7 @@ export const vi = {
         findingsSummary: 'Phát hiện {count} điểm cần kiểm tra.',
         vatScopeBadge: 'Khấu trừ thuế GTGT đầu vào',
         decree441VerifyBadge: 'Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP',
-        decree441NoAutoApproveNote: 'Hệ thống không tự duyệt chi phí được trừ thuế TNDN. Kế toán cần đối chiếu bảng kê 01/TNDN, xác nhận địa bàn/cư trú và phiếu chi trước khi quyết toán.',
+        decree441NoAutoApproveNote: 'Không tự duyệt chi phí được trừ. Kế toán cần đối chiếu bảng kê 01/TNDN, xác nhận địa bàn và phiếu chi.',
       },
     },
     pairs: {

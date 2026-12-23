@@ -60889,7 +60889,7 @@ export const en = {
         findingsSummary: '{count} items need review.',
         vatScopeBadge: 'Input VAT deduction',
         decree441VerifyBadge: 'Needs accountant verification under Decree 441/2026/ND-CP',
-        decree441NoAutoApproveNote: 'CIT deductibility is never auto-approved. An accountant must verify the 01/TNDN purchase list, seller or employee area/residence confirmation, and payment vouchers.',
+        decree441NoAutoApproveNote: 'CIT deductibility is never auto-approved. Accountant must verify form 01/TNDN, area/residence records, and payment vouchers.',
       },
     },
     pairs: {
