@@ -152,6 +152,7 @@ describe('Resend webhooks', () => {
     };
     const other = `whsec_${Buffer.from('another-secret-another-secret-ab').toString('base64')}`;
     expect(reason(signed(body, { secret: other }))).toBe('signature');
+    expect(reason(signed(body, { secret: 'whsec_' }))).toBe('signature');
     expect(reason({ ...signed(body), body: body.replace('Permanent', 'Transient') })).toBe('signature');
     const { 'svix-signature': _drop, ...unsigned } = signed(body).headers;
     expect(reason({ headers: unsigned, body })).toBe('signature');

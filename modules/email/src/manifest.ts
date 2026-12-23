@@ -60,6 +60,7 @@ export const emailManifest = defineModule({
         'webhook_key',
         'webhook_configured',
         'masked_key_hint',
+        'credential_generation',
         'ses_region',
         'ses_configuration_set',
         'ses_sns_topic_arn',

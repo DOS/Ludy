@@ -133,6 +133,7 @@ export function verifySvix(secret: string, request: WebhookRequest, now: number 
   const seconds = Number(timestamp);
   if (!/^\d{1,12}$/.test(timestamp) || Math.abs(now - seconds * 1000) > TOLERANCE_MS) throw new WebhookRejected('stale');
   const key = Buffer.from(secret.replace(/^whsec_/, ''), 'base64');
+  if (key.length === 0) throw new WebhookRejected('signature');
   const expected = createHmac('sha256', key).update(`${id}.${timestamp}.${request.body}`).digest();
   // "v1,<base64> v1,<base64>": any one matching signature is enough (Svix sends several while a secret rotates).
   const match = signatures.split(' ').some((entry) => {

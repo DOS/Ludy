@@ -260,6 +260,23 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       }),
     ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED', status: 403 });
 
+    // Malformed Resend webhook secret (bare whsec_ or non-base64) is rejected with 422 before storage.
+    await expect(
+      configureEmailProviderAccount({
+        runtime: api,
+        broker: vault1,
+        orgId,
+        actor: asFreshOwner(owner),
+        input: {
+          provider: 'resend',
+          apiKey: apiKeySecret,
+          webhookSecret: 'whsec_',
+          idempotencyKey: randomUUID(),
+        },
+        apiBaseUrl: 'https://api.ludy.test',
+      }),
+    ).rejects.toMatchObject({ code: 'EMAIL_PROVIDER_INVALID', status: 422 });
+
     // Owner WITH fresh MFA configures Resend BYO account cleanly; retrying with same idempotencyKey replays cleanly
     // even though AEAD sealing generates fresh random nonces on each call.
     const cfgIdem = randomUUID();
@@ -859,6 +876,104 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     );
     expect(unentitledOutcome).toEqual({ action: 'recorded', outcome: 'failed', code: 'EMAIL_UNENTITLED' });
     expect(platformCalls).toEqual(['auth-user@example.test']);
+
+    // 5c. Missing worker broker is a server fault -> pauses BYO dispatch (BYO_BROKER_UNAVAILABLE) without
+    //     failing the mail or corrupting provider_account.status to auth_error.
+    const brokerMissingMsg = await worker.execute<{ id: string }>(
+      'kernel.byo_test.queue',
+      { stream: 'transactional', templateKey: 'email.test_byo', to: 'broker-missing@example.test' },
+      { actor: asFreshOwner(sesOrg.owner), orgId: sesOrg.orgId },
+    );
+    const brokerPausedOutcome = await runMailJob(
+      {
+        runtime: worker,
+        mailer: platformMailer,
+        templates,
+        broker: undefined,
+        publicUrl: 'https://app.ludy.test',
+        bounceDomain: null,
+        workerDb,
+      },
+      { orgId: sesOrg.orgId, messageId: brokerMissingMsg.id },
+    );
+    expect(brokerPausedOutcome).toEqual({ action: 'none', reason: 'BYO_BROKER_UNAVAILABLE' });
+    const sesAfterMissingBroker = await api.query<EmailProviderGetResult>(
+      'email.provider.get',
+      {},
+      { actor: asFreshOwner(sesOrg.owner), orgId: sesOrg.orgId },
+    );
+    expect(sesAfterMissingBroker.account?.status).toBe('active');
+
+    // 5d. Rotating a Resend API key on the same account increments credential_generation so an ambiguous
+    //     Resend send from generation 1 is never double-sent under the new key/team (ACCOUNT_CHANGED).
+    const rotOrg = await makeOrg();
+    await configureEmailProviderAccount({
+      runtime: api,
+      broker: vault1,
+      orgId: rotOrg.orgId,
+      actor: asFreshOwner(rotOrg.owner),
+      input: { provider: 'resend', apiKey: `re_gen1_${randomBytes(8).toString('hex')}`, idempotencyKey: randomUUID() },
+      apiBaseUrl: 'https://api.ludy.test',
+    });
+    const rotMsg = await worker.execute<{ id: string }>(
+      'kernel.byo_test.queue',
+      { stream: 'transactional', templateKey: 'email.test_byo', to: 'rot-ambig@example.test' },
+      { actor: asFreshOwner(rotOrg.owner), orgId: rotOrg.orgId },
+    );
+    const rotAmbig = await runMailJob(
+      {
+        runtime: worker,
+        mailer: platformMailer,
+        templates,
+        broker: vault1,
+        publicUrl: 'https://app.ludy.test',
+        bounceDomain: null,
+        workerDb,
+        byoFetch: async () => new Response(JSON.stringify({ message: 'Upstream 503' }), { status: 503 }),
+      },
+      { orgId: rotOrg.orgId, messageId: rotMsg.id },
+    );
+    expect(rotAmbig).toEqual({ action: 'recorded', outcome: 'ambiguous', code: 'RESEND_503' });
+    await configureEmailProviderAccount({
+      runtime: api,
+      broker: vault1,
+      orgId: rotOrg.orgId,
+      actor: asFreshOwner(rotOrg.owner),
+      input: { provider: 'resend', apiKey: `re_gen2_${randomBytes(8).toString('hex')}`, idempotencyKey: randomUUID() },
+      apiBaseUrl: 'https://api.ludy.test',
+    });
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.mail_message SET updated_at = now() - interval '10 minutes' WHERE org_id = $1 AND id = $2`,
+        [rotOrg.orgId, rotMsg.id],
+      );
+    });
+    const sweptAfterKeyRot: MailJob[] = [];
+    await sweepMail(
+      {
+        send: async (_q, data) => {
+          sweptAfterKeyRot.push(data);
+        },
+      },
+      workerDb,
+      worker,
+      platformMailer,
+    );
+    expect(sweptAfterKeyRot.some((j) => j.messageId === rotMsg.id)).toBe(false);
+    const retryAfterKeyRot = await runMailJob(
+      {
+        runtime: worker,
+        mailer: platformMailer,
+        templates,
+        broker: vault1,
+        publicUrl: 'https://app.ludy.test',
+        bounceDomain: null,
+        workerDb,
+        byoFetch: async () => new Response(JSON.stringify({ id: 'should_not_resend' }), { status: 200 }),
+      },
+      { orgId: rotOrg.orgId, messageId: rotMsg.id },
+    );
+    expect(retryAfterKeyRot).toEqual({ action: 'none', reason: 'ACCOUNT_CHANGED' });
 
     // 6. org_purge deletes provider_account, provider_account_secret, and provider_event_pending.
     await admin(async (c) => {

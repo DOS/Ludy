@@ -675,11 +675,18 @@ async function stop(ctx: CommandContext, messageId: string, again: boolean, reas
   return { action: 'none', reason };
 }
 
-// Deterministic hash pinning a mail attempt to its provider and BYO account (or platform) so an ambiguous
-// transactional send is only ever retried on the exact same account that owns the Idempotency-Key (#11940).
-function mailAccountHash(provider: string, providerAccountId: string | null): string {
-  return `sha256:${createHash('sha256').update(`mail-account:${provider}:${providerAccountId ?? 'platform'}`, 'utf8').digest('hex')}`;
+// Deterministic hash pinning a mail attempt to its provider, BYO account, and outbound credential generation
+// (or platform) so an ambiguous transactional send is only ever retried on the exact same team/key that owns
+// the Idempotency-Key (#11940).
+function mailAccountHash(provider: string, providerAccountId: string | null, credentialGeneration: number | null): string {
+  const scope =
+    providerAccountId !== null
+      ? `mail-account:${provider}:${providerAccountId}:${credentialGeneration ?? 1}`
+      : `mail-account:${provider}:platform`;
+  return `sha256:${createHash('sha256').update(scope, 'utf8').digest('hex')}`;
 }
+
+const BYO_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 
 // The worker starts one send of a queued mail (or of a transactional one whose last send is unknown, when the mailer
 // dedupes): the suppression list is read again, since an address may have bounced or been stopped since the mail was
@@ -692,6 +699,7 @@ export const beginQueuedMail = defineCommand({
     provider: zProviderName,
     safety: zSafety,
     providerAccountId: zId.nullable().optional().default(null),
+    providerCredentialGeneration: z.number().int().min(1).nullable().optional().default(null),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -714,14 +722,14 @@ export const beginQueuedMail = defineCommand({
         return { action: 'none', reason: 'NOT_DUE' };
       }
     }
-    const accountHash = mailAccountHash(input.provider, input.providerAccountId);
+    const accountHash = mailAccountHash(input.provider, input.providerAccountId, input.providerCredentialGeneration);
     if (again) {
       if (mail.stream === 'marketing') return { action: 'none', reason: 'MARKETING_NOT_REPEATED' };
       if (input.safety !== 'idempotent' && input.safety !== 'safe') return { action: 'none', reason: 'NOT_REPEATABLE' };
       if (mail.attempts >= MAIL_MAX_ATTEMPTS) return { action: 'none', reason: 'ATTEMPTS' };
       const prevCall = await ctx.trx
         .selectFrom('ludy_kernel.external_call')
-        .select(['target', 'retry_safety', 'request_hash'])
+        .select(['target', 'retry_safety', 'request_hash', 'started_at'])
         .where('org_id', '=', ctx.orgId)
         .where('key', '=', mailCallKey(mail.id, mail.attempts))
         .executeTakeFirst();
@@ -734,6 +742,9 @@ export const beginQueuedMail = defineCommand({
         }
         if (prevCall.request_hash !== null ? prevCall.request_hash !== accountHash : input.providerAccountId !== null) {
           return { action: 'none', reason: 'ACCOUNT_CHANGED' };
+        }
+        if (input.providerAccountId !== null && ctx.now.getTime() - prevCall.started_at.getTime() >= BYO_IDEMPOTENCY_TTL_MS) {
+          return { action: 'none', reason: 'IDEMPOTENCY_EXPIRED' };
         }
       }
     }

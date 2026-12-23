@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS ludy_email.provider_account (
   webhook_key text NOT NULL CHECK (webhook_key ~ '^[a-f0-9]{32}$'),
   webhook_configured boolean NOT NULL DEFAULT false,
   masked_key_hint text NOT NULL CHECK (pg_catalog.char_length(pg_catalog.btrim(masked_key_hint)) BETWEEN 1 AND 32),
+  credential_generation integer NOT NULL DEFAULT 1 CHECK (credential_generation >= 1),
   ses_region text NULL CHECK (
     ses_region IS NULL
     OR ses_region IN (
@@ -697,6 +698,7 @@ RETURNS TABLE (
   postmark_broadcast_stream text,
   key_id text,
   envelope bytea,
+  credential_generation integer,
   account_updated_at timestamptz,
   default_sender_domain text
 )
@@ -723,6 +725,7 @@ BEGIN
     a.postmark_broadcast_stream,
     s.key_id,
     s.envelope,
+    a.credential_generation,
     a.updated_at AS account_updated_at,
     (
       SELECT sd.domain
@@ -1028,9 +1031,15 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
           AND pa.status = 'active'
           AND pa.provider = 'resend'
           AND e.target = 'resend'
+          AND e.started_at > pg_catalog.now() - interval '24 hours'
           AND e.request_hash = (
             'sha256:' || pg_catalog.encode(
-              pg_catalog.sha256(pg_catalog.convert_to('mail-account:resend:' || pa.id::text, 'UTF8')),
+              pg_catalog.sha256(
+                pg_catalog.convert_to(
+                  'mail-account:resend:' || pa.id::text || ':' || pa.credential_generation::text,
+                  'UTF8'
+                )
+              ),
               'hex'
             )
           )

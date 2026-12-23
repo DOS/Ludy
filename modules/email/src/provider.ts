@@ -36,6 +36,7 @@ const PROVIDER_COLUMNS = [
   'webhook_key',
   'webhook_configured',
   'masked_key_hint',
+  'credential_generation',
   'ses_region',
   'ses_configuration_set',
   'ses_sns_topic_arn',
@@ -58,6 +59,7 @@ interface ProviderAccountRow {
   webhook_key: string;
   webhook_configured: boolean;
   masked_key_hint: string;
+  credential_generation: number;
   ses_region: EmailProviderSesRegion | null;
   ses_configuration_set: string | null;
   ses_sns_topic_arn: string | null;
@@ -221,6 +223,7 @@ export const emailProviderConfigure = defineCommand({
       'webhook_key',
       'webhook_configured',
       'masked_key_hint',
+      'credential_generation',
       'ses_region',
       'ses_configuration_set',
       'ses_sns_topic_arn',
@@ -285,6 +288,7 @@ export const emailProviderConfigure = defineCommand({
           status: 'active',
           webhook_configured: input.webhookConfigured,
           masked_key_hint: input.maskedKeyHint,
+          credential_generation: input.credential ? existing.credential_generation + 1 : existing.credential_generation,
           ses_region: sesRegion,
           ses_configuration_set: sesConfigurationSet,
           ses_sns_topic_arn: sesSnsTopicArn,
@@ -412,8 +416,14 @@ export const emailProviderRecordHealth = defineCommand({
         return providerAccountView(existing as ProviderAccountRow);
       }
     }
+    // SES_SEND_ONLY_OK proves credentials signed GetAccount (AccessDeniedException), not ses:SendRawEmail;
+    // keep an existing auth_error pause so a test click cannot un-pause a genuinely send-denied IAM user.
     const nextStatus: EmailProviderAccountStatus =
-      input.status === 'auth_error' ? 'auth_error' : input.status === 'ok' ? 'active' : (existing.status as EmailProviderAccountStatus);
+      input.status === 'auth_error'
+        ? 'auth_error'
+        : input.status === 'ok' && input.code !== 'SES_SEND_ONLY_OK'
+          ? 'active'
+          : (existing.status as EmailProviderAccountStatus);
     const updated = (await ctx.trx
       .updateTable('ludy_email.provider_account')
       .set({

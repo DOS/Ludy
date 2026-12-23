@@ -47,6 +47,15 @@ function maskProviderKey(secret: string): string {
   return `••••${clean.slice(-4)}`;
 }
 
+// Resend Svix signing secrets are `whsec_<base64>` where the decoded HMAC key has >= 16 bytes of entropy.
+function isValidResendWebhookSecret(secret: string): boolean {
+  if (!secret.startsWith('whsec_')) return false;
+  const b64 = secret.slice('whsec_'.length);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64) || b64.length % 4 !== 0) return false;
+  const decoded = Buffer.from(b64, 'base64');
+  return decoded.length >= 16;
+}
+
 function clearOutboundPayload(payload: EmailProviderOutboundSecretPayload | null): void {
   if (!payload) return;
   if (payload.provider === 'resend') {
@@ -209,8 +218,8 @@ export async function configureEmailProviderAccount(args: {
         nextWebhook = null;
         webhookConfigured = false;
       } else if (incomingWebhookSecret) {
-        if (hasControlChar(incomingWebhookSecret)) {
-          throw new DomainError('EMAIL_PROVIDER_INVALID', 422, 'Webhook signing secret của Resend không hợp lệ');
+        if (!isValidResendWebhookSecret(incomingWebhookSecret)) {
+          throw new DomainError('EMAIL_PROVIDER_INVALID', 422, 'Webhook signing secret của Resend phải bắt đầu bằng whsec_ và chứa khóa base64 hợp lệ');
         }
         webhookAction = 'set';
         nextWebhook = { provider: 'resend', webhookSecret: incomingWebhookSecret };

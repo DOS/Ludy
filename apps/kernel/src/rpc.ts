@@ -12125,8 +12125,14 @@ export function createRpcHandler(
       ),
       providerTest: os.email.providerTest.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
-          if (!emailProviderTestsPerOrg.take(orgId) || !emailProviderTestsAll.take('all')) {
+          const orgLimit = emailProviderTestsPerOrg.take(orgId);
+          if (!orgLimit.allowed) {
             throw new DomainError('RATE_LIMITED', 429, 'Bạn vừa kiểm tra kết nối quá nhiều lần, vui lòng thử lại sau một phút');
+          }
+          const globalLimit = emailProviderTestsAll.take('all');
+          if (!globalLimit.allowed) {
+            emailProviderTestsPerOrg.refund(orgId);
+            throw new DomainError('RATE_LIMITED', 429, 'Hệ thống đang bận kiểm tra kết nối nhà cung cấp email, vui lòng thử lại sau ít phút');
           }
           return testEmailProviderAccount({
             runtime,

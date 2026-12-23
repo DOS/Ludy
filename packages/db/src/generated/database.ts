@@ -2077,6 +2077,7 @@ export interface EmailProviderAccountTable {
   webhook_key: string;
   webhook_configured: Generated<boolean>;
   masked_key_hint: string;
+  credential_generation: Generated<number>;
   ses_region: string | null;
   ses_configuration_set: string | null;
   ses_sns_topic_arn: string | null;

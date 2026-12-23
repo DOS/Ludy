@@ -199,6 +199,7 @@ interface OrgByoProviderRow {
   postmark_broadcast_stream: string | null;
   key_id: string | null;
   envelope: Buffer | null;
+  credential_generation: number;
   account_updated_at: Date;
   default_sender_domain: string | null;
 }
@@ -206,9 +207,9 @@ interface OrgByoProviderRow {
 type ResolvedOrgMailer =
   | { kind: 'platform'; mailer: MailProvider }
   | { kind: 'byo_paused'; reason: string }
-  | { kind: 'byo_unentitled'; accountId: string; provider: EmailByoProvider }
-  | { kind: 'byo_ok'; accountId: string; accountUpdatedAt: string; mailer: MailProvider; clearSecrets: () => void }
-  | { kind: 'byo_failed'; accountId: string; accountUpdatedAt: string; provider: EmailByoProvider; code: string };
+  | { kind: 'byo_unentitled'; accountId: string; credentialGeneration: number; provider: EmailByoProvider }
+  | { kind: 'byo_ok'; accountId: string; credentialGeneration: number; accountUpdatedAt: string; mailer: MailProvider; clearSecrets: () => void }
+  | { kind: 'byo_failed'; accountId: string; credentialGeneration: number; accountUpdatedAt: string; provider: EmailByoProvider; code: string };
 
 function byoFallbackFrom(deps: MailQueueDeps, defaultSenderDomain: string | null): string {
   if (defaultSenderDomain) return `no-reply@${defaultSenderDomain.toLowerCase()}`;
@@ -225,28 +226,31 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: s
   const { rows } = await sql<OrgByoProviderRow>`
     SELECT account_id, provider, status, ses_region, ses_configuration_set, ses_sns_topic_arn,
            postmark_message_stream, postmark_broadcast_stream, key_id, envelope,
-           account_updated_at, default_sender_domain
+           credential_generation, account_updated_at, default_sender_domain
     FROM ludy_email.provider_account_worker_for_mail(${orgId}::uuid, ${messageId}::uuid)`.execute(deps.workerDb);
   const row = rows[0];
   if (!row) {
     return { kind: 'platform', mailer: deps.mailer };
   }
+  const credentialGeneration = Number(row.credential_generation) || 1;
   // Enforce ADR-0053 billing entitlement before touching BYO secrets; fail the mail explicitly so lapsed orgs
   // neither fall back to platform credentials nor leave queued rows starving mail_queued_due for other tenants.
   if (!(await deps.runtime.appEntitled(orgId, 'email'))) {
-    return { kind: 'byo_unentitled', accountId: row.account_id, provider: row.provider };
+    return { kind: 'byo_unentitled', accountId: row.account_id, credentialGeneration, provider: row.provider };
   }
   // Once a BYO account is in auth_error, pause queued email.* messages instead of hammering the vendor API or falling back.
   if (row.status === 'auth_error') {
     return { kind: 'byo_paused', reason: 'BYO_AUTH_PAUSED' };
   }
   const accountUpdatedAt = new Date(row.account_updated_at).toISOString();
-  // Never silently fall back to the platform mailer when an org has configured a BYO provider.
+  // A missing worker credential broker is a server-side fault, not bad tenant credentials: pause without failing
+  // the mail or corrupting provider_account.status to auth_error, and alert ops.
   if (!deps.broker || deps.broker.id === 'none') {
-    return { kind: 'byo_failed', accountId: row.account_id, accountUpdatedAt, provider: row.provider, code: 'BYO_BROKER_UNAVAILABLE' };
+    opsAlert('[mail] ALERT BYO email provider credential broker unavailable; pausing BYO outbound dispatch');
+    return { kind: 'byo_paused', reason: 'BYO_BROKER_UNAVAILABLE' };
   }
   if (!row.key_id || !row.envelope) {
-    return { kind: 'byo_failed', accountId: row.account_id, accountUpdatedAt, provider: row.provider, code: 'BYO_SECRET_MISSING' };
+    return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, accountUpdatedAt, provider: row.provider, code: 'BYO_SECRET_MISSING' };
   }
   const envelopeCopy = Buffer.from(row.envelope);
   let rawSecretJson: string | null = null;
@@ -258,11 +262,11 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: s
     );
     const parsed = zEmailProviderOutboundSecretPayload.safeParse(JSON.parse(rawSecretJson));
     if (!parsed.success || parsed.data.provider !== row.provider) {
-      return { kind: 'byo_failed', accountId: row.account_id, accountUpdatedAt, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
+      return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, accountUpdatedAt, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
     }
     secretPayload = parsed.data;
   } catch {
-    return { kind: 'byo_failed', accountId: row.account_id, accountUpdatedAt, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
+    return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, accountUpdatedAt, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
   } finally {
     envelopeCopy.fill(0);
     rawSecretJson = null;
@@ -295,7 +299,7 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: s
     } else if (secretPayload.provider === 'ses') {
       if (!row.ses_region) {
         clearSecrets();
-        return { kind: 'byo_failed', accountId: row.account_id, accountUpdatedAt, provider: row.provider, code: 'BYO_CONFIG_INVALID' };
+        return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, accountUpdatedAt, provider: row.provider, code: 'BYO_CONFIG_INVALID' };
       }
       mailer = createSesProvider({
         region: row.ses_region,
@@ -317,10 +321,10 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: s
         ...fetchOpt,
       });
     }
-    return { kind: 'byo_ok', accountId: row.account_id, accountUpdatedAt, mailer, clearSecrets };
+    return { kind: 'byo_ok', accountId: row.account_id, credentialGeneration, accountUpdatedAt, mailer, clearSecrets };
   } catch {
     clearSecrets();
-    return { kind: 'byo_failed', accountId: row.account_id, accountUpdatedAt, provider: row.provider, code: 'BYO_CONFIG_INVALID' };
+    return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, accountUpdatedAt, provider: row.provider, code: 'BYO_CONFIG_INVALID' };
   }
 }
 
@@ -341,10 +345,17 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
         : 'never'
       : resolved.mailer.sendRetrySafety;
   const beginAccountId = resolved.kind === 'platform' ? null : resolved.accountId;
+  const beginCredentialGeneration = resolved.kind === 'platform' ? null : resolved.credentialGeneration;
   try {
     const begun = await deps.runtime.execute<QueuedMailBegin>(
       'kernel.mail.queue.begin',
-      { messageId: job.messageId, provider: beginProvider, safety: beginSafety, providerAccountId: beginAccountId },
+      {
+        messageId: job.messageId,
+        provider: beginProvider,
+        safety: beginSafety,
+        providerAccountId: beginAccountId,
+        providerCredentialGeneration: beginCredentialGeneration,
+      },
       ctx,
     );
     if (begun.action !== 'send') {
