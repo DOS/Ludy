@@ -29,6 +29,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import {
+  CardSkeleton,
   DataTable,
   Empty,
   ErrorText,
@@ -482,7 +483,7 @@ export function TaxCalendarPage() {
   if (org.isPending || org.data?.slug !== slug) {
     return (
       <PageCanvas>
-        <TableSkeleton rows={6} columns={4} />
+        <TableSkeleton columns={4} rows={6} rowClassName="min-h-11 py-2" />
       </PageCanvas>
     );
   }
@@ -502,7 +503,7 @@ export function TaxCalendarPage() {
     if (!entity.ready || booksEffective.isPending) {
       return (
         <PageCanvas>
-          <TableSkeleton rows={6} columns={4} />
+          <TableSkeleton columns={4} rows={6} rowClassName="min-h-11 py-2" />
         </PageCanvas>
       );
     }
@@ -663,17 +664,17 @@ export function TaxCalendarPage() {
       </Card>
 
       {markNotice && (
-        <div ref={markNoticeRef} tabIndex={-1} className="mb-4 outline-none" role="status">
+        <div ref={markNoticeRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" role="status" aria-live="polite">
           <Notice>{markNotice}</Notice>
         </div>
       )}
       {markDoneMutation.isError && (
-        <div ref={markErrorRef} tabIndex={-1} className="mb-4 outline-none" role="alert">
+        <div ref={markErrorRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" role="alert">
           <ErrorText>{errorMessage(markDoneMutation.error)}</ErrorText>
         </div>
       )}
       {receiptDownloadErr && (
-        <div ref={receiptErrRef} tabIndex={-1} className="mb-4 outline-none" role="alert">
+        <div ref={receiptErrRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" role="alert">
           <ErrorText>{receiptDownloadErr}</ErrorText>
         </div>
       )}
@@ -685,7 +686,17 @@ export function TaxCalendarPage() {
           isFetching={hubQuery.isFetching}
         />
       ) : hubQuery.isPending || !hub || !kpis ? (
-        <TableSkeleton rows={6} columns={6} />
+        // The KPI strip, the filter row (it wraps on a phone) and the table, near the heights they load into. The brief is
+        // not held: it is optional and loads after the hub.
+        <div data-testid="tax-calendar-skeleton">
+          <StatStrip columns={4} className="mb-6">
+            {[0, 1, 2, 3].map((i) => (
+              <CardSkeleton key={i} className="min-h-[110px]" />
+            ))}
+          </StatStrip>
+          <div className="mb-4 min-h-[172px] sm:min-h-[94px] lg:min-h-11" aria-hidden="true" />
+          <TableSkeleton columns={6} rows={6} rowClassName="min-h-15 py-2" />
+        </div>
       ) : (
         <>
           {/* Top 4 StatStrip KPIs */}
@@ -700,6 +711,7 @@ export function TaxCalendarPage() {
               hint={kpis.overdueCount > 0 ? t('kpi.overdueHintAction') : t('kpi.overdueHintClean')}
               active={filter === 'overdue'}
               onClick={() => setFilter((cur) => (cur === 'overdue' ? 'all' : 'overdue'))}
+              className="accounting-card-hover"
               data-testid="tax-calendar-kpi-overdue"
             />
             <StatCard
@@ -712,6 +724,7 @@ export function TaxCalendarPage() {
               hint={t('kpi.dueWithin10dHint')}
               active={filter === 'due_10d'}
               onClick={() => setFilter((cur) => (cur === 'due_10d' ? 'all' : 'due_10d'))}
+              className="accounting-card-hover"
               data-testid="tax-calendar-kpi-due10d"
             />
             <StatCard
@@ -735,6 +748,7 @@ export function TaxCalendarPage() {
               hint={t('kpi.receiptsArchivedHint', { total: String(hub.summary.totalItems) })}
               active={filter === 'archived'}
               onClick={() => setFilter((cur) => (cur === 'archived' ? 'all' : 'archived'))}
+              className="accounting-card-hover"
               data-testid="tax-calendar-kpi-receipts"
             />
           </StatStrip>
@@ -744,7 +758,7 @@ export function TaxCalendarPage() {
             <ProposalSurface
               as="section"
               proposed={briefAiUsed}
-              className="mb-6"
+              className="accounting-panel-reveal mb-6"
               data-testid="tax-calendar-ly-brief"
               data-ai-mode={briefAiUsed ? 'ai' : 'fallback'}
             >
@@ -825,7 +839,7 @@ export function TaxCalendarPage() {
                 </Button>
               ))}
             </div>
-            <p className="text-xs text-muted-foreground tabular-nums" data-testid="tax-calendar-row-count">
+            <p className="text-xs text-muted-foreground tabular-nums" role="status" aria-live="polite" data-testid="tax-calendar-row-count">
               {t('table.showingCount', { shown: String(visibleItems.length), total: String(hub.items.length) })}
             </p>
           </div>
@@ -834,6 +848,7 @@ export function TaxCalendarPage() {
           {visibleItems.length === 0 ? (
             <Empty title={t('empty.title')} hint={t('empty.hint')} />
           ) : (
+            <div className="accounting-table-region accounting-stacked-cv">
             <DataTable
               stacked
               head={[
@@ -865,7 +880,7 @@ export function TaxCalendarPage() {
                             {t(`filingStatus.${item.filingStatus}`)}
                           </span>
                         ) : item.overdue ? (
-                          <Badge variant="destructive" className="tabular-nums">
+                          <Badge variant="destructive" className="accounting-status-badge tabular-nums">
                             {tt('overdue', { days: Math.abs(item.daysLeft) })}
                           </Badge>
                         ) : (
@@ -918,6 +933,7 @@ export function TaxCalendarPage() {
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge
                             variant={readinessBadgeVariant(item.readiness)}
+                            className="accounting-status-badge"
                             data-testid={`tax-calendar-readiness-${item.id}`}
                           >
                             {t(`readiness.${item.readiness}`)}
@@ -1014,6 +1030,7 @@ export function TaxCalendarPage() {
                 );
               })}
             </DataTable>
+            </div>
           )}
 
           {/* Legal & Truncation Footer Notes */}

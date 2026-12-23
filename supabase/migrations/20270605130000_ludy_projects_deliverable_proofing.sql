@@ -2911,6 +2911,7 @@ DECLARE
   v_pin_lc_messages boolean := false;
   -- Rows of these tables are deleted whole, in this order (children before the rows they reference).
   v_kernel_first text[] := ARRAY[
+    'ludy_email.provider_event_pending', 'ludy_email.provider_account_secret', 'ludy_email.provider_account',
     'ludy_email.webhook_delivery', 'ludy_email.webhook_endpoint',
     'ludy_email.api_daily_usage',
     'ludy_email.sequence_enrollment', 'ludy_email.sequence_step', 'ludy_email.sequence',

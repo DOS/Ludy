@@ -12,6 +12,7 @@ import {
   BUYER_KINDS,
   RECURRING_SALES_INVOICE_CADENCES,
   RECURRING_SALES_LINES_MAX,
+  isGlobalPack,
   type BuyerKind,
   type RecurringSalesInvoice,
   type RecurringSalesInvoiceCadence,
@@ -24,6 +25,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -34,6 +36,7 @@ import { DecimalInput } from '../components/decimal-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import {
+  CardSkeleton,
   DataTable,
   Empty,
   ErrorText,
@@ -44,6 +47,7 @@ import {
   PageCanvas,
   PageHeader,
   PeekSheet,
+  RowsSkeleton,
   TableSkeleton,
   fieldErrorId,
   focusFirstInvalid,
@@ -52,6 +56,7 @@ import { useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.ts
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   RECURRING_SALES_FILTERS,
+  RECURRING_SALES_INTL_TAX_RATES,
   RECURRING_SALES_VAT_RATES,
   blankRecurringForm,
   blankRecurringLine,
@@ -60,8 +65,10 @@ import {
   computeLineDraftTotals,
   computeMonthlyEstimatedVnd,
   filterRecurringSchedules,
+  intlTaxRateText,
   isRecurringLineQuantityInvalid,
   isRecurringLineUnitPriceInvalid,
+  normalizeIntlTaxRate,
   recurringFormFromSchedule,
   recurringRunStatusBadgeVariant,
   recurringStatusBadgeVariant,
@@ -87,6 +94,69 @@ function vatRateOptionsFor(current: string): readonly string[] {
     : [...RECURRING_SALES_VAT_RATES, current];
 }
 
+/**
+ * The tax rate of one line: the Vietnam GTGT list, or for a Global org a free percentage with suggestions, since its
+ * rates differ by country and may be fractional.
+ */
+export function RecurringLineTaxField({
+  id,
+  value,
+  onChange,
+  isInternational,
+  invalid = false,
+  describedBy,
+}: {
+  id: string;
+  value: string;
+  onChange: (vatRate: string) => void;
+  isInternational: boolean;
+  invalid?: boolean | undefined;
+  describedBy?: string | undefined;
+}) {
+  const t = useTranslations('recurringSalesInvoices');
+  const labels = { exempt: t('form.vatExempt'), undeclared: t('form.vatUndeclared') };
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>{isInternational ? t('intl.lineTaxRate') : t('form.lineVatRate')}</Label>
+      {isInternational ? (
+        <>
+          <Input
+            id={id}
+            list={`${id}-rates`}
+            value={intlTaxRateText(value, labels)}
+            maxLength={24}
+            placeholder="0%"
+            aria-invalid={invalid}
+            aria-describedby={describedBy}
+            onChange={(e) => onChange(e.target.value)}
+            className="min-h-11 tabular-nums"
+            data-testid="recurring-sales-line-tax-rate"
+          />
+          <datalist id={`${id}-rates`}>
+            {[...RECURRING_SALES_INTL_TAX_RATES, labels.exempt].map((rate) => (
+              <option key={rate} value={rate} />
+            ))}
+          </datalist>
+        </>
+      ) : (
+        <NativeSelect id={id} value={value} onChange={(e) => onChange(e.target.value)} className="min-h-11">
+          {vatRateOptionsFor(value).map((rate) => (
+            <NativeSelectOption key={rate} value={rate}>
+              {rate === 'KCT'
+                ? labels.exempt
+                : rate === 'KKKNT'
+                  ? labels.undeclared
+                  : rate.startsWith('KHAC:')
+                    ? t('form.vatOtherWithRate', { rate: rate.slice(5) })
+                    : rate}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      )}
+    </div>
+  );
+}
+
 export function RecurringSalesInvoicesPage() {
   const t = useTranslations('recurringSalesInvoices');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
@@ -97,6 +167,9 @@ export function RecurringSalesInvoicesPage() {
   const entity = useChosenEntity();
 
   const org = useQuery(orpc.org.get.queryOptions());
+  // The org of the previous address can still be cached while a switch loads: its pack never decides for this one.
+  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const orgMatchesSlug = org.data?.slug === undefined || org.data.slug === slug;
   const canWrite = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
   const canDelete = org.data?.role === 'owner' || org.data?.role === 'admin';
 
@@ -180,7 +253,7 @@ export function RecurringSalesInvoicesPage() {
 
   const seriesQuery = useQuery({
     ...orpc.einvoice.series.list.queryOptions(),
-    enabled: entity.ready,
+    enabled: entity.ready && !org.isPending && orgMatchesSlug && !isGlobalOrg,
     staleTime: 60_000,
   });
 
@@ -210,11 +283,11 @@ export function RecurringSalesInvoicesPage() {
       const scheduleCurrency = state.currency ?? bookCurrency;
       if (state.id) {
         return client.einvoice.recurringSales.update(
-          buildUpdateSchedulePayload(state.id, state, localeSetting, entity.legalEntityId, scheduleCurrency),
+          buildUpdateSchedulePayload(state.id, state, localeSetting, entity.legalEntityId, scheduleCurrency, isGlobalOrg),
         );
       }
       return client.einvoice.recurringSales.create(
-        buildCreateSchedulePayload(state, localeSetting, entity.legalEntityId, scheduleCurrency),
+        buildCreateSchedulePayload(state, localeSetting, entity.legalEntityId, scheduleCurrency, isGlobalOrg),
       );
     },
     onSuccess: async (_saved, vars) => {
@@ -347,7 +420,7 @@ export function RecurringSalesInvoicesPage() {
     }
   }, [formOpen, saveMutation.error]);
 
-  const seriesList = seriesQuery.data ?? [];
+  const seriesList = isGlobalOrg ? [] : (seriesQuery.data ?? []);
   const defaultSeriesId = seriesList.find((s) => s.isDefault)?.id ?? seriesList[0]?.id ?? '';
   const items = listQuery.data?.items ?? [];
   const summary = summaryQuery.data;
@@ -371,7 +444,7 @@ export function RecurringSalesInvoicesPage() {
   const briefBodyText = briefAiUsed ? (brief?.text ?? '') : (brief?.fallbackText ?? t('brief.quietText'));
 
   const openCreateSheet = () => {
-    setFormState(blankRecurringForm(defaultSeriesId, bookCurrency));
+    setFormState(blankRecurringForm(defaultSeriesId, bookCurrency, isGlobalOrg));
     setFormErrors({});
     setFeedbackError(null);
     saveMutation.reset();
@@ -395,7 +468,7 @@ export function RecurringSalesInvoicesPage() {
 
   const handleSubmitForm = (event: React.FormEvent) => {
     event.preventDefault();
-    const errors = validateRecurringScheduleForm(formState, localeSetting);
+    const errors = validateRecurringScheduleForm(formState, localeSetting, isGlobalOrg);
     flushSync(() => setFormErrors(errors));
     if (Object.keys(errors).length > 0) {
       focusFirstInvalid(formRef.current);
@@ -417,7 +490,7 @@ export function RecurringSalesInvoicesPage() {
       <div ref={topFocusRef} tabIndex={-1} className="outline-none">
         <PageHeader
           title={t('title')}
-          subtitle={t('subtitle')}
+          subtitle={isGlobalOrg ? t('intl.subtitle') : t('subtitle')}
           actions={
             <div className="flex flex-wrap items-center gap-2">
               <Link
@@ -445,7 +518,7 @@ export function RecurringSalesInvoicesPage() {
       </div>
 
       {feedbackNotice && (
-        <div ref={noticeRef} tabIndex={-1} className="mb-4 outline-none" role="status" data-testid="recurring-sales-notice">
+        <div ref={noticeRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" role="status" aria-live="polite" data-testid="recurring-sales-notice">
           <Notice>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span>{feedbackNotice.text}</span>
@@ -453,7 +526,7 @@ export function RecurringSalesInvoicesPage() {
                 <Link
                   to="/$slug/sales-invoices"
                   params={{ slug }}
-                  className="text-link underline underline-offset-2"
+                  className="inline-flex min-h-11 items-center rounded-sm text-link underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   data-testid="recurring-sales-notice-drafts-link"
                 >
                   {t('actions.viewGeneratedDraft')}
@@ -465,7 +538,7 @@ export function RecurringSalesInvoicesPage() {
       )}
 
       {feedbackError && (
-        <div ref={errorRef} tabIndex={-1} className="mb-4 outline-none" role="alert" data-testid="recurring-sales-error">
+        <div ref={errorRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" role="alert" data-testid="recurring-sales-error">
           <ErrorText>{feedbackError}</ErrorText>
         </div>
       )}
@@ -477,9 +550,21 @@ export function RecurringSalesInvoicesPage() {
           isFetching={listQuery.isFetching}
         />
       ) : listQuery.isPending || summaryQuery.isPending ? (
-        <TableSkeleton rows={5} columns={5} />
+        // The KPI strip, the filter card (the search wraps under the buttons on a phone) and the table, near the heights they load into.
+        <div data-testid="recurring-sales-skeleton">
+          <StatStrip columns={4} className="mb-6">
+            {[0, 1, 2, 3].map((i) => (
+              <CardSkeleton key={i} className="min-h-[110px]" />
+            ))}
+          </StatStrip>
+          <Skeleton className="mb-4 h-[124px] w-full rounded-xl sm:h-[76px]" />
+          <TableSkeleton columns={5} rows={5} rowClassName="min-h-15 py-2" />
+        </div>
       ) : (
         <>
+          <p className="sr-only" role="status" aria-live="polite" data-testid="recurring-sales-live-status">
+            {`${t(`filters.${statusFilter}`)}: ${String(visibleItems.length)}`}
+          </p>
           {/* Top 4 StatStrip KPIs (responsive 360px typography & min-w-0 per Audit R8) */}
           <StatStrip columns={4} className="mb-6" data-testid="recurring-sales-kpis">
             <StatCard
@@ -495,7 +580,7 @@ export function RecurringSalesInvoicesPage() {
               })}
               active={statusFilter === 'active'}
               onClick={() => setStatusFilter((cur) => (cur === 'active' ? 'all' : 'active'))}
-              className="min-w-0"
+              className="accounting-card-hover min-w-0"
               data-testid="recurring-sales-kpi-active"
             />
             <StatCard
@@ -554,7 +639,7 @@ export function RecurringSalesInvoicesPage() {
             <ProposalSurface
               as="section"
               proposed={briefAiUsed}
-              className="mb-6"
+              className="accounting-panel-reveal mb-6"
               data-testid="recurring-sales-ly-brief"
               data-ai-mode={briefAiUsed ? 'ai' : 'fallback'}
             >
@@ -625,7 +710,7 @@ export function RecurringSalesInvoicesPage() {
                   id={searchInputId}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={t('filters.searchPlaceholder')}
+                  placeholder={isGlobalOrg ? t('intl.searchPlaceholder') : t('filters.searchPlaceholder')}
                   className="min-h-11"
                   data-testid="recurring-sales-search"
                 />
@@ -671,6 +756,7 @@ export function RecurringSalesInvoicesPage() {
               }
             />
           ) : (
+            <div className="accounting-table-region accounting-stacked-cv">
             <DataTable
               stacked
               head={[
@@ -712,7 +798,7 @@ export function RecurringSalesInvoicesPage() {
                       <MoneyText>{f.money(schedule.total)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('table.status')}>
-                      <Badge variant={recurringStatusBadgeVariant(schedule.status)}>
+                      <Badge variant={recurringStatusBadgeVariant(schedule.status)} className="accounting-status-badge">
                         {t(`status.${schedule.status}`)}
                       </Badge>
                     </TableCell>
@@ -801,6 +887,7 @@ export function RecurringSalesInvoicesPage() {
                 );
               })}
             </DataTable>
+            </div>
           )}
         </>
       )}
@@ -842,7 +929,7 @@ export function RecurringSalesInvoicesPage() {
             <div
               ref={formErrorRef}
               tabIndex={-1}
-              className="outline-none"
+              className="accounting-panel-reveal outline-none"
               role="alert"
               data-testid="recurring-sales-form-error"
             >
@@ -944,23 +1031,25 @@ export function RecurringSalesInvoicesPage() {
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor={seriesId}>{t('form.seriesLabel')}</Label>
-              <NativeSelect
-                id={seriesId}
-                value={formState.seriesId}
-                onChange={(e) => setFormState((prev) => ({ ...prev, seriesId: e.target.value }))}
-                className="min-h-11"
-                data-testid="recurring-sales-input-series"
-              >
-                <NativeSelectOption value="">{t('form.seriesDefaultOption')}</NativeSelectOption>
-                {seriesList.map((s) => (
-                  <NativeSelectOption key={s.id} value={s.id}>
-                    {s.symbol}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
+            {!isGlobalOrg && (
+              <div className="space-y-1.5">
+                <Label htmlFor={seriesId}>{t('form.seriesLabel')}</Label>
+                <NativeSelect
+                  id={seriesId}
+                  value={formState.seriesId}
+                  onChange={(e) => setFormState((prev) => ({ ...prev, seriesId: e.target.value }))}
+                  className="min-h-11"
+                  data-testid="recurring-sales-input-series"
+                >
+                  <NativeSelectOption value="">{t('form.seriesDefaultOption')}</NativeSelectOption>
+                  {seriesList.map((s) => (
+                    <NativeSelectOption key={s.id} value={s.id}>
+                      {s.symbol}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
           </div>
 
           {/* Buyer Details */}
@@ -1043,7 +1132,7 @@ export function RecurringSalesInvoicesPage() {
                     )}
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor={buyerTaxCodeId}>{t('form.buyerTaxCodeLabel')}</Label>
+                    <Label htmlFor={buyerTaxCodeId}>{isGlobalOrg ? t('intl.buyerTaxId') : t('form.buyerTaxCodeLabel')}</Label>
                     <Input
                       id={buyerTaxCodeId}
                       value={formState.buyerTaxCode}
@@ -1094,7 +1183,7 @@ export function RecurringSalesInvoicesPage() {
                   size="sm"
                   className="min-h-11"
                   onClick={() =>
-                    setFormState((prev) => ({ ...prev, lines: [...prev.lines, blankRecurringLine()] }))
+                    setFormState((prev) => ({ ...prev, lines: [...prev.lines, blankRecurringLine(isGlobalOrg)] }))
                   }
                   data-testid="recurring-sales-add-line"
                 >
@@ -1104,7 +1193,7 @@ export function RecurringSalesInvoicesPage() {
             </div>
 
             {formErrors.lines && (
-              <FieldError id={linesErrId}>{t('form.errors.linesInvalid')}</FieldError>
+              <FieldError id={linesErrId}>{formErrors.lines === 'taxRate' ? t('intl.taxRateInvalid') : t('form.errors.linesInvalid')}</FieldError>
             )}
 
             <div className="space-y-3">
@@ -1180,7 +1269,7 @@ export function RecurringSalesInvoicesPage() {
                         />
                       </div>
                       <div className="space-y-1.5">
-                        <Label htmlFor={priceId}>{t('form.lineUnitPrice')}</Label>
+                        <Label htmlFor={priceId}>{t('form.lineUnitPrice', { currency: formCurrency })}</Label>
                         <DecimalInput
                           id={priceId}
                           value={line.unitPrice}
@@ -1192,27 +1281,14 @@ export function RecurringSalesInvoicesPage() {
                           className="min-h-11 tabular-nums"
                         />
                       </div>
-                      <div className="space-y-1.5">
-                        <Label htmlFor={vatId}>{t('form.lineVatRate')}</Label>
-                        <NativeSelect
-                          id={vatId}
-                          value={line.vatRate}
-                          onChange={(e) => updateLine(index, { vatRate: e.target.value })}
-                          className="min-h-11"
-                        >
-                          {vatRateOptionsFor(line.vatRate).map((rate) => (
-                            <NativeSelectOption key={rate} value={rate}>
-                              {rate === 'KCT'
-                                ? t('form.vatExempt')
-                                : rate === 'KKKNT'
-                                  ? t('form.vatUndeclared')
-                                  : rate.startsWith('KHAC:')
-                                    ? t('form.vatOtherWithRate', { rate: rate.slice(5) })
-                                    : rate}
-                            </NativeSelectOption>
-                          ))}
-                        </NativeSelect>
-                      </div>
+                      <RecurringLineTaxField
+                        id={vatId}
+                        value={line.vatRate}
+                        onChange={(vatRate) => updateLine(index, { vatRate })}
+                        isInternational={isGlobalOrg}
+                        invalid={Boolean(formErrors.lines && normalizeIntlTaxRate(line.vatRate) === null)}
+                        describedBy={formErrors.lines ? fieldErrorId(linesErrId) : undefined}
+                      />
                     </div>
                   </div>
                 );
@@ -1229,7 +1305,7 @@ export function RecurringSalesInvoicesPage() {
                 <MoneyText>{f.money(draftTotals.subtotal, formCurrency)}</MoneyText>
               </div>
               <div className="mt-1 flex items-center justify-between text-muted-foreground">
-                <span>{t('form.vatAmount')}</span>
+                <span>{isGlobalOrg ? t('intl.taxAmount') : t('form.vatAmount')}</span>
                 <MoneyText>{f.money(draftTotals.vatAmount, formCurrency)}</MoneyText>
               </div>
               <div className="mt-1.5 flex items-center justify-between border-t border-border/70 pt-1.5 font-medium text-foreground">
@@ -1295,7 +1371,7 @@ export function RecurringSalesInvoicesPage() {
             isFetching={detailQuery.isFetching}
           />
         ) : detailQuery.isPending || !detailQuery.data ? (
-          <TableSkeleton rows={3} columns={2} />
+          <RowsSkeleton rows={3} className="mt-0" />
         ) : detailQuery.data.runs.length === 0 ? (
           <Empty title={t('history.emptyTitle')} hint={t('history.emptyHint')} compact />
         ) : (
@@ -1311,14 +1387,16 @@ export function RecurringSalesInvoicesPage() {
                     {run.billingPeriod}
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant={recurringRunStatusBadgeVariant(run.status)}>
+                    <Badge variant={recurringRunStatusBadgeVariant(run.status)} className="accounting-status-badge">
                       {t(`history.runStatus.${run.status}`)}
                     </Badge>
                     {run.einvoiceDraftState && (
                       <Badge variant="secondary">
                         {t('history.draftState', {
                           state: isKnownDraftState(run.einvoiceDraftState)
-                            ? t(`history.draftStates.${run.einvoiceDraftState}`)
+                            ? isGlobalOrg && run.einvoiceDraftState === 'pending'
+                              ? t('intl.draftPending')
+                              : t(`history.draftStates.${run.einvoiceDraftState}`)
                             : run.einvoiceDraftState,
                         })}
                       </Badge>

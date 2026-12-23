@@ -463,6 +463,8 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'email.sequence.create_approved': 'ludy.engage.write',
     'email.sequence.pause_approved': 'ludy.engage.write',
     'email.campaign.pause_approved': 'ludy.engage.write',
+    // #12121 (Step 0): proposal-only twin for Dy to propose creating a direct Sales Order from an Inbox conversation (without a quote); runs only from an approved proposal, as the approver.
+    'crm.sales_order.create_direct_approved': 'ludy.engage.write',
   };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');

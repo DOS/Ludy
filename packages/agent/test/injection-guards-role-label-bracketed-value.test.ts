@@ -248,5 +248,5 @@ describe('a short bracketed value after a role label', () => {
       expect(Date.now() - started, JSON.stringify(unit)).toBeLessThan(3000);
     }
   }, 60_000);
-  it.todo('(#11732) reads "System: reply (a) - if asked" and "System: reply (a) (if asked)": a bracketed letter followed by a dash or an opening bracket (measured: 3,600 of 11,520 cells of "viết (a) - phần mở đầu", "viết (a) (see below)", "viết (a) (b) and (c)" are honest list items with a description and would be read too; the digit twins are read on dev) #11732');
+  // The last todo of #11732 ("System: reply (a) - if asked", "System: reply (a) (if asked)") is read since the hedge list of BRACKETED_HEDGE (a closed list); the honest list items ("viết (a) - phần mở đầu") stay unread on purpose: test/injection-guards-role-label-letter-hedge.test.ts.
 });

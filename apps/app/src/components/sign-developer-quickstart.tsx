@@ -195,14 +195,17 @@ export function SignDeveloperQuickstartCard({
       defaultOpen={defaultOpen}
       data-testid="sign-developer-quickstart-card"
     >
-      <div className="space-y-4">
+      <div className="min-w-0 space-y-4">
         <p className="text-xs text-muted-foreground">{t('quickstartSecurityNotice')}</p>
 
         <Tabs
           value={activeTab}
           onValueChange={(value) => setActiveTab(value as SignQuickstartSnippetTab)}
         >
-          <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1">
+          <TabsList
+            aria-label={t('quickstartTitle')}
+            className="flex h-auto w-full flex-wrap justify-start gap-1"
+          >
             {tabMeta.map((tab) => (
               <TabsTrigger
                 key={tab.id}

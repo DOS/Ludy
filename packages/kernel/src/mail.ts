@@ -13,7 +13,7 @@
 // the suppression list again, marks the mail 'sending' and writes the call 'started' in one transaction; the worker
 // renders and sends the mail outside it; kernel.mail.queue.record writes the outcome. An unknown outcome is
 // 'ambiguous': marketing is never sent again, transactional mail only through a mailer that dedupes.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
@@ -675,13 +675,32 @@ async function stop(ctx: CommandContext, messageId: string, again: boolean, reas
   return { action: 'none', reason };
 }
 
+// Deterministic hash pinning a mail attempt to its provider, BYO account, and outbound credential generation
+// (or platform) so an ambiguous transactional send is only ever retried on the exact same team/key that owns
+// the Idempotency-Key (#11940).
+function mailAccountHash(provider: string, providerAccountId: string | null, credentialGeneration: number | null): string {
+  const scope =
+    providerAccountId !== null
+      ? `mail-account:${provider}:${providerAccountId}:${credentialGeneration ?? 1}`
+      : `mail-account:${provider}:platform`;
+  return `sha256:${createHash('sha256').update(scope, 'utf8').digest('hex')}`;
+}
+
+const BYO_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+
 // The worker starts one send of a queued mail (or of a transactional one whose last send is unknown, when the mailer
 // dedupes): the suppression list is read again, since an address may have bounced or been stopped since the mail was
 // queued, then the mail becomes 'sending' and the call 'started', in this transaction, before the worker calls the
 // mailer. Anything else (sent, being sent, marketing after an unknown outcome) is left as it is.
 export const beginQueuedMail = defineCommand({
   name: 'kernel.mail.queue.begin',
-  input: z.object({ messageId: zId, provider: zProviderName, safety: zSafety }),
+  input: z.object({
+    messageId: zId,
+    provider: zProviderName,
+    safety: zSafety,
+    providerAccountId: zId.nullable().optional().default(null),
+    providerCredentialGeneration: z.number().int().min(1).nullable().optional().default(null),
+  }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
@@ -703,10 +722,43 @@ export const beginQueuedMail = defineCommand({
         return { action: 'none', reason: 'NOT_DUE' };
       }
     }
+    const accountHash = mailAccountHash(input.provider, input.providerAccountId, input.providerCredentialGeneration);
     if (again) {
       if (mail.stream === 'marketing') return { action: 'none', reason: 'MARKETING_NOT_REPEATED' };
       if (input.safety !== 'idempotent' && input.safety !== 'safe') return { action: 'none', reason: 'NOT_REPEATABLE' };
       if (mail.attempts >= MAIL_MAX_ATTEMPTS) return { action: 'none', reason: 'ATTEMPTS' };
+      const prevCall = await ctx.trx
+        .selectFrom('ludy_kernel.external_call')
+        .select(['target', 'retry_safety', 'request_hash', 'started_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('key', '=', mailCallKey(mail.id, mail.attempts))
+        .executeTakeFirst();
+      if (prevCall) {
+        if (input.providerAccountId !== null && prevCall.retry_safety !== 'idempotent' && prevCall.retry_safety !== 'safe') {
+          return { action: 'none', reason: 'NOT_REPEATABLE' };
+        }
+        if (prevCall.target !== input.provider) {
+          return { action: 'none', reason: 'PROVIDER_CHANGED' };
+        }
+        if (prevCall.request_hash !== null ? prevCall.request_hash !== accountHash : input.providerAccountId !== null) {
+          return { action: 'none', reason: 'ACCOUNT_CHANGED' };
+        }
+        if (input.providerAccountId !== null) {
+          const firstCall =
+            mail.attempts === 1
+              ? prevCall
+              : await ctx.trx
+                  .selectFrom('ludy_kernel.external_call')
+                  .select(['started_at'])
+                  .where('org_id', '=', ctx.orgId)
+                  .where('key', '=', mailCallKey(mail.id, 1))
+                  .executeTakeFirst();
+          const anchor = firstCall?.started_at ?? prevCall.started_at;
+          if (ctx.now.getTime() - anchor.getTime() >= BYO_IDEMPOTENCY_TTL_MS) {
+            return { action: 'none', reason: 'IDEMPOTENCY_EXPIRED' };
+          }
+        }
+      }
     }
     if (!mail.to_address) return stop(ctx, mail.id, again, 'NO_ADDRESS');
     // Re-check Email app enablement, API deliverability guard, and verified sender domain
@@ -810,7 +862,16 @@ export const beginQueuedMail = defineCommand({
     const attempt = mail.attempts + 1;
     const inserted = await ctx.trx
       .insertInto('ludy_kernel.external_call')
-      .values({ org_id: ctx.orgId, key: mailCallKey(mail.id, attempt), module: 'kernel', target: input.provider, step: 'mail_send', retry_safety: input.safety, started_at: ctx.now })
+      .values({
+        org_id: ctx.orgId,
+        key: mailCallKey(mail.id, attempt),
+        module: 'kernel',
+        target: input.provider,
+        step: 'mail_send',
+        retry_safety: input.safety,
+        request_hash: accountHash,
+        started_at: ctx.now,
+      })
       .onConflict((oc) => oc.columns(['org_id', 'key']).doNothing())
       .returning('id')
       .executeTakeFirst();
@@ -849,6 +910,7 @@ const CALL_ERROR_KIND = {
   suppressed_by_provider: 'bad_request',
   rate_limited: 'rate_limited',
   auth: 'permission',
+  unverified_sender: 'permission',
   bad_request: 'bad_request',
   transient: 'transient',
 } as const;
@@ -867,7 +929,9 @@ export const recordQueuedMail = defineCommand({
       .string()
       .regex(/^[A-Z][A-Z0-9_]{0,63}$/)
       .optional(),
-    errorKind: z.enum(['invalid_recipient', 'suppressed_by_provider', 'rate_limited', 'auth', 'bad_request', 'transient']).optional(),
+    errorKind: z
+      .enum(['invalid_recipient', 'suppressed_by_provider', 'rate_limited', 'auth', 'unverified_sender', 'bad_request', 'transient'])
+      .optional(),
     suppressionScope: z.enum(['all', 'marketing']).optional(),
     providerMessageId: z.string().min(1).max(255).optional(),
   }),

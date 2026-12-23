@@ -101,6 +101,7 @@ function GlobalFinanceSetupForm({
           }),
         );
         void queryClient.invalidateQueries({ queryKey: orpc.booksRegime.effective.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.accounts.list.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.financeOverview.get.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.ledger.statements.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.ledger.period.key() });

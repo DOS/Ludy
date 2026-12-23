@@ -53,6 +53,9 @@ export interface MailEventJob {
   kind: MailEvent['kind'];
   occurredAt: string;
   detail: Record<string, string>;
+  // Set for per-org BYO provider webhooks (#11940): the resolved mail_message.org_id must match,
+  // preventing Org A's webhook from ever affecting Org B's messages or suppressions.
+  expectedOrgId?: string;
 }
 
 export interface MailEventRow {
@@ -65,7 +68,11 @@ export interface MailEventRow {
   detail: Record<string, string>;
 }
 
-export function mailEventJob(row: MailEventRow): MailEventJob {
+export interface OrgMailEventRow extends MailEventRow {
+  org_id: string;
+}
+
+export function mailEventJob(row: MailEventRow, expectedOrgId?: string): MailEventJob {
   return {
     provider: row.provider,
     providerEventId: row.provider_event_id,
@@ -73,6 +80,7 @@ export function mailEventJob(row: MailEventRow): MailEventJob {
     kind: row.kind,
     occurredAt: row.occurred_at.toISOString(),
     detail: row.detail,
+    ...(expectedOrgId ? { expectedOrgId } : {}),
   };
 }
 
@@ -83,6 +91,7 @@ export async function processMailEvent(deps: { runtime: Runtime; workerDb: Db },
     SELECT org_id, message_id FROM ludy_kernel.mail_message_by_provider_id(${job.provider}, ${job.providerMessageId})`.execute(deps.workerDb);
   const mail = rows[0];
   if (!mail) return { dropped: 'UNKNOWN_MESSAGE' };
+  if (job.expectedOrgId && mail.org_id !== job.expectedOrgId) return { dropped: 'UNKNOWN_MESSAGE' };
   const recorded = await deps.runtime.execute<MailEventResult>(
     'kernel.mail.event.record',
     {

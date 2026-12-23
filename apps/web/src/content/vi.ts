@@ -1,4 +1,5 @@
 import { N, team } from './roster';
+import { GITHUB_URL } from './site';
 // Vietnamese copy of the landing page (the default language). en.ts mirrors this shape; the Dictionary type keeps
 // them in step. Company names, amounts and document numbers are example data and stay the same in both languages.
 export type Tone = 'ok' | 'warn' | 'accent' | 'neutral';
@@ -34,8 +35,8 @@ export const vi = {
       cta: 'Tìm hiểu thêm',
       footer: [
         { icon: 'ai' as const, title: 'Đội ngũ đồng nghiệp AI', desc: `${N.gm} điều phối xuyên suốt, ${N.finance}/${N.sales}/${N.marketing} xử lý nghiệp vụ nền.`, link: 'Xem đội ngũ AI', target: '#agents' },
-        { icon: 'docker' as const, title: 'Mã nguồn mở tự cài (AGPL)', desc: 'Chạy riêng trên máy chủ của bạn với 1 lệnh Docker.', link: 'Xem trên GitHub', target: '#oss' },
-        { icon: 'price' as const, title: 'Bảng giá cho OPC & SME', desc: 'Bắt đầu miễn phí, chỉ mở rộng khi đội ngũ cần.', link: 'Xem bảng giá', target: '#pricing' }
+        { icon: 'docker' as const, title: 'Mã nguồn mở tự cài (AGPL)', desc: 'Chạy riêng trên máy chủ của bạn với 1 lệnh Docker.', link: 'Xem trên GitHub', target: GITHUB_URL },
+        { icon: 'price' as const, title: 'Bảng giá cho OPC & SME', desc: 'Bắt đầu miễn phí, chỉ mở rộng khi đội ngũ cần.', link: 'Xem bảng giá', target: '#bang-gia' }
       ]
     },
     

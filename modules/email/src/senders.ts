@@ -58,6 +58,7 @@ import {
   type SenderDomainStatus,
 } from './domain.ts';
 import { emailManifest } from './manifest.ts';
+import { activeProviderAccountOf, providerAccountByoSummary } from './provider.ts';
 import {
   apiRequiresVerifiedDomain,
   complaintsSupported,
@@ -739,6 +740,9 @@ export const emailDeliverabilityHealth = defineQuery({
     const apiRates = evaluateApiGuardRates({ sent: apiSent, hardBounced: apiHardBounced, complained: apiComplained });
     const apiPausedAt = iso(setting?.api_guard_paused_at ?? null);
 
+    const activeByo = await activeProviderAccountOf(ctx);
+    const byoSummary = providerAccountByoSummary(activeByo);
+
     return {
       marketing: {
         status: computeStreamDeliverabilityStatus({
@@ -786,10 +790,17 @@ export const emailDeliverabilityHealth = defineQuery({
         apiSentToday: Number(apiTodayRows[0]?.cnt ?? 0),
       },
       provider: {
-        mailProvider: configuredMailProvider(),
-        complaintsSupported: complaintsSupported(),
+        mailProvider: activeByo ? activeByo.provider : configuredMailProvider(),
+        complaintsSupported: activeByo ? activeByo.webhook_configured : complaintsSupported(),
         requireVerifiedDomain: apiRequiresVerifiedDomain(),
-        spfInclude: spfIncludeOf(),
+        spfInclude: activeByo
+          ? activeByo.provider === 'ses'
+            ? 'amazonses.com'
+            : activeByo.provider === 'postmark'
+              ? 'spf.mtasv.net'
+              : null
+          : spfIncludeOf(),
+        byoProvider: byoSummary,
       },
       domains: domainRows.map((d) => ({
         id: d.id,

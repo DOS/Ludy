@@ -6,9 +6,18 @@
 // Requests go to api.resend.com only (the FQDN allowlist, until the egress policy of ADR-0016 exists).
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { buildOutboundHeaders, isSafeSenderAddress } from './headers.ts';
-import { type MailEvent, type MailEventKind, type MailProvider, type SendResult, WebhookRejected, type WebhookRequest } from './types.ts';
+import {
+  type EmailProviderHealthCheckResult,
+  type MailEvent,
+  type MailEventKind,
+  type MailProvider,
+  type SendResult,
+  WebhookRejected,
+  type WebhookRequest,
+} from './types.ts';
 
 const API = 'https://api.resend.com/emails';
+const DOMAINS_API = 'https://api.resend.com/domains';
 const HOSTS = new Set(['api.resend.com']);
 // Svix refuses deliveries older or newer than five minutes, which bounds replays of a captured request.
 const TOLERANCE_MS = 5 * 60_000;
@@ -33,6 +42,42 @@ function retryAfterMs(response: Response): number | undefined {
   return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 3600) * 1000 : undefined;
 }
 
+const MAX_ERROR_BODY_BYTES = 4096;
+
+async function readBoundedErrorJson(response: Response): Promise<{ name?: string; message?: string } | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < MAX_ERROR_BODY_BYTES) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        const remaining = MAX_ERROR_BODY_BYTES - total;
+        chunks.push(value.byteLength <= remaining ? value : value.subarray(0, remaining));
+        total += Math.min(value.byteLength, remaining);
+      }
+    }
+  } catch {
+    return null;
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  if (total === 0) return null;
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks, total).toString('utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const rec = parsed as Record<string, unknown>;
+    return {
+      ...(typeof rec.name === 'string' ? { name: rec.name } : {}),
+      ...(typeof rec.message === 'string' ? { message: rec.message } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function classifyResponse(response: Response): Promise<SendResult> {
   const code = `RESEND_${response.status}`;
   if (response.ok) {
@@ -41,10 +86,27 @@ async function classifyResponse(response: Response): Promise<SendResult> {
     return id ? { status: 'accepted', providerMessageId: id } : { status: 'accepted' };
   }
   if (response.status === 429) {
+    await response.body?.cancel().catch(() => undefined);
     const wait = retryAfterMs(response);
     return { status: 'rejected', error: 'rate_limited', code, ...(wait ? { retryAfterMs: wait } : {}) };
   }
-  if (response.status === 401 || response.status === 403) return { status: 'rejected', error: 'auth', code };
+  if (response.status === 401) {
+    await response.body?.cancel().catch(() => undefined);
+    return { status: 'rejected', error: 'auth', code };
+  }
+  if (response.status === 403) {
+    const errBody = await readBoundedErrorJson(response);
+    const errName = (errBody?.name ?? '').toLowerCase();
+    const errMsg = (errBody?.message ?? '').toLowerCase();
+    // Resend returns 403 validation_error when the sender domain is not verified in the org's Resend account;
+    // classify distinctly as unverified_sender so sender-identity rejections stay scoped to that message
+    // instead of pausing the org's entire BYO provider account.
+    if (errName === 'validation_error' || errMsg.includes('domain is not verified') || errMsg.includes('not verified')) {
+      return { status: 'rejected', error: 'unverified_sender', code: 'RESEND_DOMAIN_NOT_VERIFIED' };
+    }
+    return { status: 'rejected', error: 'auth', code };
+  }
+  await response.body?.cancel().catch(() => undefined);
   // 409: a request with the same idempotency key is still being processed; the retry gets its answer.
   if (response.status === 409) return { status: 'rejected', error: 'transient', code };
   if (response.status >= 500) return { status: 'unknown', code };
@@ -72,6 +134,7 @@ export function verifySvix(secret: string, request: WebhookRequest, now: number 
   const seconds = Number(timestamp);
   if (!/^\d{1,12}$/.test(timestamp) || Math.abs(now - seconds * 1000) > TOLERANCE_MS) throw new WebhookRejected('stale');
   const key = Buffer.from(secret.replace(/^whsec_/, ''), 'base64');
+  if (key.length === 0) throw new WebhookRejected('signature');
   const expected = createHmac('sha256', key).update(`${id}.${timestamp}.${request.body}`).digest();
   // "v1,<base64> v1,<base64>": any one matching signature is enough (Svix sends several while a secret rotates).
   const match = signatures.split(' ').some((entry) => {
@@ -178,4 +241,136 @@ export function createResendProvider(options: ResendOptions): MailProvider {
       ? { parseWebhook: (request: WebhookRequest, now?: number) => parseResendWebhook(options.webhookSecret as string, request, now) }
       : {}),
   };
+}
+
+function isPrintableResendKey(value: string): boolean {
+  if (value.length === 0 || value.length > 512) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x21 || code > 0x7e) return false;
+  }
+  return true;
+}
+
+async function readBoundedDomainsJson(response: Response, maxBytes = 128 * 1024): Promise<Array<{ name?: unknown; status?: unknown }> | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (total + value.byteLength > maxBytes) {
+        return null;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } catch {
+    return null;
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  if (total === 0) return null;
+  try {
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    const parsed = JSON.parse(new TextDecoder('utf-8').decode(merged)) as { data?: unknown };
+    return Array.isArray(parsed?.data) ? (parsed.data as Array<{ name?: unknown; status?: unknown }>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verifies a Resend API key with a read-only GET https://api.resend.com/domains call.
+ * When expectedDomain or expectedDomains is provided, checks that every named domain is listed
+ * with status 'verified' in Resend.
+ * Never logs or returns raw credentials or provider error messages.
+ */
+export async function testResendConnection(options: {
+  apiKey: string;
+  expectedDomain?: string | null;
+  expectedDomains?: string[];
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<EmailProviderHealthCheckResult> {
+  if (!isPrintableResendKey(options.apiKey)) {
+    return { ok: false, status: 'auth_error', code: 'RESEND_INVALID_KEY' };
+  }
+  const url = new URL(DOMAINS_API);
+  if (url.protocol !== 'https:' || !HOSTS.has(url.hostname) || url.port !== '' || url.pathname !== '/domains') {
+    throw new Error('Resend requests go to api.resend.com only');
+  }
+  const fetchImpl = options.fetch ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        authorization: `Bearer ${options.apiKey}`,
+      },
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      status: 'error',
+      code: error instanceof Error && error.name === 'TimeoutError' ? 'RESEND_TIMEOUT' : 'RESEND_NETWORK',
+    };
+  }
+  if (response.ok) {
+    const requiredDomains = Array.from(
+      new Set(
+        [...(options.expectedDomain ? [options.expectedDomain] : []), ...(options.expectedDomains ?? [])]
+          .map((d) => d.trim().toLowerCase())
+          .filter((d) => d.length > 0),
+      ),
+    );
+    if (requiredDomains.length > 0) {
+      const domains = await readBoundedDomainsJson(response);
+      if (!domains) {
+        return { ok: false, status: 'error', code: 'RESEND_DOMAIN_CHECK_FAILED' };
+      }
+      const verifiedSet = new Set(
+        domains
+          .filter(
+            (d): d is { name: string; status: string } =>
+              typeof d?.name === 'string' &&
+              typeof d?.status === 'string' &&
+              d.status.trim().toLowerCase() === 'verified',
+          )
+          .map((d) => d.name.trim().toLowerCase()),
+      );
+      if (requiredDomains.some((expected) => !verifiedSet.has(expected))) {
+        return { ok: false, status: 'error', code: 'RESEND_DOMAIN_NOT_VERIFIED' };
+      }
+    } else {
+      await response.body?.cancel().catch(() => undefined);
+    }
+    return { ok: true, status: 'ok', code: 'RESEND_OK' };
+  }
+  if (response.status >= 300 && response.status < 400) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false, status: 'error', code: 'RESEND_REDIRECT' };
+  }
+  if (response.status === 401 || response.status === 403) {
+    const errBody = await readBoundedErrorJson(response);
+    // Resend's least-privilege sending-only API keys return 401/403 with name = 'restricted_api_key' on GET /domains;
+    // the key itself is valid and authenticated for sending.
+    if (errBody?.name?.toLowerCase() === 'restricted_api_key') {
+      return { ok: true, status: 'ok', code: 'RESEND_SEND_ONLY_OK' };
+    }
+    return { ok: false, status: 'auth_error', code: `RESEND_${response.status}` };
+  }
+  await response.body?.cancel().catch(() => undefined);
+  return { ok: false, status: 'error', code: `RESEND_${response.status}` };
 }

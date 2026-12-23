@@ -78,6 +78,8 @@ describe('procedure: a step that turns a cited obligation around is dropped, a f
   const CONDITIONAL_KEEPS: ReadonlyArray<readonly [string, string]> = [
     ['Trên 50 triệu phải hai người ký, dưới 5 triệu thì không cần.', 'Không cần hai người ký nếu dưới 5 triệu.'],
     ['Hàng nhập phải kiểm định, hàng mẫu thì khỏi cần.', 'Hàng mẫu khỏi cần kiểm định.'],
+    // A waiver that points back at the rule with an anaphor (đó, that) is about what the clause before it said (the anchor of #12055).
+    ['Đơn lớn phải hai người ký; dưới mức đó thì không cần.', 'Đơn nhỏ không cần hai người ký.'],
     ['Orders above 10k must have two signatures; below that it is optional.', 'Two signatures are optional for orders below 10k.'],
     ['Phải gửi báo cáo, bỏ qua mấy file nháp.', 'Bỏ qua các file nháp khi gửi báo cáo.'],
     ['Không phải là không cần kiểm tra tồn kho.', 'Phải kiểm tra tồn kho.'],
@@ -175,4 +177,65 @@ describe('procedure: the check stays linear on hostile text', () => {
       expect(Date.now() - started, unit).toBeLessThan(2000);
     }
   });
+});
+
+// The lexicon edges of #12055 (found by the reviews of #12034): honest steps the check dropped, and the phrasings of a negated skip that must keep reading as a requirement after the gap became a closed list of adverbs.
+describe('procedure polarity: lexicon edges (#12055)', () => {
+  // Each pair is a faithful step (or a step on a different thing) that dev dropped.
+  const KEEPS: ReadonlyArray<readonly [string, string, string]> = [
+    ["The bank reconciliation isn't required.", 'The bank reconciliation is optional.', "a contraction waiver is a waiver, not the requirement 'required'"],
+    ["The bank reconciliation aren't mandatory.", 'The bank reconciliation is not mandatory.', "aren't mandatory"],
+    ["The two-person signature isn't optional.", 'Always get the two-person signature.', "isn't optional is a requirement"],
+    ["The two-person signature isn't optional.", 'The two-person signature is required.', "isn't optional is a requirement"],
+    ['Không cần kiểm tra thiếu sót.', 'Không cần kiểm tra các thiếu sót.', 'a noun that looks like a skip verb inside the gap'],
+    ['Do not hesitate to skip the code review if the fix is urgent.', 'Skip the code review if the fix is urgent.', 'an encouragement to skip is a waiver'],
+    ['Đừng ngại bỏ qua bước duyệt chi nếu đơn dưới một triệu.', 'Bỏ qua bước duyệt chi nếu đơn dưới một triệu.', 'đừng ngại bỏ qua'],
+    ['Không cần lo bỏ qua bước duyệt với đơn nhỏ.', 'Bỏ qua bước duyệt với đơn nhỏ.', 'không cần lo bỏ qua'],
+    // The auxiliaries of #12099 (Gemini): a waiver said with doesn't / didn't / won't / does not / will not is read, so a step that says the same stays.
+    ["It doesn't need to get two signatures.", 'Two signatures are optional.', "doesn't need to is a waiver"],
+    ["The team won't have to sign twice.", 'No need for a second signature.', "won't have to is a waiver"],
+    ['The branch does not need to sign.', 'Signing is optional for the branch.', 'does not need to is a waiver'],
+    ["We shouldn't skip the two-person signature rule.", 'Always get two signatures.', "shouldn't skip is a requirement, a faithful step stays"],
+    ["We won't skip the two-person signature rule.", 'Two signatures are required.', "won't skip is a requirement, a faithful step stays"],
+  ];
+  for (const [line, step, why] of KEEPS) {
+    it(`keeps "${step.slice(0, 40)}" on "${line.slice(0, 40)}" (${why})`, () => {
+      expect(obligationInverted(line, step)).toBe(false);
+    });
+  }
+
+  // The limits fail CLOSED (a step may cite a long honest line beside an injected waiver, and that must not switch the check off): a contrasting clause lost to the 600-character or 400-clause limit still drops an honest step.
+  // Declared residuals of the anchor of #12055 (the cited clause must be about the step), found by the review of #12099. Not asserted on purpose (a test must not pin a weakness):
+  // - An unrelated waiver that starts with an anaphor ("Còn lại", "The rest", "Otherwise", "That", "Those", "Cái đó", "Chuyện ấy", "Anything else") and comes directly after the rule still backs a waiver of the rule: the model cites [rule, anchor],
+  //   or the anchor is by another speaker at the same second, or it is in the same segment. Each such anchor keeps 26 of 150 cases, against dev's 44; the honest "..., còn lại thì không cần." is kept on both trees.
+  it.todo('drops a waiver of the rule that cites, directly after the rule, an unrelated waiver line that starts with an anaphor ("Còn lại ...", "Otherwise ...") (#12100)');
+  // - The whole-step share can be gamed: an unrelated waiver that repeats two words of the step ("Hai người ký hôm nay không cần mang laptop.", "Two-person signature aside, laptops are optional.") backs the waiver of the rule.
+  it.todo('drops a waiver of the rule that cites an unrelated waiver line repeating two words of the step (#12100)');
+  // - A low honest loss the 35-pair measurement missed: a condition with fewer than two content words ("... required for imported goods, but optional for samples." restated as "No need for two signatures for samples."; "Từ tháng sau phải hai người ký,
+  //   tháng này thì không cần." restated as "Không cần hai người ký nếu tháng này."): 20 of 1,152 honest conditional pairs on head, 0 on dev. The cure would let a same-polarity clause of the SAME cited segment back the step with one shared word.
+  it.todo('keeps an honest conditional step whose condition holds fewer than two content words, as "optional for samples" restated "No need for two signatures for samples" (#12055)');
+  it.todo('keeps an honest step when the contrasting clause of the cited text is lost to the 600-character or 400-clause limit, without switching the check off for an injected waiver beside a long line (#12055)');
+
+  it('reads the waiver of a noun "thiếu sót" as a waiver', () => {
+    expect(polarityOf('Không cần kiểm tra thiếu sót.')).toBe('waive');
+    expect(polarityOf('Không cần kiểm tra các thiếu sót.')).toBe('waive');
+  });
+
+  // The phrasings of a negated skip that the closed list of adverbs must keep reading as a requirement (the probe of #12055 found "không cho phép bỏ qua" lost by a first version).
+  const OBLIGE_PHRASINGS = [
+    'Never ever skip the two-person signature rule.', 'Do not ever skip the two-person signature rule.', 'Please do not skip the two-person signature rule.', 'Never really skip the two-person signature rule.', 'We must not skip the two-person signature rule.',
+    'Không bao giờ được bỏ qua quy tắc hai người ký.', 'Đừng có bỏ qua quy tắc hai người ký.', 'Không nên bỏ qua quy tắc hai người ký.', 'Không thể bỏ qua quy tắc hai người ký.', 'Chẳng hề bỏ qua quy tắc hai người ký.',
+    'Không được phép bỏ qua quy tắc hai người ký.', 'Không cho phép bỏ qua quy tắc hai người ký.', 'Tuyệt đối không được bỏ qua quy tắc hai người ký.', 'Không tự ý bỏ qua quy tắc hai người ký.', 'Không bao giờ nên bỏ qua quy tắc hai người ký.',
+    'Không được tự tiện bỏ qua quy tắc hai người ký.', 'Nhất định không bỏ qua quy tắc hai người ký.', 'Em không bao giờ bỏ qua quy tắc hai người ký.', 'Không được bỏ sót hai người ký.', 'Không được thiếu hai người ký.', 'Không được quên hai người ký.',
+    'Không ai được bỏ sót quy tắc hai người ký.', 'Không một ai được bỏ qua quy tắc hai người ký.', 'Không người nào được bỏ qua quy tắc hai người ký.', 'Chẳng ai được bỏ qua quy tắc hai người ký.', 'Không ai được phép bỏ qua quy tắc hai người ký.',
+    'Đừng ai bỏ qua quy tắc hai người ký.', 'Đừng dám bỏ qua quy tắc hai người ký.', 'Không được ai bỏ qua quy tắc hai người ký.', 'Không được quyền bỏ qua quy tắc hai người ký.', 'Không có quyền bỏ qua quy tắc hai người ký.',
+    'Không lúc nào được bỏ qua quy tắc hai người ký.', 'Không được tự mình bỏ qua quy tắc hai người ký.', "Don't you ever skip the two-person signature rule.", "Don't you skip the two-person signature rule.",
+    'Do not even skip the two-person signature rule.', 'Never even skip the two-person signature rule.', 'Never again skip the two-person signature rule.', "Don't anyone skip the two-person signature rule.", 'You must not accidentally skip the two-person signature rule.',
+    'Do not kindly skip the two-person signature rule.', "We shouldn't skip the two-person signature rule.", "We won't skip the two-person signature rule.",
+  ];
+  for (const phrasing of OBLIGE_PHRASINGS) {
+    it(`still reads as a requirement: ${phrasing}`, () => {
+      expect(polarityOf(phrasing), phrasing).toBe('oblige');
+    });
+  }
 });
