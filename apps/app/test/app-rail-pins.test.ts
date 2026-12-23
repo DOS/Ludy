@@ -13,6 +13,7 @@ import {
   isCanonicalPinnablePath,
   readAppRailPins,
   reorderAppRailPin,
+  replaceAppRailPins,
   resolvePinnedNavItems,
   subscribeAppRailPins,
   toggleAppRailPin,
@@ -275,5 +276,26 @@ describe('app-rail-pins', () => {
     expect(toggleAppRailPin(scoped, '/$slug/tasks')).toEqual(['/$slug/tasks']);
     expect(readAppRailPins(scoped)).toEqual(['/$slug/tasks']);
     expect(APP_RAIL_PINS_STORAGE_PREFIX).toBe('ludy-app-rail-pins-v1:');
+  });
+
+  it('replaces cached pins from server hydration without notifying when unchanged (#12196)', () => {
+    const scope = { orgId: 'org-sync', userId: 'user-1' };
+    const listener = vi.fn();
+    const unsubscribe = subscribeAppRailPins(scope, listener);
+
+    expect(replaceAppRailPins(scope, ['/$slug/deals', 'https://evil.example', '/$slug/tasks', '/$slug/deals'])).toEqual([
+      '/$slug/deals',
+      '/$slug/tasks',
+    ]);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Identical replacement is a no-op and does not fire listeners.
+    expect(replaceAppRailPins(scope, ['/$slug/deals', '/$slug/tasks'])).toEqual(['/$slug/deals', '/$slug/tasks']);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Server clearing pins to empty array clears localStorage and notifies.
+    expect(replaceAppRailPins(scope, [])).toEqual([]);
+    expect(listener).toHaveBeenCalledTimes(2);
+    unsubscribe();
   });
 });

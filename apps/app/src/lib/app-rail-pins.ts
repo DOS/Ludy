@@ -179,6 +179,26 @@ export function readAppRailPins(scope: AppRailPinsScope | null | undefined): rea
   return readByKey(key, scope?.storage);
 }
 
+/**
+ * Replaces the cached pinned paths for `scope` with an authoritative list (for example hydrated
+ * from Postgres via `navPrefs.get`). Normalizes against the canonical allowlist and skips writing
+ * or notifying subscribers when the list is already identical.
+ */
+export function replaceAppRailPins(
+  scope: AppRailPinsScope | null | undefined,
+  paths: readonly string[],
+): readonly NavItem['to'][] {
+  const key = appRailPinsStorageKey(scope);
+  if (!key) return EMPTY_PINS;
+  if (!scope?.storage && typeof window === 'undefined') return EMPTY_PINS;
+  const current = readByKey(key, scope?.storage);
+  const next = normalizePinnedList(paths);
+  if (current.length === next.length && current.every((item, idx) => item === next[idx])) {
+    return current;
+  }
+  return writeByKey(key, next, scope?.storage);
+}
+
 export function toggleAppRailPin(
   scope: AppRailPinsScope | null | undefined,
   to: NavItem['to'],
