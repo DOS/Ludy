@@ -11,6 +11,7 @@ import {
   CRM_CUSTOM_FIELD_DECIMAL_RE,
   CRM_CUSTOM_FIELD_MAX_ACTIVE,
   customFieldFilterId,
+  isCalendarDate,
   parseCustomFieldCsvCell,
   plainLine,
   slugifyCustomFieldKey,
@@ -391,6 +392,27 @@ export const crmCustomFieldUpdate = defineCommand({
       updatedFields.push('data_class');
     }
     if (input.options !== undefined) {
+      const nextKeys = new Set(input.options.map((o) => o.key));
+      const prevOptions = parseOptions(current.options) ?? [];
+      const removedKeys = prevOptions.map((o) => o.key).filter((k) => !nextKeys.has(k));
+      if (removedKeys.length > 0) {
+        const inUse = await ctx.trx
+          .selectFrom('ludy_crm.custom_field_value')
+          .select('option_key')
+          .where('org_id', '=', ctx.orgId)
+          .where('field_id', '=', input.id)
+          .where('option_key', 'in', removedKeys)
+          .limit(1)
+          .executeTakeFirst();
+        if (inUse) {
+          throw new DomainError(
+            'OPTION_IN_USE',
+            409,
+            'Không thể xóa lựa chọn đang được dùng trên các bản ghi hiện có',
+            { optionKey: inUse.option_key },
+          );
+        }
+      }
       patch.options = JSON.stringify(input.options);
       updatedFields.push('options');
     }
@@ -552,6 +574,12 @@ export const crmCustomFieldSetValues = defineCommand({
       }
     }
 
+    // Serialize concurrent human and AI writes for the same entity (including when no value row exists yet).
+    await sql`
+      SELECT pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended(${`ludy_crm.custom_field_value:${ctx.orgId}:${input.entityType}:${input.entityId}`}, 0)
+      )`.execute(ctx.trx);
+
     const existingRows = await ctx.trx
       .selectFrom('ludy_crm.custom_field_value')
       .select([
@@ -609,14 +637,18 @@ export const crmCustomFieldSetValues = defineCommand({
       const prevScalar = prev ? extractScalarValue(def.fieldType, prev) : null;
       const prevHumanVerified = prev?.human_verified_at !== null && prev?.human_verified_at !== undefined;
 
-      // Provenance guard: AI-originated writes cannot silently overwrite a human-verified value.
-      if (source === 'ai_accepted' && prevHumanVerified && prevScalar !== checked.normalized && input.confirmOverwriteVerified !== true) {
-        throw new DomainError(
-          'VERIFIED_VALUE_PROTECTED',
-          409,
-          'Không thể ghi đè giá trị đã được người xác nhận bằng đề xuất AI khi chưa có xác nhận ghi đè',
-          { fieldId: item.fieldId },
-        );
+      // Provenance guard: AI-originated writes cannot silently overwrite a human-verified value,
+      // and a same-value AI write must not strip existing human verification.
+      if (source === 'ai_accepted' && prevHumanVerified && input.confirmOverwriteVerified !== true) {
+        if (prevScalar !== checked.normalized) {
+          throw new DomainError(
+            'VERIFIED_VALUE_PROTECTED',
+            409,
+            'Không thể ghi đè giá trị đã được người xác nhận bằng đề xuất AI khi chưa có xác nhận ghi đè',
+            { fieldId: item.fieldId },
+          );
+        }
+        continue;
       }
 
       if (checked.normalized === null) {
@@ -779,6 +811,7 @@ export interface CrmCustomFieldSuggestSource {
   entityType: CrmCustomFieldEntityType;
   entityId: string;
   entityLabel: string;
+  aiBlocked: boolean;
   definitions: CrmCustomFieldDefinition[];
   values: CrmCustomFieldValueRecord[];
   snippets: CrmCustomFieldSuggestSnippet[];
@@ -791,12 +824,26 @@ export const crmCustomFieldSuggestSource = defineQuery({
   handler: async (ctx, input): Promise<CrmCustomFieldSuggestSource> => {
     userOf(ctx.actor);
     const entity = await assertEntityExists(ctx, input.entityType, input.entityId);
+    const { rows: gateRows } = await sql<{ blocked: boolean }>`
+      SELECT (
+        ludy_kernel.global_kill_switch_on('ai')
+        OR EXISTS (
+          SELECT 1 FROM ludy_kernel.kill_switch k
+          WHERE k.org_id = ${ctx.orgId}::uuid
+            AND k.released_at IS NULL
+            AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'crm'))
+        )
+        OR NOT coalesce((SELECT cs.auto_draft FROM ludy_kernel.conversation_setting cs WHERE cs.org_id = ${ctx.orgId}::uuid), true)
+      ) AS blocked`.execute(ctx.trx);
+    const aiBlocked = gateRows[0]?.blocked === true;
+
     const { definitions, values } = await loadEntityValues(ctx, input.entityType, input.entityId);
     if (definitions.length === 0) {
       return {
         entityType: input.entityType,
         entityId: input.entityId,
         entityLabel: plainLine(entity.label, 120),
+        aiBlocked,
         definitions: [],
         values: [],
         snippets: [],
@@ -872,13 +919,40 @@ export const crmCustomFieldSuggestSource = defineQuery({
         .execute();
       for (const d of dossiers) {
         const claims: string[] = [];
-        for (const list of [d.public_verified, d.deck_claims]) {
-          if (Array.isArray(list)) {
-            for (const entry of list.slice(0, 6)) {
-              if (entry && typeof entry === 'object' && 'text' in entry && typeof entry.text === 'string') {
-                claims.push(plainLine(entry.text, 180));
-              } else if (typeof entry === 'string') {
-                claims.push(plainLine(entry, 180));
+        if (d.public_verified && typeof d.public_verified === 'object' && !Array.isArray(d.public_verified)) {
+          const pv = d.public_verified as Record<string, unknown>;
+          const mst = pv.mst && typeof pv.mst === 'object' ? (pv.mst as Record<string, unknown>) : null;
+          if (mst) {
+            const parts = [mst.legalName, mst.taxCode ? `MST ${String(mst.taxCode)}` : null, mst.address, mst.operatingStatus]
+              .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+              .map((x) => plainLine(x, 120));
+            if (parts.length > 0) claims.push(parts.join(', '));
+          }
+          const site = pv.website && typeof pv.website === 'object' ? (pv.website as Record<string, unknown>) : null;
+          if (site) {
+            const parts = [site.siteName, site.title, site.description]
+              .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+              .map((x) => plainLine(x, 140));
+            if (parts.length > 0) claims.push(parts.join(' - '));
+          }
+          if (Array.isArray(pv.mcpResearch)) {
+            for (const item of pv.mcpResearch.slice(0, 4)) {
+              if (item && typeof item === 'object') {
+                const rec = item as Record<string, unknown>;
+                const summary = typeof rec.summary === 'string' ? plainLine(rec.summary, 160) : '';
+                if (summary) claims.push(summary);
+              }
+            }
+          }
+        }
+        if (d.deck_claims && typeof d.deck_claims === 'object' && !Array.isArray(d.deck_claims)) {
+          const dc = d.deck_claims as Record<string, unknown>;
+          if (Array.isArray(dc.claims)) {
+            for (const entry of dc.claims.slice(0, 6)) {
+              if (entry && typeof entry === 'object') {
+                const rec = entry as Record<string, unknown>;
+                const txt = typeof rec.quote === 'string' ? rec.quote : typeof rec.text === 'string' ? rec.text : null;
+                if (txt) claims.push(plainLine(txt, 180));
               }
             }
           }
@@ -894,7 +968,7 @@ export const crmCustomFieldSuggestSource = defineQuery({
       }
     }
 
-    // 4. Recent conversation messages (read under RLS: member only sees channels they can access)
+    // 4. Recent conversation messages (read under RLS: verified party link only, skip hidden/removed messages)
     if (entity.partyId) {
       const { rows: msgs } = await sql<{ id: string; body: string; sent_at: Date | null; received_at: Date }>`
         SELECT m.id, m.body, m.sent_at, m.received_at
@@ -902,6 +976,8 @@ export const crmCustomFieldSuggestSource = defineQuery({
           JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
          WHERE m.org_id = ${ctx.orgId}::uuid
            AND c.party_id = ${entity.partyId}::uuid
+           AND c.party_linked_by = 'person'
+           AND m.hidden_at IS NULL
            AND m.platform_removed_at IS NULL
            AND m.body IS NOT NULL
            AND pg_catalog.btrim(m.body) <> ''
@@ -924,6 +1000,7 @@ export const crmCustomFieldSuggestSource = defineQuery({
       entityType: input.entityType,
       entityId: input.entityId,
       entityLabel: plainLine(entity.label, 120),
+      aiBlocked,
       definitions,
       values,
       snippets: snippets.slice(0, 20),
@@ -971,7 +1048,7 @@ export const crmMcpCustomFields = defineQuery({
   access: ADMINS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpCustomFieldsResult> => {
-    requireMcpGrant(ctx, 'ludy.read');
+    requireMcpGrant(ctx, { companyOnly: true, scope: 'ludy.read' });
     if (input.entityId && !input.entityType) {
       throw new DomainError('VALIDATION', 422, 'Cần chọn entityType khi truyền entityId', {
         issues: [{ path: 'entityType', code: 'entity_type_required' }],
@@ -1035,6 +1112,10 @@ export function crmCustomFieldFilterResolver(
       scope === 'deal'
         ? sql<boolean>`cfv.entity_type = 'deal'`
         : sql<boolean>`cfv.entity_type = (CASE WHEN ${partyKindExpr ?? sql`'person'`} = 'organization' THEN 'company' ELSE 'contact' END)`;
+    const defEntityTypeMatch =
+      scope === 'deal'
+        ? sql<boolean>`cfd.entity_type = 'deal'`
+        : sql<boolean>`cfd.entity_type = (CASE WHEN ${partyKindExpr ?? sql`'person'`} = 'organization' THEN 'company' ELSE 'contact' END)`;
 
     return (op, value) => {
       const baseJoin = sql`
@@ -1050,7 +1131,14 @@ export function crmCustomFieldFilterResolver(
            AND cfd.archived_at IS NULL`;
 
       if (op === 'is_empty') {
-        return sql<boolean>`NOT EXISTS (${baseJoin})`;
+        return sql<boolean>`(EXISTS (
+          SELECT 1
+            FROM ludy_crm.custom_field_definition cfd
+           WHERE cfd.org_id = ${orgIdExpr}
+             AND cfd.id = ${fieldId}::uuid
+             AND ${defEntityTypeMatch}
+             AND cfd.archived_at IS NULL
+        ) AND NOT EXISTS (${baseJoin}))`;
       }
       if (op === 'is_not_empty') {
         return sql<boolean>`EXISTS (${baseJoin})`;
@@ -1067,7 +1155,7 @@ export function crmCustomFieldFilterResolver(
         }
         const str = String(value);
         const numericLit = CRM_CUSTOM_FIELD_DECIMAL_RE.test(str) ? str : null;
-        const dateLit = /^\d{4}-\d{2}-\d{2}$/.test(str) ? str : null;
+        const dateLit = isCalendarDate(str) ? str : null;
         const checks: Expression<SqlBool>[] = [
           sql<boolean>`cfv.option_key = ${str}`,
           sql<boolean>`cfv.text_value = ${str}`,
@@ -1088,12 +1176,12 @@ export function crmCustomFieldFilterResolver(
       }
       if (op === 'before') {
         const str = String(value);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return sql<boolean>`false`;
+        if (!isCalendarDate(str)) return sql<boolean>`false`;
         return sql<boolean>`EXISTS (${baseJoin} AND cfv.date_value < ${str}::date)`;
       }
       if (op === 'after') {
         const str = String(value);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return sql<boolean>`false`;
+        if (!isCalendarDate(str)) return sql<boolean>`false`;
         return sql<boolean>`EXISTS (${baseJoin} AND cfv.date_value > ${str}::date)`;
       }
       return sql<boolean>`false`;
@@ -1112,12 +1200,18 @@ export interface CsvCustomFieldRowAssignment {
   fillEmptyOnly: boolean;
 }
 
+export interface CsvCustomFieldApplyResult {
+  written: number;
+  updatedEntityIds: Set<string>;
+}
+
 export async function applyCsvCustomFieldValues(
   ctx: CommandContext,
   userId: string,
   assignments: readonly CsvCustomFieldRowAssignment[],
-): Promise<number> {
-  if (assignments.length === 0) return 0;
+): Promise<CsvCustomFieldApplyResult> {
+  const updatedEntityIds = new Set<string>();
+  if (assignments.length === 0) return { written: 0, updatedEntityIds };
   const entityTypes = [...new Set(assignments.map((a) => a.entityType))];
   const defs = await ctx.trx
     .selectFrom('ludy_crm.custom_field_definition')
@@ -1138,7 +1232,7 @@ export async function applyCsvCustomFieldValues(
     .where('entity_type', 'in', entityTypes)
     .where('archived_at', 'is', null)
     .execute();
-  if (defs.length === 0) return 0;
+  if (defs.length === 0) return { written: 0, updatedEntityIds };
 
   const defByTypeAndId = new Map<string, CrmCustomFieldDefinition>();
   for (const r of defs) {
@@ -1146,7 +1240,7 @@ export async function applyCsvCustomFieldValues(
     defByTypeAndId.set(`${def.entityType}:${def.id}`, def);
   }
 
-  const fillEmptyRows: Array<{
+  type InsertRow = {
     org_id: string;
     field_id: string;
     entity_type: CrmCustomFieldEntityType;
@@ -1163,8 +1257,9 @@ export async function applyCsvCustomFieldValues(
     updated_by: string;
     created_at: Date;
     updated_at: Date;
-  }> = [];
-  const upsertRows: typeof fillEmptyRows = [];
+  };
+  const fillEmptyByKey = new Map<string, InsertRow>();
+  const upsertByKey = new Map<string, InsertRow>();
 
   for (const item of assignments) {
     for (const [fieldId, rawCell] of Object.entries(item.cells)) {
@@ -1174,7 +1269,7 @@ export async function applyCsvCustomFieldValues(
       if (!parsed.ok || parsed.value === null) continue;
       const checked = validateCustomFieldValue(def, parsed.value);
       if (!checked.ok || checked.normalized === null) continue;
-      const row = {
+      const row: InsertRow = {
         org_id: ctx.orgId,
         field_id: def.id,
         entity_type: item.entityType,
@@ -1192,11 +1287,17 @@ export async function applyCsvCustomFieldValues(
         created_at: ctx.now,
         updated_at: ctx.now,
       };
-      if (item.fillEmptyOnly) fillEmptyRows.push(row);
-      else upsertRows.push(row);
+      const rowKey = `${row.entity_type}:${row.entity_id}:${row.field_id}`;
+      if (item.fillEmptyOnly) {
+        if (!fillEmptyByKey.has(rowKey)) fillEmptyByKey.set(rowKey, row);
+      } else {
+        upsertByKey.set(rowKey, row);
+      }
     }
   }
 
+  const upsertRows = [...upsertByKey.values()];
+  const fillEmptyRows = [...fillEmptyByKey.values()];
   const CHUNK = 200;
   let written = 0;
   for (let i = 0; i < upsertRows.length; i += CHUNK) {
@@ -1218,18 +1319,21 @@ export async function applyCsvCustomFieldValues(
         })),
       )
       .execute();
+    for (const r of chunk) updatedEntityIds.add(r.entity_id);
     written += chunk.length;
   }
   for (let i = 0; i < fillEmptyRows.length; i += CHUNK) {
     const chunk = fillEmptyRows.slice(i, i + CHUNK);
-    await ctx.trx
+    const inserted = await ctx.trx
       .insertInto('ludy_crm.custom_field_value')
       .values(chunk)
       .onConflict((oc) => oc.columns(['org_id', 'field_id', 'entity_type', 'entity_id']).doNothing())
+      .returning('entity_id')
       .execute();
-    written += chunk.length;
+    for (const r of inserted) updatedEntityIds.add(r.entity_id);
+    written += inserted.length;
   }
-  return written;
+  return { written, updatedEntityIds };
 }
 
 export const crmCustomFieldCommands = [

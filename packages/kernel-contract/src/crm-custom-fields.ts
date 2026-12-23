@@ -201,7 +201,7 @@ export type CrmCustomFieldFillProposalEntry = z.infer<typeof zCrmCustomFieldFill
 export const zCrmCustomFieldFillProposal = z.strictObject({
   entityType: zCrmCustomFieldEntityType,
   entityId: zId,
-  values: z.array(zCrmCustomFieldFillProposalEntry).min(1).max(CRM_CUSTOM_FIELD_MAX_ACTIVE),
+  values: z.array(zCrmCustomFieldFillProposalEntry).min(1).max(10),
   reason: z.string().trim().min(1).max(240).optional(),
 });
 export type CrmCustomFieldFillProposalInput = z.infer<typeof zCrmCustomFieldFillProposal>;
@@ -356,12 +356,28 @@ export function parseCustomFieldCsvCell(
       return checked.ok ? { ok: true, value: checked.normalized } : checked;
     }
     case 'number': {
-      const cleaned = trimmed.replace(/[,\s]/g, '');
+      const noSpaces = trimmed.replace(/\s+/g, '');
+      // Accept plain integers or unambiguous thousands-grouped integers (e.g. 1,500 or 1.500), never decimals like 1,5.
+      const cleaned = /^-?\d{1,3}(?:,\d{3})+$/.test(noSpaces)
+        ? noSpaces.replace(/,/g, '')
+        : /^-?\d{1,3}(?:\.\d{3})+$/.test(noSpaces)
+          ? noSpaces.replace(/\./g, '')
+          : noSpaces;
       const checked = validateCustomFieldValue(def, cleaned);
       return checked.ok ? { ok: true, value: checked.normalized } : checked;
     }
     case 'decimal': {
-      const cleaned = trimmed.replace(/\s+/g, '');
+      const noSpaces = trimmed.replace(/\s+/g, '');
+      // Accept canonical decimal strings (12500.50), comma-grouped thousands with dot decimal (12,500.50),
+      // or unambiguous Vietnamese comma decimal (12500,5 or 12.500,50); reject ambiguous single-group 1.500.
+      let cleaned = noSpaces;
+      if (/^-?\d{1,3}(?:,\d{3})+(?:\.\d{1,4})?$/.test(noSpaces)) {
+        cleaned = noSpaces.replace(/,/g, '');
+      } else if (/^-?\d{1,3}(?:\.\d{3})+,\d{1,4}$/.test(noSpaces)) {
+        cleaned = noSpaces.replace(/\./g, '').replace(',', '.');
+      } else if (/^-?\d+,\d{1,4}$/.test(noSpaces) && !/^-?\d{1,3},\d{3}$/.test(noSpaces)) {
+        cleaned = noSpaces.replace(',', '.');
+      }
       const checked = validateCustomFieldValue(def, cleaned);
       return checked.ok ? { ok: true, value: checked.normalized } : checked;
     }

@@ -824,12 +824,19 @@ export const importCommit = defineCommand({
           }
           const rowCf = customFieldsByRowNo.get(c.rowNo);
           if (rowCf) {
-            customFieldAssignments.push({
-              entityType: locked.kind === 'organization' ? 'company' : 'contact',
-              entityId: locked.id,
-              cells: rowCf,
-              fillEmptyOnly: true,
-            });
+            const cfOnly = await applyCsvCustomFieldValues(ctx, userId, [
+              {
+                entityType: locked.kind === 'organization' ? 'company' : 'contact',
+                entityId: locked.id,
+                cells: rowCf,
+                fillEmptyOnly: true,
+              },
+            ]);
+            if (cfOnly.updatedEntityIds.has(locked.id)) {
+              updated++;
+              await ctx.activity('kernel.party', locked.id, 'party.import_filled', 'Bổ sung thông tin từ tệp');
+              continue;
+            }
           }
         }
       }

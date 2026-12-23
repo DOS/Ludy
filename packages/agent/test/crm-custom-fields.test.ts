@@ -167,7 +167,7 @@ describe('CRM custom fields Dy auto-fill suggestions (#12122)', () => {
 
     const overBudget = await suggestCrmCustomFields(makeInput(), {
       generate: async () => {
-        throw new AiBudgetExhaustedError('crm');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(overBudget).toMatchObject({ tainted: true, aiUsed: false, fallbackReason: 'budget_exhausted' });

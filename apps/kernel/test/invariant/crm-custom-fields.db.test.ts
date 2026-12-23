@@ -141,8 +141,8 @@ suite('CRM custom fields RLS, PDPL MCP redaction, and zero-PII audit invariants 
       { entityType: 'contact', name: 'Số CCCD', fieldType: 'text', dataClass: 'pii' },
       { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
-    const { id: contactA } = await rt.execute<{ id: string }>(
-      'crm.contact.create',
+    const { partyId: contactA } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
       { kind: 'person', name: 'Khách A', email: 'khacha@example.test' },
       { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
@@ -218,8 +218,8 @@ suite('CRM custom fields RLS, PDPL MCP redaction, and zero-PII audit invariants 
     expect(crossOrgErr.status).toBe(404);
 
     // 4. Zero raw PII or custom field values in ludy_kernel.audit_event.
-    const auditRows = await queryAdmin<{ payload: unknown }>(
-      'SELECT payload FROM ludy_kernel.audit_event WHERE org_id = $1',
+    const auditRows = await queryAdmin<{ detail: unknown }>(
+      'SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1',
       [orgA.orgId],
     );
     expect(JSON.stringify(auditRows)).not.toContain(SECRET_PII);

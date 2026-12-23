@@ -248,7 +248,7 @@ export function CrmCustomFieldsSettings({ canManage }: { canManage: boolean }) {
   const isSaving = createMutation.isPending || updateMutation.isPending;
 
   return (
-    <Card className="space-y-4 p-4" id="crm-custom-fields" data-testid="crm-custom-fields-settings">
+    <Card className="space-y-4 p-4" data-testid="crm-custom-fields-settings">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <h3 className="text-base font-semibold text-foreground">{t('sectionTitle')}</h3>
@@ -481,14 +481,14 @@ export function CrmCustomFieldsSettings({ canManage }: { canManage: boolean }) {
                       />
                       <NativeSelect
                         size="sm"
-                        aria-label={t('settings.optionPlaceholder', { index: idx + 1 })}
+                        aria-label={t('settings.optionColorLabel', { index: idx + 1 })}
                         value={opt.color}
                         onChange={(e) => handleOptionColorChange(idx, e.target.value as CrmCustomFieldOptionColor)}
                         className="w-28 shrink-0"
                       >
                         {CRM_CUSTOM_FIELD_OPTION_COLORS.map((c) => (
                           <NativeSelectOption key={c} value={c}>
-                            {c}
+                            {t(`settings.optionColors.${c}`)}
                           </NativeSelectOption>
                         ))}
                       </NativeSelect>

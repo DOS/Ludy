@@ -66,6 +66,7 @@ export function DealBulkBar({
   onBulkSuccess,
 }: DealBulkBarProps) {
   const t = useTranslations('deals');
+  const tCf = useTranslations('crmCustomFields');
   const common = useTranslations('common');
   const { locale } = useLocaleSetting();
 
@@ -217,22 +218,36 @@ export function DealBulkBar({
     let customFieldsExport:
       | {
           definitions: Awaited<ReturnType<typeof client.crm.crmCustomFields.valuesBatch>>['definitions'];
-          byEntityId: Awaited<ReturnType<typeof client.crm.crmCustomFields.valuesBatch>>['byEntityId'];
+          byEntityId: Record<string, Record<string, string | boolean | null>>;
+          yesLabel: string;
+          noLabel: string;
         }
       | undefined;
     try {
-      const batch = await client.crm.crmCustomFields.valuesBatch({
-        entityType: 'deal',
-        entityIds: selectedDeals.map((d) => d.id),
-      });
-      if (batch.definitions.length > 0) {
+      const entityIds = selectedDeals.map((d) => d.id);
+      const CHUNK = 500;
+      let definitions: Awaited<ReturnType<typeof client.crm.crmCustomFields.valuesBatch>>['definitions'] = [];
+      const byEntityId: Record<string, Record<string, string | boolean | null>> = {};
+      for (let i = 0; i < entityIds.length; i += CHUNK) {
+        const batch = await client.crm.crmCustomFields.valuesBatch({
+          entityType: 'deal',
+          entityIds: entityIds.slice(i, i + CHUNK),
+        });
+        if (i === 0) definitions = batch.definitions;
+        Object.assign(byEntityId, batch.byEntityId);
+      }
+      if (definitions.length > 0) {
         customFieldsExport = {
-          definitions: batch.definitions,
-          byEntityId: batch.byEntityId,
+          definitions,
+          byEntityId,
+          yesLabel: tCf('detail.yes'),
+          noLabel: tCf('detail.no'),
         };
       }
-    } catch {
-      // Fall back cleanly to standard columns if custom fields batch read is unavailable.
+    } catch (err) {
+      shouldFocusNoticeRef.current = true;
+      setNotice(errorMessage(err));
+      return;
     }
     const csv = buildDealsCsv(
       selectedDeals,

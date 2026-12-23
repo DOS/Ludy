@@ -232,6 +232,40 @@ function isCitationGrounded(citation: string, snippetText: string): boolean {
   return cleanSnippet.includes(cleanCitation);
 }
 
+function isValueGroundedInCitation(
+  def: CrmCustomFieldAgentDefinition,
+  normalized: string | boolean,
+  citation: string,
+): boolean {
+  const citeFold = foldNorm(citation);
+  if (def.fieldType === 'number' || def.fieldType === 'decimal') {
+    if (typeof normalized !== 'string') return false;
+    const rawDigits = normalized.replace(/[^0-9]/g, '');
+    const citeDigits = citation.replace(/[.,\s]/g, '');
+    return rawDigits.length > 0 && citeDigits.includes(rawDigits);
+  }
+  if (def.fieldType === 'date') {
+    if (typeof normalized !== 'string') return false;
+    const [yyyy, mm, dd] = normalized.split('-');
+    if (!yyyy || !mm || !dd) return false;
+    const mNum = String(Number(mm));
+    const dNum = String(Number(dd));
+    return (
+      citation.includes(normalized) ||
+      (citation.includes(yyyy) &&
+        (citation.includes(mm) || citation.includes(mNum)) &&
+        (citation.includes(dd) || citation.includes(dNum)))
+    );
+  }
+  if (def.fieldType === 'select') {
+    if (typeof normalized !== 'string') return false;
+    const opt = def.options?.find((o) => o.key === normalized);
+    if (!opt) return false;
+    return citeFold.includes(foldNorm(opt.key)) || citeFold.includes(foldNorm(opt.label));
+  }
+  return true;
+}
+
 function hasUnsafeText(value: string): boolean {
   return (
     hasStealthControls(value) ||
@@ -338,6 +372,7 @@ export function verifyCrmCustomFieldSuggestions(
 
     const normalized = normalizeCandidateValue(def, cand.value);
     if (normalized === null) continue;
+    if (!isValueGroundedInCitation(def, normalized, citation)) continue;
 
     if (existing && existing.value === normalized) continue;
 

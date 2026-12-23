@@ -219,7 +219,7 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
     );
 
     // Create a contact and set all 6 field types as member.
-    const { id: contactId } = await exec<{ id: string }>(o, 'crm.contact.create', {
+    const { partyId: contactId } = await exec<{ partyId: string }>(o, 'kernel.party.create', {
       kind: 'person',
       name: 'Nguyễn Minh An',
       email: 'an@example.test',
@@ -256,7 +256,7 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
       asUser(o.member),
     );
     expect(saved.values).toHaveLength(6);
-    expect(saved.values.find((v) => v.fieldId === fDec.id)?.value).toBe('12500.50');
+    expect(saved.values.find((v) => v.fieldId === fDec.id)?.value).toBe('12500.5');
     expect(saved.values.find((v) => v.fieldId === fText.id)?.humanVerifiedAt).not.toBeNull();
 
     // Viewer can read values_get and values_batch.
@@ -269,7 +269,8 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
     expect(batch.byEntityId[contactId]?.[fSelect.id]).toBe('zalo_oa');
     expect(batch.byEntityId[contactId]?.[fBool.id]).toBe(true);
 
-    // Provenance guard: AI-originated write cannot silently overwrite a human-verified value.
+    // Provenance guard: AI-originated write cannot silently overwrite a human-verified value,
+    // and a same-value AI write preserves human_verified_at.
     await expectDomainError(
       exec(o, 'crm.custom_field.set_values', {
         entityType: 'contact',
@@ -280,6 +281,14 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
       'VERIFIED_VALUE_PROTECTED',
       409,
     );
+    const sameValAi = await exec<CrmCustomFieldValuesGetOutput>(o, 'crm.custom_field.set_values', {
+      entityType: 'contact',
+      entityId: contactId,
+      source: 'ai_accepted',
+      values: [{ fieldId: fText.id, value: 'F&B' }],
+    });
+    expect(sameValAi.values.find((v) => v.fieldId === fText.id)?.source).toBe('human');
+    expect(sameValAi.values.find((v) => v.fieldId === fText.id)?.humanVerifiedAt).not.toBeNull();
 
     // Explicit confirmOverwriteVerified: true allows controlled human-confirmed override.
     const overridden = await exec<CrmCustomFieldValuesGetOutput>(o, 'crm.custom_field.set_values', {
@@ -315,7 +324,8 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
       fieldType: 'text',
     });
 
-    const stages = await query<PipelineStage[]>(o, 'crm.pipeline.stages', {});
+    await exec<PipelineStage[]>(o, 'crm.pipeline.setup', {});
+    const stages = await query<PipelineStage[]>(o, 'crm.stage.list', {});
     const openStage = stages.find((s) => s.kind === 'open')!;
 
     // Import 2 deals via CSV with custom fields keyed by UUID.
@@ -354,8 +364,9 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
     expect(dealImport.createdDeals).toBe(2);
 
     // Filter deals by cf:<uuid> select and decimal gte.
-    const zaloDeals = await query<{ items: Deal[] }>(o, 'crm.deals.list', {
-      filter: {
+    const zaloDeals = await query<{ items: Deal[] }>(o, 'crm.deal.list', {
+      filters: {
+        v: 1,
         all: [
           { field: `cf:${cfDealSource.id}`, op: 'is', value: 'zalo' },
           { field: `cf:${cfDealScore.id}`, op: 'gte', value: '8' },
@@ -380,14 +391,19 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
     });
     expect(committed.batch.createdRows).toBe(2);
 
-    const hcmContacts = await query<{ items: Array<{ name: string }> }>(o, 'crm.contacts.list', {
-      filter: { all: [{ field: `cf:${cfContactNote.id}`, op: 'contains', value: 'ho chi minh' }] },
+    const hcmContacts = await query<{ items: Array<{ name: string }> }>(o, 'crm.contact.list', {
+      filters: { v: 1, all: [{ field: `cf:${cfContactNote.id}`, op: 'contains', value: 'ho chi minh' }] },
     });
     expect(hcmContacts.items.map((c) => c.name)).toEqual(['Lê Nam']);
 
-    const emptyContacts = await query<{ items: Array<{ name: string }> }>(o, 'crm.contacts.list', {
-      kind: 'person',
-      filter: { all: [{ field: `cf:${cfContactNote.id}`, op: 'is_empty' }] },
+    const emptyContacts = await query<{ items: Array<{ name: string }> }>(o, 'crm.contact.list', {
+      filters: {
+        v: 1,
+        all: [
+          { field: 'kind', op: 'is', value: 'person' },
+          { field: `cf:${cfContactNote.id}`, op: 'is_empty' },
+        ],
+      },
     });
     expect(emptyContacts.items.some((c) => c.name === 'Trần Bắc')).toBe(true);
     expect(emptyContacts.items.some((c) => c.name === 'Lê Nam')).toBe(false);
@@ -436,7 +452,7 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
     expect(inboxItem.engage?.about.some((a) => a.label === 'customFieldTarget')).toBe(true);
     expect(inboxItem.engage?.about.some((a) => a.label === 'customFieldUpdates')).toBe(true);
 
-    await exec(o, 'kernel.proposal.approve', { id: proposed.proposalId });
+    await exec(o, 'kernel.proposal.approve', { id: proposed.proposalId, revision: 1 }, asUser(o.admin));
     const afterApprove = await query<CrmCustomFieldValuesGetOutput>(o, 'crm.custom_field.values_get', {
       entityType: 'deal',
       entityId: targetDealId,
@@ -460,7 +476,7 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
       mcpActor,
     );
     await expectDomainError(
-      exec(o, 'kernel.proposal.approve', { id: verifiedProposal.proposalId }),
+      exec(o, 'kernel.proposal.approve', { id: verifiedProposal.proposalId, revision: 1 }, asUser(o.admin)),
       'VERIFIED_VALUE_PROTECTED',
       409,
     );
@@ -480,7 +496,7 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
       fieldType: 'text',
       dataClass: 'internal',
     });
-    const { id: contactId } = await exec<{ id: string }>(o, 'crm.contact.create', {
+    const { partyId: contactId } = await exec<{ partyId: string }>(o, 'kernel.party.create', {
       kind: 'person',
       name: 'Vũ Thị Hoa',
       email: 'hoa.pdpl@example.test',
@@ -494,14 +510,13 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
       ],
     });
 
-    const found = await query<{ tables: Array<{ table: string; count: number }> }>(o, 'kernel.personal_data.find', {
-      email: 'hoa.pdpl@example.test',
+    const found = await exec<{ matches: Array<{ table: string; count: number }> }>(o, 'kernel.personal_data.find', {
+      value: 'hoa.pdpl@example.test',
     });
-    expect(found.tables.some((t) => t.table === 'ludy_crm.custom_field_value' && t.count >= 1)).toBe(true);
+    expect(found.matches.some((m) => m.table === 'ludy_crm.custom_field_value' && m.count >= 1)).toBe(true);
 
     await exec(o, 'kernel.personal_data.erase', {
-      email: 'hoa.pdpl@example.test',
-      reason: 'Yêu cầu xóa dữ liệu cá nhân PDPL',
+      value: 'hoa.pdpl@example.test',
     });
 
     const afterErase = await adminPool.query<{ field_id: string; text_value: string | null }>(
@@ -511,12 +526,50 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
     // PII value must be deleted; non-PII value stays unless redaction matched.
     expect(afterErase.rows.some((r) => r.field_id === cfPii.id)).toBe(false);
 
-    // org_purge cleans both custom_field_definition and custom_field_value cleanly.
-    await adminPool.query('UPDATE ludy_kernel.tenant SET status = $2, purge_after = now() - interval \'1 day\' WHERE org_id = $1', [
-      o.orgId,
-      'pending_purge',
-    ]);
-    await adminPool.query('SELECT ludy_kernel.org_purge($1)', [o.orgId]);
+    // org_purge cleans both custom_field_definition and custom_field_value cleanly under ludy_worker.
+    const dayMs = 86_400_000;
+    const cAdmin = await adminPool.connect();
+    try {
+      await cAdmin.query('BEGIN');
+      await cAdmin.query('SET LOCAL session_replication_role = replica');
+      await cAdmin.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [o.orgId]);
+      await cAdmin.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
+        [
+          o.orgId,
+          new Date(Date.now() - 36 * dayMs),
+          o.owner,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+      await cAdmin.query('COMMIT');
+    } finally {
+      cAdmin.release();
+    }
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const workerPool = createPool({ connectionString: workerUrl.toString(), max: 1 });
+    const wc = await workerPool.connect();
+    try {
+      await wc.query('BEGIN');
+      await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
+      const r = await wc.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+        'SELECT outcome, counts FROM ludy_kernel.org_purge(30)',
+      );
+      expect(r.rows[0]?.outcome).toBe('ok');
+      expect(r.rows[0]?.counts.deleted['ludy_crm.custom_field_definition']).toBe(2);
+      expect(r.rows[0]?.counts.deleted['ludy_crm.custom_field_value']).toBe(1);
+      await wc.query('COMMIT');
+    } finally {
+      wc.release();
+      await workerPool.end();
+    }
     const defsLeft = await adminPool.query<{ c: string }>('SELECT count(*)::text AS c FROM ludy_crm.custom_field_definition WHERE org_id = $1', [o.orgId]);
     const valsLeft = await adminPool.query<{ c: string }>('SELECT count(*)::text AS c FROM ludy_crm.custom_field_value WHERE org_id = $1', [o.orgId]);
     expect(defsLeft.rows[0]?.c).toBe('0');

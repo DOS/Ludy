@@ -186,6 +186,10 @@ describe('CRM custom fields CSV export, import mapping, and filter chips (#12122
       company: null,
       peopleCount: 0,
       openDeals: 1,
+      version: 1,
+      referrals: { customers: 0, won: 0 },
+      actorOrigin: 'ui',
+      tainted: false,
       profile: null,
       createdAt: '2026-12-20T09:00:00.000Z',
     };

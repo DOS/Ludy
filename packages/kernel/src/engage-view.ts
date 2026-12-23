@@ -1039,13 +1039,13 @@ async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string
     .map((e) => (e && typeof e === 'object' ? idOf((e as Record<string, unknown>).fieldId) : null))
     .filter((id): id is string => id !== null);
   if (fieldIds.length > 0) {
-    const { rows: defs } = await sql<{ id: string; name: string; data_class: string }>`
-      SELECT id, name, data_class
+    const { rows: defs } = await sql<{ id: string; name: string }>`
+      SELECT id, name
       FROM ludy_crm.custom_field_definition
       WHERE org_id = ${orgId}::uuid AND id = ANY(${fieldIds}::uuid[])`.execute(trx);
     const nameById = new Map(defs.map((d) => [d.id, d.name]));
     const summaryParts: string[] = [];
-    for (const raw of entries.slice(0, 8)) {
+    for (const raw of entries.slice(0, 10)) {
       if (!raw || typeof raw !== 'object') continue;
       const item = raw as Record<string, unknown>;
       const fid = idOf(item.fieldId);
@@ -1054,7 +1054,7 @@ async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string
       const cite = typeof item.citation === 'string' ? item.citation.trim() : '';
       summaryParts.push(cite ? `${label}: ${val} ("${cite.slice(0, 80)}")` : `${label}: ${val}`);
     }
-    if (summaryParts.length > 0) push(out, 'customFieldUpdates', summaryParts.join(' | '), 1200);
+    if (summaryParts.length > 0) push(out, 'customFieldUpdates', summaryParts.join(' | '), 1600);
   }
   if (typeof p.reason === 'string' && p.reason.trim()) push(out, 'fillEvidence', p.reason, 240);
   return out;

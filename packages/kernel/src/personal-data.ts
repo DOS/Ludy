@@ -3780,7 +3780,12 @@ const projectCustomFieldOptionsMatch = (probe: Probe, column: RawBuilder<unknown
        AND ${freeTextMatch(probe, sql`opt.elem ->> 'label'`)}
   )`;
 
-const projectCustomFieldOptionsRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
+const projectCustomFieldOptionsRedact = (
+  probe: Probe,
+  column: RawBuilder<unknown>,
+  mark: string,
+  fallbackColorToken = 'neutral',
+): RawBuilder<unknown> => sql`
   (
     WITH redacted_opts AS (
       SELECT COALESCE(
@@ -3811,7 +3816,7 @@ const projectCustomFieldOptionsRedact = (probe: Probe, column: RawBuilder<unknow
     )
     SELECT CASE
              WHEN pg_catalog.octet_length(next_opts::text) <= ${PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES}::int THEN next_opts
-             ELSE pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('key', 'redacted', 'label', ${mark}::text, 'colorToken', 'neutral'))
+             ELSE pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('key', 'redacted', 'label', ${mark}::text, 'colorToken', ${fallbackColorToken}::text))
            END
       FROM redacted_opts
   )`;
@@ -10533,7 +10538,7 @@ export const personalDataErase = defineCommand({
                  END AS next_name,
                  CASE
                    WHEN cfd.options IS NOT NULL AND coalesce(${crmCfOptionsMatch}, false)
-                     THEN ${projectCustomFieldOptionsRedact(probe, sql.ref('cfd.options'), REDACTED_MARK)}
+                     THEN ${projectCustomFieldOptionsRedact(probe, sql.ref('cfd.options'), REDACTED_MARK, 'slate')}
                    ELSE cfd.options
                  END AS next_options
             FROM ludy_crm.custom_field_definition cfd

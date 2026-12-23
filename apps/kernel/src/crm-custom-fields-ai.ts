@@ -60,7 +60,7 @@ export async function suggestCrmCustomFieldsWithDy(
     snippets: source.snippets,
   };
 
-  if (!ai.reader) {
+  if (!ai.reader || source.aiBlocked) {
     return {
       entityType: source.entityType,
       entityId: source.entityId,
@@ -84,7 +84,11 @@ export async function suggestCrmCustomFieldsWithDy(
   }
 
   try {
-    return await ai.reader.crmCustomFieldsFillSuggest(input);
+    const result = await ai.reader.crmCustomFieldsFillSuggest(input);
+    if (result.fallbackReason === 'budget_exhausted') {
+      ticket.refund?.();
+    }
+    return result;
   } catch (error: unknown) {
     if (error instanceof AiBudgetExhaustedError) {
       ticket.refund?.();

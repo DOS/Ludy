@@ -28,7 +28,7 @@ import {
 } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   buildContactsCsv,
   contactsCsvFilename,
@@ -310,14 +310,43 @@ export function ContactBulkBar({
     }
   };
 
-  const handleExportSelectedCsv = () => {
+  const handleExportSelectedCsv = async () => {
     if (count === 0) return;
+    const entityType = mode === 'companies' ? 'company' : 'contact';
+    let customFieldsExport:
+      | {
+          definitions: Awaited<ReturnType<typeof client.crm.crmCustomFields.valuesBatch>>['definitions'];
+          byEntityId: Record<string, Record<string, string | boolean | null>>;
+        }
+      | undefined;
+    try {
+      const entityIds = selectedContacts.map((c) => c.id);
+      const CHUNK = 500;
+      let definitions: Awaited<ReturnType<typeof client.crm.crmCustomFields.valuesBatch>>['definitions'] = [];
+      const byEntityId: Record<string, Record<string, string | boolean | null>> = {};
+      for (let i = 0; i < entityIds.length; i += CHUNK) {
+        const batch = await client.crm.crmCustomFields.valuesBatch({
+          entityType,
+          entityIds: entityIds.slice(i, i + CHUNK),
+        });
+        if (i === 0) definitions = batch.definitions;
+        Object.assign(byEntityId, batch.byEntityId);
+      }
+      if (definitions.length > 0) {
+        customFieldsExport = { definitions, byEntityId };
+      }
+    } catch (err) {
+      shouldFocusNoticeRef.current = true;
+      setNotice(errorMessage(err));
+      return;
+    }
     const csv = buildContactsCsv(
       selectedContacts,
       mode,
       members,
       buildContactCsvLabels((key, values) => t(key as never, values as never)),
       baseCurrency,
+      customFieldsExport,
     );
     downloadContactsCsv(contactsCsvFilename(mode, orgSlug), csv);
     shouldFocusNoticeRef.current = true;

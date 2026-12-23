@@ -1042,18 +1042,18 @@ describe('the occasion pack apply card (#8435)', () => {
     };
 
     const viHtml = render('vi', 'pending', fillView, 'crm.custom_field_fill');
-    expect(viHtml).toContain('Điền giá trị trường tùy chỉnh CRM');
+    expect(viHtml).toContain('Điền trường tùy chỉnh CRM');
     expect(viHtml).toContain('Công ty TNHH Minh Khang');
-    expect(viHtml).toContain('Loại bản ghi CRM');
-    expect(viHtml).toContain('Các trường đề xuất điền');
+    expect(viHtml).toContain('Bản ghi CRM mục tiêu');
+    expect(viHtml).toContain('Giá trị trường tùy chỉnh sẽ điền');
     expect(viHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(viHtml).not.toContain('<script>');
     expect(viHtml).not.toContain('Hỏi Dy');
 
     const enHtml = render('en', 'pending', fillView, 'crm.custom_field_fill');
-    expect(enHtml).toContain('Fill CRM custom field values');
-    expect(enHtml).toContain('CRM record type');
-    expect(enHtml).toContain('Proposed field updates');
+    expect(enHtml).toContain('Fill CRM custom fields');
+    expect(enHtml).toContain('Target CRM record');
+    expect(enHtml).toContain('Custom field values to fill');
     expect(engageApproveKey('crm.custom_field_fill')).toBe('engageApprove.crm_custom_field_fill');
   });
 });

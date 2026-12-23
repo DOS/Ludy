@@ -68,6 +68,7 @@ export function CrmCustomFieldsSection({
   const aiEnabled = isCrmAiEnabled();
 
   const [editing, setEditing] = useState(false);
+  const [initialDrafts, setInitialDrafts] = useState<Record<string, string>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
@@ -146,6 +147,7 @@ export function CrmCustomFieldsSection({
     for (const def of definitions) {
       initial[def.id] = draftStringOf(def, valueByFieldId.get(def.id));
     }
+    setInitialDrafts(initial);
     setDrafts(initial);
     setFieldErrors({});
     setNotice(null);
@@ -160,6 +162,8 @@ export function CrmCustomFieldsSection({
 
     for (const def of definitions) {
       const raw = (drafts[def.id] ?? '').trim();
+      const orig = (initialDrafts[def.id] ?? '').trim();
+      if (raw === orig) continue;
       if (raw === '') {
         payload.push({ fieldId: def.id, value: null });
         continue;
@@ -192,6 +196,12 @@ export function CrmCustomFieldsSection({
 
     if (Object.keys(nextErrors).length > 0) {
       setFieldErrors(nextErrors);
+      return;
+    }
+
+    if (payload.length === 0) {
+      setFieldErrors({});
+      setEditing(false);
       return;
     }
 
