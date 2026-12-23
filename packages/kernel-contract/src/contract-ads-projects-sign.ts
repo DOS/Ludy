@@ -119,6 +119,10 @@ import {
   zProjectBudgetLineVarianceSummaryResult,
 } from './projects-budget-lines.ts';
 import {
+  zProjectBoqAdvisorInput,
+  zProjectBoqAdvisorResult,
+} from './projects-boq-advisor.ts';
+import {
   zProjectCostControlAuditInput,
   zProjectCostControlAuditResult,
   zProjectCostControlSummaryResult,
@@ -2374,6 +2378,9 @@ export const projectsContract = {
     batchAssign: oc
       .input(zProjectBudgetLineBatchAssignInput.extend({ idempotencyKey: zId }))
       .output(zProjectBudgetLineBatchAssignResult),
+    vyAdvise: oc
+      .input(zProjectBoqAdvisorInput)
+      .output(zProjectBoqAdvisorResult),
   },
   costControl: {
     summary: oc

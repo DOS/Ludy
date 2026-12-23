@@ -329,12 +329,18 @@ import {
   zSignEnvelopeEngagementResult,
 } from './sign.ts';
 import {
+  zSignBulkAnomalySummaryInput,
+  zSignBulkAnomalySummaryResult,
   zSignBulkCancelInput,
+  zSignBulkCancelPendingInput,
+  zSignBulkCancelPendingResult,
   zSignBulkCancelResult,
   zSignBulkCheckListInput,
   zSignBulkCheckListResult,
   zSignBulkCreateInput,
   zSignBulkCreateResult,
+  zSignBulkExportCsvInput,
+  zSignBulkExportCsvResult,
   zSignBulkGetInput,
   zSignBulkGetResult,
   zSignBulkListInput,
@@ -595,10 +601,13 @@ export const signContract = {
   bulk: {
     create: oc.input(zSignBulkCreateInput).output(zSignBulkCreateResult),
     cancel: oc.input(zSignBulkCancelInput).output(zSignBulkCancelResult),
+    cancel_pending: oc.input(zSignBulkCancelPendingInput).output(zSignBulkCancelPendingResult),
     retry_failed: oc.input(zSignBulkRetryFailedInput).output(zSignBulkRetryFailedResult),
     mint_link: oc.input(zSignBulkMintLinkInput).output(zSignBulkMintLinkResult),
     list: oc.input(zSignBulkListInput).output(zSignBulkListResult),
     get: oc.input(zSignBulkGetInput).output(zSignBulkGetResult),
+    export_csv: oc.input(zSignBulkExportCsvInput).output(zSignBulkExportCsvResult),
+    anomaly_summary: oc.input(zSignBulkAnomalySummaryInput).output(zSignBulkAnomalySummaryResult),
     check_list: oc.input(zSignBulkCheckListInput).output(zSignBulkCheckListResult),
   },
   analytics: {

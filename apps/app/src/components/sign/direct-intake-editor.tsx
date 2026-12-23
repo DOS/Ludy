@@ -15,7 +15,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
-import { NativeSelect } from '@ludy/ui/components/native-select';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText } from '../ui.tsx';
 
 export const VIETNAM_B2B_INTAKE_PRESETS: readonly SignDirectIntakeField[] = [
@@ -219,8 +219,8 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
             >
               <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-medium text-foreground">{field.label}</span>
-                  <span className="font-mono text-muted-foreground">{`{{${field.key}}}`}</span>
+                  <span className="break-words font-medium text-foreground">{field.label}</span>
+                  <span className="break-all font-mono text-muted-foreground">{`{{${field.key}}}`}</span>
                   <Badge variant="outline">{t(`types.${field.type}`)}</Badge>
                 </div>
                 <div className="flex items-center gap-3 text-muted-foreground">
@@ -244,6 +244,7 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
                 size="sm"
                 className="min-h-11 text-destructive sm:min-h-8"
                 disabled={pending}
+                aria-label={`${t('removeButton')} ${field.label}`}
                 onClick={() => handleRemoveField(field.key)}
                 data-testid={`sign-tpl-intake-remove-${field.key}`}
               >
@@ -258,7 +259,7 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
 
       <div className="space-y-2 border-t border-border pt-2.5">
         <p className="text-xs font-medium text-foreground">{t('addCustomHeading')}</p>
-        {formError ? <ErrorText>{formError}</ErrorText> : null}
+        {formError ? <ErrorText id="direct-intake-form-error">{formError}</ErrorText> : null}
         <div className="grid gap-2 sm:grid-cols-2">
           <div className="space-y-1">
             <Label htmlFor="direct-intake-new-key" className="text-xs">
@@ -269,6 +270,8 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
               value={newKey}
               disabled={pending}
               placeholder="company_name"
+              aria-invalid={formError ? true : undefined}
+              aria-describedby={formError ? 'direct-intake-form-error' : undefined}
               onChange={(e) => setNewKey(e.target.value)}
               className="min-h-11 font-mono text-xs sm:min-h-9"
               data-testid="sign-tpl-intake-key-input"
@@ -283,6 +286,8 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
               value={newLabel}
               disabled={pending}
               placeholder={t('labelPlaceholder')}
+              aria-invalid={formError ? true : undefined}
+              aria-describedby={formError ? 'direct-intake-form-error' : undefined}
               onChange={(e) => setNewLabel(e.target.value)}
               className="min-h-11 text-xs sm:min-h-9"
               data-testid="sign-tpl-intake-label-input"
@@ -297,13 +302,13 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
               value={newType}
               disabled={pending}
               onChange={(e) => setNewType(e.target.value as SignDirectIntakeFieldType)}
-              className="min-h-11 w-full text-xs sm:min-h-9"
+              className="min-h-11 w-full text-xs sm:min-h-9 [&_select]:min-h-11 sm:[&_select]:min-h-9"
               data-testid="sign-tpl-intake-type-select"
             >
               {SIGN_DIRECT_INTAKE_FIELD_TYPES.map((ft) => (
-                <option key={ft} value={ft}>
+                <NativeSelectOption key={ft} value={ft}>
                   {t(`types.${ft}`)}
-                </option>
+                </NativeSelectOption>
               ))}
             </NativeSelect>
           </div>

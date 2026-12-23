@@ -3416,9 +3416,28 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           <Card data-testid="ceremony-attachment-checklist-card">
             <CardHeader className="pb-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0 space-y-0.5">
+                <div className="min-w-0 space-y-1">
                   <CardTitle className="text-sm">{t('attachmentChecklistTitle')}</CardTitle>
                   <p className="text-xs text-muted-foreground">{t('attachmentChecklistSubtitle')}</p>
+                  <div
+                    className="inline-flex items-center gap-1.5 rounded-md border border-primary/25 bg-primary/5 px-2.5 py-1 text-xs font-medium text-foreground"
+                    data-testid="ceremony-attachment-watermark-badge"
+                  >
+                    <svg
+                      viewBox="0 0 20 20"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={1.8}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 text-primary"
+                    >
+                      <path d="M10 2.5 4 5v4.5c0 3.7 2.5 6.9 6 8 3.5-1.1 6-4.3 6-8V5l-6-2.5Z" />
+                      <path d="m7.5 10 1.8 1.8 3.4-3.6" />
+                    </svg>
+                    <span>{t('attachmentWatermarkReassurance')}</span>
+                  </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge
@@ -3518,6 +3537,12 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         </Badge>
                       </div>
                       <p className="text-xs text-muted-foreground">{t('attachmentAcceptHint')}</p>
+                      <p
+                        className="text-xs font-medium text-primary"
+                        data-testid={`ceremony-attachment-watermark-hint-${field.id}`}
+                      >
+                        {t('attachmentWatermarkShortNote')}
+                      </p>
                       {isMissingHighlighted && missingReason ? (
                         <p
                           id={`ceremony-field-error-${field.id}`}
@@ -4009,6 +4034,12 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                             ) : (
                               <p className="text-xs text-muted-foreground">{t('attachmentAcceptHint')}</p>
                             )}
+                            <p
+                              className="text-xs font-medium text-primary"
+                              data-testid={`ceremony-attachment-inline-watermark-hint-${field.id}`}
+                            >
+                              {t('attachmentWatermarkShortNote')}
+                            </p>
                             {fieldAttachmentError ? <ErrorText>{fieldAttachmentError}</ErrorText> : null}
                           </>
                         );
