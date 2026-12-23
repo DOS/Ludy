@@ -561,6 +561,8 @@ suite('the CRM sales order MCP reads (#6707)', () => {
       noHidden(full.buyer.name, full.buyer.taxCode, full.dealTitle, full.partyName);
 
       expect(full.lines.map((l) => l.lineNo)).toEqual([1, 2, 3]);
+      const linesHavePending = full.lines.map((l) => Object.hasOwn(l, 'deliveredQuantity'));
+      expect(new Set(linesHavePending).size).toBe(1);
       for (const l of full.lines) {
         expectPendingLineQuantities(l);
         expect(typeof l.amount).toBe('string');
@@ -575,6 +577,9 @@ suite('the CRM sales order MCP reads (#6707)', () => {
       expect(full.lines[2]).toMatchObject({ kind: 'text', description: 'Giao hàng trong giờ hành chính', quantity: null, unitPrice: null, vatRate: null });
 
       expect(full.deliveries).toHaveLength(2);
+      const deliveriesHavePending = full.deliveries.map((d) => Object.hasOwn(d, 'id'));
+      expect(new Set(deliveriesHavePending).size).toBe(1);
+      expect(deliveriesHavePending[0]).toBe(linesHavePending[0]);
       for (const d of full.deliveries) expectPendingDeliveryFields(d);
       expect(full.deliveries.find((d) => d.lineNo === 1)).toMatchObject({ lineNo: 1, reversed: false });
       expect(full.deliveries.find((d) => d.lineNo === 2)).toMatchObject({ lineNo: 2, reversed: true });
@@ -622,6 +627,7 @@ suite('the CRM sales order MCP reads (#6707)', () => {
         deliveries: [],
       });
       expect(full.cancelledAt).not.toBeNull();
+      for (const l of full.lines) expectPendingLineQuantities(l);
       noHidden(full.cancelReason, full.buyer.name);
       expect(await getOrder('admin', 'company', { orderId: order.o2 })).toEqual(full);
     });
