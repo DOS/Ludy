@@ -4716,6 +4716,9 @@ export async function summarizeSignBulkAnomalies(params: {
   meterOptions?: MeterOptions | undefined;
 }): Promise<SignBulkAnomalySummaryResult> {
   const { ai, runtime, orgId, actor, input } = params;
+  if (actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Workspace user context required');
+  }
   const language = input.language ?? 'vi';
   const source = await runtime.query<SignBulkAnomalySource>(
     'sign.bulk.anomaly_source',

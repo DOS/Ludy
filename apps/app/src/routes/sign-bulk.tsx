@@ -20,6 +20,7 @@ import { SignBulkWizard } from '../components/sign/sign-bulk-wizard.tsx';
 import { DataTable, Empty, ListSkeleton, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import {
   SIGN_BULK_MAX_RETRY_ATTEMPTS,
   SIGN_BULK_OPS_STATUSES,
@@ -296,6 +297,7 @@ export function SignBulkBatchDetailPage() {
   const t = useTranslations('sign.bulk');
   const signT = useTranslations('sign');
   const f = useFormat();
+  const gmName = useCoworkerNames().gm;
 
   const opsStatusLabel = (st: SignBulkOpsStatus): string => {
     switch (st) {
@@ -633,7 +635,7 @@ export function SignBulkBatchDetailPage() {
                       onClick={() => setCancelOpen(true)}
                       data-testid="sign-bulk-cancel-batch-btn"
                     >
-                      {t('cancelPendingButton')}
+                      {t('cancelBatchButton')}
                     </Button>
                   ) : null}
 
@@ -719,7 +721,7 @@ export function SignBulkBatchDetailPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <CardTitle className="text-base">{t('anomalyCardTitle')}</CardTitle>
                 <Badge variant={anomalySummary?.source === 'ai' ? 'brand' : 'secondary'}>
-                  {anomalySummary?.source === 'ai' ? t('anomalyVyBadge') : t('anomalyDeterministicBadge')}
+                  {anomalySummary?.source === 'ai' ? t('anomalyVyBadge', { name: gmName }) : t('anomalyDeterministicBadge')}
                 </Badge>
               </div>
               <Button
@@ -731,8 +733,8 @@ export function SignBulkBatchDetailPage() {
                 data-testid="sign-bulk-vy-anomaly-btn"
               >
                 {anomalyMutation.isPending
-                  ? t('anomalyRunningVyButton')
-                  : t('anomalyRunVyButton')}
+                  ? t('anomalyRunningVyButton', { name: gmName })
+                  : t('anomalyRunVyButton', { name: gmName })}
               </Button>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -901,9 +903,9 @@ export function SignBulkBatchDetailPage() {
           <ConfirmDialog
             open={cancelOpen}
             onOpenChange={setCancelOpen}
-            title={t('cancelPendingConfirmTitle')}
-            description={t('cancelPendingConfirmBody')}
-            confirm={t('cancelPendingButton')}
+            title={t('cancelBatchConfirmTitle')}
+            description={t('cancelBatchConfirmBody')}
+            confirm={t('cancelBatchButton')}
             onConfirm={() => void handleCancelBatch()}
           />
         </>

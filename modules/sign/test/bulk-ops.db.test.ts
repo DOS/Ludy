@@ -280,9 +280,6 @@ suite('eSign Wave 38C Bulk Send Operations Console on PostgreSQL 17 (#11872)', (
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
       [orgA, memberA, otherMemberA, viewerA],
     );
-
-    await runtime.execute('kernel.org.app.enable', { app: 'sign' }, { actor: asUser(ownerA), orgId: orgA });
-    await runtime.execute('kernel.org.app.enable', { app: 'sign' }, { actor: asUser(ownerB), orgId: orgB });
   }, 120_000);
 
   afterAll(async () => {
