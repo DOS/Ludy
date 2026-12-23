@@ -42,6 +42,8 @@ import {
 
 const state = vi.hoisted(() => ({
   qc: null as unknown as import('@tanstack/react-query').QueryClient,
+  queryHandlers: new Map<string, (input: unknown) => Promise<unknown>>(),
+  advanceCreateMock: vi.fn(),
 }));
 
 vi.mock('@tanstack/react-router', () => ({
@@ -129,7 +131,11 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'queryOptions') {
           return (opts?: { input?: unknown }) => ({
             queryKey: opts && 'input' in opts ? [...path, opts.input] : path,
-            queryFn: () => Promise.reject(new Error('not fetched in SSR test')),
+            queryFn: () => {
+              const handler = state.queryHandlers.get(path.join('.'));
+              if (handler) return handler(opts?.input);
+              return Promise.reject(new Error('not fetched in SSR test'));
+            },
           });
         }
         if (prop === 'infiniteOptions') {
@@ -145,8 +151,18 @@ vi.mock('../src/lib/api.ts', async () => {
         return node([...path, prop]);
       },
     });
+  const baseClient = node([]) as Record<string, unknown>;
   return {
-    client: node([]),
+    client: new Proxy(baseClient, {
+      get: (target, prop: string) => {
+        if (prop === 'advanceRequests') {
+          return {
+            create: (...args: unknown[]) => state.advanceCreateMock(...args),
+          };
+        }
+        return target[prop];
+      },
+    }),
     orpc: node([]),
     queryClient: state.qc,
     apiFetch: () => Promise.reject(new Error('not fetched')),
@@ -157,6 +173,8 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
@@ -209,8 +227,29 @@ function collectKeyPaths(obj: Record<string, unknown>, prefix = ''): string[] {
   return out.sort();
 }
 
+const domValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+function setDomInputValue(node: FakeDomNode, value: string): void {
+  domValueSetter.call(node, value);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+}
+
+function setDomSelectValue(node: FakeDomNode, value: string): void {
+  for (const opt of node.options) {
+    opt.selected = opt.value === value;
+  }
+  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+}
+
 beforeEach(() => {
   state.qc.clear();
+  state.queryHandlers.clear();
+  state.advanceCreateMock.mockReset();
 });
 
 // ---------------------------------------------------------------------------
@@ -946,6 +985,228 @@ describe('Employee Advances regime & currency parity (#12202)', () => {
         el.options.some((opt) => opt.getAttribute('value') === '6200'),
       );
       expect(expenseSelect?.value).toBe('6200');
+    } finally {
+      await domHarness.teardownScopedDom();
+      setActiveLocale('vi');
+    }
+  });
+
+  it('preserves user-picked bank and expense accounts when claim date changes and regime resolves before accounts', async () => {
+    const domHarness = createScopedDomHarness();
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    const chart = [
+      { code: '1000', name: 'Cash on Hand', active: true },
+      { code: '1010', name: 'Operating Bank', active: true },
+      { code: '1015', name: 'USD Treasury Bank', active: true },
+      { code: '5000', name: 'Cost of Goods Sold', active: true },
+      { code: '6100', name: 'Selling and Marketing Expenses', active: true },
+      { code: '6200', name: 'General and Administrative Expenses', active: true },
+    ];
+    let resolveNewDateAccounts: ((rows: typeof chart) => void) | null = null;
+
+    state.queryHandlers.set('org.get', async () => ({
+      slug: 'acme',
+      role: 'owner',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+    }));
+    state.queryHandlers.set('advanceRequests.list', async () => ({
+      legalEntityId: '00000000-0000-4000-8000-000000000099',
+      items: [],
+    }));
+    state.queryHandlers.set('expenseClaims.list', async () => ({
+      legalEntityId: '00000000-0000-4000-8000-000000000099',
+      items: [],
+    }));
+    state.queryHandlers.set('parties.pick', async () => ({
+      items: [{ id: sampleUsdAdvance.partyId, name: 'Alex Rivera' }],
+    }));
+    state.queryHandlers.set('booksRegime.effective', async () => ({ regime: 'us_gaap' }));
+    state.queryHandlers.set('accounts.list', (input) => {
+      const date = (input as { date?: string } | undefined)?.date;
+      if (date === '2026-10-15') {
+        return new Promise((resolve) => {
+          resolveNewDateAccounts = resolve;
+        });
+      }
+      return Promise.resolve(chart);
+    });
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    try {
+      setActiveLocale('en');
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.qc}>
+            <I18nProvider>
+              <OrgCurrencyProvider currency="USD">
+                <AccountingAdvancesPage />
+              </OrgCurrencyProvider>
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+        await flushMicrotasks();
+      });
+
+      const openClaimBtn = container.querySelector('[data-testid="open-new-claim-btn"]');
+      expect(openClaimBtn).not.toBeNull();
+      await act(async () => {
+        openClaimBtn!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+        await flushMicrotasks();
+      });
+
+      const selects = container.querySelectorAll('select');
+      const expenseSelect = selects.find((el) => el.options.some((opt) => opt.value === '5000'));
+      const payoutSelect = selects.find((el) => el.options.some((opt) => opt.value === '1015'));
+      expect(expenseSelect).toBeDefined();
+      expect(payoutSelect).toBeDefined();
+
+      await act(async () => {
+        setDomSelectValue(expenseSelect!, '5000');
+        setDomSelectValue(payoutSelect!, '1015');
+        await flushMicrotasks();
+      });
+      expect(expenseSelect!.value).toBe('5000');
+      expect(payoutSelect!.value).toBe('1015');
+
+      // Change claim date: booksRegime.effective resolves immediately while accounts.list stays pending.
+      const dateInput = container.querySelector('input[type="date"]');
+      expect(dateInput).not.toBeNull();
+      await act(async () => {
+        setDomInputValue(dateInput!, '2026-10-15');
+        await flushMicrotasks();
+      });
+
+      const submitBtn = container.querySelector('[data-testid="claim-submit-approval"]');
+      expect(submitBtn?.disabled).toBe(true);
+      expect(resolveNewDateAccounts).not.toBeNull();
+
+      // Now resolve the chart for the new date and assert both user choices survived intact.
+      await act(async () => {
+        resolveNewDateAccounts!(chart);
+        await flushMicrotasks();
+      });
+
+      const selectsAfter = container.querySelectorAll('select');
+      const expenseAfter = selectsAfter.find((el) => el.options.some((opt) => opt.value === '5000'));
+      const payoutAfter = selectsAfter.find((el) => el.options.some((opt) => opt.value === '1015'));
+      expect(submitBtn?.disabled).toBe(false);
+      expect(expenseAfter?.value).toBe('5000');
+      expect(payoutAfter?.value).toBe('1015');
+    } finally {
+      await domHarness.teardownScopedDom();
+      setActiveLocale('vi');
+    }
+  });
+
+  it('keeps invalid USD amount rejected after switching UI locale from en to vi mid-edit', async () => {
+    // Pure helper checks: per-field locale preserves rejection of en-typed "12.345" even under vi locale.
+    expect(
+      fixedAssetFieldProblem(
+        {
+          kind: 'fixed_asset',
+          name: 'Workstation',
+          cost: '12.345',
+          costLocale: 'en',
+          assetAccount: '1500',
+          accumulatedAccount: '1510',
+          expenseAccount: '6200',
+          startMonth: '2026-10',
+          months: '36',
+        },
+        'cost',
+        { currency: 'USD', locale: 'vi', regime: 'us_gaap' },
+      ),
+    ).toBe(true);
+
+    const claimEval = evaluateDraftClaimLines(
+      [
+        {
+          localId: 'line-invalid-en',
+          expenseDate: '2026-10-15',
+          description: 'Taxi',
+          expenseAccount: '6200',
+          amountNet: '12.345',
+          amountNetLocale: 'en',
+          vatAmount: '0',
+          vatAmountLocale: 'en',
+          vatDeductible: false,
+          paymentMethod: 'bank',
+          vendorName: '',
+          vendorTaxCode: '',
+          invoiceSeries: '',
+          invoiceNumber: '',
+          invoiceDate: '',
+        },
+      ],
+      { isGlobalPack: true, currency: 'USD', locale: 'vi' },
+    );
+    expect(claimEval.totalNet).not.toBe('12345');
+
+    // Mounted NewAdvanceSheet: type "12.345" in en, switch locale to vi, submit -> must still reject (not post 12345).
+    const domHarness = createScopedDomHarness();
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const renderSheet = () => (
+      <QueryClientProvider client={state.qc}>
+        <I18nProvider>
+          <OrgCurrencyProvider currency="USD">
+            <NewAdvanceSheet
+              open
+              onOpenChange={() => undefined}
+              parties={[{ id: sampleUsdAdvance.partyId, name: 'Alex Rivera' }]}
+              cashBankAccounts={[{ code: '1010', name: 'Cash in Bank' }]}
+              regime="us_gaap"
+              bookCurrency="USD"
+              isGlobalOrg
+              defaultDate="2026-12-23"
+              onCompleted={() => undefined}
+            />
+          </OrgCurrencyProvider>
+        </I18nProvider>
+      </QueryClientProvider>
+    );
+
+    try {
+      setActiveLocale('en');
+      await act(async () => {
+        root.render(renderSheet());
+        await flushMicrotasks();
+      });
+
+      const partySelect = container.querySelector('[data-testid="advance-party-select"]')!;
+      const amountInput = container.querySelector('[data-testid="advance-amount-input"]')!;
+      const purposeInput = container.querySelector('textarea')!;
+      await act(async () => {
+        setDomSelectValue(partySelect, sampleUsdAdvance.partyId);
+        setDomInputValue(amountInput, '12.345');
+        setDomInputValue(purposeInput, 'Client conference');
+        await flushMicrotasks();
+      });
+
+      // Switch locale to vi mid-edit: invalid "12.345" retains its original en locale and must still fail validation.
+      setActiveLocale('vi');
+      await act(async () => {
+        root.render(renderSheet());
+        await flushMicrotasks();
+      });
+
+      const saveBtn = container.querySelector('[data-testid="advance-save-draft"]')!;
+      await act(async () => {
+        saveBtn.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+        await flushMicrotasks();
+      });
+
+      expect(state.advanceCreateMock).not.toHaveBeenCalled();
+      expect(amountInput.getAttribute('aria-invalid')).toBe('true');
     } finally {
       await domHarness.teardownScopedDom();
       setActiveLocale('vi');

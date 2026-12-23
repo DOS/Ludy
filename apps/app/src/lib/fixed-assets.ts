@@ -30,6 +30,7 @@ export interface FixedAssetForm {
   kind: FixedAssetKind;
   name: string;
   cost: string;
+  costLocale?: Locale | undefined;
   assetAccount: string;
   accumulatedAccount: string;
   expenseAccount: string;
@@ -37,6 +38,7 @@ export interface FixedAssetForm {
   months: string;
   // An asset carried in with the opening balances (#6763): what the opening entry carries as accumulated depreciation and the months of use that covers. Both empty for an asset bought after the books began.
   broughtAmount?: string;
+  broughtAmountLocale?: Locale | undefined;
   broughtMonths?: string;
   // The approved purchase line the entry comes from (#6641), when it comes from one; the kernel then checks the account and the cost against the line.
   source?: { documentId: string; lineNo: number } | null;
@@ -100,7 +102,7 @@ export function fixedAssetFieldProblem(
     case 'name':
       return form.name.trim() === '';
     case 'cost': {
-      const cost = normalizeAmount(form.cost, currency, locale);
+      const cost = normalizeAmount(form.cost, currency, form.costLocale ?? locale);
       return !isVoucherAmount(cost, currency);
     }
     case 'accounts':
@@ -121,7 +123,7 @@ export function fixedAssetFieldProblem(
 function broughtForwardProblem(form: FixedAssetForm, options?: FixedAssetValidationOptions): boolean {
   const currency = options?.currency ?? 'VND';
   const locale = options?.locale;
-  const amountText = normalizeAmount(form.broughtAmount ?? '', currency, locale);
+  const amountText = normalizeAmount(form.broughtAmount ?? '', currency, form.broughtAmountLocale ?? locale);
   const monthsText = (form.broughtMonths ?? '').trim();
   // A prepaid cost carries nothing in this way (its panel is not shown, and the input leaves the fields out).
   if (form.kind !== 'fixed_asset' || (amountText === '' && monthsText === '')) return false;
@@ -129,7 +131,7 @@ function broughtForwardProblem(form: FixedAssetForm, options?: FixedAssetValidat
   const months = Number(monthsText);
   if (months < 1) return true;
   const amount = money(amountText);
-  const costText = normalizeAmount(form.cost, currency, locale);
+  const costText = normalizeAmount(form.cost, currency, form.costLocale ?? locale);
   const cost = isVoucherAmount(costText, currency) ? money(costText) : null;
   const total = Number(form.months);
   if (cost !== null && amount.greaterThan(cost)) return true;
@@ -155,14 +157,19 @@ export function fixedAssetInput(form: FixedAssetForm, options?: FixedAssetValida
   return {
     kind: form.kind,
     name: form.name.trim(),
-    cost: normalizeAmount(form.cost, currency, locale),
+    cost: normalizeAmount(form.cost, currency, form.costLocale ?? locale),
     assetAccount: form.assetAccount.trim(),
     accumulatedAccount: form.kind === 'fixed_asset' ? form.accumulatedAccount.trim() : null,
     expenseAccount: form.expenseAccount.trim(),
     startMonth: form.startMonth,
     months: Number(form.months),
     ...(form.kind === 'fixed_asset' && (form.broughtMonths ?? '').trim() !== ''
-      ? { broughtForward: { amount: normalizeAmount(form.broughtAmount ?? '', currency, locale), months: Number(form.broughtMonths) } }
+      ? {
+          broughtForward: {
+            amount: normalizeAmount(form.broughtAmount ?? '', currency, form.broughtAmountLocale ?? locale),
+            months: Number(form.broughtMonths),
+          },
+        }
       : {}),
     ...(form.source ? { source: { documentId: form.source.documentId, lineNo: form.source.lineNo } } : {}),
   };
@@ -198,6 +205,7 @@ export function formFromUnregistered(
     kind: line.kind,
     name: line.description.trim().slice(0, 500),
     cost,
+    ...(options?.locale ? { costLocale: options.locale } : {}),
     ...defaultAccounts(line.kind, effectiveRegime),
     ...accumulatedOverride,
     assetAccount: line.account,

@@ -91,6 +91,7 @@ export function AssetFormPanel({
             kind: prefill.kind,
             name: prefill.name,
             cost: prefill.cost,
+            costLocale: locale,
             assetAccount: prefill.assetAccount,
             accumulatedAccount: prefill.accumulatedAccount,
             expenseAccount: prefill.expenseAccount,
@@ -101,27 +102,39 @@ export function AssetFormPanel({
             kind: initialKind,
             name: '',
             cost: '',
+            costLocale: locale,
             ...defaultAccounts(initialKind, regime),
             startMonth: vietnamToday().slice(0, 7),
             months: initialKind === 'prepaid_cost' ? '12' : '36',
           },
   );
-  const amountLocaleRef = useRef(locale);
   useEffect(() => {
-    if (amountLocaleRef.current === locale) return;
-    const fromLocale = amountLocaleRef.current;
-    amountLocaleRef.current = locale;
     setForm((current) => {
-      const nextCost = reformatVoucherLineAmount(current.cost, fromLocale, locale, bookCurrency).amount;
-      const nextBrought =
-        current.broughtAmount !== undefined
-          ? reformatVoucherLineAmount(current.broughtAmount, fromLocale, locale, bookCurrency).amount
-          : undefined;
-      if (nextCost === current.cost && nextBrought === current.broughtAmount) return current;
+      const curCostLocale = current.costLocale ?? locale;
+      const nextCost =
+        curCostLocale === locale
+          ? { amount: current.cost, amountLocale: curCostLocale }
+          : reformatVoucherLineAmount(current.cost, curCostLocale, locale, bookCurrency);
+      const hasBrought = current.broughtAmount !== undefined;
+      const curBroughtLocale = current.broughtAmountLocale ?? locale;
+      const nextBrought = !hasBrought
+        ? undefined
+        : curBroughtLocale === locale
+          ? { amount: current.broughtAmount!, amountLocale: curBroughtLocale }
+          : reformatVoucherLineAmount(current.broughtAmount!, curBroughtLocale, locale, bookCurrency);
+      const costUnchanged = nextCost.amount === current.cost && nextCost.amountLocale === current.costLocale;
+      const broughtUnchanged =
+        !hasBrought ||
+        (nextBrought!.amount === current.broughtAmount &&
+          nextBrought!.amountLocale === current.broughtAmountLocale);
+      if (costUnchanged && broughtUnchanged) return current;
       return {
         ...current,
-        cost: nextCost,
-        ...(nextBrought !== undefined ? { broughtAmount: nextBrought } : {}),
+        cost: nextCost.amount,
+        costLocale: nextCost.amountLocale,
+        ...(nextBrought !== undefined
+          ? { broughtAmount: nextBrought.amount, broughtAmountLocale: nextBrought.amountLocale }
+          : {}),
       };
     });
   }, [locale, bookCurrency]);
@@ -184,7 +197,7 @@ export function AssetFormPanel({
   };
   const accountsInvalid = Boolean(fields.of('accounts'));
   const detailsOpen = details || accountsInvalid;
-  const duplicate = findDuplicateAsset(register.data ?? [], form.name, form.cost, bookCurrency, locale);
+  const duplicate = findDuplicateAsset(register.data ?? [], form.name, form.cost, bookCurrency, form.costLocale ?? locale);
   const account = { 'aria-invalid': accountsInvalid || undefined, 'aria-describedby': accountsInvalid ? fieldErrorId(idOf('accounts')) : undefined };
   const accountInput = (key: 'assetAccount' | 'accumulatedAccount' | 'expenseAccount') => (
     <Input
@@ -278,7 +291,7 @@ export function AssetFormPanel({
             currency={bookCurrency}
             className="mt-1 text-right tabular-nums"
             value={form.cost}
-            onChange={(cost) => edited('cost', { cost })}
+            onChange={(cost) => edited('cost', { cost, costLocale: locale })}
             onBlur={(e) => fields.blur('cost', e.target.value)}
             readOnly={fromLine}
             placeholder={groupAmount(decimalCurrency ? '3600' : '36000000', locale, bookCurrency)}
@@ -354,7 +367,7 @@ export function AssetFormPanel({
                   id={`${idOf('broughtForward')}-amount`}
                   className="mt-1 text-right tabular-nums"
                   value={form.broughtAmount ?? ''}
-                  onChange={(broughtAmount) => edited('broughtForward', { broughtAmount })}
+                  onChange={(broughtAmount) => edited('broughtForward', { broughtAmount, broughtAmountLocale: locale })}
                   placeholder={groupAmount(decimalCurrency ? '1200' : '48000000', locale, bookCurrency)}
                 />
               </label>

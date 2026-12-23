@@ -270,7 +270,9 @@ export interface DraftExpenseClaimLine {
   description: string;
   expenseAccount: string;
   amountNet: string;
+  amountNetLocale?: Locale | undefined;
   vatAmount: string;
+  vatAmountLocale?: Locale | undefined;
   vatDeductible: boolean;
   paymentMethod: ExpenseClaimLinePaymentMethodContract;
   vendorName: string;
@@ -334,8 +336,8 @@ export function evaluateDraftClaimLines(
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
-    const rawNet = currency ? normalizeAmount(line.amountNet, currency, locale) : line.amountNet;
-    const rawVat = currency ? normalizeAmount(line.vatAmount, currency, locale) : line.vatAmount;
+    const rawNet = currency ? normalizeAmount(line.amountNet, currency, line.amountNetLocale ?? locale) : line.amountNet;
+    const rawVat = currency ? normalizeAmount(line.vatAmount, currency, line.vatAmountLocale ?? locale) : line.vatAmount;
     const net = parseDecimalSafe(rawNet) ?? new Decimal(0);
     const vat = parseDecimalSafe(rawVat) ?? new Decimal(0);
     const safeNet = net.lessThan(0) ? new Decimal(0) : net;

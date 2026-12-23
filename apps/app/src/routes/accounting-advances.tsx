@@ -110,14 +110,20 @@ interface PartyOption {
   name: string;
 }
 
-function createEmptyClaimLine(defaultDate: string, defaultExpenseAccount: string): DraftExpenseClaimLine {
+function createEmptyClaimLine(
+  defaultDate: string,
+  defaultExpenseAccount: string,
+  locale?: Locale,
+): DraftExpenseClaimLine {
   return {
     localId: crypto.randomUUID(),
     expenseDate: defaultDate,
     description: '',
     expenseAccount: defaultExpenseAccount,
     amountNet: '',
+    ...(locale ? { amountNetLocale: locale } : {}),
     vatAmount: '0',
+    ...(locale ? { vatAmountLocale: locale } : {}),
     vatDeductible: true,
     paymentMethod: 'bank',
     vendorName: '',
@@ -187,6 +193,7 @@ export function NewAdvanceSheet({
   onOpenChange,
   parties,
   cashBankAccounts,
+  accountsLoading = false,
   regime,
   bookCurrency: bookCurrencyProp,
   isGlobalOrg = false,
@@ -199,6 +206,7 @@ export function NewAdvanceSheet({
   onOpenChange: (open: boolean) => void;
   parties: readonly PartyOption[];
   cashBankAccounts: readonly AccountOption[];
+  accountsLoading?: boolean | undefined;
   regime?: AccountingRegime | undefined;
   bookCurrency?: string | undefined;
   isGlobalOrg?: boolean | undefined;
@@ -222,26 +230,27 @@ export function NewAdvanceSheet({
   const [partyId, setPartyId] = useState('');
   const [advanceDate, setAdvanceDate] = useState(defaultDate);
   const [dueDate, setDueDate] = useState('');
-  const [amount, setAmount] = useState('');
+  const [amountState, setAmountState] = useState<{ amount: string; amountLocale: Locale }>({
+    amount: '',
+    amountLocale: locale,
+  });
   const [payoutAccount, setPayoutAccount] = useState(defaultPayout);
   const [purpose, setPurpose] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittingMode, setSubmittingMode] = useState<'draft' | 'approve' | null>(null);
   const wasOpenRef = useRef(false);
-  const amountLocaleRef = useRef<Locale>(locale);
   const formRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!justOpened) return;
-    amountLocaleRef.current = locale;
     setPartyId('');
     setAdvanceDate(defaultDate);
     onDateChange?.(defaultDate);
     setDueDate('');
-    setAmount('');
+    setAmountState({ amount: '', amountLocale: locale });
     setPayoutAccount(cashBankAccounts[0]?.code ?? fallbackPayout);
     setPurpose('');
     setFieldErrors({});
@@ -250,28 +259,27 @@ export function NewAdvanceSheet({
   }, [open, defaultDate, cashBankAccounts, fallbackPayout, locale, onDateChange]);
 
   useEffect(() => {
-    if (!open || amountLocaleRef.current === locale) return;
-    const fromLocale = amountLocaleRef.current;
-    setAmount((current) => {
-      const next = reformatVoucherLineAmount(current, fromLocale, locale, bookCurrency);
-      amountLocaleRef.current = next.amountLocale;
-      return next.amount;
+    if (!open) return;
+    setAmountState((current) => {
+      if (current.amountLocale === locale) return current;
+      const next = reformatVoucherLineAmount(current.amount, current.amountLocale, locale, bookCurrency);
+      return next.amount === current.amount && next.amountLocale === current.amountLocale ? current : next;
     });
   }, [open, locale, bookCurrency]);
 
   useEffect(() => {
-    if (!open || cashBankAccounts.length === 0 || (isGlobalOrg && regime === undefined)) return;
+    if (!open || accountsLoading || cashBankAccounts.length === 0 || (isGlobalOrg && regime === undefined)) return;
     if (!cashBankAccounts.some((acc) => acc.code === payoutAccount)) {
       setPayoutAccount(cashBankAccounts[0]!.code);
     }
-  }, [open, cashBankAccounts, payoutAccount, isGlobalOrg, regime]);
+  }, [open, accountsLoading, cashBankAccounts, payoutAccount, isGlobalOrg, regime]);
 
   const validate = (): boolean => {
     const errors: Record<string, string> = {};
     if (!partyId) errors.partyId = t('validation.employeeRequired');
     if (!advanceDate) errors.advanceDate = t('validation.dateRequired');
     if (dueDate && advanceDate && dueDate < advanceDate) errors.dueDate = t('validation.dueBeforeAdvance');
-    if (!isPositiveBookAmount(amount, bookCurrency, locale)) {
+    if (!isPositiveBookAmount(amountState.amount, bookCurrency, amountState.amountLocale)) {
       errors.amount =
         isGlobalOrg || minorUnits > 0
           ? t('validation.amountPositiveCurrency', { currency: bookCurrency })
@@ -292,6 +300,7 @@ export function NewAdvanceSheet({
   };
 
   const handleSave = async (submitForApproval: boolean) => {
+    if (accountsLoading) return;
     setSubmitError(null);
     if (!validate()) return;
     setSubmittingMode(submitForApproval ? 'approve' : 'draft');
@@ -301,7 +310,7 @@ export function NewAdvanceSheet({
         partyId,
         advanceDate,
         dueDate: dueDate || null,
-        amount: normalizeAmount(amount, bookCurrency, locale),
+        amount: normalizeAmount(amountState.amount, bookCurrency, amountState.amountLocale),
         payoutAccount,
         purpose: purpose.trim(),
         ...(legalEntityId ? { legalEntityId } : {}),
@@ -442,10 +451,9 @@ export function NewAdvanceSheet({
                 inputMode={minorUnits > 0 ? 'decimal' : 'numeric'}
                 className="min-h-11 tabular-nums"
                 placeholder={minorUnits > 0 ? '250.00' : '5000000'}
-                value={amount}
+                value={amountState.amount}
                 onChange={(e) => {
-                  amountLocaleRef.current = locale;
-                  setAmount(e.target.value);
+                  setAmountState({ amount: e.target.value, amountLocale: locale });
                 }}
                 aria-invalid={Boolean(fieldErrors.amount)}
                 aria-describedby={fieldErrors.amount ? amountErrId : undefined}
@@ -519,7 +527,7 @@ export function NewAdvanceSheet({
             variant="secondary"
             className="min-h-11"
             loading={submittingMode === 'draft'}
-            disabled={submittingMode !== null}
+            disabled={submittingMode !== null || accountsLoading}
             onClick={() => void handleSave(false)}
             data-testid="advance-save-draft"
           >
@@ -529,7 +537,7 @@ export function NewAdvanceSheet({
             type="button"
             className="min-h-11"
             loading={submittingMode === 'approve'}
-            disabled={submittingMode !== null}
+            disabled={submittingMode !== null || accountsLoading}
             onClick={() => void handleSave(true)}
             data-testid="advance-submit-approval"
           >
@@ -549,6 +557,7 @@ export function NewExpenseClaimSheet({
   parties,
   cashBankAccounts,
   expenseAccounts,
+  accountsLoading = false,
   regime,
   bookCurrency: bookCurrencyProp,
   isGlobalOrg = false,
@@ -565,6 +574,7 @@ export function NewExpenseClaimSheet({
   parties: readonly PartyOption[];
   cashBankAccounts: readonly AccountOption[];
   expenseAccounts: readonly AccountOption[];
+  accountsLoading?: boolean | undefined;
   regime?: AccountingRegime | undefined;
   bookCurrency?: string | undefined;
   isGlobalOrg?: boolean | undefined;
@@ -596,14 +606,13 @@ export function NewExpenseClaimSheet({
   const [deltaMode, setDeltaMode] = useState<ExpenseClaimDeltaModeContract>('keep_open');
   const [payoutAccount, setPayoutAccount] = useState(defaultPayout);
   const [lines, setLines] = useState<DraftExpenseClaimLine[]>(() => [
-    createEmptyClaimLine(defaultDate, defaultExpenseAccount),
+    createEmptyClaimLine(defaultDate, defaultExpenseAccount, locale),
   ]);
   const [acknowledgeNonCashVatRisk, setAcknowledgeNonCashVatRisk] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittingMode, setSubmittingMode] = useState<'draft' | 'approve' | null>(null);
   const wasOpenRef = useRef(false);
-  const amountLocaleRef = useRef<Locale>(locale);
   const editedAccountLineIdsRef = useRef<Set<string>>(new Set());
   const claimFormRef = useRef<HTMLDivElement | null>(null);
 
@@ -611,7 +620,6 @@ export function NewExpenseClaimSheet({
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!justOpened) return;
-    amountLocaleRef.current = locale;
     editedAccountLineIdsRef.current.clear();
     setKind(initialKind);
     setAdvanceId(initialAdvance?.id ?? '');
@@ -620,7 +628,7 @@ export function NewExpenseClaimSheet({
     onDateChange?.(defaultDate);
     setTitle(initialAdvance ? t('newClaim.defaultSettleTitle', { name: initialAdvance.partyName }) : '');
     setPayoutAccount(cashBankAccounts[0]?.code ?? fallbackPayout);
-    setLines([createEmptyClaimLine(defaultDate, defaultExpenseAccount)]);
+    setLines([createEmptyClaimLine(defaultDate, defaultExpenseAccount, locale)]);
     setAcknowledgeNonCashVatRisk(false);
     setFieldErrors({});
     setSubmitError(null);
@@ -639,27 +647,50 @@ export function NewExpenseClaimSheet({
   ]);
 
   useEffect(() => {
-    if (!open || amountLocaleRef.current === locale) return;
-    const fromLocale = amountLocaleRef.current;
-    amountLocaleRef.current = locale;
-    setLines((prev) =>
-      prev.map((line) => ({
-        ...line,
-        amountNet: reformatVoucherLineAmount(line.amountNet, fromLocale, locale, bookCurrency).amount,
-        vatAmount: reformatVoucherLineAmount(line.vatAmount, fromLocale, locale, bookCurrency).amount,
-      })),
-    );
+    if (!open) return;
+    setLines((prev) => {
+      let changed = false;
+      const next = prev.map((line) => {
+        const curNetLocale = line.amountNetLocale ?? locale;
+        const curVatLocale = line.vatAmountLocale ?? locale;
+        const nextNet =
+          curNetLocale === locale
+            ? { amount: line.amountNet, amountLocale: curNetLocale }
+            : reformatVoucherLineAmount(line.amountNet, curNetLocale, locale, bookCurrency);
+        const nextVat =
+          curVatLocale === locale
+            ? { amount: line.vatAmount, amountLocale: curVatLocale }
+            : reformatVoucherLineAmount(line.vatAmount, curVatLocale, locale, bookCurrency);
+        if (
+          nextNet.amount === line.amountNet &&
+          nextNet.amountLocale === line.amountNetLocale &&
+          nextVat.amount === line.vatAmount &&
+          nextVat.amountLocale === line.vatAmountLocale
+        ) {
+          return line;
+        }
+        changed = true;
+        return {
+          ...line,
+          amountNet: nextNet.amount,
+          amountNetLocale: nextNet.amountLocale,
+          vatAmount: nextVat.amount,
+          vatAmountLocale: nextVat.amountLocale,
+        };
+      });
+      return changed ? next : prev;
+    });
   }, [open, locale, bookCurrency]);
 
   useEffect(() => {
-    if (!open || cashBankAccounts.length === 0 || (isGlobalOrg && regime === undefined)) return;
+    if (!open || accountsLoading || cashBankAccounts.length === 0 || (isGlobalOrg && regime === undefined)) return;
     if (!cashBankAccounts.some((acc) => acc.code === payoutAccount)) {
       setPayoutAccount(cashBankAccounts[0]!.code);
     }
-  }, [open, cashBankAccounts, payoutAccount, isGlobalOrg, regime]);
+  }, [open, accountsLoading, cashBankAccounts, payoutAccount, isGlobalOrg, regime]);
 
   useEffect(() => {
-    if (!open || expenseAccounts.length === 0 || (isGlobalOrg && regime === undefined)) return;
+    if (!open || accountsLoading || expenseAccounts.length === 0 || (isGlobalOrg && regime === undefined)) return;
     setLines((prev) => {
       let changed = false;
       const next = prev.map((line) => {
@@ -671,7 +702,7 @@ export function NewExpenseClaimSheet({
       });
       return changed ? next : prev;
     });
-  }, [open, expenseAccounts, defaultExpenseAccount, isGlobalOrg, regime]);
+  }, [open, accountsLoading, expenseAccounts, defaultExpenseAccount, isGlobalOrg, regime]);
 
   const selectedAdvance = useMemo(
     () => openAdvances.find((adv) => adv.id === advanceId) ?? null,
@@ -702,18 +733,20 @@ export function NewExpenseClaimSheet({
     kind === 'direct_reimbursement' || deltaMode === 'refund_now' || deltaMode === 'payout_now';
 
   const updateLine = (localId: string, patch: Partial<DraftExpenseClaimLine>) => {
-    if (patch.amountNet !== undefined || patch.vatAmount !== undefined) {
-      amountLocaleRef.current = locale;
-    }
+    const stampedPatch: Partial<DraftExpenseClaimLine> = {
+      ...patch,
+      ...(patch.amountNet !== undefined ? { amountNetLocale: locale } : {}),
+      ...(patch.vatAmount !== undefined ? { vatAmountLocale: locale } : {}),
+    };
     if (patch.expenseAccount !== undefined) {
       editedAccountLineIdsRef.current.add(localId);
     }
-    setLines((prev) => prev.map((line) => (line.localId === localId ? { ...line, ...patch } : line)));
+    setLines((prev) => prev.map((line) => (line.localId === localId ? { ...line, ...stampedPatch } : line)));
   };
 
   const addLine = () => {
     if (lines.length >= EMPLOYEE_ADVANCE_LINE_MAX) return;
-    setLines((prev) => [...prev, createEmptyClaimLine(claimDate || defaultDate, defaultExpenseAccount)]);
+    setLines((prev) => [...prev, createEmptyClaimLine(claimDate || defaultDate, defaultExpenseAccount, locale)]);
   };
 
   const removeLine = (localId: string) => {
@@ -745,8 +778,12 @@ export function NewExpenseClaimSheet({
     lines.forEach((line, idx) => {
       if (!line.description.trim()) errors[`line-${idx}-desc`] = t('validation.lineDescriptionRequired');
       if (!line.expenseAccount) errors[`line-${idx}-account`] = t('validation.expenseAccountRequired');
-      if (!isNonNegativeBookAmount(line.amountNet, bookCurrency, locale)) errors[`line-${idx}-net`] = nonNegError;
-      if (!isNonNegativeBookAmount(line.vatAmount, bookCurrency, locale)) errors[`line-${idx}-vat`] = nonNegError;
+      if (!isNonNegativeBookAmount(line.amountNet, bookCurrency, line.amountNetLocale ?? locale)) {
+        errors[`line-${idx}-net`] = nonNegError;
+      }
+      if (!isNonNegativeBookAmount(line.vatAmount, bookCurrency, line.vatAmountLocale ?? locale)) {
+        errors[`line-${idx}-vat`] = nonNegError;
+      }
     });
     if (!isPositiveBookAmount(evaluation.totalAmount, bookCurrency)) {
       errors.total = t('validation.claimTotalPositive');
@@ -763,6 +800,7 @@ export function NewExpenseClaimSheet({
   };
 
   const handleSave = async (submitForApproval: boolean) => {
+    if (accountsLoading) return;
     setSubmitError(null);
     if (!validate(submitForApproval)) return;
     const effectivePartyId = kind === 'advance_settlement' ? (selectedAdvance?.partyId ?? partyId) : partyId;
@@ -781,8 +819,8 @@ export function NewExpenseClaimSheet({
           expenseDate: line.expenseDate || claimDate,
           description: line.description.trim(),
           expenseAccount: line.expenseAccount,
-          amountNet: normalizeAmount(line.amountNet || '0', bookCurrency, locale),
-          vatAmount: normalizeAmount(line.vatAmount || '0', bookCurrency, locale),
+          amountNet: normalizeAmount(line.amountNet || '0', bookCurrency, line.amountNetLocale ?? locale),
+          vatAmount: normalizeAmount(line.vatAmount || '0', bookCurrency, line.vatAmountLocale ?? locale),
           vatDeductible: line.vatDeductible,
           paymentMethod: line.paymentMethod,
           vendorName: line.vendorName.trim() || null,
@@ -1324,7 +1362,7 @@ export function NewExpenseClaimSheet({
             variant="secondary"
             className="min-h-11"
             loading={submittingMode === 'draft'}
-            disabled={submittingMode !== null}
+            disabled={submittingMode !== null || accountsLoading}
             onClick={() => void handleSave(false)}
             data-testid="claim-save-draft"
           >
@@ -1334,7 +1372,7 @@ export function NewExpenseClaimSheet({
             type="button"
             className="min-h-11"
             loading={submittingMode === 'approve'}
-            disabled={submittingMode !== null}
+            disabled={submittingMode !== null || accountsLoading}
             onClick={() => void handleSave(true)}
             data-testid="claim-submit-approval"
           >
@@ -1395,7 +1433,10 @@ export function ReturnCashRefundSheet({
   const fieldPrefix = useId();
 
   const [refundDate, setRefundDate] = useState(defaultDate);
-  const [amount, setAmount] = useState('');
+  const [amountState, setAmountState] = useState<{ amount: string; amountLocale: Locale }>({
+    amount: '',
+    amountLocale: locale,
+  });
   const [receiptAccount, setReceiptAccount] = useState(() =>
     resolveDefaultReceiptAccount(advance, cashBankAccounts, regime),
   );
@@ -1406,7 +1447,6 @@ export function ReturnCashRefundSheet({
 
   const wasOpenRef = useRef(false);
   const userEditedReceiptAccountRef = useRef(false);
-  const amountLocaleRef = useRef<Locale>(locale);
   const sessionIdRef = useRef(0);
   const formRef = useRef<HTMLFormElement | null>(null);
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
@@ -1422,11 +1462,13 @@ export function ReturnCashRefundSheet({
     if (!justOpened || !advance) return;
     sessionIdRef.current += 1;
     userEditedReceiptAccountRef.current = false;
-    amountLocaleRef.current = locale;
     const initialDate = defaultDate >= advance.advanceDate ? defaultDate : advance.advanceDate;
     setRefundDate(initialDate);
     onDateChange?.(initialDate);
-    setAmount(formatRefundDefaultAmount(advance.remainingAmount, advance.currency, locale));
+    setAmountState({
+      amount: formatRefundDefaultAmount(advance.remainingAmount, advance.currency, locale),
+      amountLocale: locale,
+    });
     setReceiptAccount(resolveDefaultReceiptAccount(advance, cashBankAccounts, regime));
     setNote('');
     setFieldErrors({});
@@ -1438,17 +1480,16 @@ export function ReturnCashRefundSheet({
   const currency = advance?.currency ?? bookCurrencyProp ?? orgCurrency;
 
   useEffect(() => {
-    if (!open || amountLocaleRef.current === locale) return;
-    const fromLocale = amountLocaleRef.current;
-    setAmount((current) => {
-      const next = reformatVoucherLineAmount(current, fromLocale, locale, currency);
-      amountLocaleRef.current = next.amountLocale;
-      return next.amount;
+    if (!open) return;
+    setAmountState((current) => {
+      if (current.amountLocale === locale) return current;
+      const next = reformatVoucherLineAmount(current.amount, current.amountLocale, locale, currency);
+      return next.amount === current.amount && next.amountLocale === current.amountLocale ? current : next;
     });
   }, [open, locale, currency]);
 
   useEffect(() => {
-    if (!open || cashBankAccounts.length === 0) return;
+    if (!open || accountsLoading || cashBankAccounts.length === 0 || (isGlobalOrg && regime === undefined)) return;
     const selectedStillPresent = cashBankAccounts.some((acc) => acc.code === receiptAccount);
     if (!userEditedReceiptAccountRef.current || !selectedStillPresent) {
       const nextDefault = resolveDefaultReceiptAccount(advance, cashBankAccounts, regime);
@@ -1456,16 +1497,16 @@ export function ReturnCashRefundSheet({
         setReceiptAccount(nextDefault);
       }
     }
-  }, [open, cashBankAccounts, receiptAccount, advance, regime]);
+  }, [open, accountsLoading, cashBankAccounts, receiptAccount, advance, isGlobalOrg, regime]);
 
   const minorUnits = minorUnitsOf(currency);
 
   const previewLines = useMemo(() => {
     if (!advance || !receiptAccount) return [];
-    const normalized = normalizeRefundAmount(amount, currency, locale);
+    const normalized = normalizeRefundAmount(amountState.amount, currency, amountState.amountLocale);
     if (!isVoucherAmount(normalized, currency)) return [];
     return previewAdvanceRefundJournalLines({ amount: normalized, receiptAccount }, regime);
-  }, [advance, amount, currency, locale, receiptAccount, regime]);
+  }, [advance, amountState.amount, amountState.amountLocale, currency, receiptAccount, regime]);
 
   const accountNameByCode = useMemo(() => {
     const map = new Map<string, string>();
@@ -1511,12 +1552,12 @@ export function ReturnCashRefundSheet({
     const validation = validateAdvanceRefundInput({
       refundDate,
       advanceDate: advance.advanceDate,
-      amount,
+      amount: amountState.amount,
       remainingAmount: advance.remainingAmount,
       currency,
       receiptAccount,
       note,
-      locale,
+      locale: amountState.amountLocale,
       regime,
     });
 
@@ -1660,10 +1701,9 @@ export function ReturnCashRefundSheet({
                     inputMode={minorUnits > 0 ? 'decimal' : 'numeric'}
                     required
                     className="min-h-11 tabular-nums"
-                    value={amount}
+                    value={amountState.amount}
                     onChange={(e) => {
-                      amountLocaleRef.current = locale;
-                      setAmount(e.target.value);
+                      setAmountState({ amount: e.target.value, amountLocale: locale });
                       idempotencyKeyRef.current = crypto.randomUUID();
                       clearFieldError('amount');
                     }}
@@ -2228,8 +2268,10 @@ export function AccountingAdvancesPage() {
     [advances, claims, isGlobalOrg],
   );
 
+  const accountsLoading = accountsQuery.isPending || booksRegimeQuery.isPending;
+
   const cashBankAccounts = useMemo<AccountOption[]>(() => {
-    if (regime === undefined && booksRegimeQuery.isPending) {
+    if (accountsQuery.isPending || (regime === undefined && booksRegimeQuery.isPending)) {
       return [];
     }
     const list = (accountsQuery.data ?? [])
@@ -2252,10 +2294,10 @@ export function AccountingAdvancesPage() {
       { code: '1111', name: t('defaults.cashAccount') },
       { code: '1121', name: t('defaults.bankAccount') },
     ];
-  }, [accountsQuery.data, booksRegimeQuery.isPending, isGlobalOrg, regime, t]);
+  }, [accountsQuery.data, accountsQuery.isPending, booksRegimeQuery.isPending, isGlobalOrg, regime, t]);
 
   const expenseAccounts = useMemo<AccountOption[]>(() => {
-    if (regime === undefined && booksRegimeQuery.isPending) {
+    if (accountsQuery.isPending || (regime === undefined && booksRegimeQuery.isPending)) {
       return [];
     }
     const list = (accountsQuery.data ?? [])
@@ -2280,7 +2322,7 @@ export function AccountingAdvancesPage() {
       { code: '6422', name: t('defaults.adminExpenseAccount') },
       { code: '6421', name: t('defaults.salesExpenseAccount') },
     ];
-  }, [accountsQuery.data, booksRegimeQuery.isPending, isGlobalOrg, regime, t]);
+  }, [accountsQuery.data, accountsQuery.isPending, booksRegimeQuery.isPending, isGlobalOrg, regime, t]);
 
   const parties = useMemo<PartyOption[]>(
     () => (partiesQuery.data?.items ?? []).map((p) => ({ id: p.id, name: p.name })),
@@ -2941,6 +2983,7 @@ export function AccountingAdvancesPage() {
         onOpenChange={setNewAdvanceOpen}
         parties={parties}
         cashBankAccounts={cashBankAccounts}
+        accountsLoading={accountsLoading}
         regime={regime}
         bookCurrency={bookCurrency}
         isGlobalOrg={isGlobalOrg}
@@ -2962,6 +3005,7 @@ export function AccountingAdvancesPage() {
         parties={parties}
         cashBankAccounts={cashBankAccounts}
         expenseAccounts={expenseAccounts}
+        accountsLoading={accountsLoading}
         regime={regime}
         bookCurrency={bookCurrency}
         isGlobalOrg={isGlobalOrg}
@@ -2979,7 +3023,7 @@ export function AccountingAdvancesPage() {
         onOpenChange={(open) => setRefundSheetState((prev) => ({ ...prev, open }))}
         advance={refundSheetState.advance}
         cashBankAccounts={cashBankAccounts}
-        accountsLoading={accountsQuery.isPending || booksRegimeQuery.isPending}
+        accountsLoading={accountsLoading}
         regime={regime}
         bookCurrency={bookCurrency}
         isGlobalOrg={isGlobalOrg}
