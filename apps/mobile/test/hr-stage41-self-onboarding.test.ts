@@ -39,7 +39,9 @@ import {
   canCommitVolatileSecretWrite,
   canManageHrSelfOnboarding,
   canReviewSelfOnboardingInvite,
+  classifyAmbiguousEmployeeMatches,
   classifySelfOnboardingError,
+  dependentRelationshipLabelKey,
   filterSubmittedSelfOnboardingInvites,
   findMatchingEmployeesByDisplayName,
   formatPreboardingShareMessage,
@@ -640,9 +642,39 @@ describe('Stage 41 S41-4: RBAC, VN vs Global Quick-Add, Share/Copy & Retry-Witho
     expect(isAmbiguousEmployeeAddFailure('forbidden', 403)).toBe(false);
 
     // Dedicated verification loads the unfiltered active roster up to limit: 500 (independent of active pending_review filter)
+    // and flags pre-existing same-name employees (e.g. already have ID/bank or different start date/job title) so they are
+    // never presented as a primary link target.
+    const existingSameName = makeEmployeeSummary({
+      id: EMP_ID_1,
+      displayName: 'Tran Bao Long',
+      jobTitle: 'Senior Accountant',
+      hasIdentityNumber: true,
+      hasAccountNumber: true,
+      latestSelfOnboardingStatus: 'approved',
+      current: {
+        ...makeEmployeeSummary().current!,
+        effectiveFrom: '2024-01-10',
+        baseWage: '22000000',
+      },
+    });
+    const newlyCommittedMatch = makeEmployeeSummary({
+      id: EMP_ID_2,
+      displayName: '  Tran Bao Long ',
+      jobTitle: 'Sales Executive',
+      hasIdentityNumber: false,
+      hasAccountNumber: false,
+      latestSelfOnboardingStatus: null,
+      current: {
+        ...makeEmployeeSummary().current!,
+        effectiveFrom: '2026-12-20',
+        baseWage: '18000000',
+      },
+    });
+
     const verifyListSpy = vi
       .fn()
-      .mockResolvedValueOnce([makeEmployeeSummary({ id: EMP_ID_2, displayName: '  Tran Bao Long ' })])
+      .mockResolvedValueOnce([existingSameName, newlyCommittedMatch])
+      .mockResolvedValueOnce([existingSameName])
       .mockRejectedValueOnce(Object.assign(new Error('still offline'), { name: 'TypeError' }))
       .mockResolvedValueOnce(
         Array.from({ length: HR_SELF_ONBOARDING_VERIFY_LIMIT }, (_, idx) =>
@@ -653,25 +685,44 @@ describe('Stage 41 S41-4: RBAC, VN vs Global Quick-Add, Share/Copy & Retry-Witho
       hr: { payroll: { employees: { list: verifyListSpy } } },
     } as unknown as LudyClient;
 
-    const verified = await verifyAmbiguousEmployeeAdd(
-      { client: verifyClient },
-      'tran bao long',
-      'owner',
-    );
+    const draftHint = {
+      displayName: 'tran bao long',
+      jobTitle: 'Sales Executive',
+      effectiveFrom: '2026-12-20',
+      baseWage: '18000000',
+    };
+
+    const verified = await verifyAmbiguousEmployeeAdd({ client: verifyClient }, draftHint, 'owner');
     expect(verifyListSpy).toHaveBeenNthCalledWith(1, {
       status: 'active',
       limit: HR_SELF_ONBOARDING_VERIFY_LIMIT,
     });
     expect(verified.ok).toBe(true);
     if (verified.ok) {
-      expect(verified.value.matches.map((m) => m.id)).toEqual([EMP_ID_2]);
+      expect(verified.value.matches.map((m) => m.employee.id)).toEqual([EMP_ID_2, EMP_ID_1]);
+      expect(verified.value.matches[0]?.likelyPreExisting).toBe(false);
+      expect(verified.value.matches[1]?.likelyPreExisting).toBe(true);
       expect(verified.value.truncated).toBe(false);
+    }
+
+    // When employees.add did NOT commit and only a pre-existing same-name employee exists,
+    // it is flagged likelyPreExisting: true (non-primary secondary action with distinguishing details).
+    const preExistingOnly = await verifyAmbiguousEmployeeAdd(
+      { client: verifyClient },
+      draftHint,
+      'owner',
+    );
+    expect(preExistingOnly.ok).toBe(true);
+    if (preExistingOnly.ok) {
+      expect(preExistingOnly.value.matches).toHaveLength(1);
+      expect(preExistingOnly.value.matches[0]?.employee.id).toBe(EMP_ID_1);
+      expect(preExistingOnly.value.matches[0]?.likelyPreExisting).toBe(true);
     }
 
     // Failed verification refetch keeps create-anyway blocked (returns ok: false)
     const verifyFailed = await verifyAmbiguousEmployeeAdd(
       { client: verifyClient },
-      'tran bao long',
+      draftHint,
       'owner',
     );
     expect(verifyFailed.ok).toBe(false);
@@ -682,7 +733,7 @@ describe('Stage 41 S41-4: RBAC, VN vs Global Quick-Add, Share/Copy & Retry-Witho
     // Truncated 500-row response sets truncated: true so UI warns owner that check may be incomplete
     const verifyTruncated = await verifyAmbiguousEmployeeAdd(
       { client: verifyClient },
-      'Unseen Staff',
+      { displayName: 'Unseen Staff' },
       'admin',
     );
     expect(verifyTruncated.ok).toBe(true);
@@ -691,6 +742,15 @@ describe('Stage 41 S41-4: RBAC, VN vs Global Quick-Add, Share/Copy & Retry-Witho
       expect(verifyTruncated.value.truncated).toBe(true);
     }
 
+    const classifiedDirect = classifyAmbiguousEmployeeMatches(
+      [existingSameName, newlyCommittedMatch],
+      draftHint,
+    );
+    expect(classifiedDirect.map((m) => [m.employee.id, m.likelyPreExisting])).toEqual([
+      [EMP_ID_2, false],
+      [EMP_ID_1, true],
+    ]);
+
     const matches = findMatchingEmployeesByDisplayName(
       [makeEmployeeSummary({ id: EMP_ID_2, displayName: '  Tran Bao Long ' })],
       'tran bao long',
@@ -698,6 +758,12 @@ describe('Stage 41 S41-4: RBAC, VN vs Global Quick-Add, Share/Copy & Retry-Witho
     expect(matches.map((m) => m.id)).toEqual([EMP_ID_2]);
     expect(HR_SELF_ONBOARDING_ROSTER_PREVIEW_LIMIT).toBe(10);
     expect(HR_SELF_ONBOARDING_VERIFY_LIMIT).toBe(500);
+
+    // Dependent relationship labels map cleanly for revealed PII review
+    expect(dependentRelationshipLabelKey('child')).toBe('hr.selfOnboarding.review.relation.child');
+    expect(dependentRelationshipLabelKey('spouse')).toBe('hr.selfOnboarding.review.relation.spouse');
+    expect(dependentRelationshipLabelKey('parent')).toBe('hr.selfOnboarding.review.relation.parent');
+    expect(dependentRelationshipLabelKey('other')).toBe('hr.selfOnboarding.review.relation.other');
   });
 });
 

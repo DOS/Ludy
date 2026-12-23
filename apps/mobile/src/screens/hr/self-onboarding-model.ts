@@ -319,6 +319,36 @@ export function isAmbiguousEmployeeAddFailure(
   return false;
 }
 
+export interface AmbiguousEmployeeDraftHint {
+  displayName: string;
+  jobTitle?: string | null;
+  effectiveFrom?: string | null;
+  baseWage?: string | null;
+}
+
+export interface AmbiguousEmployeeMatch {
+  employee: HrEmployeeSummary;
+  likelyPreExisting: boolean;
+}
+
+function canonicalDecimalEquals(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const norm = (v: string | null | undefined): string | null => {
+    if (!v) return null;
+    const trimmed = v.trim();
+    if (!CANONICAL_WAGE_RE.test(trimmed)) return null;
+    const [intRaw = '0', fracRaw] = trimmed.split('.');
+    const intPart = intRaw.replace(/^0+(?=\d)/, '') || '0';
+    const fracPart = fracRaw ? fracRaw.replace(/0+$/, '') : '';
+    return fracPart.length > 0 ? `${intPart}.${fracPart}` : intPart;
+  };
+  const na = norm(a);
+  const nb = norm(b);
+  return na !== null && nb !== null && na === nb;
+}
+
 export function findMatchingEmployeesByDisplayName(
   employees: readonly HrEmployeeSummary[],
   displayName: string,
@@ -326,6 +356,64 @@ export function findMatchingEmployeesByDisplayName(
   const target = displayName.trim().toLocaleLowerCase();
   if (!target) return [];
   return employees.filter((emp) => emp.displayName.trim().toLocaleLowerCase() === target);
+}
+
+/**
+ * Matches same-name active employees and flags profiles that almost certainly existed
+ * prior to the failed Quick-Add attempt (already have ID/bank data, prior self-onboarding
+ * invite, or mismatched job title / start date / base wage) so the UI warns the owner and
+ * never offers a pre-existing employee as a primary button.
+ */
+export function classifyAmbiguousEmployeeMatches(
+  employees: readonly HrEmployeeSummary[],
+  hint: AmbiguousEmployeeDraftHint,
+): AmbiguousEmployeeMatch[] {
+  const matched = findMatchingEmployeesByDisplayName(employees, hint.displayName);
+  const draftJob = hint.jobTitle?.trim().toLocaleLowerCase() ?? '';
+  const draftDate = hint.effectiveFrom?.trim() ?? '';
+  const draftWage = hint.baseWage?.trim() ?? '';
+
+  return matched
+    .map((employee): AmbiguousEmployeeMatch => {
+      const hasExistingSensitiveData =
+        employee.hasIdentityNumber ||
+        employee.hasAccountNumber ||
+        Boolean(employee.latestSelfOnboardingStatus);
+      const empJob = (employee.jobTitle ?? '').trim().toLocaleLowerCase();
+      const jobMismatch = draftJob.length > 0 && empJob !== draftJob;
+      const empDate = employee.current?.effectiveFrom?.trim() ?? '';
+      const dateMismatch = draftDate.length > 0 && empDate.length > 0 && empDate !== draftDate;
+      const wageMismatch =
+        draftWage.length > 0 &&
+        employee.current?.baseWage !== undefined &&
+        !canonicalDecimalEquals(employee.current.baseWage, draftWage);
+
+      return {
+        employee,
+        likelyPreExisting:
+          hasExistingSensitiveData || jobMismatch || dateMismatch || wageMismatch,
+      };
+    })
+    .sort((a, b) => Number(a.likelyPreExisting) - Number(b.likelyPreExisting));
+}
+
+export type HrPreboardingDependentRelation =
+  HrPreboardingInviteDetail['dependents'][number]['relationship'];
+
+export function dependentRelationshipLabelKey(
+  relationship: HrPreboardingDependentRelation,
+): MessageKey {
+  switch (relationship) {
+    case 'child':
+      return 'hr.selfOnboarding.review.relation.child';
+    case 'spouse':
+      return 'hr.selfOnboarding.review.relation.spouse';
+    case 'parent':
+      return 'hr.selfOnboarding.review.relation.parent';
+    case 'other':
+    default:
+      return 'hr.selfOnboarding.review.relation.other';
+  }
 }
 
 export const HR_SELF_ONBOARDING_ROSTER_PREVIEW_LIMIT = 10;

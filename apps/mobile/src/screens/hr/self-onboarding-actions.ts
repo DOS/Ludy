@@ -13,10 +13,12 @@ import {
   buildQuickAddEmployeeInput,
   buildSelfOnboardingInviteCreateInput,
   canManageHrSelfOnboarding,
+  classifyAmbiguousEmployeeMatches,
   classifySelfOnboardingError,
-  findMatchingEmployeesByDisplayName,
   HR_SELF_ONBOARDING_VERIFY_LIMIT,
   isAmbiguousEmployeeAddFailure,
+  type AmbiguousEmployeeDraftHint,
+  type AmbiguousEmployeeMatch,
   type EphemeralPreboardingLink,
   type HrEmployeeAddResult,
   type HrEmployeeListResult,
@@ -84,18 +86,19 @@ export async function loadHrSelfOnboardingEmployees(
 }
 
 export interface AmbiguousAddVerificationResult {
-  matches: HrEmployeeListResult;
+  matches: AmbiguousEmployeeMatch[];
   truncated: boolean;
 }
 
 /**
  * Loads the unfiltered active roster up to the contract maximum (`limit: 500`) after an
  * ambiguous `employees.add` failure so the UI checks for an already-committed employee
- * independent of the current roster filter pill.
+ * independent of the current roster filter pill and distinguishes likely pre-existing
+ * same-name employees from the attempted Quick-Add draft.
  */
 export async function verifyAmbiguousEmployeeAdd(
   deps: HrSelfOnboardingActionDeps,
-  displayName: string,
+  hint: AmbiguousEmployeeDraftHint,
   role: OrgRole,
 ): Promise<HrSelfOnboardingOutcome<AmbiguousAddVerificationResult>> {
   if (!canManageHrSelfOnboarding(role)) {
@@ -111,7 +114,7 @@ export async function verifyAmbiguousEmployeeAdd(
     return {
       ok: true,
       value: {
-        matches: findMatchingEmployeesByDisplayName(rows, displayName),
+        matches: classifyAmbiguousEmployeeMatches(rows, hint),
         truncated: rows.length >= HR_SELF_ONBOARDING_VERIFY_LIMIT,
       },
     };

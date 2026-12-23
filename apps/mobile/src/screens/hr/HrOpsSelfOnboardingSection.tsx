@@ -57,6 +57,7 @@ import {
   canReviewSelfOnboardingInvite,
   contractTypeLabelKey,
   createEmptySelfOnboardingVolatileState,
+  dependentRelationshipLabelKey,
   filterSubmittedSelfOnboardingInvites,
   formatPreboardingShareMessage,
   getVisibleMaskedIndicators,
@@ -67,6 +68,7 @@ import {
   hrSelfOnboardingEmployeesQueryKey,
   hrSelfOnboardingInvitesQueryKey,
   hrSelfOnboardingScopeKey,
+  normalizeQuickAddWage,
   payrollBlockingFieldLabelKey,
   profileDocMissingLabelKey,
   purgeSelfOnboardingQueriesForTrigger,
@@ -78,6 +80,8 @@ import {
   shouldShowVnRegionField,
   wipeSelfOnboardingSecretsOnly,
   wipeSelfOnboardingVolatileState,
+  type AmbiguousEmployeeDraftHint,
+  type AmbiguousEmployeeMatch,
   type EphemeralPreboardingLink,
   type HrEmployeeListResult,
   type HrEmployeeSummary,
@@ -157,11 +161,12 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   const [rosterExpanded, setRosterExpanded] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [ambiguousAddConfirm, setAmbiguousAddConfirm] = useState<{
-    displayName: string;
+    hint: AmbiguousEmployeeDraftHint;
     status: 'checking' | 'verified' | 'failed';
-    matches: HrEmployeeSummary[];
+    matches: AmbiguousEmployeeMatch[];
     truncated: boolean;
   } | null>(null);
+  const ambiguousCheckReqRef = useRef(0);
   const [displayName, setDisplayName] = useState('');
   const [jobTitle, setJobTitle] = useState('');
   const [phone, setPhone] = useState('');
@@ -275,6 +280,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   );
 
   const resetQuickAddDraft = useCallback(() => {
+    ambiguousCheckReqRef.current += 1;
     setDisplayName('');
     setJobTitle('');
     setPhone('');
@@ -566,32 +572,58 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     }
   }
 
-  async function runAmbiguousAddCheck(targetDisplayName: string) {
+  async function runAmbiguousAddCheck(
+    hint: AmbiguousEmployeeDraftHint,
+    acquireLock = false,
+  ) {
+    if (acquireLock) {
+      if (busyActionRef.current !== null || isReadOnly) return;
+      busyActionRef.current = 'verify-ambiguous';
+      setBusyActionKey('verify-ambiguous');
+    }
     const callScope = scopeRef.current;
+    const reqId = ++ambiguousCheckReqRef.current;
     setAmbiguousAddConfirm({
-      displayName: targetDisplayName,
+      hint,
       status: 'checking',
       matches: [],
       truncated: false,
     });
-    const verification = await verifyAmbiguousEmployeeAdd(actionDeps, targetDisplayName, role);
-    if (!mountedRef.current || scopeRef.current !== callScope) return;
-    if (!verification.ok) {
+    try {
+      const verification = await verifyAmbiguousEmployeeAdd(actionDeps, hint, role);
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== callScope ||
+        ambiguousCheckReqRef.current !== reqId
+      ) {
+        return;
+      }
+      if (!verification.ok) {
+        setAmbiguousAddConfirm({
+          hint,
+          status: 'failed',
+          matches: [],
+          truncated: false,
+        });
+        return;
+      }
       setAmbiguousAddConfirm({
-        displayName: targetDisplayName,
-        status: 'failed',
-        matches: [],
-        truncated: false,
+        hint,
+        status: 'verified',
+        matches: verification.value.matches,
+        truncated: verification.value.truncated,
       });
-      return;
+      void qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
+    } finally {
+      if (acquireLock) {
+        if (busyActionRef.current === 'verify-ambiguous') {
+          busyActionRef.current = null;
+        }
+        if (mountedRef.current && scopeRef.current === callScope) {
+          setBusyActionKey(null);
+        }
+      }
     }
-    setAmbiguousAddConfirm({
-      displayName: targetDisplayName,
-      status: 'verified',
-      matches: verification.value.matches,
-      truncated: verification.value.truncated,
-    });
-    void qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
   }
 
   async function handleQuickAddSubmit(allowAfterAmbiguous = false) {
@@ -648,7 +680,12 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
         // employee (link-only) or explicitly confirms none was created.
         if (outcome.employeeOutcomeUnknown) {
           handleActionFailure(outcome.reason);
-          await runAmbiguousAddCheck(submittedDisplayName);
+          await runAmbiguousAddCheck({
+            displayName: submittedDisplayName,
+            jobTitle: jobTitle.trim() || null,
+            effectiveFrom: submittedEffectiveFrom || null,
+            baseWage: normalizeQuickAddWage(baseWage, locale),
+          });
           return;
         }
         // Clear draft inputs immediately once the employee exists in DB so closing,
@@ -1246,7 +1283,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
             <Banner tone="warn">
               <Body tone="warning">
                 {t('hr.selfOnboarding.quickAdd.ambiguousAddNotice', {
-                  name: ambiguousAddConfirm.displayName,
+                  name: ambiguousAddConfirm.hint.displayName,
                 })}
               </Body>
               {ambiguousAddConfirm.status === 'checking' ? (
@@ -1263,7 +1300,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
                     <PrimaryButton
                       label={t('hr.selfOnboarding.quickAdd.ambiguousRetryCheckBtn')}
                       disabled={isReadOnly || busyActionKey !== null}
-                      onPress={() => void runAmbiguousAddCheck(ambiguousAddConfirm.displayName)}
+                      onPress={() => void runAmbiguousAddCheck(ambiguousAddConfirm.hint, true)}
                     />
                     <SecondaryButton
                       label={t('hr.selfOnboarding.quickAdd.cancelAmbiguousBtn')}
@@ -1282,20 +1319,93 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
                       {t('hr.selfOnboarding.quickAdd.ambiguousTruncatedWarning')}
                     </Body>
                   ) : null}
-                  {ambiguousAddConfirm.matches.map((match) => (
-                    <PrimaryButton
-                      key={`match:${match.id}`}
-                      label={t('hr.selfOnboarding.quickAdd.useExistingBtn', {
-                        name: match.displayName,
-                      })}
-                      disabled={isReadOnly || busyActionKey !== null}
-                      onPress={() => {
-                        resetQuickAddDraft();
-                        setQuickAddOpen(false);
-                        void handleGenerateLinkForEmployee(match);
-                      }}
-                    />
-                  ))}
+                  {ambiguousAddConfirm.matches.map((match) => {
+                    const emp = match.employee;
+                    const completeness = resolveEmployeeCompletenessView(emp, localizationPack);
+                    const detailParts = [
+                      emp.jobTitle,
+                      emp.departmentName,
+                      emp.current?.effectiveFrom
+                        ? t('hr.selfOnboarding.quickAdd.matchStartDate', {
+                            date: formatDateShort(emp.current.effectiveFrom, locale),
+                          })
+                        : null,
+                      emp.current?.baseWage
+                        ? formatHrMoney(emp.current.baseWage, currency, locale)
+                        : null,
+                    ].filter((part): part is string => Boolean(part && part.trim().length > 0));
+                    const useExistingLabel = t('hr.selfOnboarding.quickAdd.useExistingBtn', {
+                      name: emp.displayName,
+                    });
+                    const handleSelectMatch = () => {
+                      resetQuickAddDraft();
+                      setQuickAddOpen(false);
+                      void handleGenerateLinkForEmployee(emp);
+                    };
+
+                    return (
+                      <View
+                        key={`match:${emp.id}`}
+                        style={[
+                          styles.card,
+                          {
+                            borderColor: match.likelyPreExisting
+                              ? palette.warning
+                              : palette.border,
+                            backgroundColor: palette.surface,
+                            gap: 6,
+                          },
+                        ]}
+                      >
+                        <View style={styles.row}>
+                          <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                            {emp.displayName}
+                          </Text>
+                          <Badge
+                            tone={match.likelyPreExisting ? 'warn' : 'info'}
+                            label={t(
+                              match.likelyPreExisting
+                                ? 'hr.selfOnboarding.quickAdd.preExistingBadge'
+                                : 'hr.selfOnboarding.quickAdd.possibleNewMatchBadge',
+                            )}
+                          />
+                        </View>
+                        {detailParts.length > 0 ? (
+                          <Text style={[styles.meta, { color: palette.muted }]}>
+                            {detailParts.join(' · ')}
+                          </Text>
+                        ) : null}
+                        <View style={styles.actionsRow}>
+                          <Badge
+                            tone={completeness.isComplete ? 'success' : 'info'}
+                            label={t('hr.selfOnboarding.roster.progressBadge', {
+                              done: String(completeness.done),
+                              total: String(completeness.total),
+                            })}
+                          />
+                          {emp.hasIdentityNumber || emp.hasAccountNumber ? (
+                            <Badge
+                              tone="warn"
+                              label={t('hr.selfOnboarding.quickAdd.matchHasIdOrBank')}
+                            />
+                          ) : null}
+                        </View>
+                        {match.likelyPreExisting ? (
+                          <SecondaryButton
+                            label={useExistingLabel}
+                            disabled={isReadOnly || busyActionKey !== null}
+                            onPress={handleSelectMatch}
+                          />
+                        ) : (
+                          <PrimaryButton
+                            label={useExistingLabel}
+                            disabled={isReadOnly || busyActionKey !== null}
+                            onPress={handleSelectMatch}
+                          />
+                        )}
+                      </View>
+                    );
+                  })}
                   <View style={styles.actionsRow}>
                     <SecondaryButton
                       label={t('hr.selfOnboarding.quickAdd.confirmCreateAnywayBtn')}
@@ -1473,6 +1583,31 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
                         <Body>
                           {t('hr.selfOnboarding.review.detailBank', { value: bankSummary })}
                         </Body>
+                      ) : null}
+                      {revealed.dependents.length > 0 ? (
+                        <View style={{ gap: 4 }}>
+                          <Body tone="muted">
+                            {t('hr.selfOnboarding.review.detailDependentsTitle', {
+                              count: String(revealed.dependents.length),
+                            })}
+                          </Body>
+                          {revealed.dependents.map((dep, idx) => {
+                            const relation = t(dependentRelationshipLabelKey(dep.relationship));
+                            const label = dep.birthDate
+                              ? t('hr.selfOnboarding.review.detailDependentRowWithBirth', {
+                                  name: dep.fullName,
+                                  relation,
+                                  date: formatDateShort(dep.birthDate, locale),
+                                })
+                              : t('hr.selfOnboarding.review.detailDependentRow', {
+                                  name: dep.fullName,
+                                  relation,
+                                });
+                            return (
+                              <Body key={`dep:${idx}:${dep.fullName}`}>{`• ${label}`}</Body>
+                            );
+                          })}
+                        </View>
                       ) : null}
                       <SecondaryButton
                         label={t('hr.selfOnboarding.review.hideBtn')}
