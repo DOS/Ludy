@@ -23,6 +23,8 @@ export const SNAGS_WARRANTY_MESSAGES_VI = {
     'Một phần dữ liệu lỗi hoặc bảo hành chưa tải đủ. Kéo để làm mới hoặc mở trên web.',
   'teamwork.snagsWarranty.truncatedBanner':
     'Đang hiển thị {shown}/{total} phiếu lỗi do giới hạn tải hoặc bộ nhớ tạm ngoại tuyến. Làm mới hoặc mở trên web để xem đầy đủ.',
+  'teamwork.snagsWarranty.warrantiesTruncatedBanner':
+    'Đang hiển thị {shown} thẻ bảo hành đầu tiên do giới hạn bộ nhớ tạm ngoại tuyến. Kết nối mạng và làm mới để xem đầy đủ.',
   'teamwork.snagsWarranty.errorGeneric': 'Chưa tải được dữ liệu lỗi và bảo hành. Hãy thử lại.',
   'teamwork.snagsWarranty.actionFailed': 'Thao tác chưa hoàn tất. Hãy thử lại.',
   'teamwork.snagsWarranty.conflictReload':
@@ -145,6 +147,8 @@ export const SNAGS_WARRANTY_MESSAGES_VI = {
   'teamwork.snagsWarranty.warranty.qrInvalid':
     'Mã hoặc liên kết bảo hành không hợp lệ. Chỉ hỗ trợ mã WAR-xxx, mã UUID hoặc liên kết cổng Ludy hợp lệ.',
   'teamwork.snagsWarranty.warranty.qrNotFound': 'Không tìm thấy thẻ bảo hành khớp với mã vừa nhập trong dự án này.',
+  'teamwork.snagsWarranty.warranty.qrNotFoundTruncated':
+    'Không tìm thấy mã này trong {shown} thẻ bảo hành đang lưu tạm. Hãy kết nối mạng và làm mới để tra cứu toàn bộ thẻ bảo hành của dự án.',
   'teamwork.snagsWarranty.warranty.qrPortalLinkNoCode':
     'Liên kết cổng hợp lệ nhưng không chứa mã thẻ bảo hành cụ thể. Hãy nhập mã WAR-xxx hoặc ID để định vị thẻ bảo hành trong dự án này.',
   'teamwork.snagsWarranty.warranty.qrMatchedBanner': 'Đã tìm thấy thẻ bảo hành {code}: {title}.',
@@ -320,6 +324,8 @@ export const SNAGS_WARRANTY_MESSAGES_EN: Record<keyof typeof SNAGS_WARRANTY_MESS
     'Some snag or warranty sections could not finish loading. Pull to refresh or open on web.',
   'teamwork.snagsWarranty.truncatedBanner':
     'Showing {shown} of {total} snags due to load or offline cache limits. Refresh or open on the web to view all records.',
+  'teamwork.snagsWarranty.warrantiesTruncatedBanner':
+    'Showing the first {shown} warranty records due to offline cache limits. Reconnect and refresh to view all records.',
   'teamwork.snagsWarranty.errorGeneric': 'Could not load snags and warranties. Try again.',
   'teamwork.snagsWarranty.actionFailed': 'Action could not be completed. Try again.',
   'teamwork.snagsWarranty.conflictReload':
@@ -442,6 +448,8 @@ export const SNAGS_WARRANTY_MESSAGES_EN: Record<keyof typeof SNAGS_WARRANTY_MESS
   'teamwork.snagsWarranty.warranty.qrInvalid':
     'Invalid warranty code or link. Enter a WAR-xxx code, UUID, or valid Ludy portal URL.',
   'teamwork.snagsWarranty.warranty.qrNotFound': 'No warranty record in this project matches that code.',
+  'teamwork.snagsWarranty.warranty.qrNotFoundTruncated':
+    'No match in the {shown} cached warranty records. Reconnect and refresh to search all project warranties.',
   'teamwork.snagsWarranty.warranty.qrPortalLinkNoCode':
     'Valid portal link, but it does not identify a specific warranty card. Enter a WAR-xxx code or ID to match a record in this project.',
   'teamwork.snagsWarranty.warranty.qrMatchedBanner': 'Matched warranty {code}: {title}.',

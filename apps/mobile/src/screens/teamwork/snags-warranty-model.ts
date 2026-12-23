@@ -82,23 +82,14 @@ export const MAX_VENDOR_NAME_LEN = 120;
 export const MAX_SNAG_PHOTO_BYTES = 10 * 1024 * 1024;
 export const SLA_RESPONSE_HOURS_MIN = 1;
 export const SLA_RESPONSE_HOURS_MAX = 720;
-export const SLA_RESOLUTION_HOURS_MIN = 1;
-export const SLA_RESOLUTION_HOURS_MAX = 2160;
 
 export type SnagListApiResult = Awaited<ReturnType<LudyClient['projects']['snags']['list']>>;
 export type SnagMutateApiResult = Awaited<ReturnType<LudyClient['projects']['snags']['create']>>;
-export type SnagDeleteApiResult = Awaited<ReturnType<LudyClient['projects']['snags']['delete']>>;
 export type SnagLinkTaskApiResult = Awaited<
   ReturnType<LudyClient['projects']['snags']['linkTask']>
 >;
 export type SnagDispatchWorkOrderApiResult = Awaited<
   ReturnType<LudyClient['projects']['snags']['dispatchWorkOrder']>
->;
-export type WarrantyListApiResult = Awaited<
-  ReturnType<LudyClient['projects']['warranties']['list']>
->;
-export type WarrantySummaryApiResult = Awaited<
-  ReturnType<LudyClient['projects']['warranties']['summary']>
 >;
 export type WarrantyMutateApiResult = Awaited<
   ReturnType<LudyClient['projects']['warranties']['create']>
@@ -116,7 +107,6 @@ export type WarrantyAdvisorDispatchRecommendation =
   WarrantyAdvisorApiResult['dispatchRecommendations'][number];
 export type WarrantyAdvisorQuoteLine = WarrantyAdvisorApiResult['outOfWarrantyQuoteLines'][number];
 export type WarrantyAdvisorFlagCode = WarrantyAdvisorApiResult['verifiedFlagCodes'][number];
-export type WarrantyAdvisorVerdict = WarrantyAdvisorApiResult['coverageVerdict'];
 export type ChangeOrderCreateApiResult = Awaited<
   ReturnType<LudyClient['projects']['changeOrders']['create']>
 >;
@@ -533,8 +523,9 @@ export type WarrantyDisplayState = 'active' | 'expiring_soon' | 'expired' | 'clo
 function parseIsoDayUtcMs(iso: string): number | null {
   const checked = validateLocalDateYmd(iso);
   if (!checked.ok) return null;
-  const parts = checked.value.split('-');
-  return Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  const [yearStr, monthStr, dayStr] = checked.value.split('-');
+  if (!yearStr || !monthStr || !dayStr) return null;
+  return Date.UTC(Number(yearStr), Number(monthStr) - 1, Number(dayStr));
 }
 
 export function deriveWarrantyDisplayState(

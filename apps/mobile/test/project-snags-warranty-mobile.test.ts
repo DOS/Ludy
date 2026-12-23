@@ -1003,6 +1003,7 @@ describe('Mobile Project Snags & Warranty - RPCs, Offline Guards, StepUpGate & C
         label: 'Minh Tam HVAC',
         vendorName: 'Minh Tam HVAC Co',
         rationale: 'Previously handled HVAC drainage',
+        priority: 'high',
       },
       'USD',
     );
@@ -1019,9 +1020,10 @@ describe('Mobile Project Snags & Warranty - RPCs, Offline Guards, StepUpGate & C
 
     // Portal URL with explicit missing warranty code NEVER falls back to an unrelated active warranty
     const warranties = [makeWarrantyItem({ id: WAR_1_ID, code: 'WAR-001', status: 'active' })];
+    const validToken = 'a'.repeat(43);
     const missLookup = parseWarrantyQrOrCodeLookup(
-      `${SERVER}/-/portal/AbCdEfGhIjKlMnOpQrStUvWxYz012345?warranty=WAR-999`,
-      SERVER,
+      `https://app.ludy.example/-/portal#${validToken}&warranty=WAR-999`,
+      'https://app.ludy.example',
     );
     expect(missLookup.ok).toBe(true);
     if (missLookup.ok) {
@@ -1030,8 +1032,8 @@ describe('Mobile Project Snags & Warranty - RPCs, Offline Guards, StepUpGate & C
 
     // Bare portal URL with no warranty code or ID also returns null (never mis-attributes another project's link)
     const barePortalLookup = parseWarrantyQrOrCodeLookup(
-      `${SERVER}/-/portal/AbCdEfGhIjKlMnOpQrStUvWxYz012345`,
-      SERVER,
+      `https://app.ludy.example/-/portal#${validToken}`,
+      'https://app.ludy.example',
     );
     expect(barePortalLookup.ok).toBe(true);
     if (barePortalLookup.ok) {

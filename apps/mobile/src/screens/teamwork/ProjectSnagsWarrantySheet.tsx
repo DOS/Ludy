@@ -253,6 +253,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
   const [activeTab, setActiveTab] = useState<SnagsWarrantyTab>('snags');
   const [snapshot, setSnapshot] = useState<CachedProjectSnagsWarrantySnapshot | null>(null);
   const [snagsFromLive, setSnagsFromLive] = useState(false);
+  const [warrantiesFromLive, setWarrantiesFromLive] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [partialWarning, setPartialWarning] = useState(false);
@@ -334,6 +335,12 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
   const mountedRef = useRef(true);
   const liveScopeRef = useRef({ orgId, projectId, snagId: advisorSnagId ?? '' });
   liveScopeRef.current = { orgId, projectId, snagId: advisorSnagId ?? '' };
+  const dispatchWoSnagIdRef = useRef<string | null>(null);
+  dispatchWoSnagIdRef.current = dispatchWoSnagId;
+  const releaseWarrantyIdRef = useRef<string | null>(null);
+  releaseWarrantyIdRef.current = releaseWarrantyId;
+  const markRetentionWarrantyIdRef = useRef<string | null>(null);
+  markRetentionWarrantyIdRef.current = markRetentionWarrantyId;
 
   const cacheScope = useMemo(
     () => (orgId && userId ? { serverUrl, orgId, userId } : null),
@@ -342,6 +349,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
   const idemScopeKey = `${serverUrl}|${orgId ?? orgSlug}|${userId ?? ''}|${projectId}`;
   const isEffectiveOffline = isOfflineOrReadOnly || loadFailedOffline;
   const snagsWriteBlocked = isEffectiveOffline || !snagsFromLive;
+  const warrantiesWriteBlocked = isEffectiveOffline || !warrantiesFromLive;
 
   const canViewManage = snapshot?.canManage ?? canManageFallback;
   const canWrite = snapshot?.canWrite ?? canWriteFallback;
@@ -359,6 +367,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
 
   useEffect(() => {
     setSnagsFromLive(false);
+    setWarrantiesFromLive(false);
     setExpandedSnagNoteId(null);
     setTransitionNote('');
     setTransitionNoteEdited(false);
@@ -376,6 +385,12 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
     setWoDueOn('');
     setWoScope('');
     setWoConfirmChecked(false);
+    setReleaseWarrantyId(null);
+    setReleaseFxRate('');
+    setReleaseConfirmChecked(false);
+    setMarkRetentionWarrantyId(null);
+    setMarkRetentionNote('');
+    setMarkRetentionConfirmChecked(false);
   }, [orgId, projectId]);
 
   useEffect(() => {
@@ -424,6 +439,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
       if (isOfflineOrReadOnly) {
         if (mountedRef.current && loadSeqRef.current === seq) {
           setSnagsFromLive(false);
+          setWarrantiesFromLive(false);
           setLoadFailedOffline(true);
           setLoading(false);
           setRefreshing(false);
@@ -462,12 +478,16 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
           outcome.kind === 'auth' ||
           outcome.kind === 'module-disabled'
         ) {
+          setSnagsFromLive(false);
+          setWarrantiesFromLive(false);
           setSnapshot(null);
           setAdvisorResult(null);
         }
         if (outcome.kind === 'mfa') {
           setNeedsMfa(true);
         } else if (outcome.kind === 'offline') {
+          setSnagsFromLive(false);
+          setWarrantiesFromLive(false);
           setLoadFailedOffline(true);
         } else if (outcome.kind === 'forbidden') {
           setErrorText(t('teamwork.snagsWarranty.forbidden'));
@@ -481,6 +501,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
 
       setLoadFailedOffline(false);
       setSnagsFromLive(!outcome.sectionErrors.snags);
+      setWarrantiesFromLive(!outcome.sectionErrors.warranties);
       setPartialWarning(outcome.partial);
       setSnapshot((prev) =>
         outcome.partial
@@ -552,13 +573,16 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
       slotKey?: string,
       onSuccess?: (value: T) => void,
     ): Promise<boolean> => {
+      if (
+        slotKey &&
+        (outcome.ok || !shouldRetainIdempotencyKeyAfterError(outcome.kind, outcome.code))
+      ) {
+        idempotencyStore.clear(idemScopeKey, slotKey);
+      }
       if (!mountedRef.current || (isScopeStillActive && !isScopeStillActive())) {
         return false;
       }
       if (!outcome.ok) {
-        if (slotKey && !shouldRetainIdempotencyKeyAfterError(outcome.kind, outcome.code)) {
-          idempotencyStore.clear(idemScopeKey, slotKey);
-        }
         if (shouldPurgeCacheForActionError(outcome)) {
           await purgeSnagsWarrantyCacheOnError({
             kind: outcome.kind as 'auth' | 'module-disabled',
@@ -609,9 +633,6 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
           });
         }
         return false;
-      }
-      if (slotKey) {
-        idempotencyStore.clear(idemScopeKey, slotKey);
       }
       onSuccess?.(outcome.value);
       return true;
@@ -915,13 +936,15 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
         onKernelError,
       });
       await handleActionOutcome(outcome, lockKey, () => {
-        setDispatchWoSnagId(null);
-        setWoVendorPartyId(null);
-        setWoVendorName('');
-        setWoAmount('');
-        setWoDueOn('');
-        setWoScope('');
-        setWoConfirmChecked(false);
+        if (dispatchWoSnagIdRef.current === snag.id) {
+          setDispatchWoSnagId(null);
+          setWoVendorPartyId(null);
+          setWoVendorName('');
+          setWoAmount('');
+          setWoDueOn('');
+          setWoScope('');
+          setWoConfirmChecked(false);
+        }
         setFeedback({
           tone: 'info',
           text: t('teamwork.snagsWarranty.snag.woDispatchedFeedback', { code: snag.code }),
@@ -954,7 +977,13 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
     }
     const matched = findMatchingWarranty(warranties, parsed);
     if (!matched) {
-      setQrError(t('teamwork.snagsWarranty.warranty.qrNotFound'));
+      setQrError(
+        snapshot?.warrantiesTruncated
+          ? t('teamwork.snagsWarranty.warranty.qrNotFoundTruncated', {
+              shown: String(warranties.length),
+            })
+          : t('teamwork.snagsWarranty.warranty.qrNotFound'),
+      );
       return;
     }
     if (parsed.portalUrl) {
@@ -1090,7 +1119,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
   };
 
   const handleRequestRetentionRelease = async (w: CachedWarrantyItem) => {
-    if (isEffectiveOffline) {
+    if (warrantiesWriteBlocked) {
       setFeedback({ tone: 'warn', text: t('teamwork.snagsWarranty.offlineWriteBlocked') });
       return;
     }
@@ -1127,9 +1156,11 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
         onKernelError,
       });
       await handleActionOutcome(outcome, lockKey, (val) => {
-        setReleaseWarrantyId(null);
-        setReleaseFxRate('');
-        setReleaseConfirmChecked(false);
+        if (releaseWarrantyIdRef.current === w.id) {
+          setReleaseWarrantyId(null);
+          setReleaseFxRate('');
+          setReleaseConfirmChecked(false);
+        }
         setFeedback({
           tone: 'info',
           text: t('teamwork.snagsWarranty.warranty.releasedProposalFeedback', {
@@ -1146,7 +1177,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
   };
 
   const handleMarkRetentionStatus = async (w: CachedWarrantyItem) => {
-    if (isEffectiveOffline) {
+    if (warrantiesWriteBlocked) {
       setFeedback({ tone: 'warn', text: t('teamwork.snagsWarranty.offlineWriteBlocked') });
       return;
     }
@@ -1182,9 +1213,11 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
         onKernelError,
       });
       await handleActionOutcome(outcome, lockKey, () => {
-        setMarkRetentionWarrantyId(null);
-        setMarkRetentionNote('');
-        setMarkRetentionConfirmChecked(false);
+        if (markRetentionWarrantyIdRef.current === w.id) {
+          setMarkRetentionWarrantyId(null);
+          setMarkRetentionNote('');
+          setMarkRetentionConfirmChecked(false);
+        }
         setFeedback({
           tone: 'info',
           text: t('teamwork.snagsWarranty.warranty.markStatusFeedback', { code: w.code }),
@@ -1198,7 +1231,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
   };
 
   const handleSpawnMaintenanceTask = async (w: CachedWarrantyItem) => {
-    if (isEffectiveOffline) {
+    if (warrantiesWriteBlocked) {
       setFeedback({ tone: 'warn', text: t('teamwork.snagsWarranty.offlineWriteBlocked') });
       return;
     }
@@ -1242,6 +1275,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
   // ============================================================================
 
   const handleSelectAdvisorSnag = (nextSnagId: string) => {
+    if (nextSnagId === advisorSnagId) return;
     setAdvisorSnagId(nextSnagId);
     setAdvisorLoading(false);
     setAdvisorResult(null);
@@ -1258,10 +1292,14 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
       setAdvisorError(t('teamwork.snagsWarranty.offlineWriteBlocked'));
       return;
     }
+    const targetSnagId = advisorSnagId;
+    const lockKey = `advise:${targetSnagId}`;
+    if (!actionLockRef.current.tryAcquire(lockKey)) return;
+    syncBusySet();
     const token = advisorFenceRef.current.begin({
       orgId,
       projectId,
-      snagId: advisorSnagId,
+      snagId: targetSnagId,
     });
     setAdvisorLoading(true);
     setAdvisorError(null);
@@ -1270,46 +1308,51 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
     setCoFormOpen(false);
     setCoConfirmChecked(false);
 
-    const outcome = await adviseWarrantyOnServer({
-      client,
-      projectId,
-      snagId: advisorSnagId,
-      canManage: canViewManage,
-      locale,
-      isOffline: isEffectiveOffline,
-      onKernelError,
-    });
+    try {
+      const outcome = await adviseWarrantyOnServer({
+        client,
+        projectId,
+        snagId: targetSnagId,
+        canManage: canViewManage,
+        locale,
+        isOffline: isEffectiveOffline,
+        onKernelError,
+      });
 
-    if (
-      !mountedRef.current ||
-      !advisorFenceRef.current.isCurrent(token, liveScopeRef.current) ||
-      (isScopeStillActive && !isScopeStillActive())
-    ) {
-      return;
-    }
+      if (
+        !mountedRef.current ||
+        !advisorFenceRef.current.isCurrent(token, liveScopeRef.current) ||
+        (isScopeStillActive && !isScopeStillActive())
+      ) {
+        return;
+      }
 
-    setAdvisorLoading(false);
-    if (!outcome.ok) {
-      setAdvisorError(
-        outcome.kind === 'offline'
-          ? t('teamwork.snagsWarranty.offlineWriteBlocked')
-          : outcome.kind === 'forbidden'
-            ? t('teamwork.snagsWarranty.managerOnlyHint')
-            : outcome.message || t('teamwork.snagsWarranty.actionFailed'),
-      );
-      if (outcome.kind === 'mfa') setNeedsMfa(true);
-      return;
-    }
-    setAdvisorResult(outcome.value);
-    if (outcome.value.outOfWarrantyQuoteLines.length > 0) {
-      setCoBillableAmount(
-        formatAdvisorQuoteAmountPrefill(
-          outcome.value.outOfWarrantyQuoteLines,
-          outcome.value.currency,
-        ),
-      );
-    } else {
-      setCoBillableAmount('');
+      setAdvisorLoading(false);
+      if (!outcome.ok) {
+        setAdvisorError(
+          outcome.kind === 'offline'
+            ? t('teamwork.snagsWarranty.offlineWriteBlocked')
+            : outcome.kind === 'forbidden'
+              ? t('teamwork.snagsWarranty.managerOnlyHint')
+              : outcome.message || t('teamwork.snagsWarranty.actionFailed'),
+        );
+        if (outcome.kind === 'mfa') setNeedsMfa(true);
+        return;
+      }
+      setAdvisorResult(outcome.value);
+      if (outcome.value.outOfWarrantyQuoteLines.length > 0) {
+        setCoBillableAmount(
+          formatAdvisorQuoteAmountPrefill(
+            outcome.value.outOfWarrantyQuoteLines,
+            outcome.value.currency,
+          ),
+        );
+      } else {
+        setCoBillableAmount('');
+      }
+    } finally {
+      actionLockRef.current.release(lockKey);
+      syncBusySet();
     }
   };
 
@@ -1623,6 +1666,16 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
             {t('teamwork.snagsWarranty.truncatedBanner', {
               shown: String(snags.length),
               total: String(snapshot.snagsTotal),
+            })}
+          </Body>
+        </Banner>
+      ) : null}
+
+      {snapshot?.warrantiesTruncated ? (
+        <Banner tone="info">
+          <Body tone="muted">
+            {t('teamwork.snagsWarranty.warrantiesTruncatedBanner', {
+              shown: String(warranties.length),
             })}
           </Body>
         </Banner>
@@ -2526,7 +2579,10 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
               const canMarkRetention =
                 canManage &&
                 w.retentionStatus !== null &&
-                w.retentionStatus !== 'none';
+                w.retentionStatus !== 'none' &&
+                w.retentionStatus !== 'forfeited';
+              const allowedMarkTargets: readonly WarrantyRetentionMarkTarget[] =
+                w.retentionStatus === 'released' ? ['held'] : WARRANTY_RETENTION_MARK_TARGETS;
               const releaseOpen = releaseWarrantyId === w.id;
               const markOpen = markRetentionWarrantyId === w.id;
 
@@ -2623,7 +2679,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
                         {canReleaseRetention ? (
                           <PrimaryButton
                             label={t('teamwork.snagsWarranty.warranty.releaseBtn')}
-                            disabled={isEffectiveOffline}
+                            disabled={warrantiesWriteBlocked}
                             onPress={() => {
                               setReleaseWarrantyId(releaseOpen ? null : w.id);
                               setReleaseFxRate('');
@@ -2635,10 +2691,12 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
                         {canMarkRetention ? (
                           <SecondaryButton
                             label={t('teamwork.snagsWarranty.warranty.markStatusBtn')}
-                            disabled={isEffectiveOffline}
+                            disabled={warrantiesWriteBlocked}
                             onPress={() => {
                               setMarkRetentionWarrantyId(markOpen ? null : w.id);
-                              setMarkRetentionTarget('released');
+                              setMarkRetentionTarget(
+                                w.retentionStatus === 'released' ? 'held' : 'released',
+                              );
                               setMarkRetentionNote('');
                               setMarkRetentionConfirmChecked(false);
                             }}
@@ -2698,7 +2756,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
                           <PrimaryButton
                             label={t('teamwork.snagsWarranty.warranty.releaseSubmitBtn')}
                             busy={busyKeys.has(`release-retention:${w.id}`)}
-                            disabled={isEffectiveOffline || !releaseConfirmChecked}
+                            disabled={warrantiesWriteBlocked || !releaseConfirmChecked}
                             onPress={() => void handleRequestRetentionRelease(w)}
                           />
                         </View>
@@ -2707,7 +2765,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
                       {markOpen ? (
                         <View style={{ gap: 8, paddingTop: 6 }}>
                           <View style={styles.actionsRow}>
-                            {WARRANTY_RETENTION_MARK_TARGETS.map((target) => (
+                            {allowedMarkTargets.map((target) => (
                               <ChoiceChip
                                 key={target}
                                 label={t(retentionStatusLabelKey(target))}
@@ -2741,7 +2799,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
                           <PrimaryButton
                             label={t('teamwork.snagsWarranty.warranty.markStatusSubmitBtn')}
                             busy={busyKeys.has(`mark-retention:${w.id}`)}
-                            disabled={isEffectiveOffline || !markRetentionConfirmChecked}
+                            disabled={warrantiesWriteBlocked || !markRetentionConfirmChecked}
                             onPress={() => void handleMarkRetentionStatus(w)}
                           />
                         </View>
@@ -2758,7 +2816,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
                       <SecondaryButton
                         label={t('teamwork.snagsWarranty.warranty.spawnMaintenanceBtn')}
                         busy={busyKeys.has(`spawn-maint:${w.id}`)}
-                        disabled={isEffectiveOffline}
+                        disabled={warrantiesWriteBlocked}
                         onPress={() => void handleSpawnMaintenanceTask(w)}
                       />
                     ) : null}
@@ -2805,8 +2863,16 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
                       ? t('teamwork.snagsWarranty.advisor.refreshBtn', { gm: gmName })
                       : t('teamwork.snagsWarranty.advisor.triggerBtn', { gm: gmName })
                   }
-                  busy={advisorLoading}
-                  disabled={isEffectiveOffline || !advisorSnagId || advisorLoading}
+                  busy={
+                    advisorLoading ||
+                    Boolean(advisorSnagId && busyKeys.has(`advise:${advisorSnagId}`))
+                  }
+                  disabled={
+                    isEffectiveOffline ||
+                    !advisorSnagId ||
+                    advisorLoading ||
+                    busyKeys.has(`advise:${advisorSnagId}`)
+                  }
                   onPress={() => void handleTriggerAdvisor()}
                 />
 
