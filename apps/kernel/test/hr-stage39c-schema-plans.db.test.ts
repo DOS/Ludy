@@ -1372,15 +1372,22 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
         [o.orgId, draftProbe.lineId, o.admin],
         /HR_COMMISSION_DRAFT_REVIEW_COLUMNS_FORBIDDEN/,
       );
-      // Cannot transition draft -> cancelled with NULL or forged cancelled_by
-      await expectSqlRejects(
-        client,
-        `UPDATE ludy_hr.commission_statement_line
-            SET status = 'cancelled', cancelled_by = NULL
-          WHERE org_id = $1 AND id = $2`,
-        [o.orgId, draftProbe.lineId],
-        /HR_COMMISSION_CANCEL_COLUMNS_INVALID/,
-      );
+      // Expand/contract compatibility: omitting cancelled_by on draft -> cancelled auto-records v_user
+      await client.query('SAVEPOINT sp_10976_autofill');
+      try {
+        const autoFilled = await client.query<{ cancelled_by: string | null }>(
+          `UPDATE ludy_hr.commission_statement_line
+              SET status = 'cancelled', cancelled_by = NULL
+            WHERE org_id = $1 AND id = $2
+            RETURNING cancelled_by`,
+          [o.orgId, draftProbe.lineId],
+        );
+        expect(autoFilled.rows[0]?.cancelled_by).toBe(o.admin);
+      } finally {
+        await client.query('ROLLBACK TO SAVEPOINT sp_10976_autofill');
+        await client.query('RELEASE SAVEPOINT sp_10976_autofill');
+      }
+      // Cannot transition draft -> cancelled with a forged different cancelled_by user
       await expectSqlRejects(
         client,
         `UPDATE ludy_hr.commission_statement_line

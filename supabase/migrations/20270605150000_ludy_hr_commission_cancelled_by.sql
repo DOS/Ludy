@@ -15,47 +15,6 @@ SET LOCAL lock_timeout = '2s';
 ALTER TABLE ludy_hr.commission_statement_line
   ADD COLUMN IF NOT EXISTS cancelled_by uuid NULL;
 
--- Backfill cancelled_by for historical cancelled rows that have an unambiguous
--- successful hr.commission.statement.cancel audit event; keep NULL otherwise.
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT 1
-      FROM ludy_hr.commission_statement_line
-     WHERE status = 'cancelled'
-       AND cancelled_by IS NULL
-  ) THEN
-    UPDATE ludy_hr.commission_statement_line l
-       SET cancelled_by = src.actor_id
-      FROM (
-        SELECT a.org_id,
-               a.target_id,
-               pg_catalog.min(a.actor_id::text)::uuid AS actor_id
-          FROM ludy_kernel.audit_event a
-         WHERE a.command = 'hr.commission.statement.cancel'
-           AND a.outcome = 'ok'
-           AND a.actor_type = 'user'
-           AND a.target_type = 'hr.commission_statement_line'
-           AND a.actor_id IS NOT NULL
-           AND a.target_id IS NOT NULL
-           AND EXISTS (
-             SELECT 1
-               FROM ludy_hr.commission_statement_line c
-              WHERE c.org_id = a.org_id
-                AND c.id = a.target_id
-                AND c.status = 'cancelled'
-                AND c.cancelled_by IS NULL
-           )
-         GROUP BY a.org_id, a.target_id
-        HAVING pg_catalog.count(DISTINCT a.actor_id) = 1
-      ) src
-     WHERE l.org_id = src.org_id
-       AND l.id = src.target_id
-       AND l.status = 'cancelled'
-       AND l.cancelled_by IS NULL;
-  END IF;
-END $$;
-
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -411,6 +370,11 @@ BEGIN
        OR NEW.payroll_run_id IS NOT NULL
        OR NEW.synced_at IS NOT NULL THEN
       RAISE EXCEPTION 'HR_COMMISSION_CANCEL_IMMUTABLE_FIELDS' USING ERRCODE = '42501';
+    END IF;
+    -- Expand/contract rollout safety: older app code omitting cancelled_by still records
+    -- the acting user automatically; forging a different user remains rejected.
+    IF NEW.cancelled_by IS NULL THEN
+      NEW.cancelled_by := v_user;
     END IF;
     IF NEW.cancelled_by IS DISTINCT FROM v_user THEN
       RAISE EXCEPTION 'HR_COMMISSION_CANCEL_COLUMNS_INVALID' USING ERRCODE = '42501';
