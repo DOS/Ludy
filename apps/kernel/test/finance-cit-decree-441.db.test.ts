@@ -107,15 +107,22 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
     const corpVendorId = randomUUID();
     const employeePartyId = randomUUID();
     const individualDocSellerId = randomUUID();
+    const bankPaidSellerId = randomUUID();
+    const splitDocSellerId = randomUUID();
     const cv1Id = randomUUID();
     const cv2Id = randomUUID();
     const payrollVoucherId = randomUUID();
+    const pitRemitVoucherId = randomUUID();
     const insuranceVoucherId = randomUUID();
     const advanceVoucherId = randomUUID();
     const loanVoucherId = randomUUID();
     const refundVoucherId = randomUUID();
     const indPurchaseDocId = randomUUID();
     const indSettle331VoucherId = randomUUID();
+    const bankPaidDocId = randomUUID();
+    const splitDoc1Id = randomUUID();
+    const splitDoc2Id = randomUUID();
+    const splitSettle331VoucherId = randomUUID();
     const vatDocId = randomUUID();
     const cv2025Id = randomUUID();
 
@@ -137,13 +144,15 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
           );
         };
 
-        // Individual agricultural producer (kind = 'person')
+        // Individual agricultural producers & employees (kind = 'person')
         await c.query(
           `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
            VALUES ($1, $2, 'person', 'Nguyen Van Nong Dan'),
                   ($1, $3, 'person', 'Tran Van Nhan Vien'),
-                  ($1, $4, 'person', 'Ho Kinh Doanh Rau Cu')`,
-          [orgId, farmerPartyId, employeePartyId, individualDocSellerId],
+                  ($1, $4, 'person', 'Ho Kinh Doanh Rau Cu'),
+                  ($1, $5, 'person', 'Ho Kinh Doanh Bank Paid'),
+                  ($1, $6, 'person', 'Ho Kinh Doanh Tra Gop 331')`,
+          [orgId, farmerPartyId, employeePartyId, individualDocSellerId, bankPaidSellerId, splitDocSellerId],
         );
         // Corporate supplier with MST for VAT non-cash test
         await c.query(
@@ -172,6 +181,15 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
           [orgId, payrollVoucherId, companyEntity, owner],
         );
         await postVoucherJe(payrollVoucherId, '2026-12-25', 'Chi luong thang 12', '334', '7500000');
+
+        // Manual PIT remittance voucher (Dr 3335) with "tiền lương" in description must NOT be flagged as cash salary
+        await c.query(
+          `INSERT INTO ludy_finance.cash_voucher (
+             org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, description, amount, created_by
+           ) VALUES ($1, $2, $3, 'cash_payment', 11, '2026-12-25', '1111', 'Nộp thuế TNCN từ tiền lương tháng 12', '4000000', $4)`,
+          [orgId, pitRemitVoucherId, companyEntity, owner],
+        );
+        await postVoucherJe(pitRemitVoucherId, '2026-12-25', 'Nop thue TNCN', '3335', '4000000');
 
         // BHXH insurance remittance (payroll_payment_kind = 'insurance') must NOT be flagged as payroll or purchase
         await c.query(
@@ -241,6 +259,72 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
         );
         await postVoucherJe(indSettle331VoucherId, '2026-12-20', 'Thanh toan cong no 331', '331', '6000000');
 
+        // 6M individual purchase_document with TM/CK fully settled via paid supplier_payment -> NOT flagged as cash purchase
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (
+             org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date,
+             currency, subtotal, vat_amount, total, payment_method, created_by
+           ) VALUES (
+             $1, $2, $3, 'purchase', $4, '', '', '2026-12-19',
+             'VND', '6000000', '0', '6000000', 'TM/CK', $5
+           )`,
+          [orgId, bankPaidDocId, companyEntity, bankPaidSellerId, owner],
+        );
+        const bankPaidDocJeId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2026-12-19', 'Mua hang da chuyen khoan', 'finance.purchase_document', $3, $4)`,
+          [orgId, bankPaidDocJeId, bankPaidDocId, companyEntity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           VALUES ($1, $2, 1, '152', '6000000', '0'),
+                  ($1, $2, 2, '331', '0', '6000000')`,
+          [orgId, bankPaidDocJeId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.supplier_payment (
+             org_id, id, legal_entity_id, purchase_document_id, party_id, amount, currency, status, created_by
+           ) VALUES ($1, $2, $3, $4, $5, '6000000', 'VND', 'paid', $6)`,
+          [orgId, randomUUID(), companyEntity, bankPaidDocId, bankPaidSellerId, owner],
+        );
+
+        // Two 3M purchase_documents on different days (neither flagged) + one 6M Dr 331 cash voucher -> 6M voucher IS flagged
+        for (const [docId, docDate] of [
+          [splitDoc1Id, '2026-12-10'],
+          [splitDoc2Id, '2026-12-11'],
+        ] as const) {
+          await c.query(
+            `INSERT INTO ludy_finance.purchase_document (
+               org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date,
+               currency, subtotal, vat_amount, total, payment_method, created_by
+             ) VALUES (
+               $1, $2, $3, 'purchase', $4, '', '', $5,
+               'VND', '3000000', '0', '3000000', 'TM', $6
+             )`,
+            [orgId, docId, companyEntity, splitDocSellerId, docDate, owner],
+          );
+          const jeId = randomUUID();
+          await c.query(
+            `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+             VALUES ($1, $2, $3, 'Mua hang 3M', 'finance.purchase_document', $4, $5)`,
+            [orgId, jeId, docDate, docId, companyEntity],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+             VALUES ($1, $2, 1, '152', '3000000', '0'),
+                    ($1, $2, 2, '331', '0', '3000000')`,
+            [orgId, jeId],
+          );
+        }
+        await c.query(
+          `INSERT INTO ludy_finance.cash_voucher (
+             org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, created_by
+           ) VALUES ($1, $2, $3, 'cash_payment', 12, '2026-12-12', '1111', $4, 'Chi tien mat thanh toan cong no 2 don 3M', '6000000', $5)`,
+          [orgId, splitSettle331VoucherId, companyEntity, splitDocSellerId, owner],
+        );
+        await postVoucherJe(splitSettle331VoucherId, '2026-12-12', 'Thanh toan cong no 331 6M', '331', '6000000');
+
         // Corporate VAT purchase invoice >= 5M paid in cash -> triggers Pair 6 VAT non-cash check
         await c.query(
           `INSERT INTO ludy_finance.purchase_document (
@@ -301,14 +385,15 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
     });
 
     // Pair 7 surfaces distinct CIT Decree 441 findings for accountant verification:
-    // 2 same-day cash vouchers (3M + 2.5M = 5.5M) + 1 01/TNDN purchase doc with withdrawn bank mark (6M, NOT doubled by its 331 voucher) = 3 items, 11.5M
+    // 2 same-day cash vouchers (3M + 2.5M = 5.5M) + 1 01/TNDN purchase doc with withdrawn bank mark (6M, NOT doubled by its 331 voucher)
+    // + 1 uncovered 6M Dr 331 cash voucher settling two 3M docs from different days = 4 items, 17.5M (bank-paid 6M doc excluded)
     const p7 = report2026.pairs.find((p) => p.key === 'cit_deductibility_provisional');
     expect(p7?.findings.find((f) => f.code === 'cit_decree441_cash_purchase_review')).toMatchObject({
       pair: 'cit_deductibility_provisional',
       severity: 'medium',
       hardBlocker: false,
-      count: 3,
-      amount: '11500000',
+      count: 4,
+      amount: '17500000',
       legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
     });
     expect(p7?.findings.find((f) => f.code === 'cit_decree441_cash_payroll_review')).toMatchObject({

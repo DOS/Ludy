@@ -336,11 +336,18 @@ describe('CIT Decree 441/2026/ND-CP exception candidates (#11958)', () => {
     ]);
     expect(excluded).toHaveLength(0);
 
-    // Lookalike Vietnamese phrases must never false-positive as cash payroll/bonus
+    // Lookalike Vietnamese phrases and 333x/338x tax remittances must never false-positive as cash payroll/bonus
     const falsePositivePhrases = findCitDecree441PayrollCandidates([
       { id: 'fp-1', voucherDate: '2026-12-20', amount: '6000000', description: 'Chi thường xuyên văn phòng' },
       { id: 'fp-2', voucherDate: '2026-12-20', amount: '6000000', description: 'Kiểm tra lượng hàng nhập kho' },
       { id: 'fp-3', voucherDate: '2026-12-20', amount: '6000000', description: 'Thu mua nông sản, số lượng tháng 12' },
+      {
+        id: 'fp-4',
+        voucherDate: '2026-12-20',
+        amount: '5000000',
+        description: 'Nộp thuế TNCN từ tiền lương tháng 12',
+        touchesRemittanceAccount: true,
+      },
     ]);
     expect(falsePositivePhrases).toHaveLength(0);
   });

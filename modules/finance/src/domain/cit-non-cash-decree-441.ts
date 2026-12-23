@@ -59,6 +59,8 @@ export interface CitDecree441CashPayrollInput {
   payrollPaymentKind?: string | null | undefined;
   /** True when the voucher journal entry touches payroll payable account 334%. */
   touchesAccount334?: boolean | undefined;
+  /** True when the voucher journal entry debits tax/insurance remittance accounts (333%/338%) without 334%. */
+  touchesRemittanceAccount?: boolean | undefined;
   workplaceOrResidenceText?: string | null | undefined;
 }
 
@@ -211,6 +213,7 @@ export function isCashPayrollOrBonusCandidate(input: CitDecree441CashPayrollInpu
   }
   if (input.payrollRunId && input.payrollRunId.trim().length > 0) return true;
   if (input.touchesAccount334 === true) return true;
+  if (input.touchesRemittanceAccount === true) return false;
   const rawDesc = input.description?.normalize('NFC').toLowerCase().trim() ?? '';
   if (rawDesc.length === 0) return false;
   if (ACCENTED_PAYROLL_BONUS_RE.test(rawDesc) || ENGLISH_PAYROLL_BONUS_RE.test(rawDesc)) return true;
