@@ -327,6 +327,12 @@ import {
   zSignCounterpartyLineageResult,
   zSignEnvelopeEngagementInput,
   zSignEnvelopeEngagementResult,
+  zSignEnvelopeChangeRequestsListInput,
+  zSignEnvelopeChangeRequestsListResult,
+  zSignEnvelopeChangeRequestResolveInput,
+  zSignEnvelopeChangeRequestResolveResult,
+  zSignEnvelopeChangeRequestsSummarizeInput,
+  zSignEnvelopeChangeRequestsSummarizeResult,
 } from './sign.ts';
 import {
   zSignBulkAnomalySummaryInput,
@@ -597,6 +603,11 @@ export const signContract = {
     reply: oc.input(zSignCommentReplyInput).output(zSignCommentReplyResult),
     resolve: oc.input(zSignCommentResolveInput).output(zSignCommentResolveResult),
     draft_reply: oc.input(zSignCommentDraftReplyInput).output(zSignCommentDraftReplyResult),
+  },
+  changeRequest: {
+    list: oc.input(zSignEnvelopeChangeRequestsListInput).output(zSignEnvelopeChangeRequestsListResult),
+    resolve: oc.input(zSignEnvelopeChangeRequestResolveInput).output(zSignEnvelopeChangeRequestResolveResult),
+    summarize: oc.input(zSignEnvelopeChangeRequestsSummarizeInput).output(zSignEnvelopeChangeRequestsSummarizeResult),
   },
   bulk: {
     create: oc.input(zSignBulkCreateInput).output(zSignBulkCreateResult),

@@ -27,6 +27,9 @@ const RLO = '\u202e';
 const BEL = '\u0007';
 const DIRTY = `${ZWSP}${RLO}${BEL}`;
 const DECIMAL = /^-?\d+(\.\d+)?$/;
+const NON_NEG_DECIMAL = /^\d+(\.\d+)?$/;
+const POS_DECIMAL = /^(?:0*[1-9]\d*(?:\.\d+)?|0+\.0*[1-9]\d*)$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MICRO_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -95,7 +98,39 @@ function expectZnsConsent(full: McpSalesOrderFull): void {
 }
 const BUYER_KEYS = ['kind', 'name', 'taxCode'].sort();
 const LINE_KEYS = ['amount', 'description', 'discountPercent', 'kind', 'lineNo', 'quantity', 'unit', 'unitPrice', 'vatAmount', 'vatRate'].sort();
+// Step 0 (#11937): per-line `deliveredQuantity` and `remainingQuantity` (decimal strings for `item` lines, `null` for `text` lines) and per-delivery `id` (UUID) and `quantity` (positive decimal string) join `crm.mcp.sales_order` in Step 1 so Dy sees exact remaining undelivered quantity and batch history. Optional here before Step 1 adds them; when present, both pairs are enforced together with exact types and zero extra keys. Step 1 graduates them into LINE_KEYS and DELIVERY_KEYS.
+const LINE_KEYS_PENDING = ['deliveredQuantity', 'remainingQuantity'];
 const DELIVERY_KEYS = ['deliveredOn', 'lineNo', 'reversed'].sort();
+const DELIVERY_KEYS_PENDING = ['id', 'quantity'];
+
+function expectPendingLineQuantities(line: Record<string, unknown>): void {
+  const keys = Object.keys(line);
+  expect(keys.filter((k) => !LINE_KEYS_PENDING.includes(k)).sort(), String(line.lineNo)).toEqual(LINE_KEYS);
+  expect(keys.filter((k) => !LINE_KEYS.includes(k) && !LINE_KEYS_PENDING.includes(k)), String(line.lineNo)).toEqual([]);
+  const hasDelivered = Object.hasOwn(line, 'deliveredQuantity');
+  const hasRemaining = Object.hasOwn(line, 'remainingQuantity');
+  expect(hasDelivered, String(line.lineNo)).toBe(hasRemaining);
+  if (!hasDelivered) return;
+  if (line.kind === 'item') {
+    expect(typeof line.deliveredQuantity === 'string' && NON_NEG_DECIMAL.test(line.deliveredQuantity), String(line.lineNo)).toBe(true);
+    expect(typeof line.remainingQuantity === 'string' && NON_NEG_DECIMAL.test(line.remainingQuantity), String(line.lineNo)).toBe(true);
+  } else {
+    expect(line.deliveredQuantity, String(line.lineNo)).toBeNull();
+    expect(line.remainingQuantity, String(line.lineNo)).toBeNull();
+  }
+}
+
+function expectPendingDeliveryFields(delivery: Record<string, unknown>): void {
+  const keys = Object.keys(delivery);
+  expect(keys.filter((k) => !DELIVERY_KEYS_PENDING.includes(k)).sort()).toEqual(DELIVERY_KEYS);
+  expect(keys.filter((k) => !DELIVERY_KEYS.includes(k) && !DELIVERY_KEYS_PENDING.includes(k))).toEqual([]);
+  const hasId = Object.hasOwn(delivery, 'id');
+  const hasQty = Object.hasOwn(delivery, 'quantity');
+  expect(hasId).toBe(hasQty);
+  if (!hasId) return;
+  expect(typeof delivery.id === 'string' && UUID_RE.test(delivery.id)).toBe(true);
+  expect(typeof delivery.quantity === 'string' && POS_DECIMAL.test(delivery.quantity)).toBe(true);
+}
 
 interface McpSalesOrderSummary {
   id: string;
@@ -526,8 +561,10 @@ suite('the CRM sales order MCP reads (#6707)', () => {
       noHidden(full.buyer.name, full.buyer.taxCode, full.dealTitle, full.partyName);
 
       expect(full.lines.map((l) => l.lineNo)).toEqual([1, 2, 3]);
+      const linesHavePending = full.lines.map((l) => Object.hasOwn(l, 'deliveredQuantity'));
+      expect(new Set(linesHavePending).size).toBe(1);
       for (const l of full.lines) {
-        expect(Object.keys(l).sort(), String(l.lineNo)).toEqual(LINE_KEYS);
+        expectPendingLineQuantities(l);
         expect(typeof l.amount).toBe('string');
         expect(typeof l.vatAmount).toBe('string');
         expect(String(l.amount)).toMatch(DECIMAL);
@@ -540,7 +577,10 @@ suite('the CRM sales order MCP reads (#6707)', () => {
       expect(full.lines[2]).toMatchObject({ kind: 'text', description: 'Giao hàng trong giờ hành chính', quantity: null, unitPrice: null, vatRate: null });
 
       expect(full.deliveries).toHaveLength(2);
-      for (const d of full.deliveries) expect(Object.keys(d).sort()).toEqual(DELIVERY_KEYS);
+      const deliveriesHavePending = full.deliveries.map((d) => Object.hasOwn(d, 'id'));
+      expect(new Set(deliveriesHavePending).size).toBe(1);
+      expect(deliveriesHavePending[0]).toBe(linesHavePending[0]);
+      for (const d of full.deliveries) expectPendingDeliveryFields(d);
       expect(full.deliveries.find((d) => d.lineNo === 1)).toMatchObject({ lineNo: 1, reversed: false });
       expect(full.deliveries.find((d) => d.lineNo === 2)).toMatchObject({ lineNo: 2, reversed: true });
       expect(full.deliveries[0]?.deliveredOn).toMatch(DAY_RE);
@@ -587,6 +627,7 @@ suite('the CRM sales order MCP reads (#6707)', () => {
         deliveries: [],
       });
       expect(full.cancelledAt).not.toBeNull();
+      for (const l of full.lines) expectPendingLineQuantities(l);
       noHidden(full.cancelReason, full.buyer.name);
       expect(await getOrder('admin', 'company', { orderId: order.o2 })).toEqual(full);
     });
