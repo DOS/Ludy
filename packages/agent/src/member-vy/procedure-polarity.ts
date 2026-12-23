@@ -180,7 +180,8 @@ const sharedWords = (words: ReadonlySet<string>, other: ReadonlySet<string>): nu
  */
 export function obligationInverted(citedText: string, stepText: string, segments?: readonly string[]): boolean {
   // The limits fail CLOSED: the first MAX_CLAUSES clauses are read and a clause over MAX_CLAUSE_CHARS is skipped, never the whole check (a step may cite a long honest line beside an injected waiver, and that must not switch the check off, #12055).
-  const pieces = (segments ?? [citedText]).flatMap((segment, seg) => clausesOf(segment).map((text) => ({ text, seg })));
+  // An empty list of lines reads as the whole text (never as nothing read, which would switch the check off).
+  const pieces = (segments !== undefined && segments.length > 0 ? segments : [citedText]).flatMap((segment, seg) => clausesOf(segment).map((text) => ({ text, seg })));
   const cited: CitedClause[] = pieces
     .slice(0, MAX_CLAUSES)
     .filter((piece) => piece.text.length <= MAX_CLAUSE_CHARS)

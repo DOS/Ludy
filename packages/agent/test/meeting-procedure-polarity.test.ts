@@ -266,6 +266,11 @@ describe('procedure polarity: a rule and its exception said in one line (#12055,
     });
   }
 
+  it('reads the whole text when the list of lines is empty, never as nothing to read', () => {
+    expect(obligationInverted('Không được bỏ qua quy tắc hai người ký.', 'Không cần hai người ký.', [])).toBe(true);
+    expect(obligationInverted('Never skip the two-person signature rule.', 'No need for two signatures.', [])).toBe(true);
+  });
+
   it('reads the segments of a cited second one by one, and the text as one line without them', () => {
     // Same lines, same step: said in one line the exception backs the step; the rule and an unrelated waiver in two lines do not.
     const rule = 'Phải kiểm định với hàng nhập.';
