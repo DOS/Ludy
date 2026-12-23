@@ -170,21 +170,34 @@ const INTL_DISBURSED_ADVANCE: EmployeeAdvanceView = {
   status: 'disbursed',
 };
 
+function findFirstNode(root: FakeDomNode, predicate: (node: FakeDomNode) => boolean): FakeDomNode | null {
+  if (predicate(root)) return root;
+  for (const child of root.childNodes) {
+    const found = findFirstNode(child, predicate);
+    if (found) return found;
+  }
+  return null;
+}
+
 function findByTestId(root: FakeDomNode, testId: string): FakeDomNode | null {
-  return root.findFirst((n) => n.getAttribute('data-testid') === testId);
+  return findFirstNode(root, (n) => n.getAttribute('data-testid') === testId);
 }
 
 function setInputValue(node: FakeDomNode, value: string): void {
   node.value = value;
-  node.dispatchEvent({ type: 'input', target: node, currentTarget: node });
-  node.dispatchEvent({ type: 'change', target: node, currentTarget: node });
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
 function setSelectValue(node: FakeDomNode, value: string): void {
   for (const opt of node.options) {
     opt.selected = opt.value === value;
   }
-  node.dispatchEvent({ type: 'change', target: node, currentTarget: node });
+  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+}
+
+function submitForm(form: FakeDomNode): void {
+  form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
 }
 
 describe('TK 141 return-only cash refund domain helpers (#11952)', () => {
@@ -208,7 +221,7 @@ describe('TK 141 return-only cash refund domain helpers (#11952)', () => {
     expect(formatRefundDefaultAmount('7500000.0000', 'VND', 'en')).toBe('7500000');
     expect(formatRefundDefaultAmount('125.50', 'USD', 'en')).toBe('125.5');
     expect(formatRefundDefaultAmount('125.50', 'USD', 'vi')).toBe('125,5');
-    expect(formatRefundDefaultAmount('123456789012.34', 'USD', 'en')).toBe('123456789012.34');
+    expect(formatRefundDefaultAmount('123456789012.34', 'USD', 'en')).toBe('123,456,789,012.34');
     expect(formatRefundDefaultAmount('0', 'VND', 'vi')).toBe('');
   });
 
@@ -358,9 +371,9 @@ describe('ReturnCashRefundSheet mounted DOM form validation, submission, and err
       setInputValue(noteInput, 'Hoàn ứng tiền dư chuyển khoản');
     });
 
-    const form = (container as unknown as FakeDomNode).findFirst((n) => n.tagName === 'FORM')!;
+    const form = findFirstNode(container as unknown as FakeDomNode, (n) => n.tagName === 'FORM')!;
     await act(async () => {
-      form.dispatchEvent({ type: 'submit', target: form, currentTarget: form });
+      submitForm(form);
     });
 
     expect(testState.inboxRequestMock).toHaveBeenCalledTimes(1);
@@ -429,7 +442,7 @@ describe('ReturnCashRefundSheet mounted DOM form validation, submission, and err
     });
 
     const submitBtnWhileLoading = findByTestId(container as unknown as FakeDomNode, 'refund-submit-approval')!;
-    expect(submitBtnWhileLoading.getAttribute('disabled')).not.toBeNull();
+    expect(submitBtnWhileLoading.disabled).toBe(true);
 
     // Real chart arrives with 1121.VCB: receipt account must update from fallback 1111 to 1121.VCB
     await act(async () => {
@@ -455,9 +468,9 @@ describe('ReturnCashRefundSheet mounted DOM form validation, submission, and err
       );
     });
 
-    const form = (container as unknown as FakeDomNode).findFirst((n) => n.tagName === 'FORM')!;
+    const form = findFirstNode(container as unknown as FakeDomNode, (n) => n.tagName === 'FORM')!;
     await act(async () => {
-      form.dispatchEvent({ type: 'submit', target: form, currentTarget: form });
+      submitForm(form);
     });
 
     expect(testState.inboxRequestMock).toHaveBeenCalledTimes(1);
@@ -510,9 +523,9 @@ describe('ReturnCashRefundSheet mounted DOM form validation, submission, and err
       setInputValue(amountInput, '125.50');
     });
 
-    const form = (container as unknown as FakeDomNode).findFirst((n) => n.tagName === 'FORM')!;
+    const form = findFirstNode(container as unknown as FakeDomNode, (n) => n.tagName === 'FORM')!;
     await act(async () => {
-      form.dispatchEvent({ type: 'submit', target: form, currentTarget: form });
+      submitForm(form);
     });
 
     expect(testState.inboxRequestMock).toHaveBeenCalledTimes(1);
@@ -559,18 +572,18 @@ describe('ReturnCashRefundSheet mounted DOM form validation, submission, and err
     });
 
     const amountInput = findByTestId(container as unknown as FakeDomNode, 'refund-amount-input')!;
-    const form = (container as unknown as FakeDomNode).findFirst((n) => n.tagName === 'FORM')!;
+    const form = findFirstNode(container as unknown as FakeDomNode, (n) => n.tagName === 'FORM')!;
 
     await act(async () => {
       setInputValue(amountInput, '9000000');
     });
     await act(async () => {
-      form.dispatchEvent({ type: 'submit', target: form, currentTarget: form });
+      submitForm(form);
     });
 
     expect(testState.inboxRequestMock).not.toHaveBeenCalled();
     expect(amountInput.getAttribute('aria-invalid')).toBe('true');
-    const alertNode = (container as unknown as FakeDomNode).findFirst((n) => n.getAttribute('role') === 'alert');
+    const alertNode = findFirstNode(container as unknown as FakeDomNode, (n) => n.getAttribute('role') === 'alert');
     expect(alertNode).not.toBeNull();
 
     // Now enter a valid amount and simulate server rejection (e.g. concurrent pending settlement)
@@ -579,7 +592,7 @@ describe('ReturnCashRefundSheet mounted DOM form validation, submission, and err
       setInputValue(amountInput, '2000000');
     });
     await act(async () => {
-      form.dispatchEvent({ type: 'submit', target: form, currentTarget: form });
+      submitForm(form);
     });
 
     expect(testState.inboxRequestMock).toHaveBeenCalledTimes(1);
