@@ -59,6 +59,8 @@ const INFLECTED = /(?:ed|ing|es)$/u;
 const DETERMINERS = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'his', 'her', 'their', 'our', 'your', 'its', 'all', 'any', 'each', 'to']);
 // "Not just keep ... but also offer" and "not simply keep" do not say that the verb is not done: a negation that reaches its verb through one of these is unsure (the negation check has the same exception).
 const FOCUS = new Set(['just', 'simply']);
+// A verb that turns the verb after its "to" around the way a negation does ("We refuse to cancel" keeps, "We forgot to cancel" does not cancel): read as a negation only in the walk back from a verb.
+const GOVERNORS = new Set(['refuse', 'refuses', 'refused', 'refusing', 'decline', 'declines', 'declined', 'declining', 'fail', 'fails', 'failed', 'failing', 'forget', 'forgets', 'forgot', 'forgotten', 'neglect', 'neglects', 'neglected', 'hesitate', 'hesitates', 'hesitated', 'unable', 'unwilling', 'reluctant', 'afraid', 'scared']);
 const isNegation = (w: string): boolean => NEGATION_WORDS.has(w) || w.endsWith("n't");
 const wordsOf = (clause: string): string[] => clause.split(/[^\p{L}\p{N}']+/u).filter((w) => w !== '');
 function useAt(text: string, at: number, length: number): Use {
@@ -71,7 +73,7 @@ function useAt(text: string, at: number, length: number): Use {
   let focus = false;
   for (; back < before.length && back < WINDOW_WORDS; back += 1) {
     const w = before[before.length - 1 - back] as string;
-    if (isNegation(w)) negations += 1;
+    if (isNegation(w) || GOVERNORS.has(w)) negations += 1;
     else if (!LEAD_IN.has(w)) break;
     else if (FOCUS.has(w)) focus = true;
     else if (SUBJECTS.has(w) || AUXILIARIES.has(w)) modal = true;
