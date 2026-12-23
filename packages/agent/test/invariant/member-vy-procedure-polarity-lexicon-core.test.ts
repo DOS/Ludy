@@ -57,6 +57,8 @@ describe('procedure polarity: a negated skip with a pronoun, a modal or a hedge 
   const EN = [
     "Don't you ever skip the two-person signature rule.", "Don't you skip the two-person signature rule.", 'Do not even skip the two-person signature rule.', 'Never even skip the two-person signature rule.', 'Never again skip the two-person signature rule.',
     "Don't anyone skip the two-person signature rule.", 'You must not accidentally skip the two-person signature rule.', 'Do not kindly skip the two-person signature rule.',
+    // Causative: "have anyone skip", "need anyone to skip" are rules about what others may do, not a waiver, so "have" and "need" are barred only before "to" (the review of #12099).
+    'Do not have anyone skip the two-person signature rule.', 'Never have anyone skip the two-person signature rule.', "Don't need anyone to skip the two-person signature rule.",
   ];
   for (const line of VI) it(`drops a waiver of: ${line}`, () => dropped(line, 'Không cần hai người ký.'));
   for (const line of EN) it(`drops a waiver of: ${line}`, () => dropped(line, 'No need for two signatures.'));

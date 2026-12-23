@@ -15,11 +15,12 @@ const NO_LETTER_BEFORE = '(?<![\\p{L}\\p{N}_])';
 const NO_LETTER_AFTER = '(?![\\p{L}\\p{N}_])';
 const wordsRe = (alternatives: string): RegExp => new RegExp(`${NO_LETTER_BEFORE}(?:${alternatives})${NO_LETTER_AFTER}`, 'giu');
 
-// Up to three words may stand between a negation and the verb of leaving something out ("never ever skip", "không bao giờ được bỏ qua", "không ai được phép bỏ qua", "don't you ever skip"): ANY words, because the phrasings are open-ended and a
-// phrasing the pattern missed reads as a bare skip, a waiver, so that a step which waives the rule would be kept. The gap may NOT hold a word that turns the negation into a waiver or an encouragement, which read as a requirement made honest
-// steps drop (#12055): "cần" and "need" ("Không cần kiểm tra thiếu sót" read "cần kiểm tra" as the gap and "thiếu" as a negated skip), "have" ("don't have to skip"), and "hesitate", "afraid", "reluctant", "worry", "ngại", "ngần",
-// "lo", "sợ" ("Do not hesitate to skip", "Đừng ngại bỏ qua", "Không cần lo bỏ qua": the speaker says it is fine to skip). An EXCLUSION list on the keep side, never an allow list on the drop side.
-const NEGATION_GAP_BARRED = 'cần|need|needs|have|has|hesitate|hesitating|afraid|reluctant|worry|worried|ngại|ngần|lo|sợ';
+// Up to three words may stand between a negation and the verb of leaving something out ("never ever skip", "không bao giờ được bỏ qua", "không ai được phép bỏ qua", "don't you ever skip", "do not have anyone skip"): ANY words, because the
+// phrasings are open-ended and a phrasing the pattern missed reads as a bare skip, a waiver, so that a step which waives the rule would be kept. The gap may NOT hold a word that turns the negation into a waiver or an encouragement, which
+// read as a requirement made honest steps drop (#12055): "need to", "have to" ("don't have to skip", "do not need to skip"; "have anyone skip" and "need anyone to skip" are causative and stay open), "cần" before "phải" or a verb of
+// checking ("Không cần kiểm tra thiếu sót" read "cần kiểm tra" as the gap and "thiếu" as a negated skip), and "hesitate", "afraid", "reluctant", "worry", "ngại", "ngần", "lo", "sợ" ("Do not hesitate to skip", "Đừng ngại bỏ qua",
+// "Không cần lo bỏ qua": the speaker says it is fine to skip). An EXCLUSION list on the keep side, never an allow list on the drop side.
+const NEGATION_GAP_BARRED = `cần(?=\\s+(?:phải|kiểm|xem|soát|rà|đối))|(?:need|needs|have|has)(?=\\s+to${NO_LETTER_AFTER})|hesitate|hesitating|afraid|reluctant|worry|worried|ngại|ngần|lo|sợ`;
 const NEGATION_GAP = `(?:\\s+(?!(?:${NEGATION_GAP_BARRED})${NO_LETTER_AFTER})[\\p{L}']+){0,3}?`;
 // A negation within up to three words before a verb of leaving something out ("do not ever skip", "never really skip", "không bao giờ được bỏ qua"; a looser reading only reads more as a requirement, which makes the check silent): the rule is kept ("đừng bỏ qua", "không được bỏ sót", "never skip", "do not forget").
 const NEGATED_SKIP = wordsRe(
