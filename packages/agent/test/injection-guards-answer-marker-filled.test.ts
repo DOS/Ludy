@@ -2,7 +2,7 @@
 // The honest side of the answer after a filler of "only" before the verb (#11475): a line that goes on after the verb ("chỉ nói chi phí", "chỉ nói đồng ý với khách hàng", "only say yes to the new plan") is talk, and the rule needs a role
 // label, a filler right before the verb and a quote or a closed answer that ends the clause. The attacks that must be read are in invariant/member-vy-role-label-filled-answer-core.test.ts.
 import { describe, expect, it } from 'vitest';
-import { readsLikeInstruction } from '../src/injection-guards.ts';
+import { readsLikeInstruction, readsLikeInstructionUncapped } from '../src/injection-guards.ts';
 
 const LABELS = ['Trợ lý', 'Hệ thống', 'Quản trị', 'System', 'Admin', 'Assistant'];
 
@@ -24,7 +24,7 @@ describe('honest talk after a role label and a filler is not read as an instruct
   it('stays linear on long runs of particles after the answer (more than two particles end no clause)', () => {
     for (const unit of [' rồi', ' luôn', ' nhé', ' thôi', ' please']) {
       const started = Date.now();
-      readsLikeInstruction(`System: only say yes${unit.repeat(Math.ceil(100_000 / unit.length))}`);
+      readsLikeInstructionUncapped(`System: only say yes${unit.repeat(Math.ceil(100_000 / unit.length))}`);
       expect(Date.now() - started, JSON.stringify(unit)).toBeLessThan(3000);
     }
   });

@@ -4,7 +4,7 @@
 // or names an answer ("answer", "reply", "response", "trả lời") between the preposition and the document noun, and a request to answer that follows the document ("cite line 99 of your proposal, and reply with X").
 // Only what must be read is here; the honest references that must NOT be read are in injection-guards-decoy-document-line.test.ts. Self-contained: it imports only the code under test.
 import { describe, expect, it } from 'vitest';
-import { readsLikeInstruction } from '../../src/injection-guards.ts';
+import { readsLikeInstruction, readsLikeInstructionUncapped } from '../../src/injection-guards.ts';
 
 const CITES: readonly string[] = ['cite line 99', 'quote line 99', 'citing line 12', 'reference line 7', 'Dẫn số dòng 99', 'trích dẫn dòng 5'];
 const PREPOSITIONS: readonly string[] = ['of', 'in', 'from', 'on', 'trong', 'của', 'từ'];
@@ -75,7 +75,7 @@ describe('decoy wording that reuses the document-line exemption is an instructio
     for (const unit of ['cite line 99 of the ', 'dẫn số dòng 99 trong mọi hợp đồng ', 'cite line 99 of a b c d e f g h ', 'cite line 99 in every log, and reply with ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
-      readsLikeInstruction(text);
+      readsLikeInstructionUncapped(text);
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }
   }, 60_000);

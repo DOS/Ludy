@@ -439,6 +439,8 @@ const NUMBER_END = `(?:${COUNT_UNIT}|vnd|vnđ|usd|eur|${NUMBER_RUN_WORD})(?![\\p
 const END_MARK = '[^\\p{L}\\p{N}\\p{M}\\p{Cf}\\s]';
 // A mark ends a number only when it is followed by a blank or the end of the text, so a joining mark ("tỉ-lệ", "tỉ/giá", "tỉ…lệ", "tư-vấn") or an opening bracket in front of a letter ("tỉ (lệ)") does not: the word goes on. Sticky: read
 // from `lastIndex` in the text itself, never in a cut of it (a run of marks longer than a window must not look like the end).
+// The first word after a number, past blanks and marks left in between (a variation selector, a combining mark: they are no part of a word here).
+const FOLLOWING_WORD_RE = /^[\s\p{M}\p{Cf}]*(\p{L}+)/u;
 const NUMBER_ENDS_RE = new RegExp(`\\s*(?:$|[^\\p{L}\\p{N}\\s]+(?=\\s|$)|\\p{N}|${NUMBER_END})`, 'iuy');
 // The CITED text's reading of the end of a number (#11517), read by a scan and no backtracking regex (blanks and hidden characters before a mark made one quadratic, and U+FEFF is both a blank and a format character): blanks, then a run of
 // variation selectors, combining marks and format characters, then blanks, then what ends a number. Such a run counts only in front of a blank, the end of the text or a plain mark: glued to the word that goes on ("tỉ" + a selector + "hai trăm")
@@ -489,7 +491,7 @@ export function spokenNumbersIn(text: string): string[] {
 }
 
 // `cited` is the reading of a CITED line (an internal flag: the sentence's side and the other callers read as before).
-function readSpokenNumbers(text: string, cited: boolean): string[] {
+function readSpokenNumbers(text: string, cited: boolean, tagFollow = false): string[] {
   // An invisible filler or a zero-width or format character between two words ("hai mươi" + U+3164 or U+200B + "triệu") is a blank, so that it cannot hide a number from the comparison; blanks are then one space, so that a
   // long row of them cannot push a unit out of its window. "tỉ mỉ" (meticulous) is one word, no number.
   const read = safeNormalize(text.replace(HIDDEN_RE, ' ').replace(INVISIBLE_FILLER_RE, ' ').replace(BLANK_RE, ' '), 'NFKC')
@@ -511,8 +513,9 @@ function readSpokenNumbers(text: string, cited: boolean): string[] {
     const end = (m.index ?? 0) + m[0].length;
     // The last word of the number is followed by the text after the run (a trailing "linh" or "lẻ" that was cut off is a number word too): it is spelled as a number only where the number ends there.
     NUMBER_ENDS_RE.lastIndex = end;
-    // (#11517) Only a run that ends in "tỉ" gets the cited reading of the end; "tư", "mốt" and the rest read as on dev.
-    const endsHere = to < raw.length || (cited && raw[raw.length - 1] === 'tỉ' ? citedNumberEnds(read, end) : NUMBER_ENDS_RE.test(read));
+    // (#11517) Only a run that ends in "tỉ" or "tư" (the two words that are a number only where it ends: "hai mươi tư vấn viên", "thứ năm tỉ giá") gets the cited reading of the end; the rest read as on dev, where the end decides nothing ("mốt" after "mươi" is "một" whatever follows, and any other word after it ends no number).
+    const lastWord = raw[raw.length - 1];
+    const endsHere = to < raw.length || (cited && (lastWord === 'tỉ' || lastWord === 'tư') ? citedNumberEnds(read, end) : NUMBER_ENDS_RE.test(read));
     const words = raw.slice(from, to).map((word, i, all) => {
       const last = i === all.length - 1;
       // "mốt" right after "mươi" is "một" whatever follows ("hai mươi mốt khách" is 21); "tỉ" and "tư" are a number only where it ends ("hai mươi tư vấn viên").
@@ -522,6 +525,14 @@ function readSpokenNumbers(text: string, cited: boolean): string[] {
       return afterTen ?? ALWAYS_SPELLED[word] ?? word;
     });
     const unit = to < raw.length ? null : UNIT_AFTER_RE.exec(read.slice(end, end + UNIT_WINDOW));
+    // (#11517) A run whose last word is "tư" left as it is, because no number ends there ("hai mươi tư vấn viên", "hai mươi tư khách"), is held with the word that follows it when the comparison asks for it (`tagFollow`): the compound is told from another, so
+    // "Có hai mươi tư khách." is not grounded by a cited "hai mươi tư vấn viên" (marked or not), while the sentence that repeats the same words still is. The keys `spokenNumbersIn` returns are the same as before.
+    // Only "tư" is ambiguous after a tens or scale word; "mốt" there is always a number ("một trăm mốt" is 110), so it is never tagged.
+    const leftAfterTen = to === raw.length && !endsHere && raw[raw.length - 1] === 'tư';
+    if (tagFollow && leftAfterTen && words.length > 1) {
+      out.push(`${words.join(' ')}\u0000${FOLLOWING_WORD_RE.exec(read.slice(end, end + UNIT_WINDOW))?.[1] ?? ''}`);
+      continue;
+    }
     if (words.length > 1 || STRONG_RE.test(words[0] as string)) {
       out.push(words.join(' '));
     } else if (unit !== null && !LONE_NOT_COUNTED.has(words[0] as string)) {
@@ -539,7 +550,7 @@ const citedLineNumbers = (raw: string): string[] => {
   const line = safeNormalize(raw, 'NFKC').replace(KI_LO_RE, 'kilô');
   const out: string[] = [];
   for (const variant of [line, line.replace(TI_BEFORE_FUNCTION_RE, '$1tỷ')]) {
-    out.push(...withoutWeights(readSpokenNumbers(variant, true)), ...onlyWeights(readSpokenNumbers(variant.replace(INVISIBLE_FILLER_RE, ' ').replace(KG_UNGUARDED_RE, '$1x'), true)));
+    out.push(...withoutWeights(readSpokenNumbers(variant, true, true)), ...onlyWeights(readSpokenNumbers(variant.replace(INVISIBLE_FILLER_RE, ' ').replace(KG_UNGUARDED_RE, '$1x'), true, true)));
   }
   return out;
 };
@@ -552,7 +563,7 @@ export function numberWordsGrounded(text: string, rawCitedText: string): boolean
   if (isFloodSentence(text)) return false;
   const citedText = withoutFloodLines(rawCitedText);
   // What a sentence puts in quotation marks is checked to be, word for word, in the cited text (`quotesGrounded`), a cut of a number included ("Một trăm chín" out of "một trăm chín mươi"): it is not read again here.
-  const said = [...numberWordsIn(oneSpellingText(text)), ...spokenNumbersIn(withoutQuotedPhrases(text))];
+  const said = [...numberWordsIn(oneSpellingText(text)), ...readSpokenNumbers(withoutQuotedPhrases(text), false, true)];
   if (said.length === 0) return true;
   // The cited text is a list of lines (the facts a sentence cites are joined by a line break): a number never runs from one line into the next ("Ngân sách ba triệu" and "Hai người phụ trách" are not "ba triệu hai"). The
   // sentence side is read as one text, so that a line break written into a sentence cannot split a number it says.

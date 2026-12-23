@@ -286,6 +286,8 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
+  // #11871 (eSign Wave 38B Slice 108 Step 0, expires 2027-02-28): counterparty clause change-request thread before signing. Lands before its table.
+  'ludy_sign.envelope_change_request',
   // #11262 (eSign Wave 37 Step 0 -> 37A-2): opt-in external template catalog sources. Lands before its table.
   // #11262 Step 0 -> #11285 (eSign Wave 37C Slice 105): ludy_sign.signer_page_view graduated to active RLS checks.
   // #11262 Step 0 -> #11286 (eSign Wave 37D Slice 106): ludy_sign.org_seal_config graduated to active RLS checks.
@@ -580,6 +582,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.clause_snippet', () => 'false'], // Per-org reusable contract clause snippet (#7721 Slice 20); user or system context only, agent reads none.
   ['ludy_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
   ['ludy_sign.envelope_approval_step', () => 'false'], // Pre-send internal approval step on a draft envelope (#6346 Slice 9a); user or system context only, agent reads none.
+  ['ludy_sign.envelope_change_request', () => 'false'], // Counterparty clause change-request thread before signing (#11871 Wave 38B Slice 108 Step 0); user or system context only, agent reads none.
   ['ludy_sign.envelope_comment', () => 'false'], // Signer-side clause Q&A thread comments (#6022 Slice 7c-2); user or system context only, agent reads none.
   ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
   ['ludy_sign.envelope_folder', () => 'false'], // Envelope-to-folder assignment (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
@@ -10750,6 +10753,29 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           step_order: 1,
           approver_user_id: o.owner,
           status: 'pending',
+        },
+      };
+    },
+  },
+  // eSign Wave 38B Slice 108 (#11871 Step 0, expires 2027-02-28): counterparty clause change-request thread row bound to an envelope and signer; user or system context only, agent reads none. Lands in PENDING_TABLES before its migration.
+  'ludy_sign.envelope_change_request': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      const signer = signSignerRow(o.id, envelope.id);
+      return {
+        setup: [
+          { table: 'ludy_sign.envelope', values: envelope },
+          { table: 'ludy_sign.signer', values: signer },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          signer_id: signer.id,
+          page_number: 1,
+          clause_excerpt: 'Section 4.2 payment terms',
+          comment: 'RLS matrix clause change request',
+          status: 'open',
         },
       };
     },
