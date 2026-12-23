@@ -42,6 +42,7 @@ import {
   formFromUnregistered,
   isFixedAssetDisposalPending,
   isFixedAssetFullyDepreciated,
+  matchesFixedAssetStatus,
   monthLabel,
   previousMonth,
   recentMonths,
@@ -814,9 +815,10 @@ export function FixedAssetsPage() {
   }, [location.searchStr]);
   useEffect(() => {
     setAdding(null);
+    setActiveTab('all');
     setStatusFilter('all');
     setSearchQuery('');
-  }, [entity.legalEntityId]);
+  }, [slug, entity.legalEntityId]);
   const handleClearGuardPeriod = () => {
     const priorYear = guardPeriod?.slice(0, 4);
     const currentYear = vietnamToday().slice(0, 4);
@@ -853,8 +855,11 @@ export function FixedAssetsPage() {
     [tabAndQueryRows],
   );
   const filteredRows = useMemo(
-    () => filterFixedAssets(rows, { tab: activeTab, status: statusFilter, query: deferredQuery }),
-    [rows, activeTab, statusFilter, deferredQuery],
+    () =>
+      statusFilter === 'all'
+        ? tabAndQueryRows
+        : tabAndQueryRows.filter((asset) => matchesFixedAssetStatus(asset, statusFilter)),
+    [tabAndQueryRows, statusFilter],
   );
   const prepaidCount = useMemo(() => rows.filter((a) => a.kind === 'prepaid_cost').length, [rows]);
   const fixedAssetCount = useMemo(() => rows.filter((a) => a.kind === 'fixed_asset').length, [rows]);
