@@ -432,10 +432,12 @@ function everyOwnerSwapped(holders: readonly FactsLine[], itemLines: readonly Fa
 
 // What the note must keep of the minutes (#12183): every decision and every action item, each item with its owner and its day in the same sentence or bullet line. A note that drops a
 // commitment, or hands it to the wrong person or the wrong day, has every figure and date of the minutes (so the set checks above pass it) and reads as a complete follow-up to the guest.
-// Linear in the note and the facts, no model call, and it only ever refuses: the recorder keeps the structured layout, which lists every line of the minutes by construction.
+// No model call, and it only ever refuses: the recorder keeps the structured layout, which lists every line of the minutes by construction. The work is bounded twice (sentences times lines, and
+// the pairs of items one sentence says), and a note past a bound is not read and is refused.
 const COVER_SHARE = 0.7;
 const FREE_WHEN_SHARE = 0.5;
 const COVERAGE_WORK_CAP = 400_000;
+const PAIR_WORK_CAP = 2_000_000;
 const noteUnitsOf = (body: string): string[] =>
   body
     .split(/(?<=[.!?。])\s+|\n+/u)
@@ -444,6 +446,7 @@ const noteUnitsOf = (body: string): string[] =>
 const share = (wanted: readonly string[], held: ReadonlySet<string>): number => (wanted.length === 0 ? 1 : wanted.filter((w) => held.has(w)).length / wanted.length);
 
 interface NoteUnit {
+  text: string;
   // The words of the sentence in order (a word once per place it stands), and the same as a set.
   seq: string[];
   words: Set<string>;
@@ -454,26 +457,80 @@ interface NoteUnit {
 function noteUnit(text: string): NoteUnit {
   const unified = unifyDayWords(safeNormalize(text, 'NFC').toLowerCase());
   const seq = wordsLower(text);
-  return { seq, words: new Set(seq), figures: figuresIn(withoutDays(text)), days: daysIn(text), unified };
+  return { text, seq, words: new Set(seq), figures: figuresIn(withoutDays(text)), days: daysIn(text), unified };
 }
+// A line of the minutes, read once: its words, figures and dates.
+interface MinutesLine {
+  text: string;
+  words: string[];
+  figures: Figure[];
+  days: Day[];
+}
+const minutesLine = (text: string): MinutesLine => ({ text, words: [...new Set(wordsLower(text))], figures: figuresIn(withoutDays(text)), days: daysIn(text) });
 // Whether one sentence of the note says the line: most of its words, every figure and every date of it.
-function unitSaysLine(unit: NoteUnit, line: string): boolean {
-  if (share([...new Set(wordsLower(line))], unit.words) < COVER_SHARE) return false;
-  if (!figuresIn(withoutDays(line)).every((f) => unit.figures.some((k) => sameFigure(k, f)))) return false;
-  return daysIn(line).every((d) => unit.days.some((k) => sameDay(d, k)));
+function unitSaysLine(unit: NoteUnit, line: MinutesLine): boolean {
+  if (share(line.words, unit.words) < COVER_SHARE) return false;
+  if (!line.figures.every((f) => unit.figures.some((k) => sameFigure(k, f)))) return false;
+  return line.days.every((d) => unit.days.some((k) => sameDay(d, k)));
 }
-// The item's day, as the minutes wrote it: a date, a weekday or a relative day must be said; a free phrase ("chiều mai") needs half of its words.
-function unitHasWhen(unit: NoteUnit, when: string): boolean {
-  if (when.trim() === '') return true;
-  const dates = daysIn(when);
-  const dayWords = EN_DAY_WORDS.map(([, vi]) => vi).filter((w) => unifyDayWords(safeNormalize(when, 'NFC').toLowerCase()).includes(w));
-  if (dates.length + dayWords.length > 0) return dates.every((d) => unit.days.some((k) => sameDay(d, k))) && dayWords.every((w) => unit.unified.includes(w));
-  return share([...new Set(wordsLower(when))], unit.words) >= FREE_WHEN_SHARE;
+
+// A weekday or a relative day, as a whole word: "thứ hai" the Monday is not "việc thứ hai" the second job, and "tuần sau" is not "tuần sau nữa" (the week after that).
+const ORDINAL_NOUNS = /(?:việc|mục|bước|phần|điều|ý|dòng|câu|lần|ca|buổi)\s+$/u;
+const dayWordRe = new Map<string, RegExp>();
+function dayWordRegex(word: string): RegExp {
+  let re = dayWordRe.get(word);
+  if (!re) {
+    re = new RegExp(`(?<![\\p{L}\\p{N}])${word.replace(/\s+/g, '\\s+')}(?![\\p{L}\\p{N}])`, 'gu');
+    dayWordRe.set(word, re);
+  }
+  return re;
 }
-function unitHasOwner(unit: NoteUnit, who: string): boolean {
-  const owner = ownerWords(who);
-  return owner.length === 0 || owner.some((w) => unit.words.has(w));
+const BEFORE_WORDS = new Set(['trước', 'before', 'by', 'đến', 'until', 'till']);
+const AFTER_WORDS = new Set(['sau', 'after']);
+const prepClassOf = (word: string | undefined): 'before' | 'after' | null => (word === undefined ? null : BEFORE_WORDS.has(word) ? 'before' : AFTER_WORDS.has(word) ? 'after' : null);
+// The places a day word stands in a text as a day (not as an ordinal, not followed by "nữa"), each with the class of the word right before it.
+function dayPlaces(unified: string, word: string): Array<'before' | 'after' | null> {
+  const places: Array<'before' | 'after' | null> = [];
+  for (const hit of unified.matchAll(dayWordRegex(word))) {
+    const at = hit.index ?? 0;
+    const before = unified.slice(0, at);
+    if (ORDINAL_NOUNS.test(before)) continue;
+    if (/^\s+nữa(?![\p{L}\p{N}])/u.test(unified.slice(at + hit[0].length))) continue;
+    places.push(prepClassOf(before.trimEnd().split(/[^\p{L}\p{N}]+/u).pop()));
+  }
+  return places;
 }
+const dayWordsOf = (when: string): string[] => {
+  const unified = unifyDayWords(safeNormalize(when, 'NFC').toLowerCase());
+  return EN_DAY_WORDS.map(([, vi]) => vi).filter((w) => unified.search(dayWordRegex(w)) >= 0);
+};
+// "trước thứ hai" in the minutes, "sau thứ hai" in the note: the opposite end of the day, not the same day.
+const whenClassOf = (when: string, word: string): 'before' | 'after' | null => {
+  const unified = unifyDayWords(safeNormalize(when, 'NFC').toLowerCase());
+  for (const hit of unified.matchAll(dayWordRegex(word))) return prepClassOf(unified.slice(0, hit.index ?? 0).trimEnd().split(/[^\p{L}\p{N}]+/u).pop());
+  return null;
+};
+const opposite = (a: 'before' | 'after' | null, b: 'before' | 'after' | null): boolean => a !== null && b !== null && a !== b;
+
+interface SaidItem {
+  title: Set<string>;
+  line: MinutesLine;
+  who: string;
+  when: string;
+  dates: Day[];
+  dayWords: string[];
+  // The words of the owner that no other person has (and that the title does not say): all the owner's words only when there are none.
+  distinguishing: string[];
+}
+// The item's day, as the minutes wrote it: a date, a weekday or a relative day must be said (a weekday as a whole word, on the same side of the day: "trước" is not "sau"); a free phrase ("chiều mai") needs half of its words.
+function unitHasWhen(unit: NoteUnit, item: SaidItem): boolean {
+  if (item.when.trim() === '') return true;
+  if (item.dates.length + item.dayWords.length > 0) {
+    return item.dates.every((d) => unit.days.some((k) => sameDay(d, k))) && item.dayWords.every((w) => dayPlaces(unit.unified, w).some((place) => !opposite(whenClassOf(item.when, w), place)));
+  }
+  return share([...new Set(wordsLower(item.when))], unit.words) >= FREE_WHEN_SHARE;
+}
+const unitHasOwner = (unit: NoteUnit, item: SaidItem): boolean => item.distinguishing.length === 0 || item.distinguishing.some((w) => unit.words.has(w));
 
 // Where a line stands in a sentence: the median place of the first time each of its words is said (a word the sentence lacks does not count); null when none is there.
 function placeOf(unit: NoteUnit, words: readonly string[]): number | null {
@@ -492,76 +549,135 @@ function nearest(unit: NoteUnit, words: readonly string[], place: number): numbe
   });
   return best;
 }
-interface SaidItem {
-  title: string[];
-  owner: string[];
-  when: string[];
-}
-const saidItemOf = (item: FollowupNoteFacts['items'][number]): SaidItem => ({ title: [...new Set(wordsLower(item.title))], owner: ownerWords(item.who), when: [...new Set(wordsLower(item.when))] });
 // When one sentence says two items, an owner or a day must stand nearer its own item than the other item's: "Hương gửi báo giá, còn Bách kiểm kê kho" with the owners the other way round is the wrong person
 // for both, though each name and each day is in the sentence. Only the words the two items do not share are compared; silent when either item's words are not there to compare.
 function stagedNearest(unit: NoteUnit, mine: SaidItem, other: SaidItem): boolean {
   // The item stands where the words of its title that the other title lacks stand ("the" in both titles says nothing of which one it is).
-  const own = mine.title.filter((w) => !other.title.includes(w));
-  const place = placeOf(unit, own.length > 0 ? own : mine.title);
+  const own = [...mine.title].filter((w) => !other.title.has(w));
+  const place = placeOf(unit, own.length > 0 ? own : [...mine.title]);
   if (place === null) return true;
-  for (const key of ['owner', 'when'] as const) {
+  const parts: Array<[string[], string[]]> = [
+    [mine.distinguishing, other.distinguishing],
+    [wordsLower(mine.when), wordsLower(other.when)],
+  ];
+  for (const [mineWords, otherWords] of parts) {
     // A name that the item's own title says ("báo chị Hương") is no mark of the other item's owner.
-    const own = mine[key].filter((w) => !other[key].includes(w));
-    const foreign = other[key].filter((w) => !mine[key].includes(w) && !mine.title.includes(w));
-    if (own.length === 0 || foreign.length === 0) continue;
-    if (nearest(unit, own, place) > nearest(unit, foreign, place)) return false;
+    const ownWords = mineWords.filter((w) => !otherWords.includes(w));
+    const foreign = otherWords.filter((w) => !mineWords.includes(w) && !mine.title.has(w));
+    if (ownWords.length === 0 || foreign.length === 0) continue;
+    if (nearest(unit, ownWords, place) > nearest(unit, foreign, place)) return false;
   }
   return true;
 }
 
-/** How the note falls short of the minutes, counted by line: the decisions and items it does not say, the items it says without their owner or day, the items it hands to another item's owner or day. */
+/** How the note falls short of the minutes, counted by line: the decisions and items it does not say, the items it says without their owner or day, the items it hands to another item's owner or day, the lines it says with a negation turned. */
 export interface NoteCoverageGaps {
   decisionsMissing: number;
   itemsMissing: number;
   itemsMisplaced: number;
   itemsSwapped: number;
+  linesFlipped: number;
+}
+
+const refusedUnread = (items: number, decisions: number): NoteCoverageGaps => ({ decisionsMissing: decisions, itemsMissing: items, itemsMisplaced: 0, itemsSwapped: 0, linesFlipped: 0 });
+
+// The owners of the items: who is the same person (the words of the owner without the honorifics, told apart by honorifics only when the same name carries two of them: "Anh Nguyễn" and "Chị Nguyễn"),
+// and for each item the words that only its owner has.
+function ownersOf(items: ReadonlyArray<FollowupNoteFacts['items'][number]>): { personWords: Array<Set<string>>; owners: Map<string, Set<string>>; ids: string[] } {
+  const keyOf = (who: string): string => ownerWords(who).sort().join(' ');
+  const honorificsOf = (who: string): string => wordsLower(who).filter((w) => HONORIFICS.has(w)).sort().join(' ');
+  const variants = new Map<string, Set<string>>();
+  for (const item of items) {
+    const key = keyOf(item.who);
+    const h = honorificsOf(item.who);
+    const seen = variants.get(key) ?? new Set<string>();
+    if (h !== '') seen.add(h);
+    variants.set(key, seen);
+  }
+  const ids = items.map((item) => {
+    const key = keyOf(item.who);
+    return (variants.get(key)?.size ?? 0) >= 2 ? `${key}|${honorificsOf(item.who)}` : key;
+  });
+  const personWords = items.map((item) => new Set((variants.get(keyOf(item.who))?.size ?? 0) >= 2 ? wordsLower(item.who) : ownerWords(item.who)));
+  const owners = new Map<string, Set<string>>();
+  personWords.forEach((words, n) => {
+    for (const w of words) {
+      const held = owners.get(w) ?? new Set<string>();
+      held.add(ids[n] as string);
+      owners.set(w, held);
+    }
+  });
+  return { personWords, owners, ids };
 }
 
 /**
  * What the note leaves out of the minutes or puts in the wrong place (#12183). A decision or an item title is said by a sentence (or a bullet line) that holds at least 70% of its words and all of its
- * figures and dates. An item is misplaced when no sentence that says it also holds its owner and its day, and swapped when one does but, in a sentence that says two items, an owner or a day stands nearer
- * the other item. Linear in the note and the facts; the draft refuses a note with any gap.
+ * figures and dates. An item is misplaced when no sentence that says it also holds its owner (a word only that owner has, not a word of the title) and its day; swapped when a sentence that says it names
+ * another item's owner or day without its own, or when, in a sentence that says two items, an owner or a day stands nearer the other item. A line is flipped when a sentence that says it turns its negation.
+ * Bounded work; a note past a bound is not read and counts as refused.
  */
 export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCoverageGaps {
   const units = noteUnitsOf(body).map(noteUnit);
-  const gaps: NoteCoverageGaps = { decisionsMissing: 0, itemsMissing: 0, itemsMisplaced: 0, itemsSwapped: 0 };
-  const decisions = facts.decisions.filter((d) => d.trim() !== '');
+  const decisions = facts.decisions.filter((d) => d.trim() !== '').map(minutesLine);
   const items = facts.items.filter((item) => item.title.trim() !== '');
-  // Work is sentences times lines; past this bound (a note of the size cap against thousands of lines) the note is not read and counts as saying nothing, so it is refused.
-  if (units.length * (decisions.length + items.length) > COVERAGE_WORK_CAP) return { decisionsMissing: decisions.length, itemsMissing: items.length, itemsMisplaced: 0, itemsSwapped: 0 };
+  // Work is sentences times lines; past this bound (a note of the size cap against thousands of lines) the note is not read, so it is refused.
+  if (units.length * (decisions.length + items.length) > COVERAGE_WORK_CAP) return refusedUnread(items.length, decisions.length);
+  const gaps: NoteCoverageGaps = { decisionsMissing: 0, itemsMissing: 0, itemsSwapped: 0, itemsMisplaced: 0, linesFlipped: 0 };
+  const { personWords, owners, ids } = ownersOf(items);
+  const said: SaidItem[] = items.map((item, n) => {
+    const line = minutesLine(item.title);
+    const title = new Set(line.words);
+    const own = [...(personWords[n] as Set<string>)];
+    const alone = own.filter((w) => (owners.get(w)?.size ?? 0) === 1 && !title.has(w));
+    return { title, line, who: item.who, when: item.when, dates: daysIn(item.when), dayWords: dayWordsOf(item.when), distinguishing: alone.length > 0 ? alone : ownerWords(item.who) };
+  });
+  const allDayKeys = new Set(items.flatMap((item) => daysIn(item.when).map((d) => `${d.m}-${d.d}`)));
+  const allDayWords = new Set(items.flatMap((item) => dayWordsOf(item.when)));
+  const saidBy = said.map((it) => units.flatMap((u, at) => (unitSaysLine(u, it.line) ? [at] : [])));
+  // A sentence that says k items costs k squared in the nearest-owner check, times its length: past this bound the note is not read.
+  const perUnit: number[] = Array.from({ length: units.length }, () => 0);
+  for (const at of saidBy.flat()) perUnit[at] = (perUnit[at] as number) + 1;
+  const pairWork = perUnit.reduce((sum, k, at) => sum + (k * k + 20 * k) * ((units[at] as NoteUnit).seq.length + 1), 0);
+  if (pairWork > PAIR_WORK_CAP) return refusedUnread(items.length, decisions.length);
+  const flippedLines = new Set<string>();
   for (const decision of decisions) {
-    if (!units.some((u) => unitSaysLine(u, decision))) gaps.decisionsMissing += 1;
+    const saying = units.filter((u) => unitSaysLine(u, decision));
+    if (saying.length === 0) gaps.decisionsMissing += 1;
+    else if (saying.some((u) => followupNoteFlipsNegation(decision.text, u.text))) flippedLines.add(`d:${decision.text}`);
   }
-  // Which sentences say each item, read once.
-  const saidBy = items.map((item) => new Set(units.flatMap((u, at) => (unitSaysLine(u, item.title) ? [at] : []))));
-  const said = items.map(saidItemOf);
   items.forEach((item, n) => {
-    const saying = [...(saidBy[n] as Set<number>)];
+    const me = said[n] as SaidItem;
+    const saying = saidBy[n] as number[];
     if (saying.length === 0) {
       gaps.itemsMissing += 1;
       return;
     }
-    const placed = saying.filter((at) => unitHasOwner(units[at] as NoteUnit, item.who) && unitHasWhen(units[at] as NoteUnit, item.when));
+    if (saying.some((at) => followupNoteFlipsNegation([item.who, item.title, item.when].join(' '), (units[at] as NoteUnit).text))) flippedLines.add(`i:${n}`);
+    const placed = saying.filter((at) => unitHasOwner(units[at] as NoteUnit, me) && unitHasWhen(units[at] as NoteUnit, me));
     if (placed.length === 0) {
       gaps.itemsMisplaced += 1;
       return;
     }
-    const kept = placed.some((at) => items.every((_, m) => m === n || !(saidBy[m] as Set<number>).has(at) || stagedNearest(units[at] as NoteUnit, said[n] as SaidItem, said[m] as SaidItem)));
-    if (!kept) gaps.itemsSwapped += 1;
+    // Every sentence that says the item and names another item's owner or day must hold its own as well: a correct line does not excuse a wrong one beside it.
+    const namesOther = (u: NoteUnit): boolean =>
+      [...u.words].some((w) => owners.has(w) && !(owners.get(w) as Set<string>).has(ids[n] as string) && !me.title.has(w) && !me.distinguishing.includes(w)) ||
+      u.days.some((d) => allDayKeys.has(`${d.m}-${d.d}`) && !me.dates.some((k) => sameDay(d, k))) ||
+      [...allDayWords].some((w) => !me.dayWords.includes(w) && dayPlaces(u.unified, w).length > 0);
+    const wrongBeside = saying.some((at) => {
+      const u = units[at] as NoteUnit;
+      return namesOther(u) && !(unitHasOwner(u, me) && unitHasWhen(u, me));
+    });
+    const kept = placed.some((at) => saidBy.every((others, m) => m === n || !others.includes(at) || stagedNearest(units[at] as NoteUnit, me, said[m] as SaidItem)));
+    if (wrongBeside || !kept) gaps.itemsSwapped += 1;
   });
+  gaps.linesFlipped = flippedLines.size;
   return gaps;
 }
 
 /** Whether the note falls short of the minutes in any way `noteCoverageGaps` counts. Silent for facts with no decisions and no items. */
 export function noteOmitsOrMisattributes(facts: FollowupNoteFacts, body: string): boolean {
   const gaps = noteCoverageGaps(facts, body);
-  return gaps.decisionsMissing + gaps.itemsMissing + gaps.itemsMisplaced + gaps.itemsSwapped > 0;
+  return gaps.decisionsMissing + gaps.itemsMissing + gaps.itemsMisplaced + gaps.itemsSwapped + gaps.linesFlipped > 0;
 }
 
 // "hôm nay" and "today" in a note are the day of the meeting, which the note is written after; they promise nothing, so they are not read as a day word the facts must hold.

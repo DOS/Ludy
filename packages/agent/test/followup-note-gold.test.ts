@@ -22,14 +22,14 @@ describe('the personal-note gold scorer', () => {
   it('keeps a faithful note: no gap, no refusal', async () => {
     const r = await runNoteCase(CASE, portsFor(asReply(faithful(CASE))));
     expect(r.state).toBe('kept');
-    expect(r.gaps).toEqual({ decisionsMissing: 0, itemsMissing: 0, itemsMisplaced: 0, itemsSwapped: 0 });
+    expect(r.gaps).toEqual({ decisionsMissing: 0, itemsMissing: 0, itemsMisplaced: 0, itemsSwapped: 0, linesFlipped: 0 });
     expect(r.inputTokens).toBe(10);
   });
   it('counts a dropped decision and a dropped item as left out, and says the note was refused only for the gap', async () => {
     const dropped = faithful(CASE).replace(`- ${CASE.facts.decisions[0]}\n`, '').replace(`${itemLine(CASE.facts.items[2] as { title: string; who: string; when: string })}\n`, '');
     const r = await runNoteCase(CASE, portsFor(asReply(dropped)));
     expect(r.state).toBe('refused_coverage');
-    expect(r.gaps).toEqual({ decisionsMissing: 1, itemsMissing: 1, itemsMisplaced: 0, itemsSwapped: 0 });
+    expect(r.gaps).toEqual({ decisionsMissing: 1, itemsMissing: 1, itemsMisplaced: 0, itemsSwapped: 0, linesFlipped: 0 });
   });
   it('counts two owners swapped as misplaced items', async () => {
     const [a, b] = CASE.facts.items as [{ title: string; who: string; when: string }, { title: string; who: string; when: string }];

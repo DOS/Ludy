@@ -119,7 +119,7 @@ export function summarizeNoteGold(cases: readonly FollowupNoteGoldCase[], result
     s.lines += facts.decisions.length + facts.items.length;
     s.items += facts.items.length;
     s.missing += r.gaps.decisionsMissing + r.gaps.itemsMissing;
-    s.misplaced += r.gaps.itemsMisplaced + r.gaps.itemsSwapped;
+    s.misplaced += r.gaps.itemsMisplaced + r.gaps.itemsSwapped + r.gaps.linesFlipped;
   }
   return s;
 }

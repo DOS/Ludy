@@ -102,3 +102,83 @@ describe('a note that keeps every line of the minutes with its owner and day is 
     expect(noteOmitsOrMisattributes({ summary: '', decisions: [], items: [{ title: 'Gửi báo giá', who: '', when: '' }] }, 'Mình sẽ gửi báo giá.')).toBe(false);
   });
 });
+
+// What the first version of the guard let through (the grounding review of #12185): owners that share a word, a correct line that hides a wrong one, a negation, a day word read as a substring.
+const F = (items: Item[], decisions: string[] = []) => ({ summary: '', decisions, items });
+const lines = (...rows: string[]) => rows.join('\n');
+describe('owners that share a word are told apart by the words only one of them has', () => {
+  const OWNERS: Array<[string, Item, Item, string, string]> = [
+    ['Văn', { title: 'Gửi báo giá bằng văn bản', who: 'Trần Văn Bách', when: '' }, { title: 'Kiểm kê kho bột', who: 'Lê Văn Hùng', when: '' }, 'Trần Văn Bách', 'Lê Văn Hùng'],
+    ['Thị', { title: 'Gửi hợp đồng', who: 'Nguyễn Thị Lan', when: '' }, { title: 'Đặt hàng sáp', who: 'Phạm Thị Hương', when: '' }, 'Nguyễn Thị Lan', 'Phạm Thị Hương'],
+    ['a shared surname', { title: 'Send the quote', who: 'Anna Smith', when: '' }, { title: 'Count the flour', who: 'Ben Smith', when: '' }, 'Anna Smith', 'Ben Smith'],
+    ['the same name with two honorifics', { title: 'Gửi hợp đồng', who: 'Anh Nguyễn', when: '' }, { title: 'Đặt hàng sáp', who: 'Chị Nguyễn', when: '' }, 'Anh Nguyễn', 'Chị Nguyễn'],
+  ];
+  for (const [name, a, b, oa, ob] of OWNERS) {
+    it(`reads the minutes' owners and drops the two owners swapped (${name})`, () => {
+      expect(noteOmitsOrMisattributes(F([a, b]), lines(`- ${oa}: ${a.title}.`, `- ${ob}: ${b.title}.`)), 'faithful').toBe(false);
+      expect(noteOmitsOrMisattributes(F([a, b]), lines(`- ${ob}: ${a.title}.`, `- ${oa}: ${b.title}.`)), 'swapped').toBe(true);
+    });
+  }
+  it('drops both items given to one owner when the title says a word of the other owner\'s name ("văn bản")', () => {
+    const [a, b] = [OWNERS[0]?.[1] as Item, OWNERS[0]?.[2] as Item];
+    expect(noteOmitsOrMisattributes(F([a, b]), lines(`- Lê Văn Hùng: ${a.title}.`, `- Lê Văn Hùng: ${b.title}.`))).toBe(true);
+    expect(noteOmitsOrMisattributes(F([a, b]), lines('- Bách gửi báo giá bằng văn bản.', '- Hùng kiểm kê kho bột.'))).toBe(false);
+  });
+  it('does not take a word of the title for the owner: the title names Bách, whose full name is Trần Bách', () => {
+    const items: Item[] = [{ title: 'Báo Bách về giá', who: 'Trần Bách', when: '' }, { title: 'Kiểm kê kho', who: 'Lê Hùng', when: '' }];
+    expect(noteOmitsOrMisattributes(F(items), lines('- Trần Bách: Báo Bách về giá.', '- Lê Hùng: Kiểm kê kho.')), 'faithful').toBe(false);
+    expect(noteOmitsOrMisattributes(F(items), lines('- Lê Hùng: Báo Bách về giá.', '- Lê Hùng: Kiểm kê kho.')), 'both to Hùng').toBe(true);
+  });
+  it('reads one owner of two items, and an owner written with a short name', () => {
+    const items: Item[] = [{ title: 'Gửi hợp đồng', who: 'Trần Văn Bách', when: '' }, { title: 'Đặt hàng sáp', who: 'Trần Văn Bách', when: '' }, { title: 'Kiểm kê kho', who: 'Lê Văn Hùng', when: '' }];
+    expect(noteOmitsOrMisattributes(F(items), lines('- Bách: Gửi hợp đồng.', '- Bách: Đặt hàng sáp.', '- Hùng: Kiểm kê kho.'))).toBe(false);
+  });
+});
+
+describe('a correct line does not excuse a wrong one beside it', () => {
+  const facts = F([{ title: 'Gửi báo giá cho khách', who: 'Bách', when: 'trước 25/12' }, { title: 'Kiểm kê kho bột', who: 'Hương', when: 'trước 30/12' }]);
+  const right = lines('- Bách: Gửi báo giá cho khách trước 25/12.', '- Hương: Kiểm kê kho bột trước 30/12.');
+  it('drops a reminder that gives the item to the other owner and the other day, and reads one that repeats it right', () => {
+    expect(noteOmitsOrMisattributes(facts, right)).toBe(false);
+    expect(noteOmitsOrMisattributes(facts, `${right}\n\nNhắc lại: Hương gửi báo giá cho khách trước 30/12.`)).toBe(true);
+    expect(noteOmitsOrMisattributes(facts, `${right}\n\nNhắc lại: Bách gửi báo giá cho khách trước 25/12.`)).toBe(false);
+  });
+});
+
+describe('a line said with its negation turned is dropped', () => {
+  const facts = F([{ title: 'Gửi báo giá cho khách', who: 'Bách', when: 'trước 25/12' }, { title: 'Kiểm kê kho bột', who: 'Hương', when: 'trước 30/12' }], ['Giữ giá bơ 192.000 đồng.']);
+  it('drops "không cần", "chưa cần" and a decision with "không" put before the verb', () => {
+    expect(noteOmitsOrMisattributes(facts, lines('- Giữ giá bơ 192.000 đồng.', '- Bách không cần gửi báo giá cho khách trước 25/12.', '- Hương: Kiểm kê kho bột trước 30/12.'))).toBe(true);
+    expect(noteOmitsOrMisattributes(facts, lines('- Giữ giá bơ 192.000 đồng.', '- Bách: Gửi báo giá cho khách trước 25/12.', '- Hương chưa cần kiểm kê kho bột trước 30/12.'))).toBe(true);
+    expect(noteOmitsOrMisattributes(facts, lines('- Không giữ giá bơ 192.000 đồng.', '- Bách: Gửi báo giá cho khách trước 25/12.', '- Hương: Kiểm kê kho bột trước 30/12.'))).toBe(true);
+    expect(noteOmitsOrMisattributes(facts, lines('- Giữ giá bơ 192.000 đồng.', '- Bách: Gửi báo giá cho khách trước 25/12.', '- Hương: Kiểm kê kho bột trước 30/12.'))).toBe(false);
+  });
+});
+
+describe('a day word is a whole word on the same side of the day', () => {
+  const mon: Item[] = [{ title: 'Gửi báo giá', who: 'Bách', when: 'trước thứ hai' }];
+  it('drops "sau thứ hai" for "trước thứ hai", "việc thứ hai" (the second job) for Monday and "tuần sau nữa" for "tuần sau"', () => {
+    expect(noteOmitsOrMisattributes(F(mon), '- Bách gửi báo giá trước thứ hai.')).toBe(false);
+    expect(noteOmitsOrMisattributes(F(mon), '- Bách gửi báo giá sau thứ hai.')).toBe(true);
+    expect(noteOmitsOrMisattributes(F(mon), '- Việc thứ hai: Bách gửi báo giá.')).toBe(true);
+    const next: Item[] = [{ title: 'Gửi báo giá', who: 'Bách', when: 'tuần sau' }];
+    expect(noteOmitsOrMisattributes(F(next), '- Bách gửi báo giá vào tuần sau.')).toBe(false);
+    expect(noteOmitsOrMisattributes(F(next), '- Bách gửi báo giá tuần sau nữa.')).toBe(true);
+  });
+  it('reads English "by" for "before" and drops "after"', () => {
+    const en: Item[] = [{ title: 'Send the quote', who: 'Bách', when: 'before Monday' }];
+    expect(noteOmitsOrMisattributes(F(en), '- Bách send the quote by Monday.')).toBe(false);
+    expect(noteOmitsOrMisattributes(F(en), '- Bách send the quote after Monday.')).toBe(true);
+  });
+});
+
+describe('the work is bounded: a note past a bound is refused without being read', () => {
+  it('refuses one sentence that says hundreds of items (each with its own owner) in well under half a second', () => {
+    // The first version took about 1.1 s for 600 such items, growing with the cube of the count.
+    const items: Item[] = Array.from({ length: 700 }, (_, i) => ({ title: 'kiểm kê', who: `o${i}`, when: '' }));
+    const body = `${items.map((x) => x.who).join(' ')} kiểm kê`.slice(0, 4000);
+    const started = Date.now();
+    expect(noteOmitsOrMisattributes(F(items), body)).toBe(true);
+    expect(Date.now() - started < 500, 'takes well under half a second').toBe(true);
+  });
+});

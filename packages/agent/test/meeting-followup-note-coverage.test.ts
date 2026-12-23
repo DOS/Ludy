@@ -102,4 +102,36 @@ describe('the honest losses of the guard', () => {
     expect(noteOmitsOrMisattributes({ summary: '', decisions: [], items }, body)).toBe(true);
     expect(Date.now() - started < 2_000).toBe(true);
   });
+  it('refuses a title that holds "TP. HCM" (the full stop splits the sentence)', () => {
+    const facts: FollowupNoteFacts = { summary: '', decisions: [], items: [{ title: 'Gửi báo giá cho khách ở TP. HCM', who: 'Bách', when: 'trước thứ hai' }] };
+    expect(noteOmitsOrMisattributes(facts, '- Bách: Gửi báo giá cho khách ở TP. HCM trước thứ hai.')).toBe(true);
+  });
+  it('refuses the layout that gives the owner and the day in a heading over bullet items', () => {
+    const facts: FollowupNoteFacts = { summary: '', decisions: [], items: [{ title: 'Gửi báo giá cho khách', who: 'Bách', when: 'trước thứ hai' }, { title: 'Kiểm kê kho bột', who: 'Bách', when: 'trước thứ hai' }] };
+    expect(noteOmitsOrMisattributes(facts, 'Bách, trước thứ hai:\n- Gửi báo giá cho khách\n- Kiểm kê kho bột')).toBe(true);
+  });
 });
+
+// What the guard does not read (#12192): a line said with its verb turned to the opposite, with no negation word.
+describe('known gaps (#12192)', () => {
+  const facts: FollowupNoteFacts = { summary: '', decisions: ['Duyệt đề xuất giá mới'], items: [{ title: 'Kiểm kê kho bột', who: 'Hương', when: 'trước thứ năm' }] };
+  it.todo('refuses "Hương hủy việc kiểm kê kho bột trước thứ năm" for "Hương kiểm kê kho bột trước thứ năm" (#12192)');
+  it.todo('refuses "Hủy đề xuất giá mới" for "Duyệt đề xuất giá mới" (#12192)');
+  it('is silent on them today (pinned only so a change is seen)', () => {
+    expect(noteOmitsOrMisattributes(facts, '- Duyệt đề xuất giá mới.\n- Hương hủy việc kiểm kê kho bột trước thứ năm.')).toBe(false);
+  });
+});
+
+describe('the work bounds', () => {
+  it('refuses one sentence that says 60 items with their owners and days without reading it, and reads 40 of them', () => {
+    const make = (k: number) => Array.from({ length: k }, (_, i) => ({ title: `kiểm kê m${i}`, who: `Người${i % 7} Họ${i}`, when: i % 2 ? `trước ${10 + (i % 15)}/12` : 'thứ ba' }));
+    const sentence = (items: ReturnType<typeof make>) => `${items.map((x) => `${x.who} ${x.title} ${x.when}`).join(', ')}.`;
+    const forty = make(40);
+    const sixty = make(60);
+    const started = Date.now();
+    expect(noteOmitsOrMisattributes({ summary: '', decisions: [], items: forty }, sentence(forty))).toBe(false);
+    expect(noteOmitsOrMisattributes({ summary: '', decisions: [], items: sixty }, sentence(sixty))).toBe(true);
+    expect(Date.now() - started < 1_000).toBe(true);
+  });
+});
+
