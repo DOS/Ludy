@@ -37,9 +37,46 @@ const DECIMAL_DIGITS: readonly (readonly [number, number])[] = [
   [0x1e140, 0x1e149], [0x1e2f0, 0x1e2f9], [0x1e4f0, 0x1e4f9], [0x1e5f1, 0x1e5fa], [0x1e950, 0x1e959], [0x1fbf0, 0x1fbf9],
 ];
 
+// The first code point of the run of decimal digits that holds `code`, or -1. A binary search over the sorted table (the runs do not overlap).
+function digitRunStart(code: number): number {
+  let low = 0;
+  let high = DECIMAL_DIGITS.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const [first, last] = DECIMAL_DIGITS[mid] as readonly [number, number];
+    if (code < first) high = mid - 1;
+    else if (code > last) low = mid + 1;
+    else return first;
+  }
+  return -1;
+}
+
 function isDecimalDigit(code: number): boolean {
   if (code < 0x80) return code >= 0x30 && code <= 0x39;
-  return DECIMAL_DIGITS.some(([first, last]) => code >= first && code <= last);
+  return digitRunStart(code) >= 0;
+}
+
+/**
+ * The text with every Unicode decimal digit (general category Nd) written as its ASCII digit (#12257): the Arabic-Indic digits U+0660 U+0669 U+0661 U+0662 become "0912". A reader that looks for figures with `\d` (which is ASCII only
+ * without a property escape) sees the same number a person reads. Only a digit is replaced; no other character changes, so a text with no character above U+007F is returned as it is. The value of a digit is its place in its run
+ * of ten (a run of twenty or fifty holds two or five sets of ten, in order). The table is shared with the label rule above; a test holds it equal to the Unicode Nd class of the Node that runs the suite.
+ */
+export function foldDecimalDigits(text: string): string {
+  let ascii = true;
+  for (let at = 0; at < text.length; at += 1) {
+    if (text.charCodeAt(at) > 0x7f) {
+      ascii = false;
+      break;
+    }
+  }
+  if (ascii) return text;
+  let out = '';
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    const first = code < 0x80 ? -1 : digitRunStart(code);
+    out += first < 0 ? ch : String((code - first) % 10);
+  }
+  return out;
 }
 
 // What may stand between the digits of one number, in any amount: whitespace, a dot, a dash, a slash, brackets and a plus.
