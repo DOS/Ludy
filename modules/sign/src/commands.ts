@@ -119,6 +119,7 @@ import { signDepositCommands } from './deposit.ts';
 import { signInstallmentCommands } from './installments.ts';
 import { signBulkCommands } from './bulk-send.ts';
 import { signCaCommands } from './ca.ts';
+import { signChangeRequestCommands } from './change-requests.ts';
 import { signCommentCommands } from './comments.ts';
 import { signKycCommands } from './kyc.ts';
 import { resolveSealedContractValueFromFields, signObligationCommands } from './obligations.ts';
@@ -4243,6 +4244,7 @@ export const signCommands: SignCommandList = [
   ...signInstallmentCommands,
   ...signDossierCommands,
   ...signPageTextCommands,
+  ...signChangeRequestCommands,
   ...signCommentCommands,
   ...signBulkCommands,
   ...signApprovalCommands,

@@ -65,18 +65,8 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #11285 (eSign Wave 37C Slice 105): ludy_sign.public_record_page_engagement(text,integer,integer) graduated to CHECKED below.
   // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): ludy_messenger.incoming_webhook_{resolve,post} graduated to CHECKED below.
   // #11819 (External Email API v1.3, graduated from Step 0 #11821): 5 ludy_email.api_v1_* definers graduated to CHECKED below.
-  // #11871 (eSign Wave 38B Slice 108 Step 0): counterparty clause change-request submission RPC before signing.
-  {
-    fn: 'ludy_sign.public_submit_change_request(text,integer,text,text)',
-    app: 'sign',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'sign-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11871 (eSign Wave 38B Slice 108 Step 0: counterparty clause change-request submission RPC enforcing org_app_on(org_id, sign), signing token/passcode/OTP verification, and resolvePublicToken entitlement gate in sign-link.ts)',
-    expires: '2027-02-28',
-  },
+  // #11829 (Projects Wave 37C Slice 1, graduated from Step 0b #11836): ludy_projects.portal_defect_{submit,photo_preflight,photo_commit} graduated to CHECKED below.
+  // #11871 Step 0 -> Step 1 (eSign Wave 38B Slice 108): ludy_sign.public_submit_change_request(text,integer,text,text) graduated to CHECKED below.
   // #11935 (CRM public quote decline and revision request, Step 0): orgless ludy_app definer enforcing ludy_kernel.org_app_on(..., 'crm') + publicPageAllowed in quote-link.ts.
   {
     fn: 'ludy_crm.quote_link_decline(text,text,text,text,text)',
@@ -224,6 +214,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_sign.public_verify_certificate(text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_record_view(text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_record_page_engagement(text,integer,integer)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_submit_change_request(text,integer,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_request_otp(text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_request_otp(text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_verify_otp(text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },

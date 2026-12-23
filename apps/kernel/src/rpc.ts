@@ -607,6 +607,7 @@ import {
   summarizeSignBulkAnomalies,
   compareSignPdfVersions,
   draftSignCommentReply,
+  summarizeSignChangeRequests,
   draftEnvelopePostSealSummary,
   checkSignIntake,
   suggestSignEnvelopeFolder,
@@ -17851,6 +17852,23 @@ export function createRpcHandler(
         draft_reply: os.sign.comment.draft_reply.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             draftSignCommentReply({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+      },
+      changeRequest: {
+        list: os.sign.changeRequest.list.handler(signQuery('sign.envelope.change_requests.list')),
+        resolve: os.sign.changeRequest.resolve.handler(signCommand('sign.envelope.change_request.resolve')),
+        summarize: os.sign.changeRequest.summarize.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            summarizeSignChangeRequests({
               ai: signCoworker,
               runtime,
               orgId,
