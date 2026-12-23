@@ -4,21 +4,33 @@
 // opens the screen on a search (a sale proposal and the receivables report link here with the customer's tax code).
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
-import { useDeferredValue, useEffect, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { Customer, CustomerCursor } from '@ludy/kernel-contract';
+import { isGlobalPack, type Customer, type CustomerCursor } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { cn } from '@ludy/ui/lib/utils';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { PartnerVirtualAccountCard, isPaymentCollectionConfigured } from '../components/finance/virtual-account-panel.tsx';
 import { PartyBalanceConfirmationDialog } from '../components/party-balance-confirmation-dialog.tsx';
 import { EditParty, MergeParty, PartyDuplicates } from '../components/party-edit.tsx';
-import { DataTable, Empty, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
-import { orpc } from '../lib/api.ts';
+import { DataTable, Empty, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
+import { errorMessage, orpc } from '../lib/api.ts';
 import { nextCustomerCursor } from '../lib/parties.ts';
+import {
+  CUSTOMER_BALANCE_FILTERS,
+  buildCustomersCsv,
+  customersCsvFilename,
+  downloadPartiesCsv,
+  filterCustomers,
+  summarizeLoadedCustomers,
+  todayExportIsoDate,
+  type CustomerBalanceFilter,
+} from '../lib/parties-csv.ts';
+import { toast } from '../lib/toast.ts';
 
 const NUM = 'text-right tabular-nums';
 
@@ -29,6 +41,7 @@ function CustomerRow({
   canManage,
   canEdit,
   legalEntityId,
+  taxCodeLabel,
 }: {
   customer: Customer;
   others: readonly Customer[];
@@ -36,6 +49,7 @@ function CustomerRow({
   canManage: boolean;
   canEdit: boolean;
   legalEntityId?: string | undefined;
+  taxCodeLabel: string;
 }) {
   const t = useTranslations('customers');
   const tc = useTranslations('balanceConfirmation');
@@ -58,7 +72,7 @@ function CustomerRow({
           {contact && <p className="text-xs text-subtle-foreground">{contact}</p>}
           <PartyDuplicates party={customer} canManage={canManage} ns="customers" />
         </TableCell>
-        <TableCell data-label={t('columns.taxCode')} className="font-mono text-xs text-muted-foreground">{customer.taxCode ?? ''}</TableCell>
+        <TableCell data-label={taxCodeLabel} className="font-mono text-xs text-muted-foreground">{customer.taxCode ?? ''}</TableCell>
         <TableCell data-label={t('columns.invoices')} className={`${NUM} text-muted-foreground`}>{f.number(customer.invoiceCount)}</TableCell>
         <TableCell data-label={t('columns.lastInvoice')} className="text-muted-foreground tabular-nums">{customer.lastInvoiceDate ? f.date(customer.lastInvoiceDate) : t('noInvoice')}</TableCell>
         <TableCell data-label={t('columns.receivable')} className={`${NUM} font-medium text-foreground`}>{f.money(customer.receivable)}</TableCell>
@@ -146,19 +160,26 @@ function CustomerRow({
 
 export function CustomersPage() {
   const t = useTranslations('customers');
+  const f = useFormat();
+  const bookCurrency = useOrgCurrency();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const search: { q?: string } = useSearch({ strict: false });
   const [q, setQ] = useState(search.q ?? '');
+  const [balanceFilter, setBalanceFilter] = useState<CustomerBalanceFilter>('all');
   // A link followed while the screen is open (from the receivables report, the command palette) sets the search again.
   useEffect(() => {
     setQ(search.q ?? '');
   }, [search.q]);
   const term = useDeferredValue(q.trim());
   const org = useQuery(orpc.org.get.queryOptions());
+  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
   const canEdit = canManage || org.data?.role === 'member';
   // The customers of the entity chosen in the shell, with its own receivable (#1534).
   const entity = useChosenEntity();
+  useEffect(() => {
+    setBalanceFilter('all');
+  }, [entity.legalEntityId]);
   // A page at a time (the server sends at most CUSTOMER_PAGE_SIZE); Load more asks for the customers after the last.
   const customers = useInfiniteQuery({
     ...orpc.parties.customers.infiniteOptions({
@@ -169,28 +190,182 @@ export function CustomersPage() {
     }),
     enabled: entity.ready,
   });
-  const rows = customers.data?.pages.flatMap((p) => p.items) ?? [];
-  const head = [t('columns.name'), t('columns.taxCode'), t('columns.invoices'), t('columns.lastInvoice'), t('columns.receivable'), ...(canEdit ? [''] : [])];
+  const rows = useMemo(() => customers.data?.pages.flatMap((p) => p.items) ?? [], [customers.data]);
+  const summary = useMemo(() => summarizeLoadedCustomers(rows, balanceFilter), [rows, balanceFilter]);
+  const filteredRows = useMemo(() => filterCustomers(rows, balanceFilter), [rows, balanceFilter]);
+  const taxCodeLabel = isGlobalOrg ? t('global.taxCode') : t('columns.taxCode');
+  const searchLabel = isGlobalOrg ? t('global.search') : t('search');
+  const head = [t('columns.name'), taxCodeLabel, t('columns.invoices'), t('columns.lastInvoice'), t('columns.receivable'), ...(canEdit ? [''] : [])];
+
+  const filterCounts: Record<CustomerBalanceFilter, number> = {
+    all: summary.totalCount,
+    open_receivable: summary.openReceivableCount,
+  };
+
+  const handleExportCsv = () => {
+    if (filteredRows.length === 0 || Boolean(customers.isPlaceholderData)) return;
+    try {
+      const hasMore = Boolean(customers.hasNextPage);
+      const csv = buildCustomersCsv({
+        rows: filteredRows,
+        currency: bookCurrency,
+        hasNextPage: hasMore,
+        labels: {
+          headers: {
+            name: t('csv.headers.name'),
+            taxCode: isGlobalOrg ? t('csv.headers.taxId') : t('csv.headers.taxCode'),
+            address: t('csv.headers.address'),
+            phone: t('csv.headers.phone'),
+            email: t('csv.headers.email'),
+            invoices: t('csv.headers.invoices'),
+            lastInvoice: t('csv.headers.lastInvoice'),
+            receivable: t('csv.headers.receivable'),
+            currency: t('csv.headers.currency'),
+            notes: t('csv.headers.notes'),
+          },
+          truncatedRowLabel: t('csv.truncatedRowLabel'),
+          truncatedNotice: t('csv.truncatedNotice'),
+        },
+      });
+      if (downloadPartiesCsv(customersCsvFilename(balanceFilter, todayExportIsoDate(), slug), csv)) {
+        toast(
+          hasMore
+            ? t('csv.exportedTruncated', { count: filteredRows.length })
+            : t('csv.exported', { count: filteredRows.length }),
+          'success',
+        );
+      }
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
+
+  const summaryText =
+    balanceFilter === 'open_receivable'
+      ? t('filters.summaryOpen', { count: summary.filteredCount, total: summary.totalCount })
+      : t('filters.summaryAll', { count: summary.totalCount, openCount: summary.openReceivableCount });
 
   return (
-    <>
-      <PageHeader title={t('title')} subtitle={t('subtitle')} />
-      <div className="mb-4 max-w-sm">
-        <Input type="search" placeholder={t('search')} aria-label={t('search')} maxLength={100} value={q} onChange={(e) => setQ(e.target.value)} />
+    <PageCanvas>
+      <PageHeader title={t('title')} subtitle={isGlobalOrg ? t('global.subtitle') : t('subtitle')} />
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+          <div className="w-full max-w-sm">
+            <Input
+              type="search"
+              placeholder={searchLabel}
+              aria-label={searchLabel}
+              maxLength={100}
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
+          </div>
+          <div
+            className="flex flex-wrap items-center gap-1.5"
+            role="group"
+            aria-label={t('filters.groupLabel')}
+            data-testid="customers-filter-pills"
+          >
+            {CUSTOMER_BALANCE_FILTERS.map((choice) => {
+              const active = balanceFilter === choice;
+              return (
+                <Button
+                  key={choice}
+                  type="button"
+                  size="sm"
+                  variant={active ? 'default' : 'outline'}
+                  aria-pressed={active}
+                  className="gap-1.5 max-md:min-h-11"
+                  onClick={() => setBalanceFilter(choice)}
+                  data-testid={`customers-filter-${choice}`}
+                >
+                  <span>{choice === 'all' ? t('filters.all') : t('filters.openReceivable')}</span>
+                  <span
+                    className={cn(
+                      'inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums',
+                      active ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground',
+                    )}
+                    data-testid={`customers-filter-count-${choice}`}
+                  >
+                    {f.number(filterCounts[choice])}
+                  </span>
+                </Button>
+              );
+            })}
+          </div>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="max-md:min-h-11"
+          disabled={customers.isPending || Boolean(customers.isPlaceholderData) || filteredRows.length === 0}
+          aria-label={t('csv.exportAria')}
+          onClick={handleExportCsv}
+          data-testid="customers-export-csv"
+        >
+          {t('csv.exportButton')}
+        </Button>
       </div>
+      {rows.length > 0 && (
+        <div
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+          data-testid="customers-loaded-summary"
+        >
+          <p role="status" aria-live="polite" data-testid="customers-filter-summary">
+            {summaryText}
+            {customers.hasNextPage ? ` ${t('filters.summaryMoreSuffix')}` : ''}
+          </p>
+          <p className="font-medium text-foreground tabular-nums" data-testid="customers-loaded-total">
+            {balanceFilter === 'open_receivable' ? t('filters.openTotalLabel') : t('filters.loadedTotalLabel')}:{' '}
+            <span>{f.money(summary.filteredReceivableTotal, bookCurrency)}</span>
+          </p>
+        </div>
+      )}
       {customers.isPending ? (
-        <TableSkeleton columns={4} />
+        <TableSkeleton columns={head.length} />
       ) : customers.error && rows.length === 0 ? (
         <LoadError error={customers.error} refetch={customers.refetch} isFetching={customers.isFetching} />
       ) : rows.length === 0 ? (
         <Empty title={term ? t('noMatch') : t('empty')} hint={term ? undefined : t('emptyHint')} />
       ) : (
         <>
-          <DataTable head={head} numeric={[2, 4]} stacked>
-            {rows.map((c) => (
-              <CustomerRow key={c.id} customer={c} others={rows} columns={head.length} canManage={canManage} canEdit={canEdit} legalEntityId={entity.legalEntityId} />
-            ))}
-          </DataTable>
+          {filteredRows.length === 0 ? (
+            <Empty
+              compact
+              title={t('filters.noMatch')}
+              hint={customers.hasNextPage ? t('filters.noMatchMoreHint') : undefined}
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  onClick={() => setBalanceFilter('all')}
+                  data-testid="customers-filter-reset"
+                >
+                  {t('filters.reset')}
+                </Button>
+              }
+            />
+          ) : (
+            <div className="accounting-table-region accounting-stacked-cv">
+              <DataTable head={head} numeric={[2, 4]} stacked>
+                {filteredRows.map((c) => (
+                  <CustomerRow
+                    key={c.id}
+                    customer={c}
+                    others={rows}
+                    columns={head.length}
+                    canManage={canManage}
+                    canEdit={canEdit}
+                    legalEntityId={entity.legalEntityId}
+                    taxCodeLabel={taxCodeLabel}
+                  />
+                ))}
+              </DataTable>
+            </div>
+          )}
           {customers.error && (
             <div className="mt-3">
               <LoadError error={customers.error} refetch={customers.refetch} isFetching={customers.isFetching} />
@@ -198,14 +373,25 @@ export function CustomersPage() {
           )}
           {customers.hasNextPage && (
             <div className="mt-3 flex flex-wrap items-center gap-3">
-              <p className="text-xs text-muted-foreground">{t('more', { count: rows.length })}</p>
-              <Button variant="outline" size="sm" disabled={customers.isFetchingNextPage} onClick={() => void customers.fetchNextPage()}>
+              <p className="text-xs text-muted-foreground" role="status" data-testid="customers-more-status">
+                {t('more', { count: rows.length })}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                loading={customers.isFetchingNextPage}
+                disabled={customers.isFetchingNextPage}
+                onClick={() => void customers.fetchNextPage()}
+                data-testid="customers-load-more"
+              >
                 {t('loadMore')}
               </Button>
             </div>
           )}
           <p className="mt-3 text-xs text-subtle-foreground">
-            {t('receivableNote')}{' '}
+            {isGlobalOrg ? t('global.receivableNote') : t('receivableNote')}{' '}
             {/* Underlined: in a sentence a link is told apart by more than its color (WCAG 1.4.1, #1572). */}
             <Link to="/$slug/ledger" params={{ slug }} className="text-link underline">
               {t('toLedger')}
@@ -213,6 +399,6 @@ export function CustomersPage() {
           </p>
         </>
       )}
-    </>
+    </PageCanvas>
   );
 }
