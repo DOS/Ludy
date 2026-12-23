@@ -20,7 +20,8 @@ import { notifyMembers } from './notifications.ts';
 // The mails a stop reply may answer: the sources of follow-up mail that carries the line "reply to stop". A mail source is added here only when its mail says so.
 export const REPLY_STOP_SOURCES: readonly string[] = SUPPRESSION_SCOPE_SOURCES.followup;
 // A mail that reached the person (a queued or sending one has not gone yet, so no reply can answer it; a bounced, suppressed or failed one did not arrive).
-const WENT_OUT = ['sent', 'delivered', 'ambiguous'];
+// A spam report (`complained`) is a mail that reached the person too: asking to stop after reporting it is still a stop.
+const WENT_OUT = ['sent', 'delivered', 'ambiguous', 'complained'];
 
 export type ReplyStopOutcome = 'applied' | 'already' | 'not_stop' | 'unverified' | 'auto_reply' | 'no_mail';
 

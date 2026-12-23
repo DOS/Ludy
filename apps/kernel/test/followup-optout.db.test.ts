@@ -79,7 +79,7 @@ suite('the opt-out of the follow-up email by reply (#12178)', () => {
       [org, over.source ?? 'meetings.followup', randomUUID(), to, header, status === 'suppressed' ? 'suppressed' : 'queued', users.owner],
     );
     const id = rows[0]!.id;
-    const path: Record<string, string[]> = { queued: [], suppressed: [], failed: ['failed'], sending: ['sending'], sent: ['sending', 'sent'], delivered: ['sending', 'sent', 'delivered'], bounced: ['sending', 'sent', 'bounced'] };
+    const path: Record<string, string[]> = { queued: [], suppressed: [], failed: ['failed'], sending: ['sending'], sent: ['sending', 'sent'], delivered: ['sending', 'sent', 'delivered'], bounced: ['sending', 'sent', 'bounced'], complained: ['sending', 'sent', 'complained'] };
     for (const next of path[status] ?? []) {
       await sqlAdmin(
         `UPDATE ludy_kernel.mail_message SET status = $3, provider = CASE WHEN $3 = 'sent' THEN $4 ELSE provider END, provider_message_id = CASE WHEN $3 = 'sent' THEN $5 ELSE provider_message_id END,
@@ -269,6 +269,12 @@ suite('the opt-out of the follow-up email by reply (#12178)', () => {
     expect(await stop({ sender: 'cross@khachhang.test', inReplyTo: theirs.header }, otherOrgId)).toEqual({ outcome: 'applied' });
     expect(await suppressions('cross@khachhang.test', orgId)).toEqual([]);
     expect(await suppressions('cross@khachhang.test', otherOrgId)).toHaveLength(1);
+  });
+
+  it('answers a stop to a follow-up mail the recipient reported as spam (complained): the mail reached them, and later follow-ups to them stop', async () => {
+    const mail = await seedMail(orgId, 'spam-then-stop@khachhang.test', { status: 'complained' });
+    expect(await stop({ sender: 'spam-then-stop@khachhang.test', inReplyTo: mail.header })).toEqual({ outcome: 'applied' });
+    expect(await suppressions('spam-then-stop@khachhang.test')).toEqual([{ scope: 'followup', reason: 'manual', source_message_id: mail.id, lifted_at: null }]);
   });
 
   it('is run by the system only, and rejects an input with an extra key', async () => {
