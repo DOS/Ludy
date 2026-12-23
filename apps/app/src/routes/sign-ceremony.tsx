@@ -920,6 +920,7 @@ export function SignCeremonyPage() {
       const next = readSignTokenFromHash();
       if (hadHash) {
         scrubSignTokenHash();
+        clearDirectHandoffReceiptMeta();
       }
       if (next) {
         rememberSignToken(next);
@@ -1686,7 +1687,7 @@ export function SignCeremonyPage() {
             ...(viewState.roleLabel ? { roleLabel: viewState.roleLabel } : {}),
             signedAt: submitRes.signedAt,
             ...(nextEnvelopeStatus === 'completed' ? { completedAt: submitRes.signedAt } : {}),
-            ...(directMeta?.hasCountersigner
+            ...(nextEnvelopeStatus !== 'completed' && directMeta?.hasCountersigner
               ? {
                   hasCountersigner: true,
                   countersignerRoleLabel: directMeta.countersignerRoleLabel,

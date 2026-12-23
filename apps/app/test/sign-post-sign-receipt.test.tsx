@@ -245,6 +245,17 @@ describe('buildPostSignReceiptModel pure helper (#12135)', () => {
     });
     clearDirectHandoffReceiptMeta();
     expect(consumeDirectHandoffReceiptMeta()).toBeNull();
+
+    // Non-countersigner handoff (e.g. from /-/sign/p/<org> or 1-party /-/sign/d) clears prior stale metadata.
+    rememberDirectHandoffReceiptMeta({
+      hasCountersigner: true,
+      countersignerRoleLabel: 'Org A Director',
+    });
+    rememberDirectHandoffReceiptMeta({
+      hasCountersigner: false,
+      countersignerRoleLabel: null,
+    });
+    expect(consumeDirectHandoffReceiptMeta()).toBeNull();
   });
 
   it('formats valid timestamps in Asia/Ho_Chi_Minh and rejects invalid strings', () => {
