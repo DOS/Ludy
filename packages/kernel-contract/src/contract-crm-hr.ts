@@ -420,6 +420,8 @@ import {
   zQuoteLogoSet,
   zQuoteSetting,
   zQuoteSettingSet,
+  zQuoteStockCatalogQuery,
+  zQuoteStockCatalogResult,
   zQuoteSuggestInput,
   zQuoteSuggested,
   zQuoteSummary,
@@ -1574,6 +1576,8 @@ export const crmContract = {
     defaults: oc.input(zQuoteDefaultsQuery).output(zQuoteDefaults),
     // Dy's proposal for the lines (#2698): a read that never stores; a person applies or drops each line, and saves with `save`.
     suggest: oc.input(zQuoteSuggestInput).output(zQuoteSuggested),
+    // Bounded read-only Finance stock catalog lookup for Quote Editor (#11934): selling-side fields only, graceful fallback when Finance is off.
+    stockCatalog: oc.input(zQuoteStockCatalogQuery).output(zQuoteStockCatalogResult),
     // The "Báo giá" tab of the Reports screen (#2699): counts and totals by status.
     report: oc.input(zQuoteReportQuery).output(zQuoteReport),
     presets: {
@@ -1612,8 +1616,8 @@ export const crmContract = {
       .input(zSalesOrderCommissionFactsQuery)
       .output(zSalesOrderCommissionFactsResult),
     cancel: oc.input(zSalesOrderCancel).output(zSalesOrderSummary),
-    // A person marks a goods line delivered, or takes the mark back (#2697, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
-    deliver: oc.input(zSalesOrderDeliver).output(zSalesOrderDeliveryChanged),
+    // A person marks a goods line delivered, or takes the mark back (#2697, #11937, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
+    deliver: oc.input(zSalesOrderDeliver.extend({ idempotencyKey: z.uuid().optional() })).output(zSalesOrderDeliveryChanged),
     undeliver: oc.input(zSalesOrderUndeliver).output(zSalesOrderDeliveryChanged),
     // GHN shipping from a confirmed sales order (#6823, owner decision 2026-12-06).
     ghnConfig: oc.input(z.strictObject({})).output(zGhnConfigView),

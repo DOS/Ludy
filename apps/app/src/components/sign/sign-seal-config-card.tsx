@@ -284,7 +284,7 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
 
       <CardContent className="space-y-5">
         {data.expiryStatus === 'expiring_soon' && data.daysUntilExpiry !== null ? (
-          <Alert data-testid="sign-seal-expiry-alert">
+          <Alert role="status" data-testid="sign-seal-expiry-alert">
             <AlertDescription>
               {t('expiringSoonAlert', { days: String(data.daysUntilExpiry) })}
             </AlertDescription>
@@ -292,7 +292,7 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
         ) : null}
 
         {data.expiryStatus === 'expired' ? (
-          <Alert variant="destructive" data-testid="sign-seal-expired-alert">
+          <Alert variant="destructive" role="alert" data-testid="sign-seal-expired-alert">
             <AlertDescription>{t('expiredAlert')}</AlertDescription>
           </Alert>
         ) : null}
@@ -357,6 +357,10 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
           ) : null}
         </div>
 
+        {explainMutation.error ? (
+          <ErrorText>{errorMessage(explainMutation.error)}</ErrorText>
+        ) : null}
+
         {explanation ? (
           <div
             className="space-y-2 rounded-lg border border-border bg-muted/40 p-3 text-sm"
@@ -396,7 +400,7 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
                 id={`${idPrefix}-mode`}
                 value={mode}
                 disabled={!canEdit}
-                className="min-h-11"
+                className="min-h-11 w-full [&_select]:min-h-11"
                 onChange={(e) => setModeDraft(e.target.value as SignSealMode)}
                 data-testid="sign-seal-mode-select"
               >
@@ -476,6 +480,7 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
                 <Textarea
                   id={`${idPrefix}-cert-pem`}
                   rows={3}
+                  className="min-h-20 font-mono text-xs"
                   placeholder="-----BEGIN CERTIFICATE-----"
                   value={certPem}
                   onChange={(e) => setCertPem(e.target.value)}
@@ -488,6 +493,7 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
                 <Textarea
                   id={`${idPrefix}-key-pem`}
                   rows={3}
+                  className="min-h-20 font-mono text-xs"
                   placeholder="PKCS#8 PEM"
                   value={privateKeyPem}
                   onChange={(e) => setPrivateKeyPem(e.target.value)}
@@ -507,6 +513,8 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
                     className="min-h-11"
                     placeholder="https://cs-try.ssl.com"
                     value={cscBaseUrl}
+                    aria-invalid={validationError === t('cscHttpsError') || undefined}
+                    aria-describedby={validationError === t('cscHttpsError') ? `${idPrefix}-validation-error` : undefined}
                     onChange={(e) => setCscBaseUrlDraft(e.target.value)}
                     data-testid="sign-seal-csc-url"
                   />
@@ -546,6 +554,7 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
                 <Textarea
                   id={`${idPrefix}-csc-cert-pem`}
                   rows={3}
+                  className="min-h-20 font-mono text-xs"
                   placeholder="-----BEGIN CERTIFICATE-----"
                   value={certPem}
                   onChange={(e) => setCertPem(e.target.value)}
@@ -569,7 +578,7 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
             </div>
           ) : null}
 
-          {validationError ? <ErrorText>{validationError}</ErrorText> : null}
+          {validationError ? <ErrorText id={`${idPrefix}-validation-error`}>{validationError}</ErrorText> : null}
           {upsertMutation.error && !isStepUpRequired(upsertMutation.error) ? (
             <ErrorText>{errorMessage(upsertMutation.error)}</ErrorText>
           ) : null}

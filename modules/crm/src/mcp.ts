@@ -12,8 +12,8 @@
 //                when it was sent and first viewed and by which way (link or email), the day it was made and last changed; the one quote adds the notes, the terms, the buyer's name and tax code and the lines
 //                (number, kind, description, unit, quantity, unit price, discount percent, VAT rate, amount, VAT amount);
 //   sales_order  id, number, the quote's id, the deal's id and title, the party's id and name, orderDate, status (confirmed or cancelled), subtotal, VAT and total (decimal strings in VND), currency,
-//                lineCount, deliverableLineCount, deliveredLineCount (non-reversed deliveries), version, confirmedAt, cancelledAt, createdAt and updatedAt; the one sales order adds buyer (kind, name and tax code),
-//                acceptedVia, cancelReason, the lines (number, kind, description, unit, quantity, unit price, discount percent, VAT rate, amount, VAT amount) and deliveries (lineNo, deliveredOn, reversed);
+//                lineCount, deliverableLineCount, deliveredLineCount (item lines fully delivered by non-reversed deliveries), version, confirmedAt, cancelledAt, createdAt and updatedAt; the one sales order adds buyer (kind, name and tax code),
+//                acceptedVia, cancelReason, the lines (number, kind, description, unit, quantity, deliveredQuantity, remainingQuantity, unit price, discount percent, VAT rate, amount, VAT amount) and deliveries (id, lineNo, quantity, deliveredOn, reversed);
 //   booking      id, status (confirmed or cancelled), start, end, time zone, the event type (id, slug, title), the guest's name, email, phone and note (typed by a visitor), the party's id, the linked
 //                deal (id, title, stage name and kind) and the meeting's state;
 //   booking_slots  (`ludy_booking_slots`, crm.mcp.booking_slots, a company grant only) per active event type: its id, slug, title, duration, assignment, location kind, time zone, today's day, the days
@@ -36,6 +36,7 @@ import { verifiedZaloSharedPhones } from './booking-zns.ts';
 import { base as dealBase, loadStages, view as dealView } from './deals.ts';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
 import { loadQuote, quoteBase, quoteSummaryView } from './quotes.ts';
+import { loadLastSoldPrices } from './item-prices.ts';
 import { buyerOf, loadDeliveries as loadOrderDeliveries, loadLines as loadOrderLines, orderNotFound } from './sales-orders.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -242,6 +243,10 @@ export interface McpQuoteFull extends McpQuote {
   acceptedByName: string | null;
   acceptedNote: string | null;
   acceptedAt: string | null;
+  customerResponseAction: 'decline' | 'request_revision' | null;
+  customerResponseReasonCode: 'price' | 'scope' | 'timeline' | 'other' | null;
+  customerResponseNote: string | null;
+  customerResponseAt: string | null;
   buyer: { name: string; taxCode: string | null } | null;
   lines: McpQuoteLine[];
 }
@@ -318,6 +323,10 @@ export const mcpQuote = defineQuery({
       acceptedByName: line(full.acceptedByName ?? null, TEXT_MAX),
       acceptedNote: line(full.acceptedNote ?? null, LONG_TEXT_MAX),
       acceptedAt: full.acceptedAt ?? null,
+      customerResponseAction: full.customerResponseAction ?? null,
+      customerResponseReasonCode: full.customerResponseReasonCode ?? null,
+      customerResponseNote: line(full.customerResponseNote ?? null, LONG_TEXT_MAX),
+      customerResponseAt: full.customerResponseAt ?? null,
       buyer: full.buyer === null ? null : { name: plainLine(full.buyer.name, TEXT_MAX), taxCode: line(full.buyer.taxCode, 30) },
       lines: full.lines.map((l) => ({
         lineNo: l.lineNo,
@@ -426,6 +435,8 @@ export interface McpSalesOrderLine {
   description: string;
   unit: string | null;
   quantity: string | null;
+  deliveredQuantity: string | null;
+  remainingQuantity: string | null;
   unitPrice: string | null;
   discountPercent: string;
   vatRate: string | number | null;
@@ -560,16 +571,31 @@ export const mcpSalesOrders = defineQuery({
       for (const row of lineCounts) {
         lineStats.set(row.order_id, { lineCount: row.line_count, deliverableLineCount: row.deliverable_line_count });
       }
-      const deliveredCounts = await ctx.trx
-        .selectFrom('ludy_crm.sales_order_delivery as d')
-        .leftJoin('ludy_crm.sales_order_delivery as r', (j) => j.onRef('r.org_id', '=', 'd.org_id').onRef('r.reverses_id', '=', 'd.id').on('r.kind', '=', 'reversal'))
-        .select(['d.order_id', sql<number>`pg_catalog.count(*)::int`.as('delivered_line_count')])
-        .where('d.org_id', '=', ctx.orgId)
-        .where('d.order_id', 'in', orderIds)
-        .where('d.kind', '=', 'delivery')
-        .where('r.id', 'is', null)
-        .groupBy('d.order_id')
-        .execute();
+      const { rows: deliveredCounts } = await sql<{ order_id: string; delivered_line_count: number }>`
+        SELECT
+          l.order_id,
+          pg_catalog.count(*)::int AS delivered_line_count
+        FROM ludy_crm.sales_order_line l
+        WHERE l.org_id = ${ctx.orgId}::uuid
+          AND l.order_id = ANY(${orderIds}::uuid[])
+          AND l.kind = 'item'
+          AND l.quantity IS NOT NULL
+          AND (
+            SELECT COALESCE(pg_catalog.sum(d.quantity), 0)
+            FROM ludy_crm.sales_order_delivery d
+            WHERE d.org_id = l.org_id
+              AND d.order_id = l.order_id
+              AND d.line_no = l.line_no
+              AND d.kind = 'delivery'
+              AND NOT EXISTS (
+                SELECT 1
+                FROM ludy_crm.sales_order_delivery r
+                WHERE r.org_id = d.org_id
+                  AND r.reverses_id = d.id
+                  AND r.kind = 'reversal'
+              )
+          ) >= l.quantity
+        GROUP BY l.order_id`.execute(ctx.trx);
       for (const row of deliveredCounts) {
         deliveredStats.set(row.order_id, row.delivered_line_count);
       }
@@ -632,27 +658,60 @@ export const mcpSalesOrder = defineQuery({
         createdAt: iso(s.created_at),
         settledAt: s.settled_at === null ? null : iso(s.settled_at),
       }));
-    return {
-      ...salesOrderSummaryOf(row, {
-        lineCount: rawLines.length,
-        deliverableLineCount: rawLines.filter((l) => l.kind === 'item').length,
-        deliveredLineCount: deliveries.filter((d) => !d.reversed).length,
-      }),
-      buyer: { kind: buyer.kind, name: plainLine(buyer.name, TEXT_MAX), taxCode: line(buyer.taxCode, 30) },
-      acceptedVia: row.accepted_via,
-      cancelReason: line(row.cancel_reason, TEXT_MAX),
-      lines: rawLines.map((l) => ({
+    const activeQtyByLine = new Map<number, ReturnType<typeof money>>();
+    for (const d of deliveries) {
+      if (d.reversed) continue;
+      const prev = activeQtyByLine.get(d.lineNo);
+      const qty = money(d.quantity);
+      activeQtyByLine.set(d.lineNo, prev ? prev.plus(qty) : qty);
+    }
+    const zero = money(0);
+    const lines: McpSalesOrderLine[] = rawLines.map((l) => {
+      if (l.kind !== 'item' || l.quantity === null) {
+        return {
+          lineNo: l.lineNo,
+          kind: l.kind,
+          description: plainLine(l.description, TEXT_MAX),
+          unit: line(l.unit, 40),
+          quantity: l.quantity,
+          deliveredQuantity: null,
+          remainingQuantity: null,
+          unitPrice: l.unitPrice,
+          discountPercent: l.discountPercent,
+          vatRate: l.vatRate,
+          amount: l.amount,
+          vatAmount: l.vatAmount,
+        };
+      }
+      const ordered = money(l.quantity);
+      const delivered = activeQtyByLine.get(l.lineNo) ?? zero;
+      const remaining = ordered.minus(delivered);
+      return {
         lineNo: l.lineNo,
         kind: l.kind,
         description: plainLine(l.description, TEXT_MAX),
         unit: line(l.unit, 40),
         quantity: l.quantity,
+        deliveredQuantity: delivered.toFixed(),
+        remainingQuantity: (remaining.lessThan(0) ? zero : remaining).toFixed(),
         unitPrice: l.unitPrice,
         discountPercent: l.discountPercent,
         vatRate: l.vatRate,
         amount: l.amount,
         vatAmount: l.vatAmount,
-      })),
+      };
+    });
+    const deliveredLineCount = lines.filter((l) => l.kind === 'item' && l.remainingQuantity !== null && money(l.remainingQuantity).lessThanOrEqualTo(0)).length;
+    return {
+      ...salesOrderSummaryOf(row, {
+        lineCount: rawLines.length,
+        deliverableLineCount: rawLines.filter((l) => l.kind === 'item').length,
+        deliveredLineCount,
+      }),
+      buyer: { kind: buyer.kind, name: plainLine(buyer.name, TEXT_MAX), taxCode: line(buyer.taxCode, 30) },
+      acceptedVia: row.accepted_via,
+      cancelReason: line(row.cancel_reason, TEXT_MAX),
+      lines,
       deliveries,
       znsNoticeConsent: {
         proven: consent?.proven ?? false,
@@ -1140,4 +1199,140 @@ export const mcpDealContext = defineQuery({
   },
 });
 
-export const mcpCrmQueries = [mcpDeals, mcpDeal, mcpDealContext, mcpQuotes, mcpQuote, mcpQuotePresets, mcpSalesOrders, mcpSalesOrder, mcpBookings, mcpBookingSlots];
+export const MCP_ITEMS_LIST_DEFAULT = 25;
+export const MCP_ITEMS_LIST_MAX = 50;
+
+export const zMcpItemsListInput = z.strictObject({
+  q: z.string().trim().max(100).optional().describe('Optional case-insensitive filter matching item SKU (code) or name.'),
+  limit: z.number().int().min(1).max(MCP_ITEMS_LIST_MAX).default(MCP_ITEMS_LIST_DEFAULT).describe(`How many active items to return (1 to ${MCP_ITEMS_LIST_MAX}, default ${MCP_ITEMS_LIST_DEFAULT}).`),
+  cursor: z.strictObject({ sku: z.string().min(1).max(80), id: zId }).optional().describe('The `next` cursor from the previous page.'),
+});
+
+export interface McpItemRow {
+  id: string;
+  sku: string;
+  name: string;
+  unit: string;
+  onHand: string;
+  onHandAsOf: string;
+  stockStatusNote: 'on_hand_now';
+  lastSoldPrice: string | null;
+  currency: string | null;
+  tainted: true;
+}
+
+export interface McpItemsList {
+  financeEnabled: boolean;
+  asOf: string;
+  stockStatusNote: 'on_hand_now';
+  items: McpItemRow[];
+  next: { sku: string; id: string } | null;
+  tainted: true;
+}
+
+interface FinanceStockPortResult {
+  items: Array<{
+    id: string;
+    sku: string;
+    name: string;
+    unit: string;
+    onHand: string;
+    nameUnique: boolean;
+    tainted: true;
+  }>;
+  asOf: string;
+  next: { sku: string; id: string } | null;
+  tainted: true;
+}
+
+const isFinanceOffError = (error: unknown): boolean =>
+  error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED');
+
+/**
+ * `ludy_items_list`: customer-facing item catalog with provisional on-hand stock and last sold unit price (#6821, ADR-0050 A3).
+ * Gated strictly to company grants of owner/admin holding `ludy.engage.write`. Queries Finance via `ctx.query('finance.mcp.stock_items', ...)`
+ * only when Finance is installed and enabled (gracefully returning `financeEnabled: false` and empty `items` when off), enriches with CRM
+ * `lastSoldPrice` from confirmed sales orders / quotes, and NEVER exposes cost price, purchase price, COGS, or profit margin.
+ */
+export const mcpItemsList = defineQuery({
+  name: 'crm.mcp.items_list',
+  input: zMcpItemsListInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpItemsList> => {
+    requireMcpGrant(ctx, { companyOnly: true, scope: 'ludy.engage.write' });
+    const nowIso = new Date().toISOString();
+    const financeOn = ctx.installed('finance') && (ctx.appEnabled ? await ctx.appEnabled('finance') : true);
+    if (!financeOn) {
+      return {
+        financeEnabled: false,
+        asOf: nowIso,
+        stockStatusNote: 'on_hand_now',
+        items: [],
+        next: null,
+        tainted: true,
+      };
+    }
+
+    let stockRes: Awaited<ReturnType<QueryContext['query']>>;
+    try {
+      stockRes = await ctx.query<FinanceStockPortResult>('finance.mcp.stock_items', input);
+    } catch (error) {
+      if (isFinanceOffError(error)) {
+        return {
+          financeEnabled: false,
+          asOf: nowIso,
+          stockStatusNote: 'on_hand_now',
+          items: [],
+          next: null,
+          tainted: true,
+        };
+      }
+      throw error;
+    }
+
+    if (stockRes.status !== 'ok') {
+      return {
+        financeEnabled: false,
+        asOf: nowIso,
+        stockStatusNote: 'on_hand_now',
+        items: [],
+        next: null,
+        tainted: true,
+      };
+    }
+
+    const stock = stockRes.value as FinanceStockPortResult;
+    const prices = await loadLastSoldPrices(
+      ctx,
+      stock.items.map((item) => ({ id: item.id, name: item.name, unit: item.unit, nameUnique: item.nameUnique })),
+    );
+
+    const items: McpItemRow[] = stock.items.map((item) => {
+      const sold = prices.get(item.id);
+      return {
+        id: item.id,
+        sku: plainLine(item.sku, 80),
+        name: plainLine(item.name, 200),
+        unit: plainLine(item.unit, 40),
+        onHand: item.onHand,
+        onHandAsOf: stock.asOf,
+        stockStatusNote: 'on_hand_now',
+        lastSoldPrice: sold ? sold.unitPrice : null,
+        currency: sold ? plainLine(sold.currency, 10) : null,
+        tainted: true,
+      };
+    });
+
+    return {
+      financeEnabled: true,
+      asOf: stock.asOf,
+      stockStatusNote: 'on_hand_now',
+      items,
+      next: stock.next,
+      tainted: true,
+    };
+  },
+});
+
+export const mcpCrmQueries = [mcpDeals, mcpDeal, mcpDealContext, mcpItemsList, mcpQuotes, mcpQuote, mcpQuotePresets, mcpSalesOrders, mcpSalesOrder, mcpBookings, mcpBookingSlots];

@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
+import { money } from '@ludy/l10n-vn';
 import { vietnamDayOf, vietnamToday, type EngageProposalView, type SalesOrderShipmentStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -154,10 +155,20 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   const hasLiveShipment = shipments.some((s) => !NON_LIVE_STATUSES.has(s.status));
   const hasFormInputs = Boolean(recipientName.trim() || recipientPhone.trim() || recipientAddress.trim() || toDistrictId.trim() || toWardCode.trim());
   const orderDetail = orderDetailQuery.data;
-  // A line with any delivery row (including a reversed one, which crm.sales_order.deliver refuses to re-deliver) is not eligible.
-  const recordedDeliveryLineNos = new Set((orderDetail?.deliveries ?? []).map((d) => d.lineNo));
+  // Any goods line whose active (non-reversed) delivered quantity is still below its ordered quantity can receive delivery (#11937).
+  const activeDeliveredByLine = new Map<number, ReturnType<typeof money>>();
+  for (const d of orderDetail?.deliveries ?? []) {
+    if (d.reversed) continue;
+    const prev = activeDeliveredByLine.get(d.lineNo);
+    const qty = money(d.quantity);
+    activeDeliveredByLine.set(d.lineNo, prev ? prev.plus(qty) : qty);
+  }
   const undeliveredLineNos = (orderDetail?.lines ?? [])
-    .filter((l) => l.kind === 'item' && !recordedDeliveryLineNos.has(l.lineNo))
+    .filter((l) => {
+      if (l.kind !== 'item' || l.quantity === null) return false;
+      const delivered = activeDeliveredByLine.get(l.lineNo) ?? money('0');
+      return delivered.lessThan(money(l.quantity));
+    })
     .map((l) => l.lineNo);
   const prefilledDeliveryDay = deliveredShipment && orderDetail ? clampDeliveryDay(deliveredShipment.statusAt, orderDetail.orderDate) : null;
 

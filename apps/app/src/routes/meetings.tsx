@@ -57,6 +57,7 @@ import { MinutesLinkSwitchCard } from '../components/minutes-link.tsx';
 import { HrMinutesAttachSwitchCard } from '../components/hr-minutes-attach-switch.tsx';
 import { MeetingHookCard } from '../components/meeting-hook.tsx';
 import { MinutesChannelsCard } from '../components/meeting-chat.tsx';
+import { MeetingsHubAttentionBar } from '../components/meetings-hub-attention-bar.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, extractMeetingTranscriptDocx, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
@@ -94,6 +95,7 @@ import {
   type MeetingSort,
   type MeetingsTab,
 } from '../lib/meetings-list.ts';
+import { buildMeetingsHubAttention } from '../lib/meetings-hub-attention.ts';
 import '../styles/meetings-ux.css';
 import { isImeComposing } from '../lib/ime.ts';
 import { toast } from '../lib/toast.ts';
@@ -809,6 +811,7 @@ export function MeetingsPage() {
   const askPanelRef = useRef<HTMLDivElement | null>(null);
   const tabsListRef = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [attentionDismissedSlug, setAttentionDismissedSlug] = useState<string | null>(null);
   const [filter, setFilter] = useState<MeetingListFilter>(() => initialUrlState.filter);
   const [sort, setSort] = useState<MeetingSort>(() => initialUrlState.sort);
   const [trackedSlug, setTrackedSlug] = useState(slug);
@@ -983,6 +986,7 @@ export function MeetingsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const openActionsPresetRef = useRef<HTMLButtonElement | null>(null);
 
   // Deduplicated with MeetingAsk's own query so ?tool=ask focus waits until the ask textarea mounts.
   const askStatusResolved =
@@ -1087,6 +1091,7 @@ export function MeetingsPage() {
   // The labels the recorders put on the meetings the person reads (#4955): each row of the list carries them (#4966), so the list shows them, filters by them, offers the choices of the meetings it holds, and
   // the search asks the server for the lines of the labelled meetings (#4965).
   const allMeetings = meetingsQuery.data ?? [];
+  const attentionSummary = useMemo(() => buildMeetingsHubAttention(allMeetings), [allMeetings]);
   const labelChoices = useMemo(() => labelChoicesOf(allMeetings), [allMeetings]);
   const entityChoices = useMemo(() => entityChoicesOf(allMeetings), [allMeetings]);
   const totalOpenActions = openActionsTotalQuery.data?.totalOpen ?? 0;
@@ -1315,7 +1320,7 @@ export function MeetingsPage() {
           <PlatformRecordings slug={slug} />
 
           {/* Compact collapsible utility strip: at most one AI/search tool expanded at a time so the table stays above the fold. */}
-          <div className="space-y-3" data-testid="meetings-utility-strip">
+          <div className="meetings-utility-strip space-y-3" data-testid="meetings-utility-strip">
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
@@ -1413,6 +1418,20 @@ export function MeetingsPage() {
               </div>
             )}
           </div>
+
+          <MeetingsHubAttentionBar
+            slug={slug}
+            summary={attentionSummary}
+            serverTotalOpenActions={openActionsTotalQuery.data?.totalOpen}
+            openActionsFilterActive={filter.hasOpenActions}
+            onToggleOpenActionsFilter={() => setFilter((cur) => ({ ...cur, hasOpenActions: !cur.hasOpenActions }))}
+            dismissed={attentionDismissedSlug === slug}
+            onDismiss={() => {
+              setAttentionDismissedSlug(slug);
+              const focusTarget = openActionsPresetRef.current ?? searchInputRef.current;
+              focusTarget?.focus?.({ preventScroll: true });
+            }}
+          />
 
           <div className="space-y-2">
             <FilterBar
@@ -1713,6 +1732,7 @@ export function MeetingsPage() {
                 {t('filters.presetMine')}
               </Button>
               <Button
+                ref={openActionsPresetRef}
                 type="button"
                 size="sm"
                 variant={filter.hasOpenActions ? 'secondary' : 'outline'}

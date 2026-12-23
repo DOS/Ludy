@@ -6,6 +6,8 @@ import { zAccountCode, zBaseCurrency, zId, zLocalDate, zMoney } from './schemas.
 
 export const ADVANCE_REQUEST_COMMAND = 'finance.advance_request.approve';
 export const ADVANCE_REQUEST_KIND = 'finance.advance_request';
+export const ADVANCE_REFUND_COMMAND = 'finance.advance_request.refund_approve';
+export const ADVANCE_REFUND_KIND = 'finance.advance_refund';
 export const EXPENSE_CLAIM_COMMAND = 'finance.expense_claim.approve';
 export const EXPENSE_CLAIM_KIND = 'finance.expense_claim';
 
@@ -162,6 +164,49 @@ export const zAdvanceRequestApproveResult = z.strictObject({
   voucherCode: z.string(),
 });
 export type AdvanceRequestApproveResult = z.infer<typeof zAdvanceRequestApproveResult>;
+
+// ---------------------------------------------------------------------------
+// Employee Advance Cash Refund (TK 141 return-only, #11438)
+// ---------------------------------------------------------------------------
+
+export const zAdvanceRefundPrepareInput = z.strictObject({
+  advanceId: zId,
+  refundDate: zLocalDate,
+  amount: zPositiveDecimal,
+  receiptAccount: zAccountCode,
+  note: z.string().trim().min(1).max(300).refine(noControl, 'no control characters').optional(),
+});
+export type AdvanceRefundPrepareInput = z.infer<typeof zAdvanceRefundPrepareInput>;
+
+export const zAdvanceRefundProposalPayload = z.strictObject({
+  advanceId: zId,
+  legalEntityId: zId,
+  partyId: zId,
+  partyName: z.string().min(1).max(300),
+  date: zLocalDate,
+  amount: zPositiveDecimal,
+  total: zPositiveDecimal,
+  currency: zBaseCurrency,
+  receiptAccount: zAccountCode,
+  note: z.string().min(1).max(300),
+  regime: z.string().min(1).max(40).optional(),
+  chartVersion: z.string().min(1).max(40).optional(),
+});
+export type AdvanceRefundProposalPayload = z.infer<typeof zAdvanceRefundProposalPayload>;
+
+export const zAdvanceRefundApproveInput = z.strictObject({
+  payload: zAdvanceRefundProposalPayload,
+  acceptFailedChecks: z.boolean().default(false),
+});
+export type AdvanceRefundApproveInput = z.infer<typeof zAdvanceRefundApproveInput>;
+
+export const zAdvanceRefundApproveResult = z.strictObject({
+  advance: zEmployeeAdvanceView,
+  voucherId: zId,
+  journalEntryId: zId,
+  voucherCode: z.string(),
+});
+export type AdvanceRefundApproveResult = z.infer<typeof zAdvanceRefundApproveResult>;
 
 // ---------------------------------------------------------------------------
 // Expense Claim / Advance Settlement & Direct Reimbursement

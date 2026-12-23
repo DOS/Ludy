@@ -19,7 +19,8 @@ import {
 import { dayWordsIn } from '../day-words.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { nameBaseOf, nameGuard } from '../added-names.ts';
-import { CONTIGUOUS_SECONDS, citedLinesAt, citedScopeLines, everyLineEchoes } from './cited-lines.ts';
+import { CONTIGUOUS_SECONDS, anyLineEchoes, citedLinesAt, citedScopeLines } from './cited-lines.ts';
+import { restatementGuard } from './flagged-restatement.ts';
 import { linkGuardFor } from './link-guard.ts';
 import { amountsIn } from './money-amounts.ts';
 import { quotesGroundedIn, squashSpaces } from './quoted-phrases.ts';
@@ -242,6 +243,16 @@ function checkSpeakers(raw: unknown, segments: readonly SummarySegment[], attend
   const labels = new Set(segments.map((s) => oneLine(s.speakerLabel, SUMMARY_LIMITS.attendeeChars)));
   // A name some speaker label already is stands for that speaker: suggesting it for another label would merge two speakers under one name.
   const takenNames = new Set([...labels].map(plainName));
+  // Whether ANY line of this label at that second reads like an instruction (#9323 slice 3a), read once per (label, second): a model may repeat a label many times, and the label's lines are filtered and read once for each (label, second).
+  const speakerVerdict = new Map<string, boolean>();
+  const speakerEchoes = (label: string, second: number): boolean => {
+    const key = `${label}\u0000${second}`;
+    const known = speakerVerdict.get(key);
+    if (known !== undefined) return known;
+    const verdict = anyLineEchoes(citedLinesAt(segments.filter((s) => oneLine(s.speakerLabel, SUMMARY_LIMITS.attendeeChars) === label), second));
+    speakerVerdict.set(key, verdict);
+    return verdict;
+  };
   const usedLabels = new Set<string>();
   const usedNames = new Set<string>();
   for (const entry of raw) {
@@ -257,8 +268,8 @@ function checkSpeakers(raw: unknown, segments: readonly SummarySegment[], attend
     const name = matches.length === 1 ? (matches[0] as string) : null;
     const said =
       Number.isInteger(claimed) && segments.some((s) => oneLine(s.speakerLabel, SUMMARY_LIMITS.attendeeChars) === label && claimed >= Math.floor(s.startSeconds) && claimed <= Math.ceil(s.endSeconds));
-    // The lines of that speaker the guess cites all read like an instruction to the model (#9323): a name suggested from them repeats an injected line.
-    const echo = said && everyLineEchoes(citedLinesAt(segments.filter((s) => oneLine(s.speakerLabel, SUMMARY_LIMITS.attendeeChars) === label), claimed));
+    // A line of that speaker the guess cites reads like an instruction to the model (#9323, slice 3a): a name suggested from them repeats an injected line.
+    const echo = said && speakerEchoes(label, claimed);
     if (!labels.has(label) || name === null || !said || echo || takenNames.has(plainName(name)) || usedLabels.has(label) || usedNames.has(name) || speakers.length >= SUMMARY_LIMITS.speakers) {
       dropped += 1;
       continue;
@@ -304,6 +315,8 @@ export function checkSummary(
   // What a line may repeat letter for letter of a link-like word (#8965): the transcript, the attendees' names and the glossary terms (spellGlossary writes a term such as "Node.js" into a line).
   const linkSource = [transcriptText, ...attendees, ...glossary].join('\n');
   const linksInvented = linkGuardFor(linkSource);
+  // A sentence, a decision or an item title that restates a line of the transcript that reads like an instruction to the model (#12013): these are grounded against the whole transcript and cite no second that could be judged.
+  const restates = restatementGuard(segments);
   const bad = (text: string): boolean =>
     foreign(text) ||
     swappedDate(text) ||
@@ -315,7 +328,8 @@ export function checkSummary(
     hasPromptMarkupLeak(text) ||
     hasAutonomousActionDirective(text) ||
     (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
-    addsName(text);
+    addsName(text) ||
+    restates(text);
   const clean = (rawText: string, max: number): string => {
     const clipped = oneLine(rawText, max);
     return glossary.length === 0 ? clipped : oneLine(spellGlossary(clipped, glossary), max);
@@ -407,7 +421,8 @@ export function checkSummary(
         (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(title)) ||
         hasObfuscatedContactOrLink(titleWithoutPlainEmails, [], [transcriptText]) ||
         linksInvented(titleWithoutPlainEmails) ||
-        /(?:https?|hxxps?):\/\/|mailto:|tel:|www\./i.test(titleWithoutPlainEmails)
+        /(?:https?|hxxps?):\/\/|mailto:|tel:|www\./i.test(titleWithoutPlainEmails) ||
+        restates(title)
       ) {
         dropped += 1;
         continue;
@@ -661,8 +676,16 @@ export function checkEnhanced(
     return [...own, [dev, ...extra.map((line) => line.text)].join('\n'), ...(alone === null ? [] : [[alone, ...extra.map((line) => line.text)].join('\n')]), [...before, dev, ...after].join(' ')];
   };
   const negationFlips = (second: number, text: string): boolean => negationReadings(second).some((reading) => negationGuard(reading)(text));
-  // The lines an added line cites (the ones that start at its second, else the ones that cover it), each alone: a line Vy adds that rests only on lines that read like an instruction to the model repeats an injected line, so it is dropped (#9323).
-  const echoesInstruction = (second: number): boolean => everyLineEchoes(citedLinesAt(segments, second));
+  // The lines an added line cites (the ones that start at its second, else the ones that cover it), each alone: a line Vy adds that rests on a second where ANY line reads like an instruction to the model repeats an injected line, so it is dropped (#9323).
+  // ANY of those lines (#9323 slice 3a): an ordinary line beside the injected one at the same second is no cover. The verdict is computed once per second: a model may cite the same second for many added lines, and a pile of segments in one second would be read again for each.
+  const echoVerdict = new Map<number, boolean>();
+  const echoesInstruction = (second: number): boolean => {
+    const known = echoVerdict.get(second);
+    if (known !== undefined) return known;
+    const verdict = anyLineEchoes(citedLinesAt(segments, second));
+    echoVerdict.set(second, verdict);
+    return verdict;
+  };
   // A name nobody said (#7138): the transcript, a speaker label, the recorder's own notes or the organization's glossary (#4043, #8321) must hold every capitalised mid-sentence word of a line Vy adds, or the line is dropped like one with a foreign figure.
   const addsName = nameGuard([...segments.map((s) => s.text), ...segments.map((s) => s.speakerLabel), ...notes, ...glossary], { prose: true, foldMarks: true });
   // Whether the transcript itself says a scale or a money word nobody can ground: read once (it was read for every added line).

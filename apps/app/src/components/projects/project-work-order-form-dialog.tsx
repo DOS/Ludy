@@ -14,13 +14,14 @@ import {
   PROJECT_WORK_ORDER_VENDOR_NAME_MAX,
   PROJECT_WORK_ORDER_VENDOR_TAX_CODE_MAX,
   isCalendarDate,
+  type ProjectBudgetLine,
   type ProjectTaskCard,
   type ProjectWorkOrderCurrency,
   type ProjectWorkOrderItem,
   type ProjectWorkOrderVatRate,
   type ProjectWorkOrderVendorKind,
 } from '@ludy/kernel-contract';
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -79,6 +80,7 @@ export interface ProjectWorkOrderFormDraft {
   scopeMd: string;
   taskId: string;
   milestoneId: string;
+  budgetLineId: string;
   agreedAmount: string;
   vatRate: ProjectWorkOrderVatRate;
   dueOn: string;
@@ -107,6 +109,7 @@ export function initialWorkOrderFormDraft(
       scopeMd: editing.scopeMd ?? '',
       taskId: editing.taskId ?? '',
       milestoneId: editing.milestoneId ?? '',
+      budgetLineId: editing.budgetLineId ?? '',
       agreedAmount: editing.agreedAmount,
       vatRate: editing.vatRate,
       dueOn: editing.dueOn ?? '',
@@ -124,6 +127,7 @@ export function initialWorkOrderFormDraft(
     scopeMd: '',
     taskId: '',
     milestoneId: '',
+    budgetLineId: '',
     agreedAmount: '',
     vatRate: 'KCT',
     dueOn: '',
@@ -162,6 +166,7 @@ export interface ProjectWorkOrderFormDialogProps {
   projectCurrency: ProjectWorkOrderCurrency;
   financeEnabled: boolean;
   tasks?: readonly ProjectTaskCard[] | undefined;
+  budgetLines?: readonly ProjectBudgetLine[] | undefined;
   editingWorkOrder: ProjectWorkOrderItem | null;
   onSaved?: ((result?: { magicUrl?: string | null; workOrder?: ProjectWorkOrderItem }) => void) | undefined;
   scopeActionSlot?: ((ctx: ProjectWorkOrderScopeActionContext) => ReactNode) | undefined;
@@ -200,6 +205,7 @@ function ProjectWorkOrderFormDialogContent({
   projectCurrency,
   financeEnabled,
   tasks = [],
+  budgetLines,
   editingWorkOrder,
   onSaved,
   scopeActionSlot,
@@ -256,6 +262,29 @@ function ProjectWorkOrderFormDialogContent({
     retry: false,
     staleTime: 60_000,
   });
+
+  const budgetLinesQuery = useQuery({
+    ...orpc.projects.budgetLines.list.queryOptions({
+      input: { projectId, includeArchived: true },
+    }),
+    enabled: projectId !== '' && budgetLines === undefined,
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const resolvedBudgetLines = useMemo<readonly ProjectBudgetLine[]>(
+    () =>
+      budgetLines ??
+      (Array.isArray(budgetLinesQuery.data?.lines) ? budgetLinesQuery.data.lines : []),
+    [budgetLines, budgetLinesQuery.data?.lines],
+  );
+  const selectableBudgetLines = useMemo(
+    () =>
+      resolvedBudgetLines.filter(
+        (line) => line.status !== 'archived' || line.id === draft.budgetLineId,
+      ),
+    [resolvedBudgetLines, draft.budgetLineId],
+  );
 
   const createMutation = useMutation(orpc.projects.workOrders.create.mutationOptions());
   const updateMutation = useMutation(orpc.projects.workOrders.update.mutationOptions());
@@ -331,6 +360,7 @@ function ProjectWorkOrderFormDialogContent({
           scopeMd: trimmedScope === '' ? null : trimmedScope,
           taskId: draft.taskId.trim() || null,
           milestoneId: draft.milestoneId.trim() || null,
+          budgetLineId: draft.budgetLineId.trim() || null,
           agreedAmount: trimmedAmount,
           currency: effectiveCurrency,
           vatRate: draft.vatRate,
@@ -366,6 +396,7 @@ function ProjectWorkOrderFormDialogContent({
         scopeMd: trimmedScope === '' ? null : trimmedScope,
         taskId: draft.taskId.trim() || null,
         milestoneId: draft.milestoneId.trim() || null,
+        budgetLineId: draft.budgetLineId.trim() || null,
         agreedAmount: trimmedAmount,
         currency: projectCurrency,
         vatRate: draft.vatRate,
@@ -781,6 +812,30 @@ function ProjectWorkOrderFormDialogContent({
                 </div>
               )}
 
+              {(selectableBudgetLines.length > 0 || draft.budgetLineId !== '') && (
+                <div className="space-y-1 sm:col-span-2">
+                  <Label htmlFor={`${idPrefix}-budget-line`} className="text-xs">
+                    {t('budgetLineLabel')}
+                  </Label>
+                  <NativeSelect
+                    id={`${idPrefix}-budget-line`}
+                    value={draft.budgetLineId}
+                    onChange={(e) =>
+                      updateDraft((prev) => ({ ...prev, budgetLineId: e.target.value }))
+                    }
+                    className="w-full text-xs [&>select]:min-h-11"
+                    data-testid="work-order-budget-line-select"
+                  >
+                    <NativeSelectOption value="">{t('noneSelectedOption')}</NativeSelectOption>
+                    {selectableBudgetLines.map((line) => (
+                      <NativeSelectOption key={line.id} value={line.id}>
+                        {line.code} - {line.name}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+              )}
+
               <div className="space-y-1">
                 <Label htmlFor={`${idPrefix}-amount`} className="text-xs">
                   {t('agreedAmountLabel', { currency: effectiveCurrency })}
@@ -1026,6 +1081,7 @@ export function ProjectWorkOrderFormDialog(props: ProjectWorkOrderFormDialogProp
           projectCurrency={props.projectCurrency}
           financeEnabled={props.financeEnabled}
           tasks={props.tasks}
+          budgetLines={props.budgetLines}
           editingWorkOrder={props.editingWorkOrder}
           onSaved={props.onSaved}
           scopeActionSlot={props.scopeActionSlot}

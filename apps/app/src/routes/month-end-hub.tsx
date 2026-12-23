@@ -292,6 +292,8 @@ const KNOWN_FINDING_CODES = new Set([
   'cit_tt96_unpaid_charter_capital',
   'cit_tt96_welfare_cap',
   'cit_provisional_under_80pct',
+  'cit_decree441_cash_purchase_review',
+  'cit_decree441_cash_payroll_review',
 ]);
 
 export function TaxRiskExplanationBadge({ finding }: { finding: TaxRiskFindingContract }) {
@@ -1494,6 +1496,8 @@ export function TaxFilingReceiptsPanel({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const fileSeqRef = useRef(0);
+  // Bumped on every manual file pick so an in-flight GNT parse cannot overwrite the newer file (#10993).
+  const [manualPickCount, setManualPickCount] = useState(0);
   const defaultSubmittedOnRef = useRef(vietnamToday(today));
   defaultSubmittedOnRef.current = vietnamToday(today);
 
@@ -1515,6 +1519,7 @@ export function TaxFilingReceiptsPanel({
 
   const handleFileChange = async (file: File | null) => {
     const seq = ++fileSeqRef.current;
+    setManualPickCount((n) => n + 1);
     setUploadNotice(null);
     setFileError(null);
     setComputedSha256(null);
@@ -1730,7 +1735,7 @@ export function TaxFilingReceiptsPanel({
               canFile={canFile}
               slug={slug}
               legalEntityId={legalEntityId}
-              resetKey={month}
+              resetKey={`${month}:${manualPickCount}`}
               parsedResult={gntParsed}
               onPrefilled={handleGntPrefilled}
               onClear={handleClearGntPrefill}

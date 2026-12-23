@@ -119,6 +119,43 @@ import {
   zProjectBudgetLineVarianceSummaryResult,
 } from './projects-budget-lines.ts';
 import {
+  zProjectSnagCreateInput,
+  zProjectSnagDeleteInput,
+  zProjectSnagDeleteResult,
+  zProjectSnagDispatchWorkOrderInput,
+  zProjectSnagDispatchWorkOrderResult,
+  zProjectSnagGetInput,
+  zProjectSnagLinkTaskInput,
+  zProjectSnagLinkTaskResult,
+  zProjectSnagListInput,
+  zProjectSnagListResult,
+  zProjectSnagMutateResult,
+  zProjectSnagTransitionInput,
+  zProjectSnagUpdateInput,
+  zProjectWarrantyCreateInput,
+  zProjectWarrantyDeleteInput,
+  zProjectWarrantyDeleteResult,
+  zProjectWarrantyListInput,
+  zProjectWarrantyListResult,
+  zProjectWarrantyMarkRetentionStatusInput,
+  zProjectWarrantyMutateResult,
+  zProjectWarrantyRequestRetentionReleaseInput,
+  zProjectWarrantyRequestRetentionReleaseResult,
+  zProjectWarrantySpawnMaintenanceTaskInput,
+  zProjectWarrantySpawnMaintenanceTaskResult,
+  zProjectWarrantySummaryInput,
+  zProjectWarrantySummaryResult,
+  zProjectWarrantyUpdateInput,
+} from './projects-snags-warranty.ts';
+import {
+  zProjectBoqAdvisorInput,
+  zProjectBoqAdvisorResult,
+} from './projects-boq-advisor.ts';
+import {
+  zProjectWarrantyAdvisorInput,
+  zProjectWarrantyAdvisorResult,
+} from './projects-warranty-advisor.ts';
+import {
   zProjectCostControlAuditInput,
   zProjectCostControlAuditResult,
   zProjectCostControlSummaryResult,
@@ -2374,6 +2411,56 @@ export const projectsContract = {
     batchAssign: oc
       .input(zProjectBudgetLineBatchAssignInput.extend({ idempotencyKey: zId }))
       .output(zProjectBudgetLineBatchAssignResult),
+    vyAdvise: oc
+      .input(zProjectBoqAdvisorInput)
+      .output(zProjectBoqAdvisorResult),
+  },
+  snags: {
+    list: oc.input(zProjectSnagListInput).output(zProjectSnagListResult),
+    get: oc.input(zProjectSnagGetInput).output(zProjectSnagMutateResult),
+    create: oc
+      .input(zProjectSnagCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSnagMutateResult),
+    update: oc
+      .input(zProjectSnagUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSnagMutateResult),
+    transition: oc
+      .input(zProjectSnagTransitionInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSnagMutateResult),
+    delete: oc
+      .input(zProjectSnagDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSnagDeleteResult),
+    linkTask: oc
+      .input(zProjectSnagLinkTaskInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSnagLinkTaskResult),
+    dispatchWorkOrder: oc
+      .input(zProjectSnagDispatchWorkOrderInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSnagDispatchWorkOrderResult),
+  },
+  warranties: {
+    list: oc.input(zProjectWarrantyListInput).output(zProjectWarrantyListResult),
+    summary: oc.input(zProjectWarrantySummaryInput).output(zProjectWarrantySummaryResult),
+    create: oc
+      .input(zProjectWarrantyCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectWarrantyMutateResult),
+    update: oc
+      .input(zProjectWarrantyUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectWarrantyMutateResult),
+    delete: oc
+      .input(zProjectWarrantyDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectWarrantyDeleteResult),
+    requestRetentionRelease: oc
+      .input(zProjectWarrantyRequestRetentionReleaseInput.extend({ idempotencyKey: zId }))
+      .output(zProjectWarrantyRequestRetentionReleaseResult),
+    markRetentionStatus: oc
+      .input(zProjectWarrantyMarkRetentionStatusInput.extend({ idempotencyKey: zId }))
+      .output(zProjectWarrantyMutateResult),
+    spawnMaintenanceTask: oc
+      .input(zProjectWarrantySpawnMaintenanceTaskInput.extend({ idempotencyKey: zId }))
+      .output(zProjectWarrantySpawnMaintenanceTaskResult),
+    advise: oc
+      .input(zProjectWarrantyAdvisorInput)
+      .output(zProjectWarrantyAdvisorResult),
   },
   costControl: {
     summary: oc

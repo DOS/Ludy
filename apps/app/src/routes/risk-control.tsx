@@ -97,6 +97,17 @@ const KNOWN_FINDING_CODES = new Set<string>([
   'cit_tt96_unpaid_charter_capital',
   'cit_tt96_welfare_cap',
   'cit_provisional_under_80pct',
+  'cit_decree441_cash_purchase_review',
+  'cit_decree441_cash_payroll_review',
+]);
+
+const DECREE_441_FINDING_CODES = new Set<string>([
+  'cit_decree441_cash_purchase_review',
+  'cit_decree441_cash_payroll_review',
+]);
+
+const VAT_NON_CASH_FINDING_CODES = new Set<string>([
+  'non_cash_invoice_unchecked',
 ]);
 
 function monthEndIsoDate(month: string): string {
@@ -846,6 +857,34 @@ export function RiskControlView({ slug }: { slug: string }) {
                                   ) : null}
                                 </div>
                               </div>
+                              {VAT_NON_CASH_FINDING_CODES.has(finding.code) ? (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge
+                                    variant="secondary"
+                                    className={WRAP_BADGE_CLASS}
+                                    data-testid="risk-control-vat-scope-badge"
+                                  >
+                                    {t('sections.crossAudit.vatScopeBadge')}
+                                  </Badge>
+                                </div>
+                              ) : null}
+                              {DECREE_441_FINDING_CODES.has(finding.code) ? (
+                                <div className="space-y-1">
+                                  <Badge
+                                    variant="warning"
+                                    className={WRAP_BADGE_CLASS}
+                                    data-testid="risk-control-decree441-verify-badge"
+                                  >
+                                    {t('sections.crossAudit.decree441VerifyBadge')}
+                                  </Badge>
+                                  <p
+                                    className="text-xs text-muted-foreground"
+                                    data-testid="risk-control-decree441-no-auto-note"
+                                  >
+                                    {t('sections.crossAudit.decree441NoAutoApproveNote')}
+                                  </p>
+                                </div>
+                              ) : null}
                               {finding.legalRefId ? (
                                 <div className="flex flex-wrap items-center gap-2">
                                   <LegalCitationBadge

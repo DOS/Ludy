@@ -881,6 +881,63 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectBoqAdvisor: async () => ({
+      output: {
+        summary:
+          'Du an Thi cong gian hang SME co 1 hang muc BOQ vuot du toan 10.000.000 VND va 1 khoan chi 5.000.000 VND can gan ma.',
+        highlights: [
+          'Hang muc BOQ-01 da dat muc chiu chi 90.000.000 VND tren du toan dieu chinh 80.000.000 VND.',
+          'Khoan xuat vat tu Khung nhom dinh hinh tri gia 5.000.000 VND khop voi nhom vat tu cua BOQ-01.',
+        ],
+        starterRows: [],
+        retagSuggestions: [
+          {
+            itemKind: 'material_issue',
+            itemId: '01900000-0000-7000-8000-000000000982',
+            suggestedBudgetLineId: '01900000-0000-7000-8000-000000000981',
+            confidence: 'high',
+            reason: 'Khop nhom vat tu va tu khoa khung nhom cua BOQ-01.',
+          },
+        ],
+        recommendedActions: [
+          {
+            kind: 'review_overrun_lines',
+            priority: 'high',
+            flagCode: 'LINE_OVER_BUDGET',
+            citedBudgetLineIds: ['01900000-0000-7000-8000-000000000981'],
+            label: 'Ra soat hang muc BOQ-01 vuot du toan',
+            rationale: 'Can kiem tra muc vuot 10.000.000 VND truoc khi duyet chi moi.',
+          },
+        ],
+        verifiedFlagCodes: ['LINE_OVER_BUDGET', 'UNALLOCATED_COST_POOL'],
+      },
+      usage: zeroUsage,
+    }),
+    projectWarrantyAdvisor: async () => ({
+      output: {
+        coverageVerdict: 'in_warranty',
+        coverageRationale:
+          'Lỗi SNAG-001 nằm trong thời hạn phiếu WAR-001 (2026-06-01 đến 2027-06-01) và không có dấu hiệu ngoài phạm vi.',
+        matchedWarrantyId: '01900000-0000-7000-8000-000000000701',
+        dispatchRecommendations: [
+          {
+            kind: 'subcontractor',
+            targetId: '01900000-0000-7000-8000-000000000731',
+            rationale: 'Khớp hạng mục chống thấm trần đã thi công trước đó.',
+            priority: 'high',
+          },
+        ],
+        clientReplyDraft:
+          'Cảm ơn Quý khách đã phản hồi sự cố SNAG-001. Hạng mục này thuộc phiếu bảo hành WAR-001 (hiệu lực đến 2027-06-01). Đội kỹ thuật sẽ liên hệ xác nhận lịch kiểm tra sớm nhất.',
+        outOfWarrantyQuoteLines: [],
+        verifiedFlagCodes: ['WITHIN_WARRANTY_WINDOW', 'CRITICAL_DEFECT', 'PORTAL_TAINTED_DEFECT'],
+        highlights: [
+          'Phiếu WAR-001 còn hiệu lực đến 2027-06-01.',
+          'Lỗi SNAG-001 ở mức nghiêm trọng, cần xác minh hiện trường.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectImportAssist: async () => ({
       output: {
         summary:

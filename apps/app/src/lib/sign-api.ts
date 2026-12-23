@@ -10,7 +10,7 @@ import {
   SIGN_BULK_MAX_RECIPIENTS,
   SIGN_BULK_MAX_RETRY_ATTEMPTS,
   SIGN_BULK_MFA_THRESHOLD,
-  SIGN_BULK_RECIPIENT_STATUSES,
+  SIGN_BULK_OPS_STATUSES,
   SIGN_COMMENT_BODY_MAX,
   SIGN_COMMENT_QUOTE_MAX,
   SIGN_DEPOSIT_DUE_DAYS_MAX,
@@ -97,19 +97,26 @@ import {
   type SignTemplateApproverRecord,
   type SignTemplateApproversSetInput,
   type SignTemplateApproversSetResult,
+  type SignBulkAnomalySummaryInput,
+  type SignBulkAnomalySummaryResult,
+  type SignBulkCancelPendingResult,
   type SignBulkCancelResult,
   type SignBulkCheckListInput,
   type SignBulkCheckListResult,
   type SignBulkCreateInput,
   type SignBulkCreateResult,
+  type SignBulkExportCsvInput,
+  type SignBulkExportCsvResult,
   type SignBulkGetResult,
   type SignBulkListInput,
   type SignBulkListResult,
   type SignBulkMintLinkResult,
+  type SignBulkOpsStatus,
   type SignBulkRecipientStatus,
   type SignBulkRetryFailedResult,
   type SignBulkSourceKind,
   type SignBulkStatus,
+  type SignBulkStatusBreakdown,
   type SignBulkSummary,
   type SignCommentDraftReplyResult,
   type SignCommentReplyResult,
@@ -181,8 +188,13 @@ import {
   type SignPlaybookRulesListResult,
   type SignPlaybookSeverityContract,
   type SignPlaybookVerdictContract,
+  type SignPublicChangeRequestResult,
   type SignPublicCommentItem,
   type SignPublicCommentResult,
+  type SignChangeRequestResolveStatus,
+  type SignEnvelopeChangeRequestResolveResult,
+  type SignEnvelopeChangeRequestsListResult,
+  type SignEnvelopeChangeRequestsSummarizeResult,
   type SignPostSealDraftResult,
   type SignPublicBranding,
   type SignPublicDepositNoticeResult,
@@ -250,8 +262,15 @@ export {
   SIGN_BULK_MAX_RECIPIENTS,
   SIGN_BULK_MAX_RETRY_ATTEMPTS,
   SIGN_BULK_MFA_THRESHOLD,
-  SIGN_BULK_RECIPIENT_STATUSES,
+  SIGN_BULK_OPS_STATUSES,
   SIGN_DEPOSIT_DUE_DAYS_MAX,
+  type SignBulkAnomalySummaryInput,
+  type SignBulkAnomalySummaryResult,
+  type SignBulkCancelPendingResult,
+  type SignBulkExportCsvInput,
+  type SignBulkExportCsvResult,
+  type SignBulkOpsStatus,
+  type SignBulkStatusBreakdown,
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
   SIGN_DEPOSIT_NOTE_MAX,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
@@ -1185,6 +1204,25 @@ export async function downloadSignEnvelopeDossierZip(
   return response.blob();
 }
 
+export async function downloadSignEnvelopeKycAuditPdf(
+  envelopeId: string,
+  locale?: 'vi' | 'en',
+  orgSlug?: string | null,
+): Promise<Blob> {
+  const qs = locale ? `?locale=${encodeURIComponent(locale)}` : '';
+  const response = await retryWhileBusy(
+    () =>
+      apiFetch(
+        `/api/sign/envelopes/${encodeURIComponent(envelopeId)}/kyc-audit.pdf${qs}`,
+        orgSlug === undefined ? {} : { orgSlug },
+      ),
+    EXPORT_BUSY_DELAYS_MS,
+    undefined,
+    ['EXPORT_BUSY'],
+  );
+  return response.blob();
+}
+
 export async function downloadSignAuditDossierZip(
   filters: SignDossierFilterInput = {},
   orgSlug?: string | null,
@@ -1544,6 +1582,19 @@ export const signApi = {
     language?: 'vi' | 'en' | undefined;
     pages?: Array<{ page: number; text: string }> | undefined;
   }): Promise<SignCommentDraftReplyResult> => client.sign.comment.draft_reply(input),
+  listChangeRequests: (envelopeId: string): Promise<SignEnvelopeChangeRequestsListResult> =>
+    client.sign.changeRequest.list({ envelopeId }),
+  resolveChangeRequest: (input: {
+    envelopeId: string;
+    requestId: string;
+    status: SignChangeRequestResolveStatus;
+  }): Promise<SignEnvelopeChangeRequestResolveResult> =>
+    client.sign.changeRequest.resolve({ ...input, idempotencyKey: crypto.randomUUID() }),
+  summarizeChangeRequests: (input: {
+    envelopeId: string;
+    language?: 'vi' | 'en' | undefined;
+  }): Promise<SignEnvelopeChangeRequestsSummarizeResult> =>
+    client.sign.changeRequest.summarize(input),
   getEnvelopeLineage: (envelopeId: string): Promise<SignEnvelopeLineageResult> =>
     client.sign.envelope.lineage({ envelopeId }),
   getCounterpartyLineage: (input: { search?: string | undefined; limit?: number | undefined } = {}): Promise<SignCounterpartyLineageResult> =>
@@ -1948,8 +1999,14 @@ export const signApi = {
     }),
   cancelBulkBatch: (bulkSendId: string): Promise<SignBulkCancelResult> =>
     client.sign.bulk.cancel({ bulkSendId, idempotencyKey: crypto.randomUUID() }),
+  cancelPendingBulkBatch: (input: { bulkSendId: string; reason?: string }): Promise<SignBulkCancelPendingResult> =>
+    client.sign.bulk.cancel_pending({ ...input, idempotencyKey: crypto.randomUUID() }),
   retryFailedBulkBatch: (input: { bulkSendId: string; recipientIds?: string[] }): Promise<SignBulkRetryFailedResult> =>
     client.sign.bulk.retry_failed({ ...input, idempotencyKey: crypto.randomUUID() }),
+  exportBulkCsv: (input: SignBulkExportCsvInput): Promise<SignBulkExportCsvResult> =>
+    client.sign.bulk.export_csv(input),
+  getBulkAnomalySummary: (input: SignBulkAnomalySummaryInput): Promise<SignBulkAnomalySummaryResult> =>
+    client.sign.bulk.anomaly_summary(input),
   mintBulkRecipientLink: (input: {
     bulkSendId: string;
     recipientId: string;
@@ -2220,13 +2277,25 @@ export function useCreateSignBulkMutation() {
   });
 }
 
-export function useCancelSignBulkMutation() {
+export function useCancelPendingSignBulkMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (bulkSendId: string) => signApi.cancelBulkBatch(bulkSendId),
-    onSuccess: async (_res, bulkSendId) => {
-      await invalidateSignBulkQueries(qc, bulkSendId);
+    mutationFn: (input: { bulkSendId: string; reason?: string }) => signApi.cancelPendingBulkBatch(input),
+    onSuccess: async (_res, vars) => {
+      await invalidateSignBulkQueries(qc, vars.bulkSendId);
     },
+  });
+}
+
+export function useExportSignBulkCsvMutation() {
+  return useMutation({
+    mutationFn: (input: SignBulkExportCsvInput) => signApi.exportBulkCsv(input),
+  });
+}
+
+export function useSignBulkAnomalySummaryMutation() {
+  return useMutation({
+    mutationFn: (input: SignBulkAnomalySummaryInput) => signApi.getBulkAnomalySummary(input),
   });
 }
 
@@ -3173,6 +3242,19 @@ export const publicSignApi = {
       '/api/sign/decline',
       input,
     ),
+
+  submitChangeRequest: (input: {
+    token: string;
+    pageNumber: number;
+    clauseExcerpt?: string | undefined;
+    comment: string;
+  }) =>
+    postPublicJson<SignPublicChangeRequestResult>('/api/public/sign/change-request', {
+      token: input.token,
+      pageNumber: input.pageNumber,
+      clauseExcerpt: input.clauseExcerpt ?? '',
+      comment: input.comment,
+    }),
 
   delegate: (input: { token: string; delegateName: string; delegateEmail: string; reason: string }) =>
     postPublicJson<{

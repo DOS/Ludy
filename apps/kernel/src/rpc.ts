@@ -8,8 +8,10 @@ import {
   type MessengerMessageSendResult,
   type MessengerOutgoingWebhookRecord,
   type PartnerAuditListItem,
+  type PartnerDocumentRequestFulfillResult,
   type PartnerGrantListItem,
   type PartnerGrantRevokedOutput,
+  type PartnerInboxResponse,
   type TaxAuditDossierExportOut,
   type TaxAuditDossierPreviewOut,
   type TbSupportingRollForwardOut,
@@ -201,7 +203,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -497,6 +499,14 @@ import {
   projectCostControlAuditAi,
 } from './project-cost-control-audit-ai.ts';
 import {
+  prepareProjectBoqAdvisor,
+  projectBoqAdvisorAi,
+} from './project-boq-advisor-ai.ts';
+import {
+  prepareProjectWarrantyAdvisor,
+  projectWarrantyAdvisorAi,
+} from './project-warranty-advisor-ai.ts';
+import {
   prepareProjectImportAssist,
   projectImportAssistAi,
 } from './project-import-assist-ai.ts';
@@ -600,8 +610,10 @@ import {
   analyzeSignPacketConsistency,
   askSignVault,
   checkSignBulkList,
+  summarizeSignBulkAnomalies,
   compareSignPdfVersions,
   draftSignCommentReply,
+  summarizeSignChangeRequests,
   draftEnvelopePostSealSummary,
   checkSignIntake,
   suggestSignEnvelopeFolder,
@@ -2308,6 +2320,23 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const projectBoqAdvisorCoworker = projectBoqAdvisorAi(
+    conversationReader?.projectBoqAdvisor
+      ? {
+          projectBoqAdvisor: conversationReader.projectBoqAdvisor.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectWarrantyAdvisorCoworker = projectWarrantyAdvisorAi(
+    conversationReader?.projectWarrantyAdvisor
+      ? {
+          projectWarrantyAdvisor:
+            conversationReader.projectWarrantyAdvisor.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   const projectImportAssistCoworker = projectImportAssistAi(
     conversationReader?.projectImportAssist
       ? {
@@ -2710,6 +2739,14 @@ export function createRpcHandler(
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
       inCrm(context, (orgId, actor) => runtime.execute<O>(name, input, { actor, orgId }));
+  // CRM commands whose callers may send an optional caller-generated idempotencyKey for retry deduplication (#11937).
+  const crmOptionalKeyCommand =
+    (name: string) =>
+    <O, I extends { idempotencyKey?: string | undefined } = { idempotencyKey?: string | undefined }>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
+      inCrm(context, (orgId, actor) => {
+        const { idempotencyKey, ...rest } = input;
+        return runtime.execute<O>(name, rest, { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) });
+      });
 
   // The notes module (#1671): its procedures answer 404 when the deployment leaves it out, as CRM's do.
   const notes = runtime.installed('notes');
@@ -6245,6 +6282,7 @@ export function createRpcHandler(
         get: os.crm.quotes.get.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.get', input, { actor, orgId }))),
         byDeal: os.crm.quotes.byDeal.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.quotes', input, { actor, orgId }))),
         defaults: os.crm.quotes.defaults.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.defaults', input, { actor, orgId }))),
+        stockCatalog: os.crm.quotes.stockCatalog.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.stock_catalog', input, { actor, orgId }))),
         report: os.crm.quotes.report.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.report', input, { actor, orgId }))),
         presets: {
           list: os.crm.quotes.presets.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote_preset.list', input, { actor, orgId }))),
@@ -6357,7 +6395,7 @@ export function createRpcHandler(
           ),
         ),
         cancel: os.crm.salesOrders.cancel.handler(crmCommand('crm.sales_order.cancel')),
-        deliver: os.crm.salesOrders.deliver.handler(crmCommand('crm.sales_order.deliver')),
+        deliver: os.crm.salesOrders.deliver.handler(crmOptionalKeyCommand('crm.sales_order.deliver')),
         undeliver: os.crm.salesOrders.undeliver.handler(crmCommand('crm.sales_order.undeliver')),
         ghnConfig: os.crm.salesOrders.ghnConfig.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.shipping.ghn_config', {}, { actor, orgId }))),
         connectGhn: os.crm.salesOrders.connectGhn.handler(({ context, input }) =>
@@ -9201,6 +9239,16 @@ export function createRpcHandler(
       partnerAuditList: os.financePartnerConnect.partnerAuditList.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) =>
           runtime.query<PartnerAuditListItem[]>('finance.partner.audit.list', input ?? {}, { actor, orgId }),
+        ),
+      ),
+      partnerInbox: os.financePartnerConnect.partnerInbox.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<PartnerInboxResponse>('finance.partner.inbox', input ?? {}, { actor, orgId }),
+        ),
+      ),
+      partnerDocumentRequestFulfill: os.financePartnerConnect.partnerDocumentRequestFulfill.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<PartnerDocumentRequestFulfillResult>('finance.partner.document_request.fulfill', input, { actor, orgId }),
         ),
       ),
     },
@@ -15975,6 +16023,74 @@ export function createRpcHandler(
         batchAssign: os.projects.budgetLines.batchAssign.handler(
           projectsCommand('projects.budget_line.batch_assign'),
         ),
+        vyAdvise: os.projects.budgetLines.vyAdvise.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectBoqAdvisorInputsSource>(
+              'projects.budget_line.advisor_inputs',
+              {
+                projectId: input.projectId,
+                mode: input.mode,
+                ...(input.locale ? { locale: input.locale } : {}),
+              },
+              { actor, orgId },
+            );
+            return prepareProjectBoqAdvisor(
+              projectBoqAdvisorCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
+      },
+      snags: {
+        list: os.projects.snags.list.handler(projectsQuery('projects.snag.list')),
+        get: os.projects.snags.get.handler(projectsQuery('projects.snag.get')),
+        create: os.projects.snags.create.handler(projectsCommand('projects.snag.create')),
+        update: os.projects.snags.update.handler(projectsCommand('projects.snag.update')),
+        transition: os.projects.snags.transition.handler(projectsCommand('projects.snag.transition')),
+        delete: os.projects.snags.delete.handler(projectsCommand('projects.snag.delete')),
+        linkTask: os.projects.snags.linkTask.handler(projectsCommand('projects.snag.link_task')),
+        dispatchWorkOrder: os.projects.snags.dispatchWorkOrder.handler(
+          projectsCommand('projects.snag.dispatch_work_order'),
+        ),
+      },
+      warranties: {
+        list: os.projects.warranties.list.handler(projectsQuery('projects.warranty.list')),
+        summary: os.projects.warranties.summary.handler(projectsQuery('projects.warranty.summary')),
+        create: os.projects.warranties.create.handler(projectsCommand('projects.warranty.create')),
+        update: os.projects.warranties.update.handler(projectsCommand('projects.warranty.update')),
+        delete: os.projects.warranties.delete.handler(projectsCommand('projects.warranty.delete')),
+        requestRetentionRelease: os.projects.warranties.requestRetentionRelease.handler(
+          projectsCommand('projects.warranty.request_retention_release'),
+        ),
+        markRetentionStatus: os.projects.warranties.markRetentionStatus.handler(
+          projectsCommand('projects.warranty.mark_retention_status'),
+        ),
+        spawnMaintenanceTask: os.projects.warranties.spawnMaintenanceTask.handler(
+          projectsCommand('projects.warranty.spawn_maintenance_task'),
+        ),
+        advise: os.projects.warranties.advise.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectWarrantyAdvisorSource>(
+              'projects.warranty.advisor_source',
+              {
+                projectId: input.projectId,
+                snagId: input.snagId,
+                ...(input.locale ? { locale: input.locale } : {}),
+              },
+              { actor, orgId },
+            );
+            return prepareProjectWarrantyAdvisor(
+              projectWarrantyAdvisorCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
       },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
@@ -17801,13 +17917,45 @@ export function createRpcHandler(
           ),
         ),
       },
+      changeRequest: {
+        list: os.sign.changeRequest.list.handler(signQuery('sign.envelope.change_requests.list')),
+        resolve: os.sign.changeRequest.resolve.handler(signCommand('sign.envelope.change_request.resolve')),
+        summarize: os.sign.changeRequest.summarize.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            summarizeSignChangeRequests({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+      },
       bulk: {
         create: os.sign.bulk.create.handler(signCommand('sign.bulk.create')),
         cancel: os.sign.bulk.cancel.handler(signCommand('sign.bulk.cancel')),
+        cancel_pending: os.sign.bulk.cancel_pending.handler(signCommand('sign.bulk.cancel_pending')),
         retry_failed: os.sign.bulk.retry_failed.handler(signCommand('sign.bulk.retry_failed')),
         mint_link: os.sign.bulk.mint_link.handler(signNoIdempotencyCommand('sign.bulk.mint_link')),
         list: os.sign.bulk.list.handler(signQuery('sign.bulk.list')),
         get: os.sign.bulk.get.handler(signQuery('sign.bulk.get')),
+        export_csv: os.sign.bulk.export_csv.handler(signQuery('sign.bulk.export_csv')),
+        anomaly_summary: os.sign.bulk.anomaly_summary.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            summarizeSignBulkAnomalies({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
         check_list: os.sign.bulk.check_list.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             checkSignBulkList({

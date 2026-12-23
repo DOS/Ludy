@@ -59,6 +59,10 @@ const MACHINERY = new Set([
   'ludy_email.dkim_key',
   // #542 (Email E5): single-use hashed double opt-in confirmation token (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.opt_in_token',
+  // #11940 (Step 0): definer-only CredentialBroker-sealed BYO email provider secret envelope and org-bound inbound delivery event staging queue:
+  // reached only by definers, RLS enabled, zero login role grants. Land before their tables (PENDING_TABLES).
+  'ludy_email.provider_account_secret',
+  'ludy_email.provider_event_pending',
   // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.unsubscribe_revocation',
   // #10370 (External Email API v1.1 Slice 3, Step 0): outbound webhook endpoints with broker-sealed HMAC secrets (secret_envelope) and PII-minimal delivery logs:
@@ -194,9 +198,15 @@ const PENDING_TABLES = new Set<string>([
   // #9795 Step 0 (#9801) -> Step 1 (WhatsApp Business outbound templates): ludy_crm.party_whatsapp_consent, ludy_crm.whatsapp_template, ludy_crm.whatsapp_template_config, and ludy_crm.whatsapp_template_send graduated to active RLS checks.
   // #9188 Step 0 (#9944) -> Step 1: ludy_crm.deal_stage_history graduated to active RLS and APPEND_ONLY checks.
   // #10368 (External Email API v1 Slice 1, graduated from Step 0 #10378): ludy_email.api_daily_usage graduated to active MACHINERY RLS checks.
+  // #11938 (step 0): the sales pipelines of an org (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls), each owning its own ludy_crm.pipeline_stage rows. Lands before its migration.
+  'ludy_crm.pipeline',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
+  // #11940 (Wave C5b, Step 0): per-org opt-in BYO email provider config (Resend, Amazon SES, Postmark), MACHINERY sealed secret store, and MACHINERY org-scoped webhook event queue. Land before their migration.
+  'ludy_email.provider_account',
+  'ludy_email.provider_account_secret',
+  'ludy_email.provider_event_pending',
   'ludy_email.signup_form',
   'ludy_email.subscription',
   // #541 (Email E4, step 1 of 2): email block templates and immutable published template versions (org_id, apply_tenant_rls).
@@ -282,14 +292,11 @@ const PENDING_TABLES = new Set<string>([
   // #11180 Step 0 (#11199) -> Slice 1 (Wave 36B): ludy_projects.portal_messaging_settings, portal_notification, and portal_zns_consent graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + owner/admin write + briefing_sealed_closed.
   // #11385 Step 0 (#11384) -> Slice 1 (Wave 36C): ludy_projects.project_cash_advance, project_cash_advance_settlement, project_material_issue, and project_material_return graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11763 Step 0 (#11746) -> Slice 1 (Wave 37A): ludy_projects.project_budget_line graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
-  // #11799 (Projects Wave 37C Step 0): per-project defect snag and warranty tables. Land before their migration.
-  'ludy_projects.project_snag',
-  'ludy_projects.project_warranty',
+  // #11829 Step 0 (#11799) -> Slice 1 (Wave 37C): ludy_projects.project_snag and ludy_projects.project_warranty graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_warranty).
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
-  // #11871 (eSign Wave 38B Slice 108, Batch 92 main Step 0): counterparty clause change-request thread rows. Lands before its migration.
-  'ludy_sign.envelope_change_request',
+  // #11871 Step 0 -> Step 1 (eSign Wave 38B Slice 108): ludy_sign.envelope_change_request graduated to active RLS checks.
   // #11262 (eSign Wave 37 Step 0 -> 37A-2): opt-in external template catalog sources. Lands before its table.
   // #11262 Step 0 -> #11285 (eSign Wave 37C Slice 105): ludy_sign.signer_page_view graduated to active RLS checks.
   // #11262 Step 0 -> #11286 (eSign Wave 37D Slice 106): ludy_sign.org_seal_config graduated to active RLS checks.
@@ -355,6 +362,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_crm.pre_meeting_brief', () => 'false'], // Wake-driven Dy pre-meeting brief drafts (#9751): closed to member_vy via member_vy_sealed_closed; read in user and system contexts only.
   ['ludy_crm.rep_style_profile', () => 'false'], // Per-rep Dy writing style profile (#9314): closed to member_vy via member_vy_sealed_closed; read by own rep, owner/admin, system, and company MCP grant only.
   ['ludy_email.campaign_approval', () => 'false'], // Human-only R2 campaign review decisions (#544); read and written in user context alone, an agent context reads none.
+  ['ludy_email.provider_account', () => 'false'], // Per-org opt-in BYO email provider configuration (#11940); read by owner/admin in user context or system context only, agent contexts read none.
   ['ludy_hr.approval_delegation', () => 'false'], // HR (#6671): closed to agent and sealed contexts; owner/admin management and delegator/delegate reads run only in a user context.
   ['ludy_hr.attendance_bonus_policy', () => 'false'], // HR Stage 39A (#10359): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin policy management and linked active employee reads run only in a user context.
   ['ludy_hr.attendance_correction_request', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
@@ -584,7 +592,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.clause_snippet', () => 'false'], // Per-org reusable contract clause snippet (#7721 Slice 20); user or system context only, agent reads none.
   ['ludy_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
   ['ludy_sign.envelope_approval_step', () => 'false'], // Pre-send internal approval step on a draft envelope (#6346 Slice 9a); user or system context only, agent reads none.
-  ['ludy_sign.envelope_change_request', () => 'false'], // Counterparty clause change-request thread before signing (#11871 Wave 38B Slice 108 Batch 92 main Step 0); user or system context only, agent reads none.
+  ['ludy_sign.envelope_change_request', () => 'false'], // Counterparty clause change-request thread before signing (#11871 Wave 38B Slice 108 Step 0); user or system context only, agent reads none.
   ['ludy_sign.envelope_comment', () => 'false'], // Signer-side clause Q&A thread comments (#6022 Slice 7c-2); user or system context only, agent reads none.
   ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
   ['ludy_sign.envelope_folder', () => 'false'], // Envelope-to-folder assignment (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
@@ -1467,6 +1475,8 @@ let calendarHour = 0;
 let bankAccountNumber = 0;
 // A pipeline stage's place is unique per org (#2225): every factory row takes the next one.
 let stagePosition = 1;
+// Position 1 is left to the org's default pipeline, which seeding a stage may create (#11938).
+let pipelinePosition = 2;
 // A staged import row's number is unique per batch (#2229): each factory row takes the next one.
 let importRowNo = 1;
 // An org's weekly digest is marked sent once per ISO week (#1104): each row its own year.
@@ -2799,6 +2809,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #11938 (step 0): a sales pipeline of the org. Never the default one here, since an org has one default pipeline at most and seeding a stage may already have made it. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.pipeline': {
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS ${tag()}`, is_default: 'false', position: pipelinePosition++ } }),
+    update: { set: 'name = name' },
+  },
   // A stage of the CRM pipeline (#2225): open stages only here, since an org has one won and one lost stage at most.
   'ludy_crm.pipeline_stage': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } }) },
   // #9751 (Step 0): wake-driven Dy pre-meeting brief drafts (PRIMARY KEY (org_id, id), UNIQUE (org_id, target_kind, target_id, target_starts_at),
@@ -3527,6 +3542,67 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #11940 (Wave C5b, Step 0): per-org opt-in BYO email provider metadata (Resend, Amazon SES, Postmark). Partial unique index enforces at most one active BYO provider per org (WHERE is_active); seeded rows stay inactive so own-org insert controls run cleanly.
+  'ludy_email.provider_account': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'resend',
+        is_active: 'false',
+        status: 'active',
+        webhook_key: randomBytes(16).toString('hex'),
+        webhook_configured: 'false',
+        masked_key_hint: 're_...1234',
+        last_health_check_status: 'untested',
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+  },
+  // #11940 (Wave C5b, Step 0): definer-only CredentialBroker-sealed BYO email provider secret envelope (MACHINERY, zero grants to login/tenant roles).
+  'ludy_email.provider_account_secret': {
+    make: (o) => {
+      const account = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_email.provider_account',
+            values: {
+              org_id: o.id,
+              id: account,
+              provider: 'postmark',
+              is_active: 'false',
+              status: 'active',
+              webhook_key: randomBytes(16).toString('hex'),
+              webhook_configured: 'false',
+              masked_key_hint: 'pm_...1234',
+              last_health_check_status: 'untested',
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), provider_account_id: account, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #11940 (Wave C5b, Step 0): definer-only org-bound BYO email provider delivery webhook event queue (MACHINERY, zero grants to login/tenant roles).
+  'ludy_email.provider_event_pending': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'resend',
+        provider_event_id: `evt-${tag()}`,
+        provider_message_id: `msg-${tag()}`,
+        kind: 'delivered',
+        occurred_at: '2026-12-23T00:00:00Z',
+        detail: '{}',
+      },
+    }),
   },
   // Email sender domains (#540, E3): a domain the org sends from, pending until the
   // worker's check proves it. The row starts pending and unchecked (the guard b_sender_domain_guard refuses anything else on insert), and a tenant role updates only the check's columns
@@ -10759,7 +10835,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // eSign Wave 38B Slice 108 (#11871 Batch 92 main Step 0): counterparty clause change-request thread row bound to an envelope and signer; user or system context only, agent reads none. Lands in PENDING_TABLES before its migration.
+  // eSign Wave 38B Slice 108 (#11871 Step 0, expires 2027-02-28): counterparty clause change-request thread row bound to an envelope and signer; user or system context only, agent reads none. Lands in PENDING_TABLES before its migration.
   'ludy_sign.envelope_change_request': {
     make: (o) => {
       const envelope = signEnvelopeRow(o);

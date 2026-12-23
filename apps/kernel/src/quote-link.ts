@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  QUOTE_CUSTOMER_RESPONSE_NOTE_MAX,
   QUOTE_LOGO_MAX_BYTES,
   QUOTE_LOGO_TYPES,
   QUOTE_PAYMENT_CODE_PATTERN,
@@ -12,9 +13,13 @@ import {
   sanitizePublicPaymentCollection,
   zPublicQuoteVietQr,
   zQuotePublicAcceptInput,
+  zQuotePublicDeclineInput,
   type PublicQuoteVietQr,
+  type QuoteCustomerResponseAction,
+  type QuoteDeclineReasonCode,
   type QuoteDocument,
   type QuotePublicAcceptResult,
+  type QuotePublicDeclineResult,
 } from '@ludy/kernel-contract';
 import { money, vietQrForBank } from '@ludy/l10n-vn';
 import { DomainError, readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
@@ -24,6 +29,7 @@ import { sniffType } from './sniff.ts';
 
 export const QUOTE_VIEWS_PER_MINUTE = 60;
 export const QUOTE_ACCEPTS_PER_MINUTE = 10;
+export const QUOTE_DECLINES_PER_MINUTE = 10;
 // Logo reads (a file read whole, at most QUOTE_LOGO_MAX_BYTES) in flight at once in a process.
 export const QUOTE_LOGO_READS_MAX = 8;
 
@@ -237,6 +243,9 @@ export async function quoteAcceptPublic(
   });
   if (!res) return null;
   if (!res.ok) {
+    if (res.code === 'QUOTE_REVISION_REQUESTED') {
+      throw new DomainError('QUOTE_REVISION_REQUESTED', 409, res.message);
+    }
     const status = res.httpStatus === 409 || res.httpStatus === 410 || res.httpStatus === 422 ? res.httpStatus : 400;
     throw new QuoteAcceptError(res.code, status, res.message);
   }
@@ -250,5 +259,87 @@ export async function quoteAcceptPublic(
     acceptedByName: res.acceptedByName,
     acceptedNote: res.acceptedNote,
     acceptedAt: res.acceptedAt,
+  };
+}
+
+// Scrubs NUL and ASCII control characters (preserving tabs and newlines), normalizes line breaks, and trims
+// customer-supplied public quote feedback before length validation (#11935).
+// eslint-disable-next-line no-control-regex
+const CUSTOMER_NOTE_CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+
+export function scrubCustomerResponseNote(raw: string | null | undefined): string | null {
+  if (raw === undefined || raw === null) return null;
+  const cleaned = raw.replace(/\r\n?/g, '\n').replace(CUSTOMER_NOTE_CONTROL_RE, '').trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+type SqlDeclineRow =
+  | {
+      ok: true;
+      quoteId: string;
+      status: 'sent' | 'declined';
+      action: QuoteCustomerResponseAction;
+      reasonCode: QuoteDeclineReasonCode;
+      note: string | null;
+      respondedAt: string;
+    }
+  | {
+      ok: false;
+      code: string;
+      httpStatus: number;
+      message: string;
+    };
+
+// Public quote customer decline / revision request (#11935): verifies token shape, per-token-hash rate limit,
+// and closed schema BEFORE hitting publicPageAllowed or SQL so malformed payloads never act as a token-existence
+// oracle, while all unknown, expired, revoked, off-org, unentitled, or ineligible states return uniform opaque 404 (null).
+export async function quoteDeclinePublic(
+  runtime: Runtime,
+  body: unknown,
+  options?: { idempotencyKey?: string; tokenLimit?: RateLimiter },
+): Promise<QuotePublicDeclineResult | null> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const rawToken = (body as Record<string, unknown>).token;
+  if (typeof rawToken !== 'string' || !QUOTE_TOKEN_PATTERN.test(rawToken)) return null;
+  if (options?.tokenLimit) {
+    const decision = options.tokenLimit.take(tokenBucket(rawToken));
+    if (!decision.allowed) {
+      throw new DomainError('RATE_LIMITED', 429, 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau');
+    }
+  }
+  const input = zQuotePublicDeclineInput.safeParse(body);
+  if (!input.success) {
+    throw new DomainError('VALIDATION', 422, 'Thông tin phản hồi báo giá không hợp lệ');
+  }
+  const scrubbedNote = scrubCustomerResponseNote(input.data.note);
+  if (scrubbedNote !== null && scrubbedNote.length > QUOTE_CUSTOMER_RESPONSE_NOTE_MAX) {
+    throw new DomainError('VALIDATION', 422, 'Ghi chú tối đa 500 ký tự');
+  }
+  if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'quote_link' }, input.data.token))) return null;
+
+  const idem = options?.idempotencyKey ?? null;
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlDeclineRow | null }>`
+      SELECT ludy_crm.quote_link_decline(
+        ${input.data.token},
+        ${input.data.action},
+        ${input.data.reasonCode},
+        ${scrubbedNote},
+        ${idem}
+      ) AS result
+    `.execute(db);
+    return rows[0]?.result ?? null;
+  });
+  if (!res) return null;
+  if (!res.ok) {
+    throw new DomainError(res.code === 'VALIDATION' ? 'VALIDATION' : 'QUOTE_DECLINE_INVALID', 422, res.message);
+  }
+  return {
+    quoteId: res.quoteId,
+    status: res.status,
+    action: res.action,
+    reasonCode: res.reasonCode,
+    note: res.note,
+    respondedAt: res.respondedAt,
   };
 }

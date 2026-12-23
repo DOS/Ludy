@@ -338,7 +338,7 @@ const zCallerSource = zSource.refine((value) => !value.startsWith('meetings.'), 
 
 export interface DirectMail {
   messageId: string;
-  status: 'queued' | 'sending' | 'sent' | 'delivered' | 'bounced' | 'complained' | 'suppressed' | 'failed' | 'ambiguous';
+  status: 'queued' | 'scheduled' | 'sending' | 'sent' | 'delivered' | 'bounced' | 'complained' | 'suppressed' | 'failed' | 'ambiguous' | 'cancelled';
   messageIdHeader: string;
   // The mail's VERP token (#539): sent over SMTP with the Return-Path bounce+<token>@INBOUND_DOMAIN, so a bounce
   // report names this mail.
@@ -689,23 +689,35 @@ export const beginQueuedMail = defineCommand({
     requireSystem(ctx);
     const mail = await ctx.trx
       .selectFrom('ludy_kernel.mail_message')
-      .select(['id', 'stream', 'status', 'attempts', 'source', 'source_id', 'template_key', 'template_version', 'to_address', 'to_hash', 'subject', 'payload', 'message_id_header'])
+      .select(['id', 'stream', 'status', 'scheduled_at', 'attempts', 'source', 'source_id', 'template_key', 'template_version', 'to_address', 'to_hash', 'subject', 'payload', 'message_id_header'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.messageId)
       .forUpdate()
       .executeTakeFirst();
     if (!mail) return { action: 'none', reason: 'NOT_FOUND' };
     const again = mail.status === 'ambiguous';
-    if (mail.status !== 'queued' && !again) return { action: 'none', reason: mail.status.toUpperCase() };
+    const isScheduled = mail.status === 'scheduled';
+    if (mail.status !== 'queued' && !isScheduled && !again) return { action: 'none', reason: mail.status.toUpperCase() };
+    if (isScheduled) {
+      if (!mail.scheduled_at || mail.scheduled_at.getTime() > ctx.now.getTime()) {
+        return { action: 'none', reason: 'NOT_DUE' };
+      }
+    }
     if (again) {
       if (mail.stream === 'marketing') return { action: 'none', reason: 'MARKETING_NOT_REPEATED' };
       if (input.safety !== 'idempotent' && input.safety !== 'safe') return { action: 'none', reason: 'NOT_REPEATABLE' };
       if (mail.attempts >= MAIL_MAX_ATTEMPTS) return { action: 'none', reason: 'ATTEMPTS' };
     }
     if (!mail.to_address) return stop(ctx, mail.id, again, 'NO_ADDRESS');
-    // Hold already-queued External API messages while the org's API deliverability guard is paused (#10875).
-    // Leave status unchanged so the worker picks them up automatically after an authorized human resume.
+    // Re-check Email app enablement, API deliverability guard, and verified sender domain
+    // before dispatching External API mail (including messages scheduled up to 30 days ahead
+    // and ambiguous retries: always mark 'failed' on MODULE_OFF / SENDER_DOMAIN_NOT_VERIFIED
+    // so an ambiguous row never loops indefinitely in the global mail_queued_due sweep).
     if (mail.source === 'email.api_v1') {
+      const emailOn = ctx.appEnabled ? await ctx.appEnabled('email') : ctx.installed('email');
+      if (!emailOn) {
+        return stop(ctx, mail.id, false, 'MODULE_OFF');
+      }
       const apiGuard = await ctx.trx
         .selectFrom('ludy_email.marketing_setting')
         .select(['api_guard_paused_at'])
@@ -713,6 +725,30 @@ export const beginQueuedMail = defineCommand({
         .executeTakeFirst();
       if (apiGuard?.api_guard_paused_at) {
         return { action: 'none', reason: 'API_GUARD_PAUSED' };
+      }
+      if (mail.source_id) {
+        const keyCheck = await sql<{ revoked: boolean }>`
+          SELECT ludy_kernel.api_key_revoked_without_rotation(${ctx.orgId}::uuid, ${mail.source_id}::uuid) AS revoked
+        `.execute(ctx.trx);
+        if (keyCheck.rows[0]?.revoked === true) {
+          return stop(ctx, mail.id, false, 'API_KEY_REVOKED');
+        }
+      }
+      const rawApiPayload =
+        mail.payload && typeof mail.payload === 'object' && !Array.isArray(mail.payload)
+          ? (mail.payload as Record<string, unknown>)
+          : {};
+      const senderDomainIdParsed = zId.safeParse(rawApiPayload.senderDomainId);
+      if (senderDomainIdParsed.success) {
+        const domainRow = await ctx.trx
+          .selectFrom('ludy_email.sender_domain')
+          .select(['status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', senderDomainIdParsed.data)
+          .executeTakeFirst();
+        if (!domainRow || domainRow.status !== 'verified') {
+          return stop(ctx, mail.id, false, 'SENDER_DOMAIN_NOT_VERIFIED');
+        }
       }
     }
     const rawPayload = mail.payload && typeof mail.payload === 'object' && !Array.isArray(mail.payload) ? (mail.payload as Record<string, unknown>) : {};
@@ -832,6 +868,7 @@ export const recordQueuedMail = defineCommand({
       .regex(/^[A-Z][A-Z0-9_]{0,63}$/)
       .optional(),
     errorKind: z.enum(['invalid_recipient', 'suppressed_by_provider', 'rate_limited', 'auth', 'bad_request', 'transient']).optional(),
+    suppressionScope: z.enum(['all', 'marketing']).optional(),
     providerMessageId: z.string().min(1).max(255).optional(),
   }),
   risk: 'R1',
@@ -903,12 +940,14 @@ export const recordQueuedMail = defineCommand({
       .where('state', 'in', ['started', 'ambiguous'])
       .execute();
     if (stop) {
+      const scope =
+        input.errorKind === 'suppressed_by_provider' && input.suppressionScope === 'marketing' ? ('marketing' as const) : ('all' as const);
       await ctx.trx
         .insertInto('ludy_kernel.mail_suppression')
         .values({
           org_id: ctx.orgId,
           to_hash: mail.to_hash,
-          scope: 'all',
+          scope,
           reason: stop,
           source_message_id: mail.id,
           created_at: sql<Date>`pg_catalog.clock_timestamp()`,

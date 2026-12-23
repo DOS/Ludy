@@ -33,6 +33,7 @@ const MAX_API_DAILY_CAP = 1_000_000;
 
 const STATUS_BADGE_VARIANT: Record<EmailMessageStatus, 'outline' | 'secondary' | 'destructive'> = {
   queued: 'outline',
+  scheduled: 'outline',
   sending: 'outline',
   sent: 'secondary',
   delivered: 'secondary',
@@ -41,6 +42,7 @@ const STATUS_BADGE_VARIANT: Record<EmailMessageStatus, 'outline' | 'secondary' |
   suppressed: 'outline',
   failed: 'destructive',
   ambiguous: 'outline',
+  cancelled: 'outline',
 };
 
 type SummaryCounterKey = keyof EmailApiUsageCounts;
@@ -56,9 +58,11 @@ const PRIMARY_COUNTER_KEYS: readonly SummaryCounterKey[] = [
 ];
 
 const EXTRA_NON_ZERO_COUNTER_KEYS: readonly SummaryCounterKey[] = [
+  'scheduled',
   'sending',
   'suppressed',
   'ambiguous',
+  'cancelled',
 ];
 
 export interface EmailApiUsagePanelProps {

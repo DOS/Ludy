@@ -76,6 +76,99 @@ const EXPLICIT_REP_LINE_RE =
   /(?:người\s*đại\s*diện(?:\s*theo\s*pháp\s*luật)?|nguoi\s*dai\s*dien(?:\s*theo\s*phap\s*luat)?|họ\s*(?:và\s*)?tên|ho\s*(?:va\s*)?ten|bên\s*nhận\s*ủy\s*quyền|ben\s*nhan\s*uy\s*quyen)\s*[:#-]?\s*([^\r\n]{2,120})/giu;
 const EXPLICIT_ENTITY_LINE_RE =
   /(?:tên\s*(?:công\s*ty|doanh\s*nghiệp(?:\s*viết\s*bằng\s*tiếng\s*việt)?)|ten\s*(?:cong\s*ty|doanh\s*nghiep))\s*[:#-]?\s*([^\r\n]{3,200})/giu;
+const CONTRACT_MST_FIELD_RE = /(?:^|[\s.])(?:mst|msdn|tax\s*(?:code|id)|ma\s*so\s*(?:thue|doanh\s*nghiep)|taxcode)(?:$|[\s.])/i;
+const CONTRACT_CCCD_FIELD_RE = /(?:^|[\s.])(?:cccd|cmnd|can\s*cuoc(?:\s*cong\s*dan)?|so\s*dinh\s*danh|citizen\s*id|national\s*id|id\s*(?:no|number))(?:$|[\s.])/i;
+const CONTRACT_ENTITY_FIELD_RE =
+  /(?:^|[\s.])(?:ten\s*(?:cong\s*ty|doanh\s*nghiep|doi\s*tac|ben\s*b|khach\s*hang|don\s*vi)|company\s*name|entity\s*name|counterparty\s*name|organization\s*name)(?:$|[\s.])/i;
+const CONTRACT_MST_VALUE_RE = /(?<!\d)(\d{10})(?:-?(\d{3}))?(?!\d)/;
+const CONFIDENTIAL_KYC_AI_SOURCE_KINDS: ReadonlySet<string> = new Set(['hr_contract', 'meeting_minutes']);
+
+export function isConfidentialAiExcludedSourceKind(sourceKind: string | null | undefined): boolean {
+  return typeof sourceKind === 'string' && CONFIDENTIAL_KYC_AI_SOURCE_KINDS.has(sourceKind);
+}
+
+export interface ContractKycExpectations {
+  readonly taxCode: string | null;
+  readonly nationalId: string | null;
+  readonly companyName: string | null;
+}
+
+function extractExpectationsFromFieldList(
+  fields: readonly {
+    readonly fieldKey?: string | null | undefined;
+    readonly label?: string | null | undefined;
+    readonly valueText?: string | null | undefined;
+  }[],
+): {
+  readonly taxCodes: Set<string>;
+  readonly nationalIds: Set<string>;
+  readonly companyNames: Set<string>;
+} {
+  const taxCodes = new Set<string>();
+  const nationalIds = new Set<string>();
+  const companyNames = new Set<string>();
+
+  for (const field of fields) {
+    const rawVal = field.valueText?.trim();
+    if (!rawVal) continue;
+    const keyNorm = normalizeFoldedVi(field.fieldKey ?? '').replace(/[_-]+/g, ' ');
+    const labelNorm = normalizeFoldedVi(field.label ?? '').replace(/[_-]+/g, ' ');
+
+    if ((keyNorm && CONTRACT_MST_FIELD_RE.test(keyNorm)) || (labelNorm && CONTRACT_MST_FIELD_RE.test(labelNorm))) {
+      const compact = rawVal.replace(/\s+/g, '');
+      const m = compact.match(CONTRACT_MST_VALUE_RE);
+      if (m?.[1]) {
+        taxCodes.add(m[2] ? `${m[1]}-${m[2]}` : m[1]);
+      }
+    } else if (
+      (keyNorm && CONTRACT_CCCD_FIELD_RE.test(keyNorm)) ||
+      (labelNorm && CONTRACT_CCCD_FIELD_RE.test(labelNorm))
+    ) {
+      const digits = rawVal.replace(/\D+/g, '');
+      if (digits.length === 9 || digits.length === 12) {
+        nationalIds.add(digits);
+      }
+    } else if (
+      (keyNorm && CONTRACT_ENTITY_FIELD_RE.test(keyNorm)) ||
+      (labelNorm && CONTRACT_ENTITY_FIELD_RE.test(labelNorm))
+    ) {
+      const cleaned = cleanLine(rawVal, 300);
+      if (cleaned.length >= 2) {
+        companyNames.add(cleaned);
+      }
+    }
+  }
+
+  return { taxCodes, nationalIds, companyNames };
+}
+
+export function extractContractKycExpectations(
+  fields: readonly {
+    readonly signerId?: string | null | undefined;
+    readonly fieldKey?: string | null | undefined;
+    readonly label?: string | null | undefined;
+    readonly valueText?: string | null | undefined;
+  }[],
+  targetSignerId?: string | null | undefined,
+): ContractKycExpectations {
+  const scopedFields = targetSignerId ? fields.filter((f) => f.signerId === targetSignerId) : fields;
+  const scoped = extractExpectationsFromFieldList(scopedFields);
+  // Only fall back to fields that have no assigned signerId (never borrow another signer's identity fields).
+  const unassignedFields = targetSignerId ? fields.filter((f) => !f.signerId) : [];
+  const unassigned = extractExpectationsFromFieldList(unassignedFields);
+
+  const pickUnambiguous = (primary: Set<string>, fallback: Set<string>): string | null => {
+    if (primary.size === 1) return primary.values().next().value ?? null;
+    if (primary.size > 1) return null;
+    return fallback.size === 1 ? (fallback.values().next().value ?? null) : null;
+  };
+
+  return {
+    taxCode: pickUnambiguous(scoped.taxCodes, unassigned.taxCodes),
+    nationalId: pickUnambiguous(scoped.nationalIds, unassigned.nationalIds),
+    companyName: pickUnambiguous(scoped.companyNames, unassigned.companyNames),
+  };
+}
 
 const target = <T extends { fieldId: string }>(input: T) => ({
   type: 'sign.kyc_check',
@@ -100,6 +193,7 @@ export interface SignKycSource {
   envelopeId: string;
   envelopeTitle: string;
   envelopeStatus: string;
+  sourceKind: string;
   fieldId: string;
   fieldLabel: string | null;
   signerId: string;
@@ -114,6 +208,11 @@ export interface SignKycSource {
   generation: string;
   sha256Verified: boolean;
   obligationCounterpartyName: string | null;
+  contractTaxCode: string | null;
+  contractNationalId: string | null;
+  contractCompanyName: string | null;
+  effectiveExpectedEntityName: string | null;
+  effectiveExpectedTaxCode: string | null;
   storedTextPreview: string | null;
   storedPageCount: number | null;
   aiStopped: boolean;
@@ -142,6 +241,7 @@ export interface DeterministicKycEvalInput {
   expectedSignerName?: string | null | undefined;
   expectedEntityName?: string | null | undefined;
   expectedTaxCode?: string | null | undefined;
+  expectedNationalId?: string | null | undefined;
   idQrOrText?: string | null | undefined;
   pages?: readonly SignAiExtractedPage[] | null | undefined;
   inspectState: 'pending' | 'inspected' | 'image_metadata_only' | 'failed';
@@ -436,14 +536,40 @@ export function evaluateDeterministicKycAttachment(input: DeterministicKycEvalIn
       }
     }
 
+    const expectedNationalIdDigits = input.expectedNationalId
+      ? stripFormatControl(input.expectedNationalId).replace(/\D+/g, '')
+      : '';
     if (extractedNationalIds.length > 0) {
-      deterministicChecks.push({
-        category: 'national_id',
-        status: 'needs_review',
-        extractedValue: extractedNationalIds.join(', '),
-        expectedValue: null,
-        detail: 'Detected 12-digit CCCD number(s) in attachment; confirm against signatory identity.',
-      });
+      if (expectedNationalIdDigits.length === 12) {
+        const matchedId = extractedNationalIds.find((id) => id === expectedNationalIdDigits) ?? null;
+        deterministicChecks.push({
+          category: 'national_id',
+          status: matchedId ? 'matched' : documentKind === 'cccd' ? 'mismatch' : 'needs_review',
+          extractedValue: maskIdNumberLast4(matchedId ?? extractedNationalIds[0]!),
+          expectedValue: maskIdNumberLast4(expectedNationalIdDigits),
+          detail: matchedId
+            ? 'Detected CCCD number matches contract field.'
+            : documentKind === 'cccd'
+              ? 'Detected CCCD number differs from contract field; verify before countersigning.'
+              : 'Detected CCCD number in non-CCCD document differs from signer contract field; verify manually.',
+        });
+      } else if (expectedNationalIdDigits.length === 9) {
+        deterministicChecks.push({
+          category: 'national_id',
+          status: 'needs_review',
+          extractedValue: maskIdNumberLast4(extractedNationalIds[0]!),
+          expectedValue: maskIdNumberLast4(expectedNationalIdDigits),
+          detail: 'Contract lists a 9-digit CMND while attachment contains a 12-digit CCCD; confirm manually.',
+        });
+      } else {
+        deterministicChecks.push({
+          category: 'national_id',
+          status: 'needs_review',
+          extractedValue: extractedNationalIds.join(', '),
+          expectedValue: null,
+          detail: 'Detected 12-digit CCCD number(s) in attachment; confirm against signatory identity.',
+        });
+      }
     }
   } else if (input.inspectState === 'image_metadata_only') {
     if (!hasIdQrData) {
@@ -499,13 +625,43 @@ export function evaluateDeterministicKycAttachment(input: DeterministicKycEvalIn
       });
     }
     if (maskedIdNumber) {
-      deterministicChecks.push({
-        category: 'national_id',
-        status: 'needs_review',
-        extractedValue: maskedIdNumber,
-        expectedValue: null,
-        detail: 'Detected masked CCCD/CMND number from ID QR/text; confirm against signatory identity.',
-      });
+      const expectedNationalIdDigits = input.expectedNationalId
+        ? stripFormatControl(input.expectedNationalId).replace(/\D+/g, '')
+        : '';
+      const rawParsedDigits = parsedIdDoc?.idNumber ? stripFormatControl(parsedIdDoc.idNumber).replace(/\D+/g, '') : '';
+      if (
+        (expectedNationalIdDigits.length === 9 || expectedNationalIdDigits.length === 12) &&
+        (rawParsedDigits.length === 9 || rawParsedDigits.length === 12)
+      ) {
+        if (expectedNationalIdDigits.length !== rawParsedDigits.length) {
+          deterministicChecks.push({
+            category: 'national_id',
+            status: 'needs_review',
+            extractedValue: maskedIdNumber,
+            expectedValue: maskIdNumberLast4(expectedNationalIdDigits),
+            detail: 'Contract and ID QR/text use different CMND (9-digit) vs CCCD (12-digit) formats; confirm manually.',
+          });
+        } else {
+          const idMatches = rawParsedDigits === expectedNationalIdDigits;
+          deterministicChecks.push({
+            category: 'national_id',
+            status: idMatches ? 'matched' : 'mismatch',
+            extractedValue: maskedIdNumber,
+            expectedValue: maskIdNumberLast4(expectedNationalIdDigits),
+            detail: idMatches
+              ? 'CCCD/CMND number from ID QR/text matches contract field.'
+              : 'CCCD/CMND number from ID QR/text differs from contract field; verify before countersigning.',
+          });
+        }
+      } else {
+        deterministicChecks.push({
+          category: 'national_id',
+          status: 'needs_review',
+          extractedValue: maskedIdNumber,
+          expectedValue: null,
+          detail: 'Detected masked CCCD/CMND number from ID QR/text; confirm against signatory identity.',
+        });
+      }
     }
   }
 
@@ -858,6 +1014,27 @@ async function loadVerifiedAttachmentContext(
     .where('envelope_id', '=', env.id)
     .executeTakeFirst();
 
+  const contractValueFields = await ctx.trx
+    .selectFrom('ludy_sign.field')
+    .select(['signer_id', 'field_key', 'label', 'value_text'])
+    .where('org_id', '=', ctx.orgId)
+    .where('envelope_id', '=', env.id)
+    .where('field_type', 'in', ['text', 'number'])
+    .where('value_text', 'is not', null)
+    .orderBy('page_number', 'asc')
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+  const contractExpectations = extractContractKycExpectations(
+    contractValueFields.map((f) => ({
+      signerId: f.signer_id,
+      fieldKey: f.field_key,
+      label: f.label,
+      valueText: f.value_text,
+    })),
+    field.signer_id,
+  );
+
   const existing = await ctx.trx
     .selectFrom('ludy_sign.kyc_check')
     .selectAll()
@@ -887,6 +1064,7 @@ async function loadVerifiedAttachmentContext(
     },
     signer,
     obligationCounterpartyName: obligation?.status === 'confirmed' ? obligation.counterparty_name : null,
+    contractExpectations,
     existing: existing ?? null,
     sha256Verified,
   };
@@ -1030,7 +1208,7 @@ const signKycList = defineQuery({
   },
 });
 
-const signKycSource = defineQuery({
+export const signKycSource = defineQuery({
   name: 'sign.kyc.source',
   input: z.strictObject({ envelopeId: zId, fieldId: zId }),
   access: WRITERS,
@@ -1045,11 +1223,26 @@ const signKycSource = defineQuery({
             sha256Verified: loaded.sha256Verified,
           })
         : null;
+    const prelimDocKind = detectKycDocumentKind(loaded.field.label, loaded.field.filename);
+    const applyCorporateContractDefaults = parsedExisting === null && prelimDocKind !== 'cccd';
+    const effectiveExpectedEntityName =
+      parsedExisting !== null
+        ? parsedExisting.expectedEntityName
+        : applyCorporateContractDefaults
+          ? (loaded.obligationCounterpartyName ?? loaded.contractExpectations.companyName ?? null)
+          : null;
+    const effectiveExpectedTaxCode =
+      parsedExisting !== null
+        ? parsedExisting.expectedTaxCode
+        : applyCorporateContractDefaults
+          ? loaded.contractExpectations.taxCode
+          : null;
 
     return {
       envelopeId: loaded.env.id,
       envelopeTitle: loaded.env.title,
       envelopeStatus: loaded.env.status,
+      sourceKind: loaded.env.source_kind,
       fieldId: loaded.field.id,
       fieldLabel: loaded.field.label,
       signerId: loaded.signer.id,
@@ -1064,6 +1257,11 @@ const signKycSource = defineQuery({
       generation: loaded.fileRow.generation,
       sha256Verified: loaded.sha256Verified,
       obligationCounterpartyName: loaded.obligationCounterpartyName,
+      contractTaxCode: loaded.contractExpectations.taxCode,
+      contractNationalId: loaded.contractExpectations.nationalId,
+      contractCompanyName: loaded.contractExpectations.companyName,
+      effectiveExpectedEntityName,
+      effectiveExpectedTaxCode,
       storedTextPreview: parsedExisting?.extractedTextPreview ?? null,
       storedPageCount: parsedExisting?.pageCount ?? null,
       aiStopped: await isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
@@ -1189,6 +1387,8 @@ const signKycRunDeterministic = defineCommand({
       : hasInlinePages
         ? 'inspected'
         : 'pending';
+    const prelimDocKind = detectKycDocumentKind(loaded.field.label, loaded.field.filename);
+    const applyCorporateContractDefaults = priorFindings === null && prelimDocKind !== 'cccd';
 
     const evaluated = evaluateDeterministicKycAttachment({
       fieldLabel: loaded.field.label,
@@ -1202,8 +1402,22 @@ const signKycRunDeterministic = defineCommand({
       expectedSignerName:
         input.expectedSignerName !== undefined ? input.expectedSignerName : priorFindings?.expectedSignerName,
       expectedEntityName:
-        input.expectedEntityName !== undefined ? input.expectedEntityName : priorFindings?.expectedEntityName,
-      expectedTaxCode: input.expectedTaxCode !== undefined ? input.expectedTaxCode : priorFindings?.expectedTaxCode,
+        input.expectedEntityName !== undefined
+          ? input.expectedEntityName
+          : priorFindings !== null
+            ? priorFindings.expectedEntityName
+            : applyCorporateContractDefaults
+              ? (loaded.obligationCounterpartyName ?? loaded.contractExpectations.companyName ?? null)
+              : null,
+      expectedTaxCode:
+        input.expectedTaxCode !== undefined
+          ? input.expectedTaxCode
+          : priorFindings !== null
+            ? priorFindings.expectedTaxCode
+            : applyCorporateContractDefaults
+              ? loaded.contractExpectations.taxCode
+              : null,
+      expectedNationalId: loaded.contractExpectations.nationalId,
       ...(input.idQrOrText !== undefined ? { idQrOrText: input.idQrOrText } : {}),
       pages: input.attachmentPages ?? null,
       inspectState,
@@ -1338,6 +1552,26 @@ const signKycInspectComplete = defineCommand({
       .where('envelope_id', '=', input.envelopeId)
       .executeTakeFirst();
 
+    const contractValueFields = await ctx.trx
+      .selectFrom('ludy_sign.field')
+      .select(['signer_id', 'field_key', 'label', 'value_text'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', input.envelopeId)
+      .where('field_type', 'in', ['text', 'number'])
+      .where('value_text', 'is not', null)
+      .orderBy('page_number', 'asc')
+      .orderBy('created_at', 'asc')
+      .execute();
+    const contractExpectations = extractContractKycExpectations(
+      contractValueFields.map((f) => ({
+        signerId: f.signer_id,
+        fieldKey: f.field_key,
+        label: f.label,
+        valueText: f.value_text,
+      })),
+      field.signer_id,
+    );
+
     const contentType = field.attachment_content_type ?? fileRow.content_type;
     const sizeBytes = field.attachment_size_bytes ?? Number(fileRow.size_bytes);
     const sha256Verified = field.attachment_sha256 === fileRow.sha256;
@@ -1356,6 +1590,7 @@ const signKycInspectComplete = defineCommand({
       expectedSignerName: prior.expectedSignerName,
       expectedEntityName: prior.expectedEntityName,
       expectedTaxCode: prior.expectedTaxCode,
+      expectedNationalId: contractExpectations.nationalId,
       pages: input.outcome === 'passed' ? (input.pages ?? []) : [],
       inspectState: input.outcome === 'passed' ? 'inspected' : 'failed',
       inspectError: input.outcome === 'failed' ? (input.error ?? 'PDF text extraction failed') : null,
@@ -1419,7 +1654,7 @@ const zSignKycProposeAiInput = z.strictObject({
   }),
 });
 
-const signKycProposeAi = defineCommand({
+export const signKycProposeAi = defineCommand({
   name: 'sign.kyc.propose_ai',
   input: zSignKycProposeAiInput,
   access: WRITERS,
@@ -1430,6 +1665,13 @@ const signKycProposeAi = defineCommand({
   handler: async (ctx, input): Promise<SignKycCheckRecordContract> => {
     assertUser(ctx);
     const loaded = await loadVerifiedAttachmentContext(ctx, input.envelopeId, input.fieldId);
+    if (isConfidentialAiExcludedSourceKind(loaded.env.source_kind)) {
+      throw new DomainError(
+        'SIGN_CONFIDENTIAL_AI_DRAFT_FORBIDDEN',
+        403,
+        'Confidential HR contracts and meeting minutes are excluded from AI KYC inspection',
+      );
+    }
     if (await isSignAiStoppedOnTrx(ctx.trx, ctx.orgId)) {
       throw new DomainError('SIGN_AI_DISABLED', 409, 'AI kill switch is active');
     }
@@ -1477,6 +1719,8 @@ const signKycProposeAi = defineCommand({
     };
 
     const isImage = loaded.field.contentType === 'image/png' || loaded.field.contentType === 'image/jpeg';
+    const prelimDocKind = detectKycDocumentKind(loaded.field.label, loaded.field.filename);
+    const applyCorporateContractDefaults = priorFindings === null && prelimDocKind !== 'cccd';
     const evaluated = evaluateDeterministicKycAttachment({
       fieldLabel: loaded.field.label,
       filename: loaded.field.filename,
@@ -1489,8 +1733,22 @@ const signKycProposeAi = defineCommand({
       expectedSignerName:
         input.expectedSignerName !== undefined ? input.expectedSignerName : priorFindings?.expectedSignerName,
       expectedEntityName:
-        input.expectedEntityName !== undefined ? input.expectedEntityName : priorFindings?.expectedEntityName,
-      expectedTaxCode: input.expectedTaxCode !== undefined ? input.expectedTaxCode : priorFindings?.expectedTaxCode,
+        input.expectedEntityName !== undefined
+          ? input.expectedEntityName
+          : priorFindings !== null
+            ? priorFindings.expectedEntityName
+            : applyCorporateContractDefaults
+              ? (loaded.obligationCounterpartyName ?? loaded.contractExpectations.companyName ?? null)
+              : null,
+      expectedTaxCode:
+        input.expectedTaxCode !== undefined
+          ? input.expectedTaxCode
+          : priorFindings !== null
+            ? priorFindings.expectedTaxCode
+            : applyCorporateContractDefaults
+              ? loaded.contractExpectations.taxCode
+              : null,
+      expectedNationalId: loaded.contractExpectations.nationalId,
       pages: input.extractedPages,
       inspectState: isImage && input.extractedPages.length === 0 ? 'image_metadata_only' : 'inspected',
       existingAiProposal: aiProposal,

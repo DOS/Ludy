@@ -16,9 +16,9 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AdsProposalCard } from './ads-proposal-card.tsx';
-import { AdvanceRequestProposalCard, ExpenseClaimProposalCard } from './employee-advance-proposal-cards.tsx';
+import { AdvanceRefundProposalCard, AdvanceRequestProposalCard, ExpenseClaimProposalCard } from './employee-advance-proposal-cards.tsx';
 import { MarketplaceProposalNote } from './marketplace-proposal-note.tsx';
-import { ENGAGE_MOVED_NOTE_ID, EngageProposalCard, EngageProposalHiddenCard, engageApproveKey } from './engage-proposal-card.tsx';
+import { ENGAGE_ITEM_FLAG_NOTE_ID, ENGAGE_MOVED_NOTE_ID, EngageProposalCard, EngageProposalHiddenCard, engageApproveKey, isEngageItemFlagged } from './engage-proposal-card.tsx';
 import { LiveShipmentFeeQuote } from './order-shipping-card.tsx';
 import { EInvoiceIssueCard } from './einvoice-issue-card.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -864,14 +864,17 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   // A general journal voucher (NVK, #888) is approved as shown too.
   const journalVoucher = item?.journalVoucher ?? null;
   const journalVoucherCode = (journalVoucher && item?.status === 'executed' && item.result?.voucherCode) || null;
-  // Standalone TK 141 employee advance request & expense claim (#10103, Wave 5C-B2): approved as shown on their own R3 cards.
+  // Standalone TK 141 employee advance request, cash refund (#11438), & expense claim (#10103, Wave 5C-B2): approved as shown on their own R3 cards.
   const advanceRequest = item?.advanceRequest ?? null;
+  const advanceRefund = item?.advanceRefund ?? null;
   const expenseClaim = item?.expenseClaim ?? null;
   // What an AI coworker asks to do in an Engage line (E4 #3863): approved as shown, on its own card, like an ads change.
   const engage = item?.engage ?? null;
   // A member or a viewer who opens one gets no `engage` view from the kernel (only owners and admins read the proposed text); they see a plain card, not the invoice layout.
   const engageHidden = item !== undefined && engage === null && isEngageCardKind(item.kind);
-  const plain = reversal !== null || voucher !== null || journalVoucher !== null || advanceRequest !== null || expenseClaim !== null || ads || issue || engage !== null || engageHidden;
+  // A partner-originated bank reconciliation proposal (#11953, ADR-0070): approved as shown on its plain card.
+  const partnerReconciliation = item?.kind === 'finance.partner_reconciliation';
+  const plain = reversal !== null || voucher !== null || journalVoucher !== null || advanceRequest !== null || advanceRefund !== null || expenseClaim !== null || ads || issue || engage !== null || engageHidden || partnerReconciliation;
   const failed = payload?.checks.filter((c) => c.status === 'fail').length ?? 0;
   const blocked = payload?.checks.some((c) => c.status === 'fail' && BLOCKING_CHECK_IDS.includes(c.id)) ?? false;
   // As the kernel decides (kernel.proposal.approve): an XML invoice whose signature is not verified, including one read
@@ -880,15 +883,18 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const acceptUnverified = item !== undefined && acceptUnverifiedRevision === item.revision;
   const signatureCheck = payload?.checks.find((c) => c.id === 'signature');
   // The approve buttons are enabled exactly when this holds, and the A shortcut uses the same value.
-  // A reply on a thread that has moved on: the card says so, and the approve button and the A key are off.
+  // A reply on a thread that has moved on, or with an ungrounded item figure / stock-availability promise (#6821): the card says so, and the approve button and the A key are off.
   const engageMoved = pending && !!engage?.about.some((a) => a.label === 'conversationMoved');
+  const engageItemFlagged = pending && !!engage && isEngageItemFlagged(engage.about);
+  const engageApproveDescribedBy = [engageMoved ? ENGAGE_MOVED_NOTE_ID : null, engageItemFlagged ? ENGAGE_ITEM_FLAG_NOTE_ID : null].filter(Boolean).join(' ') || undefined;
   const approveReady =
     item !== undefined &&
     pending &&
     item.canApprove &&
     !busy &&
-    // A reply on a thread that has moved on is refused by the approval: not offered (the AI writes a new one).
+    // A reply on a thread that has moved on or flagged by deterministic item figure/promise check is refused: not offered for one-click approval.
     !engageMoved &&
+    !engageItemFlagged &&
     (plain ? (!issue || !!issueView.data) && (!ads || !adsView.isPending) : !dirty && !!payload && !blocked && unclassified === 0 && (failed === 0 || acceptFailed) && (!unverified || acceptUnverified) && latePostingValid);
   const submitApproval = () => {
     if (!item) return;
@@ -1103,9 +1109,19 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             {t('approveAdvanceRequest')}
           </Button>
         )}
+        {item.canApprove && advanceRefund && (
+          <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
+            {t('approveAdvanceRefund')}
+          </Button>
+        )}
         {item.canApprove && expenseClaim && (
           <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
             {t('approveExpenseClaim')}
+          </Button>
+        )}
+        {item.canApprove && partnerReconciliation && (
+          <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
+            {t('approvePartnerReconciliation')}
           </Button>
         )}
         {item.canApprove && ads && (
@@ -1114,7 +1130,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           </Button>
         )}
         {item.canApprove && engage && (
-          <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval} {...(engageMoved ? { 'aria-describedby': ENGAGE_MOVED_NOTE_ID } : {})}>
+          <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval} {...(engageApproveDescribedBy ? { 'aria-describedby': engageApproveDescribedBy } : {})}>
             {t(engageApproveKey(item.kind))}
           </Button>
         )}
@@ -1202,6 +1218,8 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             : t('journalVoucherSubtitle', { date: f.date(journalVoucher.date) })
           : advanceRequest
             ? t('advanceRequestSubtitle', { name: advanceRequest.partyName, date: f.date(advanceRequest.date) })
+          : advanceRefund
+            ? t('advanceRefundSubtitle', { name: advanceRefund.partyName, date: f.date(advanceRefund.date) })
             : expenseClaim
               ? t('expenseClaimSubtitle', { name: expenseClaim.partyName, date: f.date(expenseClaim.date) })
               : ads
@@ -1269,7 +1287,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       )}
       <StepUpDialog
         open={stepUp}
-        action={reversal ? t('stepUpApproveReversal') : voucher ? t('stepUpApproveVoucher') : journalVoucher ? t('stepUpApproveJournalVoucher') : advanceRequest ? t('stepUpApproveAdvanceRequest') : expenseClaim ? t('stepUpApproveExpenseClaim') : ads ? t('stepUpApproveAds') : issue ? t('stepUpApproveIssue') : engage ? t('stepUpApproveEngage') : t('stepUpApprove')}
+        action={reversal ? t('stepUpApproveReversal') : voucher ? t('stepUpApproveVoucher') : journalVoucher ? t('stepUpApproveJournalVoucher') : advanceRequest ? t('stepUpApproveAdvanceRequest') : advanceRefund ? t('stepUpApproveAdvanceRefund') : expenseClaim ? t('stepUpApproveExpenseClaim') : ads ? t('stepUpApproveAds') : issue ? t('stepUpApproveIssue') : engage ? t('stepUpApproveEngage') : t('stepUpApprove')}
         onVerified={retryApproval}
         onCancel={() => approve.reset()}
         returnFocus={() => approveRef.current}
@@ -1389,6 +1407,15 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             <p className="mb-4 text-sm text-subtle-foreground">{t('voucherNotEligible')}</p>
           )}
           <AdvanceRequestProposalCard advance={advanceRequest} slug={slug} accountName={accountName} pending={pending} />
+        </div>
+      )}
+      {advanceRefund && (
+        <div className="mb-6">
+          {pending && !item.canApprove && item.approveReason === 'four_eyes' && <p className="mb-4 text-sm text-muted-foreground">{t('voucherFourEyes')}</p>}
+          {pending && !item.canApprove && item.approveReason === 'not_eligible' && (
+            <p className="mb-4 text-sm text-subtle-foreground">{t('voucherNotEligible')}</p>
+          )}
+          <AdvanceRefundProposalCard refund={advanceRefund} slug={slug} accountName={accountName} pending={pending} />
         </div>
       )}
       {expenseClaim && (

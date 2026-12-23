@@ -27,7 +27,7 @@ import {
   zPartnerTrialBalanceResponse,
   zPartnerVouchersResponse,
 } from '@ludy/kernel-contract';
-import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { financeCommands, financeQueries, type OwnerTaxBriefPeriodResult } from '@ludy/mod-finance';
 import { BlobNotFoundError, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
@@ -91,6 +91,7 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
   let orgSlug = '';
   let partnerAccess = '';
   let partnerGrantId = '';
+  let sharedRuntime: Runtime;
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = createDbClient({ connectionString: adminUrl }, dbIds);
@@ -182,6 +183,7 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
+    sharedRuntime = runtime;
     const oauth = await createOauthServer(config, (fn) => runtime.orgless(fn));
     const app = createHttpApp({
       config,
@@ -622,5 +624,94 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
     const legacyDto = zPartnerTaxSnapshotsResponse.parse(await legacyRes.json());
     expect(legacyDto.items).toHaveLength(1);
     expect(legacyDto.items[0]!.taxableBase).toBeNull();
+  });
+
+  it('persists real taxableBase on finance.tax_brief.confirm and returns it via GET /partner/v1/tax/snapshots (#11955)', async () => {
+    const partyId = randomUUID();
+    const saleDocId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code)
+           VALUES ($1, $2, 'organization', 'KH Partner Tax Brief', '0312345678')`,
+          [orgId, partyId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (
+            org_id, id, legal_entity_id, party_id, direction, invoice_series, invoice_number, invoice_date,
+            currency, subtotal, vat_amount, total, payment_method, created_by
+          ) VALUES ($1, $2, $3, $4, 'sale', '1C26TAA', '0009901', '2026-08-15', 'VND', '40000000', '3000000', '43000000', 'CK', $5)`,
+          [orgId, saleDocId, legalEntityId, partyId, ownerUserId],
+        );
+        // Mixed 10% taxable (30,000,000) + KCT non-taxable (10,000,000): VAT taxableBase must exclude KCT -> 30,000,000.
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_tax_rate (org_id, document_id, row_no, vat_rate, taxable_amount, vat_amount, legal_entity_id) VALUES
+            ($1, $2, 1, '10', '30000000', '3000000', $3),
+            ($1, $2, 2, 'KCT', '10000000', '0', $3)`,
+          [orgId, saleDocId, legalEntityId],
+        );
+        const entryId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+             VALUES ($1, '2026-08-15', 'August sale invoice', 'finance.purchase_document', $2, $3) RETURNING id`,
+            [orgId, saleDocId, legalEntityId],
+          )
+        ).rows[0]!.id;
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, legal_entity_id, entry_id, line_no, account_code, debit, credit) VALUES
+            ($1, $2, $3, 1, '131', '43000000', '0'),
+            ($1, $2, $3, 2, '5111', '0', '40000000'),
+            ($1, $2, $3, 3, '33311', '0', '3000000')`,
+          [orgId, legalEntityId, entryId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const ownerActor = {
+      type: 'user' as const,
+      userId: ownerUserId,
+      sessionId: accounts.get('owner')!.session,
+      aal: 'aal2' as const,
+      mfaAt: Math.floor(Date.now() / 1000),
+    };
+    const brief = await sharedRuntime.query<OwnerTaxBriefPeriodResult>(
+      'finance.tax_brief.period',
+      { period: '2026-08', legalEntityId },
+      { actor: ownerActor, orgId },
+    );
+    // VAT taxableBase excludes KCT (10,000,000) -> 30,000,000.
+    expect(brief.vat.taxableBase).toBe('30000000');
+    // CIT taxableBase offsets Q2 loss (-27,500,000: 1.5M + 25M + 1M audit fee) against Q3 profit (+40,000,000) -> 12,500,000.
+    expect(brief.cit.taxableBase).toBe('12500000');
+
+    await sharedRuntime.execute(
+      'finance.tax_brief.confirm',
+      {
+        period: '2026-08',
+        legalEntityId,
+        ledgerFingerprint: brief.ledgerFingerprint,
+        briefSha256: brief.briefSha256,
+      },
+      { actor: ownerActor, orgId },
+    );
+
+    const vatRes = await fetch(`${base}/partner/v1/tax/snapshots?period=2026-08&taxType=vat`, { headers: authHeaders() });
+    expect(vatRes.status).toBe(200);
+    const vatDto = zPartnerTaxSnapshotsResponse.parse(await vatRes.json());
+    expect(vatDto.items).toHaveLength(1);
+    expect(vatDto.items[0]!.taxableBase).toBe('30000000');
+    expect(vatDto.items[0]!.outputTax).toBe('3000000');
+
+    const citRes = await fetch(`${base}/partner/v1/tax/snapshots?period=2026-Q3&taxType=cit`, { headers: authHeaders() });
+    expect(citRes.status).toBe(200);
+    const citDto = zPartnerTaxSnapshotsResponse.parse(await citRes.json());
+    expect(citDto.items).toHaveLength(1);
+    expect(citDto.items[0]!.taxableBase).toBe('12500000');
+    expect(citDto.items[0]!.outputTax).toBe(brief.cit.estimatedQuarter);
   });
 });

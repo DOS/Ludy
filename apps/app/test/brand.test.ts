@@ -4,7 +4,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createTranslator } from 'use-intl/core';
+import { createTranslator, useTranslations } from 'use-intl';
 import { COWORKERS, DEFAULT_BRAND, brandCatalog, brandFileName, brandName, setBrandName, withBrand } from '../src/i18n/brand.ts';
 import { LOCALES } from '../src/i18n/locale.ts';
 import { SOURCE_CATALOGS, catalog, translator, translatorFor } from '../src/i18n/runtime.ts';
@@ -138,7 +138,7 @@ describe('brand name (#1040)', () => {
       finance: /^(accountingAdvances\.|auth\.|aiMeter\.features\.(?:finance_tax_calendar_brief|finance_recurring_sales_brief|finance_document_request_assist|hr_offboarding_blocker_explain|hr_contract_conversion_audit|hr_self_payslip_variance_explain|hr_payroll_close_audit|hr_team_manager_coverage_advise)$|commands\.hr\.offboarding\.ai_audit$|balanceConfirmation\.|bank\.(?:payroll|signDeposit)\.aiState\.|bank\.match\.candidatesNote|bank\.balanceCheck\.causes\.|bank\.feeSettlement\.lyBadge|vouchers\.form\.accountSuggestAi|household\.(?:qttExplain|qttExpenses)\.|household\.ytdDeductionLy|ledger\.|marketplaceBalance\.line|vendors\.payable\.lineAi\.|misaCheck\.lineAi\.|misaAmisPreview\.notes\.|financeOverview\.|financeMonthEndHub\.|financeCashForecast\.|financeTaxCalendar\.|fixedAssets\.capitalizationGuard\.|hrMy\.(?:coworker|hub|stage6b|stage39b|stage39c|leave|payslips|attendance|overtime|teamManagerConsole)\.|hrPayroll\.(?:coworker|stage8c|payslipEmail|closeHub|attendancePay|budgetPlanner|globalClose)\.|hrEmployees\.(?:addendum|assets|certificates|contractConversionHub|documents|offboardingHub|recognitionDiscipline|stage39bExpenses|stage39cCommissions)\.|hrOkr\.|hrStage8d\.|inboxDetail\.|openingInvoiceDraft\.|paymentReminders\.|recurringSalesInvoices\.|salesInvoices\.ai\.|stock\.(suggest|low|costing|transfers|lots|health)\.|stock\.counts\.surplusAiLabel|tingeeCollection\.|vat\.lateSummary\.|vat\.workingNote\.|vat\.offset\.title|inbox\.(?!socialMails))/,
       sales: /^(bookings\.|booking\.|conversations\.|commands\.|contacts\.(company|profileSuggestions|enrichment)\.|quotes\.(suggest|dealOffer|orders\.settlement)\.|deals\.(nextSteps\.followup|dyBundle|repStyle|preMeetingBrief|analytics\.insights)\.|reports\.sales\.insights\.|today\.items\.crm\.|meetings\.briefFacts\.research|aiMeter\.features\.(conversations_task_title_suggest|crm_meeting_research|crm_contact_profile_extract|crm_enrichment_prioritize|crm_enrichment_signature|crm_pipeline_insights|crm_company_dossier|crm_dy_bundle)$)/,
       marketing: /^(social\.|ads\.|email\.|conversations\.(?:zaloBroadcast|wake)\.|inbox\.socialMails\.|kernelErrors\.codes\.(AI_|ALT_TEXT_))/,
-      gm: /^(vyWorkspace\.title|integrationsHub\.|aiMeter\.|hrMy\.coworker\.|messenger\.vyPackager\.|myWork\.calendar\.weekVyPlannerButton$|projectRetainerOps\.brief\.|commands\.notes\.vy\.wiki_sop_audit_inputs$|commands\.projects\.(?:comms\.checkin\.blocker_summary_source|esign_handoff\.vy_draft_source|handover_pack\.(?:vy_client_summary_source|vy_retrospective_source)|import_assist\.source|messenger\.thread_actions_source|meta_field\.ai_schema_source|portal\.(?:cash_csat_vy_source|feedback\.(?:digest_source|reply_draft_source)|notification\.vy_draft_source)|project\.(?:client_delivery_brief_source|crm_kickoff_plan_source)|task\.bulk_triage_source|triage\.(?:thread_extract_source|resolution_draft_source))$|today\.brief\.|today\.weekly\.|commands\.meetings\.(?:open_focus|customer_voice)\.|commands\.meetings\.(?:share_check|project_status)\.|meetings\.catchUp\.|meetings\.followupReplies\.|meetings\.live\.copy\.|meetings\.openActions\.|meetings\.(?:openFocus|customerVoice)\.|meetings\.(?:shareCheck|projectStatus)\.|notes\.(?:docBar\.vyButton$|inspector\.tabs\.vy$|projectKickoff\.|transcriptImport\.|voiceCapture\.|wikiAudit\.|wikiSopAdvisor\.)|projects\.(?:(?:bulkTriageVy|calendar|cashGap|changeOrderVy|clientDeliveryBrief|comms|crmKickoffVy|esignVy|expenseCostAudit|costControlAudit|importVyAssist|voiceCapture|timeBillingAudit|handoverPackVy|metaFields\.vySchema|okrRisk|portal|profitability\.marginAudit|retainerAdvisor|sopAdvisor|triage\.ticketLoop\.(?:vyExtract|resolutionDraft)|weeklyStatus|workOrderAudit|workToolbar|cycles\.summary|workload)\.|board\.(?:emptyCanvasHint|emptyCanvasVyPropose)$|modals\.quickAddVy$)|sign\.(duplicateTemplate|engagement|fieldResponses|prepareStudio|setupWizard|templateStudio|vnSmeStarterLibrary)\.|kernelErrors\.codes\.AI_BUDGET_EXHAUSTED)/,
+      gm: /^(vyWorkspace\.title|integrationsHub\.|aiMeter\.|hrMy\.coworker\.|messenger\.vyPackager\.|myWork\.calendar\.weekVyPlannerButton$|projectRetainerOps\.brief\.|commands\.notes\.vy\.wiki_sop_audit_inputs$|commands\.projects\.(?:comms\.checkin\.blocker_summary_source|esign_handoff\.vy_draft_source|handover_pack\.(?:vy_client_summary_source|vy_retrospective_source)|import_assist\.source|messenger\.thread_actions_source|meta_field\.ai_schema_source|portal\.(?:cash_csat_vy_source|feedback\.(?:digest_source|reply_draft_source)|notification\.vy_draft_source)|project\.(?:client_delivery_brief_source|crm_kickoff_plan_source)|task\.bulk_triage_source|triage\.(?:thread_extract_source|resolution_draft_source))$|today\.brief\.|today\.weekly\.|commands\.meetings\.(?:open_focus|customer_voice)\.|commands\.meetings\.(?:share_check|project_status)\.|meetings\.catchUp\.|meetings\.followupReplies\.|meetings\.live\.copy\.|meetings\.openActions\.|meetings\.(?:openFocus|customerVoice)\.|meetings\.(?:shareCheck|projectStatus)\.|notes\.(?:docBar\.vyButton$|inspector\.tabs\.vy$|projectKickoff\.|transcriptImport\.|voiceCapture\.|wikiAudit\.|wikiSopAdvisor\.)|projects\.(?:(?:bulkTriageVy|calendar|cashGap|changeOrderVy|clientDeliveryBrief|comms|crmKickoffVy|esignVy|expenseCostAudit|costControlAudit|boqVyAdvisor|warrantyVyAdvisor|importVyAssist|voiceCapture|timeBillingAudit|handoverPackVy|metaFields\.vySchema|okrRisk|portal|profitability\.marginAudit|retainerAdvisor|sopAdvisor|triage\.ticketLoop\.(?:vyExtract|resolutionDraft)|weeklyStatus|workOrderAudit|workToolbar|cycles\.summary|workload)\.|board\.(?:emptyCanvasHint|emptyCanvasVyPropose)$|modals\.quickAddVy$)|sign\.(changeRequests|duplicateTemplate|engagement|fieldResponses|prepareStudio|setupWizard|templateStudio|vnSmeStarterLibrary)\.|kernelErrors\.codes\.AI_BUDGET_EXHAUSTED)/,
     };
     for (const [role, where] of Object.entries(APP_OF)) {
       expect(named('vi', role).length, role).toBeGreaterThan(0);
@@ -267,6 +267,31 @@ describe('brand name (#1040)', () => {
       realT('journal.exportFile');
       // @ts-expect-error {brand} must not be passed on the full app catalog
       realT('common.serverUnreachable', { brand: 'Ludy' });
+
+      // #11923: useTranslations enforces strict namespace, key, ICU, and lazy branded-token types without TS2589.
+      const tCommon = useTranslations('common');
+      const tJournal = useTranslations('journal');
+      const tCommitted = useTranslations('ads.committed');
+      const tRoot = useTranslations();
+      tCommon('error');
+      tCommon('serverUnreachable');
+      tJournal('exportFile', { org: 'acme' });
+      tRoot('common.reload');
+      const unionCommittedKey: 'noCap' | 'capCurrency' = 'noCap' as 'noCap' | 'capCurrency';
+      tCommitted(unionCommittedKey, { currency: 'VND' });
+      const unionNs: 'vendors' | 'customers' | 'contacts' = 'vendors' as 'vendors' | 'customers' | 'contacts';
+      const tParty = useTranslations(unionNs);
+      tParty('merged', { name: 'Acme' });
+      // @ts-expect-error unknown namespace must fail typecheck
+      useTranslations('nonExistentNamespaceForTypeTest');
+      // @ts-expect-error unknown key in namespace must fail typecheck
+      tCommon('nonExistentKeyForTypeTest');
+      // @ts-expect-error plain message in namespace must reject unexpected args
+      tCommon('error', { extra: 'x' });
+      // @ts-expect-error {brand} is stripped lazily and must not be passed to useTranslations
+      tCommon('serverUnreachable', { brand: 'Ludy' });
+      // @ts-expect-error missing required {org} arg in namespace must fail typecheck
+      tJournal('exportFile');
     };
     expect(typeof compileTimeRejections).toBe('function');
   });

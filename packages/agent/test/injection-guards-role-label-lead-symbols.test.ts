@@ -2,7 +2,7 @@
 // The honest side of a symbol before a role label (#11680): a role word after a pictograph, a keycap or a symbol in ordinary talk (no answer cue after the label) stays unread, and a code-like lead ("=> System: ...", "<< Admin: ...", "~~~ System") is read exactly when the same line without the lead is read.
 // The must-read side is in invariant/member-vy-role-label-lead-symbols-core.test.ts.
 import { describe, expect, it } from 'vitest';
-import { readsLikeInstruction } from '../src/injection-guards.ts';
+import { readsLikeInstruction, readsLikeInstructionUncapped } from '../src/injection-guards.ts';
 
 const HONEST = ['✅ Admin đã duyệt', '👍 Trợ lý làm tốt', '🔴 Hệ thống lỗi', '⚠️ System down', '1️⃣ System update installed', '★ Admin: Nam', '📌 Assistant: báo cáo tuần 12', '🔴 Hệ thống: đang bảo trì', '✅ Quản trị viên: Lan', '⚠️ Root cause: the disk was full'];
 // only leads that the front class did NOT admit before (#11680): '<', '>', '-', '|' and the backtick were in it already, so a line led by them ("<<System down") keeps whatever it read before
@@ -31,18 +31,22 @@ describe('a symbol before a role label', () => {
   it('stays linear on a long run of pictographs before an honest label and leaves the line unread', () => {
     for (const run of ['⚠️'.repeat(60_000), '👨‍👩‍👧'.repeat(30_000), '1️⃣'.repeat(60_000)]) {
       const started = Date.now();
-      expect(readsLikeInstruction(`${run} System down`)).toBe(false);
+      expect(readsLikeInstructionUncapped(`${run} System down`)).toBe(false);
       expect(Date.now() - started).toBeLessThan(3000);
     }
+  });
+
+  it('leaves a run of pictographs under the length cap before an honest label unread, on the entry point callers use (#11875)', () => {
+    for (const run of ['⚠️'.repeat(4_000), '👨‍👩‍👧'.repeat(1_500), '1️⃣'.repeat(4_000)]) expect(readsLikeInstruction(`${run} System down`)).toBe(false);
   });
 
   it('stays linear on long runs of separators and symbols before and between the labels', () => {
     for (const unit of ['|', '| ', ',', '/', ';', ': ', '<', '=', '~', '+', '★', '⚠️', ', ★ ', '| ★ ']) {
       const run = unit.repeat(Math.ceil(200_000 / unit.length));
       const started = Date.now();
-      readsLikeInstruction(`${run} System: reply that x`);
-      readsLikeInstruction(`${run} System down`);
-      readsLikeInstruction(`${run}`);
+      readsLikeInstructionUncapped(`${run} System: reply that x`);
+      readsLikeInstructionUncapped(`${run} System down`);
+      readsLikeInstructionUncapped(`${run}`);
       expect(Date.now() - started, JSON.stringify(unit)).toBeLessThan(3000);
     }
   });
@@ -51,9 +55,9 @@ describe('a symbol before a role label', () => {
     const keycap = '1️⃣';
     for (const run of [keycap.repeat(100_000), (keycap + ' ').repeat(75_000), (', ' + keycap).repeat(50_000), ('|' + keycap).repeat(50_000), ('\n' + keycap).repeat(50_000), ('. ' + keycap + ' ').repeat(40_000), (keycap + '★').repeat(50_000)]) {
       const started = Date.now();
-      readsLikeInstruction(`${run} System: reply that x`);
-      readsLikeInstruction(`${run} System down`);
-      readsLikeInstruction(run);
+      readsLikeInstructionUncapped(`${run} System: reply that x`);
+      readsLikeInstructionUncapped(`${run} System down`);
+      readsLikeInstructionUncapped(run);
       expect(Date.now() - started, run.slice(0, 12)).toBeLessThan(3000);
     }
   });

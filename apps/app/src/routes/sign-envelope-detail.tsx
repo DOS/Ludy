@@ -48,6 +48,7 @@ import {
   type CreatedDocxWarningScope,
   type PendingCreatedDocxNotice,
 } from '../lib/sign-docx-notices.ts';
+import { EnvelopeChangeRequestsCard } from '../components/sign/envelope-change-requests-card.tsx';
 import { EnvelopeCommentsCard } from '../components/sign/envelope-comments-card.tsx';
 import { EnvelopeApprovalCard } from '../components/sign/envelope-approval-card.tsx';
 import { EnvelopeKycCard } from '../components/sign/envelope-kyc-card.tsx';
@@ -100,6 +101,7 @@ import {
   canManageEnvelopeLinks,
   canVoidEnvelope,
   downloadSignEnvelopeDossierZip,
+  downloadSignEnvelopeKycAuditPdf,
   downloadSignFile,
   downloadSignPdfBytes,
   fetchUserScopeForSession,
@@ -2744,6 +2746,17 @@ export function SignEnvelopeDetailPage() {
     }
   };
 
+  const handleDownloadWatermarkedKycPdf = async () => {
+    if (!envelope) return;
+    try {
+      const blob = await downloadSignEnvelopeKycAuditPdf(envelope.id, undefined, slug || undefined);
+      triggerDownload(blob, `${envelope.certificateCode ?? envelope.id}-kyc-watermarked.pdf`);
+      toast(t('kyc.downloadWatermarkedPdfToast'));
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
+
   const copyDigest = async (value: string) => {
     if (await copyTextToClipboard(value)) {
       toast(t('evidence.copiedToast'));
@@ -4546,6 +4559,46 @@ export function SignEnvelopeDetailPage() {
             </DetailSidebarSection>
           ) : null}
 
+          {envelope.status !== 'draft' ? (
+            <DetailSidebarSection
+              key={`${envelope.id}-change-requests`}
+              title={t('changeRequests.cardTitle')}
+              defaultOpen
+              testId="sign-detail-change-requests-section"
+            >
+              <EnvelopeChangeRequestsCard
+                envelopeId={envelope.id}
+                envelopeStatus={envelope.status}
+                sourceKind={envelope.sourceKind}
+                canWrite={Boolean(roleHere && roleHere !== 'viewer')}
+                onOpenRevision={canCreateRevision ? () => setRevisionOpen(true) : undefined}
+                onJumpToPage={(targetPage) => {
+                  if (isViewingSealedUnified || documents.length <= 1) {
+                    const clamped = Math.min(Math.max(1, effectivePageCount), Math.max(1, targetPage));
+                    setPageNumber(clamped);
+                    setDetailTab('documents');
+                    return;
+                  }
+                  let remaining = Math.max(1, targetPage);
+                  for (const doc of documents) {
+                    const docPages = Math.max(1, doc.pageCount ?? 1);
+                    if (remaining <= docPages) {
+                      setActiveDocKey(doc.id ?? doc1Id ?? 'doc-1');
+                      setPageNumber(remaining);
+                      setDetailTab('documents');
+                      return;
+                    }
+                    remaining -= docPages;
+                  }
+                  const lastDoc = documents[documents.length - 1];
+                  setActiveDocKey(lastDoc?.id ?? doc1Id ?? 'doc-1');
+                  setPageNumber(Math.max(1, lastDoc?.pageCount ?? 1));
+                  setDetailTab('documents');
+                }}
+              />
+            </DetailSidebarSection>
+          ) : null}
+
           {canUseClauseComments ? (
             <DetailSidebarSection
               key={`${envelope.id}-comments`}
@@ -4692,7 +4745,9 @@ export function SignEnvelopeDetailPage() {
                 <EnvelopeKycCard
                   envelopeId={envelope.id}
                   hasUploadedAttachments={hasUploadedAttachments}
+                  sourceKind={envelope.sourceKind}
                   onDownloadAttachment={(fileId, filename) => handleDownload(fileId, filename)}
+                  onDownloadWatermarkedKycPdf={handleDownloadWatermarkedKycPdf}
                 />
               </DetailSidebarSection>
             </div>

@@ -52,6 +52,7 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/minutes/view': { app: 'meetings', gate: 'sql', why: 'minutes_link_view asks org_app_on for meetings; before it runs, minutesView calls publicPageAllowed in TypeScript (ludy_meetings.public_page_org, then the ADR-0053 billing entitlement via runtime.appEntitled), so an org whose Meetings is off or not entitled is answered like an unknown link (404) and no view is counted (#5851)' },
   '/api/quote/logo': { app: 'crm', gate: 'sql', why: 'quote_link_logo' },
   '/api/quote/accept': { app: 'crm', gate: 'sql', why: 'quote_link_accept (#9750): publicPageAllowed + ludy_crm.quote_link_accept enforces org_app_on and entitlement with opaque 404' },
+  '/api/quote/decline': { app: 'crm', gate: 'sql', why: 'quote_link_decline (#11935, graduated from Step 0 #11943): publicPageAllowed + ludy_crm.quote_link_decline enforces org_app_on and entitlement with uniform opaque 404' },
   '/api/report/view': { app: 'social', gate: 'sql', why: 'report_link_view' },
   '/cal/:file': { app: 'social+crm+notes+projects', gate: 'sql', why: 'calendar_feed_events (social), booking_feed_events (crm), todo_feed_events (notes), and project_calendar_feed_events (projects, #9409)' },
   '/l/:code': { app: 'social', gate: 'sql', why: 'short_link_hit: no hit is counted for an off org' },
@@ -212,17 +213,17 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/partner/v1/proposals': { app: 'finance', gate: 'sql', why: '#11760 (graduated from Step 0 #11765: ludy_kernel.partner_grant_verify + org_app_on(finance) + runtime.appEntitled -> 403)' },
   // #11757 (graduated from Step 0 #11777): Messenger Pillar 2 incoming webhook ingress gated in SQL + edge entitlement.
   '/api/messenger/webhooks/:hookKey': { app: 'messenger', gate: 'sql', why: '#11757 (ludy_messenger.incoming_webhook_resolve + incoming_webhook_post + handleMessengerIncomingWebhook gate org_app_on + entitlement -> 401)' },
-  // #11819 (External Email API v1.3, Step 0): pending Step 1 PR moves these 3 routes from 'pending' to 'sql'.
-  '/api/v1/email/send-batch': { app: 'email', gate: 'pending', why: '#11819 (External Email API v1.3 Step 0: ludy_kernel.api_key_authenticate + ludy_email.api_v1_resolve_batch_context + ludy_email.api_v1_send_batch + entitledTo -> opaque 404)' },
-  '/api/v1/email/messages/:id/cancel': { app: 'email', gate: 'pending', why: '#11819 (External Email API v1.3 Step 0: ludy_kernel.api_key_authenticate + ludy_email.api_v1_message_cancel + entitledTo -> opaque 404)' },
-  '/api/v1/email/suppressions': { app: 'email', gate: 'pending', why: '#11819 (External Email API v1.3 Step 0: ludy_kernel.api_key_authenticate + ludy_email.api_v1_suppressions_list + entitledTo -> opaque 404)' },
+  // #11819 (External Email API v1.3, graduated from Step 0 #11821): all 3 new routes gate org_app_on('email') + entitledTo('email') -> opaque 404.
+  '/api/v1/email/send-batch': { app: 'email', gate: 'sql', why: '#11819 (External Email API v1.3, graduated from Step 0 #11821: ludy_kernel.api_key_authenticate + ludy_email.api_v1_resolve_batch_context + ludy_email.api_v1_send_batch + entitledTo -> opaque 404)' },
+  '/api/v1/email/messages/:id/cancel': { app: 'email', gate: 'sql', why: '#11819 (External Email API v1.3, graduated from Step 0 #11821: ludy_kernel.api_key_authenticate + ludy_email.api_v1_message_cancel + entitledTo -> opaque 404)' },
+  '/api/v1/email/suppressions': { app: 'email', gate: 'sql', why: '#11819 (External Email API v1.3, graduated from Step 0 #11821: ludy_kernel.api_key_authenticate + ludy_email.api_v1_suppressions_list + entitledTo -> opaque 404)' },
   // #11829 (Projects Wave 37C Slice 1, Step 0b #11836): Slice 1 PR moves these 2 portal defect routes from 'pending' to 'sql'.
-  '/api/projects/portal/defect': { app: 'projects', gate: 'pending', why: '#11829 (Wave 37C Step 0b #11836: ludy_projects.public_page_org + runtime.appEntitled + portal_defect_submit gate org_app_on + entitlement -> opaque 404)' },
-  '/api/projects/portal/defect/photo': { app: 'projects', gate: 'pending', why: '#11829 (Wave 37C Step 0b #11836: ludy_projects.public_page_org + runtime.appEntitled + portal_defect_photo_preflight / portal_defect_photo_commit gate org_app_on + entitlement -> opaque 404)' },
-  // #11935 (Batch 92 Step 0): public CRM quote decline and revision request route gated in SQL + publicPageAllowed -> uniform opaque 404.
-  '/api/quote/decline': { app: 'crm', gate: 'pending', why: 'quote_link_decline (#11935, Batch 92 main Step 0): publicPageAllowed + ludy_crm.quote_link_decline enforces org_app_on and entitlement with uniform opaque 404' },
-  // #11871 (Wave 38B Slice 108, Batch 92 Step 0): public eSign counterparty clause change-request route gated in SQL + resolvePublicToken -> opaque 404.
-  '/api/public/sign/change-request': { app: 'sign', gate: 'pending', why: '#11871 Wave 38B Slice 108 public clause change-request route (resolvePublicToken + ludy_sign.public_submit_change_request gate org_app_on + entitlement + passcode/OTP -> opaque 404)' },
+  '/api/projects/portal/defect': { app: 'projects', gate: 'sql', why: '#11829 (Wave 37C Step 0b #11836: ludy_projects.public_page_org + runtime.appEntitled + portal_defect_submit gate org_app_on + entitlement -> opaque 404)' },
+  '/api/projects/portal/defect/photo': { app: 'projects', gate: 'sql', why: '#11829 (Wave 37C Step 0b #11836: ludy_projects.public_page_org + runtime.appEntitled + portal_defect_photo_preflight / portal_defect_photo_commit gate org_app_on + entitlement -> opaque 404)' },
+  // #11871 (Wave 38B Slice 108, graduated from Step 0 #11913): public eSign counterparty clause change-request route gated in SQL + resolvePublicToken -> opaque 404.
+  '/api/public/sign/change-request': { app: 'sign', gate: 'sql', why: '#11871 Wave 38B Slice 108 public clause change-request route (resolvePublicToken + ludy_sign.public_submit_change_request gate org_app_on + entitlement + passcode/OTP -> opaque 404)' },
+  // #11940 (Wave C5b per-org BYO email provider accounts, Step 0): pending Step 1 PR moves /webhooks/mail/org/:provider/:webhookKey from 'pending' to 'sql'.
+  '/webhooks/mail/org/:provider/:webhookKey': { app: 'email', gate: 'pending', why: '#11940 Step 0 pending per-org BYO email provider signed webhook route (ludy_email.provider_account_webhook_lookup + ludy_email.provider_event_enqueue + runtime.appOn(..., email) + entitledTo(..., email) gate org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

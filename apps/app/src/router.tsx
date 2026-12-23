@@ -1028,15 +1028,11 @@ const fctRoute = createRoute({
     </VnOnlyRouteGuard>
   ),
 });
-// Unified Tax Compliance Calendar & Filing Readiness Hub (Wave 5A-2, Refs #9887).
+// Unified Tax Compliance Calendar & Filing Readiness Hub (Wave 5A-2, Refs #9887; International guidance Refs #11956).
 const taxCalendarRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting/tax-calendar',
-  component: () => (
-    <VnOnlyRouteGuard section="finance">
-      <TaxCalendarPage />
-    </VnOnlyRouteGuard>
-  ),
+  component: TaxCalendarPage,
 });
 // Standalone TK 141 Employee Advances & Expense Claims Workspace (Wave 5C-B2, Refs #10103).
 const accountingAdvancesRoute = createRoute({
