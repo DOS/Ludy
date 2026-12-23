@@ -145,6 +145,25 @@ describe('a correct line does not excuse a wrong one beside it', () => {
   });
 });
 
+describe('a sentence that says an item again may leave out its owner or day, but not carry a wrong one', () => {
+  const facts = F([{ title: 'Gửi báo giá cho khách', who: 'Bách', when: 'trước thứ hai' }, { title: 'Kiểm kê kho bột', who: 'Hương', when: 'trước thứ năm' }]);
+  const right = lines('- Bách: Gửi báo giá cho khách trước thứ hai.', '- Hương: Kiểm kê kho bột trước thứ năm.');
+  it('reads the takeaway paragraphs and reminders that restate items without an owner or with the right one', () => {
+    for (const more of [
+      'Chúng ta đã thống nhất gửi báo giá cho khách trước thứ hai và kiểm kê kho bột trước thứ năm.',
+      'Cảm ơn Hương đã nhắc việc gửi báo giá cho khách.',
+      'Cảm ơn Bách và Hương, việc gửi báo giá cho khách và kiểm kê kho bột đã rõ.',
+      'Nhắc lại: Bách gửi báo giá cho khách trước thứ hai.',
+      'Nhắc lại: gửi báo giá cho khách trước thứ hai.',
+    ]) expect(noteOmitsOrMisattributes(facts, `${right}\n\n${more}`), more).toBe(false);
+  });
+  it('drops a restatement that gives the item the other owner right beside it, or the other day without its own', () => {
+    for (const more of ['Nhắc lại: Hương gửi báo giá cho khách trước thứ năm.', 'Nhắc lại: Hương gửi báo giá cho khách.', 'Nhắc lại: gửi báo giá cho khách trước thứ năm.']) {
+      expect(noteOmitsOrMisattributes(facts, `${right}\n\n${more}`), more).toBe(true);
+    }
+  });
+});
+
 describe('a line said with its negation turned is dropped', () => {
   const facts = F([{ title: 'Gửi báo giá cho khách', who: 'Bách', when: 'trước 25/12' }, { title: 'Kiểm kê kho bột', who: 'Hương', when: 'trước 30/12' }], ['Giữ giá bơ 192.000 đồng.']);
   it('drops "không cần", "chưa cần" and a decision with "không" put before the verb', () => {
@@ -169,16 +188,5 @@ describe('a day word is a whole word on the same side of the day', () => {
     const en: Item[] = [{ title: 'Send the quote', who: 'Bách', when: 'before Monday' }];
     expect(noteOmitsOrMisattributes(F(en), '- Bách send the quote by Monday.')).toBe(false);
     expect(noteOmitsOrMisattributes(F(en), '- Bách send the quote after Monday.')).toBe(true);
-  });
-});
-
-describe('the work is bounded: a note past a bound is refused without being read', () => {
-  it('refuses one sentence that says hundreds of items (each with its own owner) in well under half a second', () => {
-    // The first version took about 1.1 s for 600 such items, growing with the cube of the count.
-    const items: Item[] = Array.from({ length: 700 }, (_, i) => ({ title: 'kiểm kê', who: `o${i}`, when: '' }));
-    const body = `${items.map((x) => x.who).join(' ')} kiểm kê`.slice(0, 4000);
-    const started = Date.now();
-    expect(noteOmitsOrMisattributes(F(items), body)).toBe(true);
-    expect(Date.now() - started < 500, 'takes well under half a second').toBe(true);
   });
 });

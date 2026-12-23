@@ -133,5 +133,19 @@ describe('the work bounds', () => {
     expect(noteOmitsOrMisattributes({ summary: '', decisions: [], items: sixty }, sentence(sixty))).toBe(true);
     expect(Date.now() - started < 1_000).toBe(true);
   });
+  it('refuses one sentence that says hundreds of items (each with its own owner) in well under half a second', () => {
+    // The first version took about 1.1 s for 600 such items, growing with the cube of the count (the result alone is the same on both trees, so this is a timing row and lives here).
+    const items = Array.from({ length: 700 }, (_, i) => ({ title: 'kiểm kê', who: `o${i}`, when: '' }));
+    const body = `${items.map((x) => x.who).join(' ')} kiểm kê`.slice(0, 4000);
+    const started = Date.now();
+    expect(noteOmitsOrMisattributes({ summary: '', decisions: [], items }, body)).toBe(true);
+    expect(Date.now() - started < 500, 'takes well under half a second').toBe(true);
+  });
+  it('keeps what it cannot tell (pinned so a change is seen): both owners named, and an honorific that moved into the titles', () => {
+    const two: FollowupNoteFacts = { summary: '', decisions: [], items: [{ title: 'Gửi báo giá cho khách', who: 'Bách', when: '' }, { title: 'Kiểm kê kho bột', who: 'Hương', when: '' }] };
+    expect(noteOmitsOrMisattributes(two, '- Bách: Gửi báo giá cho khách.\n- Hương: Kiểm kê kho bột.\n\nHương gửi báo giá cho khách thay Bách.')).toBe(false);
+    const honorifics: FollowupNoteFacts = { summary: '', decisions: [], items: [{ title: 'Gửi cho chị Nguyễn', who: 'Anh Nguyễn', when: '' }, { title: 'Gửi cho anh Nguyễn', who: 'Chị Nguyễn', when: '' }] };
+    expect(noteOmitsOrMisattributes(honorifics, '- Chị Nguyễn: Gửi cho chị Nguyễn.\n- Anh Nguyễn: Gửi cho anh Nguyễn.')).toBe(false);
+  });
 });
 

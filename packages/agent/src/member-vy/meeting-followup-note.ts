@@ -658,14 +658,20 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
       gaps.itemsMisplaced += 1;
       return;
     }
-    // Every sentence that says the item and names another item's owner or day must hold its own as well: a correct line does not excuse a wrong one beside it.
-    const namesOther = (u: NoteUnit): boolean =>
-      [...u.words].some((w) => owners.has(w) && !(owners.get(w) as Set<string>).has(ids[n] as string) && !me.title.has(w) && !me.distinguishing.includes(w)) ||
-      u.days.some((d) => allDayKeys.has(`${d.m}-${d.d}`) && !me.dates.some((k) => sameDay(d, k))) ||
-      [...allDayWords].some((w) => !me.dayWords.includes(w) && dayPlaces(u.unified, w).length > 0);
+    // A sentence that says the item again (a takeaway paragraph, a reminder) may leave out its owner or its day, but must not carry a wrong one: another item's day without its own day, or another item's
+    // owner standing right beside the item's words (two words at most) without its own owner. A correct line does not excuse a wrong one beside it.
+    const foreignOwner = (w: string): boolean => owners.has(w) && !(owners.get(w) as Set<string>).has(ids[n] as string) && !me.title.has(w) && !me.distinguishing.includes(w);
     const wrongBeside = saying.some((at) => {
       const u = units[at] as NoteUnit;
-      return namesOther(u) && !(unitHasOwner(u, me) && unitHasWhen(u, me));
+      const foreignDay =
+        u.days.some((d) => allDayKeys.has(`${d.m}-${d.d}`) && !me.dates.some((k) => sameDay(d, k))) || [...allDayWords].some((w) => !me.dayWords.includes(w) && dayPlaces(u.unified, w).length > 0);
+      if (foreignDay && !unitHasWhen(u, me)) return true;
+      if (unitHasOwner(u, me)) return false;
+      const near = (w: string): boolean => {
+        const where = u.seq.indexOf(w);
+        return where >= 0 && u.seq.some((t, k) => me.title.has(t) && Math.abs(k - where) <= 2);
+      };
+      return [...u.words].some((w) => foreignOwner(w) && near(w));
     });
     const kept = placed.some((at) => saidBy.every((others, m) => m === n || !others.includes(at) || stagedNearest(units[at] as NoteUnit, me, said[m] as SaidItem)));
     if (wrongBeside || !kept) gaps.itemsSwapped += 1;
