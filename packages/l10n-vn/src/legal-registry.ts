@@ -365,7 +365,7 @@ export const LEGAL_CITATION_REGISTRY: Readonly<Record<LegalCitationId, LegalCita
       'Ban hành và có hiệu lực ngày 14/12/2026, áp dụng từ kỳ tính thuế TNDN năm 2026: cần kế toán xác minh riêng các ngoại lệ chi bằng tiền mặt khi tính chi phí được trừ thuế TNDN (gồm thu mua nông sản trực tiếp từ người sản xuất hoặc lập bảng kê 01/TNDN của cá nhân, hộ kinh doanh có tổng từ 5 triệu đồng trở lên cùng người bán trong ngày, và chi lương, thưởng tiền mặt tại địa bàn kinh tế - xã hội khó khăn hoặc đặc biệt khó khăn). Tách biệt với điều kiện khấu trừ thuế GTGT đầu vào theo NĐ 181/2025/NĐ-CP.',
     summaryEn:
       'Issued and effective 2026-12-14, applicable from the 2026 CIT tax period: accountants must separately verify CIT cash-payment exception candidates (direct purchases of agricultural products from producers or 01/TNDN list-based purchases from individuals/household businesses totaling 5,000,000 VND or more from the same seller on the same day, and cash salary/bonus payments where workplace or current residence may fall in an eligible difficult or specially difficult socio-economic area). Distinct from input VAT deduction rules under Decree 181/2025/ND-CP.',
-    effectiveFrom: '2026-01-01',
+    effectiveFrom: '2026-12-14',
     effectiveTo: null,
     supersededById: null,
     amendedNoteVi: null,

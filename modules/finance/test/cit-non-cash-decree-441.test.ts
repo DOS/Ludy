@@ -274,8 +274,15 @@ describe('CIT Decree 441/2026/ND-CP exception candidates (#11958)', () => {
         id: 'bhxh-1',
         voucherDate: '2026-12-25',
         amount: '3000000',
-        payrollPaymentKind: 'social_insurance',
+        payrollPaymentKind: 'insurance',
         description: 'Nop BHXH thang 12',
+      },
+      {
+        id: 'union-1',
+        voucherDate: '2026-12-25',
+        amount: '1500000',
+        payrollPaymentKind: 'union',
+        description: 'Nop kinh phi cong doan thang 12',
       },
       {
         id: 'pay-2025',
@@ -293,6 +300,21 @@ describe('CIT Decree 441/2026/ND-CP exception candidates (#11958)', () => {
       expect(c.deductibilityConcluded).toBe(false);
       expect(c.legalRefId).toBe(CIT_DECREE_441_LEGAL_REF_ID);
     }
+
+    // Employee advances (TK 141) to individuals must never be misclassified as agricultural/01-TNDN purchases
+    const advExcluded = findCitDecree441PurchaseCandidates([
+      {
+        id: 'adv-141',
+        sourceKind: 'cash_voucher',
+        transactionDate: '2026-12-20',
+        amount: '6000000',
+        partyId: 'emp-1',
+        partyKind: 'person',
+        description: 'Tam ung cong tac nhan vien',
+        isEmployeeAdvance: true,
+      },
+    ]);
+    expect(advExcluded).toHaveLength(0);
   });
 
   it('aggregates purchase and payroll totals using decimal strings in evaluateCitDecree441Exceptions', () => {

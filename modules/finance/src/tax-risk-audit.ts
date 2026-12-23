@@ -34,6 +34,7 @@ import {
   CIT_DECREE_441_EFFECTIVE_TAX_YEAR,
   evaluateCitDecree441Exceptions,
   isCashPayrollOrBonusCandidate,
+  isExcludedPayrollRemittanceKind,
   type CitDecree441CashPayrollInput,
   type CitDecree441CashPurchaseInput,
 } from './domain/cit-non-cash-decree-441.ts';
@@ -530,7 +531,9 @@ async function readCitDecree441Candidates(
       description: string | null;
       payroll_run_id: string | null;
       payroll_payment_kind: string | null;
-      touches_334: boolean;
+      supplier_payment_id: string | null;
+      debit_334_amount: string;
+      touches_141: boolean;
     }>`
       SELECT
         v.id::text AS id,
@@ -544,24 +547,28 @@ async function readCitDecree441Candidates(
         v.description,
         v.payroll_run_id::text AS payroll_run_id,
         v.payroll_payment_kind,
-        EXISTS (
-          SELECT 1
-          FROM ludy_finance.journal_entry e
-          JOIN ludy_finance.journal_line jl
-            ON jl.org_id = e.org_id AND jl.entry_id = e.id
-          WHERE e.org_id = v.org_id
-            AND e.legal_entity_id = v.legal_entity_id
-            AND e.source_type = ${VOUCHER_SOURCE}
-            AND e.source_id = v.id
-            AND e.reverses_entry_id IS NULL
-            AND ${latestRevision('e')}
-            AND ${prefixConditionSql(sql.ref('jl.account_code'), '334')}
-        ) AS touches_334
+        v.supplier_payment_id::text AS supplier_payment_id,
+        COALESCE(je_stats.debit_334_amount, 0)::text AS debit_334_amount,
+        COALESCE(je_stats.touches_141, false) AS touches_141
       FROM ludy_finance.cash_voucher v
       LEFT JOIN ludy_kernel.party p
         ON p.org_id = v.org_id AND p.id = v.party_id
       LEFT JOIN ludy_kernel.party kp
         ON kp.org_id = p.org_id AND kp.id = p.duplicate_of
+      LEFT JOIN LATERAL (
+        SELECT
+          COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '334')}), 0) AS debit_334_amount,
+          COALESCE(pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '141')}), false) AS touches_141
+        FROM ludy_finance.journal_entry e
+        JOIN ludy_finance.journal_line jl
+          ON jl.org_id = e.org_id AND jl.entry_id = e.id
+        WHERE e.org_id = v.org_id
+          AND e.legal_entity_id = v.legal_entity_id
+          AND e.source_type = ${VOUCHER_SOURCE}
+          AND e.source_id = v.id
+          AND e.reverses_entry_id IS NULL
+          AND ${latestRevision('e')}
+      ) je_stats ON true
       WHERE v.org_id = ${ctx.orgId}::uuid
         AND v.legal_entity_id = ${entity}::uuid
         AND v.voucher_type = 'cash_payment'
@@ -574,22 +581,41 @@ async function readCitDecree441Candidates(
     sql<{
       id: string;
       invoice_date: string;
+      invoice_number: string;
+      currency: string;
+      vat_amount: string;
       total: string;
+      foreign_total: string | null;
+      exchange_rate: string | null;
       payment_method: string | null;
       party_id: string | null;
       party_kind: string | null;
       party_name: string | null;
       party_tax_code: string | null;
+      paid_by_bank_check: boolean;
     }>`
       SELECT
         d.id::text AS id,
         pg_catalog.to_char(d.invoice_date, 'YYYY-MM-DD') AS invoice_date,
+        d.invoice_number,
+        d.currency,
+        d.vat_amount::text AS vat_amount,
         d.total::text AS total,
+        d.foreign_total::text AS foreign_total,
+        d.exchange_rate::text AS exchange_rate,
         d.payment_method,
         COALESCE(p.duplicate_of, d.party_id)::text AS party_id,
         COALESCE(kp.kind, p.kind) AS party_kind,
         COALESCE(kp.name, p.name) AS party_name,
-        COALESCE(NULLIF(pg_catalog.btrim(kp.tax_code), ''), NULLIF(pg_catalog.btrim(p.tax_code), '')) AS party_tax_code
+        COALESCE(NULLIF(pg_catalog.btrim(kp.tax_code), ''), NULLIF(pg_catalog.btrim(p.tax_code), '')) AS party_tax_code,
+        EXISTS (
+          SELECT 1
+          FROM ludy_finance.input_vat_check c
+          WHERE c.org_id = d.org_id
+            AND c.legal_entity_id = d.legal_entity_id
+            AND c.document_id = d.id
+            AND c.outcome = 'paid_by_bank'
+        ) AS paid_by_bank_check
       FROM ludy_finance.purchase_document d
       LEFT JOIN ludy_kernel.party p
         ON p.org_id = d.org_id AND p.id = d.party_id
@@ -612,20 +638,26 @@ async function readCitDecree441Candidates(
   const purchases: CitDecree441CashPurchaseInput[] = [];
 
   for (const v of voucherRes.rows) {
+    // Skip non-salary payroll remittances (BHXH, union fees, PIT/tax) completely so they never fall through to purchases.
+    if (isExcludedPayrollRemittanceKind(v.payroll_payment_kind)) continue;
+
+    const debit334 = money(v.debit_334_amount);
+    const touches334 = debit334.greaterThan(0);
+    const payrollAmount = touches334 ? canonical(debit334) : v.amount;
     const payrollInput: CitDecree441CashPayrollInput = {
       id: v.id,
       voucherDate: v.voucher_date,
-      amount: v.amount,
+      amount: payrollAmount,
       partyId: v.party_id,
       personName: v.person_name,
       description: v.description,
       payrollRunId: v.payroll_run_id,
       payrollPaymentKind: v.payroll_payment_kind,
-      touchesAccount334: v.touches_334,
+      touchesAccount334: touches334,
     };
     if (isCashPayrollOrBonusCandidate(payrollInput)) {
       payrollPayments.push(payrollInput);
-    } else {
+    } else if (!v.touches_141 && v.supplier_payment_id === null) {
       purchases.push({
         id: v.id,
         sourceKind: 'cash_voucher',
@@ -636,21 +668,32 @@ async function readCitDecree441Candidates(
         sellerName: v.party_name ?? v.person_name,
         sellerTaxCode: v.party_tax_code,
         description: v.description,
+        isEmployeeAdvance: v.touches_141,
       });
     }
   }
 
   for (const d of purchaseDocRes.rows) {
+    const isVnd = d.currency.trim().toUpperCase() === 'VND';
+    const vndAmount = isVnd
+      ? d.total
+      : d.exchange_rate !== null
+        ? canonical(money(d.foreign_total ?? d.total).times(money(d.exchange_rate)))
+        : null;
+    if (vndAmount === null) continue;
+    const isForm01TndnDocument = d.invoice_number.trim() === '' && money(d.vat_amount).isZero();
     purchases.push({
       id: d.id,
       sourceKind: 'purchase_document',
       transactionDate: d.invoice_date,
-      amount: d.total,
+      amount: vndAmount,
       paymentMethod: d.payment_method,
       partyId: d.party_id,
       partyKind: d.party_kind,
       sellerName: d.party_name,
       sellerTaxCode: d.party_tax_code,
+      isAgriculturalOrList01Tndn: isForm01TndnDocument,
+      hasVerifiedBankSettlement: d.paid_by_bank_check,
     });
   }
 

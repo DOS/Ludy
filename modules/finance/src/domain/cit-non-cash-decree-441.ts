@@ -40,6 +40,10 @@ export interface CitDecree441CashPurchaseInput {
   description?: string | null | undefined;
   /** True when explicitly marked as direct agricultural purchase from a producer or 01/TNDN purchase list. */
   isAgriculturalOrList01Tndn?: boolean | undefined;
+  /** True when the transaction is an employee advance (TK 141) rather than a purchase. */
+  isEmployeeAdvance?: boolean | undefined;
+  /** True when the purchase document already has verified bank settlement. */
+  hasVerifiedBankSettlement?: boolean | undefined;
 }
 
 export interface CitDecree441CashPayrollInput {
@@ -171,10 +175,12 @@ const PAYROLL_BONUS_KEYWORDS: readonly string[] = [
 ];
 
 const EXCLUDED_PAYROLL_REMITTANCE_KINDS = new Set([
+  'insurance',
   'social_insurance',
   'bhxh',
   'pit',
   'tax',
+  'union',
   'union_fee',
 ]);
 
@@ -182,7 +188,13 @@ export function isCitDecree441EffectiveDate(isoDate: string): boolean {
   return isoDate >= CIT_DECREE_441_EFFECTIVE_FROM;
 }
 
+export function isExcludedPayrollRemittanceKind(payrollPaymentKind: string | null | undefined): boolean {
+  if (!payrollPaymentKind) return false;
+  return EXCLUDED_PAYROLL_REMITTANCE_KINDS.has(foldText(payrollPaymentKind));
+}
+
 export function isAgriculturalOrList01TndnPurchase(input: CitDecree441CashPurchaseInput): boolean {
+  if (input.isEmployeeAdvance === true) return false;
   if (input.isAgriculturalOrList01Tndn === true) return true;
   const kind = input.partyKind ? foldText(input.partyKind) : '';
   if (kind.length > 0 && INDIVIDUAL_OR_HOUSEHOLD_KINDS.has(kind)) return true;
@@ -195,8 +207,7 @@ export function isAgriculturalOrList01TndnPurchase(input: CitDecree441CashPurcha
 
 export function isCashPayrollOrBonusCandidate(input: CitDecree441CashPayrollInput): boolean {
   if (input.payrollPaymentKind) {
-    const foldedKind = foldText(input.payrollPaymentKind);
-    if (EXCLUDED_PAYROLL_REMITTANCE_KINDS.has(foldedKind)) return false;
+    if (isExcludedPayrollRemittanceKind(input.payrollPaymentKind)) return false;
     return true;
   }
   if (input.payrollRunId && input.payrollRunId.trim().length > 0) return true;
@@ -219,6 +230,7 @@ function resolveSellerGroupKey(input: CitDecree441CashPurchaseInput): string {
 }
 
 function isNonBankPurchase(input: CitDecree441CashPurchaseInput): boolean {
+  if (input.hasVerifiedBankSettlement === true) return false;
   if (input.sourceKind === 'cash_voucher') return true;
   return paymentMethodKind(input.paymentMethod ?? null) !== 'bank';
 }

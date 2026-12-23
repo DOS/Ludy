@@ -630,6 +630,25 @@ describe('RiskControlView (#8259)', () => {
   });
 
   it('clearly distinguishes VAT non-cash flags from CIT Decree 441/2026/ND-CP verification items with AI off (#11958)', async () => {
+    const decree441Summary: FinanceRiskControlSummary = {
+      month: '2026-12',
+      legalEntityId: ENTITY_ID,
+      status: 'clean',
+      highValueThresholdVnd: '5000000',
+      thresholdCitation: RISK_CONTROL_CURRENT_THRESHOLD_CITATION,
+      staleDays: 7,
+      severityCounts: { high: 0, medium: 0, low: 0 },
+      scannedPurchaseInvoices: 3,
+      totalPurchaseInvoices: 3,
+      purchaseInvoicesTruncated: false,
+      scannedStaleProposals: 0,
+      totalStaleProposals: 0,
+      staleProposalsTruncated: false,
+      truncated: false,
+      duplicateInvoices: [],
+      highValueMissingTaxCode: [],
+      stalePendingProposals: [],
+    };
     const vatFinding = {
       pair: 'cash_threshold_unusual' as const,
       code: 'non_cash_invoice_unchecked',
@@ -667,19 +686,23 @@ describe('RiskControlView (#8259)', () => {
       score: 70,
       riskBand: 'needs_review',
       counts: { high: 1, medium: 2, low: 0, hardBlockers: 1 },
-      pairs: CLEAN_AUDIT.pairs.map((p) => {
-        if (p.key === 'cash_threshold_unusual') {
-          return { ...p, status: 'finding', highestSeverity: 'high', findings: [vatFinding] };
-        }
-        if (p.key === 'cit_deductibility_provisional') {
-          return { ...p, status: 'finding', highestSeverity: 'medium', findings: [citPurchaseFinding, citPayrollFinding] };
-        }
-        return p;
-      }),
+      pairs: [
+        ...CLEAN_AUDIT.pairs.map((p) =>
+          p.key === 'cash_threshold_unusual'
+            ? { ...p, status: 'finding' as const, highestSeverity: 'high' as const, findings: [vatFinding] }
+            : p,
+        ),
+        {
+          key: 'cit_deductibility_provisional' as const,
+          status: 'finding' as const,
+          highestSeverity: 'medium' as const,
+          findings: [citPurchaseFinding, citPayrollFinding],
+        },
+      ],
       findings: [vatFinding, citPurchaseFinding, citPayrollFinding],
     };
 
-    const htmlVi = await renderRiskControl(cleanSummary, 'vi', { audit: auditWithDecree441 });
+    const htmlVi = await renderRiskControl(decree441Summary, 'vi', { audit: auditWithDecree441 });
     expect(htmlVi).toContain('data-testid="risk-control-finding-non_cash_invoice_unchecked"');
     expect(htmlVi).toContain('data-testid="risk-control-vat-scope-badge"');
     expect(htmlVi).toContain('Khấu trừ thuế GTGT đầu vào');

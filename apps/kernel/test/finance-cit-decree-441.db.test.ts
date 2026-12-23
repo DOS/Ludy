@@ -105,16 +105,39 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
   it('flags same-day 3M + 2.5M individual cash purchases and cash payroll under Decree 441 separately from VAT checks', async () => {
     const farmerPartyId = randomUUID();
     const corpVendorId = randomUUID();
+    const employeePartyId = randomUUID();
+    const cv1Id = randomUUID();
+    const cv2Id = randomUUID();
     const payrollVoucherId = randomUUID();
+    const insuranceVoucherId = randomUUID();
+    const advanceVoucherId = randomUUID();
+    const vatDocId = randomUUID();
+    const cv2025Id = randomUUID();
 
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
+        const postVoucherJe = async (voucherId: string, date: string, desc: string, debitAcct: string, amount: string) => {
+          const jeId = randomUUID();
+          await c.query(
+            `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+             VALUES ($1, $2, $3, $4, 'finance.cash_voucher', $5, $6)`,
+            [orgId, jeId, date, desc, voucherId, companyEntity],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+             VALUES ($1, $2, 1, $3, $4, '0'),
+                    ($1, $2, 2, '1111', '0', $4)`,
+            [orgId, jeId, debitAcct, amount],
+          );
+        };
+
         // Individual agricultural producer (kind = 'person')
         await c.query(
           `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
-           VALUES ($1, $2, 'person', 'Nguyen Van Nong Dan')`,
-          [orgId, farmerPartyId],
+           VALUES ($1, $2, 'person', 'Nguyen Van Nong Dan'),
+                  ($1, $3, 'person', 'Tran Van Nhan Vien')`,
+          [orgId, farmerPartyId, employeePartyId],
         );
         // Corporate supplier with MST for VAT non-cash test
         await c.query(
@@ -130,8 +153,10 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
            ) VALUES
              ($1, $2, $3, 'cash_payment', 1, '2026-12-15', '1111', $4, 'Thu mua nong san bang ke 01/TNDN dot 1', '3000000', $5),
              ($1, $6, $3, 'cash_payment', 2, '2026-12-15', '1111', $4, 'Thu mua nong san bang ke 01/TNDN dot 2', '2500000', $5)`,
-          [orgId, randomUUID(), companyEntity, farmerPartyId, owner, randomUUID()],
+          [orgId, cv1Id, companyEntity, farmerPartyId, owner, cv2Id],
         );
+        await postVoucherJe(cv1Id, '2026-12-15', 'Thu mua nong san dot 1', '152', '3000000');
+        await postVoucherJe(cv2Id, '2026-12-15', 'Thu mua nong san dot 2', '152', '2500000');
 
         // Cash salary payment voucher touching TK 334 in 2026-12
         await c.query(
@@ -140,18 +165,25 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
            ) VALUES ($1, $2, $3, 'cash_payment', 3, '2026-12-25', '1111', 'Le Thi Nhan Vien', 'Chi luong thang 12 bang tien mat', '7500000', $4)`,
           [orgId, payrollVoucherId, companyEntity, owner],
         );
-        const payrollJeId = randomUUID();
+        await postVoucherJe(payrollVoucherId, '2026-12-25', 'Chi luong thang 12', '334', '7500000');
+
+        // BHXH insurance remittance (payroll_payment_kind = 'insurance') must NOT be flagged as payroll or purchase
         await c.query(
-          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-           VALUES ($1, $2, '2026-12-25', 'Chi luong thang 12', 'finance.cash_voucher', $3, $4)`,
-          [orgId, payrollJeId, payrollVoucherId, companyEntity],
+          `INSERT INTO ludy_finance.cash_voucher (
+             org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, payroll_payment_kind, created_by
+           ) VALUES ($1, $2, $3, 'cash_payment', 4, '2026-12-26', '1111', $4, 'Nop BHXH thang 12', '6000000', 'insurance', $5)`,
+          [orgId, insuranceVoucherId, companyEntity, employeePartyId, owner],
         );
+        await postVoucherJe(insuranceVoucherId, '2026-12-26', 'Nop BHXH thang 12', '3383', '6000000');
+
+        // Employee advance (TK 141) to person must NOT be misclassified as agricultural/01-TNDN purchase
         await c.query(
-          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
-           VALUES ($1, $2, 1, '334', '7500000', '0'),
-                  ($1, $2, 2, '1111', '0', '7500000')`,
-          [orgId, payrollJeId],
+          `INSERT INTO ludy_finance.cash_voucher (
+             org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, created_by
+           ) VALUES ($1, $2, $3, 'cash_payment', 5, '2026-12-26', '1111', $4, 'Tam ung cong tac nhan vien', '6000000', $5)`,
+          [orgId, advanceVoucherId, companyEntity, employeePartyId, owner],
         );
+        await postVoucherJe(advanceVoucherId, '2026-12-26', 'Tam ung cong tac', '141', '6000000');
 
         // Corporate VAT purchase invoice >= 5M paid in cash -> triggers Pair 6 VAT non-cash check
         await c.query(
@@ -162,17 +194,31 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
              $1, $2, $3, 'purchase', $4, '1C26TAA', '0000101', '2026-12-18',
              'VND', '6000000', '600000', '6600000', 'TM', $5
            )`,
-          [orgId, randomUUID(), companyEntity, corpVendorId, owner],
+          [orgId, vatDocId, companyEntity, corpVendorId, owner],
+        );
+        const vatDocJeId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2026-12-18', 'Mua vat tu VAT', 'finance.purchase_document', $3, $4)`,
+          [orgId, vatDocJeId, vatDocId, companyEntity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           VALUES ($1, $2, 1, '642', '6000000', '0'),
+                  ($1, $2, 2, '1331', '600000', '0'),
+                  ($1, $2, 3, '331', '0', '6600000')`,
+          [orgId, vatDocJeId],
         );
 
-        // Pre-2026 cash vouchers must NOT trigger Decree 441
+        // Pre-2026 cash voucher must NOT trigger Decree 441
         await c.query(
           `INSERT INTO ludy_finance.cash_voucher (
              org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, created_by
            ) VALUES
              ($1, $2, $3, 'cash_payment', 10, '2025-12-15', '1111', $4, 'Thu mua nong san 2025', '6000000', $5)`,
-          [orgId, randomUUID(), companyEntity, farmerPartyId, owner],
+          [orgId, cv2025Id, companyEntity, farmerPartyId, owner],
         );
+        await postVoucherJe(cv2025Id, '2025-12-15', 'Thu mua nong san 2025', '152', '6000000');
 
         await c.query('COMMIT');
       } catch (err) {
