@@ -51,6 +51,26 @@ describe('applyFollowupStop', () => {
     expect(h.calls[0]?.input).toMatchObject({ verified: false, autoReply: true });
   });
 
+  it('reads what the customer wrote, not the Inbox text with the note about a file it did not keep (#12239)', async () => {
+    const NOTE = 'Tệp đính kèm (chỉ hiện tên, không lưu nội dung):\n- the-card.vcf (VCF, 1 KB)';
+    const withNote = event({ text: `STOP\n\n${NOTE}` });
+    // Read as the Inbox shows it, the note is more content after the stop word: no stop (the way it was read before).
+    const alone = harness();
+    expect(await applyFollowupStop(alone.deps, ORG, withNote, PARENT)).toBeNull();
+    expect(alone.calls).toHaveLength(0);
+    // Read as the customer wrote it, it is a stop, and the command gets the customer's words only.
+    const h = harness();
+    expect(await applyFollowupStop(h.deps, ORG, withNote, PARENT, 'STOP')).toBe('applied');
+    expect(h.calls[0]?.input).toMatchObject({ text: 'STOP' });
+    // The customer's own extra sentence still makes it no stop, with or without a note.
+    const more = harness();
+    expect(await applyFollowupStop(more.deps, ORG, event({ text: `STOP, gửi hóa đơn cho tôi\n\n${NOTE}` }), PARENT, 'STOP, gửi hóa đơn cho tôi')).toBeNull();
+    // A mail with no words (only a file) is no stop: its words are empty, whatever the Inbox text says.
+    const empty = harness();
+    expect(await applyFollowupStop(empty.deps, ORG, event({ text: NOTE }), PARENT, '')).toBeNull();
+    expect(more.calls.length + empty.calls.length).toBe(0);
+  });
+
   it('costs no command for a reply that is no stop, however it mentions stopping', async () => {
     for (const text of ['Cảm ơn bạn', 'không dừng được', 'đừng dừng lại', "please don't stop", 'Chào bạn,\nSTOP', 'OK\n> STOP', 'stop by tomorrow', '', 'Dừng lại', 'Dừng?', 'Stop?', 'Dừng\nlại dự án nhé', 'Stop\nthe project now', 'Hủy đăng ký', 'Remove me']) {
       const h = harness();
