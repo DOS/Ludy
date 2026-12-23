@@ -144,6 +144,8 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'email.sequence.create_approved': 'ludy.engage.write',
       'email.sequence.pause_approved': 'ludy.engage.write',
       'email.campaign.pause_approved': 'ludy.engage.write',
+      // #12121 (Step 0): proposal-only twin for Dy to propose creating a direct Sales Order from an Inbox conversation (without a quote), run as the approver once approved (R2).
+      'crm.sales_order.create_direct_approved': 'ludy.engage.write',
     };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
     const declared = all.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
