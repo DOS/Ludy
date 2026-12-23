@@ -24414,6 +24414,7 @@ export const en = {
       providerBadge: {
         ses: 'Provider: AWS SES',
         resend: 'Provider: Resend',
+        postmark: 'Provider: Postmark',
         smtp: 'Provider: SMTP',
         log: 'Mode: Local log',
       },
@@ -24462,6 +24463,7 @@ export const en = {
       guidance: {
         ses: 'For AWS SES, enable Easy DKIM and configure a custom MAIL FROM domain (SPF + MX on the subdomain) for full SPF/DKIM alignment and stronger inbox placement.',
         resend: 'For Resend, keep your DKIM and SPF records verified and delivery webhooks active so hard bounces and complaints settle promptly.',
+        postmark: 'For Postmark, keep transactional and broadcast Message Streams separated, verify DKIM and custom Return-Path records, and keep authenticated bounce and spam complaint webhooks enabled.',
         smtp: 'Self-hosted SMTP does not receive automatic spam complaint webhooks; keep SPF, DKIM, and DMARC valid and monitor bounce DSN reports.',
         spfInclude: 'Deployment SPF include: include:{include}',
         dmarcUpgrade: 'DMARC upgrade tip: {domains} currently use p=none or have no DMARC policy. Once aggregate reports look clean, tighten to p=quarantine and then p=reject.',

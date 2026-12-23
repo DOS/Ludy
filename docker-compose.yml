@@ -269,7 +269,7 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-noreply@ludy.local}
-      # smtp (above), resend (RESEND_*) or ses (SES_*): Ludy's own mails and delivery event webhooks (#539, #4960).
+      # smtp (above), resend (RESEND_*), ses (SES_*) or postmark (POSTMARK_*): Ludy's own mails and delivery event webhooks (#539, #4960, #11939).
       MAIL_PROVIDER: ${MAIL_PROVIDER:-smtp}
       MAIL_SPF_INCLUDE: ${MAIL_SPF_INCLUDE:-}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
@@ -279,6 +279,12 @@ services:
       SES_SECRET_ACCESS_KEY: ${SES_SECRET_ACCESS_KEY:-}
       SES_CONFIGURATION_SET: ${SES_CONFIGURATION_SET:-}
       SES_SNS_TOPIC_ARN: ${SES_SNS_TOPIC_ARN:-}
+      POSTMARK_SERVER_TOKEN: ${POSTMARK_SERVER_TOKEN:-}
+      POSTMARK_MESSAGE_STREAM: ${POSTMARK_MESSAGE_STREAM:-}
+      POSTMARK_BROADCAST_MESSAGE_STREAM: ${POSTMARK_BROADCAST_MESSAGE_STREAM:-}
+      POSTMARK_WEBHOOK_SECRET: ${POSTMARK_WEBHOOK_SECRET:-}
+      POSTMARK_WEBHOOK_BASIC_USER: ${POSTMARK_WEBHOOK_BASIC_USER:-}
+      POSTMARK_WEBHOOK_BASIC_PASS: ${POSTMARK_WEBHOOK_BASIC_PASS:-}
       TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-0}
       # Emails Supabase Auth sends per client address and per recipient (#190); the same budget as the auth service,
       # so a public deployment refuses to start when fewer than 10 client addresses could use it up.

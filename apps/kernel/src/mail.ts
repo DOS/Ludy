@@ -1,11 +1,12 @@
 // Outbound mail (issue #129). The providers live in @ludy/mail (Email plan §3.9): SMTP, configured by SMTP_HOST,
 // SMTP_PORT, SMTP_USER, SMTP_PASS and SMTP_FROM (the settings the bundled Supabase Auth uses for its own mails;
-// Mailpit locally), Resend with MAIL_PROVIDER=resend (#539), or Amazon SES v2 with MAIL_PROVIDER=ses (#4960). Without a
-// provider, mail is off: send() logs one line naming the subject and sends nothing. Ludy Cloud may plug its own provider.
+// Mailpit locally), Resend with MAIL_PROVIDER=resend (#539), Amazon SES v2 with MAIL_PROVIDER=ses (#4960), or Postmark
+// with MAIL_PROVIDER=postmark (#11939). Without a provider, mail is off: send() logs one line naming the subject and
+// sends nothing. Ludy Cloud may plug its own provider.
 //
 // Mail bodies may carry secrets (an invite's accept link), so nothing here logs a body, a recipient or an error
 // message: failures are reported by error code only.
-import { createLogProvider, createResendProvider, createSesProvider, createSmtpProvider, describeMailError, type MailProvider, type OutboundMail, type SendResult } from '@ludy/mail';
+import { createLogProvider, createPostmarkProvider, createResendProvider, createSesProvider, createSmtpProvider, describeMailError, type MailProvider, type OutboundMail, type SendResult } from '@ludy/mail';
 import type { Config } from './config.ts';
 
 export { createLogProvider, describeMailError, type MailProvider, type OutboundMail } from '@ludy/mail';
@@ -21,7 +22,23 @@ export interface DeliveryResult {
 }
 
 type MailConfig = Pick<Config, 'MAIL_PROVIDER' | 'SMTP_HOST' | 'SMTP_PORT' | 'SMTP_USER' | 'SMTP_PASS' | 'SMTP_FROM' | 'RESEND_API_KEY' | 'RESEND_WEBHOOK_SECRET'> &
-  Partial<Pick<Config, 'BRAND_NAME' | 'SES_REGION' | 'SES_ACCESS_KEY_ID' | 'SES_SECRET_ACCESS_KEY' | 'SES_CONFIGURATION_SET' | 'SES_SNS_TOPIC_ARN'>>;
+  Partial<
+    Pick<
+      Config,
+      | 'BRAND_NAME'
+      | 'SES_REGION'
+      | 'SES_ACCESS_KEY_ID'
+      | 'SES_SECRET_ACCESS_KEY'
+      | 'SES_CONFIGURATION_SET'
+      | 'SES_SNS_TOPIC_ARN'
+      | 'POSTMARK_SERVER_TOKEN'
+      | 'POSTMARK_MESSAGE_STREAM'
+      | 'POSTMARK_BROADCAST_MESSAGE_STREAM'
+      | 'POSTMARK_WEBHOOK_SECRET'
+      | 'POSTMARK_WEBHOOK_BASIC_USER'
+      | 'POSTMARK_WEBHOOK_BASIC_PASS'
+    >
+  >;
 
 export function createMailer(config: MailConfig): MailProvider {
   if (config.MAIL_PROVIDER === 'resend' && config.RESEND_API_KEY && config.SMTP_FROM) {
@@ -36,6 +53,18 @@ export function createMailer(config: MailConfig): MailProvider {
       senderName: config.BRAND_NAME,
       configurationSet: config.SES_CONFIGURATION_SET,
       snsTopicArn: config.SES_SNS_TOPIC_ARN,
+    });
+  }
+  if (config.MAIL_PROVIDER === 'postmark' && config.POSTMARK_SERVER_TOKEN && config.SMTP_FROM) {
+    return createPostmarkProvider({
+      serverToken: config.POSTMARK_SERVER_TOKEN,
+      from: config.SMTP_FROM,
+      senderName: config.BRAND_NAME,
+      messageStream: config.POSTMARK_MESSAGE_STREAM,
+      broadcastMessageStream: config.POSTMARK_BROADCAST_MESSAGE_STREAM,
+      webhookSecret: config.POSTMARK_WEBHOOK_SECRET,
+      webhookUsername: config.POSTMARK_WEBHOOK_BASIC_USER,
+      webhookPassword: config.POSTMARK_WEBHOOK_BASIC_PASS,
     });
   }
   if (!config.SMTP_HOST || !config.SMTP_FROM) return createLogProvider();
@@ -53,6 +82,7 @@ export function messageIdDomain(config: Pick<Config, 'SMTP_FROM' | 'PUBLIC_URL'>
 export function describeMailer(config: Pick<Config, 'MAIL_PROVIDER' | 'SMTP_HOST' | 'SMTP_PORT'> & Partial<Pick<Config, 'SES_REGION'>>): string {
   if (config.MAIL_PROVIDER === 'resend') return 'Resend (api.resend.com)';
   if (config.MAIL_PROVIDER === 'ses') return `Amazon SES (${config.SES_REGION ?? 'unconfigured'})`;
+  if (config.MAIL_PROVIDER === 'postmark') return 'Postmark (api.postmarkapp.com)';
   return config.SMTP_HOST ? `SMTP at ${config.SMTP_HOST}:${config.SMTP_PORT}` : 'off (SMTP_HOST is not set; mails are logged, not sent)';
 }
 

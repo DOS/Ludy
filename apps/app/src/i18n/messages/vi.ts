@@ -24435,6 +24435,7 @@ export const vi = {
       providerBadge: {
         ses: 'Nhà cung cấp: AWS SES',
         resend: 'Nhà cung cấp: Resend',
+        postmark: 'Nhà cung cấp: Postmark',
         smtp: 'Nhà cung cấp: Máy chủ gửi thư riêng',
         log: 'Chế độ: Nhật ký cục bộ',
       },
@@ -24483,6 +24484,7 @@ export const vi = {
       guidance: {
         ses: 'Với AWS SES, bật ký tên miền tự động và cấu hình nhánh gửi thư riêng (MAIL FROM) để tăng độ tin cậy và tỷ lệ vào hộp thư chính.',
         resend: 'Với Resend, giữ các bản ghi xác thực tên miền luôn hợp lệ và bật webhook phản hồi để cập nhật kịp thời thư trả lại và khiếu nại.',
+        postmark: 'Với Postmark, tách riêng luồng giao dịch và tiếp thị (Message Stream), giữ xác thực tên miền và bật webhook trả lại, khiếu nại.',
         smtp: 'Máy chủ gửi thư riêng chưa nhận phản hồi khiếu nại tự động; hãy giữ đủ bản ghi xác thực tên miền và theo dõi hộp thư trả lại.',
         spfInclude: 'Bản ghi ủy quyền gửi của máy chủ: include:{include}',
         dmarcUpgrade: 'Mẹo tăng bảo vệ tên miền: {domains} đang ở mức p=none hoặc chưa cài đặt. Khi báo cáo ổn định, hãy nâng lên p=quarantine rồi p=reject.',
