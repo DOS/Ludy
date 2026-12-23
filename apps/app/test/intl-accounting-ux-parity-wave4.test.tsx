@@ -35,6 +35,7 @@ import {
   isPositiveBookAmount,
   previewAdvanceJournalLines,
   previewAdvanceRefundJournalLines,
+  resolveDefaultClaimExpenseAccount,
   type DraftExpenseClaimLine,
 } from '../src/lib/accounting-advances.ts';
 
@@ -606,6 +607,30 @@ describe('Employee Advances regime & currency parity (#12202)', () => {
     ]);
     expect(advancesCsvFilename('open', 'acme', '2026-12-23', 'all', true)).toBe('acme-employee-advances-open-2026-12-23.csv');
     expect(advancesCsvFilename('open', 'acme', '2026-12-23', 'all', false)).toBe('acme-tk141-advances-open-2026-12-23.csv');
+
+    // Code-sorted full international chart puts 1200 Merchandise Inventory first; default must still pick 6200 (not 1200)
+    const sortedIntlChart = [
+      { code: '1200', name: 'Merchandise Inventory' },
+      { code: '1210', name: 'Raw Materials Inventory' },
+      { code: '1300', name: 'Prepaid Expenses' },
+      { code: '5000', name: 'Cost of Goods Sold' },
+      { code: '6100', name: 'Selling and Marketing Expenses' },
+      { code: '6200', name: 'General and Administrative Expenses' },
+      { code: '6300', name: 'Other Operating Expenses' },
+    ];
+    expect(resolveDefaultClaimExpenseAccount(sortedIntlChart, 'us_gaap')).toBe('6200');
+    expect(resolveDefaultClaimExpenseAccount(sortedIntlChart.filter((a) => a.code !== '6200'), 'us_gaap')).toBe('6100');
+    expect(
+      resolveDefaultClaimExpenseAccount(
+        [
+          { code: '152', name: 'Nguyên vật liệu' },
+          { code: '242', name: 'Chi phí trả trước' },
+          { code: '6421', name: 'Chi phí bán hàng' },
+          { code: '6422', name: 'Chi phí quản lý' },
+        ],
+        'tt133',
+      ),
+    ).toBe('6422');
   });
 
   it('preserves exact decimals and skips VN Decree 181 5M VAT risk on Global draft claims & KPIs', () => {
@@ -733,8 +758,10 @@ describe('Employee Advances regime & currency parity (#12202)', () => {
           parties={[{ id: sampleUsdAdvance.partyId, name: 'Alex Rivera' }]}
           cashBankAccounts={[{ code: '1010', name: 'Cash in Bank' }]}
           expenseAccounts={[
-            { code: '6200', name: 'General and Administrative Expenses' },
+            { code: '1200', name: 'Merchandise Inventory' },
+            { code: '1300', name: 'Prepaid Expenses' },
             { code: '5000', name: 'Cost of Goods Sold' },
+            { code: '6200', name: 'General and Administrative Expenses' },
           ]}
           regime="us_gaap"
           bookCurrency="USD"
@@ -745,8 +772,12 @@ describe('Employee Advances regime & currency parity (#12202)', () => {
         locale,
         'USD',
       );
-      expect(claimSheetHtml).toContain('6200');
+      expect(claimSheetHtml).toContain('1200');
+      expect(claimSheetHtml).toContain('1300');
       expect(claimSheetHtml).toContain('5000');
+      expect(claimSheetHtml).toMatch(
+        /<option[^>]*selected=""[^>]*value="6200"|<option[^>]*value="6200"[^>]*selected=""/,
+      );
       expect(claimSheetHtml).toContain('USD');
       expect(claimSheetHtml).not.toContain('data-testid="claim-live-5m-vat-alert"');
       expect(claimSheetHtml).not.toMatch(/TK\s*141|TK\s*1331|5M VND|5 triệu|\bVND\b/);

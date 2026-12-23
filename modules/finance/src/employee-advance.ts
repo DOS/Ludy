@@ -750,7 +750,8 @@ export const advanceRequestRefundPrepare = defineCommand({
     await assertPeriodOpen(ctx, legalEntityId, input.refundDate);
     await assertUsableAccounts(ctx, [input.receiptAccount, accounts.advance], { legalEntityId, date: input.refundDate });
 
-    const note = (input.note?.trim() || `Thu hoàn ứng tạm ứng: ${row.purpose}`).slice(0, 300);
+    const defaultRefundPrefix = isInternationalRegime(regime) ? 'Employee advance refund' : 'Thu hoàn ứng tạm ứng';
+    const note = (input.note?.trim() || `${defaultRefundPrefix}: ${row.purpose}`).slice(0, 300);
     const built: AdvanceRefundProposalPayload = zAdvanceRefundProposalPayload.parse({
       advanceId: row.id,
       legalEntityId,

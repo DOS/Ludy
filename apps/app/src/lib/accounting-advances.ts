@@ -86,6 +86,18 @@ export function isClaimExpenseAccount(accountCode: string, regime?: AccountingRe
   return accountCode.startsWith('6') || accountCode.startsWith('15') || accountCode.startsWith('242');
 }
 
+export function resolveDefaultClaimExpenseAccount(
+  accounts: readonly { code: string }[],
+  regime?: AccountingRegime,
+): string {
+  if (regime !== undefined && isInternationalRegime(regime)) {
+    const preferred = accounts.find((a) => a.code === '6200') ?? accounts.find((a) => a.code.startsWith('6'));
+    return preferred?.code ?? accounts[0]?.code ?? '6200';
+  }
+  const preferred = accounts.find((a) => a.code === '6422') ?? accounts.find((a) => a.code.startsWith('6'));
+  return preferred?.code ?? accounts[0]?.code ?? '6422';
+}
+
 function canonicalDecimalString(value: InstanceType<typeof Decimal>): string {
   if (value.isZero()) return '0';
   const fixed = value.toFixed();

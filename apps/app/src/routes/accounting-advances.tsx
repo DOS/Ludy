@@ -87,6 +87,7 @@ import {
   mergeAdvancesById,
   normalizeRefundAmount,
   previewAdvanceRefundJournalLines,
+  resolveDefaultClaimExpenseAccount,
   summarizeAdvanceAging,
   validateAdvanceRefundInput,
   type AdvanceAgingFilter,
@@ -573,10 +574,9 @@ export function NewExpenseClaimSheet({
   const minorUnits = minorUnitsOf(bookCurrency);
   const fieldPrefix = useId();
 
-  const fallbackExpense = regime !== undefined && isInternationalRegime(regime) ? '6200' : '6422';
   const fallbackPayout =
     regime !== undefined && isInternationalRegime(regime) ? cashRootOf('cash_receipt', regime) : '1111';
-  const defaultExpenseAccount = expenseAccounts[0]?.code ?? fallbackExpense;
+  const defaultExpenseAccount = resolveDefaultClaimExpenseAccount(expenseAccounts, regime);
   const defaultPayout = cashBankAccounts[0]?.code ?? fallbackPayout;
 
   const [kind, setKind] = useState<ExpenseClaimKindContract>(initialKind);
@@ -608,12 +608,12 @@ export function NewExpenseClaimSheet({
     setClaimDate(defaultDate);
     setTitle(initialAdvance ? t('newClaim.defaultSettleTitle', { name: initialAdvance.partyName }) : '');
     setPayoutAccount(cashBankAccounts[0]?.code ?? fallbackPayout);
-    setLines([createEmptyClaimLine(defaultDate, expenseAccounts[0]?.code ?? fallbackExpense)]);
+    setLines([createEmptyClaimLine(defaultDate, defaultExpenseAccount)]);
     setAcknowledgeNonCashVatRisk(false);
     setFieldErrors({});
     setSubmitError(null);
     setSubmittingMode(null);
-  }, [open, initialKind, initialAdvance, defaultDate, cashBankAccounts, expenseAccounts, fallbackPayout, fallbackExpense, locale, t]);
+  }, [open, initialKind, initialAdvance, defaultDate, cashBankAccounts, defaultExpenseAccount, fallbackPayout, locale, t]);
 
   useEffect(() => {
     if (!open || amountLocaleRef.current === locale) return;
@@ -637,17 +637,16 @@ export function NewExpenseClaimSheet({
 
   useEffect(() => {
     if (!open || expenseAccounts.length === 0) return;
-    const firstCode = expenseAccounts[0]!.code;
     setLines((prev) => {
       let changed = false;
       const next = prev.map((line) => {
         if (expenseAccounts.some((acc) => acc.code === line.expenseAccount)) return line;
         changed = true;
-        return { ...line, expenseAccount: firstCode };
+        return { ...line, expenseAccount: defaultExpenseAccount };
       });
       return changed ? next : prev;
     });
-  }, [open, expenseAccounts]);
+  }, [open, expenseAccounts, defaultExpenseAccount]);
 
   const selectedAdvance = useMemo(
     () => openAdvances.find((adv) => adv.id === advanceId) ?? null,
