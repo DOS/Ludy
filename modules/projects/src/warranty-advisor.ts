@@ -155,10 +155,10 @@ const EXCLUSION_GENERIC_WORDS = new Set([
 ]);
 
 const EXCLUSION_TRIGGER_RE =
-  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:nằm|nam)\s+trong\s+(?:(?:phạm\s+vi|pham\s+vi)\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:(?:nằm|nam)\s+)?(?:ngoài|ngoai)\s+(?:phạm\s+vi|pham\s+vi)(?:\s+(?:bảo\s+hành|bao\s+hanh))?|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?<!(?:khấu|khau|giảm|giam|phòng|phong|diệt|diet|khử|khu|loại|loai)\s+)(?:trừ|tru)|(?:out\s+of|outside)\s+(?:(?:the\s+|active\s+)?warranty\s+)?(?:scope|coverage)|(?:exclusions?|exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:nằm|nam)\s+trong\s+(?:(?:phạm\s+vi|pham\s+vi)\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:(?:nằm|nam)\s+)?(?:ngoài|ngoai)\s+(?:phạm\s+vi|pham\s+vi)(?:\s+(?:bảo\s+hành|bao\s+hanh))?|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?<!(?:khấu|khau|giảm|giam|phòng|phong|diệt|diet|khử|khu|loại|loai)\s+)(?:trừ|tru)|(?:out\s+of|outside)\s+(?:(?:the\s+|active\s+)?warranty\s+)?(?:scope|coverage)|(?:(?:does|do|is|are|will|shall)\s+not|(?:does|do|is|are|wo)n['’]t)\s+(?:be\s+)?(?:cover(?:ed)?|includ(?:e|ed|ing)|apply(?:\s+to)?)|(?:exclusions?|exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?))(?![\p{L}\p{N}])/iu;
 
 const PREDICATE_EXCLUSION_RE =
-  /^(?:(?:không|khong)\s+(?:áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:nằm|nam)\s+trong\s+(?:(?:phạm\s+vi|pham\s+vi)\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:(?:nằm|nam)\s+)?(?:ngoài|ngoai)\s+(?:phạm\s+vi|pham\s+vi)(?:\s+(?:bảo\s+hành|bao\s+hanh))?|(?:(?:bị|bi|được|duoc)\s+)?(?:loại\s+trừ|loai\s+tru)|(?:out\s+of|outside)\s+(?:(?:the\s+|active\s+)?warranty\s+)?(?:scope|coverage)|not\s+(?:covered|included)|excluded)$/iu;
+  /^(?:(?:không|khong)\s+(?:áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:nằm|nam)\s+trong\s+(?:(?:phạm\s+vi|pham\s+vi)\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:(?:nằm|nam)\s+)?(?:ngoài|ngoai)\s+(?:phạm\s+vi|pham\s+vi)(?:\s+(?:bảo\s+hành|bao\s+hanh))?|(?:(?:bị|bi|được|duoc)\s+)?(?:loại\s+trừ|loai\s+tru)|(?:out\s+of|outside)\s+(?:(?:the\s+|active\s+)?warranty\s+)?(?:scope|coverage)|(?:(?:is|are|will|shall)\s+not|(?:is|are|wo)n['’]t)\s+(?:be\s+)?(?:covered|included|excluded)|(?:(?:does|do)\s+not|(?:does|do)n['’]t)\s+apply|not\s+(?:covered|included)|excluded)$/iu;
 const POSITIVE_COVERAGE_VERB_RE =
   /(?<![\p{L}\p{N}])(?:bảo\s+hành|bao\s+hanh|covered|includes?|phạm\s+vi|pham\s+vi|scope)(?![\p{L}\p{N}])/iu;
 const SUBJECT_CLAUSE_DELIM_RE =
@@ -449,13 +449,16 @@ const EMPTY_KEYWORD_TOKENS: KeywordTokenSet = {
   folded: new Set<string>(),
 };
 
+const PURE_NUMERIC_TOKEN_RE = /^\d+$/;
+
 function tokenizeKeywords(raw: string): KeywordTokenSet {
   const nfc = raw.normalize('NFC');
   if (VI_DIACRITIC_RE.test(nfc)) {
     // Filter stop words BEFORE removing accents so meaningful words like "cửa" (door) or
     // "thang" (elevator/stairs) are not conflated with stop words like "của" (of) or "tháng" (month).
     // Keep 2-character accented Vietnamese nouns ("đá", "gỗ", "tủ", "bể", "kệ") while excluding
-    // 2-character Vietnamese function words via VI_ACCENTED_STOP_WORDS.
+    // 2-character Vietnamese function words, purely numeric tokens (years/dates), and generic
+    // damage words ("hỏng", "nứt", "broken", "damage") so they never count as trade evidence.
     const rawTokens = nfc
       .toLowerCase()
       .split(/[^\p{L}\p{N}]+/u)
@@ -463,9 +466,15 @@ function tokenizeKeywords(raw: string): KeywordTokenSet {
     const exact = new Set<string>();
     const folded = new Set<string>();
     for (const tok of rawTokens) {
+      if (PURE_NUMERIC_TOKEN_RE.test(tok)) continue;
       if (EN_STOP_WORDS.has(tok) || VI_ACCENTED_STOP_WORDS.has(tok)) continue;
       const asc = foldAscii(tok);
-      if (asc.length >= 2 && !EN_STOP_WORDS.has(asc)) {
+      if (
+        asc.length >= 2 &&
+        !PURE_NUMERIC_TOKEN_RE.test(asc) &&
+        !EN_STOP_WORDS.has(asc) &&
+        !EXCLUSION_GENERIC_WORDS.has(asc)
+      ) {
         exact.add(tok);
         folded.add(asc);
       }
@@ -475,7 +484,14 @@ function tokenizeKeywords(raw: string): KeywordTokenSet {
   const asc = foldAscii(nfc);
   const tokens = asc
     .split(/[^a-z0-9]+/)
-    .filter((t) => t.length >= 3 && !EN_STOP_WORDS.has(t) && !VI_FOLDED_STOP_WORDS.has(t));
+    .filter(
+      (t) =>
+        t.length >= 3 &&
+        !PURE_NUMERIC_TOKEN_RE.test(t) &&
+        !EN_STOP_WORDS.has(t) &&
+        !VI_FOLDED_STOP_WORDS.has(t) &&
+        !EXCLUSION_GENERIC_WORDS.has(t),
+    );
   const set = new Set(tokens);
   return { hasDiacritics: false, exact: set, folded: set };
 }

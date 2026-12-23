@@ -1038,6 +1038,18 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
         excludedSnagTitle: 'Thấm trần khu vực hành lang',
         coveredSnagTitle: 'Bong tróc sơn tường nội thất',
       },
+      {
+        // EN "does not include" and contractions ("aren't covered", "doesn't cover")
+        scopeMd: 'Electrical wiring. Warranty does not include light bulbs.',
+        excludedSnagTitle: 'Burnt out light bulbs in office',
+        coveredSnagTitle: 'Faulty electrical wiring on floor 2',
+      },
+      {
+        // Subject-first EN contraction ("aren't covered")
+        scopeMd: "Electrical wiring is covered. Light bulbs aren't covered.",
+        excludedSnagTitle: 'Flickering light bulbs in hallway',
+        coveredSnagTitle: 'Faulty electrical wiring on floor 2',
+      },
     ].entries()) {
       const fmtProj = await exec<{ projectId: string }>(
         orgId,
@@ -1113,8 +1125,8 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     );
     await exec<ProjectWarrantyMutateResult>(orgId, owner.userId, 'projects.warranty.create', {
       projectId: scopeGuardProj.projectId,
-      title: 'Bảo hành văn phòng',
-      scopeMd: 'Hệ thống dây dẫn điện bảo hành 24 tháng.',
+      title: 'Bảo hành văn phòng 2026',
+      scopeMd: 'Khắc phục hư hỏng hệ thống dây dẫn điện bảo hành 24 tháng.',
       warrantyStartOn: shiftVnDate(-30),
       warrantyEndOn: shiftVnDate(180),
       slaResponseHours: 24,
@@ -1126,6 +1138,8 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       { title: 'Hệ thống cấp nước rò rỉ', location: undefined },
       { title: 'Thang máy kêu bất thường', location: undefined },
       { title: 'Kính vỡ ngoài hành lang', location: 'Phòng khách' },
+      { title: 'Mất nước từ ngày 05/12/2026', location: undefined },
+      { title: 'Hỏng ổ khóa cửa chính', location: undefined },
     ]) {
       const nonMatchSnag = await exec<ProjectSnagMutateResult>(
         orgId,

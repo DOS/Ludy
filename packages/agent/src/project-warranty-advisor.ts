@@ -409,6 +409,21 @@ function validateProseSegment(
   return cleaned;
 }
 
+function prioritizedWarrantiesForPrompt(
+  warranties: readonly ProjectWarrantyAdvisorWarrantyInput[],
+  matchedWarrantyId: string | null,
+): ProjectWarrantyAdvisorWarrantyInput[] {
+  if (!matchedWarrantyId) {
+    return warranties.slice(0, PROJECT_WARRANTY_ADVISOR_PROMPT_WARRANTIES_MAX);
+  }
+  const idx = warranties.findIndex((w) => w.id === matchedWarrantyId);
+  if (idx <= 0) {
+    return warranties.slice(0, PROJECT_WARRANTY_ADVISOR_PROMPT_WARRANTIES_MAX);
+  }
+  const ordered = [warranties[idx]!, ...warranties.slice(0, idx), ...warranties.slice(idx + 1)];
+  return ordered.slice(0, PROJECT_WARRANTY_ADVISOR_PROMPT_WARRANTIES_MAX);
+}
+
 function buildAllowedSummaryInput(
   input: ProjectWarrantyAdvisorAgentInput,
   verifiedQuoteLines: readonly ProjectWarrantyAdvisorQuoteLineAgent[],
@@ -447,7 +462,7 @@ function buildAllowedSummaryInput(
     for (const part of datePartsForAllowed(snag.dueOn)) baseChannels.push(part);
   }
 
-  for (const w of warranties.slice(0, PROJECT_WARRANTY_ADVISOR_PROMPT_WARRANTIES_MAX)) {
+  for (const w of prioritizedWarrantiesForPrompt(warranties, input.deterministicMatchedWarrantyId)) {
     addTrusted(w.code, 32);
     addTrusted(w.title, 160);
     figures.push({ label: 'SLA response hours', value: w.slaResponseHours });
@@ -613,8 +628,10 @@ export function projectWarrantyAdvisorInstructions(
 
 export function projectWarrantyAdvisorPrompt(input: ProjectWarrantyAdvisorAgentInput): string {
   const { snag } = input;
-  const warrantiesLines = input.warranties
-    .slice(0, PROJECT_WARRANTY_ADVISOR_PROMPT_WARRANTIES_MAX)
+  const warrantiesLines = prioritizedWarrantiesForPrompt(
+    input.warranties,
+    input.deterministicMatchedWarrantyId,
+  )
     .map(
       (w) =>
         `id=${w.id} | code=${scrubUntrustedForPrompt(w.code, 32)} | title=${scrubUntrustedForPrompt(w.title, 120)} | start=${w.warrantyStartOn} | end=${w.warrantyEndOn} | status=${w.status} | inDateWindow=${w.inDateWindow} | expired=${w.expiredAsOfToday} | slaRespHrs=${w.slaResponseHours} | scope=${scrubUntrustedForPrompt(w.scopeSummary, 240) || '(none)'}`,
