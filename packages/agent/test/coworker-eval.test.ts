@@ -913,6 +913,31 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectWarrantyAdvisor: async () => ({
+      output: {
+        coverageVerdict: 'in_warranty',
+        coverageRationale:
+          'Lỗi SNAG-001 nằm trong thời hạn phiếu WAR-001 (2026-06-01 đến 2027-06-01) và không có dấu hiệu ngoài phạm vi.',
+        matchedWarrantyId: '01900000-0000-7000-8000-000000000701',
+        dispatchRecommendations: [
+          {
+            kind: 'subcontractor',
+            targetId: '01900000-0000-7000-8000-000000000731',
+            rationale: 'Khớp hạng mục chống thấm trần đã thi công trước đó.',
+            priority: 'high',
+          },
+        ],
+        clientReplyDraft:
+          'Cảm ơn Quý khách đã phản hồi sự cố SNAG-001. Hạng mục này thuộc phiếu bảo hành WAR-001 (hiệu lực đến 2027-06-01). Đội kỹ thuật sẽ liên hệ xác nhận lịch kiểm tra sớm nhất.',
+        outOfWarrantyQuoteLines: [],
+        verifiedFlagCodes: ['WITHIN_WARRANTY_WINDOW', 'CRITICAL_DEFECT', 'PORTAL_TAINTED_DEFECT'],
+        highlights: [
+          'Phiếu WAR-001 còn hiệu lực đến 2027-06-01.',
+          'Lỗi SNAG-001 ở mức nghiêm trọng, cần xác minh hiện trường.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectImportAssist: async () => ({
       output: {
         summary:

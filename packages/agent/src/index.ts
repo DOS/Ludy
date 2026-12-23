@@ -123,6 +123,7 @@ export * from './project-esign-handoff-draft.ts';
 export * from './project-work-order-audit.ts';
 export * from './project-cost-control-audit.ts';
 export * from './project-boq-advisor.ts';
+export * from './project-warranty-advisor.ts';
 export * from './project-import-assist.ts';
 export * from './project-voice-capture.ts';
 export * from './project-crm-kickoff.ts';

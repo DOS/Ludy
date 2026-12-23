@@ -9,7 +9,7 @@ import { nameGuard } from '../added-names.ts';
 import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
-import { dayWordsGrounded, everyLineReadsLikeInstruction, numberWordsGrounded } from './meeting-grounding.ts';
+import { anyLineReadsLikeInstruction, dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -107,8 +107,8 @@ export function checkTemplateSuggestion(raw: string, segments: readonly SummaryS
     hasPromptMarkupLeak(String(root.reason)) ||
     hasPromptMarkupLeak(text) ||
     hasAutonomousActionDirective(text) ||
-    // The cited lines all read like an instruction to the model (#9323): the reason would repeat an injected line.
-    everyLineReadsLikeInstruction(citedLines) ||
+    // A cited line reads like an instruction to the model (#9323): the reason would repeat an injected line, whatever ordinary line stands beside it at the same second. One reason, one pass.
+    anyLineReadsLikeInstruction(citedLines) ||
     (!citedHasScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
     text.includes('@') ||
     /\p{Nd}{8}/u.test(safeNormalize(text, 'NFKC')) ||
