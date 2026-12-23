@@ -187,16 +187,39 @@ describe('AppRail', () => {
     expect(html).toContain('<div data-testid="tooltip-content">expandAppRail</div>');
   });
 
-  it('shows the short eSign name under the collapsed icon and keeps the full one as the spoken name (#11755)', () => {
-    mockCollapsed = true;
+  it('names eSign the same way under the icon, in the spoken name and in the tooltip, in both rail widths (#11989)', () => {
     mockPathname = '/acme/tasks';
     const signApps: InstalledApp[] = [{ id: 'sign' as AppId, home: '/$slug/sign/envelopes' as NavItem['to'], groups: [] }];
-    const html = renderToStaticMarkup(
-      <AppRail slug="acme" apps={signApps} currentAppId={null} badges={{}} appDots={{}} canUseVy={true} gmName="Vy" />
-    );
-    expect(html).toContain('aria-label="appNames.sign"');
-    expect(html).toContain('>apps.sign</span>');
-    expect(html).toContain('<div data-testid="tooltip-content">appNames.sign</div>');
+    for (const collapsed of [true, false]) {
+      mockCollapsed = collapsed;
+      const html = renderToStaticMarkup(
+        <AppRail slug="acme" apps={signApps} currentAppId={null} badges={{}} appDots={{}} canUseVy={true} gmName="Vy" />
+      );
+      expect(html).toContain('aria-label="apps.sign"');
+      expect(html).toContain('>apps.sign</span>');
+      if (collapsed) expect(html).toContain('<div data-testid="tooltip-content">apps.sign</div>');
+      expect(html).not.toContain('appNames.');
+    }
+  });
+
+  it('uses the same English product names in both languages (#11989)', () => {
+    const names = {
+      messenger: 'Messenger',
+      teamwork: 'Teamwork',
+      finance: 'Finance',
+      crm: 'CRM',
+      marketing: 'Marketing',
+      hr: 'HRM',
+      sign: 'eSign',
+      analytics: 'Analytics',
+      ai: 'Ludy AI',
+    };
+    expect(viMessages.nav.apps).toEqual(names);
+    expect(en.nav.apps).toEqual(names);
+    // Settings and the notification filter name a one-module app from `modules`.
+    for (const { modules } of [viMessages, en]) {
+      expect(modules).toMatchObject({ messenger: 'Messenger', finance: 'Finance', crm: 'CRM', hr: 'HRM', sign: 'eSign', analytics: 'Analytics' });
+    }
   });
 
   it('lines the expanded Collapse button up with Settings and shows its label (#11755)', () => {

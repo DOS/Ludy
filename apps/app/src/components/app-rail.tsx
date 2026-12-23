@@ -88,8 +88,6 @@ export function AppRail({
   const settingsSelected = currentAppId === null && isSettingsPath(pathname);
   const topItems = TOP_ITEMS.filter((item) => item.label !== 'overview');
 
-  const appSwitcherLabel = (id: AppId) => (id === 'sign' ? t('appNames.sign') : t(`apps.${id}`));
-
   const layout: RailLayout = isDrawer ? 'icon' : isCollapsed ? 'stacked' : 'row';
   const itemSizeClass = RAIL_ITEM_CLASS[layout];
 
@@ -226,7 +224,7 @@ export function AppRail({
                 : badgeValues[0]
               : null;
 
-          const label = appSwitcherLabel(a.id);
+          const label = t(`apps.${a.id}`);
           const fullAriaLabel = badgeCount
             ? `${label} (${badgeCount})`
             : showDot
@@ -250,7 +248,7 @@ export function AppRail({
                   >
                     <RailItemBody
                       layout={layout}
-                      label={layout === 'stacked' ? t(`apps.${a.id}`) : label}
+                      label={label}
                       icon={
                         <NavIcon
                           name={APP_ICON[a.id]}

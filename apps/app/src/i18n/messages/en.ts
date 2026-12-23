@@ -145,7 +145,7 @@ export const en = {
     crm: 'CRM',
     ads: 'Ads',
     email: 'Email Marketing',
-    hr: 'HR',
+    hr: 'HRM',
     sign: 'eSign',
     analytics: 'Analytics',
     messenger: 'Messenger',
@@ -380,13 +380,14 @@ export const en = {
     tabsLabel: 'Tabs of this screen',
     bell: 'Alerts',
     // The app switcher (#1528): a short name under each icon, the full one above the app's menu.
+    // The short names are product names, the same in every language (#11989). `modules` repeats the ones of the one-module apps.
     apps: {
       messenger: 'Messenger',
       teamwork: 'Teamwork',
       finance: 'Finance',
       crm: 'CRM',
       marketing: 'Marketing',
-      hr: 'HR',
+      hr: 'HRM',
       sign: 'eSign',
       analytics: 'Analytics',
       ai: 'Ludy AI',
