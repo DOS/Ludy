@@ -285,7 +285,16 @@ export async function syncPreboardingEmployeeForHire(
   reusedExistingEmployee: boolean;
 }> {
   const { invite } = params;
-  const resolvedBankCode = resolveEffectiveBankCode(invite.bank_code, invite.bank_routing_code);
+  const requestedSet =
+    invite.requested_fields && invite.requested_fields.length > 0
+      ? new Set<HrPreboardingRequestableField>(invite.requested_fields)
+      : null;
+  const fieldAllowed = (field: HrPreboardingRequestableField): boolean =>
+    requestedSet === null || requestedSet.has(field);
+
+  const resolvedBankCode = fieldAllowed('bankPayout')
+    ? resolveEffectiveBankCode(invite.bank_code, invite.bank_routing_code)
+    : null;
   await requireKnownBankForOrg(ctx, resolvedBankCode);
 
   const stagingRef = invite.staging_subject_ref;
@@ -325,13 +334,6 @@ export async function syncPreboardingEmployeeForHire(
     if (emp.status !== 'active') {
       throw new DomainError('HR_EMPLOYEE_ENDED', 409, 'Nhân viên này đã nghỉ việc');
     }
-
-    const requestedSet =
-      invite.requested_fields && invite.requested_fields.length > 0
-        ? new Set<HrPreboardingRequestableField>(invite.requested_fields)
-        : null;
-    const fieldAllowed = (field: HrPreboardingRequestableField): boolean =>
-      requestedSet === null || requestedSet.has(field);
 
     let nationalIdSealed = fieldAllowed('nationalId') ? invite.national_id_sealed : null;
     let taxCodeSealed = fieldAllowed('taxCode') ? invite.tax_code_sealed : null;
@@ -430,6 +432,42 @@ export async function syncPreboardingEmployeeForHire(
   } else {
     // Preserve invite.id as payroll_employee.id so SubjectVault ('employee:' || invite.id) keys unseal without re-encryption.
     employeeId = invite.id;
+
+    let nationalIdSealed = fieldAllowed('nationalId') ? invite.national_id_sealed : null;
+    let taxCodeSealed = fieldAllowed('taxCode') ? invite.tax_code_sealed : null;
+    let insuranceNumberSealed = fieldAllowed('insuranceNumber') ? invite.insurance_number_sealed : null;
+    let bankAccountSealed = fieldAllowed('bankPayout') ? invite.bank_account_sealed : null;
+
+    if (stagingRef !== null) {
+      const resealItems: { field: 'nationalId' | 'taxCode' | 'insuranceNumber' | 'bankAccount'; sealed: string; place: string }[] = [];
+      if (nationalIdSealed !== null) {
+        resealItems.push({ field: 'nationalId', sealed: nationalIdSealed, place: IDENTITY_PLACE });
+      }
+      if (taxCodeSealed !== null) {
+        resealItems.push({ field: 'taxCode', sealed: taxCodeSealed, place: TAX_CODE_PLACE });
+      }
+      if (insuranceNumberSealed !== null) {
+        resealItems.push({ field: 'insuranceNumber', sealed: insuranceNumberSealed, place: INSURANCE_PLACE });
+      }
+      if (bankAccountSealed !== null) {
+        resealItems.push({ field: 'bankAccount', sealed: bankAccountSealed, place: ACCOUNT_PLACE });
+      }
+      if (resealItems.length > 0) {
+        const resealed = await ctx.resealSubject(
+          stagingRef,
+          subjectOf(employeeId),
+          resealItems.map(({ sealed, place }) => ({ sealed, place })),
+        );
+        resealItems.forEach((item, idx) => {
+          const val = resealed[idx] ?? null;
+          if (item.field === 'nationalId') nationalIdSealed = val;
+          else if (item.field === 'taxCode') taxCodeSealed = val;
+          else if (item.field === 'insuranceNumber') insuranceNumberSealed = val;
+          else if (item.field === 'bankAccount') bankAccountSealed = val;
+        });
+      }
+    }
+
     await ctx.trx
       .insertInto('ludy_hr.payroll_employee')
       .values({
@@ -439,15 +477,15 @@ export async function syncPreboardingEmployeeForHire(
         department_id: params.departmentId,
         job_title: params.jobTitle,
         display_name: invite.display_name ?? params.candidateDisplayName,
-        address: invite.address,
-        phone: invite.phone ?? params.candidatePhone,
-        emergency_contact: invite.emergency_contact,
-        national_id_sealed: invite.national_id_sealed,
-        bank_account_sealed: invite.bank_account_sealed,
-        bank_code: resolvedBankCode,
-        birth_date: invite.birth_date,
-        tax_code_sealed: invite.tax_code_sealed,
-        insurance_number_sealed: invite.insurance_number_sealed,
+        address: fieldAllowed('address') ? invite.address : null,
+        phone: (fieldAllowed('phone') ? invite.phone : null) ?? params.candidatePhone,
+        emergency_contact: fieldAllowed('emergencyContact') ? invite.emergency_contact : null,
+        national_id_sealed: nationalIdSealed,
+        bank_account_sealed: bankAccountSealed,
+        bank_code: fieldAllowed('bankPayout') ? resolvedBankCode : null,
+        birth_date: fieldAllowed('birthDate') ? invite.birth_date : null,
+        tax_code_sealed: taxCodeSealed,
+        insurance_number_sealed: insuranceNumberSealed,
         is_foreign: false,
         work_permit_exempt: false,
         work_permit_expires_on: null,

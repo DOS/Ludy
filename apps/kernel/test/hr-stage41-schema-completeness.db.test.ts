@@ -16,8 +16,11 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
+  HrCandidateHireResult,
+  HrCandidateWritten,
   HrEmployee,
   HrEmployeeSummary,
+  HrOpeningWritten,
   HrPreboardingInviteApproveResult,
   HrPreboardingInviteCreated,
   HrPreboardingInviteDetail,
@@ -645,5 +648,125 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
     const benAfter = benListAfter.find((r) => r.id === empPending.employeeId)!;
     expect(benAfter.payrollBlockingMissing).toEqual(['nationalId']);
     expect(benAfter.latestSelfOnboardingStatus).toBe('approved');
+  });
+
+  it('enforces requestedFields when creating new employees from candidate invites in approve and candidate.hire', async () => {
+    const o = await setupOrg();
+    const { postSubmit } = makeHttp(o);
+
+    // 1) Legacy/candidate invite (employeeId omitted, staging_subject_ref null) via hr.preboarding.invite.approve.
+    const candInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
+      inviteKind: 'candidate',
+      requestedFields: ['taxCode', 'emergencyContact'],
+    });
+    expect(
+      (
+        await postSubmit({
+          token: candInvite.token,
+          pdplConsentAccepted: true,
+          pdplNoticeVersion: '2026-pdpl-v1',
+          displayName: 'Tran Van Candidate Filter',
+          birthDate: '1995-03-14',
+          phone: '0900000333',
+          address: 'District 1, Ho Chi Minh City',
+          emergencyContact: 'Tran Emergency - 0900000777',
+          nationalId: '079095000888',
+          taxCode: '8111222333',
+          insuranceNumber: '7909500888',
+          bankCode: 'VCB',
+          bankAccount: '0071009998887',
+        })
+      ).status,
+    ).toBe(200);
+
+    const approved = await o.exec<HrPreboardingInviteApproveResult>(o.admin, 'hr.preboarding.invite.approve', {
+      inviteId: candInvite.inviteId,
+    });
+    expect(approved).toEqual({
+      inviteId: candInvite.inviteId,
+      employeeId: candInvite.inviteId,
+      status: 'approved',
+      createdEmployee: true,
+    });
+
+    const createdFromApprove = await o.query<HrEmployee>(
+      o.admin,
+      'hr.payroll.employee.get',
+      { employeeId: approved.employeeId },
+      asMfa(o.admin),
+    );
+    expect(createdFromApprove.taxCode).toBe('8111222333');
+    expect(createdFromApprove.emergencyContact).toBe('Tran Emergency - 0900000777');
+    expect(createdFromApprove.identityNumber).toBeNull();
+    expect(createdFromApprove.insuranceNumber).toBeNull();
+    expect(createdFromApprove.bankCode).toBeNull();
+    expect(createdFromApprove.accountNumber).toBeNull();
+    expect(createdFromApprove.address).toBeNull();
+    expect(createdFromApprove.phone).toBeNull();
+    expect(createdFromApprove.birthDate).toBeNull();
+
+    // 2) Candidate invite synced during hr.recruiting.candidate.hire creating a new employee.
+    const opening = await o.exec<HrOpeningWritten>(o.owner, 'hr.recruiting.opening.add', {
+      title: 'Backend Engineer',
+      contractType: 'indefinite',
+      region: 'I',
+    });
+    const cand = await o.exec<HrCandidateWritten>(o.admin, 'hr.recruiting.candidate.add', {
+      openingId: opening.openingId,
+      displayName: 'Pham Thi Handover Filter',
+      email: 'handover.filter@hr.test',
+      phone: '0900000444',
+    });
+    const hireInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
+      candidateId: cand.candidateId,
+      inviteKind: 'candidate',
+      requestedFields: ['taxCode', 'emergencyContact'],
+    });
+    expect(
+      (
+        await postSubmit({
+          token: hireInvite.token,
+          pdplConsentAccepted: true,
+          pdplNoticeVersion: '2026-pdpl-v1',
+          displayName: 'Pham Thi Handover Filter',
+          birthDate: '1994-11-02',
+          phone: '0900000555',
+          address: 'District 7, Ho Chi Minh City',
+          emergencyContact: 'Pham Emergency - 0900000666',
+          nationalId: '079094000999',
+          taxCode: '8444555666',
+          insuranceNumber: '7909400999',
+          bankCode: 'VCB',
+          bankAccount: '0071007776665',
+        })
+      ).status,
+    ).toBe(200);
+
+    const hired = await o.exec<HrCandidateHireResult>(o.admin, 'hr.recruiting.candidate.hire', {
+      candidateId: cand.candidateId,
+      allowDirectHire: true,
+      effectiveFrom: '2026-07-01',
+      contractType: 'indefinite',
+      baseWage: '20000000',
+    });
+    expect(hired.employeeId).toBe(hireInvite.inviteId);
+    expect(hired.reusedExistingEmployee).toBe(false);
+
+    const createdFromHire = await o.query<HrEmployee>(
+      o.admin,
+      'hr.payroll.employee.get',
+      { employeeId: hired.employeeId },
+      asMfa(o.admin),
+    );
+    expect(createdFromHire.taxCode).toBe('8444555666');
+    expect(createdFromHire.emergencyContact).toBe('Pham Emergency - 0900000666');
+    expect(createdFromHire.identityNumber).toBeNull();
+    expect(createdFromHire.insuranceNumber).toBeNull();
+    expect(createdFromHire.bankCode).toBeNull();
+    expect(createdFromHire.accountNumber).toBeNull();
+    expect(createdFromHire.address).toBeNull();
+    expect(createdFromHire.birthDate).toBeNull();
+    // Unrequested invite phone is ignored; candidate's own phone remains fallback.
+    expect(createdFromHire.phone).toBe('0900000444');
   });
 });

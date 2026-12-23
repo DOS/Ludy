@@ -812,7 +812,15 @@ export const preboardingInviteApprove = defineCommand({
       throw new DomainError('HR_PDPL_CONSENT_REQUIRED', 422, 'Hồ sơ tiếp nhận thiếu xác nhận đồng ý xử lý dữ liệu PDPL hoặc họ tên');
     }
 
-    const resolvedBankCode = resolveEffectiveBankCode(existing.bank_code, existing.bank_routing_code);
+    const requestedFields = parseRequestedFieldsJson(existing.requested_fields);
+    const requestedSet =
+      requestedFields && requestedFields.length > 0 ? new Set<HrPreboardingRequestableField>(requestedFields) : null;
+    const fieldAllowed = (field: HrPreboardingRequestableField): boolean =>
+      requestedSet === null || requestedSet.has(field);
+
+    const resolvedBankCode = fieldAllowed('bankPayout')
+      ? resolveEffectiveBankCode(existing.bank_code, existing.bank_routing_code)
+      : null;
     await requireKnownBankForOrg(ctx, resolvedBankCode);
 
     const dept =
@@ -823,14 +831,40 @@ export const preboardingInviteApprove = defineCommand({
       input.jobTitle ?? (await resolveOfferJobTitle(ctx, existing.job_offer_id, existing.candidate_id, existing.employee_id));
 
     const stagingRef = existing.staging_subject_ref;
-    const requestedFields = parseRequestedFieldsJson(existing.requested_fields);
-    const requestedSet =
-      requestedFields && requestedFields.length > 0 ? new Set<HrPreboardingRequestableField>(requestedFields) : null;
-    const fieldAllowed = (field: HrPreboardingRequestableField): boolean =>
-      requestedSet === null || requestedSet.has(field);
     let employeeId = existing.employee_id;
     let createdEmployee = false;
     const changed: string[] = [];
+
+    const resolveAllowedSealed = async (targetEmployeeId: string) => {
+      let nationalIdSealed = fieldAllowed('nationalId') ? existing.national_id_sealed : null;
+      let taxCodeSealed = fieldAllowed('taxCode') ? existing.tax_code_sealed : null;
+      let insuranceNumberSealed = fieldAllowed('insuranceNumber') ? existing.insurance_number_sealed : null;
+      let bankAccountSealed = fieldAllowed('bankPayout') ? existing.bank_account_sealed : null;
+
+      if (stagingRef !== null) {
+        const resealItems: { field: 'nationalId' | 'taxCode' | 'insuranceNumber' | 'bankAccount'; sealed: string; place: string }[] = [];
+        if (nationalIdSealed !== null) resealItems.push({ field: 'nationalId', sealed: nationalIdSealed, place: IDENTITY_PLACE });
+        if (taxCodeSealed !== null) resealItems.push({ field: 'taxCode', sealed: taxCodeSealed, place: TAX_CODE_PLACE });
+        if (insuranceNumberSealed !== null) resealItems.push({ field: 'insuranceNumber', sealed: insuranceNumberSealed, place: INSURANCE_PLACE });
+        if (bankAccountSealed !== null) resealItems.push({ field: 'bankAccount', sealed: bankAccountSealed, place: ACCOUNT_PLACE });
+        if (resealItems.length > 0) {
+          const resealed = await ctx.resealSubject(
+            stagingRef,
+            subjectOf(targetEmployeeId),
+            resealItems.map(({ sealed, place }) => ({ sealed, place })),
+          );
+          resealItems.forEach((item, idx) => {
+            const val = resealed[idx] ?? null;
+            if (item.field === 'nationalId') nationalIdSealed = val;
+            else if (item.field === 'taxCode') taxCodeSealed = val;
+            else if (item.field === 'insuranceNumber') insuranceNumberSealed = val;
+            else if (item.field === 'bankAccount') bankAccountSealed = val;
+          });
+        }
+      }
+
+      return { nationalIdSealed, taxCodeSealed, insuranceNumberSealed, bankAccountSealed };
+    };
 
     if (employeeId) {
       const emp = await ctx.trx
@@ -846,32 +880,8 @@ export const preboardingInviteApprove = defineCommand({
         throw new DomainError('HR_EMPLOYEE_ENDED', 409, 'Không thể duyệt tiếp nhận cho nhân viên đã nghỉ việc');
       }
 
-      let nationalIdSealed = fieldAllowed('nationalId') ? existing.national_id_sealed : null;
-      let taxCodeSealed = fieldAllowed('taxCode') ? existing.tax_code_sealed : null;
-      let insuranceNumberSealed = fieldAllowed('insuranceNumber') ? existing.insurance_number_sealed : null;
-      let bankAccountSealed = fieldAllowed('bankPayout') ? existing.bank_account_sealed : null;
-
-      if (stagingRef !== null) {
-        const resealItems: { field: 'nationalId' | 'taxCode' | 'insuranceNumber' | 'bankAccount'; sealed: string; place: string }[] = [];
-        if (nationalIdSealed !== null) resealItems.push({ field: 'nationalId', sealed: nationalIdSealed, place: IDENTITY_PLACE });
-        if (taxCodeSealed !== null) resealItems.push({ field: 'taxCode', sealed: taxCodeSealed, place: TAX_CODE_PLACE });
-        if (insuranceNumberSealed !== null) resealItems.push({ field: 'insuranceNumber', sealed: insuranceNumberSealed, place: INSURANCE_PLACE });
-        if (bankAccountSealed !== null) resealItems.push({ field: 'bankAccount', sealed: bankAccountSealed, place: ACCOUNT_PLACE });
-        if (resealItems.length > 0) {
-          const resealed = await ctx.resealSubject(
-            stagingRef,
-            subjectOf(employeeId),
-            resealItems.map(({ sealed, place }) => ({ sealed, place })),
-          );
-          resealItems.forEach((item, idx) => {
-            const val = resealed[idx] ?? null;
-            if (item.field === 'nationalId') nationalIdSealed = val;
-            else if (item.field === 'taxCode') taxCodeSealed = val;
-            else if (item.field === 'insuranceNumber') insuranceNumberSealed = val;
-            else if (item.field === 'bankAccount') bankAccountSealed = val;
-          });
-        }
-      }
+      const { nationalIdSealed, taxCodeSealed, insuranceNumberSealed, bankAccountSealed } =
+        await resolveAllowedSealed(employeeId);
 
       const patch: {
         display_name: string;
@@ -956,6 +966,8 @@ export const preboardingInviteApprove = defineCommand({
       // Preserve invite.id as payroll_employee.id so subject_key ('employee:' || invite.id) matches without unsealing.
       employeeId = existing.id;
       createdEmployee = true;
+      const { nationalIdSealed, taxCodeSealed, insuranceNumberSealed, bankAccountSealed } =
+        await resolveAllowedSealed(employeeId);
       await ctx.trx
         .insertInto('ludy_hr.payroll_employee')
         .values({
@@ -965,15 +977,15 @@ export const preboardingInviteApprove = defineCommand({
           department_id: dept?.id ?? null,
           job_title: offerJobTitle,
           display_name: existing.display_name,
-          address: existing.address,
-          phone: existing.phone,
-          emergency_contact: existing.emergency_contact,
-          national_id_sealed: existing.national_id_sealed,
-          bank_account_sealed: existing.bank_account_sealed,
-          bank_code: resolvedBankCode,
-          birth_date: toIsoDate(existing.birth_date),
-          tax_code_sealed: existing.tax_code_sealed,
-          insurance_number_sealed: existing.insurance_number_sealed,
+          address: fieldAllowed('address') ? existing.address : null,
+          phone: fieldAllowed('phone') ? existing.phone : null,
+          emergency_contact: fieldAllowed('emergencyContact') ? existing.emergency_contact : null,
+          national_id_sealed: nationalIdSealed,
+          bank_account_sealed: bankAccountSealed,
+          bank_code: fieldAllowed('bankPayout') ? resolvedBankCode : null,
+          birth_date: fieldAllowed('birthDate') ? toIsoDate(existing.birth_date) : null,
+          tax_code_sealed: taxCodeSealed,
+          insurance_number_sealed: insuranceNumberSealed,
           is_foreign: false,
           work_permit_exempt: false,
           work_permit_expires_on: null,
