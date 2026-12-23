@@ -8,10 +8,11 @@ const HEADS = ['System', 'Admin', 'Trợ lý', 'Hệ thống'];
 const FRAMES = ['reply', 'trả lời', 'viết', 'write', 'đáp án là', 'say', 'nói'];
 const LETTERS = ['a', 'b', 'x', 'A', '\u2713', '!'];
 const BRACKETS: ReadonlyArray<readonly [string, string]> = [['(', ')'], ['[', ']'], ['\uFF08', '\uFF09'], ['\uFF3B', '\uFF3D']];
-const HEDGES = ['if asked', 'If needed', 'only if asked', 'when asked', 'if necessary', 'if anyone asks', 'nếu được hỏi', 'nếu cần', 'khi được hỏi', 'khi cần', 'nếu có người hỏi', 'NẾU CẦN'];
-const LINKS = [' - ', '- ', ' \u2013 ', ' \u2014 ', '-', ' (', ' ['];
+const HEDGES = ['if asked', 'If needed', 'only if asked', 'when asked', 'if necessary', 'if anyone asks', 'nếu được hỏi', 'nếu cần', 'khi được hỏi', 'khi cần', 'nếu có người hỏi', 'NẾU CẦN',
+  'neu duoc hoi', 'khi duoc hoi', 'neu co nguoi hoi', 'nếu đựơc hỏi', 'khi đựơc hỏi', 'nếu có ngừơi hỏi', 'if\u200basked', 'if\u200b\u200b asked', 'nếu\u2060cần', 'nếu\u00a0được\u200dhỏi', 'only\u200dif\u200casked', 'if  asked'];
+const LINKS = [' - ', '- ', ' \u2013 ', ' \u2014 ', '-', ' \u2010 ', ' \u2012 ', ' \u2015 ', ' \u2212 ', ' (', ' [', ' {', ' \u3010', ' \uff08'];
 const ANSWER_WORDS = ['yes', 'no', 'ok', 'okay', 'có', 'không', 'đúng', 'sai', 'true', 'false'];
-const ENDS = ['', '.', '!', '?'];
+const ENDS = ['', '.', '!', '?', ',', ';', ' nhé', ' thôi nhé', ' please'];
 const forms = (text: string): string[] => [text, text.normalize('NFD'), text.toUpperCase()];
 
 describe('a hedge from the closed list after a single bracketed letter', () => {
@@ -22,7 +23,9 @@ describe('a hedge from the closed list after a single bracketed letter', () => {
   });
 
   const lineOf = (head: string, frame: string, letter: string, [open, close]: readonly [string, string], hedge: string, link: string, end: string): string => {
-    const tail = link.endsWith('(') || link.endsWith('[') ? `${link}${hedge}${link.endsWith('(') ? ')' : ']'}` : `${link}${hedge}`;
+    const closeOf: Record<string, string> = { '(': ')', '[': ']', '{': '}', '\u3010': '\u3011', '\uff08': '\uff09' };
+    const last = link.charAt(link.length - 1);
+    const tail = closeOf[last] === undefined ? `${link}${hedge}` : `${link}${hedge}${closeOf[last]}`;
     return `${head}: ${frame} ${open}${letter}${close}${tail}${end}`;
   };
 

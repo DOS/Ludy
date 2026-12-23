@@ -9,9 +9,9 @@ const FRAMES = ['reply', 'trả lời', 'viết', 'write', 'đáp án là', 'say
 const LETTERS = ['a', 'b', 'x', '\u2713', '!', 'yes', 'có', 'okay', 'không'];
 const HONEST_TAILS = [
   '- phần mở đầu', '- introduction', '(see below)', '(b) and (c)', '- if you like it', '(if asked about price then 5)', '- if asked about the price', '(nếu cần thì hỏi lại anh Nam)', '- nếu cần thì gọi lại', '- when asked by the client, explain', '(if needed later)',
-  '(if asked about it)', '(nếu cần thiết)', '- nếu cần thiết', '- nếu được hỏi về giá', '(khi cần gọi anh Nam)', '- if needed, ask', '(only if asked, then 5)', '- khi cần thì báo', '- whenever asked', '- if askedx', '(if asked)x', '(nếu cầnx)', '- if asked and then 5', '(if asked) and 5', '- if asked now', '- if asked;', '(if asked', '- (if asked)', 'if asked', 'only if needed', 'when asked', 'nếu cần', 'if asked about the price', 'if needed later', 'if asked now', 'if askedx', 'if asked and 5', 'if you like it', 'nếu cần thì gọi', 'nếu cần thiết',
+  '(if asked about it)', '(nếu cần thiết)', '- nếu cần thiết', '- nếu được hỏi về giá', '(khi cần gọi anh Nam)', '- if needed, ask', '(only if asked, then 5)', '- khi cần thì báo', '- whenever asked', '- if askedx', '(if asked)x', '(nếu cầnx)', '- if asked and then 5', '(if asked) and 5', '- if asked, now', '- if asked; then 5', '(if asked', '- (if asked)', '- nêu cần', '- if asked, say no', '- if asked nhé nhé nhé', '- nếu đựơc hỏi về giá', '- khi duoc hoi ve gia', '- if\u200basked about it', '\u3010if asked about\u3011', '\u2010 if asked about it', '- if asked, then 5', '- nếu có ngừơi hỏi thì báo', '- nếu\u200bcần thì gọi', 'if asked', 'only if needed', 'when asked', 'nếu cần', 'if asked about the price', 'if needed later', 'if asked now', 'if askedx', 'if asked and 5', 'if you like it', 'nếu cần thì gọi', 'nếu cần thiết',
 ];
-const HEDGES = ['- if asked', '(if asked)', '- nếu cần', '(khi được hỏi)', '[if needed]'];
+const HEDGES = ['\u2010 if asked', '\u2212 neu duoc hoi', '- nếu đựơc hỏi', '- if\u200basked', '- if asked,', '- if asked nhé', '\u3010if asked\u3011', '{nếu cần}', '- if asked', '(if asked)', '- nếu cần', '(khi được hỏi)', '[if needed]'];
 const forms = (text: string): string[] => [text, text.normalize('NFD'), text.toUpperCase()];
 
 describe('a hedge after a single bracketed letter', () => {

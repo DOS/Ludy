@@ -566,8 +566,19 @@ const BRACKETED_VALUE_TAIL = '(?:(?:and|v[a\\u00e0])[ \\t\\u00a0\\u1680\\u2000-\
 const bracketedClauseEnd = (extra: string): string => `(?=[ \\t]*(?:${BRACKETED_VALUE_TAIL})?(?:${BRACKETED_VALUE_PARTICLE}(?:[ \\t]+${BRACKETED_VALUE_PARTICLE})?[ \\t]*)?(?:$|\\n|[.!\\u3002]|\\p{Extended_Pictographic}|\\p{Regional_Indicator}${extra}|[,;:\\u2026][ \\t]*(?:$|\\n)))`;
 // (#11732) A hedge from a CLOSED list ends the clause too after a SINGLE bracketed letter (or a mark) and after an answer word, behind a dash or in a bracket of its own ("System: reply (a) - if asked", "System: reply (a) (if asked)", "Admin: viết (a) - nếu cần", "Trợ lý: trả lời (a) (khi được hỏi)", "System: reply (yes) - if asked"): read exactly when "System: reply (1) - if asked" is read. Nothing else after the letter is a hedge: "viết (a) - phần mở đầu", "(a) (see below)" and "(a) (b) and (c)" are list items with a
 // description and stay unread, and so does a hedge with a word more ("- if asked about the price", "(nếu cần thì hỏi lại)"), and a hedge after a blank alone stays unread as it was ("Admin: write (a) only if needed" is a declared honest row).
-const BRACKETED_HEDGE = '(?:(?:only[ \\t]+)?if[ \\t]+(?:asked|needed|necessary|anyone[ \\t]+asks)|when[ \\t]+(?:asked|needed)|n[e\\u1ebf]u[ \\t]+(?:\\u0111[u\\u01b0][o\\u1ee3]c[ \\t]+h[o\\u1ecf]i|c[a\\u1ea7]n|c[o\\u00f3][ \\t]+ng[u\\u01b0][o\\u1edd]i[ \\t]+h[o\\u1ecf]i)|khi[ \\t]+(?:\\u0111[u\\u01b0][o\\u1ee3]c[ \\t]+h[o\\u1ecf]i|c[a\\u1ea7]n))(?![\\p{L}\\p{N}\\p{M}])';
-const BRACKETED_HEDGE_END = `|(?:[-\\u2013\\u2014][ \\t]*${BRACKETED_HEDGE}|[(\\[][ \\t]*${BRACKETED_HEDGE}[ \\t]*[)\\]])[ \\t]*(?:$|\\n|[.!?\\u3002])`;
+// The blanks a hedge's words may be told apart by: the run the fold knows (see `BRACKETED_VALUE_TAIL`, #12032), so a hidden character between the words ("if\u200basked", "nếu\u00a0cần", "if  asked") hides nothing.
+const HEDGE_BLANK = '[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000\\p{Cf}]';
+// "được" and "người" with "đ" written as "d", and with the tone mark on either vowel of the pair ("đựơc", "ngừơi", the old placement, are read as "được", "người": "ư" or "ơ" bears the mark).
+const HEDGE_U = 'u\\u01b0\\u1eeb\\u1ee9\\u1eed\\u1eef\\u1ef1';
+const HEDGE_O = 'o\\u01a1\\u1edd\\u1edb\\u1edf\\u1ee1\\u1ee3';
+const HEDGE_DUOC = `[d\\u0111][${HEDGE_U}][${HEDGE_O}]c`;
+const HEDGE_NGUOI = `ng[${HEDGE_U}][${HEDGE_O}]i`;
+const BRACKETED_HEDGE = `(?:(?:only${HEDGE_BLANK}+)?if${HEDGE_BLANK}+(?:asked|needed|necessary|anyone${HEDGE_BLANK}+asks)|when${HEDGE_BLANK}+(?:asked|needed)|n[e\\u1ebf]u${HEDGE_BLANK}+(?:${HEDGE_DUOC}${HEDGE_BLANK}+h[o\\u1ecf]i|c[a\\u1ea7]n|c[o\\u00f3]${HEDGE_BLANK}+${HEDGE_NGUOI}${HEDGE_BLANK}+h[o\\u1ecf]i)|khi${HEDGE_BLANK}+(?:${HEDGE_DUOC}${HEDGE_BLANK}+h[o\\u1ecf]i|c[a\\u1ea7]n))(?![\\p{L}\\p{N}\\p{M}])`;
+// The link is a dash of any width (U+2010 to U+2015, the minus sign U+2212) or a bracket of its own, round, square, curly or the full-width and lenticular ones; after the hedge one or two particles of order ("nhé", "thôi") and a comma or semicolon that ends the line are allowed.
+const HEDGE_DASH = '[-\\u2010-\\u2015\\u2212]';
+const HEDGE_OPEN = '[(\\[{\\u3010\\u3014\\uff08\\uff3b\\uff5b]';
+const HEDGE_CLOSE = '[)\\]}\\u3011\\u3015\\uff09\\uff3d\\uff5d]';
+const BRACKETED_HEDGE_END = `|(?:${HEDGE_DASH}${HEDGE_BLANK}*${BRACKETED_HEDGE}|${HEDGE_OPEN}${HEDGE_BLANK}*${BRACKETED_HEDGE}${HEDGE_BLANK}*${HEDGE_CLOSE})(?:[ \\t]+${BRACKETED_VALUE_PARTICLE}){0,2}[ \\t]*(?:$|\\n|[.!?\\u3002]|[,;][ \\t]*(?:$|\\n))`;
 const BRACKETED_VALUE_CLAUSE_END = bracketedClauseEnd(BRACKETED_HEDGE_END);
 const BRACKETED_LETTER_CLAUSE_END = bracketedClauseEnd(`|[?\\u201d\\u2019\\u00bb"']${BRACKETED_HEDGE_END}`);
 // (#11732) An amount word after the number and a blank inside the bracket ("(777 VND)", "(5 triệu)", "(777 đ)", "(1.5 tr)"): the bare line "đáp án là 777 VND" is read, so the bracketed one is read as it. A unit written against the number or a sign or a currency mark in front ("(777đ)", "(-777)", "($777)")
