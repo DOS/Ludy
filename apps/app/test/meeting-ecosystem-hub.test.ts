@@ -23,6 +23,7 @@ import {
   matchStarterContractKind,
   normalizeDealAmountInput,
   normalizeIsoDay,
+  normalizeIsoTimestamp,
   normalizeSignalCorpus,
   resolveCrmCarePartyOptions,
   safeReadInstalledModules,
@@ -268,10 +269,13 @@ describe('meeting-ecosystem-hub pure helpers (#12115)', () => {
       expect(match.hits.length).toBeGreaterThan(0);
     });
 
-    it('prioritizes specific starter contracts over generic hop dong keyword', () => {
+    it('prioritizes specific starter contracts over generic hop dong keyword and avoids false office_lease match on thue nha thau', () => {
       expect(matchStarterContractKind('Chốt hợp đồng thỏa thuận bảo mật').kind).toBe('nda');
       expect(matchStarterContractKind('Chốt thanh lý hợp đồng dịch vụ').kind).toBe('liquidation_minutes');
       expect(matchStarterContractKind('Nghiệm thu hợp đồng đợt 2').kind).toBe('acceptance_minutes');
+      // "thuế nhà thầu" (foreign contractor tax) must NOT mis-match "thuê nhà" (office_lease).
+      expect(matchStarterContractKind('Hợp đồng dịch vụ, thuế nhà thầu nước ngoài').kind).toBe('service_agreement');
+      expect(matchStarterContractKind('Thương lượng thuê nhà làm văn phòng chi nhánh').kind).toBe('office_lease');
     });
 
     it('falls back to service_agreement with matched=false when no contract signal is present', () => {
@@ -429,9 +433,14 @@ describe('meeting-ecosystem-hub pure helpers (#12115)', () => {
       expect(normalizeDealAmountInput('1234567890123456789')).toBeNull();
     });
 
-    it('validates ISO calendar dates and converts valid YYYY-MM-DD dates to ISO-8601 UTC datetimes', () => {
+    it('validates ISO calendar dates and timestamps', () => {
       expect(normalizeIsoDay('2026-12-25')).toBe('2026-12-25');
       expect(normalizeIsoDay('2026-02-30')).toBeNull();
+      expect(normalizeIsoTimestamp('2026-12-20T03:00:00+07:00')).toBe('2026-12-19T20:00:00.000Z');
+      expect(normalizeIsoTimestamp('2026-12-20T03:00:00.000Z')).toBe('2026-12-20T03:00:00.000Z');
+      expect(normalizeIsoTimestamp('not-a-timestamp')).toBeUndefined();
+      expect(normalizeIsoTimestamp('')).toBeUndefined();
+      expect(normalizeIsoTimestamp(null)).toBeUndefined();
       expect(dueDateToIsoDatetime('2026-12-25')).toBe('2026-12-25T10:00:00.000Z');
       expect(dueDateToIsoDatetime('2026-02-30')).toBeUndefined();
       expect(dueDateToIsoDatetime('2026-13-01')).toBeUndefined();

@@ -2043,6 +2043,7 @@ export function MeetingDetailPage() {
               slug={slug}
               meetingId={id}
               meetingTitle={meeting.title}
+              meetingOccurredAt={meeting.startedAt ?? meeting.createdAt}
               isRecorder={meeting.isRecorder}
               orgRole={orgQuery.data?.role}
               orgName={orgQuery.data?.name}

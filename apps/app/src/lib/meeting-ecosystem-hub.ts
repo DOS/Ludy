@@ -332,7 +332,7 @@ const CONTRACT_KIND_RULES: readonly ContractKindRule[] = [
     patterns: [
       /\bthue van phong\b/,
       /\bthue mat bang\b/,
-      /\bthue nha\b/,
+      /\bthue nha\b(?! thau\b)/,
       /\bcho thue van phong\b/,
       /\boffice lease\b/,
       /\blease agreement\b/,
@@ -503,6 +503,16 @@ export function normalizeIsoDay(whenDate: string | null | undefined): string | n
     return null;
   }
   return trimmed;
+}
+
+/** Converts a valid timestamp string into a canonical ISO-8601 UTC datetime for `crm.activities.create.occurredAt`. */
+export function normalizeIsoTimestamp(raw: string | null | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === '') return undefined;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return undefined;
+  return new Date(ms).toISOString();
 }
 
 /** Converts a YYYY-MM-DD local date into a valid ISO-8601 UTC datetime. */

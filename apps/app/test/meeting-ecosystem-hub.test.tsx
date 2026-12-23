@@ -13,6 +13,7 @@ import { catalog } from '../src/i18n/runtime.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const MEETING_ID = '00000000-0000-4000-8000-000000000010';
+const MEETING_OCCURRED_AT = '2026-12-20T03:00:00.000Z';
 const USER_ID = '00000000-0000-4000-8000-000000000099';
 const RESULT_ID_PUB = '66666666-6666-4666-8666-666666666662';
 const DEAL_ID = '11111111-1111-4111-8111-111111111111';
@@ -405,7 +406,7 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
             status: 'suggested',
             taskId: null,
             positions: [{ id: POSITION_ID, title: 'Quan ly du an' }],
-            title: 'Tao bao cao khoi dong',
+            title: 'Tao  bao cao khoi dong',
             whenDate: '2026-12-25',
           }),
           makeItem({
@@ -462,6 +463,7 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
         slug: 'acme',
         meetingId: MEETING_ID,
         meetingTitle: 'Chốt báo giá và ký NDA dự án ERP',
+        meetingOccurredAt: MEETING_OCCURRED_AT,
         isRecorder: true,
         orgRole: 'member',
         orgName: 'Acme VN',
@@ -754,10 +756,11 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     await flushAsync();
 
     expect(state.calls.map((c) => c.route)).toEqual(['meetings.actionItems.accept', 'projects.addTask']);
+    // Must submit item.title.trim() verbatim (preserving double space) so server AI taint & basedOn checks match.
     expect(state.calls[0]?.input).toEqual({
       itemId: ITEM_ID_PUBLISHED,
       confirmed: true,
-      title: 'Tao bao cao khoi dong',
+      title: 'Tao  bao cao khoi dong',
       due: '2026-12-25',
       positionId: POSITION_ID,
       basedOn: '2026-12-23T08:00:00.000Z',
@@ -823,6 +826,7 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     expect(mismatchCall?.input).toMatchObject({
       partyId: OTHER_PARTY_ID,
       kind: 'meeting',
+      occurredAt: MEETING_OCCURRED_AT,
       title: 'Chốt báo giá và ký NDA dự án ERP',
       nextStepText: 'Viec da dong bo san',
       nextStepDueOn: '2026-12-25',
@@ -844,6 +848,7 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
       partyId: PARTY_ID,
       dealId: DEAL_ID,
       kind: 'meeting',
+      occurredAt: MEETING_OCCURRED_AT,
     });
 
     // Remounting with a new key (simulating redactedEpoch increment in MeetingDetailPage) clears saved & expanded state.

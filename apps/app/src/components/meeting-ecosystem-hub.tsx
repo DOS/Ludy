@@ -35,6 +35,7 @@ import {
   buildMeetingEcosystemHubModel,
   normalizeDealAmountInput,
   normalizeIsoDay,
+  normalizeIsoTimestamp,
   resolveCrmCarePartyOptions,
   safeReadInstalledModules,
   sanitizeEcosystemMultiline,
@@ -57,6 +58,7 @@ export interface MeetingEcosystemHubProps {
   slug: string;
   meetingId: string;
   meetingTitle: string;
+  meetingOccurredAt?: string | null | undefined;
   isRecorder: boolean;
   orgRole: string | null | undefined;
   orgName?: string | undefined;
@@ -110,6 +112,7 @@ export function MeetingEcosystemHub({
   slug,
   meetingId,
   meetingTitle,
+  meetingOccurredAt,
   isRecorder,
   orgRole,
   orgName = '',
@@ -437,10 +440,11 @@ export function MeetingEcosystemHub({
       }
       // Accept the clean, unflagged action item first so `taskId` is recorded permanently on the meeting item
       // (preventing duplicate tasks across reloads, redactions, other readers, or later accepts).
+      // Send `vars.item.title.trim()` verbatim so the server preserves AI taint tracking and `basedOn` equality.
       const accepted = await orpc.meetings.actionItems.accept.call({
         itemId: vars.item.id,
         confirmed: true,
-        title: cleanTitle,
+        title: vars.item.title.trim(),
         due: validDue,
         positionId: singlePosition.id,
         ...(vars.item.updatedAt ? { basedOn: vars.item.updatedAt } : {}),
@@ -626,6 +630,7 @@ export function MeetingEcosystemHub({
       partyId: string;
       dealId: string | null;
       title: string;
+      occurredAt: string | undefined;
       summary: string;
       nextStepText: string;
       nextStepDueOn: string;
@@ -639,6 +644,7 @@ export function MeetingEcosystemHub({
         ...(vars.dealId ? { dealId: vars.dealId } : {}),
         kind: 'meeting',
         title: vars.title,
+        ...(vars.occurredAt ? { occurredAt: vars.occurredAt } : {}),
         summary: vars.summary,
         ...(vars.nextStepText ? { nextStepText: vars.nextStepText } : {}),
         ...(vars.nextStepDueOn ? { nextStepDueOn: vars.nextStepDueOn } : {}),
@@ -731,6 +737,7 @@ export function MeetingEcosystemHub({
       partyId: effectiveCarePartyId,
       dealId: effectiveCareDealId,
       title: cleanTitle,
+      occurredAt: normalizeIsoTimestamp(meetingOccurredAt),
       summary: cleanSummary,
       nextStepText: cleanNextStep,
       nextStepDueOn: cleanDue,
