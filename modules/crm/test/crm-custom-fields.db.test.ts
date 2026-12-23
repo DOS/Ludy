@@ -490,9 +490,11 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
       asUser(o.admin),
     );
     const updateLine = updateInbox.engage?.about.find((a) => a.label === 'customFieldUpdates')?.value ?? '';
+    expect(updateLine).toContain('[text]');
     expect(updateLine).toContain('Khách cần triển khai tháng 3 -> Khách dời triển khai sang tháng 4');
 
-    // Proposal targeting an already human-verified field must fail approval with 409 VERIFIED_VALUE_PROTECTED.
+    // Proposal targeting an already human-verified field surfaces an explicit warning in the inbox card
+    // and must fail approval with 409 VERIFIED_VALUE_PROTECTED.
     const verifiedProposal = await rt.execute<{ proposalId: string }>(
       'crm.custom_field.fill_approved',
       {
@@ -504,6 +506,15 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
       },
       { actor: mcpActor, orgId: o.orgId },
     );
+    const verifiedInbox = await query<{ engage: { about: Array<{ label: string; value: string }> } | null }>(
+      o,
+      'kernel.inbox.get',
+      { id: verifiedProposal.proposalId },
+      asUser(o.admin),
+    );
+    const verifiedLine = verifiedInbox.engage?.about.find((a) => a.label === 'customFieldUpdates')?.value ?? '';
+    expect(verifiedLine).toContain('[select]');
+    expect(verifiedLine).toContain('[WARNING: already human-verified - approving will fail]');
     await expectDomainError(
       exec(o, 'kernel.proposal.approve', { id: verifiedProposal.proposalId, revision: 1 }, asUser(o.admin)),
       'VERIFIED_VALUE_PROTECTED',

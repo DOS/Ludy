@@ -5,7 +5,7 @@
 --     up to 25 active fields per (org_id, entity_type) enforced under advisory xact lock, standard apply_tenant_rls.
 --   - ludy_crm.custom_field_value: typed per-entity values linked to ludy_kernel.party (contact/company) or
 --     ludy_crm.deal (deal), provenance tracking (source: 'human' | 'ai_accepted', human_verified_at), standard apply_tenant_rls.
---   - Restates ludy_kernel.org_purge(integer) verbatim from 20270605110000_ludy_crm_multiple_pipelines.sql deleting
+--   - Restates ludy_kernel.org_purge(integer) verbatim from 20270605150000_ludy_kernel_conversation_routing.sql deleting
 --     ludy_crm.custom_field_value and ludy_crm.custom_field_definition ahead of ludy_crm.deal and ludy_kernel.party.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';

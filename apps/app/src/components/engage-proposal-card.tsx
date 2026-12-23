@@ -441,6 +441,7 @@ const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   assigneePositionId: ["assignee"],
   broadcastId: ["zaloBroadcastText", "zaloBroadcastCost"],
   campaignId: ["campaign"],
+  entityId: ["party", "customFieldTarget"],
   id: ["campaign", "sequenceName"],
 };
 // Opaque references no person reads (a draft, a saved reply): never shown as a UUID.
@@ -606,6 +607,14 @@ export function EngageProposalCard({
   })();
   const hiddenId = (f: { key: string; value: string }): boolean => {
     if (f.key === "detector" && aboutLabels.has("suppressionDetector"))
+      return true;
+    // Server-resolved customFieldUpdates shows field name, type, [PII] tag, value diff, warnings, and citation;
+    // hide raw JSON `values` (with raw field UUIDs) only when customFieldUpdates is present so no write is ever hidden.
+    if (
+      f.key === "values" &&
+      kindKey === "crm_custom_field_fill" &&
+      aboutLabels.has("customFieldUpdates")
+    )
       return true;
     if (f.key === "citedItemIds" && isIdList(f.value)) return true;
     if ((OPAQUE_ID_FIELDS as readonly string[]).includes(f.key))

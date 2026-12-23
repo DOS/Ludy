@@ -1249,22 +1249,40 @@ async function zaloBroadcastAbout(trx: Transaction<Database>, orgId: string, p: 
   return out;
 }
 
-// Dy structured CRM custom field auto-fill proposal (#12122): resolves the target Contact, Company, or Deal name
-// and each proposed field's label, value, and citation so a human approves with full context.
+// Dy structured CRM custom field auto-fill proposal (#12122): resolves the target Contact, Company, or Deal name,
+// each proposed field's label, field type, PDPL data class, current value, warning flags (archived, entity mismatch,
+// human-verified lock, erased target), and citation so a human approves with full WYSIWYG context.
 async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
   const entityType = typeof p.entityType === 'string' ? p.entityType : null;
   const entityId = idOf(p.entityId);
   if (!entityType || !entityId) return [];
   const out: About = [];
+  let targetErased = false;
   if (entityType === 'deal') {
     const { rows } = await sql<{ title: string | null }>`
       SELECT title FROM ludy_crm.deal WHERE org_id = ${orgId}::uuid AND id = ${entityId}::uuid LIMIT 1`.execute(trx);
-    push(out, 'customFieldTarget', rows[0]?.title ? `deal: ${rows[0].title}` : 'deal');
+    const dealRow = rows[0];
+    push(
+      out,
+      'customFieldTarget',
+      dealRow
+        ? dealRow.title
+          ? `deal: ${dealRow.title}`
+          : 'deal'
+        : 'deal [WARNING: target record not found]',
+    );
   } else {
-    const { rows } = await sql<{ name: string | null }>`
-      SELECT name FROM ludy_kernel.party WHERE org_id = ${orgId}::uuid AND id = ${entityId}::uuid LIMIT 1`.execute(trx);
-    push(out, 'party', rows[0]?.name);
-    push(out, 'customFieldTarget', entityType);
+    const { rows } = await sql<{ name: string | null; erased_at: Date | string | null }>`
+      SELECT name, erased_at FROM ludy_kernel.party WHERE org_id = ${orgId}::uuid AND id = ${entityId}::uuid LIMIT 1`.execute(trx);
+    const partyRow = rows[0];
+    if (partyRow?.name) push(out, 'party', partyRow.name);
+    targetErased = partyRow?.erased_at !== null && partyRow?.erased_at !== undefined;
+    const targetSuffix = !partyRow
+      ? ' [WARNING: target record not found]'
+      : targetErased
+        ? ' [WARNING: target party erased - approving will fail]'
+        : '';
+    push(out, 'customFieldTarget', `${entityType}${targetSuffix}`);
   }
   const entries = Array.isArray(p.values) ? p.values : [];
   const fieldIds = entries
@@ -1275,9 +1293,12 @@ async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string
       id: string;
       name: string;
       field_type: string;
+      data_class: string;
+      entity_type: string;
+      archived_at: Date | string | null;
       options: Array<{ key: string; label: string }> | null;
     }>`
-      SELECT id, name, field_type, options
+      SELECT id, name, field_type, data_class, entity_type, archived_at, options
       FROM ludy_crm.custom_field_definition
       WHERE org_id = ${orgId}::uuid AND id = ANY(${fieldIds}::uuid[])`.execute(trx);
     const { rows: existing } = await sql<{
@@ -1287,8 +1308,9 @@ async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string
       date_value: string | Date | null;
       bool_value: boolean | null;
       option_key: string | null;
+      human_verified_at: Date | string | null;
     }>`
-      SELECT field_id, text_value, numeric_value, date_value, bool_value, option_key
+      SELECT field_id, text_value, numeric_value, date_value, bool_value, option_key, human_verified_at
       FROM ludy_crm.custom_field_value
       WHERE org_id = ${orgId}::uuid
         AND entity_type = ${entityType}
@@ -1296,7 +1318,11 @@ async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string
         AND field_id = ANY(${fieldIds}::uuid[])`.execute(trx);
     const defById = new Map(defs.map((d) => [d.id, d]));
     const currentByFieldId = new Map<string, string>();
+    const humanVerifiedFieldIds = new Set<string>();
     for (const row of existing) {
+      if (row.human_verified_at !== null && row.human_verified_at !== undefined) {
+        humanVerifiedFieldIds.add(row.field_id);
+      }
       const def = defById.get(row.field_id);
       let cur: string | null = null;
       if (row.text_value !== null) cur = row.text_value;
@@ -1327,6 +1353,11 @@ async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string
       const fid = idOf(item.fieldId);
       const def = fid ? defById.get(fid) : undefined;
       const label = def?.name ?? fid ?? 'field';
+      const metaTags: string[] = [];
+      if (def) {
+        metaTags.push(`[${def.field_type}]`);
+        if (def.data_class === 'pii') metaTags.push('[PII]');
+      }
       let val = typeof item.value === 'boolean' ? (item.value ? 'true' : 'false') : String(item.value ?? '');
       if (def?.field_type === 'select' && typeof item.value === 'string' && Array.isArray(def.options)) {
         const opt = def.options.find((o) => o.key === item.value);
@@ -1334,8 +1365,16 @@ async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string
       }
       const cur = fid ? currentByFieldId.get(fid) : undefined;
       const change = cur !== undefined ? `${cur} -> ${val}` : val;
+      const warnings: string[] = [];
+      if (!def) warnings.push('[WARNING: unknown field]');
+      if (def?.archived_at !== null && def?.archived_at !== undefined) warnings.push('[WARNING: archived field]');
+      if (def && def.entity_type !== entityType) warnings.push(`[WARNING: entity_type mismatch (${def.entity_type})]`);
+      if (fid && humanVerifiedFieldIds.has(fid)) warnings.push('[WARNING: already human-verified - approving will fail]');
+      if (targetErased) warnings.push('[WARNING: target party erased]');
       const cite = typeof item.citation === 'string' ? item.citation.trim() : '';
-      summaryParts.push(cite ? `${label}: ${change} ("${cite.slice(0, 80)}")` : `${label}: ${change}`);
+      const head = metaTags.length > 0 ? `${label} ${metaTags.join(' ')}` : label;
+      const warnSuffix = warnings.length > 0 ? ` ${warnings.join(' ')}` : '';
+      summaryParts.push(cite ? `${head}: ${change} ("${cite.slice(0, 80)}")${warnSuffix}` : `${head}: ${change}${warnSuffix}`);
     }
     if (summaryParts.length > 0) {
       const MAX_SUMMARY = 7200;

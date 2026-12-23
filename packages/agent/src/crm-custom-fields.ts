@@ -315,6 +315,30 @@ function extractIsoDatesFromCitation(citation: string): Set<string> {
   return dates;
 }
 
+const AMBIGUOUS_BOOL_RE =
+  /(?<![a-z0-9_])(?:hay khong|hoac khong|co hay khong|yes or no|true or false)(?![a-z0-9_])/;
+const NEGATED_AFFIRMATIVE_RE =
+  /(?<![a-z0-9_])(?:khong|ko|k0|chua|no|not|never)\s+(?:co|can|dong y|xac nhan|dung|bat|confirmed|approved|enabled|agreed|ok)(?![a-z0-9_])/g;
+const NEGATIVE_BOOL_RE =
+  /(?<![a-z0-9_])(?:khong|ko|k0|chua|mien|tu choi|huy|tat|sai|no|not|never|false|none|without|off|disabled|inactive|declined|rejected|unconfirmed|exempt)(?![a-z0-9_])/;
+const AFFIRMATIVE_BOOL_RE =
+  /(?<![a-z0-9_])(?:co|dung|dong y|xac nhan|bat|da ky|da xac nhan|da co|da dong y|da thanh toan|da giao|yes|true|confirmed|approved|enabled|agreed|ok)(?![a-z0-9_])/;
+
+function isBooleanGroundedInCitation(expected: boolean, citation: string): boolean {
+  const cleaned = plainLine(citation, 240);
+  if (cleaned.includes('?')) return false;
+  const asciiFold = foldNorm(cleaned)
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/đ/g, 'd');
+  if (AMBIGUOUS_BOOL_RE.test(asciiFold)) return false;
+  const hasNegative = NEGATIVE_BOOL_RE.test(asciiFold);
+  const withoutNegatedAffirmative = asciiFold.replace(NEGATED_AFFIRMATIVE_RE, ' ');
+  const hasAffirmative = AFFIRMATIVE_BOOL_RE.test(withoutNegatedAffirmative);
+  if (expected) return hasAffirmative && !hasNegative;
+  return hasNegative && !hasAffirmative;
+}
+
 function isValueGroundedInCitation(
   def: CrmCustomFieldAgentDefinition,
   normalized: string | boolean,
@@ -336,17 +360,26 @@ function isValueGroundedInCitation(
     return extractIsoDatesFromCitation(citation).has(normalized);
   }
   if (def.fieldType === 'select') {
-    if (typeof normalized !== 'string') return false;
-    const opt = def.options?.find((o) => o.key === normalized);
+    if (typeof normalized !== 'string' || !def.options) return false;
+    const opt = def.options.find((o) => o.key === normalized);
     if (!opt) return false;
-    return containsWholeToken(citeFold, foldNorm(opt.key)) || containsWholeToken(citeFold, foldNorm(opt.label));
+    if (containsWholeToken(citeFold, foldNorm(opt.key))) return true;
+    const optLabelFold = foldNorm(opt.label);
+    if (!containsWholeToken(citeFold, optLabelFold)) return false;
+    // Reject ambiguous labels shared by multiple distinct option keys when the citation does not contain the exact key.
+    const matchingOptions = def.options.filter((o) => foldNorm(o.label) === optLabelFold);
+    return matchingOptions.length === 1;
   }
   if (def.fieldType === 'text') {
     if (typeof normalized !== 'string') return false;
     const valFold = foldNorm(plainLine(normalized, 500));
     return valFold.length > 0 && citeFold.includes(valFold);
   }
-  return true;
+  if (def.fieldType === 'boolean') {
+    if (typeof normalized !== 'boolean') return false;
+    return isBooleanGroundedInCitation(normalized, citation);
+  }
+  return false;
 }
 
 function hasUnsafeText(value: string): boolean {

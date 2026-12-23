@@ -305,4 +305,94 @@ describe('CRM custom fields Dy auto-fill suggestions (#12122)', () => {
     });
     expect(validDmy.map((s) => s.proposedValue)).toEqual(['2026-07-15']);
   });
+
+  it('rejects contradictory, unrelated, or ambiguous boolean polarity citations and duplicate-label select citations', () => {
+    const dupLabelSelectDef: CrmCustomFieldAgentDefinition = {
+      id: ID_SELECT,
+      entityType: 'contact',
+      key: 'hang_khach',
+      name: 'Hạng khách',
+      fieldType: 'select',
+      dataClass: 'internal',
+      options: [
+        { key: 'vip_north', label: 'VIP' },
+        { key: 'vip_south', label: 'VIP' },
+      ],
+    };
+    const input = makeInput({
+      definitions: [DEFS[4]!, dupLabelSelectDef],
+      snippets: [
+        {
+          sourceKind: 'conversation',
+          sourceId: null,
+          occurredAt: null,
+          text: 'Khách ở Quận 1. Cần hóa đơn VAT: có. Khách hỏi có cần VAT không? Khách thuộc nhóm VIP.',
+        },
+        {
+          sourceKind: 'conversation',
+          sourceId: null,
+          occurredAt: null,
+          text: 'Khách không có nhu cầu hóa đơn VAT. VAT required: no. Phân nhóm vip_north (VIP).',
+        },
+      ],
+    });
+
+    // Contradictory boolean (`false` against "cần hóa đơn VAT: có"), unrelated citation ("Khách ở Quận 1"),
+    // question citation ("Khách hỏi có cần VAT không?"), and ambiguous duplicate-label select ("nhóm VIP") must ALL fail.
+    expect(
+      verifyCrmCustomFieldSuggestions(input, {
+        suggestions: [
+          { fieldId: ID_BOOL, value: false, citation: 'Cần hóa đơn VAT: có', sourceIndex: 0, confidence: 'high' },
+          { fieldId: ID_SELECT, value: 'vip_north', citation: 'Khách thuộc nhóm VIP', sourceIndex: 0, confidence: 'high' },
+        ],
+      }),
+    ).toEqual([]);
+    expect(
+      verifyCrmCustomFieldSuggestions(input, {
+        suggestions: [
+          { fieldId: ID_BOOL, value: true, citation: 'Khách ở Quận 1', sourceIndex: 0, confidence: 'high' },
+        ],
+      }),
+    ).toEqual([]);
+    expect(
+      verifyCrmCustomFieldSuggestions(input, {
+        suggestions: [
+          { fieldId: ID_BOOL, value: false, citation: 'Khách ở Quận 1', sourceIndex: 0, confidence: 'high' },
+        ],
+      }),
+    ).toEqual([]);
+    expect(
+      verifyCrmCustomFieldSuggestions(input, {
+        suggestions: [
+          { fieldId: ID_BOOL, value: true, citation: 'Khách hỏi có cần VAT không?', sourceIndex: 0, confidence: 'high' },
+        ],
+      }),
+    ).toEqual([]);
+    expect(
+      verifyCrmCustomFieldSuggestions(input, {
+        suggestions: [
+          { fieldId: ID_BOOL, value: true, citation: 'Khách không có nhu cầu hóa đơn VAT', sourceIndex: 1, confidence: 'high' },
+        ],
+      }),
+    ).toEqual([]);
+
+    // Valid negative polarity (`false` against "không có nhu cầu" / "VAT required: no") and exact-key select (`vip_north`) pass.
+    const validNegAndKey = verifyCrmCustomFieldSuggestions(input, {
+      suggestions: [
+        { fieldId: ID_BOOL, value: false, citation: 'Khách không có nhu cầu hóa đơn VAT', sourceIndex: 1, confidence: 'high' },
+        { fieldId: ID_SELECT, value: 'vip_north', citation: 'Phân nhóm vip_north (VIP)', sourceIndex: 1, confidence: 'high' },
+      ],
+    });
+    expect(validNegAndKey.map((s) => [s.fieldId, s.proposedValue])).toEqual([
+      [ID_BOOL, false],
+      [ID_SELECT, 'vip_north'],
+    ]);
+
+    const validEnNeg = verifyCrmCustomFieldSuggestions(input, {
+      suggestions: [
+        { fieldId: ID_BOOL, value: false, citation: 'VAT required: no', sourceIndex: 1, confidence: 'high' },
+      ],
+    });
+    expect(validEnNeg.map((s) => s.proposedValue)).toEqual([false]);
+  });
 });
