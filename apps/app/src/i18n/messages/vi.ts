@@ -3483,6 +3483,7 @@ export const vi = {
     add: 'Thêm',
     duplicate: 'Mã {code} đã có ({name}). Hãy chọn mã khác.',
     browseOpen: 'Xem toàn bộ hệ thống TK ({count})',
+    browseOpenLoading: 'Xem toàn bộ hệ thống TK',
     browseClose: 'Thu gọn hệ thống TK',
     exportCsv: 'Xuất CSV',
     exportCsvLabel: 'Xuất CSV ({count} tài khoản đang lọc)',

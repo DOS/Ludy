@@ -322,7 +322,7 @@ export function SettingsAccountingPage() {
             )}
             {/* The chart of accounts belongs to the finance module (#319, #12112). */}
             <Anchor id={SETTINGS_CARD.chartOfAccounts}>
-              <ChartOfAccountsCard canManage={canManage} isGlobal={isGlobal} orgSlug={org.slug} />
+              <ChartOfAccountsCard key={`chart-of-accounts:${org.slug}`} canManage={canManage} isGlobal={isGlobal} orgSlug={org.slug} />
             </Anchor>
             {/* The MISA codes of stock purchases (#1398), for the goods purchase export. */}
             {!isGlobal && (

@@ -22,7 +22,8 @@ const tt133 = (code: string, name: string, parentCode: string | null = null): Ch
   code,
   name,
   parentCode,
-  rootCode: parentCode ?? code,
+  // Real backend sets rootCode = code for every standard TT133/TT99 account (modules/finance/src/accounts.ts).
+  rootCode: code,
   active: true,
   custom: false,
 });
@@ -126,8 +127,26 @@ describe('chart of accounts browser classification, filtering, and CSV export (#
     expect(classifyAccountClass('911', 'vn')).toBe('equity');
     expect(classifyAccountClass('1121.VCB', 'vn')).toBe('asset');
 
+    // Backend-accurate 4-digit VN level-2 standard accounts (rootCode === code) and sub-accounts without explicit style
+    const vnLevel2Only: ChartAccount[] = [
+      tt133('2111', 'Nhà cửa, vật kiến trúc', '211'),
+      tt133('3331', 'Thuế giá trị gia tăng phải nộp', '333'),
+      own('3331.VAT', '3331', '3331', true, 'Thuế GTGT đầu ra'),
+      tt133('4211', 'Lợi nhuận sau thuế chưa phân phối năm trước', '421'),
+      tt133('5111', 'Doanh thu bán hàng hóa', '511'),
+      own('5111.ONLINE', '5111', '5111', true, 'Doanh thu sàn TMĐT'),
+    ];
+    expect(detectChartStyle(vnLevel2Only)).toBe('vn');
+    expect(classifyAccountClass(vnLevel2Only[0]!)).toBe('asset');
+    expect(classifyAccountClass(vnLevel2Only[1]!)).toBe('liability');
+    expect(classifyAccountClass(vnLevel2Only[2]!)).toBe('liability');
+    expect(classifyAccountClass(vnLevel2Only[3]!)).toBe('equity');
+    expect(classifyAccountClass(vnLevel2Only[4]!)).toBe('revenue');
+    expect(classifyAccountClass(vnLevel2Only[5]!)).toBe('revenue');
+
     // Global classification (explicit and auto-inferred 4-digit seeds)
     expect(classifyAccountClass('1000')).toBe('asset');
+    expect(classifyAccountClass(GLOBAL_FULL_CHART[2]!)).toBe('asset');
     expect(classifyAccountClass('2000')).toBe('liability');
     expect(classifyAccountClass('3000')).toBe('equity');
     expect(classifyAccountClass('4000')).toBe('revenue');

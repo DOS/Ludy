@@ -7,11 +7,13 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { vietnamToday } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
+const queryCalls = vi.hoisted(() => [] as Array<{ path: string[]; input: unknown }>);
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -19,7 +21,15 @@ vi.mock('../src/lib/api.ts', async () => {
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
-        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: unknown }) => {
+            queryCalls.push({ path, input: opts?.input });
+            return {
+              queryKey: opts?.input === undefined ? path : [...path, opts.input],
+              queryFn: () => Promise.reject(new Error('not fetched')),
+            };
+          };
+        }
         if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
         if (prop === 'key') return () => path;
         return node([...path, prop]);
@@ -65,10 +75,12 @@ function render(node: React.ReactNode, locale: 'en' | 'vi' = 'en'): string {
 describe('Settings cards hold a button, not an open form (#3608)', () => {
   beforeEach(() => {
     client.current.clear();
+    queryCalls.length = 0;
     client.current.setQueryData(['bankAccountNumbers', 'list'], numbers);
     client.current.setQueryData(['accounts', 'list'], chart);
+    client.current.setQueryData(['accounts', 'list', { date: vietnamToday() }], chart);
     client.current.setQueryData(['legalEntities', 'list'], [entity]);
-    client.current.setQueryData(['accountRules', 'list'], []);
+    client.current.setQueryData(['accountRules', 'list', { legalEntityId: undefined }], []);
   });
 
   it('bank account numbers: a button opens the dialog, and the list stays first', () => {
@@ -139,17 +151,45 @@ describe('Settings cards hold a button, not an open form (#3608)', () => {
       expect(openHtml).not.toContain('Ask Ly');
     }
 
-    // Global mode renders global intro and classifies Global 4-digit codes accurately.
-    client.current.setQueryData(['accounts', 'list'], [
+    // Verify entity-scoped query is requested for the full chart browser and CSV export.
+    expect(
+      queryCalls.some(
+        (call) =>
+          call.path.join('.') === 'accounts.list' &&
+          typeof call.input === 'object' &&
+          call.input !== null &&
+          ('legalEntityId' in call.input || 'date' in call.input),
+      ),
+    ).toBe(true);
+
+    // Global mode renders global intro and classifies Global 4-digit codes accurately per row.
+    const globalChart = [
       { code: '1000', name: 'Cash on Hand', parentCode: null, rootCode: '1000', active: true, custom: false },
       { code: '2000', name: 'Accounts Payable', parentCode: null, rootCode: '2000', active: true, custom: false },
       { code: '4000', name: 'Operating Revenue', parentCode: null, rootCode: '4000', active: true, custom: false },
-    ]);
+      { code: '5000', name: 'Cost of Goods Sold', parentCode: null, rootCode: '5000', active: true, custom: false },
+    ];
+    client.current.setQueryData(['accounts', 'list', { date: vietnamToday() }], globalChart);
     const globalHtml = render(<ChartOfAccountsCard canManage isGlobal orgSlug="acme-global" defaultBrowserOpen />);
     expect(globalHtml).toContain(en.accounts.globalIntro);
-    expect(globalHtml).toContain('Cash on Hand');
-    expect(globalHtml).toContain('Accounts Payable');
-    expect(globalHtml).toContain('Operating Revenue');
+    expect(globalHtml).toMatch(/Cash on Hand<\/td><td[^>]*>Assets<\/td>/);
+    expect(globalHtml).toMatch(/Accounts Payable<\/td><td[^>]*>Liabilities<\/td>/);
+    expect(globalHtml).toMatch(/Operating Revenue<\/td><td[^>]*>Revenue<\/td>/);
+    expect(globalHtml).toMatch(/Cost of Goods Sold<\/td><td[^>]*>Expenses<\/td>/);
+
+    // Global org receiving TT133 fallback rows still classifies them by observed VN codes, never misclassifying as Global.
+    const tt133Fallback = [
+      { code: '211', name: 'Tài sản cố định hữu hình', parentCode: null, rootCode: '211', active: true, custom: false },
+      { code: '331', name: 'Phải trả cho người bán', parentCode: null, rootCode: '331', active: true, custom: false },
+      { code: '411', name: 'Vốn đầu tư của chủ sở hữu', parentCode: null, rootCode: '411', active: true, custom: false },
+      { code: '511', name: 'Doanh thu bán hàng', parentCode: null, rootCode: '511', active: true, custom: false },
+    ];
+    client.current.setQueryData(['accounts', 'list', { date: vietnamToday() }], tt133Fallback);
+    const fallbackHtml = render(<ChartOfAccountsCard canManage isGlobal orgSlug="acme-legacy" defaultBrowserOpen />);
+    expect(fallbackHtml).toMatch(/Tài sản cố định hữu hình<\/td><td[^>]*>Assets<\/td>/);
+    expect(fallbackHtml).toMatch(/Phải trả cho người bán<\/td><td[^>]*>Liabilities<\/td>/);
+    expect(fallbackHtml).toMatch(/Vốn đầu tư của chủ sở hữu<\/td><td[^>]*>Equity<\/td>/);
+    expect(fallbackHtml).toMatch(/Doanh thu bán hàng<\/td><td[^>]*>Revenue<\/td>/);
   });
 
   it('keyword rules: a button for a rule, only for who manages', () => {

@@ -3461,6 +3461,7 @@ export const en = {
     add: 'Add',
     duplicate: 'Code {code} already exists ({name}). Pick another code.',
     browseOpen: 'Browse full chart ({count})',
+    browseOpenLoading: 'Browse full chart',
     browseClose: 'Hide full chart',
     exportCsv: 'Export CSV',
     exportCsvLabel: 'Export CSV ({count} filtered accounts)',

@@ -58,7 +58,7 @@ export function subAccounts(accounts: readonly ChartAccount[]): ChartAccount[] {
 }
 
 const VN_ROOT_CODE_RE = /^[1-9]\d{2}$/;
-const GLOBAL_ROOT_CODE_RE = /^[1-8]\d{3}$/;
+const VN_LEVEL2_STANDARD_RE = /^[1-9]\d{2}[1-9]$/;
 const GLOBAL_SEED_CODE_RE = /^[1-8]\d{2}0$/;
 
 function numericCodeBase(rawCode: string): string {
@@ -75,10 +75,16 @@ export function detectChartStyle(accounts: readonly ChartAccount[]): ChartStyle 
   let hasGlobalRoot = false;
   for (const account of accounts) {
     const root = numericCodeBase(account.rootCode || account.code);
-    if (VN_ROOT_CODE_RE.test(root)) {
+    const parent = account.parentCode ? numericCodeBase(account.parentCode) : '';
+    // Any 3-digit root or 3-digit parent (e.g. 112, 333, 642) proves Vietnam COA.
+    if (VN_ROOT_CODE_RE.test(root) || (parent !== '' && VN_ROOT_CODE_RE.test(parent))) {
       return 'vn';
     }
-    if (GLOBAL_ROOT_CODE_RE.test(root) && (account.parentCode === null || !account.custom)) {
+    // Non-zero-ending 4-digit standard accounts (e.g. TT133/TT99 level-2 like 3331, 6422) belong to Vietnam COA.
+    if (!account.custom && VN_LEVEL2_STANDARD_RE.test(root)) {
+      return 'vn';
+    }
+    if (GLOBAL_SEED_CODE_RE.test(root) && (account.parentCode === null || !account.custom)) {
       hasGlobalRoot = true;
     }
   }
@@ -95,18 +101,23 @@ export function classifyAccountClass(
 ): AccountClass {
   const rawCode = typeof accountOrCode === 'string' ? accountOrCode : accountOrCode.code;
   const rootCode = typeof accountOrCode === 'string' ? '' : accountOrCode.rootCode;
+  const parentCode = typeof accountOrCode === 'string' ? null : accountOrCode.parentCode;
   const base = numericCodeBase(rawCode);
   if (base.length === 0) return 'other';
 
   const rootBase = numericCodeBase(rootCode);
+  const parentBase = parentCode ? numericCodeBase(parentCode) : '';
   let effectiveStyle: ChartStyle;
   if (style !== undefined) {
     effectiveStyle = style;
-  } else if (rootBase !== '' && VN_ROOT_CODE_RE.test(rootBase)) {
+  } else if (
+    (rootBase !== '' && VN_ROOT_CODE_RE.test(rootBase)) ||
+    (parentBase !== '' && VN_ROOT_CODE_RE.test(parentBase))
+  ) {
     effectiveStyle = 'vn';
-  } else if (rootBase !== '' && GLOBAL_ROOT_CODE_RE.test(rootBase)) {
+  } else if (rootBase !== '' && GLOBAL_SEED_CODE_RE.test(rootBase)) {
     effectiveStyle = 'global';
-  } else if (GLOBAL_SEED_CODE_RE.test(base)) {
+  } else if (rootBase === '' && GLOBAL_SEED_CODE_RE.test(base)) {
     effectiveStyle = 'global';
   } else {
     effectiveStyle = 'vn';
@@ -309,15 +320,21 @@ export function downloadChartOfAccountsCsv(filename: string, csvContent: string)
     link.href = url;
     link.download = safeFilename;
     link.rel = 'noopener noreferrer';
-    link.style.display = 'none';
+    if (link.style && typeof link.style === 'object') {
+      link.style.display = 'none';
+    }
     document.body.appendChild(link);
     try {
       link.click();
     } finally {
-      if (typeof link.remove === 'function') {
-        link.remove();
-      } else if (link.parentNode && typeof link.parentNode.removeChild === 'function') {
-        link.parentNode.removeChild(link);
+      try {
+        if (typeof link.remove === 'function') {
+          link.remove();
+        } else if (link.parentNode && typeof link.parentNode.removeChild === 'function') {
+          link.parentNode.removeChild(link);
+        }
+      } catch {
+        // Best-effort DOM cleanup so click errors are not masked.
       }
     }
     return true;
