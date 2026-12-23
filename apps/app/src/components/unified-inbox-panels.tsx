@@ -120,7 +120,7 @@ export function UnifiedInboxSidebar({
               <NavIcon name={CATEGORY_ICON[category]} className={cn('size-4 shrink-0', active && 'text-primary')} />
               <span>{t(`categories.${category}`)}</span>
               {badge !== null && (
-                <Badge variant={active ? 'default' : 'secondary'} className="h-5 min-w-5 justify-center px-1.5 text-[11px] tabular-nums">
+                <Badge variant={active ? 'default' : 'secondary'} className="h-5 min-w-5 justify-center px-1.5 text-xs tabular-nums">
                   {badge}
                 </Badge>
               )}
@@ -178,7 +178,7 @@ export function UnifiedInboxSidebar({
                   <Badge
                     variant={active ? 'default' : 'secondary'}
                     data-testid={`inbox-category-badge-${category}`}
-                    className="h-5 min-w-5 shrink-0 justify-center px-1.5 text-[11px] tabular-nums"
+                    className="h-5 min-w-5 shrink-0 justify-center px-1.5 text-xs tabular-nums"
                   >
                     {badge}
                   </Badge>
@@ -189,7 +189,7 @@ export function UnifiedInboxSidebar({
 
           {financeOn && (
             <div className="mt-4 border-t border-sidebar-border/70 pt-3">
-              <p className="px-3 pb-1.5 text-[11px] font-medium tracking-wide text-subtle-foreground uppercase">
+              <p className="px-3 pb-1.5 text-xs font-medium tracking-wide text-subtle-foreground uppercase">
                 {t('shortcutsHeading')}
               </p>
               <Link
@@ -381,7 +381,7 @@ export function useUnifiedInboxData({
 
   const emailRepliesQuery = useQuery({
     ...orpc.conversations.list.queryOptions({ input: { kind: 'email', status: 'new', limit: 20 } }),
-    enabled: emailOn && socialOn && activeCategory === 'email',
+    enabled: emailOn && activeCategory === 'email',
     staleTime: 30_000,
     refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS),
   });
@@ -616,7 +616,7 @@ export function useUnifiedInboxData({
       email:
         (needEmailIssues &&
           (emailBouncedQuery.isLoading || emailComplainedQuery.isLoading || emailFailedQuery.isLoading)) ||
-        (emailOn && socialOn && activeCategory === 'email' && emailRepliesQuery.isLoading),
+        (emailOn && activeCategory === 'email' && emailRepliesQuery.isLoading),
       quotesEsign:
         (crmOn && (quotesDeclinedQuery.isLoading || (needQuotesSent && quotesSentQuery.isLoading))) ||
         (signOn && (signDeclinedQuery.isLoading || signInProgressQuery.isLoading || signSentQuery.isLoading)),
@@ -647,7 +647,7 @@ export function useUnifiedInboxData({
           void emailComplainedQuery.refetch();
           void emailFailedQuery.refetch();
         }
-        if (socialOn) void emailRepliesQuery.refetch();
+        if (emailOn && activeCategory === 'email') void emailRepliesQuery.refetch();
       },
       quotesEsign: () => {
         if (crmOn) {
@@ -913,11 +913,13 @@ export function EmailInboxCategoryPanel({
   slug,
   isManager,
   roleLoaded,
+  socialOn,
   data,
 }: {
   slug: string;
   isManager: boolean;
   roleLoaded: boolean;
+  socialOn: boolean;
   data: UnifiedInboxLiveData;
 }) {
   const t = useTranslations('inbox.unified');
@@ -966,14 +968,24 @@ export function EmailInboxCategoryPanel({
                   return (
                     <li key={reply.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
                       <div className="min-w-0 flex-1">
-                        <Link
-                          to="/$slug/social/inbox"
-                          params={{ slug }}
-                          search={{ c: reply.id }}
-                          className="inline-flex min-h-11 max-w-full items-center truncate rounded-sm text-sm font-medium text-foreground hover:text-link focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:min-h-0"
-                        >
-                          {reply.subject || name}
-                        </Link>
+                        {socialOn ? (
+                          <Link
+                            to="/$slug/social/inbox"
+                            params={{ slug }}
+                            search={{ c: reply.id }}
+                            className="inline-flex min-h-11 max-w-full items-center truncate rounded-sm text-sm font-medium text-foreground hover:text-link focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:min-h-0"
+                          >
+                            {reply.subject || name}
+                          </Link>
+                        ) : (
+                          <Link
+                            to="/$slug/email"
+                            params={{ slug }}
+                            className="inline-flex min-h-11 max-w-full items-center truncate rounded-sm text-sm font-medium text-foreground hover:text-link focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:min-h-0"
+                          >
+                            {reply.subject || name}
+                          </Link>
+                        )}
                         <p className="truncate text-xs text-muted-foreground">
                           {name} · {reply.preview}
                         </p>

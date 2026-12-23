@@ -98,6 +98,7 @@ vi.mock('../src/lib/org-modules.ts', () => ({
 
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ aiEnabled: false }),
+  oauthSignInConfig: () => null,
 }));
 
 vi.mock('../src/components/entity-switcher.tsx', () => ({
