@@ -56,9 +56,9 @@ describe('CRM custom fields contract helpers (#12122)', () => {
     const duplicateLabelDef = {
       fieldType: 'select' as const,
       options: [
-        { key: 'vip_north', label: 'VIP' },
-        { key: 'vip_south', label: 'vip' },
-        { key: 'standard', label: 'Tiêu chuẩn' },
+        { key: 'vip_north', label: 'VIP', colorToken: 'slate' as const },
+        { key: 'vip_south', label: 'vip', colorToken: 'slate' as const },
+        { key: 'standard', label: 'Tiêu chuẩn', colorToken: 'slate' as const },
       ],
     };
 

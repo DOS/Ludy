@@ -583,24 +583,13 @@ export const importStageCustomFields = defineCommand({
       .orderBy('row_no')
       .execute();
     const byRowNo = new Map(existingRows.map((r) => [r.row_no, r]));
-    const replacements: Array<{
-      org_id: string;
-      batch_id: string;
-      row_no: number;
-      kind: string;
-      name: string;
-      tax_code: string | null;
-      email: string | null;
-      phone: string | null;
-      address: string | null;
-      outcome: string;
-      reason: string | null;
-      match_party_id: string | null;
-      company_name: string | null;
-      company_state: string;
-      company_party_id: string | null;
-      custom_fields: string;
-    }> = [];
+    const replacements: Array<
+      Omit<(typeof existingRows)[number], 'custom_fields'> & {
+        org_id: string;
+        batch_id: string;
+        custom_fields: string;
+      }
+    > = [];
     for (const item of input.rows) {
       const existing = byRowNo.get(item.rowNo);
       if (!existing) continue;

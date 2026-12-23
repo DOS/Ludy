@@ -278,7 +278,6 @@ export const crmCustomFieldCreate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: ADMINS,
-  target: () => ({ type: 'crm.custom_field' }),
   handler: async (ctx, input): Promise<CrmCustomFieldDefinition> => {
     const userId = userOf(ctx.actor);
     await lockEntityTypeSlot(ctx, input.entityType);

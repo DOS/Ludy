@@ -49,7 +49,7 @@ export function CrmCustomFieldFilterControls({
   const [op, setOp] = useState<'is' | 'contains' | 'is_empty'>('is');
   const [val, setVal] = useState('');
 
-  const safeDefs = Array.isArray(definitions) ? definitions : [];
+  const safeDefs: readonly CrmCustomFieldDefinition[] = Array.isArray(definitions) ? definitions : [];
   if (safeDefs.length === 0) return null;
 
   const selectedDef = safeDefs.find((d) => d.id === selectedFieldId) ?? null;

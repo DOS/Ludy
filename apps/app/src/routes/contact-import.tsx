@@ -953,7 +953,7 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
               })}
             </p>
           )}
-          {(stage.error || stageCustomFieldsError) && (
+          {(stage.error != null || stageCustomFieldsError != null) && (
             <ErrorText>{errorMessage(stage.error ?? stageCustomFieldsError)}</ErrorText>
           )}
           <div className="flex flex-wrap gap-2">
