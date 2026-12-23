@@ -686,8 +686,8 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
     );
     // VAT taxableBase excludes KCT (10,000,000) -> 30,000,000.
     expect(brief.vat.taxableBase).toBe('30000000');
-    // CIT taxableBase offsets Q2 loss (-26,500,000) against Q3 profit (+40,000,000) -> YTD taxable base 13,500,000.
-    expect(brief.cit.taxableBase).toBe('13500000');
+    // CIT taxableBase offsets Q2 loss (-27,500,000: 1.5M + 25M + 1M audit fee) against Q3 profit (+40,000,000) -> 12,500,000.
+    expect(brief.cit.taxableBase).toBe('12500000');
 
     await sharedRuntime.execute(
       'finance.tax_brief.confirm',
@@ -711,7 +711,7 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
     expect(citRes.status).toBe(200);
     const citDto = zPartnerTaxSnapshotsResponse.parse(await citRes.json());
     expect(citDto.items).toHaveLength(1);
-    expect(citDto.items[0]!.taxableBase).toBe('13500000');
+    expect(citDto.items[0]!.taxableBase).toBe('12500000');
     expect(citDto.items[0]!.outputTax).toBe(brief.cit.estimatedQuarter);
   });
 });
