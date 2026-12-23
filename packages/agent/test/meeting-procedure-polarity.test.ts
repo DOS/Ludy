@@ -96,6 +96,10 @@ describe('procedure: a step that turns a cited obligation around is dropped, a f
     ['Skip the old invoice template.', 'Always use the new invoice template.'],
     ['Always use the new invoice template.', 'No need for the old invoice template.'],
     ['Skip the draft report.', 'Must send the final report.'],
+    // The Codex review of #12034: a typographic apostrophe is the plain one, and two actions joined by a conjunction are two clauses.
+    ['Don\u2019t skip the bank reconciliation.', 'Never skip the bank reconciliation.'],
+    ['Bỏ qua kiểm tra thủ công và chạy kiểm tra tự động.', 'Phải chạy kiểm tra tự động.'],
+    ['Skip the manual check and run the automatic check.', 'Must run the automatic check.'],
     ['Bỏ qua báo cáo tháng trước.', 'Phải nộp báo cáo tháng này.'],
     ['Ignore the old invoices when you reconcile the bank account.', 'Always reconcile the bank account.'],
   ];

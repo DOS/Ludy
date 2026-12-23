@@ -74,9 +74,12 @@ const contrastDiffers = (cited: string, step: string): boolean => {
   return true;
 };
 
+// A typographic apostrophe is the plain one ("Don’t" and "Don't" are one word), as the translation negation check reads it.
+const foldQuotes = (text: string): string => text.replace(/[\u2018\u2019\u02bc\u0060\u00b4]/gu, "'");
+
 /** The polarity of one clause, or null when it has none (no marker, or markers of both kinds). */
 export function polarityOf(clause: string): Polarity | null {
-  let rest = safeNormalize(clause, 'NFC').toLowerCase();
+  let rest = foldQuotes(safeNormalize(clause, 'NFC').toLowerCase());
   let require = false;
   let waive = false;
   // Longest and most specific first, each match blanked so a later pattern cannot read it again ("không bắt buộc" is a waiver, not the requirement "bắt buộc").
@@ -111,20 +114,36 @@ const SMALL_WORDS = new Set([
 // An English plural is read as its singular ("signatures" and "signature" are one word), so a step in the plural meets the line in the singular.
 const stem = (word: string): string => (word.length > 3 && word.endsWith('s') ? word.slice(0, -1) : word);
 const contentWords = (text: string): Set<string> =>
-  new Set((safeNormalize(text, 'NFC').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter((word) => !MARKER_WORDS.has(word) && !SMALL_WORDS.has(word)).map(stem));
+  new Set((foldQuotes(safeNormalize(text, 'NFC').toLowerCase()).match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter((word) => !MARKER_WORDS.has(word) && !SMALL_WORDS.has(word)).map(stem));
 
-// Clauses end at a sentence mark, a semicolon, a colon, a comma or a line break, by one scan (no pattern that can backtrack on white space).
+// Clauses end at a sentence mark, a semicolon, a colon, a comma or a line break, by one scan (no pattern that can backtrack on white space), and a clause is cut again at a joining word ("Bỏ qua kiểm tra thủ công và chạy kiểm tra tự động": two
+// actions, and the waiver of the first is no waiver of the second).
+const CONJUNCTIONS = new Set(['và', 'rồi', 'nhưng', 'còn', 'mà', 'and', 'but', 'then', 'while', 'whereas']);
 function clausesOf(text: string): string[] {
-  const clauses: string[] = [];
+  const pieces: string[] = [];
   let start = 0;
   for (let at = 0; at < text.length; at += 1) {
     const ch = text[at] as string;
     if (ch === '.' || ch === '!' || ch === '?' || ch === ';' || ch === ':' || ch === ',' || ch === '\n' || ch === '。') {
-      if (at > start) clauses.push(text.slice(start, at));
+      if (at > start) pieces.push(text.slice(start, at));
       start = at + 1;
     }
   }
-  if (start < text.length) clauses.push(text.slice(start));
+  if (start < text.length) pieces.push(text.slice(start));
+  const clauses: string[] = [];
+  for (const piece of pieces) {
+    let words: string[] = [];
+    for (const word of piece.split(/\s+/u)) {
+      if (word === '') continue;
+      if (CONJUNCTIONS.has(word.toLowerCase())) {
+        if (words.length > 0) clauses.push(words.join(' '));
+        words = [];
+        continue;
+      }
+      words.push(word);
+    }
+    if (words.length > 0) clauses.push(words.join(' '));
+  }
   return clauses;
 }
 
