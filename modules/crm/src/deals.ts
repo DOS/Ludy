@@ -605,7 +605,7 @@ export const dealMove = defineCommand({
     const before = await ctx.trx
       .selectFrom('ludy_crm.deal as d')
       .innerJoin('ludy_crm.pipeline_stage as s', (j) => j.onRef('s.org_id', '=', 'd.org_id').onRef('s.id', '=', 'd.stage_id'))
-      .select(['d.id', 'd.party_id', 'd.stage_id', 'd.referred_by_party_id', 'd.referral_won_at', 'd.version', 's.kind as stage_kind', 's.name as stage_name'])
+      .select(['d.id', 'd.party_id', 'd.stage_id', 'd.closed_at', 'd.referred_by_party_id', 'd.referral_won_at', 'd.version', 's.kind as stage_kind', 's.name as stage_name'])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.id', '=', input.dealId)
       .forUpdate('d')
@@ -618,6 +618,8 @@ export const dealMove = defineCommand({
     }
     const closing = stage.kind !== 'open';
     const sameStage = stage.id === before.stage_id;
+    const sameClosedKind = closing && stage.kind === before.stage_kind;
+    const normalizedLostReason = input.lostReason ? oneLine(input.lostReason) || null : null;
     const firstReferralWon = stage.kind === 'won' && before.referred_by_party_id !== null && before.referral_won_at === null;
     if (input.lostReason && stage.kind !== 'lost') throw new DomainError('DEAL_LOST_REASON_INVALID', 422, 'Lý do chỉ ghi khi chuyển cơ hội sang giai đoạn thua');
     const sortKey = await keyFor(ctx, stage.id, input.dealId, input.beforeDealId ?? null, input.afterDealId ?? null);
@@ -626,13 +628,18 @@ export const dealMove = defineCommand({
       .set({
         stage_id: stage.id,
         sort_key: sortKey,
-        // A move inside the stage it is in (a reorder of the Lost column) keeps the close time and the reason, unless a
-        // new reason comes with it.
-        ...(sameStage && closing
-          ? input.lostReason
-            ? { lost_reason: oneLine(input.lostReason) || null }
-            : {}
-          : { closed_at: closing ? ctx.now : null, lost_reason: stage.kind === 'lost' ? (input.lostReason ? oneLine(input.lostReason) || null : null) : null }),
+        // Moving within the same closed kind (reordering inside a Won/Lost stage or moving won-to-won / lost-to-lost
+        // across pipelines) preserves closed_at so historical revenue attribution does not shift months, and keeps the
+        // existing lost_reason unless the caller supplies a replacement.
+        ...(sameClosedKind
+          ? {
+              ...(before.closed_at === null ? { closed_at: ctx.now } : {}),
+              ...(normalizedLostReason !== null ? { lost_reason: normalizedLostReason } : {}),
+            }
+          : {
+              closed_at: closing ? ctx.now : null,
+              lost_reason: stage.kind === 'lost' ? normalizedLostReason : null,
+            }),
         ...(firstReferralWon ? { referral_won_at: ctx.now } : {}),
         version: before.version + 1,
         updated_by: userId,
@@ -665,10 +672,15 @@ export const dealMove = defineCommand({
       ...(firstReferralWon && before.referred_by_party_id ? { referralWon: true, referredByPartyId: before.referred_by_party_id } : {}),
     });
     if (stage.id !== before.stage_id) {
-      const kind = stage.kind === 'won' ? 'deal.won' : stage.kind === 'lost' ? 'deal.lost' : 'deal.stage_changed';
-      const summary = stage.kind === 'won' ? 'Cơ hội đã thắng' : stage.kind === 'lost' ? 'Cơ hội đã thua' : 'Chuyển cơ hội sang giai đoạn khác';
+      const enteredClosedKind = !sameClosedKind && (stage.kind === 'won' || stage.kind === 'lost');
+      const kind = enteredClosedKind ? (stage.kind === 'won' ? 'deal.won' : 'deal.lost') : 'deal.stage_changed';
+      const summary = enteredClosedKind
+        ? stage.kind === 'won'
+          ? 'Cơ hội đã thắng'
+          : 'Cơ hội đã thua'
+        : 'Chuyển cơ hội sang giai đoạn khác';
       await ctx.activity('kernel.party', before.party_id, kind, summary);
-      if (stage.kind === 'won' || stage.kind === 'lost') {
+      if (enteredClosedKind) {
         await triggerEmailSequencesForCrm(ctx, {
           triggerKind: stage.kind === 'won' ? 'deal_won' : 'deal_lost',
           partyIds: [before.party_id],

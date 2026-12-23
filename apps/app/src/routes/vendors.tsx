@@ -2,11 +2,12 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from '@tans
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import type { Party, VendorCursor } from '@ludy/kernel-contract';
+import { isGlobalPack, type Party, type VendorCursor } from '@ludy/kernel-contract';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
@@ -20,6 +21,17 @@ import { useFormat } from '../i18n/provider.tsx';
 import { accountLabel, pickableAccounts, type ChartAccount } from '../lib/accounts.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { nextVendorCursor } from '../lib/parties.ts';
+import {
+  VENDOR_HYGIENE_FILTERS,
+  buildVendorsCsv,
+  downloadPartiesCsv,
+  filterVendors,
+  summarizeLoadedVendors,
+  todayExportIsoDate,
+  vendorsCsvFilename,
+  type VendorHygieneFilter,
+} from '../lib/parties-csv.ts';
+import { toast } from '../lib/toast.ts';
 
 // The debit account proposed first for a vendor's invoices (#319): set by approving an invoice, and here by owners and
 // admins, to any account in use (a sub-account included). Everyone else sees it.
@@ -103,16 +115,22 @@ function VendorRow({
   vendor,
   others,
   accounts,
+  columns,
   canManage,
   canEdit,
   isOwner,
+  taxCodeLabel,
+  defaultAccountLabel,
 }: {
   vendor: Party;
   others: readonly Party[];
   accounts: readonly ChartAccount[];
+  columns: number;
   canManage: boolean;
   canEdit: boolean;
   isOwner: boolean;
+  taxCodeLabel: string;
+  defaultAccountLabel: string;
 }) {
   const t = useTranslations('vendors');
   const tc = useTranslations('balanceConfirmation');
@@ -131,10 +149,10 @@ function VendorRow({
           {(vendor.email || vendor.phone) && <p className="text-xs text-subtle-foreground">{[vendor.phone, vendor.email].filter(Boolean).join(' · ')}</p>}
           <PartyDuplicates party={vendor} canManage={canManage} ns="vendors" />
         </TableCell>
-        <TableCell data-label={t('columns.taxCode')} className="font-mono text-xs text-muted-foreground">{vendor.taxCode}</TableCell>
+        <TableCell data-label={taxCodeLabel} className="font-mono text-xs text-muted-foreground">{vendor.taxCode}</TableCell>
         <TableCell data-label={t('columns.address')} className="text-subtle-foreground">{vendor.address}</TableCell>
         <TableCell data-label={t('columns.documents')} className="text-muted-foreground tabular-nums">{f.number(vendor.documentCount)}</TableCell>
-        <TableCell data-label={t('columns.defaultAccount')} className="text-muted-foreground">
+        <TableCell data-label={defaultAccountLabel} className="text-muted-foreground">
           <DefaultAccount vendor={vendor} accounts={accounts} canManage={canManage} />
         </TableCell>
         {canEdit && (
@@ -182,7 +200,7 @@ function VendorRow({
       )}
       {editing && (
         <TableRow>
-          <TableCell colSpan={6} className="py-3">
+          <TableCell colSpan={columns} className="py-3">
             <EditParty party={vendor} ns="vendors" onDone={() => setEditing(false)} />
             {canManage && (
               <div className="mt-4 border-t pt-3">
@@ -194,14 +212,14 @@ function VendorRow({
       )}
       {bankOpen && canManage && (
         <TableRow>
-          <TableCell colSpan={6} className="py-3">
+          <TableCell colSpan={columns} className="py-3">
             <SupplierBankPanel partyId={vendor.id} canErase={isOwner} />
           </TableCell>
         </TableRow>
       )}
       {notesOpen && (
         <TableRow>
-          <TableCell colSpan={6} className="py-3">
+          <TableCell colSpan={columns} className="py-3">
             <RecordNotesPanel slug={slug} target={{ targetType: 'kernel.party', targetId: vendor.id }} headingId={`notes-${vendor.id}`} label={tn('panel.toggleOf', { name: vendor.name })} />
           </TableCell>
         </TableRow>
@@ -224,9 +242,11 @@ export function VendorsPage() {
 
 function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined }) {
   const t = useTranslations('vendors');
+  const f = useFormat();
   // ?q= from a link (a party found by the command palette, #673) starts the filter.
   const search: { q?: string } = useSearch({ strict: false });
   const [q, setQ] = useState(search.q ?? '');
+  const [hygieneFilter, setHygieneFilter] = useState<VendorHygieneFilter>('all');
   useEffect(() => {
     setQ(search.q ?? '');
   }, [search.q]);
@@ -241,6 +261,8 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
     }),
   });
   const rows = useMemo(() => vendors.data?.pages.flatMap((p) => p.items) ?? [], [vendors.data]);
+  const summary = useMemo(() => summarizeLoadedVendors(rows, hygieneFilter), [rows, hygieneFilter]);
+  const filteredRows = useMemo(() => filterVendors(rows, hygieneFilter), [rows, hygieneFilter]);
   // Retain loaded vendor names across search filtering and pagination so SupplierPaymentsPanel never drops known names (#10782).
   // VendorsPage keys VendorsPageBody by legalEntityId, so this lookup resets cleanly on legal entity switch.
   const [knownVendorNames, setKnownVendorNames] = useState<ReadonlyMap<string, string>>(() => new Map());
@@ -268,20 +290,170 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
   }, [knownVendorNames, rows]);
   const accounts = useQuery(orpc.accounts.list.queryOptions());
   const org = useQuery(orpc.org.get.queryOptions());
+  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
   const canEdit = canManage || org.data?.role === 'member';
   const isOwner = org.data?.role === 'owner';
+
+  const searchLabel = isGlobalOrg ? t('global.search') : t('search');
+  const taxCodeLabel = isGlobalOrg ? t('global.taxCode') : t('columns.taxCode');
+  const defaultAccountLabel = isGlobalOrg ? t('global.defaultAccount') : t('columns.defaultAccount');
+  const head = [t('columns.name'), taxCodeLabel, t('columns.address'), t('columns.documents'), defaultAccountLabel, ...(canEdit ? [''] : [])];
+
+  const accountByCode = useMemo(() => {
+    const map = new Map<string, ChartAccount>();
+    for (const acc of accounts.data ?? []) {
+      map.set(acc.code, acc);
+    }
+    return map;
+  }, [accounts.data]);
+
+  const filterCounts: Record<VendorHygieneFilter, number> = {
+    all: summary.totalCount,
+    missing_tax_code: summary.missingTaxCodeCount,
+    missing_default_account: summary.missingDefaultAccountCount,
+  };
+
+  const filterLabelOf = (choice: VendorHygieneFilter): string => {
+    if (choice === 'all') return t('filters.all');
+    if (choice === 'missing_tax_code') {
+      return isGlobalOrg ? t('global.filterMissingTaxCode') : t('filters.missingTaxCode');
+    }
+    return isGlobalOrg ? t('filters.missingDefaultAccountGlobal') : t('filters.missingDefaultAccount');
+  };
+
+  const summaryText =
+    hygieneFilter === 'missing_tax_code'
+      ? isGlobalOrg
+        ? t('filters.summaryMissingTaxCodeGlobal', { count: summary.filteredCount, total: summary.totalCount })
+        : t('filters.summaryMissingTaxCode', { count: summary.filteredCount, total: summary.totalCount })
+      : hygieneFilter === 'missing_default_account'
+        ? isGlobalOrg
+          ? t('filters.summaryMissingDefaultAccountGlobal', { count: summary.filteredCount, total: summary.totalCount })
+          : t('filters.summaryMissingDefaultAccount', { count: summary.filteredCount, total: summary.totalCount })
+        : isGlobalOrg
+          ? t('filters.summaryAllGlobal', {
+              count: summary.totalCount,
+              missingTaxCount: summary.missingTaxCodeCount,
+              missingAccountCount: summary.missingDefaultAccountCount,
+            })
+          : t('filters.summaryAll', {
+              count: summary.totalCount,
+              missingTaxCount: summary.missingTaxCodeCount,
+              missingAccountCount: summary.missingDefaultAccountCount,
+            });
+
+  const handleExportCsv = () => {
+    if (filteredRows.length === 0 || Boolean(vendors.isPlaceholderData)) return;
+    try {
+      const hasMore = Boolean(vendors.hasNextPage);
+      const csv = buildVendorsCsv({
+        rows: filteredRows,
+        hasNextPage: hasMore,
+        labels: {
+          headers: {
+            name: t('csv.headers.name'),
+            taxCode: isGlobalOrg ? t('csv.headers.taxId') : t('csv.headers.taxCode'),
+            address: t('csv.headers.address'),
+            phone: t('csv.headers.phone'),
+            email: t('csv.headers.email'),
+            documents: t('csv.headers.documents'),
+            defaultAccount: isGlobalOrg ? t('csv.headers.defaultAccountGlobal') : t('csv.headers.defaultAccount'),
+            notes: t('csv.headers.notes'),
+          },
+          truncatedRowLabel: t('csv.truncatedRowLabel'),
+          truncatedNotice: t('csv.truncatedNotice'),
+        },
+        resolveDefaultAccount: (code) => {
+          if (!code) return '';
+          const found = accountByCode.get(code);
+          return found ? accountLabel(found) : code;
+        },
+      });
+      if (downloadPartiesCsv(vendorsCsvFilename(hygieneFilter, todayExportIsoDate(), slug), csv)) {
+        toast(
+          hasMore
+            ? t('csv.exportedTruncated', { count: filteredRows.length })
+            : t('csv.exported', { count: filteredRows.length }),
+          'success',
+        );
+      }
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
+
   return (
     <PageCanvas>
-      <PageHeader title={t('title')} subtitle={t('subtitle')} />
+      <PageHeader title={t('title')} subtitle={isGlobalOrg ? t('global.subtitle') : t('subtitle')} />
       {canEdit && <DuplicateHints canManage={canManage} />}
       {canManage && <SupplierPayablePanel slug={slug} />}
       {canManage && <SupplierPaymentsPanel names={supplierNames} legalEntityId={legalEntityId} />}
-      <div className="mb-4 max-w-sm">
-        <Input type="search" placeholder={t('search')} aria-label={t('search')} value={q} maxLength={100} onChange={(e) => setQ(e.target.value)} />
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+          <div className="w-full max-w-sm">
+            <Input type="search" placeholder={searchLabel} aria-label={searchLabel} value={q} maxLength={100} onChange={(e) => setQ(e.target.value)} />
+          </div>
+          <div
+            className="flex flex-wrap items-center gap-1.5"
+            role="group"
+            aria-label={t('filters.groupLabel')}
+            data-testid="vendors-filter-pills"
+          >
+            {VENDOR_HYGIENE_FILTERS.map((choice) => {
+              const active = hygieneFilter === choice;
+              return (
+                <Button
+                  key={choice}
+                  type="button"
+                  size="sm"
+                  variant={active ? 'default' : 'outline'}
+                  aria-pressed={active}
+                  className="gap-1.5 max-md:min-h-11"
+                  onClick={() => setHygieneFilter(choice)}
+                  data-testid={`vendors-filter-${choice}`}
+                >
+                  <span>{filterLabelOf(choice)}</span>
+                  <span
+                    className={cn(
+                      'inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums',
+                      active ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground',
+                    )}
+                    data-testid={`vendors-filter-count-${choice}`}
+                  >
+                    {f.number(filterCounts[choice])}
+                  </span>
+                </Button>
+              );
+            })}
+          </div>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="max-md:min-h-11"
+          disabled={vendors.isPending || Boolean(vendors.isPlaceholderData) || filteredRows.length === 0}
+          aria-label={t('csv.exportAria')}
+          onClick={handleExportCsv}
+          data-testid="vendors-export-csv"
+        >
+          {t('csv.exportButton')}
+        </Button>
       </div>
+      {rows.length > 0 && (
+        <div
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+          data-testid="vendors-loaded-summary"
+        >
+          <p role="status" aria-live="polite" data-testid="vendors-filter-summary">
+            {summaryText}
+            {vendors.hasNextPage ? ` ${t('filters.summaryMoreSuffix')}` : ''}
+          </p>
+        </div>
+      )}
       {vendors.isPending ? (
-        <TableSkeleton columns={4} />
+        <TableSkeleton columns={head.length} />
       ) : vendors.error && rows.length === 0 ? (
         <LoadError error={vendors.error} refetch={vendors.refetch} isFetching={vendors.isFetching} />
       ) : rows.length === 0 ? (
@@ -290,9 +462,9 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
         ) : (
           <Empty
             title={t('empty')}
-            hint={t('emptyHint')}
+            hint={isGlobalOrg ? t('global.emptyHint') : t('emptyHint')}
             action={
-              <Link to="/$slug/inbox" params={{ slug }} className={buttonVariants({ variant: 'outline' })}>
+              <Link to="/$slug/inbox" params={{ slug }} className={buttonVariants({ variant: 'outline', className: 'min-h-11' })}>
                 {t('openInbox')}
               </Link>
             }
@@ -300,14 +472,44 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
         )
       ) : (
         <>
-          <DataTable
-            head={[t('columns.name'), t('columns.taxCode'), t('columns.address'), t('columns.documents'), t('columns.defaultAccount'), ...(canEdit ? [''] : [])]}
-            stacked
-          >
-            {rows.map((v) => (
-              <VendorRow key={v.id} vendor={v} others={rows} accounts={accounts.data ?? []} canManage={canManage} canEdit={canEdit} isOwner={isOwner} />
-            ))}
-          </DataTable>
+          {filteredRows.length === 0 ? (
+            <Empty
+              compact
+              title={t('filters.noMatch')}
+              hint={vendors.hasNextPage ? t('filters.noMatchMoreHint') : undefined}
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  onClick={() => setHygieneFilter('all')}
+                  data-testid="vendors-filter-reset"
+                >
+                  {t('filters.reset')}
+                </Button>
+              }
+            />
+          ) : (
+            <div className="accounting-table-region accounting-stacked-cv">
+              <DataTable head={head} stacked>
+                {filteredRows.map((v) => (
+                  <VendorRow
+                    key={v.id}
+                    vendor={v}
+                    others={rows}
+                    accounts={accounts.data ?? []}
+                    columns={head.length}
+                    canManage={canManage}
+                    canEdit={canEdit}
+                    isOwner={isOwner}
+                    taxCodeLabel={taxCodeLabel}
+                    defaultAccountLabel={defaultAccountLabel}
+                  />
+                ))}
+              </DataTable>
+            </div>
+          )}
           {vendors.error && (
             <div className="mt-3">
               <LoadError error={vendors.error} refetch={vendors.refetch} isFetching={vendors.isFetching} />

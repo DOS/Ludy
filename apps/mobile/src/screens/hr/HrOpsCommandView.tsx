@@ -52,6 +52,7 @@ export interface HrOpsSectionRenderProps {
   headerContent: ReactNode;
   onNavigateHrTab?: (tab: 'team') => void;
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onRefresh?: () => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
 }
 
@@ -102,6 +103,7 @@ export interface HrOpsCommandViewProps {
   sections?: HrOpsSectionMap;
   onNavigateHrTab?: (tab: 'team') => void;
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onRefresh?: () => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
 }
 
@@ -123,6 +125,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     sections,
     onNavigateHrTab,
     onFocusSelfOnboarding: onFocusSelfOnboardingProp,
+    onRefresh: onRefreshProp,
     onScopeRevoked,
   } = props;
   const palette = usePalette();
@@ -148,6 +151,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     'payroll_blocking' | 'pending_review' | null
   >(null);
   const [selfOnboardingFocusSignal, setSelfOnboardingFocusSignal] = useState(0);
+  const [pulseRefreshSignal, setPulseRefreshSignal] = useState(0);
 
   useEffect(() => {
     setSelectedPill(resolvedInitialPill);
@@ -176,6 +180,11 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     },
     [onFocusSelfOnboardingProp],
   );
+
+  const handlePulseRefresh = useCallback(() => {
+    setPulseRefreshSignal((prev) => prev + 1);
+    onRefreshProp?.();
+  }, [onRefreshProp]);
 
   if (!canAccessOps) {
     return (
@@ -277,6 +286,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
             mode="owner"
             isActive={isActiveTab && activePill === 'pulse'}
             isReadOnly={isReadOnly}
+            refreshSignal={pulseRefreshSignal}
             onScopeRevoked={onScopeRevoked}
             onDecided={() => {
               void qc.invalidateQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
@@ -293,6 +303,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
             mode="owner"
             isActive={isActiveTab && activePill === 'pulse'}
             isReadOnly={isReadOnly}
+            refreshSignal={pulseRefreshSignal}
             onScopeRevoked={onScopeRevoked}
             onDecided={() => {
               void qc.invalidateQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
@@ -323,6 +334,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     headerContent: opsHeaderContent,
     onNavigateHrTab,
     onFocusSelfOnboarding: handleFocusSelfOnboarding,
+    onRefresh: activePill === 'pulse' ? handlePulseRefresh : undefined,
     onScopeRevoked,
   });
 }

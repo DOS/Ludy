@@ -6,6 +6,7 @@ import { expect, test } from '@playwright/test';
 import { exec } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openApp } from '../lib/app-nav.ts';
+import { openMenu } from '../lib/finance-nav.ts';
 
 test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
 
@@ -18,7 +19,7 @@ test('the suggestion panel answers when no model is on, the editor still works, 
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Khách hàng ABC', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
 
   await openApp(page, 'CRM');
-  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Deals' }).click();
+  await openMenu(page, 'Deals');
   await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
 
   await test.step('a deal and a quote made from it', async () => {

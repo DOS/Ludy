@@ -2,8 +2,10 @@
 // The follow-up mail of a meeting (L3, #2590, #4292, template meetings.followup): meetings.followup.send stored the cleaned words and facts (for structured layout) or
 // the cleaned personal note body (for personal_note) as the mail's merge data; the worker renders them here. Every text is escaped, and the mail holds no link and no token.
 // The Reply-To is the org's conversation address (#2439) when the deployment receives mail and the org has one, so an answer reaches the Inbox; with none the mail has no Reply-To.
+// (#12170) The From is the org's own verified sender domain when the org has one (the Email module's `email.sender.transactional_from`, read per mail in the worker), with the DKIM selector so the
+// worker signs it; with no verified domain, no Email module or any failure of the read, the mail carries no From and leaves from the deployment's sender as it always did.
 import { inboundAuthservId } from './inbound-authserv.ts';
-import { FOLLOWUP_MAIL_TEMPLATE, FOLLOWUP_OPTOUT_LINE, followupClean, zFollowupMailRead, type FollowupMail, type FollowupStructuredMail } from '@ludy/kernel-contract';
+import { FOLLOWUP_MAIL_TEMPLATE, FOLLOWUP_OPTOUT_LINE, followupClean, zEmailTransactionalFrom, zFollowupMailRead, type FollowupMail, type FollowupStructuredMail } from '@ludy/kernel-contract';
 import type { MailTemplate } from './mail-queue.ts';
 
 export { FOLLOWUP_MAIL_TEMPLATE };
@@ -169,12 +171,26 @@ ${paragraphs(mail.closing)}
   return { text, html, ...(context.replyTo ? { replyTo: context.replyTo } : {}) };
 }
 
+// The org's own sender for this mail, or nothing: any problem (the Email module is not installed, the read fails, the answer is not the shape) leaves the From as it was.
+async function orgSenderOf(input: Parameters<MailTemplate['render']>[0]): Promise<{ fromName: string; fromAddress: string; senderDomainId: string; dkimSelector: string } | null> {
+  if (!input.query) return null;
+  try {
+    const answer = zEmailTransactionalFrom.safeParse(await input.query('email.sender.transactional_from', {}));
+    if (!answer.success || !answer.data.sender) return null;
+    const { name, address, senderDomainId, dkimSelector } = answer.data.sender;
+    return { fromName: name, fromAddress: address, senderDomainId, dkimSelector };
+  } catch {
+    return null;
+  }
+}
+
 export const followupMailTemplate: MailTemplate = {
   async render(input) {
     if (!input.subject) return null;
     // Merge data that is not what the template needs throws; the queue records TEMPLATE_DATA.
     const replyTo = input.conversationAddress ?? null;
     const body = renderFollowupMail(input.payload, { replyTo, brand: input.brand, stopLine: replyTo !== null && inboundAuthservId() !== undefined });
-    return { subject: input.subject, ...body };
+    const sender = await orgSenderOf(input);
+    return { subject: input.subject, ...body, ...(sender ? { ...(sender.fromName ? { fromName: sender.fromName } : {}), fromAddress: sender.fromAddress, senderDomainId: sender.senderDomainId, dkimSelector: sender.dkimSelector } : {}) };
   },
 };

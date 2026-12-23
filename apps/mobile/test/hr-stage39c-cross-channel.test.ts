@@ -208,6 +208,7 @@ function makeSummary(
     cancelledCount: 0,
     syncedCount: 0,
     unsyncedApprovedCount: 0,
+    eligibleRevenueVnd: '150000000',
     grossCommissionVnd: '6000000',
     totalClawbackVnd: '0',
     rawNetVnd: '6000000',

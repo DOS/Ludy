@@ -671,7 +671,12 @@ function quotesTitle(clauseText: string, quotes: readonly string[]): boolean {
 // (a noun before another count is that count's) once for the figure after it: linear.
 // The classes a far noun may speak for: the counts of an overdue, open or pending kind (the kinds a head noun tells apart, `SUBJECT_KINDS`); a count of other currencies is of no kind of invoice or obligation (the Codex review of #12025).
 const FAR_CLASSES: ReadonlySet<SentenceClass> = new Set<SentenceClass>(['open_docs', 'overdue', 'pending']);
-const FAR_OPENERS: ReadonlyArray<readonly string[]> = [[], ['ve'], ['rieng'], ['trong'], ['trong', 'cac'], ['cac']];
+const FAR_OPENERS: ReadonlyArray<readonly string[]> = [[], ['ve'], ['rieng'], ['trong'], ['trong', 'cac'], ['cac'], ['tong', 'hop']];
+// A period of time after the party ("tháng mười", "tháng này", "quý hai", "tuần trước"): the unit and one word of the closed list, "mười một" and "mười hai" being two (#12015).
+const FAR_TIME_UNITS = new Set(['thang', 'quy', 'tuan', 'nam']);
+const FAR_TIME_WORDS = new Set(['mot', 'hai', 'ba', 'bon', 'tu', 'nam', 'sau', 'bay', 'tam', 'chin', 'muoi', 'nay', 'truoc', 'ngoai', 'toi']);
+// The name of a contract between "theo hợp đồng" and "với": one to eight words that are no wording of the list, no figure and no mark ("theo hợp đồng bơ sáu tháng với Tiệm Bánh Nắng Mai"); a wording, a figure or a mark inside the name reads the sentence as before (#12015).
+const FAR_CONTRACT_NAME_WORDS = 8;
 const FAR_ADVERBS: ReadonlyArray<readonly string[]> = [['hien', 'tai'], ['tinh', 'den', 'nay'], ['den', 'nay'], ['hien']];
 // The kind of a party written in front of its name ("Khách sạn Biển Xanh", "Công ty Bột Sạch"): part of the party name, a closed list.
 const FAR_PARTY_KINDS: ReadonlyArray<readonly string[]> = [['khach', 'san'], ['cong', 'ty'], ['cua', 'hang'], ['nha', 'hang'], ['doanh', 'nghiep'], ['khach', 'hang'], ['nha', 'cung', 'cap'], ['tiem'], ['chi', 'nhanh']];
@@ -681,6 +686,12 @@ const FAR_CON_NEXT: ReadonlySet<string> = new Set(['co', 'toi', 'den']);
 const FAR_CON_PAIRS: ReadonlyArray<readonly string[]> = [['con', 'co'], ['con', 'toi'], ['con', 'den']];
 function wordsAt(tokens: readonly Token[], at: number, words: readonly string[]): boolean {
   return words.every((word, k) => tokens[at + k] !== undefined && !tokens[at + k]!.figure && tokens[at + k]!.text === word);
+}
+/** The index after the "với" that closes the name of a contract whose name starts at `at`, -1 when no name of one to eight words (no wording, figure or mark) is closed by "với" before the figure `i`. At most eight words are walked: constant per figure. */
+function contractNameEnd(tokens: readonly Token[], at: number, i: number): number {
+  let k = at;
+  while (k < i && k - at < FAR_CONTRACT_NAME_WORDS && !tokens[k]!.figure && !tokens[k]!.barrier && tokens[k]!.text !== 'voi' && phraseAt(tokens, k, true) === null) k += 1;
+  return k < i && k > at && tokens[k]!.text === 'voi' ? k + 1 : -1;
 }
 function farSubjectsBefore(tokens: readonly Token[], text: string, i: number): Subject[] {
   let start = 0;
@@ -707,6 +718,12 @@ function farSubjectsBefore(tokens: readonly Token[], text: string, i: number): S
     const kind = FAR_PARTY_KINDS.find((words) => wordsAt(tokens, k, words));
     const verb = FAR_CON_PAIRS.find((words) => wordsAt(tokens, k, words));
     if (adverb !== undefined) k += adverb.length;
+    else if (FAR_TIME_UNITS.has(token.text) && k + 1 < i && FAR_TIME_WORDS.has(tokens[k + 1]!.text)) k += (tokens[k + 1]!.text === 'muoi' && k + 2 < i && (tokens[k + 2]!.text === 'mot' || tokens[k + 2]!.text === 'hai') ? 3 : 2);
+    else if (token.text === 'theo' && wordsAt(tokens, k, ['theo', 'hop', 'dong'])) {
+      const end = contractNameEnd(tokens, k + 3, i);
+      if (end < 0) return [];
+      k = end;
+    }
     else if (verb !== undefined) k += verb.length;
     else if (kind !== undefined) k += kind.length;
     else if (FAR_WORDS.has(token.text)) k += 1;
@@ -716,7 +733,7 @@ function farSubjectsBefore(tokens: readonly Token[], text: string, i: number): S
   return [SUBJECT_OF_NOUN[phrase] as Subject];
 }
 
-const BARE_LEADS = new Set(['ve', 'cac']);
+const BARE_LEADS = new Set(['ve', 'cac', 'trong', 'rieng', 'tong', 'hop']);
 /** A clause that is a BARE list of head nouns and nothing else ("Nghĩa vụ", "Về hóa đơn", "Công nợ"): at least one head noun, no figure, no verb or state word, no name. Only after such a clause may "và" go on with more nouns of the same count ("Nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn."), so only then is the far noun left unread in the clause after it (#12080). Linear in the clause. */
 export function bareNounList(clause: string): boolean {
   const tokens = tokensOf(clause);

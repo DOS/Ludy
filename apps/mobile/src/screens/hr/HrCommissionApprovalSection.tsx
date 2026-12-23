@@ -57,6 +57,8 @@ import {
   isNegativeMoney,
   isNonZeroMoney,
   purgeCommissionApprovalQueries,
+  resolveCommissionApprovalVisibleData,
+  resolveCommissionBriefFailureAction,
   resolveCommissionLinePermissions,
   type CommissionFailureReason,
   type HrCommissionBriefResult,
@@ -322,6 +324,18 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
         ) {
           return null;
         }
+        if (
+          (outcome.reason === 'forbidden' || outcome.reason === 'department-forbidden') &&
+          mountedRef.current
+        ) {
+          briefReqRef.current += 1;
+          setBriefBusy(false);
+          setBriefResult(null);
+          setApprovingLineId(null);
+          setApproveNote('');
+          setRejectingLineId(null);
+          setRejectNote('');
+        }
         if (outcome.reason === 'kernel-step-up' && mountedRef.current) {
           setNeedsMfaStepUp(true);
         }
@@ -344,7 +358,7 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
     gcTime: 0,
   });
 
-  const data = listQuery.data ?? null;
+  const data = resolveCommissionApprovalVisibleData(listQuery);
   const allItems = data?.items ?? [];
   const summary = data?.summary ?? null;
 
@@ -379,6 +393,18 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
+        if (
+          (outcome.reason === 'forbidden' || outcome.reason === 'department-forbidden') &&
+          mountedRef.current
+        ) {
+          briefReqRef.current += 1;
+          setBriefBusy(false);
+          setBriefResult(null);
+          setApprovingLineId(null);
+          setApproveNote('');
+          setRejectingLineId(null);
+          setRejectNote('');
+        }
         if (outcome.reason === 'kernel-step-up' && mountedRef.current) {
           setNeedsMfaStepUp(true);
         }
@@ -422,16 +448,29 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
     }
   }, [refreshSignal, queryEnabled, needsServerFilter, refetchList, refetchFilteredList]);
 
+  const filteredAccessDenied =
+    needsServerFilter &&
+    filteredListQuery.isError &&
+    (filteredListQuery.error.reason === 'forbidden' ||
+      filteredListQuery.error.reason === 'department-forbidden');
+
   const items = useMemo(() => {
     if (needsServerFilter) {
-      return filteredListQuery.data?.items ?? [];
+      return filteredListQuery.isError ? [] : (filteredListQuery.data?.items ?? []);
     }
     return allItems.filter(
       (item) =>
         (statusFilter === 'all' || item.status === statusFilter) &&
         (kindFilter === 'all' || item.lineKind === kindFilter),
     );
-  }, [needsServerFilter, filteredListQuery.data, allItems, statusFilter, kindFilter]);
+  }, [
+    needsServerFilter,
+    filteredListQuery.isError,
+    filteredListQuery.data,
+    allItems,
+    statusFilter,
+    kindFilter,
+  ]);
 
   useEffect(() => {
     if (data !== null) {
@@ -590,6 +629,7 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
     const requestDeptId = effectiveDepartmentId;
     setBriefBusy(true);
     setActionError(null);
+    setActionSuccess(null);
     try {
       const outcome = await requestHrCommissionBrief(actionDeps, {
         periodMonth: requestMonth,
@@ -606,13 +646,23 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
         return;
       }
       if (!outcome.ok) {
-        if (outcome.reason === 'kernel-step-up') {
+        const failureAction = resolveCommissionBriefFailureAction(outcome.reason);
+        if (failureAction === 'mfa-step-up') {
           setNeedsMfaStepUp(true);
           return;
         }
-        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+        if (failureAction === 'revoke-scope') {
           purgeCommissionApprovalQueries(qc);
-          onScopeRevoked?.(outcome.reason);
+          onScopeRevoked?.(outcome.reason === 'auth' ? 'auth' : 'module-disabled');
+          return;
+        }
+        if (failureAction === 'access-denied') {
+          setBriefResult(null);
+          setActionError(t(commissionFailureMessageKey(outcome.reason)));
+          void refetchList();
+          if (needsServerFilter) {
+            void refetchFilteredList();
+          }
           return;
         }
         // 100% deterministic AI-off fallback from the already-unfiltered period snapshot.
@@ -623,6 +673,7 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
           cancelledCount: 0,
           syncedCount: 0,
           unsyncedApprovedCount: 0,
+          eligibleRevenueVnd: '0',
           grossCommissionVnd: '0',
           totalClawbackVnd: '0',
           rawNetVnd: '0',
@@ -656,8 +707,10 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
   const showLocalDepartmentFilter =
     (isOwnerMode || departmentId.trim().length === 0) &&
     (knownDepartments.length > 1 || localDepartmentId !== '');
+  const visibleSummary = filteredAccessDenied ? null : summary;
   const showArt102Banner = Boolean(
-    summary && (summary.art102FloorApplied || isNonZeroMoney(summary.carryoverClawbackVnd)),
+    visibleSummary &&
+      (visibleSummary.art102FloorApplied || isNonZeroMoney(visibleSummary.carryoverClawbackVnd)),
   );
 
   return (
@@ -831,20 +884,20 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
       ) : null}
 
       {/* Summary & Art. 102 Floor Banner */}
-      {summary ? (
+      {visibleSummary ? (
         <View style={{ gap: 6 }}>
           <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
             {t('hr.commission.approval.summaryBar', {
-              payable: formatCommissionMoney(summary.payableCommissionVnd, locale, currency),
-              gross: formatCommissionMoney(summary.grossCommissionVnd, locale, currency),
-              clawback: formatCommissionMoney(summary.totalClawbackVnd, locale, currency),
+              payable: formatCommissionMoney(visibleSummary.payableCommissionVnd, locale, currency),
+              gross: formatCommissionMoney(visibleSummary.grossCommissionVnd, locale, currency),
+              clawback: formatCommissionMoney(visibleSummary.totalClawbackVnd, locale, currency),
             })}
           </Text>
           <Text style={[styles.meta, { color: palette.muted }]}>
             {t('hr.commission.approval.summaryDraftCounts', {
-              draft: String(summary.draftCount),
-              approved: String(summary.approvedCount),
-              unsynced: String(summary.unsyncedApprovedCount),
+              draft: String(visibleSummary.draftCount),
+              approved: String(visibleSummary.approvedCount),
+              unsynced: String(visibleSummary.unsyncedApprovedCount),
             })}
           </Text>
           {showArt102Banner ? (
@@ -852,7 +905,11 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
               <Body tone="warning">
                 {t('hr.commission.approval.art102Notice', {
                   zero: formatCommissionMoney('0', locale, currency),
-                  carryover: formatCommissionMoney(summary.carryoverClawbackVnd, locale, currency),
+                  carryover: formatCommissionMoney(
+                    visibleSummary.carryoverClawbackVnd,
+                    locale,
+                    currency,
+                  ),
                 })}
               </Body>
             </Banner>
@@ -861,88 +918,90 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
       ) : null}
 
       {/* Deterministic Ly Risk Checks (0 AI cost) + Optional Task-Framed Ly Brief */}
-      <View
-        style={[
-          styles.card,
-          { borderColor: palette.border, backgroundColor: palette.background, gap: 8 },
-        ]}
-      >
-        <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-          {t('hr.commission.ly.checksHeading')}
-        </Text>
+      {!listQuery.isError && !filteredAccessDenied ? (
+        <View
+          style={[
+            styles.card,
+            { borderColor: palette.border, backgroundColor: palette.background, gap: 8 },
+          ]}
+        >
+          <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+            {t('hr.commission.ly.checksHeading')}
+          </Text>
 
-        <View style={styles.actionsRow}>
-          {deterministicChecks.map((check) => (
-            <Badge
-              key={check.code}
-              tone={check.count > 0 ? 'warn' : 'info'}
-              label={t(commissionCheckCodeMessageKey(check.code), {
-                count: String(check.count),
-              })}
-            />
-          ))}
+          <View style={styles.actionsRow}>
+            {deterministicChecks.map((check) => (
+              <Badge
+                key={check.code}
+                tone={check.count > 0 ? 'warn' : 'info'}
+                label={t(commissionCheckCodeMessageKey(check.code), {
+                  count: String(check.count),
+                })}
+              />
+            ))}
+          </View>
+
+          {deterministicChecks.every((c) => c.count === 0) ? (
+            <Body tone="muted">{t('hr.commission.ly.checksClean')}</Body>
+          ) : null}
+
+          <SecondaryButton
+            label={
+              briefBusy ? t('hr.commission.ly.briefRunningBtn') : t('hr.commission.ly.briefBtn')
+            }
+            busy={briefBusy}
+            disabled={isReadOnly || briefBusy}
+            onPress={() => void handleRequestLyBrief()}
+          />
+
+          {briefResult ? (
+            <Banner tone="info">
+              <View style={styles.actionsRow}>
+                <Badge
+                  tone={briefResult.ai.ok ? 'info' : 'warn'}
+                  label={
+                    briefResult.ai.ok
+                      ? t('hr.commission.ly.briefTaintedBadge')
+                      : t('hr.commission.ly.briefDeterministicBadge')
+                  }
+                />
+                <Badge
+                  tone="info"
+                  label={t(commissionBriefAiReasonMessageKey(briefResult.ai.reason))}
+                />
+              </View>
+              <Body>{briefResult.summary}</Body>
+              {briefResult.highlights.length > 0 ? (
+                <View style={{ gap: 4 }}>
+                  <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                    {t('hr.commission.ly.briefHighlights')}
+                  </Text>
+                  {briefResult.highlights.map((line, idx) => (
+                    <Body key={`hl-${idx}`} tone="muted">
+                      {`- ${line}`}
+                    </Body>
+                  ))}
+                </View>
+              ) : null}
+              {briefResult.nextActions.length > 0 ? (
+                <View style={{ gap: 4 }}>
+                  <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                    {t('hr.commission.ly.briefNextActions')}
+                  </Text>
+                  {briefResult.nextActions.map((line, idx) => (
+                    <Body key={`act-${idx}`} tone="muted">
+                      {`- ${line}`}
+                    </Body>
+                  ))}
+                </View>
+              ) : null}
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {t('hr.commission.ly.briefDisclaimer')}
+              </Text>
+            </Banner>
+          ) : null}
         </View>
-
-        {deterministicChecks.every((c) => c.count === 0) ? (
-          <Body tone="muted">{t('hr.commission.ly.checksClean')}</Body>
-        ) : null}
-
-        <SecondaryButton
-          label={
-            briefBusy ? t('hr.commission.ly.briefRunningBtn') : t('hr.commission.ly.briefBtn')
-          }
-          busy={briefBusy}
-          disabled={isReadOnly || briefBusy}
-          onPress={() => void handleRequestLyBrief()}
-        />
-
-        {briefResult ? (
-          <Banner tone="info">
-            <View style={styles.actionsRow}>
-              <Badge
-                tone={briefResult.ai.ok ? 'info' : 'warn'}
-                label={
-                  briefResult.ai.ok
-                    ? t('hr.commission.ly.briefTaintedBadge')
-                    : t('hr.commission.ly.briefDeterministicBadge')
-                }
-              />
-              <Badge
-                tone="info"
-                label={t(commissionBriefAiReasonMessageKey(briefResult.ai.reason))}
-              />
-            </View>
-            <Body>{briefResult.summary}</Body>
-            {briefResult.highlights.length > 0 ? (
-              <View style={{ gap: 4 }}>
-                <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                  {t('hr.commission.ly.briefHighlights')}
-                </Text>
-                {briefResult.highlights.map((line, idx) => (
-                  <Body key={`hl-${idx}`} tone="muted">
-                    {`- ${line}`}
-                  </Body>
-                ))}
-              </View>
-            ) : null}
-            {briefResult.nextActions.length > 0 ? (
-              <View style={{ gap: 4 }}>
-                <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                  {t('hr.commission.ly.briefNextActions')}
-                </Text>
-                {briefResult.nextActions.map((line, idx) => (
-                  <Body key={`act-${idx}`} tone="muted">
-                    {`- ${line}`}
-                  </Body>
-                ))}
-              </View>
-            ) : null}
-            <Text style={[styles.meta, { color: palette.muted }]}>
-              {t('hr.commission.ly.briefDisclaimer')}
-            </Text>
-          </Banner>
-        ) : null}
-      </View>
+      ) : null}
 
       {isReadOnly ? (
         <Banner tone="warn">

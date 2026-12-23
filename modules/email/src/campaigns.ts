@@ -47,6 +47,7 @@ import {
   type EmailAbWinner,
   type EmailAbWinnerMetric,
   type EmailBlock,
+  type EmailByoProvider,
   type EmailCampaign,
   type EmailCampaignAbAnalytics,
   type EmailCampaignAbVariantStats,
@@ -74,7 +75,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadAudienceRow, resolveSubscribedAudienceCandidates } from './audiences.ts';
-import { resolveFrom, type SenderDomainState } from './domain.ts';
+import { effectiveSpfInclude, effectiveSpfOk, hasPendingSpfRecheck, resolveFrom, type SenderDomainState } from './domain.ts';
 import {
   buildRankedCampaignLinkBreakdown,
   campaignContentHash,
@@ -518,34 +519,67 @@ export async function resolveOrgMarketingFrom(
       senderDomainId: string | null;
       dkimSelector: string | null;
     }
-  | { ok: false; orgName: string }
+  | { ok: false; orgName: string; spfRecheckPending: boolean }
 > {
   const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name']).where('org_id', '=', ctx.orgId).executeTakeFirst();
   const orgName = tenant?.name ?? '';
   const rows = await ctx.trx
     .selectFrom('ludy_email.sender_domain')
-    .select(['id', 'domain', 'status', 'is_default', 'spf_ok', 'dkim_ok', 'dkim_selector', 'dmarc_present'])
+    .select(['id', 'domain', 'status', 'is_default', 'checked_at', 'spf_ok', 'spf_checked_include', 'dkim_ok', 'dkim_selector', 'dmarc_present'])
     .where('org_id', '=', ctx.orgId)
     .orderBy('domain', 'asc')
     .execute();
+  const settingRow = await ctx.trx
+    .selectFrom('ludy_email.marketing_setting')
+    .select(['byo_provider'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const byoProvider = (settingRow?.byo_provider as EmailByoProvider | null | undefined) ?? null;
+  const spfInclude = effectiveSpfInclude(byoProvider);
   const domains: SenderDomainState[] = rows.map((r) => ({
     domain: r.domain,
     status: r.status,
     isDefault: r.is_default,
-    spfOk: r.spf_ok,
+    spfOk: effectiveSpfOk({
+      checkedAt: r.checked_at,
+      spfOk: r.spf_ok,
+      spfCheckedInclude: r.spf_checked_include,
+      effectiveInclude: spfInclude,
+      hasByoProvider: byoProvider !== null,
+    }),
     dkimOk: r.dkim_ok,
     dmarcPresent: r.dmarc_present,
   }));
   const fallback = deploymentSender();
-  const decision = resolveFrom({
-    stream: 'marketing',
-    orgName,
-    orgReplyTo: replyTo,
-    localPart,
-    deploymentFrom: fallback ? addressOf(fallback) : '',
-    domains,
-  });
-  if (!decision.ok || !decision.domain) return { ok: false, orgName };
+  const decision = resolveFrom(
+    {
+      stream: 'marketing',
+      orgName,
+      orgReplyTo: replyTo,
+      localPart,
+      deploymentFrom: fallback ? addressOf(fallback) : '',
+      domains,
+    },
+    spfInclude,
+  );
+  if (!decision.ok || !decision.domain) {
+    return {
+      ok: false,
+      orgName,
+      spfRecheckPending: hasPendingSpfRecheck(
+        rows.map((r) => ({
+          status: r.status,
+          checkedAt: r.checked_at,
+          spfOk: r.spf_ok,
+          spfCheckedInclude: r.spf_checked_include,
+          dkimOk: r.dkim_ok,
+          dmarcPresent: r.dmarc_present,
+        })),
+        spfInclude,
+        byoProvider !== null,
+      ),
+    };
+  }
   const matched = rows.find((r) => r.domain === decision.domain);
   return {
     ok: true,
@@ -2954,6 +2988,9 @@ export const emailCampaignDispatch = defineCommand({
 
     const from = await resolveOrgMarketingFrom(ctx, campaign.from_local_part, campaign.reply_to);
     if (!from.ok) {
+      if (from.spfRecheckPending) {
+        return { action: 'deferred_spf_recheck', queued: 0, skipped: 0 };
+      }
       await ctx.trx
         .updateTable('ludy_email.campaign')
         .set({
@@ -4284,8 +4321,12 @@ export const emailWelcomeEnqueue = defineCommand({
       return { queued: false, skipReason: 'suppressed' };
     }
 
-    const from = await resolveOrgMarketingFrom(ctx, 'no-reply', null);
-    if (!from.ok) {
+    // Pre-enqueue gate only: welcome mail rows store template/contact IDs (never a From address).
+    // If SPF recheck is pending after a BYO provider switch, enqueue normally; mail_queued_due and runMailJob
+    // hold the queued email.welcome row until DNS re-verification finishes, and email.welcome.render_context
+    // resolves the verified From address at delivery render time.
+    const fromEligibility = await resolveOrgMarketingFrom(ctx, 'no-reply', null);
+    if (!fromEligibility.ok && !fromEligibility.spfRecheckPending) {
       ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId, queued: false, skipReason: 'domain_unverified' });
       return { queued: false, skipReason: 'domain_unverified' };
     }

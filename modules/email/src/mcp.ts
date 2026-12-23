@@ -40,12 +40,14 @@ import {
   zId,
   type EmailBehaviourFilter,
   type EmailBehaviourPreset,
+  type EmailByoProvider,
   type EmailCampaignStatus,
   type EmailSegmentFilter,
   type EngageWakeEmailFacts,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 import { AUDIENCE_COLS, computeAudienceCounts, countBehaviourPresetContacts, parseSegmentFilter, type AudienceRow } from './audiences.ts';
+import { effectiveSpfInclude, effectiveSpfOk } from './domain.ts';
 import { mcpLatestDecisions } from './mcp-decisions.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
@@ -157,19 +159,32 @@ export const mcpEmailSenders = defineQuery({
     requireMcpGrant(ctx, { companyOnly: true });
     const rows = await ctx.trx
       .selectFrom('ludy_email.sender_domain')
-      .select(['id', 'domain', 'status', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'held_elsewhere', 'verified_at', 'checked_at', 'failing_since'])
+      .select(['id', 'domain', 'status', 'txt_ok', 'spf_ok', 'spf_checked_include', 'dkim_ok', 'dmarc_present', 'held_elsewhere', 'verified_at', 'checked_at', 'failing_since'])
       .where('org_id', '=', ctx.orgId)
       .orderBy('domain')
       .orderBy('id')
       .limit(MCP_EMAIL_SENDERS_MAX + 1)
       .execute();
+    const settingRow = await ctx.trx
+      .selectFrom('ludy_email.marketing_setting')
+      .select(['byo_provider'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const byoProvider = (settingRow?.byo_provider as EmailByoProvider | null | undefined) ?? null;
+    const spfInclude = effectiveSpfInclude(byoProvider);
     const senders = rows.slice(0, MCP_EMAIL_SENDERS_MAX).map(
       (r): McpEmailSender => ({
         id: r.id,
         domain: plainLine(r.domain, NAME_MAX),
         status: r.status,
         txtOk: r.txt_ok,
-        spfOk: r.spf_ok,
+        spfOk: effectiveSpfOk({
+          checkedAt: r.checked_at,
+          spfOk: r.spf_ok,
+          spfCheckedInclude: r.spf_checked_include,
+          effectiveInclude: spfInclude,
+          hasByoProvider: byoProvider !== null,
+        }),
         dkimOk: r.dkim_ok,
         dmarcPresent: r.dmarc_present,
         heldElsewhere: r.held_elsewhere,
