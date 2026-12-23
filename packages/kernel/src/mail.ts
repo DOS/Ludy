@@ -743,8 +743,20 @@ export const beginQueuedMail = defineCommand({
         if (prevCall.request_hash !== null ? prevCall.request_hash !== accountHash : input.providerAccountId !== null) {
           return { action: 'none', reason: 'ACCOUNT_CHANGED' };
         }
-        if (input.providerAccountId !== null && ctx.now.getTime() - prevCall.started_at.getTime() >= BYO_IDEMPOTENCY_TTL_MS) {
-          return { action: 'none', reason: 'IDEMPOTENCY_EXPIRED' };
+        if (input.providerAccountId !== null) {
+          const firstCall =
+            mail.attempts === 1
+              ? prevCall
+              : await ctx.trx
+                  .selectFrom('ludy_kernel.external_call')
+                  .select(['started_at'])
+                  .where('org_id', '=', ctx.orgId)
+                  .where('key', '=', mailCallKey(mail.id, 1))
+                  .executeTakeFirst();
+          const anchor = firstCall?.started_at ?? prevCall.started_at;
+          if (ctx.now.getTime() - anchor.getTime() >= BYO_IDEMPOTENCY_TTL_MS) {
+            return { action: 'none', reason: 'IDEMPOTENCY_EXPIRED' };
+          }
         }
       }
     }

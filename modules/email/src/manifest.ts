@@ -46,7 +46,7 @@ export const emailManifest = defineModule({
         'guard_paused_at', 'guard_pause_reason', 'guard_complaint_rate', 'guard_bounce_rate',
         'guard_resumed_at', 'guard_resumed_by', 'guard_resume_reason',
         'api_guard_paused_at', 'api_guard_pause_reason', 'api_guard_resumed_at',
-        'api_guard_complaint_rate', 'api_guard_bounce_rate', 'created_at', 'updated_at',
+        'api_guard_complaint_rate', 'api_guard_bounce_rate', 'byo_complaints_supported', 'created_at', 'updated_at',
       ]),
       // Single-use SHA-256 hashes of pending double opt-in confirmation tokens: definer-only machinery (signup_form_* and opt_in_token_put), never raw tokens.
       opt_in_token: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'consent_event_id', 'mail_id', 'to_hash', 'token_sha256', 'source', 'consent_text_version', 'expires_at', 'consumed_at', 'created_at']),

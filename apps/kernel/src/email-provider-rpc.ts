@@ -541,10 +541,11 @@ export async function testEmailProviderAccount(args: {
     { actor: args.actor, orgId: args.orgId, idempotencyKey: args.idempotencyKey },
   );
 
+  const sendOnlyStillPaused = updated.status === 'auth_error' && check.ok && check.code === 'SES_SEND_ONLY_OK';
   return {
-    ok: check.ok,
-    status: check.status,
-    code: check.code,
+    ok: sendOnlyStillPaused ? false : check.ok,
+    status: sendOnlyStillPaused ? 'auth_error' : check.status,
+    code: sendOnlyStillPaused ? 'SES_SEND_ONLY_RESAVE_REQUIRED' : check.code,
     checkedAt: updated.lastHealthCheckAt ?? new Date().toISOString(),
     account: attachProviderWebhookUrl(updated, args.apiBaseUrl),
   };

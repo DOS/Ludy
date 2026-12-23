@@ -146,7 +146,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     });
   }
 
-  async function makeOrg() {
+  async function makeOrg(options?: { skipVerifiedDomain?: boolean }) {
     const owner = await person('owner');
     const adminUser = await person('admin');
     const member = await person('member');
@@ -157,6 +157,13 @@ suite('BYO email provider accounts invariants (#11940)', () => {
         'INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3), ($1, $4, $5), ($1, $6, $7)',
         [orgId, adminUser, 'admin', member, 'member', viewer, 'viewer'],
       );
+      if (!options?.skipVerifiedDomain) {
+        await c.query(
+          `INSERT INTO ludy_email.sender_domain (org_id, domain, status, is_default, verify_token, dkim_selector, dkim_public_key, verified_at)
+           VALUES ($1, $2, 'verified', true, $3, 's1', 'k1', now() - interval '2 days')`,
+          [orgId, `byo-${orgId.slice(0, 8)}.example.test`, `tok-${orgId.slice(0, 8)}`],
+        );
+      }
     });
     return { orgId, owner, adminUser, member, viewer };
   }
@@ -222,6 +229,19 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     expect(initial.mode).toBe('platform');
     expect(initial.canManage).toBe(true);
     expect(initial.account).toBeNull();
+
+    // Connecting BYO without a verified sender domain must be refused with SENDER_DOMAIN_REQUIRED (422).
+    const noDomainOrg = await makeOrg({ skipVerifiedDomain: true });
+    await expect(
+      configureEmailProviderAccount({
+        runtime: api,
+        broker: vault1,
+        orgId: noDomainOrg.orgId,
+        actor: asFreshOwner(noDomainOrg.owner),
+        input: { provider: 'resend', apiKey: apiKeySecret, idempotencyKey: randomUUID() },
+        apiBaseUrl: 'https://api.ludy.test',
+      }),
+    ).rejects.toMatchObject({ code: 'SENDER_DOMAIN_REQUIRED', status: 422 });
 
     // Admin can read metadata (canManage = false) but cannot configure.
     const adminRead = await api.query<EmailProviderGetResult>('email.provider.get', {}, { actor: asFreshOwner(adminUser), orgId });
@@ -318,6 +338,15 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     expect(configured.webhookUrl).toBe(`https://api.ludy.test${configured.webhookPath}`);
     expect(JSON.stringify(configured)).not.toContain(apiKeySecret);
     expect(JSON.stringify(configured)).not.toContain(webhookSecret);
+
+    // Plain members cannot read provider_account directly, yet email.marketing.status reflects the org's BYO
+    // webhook complaintsSupported state via ludy_email.marketing_setting.byo_complaints_supported.
+    const memberMktStatus = await api.query<{ metrics: { complaintsSupported: boolean } }>(
+      'email.marketing.status',
+      {},
+      { actor: asStaleUser(member), orgId },
+    );
+    expect(memberMktStatus.metrics.complaintsSupported).toBe(true);
 
     // Direct SELECT on MACHINERY tables is denied for both ludy_app and ludy_worker.
     await expect(appPool.query('SELECT * FROM ludy_email.provider_account_secret')).rejects.toThrow(/permission denied/i);
@@ -965,7 +994,38 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     );
     expect(sesAfterMissingBroker.account?.status).toBe('active');
 
-    // Verify provider_account_worker_for_mail prioritizes is_default = true over an older verified domain.
+    // Verify removing all verified sender domains pauses BYO dispatch & sweep without substituting platform From,
+    // and restoring domains prioritizes is_default = true over an older verified domain.
+    await admin(async (c) => {
+      await c.query('DELETE FROM ludy_email.sender_domain WHERE org_id = $1', [sesOrg.orgId]);
+    });
+    const sweptWithoutDomain: MailJob[] = [];
+    await sweepMail(
+      {
+        send: async (_q, data) => {
+          sweptWithoutDomain.push(data);
+        },
+      },
+      workerDb,
+      worker,
+      platformMailer,
+      vault1,
+    );
+    expect(sweptWithoutDomain.some((j) => j.messageId === brokerMissingMsg.id)).toBe(false);
+    const noDomainOutcome = await runMailJob(
+      {
+        runtime: worker,
+        mailer: platformMailer,
+        templates,
+        broker: vault1,
+        publicUrl: 'https://app.ludy.test',
+        bounceDomain: null,
+        workerDb,
+      },
+      { orgId: sesOrg.orgId, messageId: brokerMissingMsg.id },
+    );
+    expect(noDomainOutcome).toEqual({ action: 'none', reason: 'BYO_SENDER_DOMAIN_REQUIRED' });
+
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_email.sender_domain (org_id, domain, status, is_default, verify_token, dkim_selector, dkim_public_key, verified_at)
@@ -980,6 +1040,36 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       [sesOrg.orgId, brokerMissingMsg.id],
     );
     expect(workerLookupDomain.rows[0]?.default_sender_domain).toBe('default.example.test');
+
+    // Verify send-only SES test while paused in auth_error preserves status + original lastErrorCode and asks to re-save.
+    const sesAccRow = await api.query<EmailProviderGetResult>(
+      'email.provider.get',
+      {},
+      { actor: asFreshOwner(sesOrg.owner), orgId: sesOrg.orgId },
+    );
+    await worker.execute(
+      'email.provider.record_auth_failure',
+      { accountId: sesAccRow.account!.id, code: 'SES_403' },
+      { actor: { type: 'system', component: 'test.mail' }, orgId: sesOrg.orgId },
+    );
+    const sendOnlyWhilePaused = await testEmailProviderAccount({
+      runtime: api,
+      broker: vault1,
+      orgId: sesOrg.orgId,
+      actor: asFreshOwner(sesOrg.owner),
+      idempotencyKey: randomUUID(),
+      apiBaseUrl: 'https://api.ludy.test',
+      fetch: async () =>
+        new Response(JSON.stringify({ message: 'User is not authorized to perform: ses:GetAccount' }), {
+          status: 403,
+          headers: { 'x-amzn-errortype': 'AccessDeniedException' },
+        }),
+    });
+    expect(sendOnlyWhilePaused.ok).toBe(false);
+    expect(sendOnlyWhilePaused.status).toBe('auth_error');
+    expect(sendOnlyWhilePaused.code).toBe('SES_SEND_ONLY_RESAVE_REQUIRED');
+    expect(sendOnlyWhilePaused.account.status).toBe('auth_error');
+    expect(sendOnlyWhilePaused.account.lastErrorCode).toBe('SES_403');
 
     // 5d. Rotating a Resend API key on the same account increments credential_generation so an ambiguous
     //     Resend send from generation 1 is never double-sent under the new key/team (ACCOUNT_CHANGED).

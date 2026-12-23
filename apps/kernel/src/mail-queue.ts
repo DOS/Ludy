@@ -243,12 +243,8 @@ type ResolvedOrgMailer =
   | { kind: 'byo_ok'; accountId: string; credentialGeneration: number; accountUpdatedAt: string; mailer: MailProvider; clearSecrets: () => void }
   | { kind: 'byo_failed'; accountId: string; credentialGeneration: number; accountUpdatedAt: string; provider: EmailByoProvider; code: string };
 
-function byoFallbackFrom(deps: MailQueueDeps, defaultSenderDomain: string | null): string {
-  if (defaultSenderDomain) return `no-reply@${defaultSenderDomain.toLowerCase()}`;
-  const configured = process.env.SMTP_FROM?.trim();
-  if (configured) return configured;
-  if (deps.bounceDomain) return `noreply@${deps.bounceDomain.toLowerCase()}`;
-  return 'noreply@ludy.local';
+function byoFallbackFrom(defaultSenderDomain: string): string {
+  return `no-reply@${defaultSenderDomain.toLowerCase()}`;
 }
 
 async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: string): Promise<ResolvedOrgMailer> {
@@ -273,6 +269,11 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: s
   // Once a BYO account is in auth_error, pause queued email.* messages instead of hammering the vendor API or falling back.
   if (row.status === 'auth_error') {
     return { kind: 'byo_paused', reason: 'BYO_AUTH_PAUSED' };
+  }
+  // Never substitute the platform From address on a tenant's BYO account; if all verified sender domains were
+  // removed or lapsed after connecting BYO, pause outbound BYO dispatch until a verified domain is restored.
+  if (!row.default_sender_domain) {
+    return { kind: 'byo_paused', reason: 'BYO_SENDER_DOMAIN_REQUIRED' };
   }
   const accountUpdatedAt = new Date(row.account_updated_at).toISOString();
   // A missing worker credential broker is a server-side fault, not bad tenant credentials: pause without failing
@@ -324,7 +325,7 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: s
   };
 
   try {
-    const from = byoFallbackFrom(deps, row.default_sender_domain);
+    const from = byoFallbackFrom(row.default_sender_domain);
     const senderName = deps.brand ?? DEFAULT_BRAND_NAME;
     const fetchOpt = deps.byoFetch ? { fetch: deps.byoFetch } : {};
     let mailer: MailProvider;

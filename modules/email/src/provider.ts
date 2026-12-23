@@ -22,6 +22,7 @@ import {
   type EmailProviderSesRegion,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { ensureMarketingSettingForWrite } from './campaigns.ts';
 import { emailManifest } from './manifest.ts';
 import { configuredMailProvider } from './settings.ts';
 
@@ -239,6 +240,7 @@ export const emailProviderConfigure = defineCommand({
       'updated_at',
     ]),
     tableWrite(emailManifest.tables, 'ludy_email', 'provider_account_secret', ['provider_account_id', 'purpose', 'key_id', 'envelope', 'sealed_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'marketing_setting', ['qc_label_enabled', 'byo_complaints_supported', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<EmailProviderAccountView> => {
     if (ctx.actor.type !== 'user') {
@@ -252,6 +254,20 @@ export const emailProviderConfigure = defineCommand({
       if (arnRegion !== input.sesRegion) {
         throw new DomainError('EMAIL_PROVIDER_INVALID', 422, 'Khu vực trong SNS Topic ARN phải trùng khớp với khu vực Amazon SES đã chọn');
       }
+    }
+    const verifiedDomain = await ctx.trx
+      .selectFrom('ludy_email.sender_domain')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('status', '=', 'verified')
+      .limit(1)
+      .executeTakeFirst();
+    if (!verifiedDomain) {
+      throw new DomainError(
+        'SENDER_DOMAIN_REQUIRED',
+        422,
+        'Cần xác minh ít nhất một tên miền gửi (Sender Domain) trước khi kết nối nhà cung cấp email riêng',
+      );
     }
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_email.provider_account:${ctx.orgId}`}, 0))`.execute(ctx.trx);
 
@@ -364,6 +380,16 @@ export const emailProviderConfigure = defineCommand({
       await sql`SELECT ludy_email.provider_account_secret_put(${saved.id}::uuid, 'webhook:clear', NULL::bytea)`.execute(ctx.trx);
     }
 
+    await ensureMarketingSettingForWrite(ctx);
+    await ctx.trx
+      .updateTable('ludy_email.marketing_setting')
+      .set({
+        byo_complaints_supported: saved.webhook_configured,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .execute();
+
     // Audit metadata only: never include raw API keys, tokens, webhook secrets, or ciphertext.
     ctx.audit({
       accountId: saved.id,
@@ -417,11 +443,13 @@ export const emailProviderRecordHealth = defineCommand({
       }
     }
     // SES_SEND_ONLY_OK proves credentials signed GetAccount (AccessDeniedException), not ses:SendRawEmail;
-    // keep an existing auth_error pause so a test click cannot un-pause a genuinely send-denied IAM user.
+    // keep an existing auth_error pause (along with its original last_error_code/last_error_at) so a test
+    // click cannot un-pause or erase the real error of a genuinely send-denied IAM user.
+    const keepAuthPause = existing.status === 'auth_error' && input.status === 'ok' && input.code === 'SES_SEND_ONLY_OK';
     const nextStatus: EmailProviderAccountStatus =
       input.status === 'auth_error'
         ? 'auth_error'
-        : input.status === 'ok' && input.code !== 'SES_SEND_ONLY_OK'
+        : input.status === 'ok' && !keepAuthPause
           ? 'active'
           : (existing.status as EmailProviderAccountStatus);
     const updated = (await ctx.trx
@@ -429,9 +457,9 @@ export const emailProviderRecordHealth = defineCommand({
       .set({
         status: nextStatus,
         last_health_check_at: ctx.now,
-        last_health_check_status: input.status,
-        last_error_code: input.ok ? null : input.code,
-        last_error_at: input.ok ? null : ctx.now,
+        last_health_check_status: keepAuthPause ? 'auth_error' : input.status,
+        last_error_code: keepAuthPause ? existing.last_error_code : input.ok ? null : input.code,
+        last_error_at: keepAuthPause ? existing.last_error_at : input.ok ? null : ctx.now,
         updated_by: ctx.actor.userId,
         updated_at: ctx.now,
       })
@@ -459,6 +487,7 @@ export const emailProviderDisconnect = defineCommand({
   writes: [
     tableWrite(emailManifest.tables, 'ludy_email', 'provider_account', ['is_active']),
     tableWrite(emailManifest.tables, 'ludy_email', 'provider_account_secret', ['provider_account_id']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'marketing_setting', ['byo_complaints_supported', 'updated_at']),
   ],
   handler: async (ctx): Promise<EmailProviderDisconnectResult> => {
     if (ctx.actor.type !== 'user') {
@@ -480,6 +509,11 @@ export const emailProviderDisconnect = defineCommand({
       .deleteFrom('ludy_email.provider_account')
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
+      .execute();
+    await ctx.trx
+      .updateTable('ludy_email.marketing_setting')
+      .set({ byo_complaints_supported: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
       .execute();
 
     ctx.audit({

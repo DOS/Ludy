@@ -62,8 +62,8 @@ export type EmailProviderWebhookOutcome =
   | { status: 202; queued: number }
   | { status: 200; queued: 0 }
   | { status: 404 }
-  | { status: 401; code: 'WEBHOOK_SIGNATURE' }
-  | { status: 400; code: 'WEBHOOK_MALFORMED' }
+  | { status: 401; code: 'WEBHOOK_SIGNATURE'; knownAccount?: boolean }
+  | { status: 400; code: 'WEBHOOK_MALFORMED'; knownAccount?: boolean }
   | { status: 503; code: 'WEBHOOK_CAPACITY' | 'WEBHOOK_UNAVAILABLE'; retryAfterSeconds: number };
 
 export interface EmailProviderWebhookOptions {
@@ -163,7 +163,7 @@ export async function acceptEmailProviderWebhook(
     const webhookReq = { headers: request.headers, body: request.rawBody };
     if (found.provider === 'ses') {
       if (!found.ses_region || !found.ses_sns_topic_arn) {
-        return { status: 401, code: 'WEBHOOK_SIGNATURE' };
+        return { status: 401, code: 'WEBHOOK_SIGNATURE', knownAccount: true };
       }
       events = await parseSesWebhook(
         {
@@ -177,14 +177,14 @@ export async function acceptEmailProviderWebhook(
       );
     } else if (webhookSecretPayload?.provider === 'resend') {
       if (!webhookSecretPayload.webhookSecret) {
-        return { status: 401, code: 'WEBHOOK_SIGNATURE' };
+        return { status: 401, code: 'WEBHOOK_SIGNATURE', knownAccount: true };
       }
       events = parseResendWebhook(webhookSecretPayload.webhookSecret, webhookReq, now);
     } else if (webhookSecretPayload?.provider === 'postmark') {
       const hasSecret = Boolean(webhookSecretPayload.webhookSecret);
       const hasBasic = Boolean(webhookSecretPayload.webhookUsername && webhookSecretPayload.webhookPassword);
       if (!hasSecret && !hasBasic) {
-        return { status: 401, code: 'WEBHOOK_SIGNATURE' };
+        return { status: 401, code: 'WEBHOOK_SIGNATURE', knownAccount: true };
       }
       const postmarkOpts: PostmarkWebhookOptions = {
         ...(webhookSecretPayload.webhookSecret ? { webhookSecret: webhookSecretPayload.webhookSecret } : {}),
@@ -198,15 +198,15 @@ export async function acceptEmailProviderWebhook(
       };
       events = parsePostmarkWebhook(postmarkOpts, webhookReq, now);
     } else {
-      return { status: 401, code: 'WEBHOOK_SIGNATURE' };
+      return { status: 401, code: 'WEBHOOK_SIGNATURE', knownAccount: true };
     }
   } catch (error) {
     if (!(error instanceof WebhookRejected)) throw error;
-    if (error.reason === 'malformed') return { status: 400, code: 'WEBHOOK_MALFORMED' };
+    if (error.reason === 'malformed') return { status: 400, code: 'WEBHOOK_MALFORMED', knownAccount: true };
     if (error.reason === 'capacity') {
       return { status: 503, code: 'WEBHOOK_CAPACITY', retryAfterSeconds: CAPACITY_RETRY_AFTER_SECONDS };
     }
-    return { status: 401, code: 'WEBHOOK_SIGNATURE' };
+    return { status: 401, code: 'WEBHOOK_SIGNATURE', knownAccount: true };
   } finally {
     clearWebhookSecretPayload(webhookSecretPayload);
     webhookSecretPayload = null;

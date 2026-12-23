@@ -8,6 +8,15 @@
 SET LOCAL lock_timeout = '2s';
 
 -- ============================================================================
+-- 0. ludy_email.marketing_setting: member-readable BYO webhook complaints flag
+-- ============================================================================
+ALTER TABLE ludy_email.marketing_setting
+  ADD COLUMN IF NOT EXISTS byo_complaints_supported boolean;
+
+GRANT UPDATE (byo_complaints_supported)
+  ON TABLE ludy_email.marketing_setting TO ludy_tenant;
+
+-- ============================================================================
 -- 1. ludy_email.provider_account (org-scoped non-secret BYO ESP configuration)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS ludy_email.provider_account (
@@ -1002,6 +1011,12 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
             AND (
               pa.status = 'auth_error'
               OR pg_catalog.current_setting('ludy.byo_broker_ready', true) = 'false'
+              OR NOT EXISTS (
+                SELECT 1
+                FROM ludy_email.sender_domain sd
+                WHERE sd.org_id = pa.org_id
+                  AND sd.status = 'verified'
+              )
               OR (
                 NULLIF(pg_catalog.current_setting('ludy.byo_openable_keys', true), '') IS NOT NULL
                 AND EXISTS (
@@ -1035,6 +1050,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     JOIN ludy_kernel.external_call e
       ON e.org_id = m.org_id
      AND e.key = 'mail:' || m.id::text || ':' || m.attempts::text
+    LEFT JOIN ludy_kernel.external_call e1
+      ON e1.org_id = m.org_id
+     AND e1.key = 'mail:' || m.id::text || ':1'
     LEFT JOIN ludy_email.provider_account pa
       ON pa.org_id = m.org_id
      AND pa.is_active IS TRUE
@@ -1049,6 +1067,12 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         (
           pa.id IS NOT NULL
           AND COALESCE(pg_catalog.current_setting('ludy.byo_broker_ready', true), 'true') <> 'false'
+          AND EXISTS (
+            SELECT 1
+            FROM ludy_email.sender_domain sd
+            WHERE sd.org_id = pa.org_id
+              AND sd.status = 'verified'
+          )
           AND (
             NULLIF(pg_catalog.current_setting('ludy.byo_openable_keys', true), '') IS NULL
             OR NOT EXISTS (
@@ -1069,7 +1093,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
           AND pa.status = 'active'
           AND pa.provider = 'resend'
           AND e.target = 'resend'
-          AND e.started_at > pg_catalog.now() - interval '24 hours'
+          AND COALESCE(e1.started_at, e.started_at) > pg_catalog.now() - interval '24 hours'
           AND e.request_hash = (
             'sha256:' || pg_catalog.encode(
               pg_catalog.sha256(
