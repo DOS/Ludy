@@ -818,8 +818,9 @@ function MeetingSyncedMediaColumn({
   return (
     <div
       ref={sidePaneRef}
+      tabIndex={-1}
       className={cn(
-        'meetings-detail-side-pane min-w-0 space-y-6',
+        'meetings-detail-side-pane min-w-0 space-y-6 focus:outline-none',
         isTwoColumnDesktop && 'lg:sticky lg:top-16 lg:max-h-[calc(100dvh-5rem)] lg:overflow-y-auto lg:pr-1',
       )}
       data-has-mini-player={hasMiniPlayerVisible ? 'true' : undefined}
@@ -880,7 +881,10 @@ function MeetingSyncedMediaColumn({
               size="sm"
               variant="ghost"
               className="h-7 px-2 text-xs max-md:min-h-11"
-              onClick={onClearClip}
+              onClick={() => {
+                sidePaneRef.current?.focus({ preventScroll: true });
+                onClearClip();
+              }}
               data-testid="meeting-clip-no-media-exit"
             >
               {t('detail.miniPlayer.clipExit')}

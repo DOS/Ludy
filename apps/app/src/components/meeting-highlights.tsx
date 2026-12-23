@@ -626,7 +626,8 @@ function MeetingHighlightsInner({
                     : itemFeedback?.kind === 'error'
                       ? itemFeedback.message
                       : null;
-              const clipRange = resolveHighlightClipRange(h, segments, mediaDurationSeconds);
+              const transcriptReady = !transcript.isPending && !transcript.isError;
+              const clipRange = transcriptReady ? resolveHighlightClipRange(h, segments, mediaDurationSeconds) : null;
               const clipRangeLabel = clipRange
                 ? `${formatClipTimestamp(clipRange.startSeconds)} - ${formatClipTimestamp(clipRange.endSeconds)}`
                 : '';

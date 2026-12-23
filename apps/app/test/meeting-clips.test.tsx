@@ -893,6 +893,58 @@ describe('MeetingMiniPlayer instant bounded clip stop, loop, and Clip Mode strip
       await dualVideo.play();
     });
     expect(dualVideo.currentTime).toBe(20);
+
+    // Case 6: Clip whose endSeconds (65) exceeds media duration (50) ends at media end (ended=true).
+    // Both mini-player Play toggle and native play() (which implicitly seeks to 0 per HTML spec) must replay from startSeconds (40) without dropping Clip Mode.
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <BoundaryHarness key="case6" initialClip={{ startSeconds: 40, endSeconds: 65, loop: false }} />
+        </IntlProvider>,
+      );
+    });
+    const audioNode6 = container.querySelector('[data-testid="clip-audio-boundary"]')!;
+    const { audio: audio6 } = attachFakeAudio(audioNode6, 50);
+    // Emulate HTML spec implicit seek-to-0 when play() is invoked while ended at media duration.
+    const basePlay6 = audio6.play.bind(audio6);
+    audio6.play = () => {
+      if (audio6.ended && audio6.currentTime >= audio6.duration) {
+        audio6.paused = false;
+        audio6.ended = false;
+        audio6.currentTime = 0;
+        audio6.dispatchEvent({ type: 'seeking', bubbles: false });
+      }
+      return basePlay6();
+    };
+    await act(async () => {
+      audio6.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+      audio6.currentTime = 50;
+      audio6.ended = true;
+      audio6.paused = true;
+      audio6.dispatchEvent({ type: 'ended', bubbles: false });
+    });
+    // Sub-case 6a: mini-player Play toggle rewinds to 40s before calling play() and keeps Clip Mode active.
+    const playToggle6 = container.querySelector('[data-testid="mini-player-play-toggle"]');
+    await act(async () => {
+      clickNode(playToggle6);
+    });
+    expect(audio6.currentTime).toBe(40);
+    expect(audio6.paused).toBe(false);
+    expect(container.querySelector('[data-testid="mini-player-clip-bar"]')).not.toBeNull();
+
+    // Sub-case 6b: ends at 50s again, then native play() triggers HTML spec seek-to-0 -> replays at 40s without exiting Clip Mode.
+    await act(async () => {
+      audio6.currentTime = 50;
+      audio6.ended = true;
+      audio6.paused = true;
+      audio6.dispatchEvent({ type: 'ended', bubbles: false });
+    });
+    await act(async () => {
+      await audio6.play();
+    });
+    expect(audio6.currentTime).toBe(40);
+    expect(audio6.paused).toBe(false);
+    expect(container.querySelector('[data-testid="mini-player-clip-bar"]')).not.toBeNull();
   });
 });
 

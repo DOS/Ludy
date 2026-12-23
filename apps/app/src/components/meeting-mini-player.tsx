@@ -715,6 +715,7 @@ export function MeetingMiniPlayer({
   activeClipRef.current = activeClip ?? null;
   const onClearClipRef = useRef(onClearClip);
   onClearClipRef.current = onClearClip;
+  const endedAtClipMediaEndRef = useRef<HTMLMediaElement | null>(null);
 
   const setSectionNode = useCallback(
     (node: HTMLElement | null) => {
@@ -778,8 +779,16 @@ export function MeetingMiniPlayer({
     const clip = activeClipRef.current;
     if (clip) {
       const cur = Number.isFinite(preferred.currentTime) ? preferred.currentTime : 0;
-      if (cur < clip.startSeconds || cur >= clip.endSeconds - 0.05) {
-        const start = clampSeekSeconds(clip.startSeconds, hasDuration ? durationSeconds : undefined);
+      const prefDuration =
+        Number.isFinite(preferred.duration) && preferred.duration > 0
+          ? preferred.duration
+          : hasDuration
+            ? durationSeconds
+            : undefined;
+      const effectiveEnd = prefDuration !== undefined ? Math.min(clip.endSeconds, prefDuration) : clip.endSeconds;
+      if (preferred.ended || cur < clip.startSeconds || cur >= effectiveEnd - 0.05) {
+        const start = clampSeekSeconds(clip.startSeconds, prefDuration);
+        endedAtClipMediaEndRef.current = null;
         try {
           preferred.currentTime = start;
         } catch {
@@ -1015,11 +1024,18 @@ export function MeetingMiniPlayer({
         }
       }
       const clip = activeClipRef.current;
+      const effectiveEnd =
+        clip && hasValidDuration(el) ? Math.min(clip.endSeconds, el.duration) : clip?.endSeconds;
       if (
         clip &&
+        effectiveEnd !== undefined &&
         Number.isFinite(el.currentTime) &&
-        (el.currentTime < clip.startSeconds - 0.25 || el.currentTime >= clip.endSeconds - 0.05)
+        (endedAtClipMediaEndRef.current === el ||
+          el.ended ||
+          el.currentTime < clip.startSeconds - 0.25 ||
+          el.currentTime >= effectiveEnd - 0.05)
       ) {
+        endedAtClipMediaEndRef.current = null;
         const start = clampSeekSeconds(clip.startSeconds, hasValidDuration(el) ? el.duration : undefined);
         try {
           el.currentTime = start;
@@ -1080,6 +1096,7 @@ export function MeetingMiniPlayer({
       const clip = activeClipRef.current;
       const canLoop = Boolean(clip && clip.loop === true && (!hasValidDuration(el) || clip.startSeconds < el.duration - 0.1));
       if (clip && canLoop && pickDriver(el) === el) {
+        endedAtClipMediaEndRef.current = null;
         try {
           el.currentTime = clip.startSeconds;
         } catch {
@@ -1089,12 +1106,31 @@ export function MeetingMiniPlayer({
         void Promise.resolve(el.play?.()).catch(() => undefined);
         return;
       }
+      if (clip && pickDriver(el) === el) {
+        endedAtClipMediaEndRef.current = el;
+      }
       handlePauseOrEnded(el);
     };
 
     const handleSeeking = (el: HTMLMediaElement) => {
       const clip = activeClipRef.current;
       if (!clip || !Number.isFinite(el.currentTime) || el.currentTime < 0) return;
+      // Per HTML media spec, calling native play() on an ended element sets paused=false and implicitly seeks to 0.
+      // Treat that implicit seek-to-0 as a clip replay back to clip.startSeconds rather than exiting Clip Mode.
+      if (endedAtClipMediaEndRef.current === el && !el.paused && el.currentTime < 0.25) {
+        endedAtClipMediaEndRef.current = null;
+        const start = clampSeekSeconds(clip.startSeconds, hasValidDuration(el) ? el.duration : undefined);
+        try {
+          el.currentTime = start;
+        } catch {
+          // Ignore unready media elements.
+        }
+        throttler.flush(start);
+        return;
+      }
+      if (endedAtClipMediaEndRef.current === el) {
+        endedAtClipMediaEndRef.current = null;
+      }
       const effectiveStart = hasValidDuration(el) ? Math.min(clip.startSeconds, el.duration) : clip.startSeconds;
       const effectiveEnd = hasValidDuration(el) ? Math.min(clip.endSeconds, el.duration) : clip.endSeconds;
       if (el.currentTime < effectiveStart - 0.25 || el.currentTime > effectiveEnd + 0.25) {
