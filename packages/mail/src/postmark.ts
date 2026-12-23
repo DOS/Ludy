@@ -343,7 +343,7 @@ function classifyPostmark422(errorCode: number | undefined, message: string): Ma
   return 'bad_request';
 }
 
-async function classifyPostmarkResponse(response: Response): Promise<SendResult> {
+async function classifyPostmarkResponse(response: Response, suppressionScope?: 'all' | 'marketing'): Promise<SendResult> {
   if (response.ok) {
     const body = await readBoundedJson(response, MAX_ERROR_BODY_BYTES);
     const rawId = typeof body?.MessageID === 'string' ? body.MessageID : undefined;
@@ -383,7 +383,12 @@ async function classifyPostmarkResponse(response: Response): Promise<SendResult>
     const message = typeof body?.Message === 'string' ? body.Message : '';
     const code = errorCode !== undefined ? `POSTMARK_422_${errorCode}` : 'POSTMARK_422';
     const error = classifyPostmark422(errorCode, message);
-    return { status: 'rejected', error, code };
+    return {
+      status: 'rejected',
+      error,
+      code,
+      ...(error === 'suppressed_by_provider' && suppressionScope === 'marketing' ? { suppressionScope: 'marketing' as const } : {}),
+    };
   }
   await cancelResponseBody(response);
   return { status: 'rejected', error: 'bad_request', code: `POSTMARK_${response.status}` };
@@ -679,7 +684,13 @@ export function createPostmarkProvider(options: PostmarkOptions): MailProvider {
           code: error instanceof Error && error.name === 'TimeoutError' ? 'POSTMARK_TIMEOUT' : 'POSTMARK_NETWORK',
         };
       }
-      return classifyPostmarkResponse(response);
+      // Postmark tracks suppressions per Message Stream: a 406 on a dedicated broadcast stream only suppresses
+      // marketing mail and must not block invoices or other transactional mail on the transactional stream.
+      const usedDedicatedBroadcastStream =
+        mail.stream === 'marketing' &&
+        options.broadcastMessageStream !== undefined &&
+        options.broadcastMessageStream !== (options.messageStream ?? 'outbound');
+      return classifyPostmarkResponse(response, usedDedicatedBroadcastStream ? 'marketing' : 'all');
     },
     ...(webhook.hasAuth
       ? { parseWebhook: (request: WebhookRequest, now?: number) => parsePostmarkWebhook(webhookOptions, request, now) }

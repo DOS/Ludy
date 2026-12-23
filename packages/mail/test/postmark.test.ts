@@ -261,6 +261,26 @@ describe('createPostmarkProvider outbound send (#11939)', () => {
       expect(JSON.stringify(result), c.name).not.toContain(SERVER_TOKEN);
       expect(JSON.stringify(result), c.name).not.toContain('recipient@example.com');
     }
+
+    // Postmark 422/406 on a dedicated broadcast stream scopes suppression to marketing only so transactional mail stays deliverable.
+    const broadcastProvider = createPostmarkProvider({
+      serverToken: SERVER_TOKEN,
+      from: 'noreply@mail.example.com',
+      messageStream: 'outbound',
+      broadcastMessageStream: 'broadcast',
+      fetch: async () => Response.json({ ErrorCode: 406, Message: 'Inactive recipient' }, { status: 422 }),
+    });
+    expect(await broadcastProvider.send({ ...SAMPLE_MAIL, stream: 'marketing' })).toEqual({
+      status: 'rejected',
+      error: 'suppressed_by_provider',
+      code: 'POSTMARK_422_406',
+      suppressionScope: 'marketing',
+    });
+    expect(await broadcastProvider.send({ ...SAMPLE_MAIL, stream: 'transactional' })).toEqual({
+      status: 'rejected',
+      error: 'suppressed_by_provider',
+      code: 'POSTMARK_422_406',
+    });
   });
 
   it('rejects invalid constructor options up front', () => {

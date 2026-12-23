@@ -868,6 +868,7 @@ export const recordQueuedMail = defineCommand({
       .regex(/^[A-Z][A-Z0-9_]{0,63}$/)
       .optional(),
     errorKind: z.enum(['invalid_recipient', 'suppressed_by_provider', 'rate_limited', 'auth', 'bad_request', 'transient']).optional(),
+    suppressionScope: z.enum(['all', 'marketing']).optional(),
     providerMessageId: z.string().min(1).max(255).optional(),
   }),
   risk: 'R1',
@@ -939,12 +940,14 @@ export const recordQueuedMail = defineCommand({
       .where('state', 'in', ['started', 'ambiguous'])
       .execute();
     if (stop) {
+      const scope =
+        input.errorKind === 'suppressed_by_provider' && input.suppressionScope === 'marketing' ? ('marketing' as const) : ('all' as const);
       await ctx.trx
         .insertInto('ludy_kernel.mail_suppression')
         .values({
           org_id: ctx.orgId,
           to_hash: mail.to_hash,
-          scope: 'all',
+          scope,
           reason: stop,
           source_message_id: mail.id,
           created_at: sql<Date>`pg_catalog.clock_timestamp()`,

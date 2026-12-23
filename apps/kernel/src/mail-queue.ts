@@ -165,7 +165,10 @@ export async function sweepMail(boss: Sender, workerDb: Db, runtime: Runtime, ma
 
 export type MailJobOutcome = { action: 'none'; reason: string } | { action: 'suppressed' } | { action: 'recorded'; outcome: 'sent' | 'failed' | 'ambiguous'; code: string | null };
 
-type Sent = { outcome: 'sent'; providerMessageId?: string } | { outcome: 'failed'; code: string; kind?: MailErrorKind } | { outcome: 'ambiguous'; code: string };
+type Sent =
+  | { outcome: 'sent'; providerMessageId?: string }
+  | { outcome: 'failed'; code: string; kind?: MailErrorKind; suppressionScope?: 'all' | 'marketing' }
+  | { outcome: 'ambiguous'; code: string };
 
 // One mail: begin, render, send once (a refusal the provider may lift is asked again a few times), record.
 export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<MailJobOutcome> {
@@ -204,6 +207,7 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
       outcome: result.outcome,
       ...(result.outcome === 'sent' ? (result.providerMessageId ? { providerMessageId: result.providerMessageId } : {}) : { errorCode: result.code }),
       ...(result.outcome === 'failed' && result.kind ? { errorKind: result.kind } : {}),
+      ...(result.outcome === 'failed' && result.suppressionScope ? { suppressionScope: result.suppressionScope } : {}),
     },
     ctx,
   );
@@ -426,7 +430,12 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
         await sleep(Math.max(delay, Math.min(result.retryAfterMs ?? 0, 30_000)));
         continue;
       }
-      return { outcome: 'failed', code: codeOf(result.code), kind: result.error };
+      return {
+        outcome: 'failed',
+        code: codeOf(result.code),
+        kind: result.error,
+        ...(result.suppressionScope ? { suppressionScope: result.suppressionScope } : {}),
+      };
     }
   } finally {
     if (dkim) {
