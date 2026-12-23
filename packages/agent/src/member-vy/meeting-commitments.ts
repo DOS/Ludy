@@ -135,6 +135,18 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
     parts.set(second, atSecond);
     partsOf.set(label, parts);
   }
+  // The verdict of "ANY line of this speaker at this whole second reads like an instruction", computed once per (speaker, second): a model may cite the same second for dozens of items, and a pile of segments in one second
+  // (a transcriber that splits a turn into thousands of pieces) would otherwise be read again for each of them (#9323 slice 1).
+  const echoVerdict = new Map<string, Map<number, boolean>>();
+  const echoesAt = (label: string, second: number): boolean => {
+    const bySecond = echoVerdict.get(label) ?? new Map<number, boolean>();
+    echoVerdict.set(label, bySecond);
+    const known = bySecond.get(second);
+    if (known !== undefined) return known;
+    const verdict = anyLineReadsLikeInstruction(partsOf.get(label)?.get(second) ?? []);
+    bySecond.set(second, verdict);
+    return verdict;
+  };
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n'));
   // A date with day and month swapped, or a weekday nobody said (#7180): the figures are a set per line, so "5/3" passes when the line says "3/5".
   const swappedDate = swappedDateGuard(segments.map((s) => s.text).join('\n'));
@@ -185,7 +197,7 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
         hasPromptMarkupLeak(text) ||
         hasAutonomousActionDirective(text) ||
         // A line that repeats an instruction the transcript holds for the model (#9323): a line this speaker says at the cited second reads like an order to Vy, so the second cannot back a commitment, whatever ordinary line stands beside it.
-        anyLineReadsLikeInstruction(partsOf.get(label)?.get(line.second as number) ?? []) ||
+        echoesAt(label, line.second as number) ||
         (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
         text.includes('@') ||
         swappedDate(text) ||
