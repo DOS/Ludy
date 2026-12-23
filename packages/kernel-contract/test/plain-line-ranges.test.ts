@@ -38,6 +38,7 @@ const referencePlainText = (value: string, max: number): { text: string; truncat
 
 const cp = (code: number): string => String.fromCodePoint(code);
 const hex = (code: number): string => code.toString(16);
+const HIGH = '\\u007f-\\u009f';
 const SAME_UNICODE = process.versions.unicode === '17.0';
 
 describe('plain-line.ts compiles on Hermes', () => {
@@ -68,9 +69,9 @@ describe('the explicit ranges equal the property classes they replace, for every
     const wrong: string[] = [];
     for (let code = 0; code < 0x110000; code += 1) {
       const ch = cp(code);
-      if (new RegExp('^[\\u0000-\\u001f\\u007f-\\u009f]$', 'u').test(ch) !== /^\p{Cc}$/u.test(ch)) wrong.push(`cc ${hex(code)}`);
+      if (new RegExp(`^[\\u0000-\\u001f${HIGH}]$`, 'u').test(ch) !== /^\p{Cc}$/u.test(ch)) wrong.push(`cc ${hex(code)}`);
       if (/^[\u2028\u2029]$/u.test(ch) !== /^[\p{Zl}\p{Zp}]$/u.test(ch)) wrong.push(`z ${hex(code)}`);
-      if (new RegExp('^[\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f]$', 'u').test(ch) !== /^[^\P{Cc}\n]$/u.test(ch)) wrong.push(`cc-not-newline ${hex(code)}`);
+      if (new RegExp(`^[\\u0000-\\u0009\\u000b-\\u001f${HIGH}]$`, 'u').test(ch) !== /^[^\P{Cc}\n]$/u.test(ch)) wrong.push(`cc-not-newline ${hex(code)}`);
     }
     expect(wrong).toEqual([]);
   });

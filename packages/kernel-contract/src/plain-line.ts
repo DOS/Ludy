@@ -18,8 +18,9 @@ const SELECTOR_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
 // The base is never a selector itself, so a run at the start of the text is dropped whole.
 const SELECTOR_RUN_RE = /([^\ufe00-\ufe0f\u{e0100}-\u{e01ef}]?)([\ufe00-\ufe0f\u{e0100}-\u{e01ef}]+)/gsu;
 // The controls (general category Cc), the line and paragraph separators (Zl, Zp) and white space; and the controls but the line feed. Written as text so that no control character stands in a literal.
-const CONTROL_SEPARATOR_SPACE_RE = new RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\s]+', 'gu');
-const CONTROL_NOT_NEWLINE_RE = new RegExp('[\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f]+', 'gu');
+const CONTROLS_HIGH = '\\u007f-\\u009f';
+const CONTROL_SEPARATOR_SPACE_RE = new RegExp(`[\\u0000-\\u001f${CONTROLS_HIGH}\\u2028\\u2029\\s]+`, 'gu');
+const CONTROL_NOT_NEWLINE_RE = new RegExp(`[\\u0000-\\u0009\\u000b-\\u001f${CONTROLS_HIGH}]+`, 'gu');
 const EMOJI_FORM_RE = new RegExp(`^[${EXTENDED_PICTOGRAPHIC_RANGES}]$`, 'u');
 // Drops every variation selector but one U+FE0E or U+FE0F after a character with an emoji form: a person's emoji keeps its presentation, a hidden payload (a run of selectors, or selectors after a letter) goes.
 export function dropSelectors(value: string): string {
