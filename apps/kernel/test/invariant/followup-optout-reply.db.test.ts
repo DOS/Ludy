@@ -12,6 +12,7 @@ import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createMailMessage, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime, defineCommand } from '@ludy/kernel-runtime';
+import { applyFollowupStop, conversationEventOf, type InboundProcessDeps } from '../../src/inbound.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 
@@ -46,7 +47,7 @@ suite('follow-up opt-out by reply invariants on PostgreSQL (#12178)', () => {
   const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
 
   // A mail of the org that went to `to`, written the way the mail queue writes it: queued, then through the statuses the guard allows.
-  async function seedMail(org: string, to: string, over: { source?: string; status?: string } = {}): Promise<{ id: string; header: string }> {
+  async function seedMail(org: string, to: string, over: { source?: string; status?: string; provider?: string; providerId?: string } = {}): Promise<{ id: string; header: string }> {
     const header = `<${randomUUID()}@ludy.test>`;
     const status = over.status ?? 'sent';
     const { rows } = await sqlAdmin<{ id: string }>(
@@ -66,7 +67,10 @@ suite('follow-up opt-out by reply invariants on PostgreSQL (#12178)', () => {
       complained: ['sending', 'sent', 'complained'],
     };
     for (const next of path[status] ?? []) {
-      await sqlAdmin('UPDATE ludy_kernel.mail_message SET status = $3, sent_at = CASE WHEN $3 = \'sent\' THEN now() ELSE sent_at END WHERE org_id = $1 AND id = $2', [org, id, next]);
+      await sqlAdmin(
+        'UPDATE ludy_kernel.mail_message SET status = $3, provider = CASE WHEN $3 = \'sent\' THEN $4 ELSE provider END, provider_message_id = CASE WHEN $3 = \'sent\' THEN $5 ELSE provider_message_id END, sent_at = CASE WHEN $3 = \'sent\' THEN now() ELSE sent_at END WHERE org_id = $1 AND id = $2',
+        [org, id, next, over.provider ?? null, over.providerId ?? null],
+      );
     }
     return { id, header };
   }
@@ -201,5 +205,122 @@ suite('follow-up opt-out by reply invariants on PostgreSQL (#12178)', () => {
     expect(await queue('meetings.followup')).toBe('suppressed');
     expect(await queue('finance.invoice')).toBe('queued');
     expect(await queue('email.campaign')).toBe('queued');
+  });
+  // (#12178 review, LOW) The Message-ID of the mail we sent is rewritten by the mailer: with SES a reply names the provider id in an angle-bracket id at the SES host, and the stop is matched to the mail through the provider's id. Must-read first, then the ids that must not match.
+  describe('the SES form of the Message-ID the mailer rewrote', () => {
+    const PROVIDER_ID = '0102abcdef-aaaa-1111-2222-333344445555-000000';
+    const ses = (id: string, host = 'email.amazonses.com') => `<${id}@${host}>`;
+
+    it('applies for the SES form of the provider id of a follow-up mail that went out to the address, in the usual hosts, and for the plain Message-ID as a control', async () => {
+      const mail = await seedMail(orgA, 'ses-read@khachhang.test', { provider: 'ses', providerId: PROVIDER_ID });
+      expect(await stop({ sender: 'ses-read@khachhang.test', inReplyTo: ses(PROVIDER_ID) })).toEqual({ outcome: 'applied' });
+      expect(await suppressions('ses-read@khachhang.test')).toEqual([{ scope: 'followup', source_message_id: mail.id, lifted_at: null }]);
+      const regional = await seedMail(orgA, 'ses-region@khachhang.test', { provider: 'ses', providerId: `${PROVIDER_ID}-r` });
+      expect(await stop({ sender: 'ses-region@khachhang.test', inReplyTo: ses(`${PROVIDER_ID}-r`, 'eu-west-1.amazonses.com') })).toEqual({ outcome: 'applied' });
+      const plain = await seedMail(orgA, 'ses-plain@khachhang.test', { provider: 'ses', providerId: `${PROVIDER_ID}-p` });
+      expect(await stop({ sender: 'ses-plain@khachhang.test', inReplyTo: plain.header })).toEqual({ outcome: 'applied' });
+      expect((await suppressions('ses-region@khachhang.test'))[0]?.source_message_id).toBe(regional.id);
+    });
+
+    it('applies nothing for the same SES form with the provider id of another org, of another recipient, of another source, of a mail that bounced, or of another provider', async () => {
+      // Org B owns the provider id: a stop in org A with it finds nothing, and nothing is written in A.
+      await seedMail(orgB, 'ses-cross@khachhang.test', { provider: 'ses', providerId: `${PROVIDER_ID}-b` });
+      expect(await stop({ sender: 'ses-cross@khachhang.test', inReplyTo: ses(`${PROVIDER_ID}-b`) }, orgA)).toEqual({ outcome: 'no_mail' });
+      expect(await suppressions('ses-cross@khachhang.test', orgA)).toEqual([]);
+      // Another recipient's provider id, named by a reply from the address of the sender.
+      await seedMail(orgA, 'someone-else@khachhang.test', { provider: 'ses', providerId: `${PROVIDER_ID}-o` });
+      expect(await stop({ sender: 'ses-sender@khachhang.test', inReplyTo: ses(`${PROVIDER_ID}-o`) })).toEqual({ outcome: 'no_mail' });
+      expect(await suppressions('ses-sender@khachhang.test')).toEqual([]);
+      expect(await suppressions('someone-else@khachhang.test')).toEqual([]);
+      // A mail of another source, one that bounced, and one sent through another provider.
+      await seedMail(orgA, 'ses-drop@khachhang.test', { source: 'kernel.conversation.reply', provider: 'ses', providerId: `${PROVIDER_ID}-s` });
+      // A mail that was sent and then bounced: its provider id is stored (it went through `sent`), so only the status filter keeps it out.
+      await seedMail(orgA, 'ses-drop@khachhang.test', { status: 'bounced', provider: 'ses', providerId: `${PROVIDER_ID}-b2` });
+      await seedMail(orgA, 'ses-drop@khachhang.test', { provider: 'smtp', providerId: `${PROVIDER_ID}-m` });
+      for (const id of ['s', 'b2', 'm']) expect(await stop({ sender: 'ses-drop@khachhang.test', inReplyTo: ses(`${PROVIDER_ID}-${id}`) }), id).toEqual({ outcome: 'no_mail' });
+      expect(await suppressions('ses-drop@khachhang.test')).toEqual([]);
+    });
+
+    it('does not read an id written for another host as the SES form', async () => {
+      await seedMail(orgA, 'ses-host@khachhang.test', { provider: 'ses', providerId: `${PROVIDER_ID}-h` });
+      for (const host of ['amazonses.com.evil.test', 'evil-amazonses.com', 'email.amazonses.com.evil.test', 'ses.example.test']) {
+        expect(await stop({ sender: 'ses-host@khachhang.test', inReplyTo: ses(`${PROVIDER_ID}-h`, host) }), host).toEqual({ outcome: 'no_mail' });
+      }
+      expect(await suppressions('ses-host@khachhang.test')).toEqual([]);
+    });
+  });
+
+  // (#12178 review, LOW) The direct-parent rule: a reply is matched to the follow-up mail named by its In-Reply-To and by nothing else. Naming the follow-up only in References, or in no header, or naming an older mail of another source as the parent, applies nothing.
+  describe('the direct parent, never References', () => {
+    // The ConversationEvent of a mail whose References name the follow-up and whose In-Reply-To is what the test says.
+    const replyOf = (parent: string, over: { inReplyTo: string | null; text?: string; attachments?: Array<{ filename: string | null; content: string }> }) => {
+      const made = conversationEventOf(
+        {
+          from: 'khach-ref@khachhang.test', fromName: null, subject: 'Re: Tóm tắt', messageId: `<ref-${randomUUID()}@khachhang.test>`, inReplyTo: over.inReplyTo, references: [parent], text: over.text ?? 'STOP', attachments: over.attachments ?? [],
+          deliveredTo: null, to: [], sentAt: null, automated: false, authResults: ['mx.optout.test; dmarc=pass header.from=khachhang.test'],
+        } as unknown as Parameters<typeof conversationEventOf>[0],
+        'ab', 'in.test', new Date(), 'mx.optout.test',
+      );
+      if (!('event' in made)) throw new Error(`no event: ${made.ignored}`);
+      return made;
+    };
+    const recording = () => {
+      const calls: string[] = [];
+      const deps = { runtime: { execute: async (name: string) => (calls.push(name), { outcome: 'applied' }) } } as unknown as InboundProcessDeps;
+      return { calls, deps };
+    };
+
+    it('asks the kernel for nothing when the follow-up is named only in References: no In-Reply-To, an empty one, or a blank one', async () => {
+      const mail = await seedMail(orgA, 'khach-ref@khachhang.test');
+      for (const inReplyTo of [null, '', '   ']) {
+        const made = replyOf(mail.header, { inReplyTo });
+        const r = recording();
+        expect(await applyFollowupStop(r.deps, orgA, made.event, inReplyTo, made.written), JSON.stringify(inReplyTo)).toBeNull();
+        expect(r.calls).toEqual([]);
+      }
+      expect(await suppressions('khach-ref@khachhang.test')).toEqual([]);
+    });
+
+    it('applies nothing in the kernel when In-Reply-To names an older mail of another source and only References name the follow-up, and applies for the follow-up as the parent', async () => {
+      const followup = await seedMail(orgA, 'khach-ref@khachhang.test');
+      const older = await seedMail(orgA, 'khach-ref@khachhang.test', { source: 'kernel.conversation.reply' });
+      const made = replyOf(followup.header, { inReplyTo: older.header });
+      expect(await applyFollowupStop({ runtime: worker } as unknown as InboundProcessDeps, orgA, made.event, older.header, made.written)).toBe('no_mail');
+      expect(await suppressions('khach-ref@khachhang.test')).toEqual([]);
+      const direct = replyOf(followup.header, { inReplyTo: followup.header });
+      expect(await applyFollowupStop({ runtime: worker } as unknown as InboundProcessDeps, orgA, direct.event, followup.header, direct.written)).toBe('applied');
+      expect(await suppressions('khach-ref@khachhang.test')).toHaveLength(1);
+    });
+  });
+
+  // (#12239, review of #12246) The worker reads what the customer wrote, not the Inbox text with the note about a file it did not keep: STOP plus a dropped file stops; STOP plus a sentence plus a dropped file does not.
+  describe('a stop reply that carries a file the Inbox does not keep', () => {
+    const CARD = [{ filename: 'the-card.vcf', content: Buffer.from('BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Khach Mau\r\nEND:VCARD\r\n').toString('base64') }];
+    const worked = (sender: string, parent: string, text: string) => {
+      const made = conversationEventOf(
+        {
+          from: sender, fromName: null, subject: 'Re: Tóm tắt', messageId: `<card-${randomUUID()}@khachhang.test>`, inReplyTo: parent, references: [parent], text, attachments: CARD,
+          deliveredTo: null, to: [], sentAt: null, automated: false, authResults: ['mx.optout.test; dmarc=pass header.from=khachhang.test'],
+        } as unknown as Parameters<typeof conversationEventOf>[0],
+        'ab', 'in.test', new Date(), 'mx.optout.test',
+      );
+      if (!('event' in made)) throw new Error(`no event: ${made.ignored}`);
+      return made;
+    };
+
+    it('applies for STOP plus a dropped file (the Inbox text holds the note, the customer\'s words do not) and for nothing when the customer wrote more or nothing', async () => {
+      const mail = await seedMail(orgA, 'card@khachhang.test');
+      const deps = { runtime: worker } as unknown as InboundProcessDeps;
+      const stopOnly = worked('card@khachhang.test', mail.header, 'STOP');
+      expect(stopOnly.event.text).toContain('Tệp đính kèm');
+      expect(await applyFollowupStop(deps, orgA, stopOnly.event, mail.header, stopOnly.written)).toBe('applied');
+      expect(await suppressions('card@khachhang.test')).toHaveLength(1);
+      const more = await seedMail(orgA, 'card-more@khachhang.test');
+      const sentence = worked('card-more@khachhang.test', more.header, 'Dừng\nVà gửi cho tôi hóa đơn tháng trước nhé');
+      expect(await applyFollowupStop(deps, orgA, sentence.event, more.header, sentence.written)).toBeNull();
+      const none = worked('card-more@khachhang.test', more.header, '');
+      expect(await applyFollowupStop(deps, orgA, none.event, more.header, none.written)).toBeNull();
+      expect(await suppressions('card-more@khachhang.test')).toEqual([]);
+    });
   });
 });
