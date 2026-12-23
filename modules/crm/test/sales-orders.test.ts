@@ -45,8 +45,8 @@ describe('the sales order commands', () => {
     expect(zSalesOrderDeliver.safeParse({ orderId, lineNo: 1, quantity: '10' }).success).toBe(true);
     expect(zSalesOrderDeliver.safeParse({ orderId, lineNo: 1, quantity: '0.125' }).success).toBe(true);
     expect(zSalesOrderDeliver.safeParse({ orderId, lineNo: 1, quantity: '1.123456' }).success).toBe(true);
-    for (const bad of ['', '0', '0.0', '-5', '1.1234567', 'abc', '1e3']) {
-      expect(zSalesOrderDeliver.safeParse({ orderId, lineNo: 1, quantity: bad }).success, bad).toBe(false);
+    for (const bad of ['', '0', '0.0', '-5', '1.1234567', 'abc', '1e3', ' 10 ', '\u200b10', '\ufeff10', '10\n', 10]) {
+      expect(zSalesOrderDeliver.safeParse({ orderId, lineNo: 1, quantity: bad }).success, String(bad)).toBe(false);
     }
     expect(zSalesOrderUndeliver.safeParse({ orderId, lineNo: 1 }).success).toBe(true);
     expect(zSalesOrderUndeliver.safeParse({ orderId, lineNo: 1, deliveryId }).success).toBe(true);

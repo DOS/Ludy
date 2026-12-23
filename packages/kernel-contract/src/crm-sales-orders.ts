@@ -21,7 +21,6 @@ const zDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 // Positive decimal string with up to 14 integer digits and 6 fractional digits (matching numeric(20,6)).
 const zDeliveryQuantity = z
   .string()
-  .trim()
   .regex(/^\d{1,14}(?:\.\d{1,6})?$/, 'positive decimal')
   .refine((v) => /^(?:0*[1-9]\d*(?:\.\d+)?|0+\.0*[1-9]\d*)$/.test(v), 'quantity must be greater than 0');
 
