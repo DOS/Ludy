@@ -1864,6 +1864,58 @@ export const vi = {
           arScanTruncatedBody: 'Quét phải thu 131 đạt giới hạn; số dư quá hạn/mở và danh sách cảnh báo có thể chưa đầy đủ.',
         },
       },
+      intl: {
+        subtitle: 'Theo dõi kỳ thu tiền, kỳ trả tiền, tuổi nợ phải thu/phải trả, rủi ro tập trung và cảnh báo tín dụng.',
+        emptyHint:
+          'Khi có hóa đơn bán chịu hoặc hóa đơn nhà cung cấp trả chậm, bảng DSO/DPO và tuổi nợ sẽ tự hiện tại đây.',
+        kpi: {
+          openAr: 'Phải thu mở',
+          openArInfo:
+            'Tổng số tiền khách hàng còn nợ doanh nghiệp tính đến ngày đánh giá (không tính khoản khách hàng trả trước).',
+          openAp: 'Phải trả mở',
+          openApInfo:
+            'Tổng số tiền doanh nghiệp còn nợ nhà cung cấp tính đến ngày đánh giá (không tính khoản đã trả trước).',
+          dsoInfo:
+            'Số ngày bình quân để thu tiền từ khách hàng: Phải thu mở chia Doanh thu kỳ nhân số ngày trong kỳ. Càng thấp, dòng tiền thu về càng nhanh.',
+          dpoInfo:
+            'Số ngày bình quân doanh nghiệp thanh toán cho nhà cung cấp: Phải trả mở chia Giá vốn (hoặc tổng mua vào) nhân số ngày trong kỳ.',
+          dpoBasisCogs: 'Dựa trên giá vốn trong kỳ: {amount}',
+        },
+        commentary: {
+          fallbackLead: 'Tính đến {asOf}, phải thu mở là {ar} và phải trả mở là {ap}.',
+        },
+        aging: {
+          sectionTitle: 'Phân tích tuổi nợ phải thu và phải trả',
+          arTitle: 'Tuổi nợ phải thu khách hàng',
+          apTitle: 'Tuổi nợ phải trả nhà cung cấp',
+          captionAr: 'Bảng chi tiết tuổi nợ phải thu khách hàng',
+          captionAp: 'Bảng chi tiết tuổi nợ phải trả nhà cung cấp',
+          advancesAr: 'Khách hàng trả tiền trước',
+          advancesAp: 'Trả trước cho nhà cung cấp',
+        },
+        concentration: {
+          customerArTitle: 'Top-3 khách hàng theo phải thu',
+          supplierApTitle: 'Top-3 nhà cung cấp theo phải trả',
+        },
+        watchlist: {
+          colAmounts: 'Quá hạn / Tổng phải thu',
+        },
+        export: {
+          agingCsv: {
+            colArAmount: 'Phải thu - Số tiền',
+            colArSharePct: 'Phải thu - Tỷ trọng (%)',
+            colApAmount: 'Phải trả - Số tiền',
+            colApSharePct: 'Phải trả - Tỷ trọng (%)',
+            rowAdvances: 'Trả trước (Khách hàng / Nhà cung cấp)',
+            scopeAr: 'Phải thu',
+            scopeAp: 'Phải trả',
+            scopeBoth: 'Phải thu & Phải trả',
+          },
+          watchlistCsv: {
+            arScanTruncatedBody: 'Quét phải thu đạt giới hạn; số dư quá hạn/mở và danh sách cảnh báo có thể chưa đầy đủ.',
+          },
+        },
+      },
     },
     cashCount: {
       title: 'Kiểm quỹ tiền mặt',
@@ -13567,6 +13619,21 @@ export const vi = {
       busy: '{finance} đang soạn nhiều thư cùng lúc. Hãy thử lại sau ít phút, hoặc dùng thư mẫu bên dưới.',
       budget: '{finance} đã hết ngân sách AI của tháng này. Thư mẫu bên dưới vẫn dùng được.',
       failed: '{finance} chưa soạn được lời phù hợp. Thư mẫu bên dưới vẫn dùng được.',
+    },
+    intl: {
+      subtitle: 'Theo dõi hóa đơn sắp đến hạn, đến hạn và quá hạn. Kiểm tra thông tin chuyển khoản trước khi duyệt gửi.',
+      reviewDescription: 'Kiểm tra nội dung và thông tin chuyển khoản trước khi duyệt gửi từng email.',
+      transferTitle: 'Thông tin chuyển khoản ngân hàng',
+      invoiceNameNoSeries: 'Hóa đơn số {number}',
+      sendFailed: 'Không gửi được email nhắc thanh toán. Bạn có thể thử gửi lại.',
+      settings: {
+        cadenceInfoTitle: 'Lịch nhắc 3 giai đoạn',
+        cadenceInfoBody: 'Bật nhắc trước hạn (1 đến 14 ngày) và nhắc đúng hạn để thu tiền sớm hơn. Thư nhắc được gửi qua Email.',
+        emailOnlyHint: 'Chỉ gửi qua Email',
+      },
+      batch: {
+        emailOnly: '{count} Email',
+      },
     },
   },
   bankRules: {

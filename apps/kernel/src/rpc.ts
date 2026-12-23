@@ -10629,10 +10629,21 @@ export function createRpcHandler(
                 summaryInput,
                 { actor, orgId },
               ),
-              runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+              runtime
+                .query<{ baseCurrency?: string; localizationPack?: 'vn' | 'global' }>('kernel.org.get', {}, { actor, orgId })
+                .catch(() => ({ baseCurrency: 'VND', localizationPack: 'vn' as const })),
             ]);
             const briefAi = await withKillSwitchOff(runtime, { actor, orgId }, financeRecurringSalesBriefAi);
-            return explainRecurringSalesBrief(briefAi, orgId, actor.userId, summary, lang ?? 'vi', Date.now, org?.baseCurrency ?? 'VND');
+            return explainRecurringSalesBrief(
+              briefAi,
+              orgId,
+              actor.userId,
+              summary,
+              lang ?? 'vi',
+              Date.now,
+              org?.baseCurrency ?? 'VND',
+              org?.localizationPack,
+            );
           }),
         ),
         create: os.einvoice.recurringSales.create.handler(({ context, input }) =>

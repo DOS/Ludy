@@ -1841,6 +1841,58 @@ export const en = {
           arScanTruncatedBody: 'AR scan cap reached; exported overdue/open balances and flagged customers may be partial.',
         },
       },
+      intl: {
+        subtitle: 'Monitor collection days, payable days, live AR/AP aging, Top-3 concentration risk, and credit watchlist.',
+        emptyHint:
+          'Once you record credit sales invoices or supplier bills, DSO/DPO, aging buckets, and concentration checks appear here automatically.',
+        kpi: {
+          openAr: 'Open AR',
+          openArInfo:
+            'Total open customer receivables as of the evaluation date (excluding customer advances).',
+          openAp: 'Open AP',
+          openApInfo:
+            'Total open supplier payables as of the evaluation date (excluding supplier advances).',
+          dsoInfo:
+            'Average days to collect customer receivables: Open AR divided by period revenue times period days. Lower means faster cash collection.',
+          dpoInfo:
+            'Average days taken to pay suppliers: Open AP divided by period COGS (or purchases) times period days.',
+          dpoBasisCogs: 'Based on period COGS: {amount}',
+        },
+        commentary: {
+          fallbackLead: 'As of {asOf}, open AR is {ar} and open AP is {ap}.',
+        },
+        aging: {
+          sectionTitle: 'AR vs AP aging breakdown',
+          arTitle: 'Accounts receivable aging',
+          apTitle: 'Accounts payable aging',
+          captionAr: 'Accounts receivable aging breakdown table',
+          captionAp: 'Accounts payable aging breakdown table',
+          advancesAr: 'Customer advances (unearned receipts)',
+          advancesAp: 'Supplier advances (prepayments)',
+        },
+        concentration: {
+          customerArTitle: 'Top-3 customers by open AR',
+          supplierApTitle: 'Top-3 suppliers by open AP',
+        },
+        watchlist: {
+          colAmounts: 'Overdue / Open AR',
+        },
+        export: {
+          agingCsv: {
+            colArAmount: 'AR amount',
+            colArSharePct: 'AR share (%)',
+            colApAmount: 'AP amount',
+            colApSharePct: 'AP share (%)',
+            rowAdvances: 'Advances (customer / supplier)',
+            scopeAr: 'AR',
+            scopeAp: 'AP',
+            scopeBoth: 'AR & AP',
+          },
+          watchlistCsv: {
+            arScanTruncatedBody: 'AR scan cap reached; exported overdue/open balances and flagged customers may be partial.',
+          },
+        },
+      },
     },
     cashCount: {
       title: 'Cash count',
@@ -13545,6 +13597,21 @@ export const en = {
       busy: '{finance} is wording many messages at once. Try again in a few minutes, or use the template below.',
       budget: '{finance} has used this month\'s AI budget. The template below still works.',
       failed: '{finance} could not word it well enough. The template below still works.',
+    },
+    intl: {
+      subtitle: 'Track pre-due, due, and overdue invoices. Review bank transfer details before approving sends.',
+      reviewDescription: 'Check wording and bank transfer details before approving each email send.',
+      transferTitle: 'Bank transfer instructions',
+      invoiceNameNoSeries: 'Invoice {number}',
+      sendFailed: 'Could not deliver the email reminder. Please retry.',
+      settings: {
+        cadenceInfoTitle: '3-stage reminder cadence',
+        cadenceInfoBody: 'Enable pre-due (1 to 14 days) and due-day notices to collect earlier. Reminders are sent by Email.',
+        emailOnlyHint: 'Email only',
+      },
+      batch: {
+        emailOnly: '{count} Email',
+      },
     },
   },
   bankRules: {
