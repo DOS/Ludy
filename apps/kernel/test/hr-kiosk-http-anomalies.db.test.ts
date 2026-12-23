@@ -972,9 +972,12 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
     expect(mgrQ7List.pendingCount).toBe(1);
     const q7PunchId = mgrQ7List.items[0]!.id;
 
-    // Staff/viewer forbidden; cross-org sees 0; mgrQ1 cannot decide Q7 punch
+    // Staff/viewer forbidden; cross-branch filter forbidden for mgrQ1; cross-org sees 0; mgrQ1 cannot decide Q7 punch
     await expect(o.query(o.staffA, 'hr.kiosk.offlinePunch.list', {})).rejects.toMatchObject({ status: 403 });
     await expect(o.query(o.viewer, 'hr.kiosk.offlinePunch.list', {})).rejects.toMatchObject({ status: 403 });
+    await expect(
+      o.query(o.mgrQ1, 'hr.kiosk.offlinePunch.list', { workLocationId: locQ7.id }),
+    ).rejects.toMatchObject({ status: 403 });
     const o2List = await o2.query<HrKioskOfflinePunchListResult>(o2.owner, 'hr.kiosk.offlinePunch.list', {});
     expect(o2List.items).toHaveLength(0);
     await expect(

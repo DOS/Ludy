@@ -218,6 +218,8 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
+  const branchRef = useRef(selectedBranchId);
+  branchRef.current = selectedBranchId;
   const revokedSentRef = useRef(false);
   const lastRefreshSignalRef = useRef(refreshSignal);
 
@@ -399,7 +401,7 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
 
   useEffect(() => {
     if (!pages || pages.length === 0) return;
-    if (allItems.length === 0 && !latestPage?.pendingBranches?.length) return;
+    if (allItems.length === 0 && !Array.isArray(latestPage?.pendingBranches)) return;
     setKnownBranches((prev) => {
       const merged = mergeOfflinePunchBranches(pages, allItems, prev);
       if (
@@ -437,6 +439,8 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
   );
 
   const handleSelectBranch = useCallback((branchId: string) => {
+    branchRef.current = branchId;
+    loadMoreInFlightRef.current = false;
     setSelectedBranchId(branchId);
     setSelectedIds([]);
     setLoadMoreError(false);
@@ -454,11 +458,14 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
       return;
     }
     const callScope = scopeRef.current;
+    const callBranch = branchRef.current;
     loadMoreInFlightRef.current = true;
     setLoadMoreError(false);
     try {
       const res = await fetchNextPage();
-      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (!mountedRef.current || scopeRef.current !== callScope || branchRef.current !== callBranch) {
+        return;
+      }
       if (res.isError) {
         if (res.error.reason === 'kernel-step-up') {
           setNeedsMfaStepUp(true);
@@ -469,7 +476,7 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
         }
       }
     } finally {
-      if (scopeRef.current === callScope) {
+      if (scopeRef.current === callScope && branchRef.current === callBranch) {
         loadMoreInFlightRef.current = false;
       }
     }
