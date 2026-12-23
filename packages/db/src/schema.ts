@@ -1654,9 +1654,14 @@ export type CrmEventTypeTable = Refine<
   G.CrmEventTypeTable,
   { location_kind: Generated<(typeof EVENT_TYPE_LOCATION_KINDS)[number]>; assignment: Generated<(typeof EVENT_TYPE_ASSIGNMENTS)[number]> }
 >;
-// The CRM pipeline (#2225, #11193): a stage is open, or closes its deals as won or lost; currency references ludy_kernel.currency.
+// The CRM pipeline (#2225, #11193, #11938): up to 5 active pipelines per org, each with ordered stages (open, won, lost); currency references ludy_kernel.currency.
 export const PIPELINE_STAGE_KINDS = ['open', 'won', 'lost'] as const;
-export type CrmPipelineStageTable = Refine<G.CrmPipelineStageTable, { kind: (typeof PIPELINE_STAGE_KINDS)[number] }>;
+export type CrmPipelineTable = G.CrmPipelineTable;
+export type CrmPipelineStageTable = Refine<
+  G.CrmPipelineStageTable,
+  { kind: (typeof PIPELINE_STAGE_KINDS)[number]; pipeline_id: Generated<string> },
+  'pipeline_id'
+>;
 export type CrmDealTable = Refine<G.CrmDealTable, { actor_origin: Generated<ActorOrigin>; referred_by_origin: Generated<ActorOrigin> }>;
 // A quote of a deal (#2693): a draft until a person sends it (crm.quote.send, #2694); the status, the number and the sent columns change only through the guard trigger's transitions.
 export const QUOTE_STATUSES = ['draft', 'sent', 'accepted', 'declined', 'superseded'] as const;
@@ -1835,6 +1840,38 @@ export const CONVERSATION_STATUSES = ['new', 'pending', 'resolved'] as const;
 export const CONVERSATION_PARTY_LINKED_BYS = ['person', 'grant'] as const;
 // The intent a person applies to a conversation (CV3, #2306); what the AI coworker suggests is never stored, only this decision is.
 export const CONVERSATION_INTENTS = ['question', 'order_or_price', 'complaint', 'invoice_request', 'spam'] as const;
+// Inbox smart routing (#12124, Wave D4): opt-in deterministic rules and round-robin fallback.
+export const CONVERSATION_ROUTING_FALLBACK_MODES = ['unassigned', 'round_robin'] as const;
+export const CONVERSATION_ROUTING_ASSIGN_MODES = ['member', 'round_robin'] as const;
+export const CONVERSATION_ROUTING_PROVIDERS = [
+  'sandbox',
+  'facebook_page',
+  'instagram',
+  'threads',
+  'zalo_oa',
+  'whatsapp',
+  'telegram',
+  'youtube',
+  'google_business',
+  'tiktok_shop',
+  'email',
+  'bio_inquiry',
+] as const;
+export type ConversationSettingTable = Refine<
+  G.KernelConversationSettingTable,
+  {
+    routing_fallback_mode: Generated<(typeof CONVERSATION_ROUTING_FALLBACK_MODES)[number]>;
+  }
+>;
+export type ConversationRoutingRuleTable = Refine<
+  G.KernelConversationRoutingRuleTable,
+  {
+    channel_provider: (typeof CONVERSATION_ROUTING_PROVIDERS)[number] | null;
+    conversation_kind: (typeof CONVERSATION_KINDS)[number] | null;
+    assign_mode: (typeof CONVERSATION_ROUTING_ASSIGN_MODES)[number];
+  }
+>;
+export type ConversationRoutingCursorTable = G.KernelConversationRoutingCursorTable;
 export const MESSAGE_DIRECTIONS = ['in', 'out'] as const;
 export const MESSAGE_AUTHOR_KINDS = ['contact', 'member', 'system'] as const;
 export const MESSAGE_SEND_STATES = ['queued', 'sending', 'sent', 'failed', 'unknown'] as const;
@@ -2142,6 +2179,40 @@ export const AD_SYNC_RUN_STATUSES = ['ok', 'failed'] as const;
 export const AD_ERROR_KINDS = ['token_expired', 'permission', 'bad_request', 'rate_limited', 'transient', 'unknown'] as const;
 export type AdErrorKind = (typeof AD_ERROR_KINDS)[number];
 export type AdsAdAccountTable = Refine<G.AdsAdAccountTable, { last_error_kind: AdErrorKind | null }>;
+export const EMAIL_BYO_PROVIDERS = ['resend', 'ses', 'postmark'] as const;
+export type EmailByoProvider = (typeof EMAIL_BYO_PROVIDERS)[number];
+export const EMAIL_PROVIDER_ACCOUNT_STATUSES = ['active', 'auth_error'] as const;
+export type EmailProviderAccountStatus = (typeof EMAIL_PROVIDER_ACCOUNT_STATUSES)[number];
+export const EMAIL_PROVIDER_SES_REGIONS = [
+  'us-east-1',
+  'us-east-2',
+  'us-west-1',
+  'us-west-2',
+  'ap-southeast-1',
+  'ap-southeast-2',
+  'ap-northeast-1',
+  'ap-northeast-2',
+  'ap-south-1',
+  'eu-west-1',
+  'eu-west-2',
+  'eu-west-3',
+  'eu-central-1',
+  'eu-north-1',
+  'ca-central-1',
+  'sa-east-1',
+] as const;
+export type EmailProviderSesRegion = (typeof EMAIL_PROVIDER_SES_REGIONS)[number];
+export const EMAIL_PROVIDER_HEALTH_CHECK_STATUSES = ['untested', 'ok', 'auth_error', 'error'] as const;
+export type EmailProviderHealthCheckStatus = (typeof EMAIL_PROVIDER_HEALTH_CHECK_STATUSES)[number];
+export type EmailProviderAccountTable = Refine<
+  G.EmailProviderAccountTable,
+  {
+    provider: EmailByoProvider;
+    status: Generated<EmailProviderAccountStatus>;
+    ses_region: EmailProviderSesRegion | null;
+    last_health_check_status: Generated<EmailProviderHealthCheckStatus>;
+  }
+>;
 // The email module (#540, #541, email plan 3.4-3.5): sender domains and block templates.
 export const EMAIL_SENDER_DOMAIN_STATUSES = ['pending', 'verified', 'failing'] as const;
 export type EmailSenderDomainStatus = (typeof EMAIL_SENDER_DOMAIN_STATUSES)[number];
@@ -2453,6 +2524,8 @@ export const HR_INTERVIEW_BOOKING_LINK_STATUSES = ['active', 'booked', 'cancelle
 export type HrInterviewBookingLinkStatus = (typeof HR_INTERVIEW_BOOKING_LINK_STATUSES)[number];
 export const HR_PREBOARDING_INVITE_STATUSES = ['pending', 'submitted', 'approved', 'rejected', 'revoked'] as const;
 export type HrPreboardingInviteStatus = (typeof HR_PREBOARDING_INVITE_STATUSES)[number];
+export const HR_PREBOARDING_INVITE_KINDS = ['candidate', 'employee_self_onboarding'] as const;
+export type HrPreboardingInviteKind = (typeof HR_PREBOARDING_INVITE_KINDS)[number];
 // Departments per legal entity (#3412): optional team structure with default pay_function.
 export type HrDepartmentTable = Refine<
   G.HrDepartmentTable,
@@ -2496,6 +2569,7 @@ export type HrPreboardingInviteTable = Refine<
   {
     legal_entity_id: LegalEntityColumn;
     status: Generated<HrPreboardingInviteStatus>;
+    invite_kind: ColumnType<HrPreboardingInviteKind, HrPreboardingInviteKind | undefined, G.NotGranted>;
   },
   'legal_entity_id'
 >;
@@ -4052,6 +4126,70 @@ export type ProjectsProjectSnagTable = Refine<
   }
 >;
 
+export const PROJECT_DELIVERABLE_PROOF_KINDS = [
+  'design',
+  'document',
+  'video_frame',
+  'cad',
+  'other',
+] as const;
+export type ProjectDeliverableProofKind = (typeof PROJECT_DELIVERABLE_PROOF_KINDS)[number];
+
+export const PROJECT_DELIVERABLE_PROOF_STATUSES = [
+  'draft',
+  'in_review',
+  'changes_requested',
+  'approved',
+  'archived',
+] as const;
+export type ProjectDeliverableProofStatus = (typeof PROJECT_DELIVERABLE_PROOF_STATUSES)[number];
+
+export const PROJECT_DELIVERABLE_PROOF_DECISIONS = ['approved', 'changes_requested'] as const;
+export type ProjectDeliverableProofDecision = (typeof PROJECT_DELIVERABLE_PROOF_DECISIONS)[number];
+
+export const PROJECT_DELIVERABLE_PROOF_DECIDED_VIAS = ['internal', 'portal'] as const;
+export type ProjectDeliverableProofDecidedVia = (typeof PROJECT_DELIVERABLE_PROOF_DECIDED_VIAS)[number];
+
+export const PROJECT_DELIVERABLE_PROOF_CONTENT_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'application/pdf',
+] as const;
+export type ProjectDeliverableProofContentType = (typeof PROJECT_DELIVERABLE_PROOF_CONTENT_TYPES)[number];
+
+export const PROJECT_DELIVERABLE_PROOF_PIN_AUTHOR_KINDS = ['member', 'client'] as const;
+export type ProjectDeliverableProofPinAuthorKind =
+  (typeof PROJECT_DELIVERABLE_PROOF_PIN_AUTHOR_KINDS)[number];
+
+export const PROJECT_DELIVERABLE_PROOF_PIN_STATUSES = ['open', 'resolved'] as const;
+export type ProjectDeliverableProofPinStatus = (typeof PROJECT_DELIVERABLE_PROOF_PIN_STATUSES)[number];
+
+export type ProjectsProjectDeliverableProofTable = Refine<
+  G.ProjectsProjectDeliverableProofTable,
+  {
+    deliverable_kind: Generated<ProjectDeliverableProofKind>;
+    status: Generated<ProjectDeliverableProofStatus>;
+    decision: ProjectDeliverableProofDecision | null;
+    decided_via: ProjectDeliverableProofDecidedVia | null;
+  }
+>;
+
+export type ProjectsProjectDeliverableProofRevisionTable = Refine<
+  G.ProjectsProjectDeliverableProofRevisionTable,
+  {
+    content_type: ProjectDeliverableProofContentType;
+  }
+>;
+
+export type ProjectsProjectDeliverableProofPinTable = Refine<
+  G.ProjectsProjectDeliverableProofPinTable,
+  {
+    author_kind: ProjectDeliverableProofPinAuthorKind;
+    status: Generated<ProjectDeliverableProofPinStatus>;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -4823,6 +4961,7 @@ type Refined = Tables<{
   'ludy_email.campaign_recipient': EmailCampaignRecipientTable;
   'ludy_email.consent_event': EmailConsentEventTable;
   'ludy_email.marketing_setting': EmailMarketingSettingTable;
+  'ludy_email.provider_account': EmailProviderAccountTable;
   'ludy_email.sender_domain': EmailSenderDomainTable;
   'ludy_email.sequence': EmailSequenceTable;
   'ludy_email.sequence_enrollment': EmailSequenceEnrollmentTable;
@@ -4865,6 +5004,7 @@ type Refined = Tables<{
   'ludy_crm.party_profile': CrmPartyProfileTable;
   'ludy_crm.party_whatsapp_consent': CrmPartyWhatsappConsentTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
+  'ludy_crm.pipeline': CrmPipelineTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
   'ludy_crm.quote': CrmQuoteTable;
@@ -5014,6 +5154,9 @@ type Refined = Tables<{
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_deliverable_proof': ProjectsProjectDeliverableProofTable;
+  'ludy_projects.project_deliverable_proof_pin': ProjectsProjectDeliverableProofPinTable;
+  'ludy_projects.project_deliverable_proof_revision': ProjectsProjectDeliverableProofRevisionTable;
   'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_handover_pack': ProjectsProjectHandoverPackTable;
@@ -5121,6 +5264,9 @@ type Refined = Tables<{
   'ludy_kernel.conversation_composing': ConversationComposingTable;
   'ludy_kernel.conversation_draft': ConversationDraftTable;
   'ludy_kernel.conversation_note': ConversationNoteTable;
+  'ludy_kernel.conversation_routing_cursor': ConversationRoutingCursorTable;
+  'ludy_kernel.conversation_routing_rule': ConversationRoutingRuleTable;
+  'ludy_kernel.conversation_setting': ConversationSettingTable;
   'ludy_kernel.external_call': ExternalCallTable;
   'ludy_kernel.external_mcp_action_proposal': ExternalMcpActionProposalTable;
   'ludy_kernel.external_mcp_server': ExternalMcpServerTable;

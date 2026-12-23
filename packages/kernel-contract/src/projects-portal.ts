@@ -21,6 +21,11 @@ import {
   type ProjectPortalPublicDefectTicket,
   type ProjectPortalPublicWarrantyCard,
 } from './projects-snags-warranty.ts';
+import {
+  PROJECT_PROOF_PORTAL_LIST_MAX,
+  zProjectPortalPublicProof,
+  type ProjectPortalPublicProof,
+} from './projects-proofs.ts';
 import { zId, zLocalDate, zTaskStatus } from './schemas.ts';
 
 type PortalTaskStatus = z.infer<typeof zTaskStatus>;
@@ -994,6 +999,7 @@ export interface ProjectPortalPublicViewOpen {
   csat?: ProjectPortalPublicCsatSection | null | undefined;
   warrantyCard?: ProjectPortalPublicWarrantyCard | null | undefined;
   defectTickets?: ProjectPortalPublicDefectTicket[] | undefined;
+  proofs?: ProjectPortalPublicProof[] | undefined;
 }
 
 export interface ProjectPortalPublicViewOpenInput {
@@ -1020,6 +1026,7 @@ export interface ProjectPortalPublicViewOpenInput {
   csat?: ProjectPortalPublicCsatSection | null | undefined;
   warrantyCard?: ProjectPortalPublicWarrantyCard | null | undefined;
   defectTickets?: ProjectPortalPublicDefectTicket[] | undefined;
+  proofs?: ProjectPortalPublicProof[] | undefined;
 }
 
 export const zProjectPortalPublicViewOpen: z.ZodType<
@@ -1052,6 +1059,7 @@ export const zProjectPortalPublicViewOpen: z.ZodType<
   csat: zProjectPortalPublicCsatSection.nullable().optional(),
   warrantyCard: zProjectPortalPublicWarrantyCard.nullable().optional(),
   defectTickets: z.array(zProjectPortalPublicDefectTicket).max(PROJECT_SNAG_PORTAL_LIST_MAX).optional(),
+  proofs: z.array(zProjectPortalPublicProof).max(PROJECT_PROOF_PORTAL_LIST_MAX).optional(),
 });
 
 export type ProjectPortalPublicView = ProjectPortalPublicViewOtpRequired | ProjectPortalPublicViewOpen;

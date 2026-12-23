@@ -56,6 +56,8 @@ function requireHumanBrowserUser(ctx: CommandContext): string {
   return ctx.actor.userId;
 }
 
+// Keep this single-table FOR UPDATE without joining pipeline_stage so READ COMMITTED EvalPlanQual rechecks
+// never drop rows when a concurrent crm.deal.move updates stage_id while reassign_owner/set_close_date waits.
 async function lockDealsInOrder(ctx: CommandContext, sortedIds: readonly string[]): Promise<LockedDealRow[]> {
   if (sortedIds.length === 0) return [];
   return ctx.trx
@@ -94,12 +96,16 @@ export const dealBulkUpdate = defineCommand({
       // Lock pipeline before any deal row locks (matches crm.deal.move lock hierarchy).
       await lockPipeline(ctx);
       const stage = await ctx.trx
-        .selectFrom('ludy_crm.pipeline_stage')
-        .select(['id', 'name', 'kind'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.stageId)
+        .selectFrom('ludy_crm.pipeline_stage as s')
+        .innerJoin('ludy_crm.pipeline as pl', (j) => j.onRef('pl.org_id', '=', 's.org_id').onRef('pl.id', '=', 's.pipeline_id'))
+        .select(['s.id', 's.name', 's.kind', 'pl.archived_at'])
+        .where('s.org_id', '=', ctx.orgId)
+        .where('s.id', '=', input.stageId)
         .executeTakeFirst();
       if (!stage) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn này');
+      if (stage.archived_at !== null) {
+        throw new DomainError('PIPELINE_ARCHIVED', 422, 'Không thể chuyển cơ hội vào quy trình bán hàng đã lưu trữ');
+      }
 
       const stageKind = stage.kind as DealStageKind;
       const closing = stageKind !== 'open';
@@ -181,15 +187,27 @@ export const dealBulkUpdate = defineCommand({
         }
 
         const movingIds = stageChangedDeals.map((d) => d.id);
-        const nextClosedAt = closing ? ctx.now : null;
-        const nextLostReason = stageKind === 'lost' ? normalizedLostReason : null;
+        // Safe to read source stage kinds in a separate query because move_stage holds lockPipeline(ctx).
+        const fromStageIds = [...new Set(stageChangedDeals.map((d) => d.stage_id))];
+        const fromStageRows = await ctx.trx
+          .selectFrom('ludy_crm.pipeline_stage')
+          .select(['id', 'kind'])
+          .where('org_id', '=', ctx.orgId)
+          .where(sql<boolean>`id = ANY(${fromStageIds}::uuid[])`)
+          .execute();
+        const fromStageKindById = new Map(fromStageRows.map((r) => [r.id, r.kind]));
+        // Preserve closed_at (and lost_reason on lost-to-lost when not replaced) for cross-pipeline same-closed-kind moves (#12026).
+        const preserveClosed = stageChangedDeals.map((d) => closing && fromStageKindById.get(d.stage_id) === stageKind);
 
         if (stageKind === 'won') {
           await sql`
             UPDATE ludy_crm.deal AS d
             SET stage_id = ${stage.id}::uuid,
                 sort_key = v.sort_key,
-                closed_at = ${nextClosedAt}::timestamptz,
+                closed_at = CASE
+                  WHEN v.preserve_closed AND d.closed_at IS NOT NULL THEN d.closed_at
+                  ELSE ${ctx.now}::timestamptz
+                END,
                 lost_reason = NULL,
                 referral_won_at = CASE
                   WHEN d.referred_by_party_id IS NOT NULL AND d.referral_won_at IS NULL THEN ${ctx.now}::timestamptz
@@ -198,7 +216,26 @@ export const dealBulkUpdate = defineCommand({
                 version = d.version + 1,
                 updated_by = ${userId}::uuid,
                 updated_at = ${ctx.now}::timestamptz
-            FROM unnest(${movingIds}::uuid[], ${movingKeys}::text[]) AS v(id, sort_key)
+            FROM unnest(${movingIds}::uuid[], ${movingKeys}::text[], ${preserveClosed}::boolean[]) AS v(id, sort_key, preserve_closed)
+            WHERE d.org_id = ${ctx.orgId}::uuid AND d.id = v.id
+          `.execute(ctx.trx);
+        } else if (stageKind === 'lost') {
+          await sql`
+            UPDATE ludy_crm.deal AS d
+            SET stage_id = ${stage.id}::uuid,
+                sort_key = v.sort_key,
+                closed_at = CASE
+                  WHEN v.preserve_closed AND d.closed_at IS NOT NULL THEN d.closed_at
+                  ELSE ${ctx.now}::timestamptz
+                END,
+                lost_reason = CASE
+                  WHEN v.preserve_closed THEN COALESCE(${normalizedLostReason}::text, d.lost_reason)
+                  ELSE ${normalizedLostReason}::text
+                END,
+                version = d.version + 1,
+                updated_by = ${userId}::uuid,
+                updated_at = ${ctx.now}::timestamptz
+            FROM unnest(${movingIds}::uuid[], ${movingKeys}::text[], ${preserveClosed}::boolean[]) AS v(id, sort_key, preserve_closed)
             WHERE d.org_id = ${ctx.orgId}::uuid AND d.id = v.id
           `.execute(ctx.trx);
         } else {
@@ -206,8 +243,8 @@ export const dealBulkUpdate = defineCommand({
             UPDATE ludy_crm.deal AS d
             SET stage_id = ${stage.id}::uuid,
                 sort_key = v.sort_key,
-                closed_at = ${nextClosedAt}::timestamptz,
-                lost_reason = ${nextLostReason}::text,
+                closed_at = NULL,
+                lost_reason = NULL,
                 version = d.version + 1,
                 updated_by = ${userId}::uuid,
                 updated_at = ${ctx.now}::timestamptz
@@ -230,12 +267,24 @@ export const dealBulkUpdate = defineCommand({
           )
           .execute();
 
-        const activityKind = stageKind === 'won' ? 'deal.won' : stageKind === 'lost' ? 'deal.lost' : 'deal.stage_changed';
-        const activitySummary =
-          stageKind === 'won' ? 'Cơ hội đã thắng' : stageKind === 'lost' ? 'Cơ hội đã thua' : 'Chuyển cơ hội sang giai đoạn khác';
+        const newlyClosedDeals = closing
+          ? stageChangedDeals.filter((d) => fromStageKindById.get(d.stage_id) !== stageKind)
+          : [];
+        const newlyClosedIds = new Set(newlyClosedDeals.map((d) => d.id));
 
         for (const d of stageChangedDeals) {
           await closeNextSteps(ctx, d.id, closing ? 'deal_closed' : 'deal_moved');
+          const enteredClosedKind = newlyClosedIds.has(d.id);
+          const activityKind = enteredClosedKind
+            ? stageKind === 'won'
+              ? 'deal.won'
+              : 'deal.lost'
+            : 'deal.stage_changed';
+          const activitySummary = enteredClosedKind
+            ? stageKind === 'won'
+              ? 'Cơ hội đã thắng'
+              : 'Cơ hội đã thua'
+            : 'Chuyển cơ hội sang giai đoạn khác';
           await ctx.activity('kernel.party', d.party_id, activityKind, activitySummary);
           if (stageKind === 'won' && d.referred_by_party_id !== null && d.referral_won_at === null) {
             await ctx.activity('kernel.party', d.referred_by_party_id, REFERRAL_WON_ACTIVITY_KIND, 'Cơ hội được giới thiệu đã thắng');
@@ -243,7 +292,7 @@ export const dealBulkUpdate = defineCommand({
         }
 
         if (stageKind === 'won' || stageKind === 'lost') {
-          const triggeredPartyIds = [...new Set(stageChangedDeals.map((d) => d.party_id))];
+          const triggeredPartyIds = [...new Set(newlyClosedDeals.map((d) => d.party_id))];
           if (triggeredPartyIds.length > 0) {
             await triggerEmailSequencesForCrm(ctx, {
               triggerKind: stageKind === 'won' ? 'deal_won' : 'deal_lost',

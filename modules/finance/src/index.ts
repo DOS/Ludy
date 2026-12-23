@@ -682,12 +682,17 @@ export {
   type CarryForwardSnapshotResult,
 } from './carry-forward.ts';
 export {
+  DECREE_441_SCAN_HARD_CAP,
+  DECREE_441_SCAN_PAGE_SIZE,
   financeManagerialPnlPeriod,
   financeSupplierRiskScan,
   financeTaxRiskAuditPeriod,
+  readCitDecree441Candidates,
   zManagerialPnlPeriodInput,
   zSupplierRiskScanInput,
   zTaxRiskAuditPeriodInput,
+  type CitDecree441ScanOptions,
+  type CitDecree441ScanResult,
   type ManagerialPnlPeriodInput,
   type SupplierRiskScanInput,
   type TaxRiskAuditPeriodInput,

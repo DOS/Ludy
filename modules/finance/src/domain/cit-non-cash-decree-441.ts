@@ -3,7 +3,7 @@
 // under Decree 441/2026/ND-CP (issued and effective 2026-12-14, applicable from tax year 2026; #11958).
 // Explicitly separated from input-VAT deduction checks (Law on VAT 48/2024/QH15 Art. 14 & Decree 181/2025/ND-CP Art. 26).
 // Never auto-concludes tax deductibility or auto-modifies books/filings: every flagged item requires human accountant verification.
-import { money, type LegalCitationId, type Money } from '@ludy/l10n-vn';
+import { Decimal, money, type LegalCitationId, type Money } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
 import { paymentMethodKind } from './non-cash-payment.ts';
 
@@ -13,6 +13,21 @@ export const CIT_DECREE_441_ISSUED_DATE = '2026-12-14' as const;
 export const CIT_DECREE_441_EFFECTIVE_TAX_YEAR = 2026 as const;
 export const CIT_DECREE_441_EFFECTIVE_FROM = '2026-01-01' as const;
 export const CIT_DECREE_441_THRESHOLD_VND: Money = '5000000';
+export const DECREE_441_SCAN_CAP = 1000 as const;
+
+/**
+ * Slices a `LIMIT (cap + 1)` Decree 441 scan result back to `cap` and flags truncation when
+ * an extra row was returned, so truncated scans never silently appear complete.
+ */
+export function sliceDecree441ScanRows<T>(
+  rows: readonly T[],
+  cap: number = DECREE_441_SCAN_CAP,
+): { rows: readonly T[]; truncated: boolean } {
+  if (rows.length > cap) {
+    return { rows: rows.slice(0, cap), truncated: true };
+  }
+  return { rows, truncated: false };
+}
 export const CIT_DECREE_441_LEGAL_REF_ID: LegalCitationId = 'vn/nd/441-2026-nd-cp/art-1';
 export const CIT_DECREE_441_REVIEW_STATUS = 'needs_accountant_verification' as const;
 export const CIT_DECREE_441_REVIEW_LABEL_VI = 'Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP' as const;
@@ -390,4 +405,358 @@ export function evaluateCitDecree441Exceptions(input: {
     totalCandidateCount: candidates.length,
     totalCandidateAmount: canonical(totalAmount),
   };
+}
+
+export type CitDecree441SettlementLink =
+  | { kind: 'document_id'; documentId: string; amount: Money }
+  | { kind: 'invoice_ref'; invoiceSeries: string; invoiceNumber: string };
+
+export interface CitDecree441FlaggedDocBudget {
+  documentId: string;
+  partyId: string | null;
+  invoiceDate: string;
+  /** Optional ledger posting date (journal_entry.entry_date); when later than invoiceDate, AP dedup starts on postingDate. */
+  postingDate?: string | null | undefined;
+  invoiceSeries?: string | null | undefined;
+  invoiceNumber?: string | null | undefined;
+  /** Remaining unpaid AP (331) amount eligible to deduplicate against Dr 331 cash vouchers. */
+  apDedupBudget: Money;
+}
+
+export interface CitDecree441ApVoucherDedupInput {
+  voucherId: string;
+  voucherDate: string;
+  partyId: string | null;
+  debitPurchaseAmount: Money;
+  debit331Amount: Money;
+  settlementLinks?: readonly CitDecree441SettlementLink[] | undefined;
+}
+
+const POSITIVE_VND_AMOUNT_RE = /^[0-9]{1,15}(?:\.[0-9]{1,4})?$/;
+const POSITIVE_FX_VND_RE = /^[0-9]+(?:\.[0-9]+)?$/;
+
+function parsePositiveAmount(raw: unknown, pattern: RegExp): Money | null {
+  const str =
+    typeof raw === 'string'
+      ? raw
+      : typeof raw === 'number' && Number.isFinite(raw)
+        ? String(raw)
+        : null;
+  if (str === null) return null;
+  const trimmed = str.trim();
+  if (!pattern.test(trimmed)) return null;
+  const dec = money(trimmed);
+  return dec.greaterThan(0) ? canonical(dec) : null;
+}
+
+/**
+ * Extracts explicit document settlement links stored on a cash voucher or its proposal payload
+ * (invoiceAllocations, feeSettlement, fx_settlements, or matchedBy.invoice).
+ */
+export function extractCitDecree441SettlementLinks(raw: {
+  fxSettlements?: unknown;
+  invoiceAllocations?: unknown;
+  feeSettlement?: unknown;
+  matchedInvoiceSeries?: string | null | undefined;
+  matchedInvoiceNumber?: string | null | undefined;
+}): CitDecree441SettlementLink[] {
+  const links: CitDecree441SettlementLink[] = [];
+
+  if (Array.isArray(raw.invoiceAllocations)) {
+    for (const item of raw.invoiceAllocations) {
+      if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const docId = typeof rec['documentId'] === 'string' ? rec['documentId'].trim().toLowerCase() : '';
+      const amt = parsePositiveAmount(rec['amount'], POSITIVE_VND_AMOUNT_RE);
+      if (docId.length > 0 && amt !== null) {
+        links.push({ kind: 'document_id', documentId: docId, amount: amt });
+      }
+    }
+  }
+
+  if (raw.feeSettlement !== null && typeof raw.feeSettlement === 'object' && !Array.isArray(raw.feeSettlement)) {
+    const rec = raw.feeSettlement as Record<string, unknown>;
+    const docId = typeof rec['documentId'] === 'string' ? rec['documentId'].trim().toLowerCase() : '';
+    const amt = parsePositiveAmount(rec['invoiceOpenAmount'], POSITIVE_VND_AMOUNT_RE);
+    if (docId.length > 0 && amt !== null) {
+      links.push({ kind: 'document_id', documentId: docId, amount: amt });
+    }
+  }
+
+  if (Array.isArray(raw.fxSettlements)) {
+    for (const item of raw.fxSettlements) {
+      if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const docId = typeof rec['documentId'] === 'string' ? rec['documentId'].trim().toLowerCase() : '';
+      const amt = parsePositiveAmount(rec['bookVnd'], POSITIVE_FX_VND_RE);
+      if (docId.length > 0 && amt !== null) {
+        links.push({ kind: 'document_id', documentId: docId, amount: amt });
+      }
+    }
+  }
+
+  if (links.length === 0) {
+    const invoiceNumber = raw.matchedInvoiceNumber?.trim() ?? '';
+    if (invoiceNumber.length > 0) {
+      links.push({
+        kind: 'invoice_ref',
+        invoiceSeries: raw.matchedInvoiceSeries?.trim() ?? '',
+        invoiceNumber,
+      });
+    }
+  }
+
+  return links;
+}
+
+function normalizePartyKey(partyId: string | null | undefined): string | null {
+  if (!partyId) return null;
+  const normalized = partyId.trim().toLowerCase();
+  return normalized.length > 0 ? normalized : null;
+}
+
+/**
+ * Resolves the uncovered cash purchase amount per cash voucher after deduplicating Dr 331 AP
+ * settlements against already-flagged purchase_document candidates (#12060):
+ * 1. Pass 1 consumes explicit settlement links (invoiceAllocations, feeSettlement, fx_settlements,
+ *    matchedBy.invoice) first so linked vouchers claim only their target documents and vouchers
+ *    explicitly settling non-flagged / prior-month documents never consume unrelated flagged docs.
+ * 2. Pass 2 processes unlinked Dr 331 vouchers (or unallocated remainders) chronologically and
+ *    restricts matching strictly to flagged documents of the same party whose effective AP date
+ *    (max(invoiceDate, postingDate)) is on or before voucherDate, using a per-party FIFO cursor
+ *    and same-day bucket map so runtime stays O(N + M).
+ */
+export function resolveCitDecree441VoucherPurchaseAmounts(input: {
+  flaggedDocs: readonly CitDecree441FlaggedDocBudget[];
+  vouchers: readonly CitDecree441ApVoucherDedupInput[];
+}): Map<string, Money> {
+  interface MutableDoc {
+    documentId: string;
+    partyKey: string | null;
+    effectiveDate: string;
+    invoiceSeries: string;
+    invoiceNumber: string;
+    remaining: ReturnType<typeof money>;
+  }
+
+  const byDocId = new Map<string, MutableDoc>();
+  const byParty = new Map<string, MutableDoc[]>();
+  const byPartyDateAmount = new Map<string, { docs: MutableDoc[]; cursor: number }>();
+
+  for (const doc of input.flaggedDocs) {
+    const budget = Decimal.max(money(0), money(doc.apDedupBudget));
+    if (!budget.greaterThan(0)) continue;
+    const normalizedId = doc.documentId.trim().toLowerCase();
+    const partyKey = normalizePartyKey(doc.partyId);
+    const effectiveDate =
+      doc.postingDate && doc.postingDate > doc.invoiceDate ? doc.postingDate : doc.invoiceDate;
+    const state: MutableDoc = {
+      documentId: normalizedId,
+      partyKey,
+      effectiveDate,
+      invoiceSeries: doc.invoiceSeries?.trim() ?? '',
+      invoiceNumber: doc.invoiceNumber?.trim() ?? '',
+      remaining: budget,
+    };
+    byDocId.set(normalizedId, state);
+    if (partyKey !== null) {
+      const list = byParty.get(partyKey);
+      if (list) list.push(state);
+      else byParty.set(partyKey, [state]);
+      const amtKey = `${partyKey}\0${effectiveDate}\0${canonical(budget)}`;
+      const bucket = byPartyDateAmount.get(amtKey);
+      if (bucket) bucket.docs.push(state);
+      else byPartyDateAmount.set(amtKey, { docs: [state], cursor: 0 });
+    }
+  }
+
+  for (const list of byParty.values()) {
+    list.sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate) || a.documentId.localeCompare(b.documentId));
+  }
+  for (const bucket of byPartyDateAmount.values()) {
+    bucket.docs.sort((a, b) => a.documentId.localeCompare(b.documentId));
+  }
+
+  const sortedVouchers = input.vouchers
+    .slice()
+    .sort((a, b) => a.voucherDate.localeCompare(b.voucherDate) || a.voucherId.localeCompare(b.voucherId));
+
+  const deductedByVoucher = new Map<string, ReturnType<typeof money>>();
+  const unallocatedByVoucher = new Map<string, ReturnType<typeof money>>();
+
+  // Pass 1: Explicit settlement links claim their exact target documents before any heuristic runs.
+  for (const v of sortedVouchers) {
+    const debit331 = Decimal.max(money(0), money(v.debit331Amount));
+    if (!debit331.greaterThan(0)) continue;
+    const links = v.settlementLinks ?? [];
+    if (links.length === 0) {
+      unallocatedByVoucher.set(v.voucherId, debit331);
+      continue;
+    }
+
+    const voucherPartyKey = normalizePartyKey(v.partyId);
+    let allocatedAcrossAllDocs = money(0);
+    let deductedFromFlagged = money(0);
+
+    for (const link of links) {
+      const room = debit331.minus(allocatedAcrossAllDocs);
+      if (!room.greaterThan(0)) break;
+
+      if (link.kind === 'document_id') {
+        const linkAmt = Decimal.min(Decimal.max(money(0), money(link.amount)), room);
+        if (!linkAmt.greaterThan(0)) continue;
+        allocatedAcrossAllDocs = allocatedAcrossAllDocs.plus(linkAmt);
+        const doc = byDocId.get(link.documentId.trim().toLowerCase());
+        // Explicit documentId links (invoiceAllocations, feeSettlement, fx_settlements) were already
+        // date-validated at approval time, so honor them even if the document's JE was later revised.
+        if (
+          doc &&
+          doc.remaining.greaterThan(0) &&
+          (doc.partyKey === null || voucherPartyKey === null || doc.partyKey === voucherPartyKey)
+        ) {
+          const consumed = Decimal.min(linkAmt, doc.remaining);
+          doc.remaining = doc.remaining.minus(consumed);
+          deductedFromFlagged = deductedFromFlagged.plus(consumed);
+        }
+      } else {
+        // Explicit invoice reference (matchedBy.invoice): applies strictly to that invoice; never falls back to another doc.
+        allocatedAcrossAllDocs = allocatedAcrossAllDocs.plus(room);
+        if (voucherPartyKey !== null) {
+          const partyDocs = byParty.get(voucherPartyKey) ?? [];
+          const doc = partyDocs.find(
+            (d) =>
+              d.remaining.greaterThan(0) &&
+              d.effectiveDate <= v.voucherDate &&
+              d.invoiceSeries === link.invoiceSeries &&
+              d.invoiceNumber === link.invoiceNumber,
+          );
+          if (doc) {
+            const consumed = Decimal.min(room, doc.remaining);
+            doc.remaining = doc.remaining.minus(consumed);
+            deductedFromFlagged = deductedFromFlagged.plus(consumed);
+          }
+        }
+      }
+    }
+
+    if (deductedFromFlagged.greaterThan(0)) {
+      deductedByVoucher.set(v.voucherId, deductedFromFlagged);
+    }
+    const unallocated = Decimal.max(money(0), debit331.minus(allocatedAcrossAllDocs));
+    if (unallocated.greaterThan(0)) {
+      unallocatedByVoucher.set(v.voucherId, unallocated);
+    }
+  }
+
+  // Pass 2: Unlinked Dr 331 vouchers (or unallocated remainders) match chronologically against
+  // same-party flagged documents with effectiveDate <= voucherDate (O(1) amortized same-day exact-amount
+  // bucket cursor first, then O(N+M) FIFO cursor).
+  const fifoCursorByParty = new Map<string, number>();
+
+  for (const v of sortedVouchers) {
+    let remainingToMatch = unallocatedByVoucher.get(v.voucherId) ?? money(0);
+    const voucherPartyKey = normalizePartyKey(v.partyId);
+    if (!remainingToMatch.greaterThan(0) || voucherPartyKey === null) continue;
+    const partyDocs = byParty.get(voucherPartyKey);
+    if (!partyDocs || partyDocs.length === 0) continue;
+
+    let deducted = deductedByVoucher.get(v.voucherId) ?? money(0);
+
+    const amtBucket = byPartyDateAmount.get(`${voucherPartyKey}\0${v.voucherDate}\0${canonical(remainingToMatch)}`);
+    let matchedExactSameDay = false;
+    if (amtBucket) {
+      while (amtBucket.cursor < amtBucket.docs.length) {
+        const doc = amtBucket.docs[amtBucket.cursor];
+        amtBucket.cursor += 1;
+        if (doc && doc.remaining.equals(remainingToMatch)) {
+          doc.remaining = money(0);
+          deducted = deducted.plus(remainingToMatch);
+          remainingToMatch = money(0);
+          matchedExactSameDay = true;
+          break;
+        }
+      }
+    }
+
+    if (!matchedExactSameDay) {
+      let idx = fifoCursorByParty.get(voucherPartyKey) ?? 0;
+      while (idx < partyDocs.length && remainingToMatch.greaterThan(0)) {
+        const doc = partyDocs[idx];
+        if (!doc) break;
+        if (!doc.remaining.greaterThan(0)) {
+          idx += 1;
+          continue;
+        }
+        if (doc.effectiveDate > v.voucherDate) break;
+        const consumed = Decimal.min(remainingToMatch, doc.remaining);
+        doc.remaining = doc.remaining.minus(consumed);
+        deducted = deducted.plus(consumed);
+        remainingToMatch = remainingToMatch.minus(consumed);
+        if (!doc.remaining.greaterThan(0)) {
+          idx += 1;
+        }
+      }
+      fifoCursorByParty.set(voucherPartyKey, idx);
+    }
+
+    if (deducted.greaterThan(0)) {
+      deductedByVoucher.set(v.voucherId, deducted);
+    }
+  }
+
+  const out = new Map<string, Money>();
+  for (const v of input.vouchers) {
+    const debitPurchase = Decimal.max(money(0), money(v.debitPurchaseAmount));
+    const debit331 = Decimal.max(money(0), money(v.debit331Amount));
+    const deducted = deductedByVoucher.get(v.voucherId) ?? money(0);
+    const uncovered331 = Decimal.max(money(0), debit331.minus(deducted));
+    const total = debitPurchase.plus(uncovered331);
+    if (total.greaterThan(0)) {
+      out.set(v.voucherId, canonical(total));
+    }
+  }
+  return out;
+}
+
+export interface Decree441KeysetCursor {
+  date: string;
+  id: string;
+}
+
+/**
+ * Bounded keyset pagination driver for Decree 441 candidate scans (#12060).
+ * Pages through rows using a (date, id) cursor up to `hardCap` and reports `truncated: true`
+ * strictly when at least one row exists beyond `hardCap`.
+ */
+export async function scanPaginatedDecree441Rows<T>(input: {
+  pageSize: number;
+  hardCap: number;
+  fetchPage: (cursor: Decree441KeysetCursor | null, limit: number) => Promise<readonly T[]>;
+  cursorOf: (row: T) => Decree441KeysetCursor;
+}): Promise<{ rows: T[]; truncated: boolean }> {
+  const pageSize = Number.isFinite(input.pageSize) ? Math.max(1, Math.floor(input.pageSize)) : DECREE_441_SCAN_CAP;
+  const hardCap = Number.isFinite(input.hardCap) ? Math.max(1, Math.floor(input.hardCap)) : DECREE_441_SCAN_CAP * 10;
+  const rows: T[] = [];
+  let cursor: Decree441KeysetCursor | null = null;
+
+  while (rows.length < hardCap) {
+    const remaining = hardCap - rows.length;
+    const take = Math.min(pageSize, remaining);
+    const fetched = await input.fetchPage(cursor, take + 1);
+    const hasMore = fetched.length > take;
+    const page = hasMore ? fetched.slice(0, take) : fetched;
+    for (const row of page) rows.push(row);
+
+    if (!hasMore || page.length === 0) {
+      return { rows, truncated: false };
+    }
+    if (rows.length >= hardCap) {
+      return { rows, truncated: true };
+    }
+    const last = page[page.length - 1];
+    if (!last) return { rows, truncated: false };
+    cursor = input.cursorOf(last);
+  }
+
+  return { rows, truncated: false };
 }

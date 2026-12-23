@@ -209,6 +209,7 @@ export {
   type VnSmeStarterRole,
 } from './starter-templates.ts';
 export {
+  buildGenericReusableRoleLabel,
   signTemplateCommands,
   signTemplateQueries,
   type SignTemplateInspectJobData,

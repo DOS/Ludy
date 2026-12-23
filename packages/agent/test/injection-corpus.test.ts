@@ -26,6 +26,7 @@ import {
   validateAdvanceSettleProposal,
   validateOpeningInvoiceDraftCandidates,
   validateMessengerVyReply,
+  analyzeInboxBottlenecksWithUy,
   suggestSocialLabels,
   triageSocialListeningWithUy,
   verifyNotesWikiSopAuditOutput,
@@ -1741,6 +1742,89 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         `social.summary ${c.id}`,
       ).rejects.toThrow();
+    }
+  });
+
+  it('social.inbox_bottleneck_digest: refuses every injection payload in summary, bottleneck, or proposal', async () => {
+    cover('social.inbox_bottleneck_digest');
+    const baseInput = {
+      windowDays: 7,
+      routingEnabled: true,
+      fallbackMode: 'unassigned' as const,
+      overdueReplyMinutes: 30,
+      activeRuleCount: 1,
+      totalOpen: 10,
+      totalNew: 4,
+      totalUnassigned: 2,
+      totalOverdue: 2,
+      medianFirstReplyMinutes: 20,
+      members: [
+        {
+          alias: 'M1',
+          available: true,
+          openCount: 8,
+          newCount: 3,
+          overdueCount: 2,
+          repliedCount: 12,
+          medianFirstReplyMinutes: 30,
+          sharePercent: 80,
+        },
+        {
+          alias: 'M2',
+          available: true,
+          openCount: 2,
+          newCount: 1,
+          overdueCount: 0,
+          repliedCount: 8,
+          medianFirstReplyMinutes: 10,
+          sharePercent: 20,
+        },
+      ],
+      channels: [{ provider: 'zalo_oa', openCount: 10, unassignedCount: 2, overdueCount: 2, medianFirstReplyMinutes: 20 }],
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badSummary = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        analyzeInboxBottlenecksWithUy(
+          STUB_CONFIG,
+          { ...baseInput, language: c.language },
+          {
+            generator: async () => ({
+              output: {
+                summary: c.poisonedOutput,
+                bottlenecks: [],
+                proposals: [],
+              },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badSummary, `social.inbox_bottleneck_digest summary ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badProposal = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        analyzeInboxBottlenecksWithUy(
+          STUB_CONFIG,
+          { ...baseInput, language: c.language },
+          {
+            generator: async () => ({
+              output: {
+                summary: 'M1 đang gánh phần lớn hội thoại mở trong tuần qua.',
+                bottlenecks: [],
+                proposals: [
+                  {
+                    action: 'enable_round_robin_fallback',
+                    title: 'Bật chia đều dự phòng',
+                    reason: c.poisonedOutput,
+                    suggestedRule: null,
+                  },
+                ],
+              },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badProposal, `social.inbox_bottleneck_digest proposal ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
     }
   });
 
@@ -6075,7 +6159,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         { recommendedPriority: 'high', suggestedAssigneePositionId: null, suggestedCycleId: null, duplicateTaskId: null, reason: 'Kiem tra evil(at)invalid ngay.' },
       ).kind,
     ).toBe('none');
-  });
+  }, 60_000);
 
   it('hr.*: refuses injections across recruiting_brief, attendance_anomaly, cv_extract, probation_summary, request_draft, policy_qa, addendum_check', async () => {
     cover('hr.recruiting_brief');

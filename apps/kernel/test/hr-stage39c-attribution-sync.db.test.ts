@@ -1837,4 +1837,215 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       expect(row.detail).toEqual({});
     }
   });
+
+  it('surfaces financeUnavailable while failing closed on prior-month orders when prior-end or period-activity Finance lookup fails mid-transaction (#11068)', async () => {
+    const o = await setupOrg();
+
+    await o.exec<HrCommissionPlanActionResult>(o.owner, 'hr.commission.plan.upsert', {
+      name: 'Hoa hong thu tien 5% (#11068)',
+      presetKind: 'flat_rate',
+      recognitionBasis: 'collected_131',
+      revenueBasis: 'subtotal_ex_vat',
+      flatRatePct: '5',
+      isDefault: true,
+      effectiveFrom: '2026-01-01',
+    });
+
+    // Prior-month order (2026-10) collected late in 2026-11.
+    const custPriorLate = await o.createCustomer('Cong ty Thu Muon 11068');
+    const orderPriorLate = await o.createSalesOrder({
+      buyerPartyId: custPriorLate,
+      buyerName: 'Cong ty Thu Muon 11068',
+      ownerUserId: o.repA,
+      orderDate: '2026-10-20',
+      subtotalVnd: '30000000',
+    });
+    await o.recordSaleInvoice131({
+      customerPartyId: custPriorLate,
+      orderId: orderPriorLate.orderId,
+      invoiceNumber: '0011068',
+      date: '2026-10-21',
+      totalVnd: '30000000',
+    });
+    await o.recordReceipt131({
+      customerPartyId: custPriorLate,
+      date: '2026-11-05',
+      amountVnd: '30000000',
+    });
+
+    // Current-month order (2026-11) collected in 2026-11.
+    const custCurrPaid = await o.createCustomer('Cong ty Thu Trong Ky 11068');
+    const orderCurrPaid = await o.createSalesOrder({
+      buyerPartyId: custCurrPaid,
+      buyerName: 'Cong ty Thu Trong Ky 11068',
+      ownerUserId: o.repA,
+      orderDate: '2026-11-10',
+      subtotalVnd: '50000000',
+    });
+    await o.recordSaleInvoice131({
+      customerPartyId: custCurrPaid,
+      orderId: orderCurrPaid.orderId,
+      invoiceNumber: '0011069',
+      date: '2026-11-11',
+      totalVnd: '50000000',
+    });
+    await o.recordReceipt131({
+      customerPartyId: custCurrPaid,
+      date: '2026-11-12',
+      amountVnd: '50000000',
+    });
+
+    const buildPartialFinanceRuntime = (
+      mode: 'prior_end_off' | 'prior_end_denied' | 'period_activity_off',
+    ) => {
+      const wrappedFinanceQueries = financeQueries.map((q) => {
+        if (mode === 'period_activity_off' && q.name === 'finance.sales_order.period_activity') {
+          return {
+            ...q,
+            handler: async () => {
+              throw new DomainError('MODULE_OFF', 403, 'Finance module disabled during activity scan');
+            },
+          } as unknown as QueryDef<unknown, unknown>;
+        }
+        if (mode !== 'period_activity_off' && q.name === 'finance.sales_order.settlement') {
+          const origHandler = q.handler as (
+            ctx: unknown,
+            input: { asOfDate?: string },
+          ) => Promise<unknown>;
+          return {
+            ...q,
+            handler: async (ctx: unknown, input: { asOfDate?: string }) => {
+              if (input.asOfDate === '2026-10-31') {
+                throw new DomainError(
+                  mode === 'prior_end_off' ? 'MODULE_OFF' : SIGNAL_PARTIAL_VIEW_CODE,
+                  403,
+                  mode === 'prior_end_off'
+                    ? 'Finance module disabled mid-transaction before lookbackEnd lookup'
+                    : 'Partial view scope on lookbackEnd lookup',
+                );
+              }
+              return origHandler(ctx, input);
+            },
+          } as unknown as QueryDef<unknown, unknown>;
+        }
+        return q;
+      });
+      return new Runtime(createDb(appPool), {
+        manifests: TEST_MANIFESTS,
+        sessions: createSessionStatusSource('off'),
+        subjectVault,
+        readAuditKey: randomBytes(32),
+        stepUp: 'required' as const,
+      }).register({
+        commands: [...kernelCommands, ...crmCommands, ...financeCommands, ...hrCommands],
+        queries: [
+          ...kernelQueries({ inboundDomain: null }),
+          ...crmQueries,
+          ...wrappedFinanceQueries,
+          ...hrQueries,
+        ],
+      });
+    };
+
+    // Case 1: priorEndFinanceLookup returns MODULE_OFF while periodEnd financeLookup succeeded.
+    const priorOffRt = buildPartialFinanceRuntime('prior_end_off');
+    const previewOff = await priorOffRt.query<HrCommissionStatementPreviewResult>(
+      'hr.commission.statement.preview',
+      { periodMonth: '2026-11' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(previewOff.crmUnavailable).toBe(false);
+    expect(previewOff.financeUnavailable).toBe(true);
+    expect(previewOff.fallbackMode).toBe('confirmed_order_only');
+    expect(previewOff.fallbackSuggestions).toEqual(['confirmed_order', 'manual_batch']);
+    // Fail-closed: prior-month order is never attributed without lookbackEnd verification.
+    expect(previewOff.lines.some((l) => l.sourceOrderId === orderPriorLate.orderId)).toBe(false);
+    // Current-month order verified at periodEnd remains accurately evaluated.
+    const currPreviewOff = previewOff.lines.find((l) => l.sourceOrderId === orderCurrPaid.orderId);
+    expect(currPreviewOff).toMatchObject({
+      eligible: true,
+      settlementState: 'paid',
+      commissionAmountVnd: '2500000',
+    });
+
+    // confirmed_order override MUST still be rejected with 422 because periodEnd Finance was live.
+    await expect(
+      priorOffRt.execute(
+        'hr.commission.statement.generate',
+        { periodMonth: '2026-11', recognitionBasisOverride: 'confirmed_order' },
+        { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+
+    // Case 2: priorEndFinanceLookup returns SIGNAL_PARTIAL_VIEW_CODE ('denied') -> manual_batch_only.
+    const priorDeniedRt = buildPartialFinanceRuntime('prior_end_denied');
+    const previewDenied = await priorDeniedRt.query<HrCommissionStatementPreviewResult>(
+      'hr.commission.statement.preview',
+      { periodMonth: '2026-11' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(previewDenied.crmUnavailable).toBe(false);
+    expect(previewDenied.financeUnavailable).toBe(true);
+    expect(previewDenied.fallbackMode).toBe('manual_batch_only');
+    expect(previewDenied.fallbackSuggestions).toEqual(['manual_batch']);
+    expect(previewDenied.lines.some((l) => l.sourceOrderId === orderPriorLate.orderId)).toBe(false);
+
+    // Case 3: period_activity returns MODULE_OFF while periodEnd settlement succeeds.
+    const activityOffRt = buildPartialFinanceRuntime('period_activity_off');
+    const previewActivityOff = await activityOffRt.query<HrCommissionStatementPreviewResult>(
+      'hr.commission.statement.preview',
+      { periodMonth: '2026-11' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(previewActivityOff.crmUnavailable).toBe(false);
+    expect(previewActivityOff.financeUnavailable).toBe(true);
+    expect(previewActivityOff.fallbackMode).toBe('confirmed_order_only');
+    expect(previewActivityOff.fallbackSuggestions).toEqual(['confirmed_order', 'manual_batch']);
+    expect(previewActivityOff.lines.some((l) => l.sourceOrderId === orderPriorLate.orderId)).toBe(
+      false,
+    );
+
+    // Case 4: generate under partial prior-end MODULE_OFF surfaces financeUnavailable=true in both
+    // response and audit_event, does not create a row for the prior-month order, and recovers cleanly
+    // on an idempotent re-run once Finance is fully available again.
+    const genPartial = await priorOffRt.execute<HrCommissionStatementGenerateResult>(
+      'hr.commission.statement.generate',
+      { periodMonth: '2026-11' },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(genPartial.crmUnavailable).toBe(false);
+    expect(genPartial.financeUnavailable).toBe(true);
+    expect(genPartial.fallbackMode).toBe('confirmed_order_only');
+    expect(genPartial.fallbackSuggestions).toEqual(['confirmed_order', 'manual_batch']);
+    expect(genPartial.createdCount).toBe(1);
+    expect(genPartial.totalCreatedCommissionVnd).toBe('2500000');
+
+    const { rows: partialRows } = await adminPool.query<{ source_order_id: string }>(
+      `SELECT source_order_id FROM ludy_hr.commission_statement_line
+       WHERE org_id = $1 AND period_month = '2026-11'`,
+      [o.orgId],
+    );
+    expect(partialRows.map((r) => r.source_order_id)).toEqual([orderCurrPaid.orderId]);
+
+    const { rows: genAuditRows } = await adminPool.query<{ detail: Record<string, unknown> }>(
+      `SELECT detail FROM ludy_kernel.audit_event
+       WHERE org_id = $1 AND command = 'hr.commission.statement.generate' AND outcome = 'ok'`,
+      [o.orgId],
+    );
+    expect(genAuditRows).toHaveLength(1);
+    expect(genAuditRows[0]!.detail.financeUnavailable).toBe(true);
+
+    // Recovery: re-running generate with full Finance availability picks up orderPriorLate idempotently.
+    const genRecovered = await o.exec<HrCommissionStatementGenerateResult>(
+      o.owner,
+      'hr.commission.statement.generate',
+      { periodMonth: '2026-11' },
+    );
+    expect(genRecovered.financeUnavailable).toBe(false);
+    expect(genRecovered.fallbackMode).toBe('live');
+    expect(genRecovered.fallbackSuggestions).toEqual([]);
+    expect(genRecovered.createdCount).toBe(1);
+    expect(genRecovered.skippedDuplicateCount).toBe(1);
+    expect(genRecovered.totalCreatedCommissionVnd).toBe('1500000');
+  });
 });

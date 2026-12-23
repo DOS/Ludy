@@ -96,6 +96,11 @@ export interface SignTemplateStudioAdapterProps {
   ) => void;
   readonly onUpdateFieldBox: (fieldId: string, box: NormalizedBox) => void;
   readonly onCommitFieldBox: (fieldId: string, originBox: NormalizedBox, finalBox: NormalizedBox) => void;
+  readonly onDuplicateField?: (fieldId: string, nextBox: NormalizedBox) => void;
+  readonly onBatchUpdateFieldBoxes?: (
+    updates: readonly { readonly fieldId: string; readonly box: NormalizedBox }[],
+  ) => void;
+  readonly onBatchDeleteFields?: (fieldIds: readonly string[]) => void;
   readonly onDeleteField: (fieldId: string) => void;
   readonly onPatchSelectedField: (
     fieldId: string,
@@ -187,6 +192,9 @@ export function SignTemplateStudioAdapter({
   onAddField,
   onUpdateFieldBox,
   onCommitFieldBox,
+  onDuplicateField,
+  onBatchUpdateFieldBoxes,
+  onBatchDeleteFields,
   onDeleteField,
   onPatchSelectedField,
   onAddAttachmentPack,
@@ -765,6 +773,9 @@ export function SignTemplateStudioAdapter({
       onAddField={onAddField}
       onUpdateFieldBox={onUpdateFieldBox}
       onCommitFieldBox={onCommitFieldBox}
+      {...(onDuplicateField ? { onDuplicateField } : {})}
+      {...(onBatchUpdateFieldBoxes ? { onBatchUpdateFieldBoxes } : {})}
+      {...(onBatchDeleteFields ? { onBatchDeleteFields } : {})}
       onDeleteField={onDeleteField}
       onApplyProposal={(proposal, adjustedBox) => {
         onApplySingleVyProposal?.(proposal, adjustedBox);

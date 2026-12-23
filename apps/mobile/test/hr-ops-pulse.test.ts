@@ -430,6 +430,8 @@ describe('Action Feed filtering, formatting, and safe in-app routing', () => {
       'hiring-budget-alert',
       'global-payroll-draft-open',
       'global-payroll-missing-payout-details',
+      'hr-onboarding-missing-payroll-fields',
+      'hr-self-onboarding-pending-review',
     ];
     for (const id of allItemIds) {
       expect(tVi(actionFeedItemTitleKey(id)).trim()).not.toBe('');
@@ -469,6 +471,8 @@ describe('Action Feed filtering, formatting, and safe in-app routing', () => {
       'hiringBudgetAlert',
       'globalPayrollDraftOpen',
       'globalPayrollMissingPayoutDetails',
+      'hrOnboardingMissingPayrollFields',
+      'hrSelfOnboardingPendingReview',
     ];
     for (const key of allBriefKeys) {
       const bullet: HrActionFeedBriefBullet = {

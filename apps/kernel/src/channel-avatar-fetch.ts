@@ -3,15 +3,18 @@
 // @ludy/kernel-runtime egress guard (zero cookies/auth headers, DNS-pinned public IPs, strict CDN host allowlist,
 // bounded redirects/bytes), verifies real PNG/JPEG/WebP magic bytes (rejecting SVG/HTML/oversize), and re-encodes as
 // an inline raster data URL matching the channel policy avatar CHECK constraint.
-import { guardedFetch, type EgressOptions } from '@ludy/kernel-runtime';
+import { EgressError, guardedFetch, type EgressOptions } from '@ludy/kernel-runtime';
 
 export const AVATAR_FETCH_TIMEOUT_MS = 5_000;
 export const AVATAR_FETCH_MAX_BYTES = 98_304;
 export const AVATAR_MAX_REDIRECTS = 2;
 export const AVATAR_DATA_URL_MAX_BYTES = 131_072;
+// Largest raw byte length whose base64 encoding plus the longest allowed prefix (`data:image/jpeg;base64,`, 23 bytes) fits within AVATAR_DATA_URL_MAX_BYTES.
+export const AVATAR_RAW_DATA_URL_FIT_BYTES = Math.floor((AVATAR_DATA_URL_MAX_BYTES - 24) / 4) * 3;
 export const AVATAR_URL_MAX_LENGTH = 2048;
 
 export type AvatarMimeType = 'image/png' | 'image/jpeg' | 'image/webp';
+export type FetchChannelAvatarResult = { kind: 'ok'; dataUrl: string } | { kind: 'transient' } | { kind: 'invalid' };
 
 const EXACT_ALLOWED_HOSTS: ReadonlySet<string> = new Set([
   'graph.facebook.com',
@@ -28,6 +31,8 @@ const SUFFIX_ALLOWED_HOSTS: readonly string[] = [
   'twimg.com',
   'licdn.com',
   'zdn.vn',
+  'zadn.vn',
+  'zalocdn.com',
 ];
 
 export function isAllowedAvatarHost(hostname: string): boolean {
@@ -79,14 +84,24 @@ export interface FetchAvatarDeps {
   egress?: Pick<EgressOptions, 'resolve' | 'allowed' | 'anyPort' | 'httpsOnly' | 'hostAllowed'>;
 }
 
-export async function fetchChannelAvatarDataUrl(rawUrl: string, deps: FetchAvatarDeps = {}): Promise<string | null> {
+/** Validates raw raster avatar bytes (magic-byte sniff + raw/encoded byte caps) and encodes as an inline data URL. */
+export function encodeVerifiedAvatarBytes(bytes: Uint8Array): string | null {
+  if (bytes.byteLength < 12 || bytes.byteLength > AVATAR_FETCH_MAX_BYTES) return null;
+  const mime = sniffAvatarMime(bytes);
+  if (!mime) return null;
+  const dataUrl = `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
+  if (Buffer.byteLength(dataUrl, 'utf8') > AVATAR_DATA_URL_MAX_BYTES) return null;
+  return dataUrl;
+}
+
+export async function fetchChannelAvatarResult(rawUrl: string, deps: FetchAvatarDeps = {}): Promise<FetchChannelAvatarResult> {
   const checkOpts = {
     allowHttp: deps.egress?.httpsOnly === false,
     allowCustomPort: deps.egress?.anyPort === true,
     hostAllowed: deps.egress?.hostAllowed ?? isAllowedAvatarHost,
   };
   const url = parseAvatarUrl(rawUrl, checkOpts);
-  if (!url) return null;
+  if (!url) return { kind: 'invalid' };
 
   const fetcher = deps.fetch ?? guardedFetch;
   let answer;
@@ -101,18 +116,24 @@ export async function fetchChannelAvatarDataUrl(rawUrl: string, deps: FetchAvata
       hostAllowed: isAllowedAvatarHost,
       ...deps.egress,
     });
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof EgressError) {
+      return error.code === 'dns' || error.code === 'timeout' || error.code === 'network'
+        ? { kind: 'transient' }
+        : { kind: 'invalid' };
+    }
+    return { kind: 'transient' };
   }
 
-  if (answer.status < 200 || answer.status >= 300 || answer.truncated) return null;
-  if (answer.body.byteLength === 0 || answer.body.byteLength > AVATAR_FETCH_MAX_BYTES) return null;
-  if (!parseAvatarUrl(answer.url, checkOpts)) return null;
+  if (answer.status === 408 || answer.status === 429 || answer.status >= 500) return { kind: 'transient' };
+  if (answer.status < 200 || answer.status >= 300 || answer.truncated) return { kind: 'invalid' };
+  if (!parseAvatarUrl(answer.url, checkOpts)) return { kind: 'invalid' };
 
-  const mime = sniffAvatarMime(answer.body);
-  if (!mime) return null;
+  const dataUrl = encodeVerifiedAvatarBytes(answer.body);
+  return dataUrl ? { kind: 'ok', dataUrl } : { kind: 'invalid' };
+}
 
-  const dataUrl = `data:${mime};base64,${Buffer.from(answer.body).toString('base64')}`;
-  if (Buffer.byteLength(dataUrl, 'utf8') > AVATAR_DATA_URL_MAX_BYTES) return null;
-  return dataUrl;
+export async function fetchChannelAvatarDataUrl(rawUrl: string, deps: FetchAvatarDeps = {}): Promise<string | null> {
+  const res = await fetchChannelAvatarResult(rawUrl, deps);
+  return res.kind === 'ok' ? res.dataUrl : null;
 }

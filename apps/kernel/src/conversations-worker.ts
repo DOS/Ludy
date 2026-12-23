@@ -34,7 +34,7 @@ import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import { BIO_INQUIRY_PROVIDER, conversationAttachmentMaxBytes, zConversationBioInquiryIngest, zId, type ConversationLeadIngested } from '@ludy/kernel-contract';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { BlobConflictError, DomainError, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import { BlobConflictError, DomainError, egressFetch, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import {
   AiBudgetExhaustedError,
@@ -51,6 +51,7 @@ import type { AttachmentAiSource, AttachmentSource, DraftSource, HideWork, Histo
 import type { ConversationAwayReplyEnqueue } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 import type { MediaMeasurer } from './meetings-measure.ts';
+import { AVATAR_FETCH_TIMEOUT_MS, AVATAR_RAW_DATA_URL_FIT_BYTES, encodeVerifiedAvatarBytes, fetchChannelAvatarResult, type FetchAvatarDeps } from './channel-avatar-fetch.ts';
 import { fetchConversationAttachmentMedia, fetchConversationAttachmentUrl, mediaHostsOf, type FetchConversationImageOptions } from './conversation-media.ts';
 import { opsAlert } from './ops-alert.ts';
 
@@ -1210,6 +1211,9 @@ export type ConversationSyncJob = { orgId: string; connectionId: string; action:
 const HISTORY_CHATS = 20;
 const INGEST_CHUNK = 200;
 
+const PROFILE_TOKEN_EXPIRED_CODES: ReadonlySet<string> = new Set(['META_TOKEN_EXPIRED', 'TELEGRAM_TOKEN_REFUSED', 'ZALO_TOKEN']);
+const PROFILE_NO_TOKEN_CODES: ReadonlySet<string> = new Set(['NO_PAGE_TOKEN', 'TELEGRAM_NO_TOKEN', 'ZALO_NO_TOKEN']);
+
 // Reads one platform call's worth of what the webhook did not bring: the account's recent history (stored through the same idempotent
 // ingest, with a gap recorded when it could not reach back far enough) or a customer's name. A refused credential is left for the
 // reconnect; a failure worth trying again throws so the queue retries; nothing a platform said is logged, only counts and ids.
@@ -1221,19 +1225,72 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
     const adapter = deps.adapter(work.provider);
     if (!adapter?.profile) return 'no_adapter';
     const opened = await open(deps, job);
-    if (opened.kind === 'refused') return 'refused';
+    if (opened.kind === 'refused') {
+      if (opened.expired && work.connectionVersion) {
+        await expire(deps, { orgId: job.orgId, connectionId: job.connectionId }, 'owner_left', work.connectionVersion);
+      }
+      return 'refused';
+    }
     let answer: Awaited<ReturnType<NonNullable<ConversationAdapter['profile']>>>;
     try {
-      answer = await adapter.profile({ externalAccountId: opened.externalAccountId, secret: opened.secret, contactId: work.contactId });
+      const telegramFileFetch =
+        work.provider === 'telegram'
+          ? egressFetch({
+              httpsOnly: true,
+              maxRedirects: 0,
+              timeoutMs: AVATAR_FETCH_TIMEOUT_MS,
+              maxBytes: AVATAR_RAW_DATA_URL_FIT_BYTES,
+              overLimit: 'fail',
+              ...deps.avatarEgress,
+              hostAllowed: (h) => h.trim().toLowerCase().replace(/\.+$/, '') === 'api.telegram.org',
+            })
+          : undefined;
+      answer = await adapter.profile({
+        externalAccountId: opened.externalAccountId,
+        secret: opened.secret,
+        contactId: work.contactId,
+        avatarMaxBytes: AVATAR_RAW_DATA_URL_FIT_BYTES,
+        ...(telegramFileFetch ? { fileFetch: telegramFileFetch } : {}),
+      });
     } catch {
       answer = { kind: 'failed', retry: true, code: 'ADAPTER_ERROR' };
     }
     if (answer.kind === 'ok') {
-      await deps.runtime.execute('kernel.conversation.profile_apply', { identityId: job.identityId, displayName: answer.displayName, retry: false }, options);
-      return answer.displayName ? 'named' : 'no_name';
+      let avatarDataUrl: string | null = null;
+      let avatarRetry = false;
+      if (answer.avatarBytes && answer.avatarBytes.byteLength > 0) {
+        avatarDataUrl = encodeVerifiedAvatarBytes(answer.avatarBytes);
+      } else if (typeof answer.avatarUrl === 'string' && answer.avatarUrl.trim() !== '') {
+        const fetched = await fetchChannelAvatarResult(answer.avatarUrl, {
+          ...(deps.avatarFetch ? { fetch: deps.avatarFetch } : {}),
+          ...(deps.avatarEgress ? { egress: deps.avatarEgress } : {}),
+        });
+        if (fetched.kind === 'ok') avatarDataUrl = fetched.dataUrl;
+        else if (fetched.kind === 'transient') avatarRetry = true;
+      }
+      await deps.runtime.execute(
+        'kernel.conversation.profile_apply',
+        {
+          identityId: job.identityId,
+          displayName: answer.displayName,
+          avatarDataUrl,
+          retry: false,
+          ...(avatarRetry ? { avatarRetry: true } : {}),
+        },
+        options,
+      );
+      return answer.displayName ? 'named' : avatarDataUrl ? 'avatar' : avatarRetry ? 'avatar_retry' : 'no_name';
+    }
+    // Expired or missing connection credentials must never permanently stamp profile_checked_at / avatar_synced_at
+    // and must expire the connection so it stops spinning sync_request every 10 minutes until reconnected (#11991).
+    if (!answer.retry && answer.code && (PROFILE_TOKEN_EXPIRED_CODES.has(answer.code) || PROFILE_NO_TOKEN_CODES.has(answer.code))) {
+      if (work.connectionVersion) {
+        await expire(deps, { orgId: job.orgId, connectionId: job.connectionId }, 'token_expired', work.connectionVersion);
+      }
+      return 'refused';
     }
     // A refusal that asking again will not change is final (the customer is marked checked); the rest is asked again later.
-    await deps.runtime.execute('kernel.conversation.profile_apply', { identityId: job.identityId, displayName: null, retry: answer.retry }, options);
+    await deps.runtime.execute('kernel.conversation.profile_apply', { identityId: job.identityId, displayName: null, avatarDataUrl: null, retry: answer.retry }, options);
     return answer.retry ? 'retry' : 'failed';
   }
   const work = await deps.runtime.execute<HistoryWork>('kernel.conversation.history_begin', { connectionId: job.connectionId }, options);
@@ -1349,10 +1406,10 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
 
 // The work the relay hands out each pass (ludy_kernel.conversation_sync_due, the worker login's): which connections' history is due,
 // and which customers have no name yet, for the providers whose adapters can read them.
-export async function dueConversationSync(workerDb: Db, providers: { history: string[]; profile: string[] }): Promise<ConversationSyncJob[]> {
+export async function dueConversationSync(workerDb: Db, providers: { history: string[]; profile: string[] }, limit = 50): Promise<ConversationSyncJob[]> {
   if (providers.history.length === 0 && providers.profile.length === 0) return [];
   const { rows } = await sql<{ kind: string; org_id: string; connection_id: string; identity_id: string | null }>`
-    SELECT kind, org_id, connection_id, identity_id FROM ludy_kernel.conversation_sync_due(${providers.history}::text[], ${providers.profile}::text[], 60, 50)`.execute(workerDb);
+    SELECT kind, org_id, connection_id, identity_id FROM ludy_kernel.conversation_sync_due(${providers.history}::text[], ${providers.profile}::text[], 60, ${limit})`.execute(workerDb);
   return rows.map((r) => (r.kind === 'history' ? { orgId: r.org_id, connectionId: r.connection_id, action: 'history' as const } : { orgId: r.org_id, connectionId: r.connection_id, action: 'profile' as const, identityId: r.identity_id as string }));
 }
 
@@ -1543,6 +1600,9 @@ export interface SendDeps {
   runtime: Runtime;
   broker: CredentialBroker;
   adapter: (provider: string) => ConversationAdapter | undefined;
+  // Optional overrides for customer avatar CDN fetches in profile sync tests (#11991).
+  avatarFetch?: FetchAvatarDeps['fetch'];
+  avatarEgress?: FetchAvatarDeps['egress'];
 }
 
 interface SealedChannelCredential {

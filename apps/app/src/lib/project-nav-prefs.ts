@@ -3,7 +3,6 @@
 // Switches live between Tabbed Navigation (default 1-line project header with feature tabs)
 // and Accordion Sidebar Navigation (project feature links nested under each project in the sidebar).
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { isExactInboxRootPath } from './unified-inbox.ts';
 import { isVyWorkspacePath } from './vy.ts';
 
 export type ProjectNavMode = 'tabbed' | 'accordion';
@@ -158,7 +157,7 @@ export function useProjectAutomationsTabEnabled(): readonly [boolean, (enabled: 
 // Opt-in full-bleed workspace routes (DESIGN.md §3.8, Wave 14B #6946, Wave 14C #6950, Wave 14D #6953, #10328, #10565, #10566, #10657, #10658, #10659, #10720):
 // Project detail pages, My Work, Notes, Social Inbox, Messenger, Vy Workspace, Deals, Quotes, Sales Orders, Contacts (list + detail, excluding /contacts/import), Companies (list + detail, excluding /companies/import), and Bookings drop the `max-w-6xl` cap.
 export function isFullBleedWorkspacePath(pathname: string): boolean {
-  if (isVyWorkspacePath(pathname) || isExactInboxRootPath(pathname)) return true;
+  if (isVyWorkspacePath(pathname)) return true;
   const clean = pathname.replace(/\/+$/, '');
   return (
     /^(?:\/o)?\/[^/]+\/projects\/[^/]+$/.test(clean) ||

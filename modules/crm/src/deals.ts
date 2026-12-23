@@ -31,6 +31,8 @@ import {
   PARTY_SEARCH_LIMIT,
   zPartyDealsQuery,
   zPartySearchQuery,
+  zPipelineSetupInput,
+  zStageListQuery,
   type ConversationKind,
   type ConversationOther,
   type ConversationStatus,
@@ -50,6 +52,7 @@ import { triggerEmailSequencesForCrm } from './email-sequence-trigger.ts';
 import { DEAL_DEFAULT_SORT, dealFields, dealSortColumns, dealSortText, dealsAfter } from './deal-filter.ts';
 import { closeNextSteps } from './next-steps.ts';
 import { assertSupportedCurrency, DEFAULT_CRM_CURRENCY, loadOrgBaseCurrency } from './org-currency.ts';
+import { assertActivePipeline, ensureDefaultPipeline, lockPipelineOrg } from './pipelines.ts';
 import { dealHasQuotes } from './quotes.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -69,9 +72,26 @@ const day = (value: Date | string | null): string | null => (value === null ? nu
 // Stages
 // ---------------------------------------------------------------------------------------------------------------
 
-export async function loadStages(ctx: Reader): Promise<PipelineStage[]> {
-  const rows = await ctx.trx.selectFrom('ludy_crm.pipeline_stage').select(['id', 'name', 'kind', 'position', 'win_probability']).where('org_id', '=', ctx.orgId).orderBy('position').execute();
-  return rows.map((r) => ({ id: r.id, name: r.name, kind: r.kind as DealStageKind, position: r.position, winProbability: stageWinProbability(r.kind as DealStageKind, r.name, r.win_probability) }));
+export async function loadStages(ctx: Reader, pipelineId?: string | null): Promise<PipelineStage[]> {
+  let q = ctx.trx
+    .selectFrom('ludy_crm.pipeline_stage as s')
+    .innerJoin('ludy_crm.pipeline as p', (j) => j.onRef('p.org_id', '=', 's.org_id').onRef('p.id', '=', 's.pipeline_id'))
+    .select(['s.id', 's.pipeline_id', 's.name', 's.kind', 's.position', 's.win_probability'])
+    .where('s.org_id', '=', ctx.orgId);
+  if (pipelineId) {
+    q = q.where('s.pipeline_id', '=', pipelineId).orderBy('s.position', 'asc').orderBy('s.id', 'asc');
+  } else {
+    q = q.orderBy(sql`(p.archived_at IS NOT NULL)`, 'asc').orderBy('p.position', 'asc').orderBy('s.position', 'asc').orderBy('s.id', 'asc');
+  }
+  const rows = await q.execute();
+  return rows.map((r) => ({
+    id: r.id,
+    pipelineId: r.pipeline_id,
+    name: r.name,
+    kind: r.kind as DealStageKind,
+    position: r.position,
+    winProbability: stageWinProbability(r.kind as DealStageKind, r.name, r.win_probability),
+  }));
 }
 
 // What the weighted forecast counts of a stage (#9551): Won is always 100 and Lost 0, whatever the column holds; an open
@@ -88,43 +108,50 @@ export function stageWinProbability(kind: DealStageKind, name: string, stored: n
 // moving one), taken before any deal row is locked: two moves into one crowded stage then never rebalance rows the other
 // holds, and two creates never take the same sort key. It is held to the end of the transaction.
 export async function lockPipeline(ctx: CommandContext): Promise<void> {
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${'crm.pipeline:' + ctx.orgId}, 0))`.execute(ctx.trx);
+  await lockPipelineOrg(ctx);
 }
 
-// Creates the defaults when the org has none. Two first uses at once wait for each other on the pipeline lock, so the
-// second sees the first one's stages.
-export async function ensureStages(ctx: CommandContext): Promise<PipelineStage[]> {
+// Creates the defaults for the org's default pipeline (or an explicit active pipeline) when it has no stages yet.
+// Two first uses at once wait for each other on the pipeline lock, so the second sees the first one's stages.
+export async function ensureStages(ctx: CommandContext, pipelineId?: string | null): Promise<PipelineStage[]> {
   await lockPipeline(ctx);
-  const existing = await loadStages(ctx);
+  let targetPipelineId: string;
+  if (pipelineId) {
+    const active = await assertActivePipeline(ctx, pipelineId);
+    targetPipelineId = active.id;
+  } else {
+    targetPipelineId = await ensureDefaultPipeline(ctx);
+  }
+  const existing = await loadStages(ctx, targetPipelineId);
   if (existing.length > 0) return existing;
   await ctx.trx
     .insertInto('ludy_crm.pipeline_stage')
-    .values(DEFAULT_PIPELINE_STAGES.map((s, i) => ({ org_id: ctx.orgId, name: s.name, kind: s.kind, position: i + 1 })))
+    .values(DEFAULT_PIPELINE_STAGES.map((s, i) => ({ org_id: ctx.orgId, pipeline_id: targetPipelineId, name: s.name, kind: s.kind, position: i + 1 })))
     .execute();
-  const stages = await loadStages(ctx);
-  ctx.audit({ stages: stages.length });
+  const stages = await loadStages(ctx, targetPipelineId);
+  ctx.audit({ pipelineId: targetPipelineId, stages: stages.length });
   return stages;
 }
 
 export const pipelineStages = defineQuery({
   name: 'crm.stage.list',
-  input: z.strictObject({}),
+  input: zStageListQuery,
   access: ALL,
   // Opted in for member-scoped Vy daily briefings (ADR-0049 amendment, #5073) and render-time morning briefings (#5080).
   memberVy: { reads: [] },
   memberBriefing: { reads: [] },
-  handler: async (ctx): Promise<PipelineStage[]> => loadStages(ctx),
+  handler: async (ctx, input): Promise<PipelineStage[]> => loadStages(ctx, input.pipelineId),
 });
 
 export const pipelineSetup = defineCommand({
   name: 'crm.pipeline.setup',
-  input: z.strictObject({}),
+  input: zPipelineSetupInput,
   risk: 'R1',
   sideEffect: 'internal',
   access: EDITORS,
-  handler: async (ctx): Promise<PipelineStage[]> => {
+  handler: async (ctx, input): Promise<PipelineStage[]> => {
     userOf(ctx.actor);
-    return ensureStages(ctx);
+    return ensureStages(ctx, input.pipelineId);
   },
 });
 
@@ -156,6 +183,8 @@ export interface Row {
   referred_by_origin: string;
   referral_won_at: Date | string | null;
   party_name: string;
+  pipeline_id: string;
+  pipeline_name: string;
   stage_kind: string;
   // The deal's open next step, while it is not snoozed (#2381).
   follow_up_id: string | null;
@@ -178,6 +207,8 @@ export function view(r: Row, canDelete: boolean): Deal {
     title: r.title,
     amount: r.amount,
     currency: r.currency,
+    pipelineId: r.pipeline_id,
+    pipelineName: r.pipeline_name,
     stageId: r.stage_id,
     stageKind: r.stage_kind as DealStageKind,
     expectedClose: day(r.expected_close),
@@ -207,16 +238,18 @@ export type DealBaseDb = Database & {
   p: Database['ludy_kernel.party'];
   rp: Nullable<Database['ludy_kernel.party']>;
   s: Database['ludy_crm.pipeline_stage'];
+  pl: Database['ludy_crm.pipeline'];
   n: Nullable<Database['ludy_crm.deal_next_step']>;
   k: Nullable<unknown>;
 };
 
-export function base(ctx: Reader): SelectQueryBuilder<DealBaseDb, 'd' | 'p' | 'rp' | 's' | 'n' | 'k', Row> {
+export function base(ctx: Reader): SelectQueryBuilder<DealBaseDb, 'd' | 'p' | 'rp' | 's' | 'pl' | 'n' | 'k', Row> {
   return ctx.trx
     .selectFrom('ludy_crm.deal as d')
     .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
     .leftJoin('ludy_kernel.party as rp', (j) => j.onRef('rp.org_id', '=', 'd.org_id').onRef('rp.id', '=', 'd.referred_by_party_id'))
     .innerJoin('ludy_crm.pipeline_stage as s', (j) => j.onRef('s.org_id', '=', 'd.org_id').onRef('s.id', '=', 'd.stage_id'))
+    .innerJoin('ludy_crm.pipeline as pl', (j) => j.onRef('pl.org_id', '=', 's.org_id').onRef('pl.id', '=', 's.pipeline_id'))
     // The open next step of the deal (at most one, by index) unless it is snoozed: the badge "Cần theo dõi".
     .leftJoin('ludy_crm.deal_next_step as n', (j) =>
       j.onRef('n.org_id', '=', 'd.org_id').onRef('n.deal_id', '=', 'd.id').on('n.status', '=', 'open').on(sql<boolean>`(n.snoozed_until IS NULL OR n.snoozed_until <= now())`),
@@ -233,7 +266,7 @@ export function base(ctx: Reader): SelectQueryBuilder<DealBaseDb, 'd' | 'p' | 'r
       )`.as('k'),
       (j) => j.on(sql<boolean>`true`),
     )
-    .select([...COLUMNS, 'p.name as party_name', 'rp.name as referred_by_party_name', 's.kind as stage_kind', 'n.id as follow_up_id', 'n.reason as follow_up_reason', 'n.since_on as follow_up_since', sql<string | null>`k.id`.as('keep_party_id'), sql<string | null>`k.name`.as('keep_party_name')])
+    .select([...COLUMNS, 'p.name as party_name', 'rp.name as referred_by_party_name', 's.pipeline_id as pipeline_id', 'pl.name as pipeline_name', 's.kind as stage_kind', 'n.id as follow_up_id', 'n.reason as follow_up_reason', 'n.since_on as follow_up_since', sql<string | null>`k.id`.as('keep_party_id'), sql<string | null>`k.name`.as('keep_party_name')])
     .where('d.org_id', '=', ctx.orgId);
 }
 
@@ -345,10 +378,25 @@ async function keyFor(ctx: CommandContext, stageId: string, except: string | nul
   return keyBetween(lo, hi);
 }
 
-async function stageOf(ctx: CommandContext, stageId: string): Promise<{ id: string; name: string; kind: DealStageKind }> {
-  const stage = await ctx.trx.selectFrom('ludy_crm.pipeline_stage').select(['id', 'name', 'kind']).where('org_id', '=', ctx.orgId).where('id', '=', stageId).executeTakeFirst();
+async function stageOf(
+  ctx: CommandContext,
+  stageId: string,
+): Promise<{ id: string; pipelineId: string; name: string; kind: DealStageKind; pipelineArchivedAt: Date | string | null }> {
+  const stage = await ctx.trx
+    .selectFrom('ludy_crm.pipeline_stage as s')
+    .innerJoin('ludy_crm.pipeline as pl', (j) => j.onRef('pl.org_id', '=', 's.org_id').onRef('pl.id', '=', 's.pipeline_id'))
+    .select(['s.id', 's.pipeline_id', 's.name', 's.kind', 'pl.archived_at'])
+    .where('s.org_id', '=', ctx.orgId)
+    .where('s.id', '=', stageId)
+    .executeTakeFirst();
   if (!stage) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn này');
-  return { id: stage.id, name: stage.name, kind: stage.kind as DealStageKind };
+  return {
+    id: stage.id,
+    pipelineId: stage.pipeline_id,
+    name: stage.name,
+    kind: stage.kind as DealStageKind,
+    pipelineArchivedAt: stage.archived_at,
+  };
 }
 
 // Amounts as the column stores them, so "1500000" and "1500000.00" compare equal.
@@ -373,9 +421,23 @@ export const dealCreate = defineCommand({
     await assertReferrer(ctx, input.partyId, referredByPartyId);
     const owner = input.ownerUserId === undefined ? userId : input.ownerUserId;
     await assertOwner(ctx, owner);
-    const stages = await ensureStages(ctx);
-    const stage = input.stageId ? stages.find((s) => s.id === input.stageId) : stages.find((s) => s.kind === 'open');
-    if (!stage) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn này');
+    let stage: { id: string; pipelineId: string; kind: DealStageKind };
+    if (input.stageId) {
+      await lockPipeline(ctx);
+      const target = await stageOf(ctx, input.stageId);
+      if (input.pipelineId && target.pipelineId !== input.pipelineId) {
+        throw new DomainError('STAGE_PIPELINE_MISMATCH', 422, 'Giai đoạn không thuộc quy trình bán hàng đã chọn');
+      }
+      if (target.pipelineArchivedAt !== null) {
+        throw new DomainError('PIPELINE_ARCHIVED', 422, 'Không thể tạo cơ hội trong quy trình bán hàng đã lưu trữ');
+      }
+      stage = target;
+    } else {
+      const stages = await ensureStages(ctx, input.pipelineId ?? null);
+      const firstOpen = stages.find((s) => s.kind === 'open');
+      if (!firstOpen || !firstOpen.pipelineId) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn này');
+      stage = { id: firstOpen.id, pipelineId: firstOpen.pipelineId, kind: firstOpen.kind };
+    }
     if (stage.kind !== 'open') throw new DomainError('DEAL_STAGE_CLOSED', 422, 'Cơ hội mới chỉ tạo ở một giai đoạn đang mở');
     const currency = input.currency !== undefined
       ? await assertSupportedCurrency(ctx, input.currency)
@@ -412,7 +474,7 @@ export const dealCreate = defineCommand({
         changed_at: ctx.now,
       })
       .execute();
-    ctx.audit({ dealId: row.id, partyId: input.partyId, stageId: stage.id, ownerUserId: owner, currency, ...(referredByPartyId ? { referredByPartyId } : {}) });
+    ctx.audit({ dealId: row.id, partyId: input.partyId, pipelineId: stage.pipelineId, stageId: stage.id, ownerUserId: owner, currency, ...(referredByPartyId ? { referredByPartyId } : {}) });
     await ctx.activity('kernel.party', input.partyId, 'deal.created', 'Tạo cơ hội bán hàng');
     return loadView(ctx, row.id);
   },
@@ -543,7 +605,7 @@ export const dealMove = defineCommand({
     const before = await ctx.trx
       .selectFrom('ludy_crm.deal as d')
       .innerJoin('ludy_crm.pipeline_stage as s', (j) => j.onRef('s.org_id', '=', 'd.org_id').onRef('s.id', '=', 'd.stage_id'))
-      .select(['d.id', 'd.party_id', 'd.stage_id', 'd.referred_by_party_id', 'd.referral_won_at', 'd.version', 's.kind as stage_kind', 's.name as stage_name'])
+      .select(['d.id', 'd.party_id', 'd.stage_id', 'd.closed_at', 'd.referred_by_party_id', 'd.referral_won_at', 'd.version', 's.kind as stage_kind', 's.name as stage_name'])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.id', '=', input.dealId)
       .forUpdate('d')
@@ -551,8 +613,13 @@ export const dealMove = defineCommand({
     if (!before) throw notFound();
     if (before.version !== input.version) throw stale();
     const stage = await stageOf(ctx, input.stageId);
+    if (stage.pipelineArchivedAt !== null) {
+      throw new DomainError('PIPELINE_ARCHIVED', 422, 'Không thể chuyển cơ hội vào quy trình bán hàng đã lưu trữ');
+    }
     const closing = stage.kind !== 'open';
     const sameStage = stage.id === before.stage_id;
+    const sameClosedKind = closing && stage.kind === before.stage_kind;
+    const normalizedLostReason = input.lostReason ? oneLine(input.lostReason) || null : null;
     const firstReferralWon = stage.kind === 'won' && before.referred_by_party_id !== null && before.referral_won_at === null;
     if (input.lostReason && stage.kind !== 'lost') throw new DomainError('DEAL_LOST_REASON_INVALID', 422, 'Lý do chỉ ghi khi chuyển cơ hội sang giai đoạn thua');
     const sortKey = await keyFor(ctx, stage.id, input.dealId, input.beforeDealId ?? null, input.afterDealId ?? null);
@@ -561,13 +628,18 @@ export const dealMove = defineCommand({
       .set({
         stage_id: stage.id,
         sort_key: sortKey,
-        // A move inside the stage it is in (a reorder of the Lost column) keeps the close time and the reason, unless a
-        // new reason comes with it.
-        ...(sameStage && closing
-          ? input.lostReason
-            ? { lost_reason: oneLine(input.lostReason) || null }
-            : {}
-          : { closed_at: closing ? ctx.now : null, lost_reason: stage.kind === 'lost' ? (input.lostReason ? oneLine(input.lostReason) || null : null) : null }),
+        // Moving within the same closed kind (reordering inside a Won/Lost stage or moving won-to-won / lost-to-lost
+        // across pipelines) preserves closed_at so historical revenue attribution does not shift months, and keeps the
+        // existing lost_reason unless the caller supplies a replacement.
+        ...(sameClosedKind
+          ? {
+              ...(before.closed_at === null ? { closed_at: ctx.now } : {}),
+              ...(normalizedLostReason !== null ? { lost_reason: normalizedLostReason } : {}),
+            }
+          : {
+              closed_at: closing ? ctx.now : null,
+              lost_reason: stage.kind === 'lost' ? normalizedLostReason : null,
+            }),
         ...(firstReferralWon ? { referral_won_at: ctx.now } : {}),
         version: before.version + 1,
         updated_by: userId,
@@ -600,10 +672,15 @@ export const dealMove = defineCommand({
       ...(firstReferralWon && before.referred_by_party_id ? { referralWon: true, referredByPartyId: before.referred_by_party_id } : {}),
     });
     if (stage.id !== before.stage_id) {
-      const kind = stage.kind === 'won' ? 'deal.won' : stage.kind === 'lost' ? 'deal.lost' : 'deal.stage_changed';
-      const summary = stage.kind === 'won' ? 'Cơ hội đã thắng' : stage.kind === 'lost' ? 'Cơ hội đã thua' : 'Chuyển cơ hội sang giai đoạn khác';
+      const enteredClosedKind = !sameClosedKind && (stage.kind === 'won' || stage.kind === 'lost');
+      const kind = enteredClosedKind ? (stage.kind === 'won' ? 'deal.won' : 'deal.lost') : 'deal.stage_changed';
+      const summary = enteredClosedKind
+        ? stage.kind === 'won'
+          ? 'Cơ hội đã thắng'
+          : 'Cơ hội đã thua'
+        : 'Chuyển cơ hội sang giai đoạn khác';
       await ctx.activity('kernel.party', before.party_id, kind, summary);
-      if (stage.kind === 'won' || stage.kind === 'lost') {
+      if (enteredClosedKind) {
         await triggerEmailSequencesForCrm(ctx, {
           triggerKind: stage.kind === 'won' ? 'deal_won' : 'deal_lost',
           partyIds: [before.party_id],
@@ -661,6 +738,7 @@ export const dealList = defineQuery({
   handler: async (ctx, input): Promise<DealPage> => {
     const limit = input.limit ?? DEAL_PAGE_SIZE;
     let q = base(ctx);
+    if (input.pipelineId) q = q.where('s.pipeline_id', '=', input.pipelineId);
     if (input.stageId) q = q.where('d.stage_id', '=', input.stageId);
     if (input.partyId) q = q.where('d.party_id', '=', input.partyId);
     if (input.ownerUserId) q = q.where('d.owner_user_id', '=', input.ownerUserId);

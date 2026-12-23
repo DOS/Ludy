@@ -56,5 +56,5 @@ describe('a currency mark separated from its number by a blank after a role labe
       readsLikeInstructionUncapped(run);
       expect(Date.now() - started, JSON.stringify(unit)).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 });

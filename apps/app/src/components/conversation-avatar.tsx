@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Circular customer initials avatar with optional corner channel brand badge (Intercom/Crisp Inbox pattern, #8796).
+// Circular customer avatar with synced raster photo, initials fallback, and optional corner channel brand badge (#8796, #11991).
 // Uses semantic @ludy/ui theme tokens only (no raw palette colors) and marks decorative visuals aria-hidden.
+import { useState } from 'react';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { PlatformBrandIcon } from './platform-brand-icon.tsx';
+
+// Defense-in-depth: only inline raster data URLs (PNG/JPEG/WebP) cached by the kernel are ever rendered; never external URLs or SVG.
+const SAFE_RASTER_DATA_URL_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 
 const AVATAR_TONES = [
   'bg-label-purple/15 text-foreground ring-1 ring-inset ring-label-purple/30',
@@ -67,17 +71,23 @@ export function ChannelCornerBadge({
 
 export function ConversationAvatar({
   name,
+  avatarUrl,
   provider,
   size = 'md',
   showChannelBadge = true,
   className,
 }: {
   name: string;
+  avatarUrl?: string | null | undefined;
   provider?: string;
   size?: 'xs' | 'sm' | 'md' | 'lg';
   showChannelBadge?: boolean;
   className?: string;
 }) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const safeAvatarUrl =
+    typeof avatarUrl === 'string' && SAFE_RASTER_DATA_URL_RE.test(avatarUrl) && avatarUrl !== failedUrl ? avatarUrl : null;
+
   const sizeClass =
     size === 'xs'
       ? 'size-6 text-xs'
@@ -98,12 +108,22 @@ export function ConversationAvatar({
     >
       <span
         className={cn(
-          'inline-flex items-center justify-center rounded-full font-semibold tracking-tight',
+          'inline-flex items-center justify-center overflow-hidden rounded-full font-semibold tracking-tight',
           sizeClass,
-          toneForName(name),
+          safeAvatarUrl ? 'bg-muted ring-1 ring-inset ring-border' : toneForName(name),
         )}
       >
-        {customerInitials(name)}
+        {safeAvatarUrl ? (
+          <img
+            src={safeAvatarUrl}
+            alt=""
+            aria-hidden="true"
+            className="size-full rounded-full object-cover"
+            onError={() => setFailedUrl(safeAvatarUrl)}
+          />
+        ) : (
+          customerInitials(name)
+        )}
       </span>
       {showChannelBadge && provider && (
         <span className="absolute -right-0.5 -bottom-0.5 flex">

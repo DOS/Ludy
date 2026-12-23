@@ -8,7 +8,9 @@ import { useParams } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  EXPENSE_BUDGET_CATEGORIES,
   vietnamToday,
+  type ExpenseBudgetCategory,
   type ExpenseBudgetCategoryRow,
   type ExpenseBudgetKpis,
   type ExpenseBudgetStatus,
@@ -32,6 +34,7 @@ import {
   RecurringTemplateSheet,
 } from '../components/finance-budgets-panels.tsx';
 import {
+  CardSkeleton,
   DataTable,
   Empty,
   LoadError,
@@ -40,12 +43,16 @@ import {
   PageHeader,
   TableSkeleton,
 } from '../components/ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   BUDGETS_WORKBENCH_TABS,
+  budgetVsActualCsvFilename,
+  buildBudgetVsActualCsv,
   canGenerateRecurringDrafts,
   clampProgressPercent,
+  countBudgetRowsByFilter,
+  downloadBudgetVsActualCsv,
   filterBudgetRows,
   isBudgetManagerRole,
   isNegativeDecimal,
@@ -75,6 +82,7 @@ export function BudgetKpiStrip({ kpis }: { kpis: ExpenseBudgetKpis }) {
   return (
     <StatStrip columns={4} className="mb-6" data-testid="budgets-kpi-strip">
       <StatCard
+        className="accounting-card-hover"
         label={t('kpi.totalBudget')}
         value={<MoneyText>{f.money(kpis.totalBudget)}</MoneyText>}
         hint={t('kpi.totalBudgetHint', {
@@ -84,6 +92,7 @@ export function BudgetKpiStrip({ kpis }: { kpis: ExpenseBudgetKpis }) {
         data-testid="budgets-kpi-total"
       />
       <StatCard
+        className="accounting-card-hover"
         label={t('kpi.actualSpend')}
         value={<MoneyText>{f.money(kpis.totalActual)}</MoneyText>}
         delta={kpis.percentUsed === null ? undefined : t('kpi.percentUsed', { percent: kpis.percentUsed })}
@@ -91,6 +100,7 @@ export function BudgetKpiStrip({ kpis }: { kpis: ExpenseBudgetKpis }) {
         data-testid="budgets-kpi-actual"
       />
       <StatCard
+        className="accounting-card-hover"
         label={t('kpi.variance')}
         value={
           <MoneyText className={varianceNegative ? 'text-destructive' : undefined}>
@@ -101,6 +111,7 @@ export function BudgetKpiStrip({ kpis }: { kpis: ExpenseBudgetKpis }) {
         data-testid="budgets-kpi-variance"
       />
       <StatCard
+        className="accounting-card-hover"
         label={t('kpi.flagged')}
         value={<span className="font-mono tabular-nums">{String(kpis.flaggedCount)}</span>}
         hint={
@@ -114,14 +125,64 @@ export function BudgetKpiStrip({ kpis }: { kpis: ExpenseBudgetKpis }) {
   );
 }
 
+export function BudgetVarianceFilterPills({
+  value,
+  counts,
+  onChange,
+}: {
+  value: BudgetStatusFilter;
+  counts?: Readonly<Record<BudgetStatusFilter, number>> | undefined;
+  onChange: (next: BudgetStatusFilter) => void;
+}) {
+  const t = useTranslations('financeBudgets');
+  const choices: readonly BudgetStatusFilter[] = ['all', 'flagged', 'over'];
+  return (
+    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('filters.statusLabel')}>
+      {choices.map((choice) => {
+        const active = value === choice;
+        return (
+          <Button
+            key={choice}
+            type="button"
+            size="sm"
+            variant={active ? 'default' : 'outline'}
+            aria-pressed={active}
+            className="gap-1.5 max-md:min-h-11"
+            onClick={() => onChange(choice)}
+            data-testid={`budgets-filter-${choice}`}
+          >
+            <span>{t(`filters.${choice}`)}</span>
+            {counts ? (
+              <>
+                {' '}
+                <span
+                  className={cn(
+                    'inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums',
+                    active ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground',
+                  )}
+                  data-testid={`budgets-filter-count-${choice}`}
+                >
+                  {String(counts[choice])}
+                </span>
+              </>
+            ) : null}
+          </Button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function BudgetVsActualTable({
   rows,
   canManage,
   onEdit,
+  onResetFilter,
 }: {
   rows: readonly ExpenseBudgetCategoryRow[];
   canManage: boolean;
   onEdit: (row: ExpenseBudgetCategoryRow) => void;
+  onResetFilter?: (() => void) | undefined;
 }) {
   const t = useTranslations('financeBudgets');
   const f = useFormat();
@@ -131,6 +192,20 @@ export function BudgetVsActualTable({
       <Empty
         title={t('table.emptyFilteredTitle')}
         hint={t('table.emptyFilteredHint')}
+        action={
+          onResetFilter ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="max-md:min-h-11"
+              onClick={onResetFilter}
+              data-testid="budgets-empty-reset"
+            >
+              {t('filters.clearAll')}
+            </Button>
+          ) : undefined
+        }
         compact
       />
     );
@@ -147,6 +222,7 @@ export function BudgetVsActualTable({
   ];
 
   return (
+    <div className="accounting-table-region">
     <DataTable head={head} numeric={[1, 2, 3]} stickyFirstCol>
       {rows.map((row) => {
         const categoryName = t(`categories.${row.category}`);
@@ -187,8 +263,11 @@ export function BudgetVsActualTable({
                   className="h-2 flex-1 overflow-hidden rounded-full bg-muted"
                 >
                   <div
-                    className={cn('h-full rounded-full transition-all', progressBarClass(row.status))}
-                    style={{ width: `${String(pctWidth)}%` }}
+                    className={cn(
+                      'h-full w-full origin-left rounded-full motion-safe:transition-transform motion-safe:duration-200 motion-reduce:transition-none',
+                      progressBarClass(row.status),
+                    )}
+                    style={{ transform: `scaleX(${String(pctWidth / 100)})` }}
                   />
                 </div>
                 <span className="w-12 text-right font-mono text-xs tabular-nums text-muted-foreground">
@@ -197,7 +276,7 @@ export function BudgetVsActualTable({
               </div>
             </TableCell>
             <TableCell>
-              <Badge variant={statusBadgeVariant(row.status)} data-testid={`budget-status-${row.category}`}>
+              <Badge variant={statusBadgeVariant(row.status)} className="accounting-status-badge" data-testid={`budget-status-${row.category}`}>
                 {t(`status.${row.status}`)}
               </Badge>
             </TableCell>
@@ -219,12 +298,14 @@ export function BudgetVsActualTable({
         );
       })}
     </DataTable>
+    </div>
   );
 }
 
 export function FinanceBudgetsPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const t = useTranslations('financeBudgets');
+  const bookCurrency = useOrgCurrency();
   const entity = useChosenEntity();
   const org = useQuery(orpc.org.get.queryOptions());
   const canManage = isBudgetManagerRole(org.data?.role);
@@ -338,10 +419,47 @@ export function FinanceBudgetsPage() {
   });
 
   const data = budgetsQuery.data;
+  const filterCounts = useMemo(
+    () => (data ? countBudgetRowsByFilter(data.categories) : undefined),
+    [data],
+  );
   const filteredCategories = useMemo(
     () => (data ? filterBudgetRows(data.categories, statusFilter) : []),
     [data, statusFilter],
   );
+
+  const handleExportCsv = () => {
+    if (!data || filteredCategories.length === 0) return;
+    const categoryNames: Partial<Record<ExpenseBudgetCategory, string>> = {};
+    for (const cat of EXPENSE_BUDGET_CATEGORIES) {
+      categoryNames[cat] = t(`categories.${cat}`);
+    }
+    try {
+      const csv = buildBudgetVsActualCsv({
+        period: data.month,
+        currency: bookCurrency,
+        rows: filteredCategories,
+        headers: {
+          period: t('csv.headers.period'),
+          categoryCode: t('csv.headers.categoryCode'),
+          accountCodes: t('csv.headers.accountCodes'),
+          categoryName: t('csv.headers.categoryName'),
+          currency: t('csv.headers.currency'),
+          budget: t('csv.headers.budget'),
+          actual: t('csv.headers.actual'),
+          variance: t('csv.headers.variance'),
+          utilizationPct: t('csv.headers.utilizationPct'),
+          status: t('csv.headers.status'),
+        },
+        categoryNames,
+      });
+      if (downloadBudgetVsActualCsv(budgetVsActualCsvFilename(data.month, statusFilter, slug), csv)) {
+        toast(t('actions.exportCsvDone', { count: String(filteredCategories.length), month: data.month }), 'success');
+      }
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
 
   const filterChips = useMemo(() => {
     if (statusFilter === 'all') return [];
@@ -351,6 +469,7 @@ export function FinanceBudgetsPage() {
         label: t('filters.statusLabel'),
         value: statusFilter === 'over' ? t('filters.over') : t('filters.flagged'),
         onRemove: () => setStatusFilter('all'),
+        removeLabel: t('filters.removeStatus'),
       },
     ];
   }, [statusFilter, t]);
@@ -366,24 +485,38 @@ export function FinanceBudgetsPage() {
         info={<p>{t('headerInfo')}</p>}
         infoLabel={t('headerInfoLabel')}
         actions={
-          tab === 'budgets' && canManage && (data?.kpis.manualCount ?? 0) > 0 ? (
-            <ConfirmDialog
-              title={t('actions.resetConfirmTitle')}
-              description={t('actions.resetConfirmDesc', { month })}
-              confirm={t('actions.resetConfirmButton')}
-              onConfirm={() => resetAllMutation.mutate()}
-              render={
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="max-md:min-h-11"
-                  disabled={resetAllMutation.isPending}
-                  data-testid="budgets-reset-all"
-                />
-              }
-            >
-              {t('actions.resetDefaults')}
-            </ConfirmDialog>
+          tab === 'budgets' ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11"
+                disabled={!data || budgetsQuery.isError || filteredCategories.length === 0}
+                onClick={handleExportCsv}
+                data-testid="budgets-export-csv"
+              >
+                {t('actions.exportCsv')}
+              </Button>
+              {canManage && (data?.kpis.manualCount ?? 0) > 0 ? (
+                <ConfirmDialog
+                  title={t('actions.resetConfirmTitle')}
+                  description={t('actions.resetConfirmDesc', { month })}
+                  confirm={t('actions.resetConfirmButton')}
+                  onConfirm={() => resetAllMutation.mutate()}
+                  render={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="max-md:min-h-11"
+                      disabled={resetAllMutation.isPending}
+                      data-testid="budgets-reset-all"
+                    />
+                  }
+                >
+                  {t('actions.resetDefaults')}
+                </ConfirmDialog>
+              ) : null}
+            </div>
           ) : tab === 'recurring' && canManage ? (
             <Button
               type="button"
@@ -414,7 +547,7 @@ export function FinanceBudgetsPage() {
                 setMonth(e.target.value);
                 setLastGenerateResult(null);
               }}
-              className="w-36 font-mono tabular-nums"
+              className="w-36 font-mono tabular-nums [&_select]:max-md:min-h-11"
               data-testid="budgets-month-select"
             >
               {monthChoices.map((ym) => (
@@ -425,21 +558,11 @@ export function FinanceBudgetsPage() {
             </NativeSelect>
 
             {tab === 'budgets' ? (
-              <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('filters.statusLabel')}>
-                {(['all', 'flagged', 'over'] as const).map((choice) => (
-                  <Button
-                    key={choice}
-                    type="button"
-                    size="sm"
-                    variant={statusFilter === choice ? 'default' : 'outline'}
-                    className="max-md:min-h-11"
-                    onClick={() => setStatusFilter(choice)}
-                    data-testid={`budgets-filter-${choice}`}
-                  >
-                    {t(`filters.${choice}`)}
-                  </Button>
-                ))}
-              </div>
+              <BudgetVarianceFilterPills
+                value={statusFilter}
+                counts={filterCounts}
+                onChange={setStatusFilter}
+              />
             ) : null}
           </div>
         }
@@ -461,37 +584,52 @@ export function FinanceBudgetsPage() {
           isFetching={budgetsQuery.isFetching}
         />
       ) : budgetsQuery.isPending || !data ? (
-        <TableSkeleton columns={6} rows={7} />
+        <div className="space-y-6">
+          <StatStrip columns={4}>
+            {[0, 1, 2, 3].map((i) => (
+              <CardSkeleton key={i} className="min-h-[112px]" />
+            ))}
+          </StatStrip>
+          <TableSkeleton columns={canManage ? 7 : 6} rows={7} rowClassName="min-h-11 py-2" />
+        </div>
       ) : (
         <>
+          <p className="sr-only" role="status" aria-live="polite" data-testid="budgets-live-status">
+            {`${month} · ${t(`filters.${statusFilter}`)}: ${String(filteredCategories.length)}`}
+          </p>
           <BudgetKpiStrip kpis={data.kpis} />
 
-          <LyBudgetAlertCard
-            legalEntityId={data.legalEntityId}
-            month={data.month}
-            categories={data.categories}
-            version={budgetsQuery.dataUpdatedAt}
-          />
+          {data.categories.some((row) => row.status === 'warning' || row.status === 'over') ? (
+            <div className="accounting-panel-reveal">
+              <LyBudgetAlertCard
+                legalEntityId={data.legalEntityId}
+                month={data.month}
+                categories={data.categories}
+                version={budgetsQuery.dataUpdatedAt}
+              />
+            </div>
+          ) : null}
 
           <Tabs value={tab} onValueChange={handleTabChange}>
             <TabsList className="mb-4">
-              <TabsTrigger value="budgets" data-testid="budgets-tab-budgets">
+              <TabsTrigger value="budgets" className="max-md:min-h-11" data-testid="budgets-tab-budgets">
                 {t('tabs.budgets')}
               </TabsTrigger>
-              <TabsTrigger value="recurring" data-testid="budgets-tab-recurring">
+              <TabsTrigger value="recurring" className="max-md:min-h-11" data-testid="budgets-tab-recurring">
                 {t('tabs.recurring')}
               </TabsTrigger>
             </TabsList>
 
-            <TabsContent value="budgets">
+            <TabsContent value="budgets" className="accounting-entry-reveal">
               <BudgetVsActualTable
                 rows={filteredCategories}
                 canManage={canManage}
                 onEdit={(row) => setEditingRow(row)}
+                onResetFilter={statusFilter !== 'all' ? () => setStatusFilter('all') : undefined}
               />
             </TabsContent>
 
-            <TabsContent value="recurring">
+            <TabsContent value="recurring" className="accounting-entry-reveal">
               {templatesQuery.isError ? (
                 <LoadError
                   error={templatesQuery.error}
@@ -499,7 +637,7 @@ export function FinanceBudgetsPage() {
                   isFetching={templatesQuery.isFetching}
                 />
               ) : templatesQuery.isPending ? (
-                <TableSkeleton columns={7} rows={4} />
+                <TableSkeleton columns={7 + (canGenerate ? 1 : 0) + (canManage ? 1 : 0)} rows={4} rowClassName="min-h-11 py-2" />
               ) : (
                 <RecurringExpensesPanel
                   slug={slug}

@@ -92,6 +92,7 @@ import {
   extractPayslipBreakdownView,
   getVisibleVarianceComponentRows,
   resolveGlobalPayslipDeductions,
+  resolvePayslipsSectionPacks,
   type HrPayslipDetail,
   type HrSelfPayslipVariance,
 } from '../src/screens/hr/payslips-model.ts';
@@ -725,15 +726,74 @@ describe('Stage 40 S40-4: Global Payroll Close, Ly 3 Deterministic Checks & Zod 
     expect(fromServerBrief[1]?.unavailable).toBe(false);
     expect(fromServerBrief[1]?.check.count).toBe(2);
 
-    // Close-hub fallback wording matches the hub's >20% / refused-lines threshold (never falsely claims +/-25%)
-    const hubVarianceItem = resolveGlobalPayrollCheckDisplayItems({
+    // Pre-brief global_net_variance_outlier stays unavailable until hr.payroll.globalBrief runs
+    // (never displays Close Hub's >20% / refused-lines count under the >=25% Global label).
+    const preBriefItems = resolveGlobalPayrollCheckDisplayItems({
+      run: makeGlobalRun(),
+      missingPayoutCount: 0,
+      varianceAnomalyCount: null,
+    });
+    expect(preBriefItems[0]?.unavailable).toBe(false);
+    expect(preBriefItems[0]?.check.count).toBe(0);
+    expect(preBriefItems[1]?.unavailable).toBe(true);
+    expect(preBriefItems[1]?.check.severity).toBe('info');
+    expect(preBriefItems[1]?.check.count).toBe(0);
+    expect(preBriefItems[1]?.check.summaryEn).toContain('unavailable');
+    expect(preBriefItems[1]?.check.summaryEn).toContain('25%');
+    expect(preBriefItems[1]?.check.summaryEn).not.toContain('20%');
+    expect(preBriefItems[1]?.check.summaryEn).not.toContain('refused');
+    expect(preBriefItems[1]?.check.summaryVi).toContain('25%');
+    expect(preBriefItems[1]?.check.summaryVi).not.toContain('20%');
+
+    const preBriefFallback = buildDeterministicGlobalPayrollBrief({
+      run: makeGlobalRun(),
+      locale: 'en',
+      orgBaseCurrency: 'USD',
+      missingPayoutCount: 0,
+      varianceAnomalyCount: null,
+      reason: 'off',
+    });
+    expect(preBriefFallback.highlights.join(' ')).not.toContain('All 3 deterministic checks are clear');
+    expect(preBriefFallback.highlights.join(' ')).toContain('unavailable');
+    expect(preBriefFallback.highlights.join(' ')).toContain('25%');
+
+    // Explicit >=25% variance counts and authoritative server brief results render +/-25% wording
+    const globalThresholdItem = resolveGlobalPayrollCheckDisplayItems({
       run: makeGlobalRun(),
       missingPayoutCount: 0,
       varianceAnomalyCount: 2,
     })[1];
-    expect(hubVarianceItem?.unavailable).toBe(false);
-    expect(hubVarianceItem?.check.summaryEn).toContain('20%');
-    expect(hubVarianceItem?.check.summaryEn).not.toContain('25%');
+    expect(globalThresholdItem?.unavailable).toBe(false);
+    expect(globalThresholdItem?.check.severity).toBe('warn');
+    expect(globalThresholdItem?.check.count).toBe(2);
+    expect(globalThresholdItem?.check.summaryEn).toContain('25%');
+    expect(globalThresholdItem?.check.summaryEn).not.toContain('20%');
+    expect(globalThresholdItem?.check.summaryEn).not.toContain('refused');
+    expect(globalThresholdItem?.check.summaryVi).toContain('25%');
+    expect(globalThresholdItem?.check.summaryVi).not.toContain('20%');
+
+    // Server globalBrief with 0 >=25% outliers (e.g. a +22% line that Close Hub >20% would flag)
+    // overrides the pre-brief unavailable state cleanly with severity 'info' and count 0.
+    const serverClearBrief = {
+      source: 'server' as const,
+      data: buildDeterministicGlobalPayrollBrief({
+        run: makeGlobalRun(),
+        locale: 'en',
+        orgBaseCurrency: 'USD',
+        missingPayoutCount: 0,
+        varianceAnomalyCount: 0,
+      }),
+    };
+    const afterServerGlobalBrief = resolveGlobalPayrollCheckDisplayItems({
+      brief: selectServerGlobalPayrollBrief(serverClearBrief),
+      run: makeGlobalRun(),
+      missingPayoutCount: 0,
+      varianceAnomalyCount: null,
+    });
+    expect(afterServerGlobalBrief[1]?.unavailable).toBe(false);
+    expect(afterServerGlobalBrief[1]?.check.severity).toBe('info');
+    expect(afterServerGlobalBrief[1]?.check.count).toBe(0);
+    expect(afterServerGlobalBrief[1]?.check.summaryEn).toContain('25%');
 
     expect(globalPayrollCheckTone({ severity: 'warn', count: 1 })).toBe('warn');
     expect(globalPayrollCheckTone({ severity: 'info', count: 0 })).toBe('info');
@@ -1038,6 +1098,78 @@ describe('Stage 40 S40-4: Global Budget Forecast & Payslips Parity', () => {
     expect(comparedFallback).not.toMatch(/VND|₫/);
   });
 
+  it('decouples variance and YTD packs from historical VN payslip detail in a migrated Global org', () => {
+    // Migrated Global org viewing an archived historical VN payslip:
+    // VN statutory breakdown stays ONLY on the historical detail card; current variance & YTD stay Global.
+    const migratedViewingHistoricalVn = resolvePayslipsSectionPacks({
+      orgLocalizationPack: 'global',
+      detailLocalizationPack: 'vn',
+      varianceCurrentLocalizationPack: 'global',
+    });
+    expect(migratedViewingHistoricalVn).toEqual({
+      screenPack: 'global',
+      detailPack: 'vn',
+      variancePack: 'global',
+      ytdPack: 'global',
+    });
+    expect(
+      getVisibleVarianceComponentRows(migratedViewingHistoricalVn.variancePack).map((r) => r.key),
+    ).not.toContain('employeeInsurance');
+
+    // Migrated Global org while hub variance has not loaded yet: archived VN detail must not revert Global header/variance/YTD
+    const migratedBeforeHubLoaded = resolvePayslipsSectionPacks({
+      orgLocalizationPack: 'global',
+      detailLocalizationPack: 'vn',
+      varianceCurrentLocalizationPack: null,
+    });
+    expect(migratedBeforeHubLoaded).toEqual({
+      screenPack: 'global',
+      detailPack: 'vn',
+      variancePack: 'global',
+      ytdPack: 'global',
+    });
+
+    // Migrated Global org before its first Global run (latest variance is still a VN run):
+    // variance matches its own VN snapshot while org header and YTD stay Global
+    const migratedBeforeFirstGlobalRun = resolvePayslipsSectionPacks({
+      orgLocalizationPack: 'global',
+      detailLocalizationPack: 'vn',
+      varianceCurrentLocalizationPack: 'vn',
+    });
+    expect(migratedBeforeFirstGlobalRun).toEqual({
+      screenPack: 'global',
+      detailPack: 'vn',
+      variancePack: 'vn',
+      ytdPack: 'global',
+    });
+
+    // Pure VN org keeps full VN parity across all sections
+    const pureVn = resolvePayslipsSectionPacks({
+      orgLocalizationPack: 'vn',
+      detailLocalizationPack: 'vn',
+      varianceCurrentLocalizationPack: 'vn',
+    });
+    expect(pureVn).toEqual({
+      screenPack: 'vn',
+      detailPack: 'vn',
+      variancePack: 'vn',
+      ytdPack: 'vn',
+    });
+
+    // Omitted org pack with Global latest variance and archived VN detail keeps variance/YTD Global
+    const omittedOrgWithGlobalVariance = resolvePayslipsSectionPacks({
+      orgLocalizationPack: null,
+      detailLocalizationPack: 'vn',
+      varianceCurrentLocalizationPack: 'global',
+    });
+    expect(omittedOrgWithGlobalVariance).toEqual({
+      screenPack: 'global',
+      detailPack: 'vn',
+      variancePack: 'global',
+      ytdPack: 'global',
+    });
+  });
+
   it('formats deterministic executive & commission briefs in org baseCurrency', () => {
     const execData: HrExecutiveDashboardResult = {
       legalEntityId: LEGAL_ENTITY_ID,
@@ -1086,6 +1218,7 @@ describe('Stage 40 S40-4: Global Budget Forecast & Payslips Parity', () => {
         cancelledCount: 0,
         syncedCount: 1,
         unsyncedApprovedCount: 2,
+        eligibleRevenueVnd: '0',
         grossCommissionVnd: '4500.50',
         totalClawbackVnd: '200',
         rawNetVnd: '4300.50',
@@ -1318,6 +1451,10 @@ describe('Stage 40 S40-4: 5-Trigger Cache Purge for Global Payroll Queries', () 
     expect(payrollCloseSrc).not.toContain('setGlobalBriefResult');
     expect(payrollCloseSrc).toContain('hr.payrollClose.global.ly.privacyBadge');
     expect(payrollCloseSrc).toContain('hr.payrollClose.ly.privacyBadge');
+    // Close Hub's >20% varianceAnomalyCount must never be wired into Global >=25% Ly checks/briefs
+    expect(payrollCloseSrc).not.toMatch(
+      /varianceAnomalyCount:\s*(?:closeHub|closeHubQuery\.data)\?\.gates\.runApproval\.varianceAnomalyCount/,
+    );
     // MFA step-up banner must render outside the VietQR-only branch so Global Mode can recover from kernel-step-up
     expect(payrollCloseSrc.indexOf('{showMfaBanner ?')).toBeLessThan(
       payrollCloseSrc.indexOf('{showVietQr ?'),
@@ -1326,6 +1463,13 @@ describe('Stage 40 S40-4: 5-Trigger Cache Purge for Global Payroll Queries', () 
     const payslipsSrc = readFileSync(
       join(MOBILE_ROOT, 'src/screens/hr/HrPayslipsView.tsx'),
       'utf8',
+    );
+    expect(payslipsSrc).toContain('resolvePayslipsSectionPacks');
+    expect(payslipsSrc).toContain('isGlobalVariance');
+    expect(payslipsSrc).toContain('isGlobalYtd');
+    expect(payslipsSrc).toContain('getVisibleVarianceComponentRows(variancePack)');
+    expect(payslipsSrc).not.toContain(
+      'activeDetail?.localizationPack ?? variance?.current?.localizationPack',
     );
     expect(payslipsSrc).toContain('hr.payslips.global.variance.drivers.pit_changed');
     expect(payslipsSrc).toContain("driver !== 'insurance_changed'");

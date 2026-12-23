@@ -17,6 +17,12 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
 
   await test.step('CRM holds Hộp thư and CRM groups with nested collapsible sub-trees', async () => {
     await openApp(page, 'CRM');
+    // CRM home lands on the 3-column Customer Inbox (which hides the secondary CRM sidebar on >= 1280px in favor of Col 1 facets, #12162).
+    await expect(page).toHaveURL(new RegExp(`/${slug}/social/inbox(\\?.*)?$`));
+    await expect(page.getByTestId('inbox-facets')).toBeVisible();
+    // Navigate to Contacts to verify the full CRM secondary sidebar tree.
+    await page.getByTestId('inbox-facets').getByRole('link', { name: 'Liên hệ', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/${slug}/contacts$`));
     for (const name of ['Hộp thư', 'CRM']) {
       await expect(nav.getByRole('region', { name, exact: true }), name).toBeVisible();
     }
@@ -32,7 +38,6 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
   await test.step('each CRM item opens its screens and keeps the CRM menu active', async () => {
     const inboxRegion = nav.getByRole('region', { name: 'Hộp thư' });
     for (const [name, path] of [
-      ['Hội thoại', 'social/inbox'],
       ['Liên hệ', 'contacts'],
       ['Deals', 'deals'],
       ['Lịch hẹn', 'bookings'],
@@ -44,6 +49,9 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
     await openCompanies(page);
     await expect(page).toHaveURL(new RegExp(`/${slug}/companies$`));
     await expect(nav.getByRole('link', { name: 'Liên hệ', exact: true })).toHaveAttribute('aria-current', 'page');
+    await nav.getByRole('link', { name: 'Hội thoại', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/${slug}/social/inbox(\\?.*)?$`));
+    await expect(page.getByTestId('inbox-facets')).toBeVisible();
   });
 
   await test.step('an old CRM address opens the screen in CRM, with its search', async () => {

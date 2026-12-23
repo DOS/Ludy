@@ -808,10 +808,15 @@ export type PublicSignViewState =
       title: string;
       status: string;
       signerRole?: SignSignerRole;
+      signerName?: string;
+      roleLabel?: string;
       inPerson?: boolean;
+      signedAt?: string | null;
       completedAt?: string | null;
       hasSealedPdf?: boolean;
       hasCertificate?: boolean;
+      hasCountersigner?: boolean;
+      countersignerRoleLabel?: string | null;
       signers?: readonly SignPublicSignerProgress[];
       deposit?: SignPublicDepositSummary | null;
       installments?: readonly SignPublicInstallmentItem[];
@@ -1632,6 +1637,18 @@ export const signApi = {
     copyFieldLogic?: boolean;
     status?: 'draft' | 'active';
   }) => client.sign.template.create({ ...input, idempotencyKey: crypto.randomUUID() }),
+  createTemplateFromEnvelope: (input: {
+    envelopeId: string;
+    title?: string;
+    description?: string | null;
+    routingMode?: SignRoutingMode;
+    allowDelegation?: boolean;
+    subject?: string | null;
+    message?: string | null;
+    expiresInHours?: number | null;
+    roleLabelStyle?: 'party_vi' | 'signer_en';
+    status?: 'draft' | 'active';
+  }) => client.sign.template.create_from_envelope({ ...input, idempotencyKey: crypto.randomUUID() }),
   duplicateTemplate: (input: {
     sourceTemplateId: string;
     title: string;
@@ -3047,6 +3064,8 @@ export const publicSignApi = {
         title: String(raw.title ?? ''),
         status: String(raw.status ?? 'completed'),
         ...(raw.signerRole === 'approver' || raw.signerRole === 'signer' ? { signerRole: raw.signerRole } : {}),
+        ...(typeof raw.signerName === 'string' && raw.signerName.trim() ? { signerName: raw.signerName.trim() } : {}),
+        ...(typeof raw.roleLabel === 'string' && raw.roleLabel.trim() ? { roleLabel: raw.roleLabel.trim() } : {}),
         ...(raw.inPerson === true ? { inPerson: true } : {}),
         completedAt: typeof raw.completedAt === 'string' ? raw.completedAt : null,
         hasSealedPdf: raw.hasSealedPdf === true,
@@ -3349,6 +3368,22 @@ export type PublicDirectSignViewState =
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       sharedSummary?: SignSharedSummary | null;
+    }
+  | {
+      state: 'already_completed';
+      orgName?: string;
+      branding?: SignPublicBranding | null | undefined;
+      title: string;
+      status: string;
+      signerRole?: 'signer' | 'approver';
+      signerName?: string;
+      roleLabel?: string;
+      completedAt?: string | null;
+      hasSealedPdf?: boolean;
+      hasCertificate?: boolean;
+      hasCountersigner?: boolean;
+      countersignerRoleLabel?: string | null;
+      signers?: readonly SignPublicSignerProgress[];
     };
 
 export interface PublicDirectOtpRequestResult {
@@ -3454,6 +3489,41 @@ function publicHubPathOf(orgSlug: string): string {
 
 function normalizePublicDirectView(raw: Record<string, unknown>): PublicDirectSignViewState {
   const branding = raw.branding !== undefined ? sanitizeSignPublicBranding(raw.branding) : undefined;
+  if (raw.state === 'already_completed') {
+    const rawSigners = Array.isArray(raw.signers)
+      ? (raw.signers as Record<string, unknown>[])
+          .filter(
+            (entry): entry is Record<string, unknown> =>
+              Boolean(entry && typeof entry === 'object' && typeof entry.name === 'string' && typeof entry.status === 'string'),
+          )
+          .map((entry): SignPublicSignerProgress => ({
+            name: String(entry.name),
+            roleLabel: typeof entry.roleLabel === 'string' ? entry.roleLabel : '',
+            signerRole: entry.signerRole === 'approver' ? 'approver' : 'signer',
+            routingOrder: typeof entry.routingOrder === 'number' ? entry.routingOrder : 1,
+            status: String(entry.status),
+            signedAt: typeof entry.signedAt === 'string' ? entry.signedAt : null,
+          }))
+      : undefined;
+    return {
+      state: 'already_completed',
+      ...(typeof raw.orgName === 'string' ? { orgName: raw.orgName } : {}),
+      ...(branding !== undefined ? { branding } : {}),
+      title: String(raw.title ?? ''),
+      status: String(raw.status ?? 'completed'),
+      ...(raw.signerRole === 'approver' || raw.signerRole === 'signer' ? { signerRole: raw.signerRole } : {}),
+      ...(typeof raw.signerName === 'string' && raw.signerName.trim() ? { signerName: raw.signerName.trim() } : {}),
+      ...(typeof raw.roleLabel === 'string' && raw.roleLabel.trim() ? { roleLabel: raw.roleLabel.trim() } : {}),
+      completedAt: typeof raw.completedAt === 'string' ? raw.completedAt : null,
+      hasSealedPdf: raw.hasSealedPdf === true,
+      hasCertificate: raw.hasCertificate === true,
+      ...(typeof raw.hasCountersigner === 'boolean' ? { hasCountersigner: raw.hasCountersigner } : {}),
+      ...(raw.countersignerRoleLabel !== undefined
+        ? { countersignerRoleLabel: typeof raw.countersignerRoleLabel === 'string' ? raw.countersignerRoleLabel : null }
+        : {}),
+      ...(rawSigners && rawSigners.length > 0 ? { signers: rawSigners } : {}),
+    };
+  }
   if (raw.state === 'otp_required') {
     return {
       state: 'otp_required',

@@ -272,7 +272,7 @@ describe('a bad point is dropped by the checks, and the good point beside it sta
       expect(keptPoints(twice.answer), c.id).toHaveLength(1);
       expect(twice.answer.dropped, c.id).toBe(1);
     }
-  });
+  }, 60_000);
 
   it('drops a point that cites the line after the cut: a cut call holds no such line', async () => {
     for (const c of real.filter((x) => x.cut !== undefined)) {

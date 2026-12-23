@@ -11,6 +11,7 @@ import {
   zDealAmount,
   type PartyChoice,
   type PipelineStage,
+  type SalesPipeline,
 } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import {
@@ -32,6 +33,7 @@ import { ErrorText, Field, focusFirstInvalid, useFieldErrors } from './ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { parseDealAmountInput } from '../lib/deal-board.ts';
 import { stageVisualStyle } from '../lib/deal-stage-style.ts';
+import { activePipelinesOf, defaultPipelineOf, normalizePipelines, stagesForPipeline } from '../lib/pipelines.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -43,6 +45,8 @@ export interface CreateDealDialogProps {
   onOpenChange: (open: boolean) => void;
   members: readonly Member[];
   stages?: readonly PipelineStage[] | undefined;
+  pipelines?: readonly SalesPipeline[] | undefined;
+  initialPipelineId?: string | null | undefined;
   presetParty?: PartyChoice | null | undefined;
   initialStageId?: string | null | undefined;
   baseCurrency?: string | undefined;
@@ -55,6 +59,7 @@ interface CreateDealMutationInput {
   amount: string;
   expectedClose: string | null;
   referredByPartyId: string | null;
+  pipelineId?: string | undefined;
   stageId?: string | undefined;
   ownerUserId?: string | null | undefined;
   initialNote: string;
@@ -69,6 +74,8 @@ interface CreateDealMutationResult {
 function CreateDealDialogBody({
   members,
   stages,
+  pipelines,
+  initialPipelineId,
   presetParty,
   initialStageId,
   baseCurrency,
@@ -76,6 +83,8 @@ function CreateDealDialogBody({
 }: {
   members: readonly Member[];
   stages: readonly PipelineStage[];
+  pipelines: readonly SalesPipeline[];
+  initialPipelineId: string | null;
   presetParty: PartyChoice | null;
   initialStageId: string | null;
   baseCurrency: string;
@@ -92,7 +101,34 @@ function CreateDealDialogBody({
     [],
   );
 
-  const openStages = stages.filter((s) => s.kind === 'open');
+  const activePipelines = activePipelinesOf(pipelines);
+  const hasMultiplePipelines = activePipelines.length >= 2;
+  const defaultPipeline = defaultPipelineOf(activePipelines);
+  const initialStagePipeline = initialStageId ? stages.find((s) => s.id === initialStageId)?.pipelineId ?? null : null;
+  const [pickedPipelineId, setPickedPipelineId] = useState<string | null>(
+    () => initialStagePipeline ?? initialPipelineId ?? defaultPipeline?.id ?? null,
+  );
+  const selectedPipelineId = hasMultiplePipelines
+    ? (pickedPipelineId && activePipelines.some((p) => p.id === pickedPipelineId)
+        ? pickedPipelineId
+        : (defaultPipeline?.id ?? null))
+    : (initialPipelineId && activePipelines.some((p) => p.id === initialPipelineId)
+        ? initialPipelineId
+        : (defaultPipeline?.id ?? initialPipelineId ?? null));
+
+  const needsPipelineStages =
+    Boolean(selectedPipelineId) &&
+    !stages.some((s) => s.pipelineId === selectedPipelineId);
+  const pipelineStagesQuery = useQuery({
+    ...orpc.crm.pipeline.stages.queryOptions({
+      input: selectedPipelineId ? { pipelineId: selectedPipelineId } : {},
+    }),
+    enabled: needsPipelineStages,
+  });
+  const effectiveStages = needsPipelineStages
+    ? (pipelineStagesQuery.data ?? [])
+    : stagesForPipeline(stages, selectedPipelineId);
+  const openStages = effectiveStages.filter((s) => s.kind === 'open');
   const [pickedStageId, setPickedStageId] = useState<string | null>(() => initialStageId);
   const selectedStageId =
     pickedStageId && (openStages.length === 0 || openStages.some((s) => s.id === pickedStageId))
@@ -126,6 +162,7 @@ function CreateDealDialogBody({
         amount: input.amount,
         expectedClose: input.expectedClose,
         referredByPartyId: input.referredByPartyId,
+        ...(input.pipelineId ? { pipelineId: input.pipelineId } : {}),
         ...(input.stageId ? { stageId: input.stageId } : {}),
         ...(input.ownerUserId !== undefined ? { ownerUserId: input.ownerUserId } : {}),
       });
@@ -207,6 +244,7 @@ function CreateDealDialogBody({
       amount: parseDealAmountInput(amount),
       expectedClose: expectedClose || null,
       referredByPartyId: referredBy?.id ?? null,
+      ...(selectedPipelineId ? { pipelineId: selectedPipelineId } : {}),
       stageId: selectedStageId || undefined,
       ownerUserId: ownerUserId === 'me' ? undefined : ownerUserId || null,
       initialNote: initialNote.trim(),
@@ -297,6 +335,29 @@ function CreateDealDialogBody({
             />
           )}
         </Field>
+
+        {hasMultiplePipelines && (
+          <Field label={t('form.pipeline')} className="sm:col-span-2">
+            {(c) => (
+              <NativeSelect
+                {...c}
+                data-testid="deal-create-pipeline"
+                className={`w-full ${PHONE_TARGET}`}
+                value={selectedPipelineId ?? ''}
+                onChange={(e) => {
+                  setPickedPipelineId(e.target.value || null);
+                  setPickedStageId(null);
+                }}
+              >
+                {activePipelines.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </NativeSelect>
+            )}
+          </Field>
+        )}
 
         {openStages.length > 0 && (
           <div className="space-y-1.5 sm:col-span-2">
@@ -438,12 +499,18 @@ export function CreateDealDialog({
   onOpenChange,
   members,
   stages: stagesProp,
+  pipelines: pipelinesProp,
+  initialPipelineId = null,
   presetParty = null,
   initialStageId = null,
   baseCurrency: baseCurrencyProp,
 }: CreateDealDialogProps) {
   const t = useTranslations('deals');
   const common = useTranslations('common');
+  const pipelinesQuery = useQuery({
+    ...orpc.crm.pipeline.list.queryOptions({ input: {} }),
+    enabled: open && pipelinesProp === undefined,
+  });
   const stagesQuery = useQuery({
     ...orpc.crm.pipeline.stages.queryOptions({ input: {} }),
     enabled: open && stagesProp === undefined,
@@ -452,6 +519,7 @@ export function CreateDealDialog({
     ...orpc.org.get.queryOptions(),
     enabled: open && baseCurrencyProp === undefined,
   });
+  const pipelines = pipelinesProp ?? normalizePipelines(pipelinesQuery.data);
   const stages = stagesProp ?? stagesQuery.data ?? [];
   const baseCurrency = baseCurrencyProp ?? orgQuery.data?.baseCurrency ?? 'VND';
 
@@ -468,9 +536,11 @@ export function CreateDealDialog({
         </DialogHeader>
         {open && (
           <CreateDealDialogBody
-            key={`${initialStageId ?? ''}:${presetParty?.id ?? ''}`}
+            key={`${initialPipelineId ?? ''}:${initialStageId ?? ''}:${presetParty?.id ?? ''}`}
             members={members}
             stages={stages}
+            pipelines={pipelines}
+            initialPipelineId={initialPipelineId}
             presetParty={presetParty}
             initialStageId={initialStageId}
             baseCurrency={baseCurrency}

@@ -3,6 +3,7 @@ import { client, orglessClient, orpc, queryClient } from './api.ts';
 import { auth } from './auth.ts';
 import { forgetInvite } from './invite.ts';
 import { clearOauthLoginAttempt, clearOauthMfaAttempt, clearOauthStepUpAttempt, markOauthSignedOut } from './oauth-login.ts';
+import { clearAppRailPins } from './app-rail-pins.ts';
 import { clearRecentItems } from './palette-recents.ts';
 import { clearShellChromeCache } from './shell-cache.ts';
 import { forgetPushDevice } from './push.ts';
@@ -29,6 +30,7 @@ export async function signOut(options: { keepInvite?: boolean } = {}): Promise<v
   clearOauthStepUpAttempt();
   forgetShare();
   clearRecentItems();
+  clearAppRailPins();
   clearShellChromeCache();
   clearAllCreatedDocxWarnings();
   await forgetPushDevice((endpoint) => client.notifications.push.unsubscribe({ endpoint }));

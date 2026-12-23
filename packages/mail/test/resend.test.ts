@@ -2,7 +2,7 @@
 // (a replay outside five minutes, a forged or missing signature and a malformed body are refused).
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { createResendProvider, parseResendWebhook, WebhookRejected, type WebhookRequest } from '../src/index.ts';
+import { createResendProvider, parseResendWebhook, testResendConnection, WebhookRejected, type WebhookRequest } from '../src/index.ts';
 
 const SECRET = `whsec_${Buffer.from('a-test-signing-secret-of-32-bytes!').toString('base64')}`;
 const NOW = Date.parse('2026-10-20T05:00:00Z');
@@ -63,6 +63,14 @@ describe('Resend send', () => {
     expect(await send(json(429, { 'retry-after': '2' }))).toEqual({ status: 'rejected', error: 'rate_limited', code: 'RESEND_429', retryAfterMs: 2_000 });
     expect(await send(json(401))).toEqual({ status: 'rejected', error: 'auth', code: 'RESEND_401' });
     expect(await send(json(403))).toEqual({ status: 'rejected', error: 'auth', code: 'RESEND_403' });
+    expect(
+      await send(() =>
+        Response.json(
+          { statusCode: 403, name: 'validation_error', message: 'The example.com domain is not verified.' },
+          { status: 403 },
+        ),
+      ),
+    ).toEqual({ status: 'rejected', error: 'unverified_sender', code: 'RESEND_DOMAIN_NOT_VERIFIED' });
     expect(await send(json(422))).toEqual({ status: 'rejected', error: 'bad_request', code: 'RESEND_422' });
     expect(await send(json(409))).toEqual({ status: 'rejected', error: 'transient', code: 'RESEND_409' });
     // A 5xx or a lost connection may follow an accepted mail: unknown, and safe to repeat under the same key.
@@ -144,6 +152,7 @@ describe('Resend webhooks', () => {
     };
     const other = `whsec_${Buffer.from('another-secret-another-secret-ab').toString('base64')}`;
     expect(reason(signed(body, { secret: other }))).toBe('signature');
+    expect(reason(signed(body, { secret: 'whsec_' }))).toBe('signature');
     expect(reason({ ...signed(body), body: body.replace('Permanent', 'Transient') })).toBe('signature');
     const { 'svix-signature': _drop, ...unsigned } = signed(body).headers;
     expect(reason({ headers: unsigned, body })).toBe('signature');
@@ -166,5 +175,39 @@ describe('Resend webhooks', () => {
     expect(createResendProvider({ apiKey: 'k', from: 'a@b.test' }).parseWebhook).toBeUndefined();
     const provider = createResendProvider({ apiKey: 'k', from: 'a@b.test', webhookSecret: SECRET });
     expect(provider.parseWebhook?.(signed(event('email.delivered')), NOW)).toHaveLength(1);
+  });
+});
+
+describe('Resend connection test (#11940)', () => {
+  it('accepts full-access keys (200) and send-only keys (401/403 restricted_api_key) while rejecting invalid keys', async () => {
+    const okFetch = fakeFetch(() => Response.json({ data: [] }, { status: 200 }));
+    expect(await testResendConnection({ apiKey: 're_full', fetch: okFetch.fetchImpl })).toEqual({
+      ok: true,
+      status: 'ok',
+      code: 'RESEND_OK',
+    });
+    expect(okFetch.calls[0]?.url).toBe('https://api.resend.com/domains');
+    expect(okFetch.calls[0]?.init.redirect).toBe('manual');
+
+    const sendOnlyFetch = fakeFetch(() =>
+      Response.json(
+        { statusCode: 401, name: 'restricted_api_key', message: 'This API key is restricted to only send emails' },
+        { status: 401 },
+      ),
+    );
+    expect(await testResendConnection({ apiKey: 're_send_only', fetch: sendOnlyFetch.fetchImpl })).toEqual({
+      ok: true,
+      status: 'ok',
+      code: 'RESEND_SEND_ONLY_OK',
+    });
+
+    const invalidFetch = fakeFetch(() =>
+      Response.json({ statusCode: 401, name: 'validation_error', message: 'API key is invalid' }, { status: 401 }),
+    );
+    expect(await testResendConnection({ apiKey: 're_bad', fetch: invalidFetch.fetchImpl })).toEqual({
+      ok: false,
+      status: 'auth_error',
+      code: 'RESEND_401',
+    });
   });
 });

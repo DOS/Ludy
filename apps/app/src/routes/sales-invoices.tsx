@@ -6,7 +6,7 @@ import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { agreementRequirement, BUYER_IDENTITY_KINDS, BUYER_KINDS, EINVOICE_DRAFT_MAX_LINES, EINVOICE_RATE_NATURES, EINVOICE_SUGGEST_TEXT_MAX, isEInvoiceEodOverdue, vietnamToday, type BuyerIdentityKind, type BuyerKind, type DraftIssueCode, EINVOICE_NOTICE_FIELDS, einvoiceNoticeSubject, einvoiceNoticeText, type EInvoiceCorrection, type EInvoiceCorrectionKind, type EInvoiceNotice, type EInvoiceNoticeField, type EInvoiceNoticeList, type EInvoiceNoticeMailStatus, type EInvoiceNoticeStep, type EInvoiceRateNature, type EInvoiceReasonSuggested, type EInvoiceDraft, type EInvoiceDraftForm, type EInvoiceDraftSummary, type EInvoicePrevious, type EInvoiceSuggested } from '@ludy/kernel-contract';
+import { ACCOUNTING_STANDARD_META, agreementRequirement, BUYER_IDENTITY_KINDS, BUYER_KINDS, EINVOICE_DRAFT_MAX_LINES, EINVOICE_RATE_NATURES, EINVOICE_SUGGEST_TEXT_MAX, isEInvoiceEodOverdue, isGlobalPack, isInternationalRegime, vietnamToday, type BuyerIdentityKind, type BuyerKind, type DraftIssueCode, EINVOICE_NOTICE_FIELDS, einvoiceNoticeSubject, einvoiceNoticeText, type EInvoiceCorrection, type EInvoiceCorrectionKind, type EInvoiceNotice, type EInvoiceNoticeField, type EInvoiceNoticeList, type EInvoiceNoticeMailStatus, type EInvoiceNoticeStep, type EInvoiceRateNature, type EInvoiceReasonSuggested, type EInvoiceDraft, type EInvoiceDraftForm, type EInvoiceDraftSummary, type EInvoicePrevious, type EInvoiceSuggested, type InternationalAccountingRegime } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -45,7 +45,12 @@ import { formatSalesInvoicePrefillDescription, type SalesInvoiceHandoffSearch } 
 const CHECK_DEBOUNCE_MS = 300;
 const NUM = 'text-right tabular-nums';
 const VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
-const vatRateOptionsFor = (current: string): readonly string[] => (current === '' || (VAT_RATES as readonly string[]).includes(current) ? VAT_RATES : [...VAT_RATES, current]);
+const INTL_TAX_RATES = ['0%', '5%', '7%', '8%', '9%', '10%', '15%', '20%', 'KCT'] as const;
+const vatRateOptionsFor = (current: string | null | undefined, isInternational = false): readonly string[] => {
+  const base: readonly string[] = isInternational ? INTL_TAX_RATES : VAT_RATES;
+  const safeCurrent = typeof current === 'string' ? current : '';
+  return safeCurrent === '' || base.includes(safeCurrent) ? base : [...base, safeCurrent];
+};
 const STATE_KEY = { draft: 'states.draft', submitting: 'states.submitting', pending: 'states.pending', issued: 'states.issued', rejected: 'states.rejected', failed: 'states.failed' } as const;
 
 interface LineState {
@@ -59,6 +64,7 @@ interface LineState {
 }
 interface FormState {
   draftId: string | null;
+  currency: string | null;
   // The buyer is the coworker's proposal, from a customer's record, until a person edits it.
   buyerAi: boolean;
   date: string;
@@ -73,8 +79,8 @@ interface FormState {
   lines: LineState[];
 }
 
-const blankLine = (): LineState => ({ description: '', unit: '', quantity: '1', unitPrice: '', vatRate: '10%', ai: null });
-const blankForm = (seriesId: string): FormState => ({ draftId: null, buyerAi: false, date: vietnamToday(), saleDate: '', lateReason: '', seriesId, correction: null, buyer: { kind: 'business', partyId: null, taxCode: '', name: '', address: '', email: '', identityKind: '', identity: '', nationality: '' }, lines: [blankLine()] });
+const blankLine = (isInternational = false): LineState => ({ description: '', unit: '', quantity: '1', unitPrice: '', vatRate: isInternational ? '0%' : '10%', ai: null });
+const blankForm = (seriesId: string, isInternational = false): FormState => ({ draftId: null, currency: null, buyerAi: false, date: vietnamToday(), saleDate: '', lateReason: '', seriesId, correction: null, buyer: { kind: 'business', partyId: null, taxCode: '', name: '', address: '', email: '', identityKind: '', identity: '', nationality: '' }, lines: [blankLine(isInternational)] });
 const quickRetailForm = (series: readonly { id: string; symbol: string; isDefault: boolean }[]): FormState => {
   const form = blankForm(quickRetailPresetSeriesId(series));
   return {
@@ -85,6 +91,7 @@ const quickRetailForm = (series: readonly { id: string; symbol: string; isDefaul
 // A quantity or a price comes from the server as a plain decimal ("1.5", "12500.5"): it enters the form once, written the reader's way, so what is on screen reads back as the same number (#8169).
 export const fromDraft = (d: EInvoiceDraft, locale: Locale): FormState => ({
   draftId: d.id,
+  currency: d.currency,
   buyerAi: false,
   date: d.date,
   saleDate: d.saleDate ?? '',
@@ -95,6 +102,13 @@ export const fromDraft = (d: EInvoiceDraft, locale: Locale): FormState => ({
   lines: d.lines.map((l) => ({ description: l.description, unit: l.unit ?? '', quantity: showDecimal(l.quantity, locale), unitPrice: showDecimal(l.unitPrice, locale), vatRate: l.vatRate, ai: null })),
 });
 const orNull = (value: string): string | null => (value.trim() === '' ? null : value.trim());
+const normalizeVatRateToSend = (rate: string | null | undefined): string => {
+  const trimmed = typeof rate === 'string' ? rate.trim() : '';
+  const lower = trimmed.toLowerCase().replace(/\s+/g, ' ');
+  if (lower === 'exempt' || lower === 'not subject to tax' || lower === 'không chịu thuế' || lower === 'khong chiu thue') return 'KCT';
+  if (lower === 'not declared' || lower === 'không kê khai' || lower === 'khong ke khai') return 'KKKNT';
+  return trimmed.replace(/(\d),(\d)/g, '$1.$2');
+};
 // The form as the server takes it. A quantity or price is read the reader's way ("1.500.000", "1,5") into the plain decimal; one that is empty or unclear goes
 // as empty, so the server's check says so on the field and the app never picks a meaning (#8169).
 const toInput = (s: FormState, locale: Locale): EInvoiceDraftForm => ({
@@ -120,7 +134,7 @@ const toInput = (s: FormState, locale: Locale): EInvoiceDraftForm => ({
               ? { kind: s.buyer.identityKind, value: s.buyer.identity.trim(), nationality: s.buyer.identityKind === 'passport' ? (orNull(s.buyer.nationality)?.toUpperCase() ?? null) : null }
               : null,
         },
-  lines: s.lines.map((l) => ({ description: l.description, unit: orNull(l.unit), quantity: decimalToSend(l.quantity, locale), unitPrice: decimalToSend(l.unitPrice, locale, { signed: s.correction?.kind === 'adjustment' }), vatRate: l.vatRate })),
+  lines: s.lines.map((l) => ({ description: l.description, unit: orNull(l.unit), quantity: decimalToSend(l.quantity, locale), unitPrice: decimalToSend(l.unitPrice, locale, { signed: s.correction?.kind === 'adjustment' }), vatRate: normalizeVatRateToSend(l.vatRate) })),
 });
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.einvoice.key() });
@@ -146,13 +160,13 @@ export function applySuggestion(s: FormState, proposal: EInvoiceSuggested, local
 
 /** The "previous invoice" source of the draft form (#2721): a person picks a customer, sees the last invoice issued to them, and either copies its lines (by code, works with AI off) or lets the coworker
  * read those lines together with the text. Reading goes through the person's own finance permission; nothing is saved or issued here. */
-function PreviousInvoice({ date, legalEntityId, onCopy, onPicked }: { date: string; legalEntityId: string | undefined; onCopy: (invoice: NonNullable<EInvoicePrevious['invoice']>) => { added: number; rateChanged: number }; onPicked: (source: { draftId: string; buyerPartyId: string } | null) => void }) {
+function PreviousInvoice({ date, legalEntityId, currency, onCopy, onPicked }: { date: string; legalEntityId: string | undefined; currency?: string | null | undefined; onCopy: (invoice: NonNullable<EInvoicePrevious['invoice']>) => { added: number; rateChanged: number }; onPicked: (source: { draftId: string; buyerPartyId: string } | null) => void }) {
   const t = useTranslations('salesInvoices.ai.previous');
   const f = useFormat();
   const [customerId, setCustomerId] = useState('');
   const [copied, setCopied] = useState<{ draftId: string; count: number; rateChanged: number } | null>(null);
   const customers = useQuery(orpc.parties.customers.queryOptions({ input: {} }));
-  const previous = useQuery({ ...orpc.einvoice.drafts.previousInvoice.queryOptions({ input: { buyerPartyId: customerId, date, ...(legalEntityId ? { legalEntityId } : {}) } }), enabled: customerId !== '' && date !== '' });
+  const previous = useQuery({ ...orpc.einvoice.drafts.previousInvoice.queryOptions({ input: { buyerPartyId: customerId, date, ...(legalEntityId ? { legalEntityId } : {}), ...(currency ? { currency } : {}) } }), enabled: customerId !== '' && date !== '' });
   const invoice = previous.data?.invoice ?? null;
   // The coworker reads the invoice only while it is the one on screen.
   const draftId = customerId !== '' && invoice ? invoice.draftId : null;
@@ -193,6 +207,7 @@ function PreviousInvoice({ date, legalEntityId, onCopy, onPicked }: { date: stri
             type="button"
             variant="outline"
             size="sm"
+            className="max-md:min-h-11"
             disabled={copied?.draftId === invoice.draftId}
             onClick={() => {
               const done = onCopy(invoice);
@@ -205,7 +220,7 @@ function PreviousInvoice({ date, legalEntityId, onCopy, onPicked }: { date: stri
         </div>
       )}
       {copied && copied.draftId === invoice?.draftId && (
-        <p className="text-xs text-foreground" role="status" data-testid="invoice-previous-copied">
+        <p className="text-xs text-foreground" role="status" aria-live="polite" data-testid="invoice-previous-copied">
           {t('copied', { count: String(copied.count) })} {copied.rateChanged > 0 && t('rateChanged', { count: String(copied.rateChanged) })}
         </p>
       )}
@@ -275,10 +290,73 @@ function CrmSource({ onAdd }: { onAdd: (sentence: string) => void }) {
   );
 }
 
+export function InternationalSalesInvoiceBanner({
+  slug,
+  regime,
+}: {
+  slug: string;
+  regime: InternationalAccountingRegime | null;
+}) {
+  const t = useTranslations('salesInvoices');
+  const meta = regime ? ACCOUNTING_STANDARD_META[regime] : null;
+  return (
+    <Card className="mb-4 p-4" data-testid="sales-invoices-intl-banner">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="secondary" data-testid="sales-invoices-intl-standard-badge">
+              {meta ? meta.displayLabel : t('intl.standardNotConfigured')}
+            </Badge>
+            <span className="text-sm font-medium text-foreground">{t('intl.bannerTitle')}</span>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {meta ? t('intl.bannerSubtitle', { standard: meta.displayLabel }) : t('intl.bannerSubtitleGeneric')}
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5 pt-1" data-testid="sales-invoices-intl-coa-hints">
+            <span className="text-xs text-subtle-foreground">{t('intl.coaHintsLabel')}</span>
+            <Badge variant="outline" className="font-mono text-xs">
+              1100 · {t('intl.coaAr')}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              4000 · {t('intl.coaRevenue')}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              1010 · {t('intl.coaBank')}
+            </Badge>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/$slug/ledger"
+            params={{ slug }}
+            search={{ report: 'statements' }}
+            className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+            data-testid="sales-invoices-intl-statements-link"
+          >
+            {t('intl.openStatements')}
+          </Link>
+          {!meta && (
+            <Link
+              to="/$slug/settings/accounting"
+              params={{ slug }}
+              hash="books-regime"
+              className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11')}
+              data-testid="sales-invoices-intl-settings-link"
+            >
+              {t('intl.openSettings')}
+            </Link>
+          )}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 /** The coworker's box on the draft form (#2505): a person pastes or types a text about the sale, and the coworker proposes the lines, the VAT rate the text states and the buyer. The form works the same
  * with AI off; a proposal only fills the fields, marked as the coworker's, and issuing keeps its own approval. */
-export function CoworkerBox({ date, room, legalEntityId, invoiceSource, buyerPartyId, text, onText, onProposal }: { date: string; room: number; legalEntityId: string | undefined; invoiceSource: { draftId: string; buyerPartyId: string } | null; buyerPartyId: string | null; text: string; onText: (text: string) => void; onProposal: (proposal: EInvoiceSuggested) => void }) {
+export function CoworkerBox({ date, room, legalEntityId, draftCurrency, invoiceSource, buyerPartyId, text, onText, onProposal, isInternational = false }: { date: string; room: number; legalEntityId: string | undefined; draftCurrency?: string | null | undefined; invoiceSource: { draftId: string; buyerPartyId: string } | null; buyerPartyId: string | null; text: string; onText: (text: string) => void; onProposal: (proposal: EInvoiceSuggested) => void; isInternational?: boolean | undefined }) {
   const t = useTranslations('salesInvoices.ai');
+  const tRoot = useTranslations('salesInvoices');
   const tp = useTranslations('salesInvoices.ai.previous');
   const current = useRef(date);
   // Written after the commit, not during render: a render React discards must not leave its date behind.
@@ -294,7 +372,7 @@ export function CoworkerBox({ date, room, legalEntityId, invoiceSource, buyerPar
   }
   const ask = useMutation({
     // The date the request was made for travels in the mutation's variables: the options of a request still pending are replaced on every render, so a date taken from the closure could already be the new one.
-    mutationFn: (asked: string) => client.einvoice.drafts.suggest({ text: text.trim(), date: asked === '' ? vietnamToday() : asked, ...(invoiceSource ? { invoiceDraftId: invoiceSource.draftId, buyerPartyId: invoiceSource.buyerPartyId } : {}), ...(buyerPartyId ? { formBuyerPartyId: buyerPartyId } : {}), ...(legalEntityId ? { legalEntityId } : {}) }),
+    mutationFn: (asked: string) => client.einvoice.drafts.suggest({ text: text.trim(), date: asked === '' ? vietnamToday() : asked, ...(invoiceSource ? { invoiceDraftId: invoiceSource.draftId, buyerPartyId: invoiceSource.buyerPartyId } : {}), ...(buyerPartyId ? { formBuyerPartyId: buyerPartyId } : {}), ...(legalEntityId ? { legalEntityId } : {}), ...(draftCurrency ? { currency: draftCurrency } : {}) }),
     // Clear any lingering status note when a new request starts so it never shows during the run or beside a request error (#4119).
     onMutate: () => setState(null),
     onSuccess: (proposal, asked) => {
@@ -317,12 +395,12 @@ export function CoworkerBox({ date, room, legalEntityId, invoiceSource, buyerPar
   return (
     <div className="mt-3 rounded-lg border border-dashed border-proposal/60 p-3" data-testid="invoice-ai">
       <div className="space-y-2">
-        <Label htmlFor="sales-invoice-ai-text">{t('label')}</Label>
+        <Label htmlFor="sales-invoice-ai-text">{isInternational ? tRoot('intl.aiLabel') : t('label')}</Label>
         {/* Locked while a request is pending (#2713): an answer for the old text would otherwise fill the draft beside a text the person has since changed. */}
-        <Textarea id="sales-invoice-ai-text" rows={2} value={text} maxLength={EINVOICE_SUGGEST_TEXT_MAX} placeholder={t('placeholder')} disabled={ask.isPending} onChange={(e) => onText(e.target.value)} data-testid="invoice-ai-text" />
+        <Textarea id="sales-invoice-ai-text" rows={2} value={text} maxLength={EINVOICE_SUGGEST_TEXT_MAX} placeholder={isInternational ? tRoot('intl.aiPlaceholder') : t('placeholder')} disabled={ask.isPending} onChange={(e) => onText(e.target.value)} data-testid="invoice-ai-text" />
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" variant="outline" size="sm" className="min-h-11 min-w-11" loading={ask.isPending} disabled={text.trim() === '' || ask.isPending} onClick={() => ask.mutate(date)} data-testid="invoice-ai-ask">
-            {t('button')}
+            {isInternational ? tRoot('intl.aiButton') : t('button')}
           </Button>
           <p className="text-xs text-subtle-foreground">{t('hint')}</p>
           {invoiceSource && <p className="text-xs text-subtle-foreground" data-testid="invoice-ai-source">{tp('askNote')}</p>}
@@ -359,7 +437,7 @@ export function LateSaleNotice({ id, reason, error, onChange }: { id: string; re
   );
 }
 
-function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPrefill, quickRetail = false, onClose }: { initial: FormState; originalNumber: string | null; series: Array<{ id: string; templateNo: string; symbol: string; description: string; isDefault: boolean }>; legalEntityId: string | undefined; handoffPrefill?: { active: boolean; reference: string | null; sourceKind?: string | null }; quickRetail?: boolean; onClose: () => void }) {
+function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPrefill, quickRetail = false, isInternational = false, onClose }: { initial: FormState; originalNumber: string | null; series: Array<{ id: string; templateNo: string; symbol: string; description: string; isDefault: boolean }>; legalEntityId: string | undefined; handoffPrefill?: { active: boolean; reference: string | null; sourceKind?: string | null }; quickRetail?: boolean; isInternational?: boolean | undefined; onClose: () => void }) {
   const t = useTranslations('salesInvoices');
   const tSeries = useTranslations('einvoiceSeries');
   const f = useFormat();
@@ -372,8 +450,19 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
   // The live check asks the server once the form has stayed still for CHECK_DEBOUNCE_MS (#8172), not on every keystroke. While it waits, or while the answer for the new text is on its way, the answer on screen is
   // the previous text's: it is shown as pending and Save waits, so a person never saves on a result of older text (the server validates the save again, as before).
   const deferred = useDebouncedValue(form, CHECK_DEBOUNCE_MS);
-  const input = useMemo(() => ({ ...toInput(deferred, locale), correction: deferred.correction ? { kind: deferred.correction.kind, originalDraftId: deferred.correction.originalDraftId, rateBasis: deferred.correction.rateBasis } : null }), [deferred, locale]);
+  const input = useMemo(
+    () => ({
+      ...toInput(deferred, locale),
+      ...(deferred.currency ? { currency: deferred.currency } : {}),
+      correction: deferred.correction
+        ? { kind: deferred.correction.kind, originalDraftId: deferred.correction.originalDraftId, rateBasis: deferred.correction.rateBasis }
+        : null,
+    }),
+    [deferred, locale],
+  );
   const check = useQuery({ ...orpc.einvoice.drafts.check.queryOptions({ input }), placeholderData: (previous) => previous });
+  const draftCurrency = form.currency ?? check.data?.currency ?? (isInternational ? undefined : 'VND');
+  const formatDraftMoney = (amount: string) => (draftCurrency ? f.money(amount, draftCurrency) : f.money(amount));
   const save = useMutation({
     mutationFn: () => client.einvoice.drafts.save({ ...toInput(form, locale), draftId: form.draftId, legalEntityId: legalEntityId ?? null }),
     onSuccess: async () => {
@@ -382,9 +471,26 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
     },
   });
   const checkPending = deferred !== form || check.isPlaceholderData;
-  const issues = check.data?.issues ?? [];
-  // What cannot be stored yet (a date, a quantity or a price that is not a value): the rest is saved with its issues shown.
-  const unsaveable = issues.some((i) => (['DATE_REQUIRED', 'DATE_INVALID', 'SALE_DATE_INVALID', 'SALE_DATE_AFTER_INVOICE', 'RATE_DATE_INVALID', 'LINE_QUANTITY_INVALID', 'LINE_PRICE_INVALID', 'BUYER_NATIONALITY_REQUIRED', 'BUYER_NATIONALITY_INVALID'] as const).some((c) => c === i.code)) || check.data === undefined;
+  const rawIssues = check.data?.issues ?? [];
+  const issues = isInternational
+    ? rawIssues.filter(
+        (i) =>
+          i.code !== 'SERIES_REQUIRED' &&
+          i.code !== 'SALE_DATE_INVALID' &&
+          i.code !== 'SALE_DATE_AFTER_INVOICE' &&
+          i.code !== 'LATE_REASON_REQUIRED',
+      )
+    : rawIssues;
+  // What cannot be stored yet (a date, a quantity, a price, or an empty/oversized tax rate that violates the table check): the rest is saved with its issues shown.
+  const unsaveable =
+    rawIssues.some((i) =>
+      (['DATE_REQUIRED', 'DATE_INVALID', 'SALE_DATE_INVALID', 'SALE_DATE_AFTER_INVOICE', 'RATE_DATE_INVALID', 'LINE_QUANTITY_INVALID', 'LINE_PRICE_INVALID', 'BUYER_NATIONALITY_REQUIRED', 'BUYER_NATIONALITY_INVALID'] as const).some((c) => c === i.code),
+    ) ||
+    form.lines.some((l) => {
+      const rate = typeof l.vatRate === 'string' ? l.vatRate.trim() : '';
+      return rate === '' || rate.length > 20;
+    }) ||
+    check.data === undefined;
   const bad = (field: string) => issues.some((i) => i.field === field);
   // The error of each of the two late-sale fields sits under it and is linked to it, and a field shows only its own (#3535).
   const saleDateIssue = issues.find((i) => i.field === 'saleDate');
@@ -398,7 +504,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
   const selectedSeriesKind = seriesKindOf(selectedSeries?.symbol);
   const missingCashSeries = quickRetail && series.length > 0 && !defaultCashRegisterSeries(series);
   return (
-    <Card className="mb-6 block p-4" aria-label={t('formTitle')} data-testid="invoice-form">
+    <Card className="accounting-panel-reveal mb-6 block p-4" aria-label={t('formTitle')} data-testid="invoice-form">
       <h2 className="text-base font-medium text-foreground">{form.draftId ? t('editTitle') : t('newTitle')}</h2>
       {quickRetail && (
         <Alert className="mt-2" data-testid="invoice-quick-retail-banner">
@@ -420,40 +526,44 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
         </p>
       )}
       {form.correction && <div className="mt-2"><CorrectionBanner correction={form.correction} originalNumber={originalNumber} /></div>}
-      <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className={cn('mt-3 grid gap-3 sm:grid-cols-2', isInternational ? 'lg:grid-cols-2' : 'lg:grid-cols-4')}>
         <div className="space-y-1">
           <Label htmlFor={`${id}-date`}>{t('date')}</Label>
           <DateInput id={`${id}-date`} value={form.date} max={vietnamToday()} aria-invalid={bad('date')} onChange={(date) => setForm((s) => ({ ...s, date }))} />
         </div>
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-sale-date`}>{t('saleDate')}</Label>
-          <DateInput {...fieldControl(`${id}-sale-date`, { hint: true, error: saleDateIssue !== undefined })} value={form.saleDate} max={form.date} onChange={(saleDate) => setForm((s) => ({ ...s, saleDate }))} />
-          <p id={fieldHintId(`${id}-sale-date`)} className="text-xs text-subtle-foreground">
-            {t('saleDateHint')}
-          </p>
-          <FieldError id={`${id}-sale-date`}>{saleDateIssue ? t(`issues.${saleDateIssue.code satisfies DraftIssueCode}`, { line: '' }) : null}</FieldError>
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-series`}>{t('series')}</Label>
-          <NativeSelect id={`${id}-series`} value={form.seriesId} aria-invalid={bad('series')} onChange={(e) => setForm((s) => ({ ...s, seriesId: e.target.value }))}>
-            <NativeSelectOption value="">{t('seriesChoose')}</NativeSelectOption>
-            {series.map((s) => {
-              const kind = seriesKindOf(s.symbol);
-              return (
-                <NativeSelectOption key={s.id} value={s.id}>
-                  {s.templateNo}/{s.symbol}
-                  {kind ? ` (${tSeries(`kinds.${kind}`)})` : ''}
-                  {s.description ? ` ${s.description}` : ''}
-                </NativeSelectOption>
-              );
-            })}
-          </NativeSelect>
-          {selectedSeriesKind && (
-            <div className="pt-1">
-              <EInvoiceSeriesBadge kind={selectedSeriesKind} dataTestId="invoice-form-series-badge" />
-            </div>
-          )}
-        </div>
+        {!isInternational && (
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-sale-date`}>{t('saleDate')}</Label>
+            <DateInput {...fieldControl(`${id}-sale-date`, { hint: true, error: saleDateIssue !== undefined })} value={form.saleDate} max={form.date} onChange={(saleDate) => setForm((s) => ({ ...s, saleDate }))} />
+            <p id={fieldHintId(`${id}-sale-date`)} className="text-xs text-subtle-foreground">
+              {t('saleDateHint')}
+            </p>
+            <FieldError id={`${id}-sale-date`}>{saleDateIssue ? t(`issues.${saleDateIssue.code satisfies DraftIssueCode}`, { line: '' }) : null}</FieldError>
+          </div>
+        )}
+        {!isInternational && (
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-series`}>{t('series')}</Label>
+            <NativeSelect id={`${id}-series`} value={form.seriesId} aria-invalid={bad('series')} onChange={(e) => setForm((s) => ({ ...s, seriesId: e.target.value }))}>
+              <NativeSelectOption value="">{t('seriesChoose')}</NativeSelectOption>
+              {series.map((s) => {
+                const kind = seriesKindOf(s.symbol);
+                return (
+                  <NativeSelectOption key={s.id} value={s.id}>
+                    {s.templateNo}/{s.symbol}
+                    {kind ? ` (${tSeries(`kinds.${kind}`)})` : ''}
+                    {s.description ? ` ${s.description}` : ''}
+                  </NativeSelectOption>
+                );
+              })}
+            </NativeSelect>
+            {selectedSeriesKind && (
+              <div className="pt-1">
+                <EInvoiceSeriesBadge kind={selectedSeriesKind} dataTestId="invoice-form-series-badge" />
+              </div>
+            )}
+          </div>
+        )}
         <div className="space-y-1">
           <Label htmlFor={`${id}-kind`}>{t('buyerKind')}</Label>
           <NativeSelect id={`${id}-kind`} value={buyer.kind} onChange={(e) => setBuyer({ kind: e.target.value as BuyerKind })}>
@@ -465,20 +575,21 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
           </NativeSelect>
         </div>
       </div>
-      {selectedSeriesKind === 'non_coded' && (
+      {!isInternational && selectedSeriesKind === 'non_coded' && (
         <Alert className="mt-3" data-testid="invoice-non-coded-notice">
           <AlertDescription className="text-xs">{tSeries('circular94Notice')}</AlertDescription>
         </Alert>
       )}
-      {selectedSeriesKind === 'cash_register' && (
+      {!isInternational && selectedSeriesKind === 'cash_register' && (
         <Alert className="mt-3" data-testid="invoice-cash-register-notice">
           <AlertDescription className="text-xs">{tSeries('circular91CashRegisterNotice')}</AlertDescription>
         </Alert>
       )}
-      {check.data?.lateSale && <LateSaleNotice id={id} reason={form.lateReason} error={lateReasonIssue ? t(`issues.${lateReasonIssue.code satisfies DraftIssueCode}`, { line: '' }) : null} onChange={(lateReason) => setForm((s) => ({ ...s, lateReason }))} />}
+      {!isInternational && check.data?.lateSale && <LateSaleNotice id={id} reason={form.lateReason} error={lateReasonIssue ? t(`issues.${lateReasonIssue.code satisfies DraftIssueCode}`, { line: '' }) : null} onChange={(lateReason) => setForm((s) => ({ ...s, lateReason }))} />}
       <PreviousInvoice
         date={form.saleDate || form.date}
         legalEntityId={legalEntityId}
+        currency={form.currency}
         onPicked={setSourceInvoice}
         onCopy={(invoice) => {
           // The counts come from the form as it is now; the form itself changes through the updater, so a proposal that lands in the same tick is not overwritten.
@@ -490,7 +601,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
         }}
       />
       <CrmSource onAdd={(sentence) => setAiText((text) => appendSource(text, sentence, EINVOICE_SUGGEST_TEXT_MAX))} />
-      <CoworkerBox date={form.date} room={EINVOICE_DRAFT_MAX_LINES - form.lines.filter((l) => !isBlankLine(l)).length} legalEntityId={legalEntityId} invoiceSource={sourceInvoice} buyerPartyId={form.buyer.kind !== 'consumer' ? form.buyer.partyId : null} text={aiText} onText={setAiText} onProposal={(proposal) => setForm((s) => applySuggestion(s, proposal, locale))} />
+      <CoworkerBox date={form.date} room={EINVOICE_DRAFT_MAX_LINES - form.lines.filter((l) => !isBlankLine(l)).length} legalEntityId={legalEntityId} draftCurrency={form.currency} invoiceSource={sourceInvoice} buyerPartyId={form.buyer.kind !== 'consumer' ? form.buyer.partyId : null} text={aiText} onText={setAiText} onProposal={(proposal) => setForm((s) => applySuggestion(s, proposal, locale))} isInternational={isInternational} />
       {form.buyerAi && (
         <p className="mt-3 text-xs text-subtle-foreground" data-testid="invoice-buyer-ai">
           <Badge variant="proposal">{t('ai.badge')}</Badge> <span className="ml-1">{t('ai.buyerNote')}</span>
@@ -499,8 +610,8 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
       {buyer.kind !== 'consumer' && (
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
-            <Label htmlFor={`${id}-tax`}>{t('taxCode')}</Label>
-            <Input id={`${id}-tax`} value={buyer.taxCode} maxLength={20} inputMode="numeric" aria-invalid={bad('buyer.taxCode')} onChange={(e) => setBuyer({ taxCode: e.target.value })} />
+            <Label htmlFor={`${id}-tax`}>{isInternational ? t('intl.taxCode') : t('taxCode')}</Label>
+            <Input id={`${id}-tax`} value={buyer.taxCode} maxLength={20} inputMode={isInternational ? 'text' : 'numeric'} aria-invalid={bad('buyer.taxCode')} onChange={(e) => setBuyer({ taxCode: e.target.value })} />
           </div>
           <div className="space-y-1">
             <Label htmlFor={`${id}-name`}>{t('buyerName')}</Label>
@@ -515,7 +626,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
             <Input id={`${id}-email`} type="email" value={buyer.email} maxLength={254} aria-invalid={bad('buyer.email')} onChange={(e) => setBuyer({ email: e.target.value })} />
           </div>
           {/* An individual may give a personal ID number, a passport number or a budget unit code instead of a tax code (#3678): optional, one at a time. */}
-          {buyer.kind === 'individual' && (
+          {!isInternational && buyer.kind === 'individual' && (
             <div className="space-y-1 sm:col-span-2" data-testid="invoice-buyer-identity">
               <Label htmlFor={`${id}-identity`}>{t('identityLabel')}</Label>
               <div className="flex flex-wrap gap-2">
@@ -542,10 +653,19 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
           )}
         </div>
       )}
-      {buyer.kind === 'consumer' && <p className="mt-3 text-xs text-subtle-foreground">{t('consumerHint')}</p>}
+      {buyer.kind === 'consumer' && <p className="mt-3 text-xs text-subtle-foreground">{isInternational ? t('intl.consumerHint') : t('consumerHint')}</p>}
 
       <div className="mt-4 space-y-2">
         <h3 className="text-sm font-medium text-foreground">{t('lines')}</h3>
+        {isInternational && (
+          <datalist id={`${id}-intl-tax-rates`}>
+            {INTL_TAX_RATES.map((r) => (
+              <option key={r} value={r}>
+                {r === 'KCT' ? t('vatExempt') : r}
+              </option>
+            ))}
+          </datalist>
+        )}
         {form.lines.map((line, index) => {
           const at = (key: string) => `lines.${index + 1}.${key}`;
           const computed = check.data?.lines[index];
@@ -578,18 +698,32 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
               </div>
               <div className="space-y-1">
                 <Label htmlFor={`${id}-v${index}`} className={index === 0 ? undefined : 'sm:sr-only'}>
-                  {t('vatRate')}
+                  {isInternational ? t('intl.taxRate') : t('vatRate')}
                 </Label>
-                <NativeSelect id={`${id}-v${index}`} value={line.vatRate} aria-invalid={bad(at('vatRate'))} onChange={(e) => setLine(index, { vatRate: e.target.value })}>
-                  {vatRateOptionsFor(line.vatRate).map((r) => (
-                    <NativeSelectOption key={r} value={r}>
-                      {r === 'KCT' ? t('vatExempt') : r === 'KKKNT' ? t('vatUndeclared') : r.startsWith('KHAC:') ? t('vatOtherWithRate', { rate: r.slice(5) }) : r}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
+                {isInternational ? (
+                  <Input
+                    id={`${id}-v${index}`}
+                    list={`${id}-intl-tax-rates`}
+                    // A draft made by a recurring schedule stores a rate outside the Vietnam list as KHAC:<ratio>%.
+                    value={(line.vatRate ?? '').replace(/^KHAC:(?=[\d.]+%$)/, '')}
+                    maxLength={20}
+                    placeholder="0%"
+                    aria-invalid={bad(at('vatRate'))}
+                    onChange={(e) => setLine(index, { vatRate: e.target.value })}
+                    data-testid={`invoice-line-tax-rate-${index}`}
+                  />
+                ) : (
+                  <NativeSelect id={`${id}-v${index}`} value={line.vatRate ?? ''} aria-invalid={bad(at('vatRate'))} onChange={(e) => setLine(index, { vatRate: e.target.value })}>
+                    {vatRateOptionsFor(line.vatRate, false).map((r) => (
+                      <NativeSelectOption key={r} value={r}>
+                        {r === 'KCT' ? t('vatExempt') : r === 'KKKNT' ? t('vatUndeclared') : r.startsWith('KHAC:') ? t('vatOtherWithRate', { rate: r.slice(5) }) : r}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )}
               </div>
               <p className="pb-2 text-right text-sm tabular-nums" aria-label={t('lineAmount')} data-testid="invoice-line-amount">
-                {computed ? f.money(computed.amount, 'VND') : ''}
+                {computed ? formatDraftMoney(computed.amount) : ''}
               </p>
               <Button variant="ghost" size="sm" className="min-h-11 min-w-11" disabled={form.lines.length === 1} onClick={() => setForm((s) => ({ ...s, lines: s.lines.filter((_, i) => i !== index) }))} aria-label={t('removeLine', { n: String(index + 1) })}>
                 {t('remove')}
@@ -603,7 +737,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
             </div>
           );
         })}
-        <Button variant="outline" size="sm" className="min-h-11 min-w-11" disabled={form.lines.length >= EINVOICE_DRAFT_MAX_LINES} onClick={() => setForm((s) => ({ ...s, lines: [...s.lines, blankLine()] }))} data-testid="invoice-add-line">
+        <Button variant="outline" size="sm" className="min-h-11 min-w-11" disabled={form.lines.length >= EINVOICE_DRAFT_MAX_LINES} onClick={() => setForm((s) => ({ ...s, lines: [...s.lines, blankLine(isInternational)] }))} data-testid="invoice-add-line">
           {t('addLine')}
         </Button>
       </div>
@@ -611,20 +745,25 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
       <dl className="mt-4 grid max-w-sm gap-1 text-sm" data-testid="invoice-totals">
         <div className="flex justify-between gap-4">
           <dt className="text-subtle-foreground">{t('subtotal')}</dt>
-          <dd className="tabular-nums">{check.data ? f.money(check.data.subtotal, 'VND') : ''}</dd>
+          <dd className="tabular-nums">{check.data ? formatDraftMoney(check.data.subtotal) : ''}</dd>
         </div>
         <div className="flex justify-between gap-4">
-          <dt className="text-subtle-foreground">{t('vat')}</dt>
-          <dd className="tabular-nums">{check.data ? f.money(check.data.vatAmount, 'VND') : ''}</dd>
+          <dt className="text-subtle-foreground">{isInternational ? t('intl.tax') : t('vat')}</dt>
+          <dd className="tabular-nums">{check.data ? formatDraftMoney(check.data.vatAmount) : ''}</dd>
         </div>
         <div className="flex justify-between gap-4 font-medium">
           <dt>{t('total')}</dt>
           <dd className="tabular-nums" data-testid="invoice-total">
-            {check.data ? f.money(check.data.total, 'VND') : ''}
+            {check.data ? formatDraftMoney(check.data.total) : ''}
           </dd>
         </div>
       </dl>
       <p className="mt-1 text-xs text-subtle-foreground">{t('computedHint')}</p>
+      {isInternational && (
+        <p className="mt-1 font-mono text-xs text-muted-foreground" data-testid="invoice-form-intl-coa-hint">
+          {t('intl.formCoaHint')}
+        </p>
+      )}
 
       {checkPending && (
         <p className="mt-2 text-xs text-subtle-foreground" role="status" aria-live="polite" data-testid="invoice-check-pending">
@@ -636,9 +775,14 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
           <AlertDescription>
             <p className="font-medium">{t('issuesTitle', { count: String(issues.length) })}</p>
             <ul className="mt-1 list-disc pl-5">
-              {issues.map((issue, i) => (
-                <li key={`${issue.field}-${issue.code}-${i}`}>{t(`issues.${issue.code satisfies DraftIssueCode}`, { line: /^lines\.(\d+)\./.exec(issue.field)?.[1] ?? '' })}</li>
-              ))}
+              {issues.map((issue, i) => {
+                const line = /^lines\.(\d+)\./.exec(issue.field)?.[1] ?? '';
+                const text =
+                  isInternational && issue.code === 'LINE_VAT_RATE_INVALID'
+                    ? t('intl.lineTaxRateInvalid', { line })
+                    : t(`issues.${issue.code satisfies DraftIssueCode}`, { line });
+                return <li key={`${issue.field}-${issue.code}-${i}`}>{text}</li>;
+              })}
             </ul>
           </AlertDescription>
         </Alert>
@@ -653,7 +797,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
           {t('cancel')}
         </Button>
       </div>
-      <p className="mt-3 text-xs text-subtle-foreground">{t('notIssued')}</p>
+      <p className="mt-3 text-xs text-subtle-foreground">{isInternational ? t('intl.notIssued') : t('notIssued')}</p>
     </Card>
   );
 }
@@ -769,7 +913,7 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
           )}
         </>
       ) : (
-        <Card className="block p-3" data-testid="invoice-correction-panel">
+        <Card className="accounting-panel-reveal block p-3" data-testid="invoice-correction-panel">
           <p className="text-sm font-medium">{kind === 'adjustment' ? t('correction.panelAdjust', { number }) : t('correction.panelReplace', { number })}</p>
           {isCashRegister && (
             <p className="mt-1 text-xs text-subtle-foreground" data-testid="invoice-correction-cash-register-note">
@@ -781,7 +925,7 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
             <div className="mt-2" data-testid="invoice-correction-options-error">
               <ErrorText>{errorMessage(options.error)}</ErrorText>
               <p className="text-xs text-subtle-foreground">{t('correction.optionsRetryHint')}</p>
-              <Button className="mt-1" size="sm" variant="outline" loading={options.isFetching} onClick={() => void options.refetch()} data-testid="invoice-correction-options-retry">
+              <Button className="mt-1 max-md:min-h-11" size="sm" variant="outline" loading={options.isFetching} onClick={() => void options.refetch()} data-testid="invoice-correction-options-retry">
                 {t('correction.optionsRetry')}
               </Button>
             </div>
@@ -824,6 +968,7 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
                     type="button"
                     variant="outline"
                     size="sm"
+                    className="max-md:min-h-11"
                     loading={suggest.isPending}
                     disabled={reasonButtonOff({ note: errorNote, pending: suggest.isPending, last: reasonAi })}
                     onClick={() => suggest.mutate({ method: kind, ticket: ticket.current })}
@@ -832,13 +977,13 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
                     {t('correction.reasonSuggest')}
                   </Button>
                   {reasonAi !== null && reasonAi !== 'used' && (
-                    <p className="text-xs text-subtle-foreground" role="status" data-testid="invoice-correction-reason-state" data-state={reasonAi}>
+                    <p className="text-xs text-subtle-foreground" role="status" aria-live="polite" data-testid="invoice-correction-reason-state" data-state={reasonAi}>
                       {t(`correction.reasonState.${reasonAi}`)}
                     </p>
                   )}
                 </div>
                 {reasonWhy !== null && (
-                  <p className="text-xs text-foreground" role="status" data-testid="invoice-correction-reason-why">
+                  <p className="text-xs text-foreground" role="status" aria-live="polite" data-testid="invoice-correction-reason-why">
                     {t('ai.reasonWhy', { why: reasonWhy })}
                   </p>
                 )}
@@ -920,6 +1065,7 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
             <Button
               size="sm"
               variant="ghost"
+              className="max-md:min-h-11"
               onClick={() => {
                 // Closing forgets the agreement picked: a reopened panel shows an empty picker, so nothing hidden is uploaded.
                 setKind(null);
@@ -1021,11 +1167,11 @@ function NoticeCard({ notice, reference, draftId }: { notice: EInvoiceNotice; re
       <Textarea id={`notice-${notice.id}`} readOnly rows={7} value={text} data-testid="invoice-notice-text" />
       <p className="mt-1 text-xs text-subtle-foreground">{buyerEmail ? t('notice.buyerEmail', { email: buyerEmail }) : t('notice.noEmail')}</p>
       <div className="mt-1 flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" onClick={copy}>
+        <Button size="sm" variant="outline" className="max-md:min-h-11" onClick={copy}>
           {copied ? t('notice.copied') : t('notice.copy')}
         </Button>
         {canSendEmail && !confirmOpen && (
-          <Button ref={sendOpenRef} size="sm" onClick={openConfirm} data-testid="invoice-notice-send-open">
+          <Button ref={sendOpenRef} size="sm" className="max-md:min-h-11" onClick={openConfirm} data-testid="invoice-notice-send-open">
             {notice.buyerNoticeMailStatus ? t('notice.sendRetry') : t('notice.sendOpen')}
           </Button>
         )}
@@ -1045,23 +1191,23 @@ function NoticeCard({ notice, reference, draftId }: { notice: EInvoiceNotice; re
             e.stopPropagation();
             closeConfirm();
           }}
-          className="mt-2 space-y-2 rounded-md border border-border p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/50" data-testid="invoice-notice-send-confirm">
+          className="accounting-panel-reveal mt-2 space-y-2 rounded-md border border-border p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/50" data-testid="invoice-notice-send-confirm">
           <p id={confirmHeadingId} className="text-sm font-medium">{t('notice.sendConfirmTitle')}</p>
           <p className="text-xs text-subtle-foreground">{t('notice.sendSubject', { subject })}</p>
           <p className="text-xs text-subtle-foreground">{t('notice.sendConfirmNote', { email: buyerEmail })}</p>
           {sendMail.error && <ErrorText>{errorMessage(sendMail.error)}</ErrorText>}
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" loading={sendMail.isPending} onClick={() => sendMail.mutate()} data-testid="invoice-notice-send-confirm-button">
+            <Button size="sm" className="max-md:min-h-11" loading={sendMail.isPending} onClick={() => sendMail.mutate()} data-testid="invoice-notice-send-confirm-button">
               {t('notice.sendConfirm')}
             </Button>
-            <Button size="sm" variant="ghost" disabled={sendMail.isPending} onClick={closeConfirm}>
+            <Button size="sm" variant="ghost" className="max-md:min-h-11" disabled={sendMail.isPending} onClick={closeConfirm}>
               {t('notice.close')}
             </Button>
           </div>
         </div>
       )}
       {mailStatusKey && (
-        <p className="mt-2 text-xs text-subtle-foreground" role="status" data-testid="invoice-notice-mail-status">
+        <p className="mt-2 text-xs text-subtle-foreground" role="status" aria-live="polite" data-testid="invoice-notice-mail-status">
           {t(mailStatusKey)}
         </p>
       )}
@@ -1072,7 +1218,7 @@ function NoticeCard({ notice, reference, draftId }: { notice: EInvoiceNotice; re
           ) : (
             <>
               <span className="text-sm">{t('notice.stepBuyer')}</span>
-              <Button size="sm" loading={tick.isPending} onClick={() => tick.mutate('buyer_notice')}>
+              <Button size="sm" className="max-md:min-h-11" loading={tick.isPending} onClick={() => tick.mutate('buyer_notice')}>
                 {t('notice.stepBuyerTick')}
               </Button>
             </>
@@ -1084,7 +1230,7 @@ function NoticeCard({ notice, reference, draftId }: { notice: EInvoiceNotice; re
           ) : (
             <>
               <span className="text-sm">{t('notice.stepForm')}</span>
-              <Button size="sm" loading={tick.isPending} onClick={() => tick.mutate('tax_form')}>
+              <Button size="sm" className="max-md:min-h-11" loading={tick.isPending} onClick={() => tick.mutate('tax_form')}>
                 {t('notice.stepFormTick')}
               </Button>
             </>
@@ -1126,14 +1272,14 @@ export function NoticeAction({ draft, openWith = false }: { draft: EInvoiceDraft
   if (!open) {
     return (
       <div className="mt-2">
-        <Button size="sm" variant="ghost" onClick={() => setOpen(true)} data-testid="invoice-notice-open">
+        <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setOpen(true)} data-testid="invoice-notice-open">
           {t('notice.open')}
         </Button>
       </div>
     );
   }
   return (
-    <Card className="mt-2 block p-3" data-testid="invoice-notice-panel">
+    <Card className="accounting-panel-reveal mt-2 block p-3" data-testid="invoice-notice-panel">
       <div className="flex items-center gap-1.5">
         <p className="text-sm font-medium">{t('notice.title', { number: draft.issuedNumber ?? '-' })}</p>
         <InfoPopover label={t('notice.title', { number: draft.issuedNumber ?? '-' })} side="top" align="start">
@@ -1161,10 +1307,10 @@ export function NoticeAction({ draft, openWith = false }: { draft: EInvoiceDraft
       </div>
       {record.error && <ErrorText>{errorMessage(record.error)}</ErrorText>}
       <div className="mt-3 flex flex-wrap gap-2">
-        <Button size="sm" loading={record.isPending} disabled={correctText.trim() === ''} onClick={() => record.mutate(correctText.trim())} data-testid="invoice-notice-record">
+        <Button size="sm" className="max-md:min-h-11" loading={record.isPending} disabled={correctText.trim() === ''} onClick={() => record.mutate(correctText.trim())} data-testid="invoice-notice-record">
           {t('notice.record')}
         </Button>
-        <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
+        <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setOpen(false)}>
           {t('notice.close')}
         </Button>
       </div>
@@ -1192,17 +1338,18 @@ type DraftErrorCode = (typeof DRAFT_ERRORS)[number];
 const isDraftError = (code: string): code is DraftErrorCode => (DRAFT_ERRORS as readonly string[]).includes(code);
 
 // Deleting a draft cannot be taken back, so the button asks first, naming the buyer, the total and the date (#8169).
-export function DraftDeleteAction({ draft, pending, onDelete }: { draft: EInvoiceDraftSummary; pending: boolean; onDelete: () => void }) {
+export function DraftDeleteAction({ draft, pending, isInternational = false, onDelete }: { draft: EInvoiceDraftSummary; pending: boolean; isInternational?: boolean | undefined; onDelete: () => void }) {
   const t = useTranslations('salesInvoices');
   const f = useFormat();
+  const rowCurrency = draft.currency ?? (isInternational ? undefined : 'VND');
   return (
     <ConfirmDialog
-      title={t('deleteConfirm.title', { total: f.money(draft.total, 'VND') })}
+      title={t('deleteConfirm.title', { total: rowCurrency ? f.money(draft.total, rowCurrency) : f.money(draft.total) })}
       description={t('deleteConfirm.description', { buyer: draft.buyerName ?? t('consumerName'), date: f.date(draft.date) })}
       confirm={t('deleteConfirm.yes')}
       cancel={t('deleteConfirm.keep')}
       destructive
-      render={<Button variant="ghost" size="sm" loading={pending} data-testid="invoice-delete" />}
+      render={<Button variant="ghost" size="sm" className="min-h-11" loading={pending} data-testid="invoice-delete" />}
       onConfirm={onDelete}
     >
       {t('delete')}
@@ -1263,8 +1410,8 @@ export function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary
         </div>
       )}
       {stepUp && proposalId !== null && <StepUpPrompt action={t('issueStepUp', { total: f.money(draft.total, 'VND') })} onVerified={() => approve.mutate(proposalId)} onCancel={() => approve.reset()} />}
-      {notice === 'awaiting' && <p className="text-xs text-subtle-foreground" data-testid="invoice-issue-awaiting">{t('issueAwaiting')}</p>}
-      {notice === 'sent' && <p className="text-xs text-subtle-foreground" data-testid="invoice-issue-sent">{t('issueSent')}</p>}
+      {notice === 'awaiting' && <p role="status" aria-live="polite" className="text-xs text-subtle-foreground" data-testid="invoice-issue-awaiting">{t('issueAwaiting')}</p>}
+      {notice === 'sent' && <p role="status" aria-live="polite" className="text-xs text-subtle-foreground" data-testid="invoice-issue-sent">{t('issueSent')}</p>}
       {request.error && <ErrorText>{errorMessage(request.error)}</ErrorText>}
       {approve.error && !stepUp && notice === null && <ErrorText>{errorMessage(approve.error)}</ErrorText>}
     </div>
@@ -1325,7 +1472,7 @@ function EodTransmissionBadge({ draft }: { draft: EInvoiceDraftSummary }) {
   return (
     <Badge
       variant={variant}
-      className="ml-2"
+      className="accounting-status-badge ml-2"
       data-testid="invoice-eod-badge"
       data-eod-state={draft.eodTransmissionState}
       data-eod-overdue={overdue ? 'true' : 'false'}
@@ -1363,15 +1510,28 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const entity = useChosenEntity();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const org = useQuery(orpc.org.get.queryOptions());
+  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
+    }),
+    enabled: isGlobalOrg && entity.ready,
+  });
+  const activeIntlRegime: InternationalAccountingRegime | null =
+    isGlobalOrg && booksEffective.data && isInternationalRegime(booksEffective.data.regime)
+      ? booksEffective.data.regime
+      : null;
   const canWrite = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
   const canSync = org.data?.role === 'owner' || org.data?.role === 'admin';
   // Owners and admins approve an issue (the one who asked too, when nobody else can); a member asks and an approver decides in the Inbox.
   const canApprove = canSync;
-  const status = useQuery(orpc.einvoice.status.queryOptions());
-  const seriesQuery = useQuery(orpc.einvoice.series.list.queryOptions());
+  const orgMatchesSlug = org.data?.slug === undefined || org.data.slug === slug;
+  const vnEinvoiceQueriesEnabled = !org.isPending && orgMatchesSlug && !isGlobalOrg;
+  const status = useQuery({ ...orpc.einvoice.status.queryOptions(), enabled: vnEinvoiceQueriesEnabled });
+  const seriesQuery = useQuery({ ...orpc.einvoice.series.list.queryOptions(), enabled: vnEinvoiceQueriesEnabled });
   // The Integrations section of Settings draws only where the deployment offers a provider or the sandbox, so the link to it does too (#3602).
-  const providers = useQuery(orpc.einvoice.providers.queryOptions());
-  const collectionAvailable = isPaymentCollectionConfigured();
+  const providers = useQuery({ ...orpc.einvoice.providers.queryOptions(), enabled: vnEinvoiceQueriesEnabled });
+  const collectionAvailable = vnEinvoiceQueriesEnabled && isPaymentCollectionConfigured();
   const collectionIntents = useQuery({
     ...orpc.paymentCollection.listIntents.queryOptions({ input: { limit: 100 } }),
     enabled: collectionAvailable,
@@ -1493,9 +1653,9 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
     canWrite &&
     activePrefillKey !== null &&
     prefillDismissedKey !== activePrefillKey &&
-    !seriesQuery.isPending &&
+    (isGlobalOrg || !seriesQuery.isPending) &&
     !(shouldLookupParty && prefillCustomersQuery.isPending);
-  const basePrefillForm = prefillActive ? blankForm(defaultSeries?.id ?? '') : null;
+  const basePrefillForm = prefillActive ? blankForm(defaultSeries?.id ?? '', isGlobalOrg) : null;
   const prefillBuyerName = prefill?.buyerName || prefilledCustomer?.name || '';
   const prefillBuyerTaxCode = prefill?.buyerTaxCode || prefilledCustomer?.taxCode || '';
   const hasPrefillBuyer = Boolean(prefilledCustomer || prefillBuyerName || prefillBuyerTaxCode);
@@ -1518,7 +1678,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             : {}),
           lines: [
             {
-              ...blankLine(),
+              ...blankLine(isGlobalOrg),
               description: prefillDescription,
               ...(prefill?.unit ? { unit: prefill.unit } : {}),
               ...(prefill?.quantity ? { quantity: showDecimal(prefill.quantity, locale) } : {}),
@@ -1542,18 +1702,23 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
     if (activePrefillKey) setPrefillDismissedKey(activePrefillKey);
     setEditingMode('standard');
     if (draftId === null) {
-      setEditing(blankForm(defaultSeries?.id ?? ''));
+      setEditing(blankForm(defaultSeries?.id ?? '', isGlobalOrg));
       return;
     }
     setEditing(fromDraft(await client.einvoice.drafts.get({ draftId }), locale));
   };
 
+  const stateLabelOf = (state: string) => {
+    if (isGlobalOrg && state === 'pending') return t('intl.states.pending');
+    return t(STATE_KEY[state as keyof typeof STATE_KEY] ?? 'states.failed');
+  };
+
   return (
     <PageCanvas>
       <PageHeader
-        title={t('title')}
-        subtitle={t('subtitle')}
-        info={t('subtitleInfo')}
+        title={isGlobalOrg ? t('intl.title') : t('title')}
+        subtitle={isGlobalOrg ? t('intl.subtitle') : t('subtitle')}
+        info={isGlobalOrg ? t('intl.subtitleInfo') : t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Link
@@ -1566,19 +1731,26 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             </Link>
             {canWrite && (
               <>
-                <Button variant="outline" className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={openQuickRetail} data-testid="invoice-quick-retail">
-                  {t('quickRetail')}
-                </Button>
+                {!isGlobalOrg && (
+                  <Button variant="outline" className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={openQuickRetail} data-testid="invoice-quick-retail">
+                    {t('quickRetail')}
+                  </Button>
+                )}
                 <Button className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={() => void open(null)} data-testid="invoice-new">
-                  {t('new')}
+                  {isGlobalOrg ? t('intl.new') : t('new')}
                 </Button>
               </>
             )}
           </div>
         }
       />
-      {series.length === 0 && !seriesQuery.isPending && (
-        <Card className="mb-4 block p-4" data-testid="invoice-no-series">
+      {isGlobalOrg && booksEffective.error && !booksEffective.data ? (
+        <LoadError error={booksEffective.error} refetch={booksEffective.refetch} isFetching={booksEffective.isFetching} />
+      ) : (
+        isGlobalOrg && !booksEffective.isPending && <InternationalSalesInvoiceBanner slug={slug} regime={activeIntlRegime} />
+      )}
+      {vnEinvoiceQueriesEnabled && series.length === 0 && !seriesQuery.isPending && (
+        <Card className="accounting-panel-reveal mb-4 block p-4" data-testid="invoice-no-series">
           <p className="text-sm text-foreground">{t('noSeries')}</p>
           {/* The next step (#3602): the provider is connected in Cài đặt, section Kết nối; a deployment that runs the offline sandbox can also read its sample series. */}
           <p className="mt-2 text-sm text-muted-foreground">
@@ -1586,14 +1758,14 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             {(providers.data?.length ?? 0) > 0 && (
               <>
                 {' '}
-                <Link to="/$slug/settings/connections" params={{ slug }} hash="integrations" className="text-link underline underline-offset-2" data-testid="invoice-open-connections">
+                <Link to="/$slug/settings/connections" params={{ slug }} hash="integrations" className="inline-flex min-h-11 items-center rounded-sm text-link underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0" data-testid="invoice-open-connections">
                   {t('openConnections')}
                 </Link>
               </>
             )}
           </p>
           {status.data?.sandbox && canSync && (
-            <Button className="mt-3" variant="outline" size="sm" loading={sync.isPending} onClick={() => sync.mutate()} data-testid="invoice-sync">
+            <Button className="mt-3 max-md:min-h-11" variant="outline" size="sm" loading={sync.isPending} onClick={() => sync.mutate()} data-testid="invoice-sync">
               {t('syncSandbox')}
             </Button>
           )}
@@ -1607,7 +1779,8 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
           series={series}
           legalEntityId={entity.legalEntityId}
           originalNumber={activeForm.correction ? (loadedDrafts.find((d) => d.id === activeForm.correction?.originalDraftId)?.issuedNumber ?? null) : null}
-          quickRetail={editing !== null && editingMode === 'quick_retail'}
+          quickRetail={!isGlobalOrg && editing !== null && editingMode === 'quick_retail'}
+          isInternational={isGlobalOrg}
           {...(prefillActive
             ? {
                 handoffPrefill: {
@@ -1625,23 +1798,23 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
         />
       )}
       {drafts.isPending ? (
-        <TableSkeleton columns={5} />
+        <TableSkeleton columns={5} rows={6} rowClassName="min-h-11 py-2" />
       ) : drafts.error && loadedDrafts.length === 0 ? (
         <LoadError error={drafts.error} refetch={drafts.refetch} isFetching={drafts.isFetching} />
       ) : loadedDrafts.length === 0 ? (
-        <Empty title={t('empty')} hint={t('emptyHint')} />
+        <Empty title={t('empty')} hint={isGlobalOrg ? t('intl.emptyHint') : t('emptyHint')} />
       ) : (
         <Card className="overflow-hidden gap-0 py-0">
           <CardHeader className="border-b py-3">
-            <CardTitle className="text-sm font-medium">{t('listTitle')}</CardTitle>
+            <CardTitle className="text-sm font-medium">{isGlobalOrg ? t('intl.listTitle') : t('listTitle')}</CardTitle>
           </CardHeader>
           <FilterBar
             variant="embedded"
             search={
               <Input
-                className="w-full max-w-xs"
-                placeholder={t('filterSearch')}
-                aria-label={t('filterSearch')}
+                className="w-full max-w-xs max-md:min-h-11"
+                placeholder={isGlobalOrg ? t('intl.filterSearch') : t('filterSearch')}
+                aria-label={isGlobalOrg ? t('intl.filterSearch') : t('filterSearch')}
                 value={filterQuery}
                 onChange={(e) => setFilterQuery(e.target.value)}
               />
@@ -1649,14 +1822,14 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             filters={
               <NativeSelect
                 aria-label={t('filterState')}
-                className="w-44"
+                className="w-44 [&_select]:max-md:min-h-11"
                 value={filterState}
                 onChange={(e) => setFilterState(e.target.value)}
               >
                 <NativeSelectOption value="all">{t('filterAllStates')}</NativeSelectOption>
                 {Object.keys(STATE_KEY).map((key) => (
                   <NativeSelectOption key={key} value={key}>
-                    {t(STATE_KEY[key as keyof typeof STATE_KEY])}
+                    {stateLabelOf(key)}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
@@ -1673,37 +1846,42 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
               <Empty title={t('noMatch')} compact />
             </div>
           ) : (
-            <div className="[&>div]:rounded-none [&>div]:border-0">
+            <div className="accounting-table-region accounting-stacked-cv [&>div]:rounded-none [&>div]:border-0">
               <DataTable stacked head={[t('date'), t('buyer'), t('total'), t('status'), '']} numeric={[2]}>
                 {filteredDrafts.map((d) => (
             <TableRow key={d.id} data-testid="invoice-draft">
               <TableCell data-label={t('date')} className="tabular-nums">{f.date(d.date)}</TableCell>
               <TableCell data-label={t('buyer')}>{d.buyerName ?? t('consumerName')}</TableCell>
-              <TableCell data-label={t('total')} className={NUM}>{f.money(d.total, 'VND')}</TableCell>
+              <TableCell data-label={t('total')} className={NUM}>
+                {(() => {
+                  const rowCurrency = d.currency ?? (isGlobalOrg ? undefined : 'VND');
+                  return rowCurrency ? f.money(d.total, rowCurrency) : f.money(d.total);
+                })()}
+              </TableCell>
               <TableCell data-label={t('status')}>
-                <Badge variant="secondary">{t(STATE_KEY[d.state as keyof typeof STATE_KEY] ?? 'states.failed')}</Badge>
-                {(d.seriesSymbol !== null || d.seriesKind !== null) && (
+                <Badge variant="secondary" className="accounting-status-badge">{stateLabelOf(d.state)}</Badge>
+                {!isGlobalOrg && (d.seriesSymbol !== null || d.seriesKind !== null) && (
                   <span className="ml-2 inline-flex flex-wrap items-center gap-1" data-testid="invoice-draft-series">
                     {d.seriesSymbol && <span className="text-xs text-subtle-foreground tabular-nums">{d.seriesSymbol}</span>}
                     <EInvoiceSeriesBadge kind={d.seriesKind} symbol={d.seriesSymbol} />
                   </span>
                 )}
                 {d.issuedNumber !== null && <span className="ml-2 text-xs text-subtle-foreground">{t('issuedNumber', { number: d.issuedNumber })}</span>}
-                {d.state === 'issued' && !d.evidenceStored && <span className="ml-2 text-xs text-subtle-foreground">{t('evidencePending')}</span>}
+                {!isGlobalOrg && d.state === 'issued' && !d.evidenceStored && <span className="ml-2 text-xs text-subtle-foreground">{t('evidencePending')}</span>}
                 {d.issueCount > 0 && <span className="ml-2 text-xs text-subtle-foreground">{t('issueCount', { count: String(d.issueCount) })}</span>}
                 {d.correction && (
-                  <Badge variant="outline" className="ml-2" data-testid="invoice-correction-badge">
+                  <Badge variant="outline" className="accounting-status-badge ml-2" data-testid="invoice-correction-badge">
                     {d.correction.kind === 'adjustment' ? t('correction.badgeAdjustment') : t('correction.badgeReplacement')}
                   </Badge>
                 )}
-                <EodTransmissionBadge draft={d} />
+                {!isGlobalOrg && <EodTransmissionBadge draft={d} />}
                 {d.replaced && <span className="ml-2 text-xs text-subtle-foreground" data-testid="invoice-replaced">{t('correction.replacedNote')}</span>}
-                <EodTransmissionAlert draft={d} />
+                {!isGlobalOrg && <EodTransmissionAlert draft={d} />}
                 <DraftNote draft={d} />
-                {canWrite && d.state === 'issued' && d.evidenceStored && activeForm === null && !d.replaced && <NoticeAction key={`notice-${d.id}`} draft={d} />}
-                {canWrite && d.state === 'issued' && d.evidenceStored && activeForm === null && <CorrectionAction key={`${d.id}:${d.updatedAt}`} draft={d} onStarted={(draftId) => void open(draftId)} />}
+                {!isGlobalOrg && canWrite && d.state === 'issued' && d.evidenceStored && activeForm === null && !d.replaced && <NoticeAction key={`notice-${d.id}`} draft={d} />}
+                {!isGlobalOrg && canWrite && d.state === 'issued' && d.evidenceStored && activeForm === null && <CorrectionAction key={`${d.id}:${d.updatedAt}`} draft={d} onStarted={(draftId) => void open(draftId)} />}
                 {/* Issuing needs a provider this deployment has switched on: with none, the request would be approved and nothing would send it. */}
-                {canWrite && d.state === 'draft' && d.issueCount === 0 && status.data?.sandbox && <IssueAction key={`${d.id}:${d.updatedAt}`} draft={d} canApprove={canApprove} />}
+                {!isGlobalOrg && canWrite && d.state === 'draft' && d.issueCount === 0 && status.data?.sandbox && <IssueAction key={`${d.id}:${d.updatedAt}`} draft={d} canApprove={canApprove} />}
               </TableCell>
               <TableCell className="text-right">
                 <span className="flex flex-wrap items-center justify-end gap-1">
@@ -1724,7 +1902,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                       <Button variant="ghost" size="sm" className="min-h-11" disabled={activeForm !== null} onClick={() => void open(d.id)} data-testid="invoice-edit">
                         {t('edit')}
                       </Button>
-                      <DraftDeleteAction draft={d} pending={remove.isPending && remove.variables === d.id} onDelete={() => remove.mutate(d.id)} />
+                      <DraftDeleteAction draft={d} pending={remove.isPending && remove.variables === d.id} isInternational={isGlobalOrg} onDelete={() => remove.mutate(d.id)} />
                     </>
                   )}
                 </span>
@@ -1748,7 +1926,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
               data-testid="sales-invoices-truncated-notice"
               className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/30 px-4 py-3"
             >
-              <p role="status" className="text-xs text-muted-foreground">
+              <p role="status" aria-live="polite" className="text-xs text-muted-foreground">
                 {t('truncatedNotice', { count: loadedDrafts.length })}
               </p>
               {drafts.hasNextPage && (

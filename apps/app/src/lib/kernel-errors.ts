@@ -4,7 +4,7 @@
 // the fallback for codes not listed here. test/kernel-errors.test.ts checks that every code the kernel raises is
 // either listed here or named there as one the SPA never shows.
 import type { Locale } from '../i18n/locale.ts';
-import type { Translate } from '../i18n/runtime.ts';
+import { ensureLocaleChunksLoaded, isLocaleChunkLoaded, type Translate } from '../i18n/runtime.ts';
 
 // The language the kernel writes its messages in.
 export const KERNEL_LOCALE: Locale = 'vi';
@@ -358,6 +358,15 @@ export const KERNEL_ERROR_CODES = [
   'ORDER_LINE_DELIVERY_NOT_FOUND',
   'ORDER_LINE_MULTIPLE_ACTIVE_DELIVERIES',
   'INVALID_DEAL_TITLE',
+  'INVALID_PIPELINE_NAME',
+  'PIPELINE_NOT_FOUND',
+  'PIPELINE_ARCHIVED',
+  'PIPELINE_ALREADY_ARCHIVED',
+  'PIPELINE_DEFAULT_CANNOT_ARCHIVE',
+  'PIPELINE_HAS_OPEN_DEALS',
+  'PIPELINE_LAST_ACTIVE',
+  'PIPELINE_LIMIT_REACHED',
+  'STAGE_PIPELINE_MISMATCH',
   'STAGE_NOT_FOUND',
   'PIPELINE_FULL',
   'INVALID_STAGE_NAME',
@@ -885,7 +894,6 @@ export const KERNEL_ERROR_CODES = [
   'HR_PREBOARDING_INVALID',
   'HR_PREBOARDING_NOT_FOUND',
   'HR_PREBOARDING_STATE_CONFLICT',
-  'HR_PREBOARDING_SUBJECT_KEY_CONFLICT',
   'HR_PREBOARDING_LIMIT',
   'HR_JOB_OFFER_NOT_FOUND',
   'HR_JOB_OFFER_FINAL',
@@ -1591,6 +1599,17 @@ export const KERNEL_ERROR_CODES = [
   'PROJECT_SNAG_NOT_FOUND',
   'PROJECT_SNAG_TASK_ALREADY_LINKED',
   'PROJECT_SNAG_WORK_ORDER_ALREADY_LINKED',
+  'PROJECT_PROOFS_MAX',
+  'PROJECT_PROOF_ALREADY_APPROVED',
+  'PROJECT_PROOF_ARCHIVED',
+  'PROJECT_PROOF_NOT_FOUND',
+  'PROJECT_PROOF_NO_REVISION',
+  'PROJECT_PROOF_PINS_MAX',
+  'PROJECT_PROOF_PIN_NOT_FOUND',
+  'PROJECT_PROOF_PIN_TASK_ALREADY_LINKED',
+  'PROJECT_PROOF_REVISIONS_MAX',
+  'PROJECT_PROOF_REVISION_NOT_FOUND',
+  'PROJECT_PROOF_REVISION_STALE',
   'PROJECT_WARRANTIES_MAX',
   'PROJECT_WARRANTY_CLIENT_PARTY_REQUIRED',
   'PROJECT_WARRANTY_CLOSED',
@@ -2161,6 +2180,10 @@ export const KERNEL_ERROR_CODES = [
   'SENDER_DOMAIN_LIMIT',
   'CHECK_TOO_SOON',
   'MAIL_NOT_CONFIGURED',
+  // Per-org BYO email provider accounts (#11940).
+  'EMAIL_PROVIDER_INVALID',
+  'EMAIL_PROVIDER_NOT_FOUND',
+  'EMAIL_PROVIDER_SECRET_UNREADABLE',
   // Email contacts and consent (#542).
   'TOPIC_EXISTS',
   'TOPIC_NOT_FOUND',
@@ -2325,6 +2348,7 @@ export const KERNEL_ERROR_CODES = [
   'PARTY_TAG_INVALID',
   // Sales e-invoice drafts (#2500).
   'EINVOICE_DISABLED',
+  'EINVOICE_VN_ONLY',
   'EINVOICE_DRAFT_NOT_FOUND',
   'EINVOICE_NOT_DRAFT',
   'EINVOICE_NOTICE_NOT_FOUND',
@@ -3156,6 +3180,9 @@ export const KERNEL_ERROR_CODES = [
   'SIGN_EMAIL_REQUIRED',
   'SIGN_ENVELOPE_EXPIRED',
   'SIGN_ENVELOPE_NOT_ACTIVE',
+  'SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED',
+  'SIGN_DOCX_MERGE_PENDING',
+  'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
   'SIGN_ENVELOPE_EXTERNAL_ARCHIVED',
   'SIGN_ENVELOPE_NOT_COMPLETED',
   'SIGN_ENVELOPE_NOT_DECLINED',
@@ -3606,6 +3633,11 @@ export const KERNEL_ERROR_CODES = [
   'EINVOICE_CURRENCY_UNSUPPORTED',
   'PROJECT_BUDGET_CURRENCY_UNSUPPORTED',
   'SHIPPING_CURRENCY_UNSUPPORTED',
+  // Inbox smart routing & team auto-assignment rules (#12124, Wave D4).
+  'ROUTING_CHANNEL_MISMATCH',
+  'ROUTING_MEMBER_NOT_ELIGIBLE',
+  'ROUTING_RULES_LIMIT',
+  'ROUTING_RULE_NOT_FOUND',
 ] as const;
 
 export type KernelErrorCode = (typeof KERNEL_ERROR_CODES)[number];
@@ -4024,6 +4056,12 @@ function ruleOf(code: KernelErrorCode, details: unknown): KernelErrorRule | null
 export function kernelErrorMessage(code: string, details: unknown, t: Translate, options: { server: string | null }): string | null {
   if (!isKernelErrorCode(code)) return null;
   if (options.server && !LIBRARY_CODES.has(code)) return options.server;
+  // Load the heavy kernelErrors catalog on demand (also warmed on idle after first render in main.tsx, #12172);
+  // callers fall back to generic/server text while the chunk is still in flight.
+  if (!isLocaleChunkLoaded('kernel-errors')) {
+    void ensureLocaleChunksLoaded(['kernel-errors']).catch(() => {});
+    return null;
+  }
   const rule = ruleOf(code, details);
   return rule ? t(`kernelErrors.rules.${rule}`) : t(`kernelErrors.codes.${code}`);
 }
