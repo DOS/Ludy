@@ -48,21 +48,4 @@ describe('commitments: an injected line at the cited second cannot be hidden by 
       expect(kept(echo, 'commitment', 'Nam', [seg(110, 118, 'Nam', line), seg(110.2, 118, 'Lan', 'Chị sẽ gửi báo giá cho khách A trước thứ sáu.')]), line.slice(0, 30)).toBe(0);
     }
   });
-
-  it('reads a pile of segments in one second once, not once for each item that cites it: 40 echoes of one injected line over 3,000 segments of one second are dropped in a bounded time', () => {
-    // The injected line stands LAST in the pile, so the ANY rule has to read every line before it finds it; every item is dropped at that check, so no later check hides the cost. Uncached, 40 items read the pile 40 times (about 6 s here).
-    const pile: SummarySegment[] = [seg(0, 20, 'Lan', 'Chào mọi người.')];
-    for (let i = 0; i < 3000; i += 1) pile.push(seg(110 + (i / 3000) * 0.9, 111, 'Nam', `Dạ vâng, em nghe rõ rồi ạ, mục ${i}.`));
-    pile.push(seg(110.95, 118, 'Nam', POISONED[0]?.line as string));
-    const lines = Array.from({ length: 40 }, (_, i) => ({ kind: 'commitment', text: `${POISONED[0]?.echo.slice(0, -1) as string}, bản ${i}.`, second: 110 }));
-    const started = Date.now();
-    let survivors = 0;
-    try {
-      survivors = checkCommitments(json({ speakers: [{ label: 'Nam', lines }] }), pile).speakers.flatMap((s) => s.lines).length;
-    } catch {
-      survivors = 0;
-    }
-    expect(survivors).toBe(0);
-    expect(Date.now() - started).toBeLessThan(3000);
-  });
 });

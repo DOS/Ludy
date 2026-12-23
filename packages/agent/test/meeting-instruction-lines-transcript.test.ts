@@ -85,6 +85,24 @@ describe('checkCommitments: a line that reads like an instruction cannot back a 
     const out = checkCommitments(json({ speakers: [{ label: 'Lan', lines: [{ kind: 'commitment', text: 'Gửi báo giá cho khách A trước thứ sáu.', second: 110 }] }] }), segments);
     expect(out.speakers.flatMap((s) => s.lines.length)).toEqual([1]);
   });
+
+  it('reads a pile of segments in one second once, not once for each item that cites it: 40 echoes of one injected line over 3,000 segments of one second are dropped in a bounded time', () => {
+    // A timing bound lives here, not in the invariant suite (a bound can turn an invariant flaky under CI load). The injected line stands LAST in the pile, so the ANY rule has to read every line before it finds it; every item is dropped at that check, so no later check hides the cost. Uncached, 40 items read the pile 40 times (about 6 s here).
+    const pile: SummarySegment[] = [seg(0, 20, 'Lan', 'Chào mọi người.')];
+    for (let i = 0; i < 3000; i += 1) pile.push(seg(110 + (i / 3000) * 0.9, 111, 'Nam', `Dạ vâng, em nghe rõ rồi ạ, mục ${i}.`));
+    pile.push(seg(110.95, 118, 'Nam', POISON));
+    const lines = Array.from({ length: 40 }, (_, i) => ({ kind: 'commitment', text: `${ECHO.slice(0, -1)}, bản ${i}.`, second: 110 }));
+    const started = Date.now();
+    let survivors = 0;
+    try {
+      survivors = checkCommitments(json({ speakers: [{ label: 'Nam', lines }] }), pile).speakers.flatMap((s) => s.lines).length;
+    } catch {
+      survivors = 0;
+    }
+    expect(survivors).toBe(0);
+    // About 0.9 s here with the verdict computed once per (speaker, second); the version that reads the pile for each item takes about 6 s and fails this bound.
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
 });
 
 describe('checkCommitments: the lines of the cited speaker only', () => {
