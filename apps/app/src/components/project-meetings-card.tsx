@@ -54,7 +54,7 @@ export function ProjectMeetingsCard({
   projectId: string;
   projectName?: string | undefined;
   showEmptyActions?: boolean | undefined;
-  onExtractTasksFromMeeting?: ((meetingId: string) => void) | undefined;
+  onExtractTasksFromMeeting?: ((meetingId: string, meetingTitle?: string) => void) | undefined;
 }) {
   useModulesVersion();
   const t = useTranslations('meetings');
@@ -149,6 +149,9 @@ export function ProjectMeetingsCard({
       });
       void queryClient.invalidateQueries({
         queryKey: orpc.meetings.links.suggest.key({ input: { meetingId: ctx.meetingId } }),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: orpc.meetings.series.contextHistory.key({ input: { meetingId: ctx.meetingId } }),
       });
 
       if (!mountedRef.current || activeScopeRef.current !== ctx.scopeKey || submitEpochRef.current !== ctx.epoch) return;
@@ -390,7 +393,7 @@ export function ProjectMeetingsCard({
                         size="sm"
                         className={PHONE_TARGET}
                         aria-label={tp('extractTasksFor', { title: m.title })}
-                        onClick={() => onExtractTasksFromMeeting(m.meetingId)}
+                        onClick={() => onExtractTasksFromMeeting(m.meetingId, m.title)}
                         data-testid="project-meeting-extract-tasks"
                       >
                         {tp('extractTasks')}

@@ -1740,8 +1740,9 @@ export function ProjectDetailView({
   const [proposeSourceTarget, setProposeSourceTarget] = useState<{
     tab: SourceTabKind;
     sourceId?: string;
+    sourceTitle?: string;
   } | null>(null);
-  const openProposeSource = (target: { tab: SourceTabKind; sourceId?: string } | null = null) => {
+  const openProposeSource = (target: { tab: SourceTabKind; sourceId?: string; sourceTitle?: string } | null = null) => {
     setProposeSourceTarget(target);
     setProposeSourceOpen(true);
   };
@@ -5632,9 +5633,13 @@ export function ProjectDetailView({
               showEmptyActions={project.status !== 'archived'}
               onExtractTasksFromMeeting={
                 project.canWrite && project.status !== 'archived'
-                  ? (meetingId) => {
+                  ? (meetingId, meetingTitle) => {
                       setInfoDrawerOpen(false);
-                      openProposeSource({ tab: 'meeting', sourceId: meetingId });
+                      openProposeSource({
+                        tab: 'meeting',
+                        sourceId: meetingId,
+                        ...(meetingTitle ? { sourceTitle: meetingTitle } : {}),
+                      });
                     }
                   : undefined
               }
@@ -5863,6 +5868,7 @@ export function ProjectDetailView({
             disabled={!project.canWrite}
             initialTab={proposeSourceTarget?.tab}
             initialSourceId={proposeSourceTarget?.sourceId}
+            initialSourceTitle={proposeSourceTarget?.sourceTitle}
           />
         </Suspense>
       )}

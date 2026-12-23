@@ -32,7 +32,10 @@ type ListMeetingRow = {
 const PROJECT_1 = '01900000-0000-7000-8000-000000012116';
 const MEETING_1 = '01900000-0000-7000-8000-000000012101';
 const MEETING_2 = '01900000-0000-7000-8000-000000012102';
+const MEETING_OLD = '01900000-0000-7000-8000-000000012104';
 const MEETING_OTHER = '01900000-0000-7000-8000-000000012103';
+const CONV_1 = '01900000-0000-7000-8000-000000012301';
+const CONV_MISSING = '01900000-0000-7000-8000-000000012399';
 const USER_ME = '01900000-0000-7000-8000-000000012901';
 const USER_OTHER = '01900000-0000-7000-8000-000000012902';
 
@@ -46,6 +49,7 @@ const state = vi.hoisted(() => ({
   projectCardRows: [] as ProjectMeeting[],
   listMeetingsRows: [] as ListMeetingRow[],
   listMeetingsImpl: null as null | (() => Promise<ListMeetingRow[]>),
+  conversationsRows: [] as Array<{ id: string; channel: string; customerName: string | null; subject: string | null; lastMessageAt: string | null; unreadCount: number; status: string }>,
   addLinkCalls: [] as AddLinkInput[],
   addLinkError: null as unknown,
 }));
@@ -109,7 +113,7 @@ vi.mock('../src/lib/api.ts', async () => {
                   return [];
                 }
                 if (route === 'conversations.list') {
-                  return { conversations: [], more: false };
+                  return { conversations: state.conversationsRows, more: false };
                 }
                 return [];
               },
@@ -331,6 +335,7 @@ describe('ProjectMeetingsCard bidirectional actions & invariants (#12116)', () =
     state.projectCardRows = [];
     state.listMeetingsRows = [];
     state.listMeetingsImpl = null;
+    state.conversationsRows = [];
     state.addLinkCalls = [];
     state.addLinkError = null;
     setCurrentOrg('acme');
@@ -414,14 +419,14 @@ describe('ProjectMeetingsCard bidirectional actions & invariants (#12116)', () =
 
   it('renders 1-click extract tasks button with >=44px mobile target and Label-in-Name aria-label on each linked row', async () => {
     state.projectCardRows = [makeProjectRow({ meetingId: MEETING_1, title: 'Họp tuần 1' })];
-    const extracted: string[] = [];
+    const extracted: Array<{ id: string; title?: string | undefined }> = [];
 
     const { container } = await mount(
       <ProjectMeetingsCard
         projectId={PROJECT_1}
         projectName="Triển khai ERP"
         showEmptyActions
-        onExtractTasksFromMeeting={(id) => extracted.push(id)}
+        onExtractTasksFromMeeting={(id, title) => extracted.push({ id, title })}
       />,
     );
 
@@ -434,7 +439,7 @@ describe('ProjectMeetingsCard bidirectional actions & invariants (#12116)', () =
     expect(btn?.getAttribute('aria-label')).toContain('Họp tuần 1');
 
     await click(btn);
-    expect(extracted).toEqual([MEETING_1]);
+    expect(extracted).toEqual([{ id: MEETING_1, title: 'Họp tuần 1' }]);
   });
 
   it('pre-targets ProjectTasksFromSourceBody to initialTab=meeting and initialSourceId even after async meetings load', async () => {
@@ -496,6 +501,61 @@ describe('ProjectMeetingsCard bidirectional actions & invariants (#12116)', () =
     expect(meetingTab?.getAttribute('aria-selected')).toBe('true');
     const select = container.querySelector('[data-testid="project-tasks-source-select"]');
     expect(select?.value).toBe(MEETING_2);
+  });
+
+  it('keeps an explicitly targeted older meeting selected when absent from meetings.list (never silently falls back to sourceOptions[0])', async () => {
+    state.listMeetingsRows = [
+      { id: MEETING_1, title: 'Họp mới nhất', startedAt: null, recorderUserId: USER_ME },
+      { id: MEETING_2, title: 'Họp khác', startedAt: null, recorderUserId: USER_ME },
+    ];
+
+    const { container } = await mount(
+      <ProjectTasksFromSourceBody
+        open
+        onClose={() => {}}
+        slug="acme"
+        projectId={PROJECT_1}
+        initialTab="meeting"
+        initialSourceId={MEETING_OLD}
+        initialSourceTitle="Họp khởi động năm ngoái"
+      />,
+    );
+
+    const select = container.querySelector('[data-testid="project-tasks-source-select"]');
+    expect(select?.value).toBe(MEETING_OLD);
+    expect(select?.textContent).toContain('Họp khởi động năm ngoái');
+    const askBtn = container.querySelector('[data-testid="project-tasks-source-ask"]');
+    expect(askBtn?.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('leaves selection empty instead of falling back to an unrelated source when an explicit non-meeting initialSourceId is absent', async () => {
+    state.conversationsRows = [
+      {
+        id: CONV_1,
+        channel: 'web',
+        customerName: 'Khách hàng khác',
+        subject: 'Hội thoại khác',
+        lastMessageAt: '2026-12-20T00:00:00.000Z',
+        unreadCount: 0,
+        status: 'open',
+      },
+    ];
+
+    const { container } = await mount(
+      <ProjectTasksFromSourceBody
+        open
+        onClose={() => {}}
+        slug="acme"
+        projectId={PROJECT_1}
+        initialTab="conversation"
+        initialSourceId={CONV_MISSING}
+      />,
+    );
+
+    const select = container.querySelector('[data-testid="project-tasks-source-select"]');
+    expect(select?.value).toBe('');
+    const askBtn = container.querySelector('[data-testid="project-tasks-source-ask"]');
+    expect(askBtn?.hasAttribute('disabled')).toBe(true);
   });
 
   it('has VI and EN parity for projects.meetingsCard without em dashes', () => {
