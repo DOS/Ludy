@@ -7,8 +7,12 @@ import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  ACCOUNTING_STANDARD_META,
+  isGlobalPack,
+  isInternationalRegime,
   vietnamToday,
   type FctCadence,
+  type InternationalAccountingRegime,
   type TaxCalendarBriefAction,
   type TaxCalendarHorizon,
   type TaxCalendarHubItem,
@@ -109,6 +113,208 @@ function DomainDeepLink({
   }
 }
 
+const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+type MonthNum = (typeof MONTHS)[number];
+
+function toMonthKey(month: number): `months.m${MonthNum}` {
+  const safe = (month >= 1 && month <= 12 ? Math.trunc(month) : 12) as MonthNum;
+  return `months.m${safe}`;
+}
+
+function nextFiscalYearEndIso(fiscalYearEndMonth: number, referenceIsoDate: string): string {
+  const safeMonth = fiscalYearEndMonth >= 1 && fiscalYearEndMonth <= 12 ? Math.trunc(fiscalYearEndMonth) : 12;
+  const yearNum = Number(referenceIsoDate.slice(0, 4)) || new Date().getUTCFullYear();
+  const monthNum = Number(referenceIsoDate.slice(5, 7)) || 1;
+  const targetYear = safeMonth >= monthNum ? yearNum : yearNum + 1;
+  const lastDay = new Date(Date.UTC(targetYear, safeMonth, 0)).getUTCDate();
+  const mm = String(safeMonth).padStart(2, '0');
+  const dd = String(lastDay).padStart(2, '0');
+  return `${targetYear}-${mm}-${dd}`;
+}
+
+export function InternationalTaxCalendarView({
+  slug,
+  countryCode,
+  baseCurrency,
+  regime,
+  fiscalYearEndMonth,
+}: {
+  slug: string;
+  countryCode?: string | null | undefined;
+  baseCurrency?: string | null | undefined;
+  regime: InternationalAccountingRegime | null;
+  fiscalYearEndMonth: number;
+}) {
+  const t = useTranslations('financeTaxCalendar');
+  const tg = useTranslations('globalBooks');
+  const f = useFormat();
+  const normalizedCountry = (countryCode ?? '').trim().toUpperCase();
+  const meta = regime ? ACCOUNTING_STANDARD_META[regime] : null;
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const nextFyeIso = useMemo(
+    () => nextFiscalYearEndIso(fiscalYearEndMonth, todayIso),
+    [fiscalYearEndMonth, todayIso],
+  );
+  const jurisdictionKey =
+    normalizedCountry === 'US' ? 'jurisdictionUs' : normalizedCountry === 'GB' ? 'jurisdictionUk' : 'jurisdictionOther';
+
+  return (
+    <PageCanvas>
+      <PageHeader
+        title={t('intl.title')}
+        subtitle={t('intl.subtitle')}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/$slug/ledger"
+              params={{ slug }}
+              search={{ report: 'statements' }}
+              className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11')}
+              data-testid="intl-tax-calendar-statements-link"
+            >
+              {t('intl.openStatements')}
+            </Link>
+            <Link
+              to="/$slug/accounting/reports"
+              params={{ slug }}
+              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+              data-testid="intl-tax-calendar-reports-link"
+            >
+              {t('intl.openReports')}
+            </Link>
+            <Link
+              to="/$slug/settings/accounting"
+              params={{ slug }}
+              hash="books-regime"
+              className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11')}
+              data-testid="intl-tax-calendar-settings-link"
+            >
+              {t('intl.openSettings')}
+            </Link>
+          </div>
+        }
+      />
+
+      <Card className="mb-6 p-4 space-y-3" data-testid="intl-tax-calendar-summary">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="secondary" data-testid="intl-tax-calendar-standard-badge">
+            {meta ? meta.displayLabel : t('intl.standardNotConfigured')}
+          </Badge>
+          {normalizedCountry && (
+            <Badge variant="outline" data-testid="intl-tax-calendar-country-badge">
+              {normalizedCountry}
+            </Badge>
+          )}
+          {baseCurrency && (
+            <Badge variant="outline" className="font-mono text-xs">
+              {baseCurrency}
+            </Badge>
+          )}
+        </div>
+        <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
+          <div>
+            <dt className="text-xs text-muted-foreground">{tg('fields.fiscalYearEnd')}</dt>
+            <dd className="font-medium text-foreground" data-testid="intl-tax-calendar-fye">
+              {tg(toMonthKey(fiscalYearEndMonth))} ({f.date(nextFyeIso)})
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs text-muted-foreground">{t('intl.coaReferenceLabel')}</dt>
+            <dd className="font-mono text-xs font-medium text-foreground">
+              1000/1010 · 1100 · 2000 · 4000 · 5000
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs text-muted-foreground">{t('intl.filingModeLabel')}</dt>
+            <dd className="text-xs text-foreground">{t('intl.filingModeValue')}</dd>
+          </div>
+        </dl>
+        <p className="text-xs text-muted-foreground" data-testid="intl-tax-calendar-jurisdiction-note">
+          {t(`intl.${jurisdictionKey}`)}
+        </p>
+      </Card>
+
+      <section aria-labelledby="intl-tax-guidance-heading" className="space-y-3" data-testid="intl-tax-calendar-guidance">
+        <h2 id="intl-tax-guidance-heading" className="text-sm font-semibold text-foreground">
+          {t('intl.guidanceTitle')}
+        </h2>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <Card className="flex flex-col justify-between gap-3 p-4">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-foreground">{t('intl.stepCloseTitle')}</h3>
+              <p className="text-xs text-muted-foreground">{t('intl.stepCloseBody')}</p>
+            </div>
+            <div>
+              <Link
+                to="/$slug/ledger"
+                params={{ slug }}
+                search={{ report: 'trialBalance' }}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+              >
+                {t('intl.stepCloseAction')}
+              </Link>
+            </div>
+          </Card>
+
+          <Card className="flex flex-col justify-between gap-3 p-4">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-foreground">{t('intl.stepIndirectTitle')}</h3>
+              <p className="text-xs text-muted-foreground">{t('intl.stepIndirectBody')}</p>
+            </div>
+            <div>
+              <Link
+                to="/$slug/accounting/reports"
+                params={{ slug }}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+              >
+                {t('intl.stepIndirectAction')}
+              </Link>
+            </div>
+          </Card>
+
+          <Card className="flex flex-col justify-between gap-3 p-4">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-foreground">{t('intl.stepStatementsTitle')}</h3>
+              <p className="text-xs text-muted-foreground">
+                {t('intl.stepStatementsBody', { date: f.date(nextFyeIso) })}
+              </p>
+            </div>
+            <div>
+              <Link
+                to="/$slug/ledger"
+                params={{ slug }}
+                search={{ report: 'statements' }}
+                className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11')}
+              >
+                {t('intl.stepStatementsAction')}
+              </Link>
+            </div>
+          </Card>
+
+          <Card className="flex flex-col justify-between gap-3 p-4">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-foreground">{t('intl.stepCorporateTitle')}</h3>
+              <p className="text-xs text-muted-foreground">{t('intl.stepCorporateBody')}</p>
+            </div>
+            <div>
+              <Link
+                to="/$slug/settings/accounting"
+                params={{ slug }}
+                hash="books-regime"
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+              >
+                {t('intl.stepCorporateAction')}
+              </Link>
+            </div>
+          </Card>
+        </div>
+      </section>
+
+      <p className="mt-4 text-xs text-subtle-foreground">{t('intl.disclaimer')}</p>
+    </PageCanvas>
+  );
+}
+
 export function TaxCalendarPage() {
   const t = useTranslations('financeTaxCalendar');
   const tt = useTranslations('taxCalendar');
@@ -116,6 +322,14 @@ export function TaxCalendarPage() {
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const entity = useChosenEntity();
+  const org = useQuery(orpc.org.get.queryOptions());
+  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
+    }),
+    enabled: isGlobalOrg && entity.ready,
+  });
 
   const today = useMemo(() => vietnamToday(), []);
   const yearOptions = useMemo(() => buildTaxCalendarYearOptions(today), [today]);
@@ -150,7 +364,7 @@ export function TaxCalendarPage() {
 
   const hubQuery = useQuery({
     ...orpc.financeTax.taxCalendarHub.queryOptions({ input: hubInput }),
-    enabled: entity.ready,
+    enabled: entity.ready && !org.isPending && !isGlobalOrg && org.data?.slug === slug,
     staleTime: 60_000,
   });
 
@@ -164,7 +378,7 @@ export function TaxCalendarPage() {
 
   const briefQuery = useQuery({
     ...orpc.financeTax.taxCalendarBrief.queryOptions({ input: briefInput }),
-    enabled: entity.ready && hubQuery.isSuccess,
+    enabled: entity.ready && !isGlobalOrg && hubQuery.isSuccess,
     staleTime: 60_000,
     retry: false,
   });
@@ -256,6 +470,41 @@ export function TaxCalendarPage() {
 
   const brief = briefQuery.data;
   const briefAiUsed = brief?.ai === 'used' && !brief.fallback;
+
+  if (org.isError) {
+    return (
+      <PageCanvas>
+        <LoadError error={org.error} refetch={() => void org.refetch()} isFetching={org.isFetching} />
+      </PageCanvas>
+    );
+  }
+
+  if (org.isPending || org.data?.slug !== slug) {
+    return (
+      <PageCanvas>
+        <TableSkeleton rows={6} columns={4} />
+      </PageCanvas>
+    );
+  }
+
+  if (isGlobalOrg) {
+    const activeIntlRegime: InternationalAccountingRegime | null =
+      booksEffective.data && isInternationalRegime(booksEffective.data.regime)
+        ? booksEffective.data.regime
+        : null;
+    const fyEndMonth =
+      booksEffective.data?.fiscalYearEndMonth ??
+      (activeIntlRegime ? ACCOUNTING_STANDARD_META[activeIntlRegime].defaultFiscalYearEndMonth : 12);
+    return (
+      <InternationalTaxCalendarView
+        slug={slug}
+        countryCode={org.data?.countryCode ?? booksEffective.data?.countryPreset.countryCode}
+        baseCurrency={org.data?.baseCurrency ?? booksEffective.data?.countryPreset.currency}
+        regime={activeIntlRegime}
+        fiscalYearEndMonth={fyEndMonth}
+      />
+    );
+  }
 
   return (
     <PageCanvas>

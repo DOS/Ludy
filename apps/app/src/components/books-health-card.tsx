@@ -8,7 +8,13 @@ import { cn } from '@ludy/ui/lib/utils';
 import { orpc } from '../lib/api.ts';
 import { useChosenEntity } from './entity-switcher.tsx';
 
-export function BooksHealthCard({ slug }: { slug: string }) {
+const GLOBAL_HIDDEN_HEALTH_KEYS = new Set([
+  'missing_purchase_invoices',
+  'tax_risk_blockers',
+  'month_close_readiness',
+]);
+
+export function BooksHealthCard({ slug, isGlobalPack = false }: { slug: string; isGlobalPack?: boolean | undefined }) {
   const t = useTranslations('booksHealth');
   const entity = useChosenEntity();
   const query = useQuery({ ...orpc.financeBooksHealth.summary.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
@@ -68,7 +74,9 @@ export function BooksHealthCard({ slug }: { slug: string }) {
         </div>
 
         <div className="flex flex-wrap gap-2">
-          {items.map((item) => {
+          {items
+            .filter((item) => !isGlobalPack || !GLOBAL_HIDDEN_HEALTH_KEYS.has(item.key))
+            .map((item) => {
             let to = '/$slug/inbox';
             let params: any = { slug };
             let search: any = undefined;

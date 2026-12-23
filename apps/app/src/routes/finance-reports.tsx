@@ -2,11 +2,17 @@
 // Unified SME Accounting Reports Hub (/$slug/accounting/reports, Wave 69c, Refs #8104):
 // Instant diacritic-insensitive Vietnamese search, category pills, org-scoped pinned favorites,
 // live typed links to every finance report, and 1-click Excel export drawer.
-import { useQuery } from '@tanstack/react-query';
-import { useParams } from '@tanstack/react-router';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { isGlobalPack, type ExportTemplateVoucherKind } from '@ludy/kernel-contract';
+import {
+  ACCOUNTING_STANDARD_META,
+  isGlobalPack,
+  isInternationalRegime,
+  type ExportTemplateVoucherKind,
+  type InternationalAccountingRegime,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -14,38 +20,160 @@ import { Input } from '@ludy/ui/components/input';
 import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
+import { InternationalStatementsPanel } from '../components/finance/international-statements-panel.tsx';
 import { ReportTargetLink } from '../components/frequent-reports-card.tsx';
-import { Empty, PageCanvas, PageHeader } from '../components/ui.tsx';
+import { Empty, ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { GlobalFinanceInfoNote } from '../components/vn-only-guard.tsx';
-import { orpc } from '../lib/api.ts';
+import { apiFetch, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
+import { exportQuery } from '../lib/legal-entity-choice.ts';
 import {
   FINANCE_REPORTS_CATALOG,
   FINANCE_REPORT_CATEGORIES,
   VN_ONLY_FINANCE_REPORT_IDS,
   filterFinanceReports,
   loadPinnedFinanceReports,
+  resolveFinanceReportDisplay,
   togglePinnedFinanceReport,
   type FinanceReportCategory,
   type FinanceReportItem,
 } from '../lib/finance-reports-catalog.ts';
 
+function currentMonthPeriod(): string {
+  return new Date().toISOString().slice(0, 7);
+}
+
+export function InternationalReportsHero({
+  slug,
+  regime,
+  onExportExcel,
+  isExportingExcel = false,
+  exportExcelError = null,
+}: {
+  slug: string;
+  regime: InternationalAccountingRegime;
+  onExportExcel?: (() => void) | undefined;
+  isExportingExcel?: boolean | undefined;
+  exportExcelError?: string | null | undefined;
+}) {
+  const t = useTranslations('financeReports');
+  const meta = ACCOUNTING_STANDARD_META[regime];
+  return (
+    <section
+      aria-labelledby="finance-reports-intl-heading"
+      className="mb-6"
+      data-testid="finance-reports-intl-hero"
+    >
+      <Card className="p-4 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="secondary" data-testid="finance-reports-intl-standard-badge">
+                {meta.displayLabel}
+              </Badge>
+              <span className="font-mono text-xs text-muted-foreground">
+                1000/1010 · 1100 · 2000 · 4000 · 5000
+              </span>
+            </div>
+            <h2 id="finance-reports-intl-heading" className="text-base font-semibold text-foreground">
+              {t('intl.heroTitle')}
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              {t('intl.heroSubtitle', { standard: meta.displayLabel })}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/$slug/ledger"
+              params={{ slug }}
+              search={{ report: 'statements' }}
+              className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11')}
+              data-testid="finance-reports-intl-open-statements"
+            >
+              {t('intl.openStatementsPdfAction')}
+            </Link>
+            {onExportExcel && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                disabled={isExportingExcel}
+                onClick={onExportExcel}
+                data-testid="finance-reports-intl-export-xlsx"
+              >
+                {t('intl.exportExcelAction')}
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <Link
+            to="/$slug/ledger"
+            params={{ slug }}
+            search={{ report: 'statements' }}
+            className="flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            data-testid="finance-reports-intl-card-bs"
+          >
+            <span className="text-xs font-medium text-foreground">{meta.statementTitles.balanceSheet}</span>
+            <span className="font-mono text-xs text-muted-foreground">1000-3999</span>
+          </Link>
+          <Link
+            to="/$slug/ledger"
+            params={{ slug }}
+            search={{ report: 'statements' }}
+            className="flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            data-testid="finance-reports-intl-card-is"
+          >
+            <span className="text-xs font-medium text-foreground">{meta.statementTitles.incomeStatement}</span>
+            <span className="font-mono text-xs text-muted-foreground">4000-7999</span>
+          </Link>
+          <Link
+            to="/$slug/ledger"
+            params={{ slug }}
+            search={{ report: 'statements' }}
+            className="flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            data-testid="finance-reports-intl-card-cf"
+          >
+            <span className="text-xs font-medium text-foreground">{meta.statementTitles.cashFlow}</span>
+            <span className="font-mono text-xs text-muted-foreground">1000/1010</span>
+          </Link>
+          <Link
+            to="/$slug/ledger"
+            params={{ slug }}
+            search={{ report: 'trialBalance' }}
+            className="flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            data-testid="finance-reports-intl-card-tb"
+          >
+            <span className="text-xs font-medium text-foreground">{meta.statementTitles.trialBalance}</span>
+            <span className="font-mono text-xs text-muted-foreground">1000-7999</span>
+          </Link>
+        </div>
+
+        {exportExcelError && <ErrorText>{exportExcelError}</ErrorText>}
+      </Card>
+    </section>
+  );
+}
+
 function ReportCard({
   report,
   slug,
   pinned,
+  isInternational,
   onTogglePin,
   onExport,
 }: {
   report: FinanceReportItem;
   slug: string;
   pinned: boolean;
+  isInternational: boolean;
   onTogglePin: (reportId: string) => void;
   onExport: (voucherKind: ExportTemplateVoucherKind) => void;
 }) {
   const t = useTranslations('financeReports');
   const locale = useLocale();
-  const title = locale === 'en' ? report.titleEn : report.titleVi;
-  const description = locale === 'en' ? report.descriptionEn : report.descriptionVi;
+  const { code, title, description } = resolveFinanceReportDisplay(report, locale, isInternational);
 
   return (
     <Card className="flex h-full flex-col justify-between gap-3 p-4" data-testid={`finance-report-card-${report.id}`}>
@@ -53,7 +181,7 @@ function ReportCard({
         <div className="flex items-start justify-between gap-2">
           <h3 className="text-sm font-semibold text-foreground">{title}</h3>
           <Badge variant="secondary" className="shrink-0 font-mono text-xs">
-            {report.code}
+            {code}
           </Badge>
         </div>
         <p className="line-clamp-2 text-xs text-muted-foreground">{description}</p>
@@ -67,16 +195,18 @@ function ReportCard({
         >
           {t('openReport')}
         </ReportTargetLink>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="min-h-11"
-          onClick={() => onExport(report.exportVoucherKind)}
-          data-testid={`finance-report-export-${report.id}`}
-        >
-          {t('exportExcelAction')}
-        </Button>
+        {!isInternational && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11"
+            onClick={() => onExport(report.exportVoucherKind)}
+            data-testid={`finance-report-export-${report.id}`}
+          >
+            {t('exportExcelAction')}
+          </Button>
+        )}
         <Button
           type="button"
           variant={pinned ? 'secondary' : 'ghost'}
@@ -96,6 +226,7 @@ function ReportCard({
 
 export function FinanceReportsPage() {
   const t = useTranslations('financeReports');
+  const tg = useTranslations('globalBooks');
   const { slug } = useParams({ strict: false }) as { slug: string };
   const entity = useChosenEntity();
   const org = useQuery(orpc.org.get.queryOptions());
@@ -105,6 +236,7 @@ export function FinanceReportsPage() {
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => loadPinnedFinanceReports(slug));
   const [exportDrawerOpen, setExportDrawerOpen] = useState(false);
   const [exportVoucherKind, setExportVoucherKind] = useState<ExportTemplateVoucherKind>('purchase');
+  const statementsPeriod = useMemo(() => currentMonthPeriod(), []);
 
   useEffect(() => {
     setPinnedIds(loadPinnedFinanceReports(slug));
@@ -112,6 +244,40 @@ export function FinanceReportsPage() {
 
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
+    }),
+    enabled: isGlobalOrg && entity.ready,
+  });
+  const activeIntlRegime: InternationalAccountingRegime | null =
+    booksEffective.data && isInternationalRegime(booksEffective.data.regime)
+      ? booksEffective.data.regime
+      : null;
+  const intlStatementsQuery = useQuery({
+    ...orpc.ledger.statements.queryOptions({
+      input: { period: statementsPeriod, legalEntityId: entity.legalEntityId },
+    }),
+    enabled: activeIntlRegime !== null && entity.ready,
+  });
+  const exportIntlXlsx = useMutation({
+    mutationFn: async () => {
+      const response = await apiFetch(
+        `/api/export/statements.xlsx?${exportQuery({ period: statementsPeriod }, entity.legalEntityId)}`,
+      );
+      const url = URL.createObjectURL(await response.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = tg('statements.exportFile', { period: statementsPeriod, org: getCurrentOrg() ?? 'org' });
+      a.click();
+      URL.revokeObjectURL(url);
+    },
+  });
+  const chosenEntityName =
+    entity.entities.find((e) => e.id === entity.legalEntityId)?.name ??
+    entity.entities.find((e) => e.isDefault)?.name ??
+    getCurrentOrg() ??
+    undefined;
   const totalAvailableReports = useMemo(
     () =>
       isGlobalOrg
@@ -157,29 +323,72 @@ export function FinanceReportsPage() {
     <PageCanvas>
       <PageHeader
         title={t('title')}
-        subtitle={t('subtitle')}
+        subtitle={isGlobalOrg ? t('subtitleIntl') : t('subtitle')}
         actions={
-          <Button
-            type="button"
-            variant="outline"
-            size="lg"
-            className="min-h-11"
-            onClick={() => handleOpenExport('purchase')}
-            data-testid="finance-reports-export-trigger"
-          >
-            {t('exportExcelAction')}
-          </Button>
+          isGlobalOrg ? (
+            <Link
+              to="/$slug/ledger"
+              params={{ slug }}
+              search={{ report: 'statements' }}
+              className={cn(buttonVariants({ variant: 'outline', size: 'lg' }), 'min-h-11')}
+              data-testid="finance-reports-intl-header-statements"
+            >
+              {t('intl.openStatementsPdfAction')}
+            </Link>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              size="lg"
+              className="min-h-11"
+              onClick={() => handleOpenExport('purchase')}
+              data-testid="finance-reports-export-trigger"
+            >
+              {t('exportExcelAction')}
+            </Button>
+          )
         }
       />
 
+      {activeIntlRegime && (
+        <InternationalReportsHero
+          slug={slug}
+          regime={activeIntlRegime}
+          onExportExcel={() => exportIntlXlsx.mutate()}
+          isExportingExcel={exportIntlXlsx.isPending}
+          exportExcelError={exportIntlXlsx.error ? errorMessage(exportIntlXlsx.error) : null}
+        />
+      )}
+
+      {activeIntlRegime && intlStatementsQuery.data?.international && (
+        <section
+          aria-labelledby="finance-reports-intl-live-heading"
+          className="mb-8 space-y-3"
+          data-testid="finance-reports-intl-statements-panel"
+        >
+          <h2 id="finance-reports-intl-live-heading" className="text-sm font-semibold text-foreground">
+            {t('intl.liveStatementsTitle', { period: statementsPeriod })}
+          </h2>
+          <InternationalStatementsPanel
+            international={intlStatementsQuery.data.international}
+            period={intlStatementsQuery.data.period}
+            orgName={chosenEntityName}
+            mixedCharts={intlStatementsQuery.data.mixedCharts === true}
+            onExportExcel={() => exportIntlXlsx.mutate()}
+            isExportingExcel={exportIntlXlsx.isPending}
+            exportExcelError={exportIntlXlsx.error ? errorMessage(exportIntlXlsx.error) : null}
+          />
+        </section>
+      )}
+
       <div className="mb-6 space-y-3">
-        {isGlobalOrg && <GlobalFinanceInfoNote />}
+        {isGlobalOrg && !activeIntlRegime && <GlobalFinanceInfoNote />}
         <div className="flex flex-wrap items-center gap-2">
           <Input
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={t('searchPlaceholder')}
+            placeholder={isGlobalOrg ? t('searchPlaceholderIntl') : t('searchPlaceholder')}
             aria-label={t('searchLabel')}
             className="min-h-11 max-w-xl flex-1"
             data-testid="finance-reports-search"
@@ -263,6 +472,7 @@ export function FinanceReportsPage() {
                     report={report}
                     slug={slug}
                     pinned
+                    isInternational={isGlobalOrg}
                     onTogglePin={handleTogglePin}
                     onExport={handleOpenExport}
                   />
@@ -287,6 +497,7 @@ export function FinanceReportsPage() {
                     report={report}
                     slug={slug}
                     pinned={pinnedSet.has(report.id)}
+                    isInternational={isGlobalOrg}
                     onTogglePin={handleTogglePin}
                     onExport={handleOpenExport}
                   />
