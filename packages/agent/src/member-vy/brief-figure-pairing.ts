@@ -395,18 +395,27 @@ const QUOTE_CONSEQUENCE_AFTER = claimWord(QUOTE_CONSEQUENCE_WORDS);
 const claimWordLoose = (alternatives: string): RegExp => new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(?:${alternatives})(?![\\p{L}\\p{N}])`, 'gu');
 const QUOTE_NEGATED_BEFORE_ALL = claimWordLoose(QUOTE_NEGATED_WORDS);
 const QUOTE_CONSEQUENCE_AFTER_ALL = claimWordLoose(QUOTE_CONSEQUENCE_WORDS);
-// (#11928, #11929) What the Meetings PO decided to add after the honest-loss measurement on real text (repo prose, the transcripts of the eval scripts, the gold lines): a negator that opens the line with the quote in its second clause
-// ("Không, còn 2 ...", "Sai: còn 2 ..."), a negation in a bracket right before the quote ("Khách A (không nợ) còn 2 ..."), the words that turn the clause of the quote into a doubt or a refusal when they stand after it ("... không", "... sai",
-// "... ko", "... hay ko", "... hay k", "... chứ") and the words that negate it when they stand before it in its own clause ("ko", "đâu có", "làm gì có", "hông"). Every one of them only makes a quote not plain (a drop). The wider readings that were
-// measured and left out (a negator anywhere in the earlier clauses or the sentence: 7 to 26% of honest lines lost; the list read without tone marks: 4% of the gold lines) are not here.
-const QUOTE_AFTER_EXTRA_WORDS = 'không|sai|là sai|ko|hay ko|hay k|chứ';
+// (#11928, #11929) What the Meetings PO decided to add after the honest-loss measurement on real text, narrowed after the review of the first head (realistic honest lines were dropped by the wider forms): a line whose opening clause is NOTHING BUT a negator
+// ("Không, còn 2 ...", "Không phải, ...", "Sai: ...", "Ko, ...") with the quote in its second clause, a negation in a bracket that closes right before the quote (or its verb) ("Khách A (không nợ) có 2 ..."), the words that make the quote a tag
+// question or a verdict when they END its clause or stand alone as the clause after it ("... không?", "... hay ko", "... chứ?", "..., sai"; "là sai" anywhere after the quote in its clause) and the words that negate it when they are
+// ADJACENT to the quote or to its verb ("ko ...", "hông ...", "đâu có 2 ...", "làm gì có 2 ..."). Every one of them only makes a quote not plain (a drop). The wider readings that were measured and left out (a negator anywhere in the earlier
+// clauses or the sentence: 7 to 26% of honest lines lost; the list read without tone marks: 4% of the gold lines; a word of the lists in the middle of the clause: "không có tranh chấp", "sai lệch 2%") are not here.
+const QUOTE_AFTER_ENDING_WORDS = 'không|sai|ko|hay ko|hay k|chứ';
+const QUOTE_AFTER_ANY_WORDS = 'là sai';
 const QUOTE_BEFORE_EXTRA_WORDS = 'ko|đâu có|làm gì có|hông';
-const QUOTE_AFTER_EXTRA = claimWordLoose(QUOTE_AFTER_EXTRA_WORDS);
+const QUOTE_AFTER_ENDING = claimWordLoose(QUOTE_AFTER_ENDING_WORDS);
+const QUOTE_AFTER_ANY = claimWordLoose(QUOTE_AFTER_ANY_WORDS);
 const QUOTE_BEFORE_EXTRA = claimWordLoose(QUOTE_BEFORE_EXTRA_WORDS);
 // The label the builder writes before the words of a person ("Decision of the last meeting: ", "Open item: ", "Open deal for X: "): the words that open the line are the ones after it, and its colon is a clause end of its own.
 const BUILDER_LABEL = /^(?:decision of the last meeting|open item|open deal(?: for [^:]*)?): /u;
-const LINE_INITIAL_NEGATOR = /^\s*\(?\s*(?:không|sai|khác|nếu|đừng|chẳng|chả|no|not)(?![\p{L}\p{N}])/u;
-const BRACKET_NEGATION = /\([^()]*(?<![\p{L}\p{N}])(?:không|chẳng|chả|đừng|sai|khác|not|no)(?![\p{L}\p{N}])[^()]*\)/gu;
+const NEGATOR_ONLY = /^\s*(?:không phải|không|sai|chẳng|chả|ko|đừng|no|not)\s*$/u;
+// A bracket group is found by a pattern that cannot run past the next bracket (linear); its words are tested inside each group.
+const BRACKET_GROUP = /\([^()]*\)/gu;
+const BRACKET_NEGATION_WORDS = /(?<![\p{L}\p{N}])(?:không|chẳng|chả|đừng|sai|khác|not|no)(?![\p{L}\p{N}])/u;
+// The verb a count wording opens with ("Có 2 hóa đơn mở.", "Còn 1 nghĩa vụ quá hạn.", "Hợp đồng có 1 người đã kí."): the quote is the words with it or the phrase after it, and the guards before the quote stand before the verb either way.
+const QUOTE_VERB_HERE = /^(?:hợp đồng )?(?:có|còn)(?![\p{L}\p{N}\p{M}])/u;
+const QUOTE_VERB_BEFORE = /(?<![\p{L}\p{N}\p{M}])(?:hợp đồng )?(?:có|còn) $/u;
+const CLAUSE_END_CHAR = /[,.;:!?\u2026\u3002\uff0c\uff1b\uff01\uff1f()[\]{}|]/u;
 // A question mark that CLAUSE_END does not know ends no clause (a new clause end would split a clause and let a negation fall out of the quote's clause, a keep): it makes the clause it stands in a question. "¿" opens one, the others close one.
 const QUESTION_OPEN = /\u00bf/gu;
 const QUESTION_CLOSE = /[\u061f\ufe56\u2047]/gu;
@@ -462,14 +471,17 @@ type QuoteSpans = {
   readonly consequence: ReadonlyArray<Span>;
   readonly open: ReadonlyArray<Span>;
   readonly close: ReadonlyArray<Span>;
-  readonly afterWords: ReadonlyArray<Span>;
-  readonly beforeWords: ReadonlyArray<Span>;
-  // where a bracket that holds a negation ends in the line, and whether the line opens with a negator (#11928)
+  // the words that end their clause (by where they end, and by where they start), the words read anywhere after the quote, and the words before the quote by where they end
+  readonly afterEnding: ReadonlyArray<Span>;
+  readonly afterEndingStarts: ReadonlyMap<number, Span>;
+  readonly afterAny: ReadonlyArray<Span>;
+  readonly beforeEnds: ReadonlyMap<number, number>;
+  // where a bracket that holds a negation ends in the line, and whether the opening clause of the line is only a negator
   readonly bracketEnds: ReadonlySet<number>;
   readonly lineInitial: boolean;
   // the index of the second clause of the words that open the line (the clauses of the builder's label come first)
   readonly secondClause: number;
-  readonly ptr: { negated: { i: number }; consequence: { i: number }; open: { i: number }; close: { i: number }; afterWords: { i: number }; beforeWords: { i: number } };
+  readonly ptr: { negated: { i: number }; consequence: { i: number }; open: { i: number }; close: { i: number }; afterEnding: { i: number }; afterAny: { i: number } };
 };
 function quotedPlainly(line: string, ends: ReadonlyArray<{ readonly at: number; readonly length: number }>, state: { before: number; after: number }, spans: QuoteSpans, at: number, quote: string): boolean {
   while (state.before < ends.length && ends[state.before]!.at + ends[state.before]!.length <= at) state.before += 1;
@@ -477,11 +489,26 @@ function quotedPlainly(line: string, ends: ReadonlyArray<{ readonly at: number; 
   if (QUOTE_NEGATED_BEFORE.test(line.slice(Math.max(clauseStart, at - CLAUSE_WINDOW), at))) return false;
   // (#11910) A negation, a condition or a question mark that opens the clause, ANYWHERE in the clause before the quote (more than CLAUSE_WINDOW characters away too).
   if (spanIn(spans.negated, spans.ptr.negated, clauseStart, at) || spanIn(spans.open, spans.ptr.open, clauseStart, at)) return false;
-  // (#11928, #11929) A line that opens with a negator and says the quote in its second clause, a negation in a bracket that closes right before the quote, and the words that negate the quote in its own clause.
+  // (#11928, #11929) A line whose opening clause is only a negator with the quote in its second clause, a negation in a bracket that closes right before the quote or its verb, and the words that negate the quote when they are adjacent to it or to its verb.
   if (spans.lineInitial && state.before === spans.secondClause) return false;
-  let blanks = at;
+  let guardStart = at;
+  let verbEnd = at;
+  const verbHere = QUOTE_VERB_HERE.exec(line.slice(at, at + 24));
+  if (verbHere !== null) verbEnd = at + verbHere[0].length;
+  else {
+    const verbBefore = QUOTE_VERB_BEFORE.exec(line.slice(Math.max(0, at - 24), at));
+    if (verbBefore !== null) {
+      guardStart = at - verbBefore[0].length;
+      verbEnd = guardStart + verbBefore[0].length - 1;
+    }
+  }
+  let blanks = guardStart;
   while (blanks > 0 && /\s/u.test(line[blanks - 1] as string)) blanks -= 1;
-  if (spans.bracketEnds.has(blanks) || spanIn(spans.beforeWords, spans.ptr.beforeWords, clauseStart, at)) return false;
+  if (spans.bracketEnds.has(blanks)) return false;
+  for (const wordEnd of [blanks, verbEnd]) {
+    const wordStart = spans.beforeEnds.get(wordEnd);
+    if (wordStart !== undefined && wordStart >= clauseStart && wordStart < guardStart) return false;
+  }
   const quoteEnd = at + quote.length;
   state.after = Math.max(state.after, state.before);
   while (state.after < ends.length && ends[state.after]!.at < quoteEnd) state.after += 1;
@@ -491,7 +518,13 @@ function quotedPlainly(line: string, ends: ReadonlyArray<{ readonly at: number; 
   // (#11910) The same after the quote, over the whole clause: a consequence word, or a question mark of the other scripts that closes it.
   const clauseEnd = end === null ? line.length : end.at;
   if (spanIn(spans.consequence, spans.ptr.consequence, quoteEnd, clauseEnd) || spanIn(spans.close, spans.ptr.close, quoteEnd, clauseEnd)) return false;
-  if (spanIn(spans.afterWords, spans.ptr.afterWords, quoteEnd, clauseEnd)) return false;
+  // (#11928, #11929) A word that ends the clause of the quote (a tag question, a verdict), the same word as the whole clause right after it, and "là sai" anywhere after the quote in its clause.
+  if (spanIn(spans.afterEnding, spans.ptr.afterEnding, quoteEnd, clauseEnd) || spanIn(spans.afterAny, spans.ptr.afterAny, quoteEnd, clauseEnd)) return false;
+  if (end !== null) {
+    let next = end.at + end.length;
+    while (line[next] === ' ') next += 1;
+    if (spans.afterEndingStarts.has(next)) return false;
+  }
   return end === null || (line[end.at] !== '?' && line[end.at] !== '\uff1f');
 }
 const WORD_OR_MARK = /[\p{L}\p{N}\p{M}]/u;
@@ -502,17 +535,26 @@ function quotedIn(line: string, quote: string): boolean {
   const ends = [...line.matchAll(CLAUSE_END)].map((found) => ({ at: found.index ?? 0, length: found[0].length }));
   const state = { before: 0, after: 0 };
   const labelLength = BUILDER_LABEL.exec(line)?.[0].length ?? 0;
+  const openingEnd = ends.find((end) => end.at >= labelLength);
+  const firstClauseIsNegator = openingEnd !== undefined && NEGATOR_ONLY.test(line.slice(labelLength, openingEnd.at));
+  const afterEnding = spansOf(QUOTE_AFTER_ENDING, line).filter((span) => {
+    let next = span.end;
+    while (line[next] === ' ') next += 1;
+    return next >= line.length || CLAUSE_END_CHAR.test(line[next] as string);
+  });
   const spans: QuoteSpans = {
     negated: spansOf(QUOTE_NEGATED_BEFORE_ALL, line),
     consequence: spansOf(QUOTE_CONSEQUENCE_AFTER_ALL, line),
     open: spansOf(QUESTION_OPEN, line),
     close: spansOf(QUESTION_CLOSE, line),
-    afterWords: spansOf(QUOTE_AFTER_EXTRA, line),
-    beforeWords: spansOf(QUOTE_BEFORE_EXTRA, line),
-    bracketEnds: new Set([...line.matchAll(BRACKET_NEGATION)].map((found) => (found.index ?? 0) + found[0].length)),
-    lineInitial: LINE_INITIAL_NEGATOR.test(line.slice(labelLength)),
+    afterEnding,
+    afterEndingStarts: new Map(afterEnding.map((span) => [span.start, span])),
+    afterAny: spansOf(QUOTE_AFTER_ANY, line),
+    beforeEnds: new Map(spansOf(QUOTE_BEFORE_EXTRA, line).map((span) => [span.end, span.start])),
+    bracketEnds: new Set([...line.matchAll(BRACKET_GROUP)].filter((found) => BRACKET_NEGATION_WORDS.test(found[0])).map((found) => (found.index ?? 0) + found[0].length)),
+    lineInitial: firstClauseIsNegator,
     secondClause: ends.filter((end) => end.at < labelLength).length + 1,
-    ptr: { negated: { i: 0 }, consequence: { i: 0 }, open: { i: 0 }, close: { i: 0 }, afterWords: { i: 0 }, beforeWords: { i: 0 } },
+    ptr: { negated: { i: 0 }, consequence: { i: 0 }, open: { i: 0 }, close: { i: 0 }, afterEnding: { i: 0 }, afterAny: { i: 0 } },
   };
   for (; at !== -1; at = line.indexOf(quote, at + 1)) {
     const before = at === 0 ? '' : (line[at - 1] as string);
