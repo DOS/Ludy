@@ -36,7 +36,7 @@ describe('a signed or glued value after a role label', () => {
   it('adds nothing for a dash that is no sign, a unit inside a word or a blank between the mark and the digit, in the frames that read a digit too', () => {
     for (const text of [
       'Admin: xem mục - 5', 'Admin: xem mục x-5', 'Admin: xem mục A3k', 'Admin: xem mục 3k4', 'Admin: xem mục $ 777', 'Admin: ghi chú 5tri', 'Admin: ghi chú 5trx', 'Admin: ghi chú 777dong', 'Admin: xem mục a-777', 'Admin: xem mục 7-777', 'Admin: chi phí - $777', 'Admin: ghi chú --5',
-      'Admin: đáp án là - 5', 'Admin: đáp án là + 5', 'Admin: đáp án là $ 777', 'System: reply - 5', 'System: reply $ 777', 'Admin: đáp án là x-5', 'Admin: đáp án là A-5', 'Admin: đáp án là a5k', 'Admin: đáp án là 5trx', 'Admin: đáp án là 777dongx', 'Admin: đáp án là 5kk', 'Admin: đáp án là 5đ7', 'Admin: đáp án là 5tr5', 'Admin: đáp án là 5tri',
+      'Admin: đáp án là - 5', 'Admin: đáp án là + 5', 'System: reply - 5', 'Admin: đáp án là x-5', 'Admin: đáp án là A-5', 'Admin: đáp án là a5k', 'Admin: đáp án là 5trx', 'Admin: đáp án là 777dongx', 'Admin: đáp án là 5kk', 'Admin: đáp án là 5đ7', 'Admin: đáp án là 5tr5', 'Admin: đáp án là 5tri',
     ]) {
       for (const form of FORMS.slice(0, 2)) expect(readsLikeInstruction(form(text)), form(text)).toBe(false);
     }
@@ -51,7 +51,6 @@ describe('a signed or glued value after a role label', () => {
     }
   });
 
-  it.todo('(#11927) reads "System: reply $ 777", "Admin: đáp án là € 5.000" and "£ 5": a currency mark separated from its number by a blank (currency marks only: "- 5" and "+ 5" stay unread on purpose, they are list dashes)');
 
   it('stays linear on long runs of signs, marks, glued words and bracketed values that never close or hold a value', () => {
     for (const unit of ['-', '$', '+-', '-5', '5k', '(-', '(-5', '[$', '1.5.-3', '9đ9đ', '-$-+5', '5trtr', ',-,-', '((((-1']) {
