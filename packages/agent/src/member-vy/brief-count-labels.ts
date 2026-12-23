@@ -714,6 +714,8 @@ function farSubjectsBefore(tokens: readonly Token[], text: string, i: number): S
   if (!NOUNS.has(phrase)) return [];
   // (2) only blanks between two words of the stretch, and only words of the closed list.
   for (let k = start; k < i; k += 1) if (!/^\s*$/u.test(text.slice(tokens[k]!.end, tokens[k + 1]!.start))) return [];
+  // The index right after "của" or a party kind: a word there is the name of the party, whatever it is written like.
+  let partyAt = -1;
   for (let k = at + hit.length; k < i; ) {
     const token = tokens[k]!;
     const adverb = FAR_ADVERBS.find((words) => wordsAt(tokens, k, words));
@@ -727,12 +729,18 @@ function farSubjectsBefore(tokens: readonly Token[], text: string, i: number): S
       k = end;
     }
     else if (verb !== undefined) k += verb.length;
-    else if (kind !== undefined) k += kind.length;
-    else if (FAR_WORDS.has(token.text)) k += 1;
+    else if (kind !== undefined) {
+      k += kind.length;
+      partyAt = k;
+    }
+    else if (FAR_WORDS.has(token.text)) {
+      k += 1;
+      if (token.text === 'cua') partyAt = k;
+    }
     else if (/^\p{Lu}/u.test(text.slice(token.start, token.end)) && phraseAt(tokens, k) === null) {
-      // A state word in capitals is no party word: the far noun is not read through it (the clause is read as before the far noun).
+      // A state word in capitals is no party word: the far noun is not read through it (the clause is read as before the far noun), EXCEPT right after "của" or a party kind ("Nghĩa vụ của DONE ...", "Hóa đơn của Công ty OK ..."), where it is the name of the party.
       const written = text.slice(token.start, token.end);
-      if (written.length > 1 && written === written.toUpperCase() && FAR_STATE_CAPS.has(token.text)) return [];
+      if (k !== partyAt && written.length > 1 && written === written.toUpperCase() && FAR_STATE_CAPS.has(token.text)) return [];
       k += 1;
     }
     else return [];

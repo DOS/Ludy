@@ -34,10 +34,20 @@ describe('a count of obligations or invoices named for a party written in capita
       }
     }
   });
+  it('drops a count named for a party whose name is one of the state words in capitals, right after "của" or a party kind', () => {
+    const STATE_WORDS = ['ĐÃ', 'GỬI', 'ĐỦ', 'XONG', 'HOÀN', 'TẤT', 'THANH', 'TOÁN', 'KÝ', 'DUYỆT', 'CHỜ', 'HẾT', 'HỦY', 'NHẬN', 'PAID', 'DONE', 'OK', 'SENT', 'VOID'];
+    for (const word of STATE_WORDS) for (const shape of [`của ${word}`, `của Công ty ${word}`, `của Khách hàng ${word}`, `Công ty ${word}`]) for (const verb of ['còn', 'hiện có', 'hiện còn']) {
+      expectDropped(`Nghĩa vụ ${shape} ${verb} 2 quá hạn.`, [RECEIVABLE(5, 2)], [REC]);
+      expectDropped(`Hóa đơn ${shape} ${verb} 1 quá hạn.`, [OBLIGATION(3, 1)], [OBL]);
+    }
+  });
   it('drops a count named for a party written in title case, whatever the word, because only the words in capitals are state words', () => {
+    // bare, straight after the noun, where a state word in capitals would end the far noun: only the capitals do
     for (const party of ['Xong', 'Done', 'Paid', 'Ok', 'Đã', 'Hủy']) for (const verb of VERBS) {
       expectDropped(`Nghĩa vụ của ${party} ${verb} 2 quá hạn.`, [RECEIVABLE(5, 2)], [REC]);
       expectDropped(`Hóa đơn của ${party} ${verb} 1 quá hạn.`, [OBLIGATION(3, 1)], [OBL]);
+      expectDropped(`Nghĩa vụ ${party} ${verb} 2 quá hạn.`, [RECEIVABLE(5, 2)], [REC]);
+      expectDropped(`Hóa đơn ${party} ${verb} 1 quá hạn.`, [OBLIGATION(3, 1)], [OBL]);
     }
   });
   it('drops the line of the follow-up', () => {
