@@ -146,7 +146,7 @@ export const en = {
     hr: 'HRM',
     sign: 'eSign',
     analytics: 'Analytics',
-    messenger: 'Messenger',
+    messenger: 'Chat',
   },
   nav: {
     legalEntity: 'Legal entity',
@@ -329,7 +329,7 @@ export const en = {
     notes: 'Notes',
     myWork: 'My work',
     meetings: 'Meetings',
-    messenger: 'Messenger',
+    messenger: 'Chat',
     signEnvelopes: 'Envelopes',
     signTemplates: 'Templates',
     signVerify: 'Verify PDF',
@@ -381,7 +381,7 @@ export const en = {
     // The app switcher (#1528): a short name under each icon, the full one above the app's menu.
     // The short names are product names, the same in every language (#11989). `modules` repeats the ones of the one-module apps.
     apps: {
-      messenger: 'Messenger',
+      messenger: 'Chat',
       teamwork: 'Teamwork',
       finance: 'Finance',
       crm: 'CRM',
@@ -392,7 +392,7 @@ export const en = {
       ai: 'Ludy AI',
     },
     appNames: {
-      messenger: '{brand} Messenger',
+      messenger: '{brand} Chat',
       teamwork: '{brand} Teamwork',
       finance: '{brand} Finance',
       crm: '{brand} CRM',
