@@ -375,6 +375,22 @@ suite('crm sales order delivery on PostgreSQL (#2697)', () => {
     expect((await read())[1]).toEqual({ lineNo: 2, deliveredQuantity: '0', remainingQuantity: '10', reversedQuantity: '12', deliveryCount: 2, everFullyDelivered: false });
   });
 
+  it('stamps a delivery when it is written, after waiting for the order lock, so batches sort in the order they took effect (#12061)', async () => {
+    const o = await org();
+    const order = await acceptedOrder(o);
+    const { waiting, released } = await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SELECT 1 FROM ludy_crm.sales_order WHERE org_id = $1 AND id = $2 FOR UPDATE', [o.orgId, order.id]);
+      const pending = deliver(o, o.member, order.id, 1);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const at = (await c.query<{ at: Date }>('SELECT clock_timestamp() AS at')).rows[0]!.at;
+      await c.query('COMMIT');
+      return { waiting: pending, released: at };
+    }).then(async (r) => ({ waiting: await r.waiting, released: r.released }));
+    const row = await admin((c) => c.query<{ created_at: Date }>('SELECT created_at FROM ludy_crm.sales_order_delivery WHERE org_id = $1 AND id = $2', [o.orgId, waiting.delivery.id]));
+    expect(row.rows[0]!.created_at.getTime()).toBeGreaterThanOrEqual(released.getTime());
+  });
+
   it('lists a bounded number of batches per line, active ones first, while the totals count them all (#12061)', async () => {
     const o = await org();
     const order = await acceptedOrder(o, [item({ quantity: '100' })]);

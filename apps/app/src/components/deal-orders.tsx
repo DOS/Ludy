@@ -265,8 +265,9 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   );
   const deliveredNowVisible =
     pendingFocusDeliveryId.current !== null && lineDeliveries.some((d) => d.id === pendingFocusDeliveryId.current);
+  // Taken back once the refetched order no longer lists the batch as active: it is marked reversed, or left out of a long list.
   const undeliveredNowVisible =
-    pendingFocusUndeliverId.current !== null && lineDeliveries.some((d) => d.id === pendingFocusUndeliverId.current && d.reversed);
+    pendingFocusUndeliverId.current !== null && !lineDeliveries.some((d) => d.id === pendingFocusUndeliverId.current && !d.reversed);
   useEffect(() => {
     const focusIfWithinRow = (target: HTMLElement | null) => {
       const active = document.activeElement;
@@ -335,7 +336,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const hasReversed = reversedQty.greaterThan(0);
   const step: StockStep | null = fullyDelivered && latestActiveDelivery !== undefined
     ? { action: 'deliver', date: latestActiveDelivery.deliveredOn }
-    : allReversed && orderedQty.greaterThan(0) && reversedQty.greaterThanOrEqualTo(orderedQty)
+    : allReversed && totals?.everFullyDelivered === true
       ? { action: 'return', date: vietnamToday() }
       : null;
   // A stock answer counts only for the step the row is at now (another person may have reversed the delivery since), else the row offers the current step.
@@ -473,7 +474,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
       )}
       {deliveryCount > lineDeliveries.length && (
         <p className="text-xs text-muted-foreground" data-testid="order-delivery-batches-shown">
-          {tList('filteredCount', { shown: String(lineDeliveries.length), total: String(deliveryCount) })}
+          {t('batchesLabel', { no: String(line.lineNo) })}: {tList('filteredCount', { shown: String(lineDeliveries.length), total: String(deliveryCount) })}
         </p>
       )}
       {confirmOpen && (

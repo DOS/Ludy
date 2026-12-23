@@ -1278,6 +1278,10 @@ async function lockedGoodsLine(ctx: Pick<CommandContext, 'trx' | 'orgId'>, order
   return { order, lineQuantity: money(line.quantity) };
 }
 
+// The time of a delivery or reversal row: when it is written, after the order lock, not the column's default (when the transaction began, before it waited for the lock). So the rows of a
+// line sort in the order they took effect, which `everFullyDelivered` depends on. Capped inside the one minute the insert policy allows past the transaction's start.
+const writtenAfterLock = sql<Date>`LEAST(pg_catalog.clock_timestamp(), pg_catalog.now() + pg_catalog.make_interval(secs => 55))`;
+
 async function activeLineDeliveredQty(ctx: Pick<CommandContext, 'trx' | 'orgId'>, orderId: string, lineNo: number): Promise<DecimalValue> {
   const { rows } = await sql<{ delivered_qty: string }>`
     SELECT COALESCE(pg_catalog.sum(d.quantity), 0)::text AS delivered_qty
@@ -1382,6 +1386,7 @@ export const salesOrderDeliver = defineCommand({
           delivered_on: deliveredOn,
           reverses_id: null,
           created_by: userId,
+          created_at: writtenAfterLock,
         })
         .execute();
     } catch (error) {
@@ -1496,6 +1501,7 @@ export const salesOrderUndeliver = defineCommand({
           delivered_on: null,
           reverses_id: target.id,
           created_by: userId,
+          created_at: writtenAfterLock,
         })
         .execute();
     } catch (error) {
