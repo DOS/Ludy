@@ -1000,7 +1000,7 @@ describe('Employee Advances regime & currency parity (#12202)', () => {
     const chart = [
       { code: '1000', name: 'Cash on Hand', active: true },
       { code: '1010', name: 'Operating Bank', active: true },
-      { code: '1015', name: 'USD Treasury Bank', active: true },
+      { code: '1010.1', name: 'USD Treasury Bank', active: true },
       { code: '5000', name: 'Cost of Goods Sold', active: true },
       { code: '6100', name: 'Selling and Marketing Expenses', active: true },
       { code: '6200', name: 'General and Administrative Expenses', active: true },
@@ -1066,16 +1066,16 @@ describe('Employee Advances regime & currency parity (#12202)', () => {
       expect(claimSheet).not.toBeNull();
       const selects = claimSheet!.querySelectorAll('select');
       const expenseSelect = selects.find((el) => el.options.some((opt) => opt.value === '5000'));
-      const payoutSelect = selects.find((el) => el.options.some((opt) => opt.value === '1015'));
+      const payoutSelect = selects.find((el) => el.options.some((opt) => opt.value === '1010.1'));
       expect(expenseSelect).toBeDefined();
       expect(payoutSelect).toBeDefined();
 
       await act(async () => {
         setDomSelectValue(expenseSelect!, '5000');
-        setDomSelectValue(payoutSelect!, '1015');
+        setDomSelectValue(payoutSelect!, '1010.1');
       });
       expect(expenseSelect!.value).toBe('5000');
-      expect(payoutSelect!.value).toBe('1015');
+      expect(payoutSelect!.value).toBe('1010.1');
 
       // Change claim date: booksRegime.effective resolves immediately while accounts.list stays pending.
       const dateInput = claimSheet!.querySelector('input[type="date"]');
@@ -1099,10 +1099,10 @@ describe('Employee Advances regime & currency parity (#12202)', () => {
 
       const selectsAfter = claimSheet!.querySelectorAll('select');
       const expenseAfter = selectsAfter.find((el) => el.options.some((opt) => opt.value === '5000'));
-      const payoutAfter = selectsAfter.find((el) => el.options.some((opt) => opt.value === '1015'));
+      const payoutAfter = selectsAfter.find((el) => el.options.some((opt) => opt.value === '1010.1'));
       expect(submitBtn?.disabled).toBe(false);
       expect(expenseAfter?.value).toBe('5000');
-      expect(payoutAfter?.value).toBe('1015');
+      expect(payoutAfter?.value).toBe('1010.1');
     } finally {
       await domHarness.teardownScopedDom();
       setActiveLocale('vi');
