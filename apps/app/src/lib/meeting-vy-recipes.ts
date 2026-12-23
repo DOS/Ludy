@@ -354,6 +354,17 @@ export function filterVyRecipes(recipes: readonly VyRecipe[], query: string): re
   const clean = typeof query === 'string' ? foldForMatch(stripUnsafeChars(query)).trim() : '';
   if (clean === '') return [...recipes];
   const tokens = clean.split(/\s+/).filter(Boolean);
+  // If the first token is an exact slash slug or alias followed by trailing focus text (e.g. `/tomtat khách A`),
+  // match that recipe directly so Enter/Tab runs it with the trailing context instead of showing "no matches".
+  if (tokens.length > 1) {
+    const firstTokenSlug = sanitizeRecipeSlug(tokens[0] ?? '');
+    if (firstTokenSlug !== '') {
+      const exactFirst = recipes.find(
+        (recipe) => recipe.slug === firstTokenSlug || recipe.aliases.some((alias) => alias === firstTokenSlug),
+      );
+      if (exactFirst) return [exactFirst];
+    }
+  }
   const scored: Array<{ recipe: VyRecipe; rank: number; index: number }> = [];
   for (let index = 0; index < recipes.length; index += 1) {
     const recipe = recipes[index];
@@ -555,26 +566,29 @@ function defaultStorage(): StorageLike | null {
 }
 
 /**
- * Reads and re-sanitizes personal custom recipes for `scopeKey` from `localStorage`.
- * Returns `[]` safely if storage is unavailable, throws, or contains corrupt/malformed JSON.
+ * Reads and re-sanitizes personal custom recipes for `scopeKey` from `localStorage`, distinguishing
+ * storage-unavailable/throwing errors (`ok: false`) from an empty or valid stored list (`ok: true`).
  */
-export function readCustomVyRecipes(scopeKey: string, storage?: StorageLike | null): VyRecipe[] {
+export function readCustomVyRecipesResult(
+  scopeKey: string,
+  storage?: StorageLike | null,
+): { readonly ok: boolean; readonly recipes: VyRecipe[] } {
   const store = storage === undefined ? defaultStorage() : storage;
-  if (!store) return [];
+  if (!store) return { ok: false, recipes: [] };
   let raw: string | null = null;
   try {
     raw = store.getItem(vyRecipeStorageKey(scopeKey));
   } catch {
-    return [];
+    return { ok: false, recipes: [] };
   }
-  if (typeof raw !== 'string' || raw.trim() === '') return [];
+  if (typeof raw !== 'string' || raw.trim() === '') return { ok: true, recipes: [] };
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return [];
+    return { ok: true, recipes: [] };
   }
-  if (!Array.isArray(parsed)) return [];
+  if (!Array.isArray(parsed)) return { ok: true, recipes: [] };
   const seen = new Set<string>();
   const recipes: VyRecipe[] = [];
   for (const item of parsed) {
@@ -600,7 +614,15 @@ export function readCustomVyRecipes(scopeKey: string, storage?: StorageLike | nu
       }),
     );
   }
-  return recipes;
+  return { ok: true, recipes };
+}
+
+/**
+ * Reads and re-sanitizes personal custom recipes for `scopeKey` from `localStorage`.
+ * Returns `[]` safely if storage is unavailable, throws, or contains corrupt/malformed JSON.
+ */
+export function readCustomVyRecipes(scopeKey: string, storage?: StorageLike | null): VyRecipe[] {
+  return readCustomVyRecipesResult(scopeKey, storage).recipes;
 }
 
 /**

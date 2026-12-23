@@ -646,14 +646,67 @@ describe('Vy Recipes StrictMode DOM integration on Ask Vy surfaces (#12056)', ()
       `${getBuiltinVyRecipes('vi').find((r) => r.slug === 'chotgia')!.prompt} báo giá`,
     );
 
+    // Exact slash slug + non-matching focus text (e.g. `/tomtat khách A`) matches `/tomtat` and runs on Enter.
+    await act(async () => {
+      typeField(textarea, '/tomtat khách A');
+    });
+    expect(container.querySelectorAll('[role="option"]')).toHaveLength(1);
+    expect(container.querySelector('[data-testid="ask-this-recipe-option-tomtat"]')).not.toBeNull();
+    await act(async () => {
+      keyDown(textarea, { key: 'Enter' });
+      await flushMicrotasks();
+    });
+    expect(rpcState.askCalls).toHaveLength(3);
+    expect(rpcState.askCalls[2]?.question).toBe(
+      `${getBuiltinVyRecipes('vi').find((r) => r.slug === 'tomtat')!.prompt} khách A`,
+    );
+
+    // Arrow navigation calls scrollIntoView({ block: 'nearest' }) on the highlighted option.
+    const scrolledCalls: Array<unknown> = [];
+    const origGetElementById = document.getElementById;
+    (document as unknown as { getElementById: (id: string) => unknown }).getElementById = (id: string) => {
+      const found = container.querySelector(`[id="${id}"]`);
+      if (!found) return null;
+      return {
+        scrollIntoView: (opts: unknown) => {
+          scrolledCalls.push({ id, opts });
+        },
+      };
+    };
+    try {
+      await act(async () => {
+        typeField(textarea, '/');
+      });
+      await act(async () => {
+        keyDown(textarea, { key: 'ArrowDown' });
+      });
+      expect(scrolledCalls.length).toBeGreaterThan(0);
+      expect(scrolledCalls[scrolledCalls.length - 1]).toEqual({
+        id: `${container.querySelector('[data-testid="ask-this-recipe-listbox"]')?.id}-opt-1`,
+        opts: { block: 'nearest' },
+      });
+    } finally {
+      (document as unknown as { getElementById: typeof origGetElementById }).getElementById = origGetElementById;
+    }
+
+    // Focus leaving the container (focusin outside) closes the palette without clearing textarea.
+    const outsideFocusNode = new FakeDomNode(1, 'button');
+    const docListeners = (document as unknown as { _listeners: Map<string, Set<{ fn: (e: unknown) => void }>> })
+      ._listeners;
+    await act(async () => {
+      for (const entry of docListeners.get('focusin') ?? []) {
+        entry.fn({ target: outsideFocusNode });
+      }
+    });
+    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')).toBeNull();
+    expect((textarea as FakeDomNode).value).toBe('/');
+
     // Click outside closes palette without clearing textarea.
     await act(async () => {
       typeField(textarea, '/viec');
     });
     expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')).not.toBeNull();
     const outsideNode = new FakeDomNode(1, 'div');
-    const docListeners = (document as unknown as { _listeners: Map<string, Set<{ fn: (e: unknown) => void }>> })
-      ._listeners;
     await act(async () => {
       for (const entry of docListeners.get('mousedown') ?? []) {
         entry.fn({ target: outsideNode });
@@ -832,6 +885,91 @@ describe('Vy Recipes StrictMode DOM integration on Ask Vy surfaces (#12056)', ()
       await flushMicrotasks();
     });
     expect(container.querySelector('[data-testid="meeting-ask-recipe-chip-hopdong"]')).not.toBeNull();
+  });
+
+  it('preserves recipes saved in another mounted instance/tab and syncs via storage events', async () => {
+    const storageHandlers = new Set<(e: StorageEvent) => void>();
+    const { container, render } = mountStrict(
+      <div>
+        <div data-testid="tab-one">
+          <MeetingAskThis meetingId={MEETING_A} hasTranscript onJump={() => undefined} recipeScopeKey="org-a:user-1" />
+        </div>
+        <div data-testid="tab-two">
+          <MeetingAskThis meetingId={MEETING_A} hasTranscript onJump={() => undefined} recipeScopeKey="org-a:user-1" />
+        </div>
+      </div>,
+      'vi',
+    );
+    const origAdd = window.addEventListener.bind(window);
+    const origRemove = window.removeEventListener.bind(window);
+    const wrappedAdd = (type: string, fn: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
+      if (type === 'storage' && typeof fn === 'function') {
+        storageHandlers.add(fn as (e: StorageEvent) => void);
+      }
+      origAdd(type, fn, opts);
+    };
+    const wrappedRemove = (
+      type: string,
+      fn: EventListenerOrEventListenerObject,
+      opts?: boolean | EventListenerOptions,
+    ) => {
+      if (type === 'storage' && typeof fn === 'function') {
+        storageHandlers.delete(fn as (e: StorageEvent) => void);
+      }
+      origRemove(type, fn, opts);
+    };
+    window.addEventListener = wrappedAdd as typeof window.addEventListener;
+    window.removeEventListener = wrappedRemove as typeof window.removeEventListener;
+    try {
+      await render();
+
+      const tabOne = container.querySelector('[data-testid="tab-one"]')!;
+      const tabTwo = container.querySelector('[data-testid="tab-two"]')!;
+
+      // Save `/cmd-a` in instance 1.
+      await act(async () => {
+        clickNode(tabOne.querySelector('[data-testid="ask-this-recipe-manage-toggle"]'));
+      });
+      await act(async () => {
+        typeField(tabOne.querySelector('[data-testid="ask-this-recipe-slug-input"]'), 'cmd-a');
+        typeField(tabOne.querySelector('[data-testid="ask-this-recipe-label-input"]'), 'Lệnh A');
+        typeField(tabOne.querySelector('[data-testid="ask-this-recipe-prompt-input"]'), 'Tóm tắt phần A của cuộc họp.');
+      });
+      await act(async () => {
+        clickNode(tabOne.querySelector('[data-testid="ask-this-recipe-save"]'));
+      });
+      expect(tabOne.querySelector('[data-testid="ask-this-recipe-chip-cmd-a"]')).not.toBeNull();
+
+      // Without reloading instance 2, save `/cmd-b` in instance 2: `/cmd-a` must NOT be overwritten.
+      await act(async () => {
+        clickNode(tabTwo.querySelector('[data-testid="ask-this-recipe-manage-toggle"]'));
+      });
+      await act(async () => {
+        typeField(tabTwo.querySelector('[data-testid="ask-this-recipe-slug-input"]'), 'cmd-b');
+        typeField(tabTwo.querySelector('[data-testid="ask-this-recipe-label-input"]'), 'Lệnh B');
+        typeField(tabTwo.querySelector('[data-testid="ask-this-recipe-prompt-input"]'), 'Tóm tắt phần B của cuộc họp.');
+      });
+      await act(async () => {
+        clickNode(tabTwo.querySelector('[data-testid="ask-this-recipe-save"]'));
+      });
+
+      const persistedSlugs = readCustomVyRecipes('org-a:user-1').map((r) => r.slug);
+      expect(persistedSlugs).toEqual(['cmd-a', 'cmd-b']);
+      expect(tabTwo.querySelector('[data-testid="ask-this-recipe-chip-cmd-a"]')).not.toBeNull();
+      expect(tabTwo.querySelector('[data-testid="ask-this-recipe-chip-cmd-b"]')).not.toBeNull();
+
+      // Dispatching a window storage event syncs instance 1 to include `/cmd-b`.
+      expect(storageHandlers.size).toBeGreaterThanOrEqual(2);
+      await act(async () => {
+        for (const handler of storageHandlers) {
+          handler({ key: vyRecipeStorageKey('org-a:user-1') } as StorageEvent);
+        }
+      });
+      expect(tabOne.querySelector('[data-testid="ask-this-recipe-chip-cmd-b"]')).not.toBeNull();
+    } finally {
+      window.addEventListener = origAdd as typeof window.addEventListener;
+      window.removeEventListener = origRemove as typeof window.removeEventListener;
+    }
   });
 });
 

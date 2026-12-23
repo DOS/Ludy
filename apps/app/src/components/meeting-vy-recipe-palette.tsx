@@ -19,11 +19,13 @@ import {
   getBuiltinVyRecipes,
   parseSlashQuery,
   readCustomVyRecipes,
+  readCustomVyRecipesResult,
   resolveSlashCommandInput,
   resolveVyRecipePrompt,
   resolveVyRecipeScopeKey,
   safeQueryKey,
   validateCustomRecipeInput,
+  vyRecipeStorageKey,
   writeCustomVyRecipes,
   type CustomVyRecipeError,
   type CustomVyRecipeInput,
@@ -221,20 +223,40 @@ export function useVyRecipes({
     if (!paletteOpen || typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
       return;
     }
-    const handlePointerDown = (event: Event) => {
+    const handleOutside = (event: Event) => {
       const container = containerRef.current;
       const target = event.target as Node | null;
       if (!container || !target) return;
       if (typeof container.contains === 'function' && container.contains(target)) return;
       setDismissedSlashText(text);
     };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('touchstart', handlePointerDown, { passive: true });
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside, { passive: true });
+    document.addEventListener('focusin', handleOutside);
     return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('focusin', handleOutside);
     };
   }, [paletteOpen, containerRef, text]);
+
+  // Keep personal custom recipes synced when another browser tab updates the same storage key.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const expectedKey = vyRecipeStorageKey(scopeKey);
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== expectedKey) return;
+      const latest = readCustomVyRecipesResult(scopeKey);
+      if (latest.ok) {
+        setCustomRecipes(latest.recipes);
+        setStorageUnavailable(false);
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [scopeKey]);
 
   const selectRecipe = (recipe: VyRecipe) => {
     if (disabled) return;
@@ -292,9 +314,14 @@ export function useVyRecipes({
   const resolveSubmitText = (rawText: string): string => resolveSlashCommandInput(rawText, allRecipes);
 
   const addCustomRecipe = (input: CustomVyRecipeInput): CustomVyRecipeValidationResult => {
-    const result = validateCustomRecipeInput(input, customRecipes, builtinRecipes);
-    if (!result.ok) return result;
-    const next = [...customRecipes, result.recipe];
+    const latest = readCustomVyRecipesResult(scopeKey);
+    const base = latest.ok && !storageUnavailable ? latest.recipes : customRecipes;
+    const result = validateCustomRecipeInput(input, base, builtinRecipes);
+    if (!result.ok) {
+      if (latest.ok && !storageUnavailable) setCustomRecipes(base);
+      return result;
+    }
+    const next = [...base, result.recipe];
     setCustomRecipes(next);
     const persisted = writeCustomVyRecipes(scopeKey, next);
     setStorageUnavailable(!persisted);
@@ -302,7 +329,9 @@ export function useVyRecipes({
   };
 
   const removeCustomRecipe = (slug: string) => {
-    const next = customRecipes.filter((recipe) => recipe.slug !== slug);
+    const latest = readCustomVyRecipesResult(scopeKey);
+    const base = latest.ok && !storageUnavailable ? latest.recipes : customRecipes;
+    const next = base.filter((recipe) => recipe.slug !== slug);
     setCustomRecipes(next);
     const persisted = writeCustomVyRecipes(scopeKey, next);
     setStorageUnavailable(!persisted);
@@ -369,6 +398,15 @@ export function VyRecipePalette({
   onSelect: (recipe: VyRecipe) => void;
 }) {
   const ta = useTranslations('meetings.ask');
+
+  useEffect(() => {
+    if (!open || matches.length === 0 || typeof document === 'undefined' || typeof document.getElementById !== 'function') {
+      return;
+    }
+    const activeEl = document.getElementById(`${listboxId}-opt-${activeIndex}`);
+    activeEl?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, listboxId, activeIndex, matches.length]);
+
   if (!open) return null;
 
   return (
@@ -476,6 +514,22 @@ export function VyRecipeBar({
   const [promptDraft, setPromptDraft] = useState('');
   const [formError, setFormError] = useState<CustomVyRecipeError | null>(null);
   const toggleButtonRef = useRef<HTMLButtonElement | null>(null);
+  const deleteButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const pendingDeleteFocusRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const target = pendingDeleteFocusRef.current;
+    if (target === null) return;
+    pendingDeleteFocusRef.current = null;
+    if (target !== '__toggle__') {
+      const nextBtn = deleteButtonRefs.current.get(target);
+      if (nextBtn) {
+        nextBtn.focus();
+        return;
+      }
+    }
+    toggleButtonRef.current?.focus();
+  }, [customRecipes]);
 
   const errorText = (code: CustomVyRecipeError): string => {
     if (code === 'promptTooShort') return ta('recipes.errors.promptTooShort', { min: String(ASK_QUESTION_MIN) });
@@ -591,7 +645,7 @@ export function VyRecipeBar({
             </p>
           ) : (
             <ul className="space-y-1.5" data-testid={`${testIdPrefix}-recipe-custom-list`}>
-              {customRecipes.map((recipe) => (
+              {customRecipes.map((recipe, index) => (
                 <li
                   key={recipe.id}
                   className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-background px-2 py-1.5 text-xs"
@@ -603,12 +657,19 @@ export function VyRecipeBar({
                     <p className="truncate text-muted-foreground">{recipe.prompt}</p>
                   </div>
                   <Button
+                    ref={(el) => {
+                      if (el) deleteButtonRefs.current.set(recipe.slug, el);
+                      else deleteButtonRefs.current.delete(recipe.slug);
+                    }}
                     type="button"
                     variant="ghost"
                     size="xs"
                     className="max-md:min-h-11"
                     aria-label={ta('recipes.deleteAria', { slug: recipe.slug })}
                     onClick={() => {
+                      const nextFocusSlug =
+                        customRecipes[index + 1]?.slug ?? customRecipes[index - 1]?.slug ?? '__toggle__';
+                      pendingDeleteFocusRef.current = nextFocusSlug;
                       setFormError(null);
                       onRemoveCustom(recipe.slug);
                     }}
