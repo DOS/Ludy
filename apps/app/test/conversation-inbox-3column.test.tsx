@@ -21,6 +21,7 @@ const testState = vi.hoisted(() => ({
   split: true,
   wide2xl: false,
   items: [] as ConversationSummary[],
+  facetsImpl: null as ((input: unknown) => Promise<ConversationInboxFacets>) | null,
   facets: {
     byAssignee: { me: 3, unassigned: 4 },
     byStatus: { new: 5, pending: 2, resolved: 9 },
@@ -102,7 +103,10 @@ vi.mock('../src/lib/api.ts', () => {
             const key = [...path, opts?.input ?? {}];
             const joined = path.join('.');
             if (joined === 'conversations.inboxFacets') {
-              return { queryKey: key, queryFn: async () => testState.facets };
+              return {
+                queryKey: key,
+                queryFn: async () => (testState.facetsImpl ? testState.facetsImpl(opts?.input) : testState.facets),
+              };
             }
             if (joined === 'conversations.counts') {
               return { queryKey: key, queryFn: async () => ({ new: 5, pending: 2, resolved: 9, unread: 2 }) };
@@ -230,6 +234,7 @@ describe('3-column InboxScreen + toggleable CRM drawer (#12162)', () => {
     testState.split = true;
     testState.wide2xl = false;
     testState.items = [sampleConversation];
+    testState.facetsImpl = null;
     storage = makeStorage();
   });
 
@@ -306,5 +311,64 @@ describe('3-column InboxScreen + toggleable CRM drawer (#12162)', () => {
     const toggle = container.querySelector('[data-testid="inbox-crm-drawer-toggle"]')!;
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(container.querySelector('[data-testid="inbox-crm-drawer"]')).not.toBeNull();
+  });
+
+  it('keeps channel buttons mounted with placeholderData while filtered facets load, hides stale counts, and shows retry on error', async () => {
+    let releasePending!: (value: ConversationInboxFacets) => void;
+    testState.facetsImpl = (input) => {
+      const inp = (input ?? {}) as { connectionId?: string };
+      if (inp.connectionId === 'ch-fb') {
+        return new Promise<ConversationInboxFacets>((resolve) => {
+          releasePending = resolve;
+        });
+      }
+      return Promise.resolve(testState.facets);
+    };
+
+    const body = domHarness.installScopedDom();
+    (globalThis.window as unknown as { localStorage: Storage }).localStorage = storage;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as HTMLElement);
+    domHarness.setMountedRoot(root);
+
+    const renderWith = async (search: { c?: string; channel?: string }) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.qc}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <InboxScreen search={search} onSearch={() => undefined} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
+    await renderWith({ c: sampleConversation.id });
+    expect(container.querySelector('[data-testid="inbox-facet-channel-ch-fb"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')?.textContent).toBe('5');
+
+    // Switch to ch-fb while facets request is pending: channel buttons stay mounted, stale counts are hidden, no false connect link.
+    await renderWith({ c: sampleConversation.id, channel: 'ch-fb' });
+    expect(container.querySelector('[data-testid="inbox-facet-channel-ch-fb"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')).toBeNull();
+    expect(container.querySelector('[data-testid="inbox-facets-connect-channel"]')).toBeNull();
+
+    // Resolve pending facets: updated counts appear.
+    await act(async () => {
+      releasePending({ ...testState.facets, byStatus: { new: 2, pending: 0, resolved: 0 } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')?.textContent).toBe('2');
+
+    // Error state with empty cache: shows retry button, never false "Connect channel" link.
+    testState.qc.clear();
+    testState.facetsImpl = () => Promise.reject(new Error('network down'));
+    await renderWith({ c: sampleConversation.id, channel: 'ch-zalo' });
+    expect(container.querySelector('[data-testid="inbox-facets-retry"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-facets-connect-channel"]')).toBeNull();
   });
 });

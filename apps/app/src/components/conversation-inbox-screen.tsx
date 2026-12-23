@@ -548,6 +548,9 @@ function InboxFacetRail({
   status,
   search,
   facets,
+  facetsLoaded,
+  facetsError,
+  onRetryFacets,
   showCounts,
   canWrite,
   crmEnabled,
@@ -557,6 +560,9 @@ function InboxFacetRail({
   status: ConversationStatus;
   search: InboxSearch;
   facets: ConversationInboxFacets | undefined;
+  facetsLoaded: boolean;
+  facetsError: boolean;
+  onRetryFacets: () => void;
   showCounts: boolean;
   canWrite: boolean;
   crmEnabled: boolean;
@@ -729,10 +735,24 @@ function InboxFacetRail({
                 </button>
               );
             })}
-            {channels.length === 0 && canWrite && (
+            {channels.length === 0 && facetsError && (
+              <button
+                type="button"
+                data-testid="inbox-facets-retry"
+                className={cn(
+                  'mt-1 flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                  TOUCH_BUTTON,
+                )}
+                onClick={onRetryFacets}
+              >
+                <span className="truncate">{ti('retry')}</span>
+              </button>
+            )}
+            {channels.length === 0 && facetsLoaded && !facetsError && canWrite && (
               <Link
                 to="/$slug/social/channels"
                 params={{ slug }}
+                data-testid="inbox-facets-connect-channel"
                 className={cn(
                   'mt-1 flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-muted/70',
                   TOUCH_BUTTON,
@@ -859,14 +879,18 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     undefined,
     counts.data !== undefined,
   );
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const facetsPlaceholderOrgRef = useRef<string>(slug);
   const facetsOptions = orpc.conversations.inboxFacets.queryOptions({ input: { ...inboxCountsInput(search), status } });
   const facets = useQuery({
     ...facetsOptions,
     enabled: facetsActive,
+    placeholderData: (previousData) => (facetsPlaceholderOrgRef.current === slug ? previousData : undefined),
     refetchInterval: conversationPollInterval({ active: facetsActive, streamLive, pageVisible, intervalMs: POLL_MS }),
     refetchOnWindowFocus: facetsActive,
     refetchOnReconnect: facetsActive,
   });
+  facetsPlaceholderOrgRef.current = slug;
   refetchFacetsRef.current = () => facets.refetch({ cancelRefetch: false });
   const verifyingFacets = useVerifyOnUnpause(
     !facetsActive,
@@ -1290,7 +1314,6 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   // Neither empty text is drawn until that list has answered (or failed, when the ordinary empty text stands): a list that finishes first must not say "all clear" to an org
   // with no channel for a moment.
   const emptyReady = listReady && (everyChannel.data !== undefined || everyChannel.isError);
-  const { slug } = useParams({ strict: false }) as { slug: string };
   const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: activated });
   const orderHintId = useId();
   const activeFilterCount =
@@ -1359,7 +1382,9 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     });
   }
   const showNoChannels = !hideList && emptyReady && items.length === 0 && noChannels && !search.q && status === 'new';
-  const showFacetCounts = activated && !covered && !verifyingFacets && !list.verifying && !facets.isError && facets.data !== undefined;
+  const facetsLoaded = facets.isSuccess && !facets.isPlaceholderData;
+  const showFacetCounts =
+    activated && !covered && !verifyingFacets && !list.verifying && !facets.isError && !facets.isPlaceholderData && facets.data !== undefined;
   const crmEnabled = Boolean(getConfig().modules?.includes('crm'));
   const paneClass = 'min-h-0 min-w-0';
   const crmToggleButton = (
@@ -1388,6 +1413,9 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
             status={status}
             search={search}
             facets={facets.data}
+            facetsLoaded={facetsLoaded}
+            facetsError={facets.isError}
+            onRetryFacets={() => void facets.refetch()}
             showCounts={showFacetCounts}
             canWrite={canWrite}
             crmEnabled={crmEnabled}
