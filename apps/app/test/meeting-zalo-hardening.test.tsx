@@ -240,6 +240,16 @@ describe('MeetingZalo hardening helpers (#11052)', () => {
     expect(formatZaloDueDate('2026-13-01')).toBeNull();
     expect(formatZaloDueDate('2026-00-10')).toBeNull();
     expect(formatZaloDueDate('0000-01-01')).toBeNull();
+    // A year before 100 is refused like the open-actions filters do (#11123); year 100 and later read as written.
+    expect(formatZaloDueDate('0001-01-01')).toBeNull();
+    expect(formatZaloDueDate('0099-12-31')).toBeNull();
+    expect(formatZaloDueDate('0100-01-01')).toBe('01/01/0100');
+    expect(formatZaloDueDate('1999-12-31')).toBe('31/12/1999');
+    // The leap day: 2000 is a leap year, 1900 and 0100 are not, and 2023 is not.
+    expect(formatZaloDueDate('2000-02-29')).toBe('29/02/2000');
+    expect(formatZaloDueDate('1900-02-29')).toBeNull();
+    expect(formatZaloDueDate('0100-02-29')).toBeNull();
+    expect(formatZaloDueDate('2023-02-29')).toBeNull();
     expect(formatZaloDueDate('2026-12-31T08:00:00Z')).toBeNull();
     expect(formatZaloDueDate(' 2026-12-31 ')).toBeNull();
     expect(formatZaloDueDate('tuần sau')).toBeNull();

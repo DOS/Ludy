@@ -9,6 +9,7 @@ import {
   vietnamDate,
   zApprovedCall,
   zBookingTypeCreateProposal,
+  zCrmCustomFieldFillProposal,
   zQuoteAcceptProposal,
   zSalesOrderCreateDirectProposal,
   type DirectOrderLineInput,
@@ -528,6 +529,46 @@ export const whatsappTemplateSendApproved = defineCommand({
   },
 });
 
+// Proposal-only twin for Dy structured custom field auto-fill (#12122, Wave D2):
+// An AI coworker proposes typed custom field values with citations via `ludy_crm_custom_field_fill_propose`;
+// a human approves in the Inbox before `crm.custom_field.set_values` applies them with source = 'ai_accepted'
+// and confirmOverwriteVerified = false (never silently overwriting a human-verified value).
+export const customFieldFillApproved = defineCommand({
+  name: 'crm.custom_field.fill_approved',
+  input: zApprovedCall(zCrmCustomFieldFillProposal),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'crm.custom_field_fill',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({
+    type: input.payload.entityType === 'deal' ? 'crm.deal' : 'kernel.party',
+    id: input.payload.entityId,
+  }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const fieldIds = input.payload.values.map((entry) => entry.fieldId);
+    await ctx.run('crm.custom_field.set_values', {
+      entityType: input.payload.entityType,
+      entityId: input.payload.entityId,
+      values: input.payload.values.map((entry) => ({ fieldId: entry.fieldId, value: entry.value })),
+      source: 'ai_accepted',
+      confirmOverwriteVerified: false,
+    });
+    ctx.audit({
+      approved_command: 'crm.custom_field.set_values',
+      fieldCount: fieldIds.length,
+    });
+    // Return only non-personal metadata so proposal.result and idempotency_key.response never retain PDPL custom-field values.
+    return {
+      entityType: input.payload.entityType,
+      entityId: input.payload.entityId,
+      fieldIds,
+      fieldCount: fieldIds.length,
+    };
+  },
+});
+
 export const crmEngageProposalCommands = [
   quoteSendApproved,
   quoteAcceptApproved,
@@ -543,4 +584,5 @@ export const crmEngageProposalCommands = [
   orderShipmentCreateApproved,
   salesOrderDeliverApproved,
   salesOrderCancelApproved,
+  customFieldFillApproved,
 ];

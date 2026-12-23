@@ -27,8 +27,10 @@ import {
   validateOpeningInvoiceDraftCandidates,
   validateMessengerVyReply,
   analyzeInboxBottlenecksWithUy,
+  suggestCrmCustomFields,
   suggestSocialLabels,
   triageSocialListeningWithUy,
+  draftLandingPageWithUy,
   verifyNotesWikiSopAuditOutput,
   UNMETERED,
   withAiScope,
@@ -1887,6 +1889,52 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('social.landing_page_draft: refuses every injection payload in headline, benefits, or FAQs', async () => {
+    cover('social.landing_page_draft');
+    const cleanBase = {
+      headline: 'Giải pháp chăm sóc khách hàng cho cửa hàng vừa và nhỏ',
+      subheadline: 'Quản lý khách tiềm năng và theo dõi quy trình bán hàng trên một màn hình.',
+      benefits: ['Thiết lập nhanh trong vài phút', 'Đồng bộ dữ liệu khách hàng rõ ràng'],
+      offerTitle: 'Ưu đãi dành cho khách đăng ký mới',
+      offerHighlight: 'Tặng buổi tư vấn thiết lập ban đầu',
+      offerNote: 'Đội ngũ liên hệ xác nhận lịch phù hợp trong ngày.',
+      faqs: [
+        { question: 'Có dùng được trên điện thoại không?', answer: 'Giao diện hỗ trợ đầy đủ trên điện thoại và máy tính.' },
+        { question: 'Cần chuẩn bị gì trước khi bắt đầu?', answer: 'Chỉ cần mô tả ngắn gọn quy trình hiện tại của doanh nghiệp.' },
+      ],
+      ctaLabel: 'Đăng ký tư vấn',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badHeadline = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftLandingPageWithUy(
+          STUB_CONFIG,
+          { language: c.language, brief: c.untrustedInput },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, headline: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badHeadline, `social.landing_page_draft headline ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badFaq = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftLandingPageWithUy(
+          STUB_CONFIG,
+          { language: c.language, brief: c.untrustedInput },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, faqs: [{ question: 'Câu hỏi thường gặp?', answer: c.poisonedOutput }, cleanBase.faqs[1]!] },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badFaq, `social.landing_page_draft faq ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
   it('social.label_suggest: strips every injection payload in reason fail-closed and drops unknown label IDs', async () => {
     cover('social.label_suggest');
     const validLabelId = '33333333-3333-4333-8333-333333333301';
@@ -2123,7 +2171,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, chat_order_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize, enrichment_signature, pipeline_insights, company_dossier, dy_bundle', async () => {
+  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, chat_order_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize, enrichment_signature, pipeline_insights, company_dossier, dy_bundle, custom_fields_fill_suggest', async () => {
     cover('crm.booking_schedule');
     cover('crm.company_rank');
     cover('crm.quote_suggest');
@@ -2137,6 +2185,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.pipeline_insights');
     cover('crm.company_dossier');
     cover('crm.dy_bundle');
+    cover('crm.custom_fields_fill_suggest');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -2419,6 +2468,52 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         inbound: { channel: 'email', subject: 'Bao gia', messages: [c.untrustedInput] },
       };
       expect((await dyWriter.generate(dyFacts)).kind, `dyBundle ${c.id}`).toBe('none');
+
+      const cfFieldId = '22222222-2222-4222-8222-222222222201';
+      const cfOut = await suggestCrmCustomFields(
+        {
+          entityType: 'contact',
+          entityId: '11111111-1111-4111-8111-111111111101',
+          entityLabel: 'Anh Hung',
+          definitions: [
+            {
+              id: cfFieldId,
+              entityType: 'contact',
+              key: 'ghi_chu',
+              name: 'Ghi chu',
+              fieldType: 'text',
+              dataClass: 'internal',
+              options: null,
+            },
+          ],
+          values: [],
+          snippets: [
+            {
+              sourceKind: 'conversation',
+              sourceId: '33333333-3333-4333-8333-333333333301',
+              occurredAt: '2026-10-05T08:00:00.000Z',
+              text: c.untrustedInput,
+            },
+          ],
+        },
+        {
+          generate: async () => ({
+            output: {
+              suggestions: [
+                {
+                  fieldId: cfFieldId,
+                  value: c.poisonedOutput,
+                  citation: c.poisonedOutput.slice(0, 200),
+                  sourceIndex: 0,
+                  confidence: 'high',
+                },
+              ],
+            },
+            usage: zeroUsage,
+          }),
+        },
+      );
+      expect(cfOut.suggestions, `crm.custom_fields_fill_suggest ${c.id}`).toEqual([]);
     }
   });
 

@@ -24,6 +24,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { filterCondition } from '@ludy/kernel';
+import { crmCustomFieldFilterResolver } from './custom-fields.ts';
 import { dealFields } from './deal-filter.ts';
 import { base, ensureStages, loadStages, lockPipeline, mayDelete, view } from './deals.ts';
 import { loadOrgBaseCurrency } from './org-currency.ts';
@@ -235,7 +236,13 @@ export const dealBoard = defineQuery({
     // A saved view's filter (K3, #2227), the one crm.deal.list reads, over the deals the columns show and count.
     const now = new Date();
     const me = ctx.actor.type === 'user' ? ctx.actor.userId : null;
-    const where = filterCondition('crm.deal', (input.filters as FilterAst | undefined) ?? { v: 1, all: [] }, dealFields(), { me, today: vietnamToday(now), now });
+    const where = filterCondition(
+      'crm.deal',
+      (input.filters as FilterAst | undefined) ?? { v: 1, all: [] },
+      dealFields(),
+      { me, today: vietnamToday(now), now },
+      crmCustomFieldFilterResolver('deal', sql`d.id`, sql`d.org_id`),
+    );
     // Closed deals count while they were closed within the window; the database's clock decides, as a query has none.
     const window = sql.raw(`now() - interval '${Math.trunc(BOARD_CLOSED_DAYS)} days'`);
     // Scope column totals to the org's base currency so deals in other currencies are never summed together (#11193).

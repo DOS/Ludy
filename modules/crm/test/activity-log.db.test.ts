@@ -334,7 +334,7 @@ suite('crm.activity & crm.deal.timeline on PostgreSQL (#9550)', () => {
         ...crmQueries,
         defineQuery({
           name: 'meetings.link.by_target',
-          input: z.strictObject({ kind: z.string(), targetId: z.uuid() }),
+          input: z.strictObject({ kind: z.string(), targetId: z.uuid(), limit: z.number().optional(), keyset: z.unknown().optional() }),
           access: ['owner', 'admin', 'member'],
           handler: async (_ctx, queryInput) =>
             queryInput.targetId === deal.id
@@ -540,6 +540,50 @@ suite('crm.activity & crm.deal.timeline on PostgreSQL (#9550)', () => {
     expect(erasedList.items).toEqual([]);
     const dealAfterEraseParty1 = await meetingsRt.query<CrmDealTimeline>('crm.deal.timeline', { dealId: deal.id, filter: 'all' }, { actor: asUser(o.owner), orgId: o.orgId });
     expect(dealAfterEraseParty1.items.some((i) => i.source === 'activity' && i.activity.partyId === party1)).toBe(false);
+  });
+
+  it('asks a full page per call with the tasks filter even for a limit of 1, and walks the keyset pages below the first until a meeting with an open item turns up (#9579)', async () => {
+    const o = await org();
+    const party = await createParty(o, 'Công ty Ba');
+    const deal = await exec<Deal>(o, 'crm.deal.create', { partyId: party, title: 'Cơ hội nhiều họp', amount: '10000000', expectedClose: null });
+    const hex = (n: number): string => n.toString(16).padStart(12, '0');
+    const at = (n: number): string => new Date(Date.UTC(2030, 5, 1, 12, 0, 0) - n * 60_000).toISOString().replace('Z', '000Z');
+    const row = (n: number, openItems: number) => ({
+      linkId: `01900000-0000-7000-8000-${hex(n)}`,
+      meetingId: `01900000-0000-7000-8001-${hex(n)}`,
+      title: openItems > 0 ? 'Họp có việc mở' : `Họp ${n}`,
+      startedAt: at(n),
+      sortAt: at(n),
+      status: 'ready',
+      visibility: 'org',
+      recorderUserId: o.owner,
+      decisions: 0,
+      openItems,
+    });
+    const first = Array.from({ length: 50 }, (_, n) => row(n, 0));
+    const calls: Array<{ limit?: number | undefined; keyset?: { before?: { at: string; linkId: string } | undefined } | undefined }> = [];
+    const rt = new Runtime(db, { manifests: [kernelManifest.tables, crmManifest.tables] }).register({
+      commands: [...kernelCommands, ...crmCommands],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...crmQueries,
+        defineQuery({
+          name: 'meetings.link.by_target',
+          input: z.strictObject({ kind: z.string(), targetId: z.uuid(), limit: z.number().optional(), keyset: z.strictObject({ before: z.strictObject({ at: z.string(), linkId: z.string() }).optional() }).optional() }),
+          access: ['owner', 'admin', 'member'],
+          handler: async (_ctx, queryInput) => {
+            calls.push({ limit: queryInput.limit, keyset: queryInput.keyset });
+            return queryInput.keyset?.before === undefined ? first : [row(50, 1)];
+          },
+        }),
+      ],
+    });
+    const page = await rt.query<CrmDealTimeline>('crm.deal.timeline', { dealId: deal.id, filter: 'tasks', limit: 1 }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(page.items.filter((i) => i.source === 'ai_meeting').map((i) => (i.source === 'ai_meeting' ? i.title : ''))).toEqual(['Họp có việc mở']);
+    // A full page of 50 for the first call (not limit + 1 = 2), then the page below its last row.
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual({ limit: 50, keyset: {} });
+    expect(calls[1]).toEqual({ limit: 50, keyset: { before: { at: at(49), linkId: first[49]!.linkId } } });
   });
 
   it('finds and erases/redacts linked-person, soft-deleted, and free-text activity PII under kernel.personal_data.*', async () => {

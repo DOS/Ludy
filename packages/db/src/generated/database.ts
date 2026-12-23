@@ -47,6 +47,8 @@ export interface LudyCrmSchema {
   'ludy_crm.booking_zns_config': CrmBookingZnsConfigTable;
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
+  'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
+  'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.deal_setting': CrmDealSettingTable;
@@ -607,6 +609,8 @@ export interface LudySocialSchema {
   'ludy_social.idea': SocialIdeaTable;
   'ludy_social.idea_label': SocialIdeaLabelTable;
   'ludy_social.label': SocialLabelTable;
+  'ludy_social.landing_page': SocialLandingPageTable;
+  'ludy_social.landing_page_submission': SocialLandingPageSubmissionTable;
   'ludy_social.link_preview': SocialLinkPreviewTable;
   'ludy_social.listening_item': SocialListeningItemTable;
   'ludy_social.listening_source': SocialListeningSourceTable;
@@ -1208,6 +1212,44 @@ export interface CrmCompanyDossierTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_crm.custom_field_definition */
+export interface CrmCustomFieldDefinitionTable {
+  org_id: string;
+  id: Generated<string>;
+  entity_type: string;
+  key: string;
+  name: string;
+  field_type: string;
+  data_class: Generated<string>;
+  options: ColumnType<unknown, string | null | undefined, string | null>;
+  position: Generated<number>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.custom_field_value */
+export interface CrmCustomFieldValueTable {
+  org_id: string;
+  id: Generated<string>;
+  field_id: string;
+  entity_type: string;
+  entity_id: string;
+  party_id: string | null;
+  deal_id: string | null;
+  text_value: string | null;
+  numeric_value: string | null;
+  date_value: string | null;
+  bool_value: boolean | null;
+  option_key: string | null;
+  source: Generated<string>;
+  human_verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.deal_next_step */
 export interface CrmDealNextStepTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1448,6 +1490,7 @@ export interface CrmImportRowTable {
   company_name: ColumnType<string | null, string | null, NotGranted>;
   company_state: ColumnType<string, string | undefined, NotGranted>;
   company_party_id: ColumnType<string | null, string | null, NotGranted>;
+  custom_fields: ColumnType<unknown, string | undefined, NotGranted>;
 }
 
 /** ludy_crm.order_zns_template */
@@ -11125,6 +11168,64 @@ export interface SocialLabelTable {
   ends_on: string | null;
   utm_campaign: string | null;
   utm_medium: string | null;
+}
+
+/** ludy_social.landing_page_submission */
+export interface SocialLandingPageSubmissionTable {
+  org_id: string;
+  id: Generated<string>;
+  page_id: string;
+  conversation_id: string | null;
+  party_id: string | null;
+  deal_id: string | null;
+  email_contact_point_id: string | null;
+  email_sequence_id: string | null;
+  email_enrollment_id: string | null;
+  status: Generated<string>;
+  consent_version: string;
+  consented_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  email_marketing_consent: Generated<boolean>;
+  utm_source: string | null;
+  utm_medium: string | null;
+  utm_campaign: string | null;
+  utm_content: string | null;
+  utm_term: string | null;
+  referrer_host: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_social.landing_page */
+export interface SocialLandingPageTable {
+  org_id: string;
+  id: Generated<string>;
+  slug: string;
+  title: string;
+  status: Generated<string>;
+  headline: string;
+  subheadline: string | null;
+  hero_file_id: string | null;
+  accent: Generated<string>;
+  benefits: ColumnType<unknown, string | undefined, string>;
+  offer_title: string | null;
+  offer_highlight: string | null;
+  offer_note: string | null;
+  faqs: ColumnType<unknown, string | undefined, string>;
+  cta_label: Generated<string>;
+  thank_you_message: string | null;
+  form_fields: ColumnType<unknown, string | undefined, string>;
+  pipeline_id: string | null;
+  stage_id: string | null;
+  source_tag: string | null;
+  email_sequence_id: string | null;
+  email_consent_label: string | null;
+  tainted: Generated<boolean>;
+  published_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  published_by: string | null;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_social.link_preview */
