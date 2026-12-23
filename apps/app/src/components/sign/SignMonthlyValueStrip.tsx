@@ -137,7 +137,7 @@ export function SignMonthlyValueStrip({
           className="text-xs text-muted-foreground"
         >
           {rollup.excludedHrContractCount > 0
-            ? t('excludesHrWithCount', { count: rollup.excludedHrContractCount })
+            ? t('excludesHrWithCount', { count: String(rollup.excludedHrContractCount) })
             : t('excludesHrLabel')}
         </span>
       </div>
@@ -146,7 +146,7 @@ export function SignMonthlyValueStrip({
         <ValueBucketCard
           testId="sign-monthly-value-signed"
           label={t('signedThisMonthLabel')}
-          countText={t('contractCount', { count: rollup.signedThisMonthCount })}
+          countText={t('contractCount', { count: String(rollup.signedThisMonthCount) })}
           buckets={rollup.signedThisMonth}
           emptyText={t('emptyBucket')}
           formatMoney={f.money}
@@ -154,7 +154,7 @@ export function SignMonthlyValueStrip({
         <ValueBucketCard
           testId="sign-monthly-value-awaiting"
           label={t('awaitingSignatureLabel')}
-          countText={t('contractCount', { count: rollup.awaitingSignatureCount })}
+          countText={t('contractCount', { count: String(rollup.awaitingSignatureCount) })}
           buckets={rollup.awaitingSignature}
           emptyText={t('emptyBucket')}
           formatMoney={f.money}
@@ -162,7 +162,7 @@ export function SignMonthlyValueStrip({
         <ValueBucketCard
           testId="sign-monthly-value-deposits"
           label={t('pendingDepositLabel')}
-          countText={t('depositCount', { count: rollup.pendingDepositCount })}
+          countText={t('depositCount', { count: String(rollup.pendingDepositCount) })}
           buckets={rollup.pendingDeposit}
           emptyText={t('emptyBucket')}
           formatMoney={f.money}

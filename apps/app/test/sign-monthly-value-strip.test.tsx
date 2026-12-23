@@ -4,8 +4,7 @@
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it } from 'vitest';
-import { SignMonthlyValueStrip } from '../src/components/sign/SignMonthlyValueStrip.tsx';
+import { describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
 import type {
   SignEnvelopeSummary,
@@ -16,6 +15,22 @@ import {
   computeSignHomeMonthlyValueRollup,
   computeSignMonthlyValueRollup,
 } from '../src/lib/sign-monthly-value-rollup.ts';
+
+vi.mock('../src/lib/api.ts', () => ({
+  orpc: {},
+  queryClient: {},
+  client: {},
+  clientForOrg: () => ({}),
+  orglessClient: {},
+  getCurrentOrg: () => 'acme',
+  errorMessage: (e: unknown) => String(e),
+  isStepUpRequired: () => false,
+  apiFetch: vi.fn(),
+  fetchFile: vi.fn(),
+  uploadFiles: vi.fn(),
+}));
+
+const { SignMonthlyValueStrip } = await import('../src/components/sign/SignMonthlyValueStrip.tsx');
 
 function renderLocale(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
   return renderToStaticMarkup(
@@ -297,13 +312,13 @@ describe('SignMonthlyValueStrip', () => {
     );
 
     expect(html).toContain('Monthly contract value');
-    expect(html).toContain('Excluded 1 HR contract');
+    expect(html).toContain('Excluded 1 HR contract(s)');
     expect(html).toContain('Signed this month');
     expect(html).toContain('Awaiting signature');
     expect(html).toContain('Pending deposits');
-    expect(html).toContain('1 contract');
+    expect(html).toContain('1 contracts');
     expect(html).toContain('2 contracts');
-    expect(html).toContain('1 deposit');
+    expect(html).toContain('1 deposits');
     expect(html).toContain('December 2026');
     expect(html).not.toContain('November 2026');
   });
