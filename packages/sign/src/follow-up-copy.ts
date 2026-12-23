@@ -56,6 +56,7 @@ export interface IndividualSignerNudgeInput {
   readonly dueDateText?: string | null | undefined;
   readonly requireEmailOtp?: boolean | undefined;
   readonly isCurrentTurn?: boolean | undefined;
+  readonly signerStatus?: FollowUpSignerStatus | string | undefined;
   readonly locale?: FollowUpLocale | undefined;
 }
 
@@ -69,7 +70,8 @@ const SIGNING_PATH_PATTERN = /(?:https?:\/\/\S*)?\/-\/sign\S*/gi;
 const HTTP_URL_PATTERN = /\bhttps?:\/\/\S+/gi;
 const FRAGMENT_TOKEN_PATTERN = /#[A-Za-z0-9_-]{12,}/g;
 const QUERY_TOKEN_PATTERN = /\b(?:token|access_token|sign_token|sig)\s*[:=]\s*\S+/gi;
-const OTP_PIN_VALUE_PATTERN = /\b(?:mã\s*otp|mã\s*pin|otp|pin)\s*(?:là|is|:|=|#|-)?\s*(?:[0-9]{4,8}|[A-Za-z0-9_-]{6,16})\b/gi;
+const OTP_PIN_VALUE_PATTERN =
+  /\b(?:mã\s*otp|mã\s*pin|otp|pin)\b\s*(?:là|is|[:=#-])?\s*(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{4,16}\b/gi;
 
 export function isConfidentialFollowUpSourceKind(sourceKind: string | null | undefined): boolean {
   return sourceKind === 'hr_contract' || sourceKind === 'meeting_minutes';
@@ -77,6 +79,10 @@ export function isConfidentialFollowUpSourceKind(sourceKind: string | null | und
 
 export function isPendingFollowUpStatus(status: string): boolean {
   return status === 'pending' || status === 'viewed' || status === 'waiting';
+}
+
+export function isCurrentTurnSequentialSigner(status: string): boolean {
+  return status === 'pending' || status === 'viewed';
 }
 
 export function isInFlightFollowUpEnvelopeStatus(status: string): boolean {
@@ -107,7 +113,7 @@ export function containsSensitiveSigningLeak(text: string): boolean {
     /\bhttps?:\/\/\S+/i.test(text) ||
     /#[A-Za-z0-9_-]{12,}/.test(text) ||
     /\b(?:token|access_token|sign_token|sig)\s*[:=]\s*\S+/i.test(text) ||
-    /\b(?:mã\s*otp|mã\s*pin|otp|pin)\s*(?:là|is|:|=|#|-)?\s*(?:[0-9]{4,8}|[A-Za-z0-9_-]{6,16})\b/i.test(text)
+    /\b(?:mã\s*otp|mã\s*pin|otp|pin)\b\s*(?:là|is|[:=#-])?\s*(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{4,16}\b/i.test(text)
   );
 }
 
@@ -243,10 +249,12 @@ export function buildSafeGroupProgressMessage(
     }
 
     if (pending.length > 0) {
-      const pendingLines = pending.map((item, idx) => {
+      const pendingLines = pending.map((item) => {
         const base = `- ${formatSignerLabel(item)}`;
         if (routingMode === 'sequential') {
-          return idx === 0 ? `${base} (current turn)` : `${base} (waiting in queue)`;
+          return isCurrentTurnSequentialSigner(item.signer.status)
+            ? `${base} (current turn)`
+            : `${base} (waiting in queue)`;
         }
         return base;
       });
@@ -272,10 +280,12 @@ export function buildSafeGroupProgressMessage(
     }
 
     if (pending.length > 0) {
-      const pendingLines = pending.map((item, idx) => {
+      const pendingLines = pending.map((item) => {
         const base = `- ${formatSignerLabel(item)}`;
         if (routingMode === 'sequential') {
-          return idx === 0 ? `${base} (đến lượt ký)` : `${base} (chờ lượt sau)`;
+          return isCurrentTurnSequentialSigner(item.signer.status)
+            ? `${base} (đến lượt ký)`
+            : `${base} (chờ lượt sau)`;
         }
         return base;
       });
@@ -323,24 +333,35 @@ export function buildIndividualSignerNudge(input: IndividualSignerNudgeInput): I
       : `Tin nhắn gửi riêng 1-1 cho ${cleanName}. Tuyệt đối không dán liên kết ký cá nhân vào nhóm Zalo.`;
 
   const addressee = cleanRole ? `${cleanName} (${cleanRole})` : cleanName;
+  const isWaitingInQueue = input.signerStatus === 'waiting';
 
   if (locale === 'en') {
     const blocks: string[] = [`Hi ${addressee},`];
-    const turnSentence = input.isCurrentTurn
-      ? `It is now your turn to review and sign "${cleanTitle}".`
-      : `Gentle reminder to review and sign "${cleanTitle}".`;
-
-    if (cleanUrl) {
-      blocks.push(`${turnSentence} Please use your private signing link below (do not forward to group chats):\n${cleanUrl}`);
+    if (isWaitingInQueue) {
+      blocks.push(
+        `Heads-up that "${cleanTitle}" is currently in sequential signing. Once the preceding signer completes their turn, you will receive your private signing link automatically.`,
+      );
     } else {
-      blocks.push(`${turnSentence} Please open the private signing link sent to your email or reply here if you need a fresh link.`);
+      const turnSentence = input.isCurrentTurn
+        ? `It is now your turn to review and sign "${cleanTitle}".`
+        : `Gentle reminder to review and sign "${cleanTitle}".`;
+
+      if (cleanUrl) {
+        blocks.push(
+          `${turnSentence} Please use your private signing link below (do not forward to group chats):\n${cleanUrl}`,
+        );
+      } else {
+        blocks.push(
+          `${turnSentence} Please open the private signing link sent to your email or reply here if you need a fresh link.`,
+        );
+      }
     }
 
     const notes: string[] = [];
     if (cleanDueDate) {
       notes.push(`Signing deadline: ${cleanDueDate}.`);
     }
-    if (input.requireEmailOtp) {
+    if (input.requireEmailOtp && !isWaitingInQueue) {
       notes.push('When opening the document, enter the 6-digit OTP sent to your registered email.');
     }
     if (notes.length > 0) {
@@ -351,21 +372,29 @@ export function buildIndividualSignerNudge(input: IndividualSignerNudgeInput): I
   }
 
   const blocks: string[] = [`Chào ${addressee},`];
-  const turnSentence = input.isCurrentTurn
-    ? `Hiện đã đến lượt Anh/Chị xem và ký tài liệu "${cleanTitle}".`
-    : `Xin nhắc nhẹ Anh/Chị xem và hoàn tất ký tài liệu "${cleanTitle}".`;
-
-  if (cleanUrl) {
-    blocks.push(`${turnSentence} Vui lòng mở liên kết ký riêng dưới đây (không chuyển tiếp vào nhóm):\n${cleanUrl}`);
+  if (isWaitingInQueue) {
+    blocks.push(
+      `Xin thông báo trước tài liệu "${cleanTitle}" đang trong quy trình ký tuần tự. Khi người ký trước hoàn tất, hệ thống sẽ tự động gửi liên kết ký riêng cho Anh/Chị.`,
+    );
   } else {
-    blocks.push(`${turnSentence} Vui lòng mở liên kết ký riêng đã nhận qua email hoặc nhắn lại nếu Anh/Chị cần gửi lại liên kết mới.`);
+    const turnSentence = input.isCurrentTurn
+      ? `Hiện đã đến lượt Anh/Chị xem và ký tài liệu "${cleanTitle}".`
+      : `Xin nhắc nhẹ Anh/Chị xem và hoàn tất ký tài liệu "${cleanTitle}".`;
+
+    if (cleanUrl) {
+      blocks.push(`${turnSentence} Vui lòng mở liên kết ký riêng dưới đây (không chuyển tiếp vào nhóm):\n${cleanUrl}`);
+    } else {
+      blocks.push(
+        `${turnSentence} Vui lòng mở liên kết ký riêng đã nhận qua email hoặc nhắn lại nếu Anh/Chị cần gửi lại liên kết mới.`,
+      );
+    }
   }
 
   const notes: string[] = [];
   if (cleanDueDate) {
     notes.push(`Hạn ký: ${cleanDueDate}.`);
   }
-  if (input.requireEmailOtp) {
+  if (input.requireEmailOtp && !isWaitingInQueue) {
     notes.push('Khi mở tài liệu, vui lòng nhập mã OTP 6 chữ số được gửi tới email đã đăng ký.');
   }
   if (notes.length > 0) {

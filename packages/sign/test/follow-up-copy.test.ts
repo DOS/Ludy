@@ -102,6 +102,47 @@ describe('buildSafeGroupProgressMessage', () => {
     expect(containsSensitiveSigningLeak(result.text)).toBe(false);
   });
 
+  it('marks all tied sequential signers in pending/viewed status as current turn and waiting signers as queued', () => {
+    const result = buildSafeGroupProgressMessage({
+      envelopeTitle: 'Biên bản bàn giao thiết bị',
+      routingMode: 'sequential',
+      signers: [
+        { id: 's1', name: 'Nguyễn Văn An', routingOrder: 1, status: 'signed', signerRole: 'signer' },
+        { id: 's2', name: 'Trần Thị Bình', routingOrder: 2, status: 'pending', signerRole: 'signer' },
+        { id: 's3', name: 'Lê Minh Châu', routingOrder: 2, status: 'viewed', signerRole: 'signer' },
+        { id: 's4', name: 'Phạm Thu Dung', routingOrder: 3, status: 'waiting', signerRole: 'approver' },
+      ],
+    });
+
+    expect(result.allowed).toBe(true);
+    expect(result.text).toContain('- Trần Thị Bình (đến lượt ký)');
+    expect(result.text).toContain('- Lê Minh Châu (đến lượt ký)');
+    expect(result.text).toContain('- Phạm Thu Dung (chờ lượt sau)');
+    expect(containsSensitiveSigningLeak(result.text)).toBe(false);
+  });
+
+  it('preserves ordinary Vietnamese and English words containing "pin" such as pin Lithium and Pinterest', () => {
+    const lithium = buildSafeGroupProgressMessage({
+      envelopeTitle: 'Hợp đồng mua bán pin Lithium',
+      signers: [
+        { id: 's1', name: 'Nguyễn Văn An', status: 'signed', signerRole: 'signer' },
+        { id: 's2', name: 'Trần Thị Bình', status: 'pending', signerRole: 'signer' },
+      ],
+    });
+    expect(lithium.text).toContain('Hợp đồng mua bán pin Lithium');
+    expect(containsSensitiveSigningLeak(lithium.text)).toBe(false);
+
+    const pinterest = buildSafeGroupProgressMessage({
+      envelopeTitle: 'Hợp đồng quảng cáo Pinterest',
+      signers: [
+        { id: 's1', name: 'Nguyễn Văn An', status: 'signed', signerRole: 'signer' },
+        { id: 's2', name: 'Trần Thị Bình', status: 'pending', signerRole: 'signer' },
+      ],
+    });
+    expect(pinterest.text).toContain('Hợp đồng quảng cáo Pinterest');
+    expect(containsSensitiveSigningLeak(pinterest.text)).toBe(false);
+  });
+
   it('strictly blocks confidential hr_contract and meeting_minutes envelopes from group updates', () => {
     expect(isConfidentialFollowUpSourceKind('hr_contract')).toBe(true);
     expect(isConfidentialFollowUpSourceKind('meeting_minutes')).toBe(true);
@@ -192,5 +233,27 @@ describe('buildIndividualSignerNudge', () => {
     expect(result.text).toContain('Hi Bob Tran,');
     expect(result.text).toContain('Gentle reminder to review and sign "Master Service Agreement".');
     expect(result.text).not.toContain('/-/sign');
+  });
+
+  it('produces accurate upcoming-turn notice for sequential signers still in waiting status', () => {
+    const viWaiting = buildIndividualSignerNudge({
+      envelopeTitle: 'Hợp đồng dịch vụ',
+      signerName: 'Phạm Thu Dung',
+      signerStatus: 'waiting',
+      requireEmailOtp: true,
+    });
+    expect(viWaiting.text).toContain('đang trong quy trình ký tuần tự');
+    expect(viWaiting.text).toContain('Khi người ký trước hoàn tất');
+    expect(viWaiting.text).not.toContain('đã nhận qua email');
+    expect(viWaiting.text).not.toContain('OTP');
+
+    const enWaiting = buildIndividualSignerNudge({
+      envelopeTitle: 'Service Agreement',
+      signerName: 'Dung Pham',
+      signerStatus: 'waiting',
+      locale: 'en',
+    });
+    expect(enWaiting.text).toContain('currently in sequential signing');
+    expect(enWaiting.text).not.toContain('sent to your email');
   });
 });

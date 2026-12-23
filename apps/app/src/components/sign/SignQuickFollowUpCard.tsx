@@ -11,6 +11,7 @@ import {
   buildIndividualSignerNudge,
   buildSafeGroupProgressMessage,
   isConfidentialFollowUpSourceKind,
+  isCurrentTurnSequentialSigner,
   isMultiSignerFollowUpEligible,
   isPendingFollowUpStatus,
   type FollowUpLocale,
@@ -122,9 +123,10 @@ export function SignQuickFollowUpCard({
       });
     }
 
-    return actionable.map((entry, idx) => ({
+    return actionable.map((entry) => ({
       signer: entry.signer,
-      isCurrentTurn: routingMode === 'sequential' ? idx === 0 : true,
+      isCurrentTurn: routingMode === 'sequential' && isCurrentTurnSequentialSigner(entry.signer.status),
+      isWaitingInQueue: routingMode === 'sequential' && entry.signer.status === 'waiting',
     }));
   }, [signers, routingMode]);
 
@@ -136,15 +138,19 @@ export function SignQuickFollowUpCard({
     if (!groupProgress.allowed || !groupProgress.text) return;
     const actionScope = scopeKeyRef.current;
     const copied = await copyTextToClipboard(groupProgress.text);
-    if (copied && scopeKeyRef.current === actionScope) {
+    if (scopeKeyRef.current !== actionScope) return;
+    if (copied) {
       setGroupCopied(true);
       setAnnouncement(t('announceGroupCopied'));
       toast(t('toastGroupCopied'));
+    } else {
+      setAnnouncement(t('copyFailed'));
+      toast(t('copyFailed'), 'error');
     }
   };
 
   const handleCopyIndividualNudge = async (signer: SignQuickFollowUpSigner, isCurrentTurn: boolean) => {
-    if (busySignerRef.current !== null) return;
+    if (busySignerRef.current !== null || signer.status === 'waiting') return;
     const actionScope = scopeKeyRef.current;
     busySignerRef.current = signer.id;
     setBusySignerId(signer.id);
@@ -170,15 +176,21 @@ export function SignQuickFollowUpCard({
         dueDateText,
         requireEmailOtp: signer.requireEmailOtp,
         isCurrentTurn,
+        signerStatus: signer.status,
         locale,
       });
 
       const copied = await copyTextToClipboard(nudge.text);
-      if (copied && scopeKeyRef.current === actionScope) {
+      if (scopeKeyRef.current !== actionScope) return;
+      if (copied) {
         setCopiedSignerId(signer.id);
         const msg = t('announceSignerCopied', { name: signer.name });
         setAnnouncement(msg);
         toast(msg);
+      } else {
+        const failMsg = signingUrl ? t('copyFailedMintedLink') : t('copyFailed');
+        setAnnouncement(failMsg);
+        toast(failMsg, 'error');
       }
     } catch (err) {
       if (scopeKeyRef.current === actionScope) {
@@ -227,7 +239,7 @@ export function SignQuickFollowUpCard({
               <Button
                 type="button"
                 variant={groupCopied ? 'secondary' : 'default'}
-                className="min-h-11 px-4"
+                className="h-auto min-h-11 whitespace-normal px-4 py-2"
                 onClick={() => void handleCopyGroupProgress()}
                 data-testid="sign-quick-followup-copy-group"
               >
@@ -250,12 +262,13 @@ export function SignQuickFollowUpCard({
           </div>
 
           <ul className="space-y-2">
-            {pendingSigners.map(({ signer, isCurrentTurn }) => {
+            {pendingSigners.map(({ signer, isCurrentTurn, isWaitingInQueue }) => {
               const nudge = buildIndividualSignerNudge({
                 envelopeTitle,
                 signerName: signer.name,
                 roleLabel: signer.roleLabel,
                 isCurrentTurn,
+                signerStatus: signer.status,
                 locale,
               });
               const isBusy = busySignerId === signer.id;
@@ -278,6 +291,11 @@ export function SignQuickFollowUpCard({
                           {t('currentTurnBadge')}
                         </Badge>
                       ) : null}
+                      {isWaitingInQueue ? (
+                        <Badge variant="outline" className="text-xs">
+                          {t('waitingQueueBadge')}
+                        </Badge>
+                      ) : null}
                       {signer.status === 'viewed' ? (
                         <Badge variant="outline" className="text-xs">
                           {t('viewedBadge')}
@@ -289,16 +307,18 @@ export function SignQuickFollowUpCard({
                   <Button
                     type="button"
                     variant={isCopied ? 'secondary' : 'outline'}
-                    className="min-h-11 px-3 text-xs"
-                    disabled={busySignerId !== null}
+                    className="h-auto min-h-11 whitespace-normal px-3 py-2 text-left text-xs"
+                    disabled={busySignerId !== null || isWaitingInQueue}
                     onClick={() => void handleCopyIndividualNudge(signer, isCurrentTurn)}
                     data-testid={`sign-quick-followup-copy-signer-${signer.id}`}
                   >
-                    {isBusy
-                      ? t('copyingSigner')
-                      : isCopied
-                        ? t('copiedSigner', { name: signer.name })
-                        : nudge.privateLabel}
+                    {isWaitingInQueue
+                      ? t('waitingButtonLabel')
+                      : isBusy
+                        ? t('copyingSigner')
+                        : isCopied
+                          ? t('copiedSigner', { name: signer.name })
+                          : nudge.privateLabel}
                   </Button>
                 </li>
               );
