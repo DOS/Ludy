@@ -467,6 +467,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_sign_envelope_change_request.sql',
       // #11938 (Wave C4 CRM-2 Multiple sales pipelines): org_purge restates the full table list adding ludy_crm.pipeline strictly after ludy_crm.pipeline_stage, preserving the meetings translation policy intact.
       'ludy_crm_multiple_pipelines.sql',
+      // #11940 (Email Wave C5b): org_purge restates the full table list adding ludy_email.provider_event_pending, ludy_email.provider_account_secret, and ludy_email.provider_account ahead of ludy_email.sender_domain, preserving the meetings translation policy intact.
+      'ludy_email_provider_account.sql',
     ]);
   });
 });

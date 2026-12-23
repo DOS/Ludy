@@ -390,6 +390,13 @@ export interface EmailCampaignSummaryRequest {
   abVariantBDelivered?: number | undefined;
   abVariantAClicks?: number | undefined;
   abVariantBClicks?: number | undefined;
+  byoProvider?:
+    | {
+        provider: 'resend' | 'ses' | 'postmark';
+        status: 'active' | 'auth_error';
+        webhookConfigured: boolean;
+      }
+    | undefined;
 }
 
 export interface EmailCampaignSummaryOutput {
@@ -1742,12 +1749,16 @@ export class EmailWriter {
     const abNote = request.abEnabled
       ? `A/B test: enabled${request.abWinner ? `, winner: Variant ${request.abWinner}` : ', winner pending'}`
       : 'A/B test: off';
+    const providerNote = request.byoProvider
+      ? `Sending provider: BYO ${request.byoProvider.provider} (status: ${request.byoProvider.status}, delivery webhooks: ${request.byoProvider.webhookConfigured ? 'configured' : 'not configured'})`
+      : null;
     const prompt = [
       `Campaign name:\n<<<\n${escapePromptFences(campaignName)}\n>>>`,
       `Status: ${request.status}`,
       `Click tracking: ${request.clickTrackingEnabled ? 'on' : 'off (PDPL default)'}`,
       `Open tracking: ${request.openTrackingEnabled ? 'on (subject to Apple MPP / image proxy inflation)' : 'off (PDPL default)'}`,
       abNote,
+      ...(providerNote ? [providerNote] : []),
       `Aggregate metrics:\n${figureLines}`,
     ].join('\n\n');
 

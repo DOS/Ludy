@@ -93,6 +93,7 @@ export interface LudyEmailSchema {
   'ludy_email.campaign_recipient': EmailCampaignRecipientTable;
   'ludy_email.consent_event': EmailConsentEventTable;
   'ludy_email.marketing_setting': EmailMarketingSettingTable;
+  'ludy_email.provider_account': EmailProviderAccountTable;
   'ludy_email.sender_domain': EmailSenderDomainTable;
   'ludy_email.sequence': EmailSequenceTable;
   'ludy_email.sequence_enrollment': EmailSequenceEnrollmentTable;
@@ -2078,6 +2079,34 @@ export interface EmailMarketingSettingTable {
   api_guard_resumed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   api_guard_complaint_rate: ColumnType<string | null, string | null, NotGranted>;
   api_guard_bounce_rate: ColumnType<string | null, string | null, NotGranted>;
+  byo_complaints_supported: boolean | null;
+}
+
+/** ludy_email.provider_account */
+export interface EmailProviderAccountTable {
+  org_id: string;
+  id: Generated<string>;
+  provider: string;
+  is_active: Generated<boolean>;
+  status: Generated<string>;
+  webhook_key: string;
+  webhook_configured: Generated<boolean>;
+  masked_key_hint: string;
+  credential_generation: Generated<number>;
+  ses_region: string | null;
+  ses_configuration_set: string | null;
+  ses_sns_topic_arn: string | null;
+  postmark_message_stream: string | null;
+  postmark_broadcast_stream: string | null;
+  postmark_webhook_secret_header: string | null;
+  last_health_check_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_health_check_status: Generated<string>;
+  last_error_code: string | null;
+  last_error_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_email.sender_domain */

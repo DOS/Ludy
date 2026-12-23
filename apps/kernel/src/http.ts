@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, type X509Certificate } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
@@ -230,6 +230,13 @@ import { exportAad, exportSealer } from './export-seal.ts';
 import { streamedBody } from './owner-run-export.ts';
 import { MAX_EMAIL_BYTES, acceptInboundEmail, secretMatches } from './inbound.ts';
 import { MAX_MAIL_WEBHOOK_BYTES, acceptMailWebhook } from './mail-events.ts';
+import {
+  EMAIL_PROVIDER_WEBHOOKS_PER_MINUTE,
+  EMAIL_PROVIDER_WEBHOOK_PATH,
+  acceptEmailProviderWebhook,
+  isValidEmailProviderName,
+  isValidEmailProviderWebhookKey,
+} from './email-provider-webhook.ts';
 import { MAX_BANK_FEED_WEBHOOK_BYTES, acceptBankFeedWebhook } from './bank-feed-webhook.ts';
 import { BANK_FEED_HOOKS_PER_MINUTE, MAX_BANK_FEED_HOOK_BYTES, acceptBankFeedHook, bankFeedHookAckOf } from './bank-feed-hook.ts';
 import {
@@ -794,6 +801,10 @@ export interface HttpDeps {
   unsubscribeKeyRing?: UnsubscribeKeyRing;
   // Refused requests per minute per client address on POST /webhooks/mail/:provider (counted on 400/401, peeked before bodyLimit).
   mailWebhookLimit?: RateLimiter;
+  // Refused requests per minute per client address + webhookKey on POST /webhooks/mail/org/:provider/:webhookKey (#11940, Wave C5b).
+  emailProviderWebhookLimit?: RateLimiter;
+  // Separate higher per-IP ceiling across webhook keys to cap key-guessing without letting one misconfigured org starve peers on shared ESP IPs.
+  emailProviderWebhookIpLimit?: RateLimiter;
   // The bank feed adapters that take signed notices, by provider id (ADR-0039): POST /api/bank-feed/<id>/webhook exists
   // for these alone, with finance installed.
   bankFeedWebhooks?: Readonly<Record<string, BankFeedProvider>>;
@@ -2213,6 +2224,146 @@ export function createHttpApp(deps: HttpDeps) {
         }
       },
     );
+  }
+
+  // Per-org BYO email provider signed webhooks (#11940, Wave C5b): Resend, Amazon SES (SNS), and Postmark.
+  // Outside /api: each org's provider authenticates with its sealed webhook secret / SNS topic ARN / Basic Auth.
+  // Unknown providers, malformed webhook keys, and throttled probes are refused before bodyLimit; reserve atomically
+  // with take() ahead of bodyLimit and refund on verified 200/202 deliveries or transient 503 capacity.
+  if (runtime.installed('email')) {
+    const emailProviderBroker = deps.channels?.broker ?? deps.broker;
+    if (emailProviderBroker && emailProviderBroker.id !== 'none') {
+      const emailProviderBilling = deps.billing ?? { entitlements: async () => ['full'] };
+      const emailProviderLimit = deps.emailProviderWebhookLimit ?? new RateLimiter({ perMinute: EMAIL_PROVIDER_WEBHOOKS_PER_MINUTE });
+      const emailProviderIpLimit =
+        deps.emailProviderWebhookIpLimit ?? new RateLimiter({ perMinute: EMAIL_PROVIDER_WEBHOOKS_PER_MINUTE * 5 });
+      // Bounded short-lived cache of cryptographically verified webhook keys (max 4096, 5m TTL).
+      // Only populated after a verified 200/202 delivery and evicted on 404, so unknown-key floods from a shared
+      // ESP IP hit emailProviderIpLimit without blocking verified tenants on that same IP.
+      const KNOWN_WEBHOOK_KEYS_MAX = 4096;
+      const KNOWN_WEBHOOK_KEY_TTL_MS = 5 * 60_000;
+      const knownWebhookKeys = new Map<string, number>();
+      const chargedIpBucket = new WeakMap<Request, boolean>();
+      const isKnownWebhookKey = (cacheKey: string, nowMs: number): boolean => {
+        const exp = knownWebhookKeys.get(cacheKey);
+        if (exp === undefined) return false;
+        if (exp <= nowMs) {
+          knownWebhookKeys.delete(cacheKey);
+          return false;
+        }
+        return true;
+      };
+      const rememberKnownWebhookKey = (cacheKey: string, nowMs: number): void => {
+        if (knownWebhookKeys.has(cacheKey)) knownWebhookKeys.delete(cacheKey);
+        else if (knownWebhookKeys.size >= KNOWN_WEBHOOK_KEYS_MAX) {
+          const oldest = knownWebhookKeys.keys().next().value;
+          if (oldest !== undefined) knownWebhookKeys.delete(oldest);
+        }
+        knownWebhookKeys.set(cacheKey, nowMs + KNOWN_WEBHOOK_KEY_TTL_MS);
+      };
+      const sesCertCache = new Map<string, X509Certificate>();
+      app.post(
+        EMAIL_PROVIDER_WEBHOOK_PATH,
+        async (c, next) => {
+          c.header('cache-control', 'no-store');
+          const providerParam = c.req.param('provider') ?? '';
+          const webhookKeyParam = c.req.param('webhookKey') ?? '';
+          if (
+            !isValidEmailProviderName(providerParam) ||
+            !isValidEmailProviderWebhookKey(webhookKeyParam)
+          ) {
+            c.header('connection', 'close');
+            return c.json({ code: 'NOT_FOUND' }, 404);
+          }
+          const ipBucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const keyBucket = `${ipBucket}:${webhookKeyParam}`;
+          const keyCacheKey = `${providerParam}:${webhookKeyParam}`;
+          const decision = emailProviderLimit.take(keyBucket);
+          if (!decision.allowed) {
+            warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+            c.header('retry-after', String(decision.retryAfterSeconds));
+            c.header('connection', 'close');
+            return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+          }
+          if (!isKnownWebhookKey(keyCacheKey, Date.now())) {
+            const ipDecision = emailProviderIpLimit.take(ipBucket);
+            if (!ipDecision.allowed) {
+              emailProviderLimit.refund(keyBucket);
+              warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+              c.header('retry-after', String(ipDecision.retryAfterSeconds));
+              c.header('connection', 'close');
+              return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: ipDecision.retryAfterSeconds }, 429);
+            }
+            chargedIpBucket.set(c.req.raw, true);
+          }
+          await next();
+          c.res.headers.set('cache-control', 'no-store');
+        },
+        bodyLimit({ maxSize: MAX_MAIL_WEBHOOK_BYTES }),
+        async (c) => {
+          const providerParam = c.req.param('provider') ?? '';
+          const webhookKeyParam = c.req.param('webhookKey') ?? '';
+          const ipBucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const keyBucket = `${ipBucket}:${webhookKeyParam}`;
+          const keyCacheKey = `${providerParam}:${webhookKeyParam}`;
+          const refundIpIfCharged = () => {
+            if (chargedIpBucket.get(c.req.raw)) {
+              chargedIpBucket.delete(c.req.raw);
+              emailProviderIpLimit.refund(ipBucket);
+            }
+          };
+          try {
+            const rawBytes = new Uint8Array(await c.req.arrayBuffer());
+            let rawBody: string;
+            try {
+              rawBody = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBytes);
+            } catch {
+              return c.json({ code: 'WEBHOOK_MALFORMED' }, 400);
+            }
+            const headers: Record<string, string | undefined> = {};
+            c.req.raw.headers.forEach((value, name) => {
+              headers[name.toLowerCase()] = value;
+            });
+            const outcome = await acceptEmailProviderWebhook(
+              runtime,
+              emailProviderBroker,
+              {
+                provider: providerParam,
+                webhookKey: webhookKeyParam,
+                headers,
+                rawBody,
+                bodyBytes: rawBytes.byteLength,
+              },
+              emailProviderBilling,
+              { sesCertCache },
+            );
+            if (outcome.status === 404) {
+              knownWebhookKeys.delete(keyCacheKey);
+              c.header('connection', 'close');
+              return c.json({ code: 'NOT_FOUND' }, 404);
+            }
+            if (outcome.status === 503) {
+              emailProviderLimit.refund(keyBucket);
+              refundIpIfCharged();
+              c.header('retry-after', String(outcome.retryAfterSeconds));
+              return c.json({ code: outcome.code }, 503);
+            }
+            if (outcome.status === 401 || outcome.status === 400) {
+              // The key resolved to a real account: per-key emailProviderLimit throttles that account's bad
+              // requests, so refund the shared IP bucket to prevent cross-tenant 429s on shared ESP egress IPs.
+              if (outcome.knownAccount) refundIpIfCharged();
+              return c.json({ code: outcome.code }, outcome.status);
+            }
+            rememberKnownWebhookKey(keyCacheKey, Date.now());
+            emailProviderLimit.refund(keyBucket);
+            refundIpIfCharged();
+            return c.json({ queued: outcome.queued }, outcome.status);
+          } catch (error) {
+            return problem(c, error);
+          }
+        },
+      );
+    }
   }
 
   // A bank feed provider's signed notice (ADR-0039, #2044): public like the mail provider's, checked by the adapter's

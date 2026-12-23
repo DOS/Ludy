@@ -179,6 +179,34 @@ describe('EmailDeliverabilityHealthView (#10875)', () => {
     expect(enHtml).toContain('Provider: Postmark');
     expect(enHtml).toContain('Message Streams');
   });
+
+  it('renders BYO badge and auth_error alert banner when org BYO provider fails authentication (#11940)', () => {
+    const byoAuthErrorHealth: EmailDeliverabilityHealth = {
+      ...baseHealth,
+      provider: {
+        mailProvider: 'resend',
+        complaintsSupported: true,
+        requireVerifiedDomain: true,
+        spfInclude: null,
+        byoProvider: {
+          provider: 'resend',
+          status: 'auth_error',
+          webhookConfigured: true,
+          lastHealthCheckStatus: 'auth_error',
+          lastHealthCheckAt: '2026-12-23T02:00:00.000Z',
+          lastErrorCode: 'RESEND_401',
+        },
+      },
+    };
+    const viHtml = renderWithIntl(
+      'vi',
+      <EmailDeliverabilityHealthView data={byoAuthErrorHealth} onResume={vi.fn()} resuming={false} resumeError={null} />,
+    );
+    expect(viHtml).toContain('data-testid="email-deliverability-byo-badge"');
+    expect(viHtml).toContain('Lỗi xác thực BYO');
+    expect(viHtml).toContain('data-testid="email-byo-auth-error-banner"');
+    expect(viHtml).toContain('RESEND_401');
+  });
 });
 
 describe('email.api_guard_paused required notification metadata (#10875)', () => {
