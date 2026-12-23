@@ -35,7 +35,7 @@ describe('a near token and a Vietnamese word with underscores are not turned int
     }
   });
 
-  it.todo('(#11772) reads "[UNTRUSTED_ĐƠN]" and "[UNTRUSTED_Đ]": an untrusted-block cue whose name holds a Vietnamese letter that is no mark of a Latin vowel (the plain rule names [A-Z0-9_]+, so it does not read it either; it closes no real block, a gap of the rule and not of the marks)');
+  // "[UNTRUSTED_ĐƠN]" and the other cue names with Vietnamese letters are read since the cue-name row of #11772 (injection-guards-marks-cue-name.test.ts).
 });
 
 describe('the token fold is linear (#11772)', () => {
