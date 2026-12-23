@@ -373,13 +373,14 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
     );
 
     // Pair 6 keeps VAT input-deduction check intact with Decree 181/2025 citation
+    // (2 unchecked >= 5M cash docs: corp VAT doc 6.6M + individual doc 6M whose paid_by_bank mark was cleared)
     const p6 = report2026.pairs.find((p) => p.key === 'cash_threshold_unusual');
     const vatFinding = p6?.findings.find((f) => f.code === 'non_cash_invoice_unchecked');
     expect(vatFinding).toMatchObject({
       pair: 'cash_threshold_unusual',
       severity: 'high',
       hardBlocker: true,
-      count: 1,
+      count: 2,
       legalRefId: 'vn/nd/181-2025-nd-cp/art-26',
     });
 
