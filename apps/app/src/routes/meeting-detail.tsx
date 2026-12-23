@@ -1131,6 +1131,7 @@ export function MeetingDetailPage() {
   const lastMediaKindRef = useRef<'audio' | 'video' | null>(null);
   const clipClearedRef = useRef(false);
   const suppressClipClearRef = useRef(false);
+  const lastTabSyncScopeRef = useRef({ slug, id, seg });
   const handleMediaPlayKind = useCallback((kind: 'audio' | 'video') => {
     lastMediaKindRef.current = kind;
   }, []);
@@ -1148,8 +1149,13 @@ export function MeetingDetailPage() {
     setSelectedNotebookId('');
   }, [slug, id]);
   useEffect(() => {
+    const prevScope = lastTabSyncScopeRef.current;
+    const sameNavScope = prevScope.slug === slug && prevScope.id === id && prevScope.seg === seg;
+    lastTabSyncScopeRef.current = { slug, id, seg };
+    // Keep the user on their current tab when exiting Clip Mode removes ?clip= via history.replaceState.
+    if (clipClearedRef.current && sameNavScope) return;
     const search = typeof window !== 'undefined' && window.location ? window.location.search : '';
-    setActiveTab(parseMeetingDetailTab(search, seg, clipClearedRef.current ? undefined : routeClip));
+    setActiveTab(parseMeetingDetailTab(search, seg, routeClip));
   }, [slug, id, seg, routeClip]);
   useEffect(() => {
     clipClearedRef.current = false;

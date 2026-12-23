@@ -204,7 +204,7 @@ export function resolveHighlightClipRange(
         maxCoveredEnd = seg.endSeconds;
       }
     }
-    if (maxCoveredEnd > clipStart) {
+    if (maxCoveredEnd > lastCovered.startSeconds && maxCoveredEnd > clipStart) {
       rawEnd = maxCoveredEnd;
     } else {
       let nextStart = Number.POSITIVE_INFINITY;
@@ -218,7 +218,7 @@ export function resolveHighlightClipRange(
       if (Number.isFinite(nextStart) && nextStart > clipStart) {
         rawEnd = nextStart;
       } else {
-        rawEnd = clipStart + DEFAULT_SINGLE_LINE_CLIP_DURATION_SECONDS;
+        rawEnd = Math.max(lastCovered.startSeconds, clipStart) + DEFAULT_SINGLE_LINE_CLIP_DURATION_SECONDS;
       }
     }
   } else {

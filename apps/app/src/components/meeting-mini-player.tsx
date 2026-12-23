@@ -796,6 +796,8 @@ export function MeetingMiniPlayer({
   const handleClipPlayClick = () => {
     const clip = activeClipRef.current;
     if (!clip) return;
+    // Move focus to the mini-player landmark before the Play/Replay button unmounts on playback start.
+    sectionRef.current?.focus({ preventScroll: true });
     if (onPlayClip) {
       onPlayClip(clip);
       return;
@@ -1013,7 +1015,11 @@ export function MeetingMiniPlayer({
         }
       }
       const clip = activeClipRef.current;
-      if (clip && Number.isFinite(el.currentTime) && el.currentTime >= clip.endSeconds - 0.05) {
+      if (
+        clip &&
+        Number.isFinite(el.currentTime) &&
+        (el.currentTime < clip.startSeconds - 0.25 || el.currentTime >= clip.endSeconds - 0.05)
+      ) {
         const start = clampSeekSeconds(clip.startSeconds, hasValidDuration(el) ? el.duration : undefined);
         try {
           el.currentTime = start;
@@ -1394,7 +1400,10 @@ export function MeetingMiniPlayer({
                   size="sm"
                   variant="ghost"
                   className="h-7 px-2 text-xs max-md:min-h-11"
-                  onClick={() => onClearClip?.()}
+                  onClick={() => {
+                    sectionRef.current?.focus({ preventScroll: true });
+                    onClearClip?.();
+                  }}
                   data-testid="mini-player-clip-exit"
                 >
                   {t('clipExit')}

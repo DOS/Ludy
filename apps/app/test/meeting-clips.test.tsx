@@ -321,6 +321,25 @@ describe('meeting-clips pure helpers (#12057)', () => {
       endSeconds: 95,
     });
 
+    // Multi-line highlight whose last line is zero-width falls back to nextSegment.startSeconds or lastCovered.startSeconds + 15.
+    expect(resolveHighlightClipRange({ startSeconds: 10, endSeconds: 30 }, segments, 120)).toEqual({
+      startSeconds: 10,
+      endSeconds: 42,
+    });
+    expect(
+      resolveHighlightClipRange(
+        { startSeconds: 10, endSeconds: 30 },
+        [
+          { startSeconds: 10, endSeconds: 16 },
+          { startSeconds: 30, endSeconds: 30 },
+        ],
+        120,
+      ),
+    ).toEqual({
+      startSeconds: 10,
+      endSeconds: 45,
+    });
+
     // Overlapping speaker segments use the maximum covered endSeconds so no speech tail is truncated.
     expect(
       resolveHighlightClipRange(
@@ -810,6 +829,70 @@ describe('MeetingMiniPlayer instant bounded clip stop, loop, and Clip Mode strip
     expect(audio4.currentTime).toBe(50);
     expect(audio4.paused).toBe(false);
     expect(container.querySelector('[data-testid="mini-player-clip-bar"]')).toBeNull();
+
+    // Case 5: Audio played clip first, then late-loaded video starts via native play at 0:00 -> snaps to clip startSeconds (20).
+    function DualMediaHarness() {
+      const audioRef = useRef<HTMLAudioElement | null>(null);
+      const videoRef = useRef<HTMLVideoElement | null>(null);
+      const [currentTime, setCurrentTime] = useState<number | null>(20);
+      const [isPlaying, setIsPlaying] = useState(false);
+      const [autoFollow, setAutoFollow] = useState(true);
+      const [rate, setRate] = useState<PlaybackRate>(1);
+      const [activeClip, setActiveClip] = useState<ActiveMeetingClip | null>({
+        startSeconds: 20,
+        endSeconds: 35,
+        loop: false,
+      });
+
+      return (
+        <div>
+          <audio ref={audioRef} data-testid="clip-dual-audio" src="blob:clip-dual-audio" />
+          <video ref={videoRef} data-testid="clip-dual-video" src="blob:clip-dual-video" />
+          <MeetingMiniPlayer
+            audioRef={audioRef}
+            videoRef={videoRef}
+            hasAudioSource
+            hasVideoSource
+            currentTimeSeconds={currentTime}
+            autoFollow={autoFollow}
+            isPlaying={isPlaying}
+            rate={rate}
+            activeClip={activeClip}
+            onTimeChange={setCurrentTime}
+            onPlayingChange={setIsPlaying}
+            onSeekSeconds={setCurrentTime}
+            onAutoFollowChange={setAutoFollow}
+            onRateChange={setRate}
+            onClearClip={() => setActiveClip(null)}
+          />
+        </div>
+      );
+    }
+
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <DualMediaHarness />
+        </IntlProvider>,
+      );
+    });
+    const dualAudioNode = container.querySelector('[data-testid="clip-dual-audio"]')!;
+    const dualVideoNode = container.querySelector('[data-testid="clip-dual-video"]')!;
+    const { audio: dualAudio } = attachFakeAudio(dualAudioNode, 180);
+    const { audio: dualVideo } = attachFakeAudio(dualVideoNode, 180);
+    await act(async () => {
+      dualAudio.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+      dualVideo.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+      dualAudio.currentTime = 20;
+      await dualAudio.play();
+      dualAudio.pause();
+    });
+    // Video starts at 0:00 via native controls while Clip Mode 20..35 is active -> must jump to 20s!
+    await act(async () => {
+      dualVideo.currentTime = 0;
+      await dualVideo.play();
+    });
+    expect(dualVideo.currentTime).toBe(20);
   });
 });
 
@@ -962,6 +1045,15 @@ describe('MeetingDetailPage authorized ?clip= and ?hl= deep-link priming without
         replaceCalls.push(u);
         const idx = u.indexOf('?');
         loc.search = idx >= 0 ? u.slice(idx) : '';
+        const params = new URLSearchParams(loc.search);
+        const nextSearch: { seg?: string; clip?: string; hl?: string } = {};
+        const segVal = params.get('seg');
+        const clipVal = params.get('clip');
+        const hlVal = params.get('hl');
+        if (segVal) nextSearch.seg = segVal;
+        if (clipVal) nextSearch.clip = clipVal;
+        if (hlVal) nextSearch.hl = hlVal;
+        state.search = nextSearch;
       },
     };
     (globalThis as unknown as {
@@ -1038,12 +1130,24 @@ describe('MeetingDetailPage authorized ?clip= and ?hl= deep-link priming without
       expect(audio.paused).toBe(true);
       expect(audio.currentTime).toBe(35);
 
-      // Clicking "Thoát Clip" clears Clip Mode and removes ?clip= and ?hl= from URL.
+      // Clicking "Thoát Clip" clears Clip Mode, removes ?clip= and ?hl= from URL, and stays on Transcript tab even when router search updates.
       await act(async () => {
         clickNode(container.querySelector('[data-testid="mini-player-clip-exit"]'));
       });
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.client}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <MeetingDetailPage />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
       expect(container.querySelector('[data-testid="mini-player-clip-bar"]')).toBeNull();
       expect(replaceCalls.at(-1)).toBe(`/acme/meetings/${MEETING_ID}`);
+      expect(
+        container.querySelector('[data-testid="meeting-detail-tab-transcript"]')?.getAttribute('aria-selected'),
+      ).toBe('true');
     } finally {
       URL.createObjectURL = savedCreateObjectURL;
       URL.revokeObjectURL = savedRevokeObjectURL;
