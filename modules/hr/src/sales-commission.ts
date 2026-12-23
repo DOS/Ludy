@@ -68,6 +68,7 @@ import {
   calculateNetPayrollCommission,
   calculateSalesCommission,
   money,
+  toMoney,
   validateCommissionPlanRule,
   type CommissionTier,
 } from '@ludy/l10n-vn';
@@ -370,6 +371,7 @@ type StatementSummaryBucketRow = {
   cancelled_count: number;
   synced_count: number;
   unsynced_approved_count: number;
+  eligible_revenue_vnd: string;
   approved_pos_vnd: string;
   approved_neg_vnd: string;
 };
@@ -383,6 +385,7 @@ function computeStatementSummaryFromBuckets(
   let cancelledCount = 0;
   let syncedCount = 0;
   let unsyncedApprovedCount = 0;
+  let eligibleRevenue = ZERO;
   let grossCommission = ZERO;
   let totalClawback = ZERO;
   let rawNet = ZERO;
@@ -400,6 +403,7 @@ function computeStatementSummaryFromBuckets(
     cancelledCount += b.cancelled_count;
     syncedCount += b.synced_count;
     unsyncedApprovedCount += b.unsynced_approved_count;
+    eligibleRevenue = eligibleRevenue.plus(money(b.eligible_revenue_vnd));
 
     if (b.approved_count > 0) {
       const bucketLines: Array<{ commissionAmountVnd: string }> = [];
@@ -428,6 +432,7 @@ function computeStatementSummaryFromBuckets(
     cancelledCount,
     syncedCount,
     unsyncedApprovedCount,
+    eligibleRevenueVnd: eligibleRevenue.isZero() ? '0' : toMoney(eligibleRevenue),
     grossCommissionVnd: fmtInt(grossCommission),
     totalClawbackVnd: fmtInt(totalClawback),
     rawNetVnd: fmtInt(rawNet),
@@ -1249,6 +1254,9 @@ export const commissionStatementList = defineQuery({
           ),
           sql<number>`COUNT(*) FILTER (WHERE status = 'approved' AND payroll_run_id IS NULL)::int`.as(
             'unsynced_approved_count',
+          ),
+          sql<string>`COALESCE(SUM(CASE WHEN line_kind = 'commission' AND status IN ('draft', 'approved') THEN eligible_revenue_vnd ELSE 0 END), 0)::text`.as(
+            'eligible_revenue_vnd',
           ),
           sql<string>`COALESCE(SUM(CASE WHEN status = 'approved' AND commission_amount_vnd > 0 THEN commission_amount_vnd ELSE 0 END), 0)::text`.as(
             'approved_pos_vnd',
@@ -2087,6 +2095,9 @@ export const selfCommissionStatementList = defineQuery({
           ),
           sql<number>`COUNT(*) FILTER (WHERE status = 'approved' AND payroll_run_id IS NULL)::int`.as(
             'unsynced_approved_count',
+          ),
+          sql<string>`COALESCE(SUM(CASE WHEN line_kind = 'commission' AND status IN ('draft', 'approved') THEN eligible_revenue_vnd ELSE 0 END), 0)::text`.as(
+            'eligible_revenue_vnd',
           ),
           sql<string>`COALESCE(SUM(CASE WHEN status = 'approved' AND commission_amount_vnd > 0 THEN commission_amount_vnd ELSE 0 END), 0)::text`.as(
             'approved_pos_vnd',
