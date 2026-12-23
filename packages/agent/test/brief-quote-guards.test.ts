@@ -64,8 +64,6 @@ describe('the whole-clause readings stay linear', () => {
     expect(performance.now() - started).toBeLessThan(10_000);
   });
 
-  // A mark that composes into a Vietnamese letter ("nếu" and U+0301 are "nếú") is a different letter, so the guard word is not read (a stray mark would have to be told from a tone, and "sái", "chạ" are words): a known residual (#11930).
-  it.todo('drops a quote under "nếu" written with a mark that composes into a Vietnamese letter ("Nếu\u0301 còn 2 hóa đơn chưa quá hạn"), see #11930');
-  // The first clause of a line is not read for a guard word in a clause before the quote's own (items 1 and 3 of #11910 are #11928 and #11929, with the honest loss stated first).
-  it.todo('drops a quote after a negation in an earlier clause ("Không, còn 2 hóa đơn chưa quá hạn"), see #11928');
+  // The rest of #11930, #11928 and #11929 was measured on real text and decided by the Meetings PO (see test/brief-quote-guards-2.test.ts): a negator opening the line or in a bracket before the quote and the words of doubt or refusal are
+  // read; a negator anywhere in the earlier clauses (7 to 26% of honest lines lost) and the tone-insensitive reading (4% of the gold lines) are not built.
 });

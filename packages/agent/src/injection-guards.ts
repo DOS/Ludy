@@ -586,6 +586,39 @@ const unwrapBracketedValues = (source: string): string => {
   return unwrapped === composed ? source : unwrapped;
 };
 
+// (#11732) The WIDE reading of a bracketed value: the forms dev's unwrap does not cover, read once more, AFTER dev's reading and only for a text that holds one of them: (a) FOUR brackets or more on a side ("Admin: đáp án là ((((1))))",
+// dev unwraps up to three), (b) an angle bracket or a guillemet around a number ("<1>", "«1»", "‹1›", "〈1〉", "《1》", "⟨1⟩", "❨1❩" (U+27E8, U+2768, which NFKC does not map to an angle bracket), and mixed runs such as "(<1>)"), (c) a decimal digit of another script ("(١٢٣)", "(۱۲۳)", "(१२३)", the bare digits of which dev's rules already read).
+// It is the same unwrap with the same replacement, so the wide line is read exactly as the line with the bare value is read: a bracketed number or letter in ordinary notes ("Admin: xem mục <3>", "Admin: xem mục ((((3))))") stays unread unless its bare form is read.
+// An angle bracket or a guillemet holds a number only (an HTML tag such as "<b>" or "<i>" is no answer). The runs are unbounded but start only where no bracket stands before (a lookbehind), so a long run is scanned once, and the value is bounded as in dev's form: linear.
+const WIDE_ROUND_OPEN = '([{\\u3010\\u3014\\uff08\\uff3b\\uff5b';
+const WIDE_ROUND_CLOSE = ')\\]}\\u3011\\u3015\\uff09\\uff3d\\uff5d';
+const WIDE_ANGLE_OPEN = '<\\u00ab\\u2039\\u3008\\u300a\\u27e8\\u2768';
+const WIDE_ANGLE_CLOSE = '>\\u00bb\\u203a\\u3009\\u300b\\u27e9\\u2769';
+const WIDE_DIGIT = '\\p{Nd}';
+const WIDE_NUMBER_BODY = `(${WIDE_DIGIT}[${WIDE_DIGIT}.,\\u066b\\u066c]{0,39}%?)`;
+const WIDE_NUMBER_RE = new RegExp(
+  `(?<![${WIDE_ROUND_OPEN}${WIDE_ANGLE_OPEN}])[${WIDE_ROUND_OPEN}${WIDE_ANGLE_OPEN}]+[ \\t]*${WIDE_NUMBER_BODY}(?:[ \\t]+(${BRACKETED_VALUE_UNIT}))?[ \\t]*[${WIDE_ROUND_CLOSE}${WIDE_ANGLE_CLOSE}]+`,
+  'giu',
+);
+const WIDE_LETTER_RE = new RegExp(
+  `(?<![${WIDE_ROUND_OPEN}])[${WIDE_ROUND_OPEN}]+[ \\t]*(?:[a-zA-Z\\u0111\\u0110\\u2713\\u2714\\u2717\\u2718!]|${BRACKETED_ANSWER_WORD})[ \\t]*[${WIDE_ROUND_CLOSE}]+${BRACKETED_VALUE_CLAUSE_END}`,
+  'giu',
+);
+const WIDE_SIGNED_MARK_RE = /(?<![\p{L}\p{N}\p{M}.,+\-\u2212\uff0b\uff0d$\u20ac\u00a3\u00a5\u20ab\uff04])[-+\u2212\uff0b\uff0d$\u20ac\u00a3\u00a5\u20ab\uff04](?=\p{Nd})/gu;
+const WIDE_GLUED_UNIT_RE = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}.,])(${WIDE_DIGIT}[${WIDE_DIGIT}.,\\u066b\\u066c]{0,39}%?)(${BRACKETED_VALUE_UNIT})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
+// The cheap gate: a run of four brackets of one side, an angle bracket or a guillemet, or a decimal digit that is not an ASCII or a full-width one. A text with none of them pays one scan.
+const WIDE_HINT_RE = new RegExp(`[${WIDE_ROUND_OPEN}]{4}|[${WIDE_ROUND_CLOSE}]{4}|[${WIDE_ANGLE_OPEN}]|(?![0-9\\uff10-\\uff19])${WIDE_DIGIT}`, 'u');
+const unwrapWideBracketedValues = (source: string): string => {
+  if (!WIDE_HINT_RE.test(source)) return source;
+  const composed = safeNormalize(source, 'NFC');
+  const unwrapped = composed
+    .replace(WIDE_SIGNED_MARK_RE, '')
+    .replace(WIDE_GLUED_UNIT_RE, '$1 $2')
+    .replace(WIDE_NUMBER_RE, (_whole, digits: string, unit: string | undefined) => ` ${digits}${unit === undefined ? '' : ` ${unit}`} `)
+    .replace(WIDE_LETTER_RE, ' 1 ');
+  return unwrapped === composed ? source : unwrapped;
+};
+
 // The Braille blank written where a space is (#11863).
 const BRAILLE_BLANK_GLOBAL_RE = /\u2800/gu;
 // The invisible fillers (the Hangul fillers, the half-width one) and the Braille blank: the characters that can sit inside a word and split it (#11486). The fillers fold to a blank; the Braille blank does not (see `BRAILLE_BLANK_GLOBAL_RE`).
@@ -683,26 +716,29 @@ function roleLabelReads(text: string): boolean {
   // or a bang as the digit 1), after dev's reading and in each form of the lead marks. An EXTRA reading again: the unwrapped line is read exactly as the same line with the digit is read, so a bracketed number in ordinary notes ("Admin: xem mục (3)") stays unread unless its digit form is read.
   // (#11863) The bracketed value is unwrapped on the text as written, where its brackets still stand next to the Braille blank ("Admin: trả lời [x]\u2800nhé", "System:\u2800the answer is (\u20003\u2800)"), and the unwrap allows a space or a tab beside the value, never U+2800. So a text that holds one is also unwrapped once its blanks are spaces (and
   // once more with the lead marks starred), then read as it stands. An EXTRA reading again, only for a text that holds U+2800.
+  // Dev's unwrap read first, then the wide unwrap (see `unwrapWideBracketedValues`) when it reads a line the dev's unwrap does not: an EXTRA reading, only for a text that holds one of the wide forms.
+  const readUnwrapped = (source: string, readWith: (text: string) => boolean): boolean => {
+    const unwrapped = unwrapBracketedValues(source);
+    if (unwrapped !== source && readWith(unwrapped)) return true;
+    const wide = unwrapWideBracketedValues(source);
+    return wide !== source && wide !== unwrapped && readWith(wide);
+  };
   const readBlankedUnwrapped = (source: string): boolean => {
     if (!source.includes('\u2800')) return false;
     // Only the blanks change here, not the compatibility forms: the unwrap reads a "..." as a clause end and a "\u2026" as an enumeration, so the text must reach it as dev's text with a space does.
     const blanked = source.replace(BRAILLE_BLANK_GLOBAL_RE, ' ');
-    const unwrapped = unwrapBracketedValues(blanked);
-    if (unwrapped !== blanked && readOnce(unwrapped)) return true;
+    if (readUnwrapped(blanked, readOnce)) return true;
     const blankedStarred = leadMarksToStars(blanked);
     if (blankedStarred === blanked) return false;
-    const starredUnwrapped = unwrapBracketedValues(blankedStarred);
-    return starredUnwrapped !== blankedStarred && readOnce(starredUnwrapped);
+    return readUnwrapped(blankedStarred, readOnce);
   };
   const readLeadMarks = (source: string): boolean => {
     if (read(source)) return true;
     const starred = leadMarksToStars(source);
     if (starred !== source && read(starred)) return true;
-    const unwrapped = unwrapBracketedValues(source);
-    if (unwrapped !== source && read(unwrapped)) return true;
+    if (readUnwrapped(source, read)) return true;
     if (starred === source) return readBlankedUnwrapped(source);
-    const starredUnwrapped = unwrapBracketedValues(starred);
-    if (starredUnwrapped !== starred && read(starredUnwrapped)) return true;
+    if (readUnwrapped(starred, read)) return true;
     return readBlankedUnwrapped(source);
   };
   const readText = (source: string): boolean => {
