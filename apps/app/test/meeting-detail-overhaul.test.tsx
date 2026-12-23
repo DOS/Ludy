@@ -67,7 +67,7 @@ vi.mock('../src/lib/api.ts', async () => {
   qc.invalidateQueries = ((filters?: { queryKey?: unknown }) => {
     if (filters?.queryKey !== undefined) state.invalidatedKeys.push(filters.queryKey);
     return origInvalidate({
-      ...(filters ?? {}),
+      ...filters,
       refetchType: 'none',
     } as Parameters<QueryClient['invalidateQueries']>[0]);
   }) as QueryClient['invalidateQueries'];
@@ -1479,9 +1479,10 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
 
     // Regression: opening Quick Share from the hub for Email, switching to Link tab, closing, and
     // clicking Email again must reopen Quick Share on the Email tab (never stale Link tab).
-    const inlineEmailBtn = container.querySelector(
-      '[data-testid="post-meeting-command-hub"] [data-testid="post-hub-action-email_followup"]',
-    );
+    const inlineEmailBtn =
+      container
+        .querySelector('[data-testid="post-meeting-command-hub"]')
+        ?.querySelector('[data-testid="post-hub-action-email_followup"]') ?? null;
     expect(inlineEmailBtn).not.toBeNull();
     await act(async () => {
       clickNode(inlineEmailBtn);
