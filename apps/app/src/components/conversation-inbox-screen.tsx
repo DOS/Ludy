@@ -48,7 +48,7 @@ import { ContactPanel } from './conversation-contact-panel.tsx';
 import { ChannelCornerBadge } from './conversation-avatar.tsx';
 import { EmailAddressChip } from './conversation-email-address.tsx';
 import { readCrmDrawerPreference, resolveCrmDrawerOpen, writeCrmDrawerPreference } from '../lib/inbox-crm-drawer.ts';
-import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
+import { installedModules } from '../lib/org-modules.ts';
 
 const SEARCH_PAUSE_MS = 300;
 const INBOX_WIDE_2XL_UP = '(min-width: 96rem)';
@@ -1386,8 +1386,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const facetsLoaded = facets.isSuccess && !facets.isPlaceholderData;
   const showFacetCounts =
     activated && !covered && !verifyingFacets && !list.verifying && !facets.isError && !facets.isPlaceholderData && facets.data !== undefined;
-  const modulesVersion = useModulesVersion();
-  const crmEnabled = useMemo(() => installedModules().includes('crm'), [modulesVersion]); // oxlint-disable-line react-hooks/exhaustive-deps
+  const crmEnabled = installedModules().includes('crm');
   const paneClass = 'min-h-0 min-w-0';
   const crmToggleButton = (
     <Button
