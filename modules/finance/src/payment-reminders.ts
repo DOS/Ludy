@@ -19,6 +19,7 @@ import {
   PAYMENT_REMINDER_CUSTOMERS_MAX,
   PAYMENT_REMINDER_SUBJECT_MAX,
   PAYMENT_REMINDER_TEXT_MAX,
+  isGlobalPack,
   zPaymentReminderDraft,
   zPaymentReminderList,
   zPaymentReminderSend,
@@ -332,6 +333,8 @@ interface ZaloAvailability {
 const ZALO_ORG_UNCONNECTED_REASON = 'Chưa kết nối Zalo OA cho tổ chức';
 const ZALO_CUSTOMER_UNLINKED_REASON = 'Khách hàng chưa liên kết tài khoản Zalo OA';
 
+const noZalo = (): ZaloAvailability => ({ orgConnected: false, connectionId: null, byParty: new Map() });
+
 // Checks whether the org has a connected Zalo OA and which customers have a linked Zalo OA follower/user ID.
 async function zaloAvailability(ctx: QueryContext, partyIds: readonly string[]): Promise<ZaloAvailability> {
   const conn = await ctx.trx
@@ -451,8 +454,15 @@ function summary(
   const trueNoticeLevel: NoticeLevel | null = stage === 'overdue' ? (noticeLevel(invoices) as NoticeLevel) : null;
   const level: NoticeLevel = trueNoticeLevel ?? 1;
   const book = currency.trim().toUpperCase();
-  const hasZalo = zalo.orgConnected && zalo.byParty.has(customer.partyId);
-  const zaloUnavailableReason = hasZalo ? null : zalo.orgConnected ? ZALO_CUSTOMER_UNLINKED_REASON : ZALO_ORG_UNCONNECTED_REASON;
+  const isGlobal = isGlobalPack({ localizationPack });
+  const hasZalo = !isGlobal && zalo.orgConnected && zalo.byParty.has(customer.partyId);
+  const zaloUnavailableReason = isGlobal
+    ? null
+    : hasZalo
+      ? null
+      : zalo.orgConnected
+        ? ZALO_CUSTOMER_UNLINKED_REASON
+        : ZALO_ORG_UNCONNECTED_REASON;
   return {
     partyId: customer.partyId,
     name: customer.name,
@@ -499,9 +509,13 @@ export const paymentRemindersList = defineQuery({
     );
     const shown = filtered.slice(0, PAYMENT_REMINDER_CUSTOMERS_MAX);
     const { baseCurrency: currency, localizationPack } = await orgLocale(ctx);
+    const isGlobal = isGlobalPack({ localizationPack });
     const book = currency.trim().toUpperCase();
     const shownIds = shown.map((c) => c.partyId);
-    const [last, zalo] = await Promise.all([lastReminders(ctx, entity, shownIds), zaloAvailability(ctx, shownIds)]);
+    const [last, zalo] = await Promise.all([
+      lastReminders(ctx, entity, shownIds),
+      isGlobal ? Promise.resolve(noZalo()) : zaloAvailability(ctx, shownIds),
+    ]);
     return zPaymentReminderList.parse({
       currency,
       customers: shown.map((c) => summary(c, c.stage as ReminderStage, c.stageInvoices, currency, last.get(c.partyId), zalo, localizationPack)),
@@ -510,7 +524,7 @@ export const paymentRemindersList = defineQuery({
       preDueDays: orgSetting.preDueDays,
       enablePreDue: orgSetting.enablePreDue,
       enableDueDay: orgSetting.enableDueDay,
-      defaultChannel: orgSetting.defaultChannel,
+      defaultChannel: isGlobal ? 'email' : orgSetting.defaultChannel,
       stageCounts,
       paused: paused
         .sort((a, b) => (a.pausedUntil ?? '').localeCompare(b.pausedUntil ?? '') || a.name.localeCompare(b.name, 'vi') || a.partyId.localeCompare(b.partyId))
@@ -531,7 +545,7 @@ export const paymentRemindersList = defineQuery({
 });
 
 // The VietQR payload for a transfer of `total` to a recorded account with the reminder's memo (#6709), or null. It needs the account's bank (recorded in Settings) and a verified NAPAS BIN for that bank
-// (`VN_BANK_BINS`, sourced 2026-12-06; a bank without one, named with the reason in banks.ts, gets no QR and the mail still prints the account and the note); only a VND total with no foreign amount in it is ever
+// (`VN_BANK_BINS`, sourced 2026-12-06; a bank without one, named with the reason in banks.ts, gets no QR and the mail still prints the account and the note); only a Vietnam-pack VND total with no foreign amount in it is ever
 // asked for. `lookup` is the BIN source (a test passes its own).
 export function reminderQr(
   option: { bankCode: string | null; number: string },
@@ -539,8 +553,9 @@ export function reminderQr(
   memo: string,
   inVnd: boolean,
   lookup?: (code: string) => { napasBin?: string | undefined } | undefined,
+  localizationPack: 'vn' | 'global' = 'vn',
 ): string | null {
-  if (!inVnd || option.bankCode === null) return null;
+  if (!inVnd || isGlobalPack({ localizationPack }) || option.bankCode === null) return null;
   return vietQrForBank(option.bankCode, { accountNumber: option.number, amount: total, memo }, lookup);
 }
 
@@ -598,18 +613,19 @@ export const paymentReminderDraft = defineQuery({
     const stageInvoices = customer && stage ? invoicesForStage(customer.receivable, stage, orgSetting.preDueDays) : [];
     if (!customer || !stage || stageInvoices.length === 0) throw nothingOverdue();
     if (customer.paused) throw customerPaused();
-    const [locale, org, lastMap, zalo, payToList] = await Promise.all([
-      orgLocale(ctx),
+    const locale = await orgLocale(ctx);
+    const isGlobal = isGlobalPack({ localizationPack: locale.localizationPack });
+    const [org, lastMap, zalo, payToList] = await Promise.all([
       orgName(ctx, entity),
       lastReminders(ctx, entity, [customer.partyId]),
-      zaloAvailability(ctx, [customer.partyId]),
+      isGlobal ? Promise.resolve(noZalo()) : zaloAvailability(ctx, [customer.partyId]),
       payToOptions(ctx, entity),
     ]);
     const currency = locale.baseCurrency;
     const row = summary(customer, stage, stageInvoices, currency, lastMap.get(customer.partyId), zalo, locale.localizationPack);
     // The transfer note of the mail that would go out today, and the QR of each recorded account that can have one (#6709).
     const memo = reminderMemo({ orgId: ctx.orgId, legalEntityId: entity, partyId: customer.partyId, level: row.level, day: today });
-    const inVnd = currency.trim().toUpperCase() === 'VND' && !row.hasForeignCurrency;
+    const inVnd = !isGlobal && currency.trim().toUpperCase() === 'VND' && !row.hasForeignCurrency;
     const customerName = oneLine(customer.name);
     const greetingCustomer = isSafeReminderDisplayName(customerName) ? customerName : '';
     return zPaymentReminderDraft.parse({
@@ -625,7 +641,7 @@ export const paymentReminderDraft = defineQuery({
       level: row.level,
       stage,
       noticeLevel: row.noticeLevel ?? null,
-      defaultChannel: orgSetting.defaultChannel,
+      defaultChannel: isGlobal ? 'email' : orgSetting.defaultChannel,
       zaloAvailable: row.zaloAvailable ?? false,
       zaloUnavailableReason: row.zaloUnavailableReason ?? null,
       lang: row.lang,
@@ -655,7 +671,10 @@ export const paymentReminderDraft = defineQuery({
       other: row.other,
       lastReminder: row.lastReminder,
       words: templateWords({ stage, level: row.noticeLevel ?? null, lang: row.lang, customer: greetingCustomer, org }),
-      payTo: payToList.map(({ bankCode, ...option }) => ({ ...option, qr: reminderQr({ bankCode, number: option.number }, row.total, memo, inVnd) })),
+      payTo: payToList.map(({ bankCode, ...option }) => ({
+        ...option,
+        qr: reminderQr({ bankCode, number: option.number }, row.total, memo, inVnd, undefined, locale.localizationPack),
+      })),
       memo,
     });
   },
@@ -670,6 +689,16 @@ export const paymentReminderSend = defineCommand({
   access: EDITORS,
   handler: async (ctx, input): Promise<PaymentReminderSent> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    const channel: ReminderChannel = input.channel ?? 'email';
+    const { baseCurrency: currency, localizationPack } = await orgLocale(ctx);
+    const isGlobal = isGlobalPack({ localizationPack });
+    if (channel === 'zalo_oa' && isGlobal) {
+      throw new DomainError(
+        'ZALO_OA_VN_ONLY',
+        422,
+        'Zalo OA payment reminders are only available for Vietnam organizations; send by email instead',
+      );
+    }
     const askedId = input.partyId.toLowerCase();
     const peek = await ctx.trx
       .selectFrom('ludy_kernel.party')
@@ -728,7 +757,6 @@ export const paymentReminderSend = defineCommand({
     ) {
       throw new DomainError('STALE_REMINDER', 409, 'Sổ sách đã thay đổi từ lúc bạn mở bản nháp (có khoản vừa được thanh toán hoặc đã sang mức nhắc khác); hãy mở lại bản nháp để xem số liệu mới');
     }
-    const channel: ReminderChannel = input.channel ?? 'email';
     const email = customer.email?.trim() ?? '';
     if (channel === 'email' && !PLAIN_ADDRESS.test(email)) {
       throw new DomainError('CUSTOMER_EMAIL_REQUIRED', 409, 'Khách hàng này chưa có email; hãy nhập email trong hồ sơ khách hàng rồi gửi lại');
@@ -742,7 +770,6 @@ export const paymentReminderSend = defineCommand({
         throw new DomainError('CUSTOMER_ZALO_REQUIRED', 409, 'Khách hàng này chưa liên kết tài khoản Zalo OA; hãy gửi qua email');
       }
     }
-    const { baseCurrency: currency, localizationPack } = await orgLocale(ctx);
     const lang = reminderLang(stageInvoices, localizationPack);
     const org = await orgName(ctx, entity);
     const customerName = oneLine(customer.name);
@@ -891,11 +918,11 @@ export const paymentReminderSend = defineCommand({
 
     const foreignTotals = foreignTotalsOf(stageInvoices, book);
     const allForeignAmounts = allForeignAmountsOf(stageInvoices, book);
-    // The VietQR text, stored with the mail so the worker only draws it (the image is made at render, no third party sees the account or the amount): it needs a chosen account with a recorded bank
+    // The VietQR text, stored with the mail so the worker only draws it (the image is made at render, no third party sees the account or the amount): it needs a Vietnam localization pack, a chosen account with a recorded bank
     // that has a verified BIN, a book currency of VND and no foreign amount among the invoices. Otherwise the mail goes without a code, as before.
     const qr =
-      chosenOption && memoCode !== undefined && book === 'VND' && !stageInvoices.some((i) => i.currency.trim().toUpperCase() !== book)
-        ? reminderQr(chosenOption, total, memoCode, true)
+      !isGlobal && chosenOption && memoCode !== undefined && book === 'VND' && !stageInvoices.some((i) => i.currency.trim().toUpperCase() !== book)
+        ? reminderQr(chosenOption, total, memoCode, true, undefined, localizationPack)
         : null;
     const shown = stageInvoices.slice(0, PAYMENT_REMINDER_INVOICES_MAX);
     const payload: PaymentReminderMail = {
@@ -999,6 +1026,7 @@ export const paymentReminderZaloTarget = defineQuery({
   input: z.object({ partyId: zId }),
   access: 'system',
   handler: async (ctx, input): Promise<{ connectionId: string; recipientId: string } | null> => {
+    if (isGlobalPack(await orgLocale(ctx))) return null;
     const askedId = input.partyId.toLowerCase();
     const row = await ctx.trx
       .selectFrom('ludy_kernel.party')
@@ -1084,7 +1112,9 @@ export const paymentReminderVietQr = defineQuery({
     const openInvoice = customer?.receivable.open.find((i) => i.id.toLowerCase() === doc.id.toLowerCase());
     const amountDue = openInvoice ? openInvoice.amountDue : '0';
 
-    const book = (await bookCurrency(ctx)).trim().toUpperCase();
+    const { baseCurrency, localizationPack } = await orgLocale(ctx);
+    const isGlobal = isGlobalPack({ localizationPack });
+    const book = baseCurrency.trim().toUpperCase();
     const docCurrency = doc.currency.trim().toUpperCase();
     const effectiveCurrency = book === 'VND' ? docCurrency : book;
 
@@ -1100,6 +1130,12 @@ export const paymentReminderVietQr = defineQuery({
     const transferTag = buildInvoiceTransferTag(doc.invoice_series, doc.invoice_number);
     const wireTag = buildInvoiceWireTag(doc.invoice_series, doc.invoice_number);
     const payTo = selectedOptions.map(({ bankCode, ...option }) => {
+      if (isGlobal) {
+        return {
+          ...option,
+          qrPayload: null,
+        };
+      }
       const built = buildInvoiceVietQr({
         bankCode,
         accountNumber: option.number,
