@@ -176,7 +176,7 @@ All three `POST` routes (`POST /partner/v1/document-requests`, `POST /partner/v1
 
 - Ludy scopes the key server-side to `partner:${grantId}:${endpoint}:${idempotencyKey}` and executes the command through `Runtime.execute()`.
 - Retrying the exact same request body with the same `idempotencyKey` after a network timeout safely replays the original creation result instead of creating duplicates.
-- Reusing an existing `idempotencyKey` with a different request payload fails with `409`.
+- Reusing an existing `idempotencyKey` with a different request payload fails with `422 IDEMPOTENCY_MISMATCH`.
 
 ### 5.2 Rate Limits and Request Body Limit
 
@@ -210,11 +210,11 @@ All errors return JSON with `error` and `error_description`:
 Common status codes:
 - `400`: `invalid_request` (bad query/body or malformed JSON) or `INVALID_CURSOR`
 - `401`: `invalid_token` (missing/expired/wrong-`aud`/revoked token; includes `WWW-Authenticate: Bearer resource_metadata="...", error="invalid_token"`)
-- `403`: `insufficient_scope` (includes `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."`) or `finance_app_disabled`
+- `403`: `insufficient_scope` (includes `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."`), `finance_app_disabled`, or `LEGAL_ENTITY_NOT_ALLOWED`
 - `404`: `ORG_NOT_FOUND`, `BANK_LINE_NOT_FOUND`, `VOUCHER_NOT_FOUND`
-- `409`: `DOCUMENT_REQUEST_CONFLICT`, `BANK_LINE_MATCHED`, `BANK_LINE_PROPOSED`, `VOUCHER_ALREADY_LINKED`, `IDEMPOTENCY_CONFLICT`
+- `409`: `DOCUMENT_REQUEST_CONFLICT`, `BANK_LINE_MATCHED`, `BANK_LINE_PROPOSED`, `VOUCHER_ALREADY_LINKED`, `CONFLICT`, `RETRY`
 - `413`: `payload_too_large`
-- `422`: `CURRENCY_MISMATCH`, `PERIOD_LOCKED`, `JOURNAL_VOUCHER_INVALID`, `DOCUMENT_REQUEST_BANK_LINE_INVALID`, `VOUCHER_TYPE_MISMATCH`, `BANK_ACCOUNT_MISMATCH`, `VOUCHER_DATE_OUT_OF_WINDOW`, `AMOUNT_MISMATCH`, `INVALID_AMOUNT`
+- `422`: `IDEMPOTENCY_MISMATCH`, `LEGAL_ENTITY_REQUIRED`, `CURRENCY_MISMATCH`, `PERIOD_LOCKED`, `JOURNAL_VOUCHER_INVALID`, `ACCOUNT_INACTIVE`, `AMOUNT_SCALE`, `VALIDATION`, `DOCUMENT_REQUEST_BANK_LINE_INVALID`, `VOUCHER_TYPE_MISMATCH`, `BANK_ACCOUNT_MISMATCH`, `VOUCHER_DATE_OUT_OF_WINDOW`, `AMOUNT_MISMATCH`, `INVALID_AMOUNT`
 - `429`: `too_many_requests` (with `Retry-After`)
 - `500`: `audit_failed` or `INTERNAL`
 - `503`: `temporarily_unavailable`

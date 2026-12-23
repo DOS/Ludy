@@ -16,6 +16,7 @@ const GUIDE_VI_PATH = resolve(ROOT, 'docs/integrations/partner-connect.vi.md');
 interface RouteOp {
   method: string;
   path: string;
+  scope: string;
 }
 
 function normalizeHonoPathToOpenApi(honoPath: string): string {
@@ -24,15 +25,18 @@ function normalizeHonoPathToOpenApi(honoPath: string): string {
 
 function extractPartnerApiRoutes(source: string): RouteOp[] {
   const routes: RouteOp[] = [];
-  const re = /\bapp\.(get|post|put|patch|delete)\(\s*['"](\/partner\/v1(?:\/[^'"]*)?)['"]/g;
+  const re =
+    /\bapp\.(get|post|put|patch|delete)\(\s*['"](\/partner\/v1(?:\/[^'"]*)?)['"][\s\S]*?\bscope:\s*['"]([^'"]+)['"]/g;
   let match: RegExpExecArray | null = re.exec(source);
   while (match !== null) {
     const method = match[1]?.toUpperCase();
     const rawPath = match[2];
-    if (method && rawPath) {
+    const scope = match[3];
+    if (method && rawPath && scope) {
       routes.push({
         method,
         path: normalizeHonoPathToOpenApi(rawPath),
+        scope,
       });
     }
     match = re.exec(source);
@@ -59,20 +63,43 @@ function extractOpenApiPathOperations(yamlText: string): RouteOp[] {
   const sectionLines = extractOpenApiSectionBlock(yamlText, 'paths');
   const ops: RouteOp[] = [];
   let currentPath: string | null = null;
+  let currentOp: RouteOp | null = null;
+  let inPartnerOAuth2Scopes = false;
 
   for (const line of sectionLines) {
     const pathMatch = /^  (\/[^\s:]+):\s*$/.exec(line);
     if (pathMatch?.[1]) {
       currentPath = pathMatch[1];
+      currentOp = null;
+      inPartnerOAuth2Scopes = false;
       continue;
     }
     if (currentPath) {
       const methodMatch = /^    (get|post|put|patch|delete|head|options):\s*$/.exec(line);
       if (methodMatch?.[1]) {
-        ops.push({
+        currentOp = {
           method: methodMatch[1].toUpperCase(),
           path: currentPath,
-        });
+          scope: '',
+        };
+        ops.push(currentOp);
+        inPartnerOAuth2Scopes = false;
+        continue;
+      }
+      if (currentOp) {
+        if (/^        - partnerOAuth2:\s*$/.test(line)) {
+          inPartnerOAuth2Scopes = true;
+          continue;
+        }
+        if (inPartnerOAuth2Scopes) {
+          const scopeMatch = /^            - (finance:partner:[a-z-]+)\s*$/.exec(line);
+          if (scopeMatch?.[1]) {
+            currentOp.scope = scopeMatch[1];
+            inPartnerOAuth2Scopes = false;
+          } else if (!/^\s*$/.test(line) && !line.startsWith('            ')) {
+            inPartnerOAuth2Scopes = false;
+          }
+        }
       }
     }
   }
@@ -80,7 +107,7 @@ function extractOpenApiPathOperations(yamlText: string): RouteOp[] {
 }
 
 function formatRouteKey(op: RouteOp): string {
-  return `${op.method} ${op.path}`;
+  return `${op.method} ${op.path} [${op.scope}]`;
 }
 
 describe('Accounting Partner Connect v1 OpenAPI 3.1 contract parity (#11954)', () => {
@@ -114,19 +141,32 @@ describe('Accounting Partner Connect v1 OpenAPI 3.1 contract parity (#11954)', (
       expect(guideVi, `Vietnamese guide missing partner scope ${scope}`).toContain(scope);
     }
 
-    // Guard against unquoted ": " in plain YAML scalar values (which fails standard YAML parsers).
+    // Guard against unquoted ": " in plain YAML scalar values (skipping indented block scalar bodies).
     const yamlLines = openApiYaml.split(/\r?\n/);
+    let blockScalarIndent: number | null = null;
     for (let i = 0; i < yamlLines.length; i += 1) {
       const line = yamlLines[i] ?? '';
-      if (!line.trim() || line.trimStart().startsWith('#')) continue;
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+
+      const indent = line.length - line.trimStart().length;
+      if (blockScalarIndent !== null) {
+        if (indent > blockScalarIndent) {
+          continue;
+        }
+        blockScalarIndent = null;
+      }
+
       const kv = /^\s*(?:'[^']+'|"[^"]+"|[^:\s][^:]*):\s+(.+)$/.exec(line);
       if (!kv?.[1]) continue;
       const val = kv[1].trim();
+      if (/^[|>][+-]?\d*$/.test(val)) {
+        blockScalarIndent = indent;
+        continue;
+      }
       if (
         val.startsWith("'") ||
         val.startsWith('"') ||
-        val.startsWith('|') ||
-        val.startsWith('>') ||
         val.startsWith('{') ||
         val.startsWith('[')
       ) {

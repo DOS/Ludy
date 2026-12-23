@@ -695,9 +695,9 @@ components:
         `{baseUrl}/.well-known/oauth-authorization-server`.
       flows:
         authorizationCode:
-          authorizationUrl: '{baseUrl}/oauth/authorize'
-          tokenUrl: '{baseUrl}/oauth/token'
-          refreshUrl: '{baseUrl}/oauth/token'
+          authorizationUrl: /oauth/authorize
+          tokenUrl: /oauth/token
+          refreshUrl: /oauth/token
           scopes:
             finance:partner:read: Read organization profile, trial balance, vouchers, bank lines, tax snapshots, and incremental sync delta events
             finance:partner:dossier: Read tax-audit dossier and period archive readiness snapshots
@@ -794,7 +794,7 @@ components:
           schema:
             $ref: '#/components/schemas/PartnerErrorResponse'
     Forbidden:
-      description: Missing required partner scope (`insufficient_scope`) or Finance app disabled/unentitled (`finance_app_disabled`)
+      description: Missing required partner scope (`insufficient_scope`), Finance app disabled/unentitled (`finance_app_disabled`), or legal entity access denied (`LEGAL_ENTITY_NOT_ALLOWED`)
       headers:
         WWW-Authenticate:
           $ref: '#/components/headers/WwwAuthenticateInsufficientScope'
@@ -809,7 +809,7 @@ components:
           schema:
             $ref: '#/components/schemas/PartnerErrorResponse'
     Conflict:
-      description: Conflict with an existing active document request, matched/proposed bank line, linked voucher, or idempotency key payload mismatch
+      description: Conflict with an existing active document request, matched/proposed bank line, linked voucher, or concurrent write (`CONFLICT` / `RETRY`)
       content:
         application/json:
           schema:
@@ -821,7 +821,7 @@ components:
           schema:
             $ref: '#/components/schemas/PartnerErrorResponse'
     UnprocessableEntity:
-      description: Domain validation failed (for example currency mismatch, locked accounting period, unbalanced journal lines, or out-of-window reconciliation)
+      description: Domain validation failed (for example `IDEMPOTENCY_MISMATCH` on payload reuse, currency mismatch, locked accounting period, unbalanced journal lines, inactive account, or out-of-window reconciliation)
       content:
         application/json:
           schema:
@@ -922,8 +922,9 @@ components:
     PartnerServerUrl:
       type: string
       format: uri
+      minLength: 1
       maxLength: 2048
-      description: Strict public HTTPS URL (loopback, link-local, and private RFC 1918 hosts are forbidden)
+      description: Server-issued HTTP or HTTPS URL without embedded credentials (may point to localhost or a private LAN host on self-hosted Ludy deployments)
 
     PartnerVoucherKind:
       type: string
@@ -1636,7 +1637,9 @@ components:
           type: string
           format: uuid
         matchedAmount:
-          $ref: '#/components/schemas/NonNegativeMoneyDecimalString'
+          allOf:
+            - $ref: '#/components/schemas/NonNegativeMoneyDecimalString'
+          description: Strictly positive decimal string (> 0) matching both the bank line amount and voucher amount
         currency:
           $ref: '#/components/schemas/CurrencyCode'
         note:
@@ -1719,7 +1722,7 @@ components:
 
     PartnerApiErrorCode:
       type: string
-      description: Standard OAuth/edge error codes (lowercase snake_case) and domain error codes (UPPER_SNAKE_CASE)
+      description: Non-exhaustive catalog of common OAuth/edge error codes (lowercase snake_case) and domain error codes (UPPER_SNAKE_CASE)
       enum:
         - invalid_request
         - invalid_token
@@ -1730,7 +1733,10 @@ components:
         - audit_failed
         - temporarily_unavailable
         - INVALID_CURSOR
+        - PARTNER_GRANT_INVALID
         - FORBIDDEN
+        - LEGAL_ENTITY_NOT_ALLOWED
+        - LEGAL_ENTITY_REQUIRED
         - NOT_FOUND
         - ORG_NOT_FOUND
         - BANK_LINE_NOT_FOUND
@@ -1740,15 +1746,23 @@ components:
         - BANK_LINE_MATCHED
         - BANK_LINE_PROPOSED
         - VOUCHER_ALREADY_LINKED
+        - CONFLICT
+        - RETRY
         - CURRENCY_MISMATCH
         - PERIOD_LOCKED
         - JOURNAL_VOUCHER_INVALID
+        - ACCOUNT_INACTIVE
+        - AMOUNT_SCALE
+        - VALIDATION
+        - VAT_OFFSET_KEY_RESERVED
+        - FCT_KEY_RESERVED
         - INVALID_AMOUNT
         - VOUCHER_TYPE_MISMATCH
         - BANK_ACCOUNT_MISMATCH
         - VOUCHER_DATE_OUT_OF_WINDOW
         - AMOUNT_MISMATCH
-        - IDEMPOTENCY_CONFLICT
+        - IDEMPOTENCY_MISMATCH
+        - OVERLOADED
         - INTERNAL
 
     PartnerErrorResponse:
@@ -1759,6 +1773,10 @@ components:
         - error_description
       properties:
         error:
-          $ref: '#/components/schemas/PartnerApiErrorCode'
+          description: Machine-readable error code (known codes listed in PartnerApiErrorCode; clients must tolerate additional domain codes)
+          anyOf:
+            - $ref: '#/components/schemas/PartnerApiErrorCode'
+            - type: string
+              minLength: 1
         error_description:
           type: string

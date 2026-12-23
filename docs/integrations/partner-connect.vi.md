@@ -115,7 +115,7 @@ Trên màn hình xác nhận của Ludy, `owner` hoặc `admin` sẽ:
 
 Cả 3 route `POST` đều bắt buộc truyền `idempotencyKey` (1 đến 128 ký tự) **ngay trong JSON body** (API `/partner/v1/*` không đọc header HTTP `Idempotency-Key`). Máy chủ tự gắn phạm vi `partner:${grantId}:${endpoint}:${idempotencyKey}` qua `Runtime.execute()`:
 - Gửi lại đúng payload với cùng `idempotencyKey` khi rớt mạng sẽ trả lại kết quả cũ an toàn, không tạo bản ghi trùng.
-- Dùng lại `idempotencyKey` với nội dung payload khác sẽ trả về lỗi `409`.
+- Dùng lại `idempotencyKey` với nội dung payload khác sẽ trả về lỗi `422 IDEMPOTENCY_MISMATCH`.
 
 ### 5.2 Giới hạn tần suất và kích thước body
 
@@ -139,11 +139,11 @@ Mọi phản hồi `429` đều kèm header `Retry-After` (tính bằng giây). 
 Các mã HTTP thường gặp:
 - `400`: `invalid_request` hoặc `INVALID_CURSOR`
 - `401`: `invalid_token` (kèm header `WWW-Authenticate` trỏ tới `/.well-known/oauth-protected-resource/partner`)
-- `403`: `insufficient_scope` (kèm header `WWW-Authenticate` nêu rõ scope bị thiếu) hoặc `finance_app_disabled`
+- `403`: `insufficient_scope` (kèm header `WWW-Authenticate` nêu rõ scope bị thiếu), `finance_app_disabled`, hoặc `LEGAL_ENTITY_NOT_ALLOWED`
 - `404`: `ORG_NOT_FOUND`, `BANK_LINE_NOT_FOUND`, `VOUCHER_NOT_FOUND`
-- `409`: `DOCUMENT_REQUEST_CONFLICT`, `BANK_LINE_MATCHED`, `BANK_LINE_PROPOSED`, `VOUCHER_ALREADY_LINKED`, `IDEMPOTENCY_CONFLICT`
+- `409`: `DOCUMENT_REQUEST_CONFLICT`, `BANK_LINE_MATCHED`, `BANK_LINE_PROPOSED`, `VOUCHER_ALREADY_LINKED`, `CONFLICT`, `RETRY`
 - `413`: `payload_too_large`
-- `422`: `CURRENCY_MISMATCH`, `PERIOD_LOCKED`, `JOURNAL_VOUCHER_INVALID`, `DOCUMENT_REQUEST_BANK_LINE_INVALID`, `VOUCHER_TYPE_MISMATCH`, `BANK_ACCOUNT_MISMATCH`, `VOUCHER_DATE_OUT_OF_WINDOW`, `AMOUNT_MISMATCH`, `INVALID_AMOUNT`
+- `422`: `IDEMPOTENCY_MISMATCH`, `LEGAL_ENTITY_REQUIRED`, `CURRENCY_MISMATCH`, `PERIOD_LOCKED`, `JOURNAL_VOUCHER_INVALID`, `ACCOUNT_INACTIVE`, `AMOUNT_SCALE`, `VALIDATION`, `DOCUMENT_REQUEST_BANK_LINE_INVALID`, `VOUCHER_TYPE_MISMATCH`, `BANK_ACCOUNT_MISMATCH`, `VOUCHER_DATE_OUT_OF_WINDOW`, `AMOUNT_MISMATCH`, `INVALID_AMOUNT`
 - `429`: `too_many_requests`
 - `500`: `audit_failed` hoặc `INTERNAL`
 - `503`: `temporarily_unavailable`
