@@ -20,13 +20,18 @@ interface Pair {
 // "Decline" cancels as a verb of someone who declines something (the sure-verb rules below decide who: "Decline the offer", "We declined to sign", "We have declined the quote"), before a determiner or "to". "Sales declined to five percent", "Orders declined this month" are the fall of a figure and not a refusal.
 const DECLINE = 'declin(?:e|es|ed)(?=\\s+(?:the|a|an|this|that|these|those|his|her|their|our|your|its|to|it)(?![\\p{L}\\p{N}_]))';
 
+// An aspect verb before "to" or a gerund ("Continue to reject", "Continue rejecting", "Keep rejecting", "Stop approving") says how long another verb goes on and is no end of a pair itself; the other verb says it.
+const NOT_ASPECT = '(?!\\s+(?:to|\\p{L}+ing)(?![\\p{L}\\p{N}_]))';
+// "Turn down the music" turns a volume or a heat down and refuses nothing.
+const TURN_DOWN = 'turn(?:ed|s)?\\s+down(?!\\s+(?:(?:the|our|your|his|her|their|all)\\s+)?(?:music|volume|sound|noise|heat|heating|lights?|lamps?|tv|radio|oven|fan|air|temperature|thermostat|ac)(?![\\p{L}\\p{N}_]))';
+
 const PAIRS: readonly Pair[] = [
   {
-    go: verbs('duyệt|phê\\s+duyệt|chấp\\s+nhận|chấp\\s+thuận|đồng\\s+ý|approv(?:e|es|ed|ing)|accept(?:s|ed|ing)?|agree(?:s|d)?|agreeing|keep|kept|keeps|giữ|giữ\\s+nguyên|tiếp\\s+tục|continu(?:e|es|ed|ing)(?!\\s+to(?![\\p{L}\\p{N}_]))|proceed(?:s|ed|ing)?(?!\\s+to(?![\\p{L}\\p{N}_]))|go\\s+ahead|sign\\s+off|confirm(?:s|ed|ing)?|xác\\s+nhận'),
-    stop: verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|dừng|ngừng|bỏ(?!\\s+(?:phiếu|vào|túi))|reject(?:s|ed|ing)?|' + DECLINE + '|cancel(?:s|l?ed|l?ing)?|den(?:y|ies|ied)|refus(?:e|es|ed|ing)|stop(?:s|ped|ping)?|halt(?:s|ed|ing)?|drop(?:s|ped|ping)?|discontinu(?:e|es|ed|ing)|abandon(?:s|ed|ing)?|turn(?:ed|s)?\\s+down'),
+    go: verbs('duyệt|phê\\s+duyệt|chấp\\s+nhận|chấp\\s+thuận|đồng\\s+ý|approv(?:e|es|ed|ing)|accept(?:s|ed|ing)?|agree(?:s|d)?|agreeing|(?:keep|kept|keeps)'+NOT_ASPECT+'|giữ|giữ\\s+nguyên|tiếp\\s+tục|(?:continu(?:e|es|ed|ing)|proceed(?:s|ed|ing)?)'+NOT_ASPECT+'|go\\s+ahead|sign\\s+off|confirm(?:s|ed|ing)?|xác\\s+nhận'),
+    stop: verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|dừng|ngừng|bỏ(?!\\s+(?:phiếu|vào|túi))|reject(?:s|ed|ing)?|' + DECLINE + '|cancel(?:s|l?ed|l?ing)?|den(?:y|ies|ied)|refus(?:e|es|ed|ing)|(?:stop(?:s|ped|ping)?|halt(?:s|ed|ing)?)'+NOT_ASPECT+'|drop(?:s|ped|ping)?|(?:discontinu(?:e|es|ed|ing))'+NOT_ASPECT+'|abandon(?:s|ed|ing)?|'+TURN_DOWN),
   },
   { go: verbs('tăng|nâng|increas(?:e|es|ed|ing)|rais(?:e|es|ed|ing)'), stop: verbs('giảm|hạ(?!\\s+tầng)|decreas(?:e|es|ed|ing)|reduc(?:e|es|ed|ing)|lower(?:s|ed|ing)?') },
-  { go: verbs('mở|open(?:s|ed|ing)?|bắt\\s+đầu|start(?:s|ed|ing)?(?!\\s+to(?![\\p{L}\\p{N}_]))|(?:begin(?:s|ning)?|began|begun)(?!\\s+to(?![\\p{L}\\p{N}_]))|launch(?:es|ed|ing)?'), stop: verbs('đóng(?!\\s+(?:gói|góp|thuế|tiền|phí|bảo|học))|kết\\s+thúc|clos(?:e|es|ed|ing)|finish(?:es|ed|ing)?') },
+  { go: verbs('mở|open(?:s|ed|ing)?|bắt\\s+đầu|(?:start(?:s|ed|ing)?|begin(?:s|ning)?|began|begun)'+NOT_ASPECT+'|launch(?:es|ed|ing)?'), stop: verbs('đóng(?!\\s+(?:gói|góp|thuế|tiền|phí|bảo|học))|kết\\s+thúc|clos(?:e|es|ed|ing)|(?:finish(?:es|ed|ing)?)'+NOT_ASPECT+'') },
 ];
 
 // What may stand between a negation word and its verb ("không được giữ", "not going to keep"): up to six words back, only these.
