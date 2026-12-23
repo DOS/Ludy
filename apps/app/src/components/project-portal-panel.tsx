@@ -31,6 +31,7 @@ import {
   type ProjectPortalTaskItem,
   type ProjectStatus,
   type ProjectTaskCard,
+  type ProjectVisibility,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -143,6 +144,7 @@ export function ProjectPortalPanelView({
   notesAvailable = false,
   isOrgAdmin = false,
   projectBillingMode = null,
+  projectVisibility = 'org',
   paymentBankOptions,
   initialCsatData,
 }: {
@@ -168,6 +170,7 @@ export function ProjectPortalPanelView({
   notesAvailable?: boolean | undefined;
   isOrgAdmin?: boolean | undefined;
   projectBillingMode?: ProjectBillingMode | null | undefined;
+  projectVisibility?: ProjectVisibility | undefined;
   paymentBankOptions?: ProjectPortalPaymentBankOptionsResult | undefined;
   initialCsatData?: ProjectPortalCsatListResult | undefined;
 }) {
@@ -191,6 +194,8 @@ export function ProjectPortalPanelView({
   const [newPaymentBankAccountId, setNewPaymentBankAccountId] = useState('');
   const [newShowRetainerStatement, setNewShowRetainerStatement] = useState(false);
   const [newAllowHandoverCsat, setNewAllowHandoverCsat] = useState(false);
+  const [newShowWarrantyCard, setNewShowWarrantyCard] = useState(false);
+  const [newAllowDefectIntake, setNewAllowDefectIntake] = useState(false);
   const [newAllowedEmailsText, setNewAllowedEmailsText] = useState('');
   const [newWikiNotebookId, setNewWikiNotebookId] = useState('');
   const [createEmailError, setCreateEmailError] = useState<string | null>(initialCreateEmailError);
@@ -339,6 +344,8 @@ export function ProjectPortalPanelView({
         setNewPaymentBankAccountId('');
         setNewShowRetainerStatement(false);
         setNewAllowHandoverCsat(false);
+        setNewShowWarrantyCard(false);
+        setNewAllowDefectIntake(false);
         setNewAllowedEmailsText('');
         setNewWikiNotebookId('');
         setCreateEmailError(null);
@@ -709,7 +716,13 @@ export function ProjectPortalPanelView({
       ...(canManageProject && projectBillingMode === 'retainer'
         ? { showRetainerStatement: newShowRetainerStatement }
         : {}),
-      ...(canManageProject ? { allowHandoverCsat: newAllowHandoverCsat } : {}),
+      ...(canManageProject
+        ? {
+            allowHandoverCsat: newAllowHandoverCsat,
+            showWarrantyCard: newShowWarrantyCard,
+            allowDefectIntake: projectVisibility !== 'private' ? newAllowDefectIntake : false,
+          }
+        : {}),
       ...(parsedEmails.emails.length > 0 ? { allowedEmails: parsedEmails.emails } : {}),
       ...(newWikiNotebookId ? { wikiNotebookId: newWikiNotebookId } : {}),
     });
@@ -1003,6 +1016,12 @@ export function ProjectPortalPanelView({
                       {link.allowHandoverCsat && (
                         <Badge variant="outline">{t('csatEnabledBadge')}</Badge>
                       )}
+                      {link.showWarrantyCard && (
+                        <Badge variant="outline">{t('warrantyCardEnabledBadge')}</Badge>
+                      )}
+                      {link.allowDefectIntake && (
+                        <Badge variant="outline">{t('defectIntakeEnabledBadge')}</Badge>
+                      )}
                     </div>
                   </button>
                 );
@@ -1107,6 +1126,48 @@ export function ProjectPortalPanelView({
                       />
                       <span>{t('allowHandoverCsatLabel')}</span>
                     </label>
+                    <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                      <Checkbox
+                        data-testid="portal-show-warranty-card-toggle"
+                        checked={Boolean(activeLink.showWarrantyCard)}
+                        disabled={!canMutateActive || !canManageProject || updateLink.isPending}
+                        onCheckedChange={(checked) => {
+                          updateLink.mutate({
+                            portalLinkId: activeLink.id,
+                            showWarrantyCard: checked === true,
+                            idempotencyKey: crypto.randomUUID(),
+                          });
+                        }}
+                      />
+                      <span>{t('showWarrantyCardLabel')}</span>
+                    </label>
+                    <div className="space-y-0.5">
+                      <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                        <Checkbox
+                          data-testid="portal-allow-defect-intake-toggle"
+                          checked={Boolean(activeLink.allowDefectIntake)}
+                          disabled={
+                            !canMutateActive ||
+                            !canManageProject ||
+                            (projectVisibility === 'private' && !activeLink.allowDefectIntake) ||
+                            updateLink.isPending
+                          }
+                          onCheckedChange={(checked) => {
+                            updateLink.mutate({
+                              portalLinkId: activeLink.id,
+                              allowDefectIntake: checked === true,
+                              idempotencyKey: crypto.randomUUID(),
+                            });
+                          }}
+                        />
+                        <span>{t('allowDefectIntakeLabel')}</span>
+                      </label>
+                      {projectVisibility === 'private' && (
+                        <p className="pl-7 text-xs text-muted-foreground" data-testid="portal-defect-intake-private-hint">
+                          {t('allowDefectIntakePrivateHint')}
+                        </p>
+                      )}
+                    </div>
                     {(projectBillingMode === 'retainer' || Boolean(activeLink.showRetainerStatement)) && (
                       <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
                         <Checkbox
@@ -2517,14 +2578,40 @@ export function ProjectPortalPanelView({
                 <span>{t('allowClientFeedbackLabel')}</span>
               </label>
               {canManageProject && (
-                <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
-                  <Checkbox
-                    data-testid="portal-create-csat-toggle"
-                    checked={newAllowHandoverCsat}
-                    onCheckedChange={(checked) => setNewAllowHandoverCsat(checked === true)}
-                  />
-                  <span>{t('allowHandoverCsatLabel')}</span>
-                </label>
+                <>
+                  <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                    <Checkbox
+                      data-testid="portal-create-csat-toggle"
+                      checked={newAllowHandoverCsat}
+                      onCheckedChange={(checked) => setNewAllowHandoverCsat(checked === true)}
+                    />
+                    <span>{t('allowHandoverCsatLabel')}</span>
+                  </label>
+                  <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                    <Checkbox
+                      data-testid="portal-create-warranty-card-toggle"
+                      checked={newShowWarrantyCard}
+                      onCheckedChange={(checked) => setNewShowWarrantyCard(checked === true)}
+                    />
+                    <span>{t('showWarrantyCardLabel')}</span>
+                  </label>
+                  <div className="space-y-0.5">
+                    <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                      <Checkbox
+                        data-testid="portal-create-defect-intake-toggle"
+                        checked={projectVisibility === 'private' ? false : newAllowDefectIntake}
+                        disabled={projectVisibility === 'private'}
+                        onCheckedChange={(checked) => setNewAllowDefectIntake(checked === true)}
+                      />
+                      <span>{t('allowDefectIntakeLabel')}</span>
+                    </label>
+                    {projectVisibility === 'private' && (
+                      <p className="pl-7 text-xs text-muted-foreground">
+                        {t('allowDefectIntakePrivateHint')}
+                      </p>
+                    )}
+                  </div>
+                </>
               )}
               {canManageProject && projectBillingMode === 'retainer' && (
                 <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
@@ -2629,6 +2716,8 @@ export function ProjectPortalPanelView({
                   setNewPaymentBankAccountId('');
                   setNewShowRetainerStatement(false);
                   setNewAllowHandoverCsat(false);
+                  setNewShowWarrantyCard(false);
+                  setNewAllowDefectIntake(false);
                   setNewWikiNotebookId('');
                   setCreateOpen(false);
                 }}
@@ -2902,6 +2991,7 @@ export function ProjectPortalPanel({
   onOpenTask,
   isOrgAdmin = false,
   projectBillingMode = null,
+  projectVisibility = 'org',
 }: {
   projectId: string;
   projectName?: string | undefined;
@@ -2912,6 +3002,7 @@ export function ProjectPortalPanel({
   onOpenTask?: ((taskId: string) => void) | undefined;
   isOrgAdmin?: boolean | undefined;
   projectBillingMode?: ProjectBillingMode | null | undefined;
+  projectVisibility?: ProjectVisibility | undefined;
 }) {
   const query = useQuery(orpc.projects.portal.linkList.queryOptions({ input: { projectId } }));
   const hasNotes = notesInstalled();
@@ -2942,6 +3033,7 @@ export function ProjectPortalPanel({
       notesAvailable={hasNotes}
       isOrgAdmin={isOrgAdmin}
       projectBillingMode={projectBillingMode}
+      projectVisibility={projectVisibility}
       paymentBankOptions={isOrgAdmin ? bankOptionsQuery.data : undefined}
       onRefresh={() => void query.refetch()}
       onOpenTask={onOpenTask}
