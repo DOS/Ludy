@@ -289,19 +289,19 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
         );
 
         // Two 3M purchase_documents on different days (neither flagged) + one 6M Dr 331 cash voucher -> 6M voucher IS flagged
-        for (const [docId, docDate] of [
-          [splitDoc1Id, '2026-12-10'],
-          [splitDoc2Id, '2026-12-11'],
+        for (const [docId, docDate, invNo] of [
+          [splitDoc1Id, '2026-12-10', 'BK-01'],
+          [splitDoc2Id, '2026-12-11', 'BK-02'],
         ] as const) {
           await c.query(
             `INSERT INTO ludy_finance.purchase_document (
                org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date,
                currency, subtotal, vat_amount, total, payment_method, created_by
              ) VALUES (
-               $1, $2, $3, 'purchase', $4, '', '', $5,
-               'VND', '3000000', '0', '3000000', 'TM', $6
+               $1, $2, $3, 'purchase', $4, '', $5, $6,
+               'VND', '3000000', '0', '3000000', 'TM', $7
              )`,
-            [orgId, docId, companyEntity, splitDocSellerId, docDate, owner],
+            [orgId, docId, companyEntity, splitDocSellerId, invNo, docDate, owner],
           );
           const jeId = randomUUID();
           await c.query(
