@@ -155,9 +155,9 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     const inserted = await admin((c) =>
       c.query<{ id: string }>(
         `INSERT INTO ludy_email.sender_domain (org_id, domain, status, is_default, verify_token, dkim_selector, dkim_public_key)
-         VALUES ($1, $2, 'pending', false, $3, 's1', 'k1')
+         VALUES ($1, $2, 'pending', false, $3, 's1', $4)
          RETURNING id`,
-        [orgId, domain, `tok-${randomUUID().slice(0, 8)}`],
+        [orgId, domain, randomBytes(16).toString('hex'), 'A'.repeat(120)],
       ),
     );
     const id = inserted.rows[0]!.id;

@@ -15,7 +15,7 @@ import {
   type EmailProviderTestResult,
   type EmailProviderWebhookSecretPayload,
 } from '@ludy/kernel-contract';
-import { DomainError, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { CredentialError, DomainError, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import {
   testPostmarkConnection,
   testResendConnection,
@@ -23,7 +23,6 @@ import {
   type EmailProviderHealthCheckResult,
 } from '@ludy/mail';
 import type { EmailProviderSealedGetResult } from '@ludy/mod-email';
-import { CredentialError } from './credentials.ts';
 
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
