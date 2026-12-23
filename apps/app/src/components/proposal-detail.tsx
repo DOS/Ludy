@@ -808,23 +808,24 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   }, [id]);
 
   // Saving an edit creates a new revision authored by this user; the page then reloads the server's decision.
+  // Clear local drafts only after refetching so the save button stays visible and busy until the new revision commits (#12119).
   const edit = useMutation(
     orpc.inbox.edit.mutationOptions({
       onSuccess: async (_data, variables) => {
+        await queryClient.invalidateQueries();
         if (variables.lineAccounts || variables.exchangeRate) setLineAccounts({});
         if (variables.dueDate !== undefined) setDueDateDraft(null);
-        await queryClient.invalidateQueries();
       },
     }),
   );
   // Reading the file again replaces the content with a new reading (a new revision), or makes a new proposal
-  // after a rejected one. Unsaved account changes are dropped.
+  // after a rejected one. Unsaved account changes are dropped once the refetched revision has committed (#12119).
   const reextract = useMutation(
     orpc.files.reextract.mutationOptions({
       onSuccess: async () => {
+        await queryClient.invalidateQueries();
         setLineAccounts({});
         setDueDateDraft(null);
-        await queryClient.invalidateQueries();
       },
     }),
   );
@@ -1531,7 +1532,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           <p className="text-sm text-muted-foreground">{t('signatureUnverifiedHint')}</p>
           {pending && item.canApprove && (
             <Label className="font-normal text-muted-foreground">
-              <Checkbox checked={acceptUnverified} onCheckedChange={(checked) => setAcceptUnverifiedRevision(checked ? item.revision : null)} />
+              <Checkbox checked={acceptUnverified} disabled={busy} onCheckedChange={(checked) => setAcceptUnverifiedRevision(checked ? item.revision : null)} />
               {t('acceptUnverified')}
             </Label>
           )}
@@ -1541,7 +1542,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
         <div className="mb-4 space-y-2">
           <ErrorText>{t('failedChecks', { count: failed })}</ErrorText>
           <Label className="font-normal text-muted-foreground">
-            <Checkbox checked={acceptFailed} onCheckedChange={(checked) => setAcceptFailed(checked)} />
+            <Checkbox checked={acceptFailed} disabled={busy} onCheckedChange={(checked) => setAcceptFailed(checked)} />
             {t('acceptFailed')}
           </Label>
         </div>

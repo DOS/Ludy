@@ -95,6 +95,7 @@ import {
 import { MeetingBriefCard } from './MeetingBriefCard.tsx';
 import { MeetingChaptersCard } from './MeetingChaptersCard.tsx';
 import { MeetingContextHistoryCard } from './MeetingContextHistoryCard.tsx';
+import { MeetingEcosystemSyncCard } from './MeetingEcosystemSyncCard.tsx';
 import { MeetingHighlightsCard } from './MeetingHighlightsCard.tsx';
 import { MeetingLabelsCard } from './MeetingLabelsCard.tsx';
 import { MeetingLinksCard } from './MeetingLinksCard.tsx';
@@ -6722,6 +6723,39 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               onScopeRevoked={handleScopeRevokedFromDraft}
               onMeetingNotFound={handleMeetingNotFoundFromDraft}
             />
+
+            {role !== 'viewer' ? (
+              <MeetingEcosystemSyncCard
+                key={`ecosystem-sync:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                meetingId={meetingId}
+                meetingTitle={meeting.title}
+                meetingVisibility={meeting.visibility}
+                meetingStartedAt={meeting.startedAt ?? meeting.createdAt}
+                meetingDurationSeconds={
+                  audioSnapshot.durationSeconds > 0
+                    ? audioSnapshot.durationSeconds
+                    : (meeting.lengthSeconds ?? null)
+                }
+                publishedSummary={resultsRestricted ? null : minutesView.publishedSummary}
+                publishedDecisions={resultsRestricted ? null : minutesView.publishedDecisions}
+                actionItems={resultsRestricted ? [] : minutesView.publishedItems}
+                hasPublishedMinutes={
+                  (hasPublishedMinutes || minutesView.publishedItems.length > 0) &&
+                  !resultsRestricted
+                }
+                aiEnabled={aiEnabled}
+                serverUrl={serverUrl}
+                orgSlug={orgSlug}
+                userId={userId}
+                role={role}
+                isRecorder={effectiveIsRecorder}
+                isReadOnly={effectiveReadOnly}
+                isDetailPending={detailQuery.isPending && !isReadOnly}
+                hasLiveDetail={Boolean(liveData?.meeting)}
+                onScopeRevoked={handleScopeRevokedFromDraft}
+                onMeetingNotFound={handleMeetingNotFoundFromDraft}
+              />
+            ) : null}
           </View>
 
           <View

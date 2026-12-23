@@ -286,8 +286,8 @@ function KycSlotRow({
         </div>
       </div>
 
-      <div className="flex items-center justify-between gap-2 rounded bg-muted/50 px-2 py-1 font-mono text-xs">
-        <span className="truncate">{slot.fileSha256}</span>
+      <div className="flex min-w-0 items-center justify-between gap-2 rounded bg-muted/50 px-2 py-1 font-mono text-xs">
+        <span className="min-w-0 truncate">{slot.fileSha256}</span>
         <Button
           type="button"
           size="sm"
@@ -513,7 +513,7 @@ function KycSlotRow({
                 </div>
                 <p className="text-xs text-muted-foreground">{item.detail}</p>
                 {item.extractedValue || item.expectedValue ? (
-                  <p className="font-mono text-xs text-foreground">
+                  <p className="break-words font-mono text-xs text-foreground">
                     {item.extractedValue ?? '-'}
                     {item.expectedValue ? ` / ${item.expectedValue}` : ''}
                   </p>

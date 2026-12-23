@@ -59,13 +59,18 @@ import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
+  buildPaymentRemindersCsv,
+  classifyReminderAgingBucket,
   createConcurrencyLimiter,
+  downloadPaymentRemindersCsv,
   filterReminderCustomers,
   isRemindedWithinDays,
   isWithinRepeatGuard,
   mapSendStatusToOutcomeState,
   oneLine,
   PAYMENT_REMINDER_DRAFT_CONCURRENCY,
+  paymentRemindersCsvFilename,
+  REMINDER_AGING_BUCKETS,
   REMINDER_WEEK_DAYS,
   reminderInvalidFields,
   resolveCustomerStage,
@@ -73,11 +78,15 @@ import {
   resolveDraftStage,
   resolveEffectiveChannel,
   resolveSendSubject,
+  summarizeReminderAgingBuckets,
   sumMoneyStrings,
+  type ReminderAgingBucketFilter,
+  type ReminderAgingSummary,
   type ReminderChannelFilter,
   type ReminderStageFilter,
 } from '../lib/payment-reminders.ts';
 import { safeQrSvgPath } from '../lib/qr-svg.ts';
+import { toast } from '../lib/toast.ts';
 
 const NUM = 'text-right tabular-nums';
 const LEVEL = { 1: 'levels.first', 2: 'levels.second', 3: 'levels.third' } as const;
@@ -857,9 +866,10 @@ function Row({
   const t = useTranslations('paymentReminders');
   const f = useFormat();
   const stage = resolveCustomerStage(customer);
+  const agingBucket = classifyReminderAgingBucket(customer);
   const repeatGuarded = isWithinRepeatGuard(customer.lastReminder?.at, today);
   return (
-    <TableRow data-testid="reminder-row" data-stage={stage}>
+    <TableRow data-testid="reminder-row" data-stage={stage} data-aging-bucket={agingBucket ?? undefined}>
       <TableCell className="w-10">
         <Checkbox checked={checked} onCheckedChange={(value) => onCheck(value === true)} aria-label={t('select', { name: customer.name })} />
       </TableCell>
@@ -1385,6 +1395,66 @@ export function CustomerTermsSection({ canEdit }: { canEdit: boolean }) {
   );
 }
 
+// Overdue aging bucket summary & deterministic client-side filter strip (#12110): keyboard accessible
+// via StatCard button semantics (aria-pressed) with >= 44px mobile touch targets and exact decimal.js totals.
+export function AgingBucketStrip({
+  summary,
+  currency,
+  activeBucket,
+  onSelect,
+  truncated = false,
+}: {
+  summary: ReminderAgingSummary;
+  currency: string;
+  activeBucket: ReminderAgingBucketFilter;
+  onSelect: (bucket: ReminderAgingBucketFilter) => void;
+  truncated?: boolean;
+}) {
+  const t = useTranslations('paymentReminders');
+  const f = useFormat();
+  return (
+    <section aria-label={t('aging.sectionLabel')} className="space-y-2" data-testid="reminder-aging-strip">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-xs font-medium text-muted-foreground">{t('aging.title')}</h2>
+        <p className="text-xs text-subtle-foreground">
+          {t('aging.byOldestHint')}
+          {truncated ? ` · ${t('aging.truncatedHint')}` : ''}
+        </p>
+      </div>
+      <div
+        role="group"
+        aria-label={t('aging.filterLabel')}
+        className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"
+      >
+        <StatCard
+          density="compact"
+          label={t('aging.buckets.all')}
+          value={<MoneyText>{f.money(summary.allOverdueTotal, currency)}</MoneyText>}
+          hint={t('aging.overdueCount', { count: summary.allOverdueCount })}
+          active={activeBucket === 'all'}
+          onClick={() => onSelect('all')}
+          data-testid="reminder-aging-bucket-all"
+        />
+        {REMINDER_AGING_BUCKETS.map((bucket) => {
+          const item = summary.buckets[bucket];
+          return (
+            <StatCard
+              key={bucket}
+              density="compact"
+              label={t(`aging.buckets.${bucket}`)}
+              value={<MoneyText>{f.money(item.total, currency)}</MoneyText>}
+              hint={t('stats.customersCount', { count: item.count })}
+              active={activeBucket === bucket}
+              onClick={() => onSelect(bucket)}
+              data-testid={`reminder-aging-bucket-${bucket}`}
+            />
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export function PaymentRemindersPage() {
   const t = useTranslations('paymentReminders');
   const f = useFormat();
@@ -1394,6 +1464,7 @@ export function PaymentRemindersPage() {
   const org = useQuery(orpc.org.get.queryOptions());
   const canSend = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
   const [stageFilter, setStageFilter] = useState<ReminderStageFilter>('all');
+  const [agingBucketFilter, setAgingBucketFilter] = useState<ReminderAgingBucketFilter>('all');
   const [channelFilter, setChannelFilter] = useState<ReminderChannelFilter>('all');
   const [search, setSearch] = useState('');
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
@@ -1417,14 +1488,15 @@ export function PaymentRemindersPage() {
     () => sumMoneyStrings(customers.filter((c) => resolveCustomerStage(c) === 'overdue').map((c) => c.total)),
     [customers],
   );
+  const agingSummary = useMemo(() => summarizeReminderAgingBuckets(customers), [customers]);
   const sentThisWeekCount = useMemo(
     () => customers.filter((c) => isRemindedWithinDays(c.lastReminder?.at, today, REMINDER_WEEK_DAYS)).length,
     [customers, today],
   );
 
   const visibleCustomers = useMemo(
-    () => filterReminderCustomers(customers, { stage: stageFilter, channel: channelFilter, search }),
-    [customers, stageFilter, channelFilter, search],
+    () => filterReminderCustomers(customers, { stage: stageFilter, channel: channelFilter, agingBucket: agingBucketFilter, search }),
+    [customers, stageFilter, channelFilter, agingBucketFilter, search],
   );
 
   const selectedCustomers = useMemo(() => customers.filter((c) => checked.has(c.partyId)), [customers, checked]);
@@ -1441,7 +1513,88 @@ export function PaymentRemindersPage() {
     [visibleCustomers, checked],
   );
   const allVisible = visibleCustomers.length > 0 && visibleSelectedCount === visibleCustomers.length;
-  const hasActiveFilters = stageFilter !== 'all' || channelFilter !== 'all' || search.trim().length > 0;
+  const hasActiveFilters = stageFilter !== 'all' || agingBucketFilter !== 'all' || channelFilter !== 'all' || search.trim().length > 0;
+
+  const handleStageChange = (nextStage: ReminderStageFilter) => {
+    setStageFilter(nextStage);
+    if (nextStage === 'pre_due_3d' || nextStage === 'due') {
+      setAgingBucketFilter('all');
+    }
+  };
+
+  const handleAgingBucketChange = (bucket: ReminderAgingBucketFilter) => {
+    if (bucket === 'all') {
+      setAgingBucketFilter('all');
+      return;
+    }
+    const next = agingBucketFilter === bucket ? 'all' : bucket;
+    setAgingBucketFilter(next);
+    if (next !== 'all' && stageFilter !== 'all' && stageFilter !== 'overdue') {
+      setStageFilter('overdue');
+    }
+  };
+
+  const handleExportCsv = () => {
+    if (visibleCustomers.length === 0) return;
+    try {
+      const csv = buildPaymentRemindersCsv({
+        customers: visibleCustomers,
+        currency,
+        today,
+        defaultChannel: list.data?.defaultChannel,
+        headers: {
+          customerName: t('exportCsv.headers.customerName'),
+          customerId: t('exportCsv.headers.customerId'),
+          email: t('exportCsv.headers.email'),
+          stage: t('exportCsv.headers.stage'),
+          agingBucket: t('exportCsv.headers.agingBucket'),
+          invoiceCount: t('exportCsv.headers.invoiceCount'),
+          daysOverdue: t('exportCsv.headers.daysOverdue'),
+          overdueAmount: t('exportCsv.headers.overdueAmount'),
+          reminderAndUninvoicedBalance: t('exportCsv.headers.reminderAndUninvoicedBalance'),
+          currency: t('exportCsv.headers.currency'),
+          defaultChannel: t('exportCsv.headers.defaultChannel'),
+          lastRemindedDate: t('exportCsv.headers.lastRemindedDate'),
+          status: t('exportCsv.headers.status'),
+        },
+        labels: {
+          stages: {
+            pre_due_3d: t('stages.pre_due_3d'),
+            due: t('stages.due'),
+            overdue: t('stages.overdue'),
+          },
+          buckets: {
+            '1_30d': t('aging.buckets.1_30d'),
+            '31_60d': t('aging.buckets.31_60d'),
+            '61_90d': t('aging.buckets.61_90d'),
+            over_90d: t('aging.buckets.over_90d'),
+          },
+          channels: {
+            email: t('exportCsv.channels.email'),
+            zalo_oa: t('exportCsv.channels.zalo_oa'),
+            none: t('exportCsv.channels.none'),
+          },
+          statuses: {
+            ready: t('exportCsv.statuses.ready'),
+            repeat_guard: t('exportCsv.statuses.repeat_guard'),
+          },
+        },
+      });
+      const filename = paymentRemindersCsvFilename(
+        today,
+        { stage: stageFilter, agingBucket: agingBucketFilter, channel: channelFilter },
+        org.data?.slug,
+      );
+      if (downloadPaymentRemindersCsv(filename, csv)) {
+        toast(
+          t(list.data?.more ? 'exportCsv.doneTruncated' : 'exportCsv.done', { count: visibleCustomers.length }),
+          'success',
+        );
+      }
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
 
   const toggle = (id: string, value: boolean) =>
     setChecked((s) => {
@@ -1469,10 +1622,24 @@ export function PaymentRemindersPage() {
         info={t('infoBody')}
         infoLabel={t('infoLabel')}
         actions={
-          canSend && customers.length > 0 ? (
-            <Button className="max-md:min-h-11" disabled={ids.length === 0} onClick={() => open(ids)} data-testid="reminder-compose-header">
-              {t('composeSelected', { count: ids.length })}
-            </Button>
+          customers.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11"
+                disabled={visibleCustomers.length === 0}
+                onClick={handleExportCsv}
+                data-testid="reminder-export-csv"
+              >
+                {t('exportCsv.button')}
+              </Button>
+              {canSend && (
+                <Button className="max-md:min-h-11" disabled={ids.length === 0} onClick={() => open(ids)} data-testid="reminder-compose-header">
+                  {t('composeSelected', { count: ids.length })}
+                </Button>
+              )}
+            </div>
           ) : undefined
         }
       />
@@ -1484,14 +1651,14 @@ export function PaymentRemindersPage() {
             label={t('stats.preDue')}
             value={t('stats.customersCount', { count: counts.pre_due_3d })}
             active={stageFilter === 'pre_due_3d'}
-            onClick={() => setStageFilter((cur) => (cur === 'pre_due_3d' ? 'all' : 'pre_due_3d'))}
+            onClick={() => handleStageChange(stageFilter === 'pre_due_3d' ? 'all' : 'pre_due_3d')}
           />
           <StatCard
             density="compact"
             label={t('stats.due')}
             value={t('stats.customersCount', { count: counts.due })}
             active={stageFilter === 'due'}
-            onClick={() => setStageFilter((cur) => (cur === 'due' ? 'all' : 'due'))}
+            onClick={() => handleStageChange(stageFilter === 'due' ? 'all' : 'due')}
           />
           <StatCard
             density="compact"
@@ -1499,7 +1666,7 @@ export function PaymentRemindersPage() {
             value={<MoneyText>{f.money(overdueTotal, currency)}</MoneyText>}
             hint={t('stats.customersCount', { count: counts.overdue })}
             active={stageFilter === 'overdue'}
-            onClick={() => setStageFilter((cur) => (cur === 'overdue' ? 'all' : 'overdue'))}
+            onClick={() => handleStageChange(stageFilter === 'overdue' ? 'all' : 'overdue')}
           />
           <StatCard
             density="compact"
@@ -1520,6 +1687,14 @@ export function PaymentRemindersPage() {
         <Empty title={t('empty')} hint={t('emptyHint', { days: String(list.data?.termsDays ?? 30) })} />
       ) : (
         <div className="space-y-4">
+          <AgingBucketStrip
+            summary={agingSummary}
+            currency={currency}
+            activeBucket={agingBucketFilter}
+            onSelect={handleAgingBucketChange}
+            truncated={list.data?.more === true}
+          />
+
           <FilterBar
             search={
               <Input
@@ -1535,7 +1710,7 @@ export function PaymentRemindersPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <SegmentedControl
                   value={stageFilter}
-                  onValueChange={(value) => setStageFilter(value)}
+                  onValueChange={(value) => handleStageChange(value)}
                   size="sm"
                   aria-label={t('filters.stageLabel')}
                   data-testid="reminder-stage-tabs"
@@ -1569,6 +1744,7 @@ export function PaymentRemindersPage() {
             hasActiveFilters={hasActiveFilters}
             onClearAll={() => {
               setStageFilter('all');
+              setAgingBucketFilter('all');
               setChannelFilter('all');
               setSearch('');
             }}

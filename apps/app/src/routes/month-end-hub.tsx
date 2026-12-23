@@ -14,6 +14,7 @@ import {
   isGlobalPack,
   isInternationalRegime,
   vietnamToday,
+  type Decree441FindingCodeContract,
   type FinanceMonthEndSummaryOut,
   type InternationalAccountingRegime,
   type ManagerialPnlChannelRow,
@@ -60,6 +61,11 @@ import { DateInput } from '../components/date-input.tsx';
 import { CarryForwardPanel } from '../components/carry-forward-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CAPITALIZATION_GUARD_ANCHOR_ID } from '../components/finance/capitalization-guard-panel.tsx';
+import {
+  Decree441ChecklistDialog,
+  downloadDecree441ReviewCsv,
+  isDecree441FindingCode,
+} from '../components/finance/decree-441-checklist-dialog.tsx';
 import { PartnerDiscoveryBanner } from '../components/finance/partner-discovery-banner.tsx';
 import { TbSupportingDossierPanel } from '../components/finance/tb-supporting-dossier-panel.tsx';
 import { OwnerTaxBriefCard } from '../components/owner-tax-brief-card.tsx';
@@ -99,6 +105,7 @@ import {
   computeFileSha256Hex,
   decodeBase64ToBlob,
   filterManagerialPnlRows,
+  isAuditDecree441Truncated,
   pairTotalDiffAmount,
   resolveMonthEndHubMonth,
   resolveMonthEndHubTab,
@@ -889,6 +896,7 @@ function HardBlockerStrip({
 
 function LySummaryCard({
   audit,
+  decree441Truncated = false,
   filingStatus,
   summaryData,
   aiStatus,
@@ -897,6 +905,7 @@ function LySummaryCard({
   onSelectTab,
 }: {
   audit: TaxRiskAuditOut | undefined;
+  decree441Truncated?: boolean | undefined;
   filingStatus: TaxFilingLifecycleState | null;
   summaryData: FinanceMonthEndSummaryOut | undefined;
   aiStatus: 'unknown' | 'ready' | 'off' | 'budgetStop';
@@ -905,7 +914,12 @@ function LySummaryCard({
   onSelectTab: (tab: MonthEndHubTab) => void;
 }) {
   const t = useTranslations('financeMonthEndHub.ly');
-  const aiAllowed = aiStatus !== 'off' && aiStatus !== 'budgetStop';
+  const hasFindings = Boolean(
+    audit && (audit.counts.high > 0 || audit.counts.medium > 0 || audit.counts.low > 0),
+  );
+  // Suppress server summaries when a zero-finding scan is truncated so the brief never claims the period is clean or ready to lock.
+  const partialScanClean = decree441Truncated && !hasFindings;
+  const aiAllowed = aiStatus !== 'off' && aiStatus !== 'budgetStop' && !partialScanClean;
   const effectiveSummary = aiAllowed ? summaryData : undefined;
   const aiUsed = effectiveSummary?.ai === 'used' && !effectiveSummary.fallback;
 
@@ -922,25 +936,51 @@ function LySummaryCard({
         ? t('budgetStopSource')
         : t('fallbackSource');
 
-  const summaryText = aiUsed
-    ? effectiveSummary.summary
-    : effectiveSummary && effectiveSummary.summary.trim().length > 0
+  const baseSummaryText = partialScanClean
+    ? t('fallbackSummaryPartialScan')
+    : aiUsed
       ? effectiveSummary.summary
-      : !audit || (audit.counts.high === 0 && audit.counts.medium === 0 && audit.counts.low === 0)
-        ? t('fallbackSummaryClean')
-        : t('fallbackSummaryIssues', {
-            high: String(audit.counts.high),
-            medium: String(audit.counts.medium),
-            low: String(audit.counts.low),
-          });
+      : effectiveSummary && effectiveSummary.summary.trim().length > 0
+        ? effectiveSummary.summary
+        : !hasFindings
+          ? t('fallbackSummaryClean')
+          : t('fallbackSummaryIssues', {
+              high: String(audit?.counts.high ?? 0),
+              medium: String(audit?.counts.medium ?? 0),
+              low: String(audit?.counts.low ?? 0),
+            });
 
-  const renderedActions: ReadonlyArray<{ actionKey: MonthEndActionKey; reason: string }> =
-    effectiveSummary && effectiveSummary.topActions.length > 0
-      ? effectiveSummary.topActions
-      : fallbackActions.map((a) => ({
+  const summaryText =
+    decree441Truncated && hasFindings
+      ? `${baseSummaryText} ${t('partialScanSuffix')}`
+      : baseSummaryText;
+
+  const serverActionsSafe =
+    effectiveSummary &&
+    effectiveSummary.topActions.length > 0 &&
+    !(
+      decree441Truncated &&
+      (effectiveSummary.topActions.some((a) => a.actionKey === 'lock_period') ||
+        !effectiveSummary.topActions.some((a) => a.actionKey === 'cit_deductibility_provisional'))
+    );
+
+  const renderedActions: ReadonlyArray<{
+    actionKey: MonthEndActionKey;
+    reason: string;
+    partialScanRiskControlLink?: boolean;
+  }> = serverActionsSafe
+    ? effectiveSummary.topActions
+    : fallbackActions.map((a) => {
+        const isPartialScanAction =
+          a.actionKey === 'cit_deductibility_provisional' && decree441Truncated && a.findingCount === 0;
+        return {
           actionKey: a.actionKey,
-          reason: t(`actionLabels.${a.actionKey}`),
-        }));
+          reason: isPartialScanAction
+            ? t('actionLabels.cit_decree441_partial_scan')
+            : t(`actionLabels.${a.actionKey}`),
+          ...(isPartialScanAction ? { partialScanRiskControlLink: true } : {}),
+        };
+      });
 
   return (
     <ProposalSurface
@@ -977,9 +1017,15 @@ function LySummaryCard({
                 </span>
                 {action.reason}
               </span>
-              <ActionFixLink actionKey={action.actionKey} month={month} slug={slug} onSelectTab={onSelectTab}>
-                {t('actionLink')}
-              </ActionFixLink>
+              {action.partialScanRiskControlLink ? (
+                <Link to="/$slug/accounting/risk-control" params={{ slug }} className={LINK_CLASS}>
+                  {t('actionLink')}
+                </Link>
+              ) : (
+                <ActionFixLink actionKey={action.actionKey} month={month} slug={slug} onSelectTab={onSelectTab}>
+                  {t('actionLink')}
+                </ActionFixLink>
+              )}
             </li>
           ))}
         </ol>
@@ -996,6 +1042,7 @@ export function CrossAuditPanel({
   initialExpanded,
   canWrite = false,
   orgLoaded = false,
+  isGlobalOrg = false,
 }: {
   audit: TaxRiskAuditOut;
   month: string;
@@ -1004,21 +1051,89 @@ export function CrossAuditPanel({
   initialExpanded?: Record<string, boolean> | undefined;
   canWrite?: boolean | undefined;
   orgLoaded?: boolean | undefined;
+  isGlobalOrg?: boolean | undefined;
 }) {
   const t = useTranslations('financeMonthEndHub.crossAudit');
-  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const bookCurrency = useOrgCurrency();
+  const baseId = useId();
+  const decree441DrawerId = `month-end-decree441-drawer-${baseId}`;
+  const decree441TriggerRef = useRef<HTMLButtonElement | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => initialExpanded ?? {});
   const [activeFindingKey, setActiveFindingKey] = useState<string | null>(null);
+  const [activeDecree441, setActiveDecree441] = useState<{
+    key: string;
+    code: Decree441FindingCodeContract;
+  } | null>(null);
+
+  const decree441Findings = useMemo(() => {
+    const fromPairs = audit.pairs
+      .flatMap((pair) => pair.findings)
+      .filter((f) => isDecree441FindingCode(f.code));
+    if (fromPairs.length > 0) return fromPairs;
+    return audit.findings.filter((f) => isDecree441FindingCode(f.code));
+  }, [audit.pairs, audit.findings]);
+
+  const decree441Candidates = useMemo(
+    () => audit.decree441Candidates ?? [],
+    [audit.decree441Candidates],
+  );
+
+  const decree441Truncated = Boolean(
+    !isGlobalOrg && (audit.decree441Truncated || audit.decree441Scan?.truncated),
+  );
+  const hasDecree441ReviewItems =
+    !isGlobalOrg && (decree441Findings.length > 0 || decree441Candidates.length > 0);
+  const decree441Period = audit.month || month;
+
+  const activeDecree441Finding = useMemo(
+    () =>
+      activeDecree441 && !isGlobalOrg
+        ? (decree441Findings.find((f) => f.code === activeDecree441.code) ?? null)
+        : null,
+    [activeDecree441, decree441Findings, isGlobalOrg],
+  );
 
   useEffect(() => {
     setActiveFindingKey(null);
+    setActiveDecree441(null);
+    decree441TriggerRef.current = null;
   }, [month, legalEntityId]);
+
+  useEffect(() => {
+    if (isGlobalOrg || (activeDecree441 !== null && activeDecree441Finding === null)) {
+      setActiveDecree441(null);
+      if (isGlobalOrg) {
+        decree441TriggerRef.current = null;
+      }
+    }
+  }, [activeDecree441, activeDecree441Finding, isGlobalOrg]);
 
   const activeFinding = useMemo(() => {
     if (!activeFindingKey) return null;
     return audit.findings.find((f) => (f.findingKey ?? `${f.pair}:${f.code}`) === activeFindingKey) ?? null;
   }, [audit.findings, activeFindingKey]);
+
+  const handleOpenDecree441Checklist = (
+    key: string,
+    code: Decree441FindingCodeContract,
+    triggerEl: HTMLButtonElement | null,
+  ) => {
+    decree441TriggerRef.current = triggerEl;
+    setActiveFindingKey(null);
+    setActiveDecree441({ key, code });
+  };
+
+  const handleExportDecree441Csv = () => {
+    if (!hasDecree441ReviewItems) return;
+    downloadDecree441ReviewCsv({
+      period: decree441Period,
+      locale,
+      findings: decree441Findings,
+      candidates: decree441Candidates,
+      truncated: decree441Truncated,
+    });
+  };
 
   const togglePair = (key: TaxRiskPairKeyContract) => {
     setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -1027,9 +1142,23 @@ export function CrossAuditPanel({
   return (
     <>
       <Card className="p-4" data-testid="month-end-cross-audit-panel">
-      <div className="mb-3">
-        <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">{t('subtitle')}</p>
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">{t('subtitle')}</p>
+        </div>
+        {hasDecree441ReviewItems && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left"
+            onClick={handleExportDecree441Csv}
+            data-testid="cross-audit-decree441-export-csv"
+          >
+            {t('decree441ExportCsv')}
+          </Button>
+        )}
       </div>
       <ul className="divide-y divide-border">
         {audit.pairs.map((pair: TaxRiskPairSummaryContract) => {
@@ -1039,18 +1168,33 @@ export function CrossAuditPanel({
           const pairHelp = t(`pairs.${pair.key}.help`);
           const linkLabel = t(`pairs.${pair.key}.linkLabel`);
           const hasBlockers = pair.findings.some((f) => f.hardBlocker);
+          const pairDecree441Truncated =
+            !isGlobalOrg &&
+            pair.key === 'cit_deductibility_provisional' &&
+            pair.status !== 'not_applicable' &&
+            Boolean(audit.decree441Truncated || audit.decree441Scan?.truncated);
 
           return (
             <li key={pair.key} className="py-3 first:pt-0 last:pb-0" data-testid={`cross-audit-pair-${pair.key}`}>
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex min-w-0 flex-1 items-center gap-2">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                   <span className="text-sm font-medium text-foreground">{pairName}</span>
                   <InfoPopover label={t('infoLabel', { pair: pairName })} side="bottom" align="start">
                     <p className="text-xs leading-relaxed text-foreground">{pairHelp}</p>
                   </InfoPopover>
-                  {pair.status === 'clean' && (
+                  {pair.status === 'clean' && !pairDecree441Truncated && (
                     <Badge variant="success" className="accounting-status-badge" data-testid={`pair-status-${pair.key}`}>
                       {t('statusClean')}
+                    </Badge>
+                  )}
+                  {pair.status === 'clean' && pairDecree441Truncated && (
+                    <Badge
+                      variant="warning"
+                      className="accounting-status-badge"
+                      data-testid={`pair-status-${pair.key}`}
+                      data-partial-scan="true"
+                    >
+                      {t('statusPartialScan')}
                     </Badge>
                   )}
                   {pair.status === 'not_applicable' && (
@@ -1065,6 +1209,16 @@ export function CrossAuditPanel({
                         : pair.highestSeverity === 'medium'
                           ? t('severityMedium')
                           : t('severityLow')}
+                    </Badge>
+                  )}
+                  {pair.status === 'finding' && pairDecree441Truncated && (
+                    <Badge
+                      variant="warning"
+                      className="accounting-status-badge"
+                      data-testid="cross-audit-decree441-partial-badge"
+                      data-partial-scan="true"
+                    >
+                      {t('statusPartialScan')}
                     </Badge>
                   )}
                   {hasBlockers && <Badge variant="destructive">{t('hardBlockerTag')}</Badge>}
@@ -1110,46 +1264,120 @@ export function CrossAuditPanel({
                 </div>
               </div>
 
+              {pairDecree441Truncated && (
+                <div
+                  className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
+                  role="status"
+                  aria-live="polite"
+                  data-testid="cross-audit-decree441-truncated-note"
+                >
+                  <p className="min-w-0 flex-1 leading-relaxed">{t('decree441TruncatedNote')}</p>
+                  <Link
+                    to="/$slug/accounting/risk-control"
+                    params={{ slug }}
+                    className={LINK_CLASS}
+                    data-testid="cross-audit-decree441-risk-control-link"
+                  >
+                    {t('decree441OpenRiskControl')}
+                  </Link>
+                </div>
+              )}
+
               {isOpen && pair.findings.length > 0 && (
                 <ul className="accounting-panel-reveal mt-2.5 space-y-2 rounded-lg bg-muted/40 p-3" data-testid={`pair-findings-${pair.key}`}>
-                  {pair.findings.map((finding) => (
-                    <li
-                      key={`${pair.key}-${finding.code}`}
-                      className="flex flex-wrap items-center justify-between gap-2 text-xs"
-                      data-testid={`pair-finding-${finding.code}`}
-                    >
-                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                        <Badge variant={severityVariant(finding.severity)}>
-                          {finding.severity === 'high'
-                            ? t('severityHigh')
-                            : finding.severity === 'medium'
-                              ? t('severityMedium')
-                              : t('severityLow')}
-                        </Badge>
-                        <span className="text-foreground">
-                          <FindingLabel finding={finding} />
-                        </span>
-                        <TaxRiskExplanationBadge finding={finding} />
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {finding.amount !== null && (
-                          <MoneyText className="font-medium text-foreground">
-                            {formatMoney(finding.amount, locale, bookCurrency)}
-                          </MoneyText>
+                  {pair.findings.map((finding) => {
+                    const isPair7Decree441 =
+                      !isGlobalOrg &&
+                      pair.key === 'cit_deductibility_provisional' &&
+                      isDecree441FindingCode(finding.code);
+                    const decree441Key = `month-end-cross-audit:${pair.key}:${finding.code}`;
+                    const isDecree441DrawerOpen =
+                      activeDecree441?.key === decree441Key && activeDecree441Finding !== null;
+                    const decree441CategoryLabel =
+                      finding.code === 'cit_decree441_cash_payroll_review'
+                        ? t('decree441CategoryPayroll')
+                        : t('decree441CategoryPurchase');
+
+                    return (
+                      <li
+                        key={`${pair.key}-${finding.code}`}
+                        className="space-y-2 text-xs"
+                        data-testid={`pair-finding-${finding.code}`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                            <Badge variant={severityVariant(finding.severity)}>
+                              {finding.severity === 'high'
+                                ? t('severityHigh')
+                                : finding.severity === 'medium'
+                                  ? t('severityMedium')
+                                  : t('severityLow')}
+                            </Badge>
+                            <span className="text-foreground">
+                              <FindingLabel finding={finding} />
+                            </span>
+                            <TaxRiskExplanationBadge finding={finding} />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {finding.amount !== null && (
+                              <MoneyText className="font-medium text-foreground">
+                                {formatMoney(finding.amount, locale, bookCurrency)}
+                              </MoneyText>
+                            )}
+                            {isPair7Decree441 && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                aria-expanded={isDecree441DrawerOpen}
+                                aria-controls={isDecree441DrawerOpen ? decree441DrawerId : undefined}
+                                aria-label={t('decree441InspectChecklistAria', { category: decree441CategoryLabel })}
+                                className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left text-xs"
+                                onClick={(event) => {
+                                  if (isDecree441FindingCode(finding.code)) {
+                                    handleOpenDecree441Checklist(decree441Key, finding.code, event.currentTarget);
+                                  }
+                                }}
+                                data-testid={`cross-audit-decree441-checklist-btn-${finding.code}`}
+                              >
+                                {t('decree441InspectChecklist')}
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="min-h-11"
+                              onClick={() => {
+                                setActiveDecree441(null);
+                                setActiveFindingKey(finding.findingKey ?? `${finding.pair}:${finding.code}`);
+                              }}
+                              data-testid={`finding-explain-btn-${finding.code}`}
+                            >
+                              {t('explanation.openDrawer')}
+                            </Button>
+                          </div>
+                        </div>
+                        {isPair7Decree441 && (
+                          <div className="space-y-1.5 pl-0.5">
+                            <Badge
+                              variant="warning"
+                              className="h-auto max-w-full whitespace-normal text-left leading-snug"
+                              data-testid="cross-audit-decree441-verify-badge"
+                            >
+                              {t('decree441VerifyBadge')}
+                            </Badge>
+                            <p
+                              className="text-xs text-muted-foreground"
+                              data-testid="cross-audit-decree441-no-auto-note"
+                            >
+                              {t('decree441NoAutoApproveNote')}
+                            </p>
+                          </div>
                         )}
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="min-h-11"
-                          onClick={() => setActiveFindingKey(finding.findingKey ?? `${finding.pair}:${finding.code}`)}
-                          data-testid={`finding-explain-btn-${finding.code}`}
-                        >
-                          {t('explanation.openDrawer')}
-                        </Button>
-                      </div>
-                    </li>
-                  ))}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </li>
@@ -1165,6 +1393,21 @@ export function CrossAuditPanel({
       orgLoaded={orgLoaded}
       onClose={() => setActiveFindingKey(null)}
     />
+    {!isGlobalOrg && (
+      <Decree441ChecklistDialog
+        open={activeDecree441Finding !== null}
+        onClose={() => setActiveDecree441(null)}
+        finding={activeDecree441Finding}
+        candidates={decree441Candidates}
+        truncated={decree441Truncated}
+        period={decree441Period}
+        slug={slug}
+        drawerId={decree441DrawerId}
+        finalFocus={decree441TriggerRef}
+        onExportCsv={hasDecree441ReviewItems ? handleExportDecree441Csv : undefined}
+        data-testid="month-end-decree441-drawer"
+      />
+    )}
     </>
   );
 }
@@ -2420,6 +2663,7 @@ export function MonthEndHubView({
   }, [activeTab, isGlobalOrg, orgMatchesSlug, orgQuery.isPending]);
 
   const audit = crossAuditQuery.data;
+  const auditDecree441Truncated = !isGlobalOrg && isAuditDecree441Truncated(audit);
   const pnl = managerialPnlQuery.data;
   const receipts = receiptsQuery.data;
   const checklist = checklistQuery.data;
@@ -2638,9 +2882,32 @@ export function MonthEndHubView({
                 <span className="font-mono tabular-nums" data-testid="stat-risk-score">
                   {t('stats.riskScoreValue', { score: String(audit.score) })}
                 </span>
-                <Badge variant={riskBandVariant(audit.riskBand)} className="accounting-status-badge" data-testid="stat-risk-band">
-                  {t(`riskBand.${audit.riskBand}`)}
-                </Badge>
+                {auditDecree441Truncated && audit.riskBand === 'low_risk' ? (
+                  <Badge
+                    variant="warning"
+                    className="accounting-status-badge"
+                    data-testid="stat-risk-band"
+                    data-partial-scan="true"
+                  >
+                    {t('crossAudit.statusPartialScan')}
+                  </Badge>
+                ) : (
+                  <>
+                    <Badge variant={riskBandVariant(audit.riskBand)} className="accounting-status-badge" data-testid="stat-risk-band">
+                      {t(`riskBand.${audit.riskBand}`)}
+                    </Badge>
+                    {auditDecree441Truncated && (
+                      <Badge
+                        variant="warning"
+                        className="accounting-status-badge"
+                        data-testid="stat-risk-partial-scan"
+                        data-partial-scan="true"
+                      >
+                        {t('crossAudit.statusPartialScan')}
+                      </Badge>
+                    )}
+                  </>
+                )}
               </span>
             ) : (
               '...'
@@ -2728,6 +2995,7 @@ export function MonthEndHubView({
 
       <LySummaryCard
         audit={audit}
+        decree441Truncated={auditDecree441Truncated}
         filingStatus={filingStatus}
         summaryData={shouldQuerySummary && !summaryQuery.isFetching && !summaryQuery.isError ? summaryQuery.data : undefined}
         aiStatus={ai.status}
@@ -2909,6 +3177,7 @@ export function MonthEndHubView({
                   legalEntityId={entity.legalEntityId}
                   canWrite={canWriteExplanation}
                   orgLoaded={orgLoaded}
+                  isGlobalOrg={isGlobalOrg}
                 />
               )}
             </>

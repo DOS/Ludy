@@ -168,6 +168,7 @@ import {
   pushFieldHistory,
   redoFieldHistory,
   resolveContactPresetPrefillValue,
+  cloneFieldPlacement,
   resolveUniqueContactFieldKey,
   undoFieldHistory,
   type FieldHistoryState,
@@ -2510,6 +2511,50 @@ export function SignEnvelopeDetailPage() {
   const handleDeleteField = (localId: string) => {
     updateDraftFields((prev) => prev.filter((item) => item.localId !== localId));
     if (selectedFieldId === localId) setSelectedFieldId(null);
+  };
+
+  const handleDuplicateField = (sourceLocalId: string, nextBox: NormalizedBox) => {
+    if (!canEditDraft) return;
+    if (!draftFields.some((item) => item.localId === sourceLocalId)) return;
+    const newLocalId = `dup-${globalThis.crypto.randomUUID()}`;
+    updateDraftFields((prev) => {
+      const source = prev.find((item) => item.localId === sourceLocalId);
+      if (!source) return prev;
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const fieldKey = autoFieldKeyFromLabel(source.label, source.fieldType, existingKeys);
+      const clone = cloneFieldPlacement(source);
+      return [
+        ...prev,
+        {
+          ...clone,
+          ...clampFieldBox(nextBox),
+          localId: newLocalId,
+          fieldKey,
+          proposedByAi: false,
+        },
+      ];
+    });
+    setSelectedFieldId(newLocalId);
+  };
+
+  const handleBatchDeleteFields = (localIds: readonly string[]) => {
+    if (!canEditDraft || localIds.length === 0) return;
+    const idSet = new Set(localIds);
+    updateDraftFields((prev) => prev.filter((item) => !idSet.has(item.localId)));
+    if (selectedFieldId && idSet.has(selectedFieldId)) setSelectedFieldId(null);
+  };
+
+  const handleBatchUpdateFieldBoxes = (
+    updates: readonly { readonly fieldId: string; readonly box: NormalizedBox }[],
+  ) => {
+    if (!canEditDraft || updates.length === 0) return;
+    const byId = new Map<string, NormalizedBox>(updates.map((u) => [u.fieldId, clampFieldBox(u.box)]));
+    updateDraftFields((prev) =>
+      prev.map((item) => {
+        const nextBox = byId.get(item.localId);
+        return nextBox ? { ...item, ...nextBox } : item;
+      }),
+    );
   };
 
   const handleApplyProposal = (proposal: SignProposedField, adjustedBox?: NormalizedBox) => {
@@ -5594,6 +5639,9 @@ export function SignEnvelopeDetailPage() {
           onUpdateFieldPrefill={handleUpdateFieldPrefill}
           onUpdateFieldBox={handleUpdateFieldBox}
           onCommitFieldBox={handleCommitFieldBox}
+          onDuplicateField={handleDuplicateField}
+          onBatchUpdateFieldBoxes={handleBatchUpdateFieldBoxes}
+          onBatchDeleteFields={handleBatchDeleteFields}
           onDeleteField={handleDeleteField}
           onApplyProposal={handleApplyProposal}
           onDismissProposal={(pid) => setDismissedProposalIds((prev) => [...prev, pid])}

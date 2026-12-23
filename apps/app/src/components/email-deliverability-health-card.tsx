@@ -145,10 +145,33 @@ export function EmailDeliverabilityHealthView({
           <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
           <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
         </div>
-        <Badge variant="outline" data-testid="email-deliverability-provider">
-          {t(`providerBadge.${data.provider.mailProvider}`)}
-        </Badge>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="outline" data-testid="email-deliverability-provider">
+            {t(`providerBadge.${data.provider.mailProvider}`)}
+          </Badge>
+          {data.provider.byoProvider && (
+            <Badge
+              variant={data.provider.byoProvider.status === 'auth_error' ? 'destructive' : 'secondary'}
+              data-testid="email-deliverability-byo-badge"
+            >
+              {data.provider.byoProvider.status === 'auth_error' ? t('byoBadgeAuthError') : t('byoBadgeActive')}
+            </Badge>
+          )}
+        </div>
       </div>
+
+      {data.provider.byoProvider?.status === 'auth_error' && (
+        <div
+          role="alert"
+          className="space-y-1 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-xs"
+          data-testid="email-byo-auth-error-banner"
+        >
+          <p className="font-medium text-destructive">{t('byoAuthErrorTitle')}</p>
+          <p className="text-foreground">
+            {t('byoAuthErrorBody', { code: data.provider.byoProvider.lastErrorCode ?? 'AUTH_ERROR' })}
+          </p>
+        </div>
+      )}
 
       {data.apiV1.pausedAt && (
         <div

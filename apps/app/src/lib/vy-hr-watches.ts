@@ -125,6 +125,12 @@ export function hrWatchHref(
   if (base === '/hr/my' && item.tabHint === 'headcount_slots') {
     return safeHrHref('/hr/my?tab=headcount_slots');
   }
+  if (base === '/hr/employees' && item.category === 'onboarding_missing_payroll_fields') {
+    return safeHrHref('/hr/employees?missing=payroll_blocking');
+  }
+  if (base === '/hr/employees' && item.category === 'self_onboarding_pending_review') {
+    return safeHrHref('/hr/employees?onboarding=submitted');
+  }
   return base;
 }
 

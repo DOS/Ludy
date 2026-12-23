@@ -77,8 +77,8 @@ export async function openLedger(page: Page): Promise<void> {
   await openTab(page, 'Sổ cái');
 }
 
-// Phiếu thu chi: shortcut under Ludy Inbox / Chứng từ (lean nav F3, #4793; Wave 5 #7972; #11990).
+// Phiếu thu chi: submenu item under Chứng từ (lean nav F3, #4793; Wave 5 #7972).
 export async function openVouchers(page: Page): Promise<void> {
   await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
-  await page.getByRole('link', { name: 'Phiếu thu chi', exact: true }).click();
+  await openTab(page, 'Phiếu thu chi');
 }

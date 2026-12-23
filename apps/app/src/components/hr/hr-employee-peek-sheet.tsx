@@ -6,6 +6,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_CONTRACT_FORMS,
   HR_CONTRACT_TYPES,
+  HR_GLOBAL_TAX_CODE_PATTERN,
   HR_JOB_TITLE_MAX,
   HR_PAY_BASES,
   HR_PAY_FUNCTIONS,
@@ -27,6 +28,7 @@ import {
   type HrEmploymentView,
   type HrPayBasis,
   type HrPayFunction,
+  type HrPreboardingInviteCreated,
   type HrProbationRoleTier,
   type HrRegion,
   type HrRelation,
@@ -61,6 +63,7 @@ import { childAge18Status } from '../hr-dependents-cards.tsx';
 import { signEnvelopePollMs, useSignAppEnabled } from '../quote-sign-handoff.tsx';
 import { StepUpPrompt } from '../two-factor.tsx';
 import { DateInput, datesBlockSave, hasInvalidDate } from '../date-input.tsx';
+import { HrEmployeeSelfOnboardingPanel } from './hr-employee-self-onboarding-panel.tsx';
 import { EmployeeDetailSkeleton } from './hr-skeletons.tsx';
 import { DataTable, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, PeekSheet, useFieldErrors } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
@@ -85,6 +88,13 @@ export const HR_PHONE_SELECT_TARGET = 'max-w-full max-md:min-h-11 [&_select]:max
 
 export const EMPLOYEE_PEEK_QUICK_TABS = ['all', 'profile', 'contracts', 'compensation', 'assets', 'leave'] as const;
 export type EmployeePeekQuickTab = (typeof EMPLOYEE_PEEK_QUICK_TABS)[number];
+
+export const globalTaxCodeOk = (v: string): boolean =>
+  v.trim() === '' || HR_GLOBAL_TAX_CODE_PATTERN.test(v.trim());
+export const globalBankCodeOk = (v: string): boolean => {
+  const normalized = v.trim().toUpperCase();
+  return normalized === '' || /^[A-Z0-9]{2,12}$/.test(normalized);
+};
 
 export interface TermsState {
   effectiveFrom: string;
@@ -361,12 +371,14 @@ export function TermsFields({
   onChange,
   defaultExpanded = false,
   progressive = false,
+  isGlobalOrg = false,
 }: {
   id: string;
   value: TermsState;
   onChange: (patch: Partial<TermsState>) => void;
   defaultExpanded?: boolean;
   progressive?: boolean;
+  isGlobalOrg?: boolean;
 }) {
   const t = useTranslations('hrEmployees');
   const f = useFormat();
@@ -625,7 +637,7 @@ export function TermsFields({
 
   if (progressive) {
     const defaultsSummary = [
-      t('regionOption', { region: value.region }),
+      ...(isGlobalOrg ? [] : [t('regionOption', { region: value.region })]),
       t(`payFunctions.${value.payFunction}`),
       t(`payBases.${value.payBasis}`),
       value.taxResident ? t('taxResidencyShort.resident') : t('taxResidencyShort.non_resident'),
@@ -657,7 +669,7 @@ export function TermsFields({
           data-testid="hr-add-payroll-defaults"
         >
           <div className="grid gap-3 sm:grid-cols-2">
-            {regionField}
+            {!isGlobalOrg && regionField}
             {payFunctionField}
             {payBasisField}
             {taxResidentField}
@@ -685,7 +697,7 @@ export function TermsFields({
           ))}
         </NativeSelect>
       </div>
-      {regionField}
+      {!isGlobalOrg && regionField}
       {payFunctionField}
       {payBasisField}
       {baseWageField}
@@ -827,7 +839,7 @@ export function hasEditEmployeeChanges(draft: EditEmployeeDraft): boolean {
       draft.address.trim() ||
       draft.identity.trim() ||
       draft.account.trim() ||
-      draft.bank ||
+      draft.bank.trim() ||
       draft.birth ||
       draft.tax.trim() ||
       draft.insurance.trim() ||
@@ -865,7 +877,7 @@ export function buildEditPayload(employeeId: string, draft: EditEmployeeDraft): 
   if (draft.clear.account) payload.accountNumber = null;
   else if (draft.account.trim()) payload.accountNumber = draft.account.trim();
   if (draft.clear.bank) payload.bankCode = null;
-  else if (draft.bank) payload.bankCode = draft.bank;
+  else if (draft.bank.trim()) payload.bankCode = draft.bank.trim().toUpperCase();
   if (draft.clear.birth) payload.birthDate = null;
   else if (draft.birth) payload.birthDate = draft.birth;
   if (draft.clear.tax) payload.taxCode = null;
@@ -908,6 +920,7 @@ export function EditForm({
   pending,
   onSubmit,
   onCancel,
+  isGlobalOrg = false,
 }: {
   employee: Pick<
     HrEmployee,
@@ -934,11 +947,23 @@ export function EditForm({
   pending: boolean;
   onSubmit: () => void;
   onCancel: () => void;
+  isGlobalOrg?: boolean | undefined;
 }) {
   const t = useTranslations('hrEmployees');
   const limited = employee.status !== 'active';
-  const fields = useFieldErrors<'taxCode' | 'insuranceNumber' | 'workPermitNumber'>((field) => {
-    if (field === 'taxCode') return !draft.clear.tax && !idNumberOk(draft.tax) ? t('taxCodeInvalid') : null;
+  const fields = useFieldErrors<'taxCode' | 'bankCode' | 'insuranceNumber' | 'workPermitNumber'>((field) => {
+    if (field === 'taxCode') {
+      if (draft.clear.tax) return null;
+      return (isGlobalOrg ? globalTaxCodeOk(draft.tax) : idNumberOk(draft.tax))
+        ? null
+        : isGlobalOrg
+          ? t('taxCodeGlobalInvalid')
+          : t('taxCodeInvalid');
+    }
+    if (field === 'bankCode') {
+      if (!isGlobalOrg || draft.clear.bank) return null;
+      return globalBankCodeOk(draft.bank) ? null : t('bankCodeGlobalInvalid');
+    }
     if (field === 'insuranceNumber') return !draft.clear.insurance && !idNumberOk(draft.insurance) ? t('insuranceNumberInvalid') : null;
     return !draft.clear.workPermitNumber && !workPermitNumberOk(draft.workPermitNumber) ? t('workPermitNumberInvalid') : null;
   });
@@ -946,7 +971,7 @@ export function EditForm({
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!hasChange || pending) return;
-    if (!fields.checkAll(['taxCode', 'insuranceNumber', 'workPermitNumber']) || hasInvalidDate(event.currentTarget)) {
+    if (!fields.checkAll(['taxCode', 'bankCode', 'insuranceNumber', 'workPermitNumber']) || hasInvalidDate(event.currentTarget)) {
       focusFirstInvalid(event.currentTarget);
       return;
     }
@@ -1027,7 +1052,7 @@ export function EditForm({
             )}
           </div>
           <div className="space-y-1">
-            <Label htmlFor="hr-edit-identity">{t('identityNumber')}</Label>
+            <Label htmlFor="hr-edit-identity">{isGlobalOrg ? t('globalIdentityNumber') : t('identityNumber')}</Label>
             <Input
               id="hr-edit-identity"
               value={draft.identity}
@@ -1065,18 +1090,42 @@ export function EditForm({
         )}
       </div>
       <div className="space-y-1">
-        <Label htmlFor="hr-edit-bank">{t('bankName')}</Label>
-        <BankSelect
-          id="hr-edit-bank"
-          value={draft.bank}
-          disabled={draft.clear.bank}
-          onChange={(code) => onChange({ ...draft, bank: code })}
-        />
+        <Label htmlFor="hr-edit-bank">{isGlobalOrg ? t('globalBankCode') : t('bankName')}</Label>
+        {isGlobalOrg ? (
+          <>
+            <Input
+              {...fieldControl('hr-edit-bank', { error: Boolean(fields.of('bankCode')) })}
+              value={draft.bank}
+              maxLength={12}
+              autoComplete="off"
+              disabled={draft.clear.bank}
+              placeholder={employee.bankCode ?? undefined}
+              onChange={(ev) => {
+                onChange({ ...draft, bank: ev.target.value });
+                fields.edit('bankCode');
+              }}
+              onBlur={(ev) => fields.blur('bankCode', ev.target.value)}
+              data-testid="hr-edit-global-bank-code"
+            />
+            <FieldError id="hr-edit-bank">{fields.of('bankCode')}</FieldError>
+          </>
+        ) : (
+          <BankSelect
+            id="hr-edit-bank"
+            value={draft.bank}
+            disabled={draft.clear.bank}
+            onChange={(code) => onChange({ ...draft, bank: code })}
+          />
+        )}
         {employee.bankCode !== null && (
           <ClearStoredCheckbox
             checked={draft.clear.bank}
             label={t('clearStored')}
-            onChange={(checked) => onChange({ ...draft, clear: { ...draft.clear, bank: checked } })}
+            onChange={(checked) => {
+              onChange({ ...draft, clear: { ...draft.clear, bank: checked } });
+              if (checked) fields.edit('bankCode');
+            }}
+            testId="hr-edit-clear-bank"
           />
         )}
       </div>
@@ -1101,12 +1150,12 @@ export function EditForm({
         )}
       </div>
       <div className="space-y-1">
-        <Label htmlFor="hr-edit-tax">{t('taxCode')}</Label>
+        <Label htmlFor="hr-edit-tax">{isGlobalOrg ? t('globalTaxCode') : t('taxCode')}</Label>
         <Input
           {...fieldControl('hr-edit-tax', { error: Boolean(fields.of('taxCode')) })}
           value={draft.tax}
-          inputMode="numeric"
-          maxLength={20}
+          inputMode={isGlobalOrg ? undefined : 'numeric'}
+          maxLength={isGlobalOrg ? 30 : 20}
           autoComplete="off"
           disabled={draft.clear.tax}
           onChange={(ev) => {
@@ -1130,36 +1179,38 @@ export function EditForm({
           />
         )}
       </div>
-      <div className="space-y-1">
-        <Label htmlFor="hr-edit-insurance">{t('insuranceNumber')}</Label>
-        <Input
-          {...fieldControl('hr-edit-insurance', { error: Boolean(fields.of('insuranceNumber')) })}
-          value={draft.insurance}
-          inputMode="numeric"
-          maxLength={20}
-          autoComplete="off"
-          disabled={draft.clear.insurance}
-          onChange={(ev) => {
-            onChange({ ...draft, insurance: ev.target.value });
-            fields.edit('insuranceNumber');
-          }}
-          onBlur={(ev) => {
-            if (!draft.clear.insurance) fields.blur('insuranceNumber', ev.target.value);
-          }}
-        />
-        <FieldError id="hr-edit-insurance">{fields.of('insuranceNumber')}</FieldError>
-        {employee.insuranceNumber !== null && (
-          <ClearStoredCheckbox
-            checked={draft.clear.insurance}
-            label={t('clearStored')}
-            onChange={(checked) => {
-              onChange({ ...draft, clear: { ...draft.clear, insurance: checked } });
-              if (checked) fields.edit('insuranceNumber');
+      {(!isGlobalOrg || employee.insuranceNumber !== null) && (
+        <div className="space-y-1">
+          <Label htmlFor="hr-edit-insurance">{t('insuranceNumber')}</Label>
+          <Input
+            {...fieldControl('hr-edit-insurance', { error: Boolean(fields.of('insuranceNumber')) })}
+            value={draft.insurance}
+            inputMode="numeric"
+            maxLength={20}
+            autoComplete="off"
+            disabled={draft.clear.insurance}
+            onChange={(ev) => {
+              onChange({ ...draft, insurance: ev.target.value });
+              fields.edit('insuranceNumber');
             }}
-            testId="hr-edit-insurance-clear"
+            onBlur={(ev) => {
+              if (!draft.clear.insurance) fields.blur('insuranceNumber', ev.target.value);
+            }}
           />
-        )}
-      </div>
+          <FieldError id="hr-edit-insurance">{fields.of('insuranceNumber')}</FieldError>
+          {employee.insuranceNumber !== null && (
+            <ClearStoredCheckbox
+              checked={draft.clear.insurance}
+              label={t('clearStored')}
+              onChange={(checked) => {
+                onChange({ ...draft, clear: { ...draft.clear, insurance: checked } });
+                if (checked) fields.edit('insuranceNumber');
+              }}
+              testId="hr-edit-insurance-clear"
+            />
+          )}
+        </div>
+      )}
       {!limited && (
         <>
           <div className="space-y-1">
@@ -1261,6 +1312,8 @@ export function Detail({
   orgName,
   orgTaxCode,
   orgAddress,
+  orgSlug = '',
+  isGlobalOrg = false,
   onOpenRenewal,
   initialProbationOpen = false,
   initialOffboardingOpen = false,
@@ -1280,6 +1333,8 @@ export function Detail({
   orgName?: string | null | undefined;
   orgTaxCode?: string | null | undefined;
   orgAddress?: string | null | undefined;
+  orgSlug?: string | undefined;
+  isGlobalOrg?: boolean | undefined;
   onOpenRenewal?: ((employeeId: string, mode?: HrContractRenewalMode) => void) | undefined;
   initialProbationOpen?: boolean | undefined;
   initialOffboardingOpen?: boolean | undefined;
@@ -1346,6 +1401,16 @@ export function Detail({
     }
   };
   const [shown, setShown] = useState(false);
+  const [createdSelfOnboardingInvite, setCreatedSelfOnboardingInvite] = useState<HrPreboardingInviteCreated | null>(null);
+  const detailOwnerAliveRef = useRef(true);
+  useEffect(() => {
+    detailOwnerAliveRef.current = true;
+    setCreatedSelfOnboardingInvite(null);
+    return () => {
+      detailOwnerAliveRef.current = false;
+      setCreatedSelfOnboardingInvite(null);
+    };
+  }, [employeeId, orgSlug]);
   const [terms, setTerms] = useState(blankTerms);
   const [dep, setDep] = useState<{
     name: string;
@@ -1576,7 +1641,7 @@ export function Detail({
         <dd>{e.address ?? none}</dd>
       </div>
       <div>
-        <dt className="text-muted-foreground">{t('identityNumber')}</dt>
+        <dt className="text-muted-foreground">{isGlobalOrg ? t('globalIdentityNumber') : t('identityNumber')}</dt>
         <dd data-testid="hr-employee-identity">{e.identityNumber === null ? none : shown ? e.identityNumber : '••••••••'}</dd>
       </div>
       <div>
@@ -1597,13 +1662,27 @@ export function Detail({
         <dd data-testid="hr-employee-birth">{e.birthDate === null ? none : f.date(e.birthDate)}</dd>
       </div>
       <div>
-        <dt className="text-muted-foreground">{t('taxCode')}</dt>
+        <dt className="text-muted-foreground">{isGlobalOrg ? t('globalTaxCode') : t('taxCode')}</dt>
         <dd data-testid="hr-employee-tax">{e.taxCode === null ? none : shown ? e.taxCode : '••••••••'}</dd>
       </div>
-      <div>
-        <dt className="text-muted-foreground">{t('insuranceNumber')}</dt>
-        <dd data-testid="hr-employee-insurance">{e.insuranceNumber === null ? none : shown ? e.insuranceNumber : '••••••••'}</dd>
-      </div>
+      {(!isGlobalOrg || e.insuranceNumber !== null) && (
+        <div>
+          <dt className="text-muted-foreground">{t('insuranceNumber')}</dt>
+          <dd data-testid="hr-employee-insurance">{e.insuranceNumber === null ? none : shown ? e.insuranceNumber : '••••••••'}</dd>
+        </div>
+      )}
+      {e.phone && (
+        <div>
+          <dt className="text-muted-foreground">{t('phone')}</dt>
+          <dd data-testid="hr-employee-phone">{e.phone}</dd>
+        </div>
+      )}
+      {e.emergencyContact && (
+        <div>
+          <dt className="text-muted-foreground">{t('emergencyContact')}</dt>
+          <dd data-testid="hr-employee-emergency-contact">{e.emergencyContact}</dd>
+        </div>
+      )}
       {e.isForeign && (
         <div>
           <dt className="text-muted-foreground">{t('workPermitStatus')}</dt>
@@ -1654,6 +1733,7 @@ export function Detail({
             employee={e}
             departments={activeDepartments}
             draft={edit}
+            isGlobalOrg={isGlobalOrg}
             onChange={setEdit}
             pending={saveEdit.isPending}
             onSubmit={() => saveEdit.mutate(edit)}
@@ -1786,7 +1866,7 @@ export function Detail({
     active ? (
       <div className="space-y-2">
         <div className="grid gap-3 sm:grid-cols-4" data-date-block>
-          <TermsFields id="hr-terms" value={terms} onChange={(patch) => setTerms((s) => ({ ...s, ...patch }))} />
+          <TermsFields id="hr-terms" value={terms} isGlobalOrg={isGlobalOrg} onChange={(patch) => setTerms((s) => ({ ...s, ...patch }))} />
           <div className="sm:col-span-4">
             <Button className={HR_PHONE_TARGET} loading={addTerms.isPending} disabled={!termsValid(terms, detailCurrency, detailLocale) || contractErrors.length > 0} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) addTerms.mutate(); }} data-testid="hr-terms-add">
               {t('addTerms')}
@@ -2159,6 +2239,15 @@ export function Detail({
                 {renderProfileFields()}
                 {renderAuthorizationControl()}
                 {renderEditSection()}
+                <HrEmployeeSelfOnboardingPanel
+                  employeeId={e.id}
+                  active={active}
+                  isGlobalOrg={isGlobalOrg}
+                  orgSlug={orgSlug}
+                  createdInvite={createdSelfOnboardingInvite}
+                  onCreatedInviteChange={setCreatedSelfOnboardingInvite}
+                  ownerAliveRef={detailOwnerAliveRef}
+                />
                 {renderTermsTable(true)}
                 {renderAddTermsBlock()}
                 {renderDependentsSection()}
@@ -2175,6 +2264,15 @@ export function Detail({
               <>
                 {renderProfileFields()}
                 {renderEditSection()}
+                <HrEmployeeSelfOnboardingPanel
+                  employeeId={e.id}
+                  active={active}
+                  isGlobalOrg={isGlobalOrg}
+                  orgSlug={orgSlug}
+                  createdInvite={createdSelfOnboardingInvite}
+                  onCreatedInviteChange={setCreatedSelfOnboardingInvite}
+                  ownerAliveRef={detailOwnerAliveRef}
+                />
                 {renderDependentsSection()}
                 <HrProbationPanel
                   employeeId={e.id}
@@ -2273,6 +2371,8 @@ export interface HrEmployeePeekSheetProps {
   orgName?: string | null | undefined;
   orgTaxCode?: string | null | undefined;
   orgAddress?: string | null | undefined;
+  orgSlug?: string | undefined;
+  isGlobalOrg?: boolean | undefined;
   quickTab: EmployeePeekQuickTab;
   onQuickTabChange: (tab: EmployeePeekQuickTab) => void;
   onOpenRenewal: (employeeId: string, mode?: HrContractRenewalMode) => void;
@@ -2296,6 +2396,8 @@ export function HrEmployeePeekSheet({
   orgName,
   orgTaxCode,
   orgAddress,
+  orgSlug = '',
+  isGlobalOrg = false,
   quickTab,
   onQuickTabChange,
   onOpenRenewal,
@@ -2364,6 +2466,8 @@ export function HrEmployeePeekSheet({
           orgName={orgName ?? null}
           orgTaxCode={orgTaxCode ?? null}
           orgAddress={orgAddress ?? null}
+          orgSlug={orgSlug}
+          isGlobalOrg={isGlobalOrg}
           onOpenRenewal={onOpenRenewal}
           initialProbationOpen={initialProbationOpen}
           initialOffboardingOpen={initialOffboardingOpen}

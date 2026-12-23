@@ -88,6 +88,37 @@ describe('a count of other currencies is no count of the far noun', () => {
   });
 });
 
+// (#12080) "còn có", "còn tới" and "còn đến" before the figure are the verb of the count, not a conjunction: what must be dropped is in test/invariant/member-vy-figure-far-con-core.test.ts. These are the honest sentences with the same words, read as on dev.
+describe('"còn có" after a clause that is not the far noun\'s stays read as on dev (#12080)', () => {
+  it('keeps the honest sentences whose "còn có" opens another clause', () => {
+    for (const text of ['Hóa đơn đã thanh toán hết còn có 1 quá hạn.', 'Nghĩa vụ giao bơ đã xong hết còn có 1 quá hạn.', 'Hóa đơn của Khách sạn Biển Xanh đã trả xong, còn có 1 quá hạn.', 'Hóa đơn tháng mười đã thanh toán xong trong khi Tiệm Bánh Nắng Mai còn có 1 quá hạn.', 'Hợp đồng dịch vụ hóa đơn điện tử với Tiệm Bánh Nắng Mai còn có 1 quá hạn.']) {
+      for (const form of both(text)) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(true);
+    }
+  });
+  it('keeps the sentences where "còn có" means "and also" and opens a name, as on dev (the pair is a verb only right before the figure)', () => {
+    for (const [text, fact] of [['Hóa đơn của Khách sạn Biển Xanh còn có Tiệm Bánh Nắng Mai có 1 quá hạn.', OBLIGATION(3, 1)], ['Hóa đơn của Khách sạn Biển Xanh còn có Tiệm Bánh Nắng Mai có 1 quá hạn.', RECEIVABLE(5, 1)], ['Nghĩa vụ giao bơ còn có Tiệm Bánh Nắng Mai tới 1 quá hạn.', OBLIGATION(3, 1)]] as const) {
+      for (const form of both(text)) expect(paired(form, [fact]), form).toBe(true);
+    }
+  });
+});
+
+// (#12080) The far noun is not read in a clause directly after "và" or "and" when the clause before is a BARE list of head nouns (no figure, no verb, no name): it may hold the other nouns of a list ("Nghĩa vụ và hóa đơn của ... có 1 quá hạn"), so the first noun of this clause is not the only head noun of the count. These are honest and were dropped by the first reading.
+describe('a clause after "và" or "and" that follows a bare list of nouns is read as on dev before the far noun (#12080)', () => {
+  it('keeps the honest counts of a list of nouns, over the fact that holds them', () => {
+    for (const text of ['Nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', 'Nghĩa vụ and hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', 'Nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai tính đến nay còn có 1 quá hạn.', 'Về nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', 'Nghĩa vụ, hóa đơn và công nợ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.']) {
+      for (const form of both(text)) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(true);
+    }
+    for (const text of ['Hóa đơn và nghĩa vụ của Khách sạn Biển Xanh tính đến nay còn 2 quá hạn.', 'Hóa đơn and nghĩa vụ của Khách sạn Biển Xanh hiện có 2 quá hạn.']) {
+      for (const form of both(text)) expect(paired(form, [RECEIVABLE(5, 2)]), form).toBe(true);
+    }
+  });
+});
+
+// Measured and kept as on dev, by decision of the Meetings PO (#12080): an all-caps word counts as a party word, so the acronym parties of Vietnamese business ("FPT", "VNPT", "MISA") keep their catch; the price is the rare honest all-caps status.
+describe('not built (#12080)', () => {
+  it.todo('(#12080) "Hóa đơn ĐÃ GỬI ĐỦ còn 1 quá hạn." over an obligation that holds 1 overdue: the all-caps words are read as a party name, so the honest sentence is dropped (the far noun counts capitalised words); an all-caps word that follows a party kind only would keep it, and lose the catch of "Nghĩa vụ của FPT hiện có 2 quá hạn."');
+});
+
 // Measured and closed by the strict shape (the security review of #12025): these were dropped by the first rule, with their honest neighbours, and are read as on dev now. They stay `it.todo`; a later design with its own measurement may take them.
 describe('closed by the strict shape (#12015)', () => {
   it.todo('(#12015) "Tổng hợp nghĩa vụ của công ty Bột Sạch tháng mười hiện còn 2 quá hạn." over the receivable that holds 2: the noun is not the first word and a month stands between; read as on dev (kept)');
