@@ -50321,6 +50321,7 @@ export const en = {
       sender: {
         from: 'Look up the sender address a mail may go out from',
         marketing_spf_pending: 'Check whether a marketing email is waiting for SPF re-verification after a provider change',
+        verified_domains: 'List the names of the organization\'s verified sender domains',
         transactional_from: 'Look up the verified sender domain of the meeting follow-up',
       },
       sender_domain: {
