@@ -478,26 +478,26 @@ describe('CRM Care Activity prefill and Project Task sync helpers', () => {
   });
 
   it('builds authenticated Web handoff URLs respecting SERVER_POLICY with zero secrets', () => {
-    const quoteUrl = buildDealQuoteWebUrl('https://app.ludy.vn', 'acme', UUID_DEAL, {
-      allowPrivate: false,
-      allowHttp: false,
-    });
+    const cloudPolicy = { kind: 'cloud', url: 'https://app.ludy.vn' } as const;
+    const quoteUrl = buildDealQuoteWebUrl('https://app.ludy.vn', 'acme', UUID_DEAL, cloudPolicy);
     expect(quoteUrl).toBe(`https://app.ludy.vn/acme/deals?deal=${UUID_DEAL}`);
 
-    const contractUrl = buildContractTemplatesWebUrl('https://app.ludy.vn', 'acme', {
-      allowPrivate: false,
-      allowHttp: false,
-    });
+    const contractUrl = buildContractTemplatesWebUrl('https://app.ludy.vn', 'acme', cloudPolicy);
     expect(contractUrl).toBe('https://app.ludy.vn/acme/sign/templates');
 
     expect(
-      buildDealQuoteWebUrl('http://127.0.0.1:8080', 'acme', UUID_DEAL, {
-        allowPrivate: false,
-        allowHttp: false,
-      }),
+      buildDealQuoteWebUrl('http://127.0.0.1:8080', 'acme', UUID_DEAL, cloudPolicy),
     ).toBeNull();
 
-    expect(buildDealQuoteWebUrl('https://app.ludy.vn', 'acme', 'not-a-uuid')).toBeNull();
+    expect(
+      buildDealQuoteWebUrl('https://app.ludy.vn', 'acme', UUID_DEAL, { kind: 'none' }),
+    ).toBeNull();
+
+    expect(
+      buildDealQuoteWebUrl('https://selfhosted.example.com', 'acme', UUID_DEAL, { kind: 'custom' }),
+    ).toBe(`https://selfhosted.example.com/acme/deals?deal=${UUID_DEAL}`);
+
+    expect(buildDealQuoteWebUrl('https://app.ludy.vn', 'acme', 'not-a-uuid', cloudPolicy)).toBeNull();
   });
 });
 
@@ -755,6 +755,12 @@ describe('Typed oRPC action wrappers (actions.ts)', () => {
           create: async (payload: Record<string, unknown>) => {
             createCalls += 1;
             capturedPayload = payload;
+            if ('dealId' in payload && payload.dealId) {
+              const err = new Error('mismatch') as Error & { code?: string; status?: number };
+              err.code = 'ACTIVITY_DEAL_PARTY_MISMATCH';
+              err.status = 422;
+              throw err;
+            }
             return {
               id: UUID_ACTIVITY,
               partyId: UUID_PARTY,
@@ -804,13 +810,56 @@ describe('Typed oRPC action wrappers (actions.ts)', () => {
     if (allowed.ok) {
       expect(allowed.value.dealOmitted).toBe(true);
     }
-    expect(createCalls).toBe(1);
+    expect(createCalls).toBe(2);
     expect(capturedPayload).toMatchObject({
       partyId: UUID_PARTY,
       kind: 'meeting',
       title: 'Partner check-in',
     });
     expect(capturedPayload && 'dealId' in capturedPayload).toBe(false);
+
+    // Canonical merged customer (duplicate_of): server accepts explicit partyId + dealId on first call.
+    let mergedCalls = 0;
+    let mergedPayload: Record<string, unknown> | null = null;
+    const mergedClient = {
+      crm: {
+        activities: {
+          create: async (payload: Record<string, unknown>) => {
+            mergedCalls += 1;
+            mergedPayload = payload;
+            return {
+              id: UUID_ACTIVITY,
+              partyId: UUID_PARTY,
+              dealId: UUID_DEAL,
+              title: 'Merged party check-in',
+              linkedTaskId: null,
+            };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    const mergedRes = await createMeetingCrmActivity(
+      { client: mergedClient, isOffline: false },
+      {
+        partyId: UUID_PARTY,
+        dealId: UUID_DEAL,
+        title: 'Merged party check-in',
+        summary: 'Kept linked deal via canonical duplicate_of resolution.',
+        nextStepText: '',
+        nextStepDueOn: '',
+        createNextStepTask: false,
+        orgVisible: true,
+        role: 'member',
+      },
+    );
+    expect(mergedRes.ok).toBe(true);
+    if (mergedRes.ok) {
+      expect(mergedRes.value.dealId).toBe(UUID_DEAL);
+      expect(mergedRes.value.dealOmitted).toBeUndefined();
+    }
+    expect(mergedCalls).toBe(1);
+    expect(mergedPayload).toMatchObject({ partyId: UUID_PARTY, dealId: UUID_DEAL });
   });
 
   it('prefers matching second linked party for deal in createMeetingCrmActivity and aborts on transient deals.get errors', async () => {
@@ -887,7 +936,7 @@ describe('Typed oRPC action wrappers (actions.ts)', () => {
     const rateRes = await createMeetingCrmActivity(
       { client: rateLimitedClient, isOffline: false },
       {
-        partyId: UUID_PARTY,
+        partyId: null,
         candidatePartyIds: [UUID_PARTY],
         dealId: UUID_DEAL,
         title: 'Sync call',
@@ -925,7 +974,7 @@ describe('Typed oRPC action wrappers (actions.ts)', () => {
     const netRes = await createMeetingCrmActivity(
       { client: networkClient, isOffline: false },
       {
-        partyId: UUID_PARTY,
+        partyId: null,
         candidatePartyIds: [UUID_PARTY],
         dealId: UUID_DEAL,
         title: 'Sync call',
@@ -970,6 +1019,34 @@ describe('Typed oRPC action wrappers (actions.ts)', () => {
     expect(ambiguousRes.ok).toBe(false);
     if (!ambiguousRes.ok) {
       expect(ambiguousRes.code).toBe('OUTCOME_UNKNOWN');
+    }
+
+    // Malformed response after activities.create resolves also flags OUTCOME_UNKNOWN
+    const malformedClient = {
+      crm: {
+        activities: {
+          create: async () => ({ unexpected: true }),
+        },
+      },
+    } as unknown as LudyClient;
+
+    const malformedRes = await createMeetingCrmActivity(
+      { client: malformedClient, isOffline: false },
+      {
+        partyId: UUID_PARTY,
+        title: 'Sync call',
+        summary: '',
+        nextStepText: '',
+        nextStepDueOn: '',
+        createNextStepTask: false,
+        orgVisible: true,
+        role: 'member',
+      },
+    );
+    expect(malformedRes.ok).toBe(false);
+    if (!malformedRes.ok) {
+      expect(malformedRes.reason).toBe('refused');
+      expect(malformedRes.code).toBe('OUTCOME_UNKNOWN');
     }
   });
 
@@ -1064,6 +1141,7 @@ describe('Mobile static invariants for #12117 files', () => {
     expect(cardSrc).toContain('careOrgVisibleAck');
     expect(detailSrc).toContain('<MeetingEcosystemSyncCard');
     expect(detailSrc).toContain('meetingVisibility={meeting.visibility}');
+    expect(detailSrc).toContain('minutesView.publishedItems.length > 0');
     expect(detailSrc).toContain('key={`ecosystem-sync:${serverUrl}:${orgSlug}:${userId ?? \'\'}:${meetingId}`}');
   });
 

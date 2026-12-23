@@ -31,9 +31,6 @@ export type MeetingDealUpdateConfirmed = Awaited<
 export type MeetingCrmActivityCreateInput = Parameters<
   LudyClient['crm']['activities']['create']
 >[0];
-export type MeetingCrmActivityCreated = Awaited<
-  ReturnType<LudyClient['crm']['activities']['create']>
->;
 export type MeetingProjectTaskAddInput = Parameters<LudyClient['projects']['addTask']>[0];
 export type MeetingProjectTaskAdded = Awaited<ReturnType<LudyClient['projects']['addTask']>>;
 
@@ -46,7 +43,7 @@ export type CrmActivityOutcome = NonNullable<MeetingCrmActivityCreateInput['outc
 export const DEAL_UPDATE_STEP_MAX = 160;
 export const DEAL_UPDATE_NOTE_MAX = 500;
 export const DEAL_UPDATE_MINUTES_KEY_MAX = 80;
-export const DEAL_UPDATE_DUE_ITEM_TITLE_MAX = 200;
+export const DEAL_UPDATE_DUE_ITEM_TITLE_MAX = 300;
 
 export const DEAL_UPDATE_STATUS_REASONS = Object.freeze([
   'off',
@@ -97,7 +94,7 @@ const CRM_ACTIVITY_OUTCOME_SET: ReadonlySet<string> = new Set(CRM_ACTIVITY_OUTCO
 
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_TIMESTAMPTZ_RE =
-  /^(?!0000-)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-](?:0\d|1[0-5])(?::?[0-5]\d)?)$/i;
+  /^(?!0000-)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-](?:0\d|1[0-5])(?::?[0-5]\d)?)$/;
 const ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
 
@@ -136,6 +133,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isUuidString(value: unknown): value is string {
+  return typeof value === 'string' && isValidUuid(value);
+}
+
 export function codePointLength(value: string): number {
   return Array.from(value).length;
 }
@@ -165,7 +166,7 @@ export function truncateUtf16(value: string, maxUnits: number): string {
 export function isValidCalendarDay(value: string): boolean {
   if (typeof value !== 'string') return false;
   const match = ISO_DAY_RE.exec(value);
-  if (!match?.[1] || !match[2] || !match[3]) return false;
+  if (!match) return false;
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
@@ -561,7 +562,7 @@ export function buildDealUpdateConfirmPayload(input: {
 
 export function sanitizeDealUpdateStatus(raw: unknown): MeetingDealUpdateStatus | null {
   if (!isRecord(raw)) return null;
-  if (!isValidUuid(raw.meetingId)) return null;
+  if (!isUuidString(raw.meetingId)) return null;
   if (
     typeof raw.available !== 'boolean' ||
     typeof raw.enabled !== 'boolean' ||
@@ -579,7 +580,7 @@ export function sanitizeDealUpdateStatus(raw: unknown): MeetingDealUpdateStatus 
   let deal: MeetingDealUpdateStatus['deal'] = null;
   if (raw.deal !== null && raw.deal !== undefined) {
     if (!isRecord(raw.deal)) return null;
-    if (!isValidUuid(raw.deal.id)) return null;
+    if (!isUuidString(raw.deal.id)) return null;
     if (typeof raw.deal.title !== 'string' || typeof raw.deal.stage !== 'string') return null;
     deal = {
       id: raw.deal.id,
@@ -625,7 +626,7 @@ export function sanitizeDealUpdateAnswer(raw: unknown): MeetingDealUpdateAnswer 
 
   let dealId: string | null = null;
   if (raw.dealId !== null && raw.dealId !== undefined) {
-    if (!isValidUuid(raw.dealId)) return null;
+    if (!isUuidString(raw.dealId)) return null;
     dealId = raw.dealId;
   }
 
@@ -673,7 +674,7 @@ export function sanitizeDealUpdateAnswer(raw: unknown): MeetingDealUpdateAnswer 
 
 export function sanitizeDealUpdateConfirmed(raw: unknown): MeetingDealUpdateConfirmed | null {
   if (!isRecord(raw)) return null;
-  if (!isValidUuid(raw.dealId) || !isValidUuid(raw.taskId)) return null;
+  if (!isUuidString(raw.dealId) || !isUuidString(raw.taskId)) return null;
   if (typeof raw.noteSaved !== 'boolean') return null;
   if (
     typeof raw.remindersClosed !== 'number' ||
@@ -918,10 +919,10 @@ export interface SanitizedCrmActivityCreated {
 
 export function sanitizeCrmActivityCreated(raw: unknown): SanitizedCrmActivityCreated | null {
   if (!isRecord(raw)) return null;
-  if (!isValidUuid(raw.id) || !isValidUuid(raw.partyId)) return null;
+  if (!isUuidString(raw.id) || !isUuidString(raw.partyId)) return null;
   if (typeof raw.title !== 'string') return null;
-  const dealId = isValidUuid(raw.dealId) ? raw.dealId : null;
-  const linkedTaskId = isValidUuid(raw.linkedTaskId) ? raw.linkedTaskId : null;
+  const dealId = isUuidString(raw.dealId) ? raw.dealId : null;
+  const linkedTaskId = isUuidString(raw.linkedTaskId) ? raw.linkedTaskId : null;
   return {
     id: raw.id,
     partyId: raw.partyId,
@@ -993,7 +994,7 @@ export function buildProjectTaskAddPayload(input: {
 
 export function sanitizeProjectTaskAdded(raw: unknown): MeetingProjectTaskAdded | null {
   if (!isRecord(raw)) return null;
-  if (!isValidUuid(raw.projectId) || !isValidUuid(raw.taskId)) return null;
+  if (!isUuidString(raw.projectId) || !isUuidString(raw.taskId)) return null;
   if (typeof raw.added !== 'boolean') return null;
   return {
     projectId: raw.projectId,

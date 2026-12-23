@@ -620,7 +620,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
     const err = linksQuery.error ?? dealStatusQuery.error;
     if (!err || isStaleSessionQueryError(err)) return;
     if (err.scope !== currentScope || err.epoch !== meetingsCache.epoch()) return;
-    if ((err.reason === 'forbidden' || err.reason === 'auth') && revokedErrRef.current !== err) {
+    if (err.reason === 'auth' && revokedErrRef.current !== err) {
       revokedErrRef.current = err;
       onScopeRevoked();
     } else if (err.reason === 'not-found' && notFoundErrRef.current !== err) {
@@ -810,7 +810,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
       if (!isSameTenantEpoch(activeScope, startEpoch) || dealOpSeqRef.current !== seq) return;
 
       if (!outcome.ok) {
-        if (outcome.reason === 'forbidden' || outcome.reason === 'auth') {
+        if (outcome.reason === 'auth') {
           onScopeRevoked();
           return;
         }
@@ -946,7 +946,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
       if (!isSameTenantEpoch(activeScope, startEpoch) || dealOpSeqRef.current !== seq) return;
 
       if (!outcome.ok) {
-        if (outcome.reason === 'forbidden' || outcome.reason === 'auth') {
+        if (outcome.reason === 'auth') {
           onScopeRevoked();
           return;
         }
@@ -1414,7 +1414,25 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
       ) : null}
 
       {!hasAnySection ? (
-        <Body tone="muted">{t('meetings.detail.ecosystemSync.emptyHint')}</Body>
+        linksQuery.isPending && !isReadOnly ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <ActivityIndicator color={palette.primary} />
+            <Body tone="muted">{t('meetings.detail.links.loading')}</Body>
+          </View>
+        ) : linksQuery.error && !isStaleSessionQueryError(linksQuery.error) ? (
+          <View style={{ gap: 8 }}>
+            <Banner tone="danger" {...ALERT_A11Y}>
+              <Body tone="danger">{t('meetings.detail.links.loadError')}</Body>
+            </Banner>
+            <SecondaryButton
+              label={t('meetings.detail.links.retry')}
+              disabled={isReadOnly}
+              onPress={() => void linksQuery.refetch()}
+            />
+          </View>
+        ) : (
+          <Body tone="muted">{t('meetings.detail.ecosystemSync.emptyHint')}</Body>
+        )
       ) : null}
 
       {/* Section 1: CRM Deal Update */}
