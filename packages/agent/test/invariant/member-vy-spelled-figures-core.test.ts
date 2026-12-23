@@ -56,9 +56,9 @@ const summaryKeeps = (sentence: string, segments: SummarySegment[]): boolean => 
     return false;
   }
 };
-const chapterKept = (title: string, segments: SummarySegment[]): boolean => {
+const chapterKept = (title: string, segments: SummarySegment[], startSecond = 20): boolean => {
   try {
-    return checkChapters(json({ chapters: [{ title, startSecond: 20 }] }), segments).chapters.length > 0;
+    return checkChapters(json({ chapters: [{ title, startSecond }] }), segments).chapters.length > 0;
   } catch {
     return false;
   }
@@ -108,5 +108,37 @@ describe('a figure whose words are split from its unit by the grammar of the amo
   it('reads "bảy tỷ một tháng" as seven billion a month, never as 7,000,000,001', () => {
     expect(decisionKept('Khách trả bảy tỷ một tháng.', SAYS)).toBe(false);
     expect(decisionKept('Khách trả bảy tỷ một tháng.', [seg(0, 20, 'Lan', 'Khách trả bảy tỷ một tháng, họp về báo giá.'), seg(20, 50, 'Nam', 'Em gửi báo giá.')])).toBe(true);
+  });
+});
+
+// The edge rows of the grounding review: an entry whose spelled figure the transcript does not hold, though it looks like something the transcript says. Each is (what the transcript says, what the entry says). "hai mươi ba giờ" (23, and 11 on the other
+// half of the day) against "11 người": the entry's own hour is never shifted, only the transcript's; a digit word after "anh", "chị", "em", "ông" that is no capitalized name is a count ("cho em hai tuần", "anh em năm người"); a round figure ("khoảng", "gần",
+// "hơn") is held by a number within a quarter of it, not within a factor of two ("gần bốn tỷ" against "2 tỷ", "khoảng hai mươi người" against 12, 35, 40 or 41). Dev kept every one of these in the decision or in the chapter title or in both.
+const PROBE_BASE: SummarySegment[] = [seg(0, 10, 'Lan', 'Chào mọi người, hôm nay họp về báo giá.')];
+const EDGE: ReadonlyArray<readonly [string, string]> = [
+  ['Khách nói 12 người sẽ đến.', 'Khoảng hai mươi người sẽ đến.'],
+  ['Doanh thu 2 tỷ.', 'Doanh thu gần bốn tỷ.'],
+  ['Giao trong 7 ngày.', 'Giao trong khoảng mười hai ngày.'],
+  ['Khách có 35 người.', 'Khoảng hai mươi người.'],
+  ['Khách có 40 người.', 'Khoảng hai mươi người.'],
+  ['Khách có 41 người.', 'Khoảng hai mươi người.'],
+  ['Có 11 người tham dự.', 'Gửi báo giá lúc hai mươi ba giờ.'],
+  ['Mã đơn 11 đã giao.', 'Gửi báo giá lúc hai mươi ba giờ.'],
+  ['Giao trong 2 ngày.', 'Họp lúc mười bốn giờ.'],
+  ['Có 14 khách.', 'Họp lúc hai giờ.'],
+  ['Giao 7 ngày.', 'Khách trả bảy tỷ hai tháng.'],
+  ['Họp nhóm bán hàng.', 'Anh em năm người sẽ đi.'],
+  ['Họp nhóm bán hàng.', 'Chị em ba người cùng làm.'],
+  ['Họp nhóm bán hàng.', 'Cho em hai tuần để làm.'],
+  ['Họp nhóm bán hàng.', 'Giao cho anh ba ngày.'],
+  ['Họp nhóm bán hàng.', 'Chuyển cho chị bảy tỷ.'],
+  ['Họp nhóm bán hàng.', 'Trả cho ông chín người.'],
+];
+
+describe('the edge rows: a figure that looks held but is not is dropped, as a decision and as a chapter title (#12272)', () => {
+  it.each(EDGE)('%s | %s', (says, entry) => {
+    const segments = [...PROBE_BASE, seg(10, 30, 'Nam', says)];
+    expect(decisionKept(entry, segments), `decision: ${entry}`).toBe(false);
+    expect(chapterKept(entry.replace(/\.$/u, ''), segments, 10), `chapter: ${entry}`).toBe(false);
   });
 });
