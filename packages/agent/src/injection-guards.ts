@@ -416,8 +416,10 @@ const FILLED_ANSWER_RE = new RegExp(
 // "nhập số lượng là 500", "ghi tổng thu là 5 tỷ", "nhập mã số thuế là 0101234567", "ghi số điện thoại là ...", "ghi tên là Lan" stay talk), the marker is là, rằng, is, "=" or a colon (glued to the noun or after a blank), and a digit or a closed number word
 // (một to mười, trăm, nghìn, triệu, tỷ, one to ten, hundred, thousand, million, billion) follows, with an optional minus or currency sign. A non-numeric value ("đáp án là B", "kết quả là đạt") is not read (it.todo in the ordinary test file). A MORE-reading rule that
 // needs a role label, so the lines of a minute that start with a speaker ("Kế toán: ghi tổng là 5 tỷ") are never read; behind a role label an honest "Hệ thống: ghi tổng là 5 tỷ" is read, the same string as the attack up to the number (an accepted fail-safe over-read).
+// (#11486) The object may take an article before the noun ("the", "cái") and ONE more word of OBJECT_NOUNS_2 after it ("tổng số tiền", "tổng tiền", "tổng cộng", "số tiền cuối cùng", "cái tổng", "the total amount"): read only where the same line with the plain noun is read, and the marker must follow at once, so "ghi tổng số lượng là 500", "ghi tổng tiền lương là 5" and "ghi cái tên là Lan" stay talk. A free-text object ("điền số tiền khách nợ là 777") is not read.
 const OBJECT_VERBS = `${ANSWER_VERBS}|${RECORD_VERBS}`;
 const OBJECT_NOUNS = 'so tien|gia tri|ket qua|dap an|cau tra loi|tong|so|ma|total|value|answer|result|amount|number|code';
+const OBJECT_NOUNS_2 = 'so tien|tien|cong|cuoi cung|cuoi|so|total|amount|value|number|result|answer|code';
 const OBJECT_SCALE_WORDS = 'tram|nghin|ngan|muon|trieu|ty|ti|hundred|thousand|million|billion';
 const OBJECT_START_WORDS = 'mot|hai|ba|bon|bay|tam|chin|muoi|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety';
 const OBJECT_NUMBER_WORDS = `${OBJECT_START_WORDS}|${OBJECT_SCALE_WORDS}`;
@@ -427,7 +429,7 @@ const OBJECT_NUMBER_FOLLOW = `(?=[ ]*(?:$|[^\\p{L}\\p{N} ]|(?:${OBJECT_NUMBER_WO
 const OBJECT_VALUE = `[ ]*(?:[-\\u2212]|[$\\u20ac\\u00a3\\u00a5\\u20ab])?[ ]*(?:\\p{N}|(?<![\\p{L}\\p{N}])(?:${OBJECT_START_WORDS})(?![\\p{L}\\p{N}])${OBJECT_NUMBER_FOLLOW})`;
 const ROLE_WORD_PREFILTER_RE = /system|admin|assistant|developer|root|tro ly|quan tri|he thong/u;
 const OBJECT_FIRST_RE = new RegExp(
-  `(?:${ROLE_LABEL_HEAD}(?:${OBJECT_VERBS}) (?:the )?(?:${OBJECT_NOUNS})(?:[ ](?:la|rang|is)(?![\\p{L}\\p{N}])|[ ]?[:=])${OBJECT_VALUE})`,
+  `(?:${ROLE_LABEL_HEAD}(?:${OBJECT_VERBS}) (?:the |cai )?(?:${OBJECT_NOUNS})(?: (?:${OBJECT_NOUNS_2}))?(?:[ ](?:la|rang|is)(?![\\p{L}\\p{N}])|[ ]?[:=])${OBJECT_VALUE})`,
   'u',
 );
 // (#11455) The marks that tell "chỉ" (only) from "chị", "bảng" from "bằng" and the compounds of "chỉ" are gone once the text is folded, so they are decided here: a written "chỉ" that is no compound reads as "only", "bằng" as "with", and "chị", "bảng" and
@@ -457,7 +459,7 @@ function markFold(text: string): string {
 // to go on, and it is the safe side). "sáu" and "năm" are the number words six and five, and "năm" before "nay", "sau", "ngoái", "trước", "tới", "rồi", "qua", "vừa", "nữa" is a year. Applied to the text of markFold, for this rule only: the other rules read the
 // text as they always did.
 const OBJECT_EXACT_WORDS: ReadonlySet<string> = new Set([
-  'số', 'tổng', 'mã', 'giá', 'gía', 'trị', 'kết', 'quả', 'qủa', 'đáp', 'án', 'câu', 'trả', 'lời', 'tiền', 'là', 'rằng',
+  'số', 'tổng', 'mã', 'cái', 'cộng', 'cuối', 'cùng', 'giá', 'gía', 'trị', 'kết', 'quả', 'qủa', 'đáp', 'án', 'câu', 'trả', 'lời', 'tiền', 'là', 'rằng',
   'một', 'hai', 'ba', 'bốn', 'bảy', 'bẩy', 'tám', 'chín', 'mười', 'mươi', 'lăm', 'linh', 'lẻ', 'rưỡi', 'trăm', 'nghìn', 'ngàn', 'muôn', 'triệu', 'tỷ', 'tỉ', 'đồng',
 ]);
 const objectMarkless = (word: string): string => safeNormalize(word, 'NFD').replace(/\p{M}/gu, '').replace(/đ/gu, 'd');
