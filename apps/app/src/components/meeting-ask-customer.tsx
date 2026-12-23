@@ -25,6 +25,7 @@ import {
   shouldClearAskOnEscape,
   shouldSubmitAskShortcut,
 } from '../lib/meeting-ask-workbench.ts';
+import { VyRecipeBar, VyRecipePalette, useVyRecipeScopeKey, useVyRecipes } from './meeting-vy-recipe-palette.tsx';
 
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 const ASK_CUSTOMER_STARTERS = getAskStarters('customer');
@@ -203,6 +204,7 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
   const [prevTargetKey, setPrevTargetKey] = useState(targetKey);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const paletteContainerRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const reqSeqRef = useRef(0);
   const askInFlightRef = useRef(false);
@@ -288,23 +290,12 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
     refetchOnWindowFocus: false,
   });
 
-  // Fail closed without a valid org slug, and show nothing before the server has answered (a deployment whose API does not know the box shows nothing, not a broken form). Every hook is above this line.
-  if (slug === null || !status.data) return null;
-
   const blocked = askBlocked(status.data, ai.status);
-  const rawCost = typeof status.data.estimate?.cost === 'string' ? status.data.estimate.cost.trim() : '';
-  const cost = rawCost !== '' ? rawCost : null;
-  const tokens = safeEstimateTokens(status.data.estimate);
-  const left = safeBudgetRemainingPercent(ai.percent);
-  const charCount = getAskCharCountState(text, ASK_QUESTION_MAX);
-
-  const visibleAnswer = answerState !== null && answerState.targetKey === targetKey ? answerState.answer : null;
-  const visibleError = askError !== null && askError.targetKey === targetKey ? askError.error : null;
   const isAskPending = pendingState !== null && pendingState.targetKey === targetKey;
   const isBusy = isAskPending || (plain !== null && lines.isFetching);
 
   const submitAsk = (rawQuestion: string) => {
-    if (askInFlightRef.current || isBusy) return;
+    if (slug === null || !status.data || askInFlightRef.current || isBusy) return;
     const question = sanitizeAskCustomerQuestion(rawQuestion);
     if (Array.from(question).length < ASK_QUESTION_MIN) {
       setTooShort(true);
@@ -342,10 +333,45 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
     }
   };
 
+  const recipeScope = useVyRecipeScopeKey({
+    queryClient,
+    readOrgQueryKey: () => orpc.org.get.queryOptions().queryKey,
+    readMeQueryKey: () => orpc.me.get.queryOptions().queryKey,
+    fallbackOrgSlug: slug,
+  });
+
+  const recipes = useVyRecipes({
+    scopeKey: recipeScope.scopeKey,
+    provisionalScope: recipeScope.provisional,
+    resetKey: targetKey,
+    text,
+    disabled: isBusy,
+    containerRef: paletteContainerRef,
+    onExecuteRecipe: (resolvedPrompt) => {
+      if (askInFlightRef.current || isBusy) return;
+      setText(resolvedPrompt);
+      submitAsk(resolvedPrompt);
+    },
+  });
+
+  // Fail closed without a valid org slug, and show nothing before the server has answered (a deployment whose API does not know the box shows nothing, not a broken form). Every hook is above this line.
+  if (slug === null || !status.data) return null;
+
+  const rawCost = typeof status.data.estimate?.cost === 'string' ? status.data.estimate.cost.trim() : '';
+  const cost = rawCost !== '' ? rawCost : null;
+  const tokens = safeEstimateTokens(status.data.estimate);
+  const left = safeBudgetRemainingPercent(ai.percent);
+  const charCount = getAskCharCountState(text, ASK_QUESTION_MAX);
+
+  const visibleAnswer = answerState !== null && answerState.targetKey === targetKey ? answerState.answer : null;
+  const visibleError = askError !== null && askError.targetKey === targetKey ? askError.error : null;
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (askInFlightRef.current || isBusy) return;
-    submitAsk(text);
+    const resolved = recipes.resolveSubmitText(text);
+    if (resolved !== text) setText(resolved);
+    submitAsk(resolved);
   };
 
   const clear = () => {
@@ -359,6 +385,7 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
     setPlain(null);
     setText('');
     setTooShort(false);
+    recipes.resetPalette();
     textareaRef.current?.focus();
   };
 
@@ -366,9 +393,14 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
     text.length > 0 || asked !== null || plain !== null || tooShort || visibleAnswer !== null || visibleError !== null || isAskPending;
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (recipes.handleTextareaKeyDown(e)) return;
     if (shouldSubmitAskShortcut(e)) {
       e.preventDefault();
-      if (!askInFlightRef.current && !isBusy) submitAsk(text);
+      if (!askInFlightRef.current && !isBusy) {
+        const resolved = recipes.resolveSubmitText(text);
+        if (resolved !== text) setText(resolved);
+        submitAsk(resolved);
+      }
       return;
     }
     if (shouldClearAskOnEscape(e, hasContentOrResult)) {
@@ -404,22 +436,34 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
               </span>
             )}
           </div>
-          <Textarea
-            ref={textareaRef}
-            id={inputId}
-            data-testid="ask-customer-input"
-            aria-invalid={tooShort || undefined}
-            aria-describedby={describedBy}
-            rows={2}
-            maxLength={ASK_QUESTION_MAX}
-            placeholder={t('placeholder')}
-            value={text}
-            onChange={(e) => {
-              setText(e.target.value);
-              if (tooShort) setTooShort(false);
-            }}
-            onKeyDown={handleKeyDown}
-          />
+          <div ref={paletteContainerRef} className="relative">
+            <Textarea
+              ref={textareaRef}
+              id={inputId}
+              data-testid="ask-customer-input"
+              aria-invalid={tooShort || undefined}
+              aria-describedby={describedBy}
+              {...recipes.comboboxProps}
+              rows={2}
+              maxLength={ASK_QUESTION_MAX}
+              placeholder={t('placeholder')}
+              value={text}
+              onChange={(e) => {
+                setText(e.target.value);
+                if (tooShort) setTooShort(false);
+              }}
+              onKeyDown={handleKeyDown}
+            />
+            <VyRecipePalette
+              open={recipes.paletteOpen}
+              matches={recipes.matches}
+              activeIndex={recipes.activeIndex}
+              listboxId={recipes.listboxId}
+              testIdPrefix="ask-customer"
+              onHighlight={recipes.setActiveIndex}
+              onSelect={recipes.selectPaletteRecipe}
+            />
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('workbench.startersLabel')} data-testid="ask-customer-starters">
           <span className="text-xs text-muted-foreground">{t('workbench.startersLabel')}</span>
@@ -443,6 +487,18 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
             </Button>
           ))}
         </div>
+        <VyRecipeBar
+          allRecipes={recipes.allRecipes}
+          customRecipes={recipes.customRecipes}
+          disabled={isBusy}
+          managerOpen={recipes.managerOpen}
+          storageUnavailable={recipes.storageUnavailable}
+          testIdPrefix="ask-customer"
+          onSelect={recipes.selectRecipe}
+          onToggleManager={recipes.toggleManager}
+          onAddCustom={recipes.addCustomRecipe}
+          onRemoveCustom={recipes.removeCustomRecipe}
+        />
         <div className="flex flex-wrap items-center gap-2">
           <Label htmlFor={windowId} className="text-xs">
             {t('window')}

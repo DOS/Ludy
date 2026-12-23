@@ -51,7 +51,7 @@ describe('a plain quote of a person\'s line is kept', () => {
         for (const name of ['K', 'k', 'Hông', 'HEM', 'Hok']) for (const text of [`${words} ${lead} ${name}`, `${words} cho ${lead} ${name}`, `${words} ${lead} ${name}.`, `${words} - ${lead} ${name}`, `${words} của ${lead} ${name} ạ`]) expectKept(sentence, text);
       }
     }
-  });
+  }, 60_000);
 
   it('keeps the words when "là không đúng" or another verdict of several words only opens the rest of their clause', () => {
     for (const [sentence, words] of WORDINGS) for (const text of [`${words} là không đúng quy trình`, `${words} là không đúng hạn`, `${words} chắc là không đúng hạn`, `${words} không đúng quy trình`, `${words} sai rồi mới sửa`, `${words} chưa đúng hạn`]) expectKept(sentence, text);

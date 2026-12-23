@@ -575,14 +575,14 @@ describe('ProposalDetail and InboxDetailPage', () => {
     expect(embedded).toContain(catalog('vi').inbox.preview.openDetail);
   });
 
-  // (#12077) The page is never without its one h1: while the proposal loads the screen is named by a screen-reader-only h1 (the 360px axe walk, page-has-heading-one), the proposal's own header takes over once it is loaded, and embedded in the Inbox there is none (an h2 under the Inbox's own h1).
+  // (#12077) The page is never without its one h1: while the proposal loads the screen is named by an h1 with no size (the 360px axe walk, page-has-heading-one; a browser test that waits for a visible h1 skips it), the proposal's own header takes over once it is loaded, and embedded in the Inbox there is none (an h2 under the Inbox's own h1).
   it('names the page with one h1 while the proposal loads, and the embedded preview with none', () => {
     seedInboxBase();
     state.qc.removeQueries({ queryKey: ['inbox', 'get', { id: 'p1' }] });
     state.viewport = 'mobile';
     const loading = renderNode(<InboxDetailPage />, 'vi');
     expect((loading.match(/<h1\b/g) ?? []).length).toBe(1);
-    expect(loading).toContain(`<h1 class="sr-only">${catalog('vi').inbox.title}</h1>`);
+    expect(loading).toContain(`<h1 class="absolute size-0 overflow-hidden">${catalog('vi').inbox.title}</h1>`);
     const embedded = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'vi');
     expect((embedded.match(/<h1\b/g) ?? []).length).toBe(0);
   });

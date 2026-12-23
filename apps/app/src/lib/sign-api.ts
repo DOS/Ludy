@@ -1632,6 +1632,18 @@ export const signApi = {
     copyFieldLogic?: boolean;
     status?: 'draft' | 'active';
   }) => client.sign.template.create({ ...input, idempotencyKey: crypto.randomUUID() }),
+  createTemplateFromEnvelope: (input: {
+    envelopeId: string;
+    title?: string;
+    description?: string | null;
+    routingMode?: SignRoutingMode;
+    allowDelegation?: boolean;
+    subject?: string | null;
+    message?: string | null;
+    expiresInHours?: number | null;
+    roleLabelStyle?: 'party_vi' | 'signer_en';
+    status?: 'draft' | 'active';
+  }) => client.sign.template.create_from_envelope({ ...input, idempotencyKey: crypto.randomUUID() }),
   duplicateTemplate: (input: {
     sourceTemplateId: string;
     title: string;
