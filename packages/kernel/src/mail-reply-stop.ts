@@ -5,20 +5,20 @@
 //   - the reply answers, in its In-Reply-To (the direct parent, never an older mail of the thread), a follow-up mail of THIS org (`source` meetings.followup, one that went out) addressed to the very address that wrote:
 //     the Message-ID, or the SES form of it;
 //   - the receiving server vouched for the sender (`verified`), as for the campaign replies of #9834: a sender it did not vouch for may be anyone writing as the customer.
-// Then the address is put on the org's suppression list with the narrow scope `followup` (it stops the follow-up email on the kernel send path, so an invoice or a quote by mail still goes; the Email module's campaign and audience readers still read any live row as a block until #12195), pointing at the mail it answers; every later follow-up to it
+// Then the address is put on the org's suppression list with the narrow scope `followup` (it stops the follow-up email on the kernel send path, so an invoice or a quote by mail still goes; the Email module's campaign, audience and sequence readers still read any live row as a block until #12195), pointing at the mail it answers; every later follow-up to it
 // is recorded as suppressed and never queued. Nothing else changes: an address that is not on the list is not touched, a second reply adds nothing (the live row is unique) and a stop that a person lifted is not made
 // again by the same mail. The sender of the follow-up mail (the recorder) is told by a notification that opens the Inbox thread of the reply: a stop was applied, or one was read and could not be applied (the sender is not verified), so
 // the address can be added by hand. The notification holds ids and the outcome only, once per reply. The audit row holds ids only.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { FOLLOWUP_MAIL_SOURCE, FOLLOWUP_STOP_KIND, CONVERSATION_BODY_MAX, isFollowupStopReply } from '@ludy/kernel-contract';
+import { FOLLOWUP_STOP_KIND, SUPPRESSION_SCOPE_SOURCES, CONVERSATION_BODY_MAX, isFollowupStopReply } from '@ludy/kernel-contract';
 import { defineCommand, sha256Hex, type CommandContext } from '@ludy/kernel-runtime';
 import { sesProviderIdsFromRefs } from './conversations.ts';
 import { mailAddressHash } from './mail.ts';
 import { notifyMembers } from './notifications.ts';
 
 // The mails a stop reply may answer: the sources of follow-up mail that carries the line "reply to stop". A mail source is added here only when its mail says so.
-export const REPLY_STOP_SOURCES: readonly string[] = [FOLLOWUP_MAIL_SOURCE];
+export const REPLY_STOP_SOURCES: readonly string[] = SUPPRESSION_SCOPE_SOURCES.followup;
 // A mail that reached the person (a queued or sending one has not gone yet, so no reply can answer it; a bounced, suppressed or failed one did not arrive).
 const WENT_OUT = ['sent', 'delivered', 'ambiguous'];
 

@@ -17,7 +17,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { FOLLOWUP_MAIL_SOURCE, ROADMAP_SHIPPED_MAIL_SOURCE, ROADMAP_SHIPPED_MAIL_TEMPLATE, isMailAddress, zId } from '@ludy/kernel-contract';
+import { ROADMAP_SHIPPED_MAIL_SOURCE, suppressionScopesForSource, ROADMAP_SHIPPED_MAIL_TEMPLATE, isMailAddress, zId } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { recordReviewAskSentIfNeeded } from './review-ask-activity.ts';
 
@@ -25,7 +25,7 @@ const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 export type MailStream = 'system' | 'transactional' | 'marketing';
-// `followup` (#12178) stops only the mail of source `meetings.followup`, the thank-you email after a meeting, on the kernel send path (`isSuppressed`, `createMailMessage`); the sign-up confirmation, the opt-in, sequence enrolment and the quote preflight ignore it. The Email module's campaign, audience and consent-import readers still read ANY live row as a block (#12195).
+// `followup` (#12178) stops only the mail of source `meetings.followup`, the thank-you email after a meeting, on the kernel send path (`isSuppressed`, `createMailMessage`); the sign-up confirmation, the opt-in and its double opt-in token, the public Email API v1 list and the quote preflight ignore it. The Email module's campaign, audience, consent-import and sequence readers (and a few others) still read ANY live row as a block (#12195).
 export type MailScope = 'all' | 'marketing' | 'followup';
 
 // The right-hand side of the Message-ID when the deployment names none: a reserved name (RFC 2606) no mail system
@@ -90,7 +90,7 @@ async function softBouncePaused(ctx: Pick<CommandContext, 'trx' | 'orgId'>, hash
 // marketing mail one of scope 'marketing' or a run of soft bounces, or for the follow-up email (`source` meetings.followup) one of scope 'followup'.
 export async function isSuppressed(ctx: Pick<CommandContext, 'trx' | 'orgId'>, hash: string, stream: MailStream, now: Date = new Date(), source: string | null = null): Promise<boolean> {
   const scopes: MailScope[] = stream === 'marketing' ? ['all', 'marketing'] : ['all'];
-  if (source === FOLLOWUP_MAIL_SOURCE) scopes.push('followup');
+  scopes.push(...suppressionScopesForSource(source));
   const row = await ctx.trx
     .selectFrom('ludy_kernel.mail_suppression')
     .select('id')
@@ -294,7 +294,7 @@ export async function batchCreateMailMessages(ctx: CommandContext, mails: readon
     const hash = hashesByTo.get(to)!;
     const scopes = suppressionScopes.get(hash);
     const suppressed = Boolean(
-      scopes?.has('all') || (mail.stream === 'marketing' && (scopes?.has('marketing') || softBounceSuppressed.has(hash))) || (mail.source === FOLLOWUP_MAIL_SOURCE && scopes?.has('followup')),
+      scopes?.has('all') || (mail.stream === 'marketing' && (scopes?.has('marketing') || softBounceSuppressed.has(hash))) || suppressionScopesForSource(mail.source).some((scope) => scopes?.has(scope)),
     );
     const status: MailRecord['status'] = suppressed ? 'suppressed' : mail.status;
     const id = randomUUID();

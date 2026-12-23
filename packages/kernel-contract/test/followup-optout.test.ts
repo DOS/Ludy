@@ -2,6 +2,7 @@
 // The stop-word recogniser of the follow-up opt-out by reply (#12178): the closed set, read as the whole first line of what the sender wrote. Measured against honest reply text (a negation, a sentence that mentions stopping, a name,
 // quoted history, a signature, our own footer quoted back) with a target of 0 false stops, and against every stop phrase decorated the ways people write it, with a target of 0 misses.
 import { describe, expect, it } from 'vitest';
+import { FOLLOWUP_MAIL_SOURCE, SUPPRESSION_SCOPE_SOURCES, suppressionScopesForSource } from '../src/meeting-followup.ts';
 import { FOLLOWUP_OPTOUT_LINE, FOLLOWUP_STOP_LINE_MAX, FOLLOWUP_STOP_PHRASES, isFollowupStopReply } from '../src/followup-optout.ts';
 
 const forms = (text: string): string[] => [text, text.normalize('NFD'), text.toUpperCase(), text.toLowerCase()];
@@ -112,4 +113,12 @@ describe('isFollowupStopReply', () => {
     isFollowupStopReply('> a\n'.repeat(200_000));
     expect(performance.now() - started).toBeLessThan(3000);
   }, 60_000);
+});
+
+describe('the suppression scope map (#12178)', () => {
+  it('binds the followup scope to the follow-up mail source in one map', () => {
+    expect(SUPPRESSION_SCOPE_SOURCES).toEqual({ followup: [FOLLOWUP_MAIL_SOURCE] });
+    expect(suppressionScopesForSource(FOLLOWUP_MAIL_SOURCE)).toEqual(['followup']);
+    for (const source of ['finance.invoice', 'email.campaign', 'meetings.summary_ready', 'meetings.followups', '', null]) expect(suppressionScopesForSource(source), String(source)).toEqual([]);
+  });
 });

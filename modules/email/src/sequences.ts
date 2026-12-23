@@ -2271,7 +2271,6 @@ export const emailSequenceEnroll = defineCommand({
         FROM ludy_kernel.mail_suppression ms
        WHERE ms.org_id = ${ctx.orgId}::uuid
          AND ms.to_hash = ${hash}
-         AND ms.scope <> 'followup'
          AND ms.lifted_at IS NULL
        ORDER BY
          CASE

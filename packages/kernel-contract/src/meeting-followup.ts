@@ -24,6 +24,19 @@ export const FOLLOWUP_NOTE_MAX = 4000;
 export const FOLLOWUP_MAIL_SOURCE = 'meetings.followup';
 /** The notification to the sender of a follow-up mail when a reply asked to stop it (#12178): `detail.outcome` is `applied` (the address is stopped) or `unverified` (a stop was read but could not be applied; add the address by hand). It opens the Inbox thread of the reply. */
 export const FOLLOWUP_STOP_KIND = 'meetings.followup_stop';
+
+/**
+ * The narrow suppression scopes and the mail sources each one stops (#12178): a row of scope `followup` stops mail of source `meetings.followup` alone. The one place that binds a scope to its sources: the kernel send
+ * path (`isSuppressed`, `createMailMessage`) reads it to decide which scopes apply to a mail, and `kernel.mail.reply_stop` reads it for the mails a stop reply may answer. A second per-source opt-out would move to a
+ * `source` column on `mail_suppression` rather than add scopes here.
+ */
+export const SUPPRESSION_SCOPE_SOURCES: Readonly<Record<'followup', readonly string[]>> = { followup: [FOLLOWUP_MAIL_SOURCE] };
+
+/** The narrow suppression scopes that apply to mail of this source (none for any source but the follow-up email). */
+export function suppressionScopesForSource(source: string | null): Array<keyof typeof SUPPRESSION_SCOPE_SOURCES> {
+  if (source === null) return [];
+  return (Object.keys(SUPPRESSION_SCOPE_SOURCES) as Array<keyof typeof SUPPRESSION_SCOPE_SOURCES>).filter((scope) => SUPPRESSION_SCOPE_SOURCES[scope].includes(source));
+}
 export const FOLLOWUP_MAIL_TEMPLATE = 'meetings.followup';
 
 export const FOLLOWUP_STYLES = ['structured', 'personal_note'] as const;
