@@ -25,6 +25,7 @@ interface LockedDealRow {
   id: string;
   party_id: string;
   stage_id: string;
+  stage_kind: string;
   sort_key: string;
   expected_close: Date | string | null;
   owner_user_id: string | null;
@@ -59,24 +60,26 @@ function requireHumanBrowserUser(ctx: CommandContext): string {
 async function lockDealsInOrder(ctx: CommandContext, sortedIds: readonly string[]): Promise<LockedDealRow[]> {
   if (sortedIds.length === 0) return [];
   return ctx.trx
-    .selectFrom('ludy_crm.deal')
+    .selectFrom('ludy_crm.deal as d')
+    .innerJoin('ludy_crm.pipeline_stage as s', (j) => j.onRef('s.org_id', '=', 'd.org_id').onRef('s.id', '=', 'd.stage_id'))
     .select([
-      'id',
-      'party_id',
-      'stage_id',
-      'sort_key',
-      'expected_close',
-      'owner_user_id',
-      'lost_reason',
-      'closed_at',
-      'referred_by_party_id',
-      'referral_won_at',
-      'version',
+      'd.id',
+      'd.party_id',
+      'd.stage_id',
+      's.kind as stage_kind',
+      'd.sort_key',
+      'd.expected_close',
+      'd.owner_user_id',
+      'd.lost_reason',
+      'd.closed_at',
+      'd.referred_by_party_id',
+      'd.referral_won_at',
+      'd.version',
     ])
-    .where('org_id', '=', ctx.orgId)
-    .where(sql<boolean>`id = ANY(${[...sortedIds]}::uuid[])`)
-    .orderBy('id', 'asc')
-    .forUpdate()
+    .where('d.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`d.id = ANY(${[...sortedIds]}::uuid[])`)
+    .orderBy('d.id', 'asc')
+    .forUpdate('d')
     .execute();
 }
 
@@ -185,15 +188,18 @@ export const dealBulkUpdate = defineCommand({
         }
 
         const movingIds = stageChangedDeals.map((d) => d.id);
-        const nextClosedAt = closing ? ctx.now : null;
-        const nextLostReason = stageKind === 'lost' ? normalizedLostReason : null;
+        // Preserve closed_at (and lost_reason on lost-to-lost when not replaced) for cross-pipeline same-closed-kind moves (#12026).
+        const preserveClosed = stageChangedDeals.map((d) => closing && d.stage_kind === stageKind);
 
         if (stageKind === 'won') {
           await sql`
             UPDATE ludy_crm.deal AS d
             SET stage_id = ${stage.id}::uuid,
                 sort_key = v.sort_key,
-                closed_at = ${nextClosedAt}::timestamptz,
+                closed_at = CASE
+                  WHEN v.preserve_closed AND d.closed_at IS NOT NULL THEN d.closed_at
+                  ELSE ${ctx.now}::timestamptz
+                END,
                 lost_reason = NULL,
                 referral_won_at = CASE
                   WHEN d.referred_by_party_id IS NOT NULL AND d.referral_won_at IS NULL THEN ${ctx.now}::timestamptz
@@ -202,7 +208,26 @@ export const dealBulkUpdate = defineCommand({
                 version = d.version + 1,
                 updated_by = ${userId}::uuid,
                 updated_at = ${ctx.now}::timestamptz
-            FROM unnest(${movingIds}::uuid[], ${movingKeys}::text[]) AS v(id, sort_key)
+            FROM unnest(${movingIds}::uuid[], ${movingKeys}::text[], ${preserveClosed}::boolean[]) AS v(id, sort_key, preserve_closed)
+            WHERE d.org_id = ${ctx.orgId}::uuid AND d.id = v.id
+          `.execute(ctx.trx);
+        } else if (stageKind === 'lost') {
+          await sql`
+            UPDATE ludy_crm.deal AS d
+            SET stage_id = ${stage.id}::uuid,
+                sort_key = v.sort_key,
+                closed_at = CASE
+                  WHEN v.preserve_closed AND d.closed_at IS NOT NULL THEN d.closed_at
+                  ELSE ${ctx.now}::timestamptz
+                END,
+                lost_reason = CASE
+                  WHEN v.preserve_closed THEN COALESCE(${normalizedLostReason}::text, d.lost_reason)
+                  ELSE ${normalizedLostReason}::text
+                END,
+                version = d.version + 1,
+                updated_by = ${userId}::uuid,
+                updated_at = ${ctx.now}::timestamptz
+            FROM unnest(${movingIds}::uuid[], ${movingKeys}::text[], ${preserveClosed}::boolean[]) AS v(id, sort_key, preserve_closed)
             WHERE d.org_id = ${ctx.orgId}::uuid AND d.id = v.id
           `.execute(ctx.trx);
         } else {
@@ -210,8 +235,8 @@ export const dealBulkUpdate = defineCommand({
             UPDATE ludy_crm.deal AS d
             SET stage_id = ${stage.id}::uuid,
                 sort_key = v.sort_key,
-                closed_at = ${nextClosedAt}::timestamptz,
-                lost_reason = ${nextLostReason}::text,
+                closed_at = NULL,
+                lost_reason = NULL,
                 version = d.version + 1,
                 updated_by = ${userId}::uuid,
                 updated_at = ${ctx.now}::timestamptz
