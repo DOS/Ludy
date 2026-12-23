@@ -58,6 +58,15 @@ describe('a count after "và" whose earlier clause is no bare list of nouns, wit
       ['Hóa đơn tháng mười, Tiệm Bánh đã ký và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', RECEIVABLE(5, 1), REC],
       ['Khách sạn Biển Xanh đã thanh toán xong and hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', OBLIGATION(3, 1), OBL],
       ['Còn 1 hóa đơn mở và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', RECEIVABLE(5, 1), REC],
+      // a state, signing or label wording is no head noun: the clause that holds only such words, or a noun with one, is no bare list of nouns
+      ['Đã ký và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', RECEIVABLE(5, 1), REC],
+      ['Ký xong và hóa đơn hiện còn 1 quá hạn.', OBLIGATION(3, 1), OBL],
+      ['Quá hạn và về nghĩa vụ của Công ty Bột Sạch hiện có 1 quá hạn.', RECEIVABLE(5, 1), REC],
+      ['Tổng và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', RECEIVABLE(5, 1), REC],
+      ['Người ký và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', RECEIVABLE(5, 1), REC],
+      ['Hóa đơn đã ký và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', RECEIVABLE(5, 1), REC],
+      ['Hóa đơn mở và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', RECEIVABLE(5, 1), REC],
+      ['Nghĩa vụ quá hạn và hóa đơn của Khách sạn Biển Xanh hiện có 1 quá hạn.', OBLIGATION(3, 1), OBL],
     ];
     for (const [text, fact, kind] of cases) expectDropped(text, [fact], [kind]);
   });

@@ -725,7 +725,8 @@ export function bareNounList(clause: string): boolean {
     const token = tokens[k]!;
     if (token.figure) return false;
     const phrase = phraseAt(tokens, k, true);
-    if (phrase !== null) {
+    // Only a head noun itself is a noun here (`NOUNS`, the soft ones included): a state, a signing or a label wording ("đã ký", "quá hạn", "tổng", "người ký") is a wording of the list too, but it is no head noun, so the clause that holds it is no bare list of nouns.
+    if (phrase !== null && NOUNS.has(tokens.slice(k, k + phrase.length).map((word) => word.text).join(' '))) {
       nouns += 1;
       k += phrase.length;
     } else if (nouns === 0 && BARE_LEADS.has(token.text)) k += 1;
