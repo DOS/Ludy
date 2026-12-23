@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { dropSelectors, plainLine, plainText } from '../src/plain-line.ts';
 import { EXTENDED_PICTOGRAPHIC_RANGES, FORMAT_PRIVATE_UNASSIGNED_SURROGATE_RANGES } from '../src/plain-line-ranges.ts';
 
-const REFERENCE_DROPPED = /[\p{Cf}\p{Co}\p{Cn}\p{Cs}\u115f\u1160\u180b-\u180d\u2800\u3164\uffa0]+|\u034f/gu;
+const REFERENCE_DROPPED = new RegExp('[\\p{Cf}\\p{Co}\\p{Cn}\\p{Cs}\\u115f\\u1160\\u180b-\\u180d\\u2800\\u3164\\uffa0]+|\\u034f', 'gu');
 const REFERENCE_SELECTOR_RUN = /([^\ufe00-\ufe0f\u{e0100}-\u{e01ef}]?)([\ufe00-\ufe0f\u{e0100}-\u{e01ef}]+)/gsu;
 const REFERENCE_EMOJI_FORM = /^\p{Extended_Pictographic}$/u;
 const referenceDropSelectors = (value: string): string =>
@@ -68,9 +68,9 @@ describe('the explicit ranges equal the property classes they replace, for every
     const wrong: string[] = [];
     for (let code = 0; code < 0x110000; code += 1) {
       const ch = cp(code);
-      if (/^[\u0000-\u001f\u007f-\u009f]$/u.test(ch) !== /^\p{Cc}$/u.test(ch)) wrong.push(`cc ${hex(code)}`);
+      if (new RegExp('^[\\u0000-\\u001f\\u007f-\\u009f]$', 'u').test(ch) !== /^\p{Cc}$/u.test(ch)) wrong.push(`cc ${hex(code)}`);
       if (/^[\u2028\u2029]$/u.test(ch) !== /^[\p{Zl}\p{Zp}]$/u.test(ch)) wrong.push(`z ${hex(code)}`);
-      if (/^[\u0000-\u0009\u000b-\u001f\u007f-\u009f]$/u.test(ch) !== /^[^\P{Cc}\n]$/u.test(ch)) wrong.push(`cc-not-newline ${hex(code)}`);
+      if (new RegExp('^[\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f]$', 'u').test(ch) !== /^[^\P{Cc}\n]$/u.test(ch)) wrong.push(`cc-not-newline ${hex(code)}`);
     }
     expect(wrong).toEqual([]);
   });

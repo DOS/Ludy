@@ -17,6 +17,9 @@ const DROPPED_LINE_CHARS_RE = new RegExp(`[${FORMAT_PRIVATE_UNASSIGNED_SURROGATE
 const SELECTOR_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
 // The base is never a selector itself, so a run at the start of the text is dropped whole.
 const SELECTOR_RUN_RE = /([^\ufe00-\ufe0f\u{e0100}-\u{e01ef}]?)([\ufe00-\ufe0f\u{e0100}-\u{e01ef}]+)/gsu;
+// The controls (general category Cc), the line and paragraph separators (Zl, Zp) and white space; and the controls but the line feed. Written as text so that no control character stands in a literal.
+const CONTROL_SEPARATOR_SPACE_RE = new RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\s]+', 'gu');
+const CONTROL_NOT_NEWLINE_RE = new RegExp('[\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f]+', 'gu');
 const EMOJI_FORM_RE = new RegExp(`^[${EXTENDED_PICTOGRAPHIC_RANGES}]$`, 'u');
 // Drops every variation selector but one U+FE0E or U+FE0F after a character with an emoji form: a person's emoji keeps its presentation, a hidden payload (a run of selectors, or selectors after a letter) goes.
 export function dropSelectors(value: string): string {
@@ -30,7 +33,7 @@ export function dropSelectors(value: string): string {
 
 export function plainLine(value: string, max: number): string {
   const dropped = dropSelectors(value.replace(DROPPED_LINE_CHARS_RE, ''));
-  const spaced = dropped.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\s]+/gu, ' ').trim();
+  const spaced = dropped.replace(CONTROL_SEPARATOR_SPACE_RE, ' ').trim();
   return [...spaced].slice(0, max).join('').trim();
 }
 
@@ -42,7 +45,7 @@ export function plainText(value: string, max: number): { text: string; truncated
   const lines = dropped
     .replace(/\r\n?/g, '\n')
     .replace(/[\u2028\u2029]+/gu, '\n')
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]+/gu, ' ')
+    .replace(CONTROL_NOT_NEWLINE_RE, ' ')
     .split('\n')
     .map((l) => l.replace(/ {2,}/g, ' ').trimEnd());
   const whole = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
