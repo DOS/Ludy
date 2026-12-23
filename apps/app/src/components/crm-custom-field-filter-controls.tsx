@@ -3,7 +3,12 @@
 // Renders nothing when the organization has no active custom fields for the entity type, keeping default screens uncluttered.
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { parseCustomFieldManualInput, type CrmCustomFieldDefinition, type FilterCondition } from '@ludy/kernel-contract';
+import {
+  CRM_CUSTOM_FIELD_TEXT_MAX,
+  parseCustomFieldManualInput,
+  type CrmCustomFieldDefinition,
+  type FilterCondition,
+} from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -68,6 +73,9 @@ export function CrmCustomFieldFilterControls({
       return parsed.ok && parsed.value !== null
         ? { ok: true as const, value: parsed.value }
         : { ok: false as const };
+    }
+    if (selectedDef.fieldType === 'text' && trimmed.length > CRM_CUSTOM_FIELD_TEXT_MAX) {
+      return { ok: false as const };
     }
     return { ok: true as const, value: trimmed };
   })();
@@ -183,6 +191,7 @@ export function CrmCustomFieldFilterControls({
                         ? 'decimal'
                         : 'text'
                   }
+                  maxLength={selectedDef.fieldType === 'text' ? CRM_CUSTOM_FIELD_TEXT_MAX : undefined}
                   value={val}
                   onChange={(e) => setVal(e.target.value)}
                   data-testid={`${idPrefix}-cf-value-input`}

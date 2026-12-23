@@ -278,12 +278,47 @@ function normalizeCitationNumericTokens(rawTok: string, isDecimal: boolean): str
   return candidates;
 }
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function containsWholeToken(haystackFolded: string, needleFolded: string): boolean {
+  const trimmed = needleFolded.trim();
+  if (trimmed.length === 0) return false;
+  const re = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegex(trimmed)}(?![\\p{L}\\p{N}_])`, 'u');
+  return re.test(haystackFolded);
+}
+
+function extractIsoDatesFromCitation(citation: string): Set<string> {
+  const dates = new Set<string>();
+  const addDate = (y: string, m: string, d: string) => {
+    const iso = `${y}-${String(Number(m)).padStart(2, '0')}-${String(Number(d)).padStart(2, '0')}`;
+    if (isValidIsoDate(iso)) dates.add(iso);
+  };
+  // ISO and YMD numeric dates: YYYY-MM-DD, YYYY/M/D, YYYY.M.D
+  for (const match of citation.matchAll(/(?<!\d)(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)/g)) {
+    addDate(match[1]!, match[2]!, match[3]!);
+  }
+  // DMY numeric dates common in Vietnam: D/M/YYYY, D-M-YYYY, D.M.YYYY
+  for (const match of citation.matchAll(/(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?!\d)/g)) {
+    addDate(match[3]!, match[2]!, match[1]!);
+  }
+  // Vietnamese written dates: ngày D tháng M năm YYYY (folded to ASCII without diacritics)
+  const folded = foldNorm(citation);
+  for (const match of folded.matchAll(
+    /(?<![\p{L}\p{N}])ngay\s+(\d{1,2})\s+thang\s+(\d{1,2})(?:\s*,?\s*nam|\s*\/)\s*(\d{4})(?!\d)/gu,
+  )) {
+    addDate(match[3]!, match[2]!, match[1]!);
+  }
+  return dates;
+}
+
 function isValueGroundedInCitation(
   def: CrmCustomFieldAgentDefinition,
   normalized: string | boolean,
   citation: string,
 ): boolean {
-  const citeFold = foldNorm(citation);
+  const citeFold = foldNorm(plainLine(citation, 240));
   if (def.fieldType === 'number' || def.fieldType === 'decimal') {
     if (typeof normalized !== 'string') return false;
     const isDecimal = def.fieldType === 'decimal';
@@ -296,22 +331,18 @@ function isValueGroundedInCitation(
   }
   if (def.fieldType === 'date') {
     if (typeof normalized !== 'string') return false;
-    const [yyyy, mm, dd] = normalized.split('-');
-    if (!yyyy || !mm || !dd) return false;
-    const mNum = String(Number(mm));
-    const dNum = String(Number(dd));
-    return (
-      citation.includes(normalized) ||
-      (citation.includes(yyyy) &&
-        (citation.includes(mm) || citation.includes(mNum)) &&
-        (citation.includes(dd) || citation.includes(dNum)))
-    );
+    return extractIsoDatesFromCitation(citation).has(normalized);
   }
   if (def.fieldType === 'select') {
     if (typeof normalized !== 'string') return false;
     const opt = def.options?.find((o) => o.key === normalized);
     if (!opt) return false;
-    return citeFold.includes(foldNorm(opt.key)) || citeFold.includes(foldNorm(opt.label));
+    return containsWholeToken(citeFold, foldNorm(opt.key)) || containsWholeToken(citeFold, foldNorm(opt.label));
+  }
+  if (def.fieldType === 'text') {
+    if (typeof normalized !== 'string') return false;
+    const valFold = foldNorm(plainLine(normalized, 500));
+    return valFold.length > 0 && citeFold.includes(valFold);
   }
   return true;
 }
@@ -353,7 +384,7 @@ export function buildDeterministicCrmCustomFieldSuggestions(
         const lowered = foldNorm(cleanSnippet);
         for (const opt of def.options) {
           const labelNorm = foldNorm(opt.label);
-          if (labelNorm.length >= 3 && lowered.includes(labelNorm)) {
+          if (labelNorm.length >= 3 && containsWholeToken(lowered, labelNorm)) {
             const idx = lowered.indexOf(labelNorm);
             const quote = cleanSnippet
               .slice(Math.max(0, idx - 20), Math.min(cleanSnippet.length, idx + opt.label.length + 30))
@@ -426,6 +457,8 @@ export function verifyCrmCustomFieldSuggestions(
 
     if (existing && existing.value === normalized) continue;
 
+    const confidence = def.fieldType === 'boolean' && cand.confidence === 'high' ? 'medium' : cand.confidence;
+
     seen.add(def.id);
     verified.push({
       fieldId: def.id,
@@ -439,7 +472,7 @@ export function verifyCrmCustomFieldSuggestions(
       citation,
       sourceKind: snippet.sourceKind,
       sourceId: snippet.sourceId,
-      confidence: cand.confidence,
+      confidence,
     });
   }
 

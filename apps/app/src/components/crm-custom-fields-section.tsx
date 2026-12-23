@@ -137,6 +137,27 @@ export function CrmCustomFieldsSection({
     },
   });
 
+  if (valuesQuery.error) {
+    return (
+      <Card className="space-y-2 p-4" data-testid={`crm-custom-fields-error-${entityType}`}>
+        <h3 className="text-sm font-medium text-foreground">{t('detail.title')}</h3>
+        <ErrorText>{errorMessage(valuesQuery.error)}</ErrorText>
+        <div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            onClick={() => void valuesQuery.refetch()}
+            data-testid={`crm-custom-fields-retry-${entityType}`}
+          >
+            {t('detail.retry')}
+          </Button>
+        </div>
+      </Card>
+    );
+  }
+
   if (valuesQuery.isPending || definitions.length === 0) {
     return null;
   }

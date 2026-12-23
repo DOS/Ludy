@@ -65228,6 +65228,7 @@ export const en = {
     },
     detail: {
       title: 'Custom fields',
+      retry: 'Try again',
       edit: 'Edit',
       save: 'Save changes',
       cancel: 'Cancel',

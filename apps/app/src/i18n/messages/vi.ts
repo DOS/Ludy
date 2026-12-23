@@ -65234,6 +65234,7 @@ export const vi = {
     },
     detail: {
       title: 'Trường tùy chỉnh',
+      retry: 'Thử lại',
       edit: 'Sửa',
       save: 'Lưu thay đổi',
       cancel: 'Hủy',

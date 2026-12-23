@@ -6,6 +6,7 @@
 // view cannot name a field the server does not know. The server turns an AST into a `where` (saved-view-filter.ts in
 // @ludy/kernel), so a view only ever narrows what row-level security already lets the member read.
 import { z } from 'zod';
+import { CRM_CUSTOM_FIELD_TEXT_MAX } from './crm-custom-fields.ts';
 import { zPartyLifecycleStage, zTargetAccountTier } from './crm-targets.ts';
 import { zId, zLocalDate, zTaskStatus } from './schemas.ts';
 
@@ -22,6 +23,7 @@ export const SAVED_VIEW_SCOPE_PATTERN = /^[a-z]+\.[a-z_]+$/;
 // What an operator's value looks like: none (the operator is the whole condition), or a schema.
 const none = null;
 const text = z.string().trim().min(1).max(100);
+const customFieldText = z.string().trim().min(1).max(CRM_CUSTOM_FIELD_TEXT_MAX);
 const ids = z.array(zId).min(1).max(20);
 const days = z.number().int().min(1).max(3650);
 // A decimal string, never a JS number: at most 16 integer digits and 2 decimals, as numeric(20,2).
@@ -34,8 +36,8 @@ export const CUSTOM_FIELD_FILTER_PREFIX = 'cf:';
 const CUSTOM_FIELD_FILTER_RE = /^cf:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CUSTOM_FIELD_SCOPES = new Set<string>(['crm.deal', 'crm.party']);
 const CUSTOM_FIELD_OPS: Readonly<Record<string, z.ZodType | null>> = {
-  contains: text,
-  is: z.union([z.string().trim().min(1).max(100), yesNo]),
+  contains: customFieldText,
+  is: z.union([customFieldText, yesNo]),
   gte: customDecimal,
   lte: customDecimal,
   before: zLocalDate,

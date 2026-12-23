@@ -118,6 +118,7 @@ describe('CRM custom fields Dy auto-fill suggestions (#12122)', () => {
     expect(verified.map((s) => s.fieldId)).toEqual([ID_NUMBER, ID_DECIMAL, ID_DATE, ID_BOOL, ID_SELECT]);
     expect(verified.find((s) => s.fieldId === ID_DECIMAL)?.proposedValue).toBe('12500.50');
     expect(verified.find((s) => s.fieldId === ID_BOOL)?.proposedValue).toBe(true);
+    expect(verified.find((s) => s.fieldId === ID_BOOL)?.confidence).toBe('medium');
     expect(verified.find((s) => s.fieldId === ID_SELECT)?.proposedValue).toBe('trien_lam');
     for (const item of verified) {
       expect(item.humanVerified).toBe(false);
@@ -248,11 +249,13 @@ describe('CRM custom fields Dy auto-fill suggestions (#12122)', () => {
         { sourceKind: 'note', sourceId: null, occurredAt: null, text: 'Kế hoạch năm 2025 có 15 nhân sự tại văn phòng' },
       ],
     });
-    const wrongNumbers = verifyCrmCustomFieldSuggestions(weakNumericInput, [
-      { fieldId: ID_NUMBER, value: '5', citation: 'năm 2025', sourceIndex: 0, confidence: 'high' },
-      { fieldId: ID_DECIMAL, value: '1.5', citation: 'có 15 nhân sự', sourceIndex: 0, confidence: 'high' },
-      { fieldId: ID_NUMBER, value: '-15', citation: 'có 15 nhân sự', sourceIndex: 0, confidence: 'high' },
-    ]);
+    const wrongNumbers = verifyCrmCustomFieldSuggestions(weakNumericInput, {
+      suggestions: [
+        { fieldId: ID_NUMBER, value: '5', citation: 'năm 2025', sourceIndex: 0, confidence: 'high' },
+        { fieldId: ID_DECIMAL, value: '1.5', citation: 'có 15 nhân sự', sourceIndex: 0, confidence: 'high' },
+        { fieldId: ID_NUMBER, value: '-15', citation: 'có 15 nhân sự', sourceIndex: 0, confidence: 'high' },
+      ],
+    });
     expect(wrongNumbers).toEqual([]);
 
     const blankProposal = zCrmCustomFieldFillProposal.safeParse({
@@ -281,5 +284,67 @@ describe('CRM custom fields Dy auto-fill suggestions (#12122)', () => {
       ok: false,
       code: 'text_too_long',
     });
+
+    // Strict date, select word-boundary, and text grounding checks.
+    const strictDefs: CrmCustomFieldAgentDefinition[] = [
+      ...DEFS.slice(0, 5),
+      {
+        id: ID_SELECT,
+        entityType: 'contact',
+        key: 'xac_nhan',
+        name: 'Xác nhận',
+        fieldType: 'select',
+        dataClass: 'internal',
+        options: [{ key: 'no', label: 'No' }],
+      },
+    ];
+    const partialDateInput = makeInput({
+      definitions: strictDefs,
+      snippets: [
+        {
+          sourceKind: 'note',
+          sourceId: null,
+          occurredAt: null,
+          text: 'Kế hoạch năm 2026 và tháng 3/2026. Customer left a note about F&B.',
+        },
+        {
+          sourceKind: 'note',
+          sourceId: null,
+          occurredAt: null,
+          text: 'Hạn gia hạn là ngày 5 tháng 6 năm 2026 hoặc 15/07/2026.',
+        },
+      ],
+    });
+    // Year-only ("năm 2026") and month/year ("tháng 3/2026") citations must NOT ground full dates.
+    // Substring "no" inside "note" must NOT ground select option `no`.
+    // Text values absent from the citation must NOT pass grounding.
+    expect(
+      verifyCrmCustomFieldSuggestions(partialDateInput, {
+        suggestions: [
+          { fieldId: ID_DATE, value: '2026-02-06', citation: 'Kế hoạch năm 2026', sourceIndex: 0, confidence: 'high' },
+          { fieldId: ID_DATE, value: '2026-03-02', citation: 'tháng 3/2026', sourceIndex: 0, confidence: 'high' },
+          { fieldId: ID_SELECT, value: 'no', citation: 'Customer left a note', sourceIndex: 0, confidence: 'high' },
+          { fieldId: ID_TEXT, value: 'Bất động sản', citation: 'Customer left a note about F&B', sourceIndex: 0, confidence: 'high' },
+        ],
+      }),
+    ).toEqual([]);
+
+    // Valid Vietnamese written dates (`ngày 5 tháng 6 năm 2026`) and DMY dates (`15/07/2026`) + grounded text pass.
+    const validGrounded = verifyCrmCustomFieldSuggestions(partialDateInput, {
+      suggestions: [
+        { fieldId: ID_DATE, value: '2026-06-05', citation: 'ngày 5 tháng 6 năm 2026', sourceIndex: 1, confidence: 'high' },
+        { fieldId: ID_TEXT, value: 'F&B', citation: 'Customer left a note about F&B', sourceIndex: 0, confidence: 'high' },
+      ],
+    });
+    expect(validGrounded.map((s) => [s.fieldId, s.proposedValue])).toEqual([
+      [ID_DATE, '2026-06-05'],
+      [ID_TEXT, 'F&B'],
+    ]);
+    const validDmy = verifyCrmCustomFieldSuggestions(partialDateInput, {
+      suggestions: [
+        { fieldId: ID_DATE, value: '2026-07-15', citation: 'hoặc 15/07/2026', sourceIndex: 1, confidence: 'high' },
+      ],
+    });
+    expect(validDmy.map((s) => s.proposedValue)).toEqual(['2026-07-15']);
   });
 });
