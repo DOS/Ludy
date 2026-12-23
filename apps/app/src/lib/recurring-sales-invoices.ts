@@ -12,7 +12,7 @@ import {
   type RecurringSalesInvoiceStatus,
   type RecurringSalesInvoiceUpdateInput,
 } from '@ludy/kernel-contract';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, normalizeVatRate, parseVatRate } from '@ludy/l10n-vn';
 import type { Locale } from '../i18n/locale.ts';
 import { decimalToSend, readDecimal, showDecimal } from './decimal-input.ts';
 
@@ -20,6 +20,37 @@ export const RECURRING_SALES_FILTERS = ['all', 'active', 'paused', 'ended'] as c
 export type RecurringSalesFilter = (typeof RECURRING_SALES_FILTERS)[number];
 
 export const RECURRING_SALES_VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
+
+// Rates offered to an org on the Global pack (as on Sales invoices, #12085). They are suggestions: any percentage from
+// 0 to 100, with up to four decimals, may be typed.
+export const RECURRING_SALES_INTL_TAX_RATES = ['0%', '5%', '7%', '8%', '9%', '10%', '15%', '20%'] as const;
+
+const EXEMPT_WORDS = new Set(['kct', 'exempt', 'tax-exempt', 'tax exempt', 'not subject to tax', 'không chịu thuế', 'khong chiu thue', 'miễn thuế', 'mien thue']);
+const UNDECLARED_WORDS = new Set(['kkknt', 'not declared', 'không kê khai', 'khong ke khai']);
+const INTL_RATE_RE = /^(?:khac:)?(\d{1,3}(?:\.\d{1,4})?) ?%?$/;
+
+/**
+ * Reads a tax rate typed by a person on a Global org ("8.25", "7,5%", "Exempt") into the code the server stores, or null
+ * when it is not a rate from 0% to 100%. The server keeps a rate outside the Vietnam list as KHAC:<ratio>%.
+ */
+export function normalizeIntlTaxRate(raw: string): string | null {
+  const text = raw.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (EXEMPT_WORDS.has(text)) return 'KCT';
+  if (UNDECLARED_WORDS.has(text)) return 'KKKNT';
+  const match = INTL_RATE_RE.exec(text.replace(/(\d),(\d)/, '$1.$2'));
+  if (!match?.[1]) return null;
+  const parsed = parseVatRate(match[1]);
+  if (parsed.kind !== 'percent') return null;
+  const plain = `${parsed.percent.toFixed()}%`;
+  return normalizeVatRate(plain) ?? `KHAC:${plain}`;
+}
+
+/** The stored rate as a Global org reads it: "KHAC:8.25%" is "8.25%", and the exemption codes are their labels. */
+export function intlTaxRateText(rate: string, labels: { exempt: string; undeclared: string }): string {
+  if (rate === 'KCT') return labels.exempt;
+  if (rate === 'KKKNT') return labels.undeclared;
+  return rate.replace(/^KHAC:(?=[\d.]+%$)/, '');
+}
 
 export interface RecurringScheduleLineForm {
   id: string;
@@ -56,7 +87,7 @@ export interface RecurringScheduleFormErrors {
   endDate?: 'beforeStart';
   buyerName?: 'required';
   buyerEmail?: 'tooShort';
-  lines?: 'invalid';
+  lines?: 'invalid' | 'taxRate';
 }
 
 let lineKeySeq = 0;
@@ -65,14 +96,14 @@ export function nextLineKey(): string {
   return `line-${lineKeySeq}`;
 }
 
-export function blankRecurringLine(): RecurringScheduleLineForm {
+export function blankRecurringLine(isInternational = false): RecurringScheduleLineForm {
   return {
     id: nextLineKey(),
     description: '',
     unit: '',
     quantity: '1',
     unitPrice: '',
-    vatRate: '10%',
+    vatRate: isInternational ? '0%' : '10%',
   };
 }
 
@@ -85,7 +116,11 @@ function scheduleMinorUnits(currency: string | undefined): number {
   return CURRENCY_MINOR_UNITS[normalizeScheduleCurrency(currency)] ?? 0;
 }
 
-export function blankRecurringForm(defaultSeriesId = '', currency = 'VND'): RecurringScheduleFormState {
+export function blankRecurringForm(
+  defaultSeriesId = '',
+  currency = 'VND',
+  isInternational = false,
+): RecurringScheduleFormState {
   return {
     id: null,
     currency: normalizeScheduleCurrency(currency),
@@ -101,7 +136,7 @@ export function blankRecurringForm(defaultSeriesId = '', currency = 'VND'): Recu
     buyerTaxCode: '',
     buyerAddress: '',
     buyerEmail: '',
-    lines: [blankRecurringLine()],
+    lines: [blankRecurringLine(isInternational)],
     note: '',
   };
 }
@@ -169,7 +204,7 @@ export function computeMonthlyEstimatedVnd(
 }
 
 function parseVatRateDecimal(vatRate: string) {
-  const trimmed = vatRate.trim().toUpperCase();
+  const trimmed = (normalizeIntlTaxRate(vatRate) ?? vatRate).trim().toUpperCase();
   if (trimmed === 'KCT' || trimmed === 'KKKNT' || trimmed === '0%') return new Decimal(0);
   const pct = /^(\d+(?:\.\d+)?)%$/.exec(trimmed);
   if (pct?.[1]) return new Decimal(pct[1]).div(100);
@@ -266,6 +301,7 @@ export function isRecurringLineUnitPriceInvalid(unitPrice: string, locale: Local
 export function validateRecurringScheduleForm(
   form: RecurringScheduleFormState,
   locale: Locale,
+  isInternational = false,
 ): RecurringScheduleFormErrors {
   const errors: RecurringScheduleFormErrors = {};
   if (form.name.trim() === '') errors.name = 'required';
@@ -294,6 +330,7 @@ export function validateRecurringScheduleForm(
         errors.lines = 'invalid';
         break;
       }
+      if (isInternational && normalizeIntlTaxRate(line.vatRate) === null) errors.lines = 'taxRate';
     }
   }
   return errors;
@@ -309,6 +346,7 @@ export function buildCreateSchedulePayload(
   locale: Locale,
   legalEntityId: string | undefined,
   currency?: string,
+  isInternational = false,
 ): RecurringSalesInvoiceCreateInput {
   return {
     ...(legalEntityId ? { legalEntityId } : {}),
@@ -317,7 +355,8 @@ export function buildCreateSchedulePayload(
     dayOfMonth: Number(form.dayOfMonth),
     startDate: form.startDate,
     endDate: form.endDate === '' ? null : form.endDate,
-    seriesId: form.seriesId === '' ? null : form.seriesId,
+    // An invoice series belongs to Vietnam e-invoices, and a Global org has no picker to see or clear one.
+    seriesId: isInternational || form.seriesId === '' ? null : form.seriesId,
     currency: normalizeScheduleCurrency(currency ?? form.currency),
     buyer:
       form.buyerKind === 'consumer'
@@ -335,7 +374,7 @@ export function buildCreateSchedulePayload(
       unit: orNull(line.unit),
       quantity: decimalToSend(line.quantity, locale),
       unitPrice: decimalToSend(line.unitPrice, locale),
-      vatRate: line.vatRate,
+      vatRate: isInternational ? (normalizeIntlTaxRate(line.vatRate) ?? line.vatRate) : line.vatRate,
     })),
     note: orNull(form.note),
   };
@@ -347,9 +386,10 @@ export function buildUpdateSchedulePayload(
   locale: Locale,
   legalEntityId: string | undefined,
   currency?: string,
+  isInternational = false,
 ): RecurringSalesInvoiceUpdateInput {
   return {
     id,
-    ...buildCreateSchedulePayload(form, locale, legalEntityId, currency),
+    ...buildCreateSchedulePayload(form, locale, legalEntityId, currency, isInternational),
   };
 }

@@ -41,7 +41,15 @@ const refresh = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.parties.list.key() });
 };
 
-export function AddSubAccountDialog({ accounts, onClose }: { accounts: readonly ChartAccount[]; onClose: () => void }) {
+export function AddSubAccountDialog({
+  accounts,
+  isGlobal = false,
+  onClose,
+}: {
+  accounts: readonly ChartAccount[];
+  isGlobal?: boolean | undefined;
+  onClose: () => void;
+}) {
   const t = useTranslations('accounts');
   const parents = parentChoices(accounts);
   const [parentCode, setParentCode] = useState('');
@@ -70,7 +78,7 @@ export function AddSubAccountDialog({ accounts, onClose }: { accounts: readonly 
   return (
     <FormDialog
       title={t('addTitle')}
-      description={t('addHint')}
+      description={isGlobal ? t('globalAddHint') : t('addHint')}
       busy={create.isPending}
       dirty={name.trim() !== '' || parentCode !== '' || code.trim() !== ''}
       submitLabel={t('add')}
@@ -80,7 +88,7 @@ export function AddSubAccountDialog({ accounts, onClose }: { accounts: readonly 
     >
       {/* The name first: it is what the owner knows ("Vietcombank"); the parent and the code follow from it. */}
       <Field label={t('name')}>
-        {(control) => <Input {...control} required maxLength={200} placeholder={t('namePlaceholder')} value={name} onChange={(e) => setName(e.target.value)} />}
+        {(control) => <Input {...control} required maxLength={200} placeholder={isGlobal ? t('globalNamePlaceholder') : t('namePlaceholder')} value={name} onChange={(e) => setName(e.target.value)} />}
       </Field>
       <Field label={t('parent')}>
         {(control) => (
@@ -95,7 +103,7 @@ export function AddSubAccountDialog({ accounts, onClose }: { accounts: readonly 
         )}
       </Field>
       <Field label={t('code')}>
-        {(control) => <Input {...control} className="font-mono" required maxLength={31} placeholder={t('codePlaceholder')} value={code} onChange={(e) => setCode(e.target.value)} />}
+        {(control) => <Input {...control} className="font-mono" required maxLength={31} placeholder={isGlobal ? (parentCode ? `${parentCode}.CHECKING` : undefined) : t('codePlaceholder')} value={code} onChange={(e) => setCode(e.target.value)} />}
       </Field>
       <DuplicateHint testId="account-code-duplicate">{repeated ? t('duplicate', { code: repeated.code, name: repeated.name }) : null}</DuplicateHint>
       {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
@@ -226,6 +234,9 @@ export function ChartOfAccountsCard({
     [browserAccounts, query, filter, showInactive, chartStyle],
   );
 
+  // Sub-accounts exist only under the TT133 chart (finance.account.create, #1403): on a US GAAP, UK GAAP or IFRS chart the
+  // parent list would be Vietnam's, and nothing could be posted to what it makes.
+  const canHaveSubAccounts = !(isGlobal && chartStyle === 'global');
   const hasActiveFilters = query !== '' || filter !== 'all' || showInactive;
   const activeAccounts = useMemo(
     () => filterChartOfAccounts(browserAccounts, { includeInactive: false, style: chartStyle }),
@@ -300,7 +311,7 @@ export function ChartOfAccountsCard({
             </div>
           )}
           {own.length === 0 ? (
-            <p className="mt-3 text-sm text-subtle-foreground">{t('empty')}</p>
+            <p className="mt-3 text-sm text-subtle-foreground">{canHaveSubAccounts || !browserAccountsQuery.data ? t('empty') : t('globalNoSubAccounts')}</p>
           ) : (
             <ul className="mt-3 divide-y">
               {own.map((a) => (
@@ -308,7 +319,7 @@ export function ChartOfAccountsCard({
               ))}
             </ul>
           )}
-          {canManage && (
+          {canManage && canHaveSubAccounts && (
             <div className="mt-4">
               <Button type="button" variant="outline" size="sm" className="max-md:min-h-11" onClick={() => setAdding(true)}>
                 {t('addTitle')}
@@ -335,7 +346,7 @@ export function ChartOfAccountsCard({
                       id={searchId}
                       type="search"
                       className="min-w-48 flex-1 max-md:min-h-11"
-                      placeholder={t('searchPlaceholder')}
+                      placeholder={isGlobal && chartStyle === 'global' ? t('globalSearchPlaceholder') : t('searchPlaceholder')}
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
                       data-testid="coa-search-input"
@@ -482,7 +493,7 @@ export function ChartOfAccountsCard({
               )}
             </div>
           )}
-          {adding && <AddSubAccountDialog accounts={allAccounts} onClose={() => setAdding(false)} />}
+          {adding && canHaveSubAccounts && <AddSubAccountDialog accounts={allAccounts} isGlobal={isGlobal} onClose={() => setAdding(false)} />}
         </>
       )}
     </Card>
