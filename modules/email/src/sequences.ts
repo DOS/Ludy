@@ -2898,8 +2898,62 @@ export const emailSequenceEnrollFromLandingPage = defineCommand({
       .forUpdate()
       .executeTakeFirst();
 
-    // Case 1: Contact already has verified subscribed consent for this topic -> enroll immediately (idempotently).
+    // Case 1: Contact already has verified subscribed consent for this topic -> enroll immediately (idempotently per submission).
     if (currentSub?.status === 'subscribed') {
+      const priorForSubmission = await ctx.trx
+        .selectFrom('ludy_email.consent_event')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('contact_point_id', '=', cp.id)
+        .where('topic_id', '=', sequence.topic_id)
+        .where(sql<boolean>`evidence->>'messageId' = ${input.submissionId}`)
+        .limit(1)
+        .executeTakeFirst();
+      if (priorForSubmission) {
+        const existingEnr = await ctx.trx
+          .selectFrom('ludy_email.sequence_enrollment')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('sequence_id', '=', sequence.id)
+          .where('contact_point_id', '=', cp.id)
+          .orderBy('enrolled_at', 'desc')
+          .orderBy('id', 'desc')
+          .limit(1)
+          .executeTakeFirst();
+        return {
+          enrolled: existingEnr !== undefined,
+          pendingConfirmation: false,
+          contactPointId: cp.id,
+          enrollmentId: existingEnr?.id ?? null,
+          skippedReason: 'already_enrolled',
+        };
+      }
+
+      const rawConsentVersion = input.emailConsentTextVersion?.trim() || input.consentVersion;
+      const { rows: normVerRows } = await sql<{ ver: string }>`
+        SELECT ludy_email.normalize_consent_text_version(${ctx.orgId}::uuid, ${rawConsentVersion}) AS ver
+      `.execute(ctx.trx);
+      const consentTextVersion = normVerRows[0]?.ver ?? 'v1';
+      const consentedAt = new Date(input.consentedAt);
+      await ctx.trx
+        .insertInto('ludy_email.consent_event')
+        .values({
+          org_id: ctx.orgId,
+          contact_point_id: cp.id,
+          topic_id: sequence.topic_id,
+          action: 'opt_in',
+          basis: 'form',
+          source: 'origin:web_form',
+          evidence: JSON.stringify({
+            channel: 'web_form',
+            origin: 'web_form',
+            consentTextVersion,
+            messageId: input.submissionId,
+          }),
+          occurred_at: Number.isFinite(consentedAt.getTime()) ? consentedAt : ctx.now,
+        })
+        .execute();
+
       const firstDelayHours = steps[0]?.delayHours ?? 0;
       const nextSendAt = new Date(ctx.now.getTime() + firstDelayHours * 3_600_000);
       const { rows: inserted } = await sql<{ id: string }>`

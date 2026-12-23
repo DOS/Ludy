@@ -7592,8 +7592,8 @@ export function createRpcHandler(
             try {
               const res = await socialWriter.draftLandingPage({
                 brief: input.brief,
-                offer: input.offer,
-                audience: input.audience,
+                offer: input.offer ?? null,
+                audience: input.audience ?? null,
                 language: input.language,
                 brandVoice: status.brandVoice,
               });

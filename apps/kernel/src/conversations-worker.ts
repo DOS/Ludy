@@ -12,6 +12,7 @@
 // recorded. A reply is never repeated after an unclear answer (no platform send call has an idempotency key); a hide is
 // idempotent, so its job may repeat it.
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import {
   ConversationNoticeError,
   isZaloBroadcastStopText,
@@ -425,7 +426,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                 pageSlug: leadInput.slug,
                 pageTitle: leadInput.pageTitle,
               },
-              { actor: SYSTEM, orgId },
+              { actor: SYSTEM, orgId, idempotencyKey: `lp-email:${leadInput.submissionId}` },
             );
             emailContactPointId = enrolled.contactPointId;
             emailEnrollmentId = enrolled.enrollmentId;

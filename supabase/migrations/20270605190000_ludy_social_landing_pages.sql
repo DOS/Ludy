@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS ludy_social.landing_page_submission (
   party_id uuid,
   deal_id uuid,
   email_contact_point_id uuid,
+  email_sequence_id uuid,
   email_enrollment_id uuid,
   status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'processed', 'failed')),
   consent_version text NOT NULL CHECK (pg_catalog.length(consent_version) BETWEEN 1 AND 64),
@@ -506,11 +507,11 @@ BEGIN
   END IF;
 
   INSERT INTO ludy_social.landing_page_submission (
-    org_id, page_id, status, consent_version, email_marketing_consent,
+    org_id, page_id, email_sequence_id, status, consent_version, email_marketing_consent,
     utm_source, utm_medium, utm_campaign, utm_content, utm_term, referrer_host
   )
   VALUES (
-    v_page.org_id, v_page.id, 'queued', v_stored_consent_version, v_email_consent,
+    v_page.org_id, v_page.id, CASE WHEN v_email_consent THEN v_page.email_sequence_id ELSE NULL END, 'queued', v_stored_consent_version, v_email_consent,
     v_utm_source, v_utm_medium, v_utm_campaign, v_utm_content, v_utm_term, v_referrer_host
   )
   RETURNING id, consented_at INTO v_id, v_consented_at;
@@ -639,7 +640,7 @@ BEGIN
        AND lp.id = sub.page_id
       JOIN ludy_email.sequence seq
         ON seq.org_id = sub.org_id
-       AND seq.id = lp.email_sequence_id
+       AND seq.id = COALESCE(sub.email_sequence_id, lp.email_sequence_id)
       JOIN LATERAL (
         SELECT ss.delay_hours
           FROM ludy_email.sequence_step ss

@@ -11127,6 +11127,7 @@ export interface SocialLandingPageSubmissionTable {
   party_id: string | null;
   deal_id: string | null;
   email_contact_point_id: string | null;
+  email_sequence_id: string | null;
   email_enrollment_id: string | null;
   status: Generated<string>;
   consent_version: string;

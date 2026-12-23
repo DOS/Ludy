@@ -394,15 +394,16 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
     expect(tsFail.headers.get('cache-control')).toBe('no-store');
     expect(tsFail.headers.get('content-security-policy')).toBe(landingPageCsp(false));
 
-    // Social app switched off via kernel.org.set_app -> opaque 404.
+    // Social app switched off via kernel.org.set_app -> opaque 404 (fresh app instance so prior submit checks do not hit 5/min per-IP rate limit).
     await rt.execute(
       'kernel.org.set_app',
       { module: 'social', enabled: false },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
-    const offGet = await app.request(`/p/${slug}`);
+    const offApp = makeApp();
+    const offGet = await offApp.request(`/p/${slug}`);
     expect(offGet.status).toBe(404);
-    const offPost = await app.request(`/p/${slug}/submit`, {
+    const offPost = await offApp.request(`/p/${slug}/submit`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({

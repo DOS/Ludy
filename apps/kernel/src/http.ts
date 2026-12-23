@@ -8367,7 +8367,15 @@ export function createHttpApp(deps: HttpDeps) {
             const canRenderPage = !isJson && landingErrorRenders.take(ipKey).allowed;
             return formError(
               c,
-              canRenderPage ? () => renderLandingErrorPage(slug, { error: message, values: safeValues, utms: safeUtms }) : null,
+              canRenderPage
+                ? () =>
+                    renderLandingErrorPage(slug, {
+                      error: message,
+                      values: safeValues,
+                      utms: safeUtms,
+                      referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                    })
+                : null,
               message,
               {
                 status: 403,
@@ -8411,7 +8419,15 @@ export function createHttpApp(deps: HttpDeps) {
             !isJson && (status === 409 || status === 422 || status === 429) && landingErrorRenders.take(ipKey).allowed;
           return formError(
             c,
-            canRenderPage ? () => renderLandingErrorPage(slug, { error: message, values: safeValues, utms: safeUtms }) : null,
+            canRenderPage
+              ? () =>
+                  renderLandingErrorPage(slug, {
+                    error: message,
+                    values: safeValues,
+                    utms: safeUtms,
+                    referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                  })
+              : null,
             message,
             {
               status,

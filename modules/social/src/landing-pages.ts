@@ -68,17 +68,22 @@ function assertSlugAllowed(slug: string): void {
   }
 }
 
+const MAX_HERO_IMAGE_BYTES = 10 * 1024 * 1024;
+
 async function assertHeroImage(ctx: CommandContext, heroFileId: string | null | undefined): Promise<void> {
   if (!heroFileId) return;
   const file = await ctx.trx
     .selectFrom('ludy_kernel.file')
-    .select('content_type')
+    .select(['content_type', 'size_bytes'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', heroFileId)
     .where('source', '=', 'social')
     .executeTakeFirst();
   if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.content_type)) {
     throw new DomainError('MEDIA_NOT_FOUND', 404, 'Không tìm thấy ảnh này trong thư viện');
+  }
+  if (Number(file.size_bytes) > MAX_HERO_IMAGE_BYTES) {
+    throw new DomainError('MEDIA_TOO_LARGE', 422, 'Ảnh bìa vượt quá dung lượng tối đa 10 MB');
   }
 }
 

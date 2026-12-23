@@ -23,7 +23,7 @@ export const LANDING_PAGE_VIEWS_PER_MINUTE = 120;
 export const LANDING_PAGE_SUBMITS_PER_MINUTE = 5;
 export const LANDING_PAGE_PER_SLUG_PER_MINUTE = 30;
 export const LANDING_PAGE_PER_IP_PER_SLUG_PER_HOUR = 10;
-export const LANDING_PAGE_SUBMIT_BODY_MAX = 8192;
+export const LANDING_PAGE_SUBMIT_BODY_MAX = 24_576;
 export const LANDING_PAGE_IMAGE_MAX_CONCURRENT_READS = 4;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -268,11 +268,13 @@ export async function landingPageSubmit(
   }
 
   const fields = view.formFields ?? LANDING_PAGE_DEFAULT_FORM_FIELDS;
+  const cleanSingleLine = (val: string | undefined) =>
+    val ? val.replace(/\p{Cc}+/gu, ' ').replace(/\s+/g, ' ').trim() || null : null;
   const clean = {
-    name: fields.name === 'hidden' ? null : r.name ? r.name.replace(/\s+/g, ' ').trim() || null : null,
-    email: fields.email === 'hidden' ? null : r.email ? r.email.replace(/\s+/g, ' ').trim().toLowerCase() || null : null,
-    phone: fields.phone === 'hidden' ? null : r.phone ? r.phone.replace(/\s+/g, ' ').trim() || null : null,
-    company: fields.company === 'hidden' ? null : r.company ? r.company.replace(/\s+/g, ' ').trim() || null : null,
+    name: fields.name === 'hidden' ? null : cleanSingleLine(r.name),
+    email: fields.email === 'hidden' ? null : cleanSingleLine(r.email)?.toLowerCase() ?? null,
+    phone: fields.phone === 'hidden' ? null : cleanSingleLine(r.phone),
+    company: fields.company === 'hidden' ? null : cleanSingleLine(r.company),
     note: fields.note === 'hidden' ? null : r.note || null,
   };
   validateAgainstFields(fields, clean);

@@ -3,7 +3,7 @@
 // Works 100% with AI off and default CRM pipeline wiring; Uy drafts tainted copy inside the editor and a human approves Publish.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   COWORKER_ROSTER,
@@ -232,6 +232,7 @@ function LandingPageEditor({
   const [slugTouched, setSlugTouched] = useState<boolean>(Boolean(page));
   const [taintedByAi, setTaintedByAi] = useState<boolean>(Boolean(page?.tainted));
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const createdDraftIdRef = useRef<string | null>(null);
 
   // Uy draft brief state
   const [aiBrief, setAiBrief] = useState('');
@@ -301,12 +302,16 @@ function LandingPageEditor({
   const saveMutation = useMutation({
     mutationFn: async () => {
       const payload = buildPayload();
-      if (page) {
-        return client.social.landingPages.update({ id: page.id, ...payload });
+      const targetId = page?.id ?? createdDraftIdRef.current;
+      if (targetId) {
+        return client.social.landingPages.update({ id: targetId, ...payload });
       }
-      return client.social.landingPages.create(payload);
+      const created = await client.social.landingPages.create(payload);
+      createdDraftIdRef.current = created.page.id;
+      return created;
     },
     onSuccess: (res) => {
+      createdDraftIdRef.current = null;
       invalidateAll();
       if (!page) onCreated(res.page.id);
     },
@@ -315,17 +320,19 @@ function LandingPageEditor({
   const publishMutation = useMutation({
     mutationFn: async () => {
       const payload = { ...buildPayload(), tainted: false };
-      let targetId = page?.id;
+      let targetId = page?.id ?? createdDraftIdRef.current;
       if (targetId) {
         await client.social.landingPages.update({ id: targetId, ...payload });
       } else {
         const created = await client.social.landingPages.create(payload);
         targetId = created.page.id;
-        onCreated(targetId);
+        createdDraftIdRef.current = targetId;
+        invalidateAll();
       }
       return client.social.landingPages.publish({ id: targetId, publish: true });
     },
     onSuccess: (res) => {
+      createdDraftIdRef.current = null;
       setTaintedByAi(false);
       invalidateAll();
       if (!page) onCreated(res.page.id);
