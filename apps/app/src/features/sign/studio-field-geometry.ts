@@ -118,6 +118,77 @@ export function nudgeFieldWithinBounds(
 }
 
 /**
+ * Nudges a group of selected fields by a shared delta capped by the most constrained field on the
+ * movement axis so relative spacing between fields never collapses at page edges.
+ */
+export function nudgeFieldGroupWithinBounds<T extends NormalizedBox>(
+  boxes: readonly T[],
+  direction: StudioNudgeDirection,
+  options?: {
+    readonly coarse?: boolean;
+    readonly fineStep?: number;
+    readonly coarseStep?: number;
+    readonly pageSize?: { readonly width: number; readonly height: number };
+  },
+): T[] {
+  if (boxes.length === 0) return [];
+  const clampedBoxes = boxes.map((item) => clampFieldBox(item));
+  const coarse = options?.coarse === true;
+  let stepX: number;
+  let stepY: number;
+
+  if (
+    options?.pageSize &&
+    Number.isFinite(options.pageSize.width) &&
+    Number.isFinite(options.pageSize.height) &&
+    options.pageSize.width > 0 &&
+    options.pageSize.height > 0
+  ) {
+    const px = coarse ? 10 : 1;
+    stepX = px / options.pageSize.width;
+    stepY = px / options.pageSize.height;
+  } else {
+    const fine =
+      options?.fineStep !== undefined && Number.isFinite(options.fineStep) && options.fineStep > 0
+        ? options.fineStep
+        : STUDIO_NUDGE_FINE_NORM;
+    const coarseStep =
+      options?.coarseStep !== undefined && Number.isFinite(options.coarseStep) && options.coarseStep > 0
+        ? options.coarseStep
+        : STUDIO_NUDGE_COARSE_NORM;
+    stepX = coarse ? coarseStep : fine;
+    stepY = stepX;
+  }
+
+  let appliedDx = 0;
+  let appliedDy = 0;
+  if (direction === 'left') {
+    const maxMove = Math.min(...clampedBoxes.map((b) => b.xNorm));
+    appliedDx = -Math.min(stepX, Math.max(0, maxMove));
+  } else if (direction === 'right') {
+    const maxMove = Math.min(...clampedBoxes.map((b) => Math.max(0, roundNorm(1 - (b.xNorm + b.wNorm)))));
+    appliedDx = Math.min(stepX, Math.max(0, maxMove));
+  } else if (direction === 'up') {
+    const maxMove = Math.min(...clampedBoxes.map((b) => b.yNorm));
+    appliedDy = -Math.min(stepY, Math.max(0, maxMove));
+  } else {
+    const maxMove = Math.min(...clampedBoxes.map((b) => Math.max(0, roundNorm(1 - (b.yNorm + b.hNorm)))));
+    appliedDy = Math.min(stepY, Math.max(0, maxMove));
+  }
+
+  return boxes.map((item, idx) => {
+    const clamped = clampedBoxes[idx]!;
+    const nextBox = clampFieldBox({
+      xNorm: clamped.xNorm + appliedDx,
+      yNorm: clamped.yNorm + appliedDy,
+      wNorm: clamped.wNorm,
+      hNorm: clamped.hNorm,
+    });
+    return { ...item, ...nextBox };
+  });
+}
+
+/**
  * Duplicates a field's geometry with a small offset, flipping the offset inward when the source
  * field sits near the right or bottom page edge so the duplicate stays strictly within [0, 1] bounds.
  */

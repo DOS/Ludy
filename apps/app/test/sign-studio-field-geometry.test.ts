@@ -14,6 +14,7 @@ import {
   matchFieldDimensions,
   matchFieldWidth,
   matchStudioFieldShortcut,
+  nudgeFieldGroupWithinBounds,
   nudgeFieldWithinBounds,
   type StudioFieldGeometryItem,
 } from '../src/features/sign/studio-field-geometry.ts';
@@ -104,6 +105,17 @@ describe('studio-field-geometry (#12134)', () => {
       const nudgedDown = nudgeFieldWithinBounds(bottomRight, 'down', { coarse: true });
       expect(nudgedDown.yNorm).toBeCloseTo(0.92, 6);
       expect(nudgedDown.yNorm + nudgedDown.hNorm).toBeLessThanOrEqual(1);
+    });
+
+    it('preserves relative spacing across a nudged field group when one field hits a page edge', () => {
+      const nearLeft = makeField({ localId: 'f1', xNorm: 0.005, yNorm: 0.2, wNorm: 0.2, hNorm: 0.08 });
+      const furtherRight = makeField({ localId: 'f2', xNorm: 0.305, yNorm: 0.2, wNorm: 0.2, hNorm: 0.08 });
+
+      const nudgedLeft = nudgeFieldGroupWithinBounds([nearLeft, furtherRight], 'left', { coarse: true });
+      // Delta is capped by nearLeft (0.005), so both move left by 0.005 and keep 0.30 spacing
+      expect(nudgedLeft[0]?.xNorm).toBeCloseTo(0, 6);
+      expect(nudgedLeft[1]?.xNorm).toBeCloseTo(0.3, 6);
+      expect((nudgedLeft[1]?.xNorm ?? 0) - (nudgedLeft[0]?.xNorm ?? 0)).toBeCloseTo(0.3, 6);
     });
   });
 

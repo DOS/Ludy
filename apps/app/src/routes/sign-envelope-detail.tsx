@@ -2515,15 +2515,14 @@ export function SignEnvelopeDetailPage() {
 
   const handleDuplicateField = (sourceLocalId: string, nextBox: NormalizedBox) => {
     if (!canEditDraft) return;
+    if (!draftFields.some((item) => item.localId === sourceLocalId)) return;
     const newLocalId = `dup-${globalThis.crypto.randomUUID()}`;
-    let duplicated = false;
     updateDraftFields((prev) => {
       const source = prev.find((item) => item.localId === sourceLocalId);
       if (!source) return prev;
       const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
       const fieldKey = autoFieldKeyFromLabel(source.label, source.fieldType, existingKeys);
       const clone = cloneFieldPlacement(source);
-      duplicated = true;
       return [
         ...prev,
         {
@@ -2535,9 +2534,14 @@ export function SignEnvelopeDetailPage() {
         },
       ];
     });
-    if (duplicated) {
-      setSelectedFieldId(newLocalId);
-    }
+    setSelectedFieldId(newLocalId);
+  };
+
+  const handleBatchDeleteFields = (localIds: readonly string[]) => {
+    if (!canEditDraft || localIds.length === 0) return;
+    const idSet = new Set(localIds);
+    updateDraftFields((prev) => prev.filter((item) => !idSet.has(item.localId)));
+    if (selectedFieldId && idSet.has(selectedFieldId)) setSelectedFieldId(null);
   };
 
   const handleBatchUpdateFieldBoxes = (
@@ -5637,6 +5641,7 @@ export function SignEnvelopeDetailPage() {
           onCommitFieldBox={handleCommitFieldBox}
           onDuplicateField={handleDuplicateField}
           onBatchUpdateFieldBoxes={handleBatchUpdateFieldBoxes}
+          onBatchDeleteFields={handleBatchDeleteFields}
           onDeleteField={handleDeleteField}
           onApplyProposal={handleApplyProposal}
           onDismissProposal={(pid) => setDismissedProposalIds((prev) => [...prev, pid])}

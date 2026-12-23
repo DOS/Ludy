@@ -4986,15 +4986,14 @@ export function SignTemplatesPage() {
           }
           onCommitFieldBox={handleCommitFieldBox}
           onDuplicateField={(sourceLocalId, nextBox) => {
+            if (!fieldsDraft.some((f) => f.localId === sourceLocalId)) return;
             const newLocalId = `dup-${globalThis.crypto.randomUUID()}`;
-            let duplicated = false;
             updateFieldsDraft((prev) => {
               const source = prev.find((f) => f.localId === sourceLocalId);
               if (!source) return prev;
               const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
               const fieldKey = autoFieldKeyFromLabel(source.label, source.fieldType, existingKeys);
               const clone = cloneFieldPlacement(source);
-              duplicated = true;
               return [
                 ...prev,
                 {
@@ -5006,9 +5005,7 @@ export function SignTemplatesPage() {
                 },
               ];
             });
-            if (duplicated) {
-              setSelectedFieldId(newLocalId);
-            }
+            setSelectedFieldId(newLocalId);
           }}
           onBatchUpdateFieldBoxes={(updates) => {
             if (updates.length === 0) return;
@@ -5019,6 +5016,12 @@ export function SignTemplatesPage() {
                 return nextBox ? { ...f, ...nextBox } : f;
               }),
             );
+          }}
+          onBatchDeleteFields={(fieldIds) => {
+            if (fieldIds.length === 0) return;
+            const idSet = new Set(fieldIds);
+            updateFieldsDraft((prev) => prev.filter((f) => !idSet.has(f.localId)));
+            if (selectedFieldId && idSet.has(selectedFieldId)) setSelectedFieldId(null);
           }}
           onDeleteField={(fieldId) => {
             updateFieldsDraft((prev) => prev.filter((f) => f.localId !== fieldId));

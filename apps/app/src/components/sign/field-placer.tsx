@@ -100,13 +100,17 @@ export function FieldOverlayLayer({
   ) => {
     if (!editable || !layerRef.current) return;
     event.stopPropagation();
+    const isMultiSelectModifier = Boolean(
+      onToggleFieldSelection && (event.shiftKey || event.ctrlKey || event.metaKey),
+    );
+    if (kind === 'field' && isMultiSelectModifier) {
+      return;
+    }
     const rect = layerRef.current.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     if (kind === 'field' || kind === 'resize') {
-      if (!(event.shiftKey && onToggleFieldSelection)) {
-        onSelectField(id);
-      }
+      onSelectField(id);
       lastDragBoxRef.current = originBox;
       setDragBox(originBox);
     }
@@ -203,12 +207,23 @@ export function FieldOverlayLayer({
   const handleFieldKeyDown = (event: React.KeyboardEvent<HTMLDivElement>, field: DraftFieldPlacement) => {
     if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
       event.preventDefault();
+      if (event.shiftKey && onToggleFieldSelection) {
+        onToggleFieldSelection(field.localId);
+        return;
+      }
       onSelectField(field.localId);
       return;
     }
     if (!editable) return;
-    // When multiple fields are selected, let Arrow / Delete bubble to Prepare Studio's multi-field handler.
-    if (selectedFieldIds && selectedFieldIds.size > 1 && !event.altKey) {
+    if (event.ctrlKey || event.metaKey) return;
+    // When multiple fields are selected and this focused field is part of the selection,
+    // let Arrow / Delete bubble to Prepare Studio's multi-field handler.
+    if (
+      selectedFieldIds &&
+      selectedFieldIds.size > 1 &&
+      selectedFieldIds.has(field.localId) &&
+      !event.altKey
+    ) {
       return;
     }
     const isArrow = event.key.startsWith('Arrow');
