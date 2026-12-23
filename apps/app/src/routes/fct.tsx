@@ -203,7 +203,6 @@ export function FctPage() {
   const [downloadingReceipt, setDownloadingReceipt] = useState(false);
   const [receiptDownloadErr, setReceiptDownloadErr] = useState<string | null>(null);
   const gntParsedRef = useRef<TaxFilingReceiptParseOut | null>(null);
-  gntParsedRef.current = gntParsed;
 
   const resetUnmodifiedPrefillFields = (prevParsed: TaxFilingReceiptParseOut | null) => {
     if (!prevParsed) return;

@@ -1512,7 +1512,6 @@ export function TaxFilingReceiptsPanel({
   const defaultSubmittedOnRef = useRef(vietnamToday(today));
   defaultSubmittedOnRef.current = vietnamToday(today);
   const gntParsedRef = useRef<TaxFilingReceiptParseOut | null>(null);
-  gntParsedRef.current = gntParsed;
 
   const resetUnmodifiedPrefillFields = (prevParsed: TaxFilingReceiptParseOut | null) => {
     if (!prevParsed) return;

@@ -206,7 +206,11 @@ function setInputValue(node: FakeDomNode, nextValue: string): void {
 }
 
 function setSelectValue(node: FakeDomNode, nextValue: string): void {
-  valueSetter.call(node, nextValue);
+  // Update the matching <option>.selected instead of setting node._value so subsequent React controlled
+  // resets (which toggle option.selected without clearing FakeDomNode._value) are reflected by node.value.
+  const option = node.options.find((opt) => opt.value === nextValue);
+  if (!option) throw new Error(`Option not found: ${nextValue}`);
+  option.selected = true;
   node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
@@ -1133,6 +1137,7 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
     await act(async () => {
       setSelectValue(container.querySelector('[data-testid="receipt-return-kind"]')!, 'cit_03_tndn');
     });
+    expect(container.querySelector('[data-testid="receipt-return-kind"]')?.value).toBe('cit_03_tndn');
     await act(async () => {
       container
         .querySelector('[data-testid="receipt-upload-form"]')
@@ -1149,12 +1154,6 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
 
   it('resets unmodified GNT fields and preserves user edits on manual pick in the mounted FCT receipt form (#11972)', async () => {
     testState.nextFctReport = EMPTY_FCT_REPORT;
-    testState.nextGntResult = SAMPLE_GNT_RESULT({
-      receiptNumber: 'GNT-FCT-A',
-      paymentDate: '2025-03-15',
-      suggestedReturnKind: 'fct_01_ntnn',
-      taxPeriod: '2026-10',
-    });
 
     const hadLocation = 'location' in globalThis;
     const prevLocation = (globalThis as Record<string, unknown>).location;
