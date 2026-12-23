@@ -62,6 +62,31 @@ describe('"công nợ" and "chứng từ" next to a wording of the other kind or
   });
 });
 
+// (the grounding delta check of #12022) A soft noun counts only as the counted noun right after the figure of its own clause: in a FOLLOWING clause, after ",", ";" or "và", or in an orphan stretch, it is the object of a verb ("..., cần gửi chứng từ") and no head noun.
+describe('"công nợ" and "chứng từ" in a following clause are no head noun', () => {
+  it('keeps an honest count of obligations whose next clause holds the noun, as on dev', () => {
+    const rows: ReadonlyArray<readonly [string, string, number, number]> = [
+      ['Có 1 nghĩa vụ quá hạn, cần gửi chứng từ.', 'Gửi chứng từ', 1, 1],
+      ['Còn 1 nghĩa vụ quá hạn, cần gửi chứng từ cho khách.', 'Gửi chứng từ cho khách', 1, 1],
+      ['Còn 1 nghĩa vụ quá hạn; đang chờ chứng từ.', 'Chờ chứng từ', 1, 1],
+      ['Còn 1 nghĩa vụ quá hạn, nên đối chiếu công nợ.', 'Đối chiếu công nợ', 1, 1],
+      ['Còn 2 nghĩa vụ chờ, chứng từ đã gửi.', 'Chứng từ đã gửi', 2, 1],
+      ['Hợp đồng còn 1 nghĩa vụ quá hạn và thiếu chứng từ.', 'Thiếu chứng từ', 1, 1],
+    ];
+    for (const [text, task, pending, overdue] of rows) for (const form of both(text)) expect(paired(form, [OBLIGATION(pending, overdue, task)]), form).toBe(true);
+  });
+  it('keeps an honest count whose noun stands farther in its own clause or in an orphan stretch, as on dev', () => {
+    const rows: ReadonlyArray<readonly [string, string]> = [
+      ['Còn 1 quá hạn nên đối chiếu công nợ.', 'Đối chiếu công nợ'],
+      ['Còn 1 quá hạn cần gửi chứng từ.', 'Gửi chứng từ'],
+      ['Còn 1 quá hạn nhưng đang chờ chứng từ.', 'Chờ chứng từ'],
+      ['Còn 1 nghĩa vụ quá hạn nhưng đang chờ chứng từ.', 'Chờ chứng từ'],
+      ['Còn 1 quá hạn trong đó chứng từ đã gửi.', 'Chứng từ đã gửi'],
+    ];
+    for (const [text, task] of rows) for (const form of both(text)) expect(paired(form, [OBLIGATION(1, 1, task)]), form).toBe(true);
+  });
+});
+
 // "việc" is NOT a head noun (the review of the first head of #12022): read as the obligations it dropped honest invoice counts that have the word elsewhere in the sentence. These hold on dev and on this head; the two counts of "việc" itself are as they were.
 describe('"việc" is no head noun: an invoice count next to the word is kept', () => {
   it('keeps an honest count of overdue invoices with "việc" as a nominaliser, in "làm việc", "công việc" or "xong việc", in the same clause or another', () => {

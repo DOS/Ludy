@@ -34,6 +34,14 @@ describe('a count of invoices ("công nợ", "chứng từ") that only the oblig
   }
 });
 
+describe('the counted noun itself, with a verb and a second noun in the next clause', () => {
+  it('drops "Còn 1 công nợ quá hạn, cần gửi chứng từ." over an obligation that holds 1 overdue: the counted noun is "công nợ", the next clause changes nothing', () => {
+    for (const noun of ['công nợ', 'chứng từ']) for (const sep of [', cần gửi', '; đang chờ', ' và thiếu']) {
+      expectDropped(`Còn 1 ${noun} quá hạn${sep} ${noun === 'công nợ' ? 'chứng từ' : 'công nợ'}.`, [OBLIGATION(3, 1)], [KIND.obligation]);
+    }
+  });
+});
+
 describe('end to end', () => {
   it('drops them in the brief (checkBrief)', () => {
     const answer = (text: string, cites: number[]): string => JSON.stringify({ sentences: [{ text, cites }] });
