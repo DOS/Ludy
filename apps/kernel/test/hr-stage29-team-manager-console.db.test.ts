@@ -84,6 +84,12 @@ function addDaysIso(baseIso: string, deltaDays: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+// The month the approved overtime is seeded in: none of the months of today and of today + 8 days (the day of the warning request), so the seeded hours never share a month with a pending request (#12265).
+function seedMonthFor(todayVn: string): string {
+  const warningDay = addDaysIso(todayVn, 8);
+  return ['03', '04', '05'].find((m) => m !== todayVn.slice(5, 7) && m !== warningDay.slice(5, 7))!;
+}
+
 suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)', () => {
   const dbName = `ludy_test_hr29_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
@@ -238,6 +244,19 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
     };
   }
 
+  // From 24 to 31 December today + 8 days is in the next year, where the warning request is read (#12265): the year of the seeded hours follows the day of the request, and the seed month avoids both months.
+  it('dates the seeded overtime by the year of the request across the turn of the year (#12265)', () => {
+    expect(addDaysIso('2026-12-23', 8)).toBe('2026-12-31');
+    expect(addDaysIso('2026-12-24', 8)).toBe('2027-01-01');
+    expect(addDaysIso('2026-12-31', 8)).toBe('2027-01-08');
+    expect(addDaysIso('2026-06-15', 8).slice(0, 4)).toBe('2026');
+    // The seed month is the first of March, April and May that is neither the month of today nor the month of today + 8 days.
+    expect(seedMonthFor('2026-12-24')).toBe('03');
+    expect(seedMonthFor('2026-02-25')).toBe('04');
+    expect(seedMonthFor('2026-03-20')).toBe('04');
+    expect(seedMonthFor('2026-04-25')).toBe('03');
+  });
+
   it('scopes departments/delegations, computes coverage strip/queue/OT watch with zero vault unseals, and runs zero-PII metered Ly advisor', async () => {
     const o = await setupOrg();
     const otherOrg = await setupOrg();
@@ -249,9 +268,10 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
     const dayPlus8 = addDaysIso(todayVn, 8);
     const dayPlus9 = addDaysIso(todayVn, 9);
     const otYear = todayVn.slice(0, 4);
-    const seedMonth = ['03', '04', '05'].find(
-      (m) => m !== todayVn.slice(5, 7) && m !== dayPlus8.slice(5, 7),
-    )!;
+    // The cap is read in the year of the request: staffA1's pending request is on todayVn, staffA2's on dayPlus8, and from 24 to 31 December dayPlus8 is in the next year, so each one's approved hours are seeded in the year of its own request (#12265).
+    const otYearA1 = todayVn.slice(0, 4);
+    const otYearA2 = dayPlus8.slice(0, 4);
+    const seedMonth = seedMonthFor(todayVn);
 
     // 1. Setup departments in org 1 and org 2
     const deptA = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
@@ -548,11 +568,11 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
     // Seed YTD OT hours in seedMonth (different from todayVn/dayPlus8 months):
     // - staffA1: 8 * 24h = 192h approved + 18h pending on todayVn => 210h (105% -> exceeded!)
     // - staffA2: 7 * 24h = 168h approved + 2h pending on dayPlus8 => 170h (85% -> warning!)
-    const seedApprovedOt = async (userId: string, count: number) => {
+    const seedApprovedOt = async (userId: string, count: number, year: string) => {
       for (let idx = 1; idx <= count; idx++) {
         const day = String(idx).padStart(2, '0');
         const ot = await o.exec<HrSelfOvertimeSubmitResult>(userId, 'hr.self.overtime.submit', {
-          workDate: `${otYear}-${seedMonth}-${day}`,
+          workDate: `${year}-${seedMonth}-${day}`,
           hours: '24',
           dayType: 'weekday',
           reason: `OT tich luy ${idx}`,
@@ -561,8 +581,8 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
         await o.exec(o.owner, 'hr.overtime.approve_final', { requestId: ot.requestId });
       }
     };
-    await seedApprovedOt(o.staffA1, 8);
-    await seedApprovedOt(o.staffA2, 7);
+    await seedApprovedOt(o.staffA1, 8, otYearA1);
+    await seedApprovedOt(o.staffA2, 7, otYearA2);
 
     const otExceeding = await o.exec<HrSelfOvertimeSubmitResult>(
       o.staffA1,
