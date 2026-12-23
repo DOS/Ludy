@@ -72,10 +72,7 @@ function makeRenewal(
       signerSummary: {
         total: 1,
         signed: 1,
-        declined: 0,
-        pending: 0,
-        nextSignerName: null,
-        nextSignerEmail: null,
+        waitingForMe: false,
       },
     },
     obligation: {

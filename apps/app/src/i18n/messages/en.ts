@@ -57690,9 +57690,12 @@ export const en = {
       exportIcsButton: 'Download calendar (.ics)',
       exportCsvSuccess: 'Downloaded the contract renewal register (.csv).',
       exportIcsSuccess: 'Downloaded the renewal calendar file (.ics).',
+      exportCsvTruncatedSuccess: 'Downloaded the renewal register (.csv) for the first {limit} contracts only.',
+      exportIcsTruncatedSuccess: 'Downloaded the renewal calendar (.ics) for the first {limit} contracts only.',
       exportError: 'Could not export file. Try again.',
       exportConfidentialDefaultNote: 'CSV and .ics exports exclude confidential HR contracts and meeting minutes by default.',
       exportConfidentialExcludedNote: '{count, plural, one {Excluded # confidential HR contract or meeting minutes from export.} other {Excluded # confidential HR contracts or meeting minutes from export.}}',
+      exportTruncatedNote: 'CSV and .ics exports include only the first {limit} loaded renewal contracts.',
     },
     teamDigest: {
       openButton: 'Team weekly digest',

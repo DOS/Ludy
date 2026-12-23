@@ -24,6 +24,7 @@ import type { AiAvailabilityStatus } from '../../lib/ai-availability.ts';
 import type { OverdueBankProfile } from '../../lib/sign-overdue-followup.ts';
 import { formatOverdueMoney, formatYmdDisplay } from '../../lib/sign-overdue-followup.ts';
 import {
+  RENEWAL_CALENDAR_SOURCE_LIMIT,
   buildRenewalCalendar,
   buildRenewalPlanText,
   buildRenewalSmsReminder,
@@ -121,17 +122,34 @@ export function SignRenewalCalendar({
   );
 
   const exportScope = useMemo(() => summarizeRenewalExportScope(renewals), [renewals]);
+  const renewalsAtSourceCap = (renewals?.length ?? 0) >= RENEWAL_CALENDAR_SOURCE_LIMIT;
 
   const handleExportCsv = () => {
     const res = downloadRenewalRegisterCsv(renewals, { locale, todayYmd });
-    if (res.ok) toast(t('exportCsvSuccess'), 'success');
-    else toast(t('exportError'), 'error');
+    if (res.ok) {
+      toast(
+        renewalsAtSourceCap
+          ? t('exportCsvTruncatedSuccess', { limit: RENEWAL_CALENDAR_SOURCE_LIMIT })
+          : t('exportCsvSuccess'),
+        'success',
+      );
+    } else {
+      toast(t('exportError'), 'error');
+    }
   };
 
   const handleExportIcs = () => {
     const res = downloadRenewalCalendarIcs(renewals, { locale, todayYmd });
-    if (res.ok) toast(t('exportIcsSuccess'), 'success');
-    else toast(t('exportError'), 'error');
+    if (res.ok) {
+      toast(
+        renewalsAtSourceCap
+          ? t('exportIcsTruncatedSuccess', { limit: RENEWAL_CALENDAR_SOURCE_LIMIT })
+          : t('exportIcsSuccess'),
+        'success',
+      );
+    } else {
+      toast(t('exportError'), 'error');
+    }
   };
 
   const planText = useMemo(
@@ -539,6 +557,11 @@ export function SignRenewalCalendar({
               {exportScope.excludedConfidentialCount > 0 ? (
                 <p data-testid="sign-renewal-calendar-export-confidential-excluded">
                   {t('exportConfidentialExcludedNote', { count: exportScope.excludedConfidentialCount })}
+                </p>
+              ) : null}
+              {renewalsAtSourceCap ? (
+                <p data-testid="sign-renewal-calendar-export-truncated-note">
+                  {t('exportTruncatedNote', { limit: RENEWAL_CALENDAR_SOURCE_LIMIT })}
                 </p>
               ) : null}
             </div>

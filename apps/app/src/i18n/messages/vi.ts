@@ -57716,9 +57716,12 @@ export const vi = {
       exportIcsButton: 'Tải lịch (.ics)',
       exportCsvSuccess: 'Đã tải sổ gia hạn hợp đồng (.csv).',
       exportIcsSuccess: 'Đã tải tệp lịch gia hạn (.ics).',
+      exportCsvTruncatedSuccess: 'Đã tải sổ gia hạn (.csv) cho tối đa {limit} hợp đồng đầu tiên.',
+      exportIcsTruncatedSuccess: 'Đã tải tệp lịch (.ics) cho tối đa {limit} hợp đồng đầu tiên.',
       exportError: 'Không thể xuất tệp. Hãy thử lại.',
       exportConfidentialDefaultNote: 'Tệp xuất CSV và .ics mặc định loại trừ hợp đồng nhân sự và biên bản họp bảo mật.',
       exportConfidentialExcludedNote: '{count, plural, other {Đã loại trừ # hợp đồng nhân sự hoặc biên bản họp bảo mật khỏi tệp xuất.}}',
+      exportTruncatedNote: 'Tệp xuất CSV và .ics hiện chỉ bao gồm {limit} hợp đồng gia hạn đầu tiên được tải.',
     },
     teamDigest: {
       openButton: 'Bản tin việc của nhóm',
