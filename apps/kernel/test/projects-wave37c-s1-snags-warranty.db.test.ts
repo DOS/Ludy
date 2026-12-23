@@ -580,13 +580,13 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
     expect(memberWarrantySnag.snag.warrantyId).toBe(created.warranty.id);
     expect(memberWarrantySnag.snag.slaDueAt).not.toBeNull();
 
-    // Manager can downgrade severity to wont_fix then upgrade to critical
-    const mgrWontFix = await exec<ProjectSnagMutateResult>(projOwner, 'projects.snag.update', {
+    // Manager can downgrade to wont_fix then member cannot upgrade to critical
+    const mgrWontFix = await exec<ProjectSnagMutateResult>(projOwner, 'projects.snag.transition', {
       projectId,
       snagId: memberWarrantySnag.snag.id,
-      severity: 'wont_fix',
+      status: 'wont_fix',
     });
-    expect(mgrWontFix.snag.severity).toBe('wont_fix');
+    expect(mgrWontFix.snag.status).toBe('wont_fix');
     
     // Member cannot upgrade severity of an existing wont_fix to critical
     await expectErrorCode(
