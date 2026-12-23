@@ -872,7 +872,9 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const engage = item?.engage ?? null;
   // A member or a viewer who opens one gets no `engage` view from the kernel (only owners and admins read the proposed text); they see a plain card, not the invoice layout.
   const engageHidden = item !== undefined && engage === null && isEngageCardKind(item.kind);
-  const plain = reversal !== null || voucher !== null || journalVoucher !== null || advanceRequest !== null || advanceRefund !== null || expenseClaim !== null || ads || issue || engage !== null || engageHidden;
+  // A partner-originated bank reconciliation proposal (#11953, ADR-0070): approved as shown on its plain card.
+  const partnerReconciliation = item?.kind === 'finance.partner_reconciliation';
+  const plain = reversal !== null || voucher !== null || journalVoucher !== null || advanceRequest !== null || advanceRefund !== null || expenseClaim !== null || ads || issue || engage !== null || engageHidden || partnerReconciliation;
   const failed = payload?.checks.filter((c) => c.status === 'fail').length ?? 0;
   const blocked = payload?.checks.some((c) => c.status === 'fail' && BLOCKING_CHECK_IDS.includes(c.id)) ?? false;
   // As the kernel decides (kernel.proposal.approve): an XML invoice whose signature is not verified, including one read
@@ -1112,6 +1114,11 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
         {item.canApprove && expenseClaim && (
           <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
             {t('approveExpenseClaim')}
+          </Button>
+        )}
+        {item.canApprove && partnerReconciliation && (
+          <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
+            {t('approvePartnerReconciliation')}
           </Button>
         )}
         {item.canApprove && ads && (

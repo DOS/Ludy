@@ -8,8 +8,10 @@ import {
   type MessengerMessageSendResult,
   type MessengerOutgoingWebhookRecord,
   type PartnerAuditListItem,
+  type PartnerDocumentRequestFulfillResult,
   type PartnerGrantListItem,
   type PartnerGrantRevokedOutput,
+  type PartnerInboxResponse,
   type TaxAuditDossierExportOut,
   type TaxAuditDossierPreviewOut,
   type TbSupportingRollForwardOut,
@@ -9216,6 +9218,16 @@ export function createRpcHandler(
       partnerAuditList: os.financePartnerConnect.partnerAuditList.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) =>
           runtime.query<PartnerAuditListItem[]>('finance.partner.audit.list', input ?? {}, { actor, orgId }),
+        ),
+      ),
+      partnerInbox: os.financePartnerConnect.partnerInbox.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<PartnerInboxResponse>('finance.partner.inbox', input ?? {}, { actor, orgId }),
+        ),
+      ),
+      partnerDocumentRequestFulfill: os.financePartnerConnect.partnerDocumentRequestFulfill.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<PartnerDocumentRequestFulfillResult>('finance.partner.document_request.fulfill', input, { actor, orgId }),
         ),
       ),
     },
