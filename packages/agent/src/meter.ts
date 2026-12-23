@@ -30,6 +30,8 @@ export const AI_FEATURES = {
   'social.listening_triage': 'social',
   // Uy operational coworker label suggestions in Composer, QuickTagPopover, and LabelPicker (#10318): strict candidate ID intersection, max 3, zero DB writes.
   'social.label_suggest': 'social',
+  // Uy operational coworker Inbox response-time bottleneck & workload imbalance digest + human-approved routing proposals (#12124, Wave D4): strictly PII-free aliases & aggregate counts, zero DB writes.
+  'social.inbox_bottleneck_digest': 'social',
   'crm.booking_schedule': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
