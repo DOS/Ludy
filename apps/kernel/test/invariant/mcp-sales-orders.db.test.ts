@@ -141,9 +141,9 @@ function expectDeliveryFields(delivery: Record<string, unknown>): void {
 interface McpSalesOrderSummary {
   id: string;
   number: string;
-  quoteId: string;
-  dealId: string;
-  dealTitle: string;
+  quoteId: string | null;
+  dealId: string | null;
+  dealTitle: string | null;
   partyId: string;
   partyName: string;
   orderDate: string;
@@ -158,6 +158,8 @@ interface McpSalesOrderSummary {
   version: number;
   confirmedAt: string;
   cancelledAt: string | null;
+  conversationId: string | null;
+  sourceChannel: string | null;
   createdAt: string;
   updatedAt: string;
   tainted: boolean;

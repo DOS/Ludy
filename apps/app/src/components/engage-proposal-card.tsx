@@ -141,6 +141,9 @@ const FIELD_KEYS = [
   "buyerName",
   "buyerPhone",
   "buyerAddress",
+  "buyerEmail",
+  "orderDate",
+  "dealId",
   "currency",
   "lines",
   "citedMessageId",
@@ -475,6 +478,26 @@ export type EngageProposalClient = {
   coworker?: ProposalCoworkerKey | null | undefined;
 };
 
+const simpleOrderLines = (value: string): boolean => {
+  try {
+    const list: unknown = JSON.parse(value);
+    if (!Array.isArray(list) || list.length === 0 || list.length > 3) return false;
+    return list.every((entry) => {
+      if (typeof entry !== "object" || entry === null) return false;
+      const row = entry as Record<string, unknown>;
+      return (
+        row.kind === "item" &&
+        !row.unit &&
+        (!row.discountPercent || row.discountPercent === "0") &&
+        !row.vatRate &&
+        !row.stockItemId
+      );
+    });
+  } catch {
+    return false;
+  }
+};
+
 export function EngageProposalCard({
   engage,
   kind,
@@ -504,7 +527,13 @@ export function EngageProposalCard({
   const hiddenId = (f: { key: string; value: string }): boolean => {
     if (f.key === "detector" && aboutLabels.has("suppressionDetector"))
       return true;
-    if (f.key === "lines" && aboutLabels.has("orderItems")) return true;
+    if (
+      f.key === "lines" &&
+      aboutLabels.has("orderItems") &&
+      simpleOrderLines(f.value) &&
+      (engage.about.find((a) => a.label === "orderItems")?.value.length ?? 600) < 580
+    )
+      return true;
     if (f.key === "citedItemIds" && isIdList(f.value)) return true;
     if ((OPAQUE_ID_FIELDS as readonly string[]).includes(f.key))
       return UUID_TEXT.test(f.value);

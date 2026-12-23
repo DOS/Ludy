@@ -14,6 +14,7 @@ import {
   QUOTE_SUGGEST_EARLIER_MAX,
   QUOTE_SUGGEST_LINES_MAX,
   QUOTE_SUGGEST_MESSAGE_CHARS,
+  QUOTE_SUGGEST_MESSAGES_MAX,
   QUOTE_SUGGEST_PRESETS_MAX,
   QUOTE_SUGGEST_STOCK_ITEMS_MAX,
   type QuoteEarlierLine,
@@ -30,7 +31,7 @@ import {
   hasStealthControls,
 } from './injection-guards.ts';
 
-export const CHAT_ORDER_SUGGEST_MESSAGES_MAX = 10;
+export const CHAT_ORDER_SUGGEST_MESSAGES_MAX = QUOTE_SUGGEST_MESSAGES_MAX;
 const BUYER_NAME_MAX = 160;
 const BUYER_PHONE_MAX = 40;
 const BUYER_ADDRESS_MAX = 300;
@@ -42,6 +43,22 @@ const fenced = (value: string) => value.replace(/<{3,}|>{3,}/g, (run) => run.spl
 const oneLine = (value: string, max: number) => fenced(cut(value, max)).replace(/\s+/g, ' ').trim();
 const fold = (value: string) => value.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 const digitsOnly = (value: string) => value.normalize('NFKC').replace(/\D/g, '');
+const PHONE_CLUSTER = /(?:\+?\d[\d\s.-]{6,18}\d)/g;
+
+function extractPhoneClusters(messages: readonly { body: string }[]): ReadonlySet<string> {
+  const clusters = new Set<string>();
+  for (const m of messages) {
+    const matches = m.body.normalize('NFKC').match(PHONE_CLUSTER);
+    if (!matches) continue;
+    for (const raw of matches) {
+      const digits = digitsOnly(raw);
+      if (digits.length >= 8 && digits.length <= 15) {
+        clusters.add(digits);
+      }
+    }
+  }
+  return clusters;
+}
 
 export interface ChatOrderSuggestMessageInput {
   id: string;
@@ -176,7 +193,7 @@ function groundOptionalText(
 function groundOptionalPhone(
   candidate: string | null | undefined,
   fallback: string | null,
-  messageDigitRuns: readonly string[],
+  messagePhoneClusters: ReadonlySet<string>,
 ): string | null {
   if (!candidate) return fallback;
   if (hasStealthControls(candidate) || hasPromptMarkupLeak(candidate)) return fallback;
@@ -184,7 +201,7 @@ function groundOptionalPhone(
   const digits = digitsOnly(cleaned);
   if (digits.length < 8 || digits.length > 15) return fallback;
   if (fallback && digitsOnly(fallback) === digits) return cleaned;
-  if (messageDigitRuns.some((run) => run.includes(digits))) return cleaned;
+  if (messagePhoneClusters.has(digits)) return cleaned;
   return fallback;
 }
 
@@ -231,7 +248,7 @@ export function checkChatOrderSuggest(
   const citedMessageId = validMessageIds.has(rawCited) ? rawCited : (boundedMessages.at(-1)?.id ?? null);
 
   const foldedMessages = boundedMessages.map((m) => fold(m.body));
-  const messageDigitRuns = boundedMessages.map((m) => digitsOnly(m.body));
+  const messagePhoneClusters = extractPhoneClusters(boundedMessages);
   // Buyer name and address must never carry URLs or obfuscated links, even if present in untrusted customer chat.
   const trustedForLinks: readonly string[] = [];
 
@@ -242,7 +259,7 @@ export function checkChatOrderSuggest(
     foldedMessages,
     trustedForLinks,
   );
-  const buyerPhone = groundOptionalPhone(output.buyerPhone, request.contactPhone, messageDigitRuns);
+  const buyerPhone = groundOptionalPhone(output.buyerPhone, request.contactPhone, messagePhoneClusters);
   const buyerAddress = groundOptionalText(
     output.buyerAddress,
     BUYER_ADDRESS_MAX,

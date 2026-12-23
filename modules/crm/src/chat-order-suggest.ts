@@ -19,7 +19,7 @@ import type { QuoteSuggestStockItem } from './quote-suggest.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
-export const CHAT_ORDER_SUGGEST_MESSAGES_MAX = 10;
+export const CHAT_ORDER_SUGGEST_MESSAGES_MAX = 8;
 export const CHAT_ORDER_SUGGEST_EARLIER_MAX = 30;
 export const CHAT_ORDER_SUGGEST_PRESETS_MAX = 30;
 export const CHAT_ORDER_SUGGEST_STOCK_MAX = 60;
@@ -54,18 +54,20 @@ export const chatOrderSuggestSource = defineQuery({
     const convRows = await sql<{
       id: string;
       party_id: string | null;
+      identity_id: string | null;
+      sender_unverified: boolean;
       provider: string | null;
       display_name: string | null;
-      handle: string | null;
       party_name: string | null;
       party_phone: string | null;
       party_address: string | null;
     }>`
       SELECT c.id,
              c.party_id,
+             c.identity_id,
+             c.sender_unverified,
              cc.provider,
              ci.display_name,
-             ci.handle,
              p.name AS party_name,
              p.phone AS party_phone,
              p.address AS party_address
@@ -101,11 +103,11 @@ export const chatOrderSuggestSource = defineQuery({
     const orgBaseCurrency = (tenant?.base_currency ?? 'VND').trim().toUpperCase();
     const localizationPack: LocalizationPack = tenant?.localization_pack === 'global' ? 'global' : 'vn';
     const currency = (input.currency ?? orgBaseCurrency).trim().toUpperCase();
-    const defaultVat = quoteSetting?.default_vat ?? QUOTE_DEFAULT_VAT;
+    const defaultVat = quoteSetting?.default_vat ?? (localizationPack === 'global' ? '0%' : QUOTE_DEFAULT_VAT);
     const wordsAllowed = convSetting.rows[0]?.auto_draft ?? true;
 
     const messages: ChatOrderSuggestMessage[] = [];
-    if (wordsAllowed) {
+    if (wordsAllowed && conv.identity_id !== null && !conv.sender_unverified) {
       const written = await sql<{ id: string; body: string }>`
         SELECT m.id, pg_catalog.left(m.body, 600) AS body
         FROM ludy_kernel.conversation_message m
@@ -113,6 +115,8 @@ export const chatOrderSuggestSource = defineQuery({
           AND m.conversation_id = ${conv.id}::uuid
           AND m.direction = 'in'
           AND m.platform_removed_at IS NULL
+          AND m.author_identity_id = ${conv.identity_id}::uuid
+          AND (m.kind <> 'email' OR m.sender_verified IS TRUE)
           AND m.body <> ''
         ORDER BY m.id DESC
         LIMIT ${CHAT_ORDER_SUGGEST_MESSAGES_MAX}`.execute(ctx.trx);
@@ -210,7 +214,7 @@ export const chatOrderSuggestSource = defineQuery({
       currency,
       localizationPack,
       defaultVat,
-      contactName: conv.party_name ?? conv.display_name ?? conv.handle ?? null,
+      contactName: conv.party_name ?? conv.display_name ?? null,
       contactPhone: conv.party_phone ?? null,
       contactAddress: conv.party_address ?? null,
       wordsAllowed,

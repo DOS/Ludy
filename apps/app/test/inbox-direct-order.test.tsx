@@ -21,6 +21,7 @@ const testState = vi.hoisted(() => ({
   orders: [] as SalesOrderSummary[],
   createDirectCalls: [] as Array<Record<string, unknown>>,
   chatSuggestCalls: [] as Array<Record<string, unknown>>,
+  handoffCalls: [] as Array<Record<string, unknown>>,
   suggestResponse: null as ChatOrderSuggested | null,
 }));
 
@@ -55,8 +56,13 @@ vi.mock('../src/lib/api.ts', async () => {
             queryKey: opts?.input !== undefined ? [...path, opts.input] : path,
             queryFn: async () => {
               const route = path.join('.');
-              if (route === 'org.get') return { id: 'org-1', slug: 'acme', name: 'ACME', baseCurrency: 'VND' };
+              if (route === 'org.get') return { id: 'org-1', slug: 'acme', name: 'ACME', baseCurrency: 'VND', localizationPack: 'vn' };
+              if (route === 'crm.quotes.setting') return { defaultVat: '10%', validDays: 14, defaultTerms: null, phone: null, email: null, bankNote: null, logoFileId: null };
               if (route === 'crm.salesOrders.list') return { items: testState.orders, next: null };
+              if (route === 'crm.salesOrders.handoff') {
+                testState.handoffCalls.push((opts?.input ?? {}) as Record<string, unknown>);
+                return { lines: [] };
+              }
               return {};
             },
           });
@@ -163,6 +169,7 @@ describe('InboxDirectOrderSection (#12121)', () => {
     testState.orders = [];
     testState.createDirectCalls = [];
     testState.chatSuggestCalls = [];
+    testState.handoffCalls = [];
     testState.suggestResponse = null;
     testState.queryClient.clear();
     setActiveLocale('vi');
@@ -233,10 +240,12 @@ describe('InboxDirectOrderSection (#12121)', () => {
     await act(async () => {
       setFakeInputValue(descInput, 'Áo thun trắng size M');
       setFakeInputValue(qtyInput, '2');
-      setFakeInputValue(priceInput, '250000');
+      setFakeInputValue(priceInput, '250.000');
       await flushAsync();
     });
 
+    const vatText = findByTestId(container, 'inbox-order-vat-value')?.textContent ?? '';
+    expect(vatText).toContain('50.000');
     const totalText = findByTestId(container, 'inbox-order-total-value')?.textContent ?? '';
     expect(totalText).toContain('550.000');
 
@@ -289,7 +298,7 @@ describe('InboxDirectOrderSection (#12121)', () => {
     await mount(
       <InboxDirectOrderSection
         conversationId={CONV_ID}
-        partyId={PARTY_ID}
+        partyId={null}
         defaultBuyerName="Chị Lan"
         canWrite={true}
       />,
@@ -334,5 +343,51 @@ describe('InboxDirectOrderSection (#12121)', () => {
     expect(findByTestId(container, 'inbox-order-line-desc-0')?.value).toBe('Bánh Trung thu');
     expect(findByTestId(container, 'inbox-order-line-qty-0')?.value).toBe('3');
     expect(findByTestId(container, 'inbox-order-line-price-0')?.value).toBe('200000');
+  });
+
+  it('hides buyerPhone when contact is already linked and avoids eager handoff queries for listed orders', async () => {
+    testState.orders = [
+      {
+        id: ORDER_ID,
+        number: 'DH-2026-0009',
+        quoteId: null,
+        quoteNumber: null,
+        dealId: null,
+        dealTitle: null,
+        partyId: PARTY_ID,
+        buyerName: 'Chị Lan',
+        orderDate: '2026-12-23',
+        status: 'confirmed',
+        currency: 'VND',
+        subtotal: '300000',
+        vatAmount: '30000',
+        total: '330000',
+        lineCount: 1,
+        version: 1,
+        confirmedAt: '2026-12-23T02:00:00.000Z',
+        cancelledAt: null,
+        acceptedVia: 'chat',
+        conversationId: CONV_ID,
+        sourceChannel: 'zalo_oa',
+      },
+    ];
+
+    await mount(
+      <InboxDirectOrderSection
+        conversationId={CONV_ID}
+        partyId={PARTY_ID}
+        defaultBuyerName="Chị Lan"
+        canWrite={true}
+      />,
+    );
+
+    expect(findByTestId(container, 'inbox-order-row')?.textContent).toContain('DH-2026-0009');
+    expect(testState.handoffCalls).toHaveLength(0);
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'inbox-order-open-form')!);
+      await flushAsync();
+    });
+    expect(findByTestId(container, 'inbox-order-buyer-phone')).toBeNull();
   });
 });

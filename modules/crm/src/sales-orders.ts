@@ -914,6 +914,13 @@ function computeDirectOrderRows(
   return { rows, ...sums };
 }
 
+const clipBuyerText = (value: string | null | undefined, max: number, min = 1): string | null => {
+  const trimmed = value?.trim() ?? '';
+  if (trimmed === '') return null;
+  const clipped = Array.from(trimmed).slice(0, max).join('').trim();
+  return clipped.length >= min ? clipped : null;
+};
+
 // Direct Sales Order from Inbox / Chat Commerce (Wave D1, #12121):
 // A person creates a confirmed sales order directly from an Inbox conversation (or contact) without a prior quote
 // or deal. Auto-creates and links a person contact via kernel.party.create + kernel.conversation.link_contact when
@@ -940,29 +947,66 @@ export const salesOrderCreateDirect = defineCommand({
     let conversationHasLinkedParty = false;
 
     if (input.conversationId) {
-      const convRows = await sql<{
+      const convPeek = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select(['id', 'identity_id', 'kind', 'channel_connection_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.conversationId)
+        .executeTakeFirst();
+      if (!convPeek) {
+        throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
+      }
+      // Lock the target conversation and matching same-kind verified sibling threads in deterministic id order
+      // (matching kernel.conversation.link_contact) so concurrent direct orders on an unlinked thread serialize
+      // before deciding whether to auto-create a new CRM contact.
+      const locked = await sql<{
         id: string;
         party_id: string | null;
+        identity_id: string | null;
+        kind: string;
+        channel_connection_id: string;
         provider: string | null;
         display_name: string | null;
-        handle: string | null;
       }>`
-        SELECT c.id, c.party_id, cc.provider, ci.display_name, ci.handle
-        FROM ludy_kernel.conversation c
+        WITH locked AS MATERIALIZED (
+          SELECT c.id, c.party_id, c.identity_id, c.kind, c.channel_connection_id
+          FROM ludy_kernel.conversation c
+          WHERE c.org_id = ${ctx.orgId}::uuid
+            AND (
+              c.id = ${convPeek.id}::uuid
+              OR (
+                ${convPeek.identity_id !== null}
+                AND c.identity_id = ${convPeek.identity_id}::uuid
+                AND c.kind = ${convPeek.kind}
+                AND c.sender_unverified = false
+              )
+            )
+          ORDER BY c.id
+          FOR UPDATE OF c
+        )
+        SELECT l.id, l.party_id, l.identity_id, l.kind, l.channel_connection_id, cc.provider, ci.display_name
+        FROM locked l
         LEFT JOIN ludy_kernel.channel_connection cc
-          ON cc.org_id = c.org_id AND cc.id = c.channel_connection_id
+          ON cc.org_id = ${ctx.orgId}::uuid AND cc.id = l.channel_connection_id
         LEFT JOIN ludy_kernel.conversation_identity ci
-          ON ci.org_id = c.org_id AND ci.id = c.identity_id
-        WHERE c.org_id = ${ctx.orgId}::uuid AND c.id = ${input.conversationId}::uuid
+          ON ci.org_id = ${ctx.orgId}::uuid AND ci.id = l.identity_id
+        WHERE l.id = ${convPeek.id}::uuid
         LIMIT 1`.execute(ctx.trx);
-      const conv = convRows.rows[0];
+      const conv = locked.rows[0];
       if (!conv) {
         throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
+      }
+      if (
+        conv.identity_id !== convPeek.identity_id ||
+        conv.kind !== convPeek.kind ||
+        conv.channel_connection_id !== convPeek.channel_connection_id
+      ) {
+        throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
       }
       if (conv.provider && SOURCE_CHANNEL_SET.has(conv.provider)) {
         sourceChannel = conv.provider as SalesOrderSourceChannel;
       }
-      conversationDisplayName = conv.display_name?.trim() || conv.handle?.trim() || null;
+      conversationDisplayName = conv.display_name?.trim() || null;
       if (conv.party_id) {
         conversationHasLinkedParty = true;
         if (partyId && partyId !== conv.party_id) {
@@ -973,7 +1017,7 @@ export const salesOrderCreateDirect = defineCommand({
     }
 
     if (!partyId) {
-      const buyerNameForCreate = input.buyerName?.trim() || conversationDisplayName;
+      const buyerNameForCreate = clipBuyerText(input.buyerName ?? conversationDisplayName, 400);
       if (!buyerNameForCreate) {
         throw new DomainError('BUYER_NAME_REQUIRED', 422, 'Cần nhập tên khách hàng để tạo đơn hàng');
       }
@@ -995,11 +1039,11 @@ export const salesOrderCreateDirect = defineCommand({
     } else if (input.conversationId && !conversationHasLinkedParty) {
       const existingParty = await ctx.trx
         .selectFrom('ludy_kernel.party')
-        .select(['id'])
+        .select(['id', 'erased_at'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', partyId)
         .executeTakeFirst();
-      if (!existingParty) {
+      if (!existingParty || existingParty.erased_at !== null) {
         throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy khách hàng này');
       }
       await ctx.run<{ conversationId: string }>('kernel.conversation.link_contact', {
@@ -1010,12 +1054,19 @@ export const salesOrderCreateDirect = defineCommand({
 
     const party = await ctx.trx
       .selectFrom('ludy_kernel.party')
-      .select(['id', 'name', 'tax_code', 'address', 'email'])
+      .select(['id', 'name', 'phone', 'tax_code', 'address', 'email', 'erased_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', partyId)
       .executeTakeFirst();
-    if (!party) {
+    if (!party || party.erased_at !== null) {
       throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy khách hàng này');
+    }
+    if (!autoCreatedParty && input.buyerPhone !== undefined && input.buyerPhone !== null && input.buyerPhone !== party.phone) {
+      throw new DomainError(
+        'BUYER_PHONE_CONTACT_EXISTS',
+        422,
+        'Liên hệ đã tồn tại; hãy cập nhật số điện thoại trên hồ sơ liên hệ thay vì nhập qua đơn hàng',
+      );
     }
 
     if (input.dealId) {
@@ -1041,7 +1092,7 @@ export const salesOrderCreateDirect = defineCommand({
     const [tenant, quoteSetting] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_kernel.tenant')
-        .select(['base_currency'])
+        .select(['base_currency', 'localization_pack'])
         .where('org_id', '=', ctx.orgId)
         .executeTakeFirst(),
       ctx.trx
@@ -1059,12 +1110,16 @@ export const salesOrderCreateDirect = defineCommand({
     if (!currencyExists) {
       throw new DomainError('CURRENCY_INVALID', 422, 'Đơn vị tiền tệ không hợp lệ');
     }
-    const defaultVat = quoteSetting?.default_vat ?? QUOTE_DEFAULT_VAT;
+    const defaultVat = quoteSetting?.default_vat ?? (tenant?.localization_pack === 'global' ? '0%' : QUOTE_DEFAULT_VAT);
     const computed = computeDirectOrderRows(input.lines, currency, defaultVat);
 
-    const buyerName = input.buyerName?.trim() || party.name;
-    const buyerAddress = input.buyerAddress !== undefined ? input.buyerAddress : party.address;
-    const buyerEmail = input.buyerEmail !== undefined ? input.buyerEmail : party.email;
+    const buyerName = clipBuyerText(input.buyerName ?? party.name, 400);
+    if (!buyerName) {
+      throw new DomainError('BUYER_NAME_REQUIRED', 422, 'Cần nhập tên khách hàng để tạo đơn hàng');
+    }
+    const buyerTaxCode = clipBuyerText(party.tax_code, 20);
+    const buyerAddress = input.buyerAddress !== undefined ? clipBuyerText(input.buyerAddress, 500) : clipBuyerText(party.address, 500);
+    const buyerEmail = input.buyerEmail !== undefined ? clipBuyerText(input.buyerEmail, 254, 3) : clipBuyerText(party.email, 254, 3);
     const acceptedVia = input.acceptedVia ?? (input.conversationId ? 'chat' : null);
 
     const orderId = randomUUID();
@@ -1091,7 +1146,7 @@ export const salesOrderCreateDirect = defineCommand({
         order_date: orderDate,
         currency,
         buyer_name: buyerName,
-        buyer_tax_code: party.tax_code,
+        buyer_tax_code: buyerTaxCode,
         buyer_address: buyerAddress,
         buyer_email: buyerEmail,
         subtotal: computed.subtotal,

@@ -161,11 +161,20 @@ export const salesOrderCreateDirectApproved = defineCommand({
         'Cuộc trò chuyện này do ứng dụng AI liên kết với khách, chưa có người xác nhận: hãy xác nhận liên kết trong Hộp thư rồi mới duyệt đơn từ tin nhắn này',
       );
     }
-    if (createDirect.partyId && row.conv_party_id && createDirect.partyId !== row.conv_party_id) {
-      throw new DomainError('CONVERSATION_PARTY_MISMATCH', 422, 'Cuộc trò chuyện này đã được gắn với một khách hàng khác');
+    if (createDirect.partyId && (!row.conv_party_id || createDirect.partyId !== row.conv_party_id)) {
+      throw new DomainError(
+        'CONVERSATION_PARTY_MISMATCH',
+        422,
+        row.conv_party_id
+          ? 'Cuộc trò chuyện này đã được gắn với một khách hàng khác'
+          : 'Cuộc trò chuyện chưa gắn khách hàng nào; hãy liên kết trong Hộp thư hoặc bỏ partyId để tự tạo liên hệ mới',
+      );
     }
-    if (createDirect.orderDate && row.sent_msg_at && row.received_msg_at) {
-      if (createDirect.orderDate < vietnamDate(row.sent_msg_at) || createDirect.orderDate < vietnamDate(row.received_msg_at)) {
+    if (createDirect.orderDate) {
+      if (
+        (row.sent_msg_at && createDirect.orderDate < vietnamDate(row.sent_msg_at)) ||
+        (row.received_msg_at && createDirect.orderDate < vietnamDate(row.received_msg_at))
+      ) {
         throw new DomainError('ORDER_DATE_INVALID', 422, 'Ngày đặt hàng không được trước ngày tin nhắn dẫn ra');
       }
     }

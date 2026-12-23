@@ -171,8 +171,6 @@ export const zSalesOrder = zSalesOrderSummary.extend({
   currency: zBaseCurrency,
   buyer: zSalesOrderBuyer,
   acceptedVia: z.enum(QUOTE_ACCEPTED_VIA).nullable(),
-  conversationId: z.string().nullable(),
-  sourceChannel: z.enum(SALES_ORDER_SOURCE_CHANNELS).nullable(),
   cancelReason: z.string().nullable(),
   lines: z.array(zQuoteLine),
   // The lines delivered so far (a line with no row here is not delivered); a reversed one stays listed, marked, so the screen can say it was taken back.

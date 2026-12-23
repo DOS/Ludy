@@ -120,6 +120,11 @@ BEGIN
        OR NEW.cancelled_at IS NULL OR NEW.cancel_reason IS NULL THEN
       RAISE EXCEPTION 'ORDER_FROZEN' USING ERRCODE = '42501', DETAIL = 'a cancellation changes the status, its time and its reason only';
     END IF;
+    IF EXISTS (SELECT 1 FROM ludy_crm.sales_order_delivery d
+      WHERE d.org_id = OLD.org_id AND d.order_id = OLD.id AND d.kind = 'delivery'
+        AND NOT EXISTS (SELECT 1 FROM ludy_crm.sales_order_delivery r WHERE r.org_id = d.org_id AND r.reverses_id = d.id AND r.kind = 'reversal')) THEN
+      RAISE EXCEPTION 'ORDER_DELIVERED' USING ERRCODE = '42501', DETAIL = 'an order with a delivery that was not reversed is not cancelled';
+    END IF;
     RETURN NEW;
   END IF;
   RAISE EXCEPTION 'ORDER_FROZEN' USING ERRCODE = '42501', DETAIL = 'an order does not change but to be cancelled once';

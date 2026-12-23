@@ -363,7 +363,7 @@ export type HrCommissionStatementPreview = z.input<typeof zHrCommissionStatement
 export const zHrCommissionPreviewLine = z.object({
   sourceOrderId: zId,
   sourceOrderNumber: z.string(),
-  sourceDealId: zId,
+  sourceDealId: zId.nullable(),
   orderDate: z.string(),
   employeeId: zId.nullable(),
   employeeName: z.string().nullable(),

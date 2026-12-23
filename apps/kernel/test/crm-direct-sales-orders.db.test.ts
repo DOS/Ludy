@@ -11,11 +11,15 @@
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { sql } from 'kysely';
+import { z } from 'zod';
 import { createOrg, upsertIdentity } from '@ludy/kernel';
+import { defineCommand } from '@ludy/kernel-runtime';
 import {
   vietnamToday,
   type ConversationEvent,
   type ConversationIngested,
+  type EngageProposalView,
   type SalesOrder,
   type SalesOrderDeliveryChanged,
   type SalesOrderHandoff,
@@ -25,6 +29,18 @@ import type { ChatOrderSuggestSource } from '@ludy/mod-crm';
 import { ADMIN, ENGAGE_SCOPE, startHarness, type Harness } from './engage-proposals-harness.ts';
 
 const suite = ADMIN ? describe : describe.skip;
+
+const eraseGone = defineCommand({
+  name: 'kernel.direct_order_erase_test.run',
+  input: z.strictObject({}),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ['owner', 'admin'],
+  handler: async (ctx) => {
+    const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.engage_proposal_erase_gone() AS n`.execute(ctx.trx);
+    return { n: rows[0]?.n ?? 0 };
+  },
+});
 
 const itemLine = (over: Record<string, unknown> = {}) => ({
   kind: 'item' as const,
@@ -44,7 +60,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
   let tick = 0;
 
   beforeAll(async () => {
-    h = await startHarness('crm_direct_orders');
+    h = await startHarness('crm_direct_orders', { commands: [eraseGone] });
     zaloConnId = randomUUID();
     await h.q(
       `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
@@ -92,7 +108,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
     tick += 1;
     const at = opts.at ?? new Date();
     const event: ConversationEvent = {
-      kind: 'dm',
+      kind: 'direct',
       threadId,
       messageId: `zm-${threadId}`,
       direction: 'in',
@@ -392,7 +408,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
     const outboundMsgId = randomUUID();
     await h.q(
       `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, author_user_id, body, send_state)
-       VALUES ($1, $2, $3, $4, 'dm', 99, 'out', now(), now(), 'member', $5, 'Shop chốt đơn giúp bạn nhé', 'sent')`,
+       VALUES ($1, $2, $3, $4, 'direct', 99, 'out', now(), now(), 'member', $5, 'Shop chốt đơn giúp bạn nhé', 'sent')`,
       [h.orgId, outboundMsgId, conversationId, zaloConnId, h.owner],
     );
     const outProp = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
@@ -402,12 +418,67 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
     });
     await expect(h.approve(outProp.proposalId)).rejects.toMatchObject({ code: 'ORDER_MESSAGE_NOT_CUSTOMER', status: 422 });
     expect((await h.proposal(outProp.proposalId)).status).toBe('pending');
+
+    // Unlinked thread + AI-chosen partyId is refused at approval (#8188), and the approval card
+    // shows citationState = 'wrong_thread' plus the server-owned contact name (never spoofed by buyerName).
+    const unlinked = await seedZaloThread({ contactName: 'Khách thật từ Zalo', linkTo: null });
+    const hijackProp = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
+      conversationId: unlinked.conversationId,
+      messageId: unlinked.messageId,
+      partyId,
+      buyerName: 'Tên giả AI gửi',
+      lines: [itemLine()],
+    });
+    const hijackView = await query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: hijackProp.proposalId });
+    const hijackAbout = new Map((hijackView.engage?.about ?? []).map((a) => [a.label, a.value]));
+    expect(hijackAbout.get('party')).toBe('Khách thật từ Zalo');
+    expect(hijackAbout.get('citationState')).toBe('wrong_thread');
+    await expect(h.approve(hijackProp.proposalId)).rejects.toMatchObject({ code: 'CONVERSATION_PARTY_MISMATCH', status: 422 });
+    expect((await h.proposal(hijackProp.proposalId)).status).toBe('pending');
+    expect(await h.executions('crm.sales_order.create_direct', hijackProp.proposalId)).toBe(0);
+
+    // >20 lines: approval card computes exact orderTotal across ALL 25 lines (never truncated at 20).
+    const manyLines = Array.from({ length: 25 }, (_, i) =>
+      itemLine({ description: `Sản phẩm #${i + 1}`, quantity: '1', unitPrice: '10000', vatRate: '0%' }),
+    );
+    const manyProp = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
+      conversationId,
+      messageId,
+      lines: manyLines,
+    });
+    const manyView = await query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: manyProp.proposalId });
+    const manyAbout = new Map((manyView.engage?.about ?? []).map((a) => [a.label, a.value]));
+    expect(manyAbout.get('orderTotal')).toBe('250000 VND');
+    expect(manyAbout.get('orderItems')).toContain('(+5)');
+
+    // PDPL erasure: deleting the conversation sweeps pending crm.sales_order.create_direct_approved
+    // via engage_proposal_erase_gone() (payload blanked to { erased: true }, status rejected).
+    await h.q(`DELETE FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2`, [h.orgId, unlinked.conversationId]);
+    const swept = await exec<{ n: number }>('kernel.direct_order_erase_test.run', {});
+    expect(swept.n).toBeGreaterThanOrEqual(1);
+    const erasedProp = await h.proposal(hijackProp.proposalId);
+    expect(erasedProp.status).toBe('rejected');
+    expect(erasedProp.payload).toEqual({ erased: true });
+
+    // Linked contact + conflicting buyerPhone is refused cleanly rather than silently dropped.
+    await expect(
+      exec('crm.sales_order.create_direct', {
+        conversationId,
+        buyerPhone: '0900000111',
+        lines: [itemLine()],
+      }),
+    ).rejects.toMatchObject({ code: 'BUYER_PHONE_CONTACT_EXISTS', status: 422 });
   });
 
   it('chat_suggest_source returns bounded inbound customer messages, contact details, earlier lines, and presets with cross-org isolation', async () => {
     const { conversationId, messageId } = await seedZaloThread({
       text: 'Gửi giúp mình 2 gói cà phê rang xay 500g nha',
       linkTo: partyId,
+    });
+    // Seed a confirmed direct order inside this test so it passes standalone (-t) without depending on earlier tests.
+    await exec<SalesOrder>('crm.sales_order.create_direct', {
+      conversationId,
+      lines: [itemLine()],
     });
     await h.q(
       `INSERT INTO ludy_crm.quote_preset (org_id, name, description, unit, unit_price, vat_rate, active, created_by)

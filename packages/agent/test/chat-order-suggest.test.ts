@@ -5,6 +5,8 @@
 // tainted: true tagging, injection refusals, and metered InboxReader.chatOrderDraft wiring.
 import { describe, expect, it } from 'vitest';
 import {
+  AI_FEATURES,
+  AiBudgetExhaustedError,
   CHAT_ORDER_SUGGEST_MESSAGES_MAX,
   InboxReader,
   QUOTE_SUGGEST_LINES_MAX,
@@ -37,13 +39,11 @@ const REQUEST: ChatOrderSuggestRequest = {
   earlier: [{ description: 'Túi quà', unit: 'cái', unitPrice: '50000', vatRate: '8%' }],
   stockItems: [
     {
-      stockItemId: STOCK_ID,
+      id: STOCK_ID,
       sku: 'BANH-TT-01',
       name: 'Bánh Trung thu',
       unit: 'hộp',
       onHand: '1',
-      sellingPrice: '250000',
-      sellingPriceCurrency: 'VND',
     },
   ],
 };
@@ -153,6 +153,26 @@ describe('checkChatOrderSuggest (#12121)', () => {
     expect(res.buyerAddress).toBeNull();
   });
 
+  it('does not false-ground a phone number by concatenating unrelated digits across a message', () => {
+    const res = checkChatOrderSuggest(
+      {
+        ...REQUEST,
+        contactPhone: null,
+        messages: [
+          { id: MSG_1, body: 'Đặt 2 hộp bánh Trung thu giá 250000 giao 123 Lê Lợi' },
+        ],
+      },
+      modelOut({
+        buyerPhone: '2250000123',
+        citedMessageId: MSG_1,
+        lines: [{ description: 'Bánh Trung thu', unit: 'hộp', quantity: '2', unitPrice: '250000', vatRate: null }],
+      }),
+    );
+    expect(res.kind).toBe('proposal');
+    if (res.kind !== 'proposal') return;
+    expect(res.buyerPhone).toBeNull();
+  });
+
   it('refuses missing messages, empty output, too many lines, ungrounded figures/links, and bad VAT rates', () => {
     expect(checkChatOrderSuggest({ ...REQUEST, messages: [] }, modelOut())).toEqual({ kind: 'none', code: 'NO_TEXT' });
     expect(checkChatOrderSuggest(REQUEST, null)).toEqual({ kind: 'none', code: 'EMPTY' });
@@ -179,27 +199,42 @@ describe('checkChatOrderSuggest (#12121)', () => {
 });
 
 describe('InboxReader.chatOrderDraft (#12121)', () => {
-  it('meters under crm.chat_order_suggest and returns a verified tainted proposal from the generator', async () => {
+  it('registers crm.chat_order_suggest under crm in AI_FEATURES and meters through metered() before any network call', async () => {
+    expect(AI_FEATURES['crm.chat_order_suggest']).toBe('crm');
     const features: string[] = [];
+    const reader = new InboxReader(CONFIG);
+    await expect(
+      withAiScope(
+        {
+          orgId: 'org-1',
+          meter: {
+            admit: async (call) => {
+              features.push(call.feature);
+              throw new AiBudgetExhaustedError('org', null);
+            },
+            record: async () => undefined,
+          },
+        },
+        () => reader.chatOrderDraft(REQUEST),
+      ),
+    ).rejects.toBeInstanceOf(AiBudgetExhaustedError);
+    expect(features).toEqual(['crm.chat_order_suggest']);
+  });
+
+  it('verifies generator output and forwards usage through onUsage', async () => {
+    const usages: Array<{ inputTokens: number; outputTokens: number }> = [];
     const reader = new InboxReader(CONFIG, {
       chatOrderDraft: async () => ({
         output: modelOut(),
         usage: { inputTokens: 120, outputTokens: 45 },
       }),
     });
-    const result = await withAiScope(
-      {
-        orgId: 'org-1',
-        meter: {
-          admit: async (call) => {
-            features.push(call.feature);
-          },
-          record: async () => undefined,
-        },
-      },
-      () => reader.chatOrderDraft(REQUEST),
+    const result = await withAiScope({ orgId: 'org-1', meter: UNMETERED }, () =>
+      reader.chatOrderDraft(REQUEST, (u) => {
+        usages.push(u);
+      }),
     );
-    expect(features).toEqual(['crm.chat_order_suggest']);
+    expect(usages).toEqual([{ inputTokens: 120, outputTokens: 45 }]);
     expect(result.kind).toBe('proposal');
     if (result.kind === 'proposal') {
       expect(result.tainted).toBe(true);

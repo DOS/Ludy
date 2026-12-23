@@ -71,15 +71,37 @@ function emptyLine(defaultVat: string): DirectLineDraft {
   };
 }
 
-const DECIMAL_INPUT = /^\d{1,12}(?:\.\d{1,6})?$/;
+const QUANTITY_DECIMAL = /^\d{1,14}(?:\.\d{1,6})?$/;
+const PRICE_DECIMAL = /^\d{1,16}(?:\.\d{1,8})?$/;
+const PRICE_INTEGER = /^\d{1,16}$/;
+const GROUPED_THOUSANDS = /^\d{1,3}(?:[.,]\d{3})+$/;
 
-function computeDraftTotals(lines: readonly DirectLineDraft[], currency: string): { subtotal: string; vat: string; total: string } {
+function parseQuantityInput(raw: string): string | null {
+  const cleaned = raw.trim().replace(/\s+/g, '').replace(',', '.');
+  return QUANTITY_DECIMAL.test(cleaned) ? cleaned : null;
+}
+
+function parseUnitPriceInput(raw: string, minorUnits: number): string | null {
+  const compact = raw.trim().replace(/\s+/g, '');
+  if (compact === '') return null;
+  if (minorUnits === 0) {
+    const normalized = GROUPED_THOUSANDS.test(compact) ? compact.replace(/[.,]/g, '') : compact;
+    return PRICE_INTEGER.test(normalized) ? normalized : null;
+  }
+  const normalized = GROUPED_THOUSANDS.test(compact) ? compact.replace(/[.,]/g, '') : compact.replace(',', '.');
+  return PRICE_DECIMAL.test(normalized) ? normalized : null;
+}
+
+function computeDraftTotals(
+  lines: readonly DirectLineDraft[],
+  currency: string,
+): { subtotal: string; vatAmount: string; total: string } {
   const minorUnits = CURRENCY_MINOR_UNITS[currency.trim().toUpperCase()] ?? 0;
   const computed: Array<{ amount: string; vatAmount: string }> = [];
   for (const line of lines) {
-    const qty = line.quantity.trim().replace(',', '.');
-    const price = line.unitPrice.trim().replace(',', '.');
-    if (!DECIMAL_INPUT.test(qty) || !DECIMAL_INPUT.test(price)) continue;
+    const qty = parseQuantityInput(line.quantity);
+    const price = parseUnitPriceInput(line.unitPrice, minorUnits);
+    if (!qty || !price) continue;
     const calc = tryComputeLineTotals({
       quantity: qty,
       unitPrice: price,
@@ -108,8 +130,10 @@ function InboxOrderInvoiceButton({ orderId, canEdit }: { orderId: string; canEdi
   const tOrders = useTranslations('quotes.orders');
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
   const withFinance = financeModuleInstalled();
-  const draft = useOrderInvoiceDraft(orderId, withFinance && canEdit, undefined);
-  if (!withFinance || !canEdit || draft.hidden) return null;
+  // Keep handoff lazy (enabled = false) so listing orders in Inbox never triggers N+1 handoff queries;
+  // clicking the button fetches handoff + orderLines fresh inside draft.invoice.mutate().
+  const draft = useOrderInvoiceDraft(orderId, false, undefined);
+  if (!withFinance || !canEdit) return null;
   return (
     <div className="space-y-1">
       <Button
@@ -225,8 +249,14 @@ export function InboxDirectOrderSection({
   const withFinance = financeModuleInstalled();
 
   const org = useQuery(orpc.org.get.queryOptions());
+  const quoteSetting = useQuery({
+    ...orpc.crm.quotes.setting.queryOptions({ input: {} }),
+    enabled: !paused,
+  });
   const orgCurrency = org.data?.baseCurrency ?? 'VND';
-  const defaultVat = QUOTE_DEFAULT_VAT;
+  const orgMinorUnits = CURRENCY_MINOR_UNITS[orgCurrency.trim().toUpperCase()] ?? 0;
+  const isGlobalPack = org.data?.localizationPack === 'global';
+  const defaultVat = quoteSetting.data?.defaultVat ?? (isGlobalPack ? '0%' : QUOTE_DEFAULT_VAT);
 
   const ordersQuery = useQuery({
     ...orpc.crm.salesOrders.list.queryOptions({ input: { conversationId } }),
@@ -249,22 +279,40 @@ export function InboxDirectOrderSection({
   const [suggestionApplied, setSuggestionApplied] = useState(false);
   const suggestSeqRef = useRef(0);
   const submitAttempt = useRef<KeyHolder | null>(null);
+  const buyerNameDirtyRef = useRef(false);
+  const linesTouchedRef = useRef(false);
+  const latestDefaultsRef = useRef({ defaultBuyerName, defaultVat });
+  latestDefaultsRef.current = { defaultBuyerName, defaultVat };
 
   useEffect(() => {
     suggestSeqRef.current += 1;
     submitAttempt.current = null;
+    buyerNameDirtyRef.current = false;
+    linesTouchedRef.current = false;
     setFormOpen(false);
     setStockPickerOpen(false);
-    setBuyerName(defaultBuyerName);
+    setBuyerName(latestDefaultsRef.current.defaultBuyerName);
     setBuyerPhone('');
     setBuyerAddress('');
-    setLines([emptyLine(defaultVat)]);
+    setLines([emptyLine(latestDefaultsRef.current.defaultVat)]);
     setValidationError(null);
     setCreatedOrderNumber(null);
     setSuggestion(null);
     setSuggestError(null);
     setSuggestionApplied(false);
-  }, [conversationId, defaultBuyerName, defaultVat]);
+  }, [conversationId]);
+
+  useEffect(() => {
+    if (!buyerNameDirtyRef.current) {
+      setBuyerName(defaultBuyerName);
+    }
+  }, [defaultBuyerName]);
+
+  useEffect(() => {
+    if (!linesTouchedRef.current) {
+      setLines((prev) => prev.map((row) => ({ ...row, vatRate: defaultVat })));
+    }
+  }, [defaultVat]);
 
   const suggestMutation = useMutation({
     mutationFn: async (seq: number) => {
@@ -314,6 +362,8 @@ export function InboxDirectOrderSection({
     },
     onSuccess: (created) => {
       submitAttempt.current = null;
+      buyerNameDirtyRef.current = false;
+      linesTouchedRef.current = false;
       setCreatedOrderNumber(created.number);
       setFormOpen(false);
       setStockPickerOpen(false);
@@ -332,16 +382,19 @@ export function InboxDirectOrderSection({
   const totals = useMemo(() => computeDraftTotals(lines, orgCurrency), [lines, orgCurrency]);
 
   const updateLine = (key: number, patch: Partial<DirectLineDraft>) => {
+    linesTouchedRef.current = true;
     setLines((prev) => prev.map((row) => (row.key === key ? { ...row, ...patch } : row)));
     setValidationError(null);
   };
 
   const removeLine = (key: number) => {
+    linesTouchedRef.current = true;
     setLines((prev) => (prev.length <= 1 ? prev : prev.filter((row) => row.key !== key)));
     setValidationError(null);
   };
 
   const insertStockItem = (item: QuoteStockCatalogItem) => {
+    linesTouchedRef.current = true;
     const built = buildStockLineDraft(item, orgCurrency, defaultVat);
     const nextRow: DirectLineDraft = {
       key: nextDraftKey++,
@@ -365,10 +418,16 @@ export function InboxDirectOrderSection({
 
   const applySuggestion = () => {
     if (!suggestion || suggestion.ai !== 'used') return;
-    if (suggestion.buyerName && suggestion.buyerName.trim() !== '') setBuyerName(suggestion.buyerName);
-    if (suggestion.buyerPhone && suggestion.buyerPhone.trim() !== '') setBuyerPhone(suggestion.buyerPhone);
+    if (suggestion.buyerName && suggestion.buyerName.trim() !== '') {
+      buyerNameDirtyRef.current = true;
+      setBuyerName(suggestion.buyerName);
+    }
+    if (partyId === null && suggestion.buyerPhone && suggestion.buyerPhone.trim() !== '') {
+      setBuyerPhone(suggestion.buyerPhone);
+    }
     if (suggestion.buyerAddress && suggestion.buyerAddress.trim() !== '') setBuyerAddress(suggestion.buyerAddress);
     if (suggestion.lines.length > 0) {
+      linesTouchedRef.current = true;
       setLines(
         suggestion.lines.slice(0, QUOTE_LINES_MAX).map((l) => ({
           key: nextDraftKey++,
@@ -397,13 +456,13 @@ export function InboxDirectOrderSection({
     const prepared: DirectOrderLineInput[] = [];
     for (const line of lines) {
       const desc = line.description.trim();
-      const qty = line.quantity.trim().replace(',', '.');
-      const price = line.unitPrice.trim().replace(',', '.');
+      const qty = parseQuantityInput(line.quantity);
+      const price = parseUnitPriceInput(line.unitPrice, orgMinorUnits);
       if (!desc) {
         setValidationError(t('lineDescRequired'));
         return;
       }
-      if (!DECIMAL_INPUT.test(qty) || !DECIMAL_INPUT.test(price)) {
+      if (!qty || !price) {
         setValidationError(t('lineNumbersInvalid'));
         return;
       }
@@ -427,7 +486,7 @@ export function InboxDirectOrderSection({
       conversationId,
       ...(partyId ? { partyId } : {}),
       ...(cleanedName ? { buyerName: cleanedName } : {}),
-      ...(buyerPhone.trim() ? { buyerPhone: buyerPhone.trim() } : {}),
+      ...(partyId === null && buyerPhone.trim() ? { buyerPhone: buyerPhone.trim() } : {}),
       ...(buyerAddress.trim() ? { buyerAddress: buyerAddress.trim() } : {}),
       currency: orgCurrency,
       lines: prepared,
@@ -522,20 +581,20 @@ export function InboxDirectOrderSection({
                     <dl className="space-y-0.5 rounded border border-border/70 bg-background p-2">
                       {suggestion.buyerName && (
                         <div>
-                          <span className="text-muted-foreground">{t('buyerName')}: </span>
-                          <span className="font-medium text-foreground">{suggestion.buyerName}</span>
+                          <dt className="inline text-muted-foreground">{t('buyerName')}: </dt>
+                          <dd className="inline font-medium text-foreground">{suggestion.buyerName}</dd>
                         </div>
                       )}
                       {suggestion.buyerPhone && (
                         <div>
-                          <span className="text-muted-foreground">{t('buyerPhone')}: </span>
-                          <span className="font-medium text-foreground">{suggestion.buyerPhone}</span>
+                          <dt className="inline text-muted-foreground">{t('buyerPhone')}: </dt>
+                          <dd className="inline font-medium text-foreground">{suggestion.buyerPhone}</dd>
                         </div>
                       )}
                       {suggestion.buyerAddress && (
                         <div>
-                          <span className="text-muted-foreground">{t('buyerAddress')}: </span>
-                          <span className="font-medium text-foreground">{suggestion.buyerAddress}</span>
+                          <dt className="inline text-muted-foreground">{t('buyerAddress')}: </dt>
+                          <dd className="inline font-medium text-foreground">{suggestion.buyerAddress}</dd>
                         </div>
                       )}
                     </dl>
@@ -595,6 +654,7 @@ export function InboxDirectOrderSection({
                     required={partyId === null}
                     placeholder={t('buyerNamePlaceholder')}
                     onChange={(e) => {
+                      buyerNameDirtyRef.current = true;
                       setBuyerName(e.target.value);
                       setValidationError(null);
                     }}
@@ -602,19 +662,21 @@ export function InboxDirectOrderSection({
                   />
                 )}
               </Field>
-              <Field label={t('buyerPhone')}>
-                {(c) => (
-                  <Input
-                    {...c}
-                    type="tel"
-                    value={buyerPhone}
-                    maxLength={40}
-                    placeholder={t('buyerPhonePlaceholder')}
-                    onChange={(e) => setBuyerPhone(e.target.value)}
-                    data-testid="inbox-order-buyer-phone"
-                  />
-                )}
-              </Field>
+              {partyId === null && (
+                <Field label={t('buyerPhone')}>
+                  {(c) => (
+                    <Input
+                      {...c}
+                      type="tel"
+                      value={buyerPhone}
+                      maxLength={40}
+                      placeholder={t('buyerPhonePlaceholder')}
+                      onChange={(e) => setBuyerPhone(e.target.value)}
+                      data-testid="inbox-order-buyer-phone"
+                    />
+                  )}
+                </Field>
+              )}
               <Field label={t('buyerAddress')}>
                 {(c) => (
                   <Input
@@ -757,7 +819,7 @@ export function InboxDirectOrderSection({
               </div>
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-muted-foreground">{t('vat')}</dt>
-                <dd><MoneyText>{formatMoney(totals.vat, locale, orgCurrency)}</MoneyText></dd>
+                <dd data-testid="inbox-order-vat-value"><MoneyText>{formatMoney(totals.vatAmount, locale, orgCurrency)}</MoneyText></dd>
               </div>
               <div className="flex items-center justify-between gap-2 font-semibold text-foreground">
                 <dt>{t('total')}</dt>

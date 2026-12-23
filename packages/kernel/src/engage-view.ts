@@ -7,6 +7,7 @@ import {
   CURRENCY_MINOR_UNITS,
   ORDER_ZNS_NOTICE_TYPES,
   QUOTE_DEFAULT_VAT,
+  QUOTE_LINES_MAX,
   WHATSAPP_TEMPLATE_NOTICE_TYPES,
   ZALO_BROADCAST_MAX_RECIPIENTS,
   isEngageCardKind,
@@ -467,7 +468,7 @@ async function salesOrderCreateDirectAbout(trx: Transaction<Database>, orgId: st
     }>`
       SELECT cc.display_name AS channel,
              cc.provider AS provider,
-             COALESCE(a.display_name, ci.display_name, ci.handle) AS contact,
+             COALESCE(a.display_name, ci.display_name) AS contact,
              pt.name AS party_name,
              c.party_id AS conv_party_id,
              c.party_linked_by AS linked_by,
@@ -488,12 +489,13 @@ async function salesOrderCreateDirectAbout(trx: Transaction<Database>, orgId: st
     const row = rows[0];
     if (row) {
       if (row.channel || row.provider) push(out, 'channel', [row.provider, row.channel].filter(Boolean).join(': '));
-      push(out, 'party', typeof p.buyerName === 'string' && p.buyerName.trim() !== '' ? p.buyerName.trim() : (row.party_name ?? row.contact));
+      // Always show server-owned linked party or verified thread contact (never AI-supplied buyerName, which stays in fields).
+      push(out, 'party', row.party_name ?? row.contact);
       if (!messageId || !row.found || row.msg_conv_id !== conversationId) {
         push(out, 'citationState', 'missing');
       } else {
         push(out, 'customerMessage', row.said, 600);
-        const partyMismatch = Boolean(payloadPartyId && row.conv_party_id && payloadPartyId !== row.conv_party_id);
+        const partyMismatch = Boolean(payloadPartyId && (!row.conv_party_id || payloadPartyId !== row.conv_party_id));
         const state =
           row.direction !== 'in' || row.removed || !row.by_customer
             ? 'not_customer'
@@ -507,21 +509,34 @@ async function salesOrderCreateDirectAbout(trx: Transaction<Database>, orgId: st
     }
   }
   const [tenant, quoteSetting] = await Promise.all([
-    trx.selectFrom('ludy_kernel.tenant').select(['base_currency']).where('org_id', '=', orgId).executeTakeFirst(),
+    trx.selectFrom('ludy_kernel.tenant').select(['base_currency', 'localization_pack']).where('org_id', '=', orgId).executeTakeFirst(),
     trx.selectFrom('ludy_crm.quote_setting').select(['default_vat']).where('org_id', '=', orgId).executeTakeFirst(),
   ]);
   const currency = (typeof p.currency === 'string' && p.currency.trim() !== '' ? p.currency : (tenant?.base_currency ?? 'VND')).trim().toUpperCase();
-  const defaultVat = quoteSetting?.default_vat ?? QUOTE_DEFAULT_VAT;
+  const defaultVat = quoteSetting?.default_vat ?? (tenant?.localization_pack === 'global' ? '0%' : QUOTE_DEFAULT_VAT);
   const minorUnits = CURRENCY_MINOR_UNITS[currency] ?? 0;
   if (Array.isArray(p.lines)) {
     const lineSummaries: string[] = [];
     const pricedTotals: Array<{ amount: string; vatAmount: string }> = [];
-    for (const raw of p.lines.slice(0, 20)) {
-      if (typeof raw !== 'object' || raw === null) continue;
+    let totalValid = p.lines.length <= QUOTE_LINES_MAX;
+    const boundedLines = p.lines.slice(0, QUOTE_LINES_MAX);
+    for (const raw of boundedLines) {
+      if (typeof raw !== 'object' || raw === null) {
+        totalValid = false;
+        continue;
+      }
       const item = raw as Record<string, unknown>;
       const desc = typeof item.description === 'string' ? item.description.trim() : '';
-      if (!desc) continue;
-      if (item.kind === 'item' && typeof item.quantity === 'string' && typeof item.unitPrice === 'string') {
+      if (!desc) {
+        totalValid = false;
+        continue;
+      }
+      if (item.kind === 'item') {
+        if (typeof item.quantity !== 'string' || typeof item.unitPrice !== 'string') {
+          totalValid = false;
+          if (lineSummaries.length < 20) lineSummaries.push(desc);
+          continue;
+        }
         const rate = normalizeVatRate(typeof item.vatRate === 'string' ? item.vatRate : defaultVat) ?? defaultVat;
         const discount = typeof item.discountPercent === 'string' ? item.discountPercent : '0';
         try {
@@ -533,18 +548,22 @@ async function salesOrderCreateDirectAbout(trx: Transaction<Database>, orgId: st
             minorUnits,
           });
           pricedTotals.push({ amount: calc.amount, vatAmount: calc.vatAmount });
-          lineSummaries.push(`${money(item.quantity).toFixed()} x ${desc} (${money(item.unitPrice).toFixed()} ${currency})`);
+          if (lineSummaries.length < 20) {
+            lineSummaries.push(`${money(item.quantity).toFixed()} x ${desc} (${money(item.unitPrice).toFixed()} ${currency})`);
+          }
         } catch {
-          lineSummaries.push(`${item.quantity} x ${desc}`);
+          totalValid = false;
+          if (lineSummaries.length < 20) lineSummaries.push(`${item.quantity} x ${desc}`);
         }
-      } else {
+      } else if (lineSummaries.length < 20) {
         lineSummaries.push(desc);
       }
     }
     if (lineSummaries.length > 0) {
-      push(out, 'orderItems', lineSummaries.join('; '), 600);
+      const overflow = p.lines.length > 20 ? `; (+${p.lines.length - 20})` : '';
+      push(out, 'orderItems', `${lineSummaries.join('; ')}${overflow}`, 600);
     }
-    if (pricedTotals.length > 0) {
+    if (totalValid && pricedTotals.length > 0) {
       const sums = sumLineTotals(pricedTotals);
       push(out, 'orderTotal', `${money(sums.total).toFixed()} ${currency}`);
     }
