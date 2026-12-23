@@ -345,6 +345,7 @@ export async function readAttachmentUploadRequest(
   bytes: Uint8Array;
   rawName: string;
   declaredType: string | null;
+  formNotes?: string | null;
 }> {
   const contentLengthHeader = req.headers.get('content-length');
   if (contentLengthHeader !== null && req.headers.get('transfer-encoding') === null) {
@@ -381,7 +382,9 @@ export async function readAttachmentUploadRequest(
     if (bytes.byteLength > maxBytes) {
       throw new DomainError('TOO_LARGE', 413, `${file.name || 'Tệp'} vượt quá giới hạn 25 MB`);
     }
-    return { bytes, rawName: file.name, declaredType: file.type || null };
+    const rawNotes = form.get('notes');
+    const formNotes = typeof rawNotes === 'string' ? rawNotes : null;
+    return { bytes, rawName: file.name, declaredType: file.type || null, formNotes };
   }
 
   const bytes = await readBoundedStream(req.body, maxBytes);

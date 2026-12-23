@@ -67,6 +67,13 @@ import {
   PROJECT_CASH_ADVANCE_SETTLEMENT_NOTE_MAX,
   PROJECT_BUDGET_LINE_NAME_MAX,
   PROJECT_BUDGET_LINE_NOTE_MAX,
+  PROJECT_PROOF_AUTHOR_NAME_MAX,
+  PROJECT_PROOF_DECISION_NOTE_MAX,
+  PROJECT_PROOF_DESCRIPTION_MAX,
+  PROJECT_PROOF_PIN_BODY_MAX,
+  PROJECT_PROOF_REVISION_FILENAME_MAX,
+  PROJECT_PROOF_REVISION_NOTES_MAX,
+  PROJECT_PROOF_TITLE_MAX,
   PROJECT_SNAG_DESCRIPTION_MAX,
   PROJECT_SNAG_LOCATION_MAX,
   PROJECT_SNAG_PHOTO_FILENAME_MAX,
@@ -1945,6 +1952,56 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Optional resolution note on a project snag or warranty defect (#11829) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_deliverable_proof.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Title on a project deliverable proof (#12078) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_deliverable_proof.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional description on a project deliverable proof (#12078) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_deliverable_proof.decision_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional sign-off decision note on a project deliverable proof (#12078) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_deliverable_proof.decided_by_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client or member display name recorded on a project deliverable proof decision (#12078); mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_deliverable_proof.decided_by_email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Server-keyed HMAC-SHA256 hash when OTP-verified on a portal deliverable proof decision without storing an address (#12078)',
+  },
+  'ludy_projects.project_deliverable_proof_revision.filename': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Uploaded deliverable proof revision filename (#12078) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_deliverable_proof_revision.notes': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional revision notes on a project deliverable proof revision (#12078) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_deliverable_proof_pin.body': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Pinned markup comment text on a project deliverable proof revision (#12078) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_deliverable_proof_pin.author_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Author display name on a project deliverable proof pin (#12078); mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_deliverable_proof_pin.author_email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Server-keyed HMAC-SHA256 hash when OTP-verified on a portal deliverable proof pin without storing an address (#12078)',
   },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
@@ -5453,6 +5510,14 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_snag.reporter_contact',
   'ludy_projects.project_snag.photo_filename',
   'ludy_projects.project_snag.resolution_note',
+  'ludy_projects.project_deliverable_proof.title',
+  'ludy_projects.project_deliverable_proof.description',
+  'ludy_projects.project_deliverable_proof.decision_note',
+  'ludy_projects.project_deliverable_proof.decided_by_name',
+  'ludy_projects.project_deliverable_proof_revision.filename',
+  'ludy_projects.project_deliverable_proof_revision.notes',
+  'ludy_projects.project_deliverable_proof_pin.body',
+  'ludy_projects.project_deliverable_proof_pin.author_name',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -8512,6 +8577,127 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project_snag.reporter_contact', snagRows.filter((r) => r.reporter_contact).length);
       add('ludy_projects.project_snag.photo_filename', snagRows.filter((r) => r.photo_filename).length);
       add('ludy_projects.project_snag.resolution_note', snagRows.filter((r) => r.resolution_note).length);
+
+      const proofTitleMatch = freeTextMatch(probe, sql.ref('pdp.title'));
+      const proofDescMatch = freeTextMatch(probe, sql.ref('pdp.description'));
+      const proofDecisionNoteMatch = freeTextMatch(probe, sql.ref('pdp.decision_note'));
+      const proofDecidedByNameMatch = freeTextMatch(probe, sql.ref('pdp.decided_by_name'));
+      const { rows: proofRows } = await sql<{
+        title: boolean;
+        description: boolean;
+        decision_note: boolean;
+        decided_by_name: boolean;
+      }>`
+        UPDATE ludy_projects.project_deliverable_proof pdp
+           SET title = CASE
+                         WHEN ${proofTitleMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pdp.title'), REDACTED_MARK)}, ${PROJECT_PROOF_TITLE_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE pdp.title
+                       END,
+               description = CASE
+                               WHEN pdp.description IS NOT NULL AND ${proofDescMatch}
+                                 THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pdp.description'), REDACTED_MARK)}, ${PROJECT_PROOF_DESCRIPTION_MAX}::int)
+                               ELSE pdp.description
+                             END,
+               decision_note = CASE
+                                 WHEN pdp.decision_note IS NOT NULL AND ${proofDecisionNoteMatch}
+                                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pdp.decision_note'), REDACTED_MARK)}, ${PROJECT_PROOF_DECISION_NOTE_MAX}::int)
+                                 ELSE pdp.decision_note
+                               END,
+               decided_by_name = CASE
+                                   WHEN pdp.decided_by_name IS NOT NULL AND ${proofDecidedByNameMatch}
+                                     THEN COALESCE(
+                                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pdp.decided_by_name'), REDACTED_MARK)}, ${PROJECT_PROOF_AUTHOR_NAME_MAX}::int)), ''),
+                                       ${REDACTED_MARK}
+                                     )
+                                   ELSE pdp.decided_by_name
+                                 END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_deliverable_proof o
+         WHERE o.org_id = pdp.org_id AND o.id = pdp.id AND pdp.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${proofTitleMatch}
+             OR (pdp.description IS NOT NULL AND coalesce(${proofDescMatch}, false))
+             OR (pdp.decision_note IS NOT NULL AND coalesce(${proofDecisionNoteMatch}, false))
+             OR (pdp.decided_by_name IS NOT NULL AND coalesce(${proofDecidedByNameMatch}, false))
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   (o.description IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.description'))}, false)) AS description,
+                   (o.decision_note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.decision_note'))}, false)) AS decision_note,
+                   (o.decided_by_name IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.decided_by_name'))}, false)) AS decided_by_name`.execute(ctx.trx);
+      add('ludy_projects.project_deliverable_proof.title', proofRows.filter((r) => r.title).length);
+      add('ludy_projects.project_deliverable_proof.description', proofRows.filter((r) => r.description).length);
+      add('ludy_projects.project_deliverable_proof.decision_note', proofRows.filter((r) => r.decision_note).length);
+      add('ludy_projects.project_deliverable_proof.decided_by_name', proofRows.filter((r) => r.decided_by_name).length);
+
+      const proofRevFilenameMatch = freeTextMatch(probe, sql.ref('pdpr.filename'));
+      const proofRevNotesMatch = freeTextMatch(probe, sql.ref('pdpr.notes'));
+      const { rows: proofRevRows } = await sql<{
+        filename: boolean;
+        notes: boolean;
+      }>`
+        UPDATE ludy_projects.project_deliverable_proof_revision pdpr
+           SET filename = CASE
+                            WHEN ${proofRevFilenameMatch}
+                              THEN COALESCE(
+                                NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pdpr.filename'), REDACTED_MARK)}, ${PROJECT_PROOF_REVISION_FILENAME_MAX}::int)), ''),
+                                ${REDACTED_MARK}
+                              )
+                            ELSE pdpr.filename
+                          END,
+               notes = CASE
+                         WHEN pdpr.notes IS NOT NULL AND ${proofRevNotesMatch}
+                           THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pdpr.notes'), REDACTED_MARK)}, ${PROJECT_PROOF_REVISION_NOTES_MAX}::int)
+                         ELSE pdpr.notes
+                       END
+          FROM ludy_projects.project_deliverable_proof_revision o
+         WHERE o.org_id = pdpr.org_id AND o.id = pdpr.id AND pdpr.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${proofRevFilenameMatch}
+             OR (pdpr.notes IS NOT NULL AND coalesce(${proofRevNotesMatch}, false))
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.filename'))} AS filename,
+                   (o.notes IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.notes'))}, false)) AS notes`.execute(ctx.trx);
+      add('ludy_projects.project_deliverable_proof_revision.filename', proofRevRows.filter((r) => r.filename).length);
+      add('ludy_projects.project_deliverable_proof_revision.notes', proofRevRows.filter((r) => r.notes).length);
+
+      const proofPinBodyMatch = freeTextMatch(probe, sql.ref('pdpp.body'));
+      const proofPinAuthorNameMatch = freeTextMatch(probe, sql.ref('pdpp.author_name'));
+      const { rows: proofPinRows } = await sql<{
+        body: boolean;
+        author_name: boolean;
+      }>`
+        UPDATE ludy_projects.project_deliverable_proof_pin pdpp
+           SET body = CASE
+                        WHEN ${proofPinBodyMatch}
+                          THEN COALESCE(
+                            NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pdpp.body'), REDACTED_MARK)}, ${PROJECT_PROOF_PIN_BODY_MAX}::int)), ''),
+                            ${REDACTED_MARK}
+                          )
+                        ELSE pdpp.body
+                      END,
+               author_name = CASE
+                               WHEN ${proofPinAuthorNameMatch}
+                                 THEN COALESCE(
+                                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pdpp.author_name'), REDACTED_MARK)}, ${PROJECT_PROOF_AUTHOR_NAME_MAX}::int)), ''),
+                                   ${REDACTED_MARK}
+                                 )
+                               ELSE pdpp.author_name
+                             END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_deliverable_proof_pin o
+         WHERE o.org_id = pdpp.org_id AND o.id = pdpp.id AND pdpp.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${proofPinBodyMatch}
+             OR ${proofPinAuthorNameMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.body'))} AS body,
+                   ${freeTextMatch(probe, sql.ref('o.author_name'))} AS author_name`.execute(ctx.trx);
+      add('ludy_projects.project_deliverable_proof_pin.body', proofPinRows.filter((r) => r.body).length);
+      add('ludy_projects.project_deliverable_proof_pin.author_name', proofPinRows.filter((r) => r.author_name).length);
 
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));
