@@ -1585,7 +1585,6 @@ export const projectWarrantyAdvisorSource = defineQuery({
       const cleanTitle =
         stripWarrantyAdvisorPii(wo.title, 90, dynamicRedactTokens) ||
         (locale === 'en' ? `Work Order #${subIdx}` : `Lệnh thầu phụ #${subIdx}`);
-      const cleanScope = stripWarrantyAdvisorPii(wo.scope_md, 200, dynamicRedactTokens);
       const overlap = tokenOverlapScore(
         snagTokens,
         tokenizeKeywords(

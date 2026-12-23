@@ -1359,4 +1359,96 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     expect(KERNEL_ERROR_CODES).toContain('PROJECT_SNAG_WORK_ORDER_ALREADY_LINKED');
     expect(KERNEL_ERROR_CODES).toContain('PROJECT_WARRANTY_VOIDED');
   });
+
+  it('mounts click-only ProjectWarrantyVyCard in advisorSlot for managers, hides for non-managers/archived, and switches selected snag', async () => {
+    const snag1 = sampleSnag({ id: SNAG_1_ID, code: 'SNAG-001', title: 'Rò rỉ ống nước tầng 2' });
+    const snag2 = sampleSnag({ id: SNAG_EXTRA_ID, code: 'SNAG-002', title: 'Chập dây điện sảnh' });
+    const warranty = sampleWarranty();
+
+    // Non-manager without explicit advisorSlot override: Vy warranty advisor card is hidden
+    const nonMgrHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectSnagsWarrantyPanel
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          projectName="Nhà xưởng A"
+          projectStatus="active"
+          canWrite={true}
+          canManage={false}
+          currentUserId={USER_1_ID}
+          initialSnagsData={sampleSnagListResult([snag1, snag2])}
+          initialWarrantiesData={sampleWarrantyListResult([warranty], false)}
+          initialSummaryData={sampleWarrantySummary({ canManage: false })}
+        />,
+      ),
+    );
+    expect(nonMgrHtml).not.toContain('data-testid="snags-warranty-advisor-slot"');
+    expect(nonMgrHtml).not.toContain('data-testid="project-warranty-vy-card"');
+
+    // Archived project: Vy warranty advisor card is hidden even for managers
+    const archivedHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectSnagsWarrantyPanel
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          projectName="Nhà xưởng A"
+          projectStatus="archived"
+          canWrite={true}
+          canManage={true}
+          currentUserId={USER_1_ID}
+          initialSnagsData={sampleSnagListResult([snag1])}
+          initialWarrantiesData={sampleWarrantyListResult([warranty], true)}
+          initialSummaryData={sampleWarrantySummary()}
+        />,
+      ),
+    );
+    expect(archivedHtml).not.toContain('data-testid="project-warranty-vy-card"');
+
+    // Manager on active project: mounted inside advisorSlot with click-only trigger (zero auto-spend)
+    const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectSnagsWarrantyPanel
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Nhà xưởng A"
+            projectStatus="active"
+            canWrite={true}
+            canManage={true}
+            currentUserId={USER_1_ID}
+            initialSnagsData={sampleSnagListResult([snag1, snag2])}
+            initialWarrantiesData={sampleWarrantyListResult([warranty], true)}
+            initialSummaryData={sampleWarrantySummary()}
+          />,
+        ),
+      );
+    });
+
+    const advisorSlotNode = container.querySelector('[data-testid="snags-warranty-advisor-slot"]');
+    expect(advisorSlotNode).not.toBeNull();
+    const vyCard = container.querySelector('[data-testid="project-warranty-vy-card"]');
+    expect(vyCard).not.toBeNull();
+    expect(container.querySelector('[data-testid="project-warranty-vy-trigger"]')).not.toBeNull();
+    expect(vyCard?.textContent).toContain('SNAG-001');
+    expect(rpcState.queryPaths).not.toContain('projects.warranties.advise');
+
+    // Clicking snag2 switches the Vy advisor card target to SNAG-002
+    const snag2Row = container.querySelector(`[data-testid="snag-row-${SNAG_EXTRA_ID}"]`);
+    expect(snag2Row).not.toBeNull();
+    await act(async () => {
+      snag2Row!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+    });
+    expect(vyCard?.textContent).toContain('SNAG-002');
+  });
 });

@@ -98,6 +98,16 @@ import { ConfirmDialog } from '../confirm-dialog.tsx';
 import { SafeRoadmapMarkdown } from '../roadmap-markdown.tsx';
 import { Empty, ErrorText, ListSkeleton } from '../ui.tsx';
 import { ProjectWarrantyQrStickerDialog } from './project-warranty-qr-sticker-dialog.tsx';
+import { ProjectWarrantyVyCard } from './project-warranty-vy-card.tsx';
+
+const ANONYMIZED_SUBCONTRACTOR_LABEL_RE = /^(?:Nhà thầu phụ|Subcontractor)\s+#\d+/i;
+
+function extractPrefillVendorName(label: string): string {
+  const trimmed = label.trim();
+  if (!trimmed || ANONYMIZED_SUBCONTRACTOR_LABEL_RE.test(trimmed)) return '';
+  const parenIdx = trimmed.indexOf(' (');
+  return (parenIdx > 0 ? trimmed.slice(0, parenIdx) : trimmed).trim();
+}
 
 const ZERO = money('0');
 const VAT_RATES = ['KCT', '0%', '5%', '8%', '10%'] as const;
@@ -509,12 +519,14 @@ function SnagDispatchWorkOrderDialog({
   projectId,
   projectCurrency,
   snag,
+  initialVendorName = '',
   onClose,
   onSuccess,
 }: {
   projectId: string;
   projectCurrency: ProjectWarrantyCurrency;
   snag: ProjectSnagItem;
+  initialVendorName?: string | undefined;
   onClose: () => void;
   onSuccess: () => void;
 }) {
@@ -523,7 +535,7 @@ function SnagDispatchWorkOrderDialog({
   const qc = useQueryClient();
   const idPrefix = useId();
 
-  const [vendorName, setVendorName] = useState('');
+  const [vendorName, setVendorName] = useState(initialVendorName);
   const [vendorKind, setVendorKind] = useState<WorkOrderVendorKind>('person');
   const [vendorContact, setVendorContact] = useState('');
   const [agreedAmount, setAgreedAmount] = useState('');
@@ -1680,7 +1692,11 @@ export function ProjectSnagsWarrantyPanel({
   >(null);
   const [deleteSnagTarget, setDeleteSnagTarget] = useState<ProjectSnagItem | null>(null);
   const [linkTaskTarget, setLinkTaskTarget] = useState<ProjectSnagItem | null>(null);
-  const [dispatchWoTarget, setDispatchWoTarget] = useState<ProjectSnagItem | null>(null);
+  const [dispatchWoTarget, setDispatchWoTarget] = useState<{
+    snag: ProjectSnagItem;
+    initialVendorName?: string;
+  } | null>(null);
+  const [internalSelectedSnagId, setInternalSelectedSnagId] = useState<string | null>(null);
 
   const [warrantyDialog, setWarrantyDialog] = useState<
     { mode: 'create'; warranty: null } | { mode: 'edit'; warranty: ProjectWarrantyItem } | null
@@ -1727,6 +1743,7 @@ export function ProjectSnagsWarrantyPanel({
     setDeleteSnagTarget(null);
     setLinkTaskTarget(null);
     setDispatchWoTarget(null);
+    setInternalSelectedSnagId(null);
     setWarrantyDialog(null);
     setDeleteWarrantyTarget(null);
     setRetentionReleaseTarget(null);
@@ -1913,6 +1930,33 @@ export function ProjectSnagsWarrantyPanel({
     () => new Map<string, string>(warranties.map((w) => [w.id, `${w.code} - ${w.title}`])),
     [warranties],
   );
+  const memberDisplayNames = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const member of members) {
+      const label = member.displayName?.trim() || member.email?.trim();
+      if (label) map[member.userId] = label;
+    }
+    return map;
+  }, [members]);
+
+  const effectiveSelectedSnagId =
+    selectedSnagId !== undefined ? selectedSnagId : internalSelectedSnagId;
+  const activeAdvisorSnag = useMemo(
+    () =>
+      (effectiveSelectedSnagId
+        ? visibleSnags.find((item) => item.id === effectiveSelectedSnagId)
+        : null) ??
+      visibleSnags[0] ??
+      null,
+    [effectiveSelectedSnagId, visibleSnags],
+  );
+  const canSelectSnag = Boolean(onSelectSnag) || (advisorSlot === undefined && effectiveCanManage);
+  const handleSelectSnag = (snagId: string) => {
+    if (selectedSnagId === undefined) {
+      setInternalSelectedSnagId(snagId);
+    }
+    onSelectSnag?.(snagId);
+  };
 
   const isSameGuard = (ctx: SnagsWarrantyMutationContext | undefined) =>
     Boolean(
@@ -2128,8 +2172,37 @@ export function ProjectSnagsWarrantyPanel({
         </Card>
       </section>
 
-      {/* Optional Slice 3 Advisor Slot (ProjectWarrantyVyCard) */}
-      {advisorSlot && <div data-testid="snags-warranty-advisor-slot">{advisorSlot}</div>}
+      {/* Wave 37C Slice 3 Advisor Slot: caller override or default manager-only click-only ProjectWarrantyVyCard */}
+      {(advisorSlot !== undefined
+        ? advisorSlot
+        : effectiveCanManage && activeAdvisorSnag !== null) && (
+        <div data-testid="snags-warranty-advisor-slot">
+          {advisorSlot !== undefined ? (
+            advisorSlot
+          ) : activeAdvisorSnag !== null ? (
+            <ProjectWarrantyVyCard
+              projectId={projectId}
+              snagId={activeAdvisorSnag.id}
+              snagCode={activeAdvisorSnag.code}
+              snagTitle={activeAdvisorSnag.title}
+              canManage={effectiveCanManage}
+              memberDisplayNames={memberDisplayNames}
+              onPrefillWorkOrder={({ snagId: targetSnagId, recommendation }) => {
+                const target = allSnags.find((item) => item.id === targetSnagId);
+                if (!target) return;
+                setDispatchWoTarget({
+                  snag: target,
+                  initialVendorName: extractPrefillVendorName(recommendation.label),
+                });
+              }}
+              onApplied={() => {
+                invalidateSnags();
+                void qc.invalidateQueries({ queryKey: orpc.projects.changeRequests.key() });
+              }}
+            />
+          ) : null}
+        </div>
+      )}
 
       {Boolean(panelError) && <ErrorText>{errorMessage(panelError)}</ErrorText>}
 
@@ -2235,7 +2308,12 @@ export function ProjectSnagsWarrantyPanel({
           ) : (
             <div className="space-y-3" data-testid="snag-list">
               {visibleSnags.map((snag) => {
-                const isSelected = selectedSnagId === snag.id;
+                const isSelected =
+                  effectiveSelectedSnagId !== null
+                    ? effectiveSelectedSnagId === snag.id
+                    : advisorSlot === undefined &&
+                      effectiveCanManage &&
+                      activeAdvisorSnag?.id === snag.id;
                 const warrantyLabel = snag.warrantyId ? warrantyTitleById.get(snag.warrantyId) : null;
                 const canDelete = canDeleteSnagItem(
                   snag,
@@ -2249,18 +2327,18 @@ export function ProjectSnagsWarrantyPanel({
                   <article
                     key={snag.id}
                     data-testid={`snag-row-${snag.id}`}
-                    tabIndex={onSelectSnag ? 0 : undefined}
+                    tabIndex={canSelectSnag ? 0 : undefined}
                     className={cn(
                       'space-y-2.5 rounded-lg border p-3.5 transition-colors',
                       isSelected ? 'border-primary bg-accent/30' : 'border-border bg-card',
-                      onSelectSnag && 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+                      canSelectSnag && 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
                     )}
-                    onClick={() => onSelectSnag?.(snag.id)}
+                    onClick={canSelectSnag ? () => handleSelectSnag(snag.id) : undefined}
                     onKeyDown={(e) => {
-                      if (!onSelectSnag || e.target !== e.currentTarget) return;
+                      if (!canSelectSnag || e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        onSelectSnag(snag.id);
+                        handleSelectSnag(snag.id);
                       }
                     }}
                   >
@@ -2485,7 +2563,7 @@ export function ProjectSnagsWarrantyPanel({
                               variant="outline"
                               className="min-h-11"
                               data-testid={`snag-dispatch-wo-btn-${snag.id}`}
-                              onClick={() => setDispatchWoTarget(snag)}
+                              onClick={() => setDispatchWoTarget({ snag })}
                             >
                               <ProjectIcon name="wrench" className="mr-1.5 size-4" />
                               {snag.linkedWorkOrderId
@@ -2884,9 +2962,11 @@ export function ProjectSnagsWarrantyPanel({
 
       {dispatchWoTarget !== null && (
         <SnagDispatchWorkOrderDialog
+          key={`${dispatchWoTarget.snag.id}:${dispatchWoTarget.initialVendorName ?? ''}`}
           projectId={projectId}
           projectCurrency={projectCurrency}
-          snag={dispatchWoTarget}
+          snag={dispatchWoTarget.snag}
+          initialVendorName={dispatchWoTarget.initialVendorName}
           onClose={() => setDispatchWoTarget(null)}
           onSuccess={() => {
             setDispatchWoTarget(null);
