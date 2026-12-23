@@ -361,8 +361,8 @@ export function EnvelopeEngagementCard({
                         className="space-y-1"
                         data-testid={`sign-engagement-page-${page.pageNumber}`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className={isTop ? 'font-semibold text-foreground' : 'text-foreground'}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className={isTop ? 'min-w-0 font-semibold text-foreground' : 'min-w-0 text-foreground'}>
                             {t('pageLabel', { page: String(page.pageNumber) })}
                             {isTop ? ` (${t('mostReadTag')})` : ''}
                           </span>
@@ -373,7 +373,7 @@ export function EnvelopeEngagementCard({
                             })}
                           </span>
                         </div>
-                        <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
                           <div
                             className={isTop ? 'h-full rounded-full bg-primary' : 'h-full rounded-full bg-primary/50'}
                             style={{ width: `${widthPct}%` }}
