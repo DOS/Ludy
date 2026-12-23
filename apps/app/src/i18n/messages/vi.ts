@@ -26969,7 +26969,6 @@ export const vi = {
   memberRoles: {
     roles: {
       finance: {
-      mcp: { stock_items: 'Đọc tồn kho (nội bộ)' },
       debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' }, chief_accountant: 'Kế toán trưởng', accountant: 'Kế toán viên', viewer: 'Xem số liệu kế toán', entity_chief_accountant: 'Kế toán trưởng của pháp nhân' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Nhân viên kinh doanh' },

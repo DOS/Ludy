@@ -26950,7 +26950,6 @@ export const en = {
   memberRoles: {
     roles: {
       finance: {
-      mcp: { stock_items: 'Read stock on hand (internal)' },
       debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' }, chief_accountant: 'Chief accountant', accountant: 'Accountant', viewer: 'Accounting viewer', entity_chief_accountant: 'Entity chief accountant' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Sales' },
