@@ -23,6 +23,7 @@ import {
   acceptWorkOrderOnServer,
   auditWorkOrderSubmissionOnServer,
   buildWorkOrderMismatchConfirmationKey,
+  canAcceptWorkOrderWithDetailState,
   checkWorkOrderAmountMismatch,
   compareDecimalStrings,
   computeWorkOrderVatAndGross,
@@ -30,6 +31,7 @@ import {
   createFieldOpsActionLock,
   createFieldOpsIdempotencyRegistry,
   createScopedFieldOpsIdempotencyStore,
+  createWorkOrderDetailSeqFence,
   defaultMaterialSyncStockForReturnKind,
   formatMoneyInputPrefill,
   formatQuantityCompact,
@@ -988,6 +990,65 @@ describe('Pure BigInt decimal-string money & quantity arithmetic (#11749)', () =
         acceptedAmount: '15000000',
       }),
     ).not.toBe(keyBase);
+
+    // Per-work-order detail sequence fence: completing/invalidating A while B's detail is loading
+    // must invalidate only A and keep B's in-flight detail token valid; invalidateAll clears both
+    // without reusing sequence numbers.
+    const fence = createWorkOrderDetailSeqFence();
+    const woBId = '01950000-0000-7000-8000-000000000602';
+    const seqA = fence.next(WO_1_ID);
+    const seqB = fence.next(woBId);
+    fence.invalidate(WO_1_ID);
+    expect(fence.isCurrent(WO_1_ID, seqA)).toBe(false);
+    expect(fence.isCurrent(woBId, seqB)).toBe(true);
+    fence.invalidateAll();
+    expect(fence.isCurrent(woBId, seqB)).toBe(false);
+    const seqBAfterReset = fence.next(woBId);
+    expect(seqBAfterReset).toBeGreaterThan(seqB);
+    expect(fence.isCurrent(woBId, seqB)).toBe(false);
+    expect(fence.isCurrent(woBId, seqBAfterReset)).toBe(true);
+
+    // Detail-load readiness gate blocks Accept when offline, loading, failed, or unloaded.
+    expect(
+      canAcceptWorkOrderWithDetailState({
+        isReadOnly: false,
+        isLoadingDetail: false,
+        hasDetailLoadError: false,
+        hasLoadedDetail: true,
+      }),
+    ).toBe(true);
+    expect(
+      canAcceptWorkOrderWithDetailState({
+        isReadOnly: false,
+        isLoadingDetail: true,
+        hasDetailLoadError: false,
+        hasLoadedDetail: true,
+      }),
+    ).toBe(false);
+    expect(
+      canAcceptWorkOrderWithDetailState({
+        isReadOnly: false,
+        isLoadingDetail: false,
+        hasDetailLoadError: true,
+        hasLoadedDetail: true,
+      }),
+    ).toBe(false);
+    expect(
+      canAcceptWorkOrderWithDetailState({
+        isReadOnly: false,
+        isLoadingDetail: false,
+        hasDetailLoadError: false,
+        hasLoadedDetail: false,
+      }),
+    ).toBe(false);
+    expect(
+      canAcceptWorkOrderWithDetailState({
+        isReadOnly: true,
+        isLoadingDetail: false,
+        hasDetailLoadError: false,
+        hasLoadedDetail: true,
+      }),
+    ).toBe(false);
   });
 
   it('validates Vietnamese VND thousands separators, currency-aware amounts, quantities, exchange rates, dates, and accounting codes strictly', () => {

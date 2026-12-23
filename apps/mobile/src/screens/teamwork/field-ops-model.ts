@@ -312,6 +312,56 @@ export interface WorkOrderAcceptFormDirty {
   createVendorIfMissing: boolean;
 }
 
+export interface WorkOrderDetailSeqFence {
+  /** Issues a globally monotonic sequence token scoped to one work order. */
+  next(workOrderId: string): number;
+  /** Invalidates any in-flight detail fetch for only this work order. */
+  invalidate(workOrderId: string): void;
+  /** Invalidates all in-flight detail fetches across every work order (e.g. scope/project switch). */
+  invalidateAll(): void;
+  /** Returns true iff `seq` is still the latest issued sequence for `workOrderId`. */
+  isCurrent(workOrderId: string, seq: number): boolean;
+}
+
+export function createWorkOrderDetailSeqFence(): WorkOrderDetailSeqFence {
+  let counter = 0;
+  const seqById = new Map<string, number>();
+  return {
+    next(workOrderId: string): number {
+      counter += 1;
+      seqById.set(workOrderId, counter);
+      return counter;
+    },
+    invalidate(workOrderId: string): void {
+      counter += 1;
+      seqById.set(workOrderId, counter);
+    },
+    invalidateAll(): void {
+      counter += 1;
+      seqById.clear();
+    },
+    isCurrent(workOrderId: string, seq: number): boolean {
+      return seqById.get(workOrderId) === seq;
+    },
+  };
+}
+
+/**
+ * Acceptance is allowed only when online and a fresh work-order detail load has succeeded
+ * (never while detail is loading, failed, or unloaded).
+ */
+export function canAcceptWorkOrderWithDetailState(state: {
+  isReadOnly: boolean;
+  isLoadingDetail: boolean;
+  hasDetailLoadError: boolean;
+  hasLoadedDetail: boolean;
+}): boolean {
+  if (state.isReadOnly) return false;
+  if (state.isLoadingDetail) return false;
+  if (state.hasDetailLoadError) return false;
+  return state.hasLoadedDetail;
+}
+
 function findLatestWorkOrderSubmission(
   submissions: ReadonlyArray<{ roundNo: number; claimedAmount: string }> | undefined,
 ): { roundNo: number; claimedAmount: string } | null {
