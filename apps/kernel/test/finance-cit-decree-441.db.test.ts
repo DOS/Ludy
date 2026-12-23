@@ -443,11 +443,12 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
         expect.objectContaining({
           findingCode: 'cit_decree441_cash_purchase_review',
           sourceKind: 'cash_voucher',
-          reference: 'PC00012',
+          reference: 'PC00010',
           transactionDate: '2026-12-12',
           counterparty: 'Ho Kinh Doanh Tra Gop 331',
           amount: '6000000',
           category: 'agricultural_or_01_tndn_cash_purchase',
+          triggerReason: 'single',
         }),
         expect.objectContaining({
           findingCode: 'cit_decree441_cash_payroll_review',

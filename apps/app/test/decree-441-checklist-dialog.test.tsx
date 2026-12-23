@@ -14,6 +14,14 @@ const capturedSheetProps = vi.hoisted(() => ({
   current: null as Record<string, unknown> | null,
 }));
 
+vi.mock('../src/lib/api.ts', () => ({
+  orpc: {},
+  client: {},
+  queryClient: {},
+  errorMessage: String,
+  uploadFiles: vi.fn(),
+}));
+
 vi.mock('@ludy/ui/components/sheet', () => ({
   Sheet: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? <>{children}</> : null),
   SheetContent: ({
