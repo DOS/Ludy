@@ -525,16 +525,12 @@ export const quoteSignCheck = defineQuery({
       .where('id', '=', input.quoteId);
     const row = await (readOnly ? baseQuery : baseQuery.forShare()).executeTakeFirst();
     if (!row) throw notFound();
-    // An envelope puts the quote before the customer as a send does, so a member's draft above the discount threshold waits for its approval here too (#11936).
-    if (row.status === 'draft') {
-      const discount = await quoteDiscountApproval(ctx, input.quoteId);
-      if (discountBlocks(discount, ctx.role)) throw discountNeedsApproval(discount);
-    }
     return { version: row.version, status: row.status };
   },
 });
 
-// Whether a draft's discount is above the org's threshold, and where its approval stands (#11936): the approval card of a coworker's send reads it.
+// Whether a draft's discount is above the org's threshold, and where its approval stands (#11936): the approval card of a coworker's send reads it, and
+// eSign before an envelope of the quote is made or sent.
 export const quoteDiscountCheck = defineQuery({
   name: 'crm.quote.discount_check',
   input: zQuoteRef,
@@ -924,6 +920,8 @@ export const quoteDecideDiscount = defineCommand({
   handler: async (ctx, input): Promise<Quote> => {
     const userId = userOf(ctx.actor);
     const { partyId, discount } = await lockDiscountedDraft(ctx, input);
+    // Nobody is asking (or another manager already turned it down): there is nothing to decline.
+    if (!input.approve && discount.state !== 'requested') return loadQuote(ctx, input.quoteId, ctx.now);
     await ctx.trx
       .updateTable('ludy_crm.quote')
       .set({

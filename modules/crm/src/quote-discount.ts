@@ -6,6 +6,7 @@ import type { MemberRole } from '@ludy/db';
 import type { QuoteDiscountApproval } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { sql } from 'kysely';
 
 export interface DiscountLine {
   quantity: string;
@@ -15,17 +16,22 @@ export interface DiscountLine {
 }
 
 // The discount percent of the quote when it is above the threshold, else null. A quote carries discounts on its lines only, so its discount is what the lines take off together, before VAT:
-// sum(price x percent) / sum(price). The customer may take or leave each optional line, so the quote counts as above when some choice of them is: the mandatory lines with every optional line
-// whose own discount is above the threshold (any other optional line only lowers it). A line switched off by default counts too: the customer can switch it on.
-// The comparison is exact (no division); the percent answered is rounded up to two decimals, so it never reads as equal to a threshold it is above.
+// sum(price x percent) / sum(price). The customer may take or leave each optional line (one switched off by default too), so this is the highest discount any choice of them gives: the mandatory
+// lines, then the optional ones from the most discounted down for as long as each raises the total. The comparisons are exact (no division); the percent answered is rounded up to two decimals,
+// so it never reads as equal to a threshold it is above.
 export function discountAbove(lines: readonly DiscountLine[], threshold: string): string | null {
   let gross = money(0);
   let off = money(0);
-  for (const line of lines) {
-    if (line.optional && !money(line.discountPercent).greaterThan(threshold)) continue;
+  const add = (line: DiscountLine) => {
     const price = money(line.quantity).times(line.unitPrice);
     gross = gross.plus(price);
     off = off.plus(price.times(line.discountPercent));
+  };
+  for (const line of lines) if (!line.optional) add(line);
+  const optional = lines.filter((l) => l.optional).sort((a, b) => money(b.discountPercent).comparedTo(a.discountPercent));
+  for (const line of optional) {
+    if (!gross.isZero() && !gross.times(line.discountPercent).greaterThan(off)) break;
+    add(line);
   }
   if (!off.greaterThan(gross.times(threshold))) return null;
   // 0 is ROUND_UP in decimal.js.
@@ -66,3 +72,21 @@ export async function quoteDiscountApproval(ctx: Pick<QueryContext, 'trx' | 'org
 // Whether this caller may not let the quote reach the customer yet. An owner or an admin sends any discount.
 export const discountBlocks = (approval: QuoteDiscountApproval | null, role: MemberRole | null): boolean =>
   approval !== null && approval.state !== 'approved' && role !== 'owner' && role !== 'admin';
+
+// The drafts a member asked about that still need an answer under the threshold set now, oldest first (a raised or removed threshold settles a request by itself). The same rule in SQL, so the
+// limit counts only requests that can be answered.
+export async function openDiscountRequests(ctx: Pick<QueryContext, 'trx' | 'orgId'>, limit: number): Promise<Array<{ id: string; deal_id: string; total: string; currency: string }>> {
+  const { rows } = await sql<{ id: string; deal_id: string; total: string; currency: string }>`
+    SELECT q.id, q.deal_id, q.total::text AS total, q.currency
+    FROM ludy_crm.quote q
+    JOIN ludy_crm.quote_setting s ON s.org_id = q.org_id
+    WHERE q.org_id = ${ctx.orgId}::uuid AND q.status = 'draft' AND q.discount_requested_version IS NOT NULL
+      AND q.discount_requested_version = q.version AND q.discount_approved_version IS DISTINCT FROM q.version
+      AND (SELECT SUM(CASE WHEN l.optional THEN GREATEST(l.quantity * l.unit_price * (l.discount_percent - s.discount_approval_threshold_pct), 0)
+                           ELSE l.quantity * l.unit_price * (l.discount_percent - s.discount_approval_threshold_pct) END)
+           FROM ludy_crm.quote_line l WHERE l.org_id = q.org_id AND l.quote_id = q.id AND l.kind = 'item') > 0
+      AND s.discount_approval_threshold_pct IS NOT NULL
+    ORDER BY q.discount_requested_at, q.id
+    LIMIT ${limit}`.execute(ctx.trx);
+  return rows;
+}

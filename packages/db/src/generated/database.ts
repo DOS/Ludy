@@ -1691,6 +1691,7 @@ export interface CrmQuoteTable {
   discount_approved_by: string | null;
   discount_approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   discount_approved_pct: string | null;
+  discount_approved_digest: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_crm.rep_style_profile */

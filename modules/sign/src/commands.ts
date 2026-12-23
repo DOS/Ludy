@@ -108,6 +108,7 @@ import { ENVELOPE_VERSION_WRITE,
   resolvePrimaryEnvelopeDocMeta,
   rethrowSignInvalidSigner,
   sanitizeSharedSummaryForWrite,
+  assertQuoteDiscountApproved,
   sendDraftEnvelope,
   serializeFieldCondition,
   serializeFieldFormula,
@@ -328,6 +329,7 @@ export const envelopeCreate = defineCommand({
         );
       }
     }
+    if (input.sourceKind === 'crm_quote') await assertQuoteDiscountApproved(ctx, sourceId as string, userId);
     assertCanCreateEnvelopeForSource(ctx, input.sourceKind);
     const reminderDefaults = await readOrgReminderDefaults(ctx.trx, ctx.orgId);
     const expiresAt = resolveDefaultEnvelopeExpiry(input.expiresAt, reminderDefaults.default_expiry_days, ctx.now);

@@ -274,12 +274,12 @@ function SettingsFields({ initial }: { initial: { validDays: number; defaultVat:
   const [bank, setBank] = useState(initial.bankNote ?? '');
   const [threshold, setThreshold] = useState(initial.discountApprovalThresholdPct ?? '');
   const [saved, setSaved] = useState(false);
-  // Typed with a comma or a point; empty is off.
+  // Typed with a comma or a point; empty is off. Sent only when changed, so saving a phone number never undoes a threshold another manager just set.
   const thresholdPct = threshold.trim().replace(',', '.');
   const thresholdValid = thresholdPct === '' || zQuoteDiscountThreshold.safeParse(thresholdPct).success;
   const save = useMutation({
     mutationFn: () =>
-      client.crm.quotes.setSetting({ validDays: Number(validDays), defaultVat: vat, defaultTerms: terms.trim() || null, phone: phone.trim() || null, email: email.trim() || null, bankNote: bank.trim() || null, discountApprovalThresholdPct: thresholdPct || null }),
+      client.crm.quotes.setSetting({ validDays: Number(validDays), defaultVat: vat, defaultTerms: terms.trim() || null, phone: phone.trim() || null, email: email.trim() || null, bankNote: bank.trim() || null, ...(thresholdPct === (initial.discountApprovalThresholdPct ?? '') ? {} : { discountApprovalThresholdPct: thresholdPct || null }) }),
     onSuccess: () => {
       refreshQuoteQueries();
       setSaved(true);

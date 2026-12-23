@@ -18,6 +18,7 @@ import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { bookingsOfDay, countRecentlyEndedConfirmedBookings } from './bookings.ts';
 import { queryDueBackCustomers } from './due-back.ts';
 import { countNextSteps, loadNextSteps } from './next-steps.ts';
+import { openDiscountRequests } from './quote-discount.ts';
 import { queryDueReviewAsks } from './review-asks.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -176,16 +177,7 @@ export const crmToday = defineQuery({
       const isManager = ctx.role === 'owner' || ctx.role === 'admin';
       // Discounts above the org's threshold that a member asked an owner or an admin to approve (#11936): drafts asked about as they now stand, oldest first.
       if (isManager) {
-        const asked = await ctx.trx
-          .selectFrom('ludy_crm.quote')
-          .select(['id', 'deal_id', 'total', 'currency'])
-          .where('org_id', '=', ctx.orgId)
-          .where('status', '=', 'draft')
-          .whereRef('discount_requested_version', '=', 'version')
-          .orderBy('discount_requested_at')
-          .orderBy('id')
-          .limit(DEAL_ITEMS)
-          .execute();
+        const asked = await openDiscountRequests(ctx, DEAL_ITEMS);
         for (const quote of asked) {
           items.push({
             kind: 'flag',

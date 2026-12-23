@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The optional discount threshold of an org's quotes (#11936, docs/plan/crm-quotes.md question O2) on PostgreSQL 17: off by default, a member's send held above it until an owner or an admin approves the
-// draft as it stands, an edit after the approval asking again, who may set the threshold and approve, what the audit keeps, Home's item for the managers, and that the database itself refuses a
-// member's send or a self-made approval written straight to the table. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
+// draft as it stands, an edit after the approval asking again, who may set the threshold and approve, what the audit keeps, and Home's item for the managers. What
+// the database itself refuses, and the eSign path, are in invariant/crm-quote-discount-approval.db.test.ts. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -12,7 +12,6 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type { Deal, PipelineStage, Quote, QuoteDiscountApproval, QuoteSent, QuoteSetting, TodayItem } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
-import { enterUser } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -72,18 +71,6 @@ suite('crm quote discount approval on PostgreSQL (#11936)', () => {
     const audits = (command: string) =>
       admin((c) => c.query<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 AND outcome = 'ok' ORDER BY id", [orgId, command]).then((r) => r.rows.map((x) => x.detail)));
     return { orgId, owner, member, viewer, adminUser, party, exec, query, newDeal, readyDraft, send, threshold, at, audits };
-  }
-
-  async function as<T>(orgId: string, user: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
-    const c = await pool.connect();
-    try {
-      await c.query('BEGIN');
-      await enterUser(c, user, orgId);
-      return await fn(c);
-    } finally {
-      await c.query('ROLLBACK').catch(() => undefined);
-      c.release();
-    }
   }
 
   beforeAll(async () => {
@@ -147,8 +134,6 @@ suite('crm quote discount approval on PostgreSQL (#11936)', () => {
     expect(mixed.discountApproval).toEqual({ percent: '10.5', thresholdPercent: '10', state: 'needed' });
     await expect(o.send(o.member, mixed, 'link')).rejects.toMatchObject(REQUIRED);
     await expect(o.send(o.member, mixed, 'email', 'khach@example.test')).rejects.toMatchObject(REQUIRED);
-    // The path of an e-signature envelope is held too.
-    await expect(o.query(o.member, 'crm.quote.sign_check', { quoteId: mixed.id })).rejects.toMatchObject(REQUIRED);
     const usd = await o.exec<Quote>(o.member, 'crm.quote.save', { dealId: deal.id, currency: 'USD', lines: [item({ unitPrice: '19.99', discountPercent: '10.01' })] });
     expect(usd.discountApproval).toMatchObject({ percent: '10.01', state: 'needed' });
     await expect(o.send(o.member, usd, 'link')).rejects.toMatchObject(REQUIRED);
@@ -203,6 +188,13 @@ suite('crm quote discount approval on PostgreSQL (#11936)', () => {
     await o.exec(o.member, 'crm.quote.request_discount_approval', o.at(draft));
     expect((await o.exec<Quote>(o.owner, 'crm.quote.decide_discount', { ...o.at(draft), approve: false })).discountApproval).toMatchObject({ state: 'needed' });
     await expect(o.send(o.member, draft, 'link')).rejects.toMatchObject(REQUIRED);
+    // Asked again under a threshold that is then raised above the discount: nothing is left to answer, on the quote or on Home.
+    const mine = async () => (await o.query<TodayItem[]>(o.owner, 'crm.today', {})).filter((i) => i.title.key === 'crm.quoteDiscountApproval').length;
+    await o.exec(o.member, 'crm.quote.request_discount_approval', o.at(draft));
+    expect(await mine()).toBe(1);
+    await o.threshold(o.owner, '20');
+    expect(await mine()).toBe(0);
+    expect((await o.send(o.member, draft, 'link')).quote.status).toBe('sent');
   });
 
   it('lets an owner or an admin send above the threshold directly, and the audit says it had no approval', async () => {
@@ -226,29 +218,5 @@ suite('crm quote discount approval on PostgreSQL (#11936)', () => {
     await expect(a.exec(a.owner, 'crm.quote.decide_discount', { ...a.at(draft), approve: true })).rejects.toMatchObject({ code: 'QUOTE_NOT_FOUND' });
     expect(await a.query<QuoteDiscountApproval | null>(a.owner, 'crm.quote.discount_check', { quoteId: draft.id })).toBeNull();
     expect((await b.send(b.member, draft, 'link')).quote.status).toBe('sent');
-  });
-
-  it('is held by the database: a member cannot write an approval, an approver only their own for the current version, and a member\'s send straight to the table is refused', async () => {
-    const o = await org();
-    const deal = await o.newDeal(await o.party('Công ty ABC'));
-    await o.threshold(o.owner, '10');
-    const draft = await o.readyDraft(deal.id, [item({ discountPercent: '15' })]);
-    const approve = (user: string, by: string, version: number) =>
-      as(o.orgId, user, (c) => c.query('UPDATE ludy_crm.quote SET discount_approved_version = $3, discount_approved_by = $4, discount_approved_at = now(), discount_approved_pct = 15 WHERE org_id = $1 AND id = $2', [o.orgId, draft.id, version, by]));
-    await expect(approve(o.member, o.member, draft.version)).rejects.toThrow('QUOTE_DISCOUNT_MANAGER_ONLY');
-    await expect(approve(o.member, o.owner, draft.version)).rejects.toThrow('QUOTE_DISCOUNT_MANAGER_ONLY');
-    await expect(approve(o.owner, o.adminUser, draft.version)).rejects.toThrow('QUOTE_FORBIDDEN');
-    await expect(approve(o.owner, o.owner, draft.version + 1)).rejects.toThrow('QUOTE_FORBIDDEN');
-    expect((await approve(o.owner, o.owner, draft.version)).rowCount).toBe(1);
-    // An approval never rides on an edit.
-    await expect(
-      as(o.orgId, o.owner, (c) => c.query('UPDATE ludy_crm.quote SET version = version + 1, discount_approved_version = version + 1, discount_approved_by = $3, discount_approved_at = now(), discount_approved_pct = 15 WHERE org_id = $1 AND id = $2', [o.orgId, draft.id, o.owner])),
-    ).rejects.toThrow('QUOTE_FORBIDDEN');
-    await expect(as(o.orgId, o.member, (c) => c.query("UPDATE ludy_crm.quote SET status = 'sent' WHERE org_id = $1 AND id = $2", [o.orgId, draft.id]))).rejects.toThrow('QUOTE_DISCOUNT_APPROVAL_REQUIRED');
-    // For an owner this guard steps aside: the send's own checks answer.
-    await expect(as(o.orgId, o.owner, (c) => c.query("UPDATE ludy_crm.quote SET status = 'sent' WHERE org_id = $1 AND id = $2", [o.orgId, draft.id]))).rejects.toThrow('QUOTE_FORBIDDEN');
-    // A member cannot turn the threshold off either: the row is not theirs to update.
-    const off = await as(o.orgId, o.member, (c) => c.query('UPDATE ludy_crm.quote_setting SET discount_approval_threshold_pct = NULL WHERE org_id = $1', [o.orgId]));
-    expect(off.rowCount).toBe(0);
   });
 });

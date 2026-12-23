@@ -2,8 +2,8 @@
 -- An optional quote discount threshold (#11936, docs/plan/crm-quotes.md question O2). NULL (the default) is off: every org sends quotes as before.
 --
 -- ludy_crm.quote_setting  gains discount_approval_threshold_pct, written by an owner or an admin only (the table's restrictive policies already hold that).
--- ludy_crm.quote          gains who asked for and who gave the approval of a discount, each bound to the version of the draft it was about: every save raises the version, so an
---                         approval never covers an edit made after it.
+-- ludy_crm.quote          gains who asked for and who gave the approval of a discount, each bound to the version of the draft it was about (every save raises
+--                         it). The database also keeps a digest of the approved lines, which it computes itself, so an approval never covers other lines.
 -- ludy_crm.quote_discount_guard  a trigger of its own beside quote_guard (whose body is unchanged): only a person who is an owner or an admin records an approval, in their own name and
 --                         for the draft's current version, and a member's send of a quote above the threshold needs that approval. The rule is the one of modules/crm/src/quote-discount.ts.
 -- No table is added, so the org purge is unchanged. Idempotent; applied files stay untouched.
@@ -23,7 +23,8 @@ ALTER TABLE ludy_crm.quote
   ADD COLUMN IF NOT EXISTS discount_approved_version integer,
   ADD COLUMN IF NOT EXISTS discount_approved_by uuid REFERENCES ludy_kernel.user_account(id),
   ADD COLUMN IF NOT EXISTS discount_approved_at timestamptz,
-  ADD COLUMN IF NOT EXISTS discount_approved_pct numeric(5,2);
+  ADD COLUMN IF NOT EXISTS discount_approved_pct numeric(5,2),
+  ADD COLUMN IF NOT EXISTS discount_approved_digest text;
 ALTER TABLE ludy_crm.quote DROP CONSTRAINT IF EXISTS quote_discount_requested_check;
 ALTER TABLE ludy_crm.quote
   ADD CONSTRAINT quote_discount_requested_check
@@ -32,7 +33,8 @@ ALTER TABLE ludy_crm.quote DROP CONSTRAINT IF EXISTS quote_discount_approved_che
 ALTER TABLE ludy_crm.quote
   ADD CONSTRAINT quote_discount_approved_check
   CHECK ((discount_approved_version IS NULL) = (discount_approved_by IS NULL) AND (discount_approved_version IS NULL) = (discount_approved_at IS NULL)
-    AND (discount_approved_version IS NULL) = (discount_approved_pct IS NULL));
+    AND (discount_approved_version IS NULL) = (discount_approved_pct IS NULL) AND (discount_approved_version IS NULL) = (discount_approved_digest IS NULL));
+-- discount_approved_digest has no UPDATE grant: only the guard below writes it.
 GRANT UPDATE (discount_requested_version, discount_requested_by, discount_requested_at, discount_approved_version, discount_approved_by, discount_approved_at, discount_approved_pct)
   ON ludy_crm.quote TO ludy_tenant;
 
@@ -51,13 +53,14 @@ DECLARE
   v_manager boolean;
   v_threshold numeric;
   v_excess numeric;
+  v_digest text;
 BEGIN
   -- As quote_guard: the system context and a statement with no context at all are not held.
   IF v_actor IS NULL OR v_actor = 'system' THEN
     RETURN NEW;
   END IF;
   IF TG_OP = 'INSERT' THEN
-    IF NEW.discount_requested_version IS NOT NULL OR NEW.discount_approved_version IS NOT NULL THEN
+    IF NEW.discount_requested_version IS NOT NULL OR NEW.discount_approved_version IS NOT NULL OR NEW.discount_approved_digest IS NOT NULL THEN
       RAISE EXCEPTION 'QUOTE_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'a quote is created with no discount request or approval';
     END IF;
     RETURN NEW;
@@ -85,6 +88,15 @@ BEGIN
     END IF;
   END IF;
 
+  -- What an approval covers: the currency and every line as stored now.
+  SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+           pg_catalog.jsonb_build_array(OLD.currency, pg_catalog.jsonb_agg(
+             pg_catalog.jsonb_build_array(l.line_no, l.kind, l.description, l.unit, l.quantity, l.unit_price, l.discount_percent, l.vat_rate, l.optional, l.selected) ORDER BY l.line_no))::text,
+           'UTF8')), 'hex')
+    INTO v_digest
+    FROM ludy_crm.quote_line l
+    WHERE l.org_id = OLD.org_id AND l.quote_id = OLD.id;
+
   v_manager := v_actor = 'user' AND EXISTS (
     SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = NEW.org_id AND m.user_id = v_user AND m.role IN ('owner', 'admin'));
 
@@ -96,9 +108,11 @@ BEGIN
        AND (NEW.discount_approved_version IS DISTINCT FROM OLD.version OR NEW.discount_approved_by IS DISTINCT FROM v_user) THEN
       RAISE EXCEPTION 'QUOTE_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'a discount approval names the draft''s version and the approver';
     END IF;
+    NEW.discount_approved_digest := CASE WHEN NEW.discount_approved_version IS NULL THEN NULL ELSE v_digest END;
   END IF;
 
-  IF OLD.status = 'draft' AND NEW.status = 'sent' AND NOT v_manager AND OLD.discount_approved_version IS DISTINCT FROM OLD.version THEN
+  IF OLD.status = 'draft' AND NEW.status = 'sent' AND NOT v_manager
+     AND (OLD.discount_approved_version IS DISTINCT FROM OLD.version OR OLD.discount_approved_digest IS DISTINCT FROM v_digest) THEN
     SELECT s.discount_approval_threshold_pct INTO v_threshold FROM ludy_crm.quote_setting s WHERE s.org_id = NEW.org_id;
     IF v_threshold IS NOT NULL THEN
       -- Above the threshold when some choice of the optional lines is: the mandatory lines, with each optional line that raises the discount.

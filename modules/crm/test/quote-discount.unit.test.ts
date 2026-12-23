@@ -25,6 +25,15 @@ describe('discountAbove', () => {
     expect(discountAbove([line('1', '100000', '20'), line('9', '100000', '0', true)], '10')).toBe('20');
   });
 
+  it('answers the highest discount the customer can choose, not the average of every discounted option', () => {
+    // Taking only the 50% option gives 25%; the 11% one lowers it.
+    expect(discountAbove([line('1', '100000', '0'), line('9', '100000', '11', true), line('1', '100000', '50', true)], '10')).toBe('25');
+    // The customer leaves the 11% option out: the mandatory half price stands.
+    expect(discountAbove([line('1', '100', '50'), line('1', '900', '11', true)], '10')).toBe('50');
+    // Options only.
+    expect(discountAbove([line('1', '100', '20', true), line('1', '100', '40', true)], '10')).toBe('40');
+  });
+
   it('is exact on decimals and never shows a percent equal to a threshold it is above', () => {
     // 0.1 x 3 in binary floating point is not 0.3: a decimal sum is.
     expect(discountAbove([line('0.1', '3', '10'), line('0.2', '3', '10')], '10')).toBeNull();
