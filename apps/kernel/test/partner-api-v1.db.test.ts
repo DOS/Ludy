@@ -641,12 +641,14 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
           `INSERT INTO ludy_finance.purchase_document (
             org_id, id, legal_entity_id, party_id, direction, invoice_series, invoice_number, invoice_date,
             currency, subtotal, vat_amount, total, payment_method, created_by
-          ) VALUES ($1, $2, $3, $4, 'sale', '1C26TAA', '0009901', '2026-08-15', 'VND', '30000000', '3000000', '33000000', 'CK', $5)`,
+          ) VALUES ($1, $2, $3, $4, 'sale', '1C26TAA', '0009901', '2026-08-15', 'VND', '40000000', '3000000', '43000000', 'CK', $5)`,
           [orgId, saleDocId, legalEntityId, partyId, ownerUserId],
         );
+        // Mixed 10% taxable (30,000,000) + KCT non-taxable (10,000,000): VAT taxableBase must exclude KCT -> 30,000,000.
         await c.query(
-          `INSERT INTO ludy_finance.purchase_tax_rate (org_id, document_id, row_no, vat_rate, taxable_amount, vat_amount, legal_entity_id)
-           VALUES ($1, $2, 1, '10', '30000000', '3000000', $3)`,
+          `INSERT INTO ludy_finance.purchase_tax_rate (org_id, document_id, row_no, vat_rate, taxable_amount, vat_amount, legal_entity_id) VALUES
+            ($1, $2, 1, '10', '30000000', '3000000', $3),
+            ($1, $2, 2, 'KCT', '10000000', '0', $3)`,
           [orgId, saleDocId, legalEntityId],
         );
         const entryId = (
@@ -658,8 +660,8 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
         ).rows[0]!.id;
         await c.query(
           `INSERT INTO ludy_finance.journal_line (org_id, legal_entity_id, entry_id, line_no, account_code, debit, credit) VALUES
-            ($1, $2, $3, 1, '131', '33000000', '0'),
-            ($1, $2, $3, 2, '5111', '0', '30000000'),
+            ($1, $2, $3, 1, '131', '43000000', '0'),
+            ($1, $2, $3, 2, '5111', '0', '40000000'),
             ($1, $2, $3, 3, '33311', '0', '3000000')`,
           [orgId, legalEntityId, entryId],
         );
@@ -682,8 +684,10 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
       { period: '2026-08', legalEntityId },
       { actor: ownerActor, orgId },
     );
+    // VAT taxableBase excludes KCT (10,000,000) -> 30,000,000.
     expect(brief.vat.taxableBase).toBe('30000000');
-    expect(brief.cit.taxableBase).toBe('30000000');
+    // CIT taxableBase offsets Q2 loss (-26,500,000) against Q3 profit (+40,000,000) -> YTD taxable base 13,500,000.
+    expect(brief.cit.taxableBase).toBe('13500000');
 
     await sharedRuntime.execute(
       'finance.tax_brief.confirm',
@@ -707,6 +711,7 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
     expect(citRes.status).toBe(200);
     const citDto = zPartnerTaxSnapshotsResponse.parse(await citRes.json());
     expect(citDto.items).toHaveLength(1);
-    expect(citDto.items[0]!.taxableBase).toBe('30000000');
+    expect(citDto.items[0]!.taxableBase).toBe('13500000');
+    expect(citDto.items[0]!.outputTax).toBe(brief.cit.estimatedQuarter);
   });
 });

@@ -5,10 +5,11 @@
 //   whenever new journal entries or tax filing receipts are recorded after confirmation.
 // - R2 vs R3 escalation rule: R2 when hardBlockers === 0, R3 (fresh MFA) when hardBlockers > 0.
 import { createHash } from 'node:crypto';
-import { money, type Money } from '@ludy/l10n-vn';
+import { money, type DecimalValue, type Money } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
 import type { TaxRiskBand } from './tax-risk-audit.ts';
 import type { StatementsRegime } from './tt99-reports.ts';
+import type { VatRate } from './vat-return.ts';
 
 export const OWNER_TAX_BRIEF_CONFIRMATION_STATUSES = ['unconfirmed', 'confirmed', 'invalidated'] as const;
 export type OwnerTaxBriefConfirmationStatus = (typeof OWNER_TAX_BRIEF_CONFIRMATION_STATUSES)[number];
@@ -24,7 +25,7 @@ export const OWNER_TAX_BRIEF_RISK_LEVELS = ['R2', 'R3'] as const;
 export type OwnerTaxBriefRiskLevel = (typeof OWNER_TAX_BRIEF_RISK_LEVELS)[number];
 
 export interface OwnerTaxBriefVatSummary {
-  taxableBase: Money;
+  taxableBase: Money | null;
   outputVat: Money;
   inputVat: Money;
   carriedIn: Money;
@@ -117,12 +118,30 @@ export function requiredConfirmationRiskLevel(hardBlockers: number): OwnerTaxBri
   return hardBlockers > 0 ? 'R3' : 'R2';
 }
 
-export function computeVatTaxableBase(outputTaxable: string): Money {
-  return canonical(money(outputTaxable));
+// Matches Form 01/GTGT indicator [27] ([29] 0% + [30] 5% + [32] 8%/10% + [32a] KKKNT),
+// excluding KCT ([26] non-taxable sales) and unclassified 'other' rates.
+const VAT_TAXABLE_RATES: ReadonlySet<VatRate> = new Set(['0', '5', '8', '10', 'KKKNT']);
+
+export function computeVatTaxableBase(
+  byRate: ReadonlyArray<{ rate: VatRate; taxable: Money }>,
+  available = true,
+): Money | null {
+  if (!available) return null;
+  const total = byRate.reduce<DecimalValue>(
+    (acc, row) => (VAT_TAXABLE_RATES.has(row.rate) ? acc.plus(money(row.taxable)) : acc),
+    money('0'),
+  );
+  return canonical(total);
 }
 
-export function computeCitTaxableBase(profitQuarter: string): Money {
-  return positivePayable(profitQuarter);
+// Aligns with citFigures() in domain/cit-estimate.ts (CIT(YTD) - CIT(before)),
+// offsetting prior-quarter losses within the same fiscal year against current-quarter profit.
+export function computeCitTaxableBase(profitYtd: string, profitQuarter: string): Money {
+  const ytd = money(profitYtd);
+  const before = ytd.minus(money(profitQuarter));
+  const positiveYtd = ytd.greaterThan(0) ? ytd : money('0');
+  const positiveBefore = before.greaterThan(0) ? before : money('0');
+  return positivePayable(positiveYtd.minus(positiveBefore).toFixed());
 }
 
 export function computeVatPayable(input: {
@@ -191,6 +210,27 @@ export function computeLedgerFingerprint(input: OwnerTaxBriefLedgerFingerprintIn
 export function computeBriefSha256(snapshot: OwnerTaxBriefSnapshot): string {
   const { ledgerEntriesFingerprint: _ignored, ...canonicalSnapshot } = snapshot;
   return createHash('sha256').update(JSON.stringify(canonicalSnapshot)).digest('hex');
+}
+
+// Backward-compatible hash for pre-deploy confirmations stored before vat.taxableBase / cit.taxableBase existed.
+// Preserves the exact key order of OwnerTaxBriefSnapshot so JSON.stringify matches legacy brief_sha256 byte-for-byte.
+export function computeLegacyBriefSha256(snapshot: OwnerTaxBriefSnapshot): string {
+  const { taxableBase: _vatBase, ...legacyVat } = snapshot.vat;
+  const { taxableBase: _citBase, ...legacyCit } = snapshot.cit;
+  const legacySnapshot = {
+    period: snapshot.period,
+    legalEntityId: snapshot.legalEntityId,
+    entityKind: snapshot.entityKind,
+    regime: snapshot.regime,
+    vat: legacyVat,
+    cit: legacyCit,
+    pit: snapshot.pit,
+    fct: snapshot.fct,
+    totalTaxPayable: snapshot.totalTaxPayable,
+    risk: snapshot.risk,
+    ledgerFingerprint: snapshot.ledgerFingerprint,
+  };
+  return createHash('sha256').update(JSON.stringify(legacySnapshot)).digest('hex');
 }
 
 export interface ConfirmationStatusSubject {

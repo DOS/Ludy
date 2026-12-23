@@ -23,6 +23,7 @@ import {
   computeCitTaxableBase,
   computeLedgerEntriesFingerprint,
   computeLedgerFingerprint,
+  computeLegacyBriefSha256,
   computeTotalTaxPayable,
   computeVatPayable,
   computeVatTaxableBase,
@@ -260,7 +261,7 @@ async function computeOwnerTaxBriefSnapshot(
     money(vatReport.carryForward.amount).greaterThan(0);
 
   const vat: OwnerTaxBriefVatSummary = {
-    taxableBase: computeVatTaxableBase(vatReport.output.totals.taxable),
+    taxableBase: computeVatTaxableBase(vatReport.output.totals.byRate, vatReport.output.available),
     outputVat: canonical(money(vatReport.output.totals.vat)),
     inputVat: canonical(money(vatReport.input.totals.vat)),
     carriedIn: canonical(money(vatReport.carryForward.amount)),
@@ -308,7 +309,7 @@ async function computeOwnerTaxBriefSnapshot(
       try {
         const estimate = await financeCitEstimate(ctx, { quarter, legalEntityId }, b.last);
         ratePercent = estimate.rate.percent;
-        citTaxableBase = computeCitTaxableBase(estimate.profitQuarter);
+        citTaxableBase = computeCitTaxableBase(estimate.profitYtd, estimate.profitQuarter);
         estimatedQuarter = canonical(money(estimate.estimateQuarter));
         citPayable = positivePayable(
           money(estimate.estimateQuarter).greaterThan(money(ledgerBalances.net3334))
@@ -404,6 +405,7 @@ export const taxBriefPeriod = defineQuery({
         'ledger_fingerprint',
         'brief_sha256',
         sql<string | null>`brief_snapshot ->> 'ledgerEntriesFingerprint'`.as('ledger_entries_fingerprint'),
+        sql<boolean>`((brief_snapshot -> 'vat') ? 'taxableBase' OR (brief_snapshot -> 'cit') ? 'taxableBase')`.as('has_taxable_base'),
       ])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
@@ -432,10 +434,11 @@ export const taxBriefPeriod = defineQuery({
       };
     }
 
+    const liveBriefSha256 = latest && !latest.has_taxable_base ? computeLegacyBriefSha256(snapshot) : briefSha256;
     const { confirmationStatus, invalidatedReason } = resolveConfirmationStatus(
       {
         ledgerFingerprint: snapshot.ledgerFingerprint,
-        briefSha256,
+        briefSha256: liveBriefSha256,
         ledgerEntriesFingerprint: snapshot.ledgerEntriesFingerprint ?? null,
       },
       latest
