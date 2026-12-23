@@ -596,7 +596,7 @@ export function syncWorkOrderDetailIntoSnapshot(
     latestClaimedAmount: nextClaimedAmount,
     pitReminderRequired: detail.pitReminderRequired,
     hasVendorParty: detail.vendorPartyId !== null,
-    budgetLineId: detail.budgetLineId ?? existing.budgetLineId ?? null,
+    budgetLineId: detail.budgetLineId,
     updatedAt: detail.updatedAt,
   };
 

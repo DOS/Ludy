@@ -55,6 +55,7 @@ import {
   issueProjectMaterialOnServer,
   loadProjectFieldOpsFromServer,
   settleCashAdvanceExpenseOnServer,
+  syncWorkOrderDetailIntoSnapshot,
   type FieldOpsClient,
 } from '../src/screens/teamwork/field-ops-model.ts';
 import { TEAMWORK_BOQ_MESSAGES } from '../src/screens/teamwork/i18n-boq.ts';
@@ -94,14 +95,10 @@ function fakeCrypto(seed = 1) {
 
 function allowStepUp(): StepUpGate {
   return {
-    async confirm() {
-      return { ok: true } as const;
-    },
-    async runWithMfa(_prompt, fn) {
-      return { ok: true, value: await fn() } as const;
-    },
-    reset() {},
-  } as unknown as StepUpGate;
+    confirm: vi.fn(async () => true),
+    run: vi.fn(async (_prompt, action) => ({ ok: true as const, value: await action() })),
+    reset: vi.fn(),
+  };
 }
 
 function makeBoqLine(overrides: Partial<CachedBoqLine> = {}): CachedBoqLine {
@@ -421,7 +418,6 @@ describe('BOQ Keychain cache scoping, LRU, epoch isolation, and session wipe', (
       status: 'active',
       serverUrl: 'https://ludy.example',
       orgSlug: 'org-1',
-      readOnly: false,
     };
     let currentUser: string | null = null;
     const listeners = new Set<() => void>();
@@ -446,7 +442,6 @@ describe('BOQ Keychain cache scoping, LRU, epoch isolation, and session wipe', (
       status: 'active',
       serverUrl: 'https://ludy.example',
       orgSlug: 'org-2',
-      readOnly: false,
     };
     for (const fn of listeners) fn();
     expect(onClear).toHaveBeenCalledTimes(1);
@@ -886,6 +881,21 @@ describe('Field Ops cost-line picker (budgetLineId) wiring & offline cache fallb
       isOffline: true,
     });
     expect(offlineOpts.map((o) => o.id)).toEqual(['line-active', 'line-arch']);
+
+    // Forbidden (403) purges cached BOQ project and returns [] without leaking stale cache.
+    const forbiddenList = vi.fn(async () => {
+      const err = Object.assign(new Error('Forbidden'), { status: 403, code: 'FORBIDDEN' });
+      throw err;
+    });
+    const forbiddenOpts = await loadBoqPickerOptions({
+      client: { projects: { budgetLines: { list: forbiddenList } } },
+      cache: boqCache,
+      cacheScope: scope,
+      projectId: 'proj-1',
+      isOffline: false,
+    });
+    expect(forbiddenOpts).toEqual([]);
+    expect(await boqCache.loadProject(scope, 'proj-1')).toBeNull();
   });
 
   it('forwards budgetLineId across work order accept, cash advance create/settle, material issue, and field-ops snapshots', async () => {
@@ -1058,12 +1068,36 @@ describe('Field Ops cost-line picker (budgetLineId) wiring & offline cache fallb
       expect(sanitized?.workOrders[0]?.budgetLineId).toBe('line-wo');
       expect(sanitized?.cashAdvances[0]?.budgetLineId).toBe('line-ca');
       expect(sanitized?.materials[0]?.budgetLineId).toBe('line-mat');
+
+      // Clearing budgetLineId to null on fresh work-order detail must overwrite stale assignment.
+      const unlinked = syncWorkOrderDetailIntoSnapshot(loaded.value, {
+        id: 'wo-1',
+        projectId: 'proj-1',
+        vendorName: 'Sub A',
+        vendorKind: 'company',
+        title: 'Framing',
+        agreedAmount: '50000000.0000',
+        currency: 'VND',
+        vatRate: 'KCT',
+        dueOn: null,
+        status: 'submitted',
+        acceptedAmount: null,
+        acceptedVatAmount: null,
+        payableStatus: 'none',
+        financeProposalId: null,
+        pitReminderRequired: false,
+        vendorPartyId: null,
+        budgetLineId: null,
+        updatedAt: '2026-12-23T01:00:00.000Z',
+        submissions: [],
+      } as unknown as Parameters<typeof syncWorkOrderDetailIntoSnapshot>[1]);
+      expect(unlinked.workOrders[0]?.budgetLineId).toBeNull();
     }
 
     const crypto = fakeCrypto(9);
     const stepUp = allowStepUp();
 
-    await acceptWorkOrderOnServer({
+    const acceptRes = await acceptWorkOrderOnServer({
       client: fieldOpsClient,
       stepUp,
       crypto,
@@ -1075,9 +1109,10 @@ describe('Field Ops cost-line picker (budgetLineId) wiring & offline cache fallb
       createFinancePayableProposal: false,
       stepUpPrompt: 'confirm',
     });
+    expect(acceptRes.ok).toBe(true);
     expect(acceptMock).toHaveBeenCalledWith(expect.objectContaining({ budgetLineId: 'line-wo' }));
 
-    await createCashAdvanceOnServer({
+    const createCaRes = await createCashAdvanceOnServer({
       client: fieldOpsClient,
       crypto,
       projectId: 'proj-1',
@@ -1088,9 +1123,10 @@ describe('Field Ops cost-line picker (budgetLineId) wiring & offline cache fallb
       purpose: 'Site materials',
       budgetLineId: 'line-ca',
     });
+    expect(createCaRes.ok).toBe(true);
     expect(createCaMock).toHaveBeenCalledWith(expect.objectContaining({ budgetLineId: 'line-ca' }));
 
-    await settleCashAdvanceExpenseOnServer({
+    const settleCaRes = await settleCashAdvanceExpenseOnServer({
       client: fieldOpsClient,
       crypto,
       projectId: 'proj-1',
@@ -1102,11 +1138,12 @@ describe('Field Ops cost-line picker (budgetLineId) wiring & offline cache fallb
       amount: '4000000',
       budgetLineId: 'line-settle',
     });
+    expect(settleCaRes.ok).toBe(true);
     expect(settleCaMock).toHaveBeenCalledWith(
       expect.objectContaining({ budgetLineId: 'line-settle' }),
     );
 
-    await issueProjectMaterialOnServer({
+    const issueManualRes = await issueProjectMaterialOnServer({
       client: fieldOpsClient,
       stepUp,
       crypto,
@@ -1121,9 +1158,10 @@ describe('Field Ops cost-line picker (budgetLineId) wiring & offline cache fallb
       budgetLineId: 'line-mat',
       stepUpPrompt: 'confirm',
     });
+    expect(issueManualRes.ok).toBe(true);
     expect(issueMatMock).toHaveBeenCalledWith(expect.objectContaining({ budgetLineId: 'line-mat' }));
 
-    await issueProjectMaterialOnServer({
+    const issueStockRes = await issueProjectMaterialOnServer({
       client: fieldOpsClient,
       stepUp,
       crypto,
@@ -1135,6 +1173,7 @@ describe('Field Ops cost-line picker (budgetLineId) wiring & offline cache fallb
       budgetLineId: 'line-stock',
       stepUpPrompt: 'confirm',
     });
+    expect(issueStockRes.ok).toBe(true);
     expect(issueMatMock).toHaveBeenCalledWith(
       expect.objectContaining({ sourceKind: 'finance_stock', budgetLineId: 'line-stock' }),
     );

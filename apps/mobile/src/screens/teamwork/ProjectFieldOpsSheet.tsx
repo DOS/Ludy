@@ -40,7 +40,11 @@ import {
 } from '../approvals/format.ts';
 import type { TeamworkFeedbackBanner } from './MyWorkMobileView.tsx';
 import type { TeamworkBoqCache } from './boq-cache.ts';
-import { loadBoqPickerOptions, type BoqPickerOption } from './boq-model.ts';
+import {
+  loadBoqPickerOptions,
+  purgeBoqCacheOnError,
+  type BoqPickerOption,
+} from './boq-model.ts';
 import type {
   CachedFieldOpsCashAdvance,
   CachedFieldOpsCurrency,
@@ -403,8 +407,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     return map;
   }, [boqOptions]);
 
-  const activeBoqLines = useMemo(
-    () => boqOptions.filter((opt) => opt.status === 'active'),
+  const selectableBoqLines = useMemo(
+    () => boqOptions.filter((opt) => opt.status !== 'archived'),
     [boqOptions],
   );
 
@@ -454,6 +458,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
             client,
             cache: boqCache,
             cacheScope: orgId && userId ? { serverUrl, orgId, userId } : null,
+            verifiedSlugFallback: !orgId && userId ? { serverUrl, orgSlug, userId } : null,
             projectId: targetProjectId,
             isOffline: true,
           });
@@ -477,13 +482,14 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
             client,
             cache: boqCache,
             cacheScope: orgId && userId ? { serverUrl, orgId, userId } : null,
+            verifiedSlugFallback: !orgId && userId ? { serverUrl, orgSlug, userId } : null,
             projectId: targetProjectId,
             isOffline: false,
+            onKernelError: dispatchKernelError,
           }),
         ]);
 
         if (!canStillApply(targetProjectId) || loadSeqRef.current !== seq) return;
-        setBoqOptions(liveBoqOptions);
 
         if (!res.ok) {
           const cacheScope = orgId && userId ? { serverUrl, orgId, userId } : null;
@@ -494,12 +500,23 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
             res.kind === 'module-disabled'
           ) {
             setSnapshot(null);
-            await purgeFieldOpsCacheOnError({
-              kind: res.kind,
-              cache,
-              scope: cacheScope,
-              projectId: targetProjectId,
-            });
+            setBoqOptions([]);
+            await Promise.all([
+              purgeFieldOpsCacheOnError({
+                kind: res.kind,
+                cache,
+                scope: cacheScope,
+                projectId: targetProjectId,
+              }),
+              purgeBoqCacheOnError({
+                kind: res.kind,
+                cache: boqCache,
+                scope: cacheScope,
+                projectId: targetProjectId,
+              }),
+            ]);
+          } else {
+            setBoqOptions(liveBoqOptions);
           }
           if (res.kind === 'mfa') {
             setNeedsMfa(true);
@@ -522,6 +539,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         }
 
         setLoadFailedOffline(false);
+        setBoqOptions(liveBoqOptions);
         const baseline = snapshotRef.current ?? cachedProj;
         const mergedSnapshot = res.partial
           ? mergePartialFieldOpsSnapshot(baseline, res.value, res.sectionErrors)
@@ -1252,6 +1270,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         setSettleAmount('');
         setSettleNote('');
         setSettleBillable(false);
+        setSettleBudgetLineId(advance.budgetLineId ?? null);
         setReturnAmount(
           formatMoneyInputPrefill(res.value.advance.openRemainingAmount, advance.currency, locale),
         );
@@ -1668,12 +1687,17 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     onSelect: (nextId: string | null) => void,
     disabled: boolean,
   ) {
+    const selectedLine = selectedId ? boqLineById.get(selectedId) : undefined;
+    const pickerLines =
+      selectedLine && selectedLine.status === 'archived'
+        ? [selectedLine, ...selectableBoqLines]
+        : selectableBoqLines;
     return (
       <View style={{ gap: 4 }}>
         <Text style={[styles.meta, { color: palette.muted }]}>
           {t('teamwork.boq.picker.label')}
         </Text>
-        {activeBoqLines.length === 0 ? (
+        {pickerLines.length === 0 ? (
           <Text style={[styles.meta, { color: palette.muted }]}>
             {t('teamwork.boq.picker.empty')}
           </Text>
@@ -1685,7 +1709,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
               disabled={disabled}
               onPress={() => onSelect(null)}
             />
-            {activeBoqLines.map((line) => (
+            {pickerLines.map((line) => (
               <ChoiceChip
                 key={line.id}
                 label={`[${line.code}] ${line.name}`}

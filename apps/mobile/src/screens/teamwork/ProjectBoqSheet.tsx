@@ -145,8 +145,6 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
     userId,
     projectId,
     projectName,
-    canManageFallback,
-    canWriteFallback,
     locale,
     isOfflineOrReadOnly,
     gmName = DEFAULT_COWORKERS.gm,
@@ -205,6 +203,8 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
   isScopeStillActiveRef.current = isScopeStillActive;
   const isOfflineRef = useRef(isOfflineOrReadOnly);
   isOfflineRef.current = isOfflineOrReadOnly;
+  const loadFailedOfflineRef = useRef(loadFailedOffline);
+  loadFailedOfflineRef.current = loadFailedOffline;
   const activeProjectIdRef = useRef(projectId);
   activeProjectIdRef.current = projectId;
 
@@ -236,9 +236,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
   }, []);
 
   const effectiveReadOnly = isOfflineOrReadOnly || loadFailedOffline;
-  const canManage = snapshot ? snapshot.canManage : canManageFallback;
-  const canWrite = snapshot ? snapshot.canWrite : canWriteFallback;
-  const canEditBoq = canManage && canWrite;
+  const canEditBoq = snapshot !== null && snapshot.canManage && snapshot.canWrite;
   const projectCurrency: CachedBoqCurrency = snapshot?.projectCurrency ?? 'VND';
   const lines = snapshot?.lines ?? [];
 
@@ -307,6 +305,11 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
             res.kind === 'module-disabled'
           ) {
             setSnapshot(null);
+            setVyAdvice(null);
+            setVyStarterAmounts({});
+            setVySelectedRetagKeys(new Set());
+            setFormOpen(false);
+            setEditingLineId(null);
             await purgeBoqCacheOnError({
               kind: res.kind,
               cache,
@@ -660,6 +663,10 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
             : line.status === 'archived'
               ? 'teamwork.boq.line.restoredFeedback'
               : 'teamwork.boq.line.unlockedFeedback';
+      if (editingLineId === line.id && nextStatus !== 'active') {
+        resetForm();
+        setFormOpen(false);
+      }
       setFeedback({
         tone: 'info',
         text: t(feedbackKey, { code: res.value.line.code }),
@@ -676,6 +683,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
       });
       return;
     }
+    const targetProjectId = projectId;
     Alert.alert(
       t('teamwork.boq.line.archiveConfirmTitle'),
       t('teamwork.boq.line.archiveConfirmBody', { code: line.code, name: line.name }),
@@ -684,7 +692,17 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
         {
           text: t('teamwork.boq.line.archiveConfirmAction'),
           style: 'destructive',
-          onPress: () => void handleChangeLineStatus(line, 'archived'),
+          onPress: () => {
+            if (!canStillApply(targetProjectId)) return;
+            if (isOfflineRef.current || loadFailedOfflineRef.current) {
+              setFeedback({
+                tone: 'warn',
+                text: t('teamwork.boq.offlineWriteBlocked', { gm: gmName }),
+              });
+              return;
+            }
+            void handleChangeLineStatus(line, 'archived');
+          },
         },
       ],
     );
@@ -778,6 +796,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
     const total = sumBoqMoneyStrings(preparedRows.map((r) => r.plannedAmount));
     const totalDisplay = formatMoney(total, currency, locale);
 
+    const targetProjectId = projectId;
     Alert.alert(
       t('teamwork.boq.vy.starterConfirmTitle', { gm: gmName }),
       t('teamwork.boq.vy.starterConfirmBody', {
@@ -789,7 +808,14 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
         {
           text: t('teamwork.boq.vy.starterConfirmAction'),
           onPress: () => {
-            const targetProjectId = projectId;
+            if (!canStillApply(targetProjectId)) return;
+            if (isOfflineRef.current || loadFailedOfflineRef.current) {
+              setFeedback({
+                tone: 'warn',
+                text: t('teamwork.boq.offlineWriteBlocked', { gm: gmName }),
+              });
+              return;
+            }
             const slotKey = 'boq:vy:applyStarter';
             const fingerprint = JSON.stringify({
               projectId: targetProjectId,
@@ -810,7 +836,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
                 expectedCurrency: currency,
                 rows: preparedRows,
                 locale,
-                isOffline: effectiveReadOnly,
+                isOffline: isOfflineRef.current || loadFailedOfflineRef.current,
                 idempotencyKey,
                 onKernelError: dispatchKernelError,
               });
@@ -855,6 +881,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
       return;
     }
 
+    const targetProjectId = projectId;
     Alert.alert(
       t('teamwork.boq.vy.retagConfirmTitle', { count: String(selected.length) }),
       t('teamwork.boq.vy.retagConfirmBody'),
@@ -863,7 +890,14 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
         {
           text: t('teamwork.boq.vy.retagConfirmAction'),
           onPress: () => {
-            const targetProjectId = projectId;
+            if (!canStillApply(targetProjectId)) return;
+            if (isOfflineRef.current || loadFailedOfflineRef.current) {
+              setFeedback({
+                tone: 'warn',
+                text: t('teamwork.boq.offlineWriteBlocked', { gm: gmName }),
+              });
+              return;
+            }
             const slotKey = 'boq:vy:applyRetag';
             const fingerprint = JSON.stringify({
               projectId: targetProjectId,
@@ -875,7 +909,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
                 crypto,
                 projectId: targetProjectId,
                 suggestions: selected,
-                isOffline: effectiveReadOnly,
+                isOffline: isOfflineRef.current || loadFailedOfflineRef.current,
                 idempotencyKeyForLine: (budgetLineId) =>
                   idempotencyStore.getOrCreate(
                     idempotencyScopeKey,
@@ -1703,10 +1737,10 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
               : displayStatus === 'over_committed' || displayStatus === 'warning'
                 ? palette.warning
                 : palette.primary;
-          const statusBusy =
-            busyKeys.has(`boq:status:${line.id}:archived`) ||
-            busyKeys.has(`boq:status:${line.id}:locked`) ||
-            busyKeys.has(`boq:status:${line.id}:active`);
+          const archiveBusy = busyKeys.has(`boq:status:${line.id}:archived`);
+          const lockBusy = busyKeys.has(`boq:status:${line.id}:locked`);
+          const activeBusy = busyKeys.has(`boq:status:${line.id}:active`);
+          const statusBusy = archiveBusy || lockBusy || activeBusy;
 
           return (
             <View
@@ -1739,6 +1773,8 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
               </View>
 
               <View
+                accessibilityRole="progressbar"
+                accessibilityValue={{ min: 0, max: 100, now: barWidthPct }}
                 style={{
                   height: 8,
                   borderRadius: 4,
@@ -1814,7 +1850,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
 
               {canEditBoq ? (
                 <View style={styles.actionsRow}>
-                  {line.status !== 'archived' ? (
+                  {line.status === 'active' ? (
                     <>
                       <SecondaryButton
                         label={t('teamwork.boq.line.editAction')}
@@ -1822,31 +1858,29 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
                         onPress={() => openEditForm(line)}
                       />
                       <SecondaryButton
-                        label={
-                          line.status === 'locked'
-                            ? t('teamwork.boq.line.unlockAction')
-                            : t('teamwork.boq.line.lockAction')
-                        }
-                        busy={statusBusy}
+                        label={t('teamwork.boq.line.lockAction')}
+                        busy={lockBusy}
                         disabled={effectiveReadOnly || statusBusy}
-                        onPress={() =>
-                          void handleChangeLineStatus(
-                            line,
-                            line.status === 'locked' ? 'active' : 'locked',
-                          )
-                        }
+                        onPress={() => void handleChangeLineStatus(line, 'locked')}
                       />
                       <DangerButton
                         label={t('teamwork.boq.line.archiveAction')}
-                        busy={statusBusy}
+                        busy={archiveBusy}
                         disabled={effectiveReadOnly || statusBusy}
                         onPress={() => confirmArchiveLine(line)}
                       />
                     </>
+                  ) : line.status === 'locked' ? (
+                    <SecondaryButton
+                      label={t('teamwork.boq.line.unlockAction')}
+                      busy={activeBusy}
+                      disabled={effectiveReadOnly || statusBusy}
+                      onPress={() => void handleChangeLineStatus(line, 'active')}
+                    />
                   ) : (
                     <SecondaryButton
                       label={t('teamwork.boq.line.restoreAction')}
-                      busy={statusBusy}
+                      busy={activeBusy}
                       disabled={effectiveReadOnly || statusBusy}
                       onPress={() => void handleChangeLineStatus(line, 'active')}
                     />

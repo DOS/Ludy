@@ -840,7 +840,8 @@ export async function loadProjectBoqFromServer(input: {
 
 /**
  * Loads BOQ lines for Field Ops cost-line pickers and badges (online first, Keychain cache fallback
- * when offline or unavailable).
+ * only when offline or on transient failures). Auth, forbidden, not-found, and module-disabled
+ * responses purge the cached BOQ data and return `[]` immediately to prevent cross-revocation leaks.
  */
 export async function loadBoqPickerOptions(input: {
   client: {
@@ -848,10 +849,14 @@ export async function loadBoqPickerOptions(input: {
       budgetLines?: Pick<LudyClient['projects']['budgetLines'], 'list'> | undefined;
     };
   };
-  cache?: Pick<TeamworkBoqCache, 'loadProject'> | undefined;
+  cache?:
+    | Pick<TeamworkBoqCache, 'loadProject' | 'loadByVerifiedSlug' | 'removeProject' | 'clearScope'>
+    | undefined;
   cacheScope?: { serverUrl: string; orgId: string; userId: string } | null | undefined;
+  verifiedSlugFallback?: { serverUrl: string; orgSlug: string; userId: string } | null | undefined;
   projectId: string;
   isOffline?: boolean;
+  onKernelError?: (err: unknown) => void;
 }): Promise<BoqPickerOption[]> {
   if (!input.isOffline && input.client.projects.budgetLines) {
     try {
@@ -866,13 +871,40 @@ export async function loadBoqPickerOptions(input: {
         category: line.category,
         status: line.status,
       }));
-    } catch {
-      // Fall through to cached BOQ lines when live fetch fails.
+    } catch (error) {
+      const normalized = normalizeBoqError(error, input.onKernelError);
+      if (
+        normalized.kind === 'auth' ||
+        normalized.kind === 'forbidden' ||
+        normalized.kind === 'not-found' ||
+        normalized.kind === 'module-disabled'
+      ) {
+        if (input.cache) {
+          await purgeBoqCacheOnError({
+            kind: normalized.kind,
+            cache: input.cache,
+            scope: input.cacheScope ?? null,
+            projectId: input.projectId,
+          });
+        }
+        return [];
+      }
+      // Fall through to cached BOQ lines only on offline/transient failures.
     }
   }
-  if (input.cache && input.cacheScope) {
+  if (input.cache) {
     try {
-      const cached = await input.cache.loadProject(input.cacheScope, input.projectId);
+      let cached: CachedProjectBoqSnapshot | null = null;
+      if (input.cacheScope) {
+        cached = await input.cache.loadProject(input.cacheScope, input.projectId);
+      } else if (input.verifiedSlugFallback) {
+        const verified = await input.cache.loadByVerifiedSlug(
+          input.verifiedSlugFallback.serverUrl,
+          input.verifiedSlugFallback.orgSlug,
+          input.verifiedSlugFallback.userId,
+        );
+        cached = verified?.projects.find((p) => p.projectId === input.projectId) ?? null;
+      }
       if (cached) {
         return cached.lines.map((line) => ({
           id: line.id,
@@ -1105,25 +1137,31 @@ export async function applyBoqStarterRowsOnServer(input: {
   for (let i = 0; i < input.rows.length; i += 1) {
     const row = input.rows[i]!;
     const codeCheck = validateBoqCode(row.code);
+    if (!codeCheck.ok) {
+      return { ok: false, kind: 'validation', code: 'INVALID_CODE', message: null };
+    }
     const nameCheck = validateBoqName(row.name);
+    if (!nameCheck.ok) {
+      return { ok: false, kind: 'validation', code: 'INVALID_NAME', message: null };
+    }
     const amountCheck = validateBoqMoneyInput(
       row.plannedAmount,
       input.expectedCurrency,
       input.locale ?? 'vi',
     );
-    if (!codeCheck.ok || !nameCheck.ok || !amountCheck.ok) {
+    if (!amountCheck.ok) {
       return { ok: false, kind: 'validation', code: 'INVALID_AMOUNT', message: null };
     }
+    const rawThreshold = Number.isFinite(row.alertThresholdPct)
+      ? Math.trunc(row.alertThresholdPct)
+      : BOQ_THRESHOLD_DEFAULT;
     items.push({
       code: codeCheck.value,
       name: nameCheck.value,
       category: row.category,
       ...(row.unit ? { unit: row.unit } : {}),
       plannedAmount: amountCheck.value,
-      alertThresholdPct: Math.min(
-        BOQ_THRESHOLD_MAX,
-        Math.max(BOQ_THRESHOLD_MIN, Math.trunc(row.alertThresholdPct)),
-      ),
+      alertThresholdPct: Math.min(BOQ_THRESHOLD_MAX, Math.max(BOQ_THRESHOLD_MIN, rawThreshold)),
       sourceKind: 'template',
       sortOrder: (i + 1) * 10,
     });
