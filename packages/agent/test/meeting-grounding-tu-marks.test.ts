@@ -55,14 +55,10 @@ describe('the cited end test is linear (#11517)', () => {
   });
 });
 
-// Not asserted on purpose (a test must not pin a weakness): a variation selector or combining mark BETWEEN two number words of one number splits the cited run on dev ("hai mươi tư\ufe0f triệu" reads as "hai mươi bốn" and "triệu"), so it grounds "hai mươi bốn người" (a false keep: the cited text says 24 million) and drops "hai mươi bốn triệu" (a false drop). A hidden character that is a format character is a blank and joins the run. Left for a separate issue (the same text with the mark as a blank would be read exactly like the text without it).
-describe('what the cited reading leaves (#11517)', () => {
-  it.todo('drops "Có hai mươi bốn người." for a cited "Có hai mươi tư\ufe0f triệu" and keeps "Có hai mươi bốn triệu." for it: a mark between two number words splits the run');
-});
-
-// Not asserted on purpose (a test must not pin a weakness): a mark on the SENTENCE side defeats the compound reading, so "Có hai mươi tư\ufe0f vấn viên." (the sentence says twenty consultants) is grounded by a cited "Có hai mươi bốn người." (24 people): the sentence's own run ends at the mark and reads as 24. Dev reads it the same way (#11907).
-describe('what the sentence side leaves (#11517)', () => {
-  it.todo('drops "Có hai mươi tư\ufe0f vấn viên." for a cited "Có hai mươi bốn người.": a mark on the sentence side ends the run and "tư" reads as "bốn"');
+// What a mark between two number words of the cited text still leaves (#11899): the pair is dropped as the text without the mark would drop "Có hai mươi bốn người." (asserted in `member-vy-spoken-numbers-marks-strip-core.test.ts`); the exact verdict of the text
+// without the mark is not recovered, because the change only drops: "Có hai mươi bốn triệu." for a cited "Có hai mươi tư\ufe0f triệu." stays dropped, as on dev (pinned in `meeting-grounding-marks-strip.test.ts`).
+describe('what the cited reading leaves (#11899)', () => {
+  it.todo('keeps "Có hai mươi bốn triệu." for a cited "Có hai mươi tư\ufe0f triệu.": the exact verdict of the text without the mark (a false drop on dev, kept as it is)');
 });
 
 // Not asserted on purpose (a test must not pin a weakness): a cited "tư" run is held with the word that follows it, so a sentence that carries "tư" before another word is no longer grounded by it, although dev keeps the pair: "Có hai mươi tư khách." for a cited "Chi hai mươi tư cho khách." (an honest 24 guests, and the cited line says "tư" before "cho"). It fails closed (a drop, LOW). It is the price of closing "tư khách" against "tư vấn viên" (a false keep on dev); a narrower rule would tag only where "tư" + the following word is a known compound ("tư vấn", "tư nhân", "tư liệu", "tư pháp", "tư cách", "tư duy").
