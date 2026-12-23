@@ -11,6 +11,7 @@ import type {
   VoucherRecoveryFilterKind,
   VoucherRecoveryItem,
 } from '@ludy/kernel-contract';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -34,6 +35,7 @@ import {
 } from '../lib/voucher-recovery-csv.ts';
 
 const DAY_WINDOW_OPTIONS = [30, 90, 180, 365] as const;
+const VOUCHER_RECOVERY_QUERY_LIMIT = 200;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const FILTER_TABS: readonly VoucherRecoveryFilterKind[] = [
   'all',
@@ -99,8 +101,17 @@ export function VoucherRecoveryPage() {
   }, []);
 
   const queryInput = entity.legalEntityId
-    ? { days, kind: 'all' as const, legalEntityId: entity.legalEntityId }
-    : { days, kind: 'all' as const };
+    ? {
+        days,
+        kind: 'all' as const,
+        limit: VOUCHER_RECOVERY_QUERY_LIMIT,
+        legalEntityId: entity.legalEntityId,
+      }
+    : {
+        days,
+        kind: 'all' as const,
+        limit: VOUCHER_RECOVERY_QUERY_LIMIT,
+      };
 
   const recoveryQuery = useQuery({
     ...orpc.financeRecovery.voidedList.queryOptions({ input: queryInput }),
@@ -110,6 +121,14 @@ export function VoucherRecoveryPage() {
   const data = recoveryQuery.data;
   const counts = data?.counts;
   const allItems = useMemo(() => data?.items ?? [], [data?.items]);
+  const totalWindowCount = Math.max(counts?.total ?? 0, allItems.length);
+  const isExplicitlyTruncated =
+    !recoveryQuery.isLoading && !recoveryQuery.isError && totalWindowCount > allItems.length;
+  const isAtQueryCap =
+    !recoveryQuery.isLoading &&
+    !recoveryQuery.isError &&
+    !isExplicitlyTruncated &&
+    allItems.length >= VOUCHER_RECOVERY_QUERY_LIMIT;
 
   const visibleItems = useMemo(
     () => filterVoucherRecoveryItems(allItems, activeKind, searchQuery),
@@ -317,11 +336,24 @@ export function VoucherRecoveryPage() {
           >
             {t('resultCount', {
               shown: String(visibleItems.length),
-              total: String(allItems.length),
+              total: String(totalWindowCount),
             })}
           </p>
         )}
       </div>
+
+      {(isExplicitlyTruncated || isAtQueryCap) && (
+        <Alert className="accounting-panel-reveal mb-4" data-testid="recovery-truncated-notice">
+          <AlertDescription className="text-xs">
+            {isExplicitlyTruncated
+              ? t('truncatedNotice', {
+                  loaded: String(allItems.length),
+                  total: String(totalWindowCount),
+                })
+              : t('truncatedCapNotice', { loaded: String(allItems.length) })}
+          </AlertDescription>
+        </Alert>
+      )}
 
       <Tabs
         className="gap-4"

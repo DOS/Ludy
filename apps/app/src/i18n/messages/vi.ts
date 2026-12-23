@@ -1597,6 +1597,8 @@ export const vi = {
     clearSearch: 'Xóa tìm kiếm',
     clearFilters: 'Xóa bộ lọc',
     resultCount: 'Đang hiển thị {shown} / {total} chứng từ đã hủy và bút toán đảo',
+    truncatedNotice: 'Đang tải {loaded}/{total} chứng từ mới nhất. Tìm kiếm và xuất CSV chỉ gồm các dòng này; hãy thu hẹp khoảng ngày để xem thêm.',
+    truncatedCapNotice: 'Đã chạm giới hạn {loaded} chứng từ mới nhất. Có thể còn chứng từ cũ hơn; hãy thu hẹp khoảng ngày để tra cứu và xuất đầy đủ.',
     exportCsvAction: 'Xuất CSV',
     errorLoading: 'Không thể tải danh sách chứng từ đã hủy. Vui lòng thử lại.',
     retryAction: 'Thử lại',

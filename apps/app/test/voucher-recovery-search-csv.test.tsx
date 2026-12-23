@@ -505,7 +505,7 @@ describe('VoucherRecoveryPage SSR, deep-link, interactive search/CSV, and guardr
       [
         'financeRecovery',
         'voidedList',
-        { days: 90, kind: 'all', legalEntityId: '0190a000-0000-7000-8000-000000000001' },
+        { days: 90, kind: 'all', limit: 200, legalEntityId: '0190a000-0000-7000-8000-000000000001' },
       ],
       seeded,
     );
@@ -539,6 +539,43 @@ describe('VoucherRecoveryPage SSR, deep-link, interactive search/CSV, and guardr
     expect(html).toContain('20/11/2026');
     expect(html).not.toContain('2026-11-15');
     expect(html).not.toContain('2026-11-20');
+    expect(html).not.toContain('data-testid="recovery-truncated-notice"');
+  });
+
+  it('shows truncation notice and uses counts.total in polite result count when counts.total > items.length', () => {
+    const itemA = makeItem({});
+    const itemB = makeItem({
+      id: '0190a000-0000-7000-8000-000000000102',
+      reference: 'PC-2026-002',
+      reversalEntryId: '0190a000-0000-7000-8000-000000000202',
+    });
+    const truncatedSeed: FinanceRecoveryVoidedListResult = {
+      legalEntityId: '0190a000-0000-7000-8000-000000000001',
+      days: 90,
+      kind: 'all',
+      counts: { total: 240, document: 100, cashVoucher: 90, journalVoucher: 50 },
+      items: [itemA, itemB],
+    };
+    testState.qc.setQueryData(
+      [
+        'financeRecovery',
+        'voidedList',
+        { days: 90, kind: 'all', limit: 200, legalEntityId: '0190a000-0000-7000-8000-000000000001' },
+      ],
+      truncatedSeed,
+    );
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={testState.qc}>
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+          <VoucherRecoveryPage />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(html).toContain('data-testid="recovery-truncated-notice"');
+    expect(html).toContain('Showing the newest 2 of 240 voided and reversed vouchers');
+    expect(html).toContain('Showing 2 of 240 voided and reversed vouchers');
   });
 
   it('disables CSV export when there are no voided/reversed vouchers', () => {
@@ -547,7 +584,7 @@ describe('VoucherRecoveryPage SSR, deep-link, interactive search/CSV, and guardr
       [
         'financeRecovery',
         'voidedList',
-        { days: 90, kind: 'all', legalEntityId: '0190a000-0000-7000-8000-000000000001' },
+        { days: 90, kind: 'all', limit: 200, legalEntityId: '0190a000-0000-7000-8000-000000000001' },
       ],
       seeded,
     );
@@ -586,7 +623,7 @@ describe('VoucherRecoveryPage SSR, deep-link, interactive search/CSV, and guardr
       [
         'financeRecovery',
         'voidedList',
-        { days: 90, kind: 'all', legalEntityId: '0190a000-0000-7000-8000-000000000001' },
+        { days: 90, kind: 'all', limit: 200, legalEntityId: '0190a000-0000-7000-8000-000000000001' },
       ],
       seeded,
     );

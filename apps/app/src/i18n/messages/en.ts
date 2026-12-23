@@ -1574,6 +1574,8 @@ export const en = {
     clearSearch: 'Clear search',
     clearFilters: 'Clear filters',
     resultCount: 'Showing {shown} of {total} voided and reversed vouchers',
+    truncatedNotice: 'Showing the newest {loaded} of {total} voided and reversed vouchers in this window. Search and CSV export cover loaded rows only; narrow the time window to view older entries.',
+    truncatedCapNotice: 'Loaded the maximum {loaded} newest vouchers for this window. Older rows may exist; narrow the time window to inspect or export earlier entries.',
     exportCsvAction: 'Export CSV',
     errorLoading: 'Could not load voided and reversed vouchers. Please try again.',
     retryAction: 'Retry',
