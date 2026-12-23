@@ -229,7 +229,7 @@ vi.mock('@ludy/ui/components/sheet', async () => {
       onOpenChange?: (next: boolean) => void;
       children?: ReactNode;
     }) => {
-      state.sheetOnOpenChange = onOpenChange ?? null;
+      if (open) state.sheetOnOpenChange = onOpenChange ?? null;
       return open ? h('div', { 'data-slot': 'sheet' }, children) : null;
     },
     SheetContent: ({
@@ -1434,6 +1434,47 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
     expect(isHiddenNode(container.querySelector('[data-testid="meeting-detail-panel-summary"]'))).toBe(false);
     expect(scrollSpy).toHaveBeenCalledTimes(1);
     expect(dealAnchor?.getAttribute('data-hub-highlight')).toBe('true');
+
+    // Regression: opening Quick Share from the hub for Email, switching to Link tab, closing, and
+    // clicking Email again must reopen Quick Share on the Email tab (never stale Link tab).
+    const inlineEmailBtn = container.querySelector(
+      '[data-testid="post-meeting-command-hub"] [data-testid="post-hub-action-email_followup"]',
+    );
+    expect(inlineEmailBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(inlineEmailBtn);
+    });
+    const quickShareSheet1 = container.querySelector('[data-testid="meeting-quick-share-sheet"]');
+    expect(quickShareSheet1).not.toBeNull();
+    expect(
+      quickShareSheet1?.querySelector('[data-testid="quick-share-tab-email"]')?.getAttribute('aria-selected'),
+    ).toBe('true');
+
+    // Switch to Link tab inside Quick Share, then close.
+    const linkTab1 = quickShareSheet1?.querySelector('[data-testid="quick-share-tab-link"]') ?? null;
+    expect(linkTab1).not.toBeNull();
+    await act(async () => {
+      clickNode(linkTab1);
+    });
+    expect(linkTab1?.getAttribute('aria-selected')).toBe('true');
+
+    await act(async () => {
+      state.sheetOnOpenChange?.(false);
+    });
+    expect(container.querySelector('[data-testid="meeting-quick-share-sheet"]')).toBeNull();
+
+    // Click Email follow-up from the hub a second time: sheet must open back on Email tab.
+    await act(async () => {
+      clickNode(inlineEmailBtn);
+    });
+    const quickShareSheet2 = container.querySelector('[data-testid="meeting-quick-share-sheet"]');
+    expect(quickShareSheet2).not.toBeNull();
+    expect(
+      quickShareSheet2?.querySelector('[data-testid="quick-share-tab-email"]')?.getAttribute('aria-selected'),
+    ).toBe('true');
+    expect(
+      quickShareSheet2?.querySelector('[data-testid="quick-share-tab-link"]')?.getAttribute('aria-selected'),
+    ).toBe('false');
   });
 
   it('enforces reduced-motion CSS safety, zero em dashes across touched files, and Vy single Q&A rule', () => {

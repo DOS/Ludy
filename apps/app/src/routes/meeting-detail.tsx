@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { MEETING_TITLE_MAX, cleanTemplateText, type MeetingDetail, type TranscriptRedacted } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -974,8 +974,14 @@ export function MeetingDetailPage() {
   const [externalSeek, setExternalSeek] = useState<{ second: number; token: number } | undefined>(undefined);
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
   const [followupGroup, setFollowupGroup] = useState<'all' | 'analysis' | 'history'>('all');
+  const hubJumpTokenRef = useRef(0);
   const [hubJumpRequest, setHubJumpRequest] = useState<MeetingResultsJumpRequest | undefined>(undefined);
   const [quickShareOpenTab, setQuickShareOpenTab] = useState<QuickShareTab | null>(null);
+  const [quickShareOpenSeq, setQuickShareOpenSeq] = useState(0);
+  const handleOpenQuickShare = useCallback((tab: QuickShareTab) => {
+    setQuickShareOpenSeq((seq) => seq + 1);
+    setQuickShareOpenTab(tab);
+  }, []);
   const [hasActiveItemEdit, setHasActiveItemEdit] = useState(false);
   const [hasUnsavedDraftForNote, setHasUnsavedDraftForNote] = useState(false);
   const [selectedNotebookId, setSelectedNotebookId] = useState('');
@@ -1098,7 +1104,8 @@ export function MeetingDetailPage() {
     if (activeTab !== 'summary') {
       selectTab('summary');
     }
-    setHubJumpRequest((prev) => ({ meetingId: id, anchorId, token: (prev?.token ?? 0) + 1 }));
+    hubJumpTokenRef.current += 1;
+    setHubJumpRequest({ meetingId: id, anchorId, token: hubJumpTokenRef.current });
   };
   const canQuickShare = Boolean(
     meeting &&
@@ -1509,27 +1516,28 @@ export function MeetingDetailPage() {
                   onSaveMinutesNote={notesOn ? handleHubSaveMinutesNote : undefined}
                   onSavePersonalTodos={notesOn ? handleHubSavePersonalTodos : undefined}
                   onJumpToAnchor={handleHubJumpToAnchor}
-                  {...(canQuickShare ? { onOpenQuickShare: (tab) => setQuickShareOpenTab(tab) } : {})}
+                  {...(canQuickShare ? { onOpenQuickShare: handleOpenQuickShare } : {})}
                   triggerClassName="max-md:min-h-11"
                 />
               )}
-              <MeetingQuickShareTrigger
-                meetingId={id}
-                slug={slug}
-                title={meeting.title}
-                language={meeting.language}
-                isRecorder={meeting.isRecorder}
-                results={resultsData}
-                className="max-md:min-h-11"
-              />
-              {canQuickShare && resultsData && (
-                <div
-                  className="contents"
-                  onClick={(e) => {
-                    if (isZaloActionTarget(e.target)) markPostHubZaloHandled(id);
-                  }}
-                >
+              <div
+                className="contents"
+                onClick={(e) => {
+                  if (isZaloActionTarget(e.target)) markPostHubZaloHandled(id);
+                }}
+              >
+                <MeetingQuickShareTrigger
+                  meetingId={id}
+                  slug={slug}
+                  title={meeting.title}
+                  language={meeting.language}
+                  isRecorder={meeting.isRecorder}
+                  results={resultsData}
+                  className="max-md:min-h-11"
+                />
+                {canQuickShare && resultsData && (
                   <MeetingQuickShareSheet
+                    key={`${id}:${quickShareOpenSeq}`}
                     open={quickShareOpenTab !== null}
                     onOpenChange={(next) => {
                       if (!next) setQuickShareOpenTab(null);
@@ -1541,8 +1549,8 @@ export function MeetingDetailPage() {
                     results={resultsData}
                     initialTab={quickShareOpenTab ?? 'email'}
                   />
-                </div>
-              )}
+                )}
+              </div>
               {orgQuery.data?.role && orgQuery.data.role !== 'viewer' && installedModules().includes('projects') && (
                 <Button
                   type="button"
@@ -1716,7 +1724,7 @@ export function MeetingDetailPage() {
                 redactedEpoch,
               }}
               onJump={jumpTo}
-              {...(canQuickShare ? { onOpenQuickShare: (tab) => setQuickShareOpenTab(tab) } : {})}
+              {...(canQuickShare ? { onOpenQuickShare: handleOpenQuickShare } : {})}
               jumpRequest={hubJumpRequest}
               isSummaryTabActive={activeTab === 'summary'}
               onActiveItemEditChange={setHasActiveItemEdit}
