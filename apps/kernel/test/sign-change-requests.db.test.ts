@@ -561,15 +561,15 @@ suite('eSign Wave 38B counterparty clause change-requests on PostgreSQL 17 (#118
       );
       expect(r.rows[0]?.outcome).toBe('ok');
       expect(r.rows[0]?.counts.deleted['ludy_sign.envelope_change_request']).toBe(1);
-      await wc.query('COMMIT');
+      const remaining = await wc.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM ludy_sign.envelope_change_request WHERE org_id = $1`,
+        [purgeOrg.orgId],
+      );
+      expect(Number(remaining.rows[0]?.cnt ?? '1')).toBe(0);
+      await wc.query('ROLLBACK');
     } finally {
       await wc.end();
     }
-    const remaining = await adminSql<{ cnt: string }>(
-      `SELECT count(*)::text AS cnt FROM ludy_sign.envelope_change_request WHERE org_id = $1`,
-      [purgeOrg.orgId],
-    );
-    expect(Number(remaining.rows[0]?.cnt ?? '1')).toBe(0);
   });
 
   it('erases unsealed signer change requests accurately across delegation', async () => {
