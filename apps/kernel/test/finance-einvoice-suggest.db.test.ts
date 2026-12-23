@@ -131,6 +131,8 @@ suite('the coworker on a sales e-invoice draft (#2505)', () => {
     orgRates: Array<{ vatRate: string; n: number }>;
     invoice: { text: string; lines?: Array<{ text: string; numbers: string[] }> } | null;
     formBuyerRates: Array<{ vatRate: string; n: number }> | null;
+    international?: boolean;
+    currency?: string;
   }
   const source = (o: Org, text: string, user = o.owner, extra: { formBuyerPartyId?: string } = {}) => query<Source>(o, 'finance.einvoice_draft.suggest_source', { text, date: today(), ...extra }, user);
 
@@ -360,5 +362,26 @@ suite('the coworker on a sales e-invoice draft (#2505)', () => {
     await expect(ask(scoped, inMain.id, main)).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED' });
     await expect(ask(o.owner, inBranch.id, main)).rejects.toMatchObject({ code: 'EINVOICE_DRAFT_NOT_FOUND' });
     expect((await ask(o.owner, inBranch.id, branch)).invoice?.text).toContain('Hàng của chi nhánh');
+  });
+
+  it('returns international: true and the org base currency for Global non-USD orgs on both empty-word and matched-party paths', async () => {
+    const owner = await identity('gbp-owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `Global GBP ${randomUUID().slice(0, 6)}`, randomUUID(), 'team', {
+      countryCode: 'GB',
+      localizationPack: 'global',
+      baseCurrency: 'GBP',
+    });
+    const gbpOrg: Org = { orgId, owner, admin: owner, member: owner, viewer: owner };
+    await party(gbpOrg, 'Acme UK Ltd', { taxCode: 'GB123456789' });
+
+    const noWords = await source(gbpOrg, '10 x 5');
+    expect(noWords.international).toBe(true);
+    expect(noWords.currency).toBe('GBP');
+    expect(noWords.parties).toEqual([]);
+
+    const matched = await source(gbpOrg, '2 hours Advisory at £120 for Acme UK Ltd');
+    expect(matched.international).toBe(true);
+    expect(matched.currency).toBe('GBP');
+    expect(matched.parties.map((p) => p.name)).toEqual(['Acme UK Ltd']);
   });
 });

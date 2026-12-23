@@ -126,7 +126,7 @@ export const einvoiceDraftSuggestSource = defineQuery({
       WHERE l.org_id = ${ctx.orgId}
       GROUP BY l.vat_rate`.execute(ctx.trx);
     const orgRates = orgRatesRows.rows.map((r) => ({ vatRate: r.vat_rate, n: r.n }));
-    if (words.length === 0) return { parties: [], orgRates, invoice, formBuyerRates, international, currency: locale.bookCurrency };
+    if (words.length === 0) return { parties: [], orgRates, invoice, formBuyerRates, international, currency: locale.baseCurrency };
     // The score of a customer is the number of the text's words its name holds; the best come first, and a customer none of them fits is not offered.
     const score = sql.join(words.map((word) => sql`(pg_catalog.strpos(pg_catalog.lower(normalize(p.name, NFC)), ${word}) > 0)::int`), sql` + `);
     const partyRows = await sql<{ id: string; kind: 'organization' | 'person'; name: string; tax_code: string | null; address: string | null; email: string | null }>`
@@ -146,7 +146,7 @@ export const einvoiceDraftSuggestSource = defineQuery({
       email: p.email,
       rates: rateRows.filter((r) => r.party_id === p.id).map((r) => ({ vatRate: r.vat_rate, n: r.n })),
     }));
-    return { parties, orgRates, invoice, formBuyerRates, international, currency: locale.bookCurrency };
+    return { parties, orgRates, invoice, formBuyerRates, international, currency: locale.baseCurrency };
   },
 });
 

@@ -3099,6 +3099,17 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
       buyerIndex: 0,
     });
 
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 units of Consulting at $1,250.50 each for Acme Corp, tax 8.875%', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '2', unitPrice: '1250.50', vatRate: '8.875%' })], 1),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '2', unitPrice: '1250.5', vatRate: '8.875%' }],
+      buyerIndex: 0,
+    });
+
     // Mismatched foreign currencies (EUR, VND/đ) are still refused in a USD Global org.
     expect(
       checkEInvoiceDraft(

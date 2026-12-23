@@ -116,8 +116,14 @@ const collapseGroupedSpaces = (normalizedPlain: string): string =>
   normalizedPlain.replace(/(?<=\d)[    ]+(?=\d{3}(?!\d)(?!\s*(?:tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan)(?![\p{L}])))/gu, '');
 const read = (text: string): string => collapseGroupedSpaces(readPlain(text));
 
-// "1.250.000" and "1,250,000" are grouping (groups of exactly three digits); "1.5" and "1,5" are decimals.
-const canon = (n: string): string => (/^[1-9]\d{0,2}(?:[.,]\d{3})+$/u.test(n) ? n.replace(/[.,]/gu, '') : n.replace(',', '.'));
+// "1.250.000" and "1,250,000" are grouping (groups of exactly three digits); "1,250.50" / "1.250,50" mix grouping and decimals; "1.5" and "1,5" are decimals.
+const canon = (n: string): string => {
+  if (/^[1-9]\d{0,2}(?:,\d{3})+\.\d+$/u.test(n)) return n.replace(/,/gu, '');
+  if (/^[1-9]\d{0,2}(?:\.\d{3})+,\d+$/u.test(n)) return n.replace(/\./gu, '').replace(',', '.');
+  return /^[1-9]\d{0,2}(?:[.,]\d{3})+$/u.test(n) ? n.replace(/[.,]/gu, '') : n.replace(',', '.');
+};
+// Tax percentages never use thousands grouping ("8.875%" is 8.875%, never 8875%).
+const canonRate = (n: string): string => n.replace(',', '.');
 const MULTIPLIER: Record<string, number> = { k: 1e3, nghìn: 1e3, nghin: 1e3, ngàn: 1e3, ngan: 1e3, tr: 1e6, triệu: 1e6, trieu: 1e6, tỷ: 1e9, ty: 1e9 };
 // A number with its magnitude word: "150k", "1tr2" (1.2 million), "2 triệu", "2,5tr". The word must end there ("5 kg" is not 5k).
 const FIGURE = /(\d+(?:[.,]\d+)*)(?:\s*(tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan)(?![\p{L}])(\d+)?)?/gu;
@@ -171,7 +177,7 @@ function ratesInBody(rawBody: string, international = false): Set<string> {
     while (alt !== null) {
       const altStart = spanEnd;
       spanEnd += alt[0].length;
-      const altWritten = writtenVatRate(canon(alt[1] ?? ''));
+      const altWritten = writtenVatRate(canonRate(alt[1] ?? ''));
       if (rateAccepted(altWritten)) {
         rates.add(altWritten);
         boundTaxWordSpans.push([altStart, spanEnd]);
@@ -184,7 +190,7 @@ function ratesInBody(rawBody: string, international = false): Set<string> {
     let spanEnd = start + match[0].length;
     const pct = /^\s*%/.exec(body.slice(spanEnd));
     if (pct !== null) spanEnd += pct[0].length;
-    const written = writtenVatRate(canon(match[1] ?? ''));
+    const written = writtenVatRate(canonRate(match[1] ?? ''));
     if (rateAccepted(written)) {
       rates.add(written);
       boundTaxWordSpans.push([start, spanEnd]);
@@ -195,7 +201,7 @@ function ratesInBody(rawBody: string, international = false): Set<string> {
     if (exMatch.index !== undefined) collectAltNums(exMatch.index + exMatch[0].length);
   }
   for (const match of body.matchAll(RATE_BEFORE_SIGN)) {
-    const written = writtenVatRate(canon(match[1] ?? ''));
+    const written = writtenVatRate(canonRate(match[1] ?? ''));
     if (!rateAccepted(written)) continue;
     const start = match.index ?? 0;
     const end = start + match[0].length;
@@ -622,7 +628,7 @@ const hasUnsupportedVatText = (rawText: string, international = false): boolean 
     let cursor = startPos;
     let alt = ALT_VAT_NUM.exec(text.slice(cursor));
     while (alt !== null) {
-      const altRate = writtenVatRate(canon(alt[1] ?? ''));
+      const altRate = writtenVatRate(canonRate(alt[1] ?? ''));
       if (rateUnsupported(altRate)) return true;
       cursor += alt[0].length;
       alt = ALT_VAT_NUM.exec(text.slice(cursor));
@@ -633,7 +639,7 @@ const hasUnsupportedVatText = (rawText: string, international = false): boolean 
     let backEnd = startPos;
     let prevAlt = ALT_VAT_BEFORE.exec(text.slice(0, backEnd));
     while (prevAlt !== null) {
-      const prevRate = writtenVatRate(canon(prevAlt[1] ?? ''));
+      const prevRate = writtenVatRate(canonRate(prevAlt[1] ?? ''));
       if (rateUnsupported(prevRate)) return true;
       backEnd -= prevAlt[0].length;
       prevAlt = ALT_VAT_BEFORE.exec(text.slice(0, backEnd));
@@ -645,7 +651,7 @@ const hasUnsupportedVatText = (rawText: string, international = false): boolean 
   )) {
     const rawRate = m[1] ?? m[2] ?? m[3];
     if (rawRate === undefined) continue;
-    const rate = writtenVatRate(canon(rawRate));
+    const rate = writtenVatRate(canonRate(rawRate));
     if (rateUnsupported(rate)) return true;
     if (m[3] === undefined && m.index !== undefined) {
       let cursor = m.index + m[0].length;
@@ -680,7 +686,7 @@ function excludedSpans(body: string): Span[] {
     }
   }
   for (const m of body.matchAll(RATE_AFTER_WORD)) {
-    if (m.index !== undefined && writtenVatRate(canon(m[1] ?? '')) !== null) {
+    if (m.index !== undefined && writtenVatRate(canonRate(m[1] ?? '')) !== null) {
       spans.push([m.index, m.index + m[0].length]);
     }
   }
