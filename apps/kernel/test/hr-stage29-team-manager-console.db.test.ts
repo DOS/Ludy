@@ -567,7 +567,7 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
 
     // Seed YTD OT hours in seedMonth (different from todayVn/dayPlus8 months):
     // - staffA1: 8 * 24h = 192h approved + 18h pending on todayVn => 210h (105% -> exceeded!)
-    // - staffA2: 7 * 24h = 168h approved + 2h pending on dayPlus8 => 170h (85% -> warning!)
+    // - staffA2: 7 * 24h = 168h approved + 2h pending on dayPlus8 => 170h (85% -> warning!), in the year of dayPlus8 (and, when that is the next year, the same 170h in the year of todayVn, below)
     const seedApprovedOt = async (userId: string, count: number, year: string) => {
       for (let idx = 1; idx <= count; idx++) {
         const day = String(idx).padStart(2, '0');
@@ -583,6 +583,19 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
     };
     await seedApprovedOt(o.staffA1, 8, otYearA1);
     await seedApprovedOt(o.staffA2, 7, otYearA2);
+    // The OT Cap Watch below reads the year of asOfDate (todayVn), not the year of each request. When dayPlus8 is in the next year (24 to 31 December), staffA2 holds the same 170h in the year of todayVn too: 7 x 24h and one 2h
+    // request, both approved, where the next year has 7 x 24h and the 2h pending request. In any other week this is skipped and the data is as it was (#12265).
+    if (otYearA2 !== otYearA1) {
+      await seedApprovedOt(o.staffA2, 7, otYearA1);
+      const nearOtThisYear = await o.exec<HrSelfOvertimeSubmitResult>(o.staffA2, 'hr.self.overtime.submit', {
+        workDate: `${otYearA1}-${seedMonth}-15`,
+        hours: '2',
+        dayType: 'weekday',
+        reason: 'OT nhe tich luy nam nay',
+      });
+      await o.exec(o.mgrA, 'hr.overtime.approve_l1', { requestId: nearOtThisYear.requestId });
+      await o.exec(o.owner, 'hr.overtime.approve_final', { requestId: nearOtThisYear.requestId });
+    }
 
     const otExceeding = await o.exec<HrSelfOvertimeSubmitResult>(
       o.staffA1,
