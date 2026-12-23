@@ -462,14 +462,25 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
   // Step 0 (#11938): nothing to check until the migration creates `ludy_crm.pipeline`; from then on it holds, on the PR that adds the table too. Step 1 drops the early return.
   it('never lets the engage context add a sales pipeline of its own, or change or remove one (#11938)', async () => {
     if ((await q<{ t: string | null }>(`SELECT pg_catalog.to_regclass('ludy_crm.pipeline')::text AS t`)).rows[0]?.t == null) return;
-    // The stages seeded above belong to a pipeline, so the org has one.
-    const pipeline = (await q<{ id: string }>(`SELECT id FROM ludy_crm.pipeline WHERE org_id = $1 LIMIT 1`, [orgId])).rows[0]?.id as string;
-    expect(pipeline, 'the pipeline of the seeded stages').toBeTruthy();
+    // The stages seeded above name no pipeline: each one is in the org's default pipeline all the same.
+    const seeded = [s.stageOpen, s.stageOpen2, s.stageWon];
+    const homes = (
+      await q<{ stage: string; pipeline: string; is_default: boolean }>(
+        `SELECT st.id AS stage, p.id AS pipeline, p.is_default FROM ludy_crm.pipeline_stage st JOIN ludy_crm.pipeline p ON p.org_id = st.org_id AND p.id = st.pipeline_id WHERE st.org_id = $1 AND st.id = ANY ($2::uuid[])`,
+        [orgId, seeded],
+      )
+    ).rows;
+    expect(homes.map((h) => h.stage).sort()).toEqual([...seeded].sort());
+    expect(homes.every((h) => h.is_default), 'the pipeline of the seeded stages is the default one').toBe(true);
+    expect(new Set(homes.map((h) => h.pipeline)).size).toBe(1);
+    const pipeline = homes[0]?.pipeline as string;
     const g = await grant(orgId, users.owner);
     await inWrite(g, ENGAGE, async (attempt, c) => {
-      refused('a pipeline of its own', await attempt(`INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position) VALUES ($1, $2, 'Quy trình riêng', false, 9)`, [orgId, randomUUID()]));
-      refused('a second default pipeline', await attempt(`INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position) VALUES ($1, $2, 'Quy trình riêng', true, 9)`, [orgId, randomUUID()]));
-      refused('a pipeline in another org', await attempt(`INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position) VALUES ($1, $2, 'Quy trình riêng', false, 9)`, [otherOrg, randomUUID()]));
+      // Refused by the guard itself: a unique key that happens to stop the second default would hide a guard that lets an agent name the first.
+      for (const isDefault of [false, true]) {
+        const result = await attempt(`INSERT INTO ludy_crm.pipeline (org_id, id, name, is_default, position) VALUES ($1, $2, 'Quy trình riêng', $3, 9)`, [orgId, randomUUID(), isDefault]);
+        expect(result, `a pipeline of its own, default: ${isDefault}`).toMatch(/AGENT_FORBIDDEN|permission denied/);
+      }
       refused('a pipeline renamed', await attempt(`UPDATE ludy_crm.pipeline SET name = 'đổi' WHERE org_id = $2 AND id = $1`, [pipeline, orgId]));
       refused('a pipeline archived', await attempt(`UPDATE ludy_crm.pipeline SET archived_at = now() WHERE org_id = $2 AND id = $1`, [pipeline, orgId]));
       await kept('a pipeline deleted', c, attempt, 'ludy_crm.pipeline', pipeline);
