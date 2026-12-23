@@ -14,6 +14,7 @@ import {
   type ModelPort,
   type Ports,
 } from '../src/member-vy/index.ts';
+import { followupNoteTurnsVerb } from '../src/member-vy/meeting-followup-note-verbs.ts';
 
 const MEMBER: MemberRef = { orgId: 'org-1', memberUserId: 'recorder-1' };
 const FACTS: FollowupNoteFacts = {
@@ -185,6 +186,21 @@ const KEEP_ROWS: Array<[string, string]> = [
   ['Không được hủy đề xuất giá mới.', 'Cấm hủy đề xuất giá mới.'],
   ['Không thể không giữ giá bơ đến hết tháng năm.', 'Giữ giá bơ đến hết tháng năm.'],
 ];
+// The grounding review of #12249: a negation with a word between it and its verb that the lead-in list does not know ("Không bao giờ giữ", "We will not be able to keep") is a negation the check cannot place, so it
+// stays silent on that verb; the same sentence with the plain negation must not read as a flip. And an intransitive "declined" is the fall of a figure, not a refusal.
+const FILLED: Array<[string, string]> = [
+  ...['Không giữ giá bơ đến hết tháng năm.', 'Chưa duyệt đề xuất giá mới.'].flatMap((source) =>
+    ['bao giờ', 'muốn', 'định', 'phải', 'thực sự', 'nhất thiết', 'kịp', 'dám', 'thể nào'].map((filler): [string, string] => [source, source.replace(/^(\S+)/u, `$1 ${filler}`)]),
+  ),
+  ...['keep the butter price for the Tet orders', 'approve the new price proposal'].flatMap((verb) =>
+    ['be able to', 'want to', 'plan to', 'need to', 'have to', 'try to', 'intend to', 'necessarily'].map((filler): [string, string] => [`Do not ${verb}.`, `We will not ${filler} ${verb}.`]),
+  ),
+  ['Sales declined to five percent.', 'Sales fell to five percent.'],
+  ['Revenue declined to two billion.', 'Revenue fell to two billion.'],
+  ['Revenue fell to two billion.', 'Revenue declined to two billion.'],
+  ['Margins declined to their lowest level.', 'Margins fell to their lowest level.'],
+  ['Orders declined this month.', 'Orders fell this month.'],
+];
 const verbRefused = (source: string, note: string): boolean => noteOmitsOrMisattributes({ summary: '', decisions: [source], items: [] }, `- ${note}`);
 describe('the verb check, measured (#12192)', () => {
   it('refuses every line turned to the opposite verb (24 of 24)', () => {
@@ -201,6 +217,20 @@ describe('the verb check, measured (#12192)', () => {
 
 // What the verb check does not read (#12192, pinned so a change is seen): the rows that must be dropped and read are in the invariant file.
 describe('what the verb check leaves alone (#12192)', () => {
+  it('keeps the 39 faithful rewordings of the second grounding review: a negation the lead-in list does not reach, an intransitive declined', () => {
+    expect(FILLED.filter(([source, note]) => verbRefused(source, note)).map(([source, note]) => `${source} / ${note}`)).toEqual([]);
+    expect(FILLED.length).toBe(39);
+  });
+  it('stops the adverb walk at a clause mark: "Không, vẫn giữ" is a negation and then a plain "vẫn giữ" (the note guard hands the check one clause, so this is read on the check itself)', () => {
+    expect(followupNoteTurnsVerb('Không, vẫn giữ giá bơ đến hết tháng năm.', 'Vẫn giữ giá bơ đến hết tháng năm.')).toBe(false);
+    expect(followupNoteTurnsVerb('Không vẫn giữ giá bơ đến hết tháng năm.', 'Vẫn giữ giá bơ đến hết tháng năm.')).toBe(true);
+  });
+  it('still refuses what it can place: a plain or a lead-in negation turned, and a refusal of an offer', () => {
+    expect(verbRefused('Không giữ giá bơ đến hết tháng năm.', 'Giữ giá bơ đến hết tháng năm.')).toBe(true);
+    expect(verbRefused('Do not approve the new price proposal.', 'Approve the new price proposal.')).toBe(true);
+    expect(verbRefused('Decline the offer from the supplier.', 'Accept the offer from the supplier.')).toBe(true);
+    expect(verbRefused('Declined the offer from the supplier.', 'Accepted the offer from the supplier.')).toBe(true);
+  });
   it('keeps every faithful reworking of the grounding reviews (dev keeps them too): converse pairs, other cancelling verbs, a double negation', () => {
     expect(KEEP_ROWS.filter(([source, note]) => verbRefused(source, note)).map(([source, note]) => `${source} / ${note}`)).toEqual([]);
   });

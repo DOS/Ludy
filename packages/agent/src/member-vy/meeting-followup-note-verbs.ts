@@ -17,17 +17,21 @@ interface Pair {
   stop: RegExp;
 }
 
+// "Decline" cancels as a verb of someone who declines something: at the start of a clause or after a subject pronoun or a modal ("Decline the offer", "We declined to sign", "They will decline the quote"), before a
+// determiner or "to". "Sales declined to five percent", "Orders declined this month" are the fall of a figure and not a refusal.
+const DECLINE = '(?:(?<=^|[,;:.!?\\n]\\s*|(?<![\\p{L}\\p{N}_])(?:we|i|they|he|she|you|it|will|would|should|must|can|could|please|not|then|also|to)\\s+)declin(?:e|es|ed)(?=\\s+(?:the|a|an|this|that|these|those|his|her|their|our|your|its|to|it)(?![\\p{L}\\p{N}_])))';
+
 const PAIRS: readonly Pair[] = [
   {
     go: verbs('duyệt|phê\\s+duyệt|chấp\\s+nhận|chấp\\s+thuận|đồng\\s+ý|approv(?:e|es|ed|ing)|accept(?:s|ed|ing)?|agree(?:s|d)?|agreeing|keep|kept|keeps|giữ|giữ\\s+nguyên|tiếp\\s+tục|continu(?:e|es|ed|ing)|proceed(?:s|ed|ing)?|go\\s+ahead|sign\\s+off|confirm(?:s|ed|ing)?|xác\\s+nhận'),
-    stop: verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|dừng|ngừng|bỏ(?!\\s+(?:phiếu|vào|túi))|reject(?:s|ed|ing)?|declin(?:e|es|ed)(?=\\s+(?:the|a|an|this|that|these|those|his|her|their|our|your|its|to|it)(?![\\p{L}\\p{N}_]))|cancel(?:s|l?ed|l?ing)?|den(?:y|ies|ied)|refus(?:e|es|ed|ing)|stop(?:s|ped|ping)?|halt(?:s|ed|ing)?|drop(?:s|ped|ping)?|discontinu(?:e|es|ed|ing)|abandon(?:s|ed|ing)?|turn(?:ed|s)?\\s+down'),
+    stop: verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|dừng|ngừng|bỏ(?!\\s+(?:phiếu|vào|túi))|reject(?:s|ed|ing)?|' + DECLINE + '|cancel(?:s|l?ed|l?ing)?|den(?:y|ies|ied)|refus(?:e|es|ed|ing)|stop(?:s|ped|ping)?|halt(?:s|ed|ing)?|drop(?:s|ped|ping)?|discontinu(?:e|es|ed|ing)|abandon(?:s|ed|ing)?|turn(?:ed|s)?\\s+down'),
   },
   { go: verbs('tăng|nâng|increas(?:e|es|ed|ing)|rais(?:e|es|ed|ing)'), stop: verbs('giảm|hạ(?!\\s+tầng)|decreas(?:e|es|ed|ing)|reduc(?:e|es|ed|ing)|lower(?:s|ed|ing)?') },
   { go: verbs('mở|open(?:s|ed|ing)?|bắt\\s+đầu|start(?:s|ed|ing)?|begin(?:s|ning)?|began|begun|launch(?:es|ed|ing)?'), stop: verbs('đóng(?!\\s+(?:gói|góp|thuế|tiền|phí|bảo|học))|kết\\s+thúc|clos(?:e|es|ed|ing)|finish(?:es|ed|ing)?') },
 ];
 
 // The verbs that cancel. A clause that holds one when its counterpart holds no such verb, no negation and nothing else that cancels, has had the cancelling added or dropped.
-const CANCELS = verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|reject(?:s|ed|ing)?|declin(?:e|es|ed)(?=\\s+(?:the|a|an|this|that|these|those|his|her|their|our|your|its|to|it)(?![\\p{L}\\p{N}_]))|cancel(?:s|l?ed|l?ing)?|den(?:y|ies|ied)|refus(?:e|es|ed|ing)');
+const CANCELS = verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|reject(?:s|ed|ing)?|' + DECLINE + '|cancel(?:s|l?ed|l?ing)?|den(?:y|ies|ied)|refus(?:e|es|ed|ing)');
 // Other words that cancel, said instead of the listed ones ("Hủy đơn hàng trùng" written as "Xóa đơn hàng trùng"): they are never read as a pair end, only as a reason not to call a missing cancelling verb a flip.
 const OTHER_CANCELS = verbs('xóa|xoá|loại\\s+bỏ|rút\\s+lại|thu\\s+hồi|bãi\\s+bỏ|delet(?:e|es|ed|ing)|remov(?:e|es|ed|ing)|call(?:s|ed|ing)?\\s+off|void(?:s|ed|ing)?|scrap(?:s|ped|ping)?|withdr(?:aw|aws|ew|awn|awing)|revok(?:e|es|ed|ing)|annul(?:s|led|ling)?');
 const NEGATIONS = verbs('không|chưa|chẳng|đừng|chớ|not|never|cannot|no|without|[a-z]+n\'t');
@@ -38,19 +42,24 @@ const NEGATION_WORDS = new Set(['không', 'chưa', 'chẳng', 'đừng', 'chớ'
 
 const lower = (text: string): string => safeNormalize(text, 'NFC').toLowerCase().replace(/[‘’ʼ]/g, "'");
 
-// Whether the verb at `at` is negated: an odd number of negation words before it, with nothing but lead-ins between ("không được giữ", "not going to keep"; "không thể không giữ" is two, so not negated).
-function negatedBefore(text: string, at: number): boolean {
-  const words = text
-    .slice(Math.max(0, at - 60), at)
-    .split(/[^\p{L}\p{N}']+/u)
-    .filter((w) => w !== '');
+// Whether the verb at `at` is negated: an odd number of negation words before it, with nothing but lead-ins between ("không được giữ", "not going to keep"; "không thể không giữ" is two, so not negated). The walk stops
+// at a clause mark ("Không, vẫn giữ" is two clauses). A word that is no lead-in with a negation word still inside the window behind it ("Không bao giờ giữ", "We will not be able to keep") is a negation this list does
+// not reach: "unsure", and the caller stays silent on that verb.
+type Negation = 'yes' | 'no' | 'unsure';
+const WINDOW_WORDS = 6;
+function negationBefore(text: string, at: number): Negation {
+  const clause = text.slice(Math.max(0, at - 80), at).split(/[,;:.!?\n]/u).pop() ?? '';
+  const words = clause.split(/[^\p{L}\p{N}']+/u).filter((w) => w !== '').slice(-WINDOW_WORDS);
+  const isNegation = (w: string): boolean => NEGATION_WORDS.has(w) || w.endsWith("n't");
   let negations = 0;
-  for (let back = 1; back <= words.length && back <= 6; back += 1) {
+  let back = 1;
+  for (; back <= words.length; back += 1) {
     const w = words[words.length - back] as string;
-    if (NEGATION_WORDS.has(w) || w.endsWith("n't")) negations += 1;
+    if (isNegation(w)) negations += 1;
     else if (!LEAD_IN.has(w)) break;
   }
-  return negations % 2 === 1;
+  for (let rest = back; rest <= words.length; rest += 1) if (isNegation(words[words.length - rest] as string)) return 'unsure';
+  return negations % 2 === 1 ? 'yes' : 'no';
 }
 
 // Which end of a pair a clause says: "go" or "stop" (a negated verb is read as its opposite), or null when it holds neither, or both.
@@ -60,8 +69,9 @@ function endOf(text: string, pair: Pair): 'go' | 'stop' | null {
   for (const [re, end] of [[pair.go, 'go'], [pair.stop, 'stop']] as const) {
     re.lastIndex = 0;
     for (let m = re.exec(text); m !== null; m = re.exec(text)) {
-      const negated = negatedBefore(text, m.index);
-      if ((end === 'go') !== negated) go = true;
+      const negation = negationBefore(text, m.index);
+      if (negation === 'unsure') continue;
+      if ((end === 'go') !== (negation === 'yes')) go = true;
       else stop = true;
     }
   }
@@ -71,7 +81,7 @@ function endOf(text: string, pair: Pair): 'go' | 'stop' | null {
 
 const cancelsIn = (text: string): boolean => {
   CANCELS.lastIndex = 0;
-  for (let m = CANCELS.exec(text); m !== null; m = CANCELS.exec(text)) if (!negatedBefore(text, m.index)) return true;
+  for (let m = CANCELS.exec(text); m !== null; m = CANCELS.exec(text)) if (negationBefore(text, m.index) === 'no') return true;
   return false;
 };
 const otherCancelsIn = (text: string): boolean => {
