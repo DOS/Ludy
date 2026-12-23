@@ -1,5 +1,5 @@
 // The message catalogs and locale selection (issue #47).
-import { createTranslator } from 'use-intl/core';
+import { createTranslator } from 'use-intl';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_LOCALE, LOCALES, resolveLocale } from '../src/i18n/locale.ts';
 import { en } from '../src/i18n/messages/en.ts';
