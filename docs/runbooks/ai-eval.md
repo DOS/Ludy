@@ -401,3 +401,31 @@ It has the numbers of section 9 (recall of the gold sentences, precision of the 
 - A fact is written as `briefLines` writes it (the test pins the prefix of each kind): change the case with the kernel contract.
 - A new trap names the check that must drop it and why a person would not write it. Never delete a trap and never assert a known weakness: add an `it.todo` with the issue number.
 - Never add a real name, a contact detail or a real meeting. The set is public.
+
+## 11. The personal-note follow-up gold set (#12183)
+
+The recorder's Vy can write the follow-up email as a personal note (#4292). Its checks are code on the model's text: figures, dates, links, contacts, names and negations must come from the minutes (`checkFollowupPersonalNote`), and since #12183 the note must also say every decision and every action item, each item with its owner and day in the same sentence or line (`noteCoverageGaps`); otherwise the whole draft is refused and the recorder keeps the structured layout. This set measures what a live model does with that.
+
+**Where it lives** (all under `packages/agent/test/`): `followup-note-gold-cases.ts` holds four invented cases (a bakery, a furniture shop, an accounting office and one meeting held in English, from the digest set's facts, split into decisions and items with their owner and day), `followup-note-gold-run.ts` runs a case through the real `draftFollowupPersonalNote` and scores it, and `followup-note-gold.test.ts` replays canned notes through the scorer in normal CI (a faithful note, a dropped decision and item, two owners swapped, an invented figure, an unreadable reply). That test proves the plumbing, **not** the quality of a live model.
+
+**The live variant** `coworker-eval-followup-note-gold.ai.test.ts` runs the cases against a real endpoint. It is skipped without `AI_BASE_URL` and `AI_MODEL`, only the `ai` test project includes it, and its name starts with `coworker-eval`, so the `coworkers` job of [ai-eval.yml](https://github.com/DOS/Ludy/blob/main/.github/workflows/ai-eval.yml) (run by hand) and `pnpm ai:eval:coworkers` pick it up. It calls no model from the repository's own CI. To run only this set:
+
+```sh
+AI_BASE_URL=<the endpoint> AI_MODEL=<the model> AI_API_KEY=<the key, if any> \
+pnpm vitest run --project ai coworker-eval-followup-note-gold --silent=false
+```
+
+The optional variable is `FOLLOWUP_NOTE_GOLD_RUNS` (default 1, at most 5): each case is drafted that many times. The test fails when a call threw or when no note at all could be read.
+
+### Read the report
+
+| Number | What it is | Checked by |
+|---|---|---|
+| Kept | the notes that passed every check. Low means the model's notes are refused often and the recorder falls back to the structured layout | code |
+| Refused by the grounding checks | a figure, date, name, link, contact or negation the minutes do not hold | code |
+| Refused only for a gap | the text passed the grounding checks and fell short of the minutes (a decision or item left out, an owner or a day in the wrong place) | code |
+| Omission rate | of the decisions and items of the readable notes (kept or refused), how many the model's own text does not say | code |
+| Swap rate | of the items of the readable notes, how many are said under another item's owner or day, or without them | code |
+| Tokens and seconds | totals over the runs | the model's usage and the clock |
+
+Thresholds are reported, not enforced. The guard has honest losses: an owner named in the sentence before the item, a decision cut to under 70% of its words, an item reworded to under 70% of its words and a note in another language than the minutes are refused (pinned in `meeting-followup-note-coverage.test.ts`). A high refusal rate for those shapes is a reason to change the prompt, not the threshold.
