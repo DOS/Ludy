@@ -329,11 +329,23 @@ suite('the follow-up email of a meeting (#2590)', () => {
       expect(before.internalDomains).toEqual(['followup.test']);
       expect(before.recipients.find((r) => r.email === BRAND)?.external).toBe(true);
       expect(await refuses(send(m, { recipients: [BRAND] }))).toBe('RECIPIENT_NOT_CONFIRMED');
-      await sqlAdmin(
-        `INSERT INTO ludy_email.sender_domain (org_id, domain, status, verify_token, dkim_selector, dkim_public_key, txt_ok, spf_ok, dkim_ok, dmarc_present, verified_at, checked_at)
-         VALUES ($1, 'brand-mail.test', 'verified', $2, 'ludy1', $3, true, true, true, true, now(), now())`,
-        [orgId, '0123456789abcdef0123456789abcdef', 'A'.repeat(120)],
-      );
+      // A verified sender domain, as the domain check leaves it. The guard on the table lets only the check write that state, so this test, which reads what the check left and does not run it, steps the guard aside for this one row.
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard');
+          await c.query(
+            `INSERT INTO ludy_email.sender_domain (org_id, domain, status, verify_token, dkim_selector, dkim_public_key, txt_ok, spf_ok, dkim_ok, dmarc_present, verified_at, checked_at)
+             VALUES ($1, 'brand-mail.test', 'verified', $2, 'ludy1', $3, true, true, true, true, now(), now())`,
+            [orgId, '0123456789abcdef0123456789abcdef', 'A'.repeat(120)],
+          );
+          await c.query('ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard');
+          await c.query('COMMIT');
+        } catch (error) {
+          await c.query('ROLLBACK');
+          throw error;
+        }
+      });
       const after = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m });
       expect(after.internalDomains).toEqual(['brand-mail.test', 'followup.test']);
       expect(after.recipients.find((r) => r.email === BRAND)?.external).toBe(false);

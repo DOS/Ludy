@@ -802,8 +802,9 @@ export const followupSend = defineCommand({
     const outsiders = [...notInMeeting, ...domainFlagged];
     const unconfirmed = outsiders.filter((a) => !confirmed.has(a));
     if (unconfirmed.length > 0) {
-      const unconfirmedFlagged = domainFlagged.filter((a) => !confirmed.has(a)).length;
-      throw new DomainError('RECIPIENT_NOT_CONFIRMED', 409, 'Có người nhận ngoài cuộc họp hoặc ngoài tên miền của tổ chức; hãy đánh dấu từng địa chỉ để xác nhận', undefined, { audit: { outsiders: unconfirmed.length - unconfirmedFlagged, domainFlagged: unconfirmedFlagged } });
+      // Counts only: those not in the meeting, and the rest (readers flagged by their domain).
+      const unconfirmedNotInMeeting = notInMeeting.filter((a) => !confirmed.has(a));
+      throw new DomainError('RECIPIENT_NOT_CONFIRMED', 409, 'Có người nhận ngoài cuộc họp hoặc ngoài tên miền của tổ chức; hãy đánh dấu từng địa chỉ để xác nhận', undefined, { audit: { outsiders: unconfirmedNotInMeeting.length, domainFlagged: unconfirmed.length - unconfirmedNotInMeeting.length } });
     }
 
     const batches = await sendsToday(ctx, input.meetingId, cutoff);

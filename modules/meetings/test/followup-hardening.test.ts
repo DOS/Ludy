@@ -406,6 +406,8 @@ function createHarness(
       if (opts.onRun) return opts.onRun(name, input);
       return { runId: RUN_ID };
     },
+    // The lookup into another module (#12169: the org's verified sender domain): the email module is not installed in this harness, so its answer is the expected "not installed", and the member domains stand alone.
+    query: async (name: string) => ({ status: 'not_installed' as const, module: name.split('.')[0] ?? '' }),
   };
   if (!opts.omitNow) {
     baseCtx.now = opts.now ?? FIXED_NOW;
