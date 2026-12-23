@@ -254,6 +254,13 @@ describe('what the verb check leaves alone (#12192)', () => {
     expect(verbRefused('Chúng ta sẽ duyệt báo giá mới của nhà cung cấp bột.', 'Chúng ta không duyệt báo giá mới của nhà cung cấp bột.')).toBe(true);
     expect(verbRefused('Do not reject the quote from the flour supplier immediately.', 'Reject the quote from the flour supplier immediately.')).toBe(true);
   });
+  it('reads "have yet to" as a negation, and "not yet to" as one negation (the grounding review of #12269)', () => {
+    expect(verbRefused('We have yet to approve the quote from the supplier.', 'We approve the quote from the supplier.')).toBe(true);
+    expect(verbRefused('We are not yet to approve the quote from the supplier.', 'We approve the quote from the supplier.')).toBe(true);
+    // On the check itself: the whole guard also has its own share rule, which refuses these two (dev too).
+    expect(followupNoteTurnsVerb('We are not yet to approve the quote from the supplier.', 'We have not yet approved the quote from the supplier.')).toBe(false);
+    expect(followupNoteTurnsVerb('We have yet to approve the quote from the supplier.', 'We have not yet approved the quote from the supplier.')).toBe(false);
+  });
   it.todo('refuses "Hủy đơn hàng của An." for "Đơn hàng của An." and "Đơn hàng của An." for "Hủy đơn hàng của An." (a cancelling verb present on one side and missing on the other: the cancel rule of the first round was CUT, it refused 273 faithful rewordings of the reviewer sweep, "Cancel the order" against "The order is cancelled"; only the pair flip, both sides holding opposite verbs, is read; #12192)');
   it('reads the Vietnamese aspect word as no noun: "Chúng tôi đã duyệt" against "Chúng tôi đã hủy" is a flip, and "Hợp đồng đã hủy" (the contract that was cancelled) is not read', () => {
     expect(verbRefused('Chúng tôi đã duyệt báo giá của nhà cung cấp bột.', 'Chúng tôi đã hủy báo giá của nhà cung cấp bột.')).toBe(true);
