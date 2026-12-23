@@ -183,7 +183,7 @@ suite('kernel.conversation.inbox_facets (#12162)', () => {
     expect(ownerFacets.byChannel).toEqual([
       { connectionId: chPublic, provider: 'facebook_page', displayName: 'Alpha Page', openCount: 2, unreadCount: 2 },
       { connectionId: chPrivate, provider: 'facebook_page', displayName: 'Beta VIP Page', openCount: 2, unreadCount: 2 },
-      { connectionId: chZalo, provider: 'zalo_oa', displayName: 'Zalo Shop', openCount: 1, unreadCount: 2 },
+      { connectionId: chZalo, provider: 'zalo_oa', displayName: 'Zalo Shop', openCount: 1, unreadCount: 1 },
     ]);
 
     // 2. Desk member (restricted by channel_access to chPublic + chZalo) NEVER sees chPrivate or its counts.
@@ -194,7 +194,7 @@ suite('kernel.conversation.inbox_facets (#12162)', () => {
     expect(deskFacets.byChannel).toEqual([
       // pubC1 was marked read by desk -> unreadCount is 1 (pub-d1 only), openCount is 2.
       { connectionId: chPublic, provider: 'facebook_page', displayName: 'Alpha Page', openCount: 2, unreadCount: 1 },
-      { connectionId: chZalo, provider: 'zalo_oa', displayName: 'Zalo Shop', openCount: 1, unreadCount: 2 },
+      { connectionId: chZalo, provider: 'zalo_oa', displayName: 'Zalo Shop', openCount: 1, unreadCount: 1 },
     ]);
     expect(deskFacets.byChannel.some((c) => c.connectionId === chPrivate)).toBe(false);
 

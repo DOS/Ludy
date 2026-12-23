@@ -52404,6 +52404,7 @@ export const en = {
         task_title_source: 'Read a conversation for {sales} to suggest a task title',
         task_title_audit: 'Record a {sales} task-title suggestion check (ids and counts only)',
         post_counts: 'Count the unanswered comments under the posts on screen',
+        inbox_facets: 'Count Inbox conversations by view, status and channel',
         signals_unanswered: 'Read which customers have waited for an answer, by id and since when (no message text)',
         intent_source: 'Read the customer’s words to suggest an intent',
         contact_candidates: 'Find contacts this customer may be',

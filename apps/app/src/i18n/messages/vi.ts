@@ -52430,6 +52430,7 @@ export const vi = {
         task_title_source: 'Đọc hội thoại để {sales} gợi ý tên việc',
         task_title_audit: 'Ghi nhận lượt {sales} gợi ý tên việc (chỉ mã và số lượng)',
         post_counts: 'Đếm bình luận chưa trả lời dưới các bài đăng đang xem',
+        inbox_facets: 'Đếm hội thoại trong Hộp thư theo chế độ xem, trạng thái và kênh',
         signals_unanswered: 'Xem khách nào nhắn lâu chưa được trả lời, theo mã và thời điểm (không có nội dung tin nhắn)',
         intent_source: 'Đọc lời khách để gợi ý ý định',
         contact_candidates: 'Tìm liên hệ có thể là khách này',

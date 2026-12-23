@@ -3690,7 +3690,7 @@ export const conversationInboxFacets = defineQuery({
         SELECT
           vc.channel_connection_id AS id,
           count(*) FILTER (WHERE vc.is_open)::int AS open_count,
-          count(*) FILTER (WHERE vc.is_unread)::int AS unread_count
+          count(*) FILTER (WHERE vc.is_open AND vc.is_unread)::int AS unread_count
         FROM visible_conv vc
         GROUP BY vc.channel_connection_id
       )
