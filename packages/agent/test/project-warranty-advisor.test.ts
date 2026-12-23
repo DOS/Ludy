@@ -271,6 +271,28 @@ describe('project-warranty-advisor (#11969, Wave 37C Slice 3)', () => {
     expect(verified?.coverageVerdict).toBe('out_of_warranty');
     expect(verified?.outOfWarrantyQuoteLines).toHaveLength(1);
     expect(verified?.outOfWarrantyQuoteLines[0]?.estimatedTotal).toBe('1000000.0000');
+
+    // Quote line description may cite its own quantity (e.g. "7 giờ") even when that number
+    // is not otherwise present in the prompt figures/dates, while still rejecting internal rates.
+    const ownQtyVerified = verifyProjectWarrantyAdvisorOutput(
+      {
+        ...output,
+        outOfWarrantyQuoteLines: [
+          {
+            description: 'Nhân công kiểm tra và thay van khóa 7 giờ (SNAG-001)',
+            unit: 'giờ',
+            quantity: '7.0000',
+            estimatedUnitPrice: '500000.0000',
+            estimatedTotal: '3500000.0000',
+            rationale: 'Tạm tính theo đơn giá giờ chuẩn của dự án để quản lý rà soát.',
+          },
+        ],
+        highlights: ['Phiếu WAR-002 đã hết hạn từ 2026-01-01.'],
+      },
+      input,
+    );
+    expect(ownQtyVerified).not.toBeNull();
+    expect(ownQtyVerified?.outOfWarrantyQuoteLines[0]?.estimatedTotal).toBe('3500000.0000');
   });
 
   it('fails closed on hallucinated warrantyId, dispatch targetId, wrong flag set, or in_warranty with expired warranty', () => {

@@ -134,11 +134,17 @@ const VI_FOLDED_STOP_WORDS = new Set([
   'khac', 'thuoc',
 ]);
 
+const WARRANTY_EXCLUSION_BLOCK_RE =
+  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?:exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))[^\r\n]*:\s*(?:\r?\n\s*(?:[-*•+]|\d+[.)])\s+[^\r\n]*)+/giu;
+
 const WARRANTY_EXCLUSION_CLAUSE_RE =
-  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?:exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))[^.;!\n]*/giu;
+  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?:exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))[^.;!\r\n]*/giu;
 
 function stripWarrantyExclusionClauses(rawScope: string): string {
-  return rawScope.normalize('NFC').replace(WARRANTY_EXCLUSION_CLAUSE_RE, ' ');
+  return rawScope
+    .normalize('NFC')
+    .replace(WARRANTY_EXCLUSION_BLOCK_RE, '\n')
+    .replace(WARRANTY_EXCLUSION_CLAUSE_RE, ' ');
 }
 
 function escapeRegExp(literal: string): string {
@@ -760,11 +766,15 @@ export const projectWarrantyAdvisorSource = defineQuery({
         !isClosedOrVoided && reportedOn >= startOn && reportedOn <= endOn;
       const expiredAsOfToday = !isClosedOrVoided && reportedOn > endOn;
       const cleanTitle = stripWarrantyAdvisorPii(row.title, 160, dynamicRedactTokens) || row.code;
-      // Keep full stripped scope_md (up to 8000 chars) for deterministic scope matching,
-      // dropping exclusion clauses ("không bao gồm...", "excluding...") so excluded items never
-      // score as positive coverage evidence, while exposing a bounded 400-char summary to the LLM.
+      // Strip exclusion blocks/clauses from raw scope_md BEFORE stripWarrantyAdvisorPii flattens
+      // newlines so multi-line exclusion headings + bullets are dropped cleanly without eating
+      // covered lines that follow, while exposing a bounded 400-char summary to the LLM.
       const fullStrippedScope = stripWarrantyAdvisorPii(row.scope_md, 8000, dynamicRedactTokens);
-      const positiveScopeForTokens = stripWarrantyExclusionClauses(fullStrippedScope);
+      const positiveScopeForTokens = stripWarrantyAdvisorPii(
+        stripWarrantyExclusionClauses(row.scope_md ?? ''),
+        8000,
+        dynamicRedactTokens,
+      );
       warrantyFullTokensById.set(row.id, tokenizeKeywords(`${cleanTitle} ${positiveScopeForTokens}`));
       return {
         id: row.id,

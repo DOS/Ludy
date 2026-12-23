@@ -718,6 +718,64 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     );
     expect(excludedItemSource.deterministicCoverageVerdict).toBe('needs_inspection');
 
+    // 4l. Multi-line scope_md exclusion heading + bullets drops excluded bullets while keeping
+    // covered items on subsequent lines intact
+    const multilineProj = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      {
+        name: 'Du an kiem tra scope nhieu dong',
+        budgetCurrency: 'VND',
+      },
+    );
+    await exec<ProjectWarrantyMutateResult>(orgId, owner.userId, 'projects.warranty.create', {
+      projectId: multilineProj.projectId,
+      title: 'Bảo hành hoàn thiện',
+      scopeMd: 'Không bao gồm:\n- Bóng đèn chiếu sáng\n- Công tắc ổ cắm\nChống thấm sàn mái và trần thạch cao',
+      warrantyStartOn: shiftVnDate(-30),
+      warrantyEndOn: shiftVnDate(180),
+      slaResponseHours: 24,
+      slaResolutionHours: 72,
+      retentionAmount: '0.0000',
+      retentionCurrency: 'VND',
+    });
+    const snagExcludedBullet = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: multilineProj.projectId,
+        title: 'Hỏng công tắc ổ cắm phòng khách',
+        severity: 'minor',
+      },
+    );
+    const excludedBulletSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: multilineProj.projectId, snagId: snagExcludedBullet.snag.id, locale: 'vi' },
+    );
+    expect(excludedBulletSource.deterministicCoverageVerdict).toBe('needs_inspection');
+
+    const snagCoveredNextLine = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: multilineProj.projectId,
+        title: 'Thấm nước sàn mái khu vực sân thượng',
+        severity: 'major',
+      },
+    );
+    const coveredNextLineSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: multilineProj.projectId, snagId: snagCoveredNextLine.snag.id, locale: 'vi' },
+    );
+    expect(coveredNextLineSource.deterministicCoverageVerdict).toBe('in_warranty');
+
     // 5. Snapshot DB counts before AI orchestrator runs to prove ZERO DB writes
     const countRows = async () =>
       withAdmin(async (c) => {

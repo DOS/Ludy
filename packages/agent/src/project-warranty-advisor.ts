@@ -457,7 +457,13 @@ function buildAllowedSummaryInput(
     }
   }
 
-  const period = { from: snag.reportedOn ?? asOfDate, to: asOfDate };
+  const period = {
+    from: snag.reportedOn ?? asOfDate,
+    to: asOfDate,
+    previousFrom: asOfDate,
+    previousTo: asOfDate,
+    days: 1,
+  };
   return {
     internalSummaryInput: {
       language: locale,
@@ -807,7 +813,7 @@ export function verifyProjectWarrantyAdvisorOutput(
     const qtyForms = decimalAllowedForms(q.quantity, input.locale);
     const lineClientSummaryInput: Pick<SummaryRequest, 'language' | 'period' | 'figures' | 'channels'> = {
       ...clientReplySummaryInput,
-      figures: [...clientReplySummaryInput.figures, ...qtyForms],
+      channels: [...clientReplySummaryInput.channels, ...qtyForms],
     };
     if (!proseNumbersAndWordsSafe(q.description, lineClientSummaryInput, trustedTexts)) {
       return null;
