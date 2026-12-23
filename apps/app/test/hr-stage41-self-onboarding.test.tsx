@@ -912,7 +912,9 @@ describe('HR Stage 41 S41-3: Quick-Add + Magic Link, Missing-Docs Badges, Peek P
     expect(container.querySelector('[data-testid="hr-filter-chip-submitted"]')?.getAttribute('aria-pressed')).toBe('true');
 
     // Action feed callback resets focusFilter to '' (never sends invalid focus) and applies requested filter.
+    // Clear the ONCE (staleTime: Infinity) list cache so switching back to previously visited filters executes queryFn.
     testState.employeesListCalls = [];
+    testState.queryClient.removeQueries({ queryKey: ['hr', 'payroll', 'employees', 'list'] });
     await act(async () => {
       clickNode(container.querySelector('[data-testid="mock-feed-missing-payroll"]')!);
       await Promise.resolve();
@@ -921,10 +923,12 @@ describe('HR Stage 41 S41-3: Quick-Add + Magic Link, Missing-Docs Badges, Peek P
       () => testState.employeesListCalls.some((c) => c?.missing === 'payroll_blocking'),
       'action feed missing_payroll filter applied',
     );
+    expect(container.querySelector('[data-testid="hr-filter-chip-payroll-blocking"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(testState.employeesListCalls.at(-1)).toMatchObject({ missing: 'payroll_blocking' });
     expect(testState.employeesListCalls.at(-1)?.focus).toBeUndefined();
 
     testState.employeesListCalls = [];
+    testState.queryClient.removeQueries({ queryKey: ['hr', 'payroll', 'employees', 'list'] });
     await act(async () => {
       clickNode(container.querySelector('[data-testid="mock-feed-pending-review"]')!);
       await Promise.resolve();
@@ -933,6 +937,7 @@ describe('HR Stage 41 S41-3: Quick-Add + Magic Link, Missing-Docs Badges, Peek P
       () => testState.employeesListCalls.some((c) => c?.onboarding === 'submitted'),
       'action feed pending_review filter applied',
     );
+    expect(container.querySelector('[data-testid="hr-filter-chip-submitted"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(testState.employeesListCalls.at(-1)).toMatchObject({ onboarding: 'submitted' });
     expect(testState.employeesListCalls.at(-1)?.focus).toBeUndefined();
   });

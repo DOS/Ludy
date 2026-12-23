@@ -132,7 +132,7 @@ export function PreboardingPublicPage({ initialToken }: { initialToken?: string 
     meta.content = 'noindex, nofollow';
     document.head.appendChild(meta);
     return () => {
-      meta.remove();
+      meta.parentNode?.removeChild(meta);
     };
   }, []);
 
