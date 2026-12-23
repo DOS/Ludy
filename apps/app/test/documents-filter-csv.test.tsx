@@ -322,6 +322,7 @@ describe('All Documents formula-safe UTF-8 BOM CSV export (#12203)', () => {
     expect(formatDocumentCsvDecimalCell('=1+1')).toBe('\'=1+1');
     expect(formatDocumentCsvDecimalCell('\u200B=1+1')).toBe('\'\u200B=1+1');
     expect(formatDocumentCsvDecimalCell('+100')).toBe('\'+100');
+    expect(formatDocumentCsvDecimalCell('0x10')).toBe('0x10');
   });
 
   it('builds UTF-8 BOM RFC-4180 CRLF CSV with foreign currency fields and explicit truncation disclosure row', () => {
@@ -404,6 +405,7 @@ describe('All Documents formula-safe UTF-8 BOM CSV export (#12203)', () => {
     ).toBe('con-documents-2026-12-23.csv');
     expect(sanitizeDocumentsCsvFilename('../../../con.csv')).toBe('_con.csv');
     expect(sanitizeDocumentsCsvFilename('   ')).toBe('documents-export.csv');
+    expect(sanitizeDocumentsCsvFilename('.csv')).toBe('documents-export.csv');
   });
 
   it('defers URL.revokeObjectURL cleanup after click and revokes immediately if click throws', async () => {
@@ -506,6 +508,13 @@ describe('DocumentsPage direction/status filters, summary strip, CSV export, and
       pageParams: [undefined],
     });
 
+    const pendingTimers: ReturnType<typeof setTimeout>[] = [];
+    const origSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      const id = origSetTimeout(fn, ms, ...args);
+      pendingTimers.push(id);
+      return id;
+    }) as typeof setTimeout);
     const capturedBlobs: Blob[] = [];
     const createObjectURLSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob: Blob | MediaSource) => {
       capturedBlobs.push(blob as Blob);
@@ -529,77 +538,81 @@ describe('DocumentsPage direction/status filters, summary strip, CSV export, and
     const root = createRoot(container as unknown as Element);
     harness.setMountedRoot(root);
 
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={testState.qc}>
-          <IntlProvider locale="en" messages={catalog('en') as never} timeZone="Asia/Ho_Chi_Minh">
-            <DocumentsPage />
-          </IntlProvider>
-        </QueryClientProvider>,
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.qc}>
+            <IntlProvider locale="en" messages={catalog('en') as never} timeZone="Asia/Ho_Chi_Minh">
+              <DocumentsPage />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      const rootNode = container as unknown as FakeDomNode;
+      const dirAll = findByTestId(rootNode, 'documents-direction-filter-all')!;
+      const dirPurchase = findByTestId(rootNode, 'documents-direction-filter-purchase')!;
+      const dirSale = findByTestId(rootNode, 'documents-direction-filter-sale')!;
+      const statusAll = findByTestId(rootNode, 'documents-status-filter-all')!;
+      const statusVoided = findByTestId(rootNode, 'documents-status-filter-voided')!;
+      const statusRerecorded = findByTestId(rootNode, 'documents-status-filter-rerecorded')!;
+      const exportBtn = findByTestId(rootNode, 'documents-export-csv-btn')!;
+
+      expect(dirAll.getAttribute('aria-pressed')).toBe('true');
+      expect(dirAll.textContent).toContain('(3)');
+      expect(dirPurchase.textContent).toContain('(2)');
+      expect(dirSale.textContent).toContain('(1)');
+      expect(statusAll.getAttribute('aria-pressed')).toBe('true');
+      expect(findAllNodes(rootNode, (n) => n.getAttribute('data-testid') === 'document-row')).toHaveLength(3);
+      // Active total excludes voided (1,100,000 + 3,300,000 = 4,400,000) and discloses voided exclusion
+      expect(findByTestId(rootNode, 'documents-summary-total')!.textContent).toMatch(/4[.,]400[.,]000/);
+      expect(findByTestId(rootNode, 'documents-summary-voided-note')!.textContent).toContain('1');
+
+      // Filter to Sale + Posted again
+      await act(async () => {
+        dirSale.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        statusRerecorded.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+
+      expect(dirSale.getAttribute('aria-pressed')).toBe('true');
+      expect(statusRerecorded.getAttribute('aria-pressed')).toBe('true');
+      expect(findAllNodes(rootNode, (n) => n.getAttribute('data-testid') === 'document-row')).toHaveLength(1);
+      expect(findByTestId(rootNode, 'documents-summary-total')!.textContent).toMatch(/3[.,]300[.,]000/);
+
+      // Export filtered CSV
+      await act(async () => {
+        exportBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+
+      expect(createObjectURLSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect((lastAnchor as { download?: string } | null)?.download).toBe(
+        `acme-documents-sale-rerecorded-${vietnamToday()}.csv`,
       );
-    });
+      const rawBytes = new Uint8Array(await capturedBlobs[0]!.arrayBuffer());
+      expect(Array.from(rawBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+      const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(rawBytes);
+      expect(csvText.startsWith(DOCUMENTS_CSV_UTF8_BOM)).toBe(true);
+      expect(csvText).toContain('Cong ty Ban Hang');
+      expect(csvText).not.toContain('Cong ty Mua Hang');
+      expect(csvText).toContain('Notice: partial data');
 
-    const rootNode = container as unknown as FakeDomNode;
-    const dirAll = findByTestId(rootNode, 'documents-direction-filter-all')!;
-    const dirPurchase = findByTestId(rootNode, 'documents-direction-filter-purchase')!;
-    const dirSale = findByTestId(rootNode, 'documents-direction-filter-sale')!;
-    const statusAll = findByTestId(rootNode, 'documents-status-filter-all')!;
-    const statusVoided = findByTestId(rootNode, 'documents-status-filter-voided')!;
-    const statusRerecorded = findByTestId(rootNode, 'documents-status-filter-rerecorded')!;
-    const exportBtn = findByTestId(rootNode, 'documents-export-csv-btn')!;
+      // Filter to Purchase + Voided -> shows voided total 5,500,000
+      await act(async () => {
+        dirPurchase.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        statusVoided.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
 
-    expect(dirAll.getAttribute('aria-pressed')).toBe('true');
-    expect(dirAll.textContent).toContain('(3)');
-    expect(dirPurchase.textContent).toContain('(2)');
-    expect(dirSale.textContent).toContain('(1)');
-    expect(statusAll.getAttribute('aria-pressed')).toBe('true');
-    expect(findAllNodes(rootNode, (n) => n.getAttribute('data-testid') === 'document-row')).toHaveLength(3);
-    // Active total excludes voided (1,100,000 + 3,300,000 = 4,400,000) and discloses voided exclusion
-    expect(findByTestId(rootNode, 'documents-summary-total')!.textContent).toMatch(/4[.,]400[.,]000/);
-    expect(findByTestId(rootNode, 'documents-summary-voided-note')!.textContent).toContain('1');
+      expect(findAllNodes(rootNode, (n) => n.getAttribute('data-testid') === 'document-row')).toHaveLength(1);
+      expect(findByTestId(rootNode, 'documents-summary-total')!.textContent).toMatch(/5[.,]500[.,]000/);
 
-    // Filter to Sale + Posted again
-    await act(async () => {
-      dirSale.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-      statusRerecorded.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-    });
-
-    expect(dirSale.getAttribute('aria-pressed')).toBe('true');
-    expect(statusRerecorded.getAttribute('aria-pressed')).toBe('true');
-    expect(findAllNodes(rootNode, (n) => n.getAttribute('data-testid') === 'document-row')).toHaveLength(1);
-    expect(findByTestId(rootNode, 'documents-summary-total')!.textContent).toMatch(/3[.,]300[.,]000/);
-
-    // Export filtered CSV
-    await act(async () => {
-      exportBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-    });
-
-    expect(createObjectURLSpy).toHaveBeenCalledTimes(1);
-    expect(anchorClickSpy).toHaveBeenCalledTimes(1);
-    expect((lastAnchor as { download?: string } | null)?.download).toBe(
-      `acme-documents-sale-rerecorded-${vietnamToday()}.csv`,
-    );
-    const rawBytes = new Uint8Array(await capturedBlobs[0]!.arrayBuffer());
-    expect(Array.from(rawBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
-    const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(rawBytes);
-    expect(csvText.startsWith(DOCUMENTS_CSV_UTF8_BOM)).toBe(true);
-    expect(csvText).toContain('Cong ty Ban Hang');
-    expect(csvText).not.toContain('Cong ty Mua Hang');
-    expect(csvText).toContain('Notice: partial data');
-
-    // Filter to Purchase + Voided -> shows voided total 5,500,000
-    await act(async () => {
-      dirPurchase.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-      statusVoided.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-    });
-
-    expect(findAllNodes(rootNode, (n) => n.getAttribute('data-testid') === 'document-row')).toHaveLength(1);
-    expect(findByTestId(rootNode, 'documents-summary-total')!.textContent).toMatch(/5[.,]500[.,]000/);
-
-    await act(async () => {
-      root.unmount();
-    });
-    harness.setMountedRoot(null);
+      await act(async () => {
+        root.unmount();
+      });
+      harness.setMountedRoot(null);
+    } finally {
+      for (const id of pendingTimers) clearTimeout(id);
+    }
   });
 
   it('renders vi/en bilingual parity, .accounting-table-region outside scroll container, aria-live, >= 44px targets, and zero coworker chat controls', () => {

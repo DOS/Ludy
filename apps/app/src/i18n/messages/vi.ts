@@ -3277,7 +3277,7 @@ export const vi = {
     },
     csv: {
       export: 'Xuất CSV',
-      exportAria: 'Xuất {count, number} chứng từ đang lọc ra tệp CSV',
+      exportAria: 'Xuất CSV ({count, number} chứng từ đang lọc)',
       headers: {
         issueDate: 'Ngày HĐ',
         dueDate: 'Hạn thanh toán',

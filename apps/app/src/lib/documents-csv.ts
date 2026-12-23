@@ -70,6 +70,8 @@ const FORMULA_INJECTION_PREFIX_RE = /^[=+\-@\t\r]/;
 const LEADING_FORMULA_MASK_RE = /^[\s\p{Cc}\p{Cf}\u034F\u115F\u1160\u180B-\u180E\u2800\u3164\uFFA0]+/u;
 // Strict canonical decimal string (optional leading '-', no leading '+', no scientific notation or formula operators).
 const CANONICAL_DECIMAL_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
+// Base-10 decimal syntax only (rejects hex/binary/octal/scientific inputs).
+const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 const NEGATIVE_ZERO_RE = /^-0+(?:\.0+)?$/;
 const CSV_NEEDS_QUOTING_RE = /[",;\t\r\n]/;
 const BLOB_REVOKE_DELAY_MS = 10_000;
@@ -77,7 +79,7 @@ const BLOB_REVOKE_DELAY_MS = 10_000;
 function parseFiniteDecimal(raw: string | null | undefined): DecimalInstance | null {
   if (raw === null || raw === undefined) return null;
   const trimmed = raw.trim();
-  if (trimmed === '') return null;
+  if (trimmed === '' || !STRICT_DECIMAL_RE.test(trimmed)) return null;
   try {
     const dec = new Decimal(trimmed);
     return dec.isFinite() ? dec : null;
@@ -330,8 +332,8 @@ export function sanitizeDocumentsCsvFilename(
   rawFilename: string,
   fallbackBase = 'documents-export',
 ): string {
-  const safeBase = sanitizeDownloadFilename(rawFilename).replace(/\.csv$/i, '');
-  const slugged = sanitizeDocumentsCsvSegment(safeBase, fallbackBase, 120);
+  const stripped = rawFilename.trim().replace(/\.csv[\s\p{Cc}\p{Cf}]*$/iu, '');
+  const slugged = sanitizeDocumentsCsvSegment(stripped, fallbackBase, 120);
   return sanitizeDownloadFilename(`${slugged}.csv`);
 }
 

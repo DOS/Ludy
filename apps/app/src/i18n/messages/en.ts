@@ -3251,11 +3251,11 @@ export const en = {
       total: 'Total',
       voidedExcluded: 'Excludes {count, number} voided',
       loadedOnly: 'Loaded rows only',
-      exported: 'Exported {count, number} documents to CSV.',
+      exported: 'Exported {count, plural, one {# document} other {# documents}} to CSV.',
     },
     csv: {
       export: 'Export CSV',
-      exportAria: 'Export {count, number} filtered documents to CSV',
+      exportAria: 'Export CSV ({count, plural, one {# filtered document} other {# filtered documents}})',
       headers: {
         issueDate: 'Invoice date',
         dueDate: 'Due date',
