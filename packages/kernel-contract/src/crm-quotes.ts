@@ -438,6 +438,10 @@ export type QuoteSelfAcceptedEventPayload = z.infer<typeof zQuoteSelfAcceptedEve
 export const QUOTE_SUGGEST_STATES = ['used', 'off', 'busy', 'budget', 'failed', 'refused', 'words_off', 'no_text'] as const;
 export type QuoteSuggestState = (typeof QUOTE_SUGGEST_STATES)[number];
 export const QUOTE_PRICE_FROM = ['earlier', 'preset', 'message', 'deal'] as const;
+export const QUOTE_STOCK_WARNING_KINDS = ['out_of_stock', 'low_stock'] as const;
+export type QuoteStockWarningKind = (typeof QUOTE_STOCK_WARNING_KINDS)[number];
+export const QUOTE_STOCK_CATALOG_PAGE_SIZE = 25;
+export const QUOTE_STOCK_CATALOG_SEARCH_MAX = 100;
 export const zQuoteSuggestInput = z.strictObject({ dealId: zId, currency: zBaseCurrency.optional() });
 export type QuoteSuggestInput = z.infer<typeof zQuoteSuggestInput>;
 export const zQuoteSuggestedLine = z.strictObject({
@@ -447,9 +451,46 @@ export const zQuoteSuggestedLine = z.strictObject({
   unitPrice: z.string().nullable(),
   priceFrom: z.enum(QUOTE_PRICE_FROM).nullable(),
   vatRate: z.string().max(QUOTE_VAT_RATE_MAX).nullable(),
+  // Deterministic Finance stock linkage (#11934): present when a proposed line matches an active Finance stock item.
+  stockItemId: zId.nullable().optional(),
+  stockSku: z.string().max(100).nullable().optional(),
+  stockOnHand: z.string().nullable().optional(),
+  stockWarning: z.enum(QUOTE_STOCK_WARNING_KINDS).nullable().optional(),
+  stockProvisional: z.boolean().optional(),
 });
 export const zQuoteSuggested = z.strictObject({ ai: z.enum(QUOTE_SUGGEST_STATES), lines: z.array(zQuoteSuggestedLine) });
 export type QuoteSuggested = z.infer<typeof zQuoteSuggested>;
+
+// Bounded read-only Finance stock catalog lookup for CRM Quote Editor (#11934, docs/plan/crm-quotes.md sections 2, 4.2, 5, 10).
+// Strictly selling-side fields only: never exposes unit cost, purchase price, COGS, margin, stock account, or supplier data.
+export const zQuoteStockCatalogQuery = z.strictObject({
+  search: z.string().trim().max(QUOTE_STOCK_CATALOG_SEARCH_MAX).optional(),
+  partyId: zId.optional(),
+  currency: zBaseCurrency.optional(),
+  limit: z.number().int().min(1).max(50).optional(),
+  offset: z.number().int().min(0).max(5000).optional(),
+});
+export type QuoteStockCatalogQuery = z.infer<typeof zQuoteStockCatalogQuery>;
+
+export const zQuoteStockCatalogItem = z.strictObject({
+  id: zId,
+  sku: z.string(),
+  name: z.string(),
+  unit: z.string().nullable(),
+  onHand: z.string(),
+  lastSoldPrice: z.string().nullable(),
+  currency: z.string().nullable(),
+  provisional: z.literal(true),
+});
+export type QuoteStockCatalogItem = z.infer<typeof zQuoteStockCatalogItem>;
+
+export const zQuoteStockCatalogResult = z.strictObject({
+  financeEnabled: z.boolean(),
+  orgBaseCurrency: z.string(),
+  items: z.array(zQuoteStockCatalogItem),
+  hasMore: z.boolean(),
+});
+export type QuoteStockCatalogResult = z.infer<typeof zQuoteStockCatalogResult>;
 
 // The "Báo giá" tab of the Reports screen (#2699): how many quotes are in each status and what they are worth, over the last 30, 90 or 365 days (by the day each was
 // made) or ever (null). Every amount is a decimal string the server summed; the app never adds numbers. `sent` is the quotes that left `draft` and were not replaced by a

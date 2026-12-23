@@ -28,6 +28,7 @@ import {
   type QuoteLineInput,
   type QuoteLinkCreated,
   type QuoteStatus,
+  type QuoteStockWarningKind,
   type QuoteSuggested,
   type QuoteSummary,
   type SalesOrderSummary,
@@ -54,10 +55,12 @@ import { QuoteMinutesCheck } from './quote-minutes-check.tsx';
 import { QuoteSignHandoff, QuoteSignedBanner, financeModuleInstalled, isCompletedSignQuoteBannerVisible, signEnvelopePollMs, useSignAppEnabled } from './quote-sign-handoff.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { QuotePresetPicker, QuotePresetsDialog } from './quote-presets-dialog.tsx';
+import { QuoteStockPicker, buildStockLineDraft, computeLineStockWarning, type StockPriceMismatch } from './quote-stock-picker.tsx';
 import type { QuoteKickoffSource } from './projects/quote-project-kickoff-dialog.tsx';
 import { Empty, ErrorText, Field, MoneyText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useFinanceAppEnabled } from '../lib/cross-app-modules.ts';
 import { useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
@@ -183,6 +186,10 @@ interface LineDraft {
   discount: string;
   vatRate: string;
   stockItemId: string | null;
+  stockSku?: string | null;
+  stockOnHand?: string | null;
+  stockWarning?: QuoteStockWarningKind | null;
+  stockPriceMismatch?: StockPriceMismatch | null;
   optional: boolean;
   selected: boolean;
   // Taken from the sales coworker's suggestion in this editor and not saved yet: marked until the person saves.
@@ -311,7 +318,26 @@ export function QuoteSuggestions({
   const use = (lines: SuggestedLine[]) => {
     const take = lines.slice(0, Math.max(0, room));
     if (take.length === 0) return;
-    onApply(take.map((l) => ({ key: nextKey++, kind: 'item', description: l.description, unit: l.unit ?? '', quantity: l.quantity, unitPrice: l.unitPrice ?? '', discount: '', vatRate: l.vatRate ?? vat, stockItemId: null, optional: false, selected: true, suggested: true })));
+    onApply(
+      take.map((l) => ({
+        key: nextKey++,
+        kind: 'item',
+        description: l.description,
+        unit: l.unit ?? '',
+        quantity: l.quantity,
+        unitPrice: l.unitPrice ?? '',
+        discount: '',
+        vatRate: l.vatRate ?? vat,
+        stockItemId: l.stockItemId ?? null,
+        stockSku: l.stockSku ?? null,
+        stockOnHand: l.stockOnHand ?? null,
+        stockWarning: l.stockWarning ?? null,
+        stockPriceMismatch: null,
+        optional: false,
+        selected: true,
+        suggested: true,
+      })),
+    );
     setShown((current) => current.filter((l) => !take.includes(l)));
     setApplied(true);
   };
@@ -338,7 +364,29 @@ export function QuoteSuggestions({
                 <div className="min-w-0 space-y-0.5">
                   <p className="break-words font-medium">{l.description}</p>
                   <p className="text-xs text-muted-foreground tabular-nums">{l.unit ? t('line', { quantity: l.quantity, unit: l.unit, price: price(l) }) : t('lineNoUnit', { quantity: l.quantity, price: price(l) })}</p>
-                  <Badge variant="outline">{t('badge')}</Badge>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <Badge variant="outline">{t('badge')}</Badge>
+                    {l.stockItemId && l.stockSku && (
+                      <Badge variant="secondary" className="font-mono text-xs tabular-nums" data-testid="quote-suggest-stock-sku">
+                        {t('stockSku', { sku: l.stockSku })}
+                      </Badge>
+                    )}
+                    {l.stockItemId && l.stockOnHand != null && (
+                      <Badge variant="outline" className="tabular-nums" data-testid="quote-suggest-stock-onhand">
+                        {t('stockOnHandProvisional', { onHand: l.stockOnHand })}
+                      </Badge>
+                    )}
+                    {l.stockWarning === 'out_of_stock' && (
+                      <Badge variant="destructive" data-testid="quote-suggest-stock-warning">
+                        {t('stockOutOfStock')}
+                      </Badge>
+                    )}
+                    {l.stockWarning === 'low_stock' && (
+                      <Badge variant="warning" data-testid="quote-suggest-stock-warning">
+                        {t('stockLowStock')}
+                      </Badge>
+                    )}
+                  </div>
                 </div>
                 <div className="flex gap-1">
                   <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} disabled={room <= 0} onClick={() => use([l])} aria-label={t('applyLine', { n: String(i + 1) })}>
@@ -433,6 +481,7 @@ export function QuoteEditor({
     }),
   );
   const earlier = useQuery({ ...orpc.crm.quotes.list.queryOptions({ input: { partyId: quote.partyId, limit: 20 } }), enabled: !readOnly });
+  const financeEnabled = useFinanceAppEnabled(!readOnly);
   const resolvedOrgBaseCurrency = defaults.data?.baseCurrency ?? orgBaseCurrencyProp;
   const orgBaseCurrency = resolvedOrgBaseCurrency ?? fallbackCurrency ?? 'VND';
   const presetsMatchQuoteCurrency =
@@ -557,10 +606,30 @@ export function QuoteEditor({
 
             {!readOnly && (
               <div className="space-y-3">
-                {(presetsMatchQuoteCurrency || others.length > 0) && (
+                {(presetsMatchQuoteCurrency || financeEnabled || others.length > 0) && (
                   <div className="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5 sm:grid-cols-2">
+                    {financeEnabled && (
+                      <div className={presetsMatchQuoteCurrency || others.length > 0 ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
+                        <QuoteStockPicker
+                          partyId={quote.partyId}
+                          currency={quoteCurrency}
+                          room={QUOTE_LINES_MAX - lines.length}
+                          onInsert={(item) =>
+                            setLines((current) =>
+                              [
+                                ...current,
+                                {
+                                  key: nextKey++,
+                                  ...buildStockLineDraft(item, quoteCurrency, vat),
+                                },
+                              ].slice(0, QUOTE_LINES_MAX),
+                            )
+                          }
+                        />
+                      </div>
+                    )}
                     {presetsMatchQuoteCurrency && (
-                      <div className={others.length > 0 ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
+                      <div className={financeEnabled || others.length > 0 ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
                         <QuotePresetPicker
                           room={QUOTE_LINES_MAX - lines.length}
                           canEdit={canEdit}
@@ -590,7 +659,7 @@ export function QuoteEditor({
                       </div>
                     )}
                     {others.length > 0 && (
-                      <div className={presetsMatchQuoteCurrency ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
+                      <div className={presetsMatchQuoteCurrency && !financeEnabled ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
                         <Field label={t('editor.copyFrom')}>
                           {(c) => (
                             <NativeSelect
@@ -660,7 +729,15 @@ export function QuoteEditor({
                           {(c) => <Input {...c} maxLength={QUOTE_UNIT_MAX} disabled={readOnly} value={line.unit} onChange={(e) => patch(line.key, { unit: e.target.value })} />}
                         </Field>
                         <Field label={t('editor.unitPrice')} className="sm:col-span-2">
-                          {(c) => <Input {...c} inputMode="decimal" disabled={readOnly} value={line.unitPrice} onChange={(e) => patch(line.key, { unitPrice: e.target.value })} />}
+                          {(c) => (
+                            <Input
+                              {...c}
+                              inputMode="decimal"
+                              disabled={readOnly}
+                              value={line.unitPrice}
+                              onChange={(e) => patch(line.key, { unitPrice: e.target.value, stockPriceMismatch: null })}
+                            />
+                          )}
                         </Field>
                         <Field label={t('editor.discount')} className="sm:col-span-1">
                           {(c) => <Input {...c} inputMode="decimal" disabled={readOnly} value={line.discount} onChange={(e) => patch(line.key, { discount: e.target.value })} />}
@@ -679,6 +756,68 @@ export function QuoteEditor({
                         </Field>
                       </>
                     )}
+                    {line.kind === 'item' && line.stockItemId && (() => {
+                      const liveWarning =
+                        line.stockOnHand != null
+                          ? computeLineStockWarning(decimal(line.quantity), line.stockOnHand)
+                          : (line.stockWarning ?? null);
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:col-span-6" data-testid="quote-line-stock-meta">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="secondary" className="font-mono text-xs tabular-nums" data-testid="quote-line-stock-sku">
+                              {line.stockSku ? t('stockPicker.skuBadge', { sku: line.stockSku }) : t('stockPicker.linkedBadge')}
+                            </Badge>
+                            {line.stockOnHand != null && (
+                              <Badge variant="outline" className="tabular-nums" data-testid="quote-line-stock-onhand">
+                                {line.unit
+                                  ? t('stockPicker.onHandWithUnit', { onHand: line.stockOnHand, unit: line.unit })
+                                  : t('stockPicker.onHand', { onHand: line.stockOnHand })}
+                              </Badge>
+                            )}
+                            {liveWarning === 'out_of_stock' && (
+                              <Badge variant="destructive" data-testid="quote-line-stock-warning">
+                                {t('stockPicker.outOfStockProvisional')}
+                              </Badge>
+                            )}
+                            {liveWarning === 'low_stock' && (
+                              <Badge variant="warning" data-testid="quote-line-stock-warning">
+                                {t('stockPicker.lowStockProvisional')}
+                              </Badge>
+                            )}
+                            {line.stockPriceMismatch && line.unitPrice === '' && (
+                              <span className="text-muted-foreground" role="status" data-testid="quote-line-currency-mismatch">
+                                {t('stockPicker.currencyMismatch', {
+                                  price: formatMoney(line.stockPriceMismatch.price, locale, line.stockPriceMismatch.currency),
+                                  itemCurrency: line.stockPriceMismatch.currency,
+                                  quoteCurrency,
+                                })}
+                              </span>
+                            )}
+                          </div>
+                          {!readOnly && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="min-h-11 px-2 text-xs md:min-h-7"
+                              aria-label={t('stockPicker.unlinkAria')}
+                              onClick={() =>
+                                patch(line.key, {
+                                  stockItemId: null,
+                                  stockSku: null,
+                                  stockOnHand: null,
+                                  stockWarning: null,
+                                  stockPriceMismatch: null,
+                                })
+                              }
+                              data-testid="quote-line-stock-unlink"
+                            >
+                              {t('stockPicker.unlink')}
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    })()}
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 sm:col-span-6">
                       <div className="flex flex-wrap items-center gap-2">
                         {line.suggested && <Badge variant="outline">{t('suggest.badge')}</Badge>}
