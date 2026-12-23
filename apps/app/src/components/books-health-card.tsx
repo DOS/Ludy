@@ -47,9 +47,31 @@ export function BooksHealthCard({ slug, isGlobalPack = false }: { slug: string; 
 
   const data = query.data;
   const { score, band, priorityHint, items, receivedPendingReview, overdueCount } = data;
+  const visibleItems = isGlobalPack ? items.filter((item) => !GLOBAL_HIDDEN_HEALTH_KEYS.has(item.key)) : items;
+  const effectiveScore = isGlobalPack
+    ? Math.max(0, Math.min(100, 100 - visibleItems.reduce((sum, item) => sum + item.weightDeducted, 0)))
+    : score;
+  const effectiveBand = isGlobalPack
+    ? effectiveScore < 60
+      ? 'critical'
+      : effectiveScore < 85
+        ? 'attention'
+        : 'healthy'
+    : band;
+  let effectiveTopKey: string | null = priorityHint.kind === 'deterministic' ? priorityHint.topKey : null;
+  if (isGlobalPack && priorityHint.kind === 'deterministic') {
+    let maxDed = 0;
+    effectiveTopKey = null;
+    for (const item of visibleItems) {
+      if (item.weightDeducted > maxDed) {
+        maxDed = item.weightDeducted;
+        effectiveTopKey = item.key;
+      }
+    }
+  }
 
-  const bandColor = band === 'healthy' ? 'bg-primary' : band === 'attention' ? 'bg-warning' : 'bg-destructive';
-  const bandText = band === 'healthy' ? 'text-primary' : band === 'attention' ? 'text-warning' : 'text-destructive';
+  const bandColor = effectiveBand === 'healthy' ? 'bg-primary' : effectiveBand === 'attention' ? 'bg-warning' : 'bg-destructive';
+  const bandText = effectiveBand === 'healthy' ? 'text-primary' : effectiveBand === 'attention' ? 'text-warning' : 'text-destructive';
 
   return (
     <Card className="mb-6 p-4">
@@ -58,25 +80,23 @@ export function BooksHealthCard({ slug, isGlobalPack = false }: { slug: string; 
           <div>
             <h2 className="text-lg font-semibold">{t('title')}</h2>
             <p className="text-sm text-muted-foreground">
-              {priorityHint.kind === 'deterministic' 
-                ? t(`priorityHints.${priorityHint.topKey || 'healthy'}` as any) 
+              {priorityHint.kind === 'deterministic'
+                ? t(`priorityHints.${effectiveTopKey || 'healthy'}` as any)
                 : priorityHint.text}
             </p>
           </div>
-          <div className={cn('text-2xl font-bold', bandText)}>{score}/100</div>
+          <div className={cn('text-2xl font-bold', bandText)}>{effectiveScore}/100</div>
         </div>
 
         <div className="h-2 w-full bg-muted rounded-full overflow-hidden">
-          <div 
+          <div
             className={cn('h-full motion-reduce:transition-none', bandColor)}
-            style={{ width: `${score}%` }} 
+            style={{ width: `${effectiveScore}%` }}
           />
         </div>
 
         <div className="flex flex-wrap gap-2">
-          {items
-            .filter((item) => !isGlobalPack || !GLOBAL_HIDDEN_HEALTH_KEYS.has(item.key))
-            .map((item) => {
+          {visibleItems.map((item) => {
             let to = '/$slug/inbox';
             let params: any = { slug };
             let search: any = undefined;

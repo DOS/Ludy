@@ -320,7 +320,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready, isGlobalPack =
       <Card className="p-4">
         <h3 className="mb-3 text-sm font-semibold text-foreground">{t('utilities.title')}</h3>
         <div
-          className={cn('grid gap-2 sm:grid-cols-2', isGlobalPack ? 'lg:grid-cols-4' : 'lg:grid-cols-5')}
+          className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5"
           data-testid="workbench-utilities"
         >
           {!isGlobalPack && (
@@ -392,6 +392,18 @@ export function AccountingWorkbench({ slug, legalEntityId, ready, isGlobalPack =
             </Link>
           )}
 
+          {isGlobalPack && (
+            <Link
+              to="/$slug/accounting/tax-calendar"
+              params={{ slug }}
+              className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              data-testid="workbench-utility-tax-calendar"
+            >
+              <NavIcon name="monthEndHub" className="text-primary" />
+              <span>{t('utilities.filingReminders')}</span>
+            </Link>
+          )}
+
           <Link
             to="/$slug/accounting/recovery"
             params={{ slug }}
@@ -403,8 +415,9 @@ export function AccountingWorkbench({ slug, legalEntityId, ready, isGlobalPack =
           </Link>
         </div>
       </Card>
-      <DebtOffsetAdvancePanel slug={slug} {...(legalEntityId ? { legalEntityId } : {})}
-          ready={ready} />
+      {!isGlobalPack && (
+        <DebtOffsetAdvancePanel slug={slug} {...(legalEntityId ? { legalEntityId } : {})} ready={ready} />
+      )}
     </section>
   );
 }

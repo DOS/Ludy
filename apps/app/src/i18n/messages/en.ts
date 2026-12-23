@@ -1511,6 +1511,7 @@ export const en = {
       excelExport: 'Export Excel (MISA/Fast/Bravo)',
       intlStatements: 'Financial statements (PDF/Excel)',
       reportsHub: 'Accounting reports hub',
+      filingReminders: 'Fiscal year-end & filing reminders',
       fixedAssets: 'Prepaid & fixed assets',
       monthEnd: 'Risk audit & month-end close',
       voucherRecovery: 'Voided voucher recovery',
@@ -1622,6 +1623,7 @@ export const en = {
       coaCogs: 'COGS',
       openStatements: 'Financial statements (PDF/Excel)',
       openReportsHub: 'Reports hub',
+      openFilingReminders: 'Filing reminders',
       openSettings: 'Standard settings',
     },
     workingCapital: {

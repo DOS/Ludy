@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Regime-aware UX parity tests for International Accounting Standards (US GAAP, UK GAAP, IFRS for SMEs)
 // across Accounting Overview, Finance Reports, and Tax Calendar (Refs #11956).
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider, createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { renderToString } from 'react-dom/server';
@@ -12,6 +13,7 @@ import {
   type InternationalAccountingRegime,
 } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
+import { VN_ONLY_SHELL_ROUTES } from '../src/lib/apps.ts';
 import {
   FINANCE_REPORTS_CATALOG,
   filterFinanceReports,
@@ -19,7 +21,13 @@ import {
 } from '../src/lib/finance-reports-catalog.ts';
 
 vi.mock('../src/lib/api.ts', () => ({
-  orpc: {},
+  orpc: {
+    financeWorkbench: {
+      summary: {
+        queryOptions: () => ({ queryKey: ['workbench'], queryFn: async () => null }),
+      },
+    },
+  },
   client: {},
   queryClient: {},
   apiFetch: () => undefined,
@@ -31,6 +39,7 @@ const { InternationalOverviewBanner, OverviewCards } = await import('../src/rout
 const { InternationalReportsHero } = await import('../src/routes/finance-reports.tsx');
 const { InternationalTaxCalendarView } = await import('../src/routes/tax-calendar.tsx');
 const { FrequentReportsCard } = await import('../src/components/frequent-reports-card.tsx');
+const { AccountingWorkbench } = await import('../src/components/accounting-workbench.tsx');
 
 const sampleFigure = { amount: '12500.00', previous: '10000.00', change: '2500.00', changePercent: '25.0' };
 const sampleOverview: FinanceOverview = {
@@ -58,11 +67,14 @@ const sampleOverview: FinanceOverview = {
 };
 
 async function renderInRouter(locale: 'vi' | 'en', node: ReactNode): Promise<string> {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const root = createRootRoute({
     component: () => (
-      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="UTC">
-        {node}
-      </IntlProvider>
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale={locale} messages={catalog(locale)} timeZone="UTC">
+          {node}
+        </IntlProvider>
+      </QueryClientProvider>
     ),
   });
   const router = createRouter({
@@ -100,7 +112,9 @@ describe('International accounting UX parity (#11956)', () => {
           expect(html).toContain('1100');
           expect(html).toContain('2000');
           expect(html).toContain('/acme-global/ledger?report=statements');
+          expect(html).toContain('/acme-global/accounting/tax-calendar');
           expect(html).toContain('data-testid="overview-intl-standard-badge"');
+          expect(html).toContain('data-testid="overview-intl-tax-calendar-link"');
           expect(html).toContain('data-testid="overview-card-coa-cash"');
           expect(html).toContain('data-testid="overview-card-coa-receivables"');
           expect(html).toContain('data-testid="overview-card-coa-payables"');
@@ -110,6 +124,21 @@ describe('International accounting UX parity (#11956)', () => {
         }
       },
     );
+
+    it('hides VN-only workbench shortcuts and DebtOffsetAdvancePanel for Global orgs and links to Filing Reminders', async () => {
+      const html = await renderInRouter(
+        'en',
+        <AccountingWorkbench slug="acme-global" ready={false} isGlobalPack />,
+      );
+      expect(html).toContain('data-testid="workbench-utility-intl-statements"');
+      expect(html).toContain('data-testid="workbench-utility-tax-calendar"');
+      expect(html).toContain('/acme-global/accounting/tax-calendar');
+      expect(html).not.toContain('data-testid="workbench-utility-portal-sync"');
+      expect(html).not.toContain('data-testid="workbench-utility-month-end"');
+      expect(html).not.toContain('Bù trừ công nợ');
+      expect(html).not.toMatch(VN_JARGON);
+      expect(VN_ONLY_SHELL_ROUTES.has('/$slug/accounting/tax-calendar')).toBe(false);
+    });
 
     it('preserves Vietnam TT133 OverviewCards and FrequentReportsCard untouched', async () => {
       const html = await renderInRouter(
@@ -143,6 +172,8 @@ describe('International accounting UX parity (#11956)', () => {
           expect(html).toContain(meta.statementTitles.cashFlow);
           expect(html).toContain('data-testid="finance-reports-intl-open-statements"');
           expect(html).toContain('data-testid="finance-reports-intl-export-xlsx"');
+          expect(html).toContain('4000-8999');
+          expect(html).toContain('1000-8999');
           expect(html).toContain('/acme-global/ledger?report=statements');
           expect(html).not.toMatch(VN_JARGON);
           expect(html).not.toMatch(COWORKER_CHAT_JARGON);

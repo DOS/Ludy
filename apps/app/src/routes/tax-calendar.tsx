@@ -488,6 +488,24 @@ export function TaxCalendarPage() {
   }
 
   if (isGlobalOrg) {
+    if (booksEffective.isError) {
+      return (
+        <PageCanvas>
+          <LoadError
+            error={booksEffective.error}
+            refetch={() => void booksEffective.refetch()}
+            isFetching={booksEffective.isFetching}
+          />
+        </PageCanvas>
+      );
+    }
+    if (!entity.ready || booksEffective.isPending) {
+      return (
+        <PageCanvas>
+          <TableSkeleton rows={6} columns={4} />
+        </PageCanvas>
+      );
+    }
     const activeIntlRegime: InternationalAccountingRegime | null =
       booksEffective.data && isInternationalRegime(booksEffective.data.regime)
         ? booksEffective.data.regime

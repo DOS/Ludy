@@ -141,6 +141,14 @@ export function InternationalOverviewBanner({
             {t('intl.openReportsHub')}
           </Link>
           <Link
+            to="/$slug/accounting/tax-calendar"
+            params={{ slug }}
+            className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+            data-testid="overview-intl-tax-calendar-link"
+          >
+            {t('intl.openFilingReminders')}
+          </Link>
+          <Link
             to="/$slug/settings/accounting"
             params={{ slug }}
             hash="books-regime"
@@ -433,10 +441,10 @@ export function AccountingOverviewPage() {
     enabled: isGlobalOrg && entity.ready,
   });
   const activeIntlRegime: InternationalAccountingRegime | null =
-    booksEffective.data && isInternationalRegime(booksEffective.data.regime)
+    isGlobalOrg && booksEffective.data && isInternationalRegime(booksEffective.data.regime)
       ? booksEffective.data.regime
       : null;
-  const isInternational = activeIntlRegime !== null || isGlobalOrg;
+  const isInternational = activeIntlRegime !== null;
   const overview = useQuery({ ...orpc.financeOverview.get.queryOptions({ input }), enabled: entity.ready, refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS) });
   const data = overview.data;
 

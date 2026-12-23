@@ -22,7 +22,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
 import { InternationalStatementsPanel } from '../components/finance/international-statements-panel.tsx';
 import { ReportTargetLink } from '../components/frequent-reports-card.tsx';
-import { Empty, ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
+import { Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { GlobalFinanceInfoNote } from '../components/vn-only-guard.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
@@ -126,7 +126,7 @@ export function InternationalReportsHero({
             data-testid="finance-reports-intl-card-is"
           >
             <span className="text-xs font-medium text-foreground">{meta.statementTitles.incomeStatement}</span>
-            <span className="font-mono text-xs text-muted-foreground">4000-7999</span>
+            <span className="font-mono text-xs text-muted-foreground">4000-8999</span>
           </Link>
           <Link
             to="/$slug/ledger"
@@ -146,7 +146,7 @@ export function InternationalReportsHero({
             data-testid="finance-reports-intl-card-tb"
           >
             <span className="text-xs font-medium text-foreground">{meta.statementTitles.trialBalance}</span>
-            <span className="font-mono text-xs text-muted-foreground">1000-7999</span>
+            <span className="font-mono text-xs text-muted-foreground">1000-8999</span>
           </Link>
         </div>
 
@@ -251,9 +251,10 @@ export function FinanceReportsPage() {
     enabled: isGlobalOrg && entity.ready,
   });
   const activeIntlRegime: InternationalAccountingRegime | null =
-    booksEffective.data && isInternationalRegime(booksEffective.data.regime)
+    isGlobalOrg && booksEffective.data && isInternationalRegime(booksEffective.data.regime)
       ? booksEffective.data.regime
       : null;
+  const hasIntlCoa = activeIntlRegime !== null;
   const intlStatementsQuery = useQuery({
     ...orpc.ledger.statements.queryOptions({
       input: { period: statementsPeriod, legalEntityId: entity.legalEntityId },
@@ -356,8 +357,26 @@ export function FinanceReportsPage() {
           regime={activeIntlRegime}
           onExportExcel={() => exportIntlXlsx.mutate()}
           isExportingExcel={exportIntlXlsx.isPending}
-          exportExcelError={exportIntlXlsx.error ? errorMessage(exportIntlXlsx.error) : null}
+          exportExcelError={
+            !intlStatementsQuery.data?.international && exportIntlXlsx.error ? errorMessage(exportIntlXlsx.error) : null
+          }
         />
+      )}
+
+      {activeIntlRegime && intlStatementsQuery.isError && (
+        <div className="mb-8" data-testid="finance-reports-intl-statements-error">
+          <LoadError
+            error={intlStatementsQuery.error}
+            refetch={() => void intlStatementsQuery.refetch()}
+            isFetching={intlStatementsQuery.isFetching}
+          />
+        </div>
+      )}
+
+      {activeIntlRegime && intlStatementsQuery.isPending && (
+        <div className="mb-8" data-testid="finance-reports-intl-statements-loading">
+          <TableSkeleton rows={6} columns={3} />
+        </div>
       )}
 
       {activeIntlRegime && intlStatementsQuery.data?.international && (
@@ -472,7 +491,7 @@ export function FinanceReportsPage() {
                     report={report}
                     slug={slug}
                     pinned
-                    isInternational={isGlobalOrg}
+                    isInternational={hasIntlCoa}
                     onTogglePin={handleTogglePin}
                     onExport={handleOpenExport}
                   />
@@ -497,7 +516,7 @@ export function FinanceReportsPage() {
                     report={report}
                     slug={slug}
                     pinned={pinnedSet.has(report.id)}
-                    isInternational={isGlobalOrg}
+                    isInternational={hasIntlCoa}
                     onTogglePin={handleTogglePin}
                     onExport={handleOpenExport}
                   />

@@ -1533,6 +1533,7 @@ export const vi = {
       excelExport: 'Xuất Excel mẫu MISA/Fast/Bravo',
       intlStatements: 'Báo cáo tài chính (PDF/Excel)',
       reportsHub: 'Trung tâm báo cáo kế toán',
+      filingReminders: 'Nhắc việc năm tài chính & kê khai',
       fixedAssets: 'Công cụ dụng cụ & TSCĐ',
       monthEnd: 'Kiểm soát rủi ro & chốt sổ tháng',
       voucherRecovery: 'Phục hồi chứng từ đã hủy',
@@ -1644,6 +1645,7 @@ export const vi = {
       coaCogs: 'Giá vốn',
       openStatements: 'Báo cáo tài chính (PDF/Excel)',
       openReportsHub: 'Trung tâm báo cáo',
+      openFilingReminders: 'Nhắc việc kê khai',
       openSettings: 'Cài đặt chuẩn kế toán',
     },
     workingCapital: {
