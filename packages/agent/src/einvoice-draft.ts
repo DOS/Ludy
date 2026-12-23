@@ -18,6 +18,7 @@
 // the draft computes them by code from what a person saves. A call that fails or is refused by the AI budget gives no proposal: the screen works as it does with AI off.
 import { money, salesVatRatesOn, writtenVatRate } from '@ludy/l10n-vn';
 import { draftFiguresOutside, draftLinksOutside } from './conversation.ts';
+import { agentCurrencyMinorUnits } from './currency.ts';
 import {
   hasAddress,
   hasAutonomousActionDirective,
@@ -117,11 +118,11 @@ const collapseGroupedSpaces = (normalizedPlain: string): string =>
 const read = (text: string): string => collapseGroupedSpaces(readPlain(text));
 
 // "1.250.000" and "1,250,000" are grouping (groups of exactly three digits); "1,250.50" / "1.250,50" mix grouping and decimals; "1.5" and "1,5" are decimals.
-// In international mode, a lone ".ddd" ("1.125", "1.250") is a decimal, never inflated 1000x as thousands grouping (comma handles English thousands: "1,125").
+// In international decimal currencies (minorUnits > 0, e.g. USD/EUR/GBP/KWD), a lone ".ddd" ("1.125", "1.250") is a decimal, while zero-decimal currencies (VND, JPY, KRW) keep grouped thousands ("120.000" -> 120000).
 const canon = (n: string, opts: DraftParseOptions = DEFAULT_PARSE_OPTIONS): string => {
   if (/^[1-9]\d{0,2}(?:,\d{3})+\.\d+$/u.test(n)) return n.replace(/,/gu, '');
   if (/^[1-9]\d{0,2}(?:\.\d{3})+,\d+$/u.test(n)) return n.replace(/\./gu, '').replace(',', '.');
-  if (opts.international && /^[1-9]\d{0,2}\.\d{3}$/u.test(n)) return n;
+  if (opts.international && agentCurrencyMinorUnits(opts.currency) > 0 && /^[1-9]\d{0,2}\.\d{3}$/u.test(n)) return n;
   return /^[1-9]\d{0,2}(?:[.,]\d{3})+$/u.test(n) ? n.replace(/[.,]/gu, '') : n.replace(',', '.');
 };
 // Tax percentages never use thousands grouping ("8.875%" is 8.875%, never 8875%).
@@ -529,6 +530,7 @@ const TAX_AMOUNT_PREFIX = /(?<![\p{L}])(?:tiền\s+thuế(?:\s+(?:gtgt|vat))?|ti
 const INTL_TAX_AMOUNT_PREFIX = /(?<![\p{L}])(?:tiền\s+thuế(?:\s+(?:gtgt|vat))?|tien\s+thue(?:\s+(?:gtgt|vat))?|thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|vat|gtgt|sales\s+tax(?:\s+amount)?|tax(?:\s+amount)?|gst(?:\s+amount)?|hst(?:\s+amount)?)(?:\s+(?:là|la|is|of)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
 const PAYMENT_PREFIX = /(?<![\p{L}])(?:trả\s+trước|tra\s+truoc|đặt\s+cọc|dat\s+coc|cọc|đã\s+trả|da\s+tra|còn\s+lại|con\s+lai|thanh\s+toán|thanh\s+toan)(?:\s+(?:là|la|is)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
 const TOTAL_PREFIX = /(?<![\p{L}])(?:tổng\s+cộng|tong\s+cong|thành\s+tiền|thanh\s+tien|tổng\s+tiền(?:\s+hàng)?|tong\s+tien(?:\s+hang)?|tổng\s+thanh\s+toán|tong\s+thanh\s+toan|tổng\s+giá\s+trị|tong\s+gia\s+tri|tổng\s+số\s+lượng|tong\s+so\s+luong|tổng|total|amount)(?:\s+(?:hàng|thanh\s+toán|bán|chưa\s+thuế|chưa\s+vat|gồm\s+vat|sau\s+thuế|trước\s+thuế|dự\s+kiến))?(?:\s+(?:là|la|is)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
+const TOTAL_AFTER = /^\s*(?:in\s+total|total|altogether)(?![\p{L}])/iu;
 const MULTIPLY_PREFIX = /(?:\*|×|(?<![\p{L}])x)\s*$/iu;
 const MULTIPLY_AFTER = /^\s*(?:\*|×|x(?![\p{L}]))\s*(?=\d)/iu;
 const COLON_PREAMBLE = /^([^:]+):([\s\S]+)$/u;
@@ -855,6 +857,7 @@ function extractFigureTokens(body: string, opts: DraftParseOptions = DEFAULT_PAR
     const hasTaxPrefix = (opts.international ? INTL_TAX_AMOUNT_PREFIX : TAX_AMOUNT_PREFIX).test(beforeCue);
     const hasPaymentPrefix = PAYMENT_PREFIX.test(beforeCue) && !(hasProductBefore && afterUnit);
     const hasTotalPrefix = TOTAL_PREFIX.test(beforeCue);
+    const hasTotalAfter = TOTAL_AFTER.test(afterCue);
     const prevToken = tokens[tokens.length - 1];
     const hasMultiplyBefore = prevToken !== undefined && MULTIPLY_PREFIX.test(beforeCue);
     const hasMultiplyAfter = MULTIPLY_AFTER.test(afterCue);
@@ -914,7 +917,7 @@ function extractFigureTokens(body: string, opts: DraftParseOptions = DEFAULT_PAR
     const hasForeignCurrencyBefore = prefixCur.matchedForeign || rawBeforeTaxPrefixCur.matchedForeign;
     let role: FigureRole = 'unknown';
     if (isNegativeNumber || hasForeignCurrencyAfter || hasForeignCurrencyBefore) role = 'total';
-    else if (hasTotalPrefix || hasEqualsResult) role = 'total';
+    else if (hasTotalPrefix || hasTotalAfter || hasEqualsResult) role = 'total';
     else if (hasDiscountPrefix) role = 'discount';
     else if (hasTaxPrefix && !hasPricePrefix) role = 'tax';
     else if (hasPaymentPrefix) role = 'payment';

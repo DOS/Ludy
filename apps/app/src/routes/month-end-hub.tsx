@@ -2418,7 +2418,7 @@ export function MonthEndHubView({
   const canRunPeriodicBatch =
     orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin' || orgQuery.data?.role === 'member';
 
-  if (orgQuery.isError) {
+  if (orgQuery.isError && !orgQuery.data) {
     return (
       <PageCanvas>
         <LoadError error={orgQuery.error} refetch={() => void orgQuery.refetch()} isFetching={orgQuery.isFetching} />

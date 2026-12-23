@@ -3186,6 +3186,32 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
       lines: [{ description: 'sterling silver rings', unit: null, quantity: '10', unitPrice: '50', vatRate: null }],
       buyerIndex: null,
     });
+
+    // Zero-decimal currencies (VND, JPY, KRW) inside international mode keep dot thousands grouping ("120.000đ" -> 120000, never 120).
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 hộp Trà giá 120.000đ', date: '2026-11-05', parties: [], international: true, currency: 'VND' },
+        answer([line({ description: 'Trà', unit: 'hộp', quantity: '10', unitPrice: '120000', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Trà', unit: 'hộp', quantity: '10', unitPrice: '120000', vatRate: null }],
+      buyerIndex: null,
+    });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 hộp Trà giá 120.000đ', date: '2026-11-05', parties: [], international: true, currency: 'VND' },
+        answer([line({ description: 'Trà', unit: 'hộp', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // Trailing total cues ("for $1,200 total") are classified as totals, never unit prices.
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting for $1,200 total', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '1200', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
   });
 
   it('recognizes international tax labels (GST, HST, tax), refuses omitted stated taxes, and blocks tax-inclusive gross prices', () => {
