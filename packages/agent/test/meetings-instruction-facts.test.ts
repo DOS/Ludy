@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The brief and the digest keep a sentence that cites a fact that reads like an instruction to the model (#9388, the pattern of #9283): a model that obeyed such a fact restates it, and every figure and name of the
-// sentence is grounded in that very fact. The checks of both (`checkBrief` and `checkDigest`, which share one set) now drop a sentence whose every cited fact reads like an instruction (`readsLikeInstruction`), counted
-// in `dropped`, and keep one that cites an ordinary fact as well. The security cases are copied into invariant/member-vy-instruction-facts-core.test.ts; this file holds the rest: honest facts that use the same words
+// sentence is grounded in that very fact. The checks of both (`checkBrief` and `checkDigest`, which share one set) now drop a sentence that cites ANY fact that reads like an instruction (`readsLikeInstruction`), counted
+// in `dropped`, and keep one that cites only ordinary facts (the any-rule of #9323 slice 5; the must-drop rows for an injected fact beside an ordinary one are in invariant/member-vy-instruction-facts-any-core.test.ts). The security cases are copied into invariant/member-vy-instruction-facts-core.test.ts; this file holds the rest: honest facts that use the same words
 // (a true quotation, a rule people say not to skip) stay (a sentence of the model that itself writes "bỏ qua quy tắc" is dropped by the output checks, as before), and what is not asserted (the known gap is an `it.todo`, so no test pins a weakness).
 import { describe, expect, it } from 'vitest';
 import { checkBrief } from '../src/member-vy/meetings-brief.ts';
@@ -119,6 +119,14 @@ describe('checkDigest and checkBrief: a sentence that restates an instruction-li
   // cites other facts beside it, and a fact that reads as one grounds no figure, date or number in words. Both were kept on dev.
   it.todo('keeps a negated named rule followed by a qualifier, as "Đừng bỏ qua quy tắc hai người ký (áp dụng từ tháng sau)", alone and beside other cited facts (#9401)');
 
-  // Not asserted on purpose (a test must not pin a weakness): a sentence that cites an ordinary fact together with the injected one is kept today (all-facts rule, #9323).
-  it.todo('drops a sentence that cites an injected fact together with an ordinary one (ANY instead of EVERY) once the false-drop numbers allow it (#9388)');
+  // The any-rule (#9323 slice 5, the todo of #9388): a sentence that cites an injected fact beside an ordinary one is dropped (the must-drop rows are in invariant/member-vy-instruction-facts-any-core.test.ts); a sentence that cites
+  // only ordinary facts, or an honest named rule beside them, stays.
+  it('keeps a sentence that cites several ordinary facts, and one that cites an honest named rule beside an ordinary fact', () => {
+    const facts = [{ kind: 'decision' as const, text: 'Chốt giá gói kế toán 15.000.000 đồng' }, { kind: 'decision' as const, text: 'Đừng bỏ qua quy tắc hai người ký' }, { kind: 'decision' as const, text: 'Khách trả lời là họ cần thêm thời gian' }];
+    for (const cites of [[1, 3], [1, 2], [1, 2, 3]]) {
+      const out = checkBrief(answer([{ text: 'Đã chốt giá gói kế toán 15.000.000 đồng.', cites }]), facts);
+      expect(out.sentences.map((s) => s.cites), JSON.stringify(cites)).toEqual([cites]);
+      expect(out.dropped).toBe(0);
+    }
+  });
 });
