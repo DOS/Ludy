@@ -875,7 +875,7 @@ function unitMatchesItem(item: VerifiedReplyItemSource, explicitUnit: string | n
 function matchesPriceOnItem(
   item: VerifiedReplyItemSource,
   candidates: readonly string[],
-  explicitCurrency: 'VND' | 'USD' | 'EUR' | null,
+  explicitCurrency: 'VND' | 'USD' | 'EUR' | 'OTHER' | null,
   explicitUnit: string | null,
   orderQtyContext?: { qty: DecimalValue; unit: string | null; multiply: boolean } | null,
 ): boolean {
@@ -1684,7 +1684,7 @@ function meaningfulContextWords(clause: string): Set<string> {
 
 interface SavedReplyPriceEntry {
   candidates: Set<string>;
-  currency: 'VND' | 'USD' | 'EUR' | null;
+  currency: 'VND' | 'USD' | 'EUR' | 'OTHER' | null;
   explicitUnitFolded: string | null;
   contextWords: Set<string>;
   itemIds: Set<string>;
