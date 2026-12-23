@@ -782,6 +782,8 @@ export function InventoryHealthWorkbench({
   });
   // Guard against stale cached org pack/currency during an org switch; honor explicit caller prop when supplied.
   const orgMatchesSlug = org.data?.slug === slug;
+  const orgContextReady =
+    isGlobalPackProp !== undefined || (orgLoaded && org.isSuccess && orgMatchesSlug);
   const isGlobal = isGlobalPackProp ?? (orgMatchesSlug && isGlobalPack(org.data));
   const bookCurrency =
     orgMatchesSlug && org.data?.baseCurrency
@@ -842,7 +844,10 @@ export function InventoryHealthWorkbench({
     baselineUpdatedAt: number;
   } | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+  const [exportFeedback, setExportFeedback] = useState<{
+    count: number;
+    truncated: boolean;
+  } | null>(null);
 
   const activeScope = `${slug}|${legalEntityId ?? ''}|${selectedPeriod}`;
   const activeScopeRef = useRef(activeScope);
@@ -1052,11 +1057,13 @@ export function InventoryHealthWorkbench({
     [data, agingFilter],
   );
   const canExportSlowDeadCsv = Boolean(
-    data && scopeMatches && !isEmpty && visibleSlowDeadSkus.length > 0,
+    data && scopeMatches && orgContextReady && !isEmpty && visibleSlowDeadSkus.length > 0,
   );
 
   const handleExportSlowDeadCsv = () => {
-    if (!data || !scopeMatches || isEmpty || visibleSlowDeadSkus.length === 0) return;
+    if (!data || !scopeMatches || !orgContextReady || isEmpty || visibleSlowDeadSkus.length === 0) {
+      return;
+    }
     const csv = buildInventorySlowDeadCsv({
       data,
       rows: visibleSlowDeadSkus,
@@ -1067,12 +1074,10 @@ export function InventoryHealthWorkbench({
     const filename = inventorySlowDeadCsvFilename(data.period, data.asOf, agingFilter, slug);
     const downloaded = downloadInventoryHealthCsv(filename, csv);
     if (!downloaded) return;
-    const isTruncated = data.itemsTruncated || data.aging.slowDeadTruncated;
-    setExportFeedback(
-      t(isTruncated ? 'export.exportedTruncatedStatus' : 'export.exportedStatus', {
-        count: String(visibleSlowDeadSkus.length),
-      }),
-    );
+    setExportFeedback({
+      count: visibleSlowDeadSkus.length,
+      truncated: data.itemsTruncated || data.aging.slowDeadTruncated,
+    });
   };
 
   const handleCloseProvisionSheet = () => {
@@ -1785,7 +1790,14 @@ export function InventoryHealthWorkbench({
               className={exportFeedback ? 'text-xs text-muted-foreground' : 'sr-only'}
               data-testid="inventory-health-export-status"
             >
-              {exportFeedback ?? ''}
+              {exportFeedback
+                ? t(
+                    exportFeedback.truncated
+                      ? 'export.exportedTruncatedStatus'
+                      : 'export.exportedStatus',
+                    { count: String(exportFeedback.count) },
+                  )
+                : ''}
             </div>
 
             {data.aging.slowDeadTruncated && (
@@ -2770,6 +2782,8 @@ export function InventoryHealthWorkbench({
                     loading={requestMutation.isPending}
                     disabled={
                       !scopeMatches ||
+                      !booksRegimeResolved ||
+                      isIntlChart ||
                       !canCreateProvision ||
                       !ready ||
                       blockingReasons.length > 0 ||

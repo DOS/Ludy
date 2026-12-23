@@ -752,6 +752,7 @@ describe('Currency-aware provision validation & Global pack parity (#12204)', ()
       baseCurrency: 'USD',
       role: 'owner',
     });
+    state.qc.setQueryData(['booksRegime', 'effective'], { regime: 'tt133' });
     const globalAiHtml = renderToStaticMarkup(
       <QueryClientProvider client={state.qc}>
         <OrgCurrencyProvider currency="USD">
@@ -771,6 +772,7 @@ describe('Currency-aware provision validation & Global pack parity (#12204)', ()
     expect(globalAiHtml).not.toMatch(/TK\s*15[2356]|TK\s*2294|TK\s*632|TK\s*1381|TT\s*48/);
 
     // Org-switch slug guard: stale cached Global org for another slug must NOT leak into a VN org
+    // and CSV export stays disabled until org pack/currency resolves for the active slug
     const vnHtmlWithStaleGlobalCache = renderSsr({
       workbench: sampleWorkbench(),
       slug: 'vn-co',
@@ -782,6 +784,11 @@ describe('Currency-aware provision validation & Global pack parity (#12204)', ()
     expect(vnHtmlWithStaleGlobalCache).toContain('TT 48/2019/TT-BTC Điều 4');
     expect(vnHtmlWithStaleGlobalCache).toContain('TK 152-156');
     expect(vnHtmlWithStaleGlobalCache).not.toContain('data-testid="inventory-health-intl-nrv-badge"');
+    const staleExportBtn =
+      /<button[^>]*data-testid="inventory-health-export-csv"[^>]*>/.exec(
+        vnHtmlWithStaleGlobalCache,
+      )?.[0] ?? '';
+    expect(staleExportBtn).toMatch(/\sdisabled(?:=""|(?=[\s>]))/);
 
     // CSV export button is disabled gracefully when slowDeadSkus is empty
     const noSlowDeadHtml = renderSsr({
