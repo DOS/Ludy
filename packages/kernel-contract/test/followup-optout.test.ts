@@ -23,6 +23,9 @@ const HONEST = [
   'Chào bạn,\nDừng', 'Cảm ơn\n> Trả lời thư này để dừng nhận thư theo dõi.',
   'OK nhé\n\nOn Mon, 5 Jan 2026 at 09:00, Ludy <no-reply@example.test> wrote:\n> Trả lời thư này để dừng nhận thư theo dõi.',
   'Ok thanks\n\n-----Original Message-----\nFrom: Ludy\nSent: Monday\nTo: me\nSubject: Tóm tắt\n\nStop', 'Thanks\n\n--\nStop',
+  // (#12178 review) a line that asks, a stop line that goes on on the next line, and the wordings that have a meeting meaning
+  'Dừng?', 'Stop?', 'opt out?', 'Unsubscribe?', 'Dừng gửi thư?', 'Stop ?', 'Dừng？', 'Dừng\nlại dự án nhé', 'Stop\nthe project now', 'Stop\n\nthe project now', 'Dừng\n\nlại dự án nhé', 'Stop\nThanks', 'Stop\n\nThanks for the meeting, call me back tomorrow',
+  'Hủy đăng ký', 'Huỷ đăng ký', 'huy dang ky', 'Remove me', 'remove me', 'Remove me please',
   // spaced letters, empty, blank, a long line
   'S T O P', '', '   ', '\n\n', 'stop\u200b stop it now and do not call me', 'x'.repeat(200), 'stop '.repeat(40),
 ];
@@ -32,7 +35,7 @@ const STOPS = [
   'STOP', 'Stop', 'stop.', 'Stop!', 'stop please', 'Please stop', 'Stop sending emails', 'Stop sending me emails please', 'Unsubscribe', 'unsubscribe, thanks', 'opt out', 'Remove me from this list', 'no more emails',
   'Dừng', 'DỪNG', 'Dừng!', 'Xin dừng', 'Dừng gửi thư', 'Xin dừng gửi thư nhé ạ', 'Vui lòng dừng gửi email', 'Ngừng gửi', 'Ngưng nhận thư theo dõi', 'Đừng gửi thư nữa', 'Không nhận thư nữa ạ', 'Hủy nhận thư', 'Huỷ nhận thư', 'dừng nhận thư theo dõi ạ',
   'ngung gui thu', 'dung gui thu', 'dung nhan thu theo doi', 'ngung', 'huy nhan thu',
-  'st\u200bop', '  Stop  ', '\n\nStop\n\nThanks', 'STOP\n\nOn Mon, 5 Jan 2026 at 09:00, Ludy wrote:\n> Reply to this email to stop receiving follow-up emails.', 'Dừng\n\n--\nNguyễn Văn A',
+  'st\u200bop', '  Stop  ', '\n\nStop\n\nThanks', 'Dừng\n\nTrân trọng,\nAn', 'Stop\n\nBest regards,\nAn Nguyen\nCEO', 'Stop\n\nSent from my iPhone', 'Dừng\n\nGửi từ iPhone của tôi', 'Stop\n\nThanks, An', 'STOP\n\nOn Mon, 5 Jan 2026 at 09:00, Ludy wrote:\n> Reply to this email to stop receiving follow-up emails.', 'Dừng\n\n--\nNguyễn Văn A',
 ];
 
 describe('isFollowupStopReply', () => {

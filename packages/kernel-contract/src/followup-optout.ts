@@ -13,6 +13,7 @@ export const FOLLOWUP_OPTOUT_LINE = {
 
 const fold = (text: string): string => text.normalize('NFD').replace(/\p{M}+/gu, '').replace(/đ/gu, 'd').replace(/Đ/gu, 'D');
 
+// "Hủy đăng ký" and "remove me" alone are not here: both have meanings in a meeting (cancel a registration, remove me from the invite), so a reply that is only those words is left in the Inbox for a person.
 // Written with their accents; the same words without accents (a phone keyboard) are added below, except the bare "dừng": "dung" alone is also "đúng" ("right") and must stop nothing.
 const STOP_ACCENTED = [
   'dừng',
@@ -45,8 +46,6 @@ const STOP_ACCENTED = [
   'huỷ nhận thư',
   'hủy nhận email',
   'huỷ nhận email',
-  'hủy đăng ký',
-  'huỷ đăng ký',
 ] as const;
 const STOP_ENGLISH = [
   'stop',
@@ -62,7 +61,6 @@ const STOP_ENGLISH = [
   'stop emailing me',
   'stop these emails',
   'no more emails',
-  'remove me',
   'remove me from the list',
   'remove me from this list',
 ] as const;
@@ -108,15 +106,38 @@ function stripPolite(text: string, words: readonly string[], atStart: boolean): 
 /** The longest first line (in characters) read at all: a stop word is a short line, and a long one is a sentence. */
 export const FOLLOWUP_STOP_LINE_MAX = 80;
 
+// What may follow the stop line, after a blank line: a polite closing or a mail client's signature line ("Thanks,", "Trân trọng", "Sent from my iPhone"), then at most a few short lines (a name, a title). Anything else is a
+// second sentence, so the reply is a message and no stop ("Dừng" then "lại dự án nhé", "Stop" then "the project now"). Compared folded (no accents), lower case, no punctuation.
+const CLOSINGS = ['thanks', 'thank you', 'thx', 'tks', 'cam on', 'xin cam on', 'tran trong', 'tran trong cam on', 'best regards', 'kind regards', 'regards', 'best', 'sincerely', 'cheers', 'sent from', 'get outlook', 'gui tu'];
+const SIGNATURE_LINES_MAX = 6;
+const SIGNATURE_LINE_MAX = 100;
+
+// A closing word, then at most a name or a device after it ("thanks an", "best regards nguyen van a", "sent from my iphone"): a longer line is a sentence.
+const CLOSING_TAIL_WORDS_MAX = 4;
+function closing(line: string): boolean {
+  const folded = fold(key(line));
+  return CLOSINGS.some((word) => folded === word || (folded.startsWith(`${word} `) && folded.slice(word.length + 1).split(' ').length <= CLOSING_TAIL_WORDS_MAX));
+}
+
 /**
- * Whether the first line of what a sender wrote in a reply is a stop word: the whole line, after the polite words are folded away. The sender's own text only (quoted history, a signature and a forwarded block are left
- * out, as `freshOfReply` reads them). Anything longer than a short line, a stop word inside a sentence, a negation ("không dừng được", "đừng dừng lại") and a second line are no stop.
+ * Whether what a sender wrote in a reply is a stop: the sender's own text (quoted history, a signature rule and a forwarded block left out, as `freshOfReply` reads them) is one short line that is a stop word after the polite
+ * words are folded away, followed at most by a blank line and a closing or signature. A line that asks ("Dừng?", "Stop?"), a stop word inside a sentence, a negation ("không dừng được", "đừng dừng lại"), a line that goes on on the
+ * next line ("Dừng" then "lại dự án nhé") and anything else after the line are no stop.
  */
 export function isFollowupStopReply(body: string): boolean {
-  const first = freshOfReply(body)
-    .split('\n')
-    .find((line) => line.trim() !== '');
-  if (first === undefined || first.length > FOLLOWUP_STOP_LINE_MAX) return false;
+  if (typeof body !== 'string') return false;
+  const lines = freshOfReply(body).split('\n');
+  const at = lines.findIndex((line) => line.trim() !== '');
+  if (at < 0) return false;
+  const first = lines[at] as string;
+  if (first.length > FOLLOWUP_STOP_LINE_MAX || /[?？]\s*$/u.test(first.normalize('NFKC').replace(/\p{Cf}+/gu, '').trim())) return false;
+  const rest = lines.slice(at + 1);
+  const next = rest.findIndex((line) => line.trim() !== '');
+  if (next >= 0) {
+    const tail = rest.slice(next).filter((line) => line.trim() !== '');
+    // The next words come after a blank line, open with a closing or a signature line, and stay short.
+    if (next === 0 || !closing(rest[next] as string) || tail.length > SIGNATURE_LINES_MAX || tail.some((line) => line.length > SIGNATURE_LINE_MAX)) return false;
+  }
   let phrase = key(first);
   if (phrase === '') return false;
   phrase = stripPolite(stripPolite(phrase, POLITE_BEFORE, true), POLITE_AFTER, false);

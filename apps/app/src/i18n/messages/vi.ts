@@ -25221,6 +25221,7 @@ export const vi = {
       scope: {
         marketing: 'Chỉ tiếp thị',
         all: 'Mọi loại email',
+        followup: 'Chỉ thư theo dõi sau cuộc họp',
       },
       reason: {
         manual: 'Thêm thủ công',
@@ -52409,6 +52410,7 @@ export const vi = {
           record: 'Ghi kết quả gửi thư trong hàng đợi',
         },
         suppressed_parties: 'Kiểm tra danh sách khách hàng đã chặn hoặc hủy nhận email',
+        reply_stop: 'Dừng thư theo dõi tới địa chỉ đã trả lời xin dừng (hệ thống)',
         record_direct: 'Ghi kết quả gửi thư ngay',
         roadmap_shipped: {
           queue: 'Xếp email thông báo tính năng mới trên lộ trình vào hàng đợi (hệ thống)',

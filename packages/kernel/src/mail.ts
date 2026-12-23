@@ -17,7 +17,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { ROADMAP_SHIPPED_MAIL_SOURCE, ROADMAP_SHIPPED_MAIL_TEMPLATE, isMailAddress, zId } from '@ludy/kernel-contract';
+import { FOLLOWUP_MAIL_SOURCE, ROADMAP_SHIPPED_MAIL_SOURCE, ROADMAP_SHIPPED_MAIL_TEMPLATE, isMailAddress, zId } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { recordReviewAskSentIfNeeded } from './review-ask-activity.ts';
 
@@ -25,7 +25,8 @@ const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 export type MailStream = 'system' | 'transactional' | 'marketing';
-export type MailScope = 'all' | 'marketing';
+// `followup` (#12178) stops only the mail of source `meetings.followup`: the thank-you email after a meeting, and nothing else the org sends to the address.
+export type MailScope = 'all' | 'marketing' | 'followup';
 
 // The right-hand side of the Message-ID when the deployment names none: a reserved name (RFC 2606) no mail system
 // resolves, for tests and mail that is only logged.
@@ -86,9 +87,10 @@ async function softBouncePaused(ctx: Pick<CommandContext, 'trx' | 'orgId'>, hash
 }
 
 // Whether the org must not send mail of this stream to the address: a live suppression of scope 'all', or for
-// marketing mail one of scope 'marketing' or a run of soft bounces.
-export async function isSuppressed(ctx: Pick<CommandContext, 'trx' | 'orgId'>, hash: string, stream: MailStream, now: Date = new Date()): Promise<boolean> {
+// marketing mail one of scope 'marketing' or a run of soft bounces, or for the follow-up email (`source` meetings.followup) one of scope 'followup'.
+export async function isSuppressed(ctx: Pick<CommandContext, 'trx' | 'orgId'>, hash: string, stream: MailStream, now: Date = new Date(), source: string | null = null): Promise<boolean> {
   const scopes: MailScope[] = stream === 'marketing' ? ['all', 'marketing'] : ['all'];
+  if (source === FOLLOWUP_MAIL_SOURCE) scopes.push('followup');
   const row = await ctx.trx
     .selectFrom('ludy_kernel.mail_suppression')
     .select('id')
@@ -292,7 +294,7 @@ export async function batchCreateMailMessages(ctx: CommandContext, mails: readon
     const hash = hashesByTo.get(to)!;
     const scopes = suppressionScopes.get(hash);
     const suppressed = Boolean(
-      scopes?.has('all') || (mail.stream === 'marketing' && (scopes?.has('marketing') || softBounceSuppressed.has(hash))),
+      scopes?.has('all') || (mail.stream === 'marketing' && (scopes?.has('marketing') || softBounceSuppressed.has(hash))) || (mail.source === FOLLOWUP_MAIL_SOURCE && scopes?.has('followup')),
     );
     const status: MailRecord['status'] = suppressed ? 'suppressed' : mail.status;
     const id = randomUUID();
@@ -837,7 +839,7 @@ export const beginQueuedMail = defineCommand({
         }
       }
     }
-    if (appDisabled || topicNotSubscribed || (await isSuppressed(ctx, mail.to_hash, mail.stream, ctx.now))) {
+    if (appDisabled || topicNotSubscribed || (await isSuppressed(ctx, mail.to_hash, mail.stream, ctx.now, mail.source))) {
       // A queued mail is stopped before any call; one whose last send is unknown is not tried again.
       const suppressCode = appDisabled ? 'MODULE_OFF' : topicNotSubscribed ? 'UNSUBSCRIBED_TOPIC' : 'SUPPRESSED';
       const suppressionCode = appDisabled ? 'email_app_disabled' : topicNotSubscribed ? 'topic_unsubscribed' : null;

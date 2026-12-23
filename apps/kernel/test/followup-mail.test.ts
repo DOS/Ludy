@@ -2,7 +2,8 @@
 // The follow-up mail of a meeting (L3, #2590): rendered from the stored words and facts, every text escaped, in the meeting's language, with no link.
 import { describe, expect, it } from 'vitest';
 import { FOLLOWUP_OPTOUT_LINE } from '@ludy/kernel-contract';
-import { renderFollowupMail } from '../src/followup-mail.ts';
+import { followupMailTemplate, renderFollowupMail } from '../src/followup-mail.ts';
+import { setInboundAuthservId } from '../src/inbound-authserv.ts';
 
 const MAIL = {
   lang: 'vi',
@@ -147,21 +148,21 @@ describe('the opt-out line of the follow-up mail (#12178)', () => {
   const BILINGUAL = { ...MAIL, secondary: { lang: 'en', facts: { summary: 'Quote agreed.', decisions: [], items: [] } } };
 
   it('says that a reply stops the mail, in the mail\'s language, when a reply can reach the Inbox', () => {
-    const vi = renderFollowupMail(MAIL, { replyTo: 'inbox@reply.test', brand: 'Ludy' });
+    const vi = renderFollowupMail(MAIL, { replyTo: 'inbox@reply.test', brand: 'Ludy', stopLine: true });
     expect(vi.text).toContain(`\n${FOLLOWUP_OPTOUT_LINE.vi}`);
     expect(vi.html).toContain(escapeForHtml(FOLLOWUP_OPTOUT_LINE.vi));
     expect(vi.text).not.toContain(FOLLOWUP_OPTOUT_LINE.en);
-    const en = renderFollowupMail({ ...MAIL, lang: 'en' }, { replyTo: 'inbox@reply.test', brand: 'Ludy' });
+    const en = renderFollowupMail({ ...MAIL, lang: 'en' }, { replyTo: 'inbox@reply.test', brand: 'Ludy', stopLine: true });
     expect(en.text).toContain(FOLLOWUP_OPTOUT_LINE.en);
     expect(en.html).toContain(FOLLOWUP_OPTOUT_LINE.en);
     expect(en.text).not.toContain(FOLLOWUP_OPTOUT_LINE.vi);
   });
 
   it('prints it in the personal note too, and in both languages of a bilingual mail', () => {
-    const note = renderFollowupMail(NOTE, { replyTo: 'inbox@reply.test', brand: 'Ludy' });
+    const note = renderFollowupMail(NOTE, { replyTo: 'inbox@reply.test', brand: 'Ludy', stopLine: true });
     expect(note.text).toContain(FOLLOWUP_OPTOUT_LINE.vi);
     expect(note.html).toContain(escapeForHtml(FOLLOWUP_OPTOUT_LINE.vi));
-    const both = renderFollowupMail(BILINGUAL, { replyTo: 'inbox@reply.test', brand: 'Ludy' });
+    const both = renderFollowupMail(BILINGUAL, { replyTo: 'inbox@reply.test', brand: 'Ludy', stopLine: true });
     expect(both.text).toContain(FOLLOWUP_OPTOUT_LINE.vi);
     expect(both.text).toContain(FOLLOWUP_OPTOUT_LINE.en);
     expect(both.html).toContain(escapeForHtml(FOLLOWUP_OPTOUT_LINE.vi));
@@ -177,9 +178,32 @@ describe('the opt-out line of the follow-up mail (#12178)', () => {
     }
   });
 
+  it('leaves it out unless the caller says a stop can be applied, even with a Reply-To', () => {
+    for (const mail of [MAIL, NOTE, BILINGUAL]) {
+      for (const context of [{ replyTo: 'inbox@reply.test', brand: 'Ludy' }, { replyTo: 'inbox@reply.test', brand: 'Ludy', stopLine: false }, { replyTo: null, brand: 'Ludy', stopLine: true }]) {
+        const out = renderFollowupMail(mail, context);
+        expect(out.text + out.html).not.toContain(FOLLOWUP_OPTOUT_LINE.vi);
+        expect(out.text + out.html).not.toContain(FOLLOWUP_OPTOUT_LINE.en);
+      }
+    }
+  });
+
+  it('prints it from the mail template only with a Reply-To AND a deployment that verifies senders (INBOUND_AUTHSERV_ID)', async () => {
+    const render = (conversationAddress: string | null) => followupMailTemplate.render({ subject: 'Tóm tắt', payload: MAIL, conversationAddress, brand: 'Ludy' } as unknown as Parameters<typeof followupMailTemplate.render>[0]);
+    try {
+      setInboundAuthservId(undefined);
+      expect((await render('inbox@reply.test'))?.text).not.toContain(FOLLOWUP_OPTOUT_LINE.vi);
+      setInboundAuthservId('mx.in.test');
+      expect((await render('inbox@reply.test'))?.text).toContain(FOLLOWUP_OPTOUT_LINE.vi);
+      expect((await render(null))?.text).not.toContain(FOLLOWUP_OPTOUT_LINE.vi);
+    } finally {
+      setInboundAuthservId(undefined);
+    }
+  });
+
   it('adds no link, no mailto, no token and no address: the line is words only', () => {
     for (const mail of [MAIL, { ...MAIL, lang: 'en' }, NOTE, BILINGUAL]) {
-      const out = renderFollowupMail(mail, { replyTo: 'inbox@reply.test', brand: 'Ludy' });
+      const out = renderFollowupMail(mail, { replyTo: 'inbox@reply.test', brand: 'Ludy', stopLine: true });
       expect(out.html).not.toContain('href=');
       expect(out.html + out.text).not.toContain('mailto:');
       expect(out.html + out.text).not.toMatch(/unsubscribe|https?:\/\//i);

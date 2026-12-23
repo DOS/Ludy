@@ -2,6 +2,7 @@
 // The follow-up mail of a meeting (L3, #2590, #4292, template meetings.followup): meetings.followup.send stored the cleaned words and facts (for structured layout) or
 // the cleaned personal note body (for personal_note) as the mail's merge data; the worker renders them here. Every text is escaped, and the mail holds no link and no token.
 // The Reply-To is the org's conversation address (#2439) when the deployment receives mail and the org has one, so an answer reaches the Inbox; with none the mail has no Reply-To.
+import { inboundAuthservId } from './inbound-authserv.ts';
 import { FOLLOWUP_MAIL_TEMPLATE, FOLLOWUP_OPTOUT_LINE, followupClean, zFollowupMailRead, type FollowupMail, type FollowupStructuredMail } from '@ludy/kernel-contract';
 import type { MailTemplate } from './mail-queue.ts';
 
@@ -114,15 +115,16 @@ function renderFactsHtml(raw: FollowupStructuredMail['facts'], lang: 'vi' | 'en'
     .join('\n');
 }
 
-export function renderFollowupMail(raw: unknown, context: { replyTo: string | null; brand?: string }): { text: string; html: string; replyTo?: string } {
+// `stopLine` (default false): print the line that says a reply stops the mail. The template sets it only where a reply can be applied (a Reply-To that reaches the Inbox AND a deployment that verifies senders).
+export function renderFollowupMail(raw: unknown, context: { replyTo: string | null; brand?: string; stopLine?: boolean }): { text: string; html: string; replyTo?: string } {
   // Read tolerantly (unknown keys dropped, required keys and types still checked): see zFollowupMailRead (#7251).
   const mail: FollowupMail = zFollowupMailRead.parse(raw);
   const t = LABELS[mail.lang];
   const brand = context.brand ?? 'Ludy';
   if (mail.style === 'personal_note') {
     const body = followupClean(mail.body, false);
-    // The line that says a reply stops the mail is printed only when a reply can reach the Inbox (the mail has a Reply-To): with no inbound mail it would promise what nothing reads (#12178).
-    const canReply = context.replyTo !== null;
+    // The line that says a reply stops the mail is printed only when a reply can reach the Inbox (the mail has a Reply-To) and the deployment can verify who wrote it: otherwise it would promise what nothing reads or applies (#12178).
+    const canReply = context.replyTo !== null && context.stopLine === true;
     const text = [body, '', t.footer(brand), ...(canReply ? [t.optout] : [])].join('\n');
     const html = `<!doctype html>
 <html lang="${mail.lang}"><body style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2328">
@@ -133,7 +135,7 @@ ${renderPersonalNoteHtml(body)}
   }
   const secondary = mail.secondary;
   const secondaryLabels = secondary ? LABELS[secondary.lang] : null;
-  const canReply = context.replyTo !== null;
+  const canReply = context.replyTo !== null && context.stopLine === true;
   const primaryText = renderFactsText(mail.facts, mail.lang);
   const secondaryText = secondary ? renderFactsText(secondary.facts, secondary.lang) : [];
   const primaryHtml = renderFactsHtml(mail.facts, mail.lang);
@@ -171,7 +173,8 @@ export const followupMailTemplate: MailTemplate = {
   async render(input) {
     if (!input.subject) return null;
     // Merge data that is not what the template needs throws; the queue records TEMPLATE_DATA.
-    const body = renderFollowupMail(input.payload, { replyTo: input.conversationAddress ?? null, brand: input.brand });
+    const replyTo = input.conversationAddress ?? null;
+    const body = renderFollowupMail(input.payload, { replyTo, brand: input.brand, stopLine: replyTo !== null && inboundAuthservId() !== undefined });
     return { subject: input.subject, ...body };
   },
 };

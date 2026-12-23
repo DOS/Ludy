@@ -25199,6 +25199,7 @@ export const en = {
       scope: {
         marketing: 'Marketing only',
         all: 'All email',
+        followup: 'Meeting follow-up emails only',
       },
       reason: {
         manual: 'Manual',
@@ -52383,6 +52384,7 @@ export const en = {
           record: "Record a queued mail's send",
         },
         suppressed_parties: 'Check suppressed or unsubscribed email customers (system)',
+        reply_stop: 'Stop follow-up emails to an address that asked by reply (system)',
         record_direct: 'Record a mail sent at once',
         roadmap_shipped: {
           queue: 'Queue roadmap shipped announcement emails (system)',
