@@ -28,6 +28,7 @@ import { z } from 'zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
+import type { ExtractClient } from '@ludy/extract-contract';
 import { buildKernelCommands, createMailMessage, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { emailProviderSecretBinding, type EmailProviderGetResult } from '@ludy/kernel-contract';
 import { CredentialVault, defineCommand, parseVaultKey, Runtime, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
@@ -42,6 +43,7 @@ import { mailEventJob, processMailEvent, type OrgMailEventRow } from '../../src/
 import { runMailJob, sweepMail, type MailJob, type MailTemplates } from '../../src/mail-queue.ts';
 import { orgPurgeCommand, purgeOrg } from '../../src/org-purge.ts';
 import { RateLimiter } from '../../src/rate-limit.ts';
+import { startWorker } from '../../src/worker.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
@@ -96,6 +98,7 @@ function signSvix(secret: string, id: string, timestampSec: number, body: string
 suite('BYO email provider accounts invariants (#11940)', () => {
   const dbName = `ludy_test_email_byo_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
+  let workerConnUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let appPool: pg.Pool;
   let workerPool: pg.Pool;
@@ -180,6 +183,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     const workerUrl = new URL(adminUrl);
     workerUrl.username = dbIds.roleName('ludy_worker');
     workerUrl.password = 'test-worker-pw';
+    workerConnUrl = workerUrl.toString();
 
     appPool = createDbPool({ connectionString: appUrl.toString() }, dbIds);
     workerPool = createDbPool({ connectionString: workerUrl.toString() }, dbIds);
@@ -912,6 +916,34 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     );
     expect(brokerPausedOutcome).toEqual({ action: 'none', reason: 'BYO_BROKER_UNAVAILABLE' });
 
+    const sweptWithUnknownKey: MailJob[] = [];
+    await sweepMail(
+      {
+        send: async (_q, data) => {
+          sweptWithUnknownKey.push(data);
+        },
+      },
+      workerDb,
+      worker,
+      platformMailer,
+      vault2Only,
+    );
+    expect(sweptWithUnknownKey.some((j) => j.messageId === brokerMissingMsg.id)).toBe(false);
+
+    const sweptWithValidKey: MailJob[] = [];
+    await sweepMail(
+      {
+        send: async (_q, data) => {
+          sweptWithValidKey.push(data);
+        },
+      },
+      workerDb,
+      worker,
+      platformMailer,
+      vault1,
+    );
+    expect(sweptWithValidKey.some((j) => j.messageId === brokerMissingMsg.id)).toBe(true);
+
     const unknownKeyOutcome = await runMailJob(
       {
         runtime: worker,
@@ -1020,6 +1052,77 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     );
     expect(retryAfterKeyRot).toEqual({ action: 'none', reason: 'ACCOUNT_CHANGED' });
 
+    // 5e. End-to-end startWorker wiring: broker provided ONLY in deps.channels (matching kernel.ts in production,
+    //     never on deps.mail) must sweep and dispatch queued BYO email.* mail without touching platformMailer.
+    const workerWireOrg = await makeOrg();
+    await configureEmailProviderAccount({
+      runtime: api,
+      broker: vault1,
+      orgId: workerWireOrg.orgId,
+      actor: asFreshOwner(workerWireOrg.owner),
+      input: { provider: 'resend', apiKey: `re_worker_${randomBytes(8).toString('hex')}`, idempotencyKey: randomUUID() },
+      apiBaseUrl: 'https://api.ludy.test',
+    });
+    const workerWireMsg = await worker.execute<{ id: string }>(
+      'kernel.byo_test.queue',
+      { stream: 'transactional', templateKey: 'email.test_byo', to: 'worker-wire@example.test' },
+      { actor: asFreshOwner(workerWireOrg.owner), orgId: workerWireOrg.orgId },
+    );
+    const workerByoRecipients: string[] = [];
+    const workerPlatformRecipients: string[] = [];
+    const stopWorker = await startWorker({
+      connectionString: workerConnUrl,
+      workerDb,
+      runtime: worker,
+      store: noBlobs,
+      extractor: null,
+      extract: {} as ExtractClient,
+      inboundDomain: null,
+      channels: { broker: vault1, publishers: {} },
+      mail: {
+        mailer: {
+          name: 'platform-worker-test',
+          enabled: true,
+          sendRetrySafety: 'idempotent',
+          send: async (msg) => {
+            workerPlatformRecipients.push(msg.to);
+            return { ok: true, id: 'plat-should-not-send' };
+          },
+        },
+        templates,
+        bounceDomain: null,
+        byoFetch: async (url, init) => {
+          const href = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+          if (href.startsWith('https://api.resend.com/')) {
+            const body = JSON.parse(String(init?.body ?? '{}')) as { to?: string[] };
+            if (body.to?.[0]) workerByoRecipients.push(body.to[0]);
+            return new Response(JSON.stringify({ id: 're_worker_wire_ok' }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ MessageId: 'ses_worker_wire_other' }), { status: 200 });
+        },
+      },
+    });
+    try {
+      const deadline = Date.now() + 30_000;
+      let status = 'queued';
+      while (status !== 'sent' && Date.now() < deadline) {
+        const check = await admin((c) =>
+          c.query<{ status: string }>('SELECT status FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2', [
+            workerWireOrg.orgId,
+            workerWireMsg.id,
+          ]),
+        );
+        status = check.rows[0]?.status ?? 'queued';
+        if (status === 'sent') break;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      expect(status).toBe('sent');
+      expect(workerByoRecipients).toEqual(['worker-wire@example.test']);
+      expect(workerPlatformRecipients).toEqual([]);
+    } finally {
+      await stopWorker();
+    }
+
     // 6. org_purge deletes provider_account, provider_account_secret, and provider_event_pending.
     await admin(async (c) => {
       await c.query(
@@ -1056,5 +1159,5 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       expect(Number(sec.rows[0]?.n ?? 0)).toBe(0);
       expect(Number(pend.rows[0]?.n ?? 0)).toBe(0);
     });
-  });
+  }, 60_000);
 });

@@ -149,6 +149,12 @@ export async function mailHeld(db: Db): Promise<boolean> {
   return rows[0]?.on === true;
 }
 
+function openableKeyIdsOf(broker: CredentialBroker | null | undefined): string[] | null {
+  if (!broker || broker.id === 'none') return null;
+  const ids = (broker as { keyIds?: unknown }).keyIds;
+  return Array.isArray(ids) && ids.every((id) => typeof id === 'string') ? (ids as string[]) : null;
+}
+
 // One pass: queues the mail that is due and records the sends that lost their worker. Returns how many it queued.
 export async function sweepMail(
   boss: Sender,
@@ -161,17 +167,27 @@ export async function sweepMail(
   if (await mailHeld(workerDb)) return 0;
   const repeatable = mailer.enabled && (mailer.sendRetrySafety === 'idempotent' || mailer.sendRetrySafety === 'safe');
   const byoBrokerReady = broker === undefined ? true : Boolean(broker && broker.id !== 'none');
-  if (!byoBrokerReady) {
-    opsAlert('[mail] ALERT BYO email provider credential broker unavailable; skipping BYO email.* rows in sweep');
+  const openableKeyIds = byoBrokerReady ? openableKeyIdsOf(broker) : null;
+  if (!byoBrokerReady && runtime.installed('email')) {
+    const { rows: activeKeys } = await sql<{ active: string }>`
+      SELECT active::text FROM ludy_email.provider_account_secret_key_counts() WHERE active > 0 LIMIT 1`.execute(workerDb);
+    if (activeKeys.length > 0) {
+      opsAlert('[mail] ALERT BYO email provider credential broker unavailable; skipping BYO email.* rows in sweep');
+    }
   }
-  const { rows } = byoBrokerReady
-    ? await sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
-        SELECT org_id, message_id, stream, state, attempts FROM ludy_kernel.mail_queued_due(${SWEEP_LIMIT}::int, ${MAIL_STALE_SECONDS}::int, ${repeatable}::boolean)`.execute(workerDb)
-    : await workerDb.transaction().execute(async (trx) => {
-        await sql`SELECT pg_catalog.set_config('ludy.byo_broker_ready', 'false', true)`.execute(trx);
-        return sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
-          SELECT org_id, message_id, stream, state, attempts FROM ludy_kernel.mail_queued_due(${SWEEP_LIMIT}::int, ${MAIL_STALE_SECONDS}::int, ${repeatable}::boolean)`.execute(trx);
-      });
+  const { rows } =
+    !byoBrokerReady || openableKeyIds !== null
+      ? await workerDb.transaction().execute(async (trx) => {
+          if (!byoBrokerReady) {
+            await sql`SELECT pg_catalog.set_config('ludy.byo_broker_ready', 'false', true)`.execute(trx);
+          } else if (openableKeyIds !== null) {
+            await sql`SELECT pg_catalog.set_config('ludy.byo_openable_keys', ${JSON.stringify(openableKeyIds)}, true)`.execute(trx);
+          }
+          return sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
+            SELECT org_id, message_id, stream, state, attempts FROM ludy_kernel.mail_queued_due(${SWEEP_LIMIT}::int, ${MAIL_STALE_SECONDS}::int, ${repeatable}::boolean)`.execute(trx);
+        })
+      : await sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
+          SELECT org_id, message_id, stream, state, attempts FROM ludy_kernel.mail_queued_due(${SWEEP_LIMIT}::int, ${MAIL_STALE_SECONDS}::int, ${repeatable}::boolean)`.execute(workerDb);
   let queued = 0;
   for (const row of rows) {
     if (row.state === 'stale') {

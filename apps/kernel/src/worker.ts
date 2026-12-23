@@ -1674,7 +1674,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (mailSweeping || !mail) return;
     mailSweeping = true;
     try {
-      await sweepMail(boss, deps.workerDb, deps.runtime, mail.mailer, mail.broker ?? null);
+      await sweepMail(boss, deps.workerDb, deps.runtime, mail.mailer, deps.channels?.broker ?? mail.broker ?? null);
     } catch (error) {
       console.error(`[mail] sweep: ${mailErrorCode(error)}`);
     } finally {

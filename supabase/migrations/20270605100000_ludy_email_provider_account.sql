@@ -1002,6 +1002,23 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
             AND (
               pa.status = 'auth_error'
               OR pg_catalog.current_setting('ludy.byo_broker_ready', true) = 'false'
+              OR (
+                NULLIF(pg_catalog.current_setting('ludy.byo_openable_keys', true), '') IS NOT NULL
+                AND EXISTS (
+                  SELECT 1
+                  FROM ludy_email.provider_account_secret s
+                  WHERE s.org_id = pa.org_id
+                    AND s.provider_account_id = pa.id
+                    AND s.purpose = 'outbound'
+                    AND NOT EXISTS (
+                      SELECT 1
+                      FROM pg_catalog.jsonb_array_elements_text(
+                        pg_catalog.current_setting('ludy.byo_openable_keys', true)::jsonb
+                      ) AS k(key_id)
+                      WHERE k.key_id = s.key_id
+                    )
+                )
+              )
             )
             AND ludy_kernel.org_app_on(m.org_id, 'email')
         )
@@ -1032,6 +1049,23 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         (
           pa.id IS NOT NULL
           AND COALESCE(pg_catalog.current_setting('ludy.byo_broker_ready', true), 'true') <> 'false'
+          AND (
+            NULLIF(pg_catalog.current_setting('ludy.byo_openable_keys', true), '') IS NULL
+            OR NOT EXISTS (
+              SELECT 1
+              FROM ludy_email.provider_account_secret s
+              WHERE s.org_id = pa.org_id
+                AND s.provider_account_id = pa.id
+                AND s.purpose = 'outbound'
+                AND NOT EXISTS (
+                  SELECT 1
+                  FROM pg_catalog.jsonb_array_elements_text(
+                    pg_catalog.current_setting('ludy.byo_openable_keys', true)::jsonb
+                  ) AS k(key_id)
+                  WHERE k.key_id = s.key_id
+                )
+            )
+          )
           AND pa.status = 'active'
           AND pa.provider = 'resend'
           AND e.target = 'resend'
