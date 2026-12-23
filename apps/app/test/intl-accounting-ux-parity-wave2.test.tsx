@@ -566,6 +566,30 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
       expect(html).not.toMatch(VN_JARGON);
     });
 
+    it('never falls back to Vietnam 112 accounts when a Global org has not configured an international standard yet', async () => {
+      testState.qc.setQueryData(['org', 'get'], {
+        slug: 'acme-global',
+        role: 'owner',
+        localizationPack: 'global',
+      });
+      testState.qc.setQueryData(['booksRegime', 'effective', { legalEntityId: testState.legalEntityId }], {
+        regime: 'tt133',
+        version: '2016',
+        fiscalYearEndMonth: 12,
+        countryPreset: { countryCode: 'US', defaultCurrency: 'USD' },
+      });
+      testState.qc.setQueryData(['accounts', 'list', { legalEntityId: testState.legalEntityId }], [
+        { code: '112', name: 'Tiền gửi ngân hàng', rootCode: '112', active: true },
+        { code: '1121', name: 'Tiền Việt Nam', rootCode: '112', active: true },
+      ]);
+
+      const html = await renderInOrgRouter('en', <BankPage />, { path: '/acme-global/bank', currency: 'USD' });
+      expect(html).toContain('data-testid="bank-intl-open-accounting-settings"');
+      expect(html).not.toContain('data-testid="bank-import-card"');
+      expect(html).not.toContain('1121');
+      expect(html).not.toMatch(VN_JARGON);
+    });
+
     it('keeps Vietnam TT133 BankPage 1121 Vietcombank accounts and VCB/TCB/ACB/MB import copy intact', async () => {
       testState.slug = 'acme-vn';
       testState.qc.setQueryData(['org', 'get'], {

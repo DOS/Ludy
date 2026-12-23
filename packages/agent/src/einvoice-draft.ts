@@ -18,7 +18,6 @@
 // the draft computes them by code from what a person saves. A call that fails or is refused by the AI budget gives no proposal: the screen works as it does with AI off.
 import { money, salesVatRatesOn, writtenVatRate } from '@ludy/l10n-vn';
 import { draftFiguresOutside, draftLinksOutside } from './conversation.ts';
-import { agentCurrencyMinorUnits } from './currency.ts';
 import {
   hasAddress,
   hasAutonomousActionDirective,
@@ -118,11 +117,11 @@ const collapseGroupedSpaces = (normalizedPlain: string): string =>
 const read = (text: string): string => collapseGroupedSpaces(readPlain(text));
 
 // "1.250.000" and "1,250,000" are grouping (groups of exactly three digits); "1,250.50" / "1.250,50" mix grouping and decimals; "1.5" and "1,5" are decimals.
-// In international currencies with 3+ minor units (e.g. KWD, BHD, CLF), a lone ".ddd" is a decimal ("1.250" -> 1.25), never thousands grouping.
+// In international mode, a lone ".ddd" ("1.125", "1.250") is a decimal, never inflated 1000x as thousands grouping (comma handles English thousands: "1,125").
 const canon = (n: string, opts: DraftParseOptions = DEFAULT_PARSE_OPTIONS): string => {
   if (/^[1-9]\d{0,2}(?:,\d{3})+\.\d+$/u.test(n)) return n.replace(/,/gu, '');
   if (/^[1-9]\d{0,2}(?:\.\d{3})+,\d+$/u.test(n)) return n.replace(/\./gu, '').replace(',', '.');
-  if (opts.international && agentCurrencyMinorUnits(opts.currency) >= 3 && /^[1-9]\d{0,2}\.\d{3}$/u.test(n)) return n;
+  if (opts.international && /^[1-9]\d{0,2}\.\d{3}$/u.test(n)) return n;
   return /^[1-9]\d{0,2}(?:[.,]\d{3})+$/u.test(n) ? n.replace(/[.,]/gu, '') : n.replace(',', '.');
 };
 // Tax percentages never use thousands grouping ("8.875%" is 8.875%, never 8875%).
@@ -348,7 +347,7 @@ const YEN_CURRENCIES = new Set(['JPY', 'CNY']);
 // Single source of truth for foreign ISO-4217 currency codes, including every non-VND currency in CURRENCY_MINOR_UNITS (KWD, BHD, CLF, etc.).
 const FOREIGN_ISO_CODES =
   'usd|eur|gbp|jpy|cny|rmb|aud|cad|sgd|thb|krw|twd|hkd|myr|chf|nzd|inr|php|idr|rub|sek|nok|dkk|pln|aed|sar|bnd|khr|lak|mmk|kwd|bhd|clf|omr|jod|tnd|iqd|lyd';
-const FOREIGN_CURRENCY_WORDS = 'dollars?|euros?|pounds?|sterling|yen|yuan|francs?|rupees?|pesos?|dirhams?|dinars?|baht|won|ringgit';
+const FOREIGN_CURRENCY_WORDS = 'dollars?|euros?|pounds?(?:\\s+sterling)?|yen|yuan|francs?|rupees?|pesos?|dirhams?|dinars?|baht|won|ringgit';
 const CURRENCY_TOKEN_ALL = new RegExp(
   String.raw`(?<![\p{L}])(?:us\$|s\$|a\$|c\$|hk\$|nz\$|nt\$|(?:${FOREIGN_ISO_CODES}|${FOREIGN_CURRENCY_WORDS}|vnd|vnđ|đồng|dong)(?![\p{L}]))|[$€£¥₩₫]|(?<=\d)\s*đ(?![\p{L}])|(?<![\p{L}])đ(?![\p{L}])`,
   'giu',
@@ -384,7 +383,7 @@ function tokenMatchesBookCurrency(rawToken: string, bookCurrency: string): boole
   if (tok === 'nz$') return code === 'NZD';
   if (tok === 'nt$') return code === 'TWD';
   if (tok === '€' || tok === 'euro' || tok === 'euros') return code === 'EUR';
-  if (tok === '£' || tok === 'pound' || tok === 'pounds' || tok === 'sterling') return code === 'GBP';
+  if (tok === '£' || tok === 'pound' || tok === 'pounds' || tok === 'pound sterling' || tok === 'pounds sterling') return code === 'GBP';
   if (tok === '¥') return YEN_CURRENCIES.has(code);
   if (tok === 'yen') return code === 'JPY';
   if (tok === 'yuan' || tok === 'rmb') return code === 'CNY';

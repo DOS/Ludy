@@ -438,6 +438,19 @@ suite('internal bank transfers and cash 111 <-> 112 (#6764)', () => {
         (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`, [created.orgId])).rows[0]
           ?.id as string,
     );
+    // Before configuring an international standard, importing into Vietnam 1121 is rejected so configure_global_books cannot be stranded.
+    await expect(
+      rt.execute(
+        'finance.bank.import',
+        {
+          bankAccount: '1121',
+          legalEntityId: intlEntity,
+          filename: '1121.csv',
+          rows: [makeRow('2026-10-12', '250', '', 'US-1121-BLOCK', 'Cash deposit at branch')],
+        },
+        { actor: asUser(intlOwner), orgId: created.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'NOT_A_BANK_ACCOUNT', status: 422 });
     await rt.execute(
       'finance.books.configure_global',
       { legalEntityId: intlEntity, regime: 'us_gaap', fiscalYearEndMonth: 12 },

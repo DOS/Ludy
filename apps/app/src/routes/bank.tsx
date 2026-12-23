@@ -907,7 +907,7 @@ export function BankPage() {
   // under international regimes, account 1010 and its sub-accounts.
   const bankAccounts = useMemo(() => {
     const all = accounts.data ?? [];
-    if (activeIntlRegime !== null || (isGlobalOrg && all.some((a) => a.code === '1010' || a.rootCode === '1010'))) {
+    if (isGlobalOrg || activeIntlRegime !== null) {
       return all.filter((a) => a.code === '1010' || a.rootCode === '1010' || a.rootCode.startsWith('1010.'));
     }
     return all.filter((a) => a.rootCode.startsWith('112') && a.code !== '112');

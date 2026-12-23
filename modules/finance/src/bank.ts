@@ -22,6 +22,7 @@ import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
   BANK_PLATFORM_LINES_LIMIT,
+  isGlobalPack,
   zBankFeedIngest,
   zBankStatementImport,
   type BankFeedIngest,
@@ -38,6 +39,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { resolveLegalEntity } from './legal-entity.ts';
 import { Decimal } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
+import { orgLocale } from './book-currency.ts';
 import { booksOn, regimeOf } from './books.ts';
 import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { databaseToday } from './period-lock.ts';
@@ -71,6 +73,11 @@ export async function bankAccount(
       }
       return account;
     }
+  }
+  // Never let an unconfigured Global org import into Vietnam TT133 112 accounts, which would block configure_global_books later.
+  const locale = await orgLocale(ctx);
+  if (isGlobalPack({ localizationPack: locale.localizationPack })) {
+    throw new DomainError('NOT_A_BANK_ACCOUNT', 422, 'Configure an international accounting standard (US GAAP, UK GAAP, or IFRS for SMEs) before using bank account 1010', { code });
   }
   const account = (await chartAccounts(ctx, [code])).get(code);
   if (!account || !account.rootCode.startsWith('112')) {

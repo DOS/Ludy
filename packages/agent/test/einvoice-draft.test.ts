@@ -3156,6 +3156,36 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
         answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '1250', vatRate: null })], 1),
       ),
     ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // In USD international mode, a lone ".ddd" price ("$1.125 each") stays decimal and is never inflated 1000x to 1125.
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Widget at $1.125 each', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Widget', unit: 'units', quantity: '10', unitPrice: '1.125', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Widget', unit: 'units', quantity: '10', unitPrice: '1.125', vatRate: null }],
+      buyerIndex: null,
+    });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Widget at $1.125 each', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Widget', unit: 'units', quantity: '10', unitPrice: '1125', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // Ordinary product word "sterling" in "10 sterling silver rings at $50" is never treated as GBP currency.
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 sterling silver rings at $50', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'sterling silver rings', unit: null, quantity: '10', unitPrice: '50', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'sterling silver rings', unit: null, quantity: '10', unitPrice: '50', vatRate: null }],
+      buyerIndex: null,
+    });
   });
 
   it('recognizes international tax labels (GST, HST, tax), refuses omitted stated taxes, and blocks tax-inclusive gross prices', () => {
