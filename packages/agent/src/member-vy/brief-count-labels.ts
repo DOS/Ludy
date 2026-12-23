@@ -641,6 +641,28 @@ function quotesTitle(clauseText: string, quotes: readonly string[]): boolean {
   });
 }
 
+// (#12015) A head noun EARLIER in the same clause, out of the reach of the window ("Nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn."): it says what the count is of when the count has no head noun in its own window. Read from the nearest figure or
+// barrier before the figure (a noun before another count is that count's) up to the start of the window, so every word of a clause is read at most once for the figure after it: linear.
+function farSubjectsBefore(tokens: readonly Token[], i: number): Subject[] {
+  let start = 0;
+  for (let k = i - 1; k >= 0; k -= 1) {
+    // "còn" right before the figure is the verb of the count ("hiện còn 2 quá hạn"), not a conjunction that opens another count.
+    if (tokens[k]!.figure || (tokens[k]!.barrier && !(k === i - 1 && tokens[k]!.text === 'con'))) {
+      start = k + 1;
+      break;
+    }
+  }
+  const end = i - BEFORE;
+  const subjects = new Set<Subject>();
+  for (let k = start; k < end; k += 1) {
+    const hit = phraseAt(tokens, k);
+    if (hit === null) continue;
+    const phrase = tokens.slice(k, k + hit.length).map((t) => t.text).join(' ');
+    if (NOUNS.has(phrase)) subjects.add(SUBJECT_OF_NOUN[phrase] as Subject);
+  }
+  return [...subjects];
+}
+
 /** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. `clauseWithDays`: the same clause with its dates in place, the only text a title quote is compared with (the title as typed keeps its dates, so a date is never taken out of one side only). `restEmpty`: no other clause follows it in the sentence (see `plainNounWindow`). Linear in the clause. */
 export function sentenceCountsOf(clause: string, restEmpty = false, quotes: readonly string[] = [], clauseWithDays: string = clause): SentenceCount[] {
   const text = safeNormalize(clause, 'NFKC');
@@ -671,7 +693,9 @@ export function sentenceCountsOf(clause: string, restEmpty = false, quotes: read
     const plainText = restEmpty && /^[\p{L}\p{M}\s]*[.!]?\s*$/u.test(text.slice(tokens[i]!.end));
     const found = around(tokens, i, i + 1, true, false, plainText);
     const unlisted = found.classes.length === 0;
-    out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !(afterTitleHead(tokens, i) && quotesTitle(clauseWithDays, quotes)) ? { people: true as const } : {}) });
+    // A count of a listed class of documents with no head noun in its window takes the head noun that stands earlier in its clause (never a count of signers, a count of people or a reading that fails closed).
+    const far = !unlisted && found.subjects.length === 0 && found.classes.every((cls) => domainOf(cls) === 'documents') && !peopleWordAfterFigure(tokens, i + 1) ? farSubjectsBefore(tokens, i) : [];
+    out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: far.length > 0 ? far : found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !(afterTitleHead(tokens, i) && quotesTitle(clauseWithDays, quotes)) ? { people: true as const } : {}) });
   });
   return out;
 }
