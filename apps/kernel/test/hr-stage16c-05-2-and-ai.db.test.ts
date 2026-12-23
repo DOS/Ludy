@@ -42,6 +42,7 @@ import {
 } from '../src/hr-contractor-ai.ts';
 import { createHttpApp } from '../src/http.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
+import { createTestDatabase, dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -155,9 +156,7 @@ suite('HR Stage 16C 05-2/BK-QTT-TNCN export & Ly contractor AI check (#7408 S16-
   }
 
   beforeAll(async () => {
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`CREATE DATABASE ${dbName}`);
-    await rootPool.end();
+    await createTestDatabase(ADMIN as string, dbName);
 
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
@@ -188,9 +187,7 @@ suite('HR Stage 16C 05-2/BK-QTT-TNCN export & Ly contractor AI check (#7408 S16-
   afterAll(async () => {
     await Promise.all([adminPool?.end(), appPool?.end()]);
     if (!ADMIN) return;
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await rootPool.end();
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   it('aggregates 05-2/BK-QTT-TNCN with MFA SubjectVault decryption, legal-entity isolation, safe XLSX, and runs Ly compliance check', async () => {

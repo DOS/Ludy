@@ -55,6 +55,7 @@ import {
   type HrPreboardingAiPorts,
 } from '../src/hr-preboarding-ai.ts';
 import { createHttpApp } from '../src/http.ts';
+import { createTestDatabase, dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -167,9 +168,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
   }
 
   beforeAll(async () => {
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`CREATE DATABASE ${dbName}`);
-    await rootPool.end();
+    await createTestDatabase(ADMIN as string, dbName);
 
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
@@ -197,9 +196,7 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
   afterAll(async () => {
     await pool?.end();
     if (!ADMIN) return;
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await rootPool.end();
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   it('enforces MAX_ACTIVE_INVITES_PER_EMPLOYEE = 5 on partial-fill active employees', async () => {
