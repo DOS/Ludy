@@ -58,6 +58,10 @@ describe('a far noun in any other shape is read as on dev', () => {
     ['Nghĩa vụ - Khách sạn Biển Xanh hiện có 2 quá hạn.', [RECEIVABLE(5, 2)]],
     ['Nghĩa vụ: Khách sạn Biển Xanh hiện có 2 quá hạn.', [RECEIVABLE(5, 2)]],
     ['Đã gửi hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', [OBLIGATION(3, 1)]],
+    // "công nợ" and "chứng từ" are head nouns only as the counted noun right after a digit (#11407): as a far noun they are no head noun, and the sentence is read as on dev
+    ['Chứng từ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', [OBLIGATION(3, 1)]],
+    ['Công nợ tính đến nay còn 1 quá hạn.', [OBLIGATION(3, 1)]],
+    ['Về chứng từ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', [OBLIGATION(3, 1)]],
     ['Khách sạn Biển Xanh đã trả nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn.', [RECEIVABLE(5, 2)]],
   ];
   it('keeps the sentences of other clauses, titles, brackets and quotes, as on dev', () => {
