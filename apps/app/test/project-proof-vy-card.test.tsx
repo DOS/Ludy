@@ -736,7 +736,7 @@ describe('ProjectProofVyCard (#12230, Wave 38A Slice 3)', () => {
     const proofWithLinkedFirst = makeProofDetail({
       pins: [
         makePin(PIN_1, 1, 1, { linkedTaskId }),
-        makePin(PIN_2, 2, 1, { linkedTaskId }),
+        makePin(PIN_2, 2, 1, { status: 'resolved', linkedTaskId: null }),
         makePin(PIN_3, 3, 2, { authorKind: 'member', tainted: false, linkedTaskId: null }),
       ],
     });
@@ -745,12 +745,17 @@ describe('ProjectProofVyCard (#12230, Wave 38A Slice 3)', () => {
         {
           ...makeAdvisorResult().taskProposals[0]!,
           id: 'proposal-linked',
+          pinIds: [PIN_1],
+          pinNos: [1],
           unlinkedPinIds: [],
         },
         {
           ...makeAdvisorResult().taskProposals[1]!,
           id: 'proposal-valid',
-          unlinkedPinIds: [PIN_3],
+          // Includes PIN_2 which was resolved after advice loaded; only live open PIN_3 should be submitted
+          pinIds: [PIN_2, PIN_3],
+          pinNos: [2, 3],
+          unlinkedPinIds: [PIN_2, PIN_3],
         },
       ],
     });

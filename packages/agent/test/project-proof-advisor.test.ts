@@ -342,11 +342,45 @@ describe('projectProofAdvisor (Wave 38A Slice 3)', () => {
     expect(res.fallbackReason).toBe('refused');
   });
 
-  it('rejects duplicate pinIds inside a cluster or proposal', () => {
+  it('rejects duplicate pinIds inside a cluster, across clusters, or inside a proposal', () => {
     const input = makeProofInput();
-    const bad = makeValidModelOutput();
-    bad.clusters[0]!.pinIds = [PIN_2, PIN_2];
-    expect(verifyProjectProofAdvisorOutput(bad, input)).toBeNull();
+    const dupInside = makeValidModelOutput();
+    dupInside.clusters[0]!.pinIds = [PIN_2, PIN_2];
+    expect(verifyProjectProofAdvisorOutput(dupInside, input)).toBeNull();
+
+    const dupAcross = makeValidModelOutput();
+    dupAcross.clusters[0]!.pinIds = [PIN_2, PIN_1];
+    expect(verifyProjectProofAdvisorOutput(dupAcross, input)).toBeNull();
+  });
+
+  it('rejects empty or partial taskProposals when unlinked open pins remain uncovered', () => {
+    const input = makeProofInput();
+    const emptyProposals = makeValidModelOutput();
+    emptyProposals.taskProposals = [];
+    expect(verifyProjectProofAdvisorOutput(emptyProposals, input)).toBeNull();
+
+    const partialProposals = makeValidModelOutput();
+    // Covers only PIN_2, omitting unlinked open PIN_1
+    partialProposals.taskProposals = [partialProposals.taskProposals[0]!];
+    expect(verifyProjectProofAdvisorOutput(partialProposals, input)).toBeNull();
+  });
+
+  it('accepts polite client-subject feedback thank-you replies while still rejecting autonomous agent claims', () => {
+    const inputVi = makeProofInput();
+    const politeVi = makeValidModelOutput();
+    politeVi.clientReplyDraft =
+      'Cảm ơn Quý khách đã gửi phản hồi cho bản duyệt PRF-001. Đội ngũ đã tổng hợp 2 điểm cần chỉnh sửa để cập nhật ở phiên bản tiếp theo.';
+    expect(verifyProjectProofAdvisorOutput(politeVi, inputVi)).not.toBeNull();
+
+    const inputEn = makeProofInput({ locale: 'en' });
+    const politeEn = makeValidModelOutput();
+    politeEn.clientReplyDraft =
+      'Thank you for reviewing proof PRF-001; the client has sent the message and our team has grouped 2 open points for the next revision.';
+    expect(verifyProjectProofAdvisorOutput(politeEn, inputEn)).not.toBeNull();
+
+    const agentSent = makeValidModelOutput();
+    agentSent.clientReplyDraft = 'Đã gửi phản hồi cho khách hàng về bản duyệt PRF-001.';
+    expect(verifyProjectProofAdvisorOutput(agentSent, inputVi)).toBeNull();
   });
 
   it('rejects AI clusters that omit any open pin from the target proof', async () => {

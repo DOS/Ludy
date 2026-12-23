@@ -198,10 +198,27 @@ export function ProjectProofVyCard({
     ctx.epoch !== getCacheEpoch(queryClient) ||
     !isSameOrgContext(ctx.orgId);
 
+  const liveOpenPinIds = useMemo(
+    () => new Set(proof.pins.filter((p) => p.status === 'open').map((p) => p.id)),
+    [proof.pins],
+  );
+
+  const liveUnlinkedPinIds = useMemo(
+    () =>
+      new Set(
+        proof.pins
+          .filter((p) => p.status === 'open' && p.linkedTaskId === null)
+          .map((p) => p.id),
+      ),
+    [proof.pins],
+  );
+
   const applyProposalsMutation = useMutation({
     mutationFn: async (proposalsToApply: readonly ProjectProofAdvisorTaskProposal[]) => {
       const appliedIds: string[] = [];
       for (const proposal of proposalsToApply) {
+        const openPinIds = proposal.pinIds.filter((pid) => liveOpenPinIds.has(pid));
+        if (openPinIds.length === 0) continue;
         try {
           await client.projects.proofs.applyProposal({
             projectId,
@@ -209,7 +226,7 @@ export function ProjectProofVyCard({
             title: proposal.title,
             description: proposal.description,
             priority: proposal.priority,
-            pinIds: proposal.pinIds,
+            pinIds: openPinIds,
             idempotencyKey: getProposalIdempotencyKey(proposal.id),
           });
           appliedIds.push(proposal.id);
@@ -253,16 +270,6 @@ export function ProjectProofVyCard({
       setActionError(errorMessage(err));
     },
   });
-
-  const liveUnlinkedPinIds = useMemo(
-    () =>
-      new Set(
-        proof.pins
-          .filter((p) => p.status === 'open' && p.linkedTaskId === null)
-          .map((p) => p.id),
-      ),
-    [proof.pins],
-  );
 
   const pinRevisionNoById = useMemo(() => {
     const revNoByRevId = new Map<string, number>();
