@@ -253,9 +253,7 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       },
     );
 
-    const workOrder = await exec<{ workOrder: { id: string } }>(
-      orgId,
-      owner.userId,
+    const workOrder = await rt.execute<{ workOrder: { id: string; vendorName: string } }>(
       'projects.work_order.create',
       {
         projectId: proj.projectId,
@@ -269,6 +267,7 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
         currency: 'VND',
         vatRate: '8%',
       },
+      { actor: asUser(owner.userId), orgId },
     );
 
     const snagInWarranty = await exec<ProjectSnagMutateResult>(
@@ -1790,6 +1789,7 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     // Busy fallback
     const busyBudget = new DraftBudget({ perUserPerMinute: 1 });
     const heldTicket = busyBudget.take(orgId, owner.userId);
+    expect(heldTicket.allowed).toBe(true);
     try {
       const busyRes = await prepareProjectWarrantyAdvisor(
         projectWarrantyAdvisorAi(reader, busyBudget),
@@ -1801,7 +1801,7 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       );
       expect(busyRes.aiState).toBe('busy');
     } finally {
-      heldTicket.release();
+      if (heldTicket.allowed) heldTicket.release();
     }
 
     // Refused fallback on poisoned AI output
