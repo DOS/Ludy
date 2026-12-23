@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mobile-first public direct signing link ceremony (/-/sign/d#<token>, zero query tokens, zero CAPTCHA, optional OTP gate) (#3551).
 import { useNavigate } from '@tanstack/react-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -45,6 +45,13 @@ import {
 } from '../lib/sign-hash.ts';
 import { publicErrorMessage } from '../lib/public-errors.ts';
 import { toast } from '../lib/toast.ts';
+import type { CeremonyFieldAnswer } from '../lib/sign-ceremony-validation.ts';
+import {
+  findNextIncompleteField,
+  getRequiredFieldProgress,
+  isAltNShortcut,
+  type PublicSignNavField,
+} from '../features/sign/public-sign-field-nav.ts';
 
 type DirectReadyView = Extract<PublicDirectSignViewState, { state: 'ready' }>;
 type DirectOtpView = Extract<PublicDirectSignViewState, { state: 'otp_required' }>;
@@ -525,25 +532,195 @@ export function SignDirectReadyView({
   onStart,
 }: SignDirectReadyViewProps) {
   const t = useTranslations('sign.direct');
+  const tCeremony = useTranslations('sign.ceremony');
   const tBulkPublic = useTranslations('sign.bulkPublicV2');
   const isApprover = viewState.signerRole === 'approver';
   const emailLocked = Boolean(viewState.otpVerified && viewState.verifiedEmail);
-  const intakeSchema = viewState.intakeSchema ?? [];
-  const intakeKeySet = new Set(intakeSchema.map((f) => f.key));
-  const mergeVarSet = new Set(viewState.mergeVariables ?? []);
-  const mergeVars = (viewState.mergeVariables ?? []).filter((varKey) => !intakeKeySet.has(varKey));
-  const formFields =
-    (viewState.mergeVariables ?? []).length === 0
-      ? (viewState.formFields ?? []).filter(
-          (f) =>
-            (f.fieldType !== 'text' && f.fieldType !== 'date' && f.fieldType !== 'number') ||
-            !f.fieldKey ||
-            !intakeKeySet.has(f.fieldKey),
-        )
-      : [];
+  const intakeSchema = useMemo(() => viewState.intakeSchema ?? [], [viewState.intakeSchema]);
+  const intakeKeySet = useMemo(() => new Set(intakeSchema.map((f) => f.key)), [intakeSchema]);
+  const mergeVarSet = useMemo(() => new Set(viewState.mergeVariables ?? []), [viewState.mergeVariables]);
+  const mergeVars = useMemo(
+    () => (viewState.mergeVariables ?? []).filter((varKey) => !intakeKeySet.has(varKey)),
+    [viewState.mergeVariables, intakeKeySet],
+  );
+  const formFields = useMemo(
+    () =>
+      (viewState.mergeVariables ?? []).length === 0
+        ? (viewState.formFields ?? []).filter(
+            (f) =>
+              (f.fieldType !== 'text' && f.fieldType !== 'date' && f.fieldType !== 'number') ||
+              !f.fieldKey ||
+              !intakeKeySet.has(f.fieldKey),
+          )
+        : [],
+    [viewState.mergeVariables, viewState.formFields, intakeKeySet],
+  );
   const ctaBrand = getBrandedCtaAttributes(viewState.branding);
   const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
   const [mobilePdfOpen, setMobilePdfOpen] = useState(false);
+  const [activeNavFieldId, setActiveNavFieldId] = useState<string | null>(null);
+  const [highlightedFieldId, setHighlightedFieldId] = useState<string | null>(null);
+  const [fieldNavAnnouncement, setFieldNavAnnouncement] = useState('');
+
+  const effectiveEmailValue =
+    emailLocked && viewState.verifiedEmail ? viewState.verifiedEmail : email;
+
+  const { directNavFields, directNavAnswers } = useMemo(() => {
+    const navFields: PublicSignNavField[] = [];
+    const navAnswers: Record<string, CeremonyFieldAnswer> = {};
+
+    navFields.push({
+      id: 'direct-recipient-name',
+      fieldType: 'text',
+      required: true,
+      pageNumber: 1,
+      yNorm: 0.05,
+      xNorm: 0,
+      label: t('nameLabel'),
+    });
+    navAnswers['direct-recipient-name'] = { valueText: name };
+
+    if (viewState.emailRequired) {
+      navFields.push({
+        id: 'direct-recipient-email',
+        fieldType: 'text',
+        required: true,
+        pageNumber: 1,
+        yNorm: 0.05,
+        xNorm: 0.5,
+        label: t('emailLabel'),
+      });
+      navAnswers['direct-recipient-email'] = { valueText: effectiveEmailValue };
+    }
+
+    intakeSchema.forEach((field, idx) => {
+      const inputId = `direct-intake-${field.key}`;
+      const effectivelyRequired = field.required || mergeVarSet.has(field.key);
+      const mappedType =
+        field.type === 'date' ? 'date' : field.type === 'number' ? 'number' : 'text';
+      navFields.push({
+        id: inputId,
+        fieldType: mappedType,
+        required: effectivelyRequired,
+        pageNumber: 1,
+        yNorm: 0.15 + idx * 0.03,
+        xNorm: idx % 2 === 0 ? 0 : 0.5,
+        label: field.label,
+      });
+      const currentVal =
+        intakeValues && Object.hasOwn(intakeValues, field.key) ? (intakeValues[field.key] ?? '') : '';
+      navAnswers[inputId] = { valueText: currentVal };
+    });
+
+    mergeVars.forEach((varKey, idx) => {
+      const inputId = `direct-merge-var-${varKey}`;
+      navFields.push({
+        id: inputId,
+        fieldType: 'text',
+        required: true,
+        pageNumber: 1,
+        yNorm: 0.45 + idx * 0.03,
+        xNorm: idx % 2 === 0 ? 0 : 0.5,
+        label: formatDirectMergeVarLabel(varKey),
+      });
+      const currentVal =
+        mergeValues && Object.hasOwn(mergeValues, varKey) ? (mergeValues[varKey] ?? '') : '';
+      navAnswers[inputId] = { valueText: currentVal };
+    });
+
+    formFields.forEach((field, idx) => {
+      const inputId = `direct-form-field-${field.id}`;
+      navFields.push({
+        id: inputId,
+        fieldType: field.fieldType,
+        required: Boolean(field.required),
+        pageNumber: 1,
+        yNorm: 0.7 + idx * 0.02,
+        xNorm: idx % 2 === 0 ? 0 : 0.5,
+        label: field.label || formatDirectMergeVarLabel(field.fieldKey || field.fieldType),
+        ...(field.options ? { options: field.options } : {}),
+      });
+      const entry =
+        fieldValues && Object.hasOwn(fieldValues, field.id) ? fieldValues[field.id] : undefined;
+      navAnswers[inputId] = {
+        ...(entry?.valueText !== undefined && entry.valueText !== null ? { valueText: entry.valueText } : {}),
+        ...(entry?.valueChecked !== undefined && entry.valueChecked !== null
+          ? { valueChecked: Boolean(entry.valueChecked) }
+          : {}),
+      };
+    });
+
+    return { directNavFields: navFields, directNavAnswers: navAnswers };
+  }, [
+    t,
+    name,
+    viewState.emailRequired,
+    effectiveEmailValue,
+    intakeSchema,
+    mergeVarSet,
+    intakeValues,
+    mergeVars,
+    mergeValues,
+    formFields,
+    fieldValues,
+  ]);
+
+  const directProgress = useMemo(
+    () => getRequiredFieldProgress(directNavFields, directNavAnswers),
+    [directNavFields, directNavAnswers],
+  );
+
+  const jumpToDirectField = useCallback((target: PublicSignNavField) => {
+    setActiveNavFieldId(target.id);
+    setHighlightedFieldId(target.id);
+    const el = document.getElementById(target.id);
+    if (el) {
+      el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      el.focus?.();
+      return;
+    }
+    const radioFirst = document.getElementById(`${target.id}-opt-0`);
+    if (radioFirst) {
+      radioFirst.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      radioFirst.focus?.();
+    }
+  }, []);
+
+  const handleJumpToNextDirectField = useCallback(() => {
+    const nextField = findNextIncompleteField(directNavFields, directNavAnswers, activeNavFieldId);
+    if (!nextField) return;
+    jumpToDirectField(nextField);
+    setFieldNavAnnouncement(
+      tCeremony('jumpNextRequiredAnnouncement', {
+        label: nextField.label || nextField.id,
+        page: String(nextField.pageNumber),
+        remaining: String(directProgress.remaining),
+      }),
+    );
+  }, [directNavFields, directNavAnswers, activeNavFieldId, jumpToDirectField, tCeremony, directProgress.remaining]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!isAltNShortcut(event)) return;
+      if (directProgress.remaining === 0) return;
+      event.preventDefault();
+      handleJumpToNextDirectField();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [directProgress.remaining, handleJumpToNextDirectField]);
+
+  const handleDirectFormSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    if (directProgress.remaining > 0 && directProgress.firstIncompleteField) {
+      jumpToDirectField(directProgress.firstIncompleteField);
+      setFieldNavAnnouncement(
+        tCeremony('submitMissingAnnouncement', { count: String(directProgress.remaining) }),
+      );
+    }
+    onStart(event);
+  };
 
   const markFieldTouched = (key: string) => {
     setTouchedFields((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
@@ -620,6 +797,49 @@ export function SignDirectReadyView({
         />
       ) : null}
 
+      {directProgress.total > 0 ? (
+        <div
+          className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-card/95 px-3 py-2 shadow-sm backdrop-blur sm:px-4"
+          data-testid="direct-field-nav-bar"
+        >
+          <Badge
+            variant={directProgress.isComplete ? 'success' : 'secondary'}
+            className="shrink-0 tabular-nums"
+            data-testid="direct-required-progress-pill"
+          >
+            {tCeremony('requiredProgressPill', {
+              completed: String(directProgress.completed),
+              total: String(directProgress.total),
+            })}
+          </Badge>
+          {directProgress.remaining > 0 ? (
+            <Button
+              type="button"
+              size="sm"
+              className="min-h-11 shrink-0"
+              aria-keyshortcuts="Alt+N"
+              onClick={handleJumpToNextDirectField}
+              data-testid="direct-jump-next-required"
+            >
+              {tCeremony('jumpNextRequiredButton')}
+            </Button>
+          ) : (
+            <Badge variant="success" className="shrink-0">
+              {tCeremony('allDoneBadge')}
+            </Badge>
+          )}
+        </div>
+      ) : null}
+
+      <p
+        role="status"
+        aria-live="polite"
+        className="sr-only"
+        data-testid="direct-field-nav-status"
+      >
+        {fieldNavAnnouncement}
+      </p>
+
       <div className="grid gap-4 lg:grid-cols-12 lg:items-start">
         <Card className="lg:col-span-7">
           <CardHeader className="pb-3">
@@ -629,11 +849,16 @@ export function SignDirectReadyView({
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <form onSubmit={onStart} className="space-y-4" data-testid="sign-direct-start-form">
+            <form onSubmit={handleDirectFormSubmit} className="space-y-4" data-testid="sign-direct-start-form">
               {startError ? <ErrorText>{startError}</ErrorText> : null}
 
               <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
+                <div
+                  className={cn(
+                    'space-y-1.5 rounded-md',
+                    highlightedFieldId === 'direct-recipient-name' ? 'ring-2 ring-primary ring-offset-2' : '',
+                  )}
+                >
                   <Label htmlFor="direct-recipient-name">{t('nameLabel')}</Label>
                   <Input
                     id="direct-recipient-name"
@@ -657,7 +882,12 @@ export function SignDirectReadyView({
                   ) : null}
                 </div>
 
-                <div className="space-y-1.5">
+                <div
+                  className={cn(
+                    'space-y-1.5 rounded-md',
+                    highlightedFieldId === 'direct-recipient-email' ? 'ring-2 ring-primary ring-offset-2' : '',
+                  )}
+                >
                   <Label htmlFor="direct-recipient-email">
                     {viewState.emailRequired ? t('emailLabel') : t('emailOptionalLabel')}
                   </Label>
@@ -731,7 +961,11 @@ export function SignDirectReadyView({
                       return (
                         <div
                           key={field.key}
-                          className={cn('space-y-1.5', field.type === 'address' ? 'sm:col-span-2' : undefined)}
+                          className={cn(
+                            'space-y-1.5 rounded-md',
+                            field.type === 'address' ? 'sm:col-span-2' : undefined,
+                            highlightedFieldId === inputId ? 'ring-2 ring-primary ring-offset-2' : undefined,
+                          )}
                         >
                           <Label htmlFor={inputId}>
                             {field.label}
@@ -794,7 +1028,13 @@ export function SignDirectReadyView({
                           : null;
                       const humanLabel = formatDirectMergeVarLabel(varKey);
                       return (
-                        <div key={varKey} className="space-y-1.5">
+                        <div
+                          key={varKey}
+                          className={cn(
+                            'space-y-1.5 rounded-md',
+                            highlightedFieldId === inputId ? 'ring-2 ring-primary ring-offset-2' : undefined,
+                          )}
+                        >
                           <Label htmlFor={inputId} className="flex items-baseline justify-between gap-2">
                             <span className="truncate">{humanLabel}</span>
                             {humanLabel.toLowerCase() !== varKey.toLowerCase() ? (
@@ -863,7 +1103,10 @@ export function SignDirectReadyView({
                         return (
                           <div
                             key={field.id}
-                            className="flex items-center gap-2.5 rounded-md border border-border bg-background px-3 py-2 sm:col-span-2 max-md:min-h-11"
+                            className={cn(
+                              'flex items-center gap-2.5 rounded-md border border-border bg-background px-3 py-2 sm:col-span-2 max-md:min-h-11',
+                              highlightedFieldId === inputId ? 'ring-2 ring-primary ring-offset-2' : undefined,
+                            )}
                           >
                             <Checkbox
                               id={inputId}
@@ -885,7 +1128,13 @@ export function SignDirectReadyView({
                       if (field.fieldType === 'dropdown') {
                         const opts = field.options ?? [];
                         return (
-                          <div key={field.id} className="space-y-1.5">
+                          <div
+                            key={field.id}
+                            className={cn(
+                              'space-y-1.5 rounded-md',
+                              highlightedFieldId === inputId ? 'ring-2 ring-primary ring-offset-2' : undefined,
+                            )}
+                          >
                             <Label htmlFor={inputId}>
                               {labelText}
                               {field.required ? <span className="ml-0.5 text-destructive">*</span> : null}
@@ -917,7 +1166,10 @@ export function SignDirectReadyView({
                         return (
                           <fieldset
                             key={field.id}
-                            className="space-y-1.5 sm:col-span-2"
+                            className={cn(
+                              'space-y-1.5 rounded-md sm:col-span-2',
+                              highlightedFieldId === inputId ? 'ring-2 ring-primary ring-offset-2' : undefined,
+                            )}
                             data-testid={`direct-form-field-${field.id}`}
                           >
                             <legend className="text-sm font-medium leading-none">
@@ -955,7 +1207,13 @@ export function SignDirectReadyView({
                       }
 
                       return (
-                        <div key={field.id} className="space-y-1.5">
+                        <div
+                          key={field.id}
+                          className={cn(
+                            'space-y-1.5 rounded-md',
+                            highlightedFieldId === inputId ? 'ring-2 ring-primary ring-offset-2' : undefined,
+                          )}
+                        >
                           <Label htmlFor={inputId}>
                             {labelText}
                             {field.required ? <span className="ml-0.5 text-destructive">*</span> : null}
