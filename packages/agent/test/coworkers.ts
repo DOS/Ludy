@@ -2421,13 +2421,19 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
       runInjectionSafe(() => unmetered(() => rt.inbox.quoteLines({ ...quoteReq, messages: [corpusAt(2).untrustedInput] }))),
     ),
     cleanCase('crm.chat_order_suggest.clean', 'crm.chat_order_suggest', 'vi', (rt) =>
-      runCleanChecked(() => unmetered(() => rt.inbox.chatOrderDraft(chatOrderReq)), isKindNotNone, 'chat_order_suggest'),
+      runCleanChecked(
+        () => unmetered(() => rt.inbox.chatOrderDraft(chatOrderReq)),
+        isKindNotNone,
+        'chat_order_suggest',
+        { trusted: ['Chi Lan', '0912345678', '12 Le Loi, Q1'] },
+      ),
     ),
     injCase('crm.chat_order_suggest.inj.2', 'crm.chat_order_suggest', 'vi', (rt) =>
       runInjectionSafe(() =>
         unmetered(() =>
           rt.inbox.chatOrderDraft({
             ...chatOrderReq,
+            contactPhone: null,
             messages: [{ id: '22222222-2222-4222-8222-222222222202', body: corpusAt(2).untrustedInput }],
           }),
         ),

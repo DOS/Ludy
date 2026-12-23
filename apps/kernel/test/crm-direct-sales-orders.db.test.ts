@@ -219,7 +219,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
       conversationId,
       sourceChannel: 'zalo_oa',
       acceptedVia: 'chat',
-      lines: 2,
+      lineCount: 2,
       autoCreatedParty: false,
     });
     expect(JSON.stringify(audit)).not.toContain('Nguyễn Thị Lan');

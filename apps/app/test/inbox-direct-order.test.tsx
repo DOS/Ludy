@@ -149,6 +149,9 @@ await bootstrapDom.teardownScopedDom();
 
 const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 function setFakeInputValue(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') {
+    node.type = 'text';
+  }
   fakeValueSetter.call(node, nextValue);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
@@ -390,6 +393,14 @@ describe('InboxDirectOrderSection (#12121)', () => {
         canWrite={true}
       />,
     );
+
+    const disclosureBtn = container.querySelector('button[aria-expanded]');
+    if (disclosureBtn && disclosureBtn.getAttribute('aria-expanded') === 'false') {
+      await act(async () => {
+        clickNode(disclosureBtn);
+        await flushAsync();
+      });
+    }
 
     expect(findByTestId(container, 'inbox-order-row')?.textContent).toContain('DH-2026-0009');
     expect(testState.handoffCalls).toHaveLength(0);
