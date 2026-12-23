@@ -137,6 +137,7 @@ export function ProjectProofCanvas({
   const [pdfFailedPage, setPdfFailedPage] = useState<number | null>(null);
   const [pdfRenderedKey, setPdfRenderedKey] = useState<string | null>(null);
   const [imageLoadedKey, setImageLoadedKey] = useState<string | null>(null);
+  const [imageErrorKey, setImageErrorKey] = useState<string | null>(null);
 
   const totalPages = Math.max(1, pdfDoc?.pageCount ?? revision.pageCount);
   const clampedPage = Math.min(Math.max(1, activePage), totalPages);
@@ -223,8 +224,10 @@ export function ProjectProofCanvas({
   }, [isPdf, pdfDoc, clampedPage, revision.id]);
 
   const showPdfFallback = isPdf && (!blob || pdfDocLoadFailed || pdfFailedPage === clampedPage);
+  const imageLoadFailed = isImage && currentImageKey !== null && imageErrorKey === currentImageKey;
+  const effectiveError = error || (imageLoadFailed ? labels.loadErrorFallback : null);
   const isVisualReady = isImage
-    ? currentImageKey !== null && imageLoadedKey === currentImageKey
+    ? currentImageKey !== null && imageLoadedKey === currentImageKey && !imageLoadFailed
     : isPdf
       ? !showPdfFallback && pdfRenderedKey === currentPdfKey
       : false;
@@ -423,20 +426,25 @@ export function ProjectProofCanvas({
             <ProjectIcon name="file" className="size-5 animate-pulse" />
             <p>{labels.loadingPreview}</p>
           </div>
-        ) : error ? (
+        ) : effectiveError ? (
           <div
             className="flex min-h-72 flex-col items-center justify-center gap-3 p-6 text-center"
             data-testid={`${testIdPrefix}-error`}
           >
             <ProjectIcon name="alertTriangle" className="size-5 text-destructive" />
-            <p className="max-w-md text-xs text-destructive">{error || labels.loadErrorFallback}</p>
+            <p className="max-w-md text-xs text-destructive">
+              {effectiveError || labels.loadErrorFallback}
+            </p>
             {onRetryLoad && (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 className="min-h-11 md:min-h-8"
-                onClick={onRetryLoad}
+                onClick={() => {
+                  setImageErrorKey(null);
+                  onRetryLoad();
+                }}
                 data-testid={`${testIdPrefix}-retry-btn`}
               >
                 {labels.retryBtn}
@@ -461,7 +469,16 @@ export function ProjectProofCanvas({
                 alt={revision.filename}
                 draggable={false}
                 onLoad={() => {
-                  if (currentImageKey) setImageLoadedKey(currentImageKey);
+                  if (currentImageKey) {
+                    setImageErrorKey((prev) => (prev === currentImageKey ? null : prev));
+                    setImageLoadedKey(currentImageKey);
+                  }
+                }}
+                onError={() => {
+                  if (currentImageKey) {
+                    setImageLoadedKey((prev) => (prev === currentImageKey ? null : prev));
+                    setImageErrorKey(currentImageKey);
+                  }
                 }}
                 data-testid={`${testIdPrefix}-image`}
                 className="block h-auto max-h-[68vh] w-auto max-w-full"

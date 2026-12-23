@@ -1603,24 +1603,29 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
   });
 
   it('recovers from 409 PROJECT_PROOF_REVISION_STALE by jumping to the refreshed latest revision', async () => {
-    const container = domHarness.createContainer();
+    const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
     const onRefresh = vi.fn();
-    const initialProof = makePortalProof();
+    const initialProof = samplePortalProof();
     const REV_3_ID = '00000000-0000-4000-8000-000000000303';
     const loadedRevisionIds: string[] = [];
 
-    const staleFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const staleFetch: typeof fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
-      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
-      if (url === '/api/projects/portal/proof/file') {
-        loadedRevisionIds.push(String(body.revisionId ?? ''));
+      const payload = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (url.endsWith('/api/projects/portal/proof/file')) {
+        loadedRevisionIds.push(String(payload.revisionId ?? ''));
         return new Response(new Blob(['img'], { type: 'image/png' }), {
           status: 200,
           headers: { 'content-type': 'image/png' },
         });
       }
-      if (url === '/api/projects/portal/proof/decide') {
-        return new Response(JSON.stringify({ error: 'PROJECT_PROOF_REVISION_STALE' }), {
+      if (url.endsWith('/api/projects/portal/proof/decide')) {
+        return new Response(JSON.stringify({ code: 'PROJECT_PROOF_REVISION_STALE', message: 'Stale' }), {
           status: 409,
           headers: { 'content-type': 'application/json' },
         });
@@ -1671,6 +1676,7 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
     // Parent refresh delivers v3 prepended ahead of v2
     const refreshedProof: ProjectPortalPublicProof = {
       ...initialProof,
+      currentRevisionNo: 3,
       revisions: [
         {
           id: REV_3_ID,
@@ -1705,14 +1711,19 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
     });
 
     expect(loadedRevisionIds).toContain(REV_3_ID);
-    expect(container.querySelector('[data-testid="portal-proof-decision-error"]')).toBeNull();
+    // Keep stale warning visible after jump so the client knows their prior decision was not recorded,
+    // while switching immediately to v3 with the decision bar ready.
+    expect(container.querySelector('[data-testid="portal-proof-decision-error"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="portal-proof-decision-bar"]')).not.toBeNull();
   });
 
   it('allows keyboard users to move the draft pin with Arrow and Shift+Arrow keys', async () => {
-    const container = domHarness.createContainer();
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
     const placed: Array<{ pageNo: number; xPct: string; yPct: string }> = [];
-    const baseRevision = makeRevision({
+    const baseRevision = sampleRevisionItem({
       id: REV_2_ID,
       revisionNo: 2,
       filename: 'keyboard-move.png',
@@ -1760,7 +1771,7 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
             selectedPinId={null}
             draftPin={currentDraft}
             activePage={1}
-            canPin={true}
+            canPlacePin={true}
             onPageChange={() => undefined}
             onSelectPin={() => undefined}
             onPlacePin={(coords) => {

@@ -529,7 +529,8 @@ export function ProjectProofsPanel({
         setActivePage(1);
         setDraftPin(null);
         setSelectedPinId(null);
-        setDecisionError(null);
+        setPendingDecision(null);
+        setDecisionNote('');
         return;
       }
     }
@@ -538,6 +539,9 @@ export function ProjectProofsPanel({
       pendingRevisionIdRef.current = null;
       if (selectedRevisionId !== targetId) {
         setSelectedRevisionId(targetId);
+        setPendingDecision(null);
+        setDecisionNote('');
+        setDecisionError(null);
       }
       return;
     }
@@ -554,6 +558,8 @@ export function ProjectProofsPanel({
       setActivePage(1);
       setDraftPin(null);
       setSelectedPinId(null);
+      setPendingDecision(null);
+      setDecisionNote('');
     }
   }, [activeProof, revisions, activeRevision, selectedRevisionId]);
 
@@ -1128,7 +1134,7 @@ export function ProjectProofsPanel({
           <div className="min-w-0 space-y-4" data-testid="proof-studio-detail">
             {detailQuery.isLoading && !activeDetail ? (
               <ListSkeleton rows={4} />
-            ) : detailQuery.isError ? (
+            ) : detailQuery.isError && !activeDetail ? (
               <ErrorText>{errorMessage(detailQuery.error)}</ErrorText>
             ) : activeProof ? (
               <>
@@ -1214,6 +1220,9 @@ export function ProjectProofsPanel({
                                     setActivePage(1);
                                     setSelectedPinId(null);
                                     setDraftPin(null);
+                                    setPendingDecision(null);
+                                    setDecisionNote('');
+                                    setDecisionError(null);
                                   }}
                                   data-testid={`proof-rev-btn-v${rev.revisionNo}`}
                                 >

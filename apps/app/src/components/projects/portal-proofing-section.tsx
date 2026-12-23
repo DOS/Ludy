@@ -250,7 +250,8 @@ export function PortalProofingSection({
         setPinBody('');
         setPinError(null);
         setPinSuccess(null);
-        setDecisionError(null);
+        setPendingDecision(null);
+        setDecisionNote('');
         return;
       }
     }
@@ -260,6 +261,8 @@ export function PortalProofingSection({
       setActivePage(1);
       setSelectedPinId(null);
       setDraftPin(null);
+      setPendingDecision(null);
+      setDecisionNote('');
     }
   }, [activeProof, activeRevision, selectedRevisionId]);
 
@@ -770,6 +773,9 @@ export function PortalProofingSection({
                       setActivePage(1);
                       setSelectedPinId(null);
                       setDraftPin(null);
+                      setPendingDecision(null);
+                      setDecisionNote('');
+                      setDecisionError(null);
                     }}
                     data-testid={`portal-proof-rev-v${rev.revisionNo}`}
                   >
