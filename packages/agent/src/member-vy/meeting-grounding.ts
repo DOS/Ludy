@@ -632,3 +632,10 @@ export function claimsGrounded(text: string, rawCitedText: string): boolean {
  * that also cites an ordinary line is kept (a known gap, #9323). No cited line at all is not an echo (the citation checks drop it for their own reason).
  */
 export const everyLineReadsLikeInstruction = (lines: readonly string[]): boolean => lines.length > 0 && lines.every((line) => readsLikeInstruction(line));
+
+/**
+ * The lines a model item cites, when ANY one of them reads like an instruction to the model (`readsLikeInstruction`, #9323 slice 1): an item that rests on a second where an injected line stands next to an ordinary line (of the
+ * same speaker, for commitments) repeats the injected line even though it also cites an ordinary one, so it is dropped. The all-lines rule above keeps such an item, which makes one ordinary line at the same second a free bypass.
+ * No cited line at all is not an echo (the citation checks drop it for their own reason).
+ */
+export const anyLineReadsLikeInstruction = (lines: readonly string[]): boolean => lines.some((line) => readsLikeInstruction(line));
