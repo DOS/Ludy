@@ -322,7 +322,7 @@ export const zProjectProofUpdateInput = z.strictObject({
     .optional(),
   deliverableKind: zProjectProofKind.optional(),
   portalVisible: z.boolean().optional(),
-  status: z.enum(['draft', 'in_review', 'changes_requested']).optional(),
+  status: z.enum(['draft', 'in_review']).optional(),
 });
 export type ProjectProofUpdateInput = z.input<typeof zProjectProofUpdateInput>;
 

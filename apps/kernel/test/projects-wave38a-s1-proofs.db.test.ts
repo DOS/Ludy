@@ -13,6 +13,7 @@
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
 import { SignJWT } from 'jose';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -87,8 +88,16 @@ class MemoryStore implements BlobStore {
 const enc = new TextEncoder();
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
 const PDF_TWO_PAGES_BYTES = enc.encode(
-  '%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Type /Page >> endobj\n%%EOF\n',
+  '%PDF-1.4\n1 0 obj << /Type /Pages /Count 2 /Kids [2 0 R 3 0 R] >> endobj\n2 0 obj << /Type /Page >> endobj\n3 0 obj << /Type /Page >> endobj\n%%EOF\n',
 );
+const COMPRESSED_OBJSTM_PAYLOAD = deflateSync(
+  enc.encode('10 0 << /Type /Pages /Count 3 /Kids [11 0 R 12 0 R 13 0 R] >>'),
+);
+const PDF_COMPRESSED_THREE_PAGES_BYTES = Buffer.concat([
+  Buffer.from('%PDF-1.5\n1 0 obj << /Type /ObjStm /Filter /FlateDecode /N 1 /First 5 >>\nstream\n', 'latin1'),
+  COMPRESSED_OBJSTM_PAYLOAD,
+  Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+]);
 const SVG_BYTES = enc.encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
 const HTML_BYTES = enc.encode('<!DOCTYPE html><html><body><script>alert(1)</script></body></html>');
 
@@ -116,8 +125,8 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
   let rt: Runtime;
   let workerRt: Runtime;
   let app: ReturnType<typeof createHttpApp>;
+  let appUnentitled: ReturnType<typeof createHttpApp>;
   let sessionKey: Buffer;
-  const entitledOrgs = new Set<string>();
   const store = new MemoryStore();
 
   type Person = { id: string; subject: string; email: string };
@@ -214,10 +223,10 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
   ) {
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(bytes)], { type: declaredType }), filename);
-    const headers: Record<string, string> = { ...(await authHeaders(who)) };
     if (notes !== undefined) {
-      headers['x-proof-notes'] = encodeURIComponent(notes);
+      form.append('notes', notes);
     }
+    const headers: Record<string, string> = { ...(await authHeaders(who)) };
     const res = await app.request(`/api/projects/${targetProjectId}/proofs/${proofId}/revisions`, {
       method: 'POST',
       body: form,
@@ -258,7 +267,7 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
     workerDb = createDb(workerPool);
 
     const shipped = ['kernel', 'projects'] as const;
-    rt = new Runtime(db, { manifests: TEST_MANIFESTS, stepUp: 'required' }).register({
+    const registry = {
       commands: [...buildKernelCommands({ shippedModules: shipped }), ...projectsCommands],
       queries: [
         ...kernelQueries({
@@ -266,12 +275,22 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
           apps: {
             shipped,
             deployment: shipped,
-            entitlements: async (targetOrgId) => (entitledOrgs.has(targetOrgId) ? ['full'] : []),
+            entitlements: async () => ['full'],
           },
         }),
         ...projectsQueries,
       ],
-    });
+    };
+    rt = new Runtime(db, {
+      manifests: TEST_MANIFESTS,
+      stepUp: 'required',
+      entitlements: async () => ['full'],
+    }).register(registry);
+    const unentitledRt = new Runtime(db, {
+      manifests: TEST_MANIFESTS,
+      stepUp: 'required',
+      entitlements: async () => [],
+    }).register(registry);
     workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, orgPurgeCommand({ store }), ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
@@ -296,6 +315,14 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
       pool: appPool,
       aiEnabled: false,
     });
+    appUnentitled = createHttpApp({
+      config,
+      runtime: unentitledRt,
+      store,
+      authenticate: createAuthenticator(config, db),
+      pool: appPool,
+      aiEnabled: false,
+    });
 
     owner = await createPerson('owner');
     member = await createPerson('member');
@@ -307,12 +334,10 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
       const r = await c.query<{ slug: string }>('SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1', [orgId]);
       return r.rows[0]!.slug;
     });
-    entitledOrgs.add(orgId);
     await inviteAndJoin(owner, member, 'member');
     await inviteAndJoin(owner, viewer, 'viewer');
 
     otherOrgId = (await createOrg(rt, asUser(otherOwner), 'Agency Khac')).orgId;
-    entitledOrgs.add(otherOrgId);
 
     projectId = (
       await exec<{ projectId: string }>(owner, 'projects.project.create', {
@@ -345,7 +370,7 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
   });
 
   it('supports internal proof CRUD, revision upload/download with magic-byte enforcement, pins, task links, and RBAC', async () => {
-    // Viewer cannot create proof
+    // Viewer and non-manager member cannot create proof (manager-only)
     await expectErrorCode(
       exec(viewer, 'projects.proof.create', {
         projectId,
@@ -353,10 +378,27 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
       }),
       'FORBIDDEN',
     );
+    await expectErrorCode(
+      exec(member, 'projects.proof.create', {
+        projectId,
+        title: 'Member attempt',
+      }),
+      'FORBIDDEN',
+    );
 
-    // Member creates a proof (PRF-001)
+    // Cannot create with portalVisible: true when 0 revisions exist
+    await expectErrorCode(
+      exec(owner, 'projects.proof.create', {
+        projectId,
+        title: 'Zero revision portal attempt',
+        portalVisible: true,
+      }),
+      'PROJECT_PROOF_NO_REVISION',
+    );
+
+    // Manager (owner) creates a proof (PRF-001)
     const created = zProjectProofMutateResult.parse(
-      await exec<ProjectProofMutateResult>(member, 'projects.proof.create', {
+      await exec<ProjectProofMutateResult>(owner, 'projects.proof.create', {
         projectId,
         title: 'Key Visual Tet 2027',
         description: 'Ban thiet ke chinh cho chien dich Tet',
@@ -371,7 +413,7 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
 
     // Cannot publish to portal before uploading at least 1 revision
     await expectErrorCode(
-      exec(member, 'projects.proof.update', {
+      exec(owner, 'projects.proof.update', {
         projectId,
         proofId: created.proof.id,
         portalVisible: true,
@@ -381,20 +423,22 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
 
     // Reject spoofed SVG & HTML uploads with zero orphan blobs
     const blobsBeforeBad = store.blobs.size;
-    const badSvg = await uploadRevision(member, projectId, created.proof.id, SVG_BYTES, 'evil.png', 'image/png');
+    const badSvg = await uploadRevision(owner, projectId, created.proof.id, SVG_BYTES, 'evil.png', 'image/png');
     expect(badSvg.status).toBe(415);
-    const badHtml = await uploadRevision(member, projectId, created.proof.id, HTML_BYTES, 'evil.pdf', 'application/pdf');
+    const badHtml = await uploadRevision(owner, projectId, created.proof.id, HTML_BYTES, 'evil.pdf', 'application/pdf');
     expect(badHtml.status).toBe(415);
     expect(store.blobs.size).toBe(blobsBeforeBad);
 
-    // Viewer cannot upload revision (403, zero orphan blobs)
+    // Viewer & plain member cannot upload revision (403, zero orphan blobs)
     const viewerUpload = await uploadRevision(viewer, projectId, created.proof.id, PNG_BYTES, 'viewer.png', 'image/png');
     expect(viewerUpload.status).toBe(403);
+    const memberUpload = await uploadRevision(member, projectId, created.proof.id, PNG_BYTES, 'member.png', 'image/png');
+    expect(memberUpload.status).toBe(403);
     expect(store.blobs.size).toBe(blobsBeforeBad);
 
-    // Upload valid PNG with deceptive .svg filename -> canonicalized to .png
+    // Upload valid PNG with deceptive .svg filename -> canonicalized to .png and multipart notes persisted
     const rev1Res = await uploadRevision(
-      member,
+      owner,
       projectId,
       created.proof.id,
       PNG_BYTES,
@@ -408,6 +452,7 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
     expect(rev1.revision.filename).toBe('hero-banner.png');
     expect(rev1.revision.contentType).toBe('image/png');
     expect(rev1.revision.pageCount).toBe(1);
+    expect(rev1.revision.notes).toBe('Phien ban dau tien cho khach xem');
     expect(rev1.proof.currentRevisionNo).toBe(1);
     expect(rev1.proof.status).toBe('in_review');
 
@@ -422,19 +467,19 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
     expect(dlRes.headers.get('content-disposition')).toContain('attachment');
     expect(new Uint8Array(await dlRes.arrayBuffer())).toEqual(PNG_BYTES);
 
-    // Upload multi-page PDF as revision 2
+    // Upload multi-page PDF with compressed ObjStm as revision 2 (detects 3 pages)
     const rev2Res = await uploadRevision(
-      member,
+      owner,
       projectId,
       created.proof.id,
-      PDF_TWO_PAGES_BYTES,
+      PDF_COMPRESSED_THREE_PAGES_BYTES,
       'brand-deck.pdf',
       'application/pdf',
     );
     expect(rev2Res.status).toBe(201);
     const rev2 = zProjectProofRevisionUploadResult.parse(rev2Res.body);
     expect(rev2.revision.revisionNo).toBe(2);
-    expect(rev2.revision.pageCount).toBe(2);
+    expect(rev2.revision.pageCount).toBe(3);
     expect(rev2.proof.currentRevisionNo).toBe(2);
 
     // Invalid pin pageNo (> pageCount) rejected
@@ -443,15 +488,15 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
         projectId,
         proofId: created.proof.id,
         revisionId: rev2.revision.id,
-        pageNo: 3,
+        pageNo: 4,
         xPct: '50.0000',
         yPct: '50.0000',
-        body: 'Trang 3 khong ton tai',
+        body: 'Trang 4 khong ton tai',
       }),
       'VALIDATION',
     );
 
-    // Create pin on page 2
+    // Member creates pin on page 2 (never leaks member email even when display_name is null)
     const pin1 = zProjectProofPinMutateResult.parse(
       await exec<ProjectProofPinMutateResult>(member, 'projects.proof.pin_create', {
         projectId,
@@ -465,6 +510,7 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
     );
     expect(pin1.pin.pinNo).toBe(1);
     expect(pin1.pin.authorKind).toBe('member');
+    expect(pin1.pin.authorName).not.toContain('@');
     expect(pin1.pin.tainted).toBe(false);
 
     // Resolve pin
@@ -511,7 +557,7 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
 
     // Archive lock on a second proof
     const created2 = zProjectProofMutateResult.parse(
-      await exec<ProjectProofMutateResult>(member, 'projects.proof.create', {
+      await exec<ProjectProofMutateResult>(owner, 'projects.proof.create', {
         projectId,
         title: 'Proof tam luu tru',
       }),
@@ -581,20 +627,30 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
       (await uploadRevision(owner, projectId, proofId, PDF_TWO_PAGES_BYTES, 'v2.pdf', 'application/pdf')).body,
     ).revision;
 
-    // Create an open Client Portal link
+    // Create a view-only link (allowClientFeedback = false) and an interactive link (allowClientFeedback = true)
+    const viewOnlyToken = randomBytes(32).toString('base64url');
+    await exec<ProjectPortalLinkMutateResult>(owner, 'projects.portal.link.create', {
+      projectId,
+      label: 'Client View-Only Portal',
+      tokenHash: tokenSha256(viewOnlyToken),
+      expiresInDays: 30,
+      allowClientFeedback: false,
+    });
+
     const token = randomBytes(32).toString('base64url');
     const link = await exec<ProjectPortalLinkMutateResult>(owner, 'projects.portal.link.create', {
       projectId,
       label: 'Client Review Portal',
       tokenHash: tokenSha256(token),
       expiresInDays: 30,
+      allowClientFeedback: true,
     });
 
-    // While portalVisible = false: omitted from portal_link_open_v2 and uniform 404 on portal routes
+    // While portalVisible = false: proofs key omitted for rolling-deploy safety and uniform 404 on portal routes
     const viewHidden = await portalView(rt, { token });
     expect(viewHidden).not.toBeNull();
     if (viewHidden && !viewHidden.requiresEmailOtp) {
-      expect(viewHidden.proofs?.some((p) => p.id === proofId) ?? false).toBe(false);
+      expect(viewHidden.proofs).toBeUndefined();
     }
     const hiddenFileRes = await app.request('/api/projects/portal/proof/file', {
       method: 'POST',
@@ -609,6 +665,39 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
       proofId,
       portalVisible: true,
     });
+
+    // View-only link can read /proof/file (200) but cannot create pins or decide (403 PORTAL_FEEDBACK_DISABLED)
+    const viewOnlyFile = await app.request('/api/projects/portal/proof/file', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', [PORTAL_TOKEN_HEADER]: viewOnlyToken },
+      body: JSON.stringify({ revisionId: rev2.id }),
+    });
+    expect(viewOnlyFile.status).toBe(200);
+    const viewOnlyPin = await app.request('/api/projects/portal/proof/pin', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', [PORTAL_TOKEN_HEADER]: viewOnlyToken },
+      body: JSON.stringify({
+        proofId,
+        revisionId: rev2.id,
+        pageNo: 1,
+        xPct: '10',
+        yPct: '10',
+        body: 'Should be blocked on view-only link',
+        authorName: 'Viewer',
+      }),
+    });
+    expect(viewOnlyPin.status).toBe(403);
+    const viewOnlyDecide = await app.request('/api/projects/portal/proof/decide', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', [PORTAL_TOKEN_HEADER]: viewOnlyToken },
+      body: JSON.stringify({
+        proofId,
+        revisionId: rev2.id,
+        decision: 'approved',
+        decidedByName: 'Viewer',
+      }),
+    });
+    expect(viewOnlyDecide.status).toBe(403);
 
     // Query-string token rejected 400
     const queryTokenRes = await app.request(`/api/projects/portal/proof/file?token=${token}`, {
@@ -665,6 +754,24 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
     expect(createdPin.pin.authorKind).toBe('client');
     expect(createdPin.pin.tainted).toBe(true);
     expect(createdPin.pin.xPct).toBe('42.2500');
+
+    // Converting a tainted client pin into a project task preserves tainted = true on ludy_kernel.task
+    const taintedTaskLink = zProjectProofPinLinkTaskResult.parse(
+      await exec<ProjectProofPinLinkTaskResult>(member, 'projects.proof.pin_link_task', {
+        projectId,
+        proofId,
+        pinId: createdPin.pin.id,
+      }),
+    );
+    expect(taintedTaskLink.createdTask).toBe(true);
+    const kernelTaskTainted = await admin(async (c) => {
+      const r = await c.query<{ tainted: boolean }>(
+        `SELECT tainted FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+        [orgId, taintedTaskLink.taskId],
+      );
+      return r.rows[0]?.tainted;
+    });
+    expect(kernelTaskTainted).toBe(true);
 
     // Stale revision decide (rev1 instead of current rev2) -> 409 PROJECT_PROOF_REVISION_STALE
     const staleDecideRes = await app.request('/api/projects/portal/proof/decide', {
@@ -771,15 +878,13 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
     });
     expect(otpAuthed.status).toBe(200);
 
-    // Uniform 404 when org loses entitlement, then restore
-    entitledOrgs.delete(orgId);
-    const unentitledRes = await app.request('/api/projects/portal/proof/file', {
+    // Uniform 404 when org lacks projects entitlement
+    const unentitledRes = await appUnentitled.request('/api/projects/portal/proof/file', {
       method: 'POST',
       headers: { 'content-type': 'application/json', [PORTAL_TOKEN_HEADER]: token },
       body: JSON.stringify({ revisionId: rev3.id }),
     });
     expect(unentitledRes.status).toBe(404);
-    entitledOrgs.add(orgId);
 
     // Uniform 404 when projects app is toggled off, then restore
     try {
@@ -841,6 +946,7 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
       label: 'PDPL Proof Link',
       tokenHash: tokenSha256(pdplToken),
       expiresInDays: 30,
+      allowClientFeedback: true,
       allowedEmails: [pdplEmail],
     });
     const otpSession = mintPortalSessionCookie(sessionKey, {

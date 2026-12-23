@@ -1838,6 +1838,7 @@ export async function portalProofPinCreate(
 ): Promise<
   | { status: 'not_found' }
   | { status: 'otp_required'; message: string }
+  | { status: 'forbidden'; code: string; message: string }
   | { status: 'conflict'; code: string; message: string }
   | { status: 'limit_reached'; code: string; message: string }
   | { status: 'validation_error'; message: string }
@@ -1890,6 +1891,7 @@ export async function portalProofPinCreate(
   if (res.status === 'error') {
     const msg = res.message ?? 'Không thể tạo ghim góp ý cho bản duyệt';
     if (res.code === 'PORTAL_OTP_REQUIRED') return { status: 'otp_required', message: msg };
+    if (res.code === 'PORTAL_FEEDBACK_DISABLED') return { status: 'forbidden', code: res.code, message: msg };
     if (res.code === 'PROJECT_PROOF_ALREADY_APPROVED') {
       return { status: 'conflict', code: res.code, message: msg };
     }
@@ -1918,6 +1920,7 @@ export async function portalProofDecide(
 ): Promise<
   | { status: 'not_found' }
   | { status: 'otp_required'; message: string }
+  | { status: 'forbidden'; code: string; message: string }
   | { status: 'conflict'; code: string; message: string }
   | { status: 'validation_error'; message: string }
   | { status: 'ok'; result: ProjectPortalProofDecideResult }
@@ -1974,6 +1977,7 @@ export async function portalProofDecide(
   if (res.status === 'error') {
     const msg = res.message ?? 'Không thể ghi nhận quyết định bản duyệt';
     if (res.code === 'PORTAL_OTP_REQUIRED') return { status: 'otp_required', message: msg };
+    if (res.code === 'PORTAL_FEEDBACK_DISABLED') return { status: 'forbidden', code: res.code, message: msg };
     if (res.code === 'PROJECT_PROOF_ALREADY_APPROVED' || res.code === 'PROJECT_PROOF_REVISION_STALE') {
       return { status: 'conflict', code: res.code, message: msg };
     }

@@ -602,7 +602,7 @@ BEGIN
     AND r.id = p_revision_id
     AND pf.portal_visible = true
     AND pf.archived_at IS NULL
-    AND pf.status <> 'archived';
+    AND pf.status NOT IN ('archived', 'draft');
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
@@ -752,6 +752,16 @@ BEGIN
     END IF;
   END IF;
 
+  IF NOT v_link.allow_client_feedback THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'orgId', v_link.org_id,
+      'status', 'error',
+      'code', 'PORTAL_FEEDBACK_DISABLED',
+      'httpStatus', 403,
+      'message', 'Liên kết cổng khách hàng này ở chế độ chỉ xem, không cho phép ghim góp ý'
+    );
+  END IF;
+
   SELECT pf.* INTO v_proof
   FROM ludy_projects.project_deliverable_proof pf
   WHERE pf.org_id = v_link.org_id
@@ -759,7 +769,7 @@ BEGIN
     AND pf.id = p_proof_id
     AND pf.portal_visible = true
     AND pf.archived_at IS NULL
-    AND pf.status <> 'archived'
+    AND pf.status NOT IN ('archived', 'draft')
   FOR SHARE;
   IF v_proof.id IS NULL THEN
     RETURN NULL;
@@ -1075,6 +1085,16 @@ BEGIN
     END IF;
   END IF;
 
+  IF NOT v_link.allow_client_feedback THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'orgId', v_link.org_id,
+      'status', 'error',
+      'code', 'PORTAL_FEEDBACK_DISABLED',
+      'httpStatus', 403,
+      'message', 'Liên kết cổng khách hàng này ở chế độ chỉ xem, không cho phép chốt duyệt bản bàn giao'
+    );
+  END IF;
+
   IF p_decision IS NULL OR p_decision NOT IN ('approved', 'changes_requested') THEN
     RETURN pg_catalog.jsonb_build_object(
       'orgId', v_link.org_id,
@@ -1124,7 +1144,7 @@ BEGIN
     AND pf.id = p_proof_id
     AND pf.portal_visible = true
     AND pf.archived_at IS NULL
-    AND pf.status <> 'archived'
+    AND pf.status NOT IN ('archived', 'draft')
   FOR UPDATE;
   IF v_proof.id IS NULL THEN
     RETURN NULL;
@@ -2662,7 +2682,7 @@ BEGIN
       AND pf.project_id = v_link.project_id
       AND pf.portal_visible = true
       AND pf.archived_at IS NULL
-      AND pf.status <> 'archived'
+      AND pf.status NOT IN ('archived', 'draft')
     ORDER BY pf.seq_no DESC, pf.id DESC
     LIMIT 50
   ) prf;
@@ -2690,9 +2710,12 @@ BEGIN
     'retainerStatement', v_retainer_statement,
     'csat', v_csat,
     'warrantyCard', v_warranty_card,
-    'defectTickets', v_defect_tickets,
-    'proofs', v_proofs
-  );
+    'defectTickets', v_defect_tickets
+  ) || CASE
+    WHEN pg_catalog.jsonb_array_length(v_proofs) > 0
+      THEN pg_catalog.jsonb_build_object('proofs', v_proofs)
+    ELSE '{}'::jsonb
+  END;
 END $$;
 
 REVOKE ALL ON FUNCTION ludy_projects.portal_link_open_v2(text, text)

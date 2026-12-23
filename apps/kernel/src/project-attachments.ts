@@ -3,6 +3,7 @@
 // streaming <= 25 MiB byte cap, magic-byte MIME classification, forced Content-Disposition: attachment + sandbox CSP,
 // and BlobStore put/rollback without ever touching ludy_kernel.file.
 import { randomUUID } from 'node:crypto';
+import { inflateSync } from 'node:zlib';
 import {
   PROJECT_COMMS_ATTACHMENT_FILENAME_MAX,
   PROJECT_COMMS_ATTACHMENT_MAX_BYTES,
@@ -279,11 +280,56 @@ function safeProofRevisionFilename(rawName: string, contentType: ProjectProofAll
   return `${base}.${canonicalExt}`;
 }
 
+const PDF_MAX_OBJ_STREAMS = 16;
+const PDF_MAX_INFLATE_BYTES = 2 * 1024 * 1024;
+
+function scanPdfPageCountInText(latin1: string): number {
+  let maxPagesCount = 0;
+  // Prefer the root /Type /Pages dictionary's /Count N over raw /Type /Page leaf counts.
+  const pagesDictRe = /<<(?:[^<>]|<<[^<>]*>>)*\/Type\s*\/Pages\b(?:[^<>]|<<[^<>]*>>)*>>/g;
+  for (const match of latin1.matchAll(pagesDictRe)) {
+    const countMatch = /\/Count\s+(\d+)/.exec(match[0]);
+    if (countMatch) {
+      const n = Number(countMatch[1]);
+      if (Number.isInteger(n) && n > maxPagesCount) {
+        maxPagesCount = n;
+      }
+    }
+  }
+  if (maxPagesCount > 0) {
+    return maxPagesCount;
+  }
+  const leafMatches = latin1.match(/\/Type\s*\/Page(?![a-zA-Z0-9_])/g);
+  return leafMatches ? leafMatches.length : 0;
+}
+
 function estimatePdfPageCount(bytes: Uint8Array): number {
-  const latin1 = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('latin1');
-  const matches = latin1.match(/\/Type\s*\/Page(?![a-zA-Z0-9_])/g);
-  const count = matches ? matches.length : 1;
-  return Math.min(Math.max(count, 1), PROJECT_PROOF_REVISION_PAGE_COUNT_MAX);
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const latin1 = buf.toString('latin1');
+  let best = scanPdfPageCountInText(latin1);
+
+  // Also inspect bounded FlateDecode /Type /ObjStm streams for PDF 1.5+ compressed page trees.
+  if (best <= 1) {
+    const objStmRe = /<<(?:[^<>]|<<[^<>]*>>)*\/Type\s*\/ObjStm\b(?:[^<>]|<<[^<>]*>>)*>>\s*stream\r?\n/g;
+    let scanned = 0;
+    for (const match of latin1.matchAll(objStmRe)) {
+      if (scanned >= PDF_MAX_OBJ_STREAMS) break;
+      scanned += 1;
+      const start = (match.index ?? 0) + match[0].length;
+      const end = latin1.indexOf('endstream', start);
+      if (end <= start) continue;
+      const slice = buf.subarray(start, end);
+      try {
+        const inflated = inflateSync(slice, { maxOutputLength: PDF_MAX_INFLATE_BYTES }).toString('latin1');
+        const found = scanPdfPageCountInText(inflated);
+        if (found > best) best = found;
+      } catch {
+        // Ignore non-deflate or malformed compressed object streams.
+      }
+    }
+  }
+
+  return Math.min(Math.max(best, 1), PROJECT_PROOF_REVISION_PAGE_COUNT_MAX);
 }
 
 export async function handleProjectProofRevisionUpload(deps: {
@@ -303,7 +349,10 @@ export async function handleProjectProofRevisionUpload(deps: {
   }
   const projectId = deps.projectId.toLowerCase();
   const proofId = deps.proofId.toLowerCase();
-  const { bytes, rawName, declaredType } = await readAttachmentUploadRequest(deps.req, PROJECT_PROOF_REVISION_MAX_BYTES);
+  const { bytes, rawName, declaredType, formNotes } = await readAttachmentUploadRequest(
+    deps.req,
+    PROJECT_PROOF_REVISION_MAX_BYTES,
+  );
   const classified = classifyAttachmentBytes(bytes, rawName, declaredType);
   if (!PROOF_ALLOWED_MIME_SET.has(classified.contentType)) {
     throw new DomainError(
@@ -315,14 +364,20 @@ export async function handleProjectProofRevisionUpload(deps: {
   const contentType = classified.contentType as ProjectProofAllowedMime;
   const filename = safeProofRevisionFilename(rawName, contentType);
   const pageCount = contentType === 'application/pdf' ? estimatePdfPageCount(bytes) : 1;
-  const rawNotesHeader = deps.req.headers.get('x-proof-notes');
+  // Prefer multipart form field 'notes' (zero custom CORS header needed); fall back to x-proof-notes header for raw uploads.
+  const rawNotesSource =
+    formNotes !== undefined && formNotes !== null
+      ? formNotes
+      : deps.req.headers.get('x-proof-notes');
   let notes: string | null = null;
-  if (rawNotesHeader && rawNotesHeader.trim().length > 0) {
-    let decoded = rawNotesHeader.trim();
-    try {
-      decoded = decodeURIComponent(decoded).trim();
-    } catch {
-      // Keep raw trimmed header if not percent-encoded.
+  if (rawNotesSource && rawNotesSource.trim().length > 0) {
+    let decoded = rawNotesSource.trim();
+    if (formNotes === undefined || formNotes === null) {
+      try {
+        decoded = decodeURIComponent(decoded).trim();
+      } catch {
+        // Keep raw trimmed header if not percent-encoded.
+      }
     }
     if (decoded.includes('\u0000') || decoded.length > PROJECT_PROOF_REVISION_NOTES_MAX) {
       throw new DomainError('VALIDATION', 422, 'Ghi chú phiên bản bản duyệt không hợp lệ');

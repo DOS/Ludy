@@ -49,7 +49,9 @@ import {
 } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { toIso } from './expenses.ts';
+import { allocateProjectTaskNumber } from './github.ts';
 import { projectsManifest } from './manifest.ts';
 import {
   READERS,
@@ -268,6 +270,18 @@ async function fetchVisibleTaskIds(trx: Trx, orgId: string, taskIds: string[]): 
   return new Set(rows.map((r) => r.id));
 }
 
+function safePublicMemberName(
+  profiles: ReadonlyMap<string, MemberProfile>,
+  userId: string,
+  fallback: string,
+): string {
+  const display = profiles.get(userId)?.displayName?.trim() ?? '';
+  if (display.length > 0 && !display.includes('@')) {
+    return sliceUtf16Safe(display, 120);
+  }
+  return fallback;
+}
+
 function hydrateRevision(row: RawRevisionRow, profiles: Map<string, MemberProfile>): ProjectProofRevisionItem {
   return {
     id: row.id,
@@ -281,7 +295,7 @@ function hydrateRevision(row: RawRevisionRow, profiles: Map<string, MemberProfil
     pageCount: Number(row.page_count),
     notes: row.notes,
     uploadedBy: row.uploaded_by,
-    uploadedByName: ownerDisplayName(row.uploaded_by, profiles),
+    uploadedByName: ownerDisplayName(profiles, row.uploaded_by),
     createdAt: toIso(row.created_at),
   };
 }
@@ -305,7 +319,7 @@ function hydratePin(
     authorName: row.author_name,
     status: row.status,
     resolvedBy: row.resolved_by,
-    resolvedByName: ownerDisplayName(row.resolved_by, profiles),
+    resolvedByName: ownerDisplayName(profiles, row.resolved_by),
     resolvedAt: row.resolved_at !== null ? toIso(row.resolved_at) : null,
     linkedTaskId:
       row.linked_task_id !== null && visibleTasks.has(row.linked_task_id) ? row.linked_task_id : null,
@@ -348,7 +362,7 @@ function hydrateProof(
     tainted: Boolean(row.tainted),
     archivedAt: row.archived_at !== null ? toIso(row.archived_at) : null,
     createdBy: row.created_by,
-    createdByName: ownerDisplayName(row.created_by, profiles),
+    createdByName: ownerDisplayName(profiles, row.created_by),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
   };
@@ -425,7 +439,7 @@ export async function loadProjectProofSummary(
         pg_catalog.count(*) FILTER (WHERE pf.status = 'changes_requested')::int AS changes_requested_cnt,
         pg_catalog.count(*) FILTER (WHERE pf.status = 'approved')::int AS approved_cnt,
         pg_catalog.count(*) FILTER (WHERE pf.status = 'archived')::int AS archived_cnt,
-        pg_catalog.count(*) FILTER (WHERE pf.portal_visible = true AND pf.archived_at IS NULL AND pf.status <> 'archived')::int AS portal_visible_cnt
+        pg_catalog.count(*) FILTER (WHERE pf.portal_visible = true AND pf.archived_at IS NULL AND pf.status NOT IN ('archived', 'draft'))::int AS portal_visible_cnt
       FROM ludy_projects.project_deliverable_proof pf
       WHERE pf.org_id = ${orgId}::uuid
         AND pf.project_id = ${projectId}::uuid`.execute(trx),
@@ -663,7 +677,14 @@ export const projectProofCreate = defineCommand({
     const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
-    assertCanManage(ctx.role, userId, project.owner_user_id);
+    assertCanManage(ctx, project, userId);
+    if (input.portalVisible) {
+      throw new DomainError(
+        'PROJECT_PROOF_NO_REVISION',
+        422,
+        'Cần tải lên ít nhất một phiên bản tệp trước khi chia sẻ bản duyệt lên cổng khách hàng',
+      );
+    }
 
     const lockKey = `projects.proof.seq:${ctx.orgId}:${project.id}`;
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${lockKey}, 0))`.execute(ctx.trx);
@@ -762,7 +783,7 @@ export const projectProofUpdate = defineCommand({
     const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
-    assertCanManage(ctx.role, userId, project.owner_user_id);
+    assertCanManage(ctx, project, userId);
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_deliverable_proof')
@@ -783,13 +804,23 @@ export const projectProofUpdate = defineCommand({
         'Bản duyệt này đã được chốt duyệt, không thể đổi trạng thái',
       );
     }
-    if (input.status === 'in_review' && Number(existing.current_revision_no) < 1) {
+    if ((input.status === 'in_review' || input.portalVisible === true) && Number(existing.current_revision_no) < 1) {
       throw new DomainError(
         'PROJECT_PROOF_NO_REVISION',
         422,
-        'Cần tải lên ít nhất một phiên bản tệp trước khi chuyển sang chờ duyệt',
+        'Cần tải lên ít nhất một phiên bản tệp trước khi chia sẻ hoặc chuyển sang chờ duyệt',
       );
     }
+    if (input.status === 'draft' && input.portalVisible === true) {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        'Không thể bật hiển thị cổng khách hàng khi đưa bản duyệt về trạng thái nháp',
+      );
+    }
+
+    const nextPortalVisible =
+      input.status === 'draft' ? false : input.portalVisible !== undefined ? input.portalVisible : undefined;
 
     const clearingChangesDecision =
       input.status !== undefined &&
@@ -804,7 +835,7 @@ export const projectProofUpdate = defineCommand({
           ? { description: normalizeOptionalText(input.description) ?? null }
           : {}),
         ...(input.deliverableKind !== undefined ? { deliverable_kind: input.deliverableKind } : {}),
-        ...(input.portalVisible !== undefined ? { portal_visible: input.portalVisible } : {}),
+        ...(nextPortalVisible !== undefined ? { portal_visible: nextPortalVisible } : {}),
         ...(input.status !== undefined ? { status: input.status } : {}),
         ...(clearingChangesDecision
           ? {
@@ -841,6 +872,13 @@ export const projectProofUpdate = defineCommand({
       code: updated.code,
       status: updated.status,
       portalVisible: updated.portal_visible,
+      ...(clearingChangesDecision && existing.decision !== null
+        ? {
+            previousDecision: existing.decision,
+            previousDecisionRevisionId: existing.decision_revision_id,
+            previousDecidedVia: existing.decided_via,
+          }
+        : {}),
     });
     await ctx.emit('projects.proof.updated', {
       projectId: project.id,
@@ -916,7 +954,7 @@ export const projectProofRevisionAdd = defineCommand({
 
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
-    assertCanManage(ctx.role, userId, project.owner_user_id);
+    assertCanManage(ctx, project, userId);
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_deliverable_proof')
@@ -1014,6 +1052,13 @@ export const projectProofRevisionAdd = defineCommand({
       contentType: revRow.content_type,
       sizeBytes: Number(revRow.size_bytes),
       pageCount: revRow.page_count,
+      ...(existing.decision !== null
+        ? {
+            previousDecision: existing.decision,
+            previousDecisionRevisionId: existing.decision_revision_id,
+            previousDecidedVia: existing.decided_via,
+          }
+        : {}),
     });
     await ctx.emit('projects.proof.revision_added', {
       projectId: project.id,
@@ -1139,7 +1184,7 @@ export const projectProofPinCreate = defineCommand({
     }
 
     const profiles = await memberProfilesMap(ctx.trx, [userId]);
-    const authorName = sliceUtf16Safe(ownerDisplayName(userId, profiles) ?? 'Thành viên', 120);
+    const authorName = safePublicMemberName(profiles, userId, 'Thành viên dự án');
 
     const inserted = (await ctx.trx
       .insertInto('ludy_projects.project_deliverable_proof_pin')
@@ -1285,7 +1330,8 @@ export const projectProofPinLinkTask = defineCommand({
   access: WRITERS,
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectProofPinLinkTaskResult> => {
-    // Canonical lock order: read unlocked before nested projects.task.create, then lock
+    const userId = userOf(ctx.actor);
+    // Canonical lock order: read unlocked before nested task creation, then lock
     // project -> proof -> pin and re-verify invariants so any conflict rolls back atomically.
     const initialProject = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
     assertNotArchived(initialProject);
@@ -1316,6 +1362,7 @@ export const projectProofPinLinkTask = defineCommand({
 
     let resolvedTaskId: string;
     let createdTask = false;
+    let createdTaintedTask = false;
     if (input.taskId !== undefined) {
       const found = await ctx.trx
         .selectFrom('ludy_projects.project_task as pt')
@@ -1345,20 +1392,58 @@ export const projectProofPinLinkTask = defineCommand({
         `Bản duyệt: ${initialProof.code} - ${initialProof.title}\nGhim #${initialPin.pin_no} (Trang ${initialPin.page_no}, tọa độ ${initialPin.x_pct}%, ${initialPin.y_pct}%)\nNgười góp ý: ${initialPin.author_name}\n\n${initialPin.body}`,
         10_000,
       );
-      const created = await ctx.run<{ projectId: string; taskId: string }>('projects.task.create', {
-        projectId: initialProject.id,
-        title: taskTitle,
-        description,
-        assigneePositionId: input.assigneePositionId ?? null,
-        priority: 'medium',
-        issueType: 'task',
-      });
-      resolvedTaskId = created.taskId;
-      createdTask = true;
+      if (initialPin.tainted) {
+        const created = await ctx.run<{ taskId: string }>('kernel.task.create_from_template', {
+          templateId: null,
+          title: taskTitle,
+          description,
+          due: null,
+          tainted: true,
+        });
+        if (input.assigneePositionId !== undefined && input.assigneePositionId !== null) {
+          await ctx.run('kernel.task.update', {
+            id: created.taskId,
+            assigneePositionId: input.assigneePositionId,
+          });
+        }
+        resolvedTaskId = created.taskId;
+        createdTask = true;
+        createdTaintedTask = true;
+      } else {
+        const created = await ctx.run<{ projectId: string; taskId: string }>('projects.task.create', {
+          projectId: initialProject.id,
+          title: taskTitle,
+          description,
+          assigneePositionId: input.assigneePositionId ?? null,
+          priority: 'medium',
+          issueType: 'task',
+        });
+        resolvedTaskId = created.taskId;
+        createdTask = true;
+      }
     }
 
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
+    if (createdTaintedTask) {
+      const columns = await loadProjectColumns(ctx.trx, ctx.orgId, project.id, false);
+      const columnId = columns.length > 0 ? resolveTaskColumnId(columns, null, 'todo') : null;
+      const taskNumber = await allocateProjectTaskNumber(ctx.trx, ctx.orgId, project.id, ctx.now);
+      await ctx.trx
+        .insertInto('ludy_projects.project_task')
+        .values({
+          org_id: ctx.orgId,
+          project_id: project.id,
+          task_id: resolvedTaskId,
+          task_number: taskNumber,
+          column_id: columnId,
+          priority: 'medium',
+          issue_type: 'task',
+          added_by: userId,
+          created_at: ctx.now,
+        })
+        .execute();
+    }
     const proof = (await ctx.trx
       .selectFrom('ludy_projects.project_deliverable_proof')
       .select(['id', 'code', 'status', 'archived_at'])
@@ -1457,7 +1542,7 @@ export const projectProofDecide = defineCommand({
     const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
-    assertCanManage(ctx.role, userId, project.owner_user_id);
+    assertCanManage(ctx, project, userId);
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_deliverable_proof')
@@ -1495,7 +1580,7 @@ export const projectProofDecide = defineCommand({
     }
 
     const actorProfiles = await memberProfilesMap(ctx.trx, [userId]);
-    const decidedByName = sliceUtf16Safe(ownerDisplayName(userId, actorProfiles) ?? 'Quản trị viên', 120);
+    const decidedByName = safePublicMemberName(actorProfiles, userId, 'Quản lý dự án');
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_deliverable_proof')
@@ -1568,7 +1653,7 @@ export const projectProofArchive = defineCommand({
     const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
-    assertCanManage(ctx.role, userId, project.owner_user_id);
+    assertCanManage(ctx, project, userId);
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_deliverable_proof')
