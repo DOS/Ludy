@@ -4126,6 +4126,70 @@ export type ProjectsProjectSnagTable = Refine<
   }
 >;
 
+export const PROJECT_DELIVERABLE_PROOF_KINDS = [
+  'design',
+  'document',
+  'video_frame',
+  'cad',
+  'other',
+] as const;
+export type ProjectDeliverableProofKind = (typeof PROJECT_DELIVERABLE_PROOF_KINDS)[number];
+
+export const PROJECT_DELIVERABLE_PROOF_STATUSES = [
+  'draft',
+  'in_review',
+  'changes_requested',
+  'approved',
+  'archived',
+] as const;
+export type ProjectDeliverableProofStatus = (typeof PROJECT_DELIVERABLE_PROOF_STATUSES)[number];
+
+export const PROJECT_DELIVERABLE_PROOF_DECISIONS = ['approved', 'changes_requested'] as const;
+export type ProjectDeliverableProofDecision = (typeof PROJECT_DELIVERABLE_PROOF_DECISIONS)[number];
+
+export const PROJECT_DELIVERABLE_PROOF_DECIDED_VIAS = ['internal', 'portal'] as const;
+export type ProjectDeliverableProofDecidedVia = (typeof PROJECT_DELIVERABLE_PROOF_DECIDED_VIAS)[number];
+
+export const PROJECT_DELIVERABLE_PROOF_CONTENT_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'application/pdf',
+] as const;
+export type ProjectDeliverableProofContentType = (typeof PROJECT_DELIVERABLE_PROOF_CONTENT_TYPES)[number];
+
+export const PROJECT_DELIVERABLE_PROOF_PIN_AUTHOR_KINDS = ['member', 'client'] as const;
+export type ProjectDeliverableProofPinAuthorKind =
+  (typeof PROJECT_DELIVERABLE_PROOF_PIN_AUTHOR_KINDS)[number];
+
+export const PROJECT_DELIVERABLE_PROOF_PIN_STATUSES = ['open', 'resolved'] as const;
+export type ProjectDeliverableProofPinStatus = (typeof PROJECT_DELIVERABLE_PROOF_PIN_STATUSES)[number];
+
+export type ProjectsProjectDeliverableProofTable = Refine<
+  G.ProjectsProjectDeliverableProofTable,
+  {
+    deliverable_kind: Generated<ProjectDeliverableProofKind>;
+    status: Generated<ProjectDeliverableProofStatus>;
+    decision: ProjectDeliverableProofDecision | null;
+    decided_via: ProjectDeliverableProofDecidedVia | null;
+  }
+>;
+
+export type ProjectsProjectDeliverableProofRevisionTable = Refine<
+  G.ProjectsProjectDeliverableProofRevisionTable,
+  {
+    content_type: ProjectDeliverableProofContentType;
+  }
+>;
+
+export type ProjectsProjectDeliverableProofPinTable = Refine<
+  G.ProjectsProjectDeliverableProofPinTable,
+  {
+    author_kind: ProjectDeliverableProofPinAuthorKind;
+    status: Generated<ProjectDeliverableProofPinStatus>;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -5090,6 +5154,9 @@ type Refined = Tables<{
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_deliverable_proof': ProjectsProjectDeliverableProofTable;
+  'ludy_projects.project_deliverable_proof_pin': ProjectsProjectDeliverableProofPinTable;
+  'ludy_projects.project_deliverable_proof_revision': ProjectsProjectDeliverableProofRevisionTable;
   'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_handover_pack': ProjectsProjectHandoverPackTable;

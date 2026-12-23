@@ -12,12 +12,13 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { FormDialog } from '../components/form-dialog.tsx';
 import { DuplicateHint } from '../components/form-panel.tsx';
-import { ErrorText, Field, LoadError, RowsSkeleton } from '../components/ui.tsx';
+import { ErrorText, Field, LoadError, RowsSkeleton, TableSkeleton } from '../components/ui.tsx';
 import {
   ACCOUNT_BROWSER_FILTERS,
   accountLabel,
@@ -88,11 +89,11 @@ export function AddSubAccountDialog({
     >
       {/* The name first: it is what the owner knows ("Vietcombank"); the parent and the code follow from it. */}
       <Field label={t('name')}>
-        {(control) => <Input {...control} required maxLength={200} placeholder={isGlobal ? t('globalNamePlaceholder') : t('namePlaceholder')} value={name} onChange={(e) => setName(e.target.value)} />}
+        {(control) => <Input {...control} className="max-md:min-h-11" required maxLength={200} placeholder={isGlobal ? t('globalNamePlaceholder') : t('namePlaceholder')} value={name} onChange={(e) => setName(e.target.value)} />}
       </Field>
       <Field label={t('parent')}>
         {(control) => (
-          <NativeSelect {...control} value={parentCode} required onChange={(e) => pickParent(e.target.value)}>
+          <NativeSelect {...control} className="max-md:min-h-11" value={parentCode} required onChange={(e) => pickParent(e.target.value)}>
             <NativeSelectOption value="">{t('pickParent')}</NativeSelectOption>
             {parents.map((a) => (
               <NativeSelectOption key={a.code} value={a.code}>
@@ -103,7 +104,7 @@ export function AddSubAccountDialog({
         )}
       </Field>
       <Field label={t('code')}>
-        {(control) => <Input {...control} className="font-mono" required maxLength={31} placeholder={isGlobal ? (parentCode ? `${parentCode}.CHECKING` : undefined) : t('codePlaceholder')} value={code} onChange={(e) => setCode(e.target.value)} />}
+        {(control) => <Input {...control} className="font-mono max-md:min-h-11" required maxLength={31} placeholder={isGlobal ? (parentCode ? `${parentCode}.CHECKING` : undefined) : t('codePlaceholder')} value={code} onChange={(e) => setCode(e.target.value)} />}
       </Field>
       <DuplicateHint testId="account-code-duplicate">{repeated ? t('duplicate', { code: repeated.code, name: repeated.name }) : null}</DuplicateHint>
       {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
@@ -130,14 +131,14 @@ function SubAccountRow({ account, canManage }: { account: ChartAccount; canManag
       <div className="flex flex-wrap items-center justify-between gap-3">
         {renaming ? (
           <form
-            className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+            className="accounting-panel-reveal flex min-w-0 flex-1 flex-wrap items-center gap-2"
             onSubmit={(e) => {
               e.preventDefault();
               update.mutate({ code: account.code, name: name.trim() });
             }}
           >
             <span className="shrink-0 py-1.5 font-mono text-foreground">{account.code}</span>
-            <Input className="min-w-40 flex-1" required maxLength={200} aria-label={t('renameOf', { code: account.code })} value={name} onChange={(e) => setName(e.target.value)} />
+            <Input className="min-w-40 flex-1 max-md:min-h-11" required maxLength={200} aria-label={t('renameOf', { code: account.code })} value={name} onChange={(e) => setName(e.target.value)} />
             <Button type="submit" variant="outline" size="sm" className="max-md:min-h-11" loading={update.isPending}>
               {t('save')}
             </Button>
@@ -155,7 +156,11 @@ function SubAccountRow({ account, canManage }: { account: ChartAccount; canManag
         )}
         {!renaming && (
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {!account.active && <Badge variant="secondary">{t('inactive')}</Badge>}
+            {!account.active && (
+              <Badge variant="secondary" className="accounting-status-badge">
+                {t('inactive')}
+              </Badge>
+            )}
             {canManage && (
               <>
                 <Button variant="ghost" size="sm" className="max-md:min-h-11" disabled={update.isPending} onClick={() => setRenaming(true)} aria-label={t('renameOf', { code: account.code })}>
@@ -177,7 +182,11 @@ function SubAccountRow({ account, canManage }: { account: ChartAccount; canManag
           </div>
         )}
       </div>
-      {update.error && <ErrorText>{errorMessage(update.error)}</ErrorText>}
+      {update.error && (
+        <div className="accounting-panel-reveal mt-2">
+          <ErrorText>{errorMessage(update.error)}</ErrorText>
+        </div>
+      )}
     </li>
   );
 }
@@ -302,7 +311,7 @@ export function ChartOfAccountsCard({
       ) : (
         <>
           {!browserOpen && browserAccountsQuery.error && !browserAccountsQuery.data && (
-            <div className="mt-3">
+            <div className="accounting-panel-reveal mt-3">
               <LoadError
                 error={browserAccountsQuery.error}
                 refetch={browserAccountsQuery.refetch}
@@ -327,15 +336,29 @@ export function ChartOfAccountsCard({
             </div>
           )}
           {browserOpen && (
-            <div id={browserPanelId} className="mt-4 space-y-3 border-t pt-4" data-testid="coa-browser-panel">
+            <div id={browserPanelId} className="accounting-panel-reveal mt-4 space-y-3 border-t pt-4" data-testid="coa-browser-panel">
               {browserAccountsQuery.error && !browserAccountsQuery.data ? (
-                <LoadError
-                  error={browserAccountsQuery.error}
-                  refetch={browserAccountsQuery.refetch}
-                  isFetching={browserAccountsQuery.isFetching}
-                />
+                <div className="accounting-panel-reveal">
+                  <LoadError
+                    error={browserAccountsQuery.error}
+                    refetch={browserAccountsQuery.refetch}
+                    isFetching={browserAccountsQuery.isFetching}
+                  />
+                </div>
               ) : browserAccountsQuery.isPending ? (
-                <RowsSkeleton />
+                // Search bar, class filter pills, and 6-column COA table near the heights they load into.
+                <div className="space-y-3" data-testid="coa-browser-skeleton">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Skeleton className="h-11 min-w-48 flex-1 md:h-9" />
+                    <Skeleton className="h-11 w-28 md:h-8" />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {ACCOUNT_BROWSER_FILTERS.map((choice) => (
+                      <Skeleton key={choice} className="h-11 w-20 rounded-md md:h-8" />
+                    ))}
+                  </div>
+                  <TableSkeleton columns={6} rows={6} rowClassName="min-h-11 py-2" />
+                </div>
               ) : (
                 <>
                   <div className="flex flex-wrap items-center gap-2">
@@ -404,7 +427,7 @@ export function ChartOfAccountsCard({
                     })}
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs text-subtle-foreground" aria-live="polite" data-testid="coa-result-count">
+                    <p className="text-xs text-subtle-foreground" role="status" aria-live="polite" data-testid="coa-result-count">
                       {t('showingCount', { shown: String(filtered.length), total: String(browserAccounts.length) })}
                     </p>
                     {hasActiveFilters && (
@@ -421,7 +444,7 @@ export function ChartOfAccountsCard({
                     )}
                   </div>
                   {filtered.length === 0 ? (
-                    <div className="rounded-md border border-dashed p-4 text-center text-sm text-subtle-foreground" data-testid="coa-empty-matches">
+                    <div className="accounting-panel-reveal rounded-md border border-dashed p-4 text-center text-sm text-subtle-foreground" data-testid="coa-empty-matches">
                       <p>{t('noMatches')}</p>
                       {hasActiveFilters && (
                         <Button
@@ -436,58 +459,60 @@ export function ChartOfAccountsCard({
                       )}
                     </div>
                   ) : (
-                    <Table
-                      container={{
-                        tabIndex: 0,
-                        role: 'region',
-                        'aria-label': t('browserTableLabel'),
-                        className: 'max-h-[420px] overflow-auto rounded-md border',
-                      }}
-                      data-testid="coa-browser-table"
-                    >
-                      <TableCaption className="sr-only">{t('browserTableLabel')}</TableCaption>
-                      <TableHeader className="sticky top-0 z-10 bg-muted">
-                        <TableRow>
-                          <TableHead scope="col">{t('colCode')}</TableHead>
-                          <TableHead scope="col">{t('colName')}</TableHead>
-                          <TableHead scope="col">{t('colClass')}</TableHead>
-                          <TableHead scope="col">{t('colParent')}</TableHead>
-                          <TableHead scope="col">{t('colType')}</TableHead>
-                          <TableHead scope="col">{t('colStatus')}</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {filtered.map((account) => {
-                          const accountClass = classifyAccountClass(account, chartStyle);
-                          return (
-                            <TableRow key={account.code}>
-                              <TableHead scope="row" className="h-auto py-2 font-mono text-sm font-medium">
-                                {account.code}
-                              </TableHead>
-                              <TableCell className="min-w-44 whitespace-normal py-2 text-foreground">
-                                {account.name}
-                              </TableCell>
-                              <TableCell className="py-2 text-muted-foreground">
-                                {t(`classes.${accountClass}`)}
-                              </TableCell>
-                              <TableCell className="py-2 font-mono text-muted-foreground">
-                                {account.parentCode ?? '-'}
-                              </TableCell>
-                              <TableCell className="py-2">
-                                <Badge variant={account.custom ? 'default' : 'outline'}>
-                                  {account.custom ? t('typeCustom') : t('typeStandard')}
-                                </Badge>
-                              </TableCell>
-                              <TableCell className="py-2">
-                                <Badge variant={account.active ? 'outline' : 'secondary'}>
-                                  {account.active ? t('active') : t('inactive')}
-                                </Badge>
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
+                    <div className="accounting-table-region">
+                      <Table
+                        container={{
+                          tabIndex: 0,
+                          role: 'region',
+                          'aria-label': t('browserTableLabel'),
+                          className: 'max-h-[420px] overflow-auto rounded-md border focus-visible:ring-2 focus-visible:ring-ring',
+                        }}
+                        data-testid="coa-browser-table"
+                      >
+                        <TableCaption className="sr-only">{t('browserTableLabel')}</TableCaption>
+                        <TableHeader className="sticky top-0 z-10 bg-muted">
+                          <TableRow>
+                            <TableHead scope="col">{t('colCode')}</TableHead>
+                            <TableHead scope="col">{t('colName')}</TableHead>
+                            <TableHead scope="col">{t('colClass')}</TableHead>
+                            <TableHead scope="col">{t('colParent')}</TableHead>
+                            <TableHead scope="col">{t('colType')}</TableHead>
+                            <TableHead scope="col">{t('colStatus')}</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {filtered.map((account) => {
+                            const accountClass = classifyAccountClass(account, chartStyle);
+                            return (
+                              <TableRow key={account.code}>
+                                <TableHead scope="row" className="h-auto py-2 font-mono text-sm font-medium">
+                                  {account.code}
+                                </TableHead>
+                                <TableCell className="min-w-44 whitespace-normal py-2 text-foreground">
+                                  {account.name}
+                                </TableCell>
+                                <TableCell className="py-2 text-muted-foreground">
+                                  {t(`classes.${accountClass}`)}
+                                </TableCell>
+                                <TableCell className="py-2 font-mono text-muted-foreground">
+                                  {account.parentCode ?? '-'}
+                                </TableCell>
+                                <TableCell className="py-2">
+                                  <Badge variant={account.custom ? 'default' : 'outline'} className="accounting-status-badge">
+                                    {account.custom ? t('typeCustom') : t('typeStandard')}
+                                  </Badge>
+                                </TableCell>
+                                <TableCell className="py-2">
+                                  <Badge variant={account.active ? 'outline' : 'secondary'} className="accounting-status-badge">
+                                    {account.active ? t('active') : t('inactive')}
+                                  </Badge>
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
                   )}
                 </>
               )}

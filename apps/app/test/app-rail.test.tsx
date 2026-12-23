@@ -204,7 +204,7 @@ describe('AppRail', () => {
 
   it('uses the same English product names in both languages (#11989)', () => {
     const names = {
-      messenger: 'Messenger',
+      messenger: 'Chat',
       teamwork: 'Teamwork',
       finance: 'Finance',
       crm: 'CRM',
@@ -218,7 +218,7 @@ describe('AppRail', () => {
     expect(en.nav.apps).toEqual(names);
     // Settings and the notification filter name a one-module app from `modules`.
     for (const { modules } of [viMessages, en]) {
-      expect(modules).toMatchObject({ messenger: 'Messenger', finance: 'Finance', crm: 'CRM', hr: 'HRM', sign: 'eSign', analytics: 'Analytics' });
+      expect(modules).toMatchObject({ messenger: 'Chat', finance: 'Finance', crm: 'CRM', hr: 'HRM', sign: 'eSign', analytics: 'Analytics' });
     }
   });
 

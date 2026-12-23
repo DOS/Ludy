@@ -14,6 +14,7 @@ import { Stepper } from '@ludy/ui/components/stepper';
 import { cn } from '@ludy/ui/lib/utils';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
+import { SignPostSignReceiptCard } from '../components/sign/SignPostSignReceiptCard.tsx';
 import {
   getBrandedCtaAttributes,
   SignBrandedFooter,
@@ -52,9 +53,11 @@ import {
   isAltNShortcut,
   type PublicSignNavField,
 } from '../features/sign/public-sign-field-nav.ts';
+import { rememberDirectHandoffReceiptMeta } from '../features/sign/post-sign-receipt.ts';
 
 type DirectReadyView = Extract<PublicDirectSignViewState, { state: 'ready' }>;
 type DirectOtpView = Extract<PublicDirectSignViewState, { state: 'otp_required' }>;
+type DirectCompletedView = Extract<PublicDirectSignViewState, { state: 'already_completed' }>;
 
 const SIMPLE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -336,6 +339,35 @@ export function handoffDirectSigningToken(
     window.location.replace(fallbackUrl);
   }
   return 'hash_fallback';
+}
+
+export interface SignDirectCompletedViewProps {
+  viewState: DirectCompletedView;
+  onPrint?: (() => void) | undefined;
+}
+
+export function SignDirectCompletedView({ viewState, onPrint }: SignDirectCompletedViewProps) {
+  return (
+    <div className="space-y-4" data-testid="sign-direct-completed">
+      <SignPostSignReceiptCard
+        receipt={{
+          title: viewState.title,
+          orgName: viewState.orgName,
+          status: viewState.status,
+          signerRole: viewState.signerRole,
+          signerName: viewState.signerName,
+          roleLabel: viewState.roleLabel,
+          completedAt: viewState.completedAt,
+          hasSealedPdf: viewState.hasSealedPdf,
+          hasCertificate: viewState.hasCertificate,
+          hasCountersigner: viewState.hasCountersigner,
+          countersignerRoleLabel: viewState.countersignerRoleLabel,
+          signers: viewState.signers,
+        }}
+        onPrint={onPrint}
+      />
+    </div>
+  );
 }
 
 export interface SignDirectOtpCardProps {
@@ -1630,6 +1662,10 @@ export function SignDirectPage() {
         ...(checked.intakeValues ? { intakeValues: checked.intakeValues } : {}),
       });
       if (linkSessionRef.current !== session) return;
+      rememberDirectHandoffReceiptMeta({
+        hasCountersigner: Boolean(snapshotView.hasCountersigner),
+        countersignerRoleLabel: snapshotView.countersignerRoleLabel ?? null,
+      });
       handoffDirectSigningToken(started.signingToken, (opts) => navigate(opts as never));
     } catch (error) {
       if (linkSessionRef.current !== session) return;
@@ -1770,6 +1806,8 @@ export function SignDirectPage() {
             onScaleChange={setScale}
             onStart={(e) => void handleStart(e)}
           />
+        ) : viewState?.state === 'already_completed' ? (
+          <SignDirectCompletedView viewState={viewState} />
         ) : null}
       </main>
       <SignBrandedFooter branding={viewState?.branding} />

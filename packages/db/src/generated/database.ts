@@ -504,6 +504,9 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_deliverable_proof': ProjectsProjectDeliverableProofTable;
+  'ludy_projects.project_deliverable_proof_pin': ProjectsProjectDeliverableProofPinTable;
+  'ludy_projects.project_deliverable_proof_revision': ProjectsProjectDeliverableProofRevisionTable;
   'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_goal_link': ProjectsProjectGoalLinkTable;
@@ -9162,6 +9165,77 @@ export interface ProjectsProjectCycleTaskHistoryTable {
   joined_at: ColumnType<Date, Date | string | undefined, Date | string>;
   left_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   left_reason: string | null;
+}
+
+/** ludy_projects.project_deliverable_proof_pin */
+export interface ProjectsProjectDeliverableProofPinTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  proof_id: string;
+  revision_id: string;
+  pin_no: number;
+  page_no: Generated<number>;
+  x_pct: string;
+  y_pct: string;
+  body: string;
+  author_kind: string;
+  author_name: string;
+  author_email_hash: string | null;
+  status: Generated<string>;
+  resolved_by: string | null;
+  resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  linked_task_id: string | null;
+  tainted: Generated<boolean>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_deliverable_proof_revision */
+export interface ProjectsProjectDeliverableProofRevisionTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  proof_id: string;
+  revision_no: number;
+  filename: string;
+  content_type: string;
+  size_bytes: string;
+  sha256: string;
+  storage_key: string;
+  page_count: Generated<number>;
+  notes: string | null;
+  uploaded_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_deliverable_proof */
+export interface ProjectsProjectDeliverableProofTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  seq_no: number;
+  code: string;
+  title: string;
+  description: string | null;
+  deliverable_kind: Generated<string>;
+  status: Generated<string>;
+  portal_visible: Generated<boolean>;
+  current_revision_no: Generated<number>;
+  decision: string | null;
+  decision_revision_id: string | null;
+  decision_note: string | null;
+  decided_via: string | null;
+  decided_by_user_id: string | null;
+  decided_by_name: string | null;
+  decided_by_email_hash: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  tainted: Generated<boolean>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.project_expense */

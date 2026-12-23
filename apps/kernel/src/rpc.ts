@@ -16197,6 +16197,17 @@ export function createRpcHandler(
           }),
         ),
       },
+      proofs: {
+        list: os.projects.proofs.list.handler(projectsQuery('projects.proof.list')),
+        get: os.projects.proofs.get.handler(projectsQuery('projects.proof.get')),
+        create: os.projects.proofs.create.handler(projectsCommand('projects.proof.create')),
+        update: os.projects.proofs.update.handler(projectsCommand('projects.proof.update')),
+        pinCreate: os.projects.proofs.pinCreate.handler(projectsCommand('projects.proof.pin_create')),
+        pinResolve: os.projects.proofs.pinResolve.handler(projectsCommand('projects.proof.pin_resolve')),
+        pinLinkTask: os.projects.proofs.pinLinkTask.handler(projectsCommand('projects.proof.pin_link_task')),
+        decide: os.projects.proofs.decide.handler(projectsCommand('projects.proof.decide')),
+        archive: os.projects.proofs.archive.handler(projectsCommand('projects.proof.archive')),
+      },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
