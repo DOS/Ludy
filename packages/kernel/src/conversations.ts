@@ -209,6 +209,12 @@ import { DomainError, conversationKey, defineCommand, defineQuery, newConversati
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
 import { parseBusinessAccounts } from './channels.ts';
 import { conversationDraftOutcomes } from './conversation-draft-outcomes.ts';
+import {
+  autoAssignInboundConversation,
+  conversationRoutingCommands,
+  conversationRoutingQueries,
+  lockOrgRoutingIfEnabled,
+} from './conversation-routing.ts';
 import { acquireDyBundleConvLocks, deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, lockSourceConversationParties, scrubRemovedInboundBundles, scrubSupersededInboundBundles } from './conversation-erase.ts';
 import { evaluateAwayReplyGate, formatAwayReplySetting, type AwayReplySettingRow } from './conversations-away-reply.ts';
 import { createMailMessage, mailAddressHash, unsubscribedEmailPartyIds } from './mail.ts';
@@ -261,6 +267,8 @@ interface ConversationRow {
   sender_unverified: boolean;
   status: ConversationStatus;
   assignee_user_id: string | null;
+  assignment_manual: boolean;
+  intent: ConversationIntent | null;
   last_seq: number;
   last_inbound_at: Date | null;
   last_message_at: Date | null;
@@ -277,7 +285,7 @@ interface ConversationRow {
 }
 const CONVERSATION_COLUMNS = [
   'id', 'channel_connection_id', 'kind', 'external_thread_id', 'external_post_id', 'identity_id', 'party_id', 'party_linked_by', 'sender_unverified', 'status',
-  'assignee_user_id', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'resolved_at', 'referral_ad_id', 'away_reply_last_day',
+  'assignee_user_id', 'assignment_manual', 'intent', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'resolved_at', 'referral_ad_id', 'away_reply_last_day',
   'lead_form_name', 'lead_ad_name', 'lead_form_id', 'marketplace_order_no', 'campaign_id', 'campaign_mail_message_id',
 ] as const;
 
@@ -1110,6 +1118,11 @@ async function ingestEvents(
         FROM pg_catalog.unnest(${batchContactIds}::text[]) AS t(u)`.execute(ctx.trx);
       for (const row of hashedBatch.rows) tombstoneKeyByContact.set(row.u, row.h);
     }
+    if (newMsgSet.size > 0) {
+      // Acquire the org-level routing advisory lock once before locking customer keys or conversation rows,
+      // and only when the batch carries at least one new message (duplicate redeliveries take zero locks).
+      await lockOrgRoutingIfEnabled(ctx);
+    }
     await lockCustomerKeys(ctx, connection.provider, [...batchContactIds, ...tombstoneKeyByContact.values(), ...extraK1Locks]);
     // Pre-lock existing batch conversations only for new (not yet stored) messages in deterministic id order in a single batch query.
     const directKeys = new Set<string>();
@@ -1662,6 +1675,8 @@ export const conversationLeadIngest = defineCommand({
     const formId = input.formId ?? null;
     const adId = input.adId ?? null;
 
+    // Acquire the org-level routing advisory lock before inserting/locking the new lead conversation row.
+    await lockOrgRoutingIfEnabled(ctx);
     const conversation = await ctx.trx
       .insertInto('ludy_kernel.conversation')
       .values({
@@ -1690,6 +1705,7 @@ export const conversationLeadIngest = defineCommand({
       .returning('id')
       .executeTakeFirstOrThrow();
 
+    const leadBody = formatLeadBody(input.fields);
     await ctx.trx
       .insertInto('ludy_kernel.conversation_message')
       .values({
@@ -1703,7 +1719,7 @@ export const conversationLeadIngest = defineCommand({
         sent_at: safeSentAt,
         received_at: ctx.now,
         author_kind: 'contact',
-        body: formatLeadBody(input.fields),
+        body: leadBody,
         author_identity_id: identity.id,
         send_state: null,
         tainted: true,
@@ -1712,9 +1728,18 @@ export const conversationLeadIngest = defineCommand({
       })
       .execute();
 
+    const routedLead = await autoAssignInboundConversation(ctx, {
+      conversationId: conversation.id,
+      channelProvider: connection.provider,
+      channelConnectionId: input.connectionId,
+      conversationKind: 'lead',
+      inboundText: leadBody,
+      currentAssigneeUserId: null,
+      assignmentManual: false,
+    });
     // lead_ingest is webhook-only (never historical backfill) and strictly deduplicated per leadgen_id,
     // so every newly created lead routes a notification even if Meta delayed webhook delivery past NEW_NOTICE_AGE_MS.
-    await routeNewConversation(ctx, conversation.id, null, 1);
+    await routeNewConversation(ctx, conversation.id, routedLead.assigneeUserId, 1);
 
     ctx.audit({
       connection_id: input.connectionId,
@@ -1980,6 +2005,7 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
       party_id: mergedParty.partyId,
       party_linked_by: mergedParty.partyLinkedBy,
       assignee_user_id: target.assignee_user_id ?? source.assignee_user_id,
+      assignment_manual: target.assignment_manual || source.assignment_manual,
       status,
       ...(status === 'resolved' ? {} : { resolved_at: null, resolved_by: null }),
       updated_at: ctx.now,
@@ -1998,8 +2024,8 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
 
 // Threads (#3139): a reply names its direct parent, and a reply whose parent has not been stored opens a thread named by that parent's id. When the parent
 // is stored later (a lost notice, or notices that arrive out of order), the thread it opened is folded into the one the parent joined.
-async function foldThreadsOpenedByMessage(ctx: CommandContext, connectionId: string, provider: string, event: ConversationEvent, landedIn: string): Promise<void> {
-  if (provider !== 'threads' || event.kind !== 'comment_thread') return;
+async function foldThreadsOpenedByMessage(ctx: CommandContext, connectionId: string, provider: string, event: ConversationEvent, landedIn: string): Promise<boolean> {
+  if (provider !== 'threads' || event.kind !== 'comment_thread') return false;
   const opened = await ctx.trx
     .selectFrom('ludy_kernel.conversation')
     .select('id')
@@ -2009,12 +2035,13 @@ async function foldThreadsOpenedByMessage(ctx: CommandContext, connectionId: str
     .where('external_thread_id', '=', event.messageId)
     .where('id', '!=', landedIn)
     .executeTakeFirst();
-  if (!opened) return;
+  if (!opened) return false;
   const done = await mergeConversationInto(ctx, opened.id, landedIn);
-  if (!done) return;
+  if (!done) return false;
   const list = mergesOfIngest.get(ctx) ?? [];
   list.push(done);
   mergesOfIngest.set(ctx, list);
+  return true;
 }
 
 const SES_REWRITTEN_MESSAGE_ID = /^<([^<>\s@]+)@(?:[a-z0-9-]+\.)?amazonses\.com>$/i;
@@ -3205,13 +3232,55 @@ async function ingestEvent(
       predatesResolution,
     });
   }
-  await foldThreadsOpenedByMessage(ctx, connectionId, provider, event, conversation.id);
-  // A thread that is New now and was not before (a first message, or a customer writing again after it was answered or resolved) is told to the
-  // members who can answer it (CV3).
+  const folded = await foldThreadsOpenedByMessage(ctx, connectionId, provider, event, conversation.id);
+  let effectiveAssignee = conversation.assignee_user_id;
+  let effectiveAssignmentManual = conversation.assignment_manual;
+  if (folded) {
+    const refreshed = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['assignee_user_id', 'assignment_manual'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', conversation.id)
+      .executeTakeFirst();
+    if (refreshed) {
+      effectiveAssignee = refreshed.assignee_user_id;
+      effectiveAssignmentManual = refreshed.assignment_manual;
+    }
+  }
+  let autoAssignedNow = false;
+  const isFreshInboundForRouting =
+    event.kind === 'email' || sentAt.getTime() > ctx.now.getTime() - NEW_NOTICE_AGE_MS;
+  if (
+    inbound &&
+    status === 'new' &&
+    !predatesResolution &&
+    !event.removed &&
+    !event.edited &&
+    !event.hiddenOnly &&
+    effectiveAssignee === null &&
+    !effectiveAssignmentManual &&
+    isFreshInboundForRouting
+  ) {
+    const routed = await autoAssignInboundConversation(ctx, {
+      conversationId: conversation.id,
+      channelProvider: provider,
+      channelConnectionId: connectionId,
+      conversationKind: event.kind,
+      inboundText: event.text ?? '',
+      currentAssigneeUserId: effectiveAssignee,
+      assignmentManual: effectiveAssignmentManual,
+    });
+    if (routed.assigned && routed.assigneeUserId !== null) {
+      effectiveAssignee = routed.assigneeUserId;
+      autoAssignedNow = true;
+    }
+  }
+  // A thread that is New now and was not before (a first message, a customer writing again after it was answered or resolved,
+  // or a previously unassigned thread that just matched a routing rule) is told to the members who can answer it (CV3, #12124).
   // Not for a message the platform dated more than a day ago: an old thread brought in by a history read or a reconcile is not news, and a burst of
   // them would be a notice for each reader.
-  if (inbound && status === 'new' && (conversation.status !== 'new' || conversation.last_seq === 0) && (event.kind === 'email' || sentAt.getTime() > ctx.now.getTime() - NEW_NOTICE_AGE_MS)) {
-    await routeNewConversation(ctx, conversation.id, conversation.assignee_user_id, seq);
+  if (inbound && status === 'new' && (conversation.status !== 'new' || conversation.last_seq === 0 || autoAssignedNow) && (event.kind === 'email' || sentAt.getTime() > ctx.now.getTime() - NEW_NOTICE_AGE_MS)) {
+    await routeNewConversation(ctx, conversation.id, effectiveAssignee, seq);
   }
   if (
     inbound &&
@@ -4339,6 +4408,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       })
       .returning('id')
       .executeTakeFirstOrThrow();
+    const isMcpWrite = await inMcpEngageWrite(ctx);
     await ctx.trx
       .updateTable('ludy_kernel.conversation')
       .set({
@@ -4349,6 +4419,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
         resolved_by: null,
         // Answering a thread nobody holds takes it; one held by another stays theirs.
         assignee_user_id: conversation.assignee_user_id ?? me,
+        ...(isMcpWrite ? {} : { assignment_manual: true }),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -4478,6 +4549,7 @@ export const conversationReplyPrivately = defineCommand({
         reply_window_until: privateReplyDeadline,
         status: 'pending',
         assignee_user_id: me,
+        assignment_manual: true,
         opened_at: ctx.now,
         created_at: ctx.now,
         updated_at: ctx.now,
@@ -5766,7 +5838,17 @@ export const conversationAssign = defineCommand({
     if (input.assigneeUserId && !(await mayAssign(ctx, conversation, input.assigneeUserId))) {
       throw new DomainError('ASSIGNEE_NOT_ALLOWED', 422, 'Người này không xử lý được hội thoại này');
     }
-    await ctx.trx.updateTable('ludy_kernel.conversation').set({ assignee_user_id: input.assigneeUserId, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', conversation.id).execute();
+    const isMcpWrite = await inMcpEngageWrite(ctx);
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation')
+      .set({
+        assignee_user_id: input.assigneeUserId,
+        ...(isMcpWrite ? {} : { assignment_manual: true }),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', conversation.id)
+      .execute();
     ctx.audit({ conversation_id: conversation.id, assigned: input.assigneeUserId !== null });
     return { conversationId: conversation.id };
   },
@@ -6002,11 +6084,20 @@ export const conversationBulkAssign = defineCommand({
       done.push(row!.id);
     }
     if (done.length > 0) {
-      await sql`
-        UPDATE ludy_kernel.conversation
-        SET assignee_user_id = ${input.assigneeUserId}::uuid, updated_at = ${ctx.now}::timestamptz
-        WHERE org_id = ${ctx.orgId}::uuid
-          AND id = ANY(${done}::uuid[])`.execute(ctx.trx);
+      const isMcpWrite = await inMcpEngageWrite(ctx);
+      if (isMcpWrite) {
+        await sql`
+          UPDATE ludy_kernel.conversation
+          SET assignee_user_id = ${input.assigneeUserId}::uuid, updated_at = ${ctx.now}::timestamptz
+          WHERE org_id = ${ctx.orgId}::uuid
+            AND id = ANY(${done}::uuid[])`.execute(ctx.trx);
+      } else {
+        await sql`
+          UPDATE ludy_kernel.conversation
+          SET assignee_user_id = ${input.assigneeUserId}::uuid, assignment_manual = true, updated_at = ${ctx.now}::timestamptz
+          WHERE org_id = ${ctx.orgId}::uuid
+            AND id = ANY(${done}::uuid[])`.execute(ctx.trx);
+      }
     }
     ctx.audit({
       assigned: input.assigneeUserId !== null,
@@ -9623,6 +9714,7 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     conversationDraftEnqueue,
     conversationDraftRecord,
     conversationDraftDiscard,
+    ...conversationRoutingCommands,
   ];
 }
 export const conversationCommands = buildConversationCommands();
@@ -9656,6 +9748,7 @@ export function buildConversationQueries(options: ConversationQuotaOptions & { n
     youtubeComments,
     conversationDraftSource,
     conversationDraftOutcomes,
+    ...conversationRoutingQueries,
   ];
 }
 export const conversationQueries = buildConversationQueries();
