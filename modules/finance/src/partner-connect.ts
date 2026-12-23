@@ -171,9 +171,11 @@ export const financePartnerInbox = defineQuery({
     const currency = await orgBookCurrency(ctx);
     const today = vietnamToday();
 
-    // 1. Open document requests for this org (respecting le_scope RLS), then keep only those
-    //    originated via POST /partner/v1/document-requests (recorded in audit_event).
-    const { rows: openDocReqs } = await sql<{
+    // 1. Open partner-originated document requests for this org (respecting le_scope RLS),
+    //    filtering by partner origin in SQL before ORDER BY ... LIMIT so internal requests
+    //    cannot crowd out partner requests. Bounding audit_event.occurred_at around dr.created_at
+    //    uses audit_event_time_idx (org_id, occurred_at DESC) without scanning old history.
+    const { rows: partnerReqRows } = await sql<{
       id: string;
       legal_entity_id: string;
       status: DocumentRequestStatus;
@@ -183,6 +185,7 @@ export const financePartnerInbox = defineQuery({
       general_file_count: number;
       created_at: Date;
       updated_at: Date;
+      partner_grant_id: string | null;
     }>`
       SELECT
         dr.id,
@@ -193,8 +196,25 @@ export const financePartnerInbox = defineQuery({
         dr.note,
         COALESCE(pg_catalog.cardinality(dr.general_file_ids), 0)::int AS general_file_count,
         dr.created_at,
-        dr.updated_at
+        dr.updated_at,
+        origin.partner_grant_id
       FROM ludy_finance.document_request dr
+      JOIN LATERAL (
+        SELECT
+          CASE
+            WHEN (ae.detail ->> 'partner_grant_id') ~* '^[0-9a-f-]{36}$' THEN ae.detail ->> 'partner_grant_id'
+            ELSE NULL
+          END AS partner_grant_id
+        FROM ludy_kernel.audit_event ae
+        WHERE ae.org_id = dr.org_id
+          AND ae.occurred_at >= dr.created_at - interval '5 minutes'
+          AND ae.occurred_at <= dr.created_at + interval '5 minutes'
+          AND ae.command = 'finance.partner.document_request.create'
+          AND ae.outcome = 'ok'
+          AND (ae.detail ->> 'document_request_id') = dr.id::text
+        ORDER BY ae.occurred_at DESC, ae.id DESC
+        LIMIT 1
+      ) origin ON true
       WHERE dr.org_id = ${ctx.orgId}::uuid
         AND dr.status IN ('draft', 'sent', 'partially_received')
         AND (${legalEntityId}::uuid IS NULL OR dr.legal_entity_id = ${legalEntityId}::uuid)
@@ -203,117 +223,81 @@ export const financePartnerInbox = defineQuery({
     `.execute(ctx.trx);
 
     const documentRequests: PartnerInboxDocumentRequest[] = [];
-    if (openDocReqs.length > 0) {
-      const candidateIds = openDocReqs.map((r) => r.id);
-      let minCreatedAt = openDocReqs[0]!.created_at;
-      for (const r of openDocReqs) {
-        if (r.created_at.getTime() < minCreatedAt.getTime()) {
-          minCreatedAt = r.created_at;
-        }
-      }
-      const auditFloor = new Date(minCreatedAt.getTime() - 60_000);
-
-      const { rows: originRows } = await sql<{
+    if (partnerReqRows.length > 0) {
+      const partnerReqIds = partnerReqRows.map((r) => r.id);
+      const { rows: itemRows } = await sql<{
+        id: string;
         request_id: string;
-        partner_grant_id: string | null;
+        bank_line_id: string;
+        status: DocumentRequestItemStatus;
+        received_file_count: number;
+        bank_account: string;
+        value_date: string;
+        amount: string;
+        description: string;
       }>`
-        SELECT DISTINCT ON (ae.detail ->> 'document_request_id')
-          ae.detail ->> 'document_request_id' AS request_id,
-          CASE
-            WHEN (ae.detail ->> 'partner_grant_id') ~* '^[0-9a-f-]{36}$' THEN ae.detail ->> 'partner_grant_id'
-            ELSE NULL
-          END AS partner_grant_id
-        FROM ludy_kernel.audit_event ae
-        WHERE ae.org_id = ${ctx.orgId}::uuid
-          AND ae.occurred_at >= ${auditFloor}::timestamptz
-          AND ae.command = 'finance.partner.document_request.create'
-          AND ae.outcome = 'ok'
-          AND (ae.detail ->> 'document_request_id') = ANY(${candidateIds}::text[])
-        ORDER BY ae.detail ->> 'document_request_id', ae.occurred_at DESC, ae.id DESC
+        SELECT
+          item.id,
+          item.request_id,
+          item.bank_line_id,
+          item.status,
+          COALESCE(pg_catalog.cardinality(item.received_file_ids), 0)::int AS received_file_count,
+          bl.bank_account,
+          pg_catalog.to_char(bl.value_date, 'YYYY-MM-DD') AS value_date,
+          bl.amount::text AS amount,
+          bl.description
+        FROM ludy_finance.document_request_item item
+        JOIN ludy_finance.bank_line bl
+          ON bl.org_id = item.org_id AND bl.id = item.bank_line_id
+        WHERE item.org_id = ${ctx.orgId}::uuid
+          AND item.request_id = ANY(${partnerReqIds}::uuid[])
+        ORDER BY bl.value_date ASC, item.id ASC
       `.execute(ctx.trx);
 
-      const originByRequestId = new Map<string, string | null>();
-      for (const row of originRows) {
-        originByRequestId.set(row.request_id, row.partner_grant_id);
+      const itemsByReq = new Map<string, PartnerInboxDocumentRequestItem[]>();
+      for (const item of itemRows) {
+        const list = itemsByReq.get(item.request_id) ?? [];
+        list.push({
+          id: item.id,
+          bankLineId: item.bank_line_id,
+          status: item.status,
+          receivedFileCount: Number(item.received_file_count),
+          bankAccount: item.bank_account,
+          valueDate: item.value_date,
+          amount: formatMoney(item.amount),
+          currency,
+          description: item.description,
+        });
+        itemsByReq.set(item.request_id, list);
       }
 
-      const partnerReqRows = openDocReqs.filter((r) => originByRequestId.has(r.id));
-      if (partnerReqRows.length > 0) {
-        const partnerReqIds = partnerReqRows.map((r) => r.id);
-        const { rows: itemRows } = await sql<{
-          id: string;
-          request_id: string;
-          bank_line_id: string;
-          status: DocumentRequestItemStatus;
-          received_file_count: number;
-          bank_account: string;
-          value_date: string;
-          amount: string;
-          description: string;
-        }>`
-          SELECT
-            item.id,
-            item.request_id,
-            item.bank_line_id,
-            item.status,
-            COALESCE(pg_catalog.cardinality(item.received_file_ids), 0)::int AS received_file_count,
-            bl.bank_account,
-            pg_catalog.to_char(bl.value_date, 'YYYY-MM-DD') AS value_date,
-            bl.amount::text AS amount,
-            bl.description
-          FROM ludy_finance.document_request_item item
-          JOIN ludy_finance.bank_line bl
-            ON bl.org_id = item.org_id AND bl.id = item.bank_line_id
-          WHERE item.org_id = ${ctx.orgId}::uuid
-            AND item.request_id = ANY(${partnerReqIds}::uuid[])
-          ORDER BY bl.value_date ASC, item.id ASC
-        `.execute(ctx.trx);
-
-        const itemsByReq = new Map<string, PartnerInboxDocumentRequestItem[]>();
-        for (const item of itemRows) {
-          const list = itemsByReq.get(item.request_id) ?? [];
-          list.push({
-            id: item.id,
-            bankLineId: item.bank_line_id,
-            status: item.status,
-            receivedFileCount: Number(item.received_file_count),
-            bankAccount: item.bank_account,
-            valueDate: item.value_date,
-            amount: formatMoney(item.amount),
-            currency,
-            description: item.description,
-          });
-          itemsByReq.set(item.request_id, list);
-        }
-
-        for (const req of partnerReqRows) {
-          const partnerGrantId = originByRequestId.get(req.id) ?? null;
-          const items = itemsByReq.get(req.id) ?? [];
-          const openItemCount = items.filter((i) => i.status === 'pending').length;
-          const receivedItemCount = items.filter((i) => i.status === 'received' || i.status === 'matched').length;
-          documentRequests.push({
-            id: req.id,
-            legalEntityId: req.legal_entity_id,
-            status: req.status,
-            partnerGrantId,
-            partnerName: partnerGrantId ? (grantNameById.get(partnerGrantId) ?? null) : null,
-            recipientName: req.recipient_name,
-            dueDate: req.due_date,
-            overdue: req.due_date < today,
-            note: req.note,
-            openItemCount,
-            receivedItemCount,
-            totalItemCount: items.length,
-            generalFileCount: Number(req.general_file_count),
-            items,
-            createdAt: toIso(req.created_at),
-            updatedAt: toIso(req.updated_at),
-          });
-        }
+      for (const req of partnerReqRows) {
+        const partnerGrantId = req.partner_grant_id ?? null;
+        const items = itemsByReq.get(req.id) ?? [];
+        const openItemCount = items.filter((i) => i.status === 'pending').length;
+        const receivedItemCount = items.filter((i) => i.status === 'received' || i.status === 'matched').length;
+        documentRequests.push({
+          id: req.id,
+          legalEntityId: req.legal_entity_id,
+          status: req.status,
+          partnerGrantId,
+          partnerName: partnerGrantId ? (grantNameById.get(partnerGrantId) ?? null) : null,
+          recipientName: req.recipient_name,
+          dueDate: req.due_date,
+          overdue: req.due_date < today,
+          note: req.note,
+          openItemCount,
+          receivedItemCount,
+          totalItemCount: items.length,
+          generalFileCount: Number(req.general_file_count),
+          items,
+          createdAt: toIso(req.created_at),
+          updatedAt: toIso(req.updated_at),
+        });
       }
     }
 
-    // 2. Partner-originated journal and reconciliation proposals (always routed through human approval).
+    // 2. Open partner-originated journal and reconciliation proposals awaiting human review/posting.
     const { rows: proposalRows } = await sql<{
       id: string;
       legal_entity_id: string | null;
@@ -344,6 +328,7 @@ export const financePartnerInbox = defineQuery({
         p.decided_at
       FROM ludy_kernel.proposal p
       WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.status IN ('pending', 'approved')
         AND p.request_input ->> '_partnerProposalKind' IN ('journal', 'reconciliation')
         AND (${legalEntityId}::uuid IS NULL OR p.legal_entity_id = ${legalEntityId}::uuid)
         AND (
@@ -496,11 +481,11 @@ export const financePartnerDocumentRequestFulfill = defineCommand({
     const nextRequestStatus: DocumentRequestStatus =
       req.status === 'draft' || req.status === 'sent' ? 'partially_received' : (req.status as DocumentRequestStatus);
 
+    // Leave upload_count untouched: it enforces the public-link max_uploads cap for external uploaders.
     await ctx.trx
       .updateTable('ludy_finance.document_request')
       .set({
         status: nextRequestStatus,
-        upload_count: alreadyAttached ? req.upload_count : req.upload_count + 1,
         updated_at: now,
       })
       .where('org_id', '=', ctx.orgId)

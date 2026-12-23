@@ -31679,7 +31679,7 @@ export const en = {
       rejected: 'Rejected',
     },
     fromPartner: 'From {partner}',
-    proposalMeta: '{amount} {currency} · Submitted {at}',
+    proposalMeta: '{amount} · Submitted {at}',
     humanApprovalRequired: 'Partner proposals are never posted automatically and require explicit human approval.',
     ownerAdminApprovalRequired: 'Only an owner or admin can approve and post this partner proposal.',
     reviewInApprovals: 'Review in Approvals',

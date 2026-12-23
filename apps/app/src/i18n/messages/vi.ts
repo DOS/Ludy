@@ -31700,7 +31700,7 @@ export const vi = {
       rejected: 'Đã từ chối',
     },
     fromPartner: 'Từ {partner}',
-    proposalMeta: '{amount} {currency} · Gửi lúc {at}',
+    proposalMeta: '{amount} · Gửi lúc {at}',
     humanApprovalRequired: 'Mọi đề xuất từ đối tác chỉ được ghi sổ sau khi người dùng xác nhận duyệt.',
     ownerAdminApprovalRequired: 'Chỉ chủ sở hữu hoặc quản trị viên mới có quyền duyệt ghi sổ đề xuất này.',
     reviewInApprovals: 'Xem trong Duyệt',

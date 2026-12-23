@@ -205,6 +205,9 @@ describe('PartnerRequestsPanel (#11953)', () => {
     expect(htmlVi).toContain('External Bookkeeping Co');
     expect(htmlVi).toContain('data-testid="partner-inbox-doc-request-overdue"');
     expect(htmlVi).toContain('Chuyen khoan mua van phong pham');
+    expect(htmlVi).toContain('2.500.000');
+    expect(htmlVi).toContain('15.000.000');
+    expect(htmlVi).not.toContain('₫ VND');
     expect(htmlVi).toContain('data-testid="partner-inbox-upload-request-btn"');
     expect(htmlVi).toContain('data-testid="partner-inbox-upload-item-btn"');
     expect(htmlVi).toContain('min-h-11');

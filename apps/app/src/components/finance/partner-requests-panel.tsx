@@ -44,7 +44,8 @@ interface UploadTarget {
 
 export function shouldShowPartnerRequestsPanel(data: PartnerInboxResponse | undefined): boolean {
   if (!data) return false;
-  if (data.documentRequests.length > 0 || data.proposals.length > 0) return true;
+  const hasOpenProposals = data.proposals.some((p) => p.status === 'pending_approval' || p.status === 'approved');
+  if (data.documentRequests.length > 0 || hasOpenProposals) return true;
   return data.hasPartnerGrants && data.activeGrantCount > 0;
 }
 
@@ -161,7 +162,7 @@ function RequestCard({
                       <p className="text-subtle-foreground">{item.bankAccount}</p>
                     </TableCell>
                     <TableCell className="text-right tabular-nums whitespace-nowrap">
-                      <MoneyText value={item.amount} />
+                      <MoneyText>{f.money(item.amount, item.currency)}</MoneyText>
                     </TableCell>
                     <TableCell>
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -244,8 +245,7 @@ function ProposalRow({
         <p className="font-medium text-foreground">{proposal.summary}</p>
         <p className="text-xs text-subtle-foreground">
           {t('proposalMeta', {
-            amount: f.money(proposal.totalAmount),
-            currency: proposal.currency,
+            amount: f.money(proposal.totalAmount, proposal.currency),
             at: f.dateTime(proposal.createdAt),
           })}
         </p>
@@ -393,8 +393,9 @@ export function PartnerRequestsPanel({
           ref={fileInputRef}
           type="file"
           accept={FULFILL_UPLOAD_ACCEPT}
-          className="sr-only"
-          aria-label={t('fileInputLabel')}
+          className="hidden"
+          tabIndex={-1}
+          aria-hidden="true"
           onChange={(e) => void handleFileChange(e)}
           data-testid="partner-inbox-file-input"
         />

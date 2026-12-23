@@ -87,23 +87,26 @@ suite('Accounting Partner Connect Finance Inbox DB integration (#11953)', () => 
     const clientId = `https://partner-${randomUUID().slice(0, 8)}.example.test/oauth/client.json`;
     await adminQuery(
       `INSERT INTO ludy_kernel.partner_grant
-         (org_id, id, oauth_grant_id, client_id, client_name, client_host, consented_by, scopes, duration)
+         (org_id, id, oauth_grant_id, client_id, client_name, consented_by, scopes)
        VALUES
-         ($1::uuid, $2::uuid, $3, $4, $5, 'partner.example.test', $6::uuid, ARRAY['finance:partner:read', 'finance:partner:doc-request', 'finance:partner:propose'], 'continuous')`,
+         ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, ARRAY['finance:partner:read', 'finance:partner:doc-request', 'finance:partner:propose'])`,
       [org.orgId, grantId, `og_${randomUUID()}`, clientId, clientName, org.owner],
     );
     return { grantId, clientId };
   }
 
+  let bankLinePos = 0;
+
   async function seedBankLine(org: OrgCtx, legalEntityId: string, description: string, amount: string): Promise<string> {
     const id = randomUUID();
-    const batchId = randomUUID();
+    const importId = randomUUID();
+    bankLinePos += 1;
     await adminQuery(
       `INSERT INTO ludy_finance.bank_line
-         (org_id, id, legal_entity_id, bank_account, value_date, amount, description, fingerprint, import_batch_id)
+         (org_id, id, legal_entity_id, import_id, position, bank_account, value_date, description, amount, created_by)
        VALUES
-         ($1::uuid, $2::uuid, $3::uuid, '1121-VCB', '2026-12-05', $4::numeric, $5, $6, $7::uuid)`,
-      [org.orgId, id, legalEntityId, amount, description, `fp_${id}`, batchId],
+         ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, '1121', '2026-12-05', $6, $7::numeric, $8::uuid)`,
+      [org.orgId, id, legalEntityId, importId, bankLinePos, description, amount, org.owner],
     );
     return id;
   }
@@ -190,7 +193,24 @@ suite('Accounting Partner Connect Finance Inbox DB integration (#11953)', () => 
     };
 
     const partnerBankLineId = await seedBankLine(orgA, orgA.entity, 'Thanh toan hoa don dich vu T12', '-3500000');
-    const internalBankLineId = await seedBankLine(orgA, orgA.entity, 'Noi bo khong tu doi tac', '-1200000');
+    const internalBankLineId1 = await seedBankLine(orgA, orgA.entity, 'Noi bo khong tu doi tac 1', '-1200000');
+    const internalBankLineId2 = await seedBankLine(orgA, orgA.entity, 'Noi bo khong tu doi tac 2', '-1300000');
+
+    // Create two earlier-due internal (non-partner) document requests exceeding limit=1
+    // to prove partner-origin filtering happens in SQL before ORDER BY ... LIMIT.
+    for (const [idx, blId] of [internalBankLineId1, internalBankLineId2].entries()) {
+      await rt.execute(
+        'finance.document_request.create',
+        {
+          legalEntityId: orgA.entity,
+          bankLineIds: [blId],
+          recipientName: `Internal Staff ${idx + 1}`,
+          channel: 'zalo_copy',
+          dueDate: `2026-12-0${idx + 1}`,
+        },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId },
+      );
+    }
 
     // Create one partner-originated document request via partner API command.
     const partnerDocReq = await rt.execute<{ request: { id: string } }>(
@@ -206,19 +226,6 @@ suite('Accounting Partner Connect Finance Inbox DB integration (#11953)', () => 
       { actor: partnerActorA, orgId: orgA.orgId },
     );
 
-    // Create one internal (non-partner) document request that must NOT appear in Partner Inbox.
-    await rt.execute(
-      'finance.document_request.create',
-      {
-        legalEntityId: orgA.entity,
-        bankLineIds: [internalBankLineId],
-        recipientName: 'Internal Staff',
-        channel: 'zalo_copy',
-        dueDate: '2026-12-29',
-      },
-      { actor: asUser(orgA.owner), orgId: orgA.orgId },
-    );
-
     // Create one partner-originated journal proposal via partner API command.
     const partnerProposal = await rt.execute<{ proposal: { id: string } }>(
       'finance.partner.proposal.journal.create',
@@ -229,18 +236,18 @@ suite('Accounting Partner Connect Finance Inbox DB integration (#11953)', () => 
         currency: 'VND',
         description: 'Accrue December accounting fee',
         lines: [
-          { lineNo: 1, accountCode: '642', debit: '5000000', credit: '0', memo: 'Expense' },
-          { lineNo: 2, accountCode: '331', debit: '0', credit: '5000000', memo: 'Payable' },
+          { lineNo: 1, accountCode: '6422', debit: '5000000', credit: '0', memo: 'Expense' },
+          { lineNo: 2, accountCode: '335', debit: '0', credit: '5000000', memo: 'Accrued expense' },
         ],
       },
       { actor: partnerActorA, orgId: orgA.orgId },
     );
 
-    // Owner in Org A sees the partner document request (with bank line context) and partner proposal,
-    // and does NOT see the internal non-partner document request.
+    // Owner in Org A sees the partner document request even with limit=1 (internal earlier-due
+    // requests do not crowd it out) and sees the partner proposal.
     const inboxA = await rt.query<PartnerInboxResponse>(
       'finance.partner.inbox',
-      { legalEntityId: orgA.entity },
+      { legalEntityId: orgA.entity, limit: 1 },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     expect(zPartnerInboxResponse.parse(inboxA)).toBeTruthy();
