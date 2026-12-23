@@ -13,6 +13,7 @@ import {
   QUOTE_VAT_RATE_MAX,
   zQuoteLine,
 } from './crm-quotes.ts';
+import { markHiddenText } from './invisible-chars.ts';
 import { zBaseCurrency, zId } from './schemas.ts';
 
 // The sets are the product's: the CHECK constraints of ludy_crm.sales_order say the same (packages/db/test/check-unions.db.test.ts compares them).
@@ -239,6 +240,30 @@ export const zSalesOrderCreateDirectRpc = zSalesOrderCreateDirectShape
   .superRefine(validateDirectOrder);
 export type SalesOrderCreateDirectRpc = z.infer<typeof zSalesOrderCreateDirectRpc>;
 
+export const DIRECT_ORDER_PROPOSAL_LINES_MAX = 20;
+// Keep serialized proposal lines strictly below the Inbox engage view cap (VALUE_MAX = 8000) so approvers always see 100% of every line without truncation, even after hidden-char expansion.
+export const DIRECT_ORDER_PROPOSAL_LINES_MAX_CHARS = 7500;
+
+export function findDirectOrderProposalLinesIssue(lines: readonly DirectOrderLineInput[]): string | null {
+  if (!Array.isArray(lines) || lines.length === 0) {
+    return 'Đơn hàng phải có ít nhất 1 dòng hàng hóa';
+  }
+  if (lines.length > DIRECT_ORDER_PROPOSAL_LINES_MAX) {
+    return `Đề xuất đơn hàng từ AI chỉ hỗ trợ tối đa ${DIRECT_ORDER_PROPOSAL_LINES_MAX} dòng hàng để người duyệt xem đầy đủ`;
+  }
+  if (!lines.some((line) => line.kind === 'item')) {
+    return 'Đơn hàng phải có ít nhất 1 dòng hàng hóa có đơn giá';
+  }
+  const serialized = JSON.stringify(lines);
+  if (
+    serialized.length > DIRECT_ORDER_PROPOSAL_LINES_MAX_CHARS ||
+    markHiddenText(serialized).length > DIRECT_ORDER_PROPOSAL_LINES_MAX_CHARS
+  ) {
+    return 'Nội dung các dòng hàng trong đề xuất quá dài; hãy rút gọn xuống tối đa 7.500 ký tự để người duyệt xem đầy đủ';
+  }
+  return null;
+}
+
 // Proposal-only twin for an AI coworker proposing a direct sales order from a customer chat message (#12121, ADR-0051).
 // Requires both conversationId and the cited customer messageId; the twin verifies the citation, strips messageId,
 // and delegates to crm.sales_order.create_direct as the approving human.
@@ -255,11 +280,12 @@ export const zSalesOrderCreateDirectProposal = z
     orderDate: zDate.optional(),
     currency: zBaseCurrency.optional(),
     acceptedVia: z.enum(QUOTE_ACCEPTED_VIA_PROPOSAL).optional(),
-    lines: z.array(zDirectOrderLineInput).min(1).max(QUOTE_LINES_MAX),
+    lines: z.array(zDirectOrderLineInput).min(1).max(DIRECT_ORDER_PROPOSAL_LINES_MAX),
   })
   .superRefine((v, ctx) => {
-    if (!v.lines.some((line) => line.kind === 'item')) {
-      ctx.addIssue({ code: 'custom', message: 'at least one priced item line is required', path: ['lines'] });
+    const issue = findDirectOrderProposalLinesIssue(v.lines);
+    if (issue) {
+      ctx.addIssue({ code: 'custom', message: issue, path: ['lines'] });
     }
   });
 export type SalesOrderCreateDirectProposal = z.infer<typeof zSalesOrderCreateDirectProposal>;

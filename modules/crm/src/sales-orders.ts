@@ -272,6 +272,8 @@ export const quoteAccept = defineCommand({
         vat_amount: quote.vat_amount,
         total: quote.total,
         accepted_via: input.acceptedVia ?? null,
+        conversation_id: null,
+        source_channel: null,
         created_by: userId,
       })
       .execute()
@@ -497,6 +499,8 @@ async function ensurePublicAcceptedSalesOrder(
       vat_amount: totals.vatAmount,
       total: totals.total,
       accepted_via: 'public_link',
+      conversation_id: null,
+      source_channel: null,
       created_by: ownerUserId,
     })
     .execute();
@@ -1220,7 +1224,7 @@ export const salesOrderCreateDirect = defineCommand({
       ...(input.conversationId ? { conversationId: input.conversationId } : {}),
       ...(sourceChannel ? { sourceChannel } : {}),
       ...(acceptedVia ? { acceptedVia } : {}),
-      lines: computed.rows.length,
+      lineCount: computed.rows.length,
       autoCreatedParty,
     });
     await ctx.activity('kernel.party', party.id, 'order.created_direct', 'Tạo đơn hàng trực tiếp');

@@ -23,6 +23,7 @@ const testState = vi.hoisted(() => ({
   localizationPack: 'vn' as 'vn' | 'global',
   defaultVat: '10%',
   createDirectCalls: [] as Array<Record<string, unknown>>,
+  createDirectError: null as unknown,
   chatSuggestCalls: [] as Array<Record<string, unknown>>,
   handoffCalls: [] as Array<Record<string, unknown>>,
   suggestResponse: null as ChatOrderSuggested | null,
@@ -78,6 +79,11 @@ vi.mock('../src/lib/api.ts', async () => {
         const input = (args[0] ?? {}) as Record<string, unknown>;
         if (route === 'crm.salesOrders.createDirect') {
           testState.createDirectCalls.push(input);
+          if (testState.createDirectError !== null) {
+            const err = testState.createDirectError;
+            testState.createDirectError = null;
+            throw err;
+          }
           const created: SalesOrder = {
             id: ORDER_ID,
             number: 'DH-2026-0001',
@@ -174,25 +180,23 @@ describe('InboxDirectOrderSection (#12121)', () => {
     testState.localizationPack = 'vn';
     testState.defaultVat = '10%';
     testState.createDirectCalls = [];
+    testState.createDirectError = null;
     testState.chatSuggestCalls = [];
     testState.handoffCalls = [];
     testState.suggestResponse = null;
     testState.queryClient.clear();
     setActiveLocale('vi');
     dom = createScopedDomHarness();
-    dom.installScopedDom();
+    const body = dom.installScopedDom();
     (globalThis.document as unknown as Record<string, unknown>).oninput = null;
     (globalThis.document as unknown as Record<string, unknown>).onchange = null;
-    container = dom.createElement('div');
-    dom.body.appendChild(container);
+    container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
   });
 
   afterEach(async () => {
-    await act(async () => {
-      root.unmount();
-      await flushAsync();
-    });
     await dom.teardownScopedDom();
   });
 
@@ -492,5 +496,136 @@ describe('InboxDirectOrderSection (#12121)', () => {
       expect.objectContaining({ description: 'API Token Pack', quantity: '2', unitPrice: '0.125', vatRate: '0%' }),
       expect.objectContaining({ description: 'Sticker Sheet', quantity: '4', unitPrice: '1.125', vatRate: '0%' }),
     ]);
+  });
+
+  it('recomputes stock warning dynamically when line quantity changes against stockOnHand', async () => {
+    testState.suggestResponse = {
+      ai: 'used',
+      tainted: true,
+      buyerName: 'Chị Lan',
+      buyerPhone: null,
+      buyerAddress: null,
+      citedMessageId: MSG_ID,
+      lines: [
+        {
+          description: 'Cà phê 500g',
+          unit: 'gói',
+          quantity: '2',
+          unitPrice: '150000',
+          priceFrom: 'catalog',
+          vatRate: '10%',
+          stockItemId: '00000000-0000-4000-8000-000000000099',
+          stockSku: 'CF-500',
+          stockOnHand: '5',
+          stockWarning: null,
+        },
+      ],
+    };
+
+    await mount(
+      <InboxDirectOrderSection
+        conversationId={CONV_ID}
+        partyId={PARTY_ID}
+        defaultBuyerName="Chị Lan"
+        canWrite={true}
+      />,
+    );
+
+    const disclosureBtn = container.querySelector('button[aria-expanded]');
+    if (disclosureBtn && disclosureBtn.getAttribute('aria-expanded') === 'false') {
+      await act(async () => {
+        clickNode(disclosureBtn);
+        await flushAsync();
+      });
+    }
+    await act(async () => {
+      clickNode(findByTestId(container, 'inbox-order-open-form')!);
+      await flushAsync();
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'inbox-order-suggest-button')!);
+      await flushAsync();
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'inbox-order-suggest-apply')!);
+      await flushAsync();
+    });
+
+    // Qty 2 <= onHand 5: no warning badge.
+    expect(findByTestId(container, 'inbox-order-line-stock-warning-0')).toBeNull();
+
+    // Raise qty to 8 > onHand 5: low_stock warning appears dynamically.
+    const qtyInput = findByTestId(container, 'inbox-order-line-qty-0')!;
+    await act(async () => {
+      setFakeInputValue(qtyInput, '8');
+      await flushAsync();
+    });
+    expect(findByTestId(container, 'inbox-order-line-stock-warning-0')).not.toBeNull();
+
+    // Lower qty back to 3 <= onHand 5: warning clears immediately.
+    await act(async () => {
+      setFakeInputValue(qtyInput, '3');
+      await flushAsync();
+    });
+    expect(findByTestId(container, 'inbox-order-line-stock-warning-0')).toBeNull();
+  });
+
+  it('reuses the exact idempotencyKey and original body on retry after a lost response even when partyId refreshes', async () => {
+    testState.createDirectError = new Error('Network connection lost');
+
+    await mount(
+      <InboxDirectOrderSection
+        conversationId={CONV_ID}
+        partyId={null}
+        defaultBuyerName="Chị Lan"
+        canWrite={true}
+      />,
+    );
+
+    const disclosureBtn = container.querySelector('button[aria-expanded]');
+    if (disclosureBtn && disclosureBtn.getAttribute('aria-expanded') === 'false') {
+      await act(async () => {
+        clickNode(disclosureBtn);
+        await flushAsync();
+      });
+    }
+    await act(async () => {
+      clickNode(findByTestId(container, 'inbox-order-open-form')!);
+      await flushAsync();
+    });
+
+    await act(async () => {
+      setFakeInputValue(findByTestId(container, 'inbox-order-buyer-phone')!, '0912345678');
+      setFakeInputValue(findByTestId(container, 'inbox-order-line-desc-0')!, 'Áo thun');
+      setFakeInputValue(findByTestId(container, 'inbox-order-line-price-0')!, '250000');
+      await flushAsync();
+    });
+
+    const form = findByTestId(container, 'inbox-direct-order-form')!;
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+    expect(testState.createDirectCalls).toHaveLength(1);
+    const firstCall = testState.createDirectCalls[0]!;
+    expect(firstCall.partyId).toBeUndefined();
+    expect(firstCall.buyerPhone).toBe('0912345678');
+
+    // Simulate ContactPanel refetching after server auto-linked the thread while the first response was lost.
+    await mount(
+      <InboxDirectOrderSection
+        conversationId={CONV_ID}
+        partyId={PARTY_ID}
+        defaultBuyerName="Chị Lan"
+        canWrite={true}
+      />,
+    );
+
+    await act(async () => {
+      findByTestId(container, 'inbox-direct-order-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+    expect(testState.createDirectCalls).toHaveLength(2);
+    expect(testState.createDirectCalls[1]).toEqual(firstCall);
   });
 });

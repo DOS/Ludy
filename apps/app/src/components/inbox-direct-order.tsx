@@ -29,7 +29,6 @@ import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useLocaleSetting } from '../i18n/provider.tsx';
-import { keyFor, type KeyHolder } from '../lib/ads.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { handleInlineEscape } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
@@ -38,7 +37,7 @@ import { DeliveryPanel } from './deal-orders.tsx';
 import { OrderShippingPanel } from './order-shipping-card.tsx';
 import { ProposalSurface } from './proposal-surface.tsx';
 import { financeModuleInstalled, useOrderInvoiceDraft } from './quote-sign-handoff.tsx';
-import { buildStockLineDraft, QuoteStockPicker } from './quote-stock-picker.tsx';
+import { buildStockLineDraft, computeLineStockWarning, QuoteStockPicker } from './quote-stock-picker.tsx';
 import { ErrorText, Field, MoneyText } from './ui.tsx';
 
 const VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
@@ -52,7 +51,24 @@ type DirectLineDraft = {
   vatRate: string;
   stockItemId: string | null;
   stockSku: string | null;
+  stockOnHand: string | null;
   stockWarning: 'out_of_stock' | 'low_stock' | null;
+};
+
+type CreateDirectBody = {
+  conversationId: string;
+  partyId?: string;
+  buyerName?: string;
+  buyerPhone?: string;
+  buyerAddress?: string;
+  currency?: string;
+  lines: DirectOrderLineInput[];
+};
+
+type PendingSubmitAttempt = {
+  key: string;
+  formFingerprint: string;
+  body: CreateDirectBody;
 };
 
 let nextDraftKey = 1;
@@ -67,6 +83,7 @@ function emptyLine(defaultVat: string): DirectLineDraft {
     vatRate: defaultVat,
     stockItemId: null,
     stockSku: null,
+    stockOnHand: null,
     stockWarning: null,
   };
 }
@@ -291,7 +308,7 @@ export function InboxDirectOrderSection({
   const [suggestError, setSuggestError] = useState<unknown>(null);
   const [suggestionApplied, setSuggestionApplied] = useState(false);
   const suggestSeqRef = useRef(0);
-  const submitAttempt = useRef<KeyHolder | null>(null);
+  const submitAttempt = useRef<PendingSubmitAttempt | null>(null);
   const buyerNameDirtyRef = useRef(false);
   const linesTouchedRef = useRef(false);
   const latestDefaultsRef = useRef({ defaultBuyerName, defaultVat });
@@ -380,6 +397,7 @@ export function InboxDirectOrderSection({
       setCreatedOrderNumber(created.number);
       setFormOpen(false);
       setStockPickerOpen(false);
+      setBuyerName(latestDefaultsRef.current.defaultBuyerName);
       setLines([emptyLine(defaultVat)]);
       setBuyerPhone('');
       setBuyerAddress('');
@@ -389,6 +407,14 @@ export function InboxDirectOrderSection({
       void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.conversations.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.conversations.key() });
+    },
+    onError: (err) => {
+      // Clear saved attempt only on a definitive 4xx server refusal (not timeout/rate-limit/5xx/network drop),
+      // so retrying after a lost response replays the exact original idempotencyKey + body even if partyId refreshed.
+      const status = typeof err === 'object' && err !== null && 'status' in err ? Number((err as { status?: unknown }).status) : Number.NaN;
+      if (Number.isFinite(status) && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+        submitAttempt.current = null;
+      }
     },
   });
 
@@ -412,12 +438,13 @@ export function InboxDirectOrderSection({
     const nextRow: DirectLineDraft = {
       key: nextDraftKey++,
       description: built.description,
-      unit: built.unit,
+      unit: built.unit ?? '',
       quantity: built.quantity,
       unitPrice: built.unitPrice,
       vatRate: defaultVat,
       stockItemId: built.stockItemId,
       stockSku: built.stockSku,
+      stockOnHand: built.stockOnHand ?? null,
       stockWarning: built.stockWarning,
     };
     setLines((prev) => {
@@ -451,6 +478,7 @@ export function InboxDirectOrderSection({
           vatRate: l.vatRate ?? defaultVat,
           stockItemId: l.stockItemId ?? null,
           stockSku: l.stockSku ?? null,
+          stockOnHand: l.stockOnHand ?? null,
           stockWarning: l.stockWarning ?? null,
         })),
       );
@@ -495,7 +523,21 @@ export function InboxDirectOrderSection({
       return;
     }
     setValidationError(null);
-    const body = {
+    // Fingerprint only user-entered fields (excluding server-refetched partyId) so a retry after a lost response
+    // on an auto-linked thread replays the exact original body + idempotencyKey without creating a duplicate order.
+    const formFingerprint = JSON.stringify({
+      conversationId,
+      buyerName: cleanedName,
+      buyerPhone: buyerPhone.trim(),
+      buyerAddress: buyerAddress.trim(),
+      currency: orgCurrency,
+      lines: prepared,
+    });
+    if (submitAttempt.current !== null && submitAttempt.current.formFingerprint === formFingerprint) {
+      createMutation.mutate({ ...submitAttempt.current.body, idempotencyKey: submitAttempt.current.key });
+      return;
+    }
+    const body: CreateDirectBody = {
       conversationId,
       ...(partyId ? { partyId } : {}),
       ...(cleanedName ? { buyerName: cleanedName } : {}),
@@ -504,8 +546,9 @@ export function InboxDirectOrderSection({
       currency: orgCurrency,
       lines: prepared,
     };
-    submitAttempt.current = keyFor(submitAttempt.current, JSON.stringify(body));
-    createMutation.mutate({ ...body, idempotencyKey: submitAttempt.current.key });
+    const key = crypto.randomUUID();
+    submitAttempt.current = { key, formFingerprint, body };
+    createMutation.mutate({ ...body, idempotencyKey: key });
   };
 
   return (
@@ -816,11 +859,20 @@ export function InboxDirectOrderSection({
                       ))}
                     </NativeSelect>
                   </div>
-                  {line.stockWarning && (
-                    <Badge variant={line.stockWarning === 'out_of_stock' ? 'destructive' : 'warning'}>
-                      {t(`suggest.stock.${line.stockWarning}`)}
-                    </Badge>
-                  )}
+                  {(() => {
+                    const effectiveWarning =
+                      line.stockOnHand !== null
+                        ? computeLineStockWarning(parseQuantityInput(line.quantity) ?? line.quantity, line.stockOnHand)
+                        : line.stockWarning;
+                    return effectiveWarning ? (
+                      <Badge
+                        variant={effectiveWarning === 'out_of_stock' ? 'destructive' : 'warning'}
+                        data-testid={`inbox-order-line-stock-warning-${index}`}
+                      >
+                        {t(`suggest.stock.${effectiveWarning}`)}
+                      </Badge>
+                    ) : null;
+                  })()}
                 </div>
               ))}
             </div>

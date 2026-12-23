@@ -4,12 +4,14 @@
 // original command as the approver, so every check the original has runs then, on what stands then (a quote that was edited since is refused as stale, a booking that already started is not
 // changeable). The payload is the original's own strict input.
 import {
+  findDirectOrderProposalLinesIssue,
   resolveBookingTypeCreateInput,
   vietnamDate,
   zApprovedCall,
   zBookingTypeCreateProposal,
   zQuoteAcceptProposal,
   zSalesOrderCreateDirectProposal,
+  type DirectOrderLineInput,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { requireApprover } from '@ludy/kernel';
@@ -96,6 +98,13 @@ export const quoteAcceptApproved = defineCommand({
   },
 });
 
+export function assertDirectOrderProposalLinesValid(lines: readonly DirectOrderLineInput[]): void {
+  const issue = findDirectOrderProposalLinesIssue(lines);
+  if (issue) {
+    throw new DomainError('ORDER_LINE_INVALID', 422, issue);
+  }
+}
+
 // Proposal-only twin for creating a direct sales order from an Inbox conversation (#12121, ADR-0051):
 // Dy cites the customer's inbound message asking to order; at approval time the twin verifies the cited message
 // belongs to the conversation, is incoming, non-removed, authored by the thread's verified customer, and respects
@@ -112,6 +121,7 @@ export const salesOrderCreateDirectApproved = defineCommand({
   target: (input) => ({ type: 'kernel.conversation', id: input.payload.conversationId }),
   handler: async (ctx, input) => {
     requireApprover(ctx);
+    assertDirectOrderProposalLinesValid(input.payload.lines);
     const { messageId, ...createDirect } = input.payload;
     const { rows } = await sql<{
       conv_id: string | null;

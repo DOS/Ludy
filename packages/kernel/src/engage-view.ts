@@ -5,9 +5,9 @@
 import { sql, type Transaction } from 'kysely';
 import {
   CURRENCY_MINOR_UNITS,
+  DIRECT_ORDER_PROPOSAL_LINES_MAX,
   ORDER_ZNS_NOTICE_TYPES,
   QUOTE_DEFAULT_VAT,
-  QUOTE_LINES_MAX,
   WHATSAPP_TEMPLATE_NOTICE_TYPES,
   ZALO_BROADCAST_MAX_RECIPIENTS,
   isEngageCardKind,
@@ -518,8 +518,8 @@ async function salesOrderCreateDirectAbout(trx: Transaction<Database>, orgId: st
   if (Array.isArray(p.lines)) {
     const lineSummaries: string[] = [];
     const pricedTotals: Array<{ amount: string; vatAmount: string }> = [];
-    let totalValid = p.lines.length <= QUOTE_LINES_MAX;
-    const boundedLines = p.lines.slice(0, QUOTE_LINES_MAX);
+    let totalValid = p.lines.length <= DIRECT_ORDER_PROPOSAL_LINES_MAX;
+    const boundedLines = p.lines.slice(0, DIRECT_ORDER_PROPOSAL_LINES_MAX);
     for (const raw of boundedLines) {
       if (typeof raw !== 'object' || raw === null) {
         totalValid = false;

@@ -60,6 +60,7 @@ import { enrichmentBatchCommands, enrichmentBatchQueries } from './enrichment-ba
 import { boardQueries, stageCommands } from './stages.ts';
 import { crmEngageProposalCommands } from './engage-proposals.ts';
 export {
+  assertDirectOrderProposalLinesValid,
   crmEngageProposalCommands,
   bookingCancelApproved,
   bookingCreateApproved,

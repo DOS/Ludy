@@ -478,26 +478,6 @@ export type EngageProposalClient = {
   coworker?: ProposalCoworkerKey | null | undefined;
 };
 
-const simpleOrderLines = (value: string): boolean => {
-  try {
-    const list: unknown = JSON.parse(value);
-    if (!Array.isArray(list) || list.length === 0 || list.length > 3) return false;
-    return list.every((entry) => {
-      if (typeof entry !== "object" || entry === null) return false;
-      const row = entry as Record<string, unknown>;
-      return (
-        row.kind === "item" &&
-        !row.unit &&
-        (!row.discountPercent || row.discountPercent === "0") &&
-        !row.vatRate &&
-        !row.stockItemId
-      );
-    });
-  } catch {
-    return false;
-  }
-};
-
 export function EngageProposalCard({
   engage,
   kind,
@@ -524,15 +504,14 @@ export function EngageProposalCard({
     ABOUT_AMOUNT.exec(
       engage.about.find((a) => a.label === "launchBudget")?.value ?? "",
     )?.[2] ?? "VND";
+  const orderCurrency =
+    ABOUT_AMOUNT.exec(
+      engage.about.find((a) => a.label === "orderTotal")?.value ?? "",
+    )?.[2] ??
+    engage.fields.find((f) => f.key === "currency")?.value ??
+    "VND";
   const hiddenId = (f: { key: string; value: string }): boolean => {
     if (f.key === "detector" && aboutLabels.has("suppressionDetector"))
-      return true;
-    if (
-      f.key === "lines" &&
-      aboutLabels.has("orderItems") &&
-      simpleOrderLines(f.value) &&
-      (engage.about.find((a) => a.label === "orderItems")?.value.length ?? 600) < 580
-    )
       return true;
     if (f.key === "citedItemIds" && isIdList(f.value)) return true;
     if ((OPAQUE_ID_FIELDS as readonly string[]).includes(f.key))
@@ -590,6 +569,40 @@ export function EngageProposalCard({
       return fmt.money(f.value, "VND");
     if (f.key === "dailyBudget" && DECIMAL_TEXT.test(f.value))
       return fmt.money(f.value, budgetCurrency);
+    if (f.key === "lines" && kindKey === "crm_sales_order_create_direct") {
+      try {
+        const parsed: unknown = JSON.parse(f.value);
+        if (Array.isArray(parsed)) {
+          return parsed
+            .map((entry) => {
+              if (typeof entry !== "object" || entry === null) return String(entry);
+              const row = entry as Record<string, unknown>;
+              const desc = typeof row.description === "string" ? row.description : "";
+              if (row.kind === "text") return `• ${desc}`;
+              const qty = typeof row.quantity === "string" ? row.quantity : "";
+              const unit = typeof row.unit === "string" && row.unit.trim() !== "" ? ` ${row.unit.trim()}` : "";
+              const priceRaw = typeof row.unitPrice === "string" ? row.unitPrice : "";
+              const price = DECIMAL_TEXT.test(priceRaw) ? fmt.money(priceRaw, orderCurrency) : priceRaw;
+              const discount =
+                typeof row.discountPercent === "string" &&
+                row.discountPercent.trim() !== "" &&
+                !/^0+(?:\.0+)?$/.test(row.discountPercent.trim())
+                  ? ` (-${row.discountPercent.trim()}%)`
+                  : "";
+              const vat = typeof row.vatRate === "string" && row.vatRate.trim() !== "" ? ` · ${row.vatRate.trim()}` : "";
+              const stock =
+                typeof row.stockItemId === "string" && row.stockItemId.trim() !== ""
+                  ? ` · ${t("engageField.stockLinked")}`
+                  : "";
+              const head = qty ? `${qty}${unit} × ${desc}` : desc;
+              return `${head}${price ? ` · ${price}` : ""}${discount}${vat}${stock}`;
+            })
+            .join("\n");
+        }
+      } catch {
+        // Fall through to raw stored string when payload is not valid JSON.
+      }
+    }
     if (
       (BOOLEAN_FIELDS as readonly string[]).includes(f.key) &&
       isBooleanText(f.value)

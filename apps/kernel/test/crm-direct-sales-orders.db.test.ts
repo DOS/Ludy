@@ -265,7 +265,9 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
     // Clearing conversation_id while the conversation still exists is refused under a human actor.
     await expect(
       exec('kernel.direct_order_guard_test.clear_conv', { orderId: created.id }),
-    ).rejects.toThrow(/ORDER_FROZEN|permission denied/);
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    const stillLinked = await query<SalesOrder>('crm.sales_order.get', { orderId: created.id });
+    expect(stillLinked.conversationId).toBe(conversationId);
 
     // Erasing the conversation via kernel.conversation.erase_contact as owner (v_actor = 'user', R3 MFA)
     // exercises the real ON DELETE SET NULL branch in sales_order_guard() without altering financial fields.
@@ -474,19 +476,50 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
     expect((await h.proposal(hijackProp.proposalId)).status).toBe('pending');
     expect(await h.executions('crm.sales_order.create_direct', hijackProp.proposalId)).toBe(0);
 
-    // >20 lines: approval card computes exact orderTotal across ALL 25 lines (never truncated at 20).
-    const manyLines = Array.from({ length: 25 }, (_, i) =>
+    // 20 lines (proposal limit): approval card computes exact orderTotal across ALL 20 lines and keeps
+    // the full `lines` field untruncated below VALUE_MAX so approvers see every item before approving.
+    const maxLines = Array.from({ length: 20 }, (_, i) =>
       itemLine({ description: `Sản phẩm #${i + 1}`, quantity: '1', unitPrice: '10000', vatRate: '0%' }),
     );
-    const manyProp = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
+    const maxProp = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
       conversationId,
       messageId,
-      lines: manyLines,
+      lines: maxLines,
     });
-    const manyView = await query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: manyProp.proposalId });
-    const manyAbout = new Map((manyView.engage?.about ?? []).map((a) => [a.label, a.value]));
-    expect(manyAbout.get('orderTotal')).toBe('250000 VND');
-    expect(manyAbout.get('orderItems')).toContain('(+5)');
+    const maxView = await query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: maxProp.proposalId });
+    const maxAbout = new Map((maxView.engage?.about ?? []).map((a) => [a.label, a.value]));
+    expect(maxAbout.get('orderTotal')).toBe('200000 VND');
+    const maxLinesField = maxView.engage?.fields.find((f) => f.key === 'lines');
+    expect(maxLinesField).toBeDefined();
+    expect(JSON.parse(maxLinesField!.value)).toHaveLength(20);
+
+    // >20 lines or >7,500 serialized chars: rejected fail-closed so hidden items/prices can never be truncated.
+    const tooManyLines = Array.from({ length: 21 }, (_, i) =>
+      itemLine({ description: `Sản phẩm #${i + 1}`, quantity: '1', unitPrice: '10000', vatRate: '0%' }),
+    );
+    await expect(
+      h.propose(actor, 'crm.sales_order.create_direct_approved', {
+        conversationId,
+        messageId,
+        lines: tooManyLines,
+      }),
+    ).rejects.toBeDefined();
+
+    const oversizedLines = Array.from({ length: 20 }, (_, i) =>
+      itemLine({
+        description: `Sản phẩm ${i + 1} ${'A'.repeat(420)}`,
+        quantity: '1',
+        unitPrice: '10000',
+        vatRate: '0%',
+      }),
+    );
+    await expect(
+      h.propose(actor, 'crm.sales_order.create_direct_approved', {
+        conversationId,
+        messageId,
+        lines: oversizedLines,
+      }),
+    ).rejects.toBeDefined();
 
     // PDPL erasure: erasing the conversation via kernel.conversation.erase_contact sweeps pending
     // crm.sales_order.create_direct_approved via engage_proposal_erase_gone() (payload blanked, status rejected).
