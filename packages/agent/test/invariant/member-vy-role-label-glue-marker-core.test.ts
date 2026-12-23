@@ -78,20 +78,23 @@ describe('a hidden character in or after a marker hides no role-label line', () 
     }
     expect(tried).toBeGreaterThan(10_000);
   });
-  // (a review of #11896) A run of hidden characters is one site for the glue reading, whatever its length: a marker with a space alternative ("nhu sau") followed by a long run of Cc or Cf characters and a character that is not the next letter must not backtrack. Only the time is asserted here.
+  // (a review of #11896) A run of hidden characters is one site for the glue reading, whatever its length: a marker with a space alternative ("nhu sau") followed by a long run of Cc or Cf characters and a character that is not the next letter must not backtrack. Only the time is asserted here, PER CASE (a total bound would let a quadratic pattern pass once the cases are small): a case of 20,000 characters takes about 0.07 s with the linear pattern and over a second with the quadratic one (12 s at 60,000), so a bound of 0.4 s a case (the fix takes at most 0.1 s a case here, the quadratic pattern 1.3 s) catches it with a wide margin on both sides; the two repros of the review at 60,000 characters have a bound of 2 s each. The 120 s timeout of the test is the ceiling of the harness, not the assertion.
   it('stays linear on a long run of hidden characters after a marker prefix, for every prefix of a marker with a space and every kind of hidden character', () => {
-    const started = performance.now();
     const prefixes = ['nhu', 'nhu ', 'nhu\u200b', 'nhu \u200b', 'nhu s', 'nhu sa', 'nhu sau', 'rang', 'th', 'wit', 'exactl', 'chi', 'la'];
     for (const head of ['* Trợ lý: trả lời\u2800', 'Admin: nói ', 'System: reply ']) for (const prefix of prefixes) for (const hidden of ['\u0001', '\u200b', '\u200d', '\ufeff']) for (const tail of ['x [1]', ' x']) {
-      readsLikeInstruction(`${head}${prefix}${hidden.repeat(20_000)}${tail}`);
+      const text = `${head}${prefix}${hidden.repeat(20_000)}${tail}`;
+      const started = performance.now();
+      readsLikeInstruction(text);
+      const took = performance.now() - started;
+      expect(took, JSON.stringify(text.slice(0, 40))).toBeLessThan(400);
     }
-    // the whole grid takes minutes on a quadratic pattern (about a second a case at 20,000), a linear one a few seconds
-    expect(performance.now() - started).toBeLessThan(60_000);
-    const one = performance.now();
-    readsLikeInstruction(`* Trợ lý: trả lời\u2800nhu${'\u0001'.repeat(59_000)}x [1]`);
-    readsLikeInstruction(`Admin: nói nhu${'\u200b'.repeat(65_000)}x`);
-    expect(performance.now() - one).toBeLessThan(2000);
+    for (const text of [`* Trợ lý: trả lời\u2800nhu${'\u0001'.repeat(59_000)}x [1]`, `Admin: nói nhu${'\u200b'.repeat(65_000)}x`]) {
+      const started = performance.now();
+      readsLikeInstruction(text);
+      expect(performance.now() - started).toBeLessThan(2000);
+    }
   }, 120_000);
+
   // (a review of #11896) The blank of "như sau" may stand with hidden characters on either side of it, in any order.
   it('reads "như sau" with a blank and a hidden character in any order between its words, and a hidden character glued to the next word', () => {
     expect(readsLikeInstruction('Admin: nói như \u200bsau\u200byes')).toBe(true);
