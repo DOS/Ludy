@@ -225,7 +225,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
       {
         title: 'Hop dong dich vu thiet ke - Tran Thi Secret',
         subject: 'Moi anh Nguyen Van Secret ky hop dong',
-        message: 'Lien he 0909123456 hoac secret@counterparty.vn',
+        message: 'Lien he 0000000001 hoac secret@example.com',
         sourceKind: 'standalone',
         sourceFileId: sourcePdf.fileId,
         routingMode: 'sequential',
@@ -260,7 +260,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
         roleLabel: 'Giam doc Tran Thi Secret',
         name: 'Tran Thi Secret',
         email: 'tran.secret@example.com',
-        phone: '+84909123456',
+        phone: '+84000000001',
         deliveryMode: 'email',
         requireEmailOtp: true,
       },
@@ -276,7 +276,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
         roleLabel: 'Khach hang Le Van Private',
         name: 'Le Van Private',
         email: 'le.private@example.com',
-        phone: '+84988777666',
+        phone: '+84000000002',
         deliveryMode: 'link',
       },
       { actor: asUser(ownerA), orgId: orgA },
@@ -294,6 +294,19 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
             label: 'Chu ky Tran Thi Secret',
             pageNumber: 2,
             xNorm: 0.12,
+            yNorm: 0.72,
+            wNorm: 0.25,
+            hNorm: 0.08,
+            required: true,
+            proposedByAi: false,
+          },
+          {
+            signerId: signer2.signerId,
+            fieldType: 'signature',
+            fieldKey: 'party_b_sig',
+            label: 'Chu ky Ben B',
+            pageNumber: 2,
+            xNorm: 0.55,
             yNorm: 0.72,
             wNorm: 0.25,
             hNorm: 0.08,
@@ -363,7 +376,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
     );
     await adminPool!.query(
       `UPDATE ludy_sign.field
-         SET value_text = '0988777666',
+         SET value_text = '0000000002',
              signature_png_base64 = $3,
              filled_at = now()
        WHERE org_id = $1::uuid AND envelope_id = $2::uuid`,
@@ -381,7 +394,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
        WHERE org_id = $1::uuid AND id = $2::uuid`,
       [orgA, env.envelopeId, sealedPdf.fileId, sealedPdf.storageKey, sealedPdf.generation, sealedPdf.sha256],
     );
-    expect(fieldSet.fieldIds).toHaveLength(4);
+    expect(fieldSet.fieldIds).toHaveLength(5);
 
     // Convert completed envelope to reusable template in 1 click.
     const created = await runtime.execute<{
@@ -404,7 +417,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
     expect(created.status).toBe('active');
     expect(created.inspectStatus).toBe('passed');
     expect(created.rolesCount).toBe(2);
-    expect(created.fieldsCount).toBe(4);
+    expect(created.fieldsCount).toBe(5);
     expect(created.documentCount).toBe(1);
     expect(created.strippedPii).toBe(true);
 
@@ -489,8 +502,8 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
     expect(serialized).not.toContain('tran.secret@example.com');
     expect(serialized).not.toContain('Le Van Private');
     expect(serialized).not.toContain('le.private@example.com');
-    expect(serialized).not.toContain('0988777666');
-    expect(serialized).not.toContain('0909123456');
+    expect(serialized).not.toContain('0000000002');
+    expect(serialized).not.toContain('0000000001');
     expect(serialized).not.toContain(VALID_PNG_BASE64);
 
     const phoneField = detail.fields.find((f) => f.fieldKey === 'customer_phone');
@@ -735,41 +748,35 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
     ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
 
     const acceptancePdf = await ingestPdf(ownerA, orgA, 'project-acceptance-pdf');
-    let acceptanceEnvId = '';
-    const acceptanceClient = await adminPool!.connect();
-    try {
-      await acceptanceClient.query('BEGIN');
-      await acceptanceClient.query("SET LOCAL session_replication_role = 'replica'");
-      const acceptanceRes = await acceptanceClient.query<{ id: string }>(
-        `INSERT INTO ludy_sign.envelope (
-           org_id, title, status, routing_mode, source_kind, source_id,
-           source_file_id, source_storage_key, source_generation, source_sha256,
-           inspect_status, created_by
-         )
-         VALUES (
-           $1::uuid, 'Project Acceptance', 'completed', 'parallel', 'project_acceptance', $2::uuid,
-           $3::uuid, $4, $5, $6,
-           'passed', $7::uuid
-         )
-         RETURNING id`,
-        [
-          orgA,
-          randomUUID(),
-          acceptancePdf.fileId,
-          acceptancePdf.storageKey,
-          acceptancePdf.generation,
-          acceptancePdf.sha256,
-          ownerA,
-        ],
-      );
-      acceptanceEnvId = acceptanceRes.rows[0]!.id;
-      await acceptanceClient.query('COMMIT');
-    } catch (err) {
-      await acceptanceClient.query('ROLLBACK');
-      throw err;
-    } finally {
-      acceptanceClient.release();
-    }
+    const orgProjectId = randomUUID();
+    await adminPool!.query(
+      `INSERT INTO ludy_projects.project (org_id, id, name, owner_user_id, created_by)
+       VALUES ($1::uuid, $2::uuid, 'Org Project W39C', $3::uuid, $3::uuid)`,
+      [orgA, orgProjectId, ownerA],
+    );
+    const acceptanceRes = await adminPool!.query<{ id: string }>(
+      `INSERT INTO ludy_sign.envelope (
+         org_id, title, status, routing_mode, source_kind, source_id,
+         source_file_id, source_storage_key, source_generation, source_sha256,
+         inspect_status, created_by
+       )
+       VALUES (
+         $1::uuid, 'Project Acceptance', 'completed', 'parallel', 'project_acceptance', $2::uuid,
+         $3::uuid, $4, $5, $6,
+         'passed', $7::uuid
+       )
+       RETURNING id`,
+      [
+        orgA,
+        orgProjectId,
+        acceptancePdf.fileId,
+        acceptancePdf.storageKey,
+        acceptancePdf.generation,
+        acceptancePdf.sha256,
+        ownerA,
+      ],
+    );
+    const acceptanceEnvId = acceptanceRes.rows[0]!.id;
     await expect(
       runtime.execute(
         'sign.template.create_from_envelope',
