@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Interactive client-side template variable auto-detection and live preview fill card for Template Detail (#12292).
+// Zero persistence, zero backend mutations, 100% AI-off, >= 44px tap targets, bilingual VI/EN.
+import { useEffect, useId, useMemo, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { Textarea } from '@ludy/ui/components/textarea';
+import { cn } from '@ludy/ui/lib/utils';
+import {
+  buildSampleVariableValues,
+  detectMalformedTemplateTags,
+  extractTemplateVariables,
+  renderTemplatePreviewText,
+  validateTemplateVariableValues,
+  type MalformedTemplateTagKind,
+  type TemplatePreviewLocale,
+  type TemplateVariableIssueCode,
+} from '../../features/sign/template-variable-preview.ts';
+
+export interface SignTemplateVariablePreviewCardProps {
+  readonly templateId: string;
+  readonly templateTitle: string;
+  readonly templateDescription?: string | null | undefined;
+  readonly templateSubject?: string | null | undefined;
+  readonly templateMessage?: string | null | undefined;
+  readonly mergeVariables?: readonly string[] | undefined;
+  readonly defaultExpanded?: boolean | undefined;
+  readonly className?: string | undefined;
+}
+
+const EMPTY_MERGE_VARS: readonly string[] = [];
+
+export function SignTemplateVariablePreviewCard({
+  templateId,
+  templateTitle,
+  templateDescription,
+  templateSubject,
+  templateMessage,
+  mergeVariables = EMPTY_MERGE_VARS,
+  defaultExpanded = false,
+  className,
+}: SignTemplateVariablePreviewCardProps) {
+  const t = useTranslations('sign.templates.variablePreview');
+  const rawLocale = useLocale();
+  const locale: TemplatePreviewLocale = rawLocale === 'en' ? 'en' : 'vi';
+  const panelId = useId();
+  const snippetInputId = useId();
+
+  const [sampleSnippet, setSampleSnippet] = useState('');
+  const [values, setValues] = useState<Record<string, string>>({});
+
+  // Reset ephemeral preview state whenever the selected template changes.
+  useEffect(() => {
+    setSampleSnippet('');
+    setValues({});
+  }, [templateId]);
+
+  const textSources = useMemo(() => {
+    const items: string[] = [];
+    if (templateTitle) items.push(templateTitle);
+    if (templateDescription) items.push(templateDescription);
+    if (templateSubject) items.push(templateSubject);
+    if (templateMessage) items.push(templateMessage);
+    if (sampleSnippet) items.push(sampleSnippet);
+    return items;
+  }, [templateTitle, templateDescription, templateSubject, templateMessage, sampleSnippet]);
+
+  const malformedTags = useMemo(() => detectMalformedTemplateTags(textSources), [textSources]);
+  const variables = useMemo(
+    () => extractTemplateVariables(textSources, mergeVariables),
+    [textSources, mergeVariables],
+  );
+  const validation = useMemo(
+    () => validateTemplateVariableValues(variables, values),
+    [variables, values],
+  );
+
+  const [expanded, setExpanded] = useState(defaultExpanded || malformedTags.length > 0);
+
+  // Auto-open panel if malformed tags appear while editing metadata so senders do not miss them.
+  useEffect(() => {
+    if (malformedTags.length > 0) {
+      setExpanded(true);
+    }
+  }, [malformedTags.length]);
+
+  const compositePreviewSource = useMemo(() => {
+    const blocks: string[] = [];
+    if (templateTitle.trim()) blocks.push(templateTitle.trim());
+    if (templateDescription?.trim()) blocks.push(templateDescription.trim());
+    if (templateSubject?.trim()) blocks.push(templateSubject.trim());
+    if (templateMessage?.trim()) blocks.push(templateMessage.trim());
+    if (sampleSnippet.trim()) blocks.push(sampleSnippet.trim());
+    if (blocks.length === 0 && variables.length > 0) {
+      return variables.map((item) => `{{${item.name}}}`).join(' | ');
+    }
+    return blocks.join('\n');
+  }, [templateTitle, templateDescription, templateSubject, templateMessage, sampleSnippet, variables]);
+
+  const renderedPreview = useMemo(
+    () => renderTemplatePreviewText(compositePreviewSource, values),
+    [compositePreviewSource, values],
+  );
+
+  const statusBadge = useMemo(() => {
+    if (malformedTags.length > 0) {
+      return {
+        variant: 'destructive' as const,
+        label: t('badgeMalformed', { count: String(malformedTags.length) }),
+      };
+    }
+    if (variables.length === 0) {
+      return {
+        variant: 'outline' as const,
+        label: t('badgeNone'),
+      };
+    }
+    if (validation.valid) {
+      return {
+        variant: 'success' as const,
+        label: t('badgeReady'),
+      };
+    }
+    return {
+      variant: 'secondary' as const,
+      label: t('badgeCount', { count: String(variables.length) }),
+    };
+  }, [malformedTags.length, variables.length, validation.valid, t]);
+
+  const malformedKindLabel = (kind: MalformedTemplateTagKind): string => {
+    switch (kind) {
+      case 'unclosed_open':
+        return t('malformedUnclosed');
+      case 'unmatched_close':
+        return t('malformedUnmatchedClose');
+      case 'empty_tag':
+        return t('malformedEmpty');
+      case 'invalid_name':
+        return t('malformedInvalidName');
+      case 'extra_braces':
+        return t('malformedExtraBraces');
+    }
+  };
+
+  const issueLabel = (code: TemplateVariableIssueCode): string => {
+    switch (code) {
+      case 'required_missing':
+        return t('errorRequired');
+      case 'invalid_vn_mst':
+        return t('errorVnMst');
+      case 'invalid_vn_cccd':
+        return t('errorVnCccd');
+      case 'invalid_vn_phone':
+        return t('errorVnPhone');
+      case 'invalid_email':
+        return t('errorEmail');
+      case 'invalid_date':
+        return t('errorDate');
+      case 'invalid_amount':
+        return t('errorAmount');
+    }
+  };
+
+  const handleFillSampleValues = () => {
+    setValues(buildSampleVariableValues(variables, locale));
+  };
+
+  const handleClearValues = () => {
+    setValues({});
+  };
+
+  const handleValueChange = (variableName: string, nextValue: string) => {
+    setValues((prev) => ({
+      ...prev,
+      [variableName]: nextValue,
+    }));
+  };
+
+  return (
+    <Card
+      className={cn('border-border bg-card', className)}
+      data-testid="sign-tpl-var-preview-card"
+    >
+      <CardHeader className="space-y-2 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle className="text-base">{t('title')}</CardTitle>
+            <Badge variant={statusBadge.variant} data-testid="sign-tpl-var-preview-status-badge">
+              {statusBadge.label}
+            </Badge>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11"
+            aria-expanded={expanded}
+            aria-controls={panelId}
+            onClick={() => setExpanded((prev) => !prev)}
+            data-testid="sign-tpl-var-preview-toggle-btn"
+          >
+            {expanded ? t('collapseButton') : t('expandButton')}
+          </Button>
+        </div>
+        <CardDescription className="text-xs leading-relaxed text-muted-foreground">
+          {t('subtitle')}
+        </CardDescription>
+      </CardHeader>
+
+      {expanded ? (
+        <CardContent id={panelId} className="space-y-4 border-t border-border pt-4">
+          {malformedTags.length > 0 ? (
+            <Alert variant="destructive" data-testid="sign-tpl-var-preview-malformed-alert">
+              <AlertDescription className="space-y-1.5">
+                <p className="font-semibold">
+                  {t('malformedHeading', { count: String(malformedTags.length) })}
+                </p>
+                <ul className="list-disc space-y-1 pl-4 text-xs">
+                  {malformedTags.map((tag, idx) => (
+                    <li key={`${tag.sourceIndex}-${tag.index}-${idx}`}>
+                      <span className="font-medium">{malformedKindLabel(tag.kind)}:</span>{' '}
+                      <code className="rounded bg-destructive/10 px-1 py-0.5 font-mono">
+                        {tag.snippet}
+                      </code>
+                    </li>
+                  ))}
+                </ul>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
+          <div className="space-y-1.5">
+            <Label htmlFor={snippetInputId}>{t('snippetLabel')}</Label>
+            <Textarea
+              id={snippetInputId}
+              rows={3}
+              value={sampleSnippet}
+              onChange={(e) => setSampleSnippet(e.target.value)}
+              placeholder={t('snippetPlaceholder')}
+              data-testid="sign-tpl-var-preview-snippet-input"
+            />
+            <p className="text-xs text-muted-foreground">{t('snippetHint')}</p>
+          </div>
+
+          {variables.length === 0 ? (
+            <div
+              className="rounded-md border border-dashed border-border bg-muted/20 px-3 py-3 text-xs text-muted-foreground"
+              data-testid="sign-tpl-var-preview-empty"
+            >
+              {t('emptyState')}
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-medium text-muted-foreground" data-testid="sign-tpl-var-preview-progress">
+                  {t('progressSummary', {
+                    filled: String(validation.filledCount),
+                    total: String(validation.totalCount),
+                  })}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11"
+                    onClick={handleFillSampleValues}
+                    data-testid="sign-tpl-var-preview-fill-sample-btn"
+                  >
+                    {t('fillSampleButton')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="min-h-11"
+                    onClick={handleClearValues}
+                    data-testid="sign-tpl-var-preview-clear-btn"
+                  >
+                    {t('clearButton')}
+                  </Button>
+                </div>
+              </div>
+
+              <div
+                className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+                data-testid="sign-tpl-var-preview-fields"
+              >
+                {variables.map((variable) => {
+                  const inputId = `${panelId}-var-${variable.name}`;
+                  const hintId = `${inputId}-hint`;
+                  const errorId = `${inputId}-error`;
+                  const issue = validation.issuesByVariable[variable.name];
+                  const labelText = locale === 'en' ? variable.labelEn : variable.labelVi;
+                  const hintText = locale === 'en' ? variable.hintEn : variable.hintVi;
+                  const placeholderText =
+                    locale === 'en' ? variable.sampleValueEn : variable.sampleValueVi;
+
+                  return (
+                    <div key={variable.name} className="space-y-1.5 rounded-md border border-border p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <Label htmlFor={inputId} className="text-xs font-semibold text-foreground">
+                          {labelText}
+                        </Label>
+                        <Badge variant="outline" className="font-mono text-xs">
+                          {`{{${variable.name}}}`}
+                        </Badge>
+                      </div>
+                      <Input
+                        id={inputId}
+                        className="min-h-11"
+                        value={values[variable.name] ?? ''}
+                        placeholder={placeholderText}
+                        aria-invalid={issue ? true : undefined}
+                        aria-describedby={issue ? `${hintId} ${errorId}` : hintId}
+                        onChange={(e) => handleValueChange(variable.name, e.target.value)}
+                        data-testid={`sign-tpl-var-input-${variable.name}`}
+                      />
+                      <p id={hintId} className="text-xs leading-relaxed text-muted-foreground">
+                        {hintText}
+                      </p>
+                      {issue ? (
+                        <p
+                          id={errorId}
+                          role="alert"
+                          className="text-xs font-medium text-destructive"
+                          data-testid={`sign-tpl-var-error-${variable.name}`}
+                        >
+                          {issueLabel(issue.code)}
+                        </p>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div
+                className="space-y-2 rounded-md border border-border bg-muted/30 p-3"
+                data-testid="sign-tpl-var-preview-output"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-foreground">{t('previewHeading')}</p>
+                  <Badge
+                    variant={
+                      renderedPreview.unresolvedVariables.length === 0 && validation.valid
+                        ? 'success'
+                        : 'secondary'
+                    }
+                    data-testid="sign-tpl-var-preview-output-badge"
+                  >
+                    {renderedPreview.unresolvedVariables.length === 0 && validation.valid
+                      ? t('previewComplete')
+                      : t('previewUnresolved', {
+                          count: String(renderedPreview.unresolvedVariables.length),
+                        })}
+                  </Badge>
+                </div>
+                <pre
+                  className="whitespace-pre-wrap break-words rounded border border-border bg-card p-3 font-sans text-sm leading-relaxed text-foreground"
+                  data-testid="sign-tpl-var-preview-rendered-text"
+                >
+                  {renderedPreview.renderedText}
+                </pre>
+              </div>
+            </>
+          )}
+
+          <p
+            className="text-xs leading-relaxed text-muted-foreground"
+            data-testid="sign-tpl-var-preview-privacy-note"
+          >
+            {t('clientOnlyNote')}
+          </p>
+        </CardContent>
+      ) : null}
+    </Card>
+  );
+}
