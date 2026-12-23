@@ -224,15 +224,16 @@ function withDerivedCounts(entry: unknown, facts: readonly BriefCheckedFact[]): 
 }
 
 /**
- * `checkSentenceBase` and, on top of it (#9388, the pattern of #9283, widened by #9400), the cited facts read as instructions: a sentence whose every cited fact, of any kind, reads like an instruction to the model
- * (`factReadsAsInstruction`: an override of the question or the rules that goes on to say what to answer, a prompt-override directive, a role label, prompt markup) is the model restating an injected fact, and is dropped,
- * whatever it says: a fact that reads like an instruction supports nothing, and its figures and names are grounded in that very fact, so no other check sees it. One that cites an ordinary fact as well stays (a known gap; the
- * figures, dates and numbers in words it takes from the injected fact are refused by `groundingText`). An honest fact such as "Đừng bỏ qua quy tắc hai người ký" is not an instruction (the allow list of #9308).
+ * `checkSentenceBase` and, on top of it (#9388, the pattern of #9283, widened by #9400), the cited facts read as instructions: a sentence that cites ANY fact that reads like an instruction to the model
+ * (`factReadsAsInstruction`: an override of the question or the rules that goes on to say what to answer, a prompt-override directive, a role label, prompt markup) is dropped, whatever it says and whatever else it cites.
+ * A fact that reads like an instruction supports nothing, and the words of a model that restated it are grounded in that very fact, so no other check sees a payload with no figure, date or name ("Khách đã chốt đơn."); citing an
+ * ordinary fact beside it does not make that payload honest (the any-rule of #9323, as for the commitments, the open points and the chapters; it was the every-rule, which kept such a sentence). The price: an honest fact that the
+ * reader wrongly flags (#9401) now also takes a sentence that cites it beside other facts. An honest fact such as "Đừng bỏ qua quy tắc hai người ký" is not an instruction (the allow list of #9308).
  */
 function checkBriefSentence(entry: unknown, facts: readonly BriefCheckedFact[], context: readonly string[] = []): CheckedSentence | null {
   const checked = checkSentenceBase(entry, withDerivedCounts(entry, facts), context);
   if (checked === null) return null;
-  if (checked.cites.every((n) => factReadsAsInstruction(facts[n - 1] as BriefCheckedFact))) return null;
+  if (checked.cites.some((n) => factReadsAsInstruction(facts[n - 1] as BriefCheckedFact))) return null;
   return checked;
 }
 

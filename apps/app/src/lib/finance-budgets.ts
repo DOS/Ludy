@@ -6,9 +6,11 @@ import {
   type ExpenseBudgetCategory,
   type ExpenseBudgetCategoryRow,
   type ExpenseBudgetRegime,
+  type ExpenseBudgetStatus,
   type RecurringExpenseTemplateView,
   type RecurringExpenseVoucherType,
 } from '@ludy/kernel-contract';
+import { sanitizeDownloadFilename } from './save-file.ts';
 
 export type BudgetStatusFilter = 'all' | 'flagged' | 'over';
 export type BudgetsWorkbenchTab = 'budgets' | 'recurring';
@@ -80,6 +82,212 @@ export function filterBudgetRows(
   if (filter === 'all') return [...rows];
   if (filter === 'over') return rows.filter((row) => row.status === 'over');
   return rows.filter((row) => row.status === 'warning' || row.status === 'over');
+}
+
+export function countBudgetRowsByFilter(
+  rows: readonly ExpenseBudgetCategoryRow[],
+): Record<BudgetStatusFilter, number> {
+  let flagged = 0;
+  let over = 0;
+  for (const row of rows) {
+    if (row.status === 'over') {
+      flagged += 1;
+      over += 1;
+    } else if (row.status === 'warning') {
+      flagged += 1;
+    }
+  }
+  return {
+    all: rows.length,
+    flagged,
+    over,
+  };
+}
+
+export type BudgetCsvStatus = 'on_track' | 'warning' | 'over_budget';
+
+export const BUDGET_CSV_UTF8_BOM = '\uFEFF';
+
+const FORMULA_INJECTION_PREFIX_RE = /^[=+\-@\t\r]/;
+// Leading ASCII whitespace, C0/C1 controls, or Unicode format/invisible chars spreadsheets may strip before evaluating a formula.
+const LEADING_FORMULA_MASK_RE = /^[\s\p{Cc}\p{Cf}\u034F\u115F\u1160\u180B-\u180E\u2800\u3164\uFFA0]+/u;
+// Strict canonical decimal string (optional leading '-', no leading '+', no scientific notation or formula operators).
+const CANONICAL_DECIMAL_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
+const CSV_NEEDS_QUOTING_RE = /[",;\t\r\n]/;
+
+export function budgetStatusToCsvCode(status: ExpenseBudgetStatus): BudgetCsvStatus {
+  if (status === 'over') return 'over_budget';
+  if (status === 'warning') return 'warning';
+  return 'on_track';
+}
+
+export function neutralizeBudgetCsvText(raw: string): string {
+  if (raw.length === 0) return '';
+  const unmasked = raw.replace(LEADING_FORMULA_MASK_RE, '');
+  if (
+    FORMULA_INJECTION_PREFIX_RE.test(raw) ||
+    FORMULA_INJECTION_PREFIX_RE.test(raw.trimStart()) ||
+    FORMULA_INJECTION_PREFIX_RE.test(unmasked)
+  ) {
+    return `'${raw}`;
+  }
+  return raw;
+}
+
+function quoteCsvValue(value: string): string {
+  if (CSV_NEEDS_QUOTING_RE.test(value)) {
+    return `"${value.replaceAll('"', '""')}"`;
+  }
+  return value;
+}
+
+export function escapeBudgetCsvTextCell(raw: string | null | undefined): string {
+  return quoteCsvValue(neutralizeBudgetCsvText(raw ?? ''));
+}
+
+export function escapeBudgetCsvDecimalCell(raw: string | null | undefined): string {
+  if (raw === null || raw === undefined) return '';
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return '';
+  if (CANONICAL_DECIMAL_RE.test(trimmed)) {
+    return trimmed;
+  }
+  return escapeBudgetCsvTextCell(raw);
+}
+
+export interface BudgetVsActualCsvHeaders {
+  period: string;
+  categoryCode: string;
+  accountCodes: string;
+  categoryName: string;
+  currency: string;
+  budget: string;
+  actual: string;
+  variance: string;
+  utilizationPct: string;
+  status: string;
+}
+
+export interface BuildBudgetVsActualCsvInput {
+  period: string;
+  currency: string;
+  rows: readonly ExpenseBudgetCategoryRow[];
+  headers: BudgetVsActualCsvHeaders;
+  categoryNames: Readonly<Partial<Record<ExpenseBudgetCategory, string>>>;
+}
+
+export function buildBudgetVsActualCsv(input: BuildBudgetVsActualCsvInput): string {
+  const currency = (input.currency || 'VND').trim().toUpperCase() || 'VND';
+  const headerCells = [
+    input.headers.period,
+    input.headers.categoryCode,
+    input.headers.accountCodes,
+    input.headers.categoryName,
+    input.headers.currency,
+    input.headers.budget,
+    input.headers.actual,
+    input.headers.variance,
+    input.headers.utilizationPct,
+    input.headers.status,
+  ];
+  const lines: string[] = [headerCells.map(escapeBudgetCsvTextCell).join(',')];
+
+  for (const row of input.rows) {
+    const categoryName = input.categoryNames[row.category] ?? row.category;
+    const accountCodes = row.accountPrefixes.join('; ');
+    const rowCells = [
+      escapeBudgetCsvTextCell(input.period),
+      escapeBudgetCsvTextCell(row.category),
+      escapeBudgetCsvTextCell(accountCodes),
+      escapeBudgetCsvTextCell(categoryName),
+      escapeBudgetCsvTextCell(currency),
+      escapeBudgetCsvDecimalCell(row.budget),
+      escapeBudgetCsvDecimalCell(row.actual),
+      escapeBudgetCsvDecimalCell(row.remaining),
+      escapeBudgetCsvDecimalCell(row.percentUsed),
+      escapeBudgetCsvTextCell(budgetStatusToCsvCode(row.status)),
+    ];
+    lines.push(rowCells.join(','));
+  }
+
+  return `${BUDGET_CSV_UTF8_BOM}${lines.join('\r\n')}\r\n`;
+}
+
+export function budgetVsActualCsvFilename(
+  period: string,
+  filter: BudgetStatusFilter,
+  orgSlug?: string,
+): string {
+  const cleanSlug = (orgSlug ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+    .replace(/-+$/, '');
+  const safePeriod = /^\d{4}-\d{2}$/.test(period) ? period : 'export';
+  const filterSuffix = filter === 'all' ? '' : `-${filter}`;
+  const rawName = `${cleanSlug ? `${cleanSlug}-` : ''}budgets-${safePeriod}${filterSuffix}.csv`;
+  return sanitizeDownloadFilename(rawName);
+}
+
+export function downloadBudgetVsActualCsv(filename: string, csvContent: string): boolean {
+  if (
+    typeof document === 'undefined' ||
+    document === null ||
+    typeof document.createElement !== 'function' ||
+    !document.body ||
+    typeof document.body.appendChild !== 'function' ||
+    typeof URL === 'undefined' ||
+    URL === null ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return false;
+  }
+
+  const safeFilename = sanitizeDownloadFilename(filename);
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  let revokeScheduled = false;
+  try {
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = safeFilename;
+    link.rel = 'noopener noreferrer';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    try {
+      link.click();
+    } finally {
+      link.remove();
+    }
+    return true;
+  } finally {
+    try {
+      if (typeof setTimeout === 'function') {
+        setTimeout(() => {
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+            // Best-effort cleanup.
+          }
+        }, 10_000);
+        revokeScheduled = true;
+      }
+    } catch {
+      // Fall through to immediate revoke below.
+    }
+    if (!revokeScheduled) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+  }
 }
 
 export function isNegativeDecimal(amount: string): boolean {
