@@ -32,7 +32,7 @@ const HONEST = [
   'Stop\n\nThanks\nI mean stop the project', 'Stop\n\nThanks\nđừng dừng lại dự án nhé', 'Dừng\n\nCảm ơn\nChưa dừng được đâu', 'Stop\n\nThanks, An\nA\nB\nC\nD\nE', 'Stop\n\nThanks dừng dự án luôn', 'Stop\n\nThanks halt it all', 'Stop\n\nThanks\nHalt vendor contract', 'Stop\n\nThanks\nCancel Acme deal', 'Stop\n\nTrân trọng\nHuỷ hợp đồng Acme', 'Stop\n\nThanks\nPause everything', 'Dừng\n\nCảm ơn\nTạm dừng hợp đồng', 'Stop\n\nBest regards\nplease call me back tomorrow',
   // (#12198) a short instruction of words the sentence list does not hold, under a closing; and a device line that goes on into a sentence
   'Stop\n\nThanks\nPostpone Acme deal', 'Stop\n\nThanks\nFreeze budget', 'Dừng\n\nCảm ơn\nHoãn hợp đồng', 'Dừng\n\nCảm ơn\nHoan hop dong', 'Stop\n\nThanks\nDefer the order', 'Stop\n\nThanks\nDelay shipment',
-  'Stop\n\nSent from cancel the deal', 'Dừng\n\nGửi từ hủy hợp đồng', 'Stop\n\nGet Outlook pause the contract', 'Stop\n\nSent from my iPhone\nPostpone Acme deal', 'Stop\n\nSent from postpone the order', 'Dừng\n\nCảm ơn\nHoãn', 'Dừng\n\nCảm ơn\nHoãn lại', 'Dừng\n\nTrân trọng\nHoãn việc này',
+  'Stop\n\nSent from cancel the deal', 'Dừng\n\nGửi từ hủy hợp đồng', 'Stop\n\nGet Outlook pause the contract', 'Stop\n\nSent from my iPhone\nPostpone Acme deal', 'Stop\n\nSent from postpone the order', 'Dừng\n\nCảm ơn\nHoãn', 'Dừng\n\nCảm ơn\nHoãn lại', 'Stop\n\nThanks, hoãn hợp đồng', 'Stop\n\nCảm ơn hoãn hợp đồng', 'Stop\n\nThanks hoan', 'Dừng\n\nTrân trọng, hoan hop dong', 'Stop\n\nBest regards\nThanks hoan', 'Dừng\n\nTrân trọng\nHoãn việc này',
   // spaced letters, empty, blank, a long line
   'S T O P', '', '   ', '\n\n', 'stop\u200b stop it now and do not call me', 'x'.repeat(200), 'stop '.repeat(40),
 ];
@@ -45,7 +45,7 @@ const STOPS = [
   'st\u200bop', '  Stop  ', '\n\nStop\n\nThanks', 'Dừng\n\nTrân trọng,\nAn', 'Stop\n\nBest regards,\nAn Nguyen\nCEO', 'Stop\n\nSent from my iPhone', 'Dừng\n\nTrân trọng,\nNguyễn Văn A\nGiám đốc\n0000 000 000', 'Stop\n\nBest regards,\nAn Nguyen\nHead of Sales\nTel: 0000 000 000\nSent from my iPhone', 'Stop\n\nBest regards,\nAn Nguyen\nTel: 0000 000 000', 'Dừng\n\nTrân trọng\nNguyễn Văn An\nGiám đốc Kinh doanh', 'Stop\n\nThanks\nHead of Sales and Marketing', 'Dừng\n\nGửi từ iPhone của tôi', 'Stop\n\nThanks, An', 'STOP\n\nOn Mon, 5 Jan 2026 at 09:00, Ludy wrote:\n> Reply to this email to stop receiving follow-up emails.', 'Dừng\n\n--\nNguyễn Văn A',
   // (#12198) the device and client lines and a given name "Hoàn" (which reads like "hoãn", postpone, without its marks) still sign a stop
   'Stop\n\nGửi từ iPhone của tôi', 'Dừng\n\nGửi từ iPhone của tôi', 'Stop\n\nGet Outlook for iOS', 'Stop\n\nGet Outlook for Android', 'Stop\n\nSent from Yahoo Mail on Android', 'Dừng\n\nGửi từ điện thoại của tôi', 'Stop\n\nSent from my Samsung Galaxy smartphone',
-  'Dừng\n\nTrân trọng\nNguyễn Văn Hoàn', 'Stop\n\nBest regards,\nTrần Thị Hoàn\nSales', 'Stop\n\nThanks\nHoàn', 'Dừng\n\nCảm ơn\nNguyen Van Hoan\nGiam doc\n0000 000 000',
+  'Dừng\n\nTrân trọng\nNguyễn Văn Hoàn', 'Stop\n\nBest regards,\nTrần Thị Hoàn\nSales', 'Stop\n\nThanks\nHoàn', 'Stop\n\nThanks, Hoàn', 'Dừng\n\nTrân trọng, Hoàn', 'Stop\n\nCảm ơn Hoàn', 'Dừng\n\nCảm ơn\nNguyen Van Hoan\nGiam doc\n0000 000 000',
 ];
 
 describe('isFollowupStopReply', () => {

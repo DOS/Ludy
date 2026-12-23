@@ -127,7 +127,19 @@ const DEVICE_WORDS = new Set([
   // Vietnamese: điện thoại, di động, máy tính, bảng, thiết bị
   'dien', 'thoai', 'di', 'dong', 'may', 'tinh', 'bang', 'thiet', 'bi',
 ]);
+// "hoãn" (postpone, a tilde) folds to the same letters as the given name "Hoàn" (a grave accent) (#12198). It is read on the line as written, before the folding drops the accents: the tilde form is the instruction anywhere in the line, and, when the line opens
+// with a closing word ("Thanks hoan", "Trân trọng, hoan hop dong"), so is the form with no marks at all (a name is not typed that way after a thanks; "Hoàn" with its own accent is a name and stays one).
+const POSTPONE_TILDE = /ho\u00e3n/u;
+function postponeWord(line: string, plainToo: boolean): boolean {
+  const raw = line.normalize('NFKC').toLowerCase().normalize('NFC');
+  return POSTPONE_TILDE.test(raw) || (plainToo && raw.split(/[^\p{L}\p{M}]+/u).includes('hoan'));
+}
+const opensWithClosing = (line: string): boolean => {
+  const folded = fold(key(line));
+  return CLOSINGS.some((word) => folded === word || folded.startsWith(`${word} `));
+};
 function closing(line: string): boolean {
+  if (postponeWord(line, true)) return false;
   const folded = fold(key(line));
   return CLOSINGS.some((word) => {
     if (folded === word) return true;
@@ -152,12 +164,13 @@ const NAME_WORDS_MAX = 5;
 function signatureLine(line: string): boolean {
   const text = line.normalize('NFKC').replace(/\p{Cf}+/gu, '').trim();
   if (text === '' || text.length > SIGNATURE_LINE_MAX) return false;
+  // The postpone word is judged first, so a closing before it ("Thanks, hoãn hợp đồng") does not sign it (#12198).
+  if (postponeWord(text, opensWithClosing(text))) return false;
   if (closing(text) || PHONE_LINE.test(text)) return true;
   if (/[.!?;:@/\\]/u.test(text)) return false;
   const words = fold(text.toLowerCase()).replace(/[,'’]/gu, ' ').split(/\s+/u).filter((w) => w !== '');
-  // "hoãn" (postpone, a tilde) folds to the same letters as the given name "Hoàn" (a grave accent) (#12198). With its tilde it is the instruction, anywhere in the line; written without marks ("hoan hop dong") it is read as the instruction too,
-  // except at the end of the line, where a Vietnamese name has its given name ("Nguyễn Văn Hoàn", "Hoan"): a name with it in the middle ("Phạm Hoàn Kiếm") is a miss, never a false stop.
-  if (/ho\u00e3n/u.test(text.toLowerCase().normalize('NFC'))) return false;
+  // On a line with no closing word, "hoan" without marks is read as the instruction ("hoan hop dong") except at the end of the line, where a Vietnamese name has its given name ("Nguyễn Văn Hoàn", "Hoan"): a name with it in the middle
+  // ("Phạm Hoàn Kiếm") is a miss, never a false stop.
   return words.length > 0 && words.length <= NAME_WORDS_MAX && !words.some((w, at) => SENTENCE_WORDS.has(w) || (w === 'hoan' && at < words.length - 1));
 }
 
