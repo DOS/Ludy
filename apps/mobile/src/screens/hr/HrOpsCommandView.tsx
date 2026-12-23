@@ -20,6 +20,7 @@ import { purgeCommissionApprovalQueries } from './commission-model.ts';
 import { HrBudgetForecastCard } from './HrBudgetForecastCard.tsx';
 import { HrCommissionApprovalSection } from './HrCommissionApprovalSection.tsx';
 import { HrOpsPulseSection } from './HrOpsPulseSection.tsx';
+import { HrOpsSelfOnboardingSection } from './HrOpsSelfOnboardingSection.tsx';
 import { HrPayrollCloseSection } from './HrPayrollCloseSection.tsx';
 import { HrRecruitingSection } from './HrRecruitingSection.tsx';
 import { HrStaffExpenseApprovalSection } from './HrStaffExpenseApprovalSection.tsx';
@@ -34,6 +35,7 @@ import {
   DEFAULT_HR_LOCALIZATION_PACK,
   type HrLocalizationPack,
 } from './currency.ts';
+import { purgeSelfOnboardingQueries } from './self-onboarding-model.ts';
 import { purgeStaffExpenseApprovalQueries } from './staff-expense-model.ts';
 
 export interface HrOpsSectionRenderProps {
@@ -49,6 +51,7 @@ export interface HrOpsSectionRenderProps {
   isReadOnly: boolean;
   headerContent: ReactNode;
   onNavigateHrTab?: (tab: 'team') => void;
+  onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
 }
 
@@ -98,6 +101,7 @@ export interface HrOpsCommandViewProps {
   initialPill?: HrOpsPill;
   sections?: HrOpsSectionMap;
   onNavigateHrTab?: (tab: 'team') => void;
+  onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
 }
 
@@ -139,9 +143,14 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     mergedSections[initialPill] !== undefined ? initialPill : (availablePills[0]?.id ?? 'pulse');
 
   const [selectedPill, setSelectedPill] = useState<HrOpsPill>(resolvedInitialPill);
+  const [selfOnboardingFocusFilter, setSelfOnboardingFocusFilter] = useState<
+    'payroll_blocking' | 'pending_review' | null
+  >(null);
+  const [selfOnboardingFocusSignal, setSelfOnboardingFocusSignal] = useState(0);
 
   useEffect(() => {
     setSelectedPill(resolvedInitialPill);
+    setSelfOnboardingFocusFilter(null);
   }, [serverUrl, orgSlug, userId, resolvedInitialPill]);
 
   useEffect(() => {
@@ -151,6 +160,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
       purgeBudgetForecastQueries(qc);
       purgeStaffExpenseApprovalQueries(qc);
       purgeCommissionApprovalQueries(qc);
+      purgeSelfOnboardingQueries(qc);
     }
   }, [canAccessOps, isActiveTab, qc]);
 
@@ -177,12 +187,18 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
       purgeBudgetForecastQueries(qc);
       purgeStaffExpenseApprovalQueries(qc);
       purgeCommissionApprovalQueries(qc);
+      purgeSelfOnboardingQueries(qc);
     }
     if (activePill === 'payroll-close' && next !== 'payroll-close') {
       purgePayrollCloseQueries(qc);
       purgeGlobalPayrollQueries(qc);
     }
     setSelectedPill(next);
+  }
+
+  function handleFocusSelfOnboarding(options: { filter: 'payroll_blocking' | 'pending_review' }) {
+    setSelfOnboardingFocusFilter(options.filter);
+    setSelfOnboardingFocusSignal((prev) => prev + 1);
   }
 
   const opsHeaderContent = (
@@ -215,6 +231,23 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
 
       {activePill === 'pulse' ? (
         <View style={{ gap: 10 }}>
+          <HrOpsSelfOnboardingSection
+            serverUrl={serverUrl}
+            orgSlug={orgSlug}
+            userId={userId}
+            role={role}
+            locale={locale}
+            baseCurrency={baseCurrency}
+            localizationPack={localizationPack}
+            isActive={isActiveTab && activePill === 'pulse'}
+            isReadOnly={isReadOnly}
+            focusedFilter={selfOnboardingFocusFilter}
+            focusSignal={selfOnboardingFocusSignal}
+            onScopeRevoked={onScopeRevoked}
+            onDecided={() => {
+              void qc.invalidateQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+            }}
+          />
           {canViewBudgetForecast(role) ? (
             <HrBudgetForecastCard
               serverUrl={serverUrl}
@@ -284,6 +317,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     isReadOnly,
     headerContent: opsHeaderContent,
     onNavigateHrTab,
+    onFocusSelfOnboarding: handleFocusSelfOnboarding,
     onScopeRevoked,
   });
 }

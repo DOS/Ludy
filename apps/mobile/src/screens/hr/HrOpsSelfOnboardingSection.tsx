@@ -1,0 +1,1366 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stage 41 S41-4 (issue #11947): Mobile HR Ops Quick-Add Employee + Share Magic Link,
+// Missing-Docs progress badges & 5 filter pills, and 1-Tap Approve/Reject Self-Onboarding Review.
+// Strictly owner/admin gated, volatile-memory-only capability links & revealed PII,
+// inline single-shot MFA step-up (zero retry loops), and 5-trigger cache purge.
+
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  Clipboard,
+  ScrollView,
+  Share,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { createSharePort, type SharePort } from '../../platform/share.ts';
+import { SERVER_POLICY, clientFor, session, t } from '../../runtime.ts';
+import {
+  Badge,
+  Banner,
+  Body,
+  ChoiceChip,
+  DangerButton,
+  PrimaryButton,
+  SecondaryButton,
+  SectionHeading,
+} from '../../ui/parts.tsx';
+import { styles, usePalette } from '../../ui/theme.ts';
+import { formatDateShort, formatDateTimeShort, type Locale } from '../approvals/format.ts';
+import type { OrgRole } from '../conversations/model.ts';
+import {
+  DEFAULT_HR_CURRENCY,
+  DEFAULT_HR_LOCALIZATION_PACK,
+  formatHrMoney,
+  isGlobalHrPack,
+  resolveHrCurrency,
+  type HrLocalizationPack,
+} from './currency.ts';
+import { vietnamTodayDate } from './model.ts';
+import {
+  approveSelfOnboardingInvite,
+  createSelfOnboardingInvite,
+  loadHrSelfOnboardingEmployees,
+  loadHrSelfOnboardingInvites,
+  quickAddEmployeeAndGenerateLink,
+  rejectSelfOnboardingInvite,
+  revealSelfOnboardingInviteDetail,
+} from './self-onboarding-actions.ts';
+import {
+  buildPreboardingShareUrl,
+  canManageHrSelfOnboarding,
+  canReviewSelfOnboardingInvite,
+  contractTypeLabelKey,
+  createEmptySelfOnboardingVolatileState,
+  filterSubmittedSelfOnboardingInvites,
+  formatPreboardingShareMessage,
+  getVisibleMaskedIndicators,
+  HR_SELF_ONBOARDING_CONTRACT_TYPES,
+  HR_SELF_ONBOARDING_ROSTER_FILTERS,
+  HR_SELF_ONBOARDING_VN_REGIONS,
+  hrSelfOnboardingEmployeesQueryKey,
+  hrSelfOnboardingInvitesQueryKey,
+  hrSelfOnboardingScopeKey,
+  payrollBlockingFieldLabelKey,
+  profileDocMissingLabelKey,
+  purgeSelfOnboardingQueriesForTrigger,
+  resolveEmployeeCompletenessView,
+  rosterFilterLabelKey,
+  selfOnboardingFailureMessageKey,
+  selfOnboardingStatusBadgeTone,
+  selfOnboardingStatusLabelKey,
+  shouldShowVnRegionField,
+  wipeSelfOnboardingVolatileState,
+  type EphemeralPreboardingLink,
+  type HrEmployeeListResult,
+  type HrEmployeeSummary,
+  type HrPreboardingInviteDetail,
+  type HrPreboardingInviteListResult,
+  type HrPreboardingInviteSummary,
+  type HrSelfOnboardingContractType,
+  type HrSelfOnboardingRosterFilter,
+  type HrSelfOnboardingVnRegion,
+  type SelfOnboardingFailureReason,
+  type SelfOnboardingVolatileState,
+} from './self-onboarding-model.ts';
+
+export interface HrOpsSelfOnboardingSectionProps {
+  serverUrl: string;
+  orgSlug: string;
+  userId: string | null;
+  role: OrgRole;
+  locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
+  isActive: boolean;
+  isReadOnly: boolean;
+  focusedFilter?: 'payroll_blocking' | 'pending_review' | null;
+  focusSignal?: number;
+  sharePort?: SharePort;
+  onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
+  onDecided?: () => void;
+}
+
+type QueryError = Error & { reason?: SelfOnboardingFailureReason };
+
+function formatBankSummary(detail: HrPreboardingInviteDetail): string | null {
+  const parts = [detail.bankCode, detail.bankName, detail.bankRoutingCode, detail.bankAccount]
+    .filter((value): value is string => Boolean(value && value.trim().length > 0))
+    .map((value) => value.trim());
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProps) {
+  const {
+    serverUrl,
+    orgSlug,
+    userId,
+    role,
+    locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
+    isActive,
+    isReadOnly,
+    focusedFilter = null,
+    focusSignal = 0,
+    onScopeRevoked,
+    onDecided,
+  } = props;
+
+  const currency = resolveHrCurrency(baseCurrency);
+  const showVnRegion = shouldShowVnRegionField(localizationPack);
+  const isGlobal = isGlobalHrPack(localizationPack);
+  const canManage = canManageHrSelfOnboarding(role);
+
+  const palette = usePalette();
+  const qc = useQueryClient();
+  const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+  const defaultSharePort = useMemo(
+    () =>
+      createSharePort({
+        setClipboardString: (text) => Clipboard.setString(text),
+        openShareSheet: (content) => Share.share(content),
+        dismissedAction: Share.dismissedAction,
+      }),
+    [],
+  );
+  const sharePort = props.sharePort ?? defaultSharePort;
+
+  const [rosterFilter, setRosterFilter] = useState<HrSelfOnboardingRosterFilter>('all');
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [displayName, setDisplayName] = useState('');
+  const [jobTitle, setJobTitle] = useState('');
+  const [phone, setPhone] = useState('');
+  const [baseWage, setBaseWage] = useState('');
+  const [effectiveFrom, setEffectiveFrom] = useState(() => vietnamTodayDate());
+  const [contractType, setContractType] = useState<HrSelfOnboardingContractType>('indefinite');
+  const [region, setRegion] = useState<HrSelfOnboardingVnRegion>('I');
+
+  // Volatile memory-only state for raw capability links and revealed plaintext PII.
+  const [volatile, setVolatile] = useState<SelfOnboardingVolatileState>(() =>
+    createEmptySelfOnboardingVolatileState(),
+  );
+  const volatileRef = useRef<SelfOnboardingVolatileState>(volatile);
+
+  const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
+  const [sharingLink, setSharingLink] = useState(false);
+  const [copyingLink, setCopyingLink] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+
+  // Single-shot inline step-up MFA state (zero automatic retry loops).
+  const [needsMfaStepUp, setNeedsMfaStepUp] = useState(false);
+  const [verifyingMfa, setVerifyingMfa] = useState(false);
+  const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
+
+  const mountedRef = useRef(true);
+  const isReadOnlyRef = useRef(isReadOnly);
+  isReadOnlyRef.current = isReadOnly;
+  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+  const scopeRef = useRef(currentScope);
+  scopeRef.current = currentScope;
+  const prevScopeRef = useRef(currentScope);
+  const prevActiveRef = useRef(isActive);
+  const lastFocusSignalRef = useRef(focusSignal);
+
+  const isTenantScopeCurrent = useCallback((): boolean => {
+    if (isReadOnlyRef.current) return false;
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      (!userId || bound === null || bound === userId)
+    );
+  }, [serverUrl, orgSlug, userId]);
+
+  const updateVolatile = useCallback(
+    (updater: (prev: SelfOnboardingVolatileState) => SelfOnboardingVolatileState) => {
+      const next = updater(volatileRef.current);
+      volatileRef.current = next;
+      if (mountedRef.current) {
+        setVolatile(next);
+      }
+    },
+    [],
+  );
+
+  const wipeVolatileSecrets = useCallback((resetLocks = false) => {
+    const empty = wipeSelfOnboardingVolatileState(volatileRef.current);
+    volatileRef.current = empty;
+    if (mountedRef.current) {
+      setVolatile(empty);
+      setNeedsMfaStepUp(false);
+      setMfaFeedback(null);
+      if (resetLocks) {
+        setBusyActionKey(null);
+        setSharingLink(false);
+        setCopyingLink(false);
+        setVerifyingMfa(false);
+      }
+    }
+  }, []);
+
+  const resetQuickAddDraft = useCallback(() => {
+    setDisplayName('');
+    setJobTitle('');
+    setPhone('');
+    setBaseWage('');
+    setEffectiveFrom(vietnamTodayDate());
+    setContractType('indefinite');
+    setRegion('I');
+  }, []);
+
+  // Trigger 1 (hide / unmount)
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      volatileRef.current = wipeSelfOnboardingVolatileState(volatileRef.current);
+      purgeSelfOnboardingQueriesForTrigger(qc, 'hide');
+    };
+  }, [qc]);
+
+  // Trigger 2 (tab / pill leave)
+  useEffect(() => {
+    if (prevActiveRef.current && !isActive) {
+      purgeSelfOnboardingQueriesForTrigger(qc, 'tab-leave');
+      wipeVolatileSecrets();
+      setActionError(null);
+      setActionSuccess(null);
+    }
+    prevActiveRef.current = isActive;
+  }, [isActive, qc, wipeVolatileSecrets]);
+
+  // Trigger 3 (AppState inactive / background)
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'background' || nextState === 'inactive') {
+        purgeSelfOnboardingQueriesForTrigger(qc, 'app-background');
+        wipeVolatileSecrets();
+      }
+    });
+    return () => subscription.remove();
+  }, [qc, wipeVolatileSecrets]);
+
+  // Trigger 4 (org / user switch)
+  useEffect(() => {
+    if (prevScopeRef.current !== currentScope) {
+      prevScopeRef.current = currentScope;
+      purgeSelfOnboardingQueriesForTrigger(qc, 'org-switch');
+      setRosterFilter('all');
+      setQuickAddOpen(false);
+      resetQuickAddDraft();
+      setActionError(null);
+      setActionSuccess(null);
+      wipeVolatileSecrets(true);
+    }
+  }, [currentScope, qc, resetQuickAddDraft, wipeVolatileSecrets]);
+
+  // Trigger 5 (session lock / revocation)
+  useEffect(() => {
+    return session.subscribe(() => {
+      if (!isTenantScopeCurrent()) {
+        purgeSelfOnboardingQueriesForTrigger(qc, 'session-revoked');
+        wipeVolatileSecrets(true);
+      }
+    });
+  }, [qc, isTenantScopeCurrent, wipeVolatileSecrets]);
+
+  // Focus filter requested from Ops Pulse watch cards
+  useEffect(() => {
+    if (focusSignal !== lastFocusSignalRef.current) {
+      lastFocusSignalRef.current = focusSignal;
+      if (focusedFilter) {
+        setRosterFilter(focusedFilter);
+      }
+    }
+  }, [focusSignal, focusedFilter]);
+
+  const actionDeps = useMemo(
+    () => ({
+      client,
+      isOffline: isReadOnly,
+      onKernelError: (err: unknown) => void session.reportKernelError(err),
+    }),
+    [client, isReadOnly],
+  );
+
+  const queryEnabled = !isReadOnly && isActive && canManage;
+
+  const employeesQuery = useQuery<HrEmployeeListResult, QueryError>({
+    queryKey: hrSelfOnboardingEmployeesQueryKey(serverUrl, orgSlug, userId, rosterFilter),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrSelfOnboardingEmployees(actionDeps, rosterFilter, role);
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'kernel-step-up') {
+          setNeedsMfaStepUp(true);
+        }
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeSelfOnboardingQueriesForTrigger(qc, 'session-revoked');
+          onScopeRevoked?.(outcome.reason);
+        }
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: queryEnabled,
+    retry: false,
+    staleTime: 15_000,
+    gcTime: 0,
+  });
+
+  const invitesQuery = useQuery<HrPreboardingInviteListResult, QueryError>({
+    queryKey: hrSelfOnboardingInvitesQueryKey(serverUrl, orgSlug, userId),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrSelfOnboardingInvites(actionDeps, role, 'submitted');
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'kernel-step-up') {
+          setNeedsMfaStepUp(true);
+        }
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeSelfOnboardingQueriesForTrigger(qc, 'session-revoked');
+          onScopeRevoked?.(outcome.reason);
+        }
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: queryEnabled,
+    retry: false,
+    staleTime: 15_000,
+    gcTime: 0,
+  });
+
+  const employees = employeesQuery.data ?? [];
+  const submittedInvites = useMemo(
+    () => filterSubmittedSelfOnboardingInvites(invitesQuery.data ?? []),
+    [invitesQuery.data],
+  );
+
+  // Strictly owner/admin only; render nothing for member or viewer.
+  if (!canManage) {
+    return null;
+  }
+
+  function handleActionFailure(reason: SelfOnboardingFailureReason) {
+    if (reason === 'kernel-step-up') {
+      setNeedsMfaStepUp(true);
+      setActionError(null);
+      return;
+    }
+    if (reason === 'module-disabled' || reason === 'auth') {
+      purgeSelfOnboardingQueriesForTrigger(qc, 'session-revoked');
+      wipeVolatileSecrets(true);
+      onScopeRevoked?.(reason);
+      return;
+    }
+    setActionError(t(selfOnboardingFailureMessageKey(reason)));
+  }
+
+  function handleToggleQuickAdd() {
+    setActionError(null);
+    setActionSuccess(null);
+    if (quickAddOpen) {
+      setQuickAddOpen(false);
+      // Wipe volatile one-time link & pending retry context immediately on close (Trigger 1).
+      updateVolatile((prev) => ({
+        ...prev,
+        quickAddLink: null,
+        pendingRetryEmployee: null,
+      }));
+      return;
+    }
+    setQuickAddOpen(true);
+  }
+
+  function handleHideQuickAddLink() {
+    updateVolatile((prev) => ({
+      ...prev,
+      quickAddLink: null,
+    }));
+  }
+
+  function handleHideRevealedInvite(inviteId: string) {
+    updateVolatile((prev) => {
+      if (!(inviteId in prev.revealedByInviteId)) return prev;
+      const nextMap: Record<string, HrPreboardingInviteDetail> = {};
+      for (const [key, val] of Object.entries(prev.revealedByInviteId)) {
+        if (key !== inviteId) {
+          nextMap[key] = val;
+        }
+      }
+      return {
+        ...prev,
+        revealedByInviteId: nextMap,
+      };
+    });
+  }
+
+  async function handleShareLink(link: EphemeralPreboardingLink) {
+    if (sharingLink) return;
+    const callScope = scopeRef.current;
+    setSharingLink(true);
+    setActionError(null);
+    try {
+      const message = formatPreboardingShareMessage({
+        displayName: link.displayName,
+        url: link.url,
+        translate: t,
+      });
+      const result = await sharePort.shareText({
+        title: t('hr.selfOnboarding.share.heading', { name: link.displayName }),
+        message,
+      });
+      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (result === 'shared') {
+        setActionSuccess(t('hr.selfOnboarding.share.feedback.shared'));
+      } else if (result === 'dismissed') {
+        setActionSuccess(t('hr.selfOnboarding.share.feedback.dismissed'));
+      } else {
+        setActionError(t('hr.selfOnboarding.share.feedback.shareUnavailable'));
+      }
+    } finally {
+      if (mountedRef.current && scopeRef.current === callScope) {
+        setSharingLink(false);
+      }
+    }
+  }
+
+  async function handleCopyLink(link: EphemeralPreboardingLink) {
+    if (copyingLink) return;
+    const callScope = scopeRef.current;
+    setCopyingLink(true);
+    setActionError(null);
+    try {
+      const ok = await sharePort.copyText(link.url);
+      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (ok) {
+        setActionSuccess(t('hr.selfOnboarding.share.feedback.copied'));
+      } else {
+        setActionError(t('hr.selfOnboarding.share.feedback.copyUnavailable'));
+      }
+    } finally {
+      if (mountedRef.current && scopeRef.current === callScope) {
+        setCopyingLink(false);
+      }
+    }
+  }
+
+  async function handleQuickAddSubmit() {
+    if (busyActionKey !== null || isReadOnly) return;
+    const callScope = scopeRef.current;
+    const retryTarget = volatileRef.current.pendingRetryEmployee;
+    setBusyActionKey('quick-add');
+    setActionError(null);
+    setActionSuccess(null);
+
+    try {
+      const outcome = await quickAddEmployeeAndGenerateLink(
+        actionDeps,
+        {
+          serverUrl,
+          existingEmployeeId: retryTarget?.employeeId ?? null,
+          policy: SERVER_POLICY,
+          draft: {
+            displayName: retryTarget ? retryTarget.displayName : displayName,
+            jobTitle,
+            phone: retryTarget ? (retryTarget.phone ?? phone) : phone,
+            baseWage,
+            effectiveFrom: retryTarget ? (retryTarget.effectiveFrom ?? effectiveFrom) : effectiveFrom,
+            contractType,
+            region,
+            localizationPack,
+          },
+        },
+        role,
+        locale,
+      );
+
+      if (!mountedRef.current || scopeRef.current !== callScope) return;
+
+      if (!outcome.ok) {
+        // Preserve created employeeId in volatile state so retrying creates only the magic link.
+        if (outcome.employeeId) {
+          updateVolatile((prev) => ({
+            ...prev,
+            pendingRetryEmployee: {
+              employeeId: outcome.employeeId!,
+              displayName: (retryTarget?.displayName ?? displayName).trim(),
+              ...(phone.trim() ? { phone: phone.trim() } : {}),
+              ...(effectiveFrom.trim() ? { effectiveFrom: effectiveFrom.trim() } : {}),
+            },
+          }));
+          if (outcome.employeeCreated) {
+            await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
+            onDecided?.();
+          }
+        }
+        handleActionFailure(outcome.reason);
+        return;
+      }
+
+      updateVolatile((prev) => ({
+        ...prev,
+        quickAddLink: outcome.link,
+        pendingRetryEmployee: null,
+      }));
+      resetQuickAddDraft();
+      setActionSuccess(
+        t('hr.selfOnboarding.quickAdd.createdSuccess', { name: outcome.link.displayName }),
+      );
+      await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
+      onDecided?.();
+    } finally {
+      if (mountedRef.current && scopeRef.current === callScope) {
+        setBusyActionKey(null);
+      }
+    }
+  }
+
+  async function handleGenerateLinkForEmployee(emp: HrEmployeeSummary) {
+    if (busyActionKey !== null || isReadOnly) return;
+    const callScope = scopeRef.current;
+    setBusyActionKey(`link:${emp.id}`);
+    setActionError(null);
+    setActionSuccess(null);
+
+    try {
+      const outcome = await createSelfOnboardingInvite(
+        actionDeps,
+        {
+          employeeId: emp.id,
+          displayName: emp.displayName,
+        },
+        role,
+      );
+      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (!outcome.ok) {
+        handleActionFailure(outcome.reason);
+        return;
+      }
+      const url = buildPreboardingShareUrl(
+        serverUrl,
+        { path: outcome.value.path, token: outcome.value.token },
+        { policy: SERVER_POLICY },
+      );
+      if (!url) {
+        handleActionFailure('invalid-origin');
+        return;
+      }
+      const link: EphemeralPreboardingLink = {
+        inviteId: outcome.value.inviteId,
+        employeeId: emp.id,
+        displayName: emp.displayName,
+        url,
+        expiresAt: outcome.value.expiresAt,
+      };
+      updateVolatile((prev) => ({
+        ...prev,
+        quickAddLink: link,
+      }));
+      setActionSuccess(
+        t('hr.selfOnboarding.quickAdd.linkCreatedSuccess', { name: emp.displayName }),
+      );
+      await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
+    } finally {
+      if (mountedRef.current && scopeRef.current === callScope) {
+        setBusyActionKey(null);
+      }
+    }
+  }
+
+  async function handleVerifyMfa() {
+    if (isReadOnly || verifyingMfa) return;
+    const callScope = scopeRef.current;
+    setVerifyingMfa(true);
+    setMfaFeedback(null);
+    try {
+      const mfa = await session.stepUpMfa();
+      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (!mfa.ok) {
+        setMfaFeedback(
+          mfa.reason === 'cancelled'
+            ? t('stepUp.mfaCancelled')
+            : mfa.reason === 'account-mismatch'
+              ? t('stepUp.accountMismatch')
+              : t('stepUp.mfaFailed'),
+        );
+        return;
+      }
+      setNeedsMfaStepUp(false);
+      setActionSuccess(t('hr.selfOnboarding.review.mfaReadyNotice'));
+      await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
+    } finally {
+      if (mountedRef.current && scopeRef.current === callScope) {
+        setVerifyingMfa(false);
+      }
+    }
+  }
+
+  async function handleRevealInvite(invite: HrPreboardingInviteSummary) {
+    if (busyActionKey !== null || isReadOnly) return;
+    const callScope = scopeRef.current;
+    setBusyActionKey(`reveal:${invite.id}`);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      // Strictly single-shot reveal; never retries automatically on STEP_UP_REQUIRED.
+      const outcome = await revealSelfOnboardingInviteDetail(actionDeps, invite.id, role);
+      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (!outcome.ok) {
+        handleActionFailure(outcome.reason);
+        return;
+      }
+      updateVolatile((prev) => ({
+        ...prev,
+        revealedByInviteId: {
+          ...prev.revealedByInviteId,
+          [invite.id]: outcome.value,
+        },
+      }));
+    } finally {
+      if (mountedRef.current && scopeRef.current === callScope) {
+        setBusyActionKey(null);
+      }
+    }
+  }
+
+  async function handleApproveInvite(invite: HrPreboardingInviteSummary) {
+    if (busyActionKey !== null || isReadOnly || !canReviewSelfOnboardingInvite(role, invite)) {
+      return;
+    }
+    const callScope = scopeRef.current;
+    setBusyActionKey(`approve:${invite.id}`);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const outcome = await approveSelfOnboardingInvite(actionDeps, invite.id, role);
+      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (!outcome.ok) {
+        handleActionFailure(outcome.reason);
+        return;
+      }
+      handleHideRevealedInvite(invite.id);
+      setActionSuccess(t('hr.selfOnboarding.review.approvedSuccess'));
+      await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
+      onDecided?.();
+    } finally {
+      if (mountedRef.current && scopeRef.current === callScope) {
+        setBusyActionKey(null);
+      }
+    }
+  }
+
+  async function handleRejectInvite(invite: HrPreboardingInviteSummary) {
+    if (busyActionKey !== null || isReadOnly || !canReviewSelfOnboardingInvite(role, invite)) {
+      return;
+    }
+    const callScope = scopeRef.current;
+    setBusyActionKey(`reject:${invite.id}`);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const outcome = await rejectSelfOnboardingInvite(actionDeps, invite.id, role);
+      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (!outcome.ok) {
+        handleActionFailure(outcome.reason);
+        return;
+      }
+      handleHideRevealedInvite(invite.id);
+      setActionSuccess(t('hr.selfOnboarding.review.rejectedSuccess'));
+      await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
+      onDecided?.();
+    } finally {
+      if (mountedRef.current && scopeRef.current === callScope) {
+        setBusyActionKey(null);
+      }
+    }
+  }
+
+  const activeLink = volatile.quickAddLink;
+  const pendingRetry = volatile.pendingRetryEmployee;
+
+  return (
+    <View
+      style={[
+        styles.card,
+        { borderColor: palette.border, backgroundColor: palette.surface, gap: 12 },
+      ]}
+    >
+      <View style={styles.row}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <SectionHeading>{t('hr.selfOnboarding.heading')}</SectionHeading>
+          <Body tone="muted">{t('hr.selfOnboarding.subtitle')}</Body>
+        </View>
+        <Badge tone="info" label={t('hr.selfOnboarding.ownerOnlyBadge')} />
+      </View>
+
+      <PrimaryButton
+        label={
+          quickAddOpen
+            ? t('hr.selfOnboarding.quickAdd.closeBtn')
+            : t('hr.selfOnboarding.quickAdd.openBtn')
+        }
+        disabled={isReadOnly || busyActionKey !== null}
+        onPress={handleToggleQuickAdd}
+      />
+
+      {needsMfaStepUp ? (
+        <Banner tone="warn">
+          <Body tone="warning">{t('stepUp.kernelMfaPrompt')}</Body>
+          {mfaFeedback ? <Body tone="danger">{mfaFeedback}</Body> : null}
+          <PrimaryButton
+            label={verifyingMfa ? t('stepUp.verifying') : t('stepUp.verifyButton')}
+            busy={verifyingMfa}
+            disabled={isReadOnly || verifyingMfa}
+            onPress={() => void handleVerifyMfa()}
+          />
+        </Banner>
+      ) : null}
+
+      {actionError ? (
+        <Banner tone="danger">
+          <Body tone="danger">{actionError}</Body>
+        </Banner>
+      ) : null}
+
+      {actionSuccess ? (
+        <Banner tone="info">
+          <Body>{actionSuccess}</Body>
+        </Banner>
+      ) : null}
+
+      {/* Volatile One-Time Magic Link Share Banner (memory only, never persisted) */}
+      {activeLink ? (
+        <View
+          style={[
+            styles.card,
+            { borderColor: palette.primary, backgroundColor: palette.background, gap: 8 },
+          ]}
+        >
+          <Text style={[styles.cardTitle, { color: palette.text }]}>
+            {t('hr.selfOnboarding.share.heading', { name: activeLink.displayName })}
+          </Text>
+          <Body tone="muted">{t('hr.selfOnboarding.share.hint')}</Body>
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {t('hr.selfOnboarding.share.expiresAt', {
+              date: formatDateTimeShort(activeLink.expiresAt, locale),
+            })}
+          </Text>
+          <Text
+            selectable
+            style={[
+              styles.body,
+              {
+                color: palette.text,
+                backgroundColor: palette.surface,
+                padding: 10,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: palette.border,
+              },
+            ]}
+          >
+            {activeLink.url}
+          </Text>
+          <View style={styles.actionsRow}>
+            <PrimaryButton
+              label={
+                sharingLink
+                  ? t('hr.selfOnboarding.share.sharing')
+                  : t('hr.selfOnboarding.share.shareBtn')
+              }
+              busy={sharingLink}
+              disabled={sharingLink || copyingLink}
+              onPress={() => void handleShareLink(activeLink)}
+            />
+            <SecondaryButton
+              label={
+                copyingLink
+                  ? t('hr.selfOnboarding.share.copying')
+                  : t('hr.selfOnboarding.share.copyBtn')
+              }
+              busy={copyingLink}
+              disabled={sharingLink || copyingLink}
+              onPress={() => void handleCopyLink(activeLink)}
+            />
+            <SecondaryButton
+              label={t('hr.selfOnboarding.share.hideBtn')}
+              onPress={handleHideQuickAddLink}
+            />
+          </View>
+        </View>
+      ) : null}
+
+      {/* Quick-Add Employee Collapsible Sheet */}
+      {quickAddOpen ? (
+        <View
+          style={[
+            styles.card,
+            { borderColor: palette.border, backgroundColor: palette.background, gap: 10 },
+          ]}
+        >
+          <Text style={[styles.cardTitle, { color: palette.text }]}>
+            {t('hr.selfOnboarding.quickAdd.title')}
+          </Text>
+          <Body tone="muted">
+            {t('hr.selfOnboarding.quickAdd.subtitle', { currency })}
+          </Body>
+
+          {pendingRetry ? (
+            <Banner tone="warn">
+              <Body tone="warning">
+                {t('hr.selfOnboarding.quickAdd.retryNotice', { name: pendingRetry.displayName })}
+              </Body>
+            </Banner>
+          ) : (
+            <View style={{ gap: 8 }}>
+              <View style={{ gap: 4 }}>
+                <Text style={[styles.meta, { color: palette.text }]}>
+                  {t('hr.selfOnboarding.quickAdd.nameLabel')}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.text,
+                      borderColor: palette.border,
+                      backgroundColor: palette.surface,
+                    },
+                  ]}
+                  value={displayName}
+                  onChangeText={setDisplayName}
+                  placeholder={t('hr.selfOnboarding.quickAdd.namePlaceholder')}
+                  placeholderTextColor={palette.muted}
+                  accessibilityLabel={t('hr.selfOnboarding.quickAdd.nameLabel')}
+                  editable={busyActionKey === null && !isReadOnly}
+                />
+              </View>
+
+              <View style={{ gap: 4 }}>
+                <Text style={[styles.meta, { color: palette.text }]}>
+                  {t('hr.selfOnboarding.quickAdd.wageLabel', { currency })}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.text,
+                      borderColor: palette.border,
+                      backgroundColor: palette.surface,
+                    },
+                  ]}
+                  value={baseWage}
+                  onChangeText={setBaseWage}
+                  keyboardType="decimal-pad"
+                  placeholder={t('hr.selfOnboarding.quickAdd.wagePlaceholder', { currency })}
+                  placeholderTextColor={palette.muted}
+                  accessibilityLabel={t('hr.selfOnboarding.quickAdd.wageLabel', { currency })}
+                  editable={busyActionKey === null && !isReadOnly}
+                />
+              </View>
+
+              <View style={{ gap: 4 }}>
+                <Text style={[styles.meta, { color: palette.text }]}>
+                  {t('hr.selfOnboarding.quickAdd.jobTitleLabel')}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.text,
+                      borderColor: palette.border,
+                      backgroundColor: palette.surface,
+                    },
+                  ]}
+                  value={jobTitle}
+                  onChangeText={setJobTitle}
+                  placeholder={t('hr.selfOnboarding.quickAdd.jobTitlePlaceholder')}
+                  placeholderTextColor={palette.muted}
+                  accessibilityLabel={t('hr.selfOnboarding.quickAdd.jobTitleLabel')}
+                  editable={busyActionKey === null && !isReadOnly}
+                />
+              </View>
+
+              <View style={{ gap: 4 }}>
+                <Text style={[styles.meta, { color: palette.text }]}>
+                  {t('hr.selfOnboarding.quickAdd.phoneLabel')}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.text,
+                      borderColor: palette.border,
+                      backgroundColor: palette.surface,
+                    },
+                  ]}
+                  value={phone}
+                  onChangeText={setPhone}
+                  keyboardType="phone-pad"
+                  placeholder={t('hr.selfOnboarding.quickAdd.phonePlaceholder')}
+                  placeholderTextColor={palette.muted}
+                  accessibilityLabel={t('hr.selfOnboarding.quickAdd.phoneLabel')}
+                  editable={busyActionKey === null && !isReadOnly}
+                />
+              </View>
+
+              <View style={{ gap: 4 }}>
+                <Text style={[styles.meta, { color: palette.text }]}>
+                  {t('hr.selfOnboarding.quickAdd.startDateLabel')}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.text,
+                      borderColor: palette.border,
+                      backgroundColor: palette.surface,
+                    },
+                  ]}
+                  value={effectiveFrom}
+                  onChangeText={setEffectiveFrom}
+                  placeholder={t('hr.selfOnboarding.quickAdd.startDatePlaceholder')}
+                  placeholderTextColor={palette.muted}
+                  accessibilityLabel={t('hr.selfOnboarding.quickAdd.startDateLabel')}
+                  editable={busyActionKey === null && !isReadOnly}
+                />
+              </View>
+
+              <View style={{ gap: 4 }}>
+                <Text style={[styles.meta, { color: palette.text }]}>
+                  {t('hr.selfOnboarding.quickAdd.contractLabel')}
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.actionsRow}
+                >
+                  {HR_SELF_ONBOARDING_CONTRACT_TYPES.map((ct) => (
+                    <ChoiceChip
+                      key={ct}
+                      label={t(contractTypeLabelKey(ct))}
+                      selected={contractType === ct}
+                      disabled={busyActionKey !== null || isReadOnly}
+                      onPress={() => setContractType(ct)}
+                    />
+                  ))}
+                </ScrollView>
+              </View>
+
+              {showVnRegion ? (
+                <View style={{ gap: 4 }}>
+                  <Text style={[styles.meta, { color: palette.text }]}>
+                    {t('hr.selfOnboarding.quickAdd.regionLabel')}
+                  </Text>
+                  <View style={styles.actionsRow}>
+                    {HR_SELF_ONBOARDING_VN_REGIONS.map((reg) => (
+                      <ChoiceChip
+                        key={reg}
+                        label={t('hr.selfOnboarding.quickAdd.regionOption', { region: reg })}
+                        selected={region === reg}
+                        disabled={busyActionKey !== null || isReadOnly}
+                        onPress={() => setRegion(reg)}
+                      />
+                    ))}
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          )}
+
+          <PrimaryButton
+            label={
+              busyActionKey === 'quick-add'
+                ? t('hr.selfOnboarding.quickAdd.submitting')
+                : pendingRetry
+                  ? t('hr.selfOnboarding.quickAdd.retryLinkBtn')
+                  : t('hr.selfOnboarding.quickAdd.submitBtn')
+            }
+            busy={busyActionKey === 'quick-add'}
+            disabled={isReadOnly || busyActionKey !== null}
+            onPress={() => void handleQuickAddSubmit()}
+          />
+        </View>
+      ) : null}
+
+      {/* 1-Tap Self-Onboarding Review Queue */}
+      <View style={{ gap: 8 }}>
+        <View style={{ gap: 2 }}>
+          <Text style={[styles.cardTitle, { color: palette.text }]}>
+            {t('hr.selfOnboarding.review.heading', { count: String(submittedInvites.length) })}
+          </Text>
+          <Body tone="muted">{t('hr.selfOnboarding.review.subtitle')}</Body>
+        </View>
+
+        {invitesQuery.isPending ||
+        (invitesQuery.isError && invitesQuery.error.message === 'stale-session') ? (
+          <View style={{ paddingVertical: 10, alignItems: 'center', gap: 6 }}>
+            <ActivityIndicator accessibilityLabel={t('hr.selfOnboarding.loading')} />
+            <Body tone="muted">{t('hr.selfOnboarding.loading')}</Body>
+          </View>
+        ) : invitesQuery.isError ? (
+          <Banner tone="danger">
+            <Body tone="danger">
+              {t(selfOnboardingFailureMessageKey(invitesQuery.error.reason ?? 'refused'))}
+            </Body>
+            <SecondaryButton label={t('home.retry')} onPress={() => void invitesQuery.refetch()} />
+          </Banner>
+        ) : submittedInvites.length === 0 ? (
+          <Banner tone="info">
+            <Body tone="muted">{t('hr.selfOnboarding.review.empty')}</Body>
+          </Banner>
+        ) : (
+          <View style={{ gap: 10 }}>
+            {submittedInvites.map((invite) => {
+              const maskedIndicators = getVisibleMaskedIndicators(invite, localizationPack);
+              const revealed = volatile.revealedByInviteId[invite.id] ?? null;
+              const isRevealing = busyActionKey === `reveal:${invite.id}`;
+              const isApproving = busyActionKey === `approve:${invite.id}`;
+              const isRejecting = busyActionKey === `reject:${invite.id}`;
+              const anyBusy = busyActionKey !== null;
+              const bankSummary = revealed ? formatBankSummary(revealed) : null;
+
+              return (
+                <View
+                  key={invite.id}
+                  style={[
+                    styles.card,
+                    { borderColor: palette.border, backgroundColor: palette.background, gap: 8 },
+                  ]}
+                >
+                  <View style={styles.row}>
+                    <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                      {invite.displayName ?? invite.email ?? invite.id}
+                    </Text>
+                    <Badge
+                      tone={selfOnboardingStatusBadgeTone(invite.status)}
+                      label={t(selfOnboardingStatusLabelKey(invite.status))}
+                    />
+                  </View>
+
+                  <View style={styles.actionsRow}>
+                    {invite.submittedAt ? (
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {t('hr.selfOnboarding.review.submittedAt', {
+                          date: formatDateTimeShort(invite.submittedAt, locale),
+                        })}
+                      </Text>
+                    ) : null}
+                    {invite.dependentsCount > 0 ? (
+                      <Badge
+                        tone="info"
+                        label={t('hr.selfOnboarding.review.dependentsCount', {
+                          count: String(invite.dependentsCount),
+                        })}
+                      />
+                    ) : null}
+                  </View>
+
+                  <View style={styles.actionsRow}>
+                    {maskedIndicators.map((indicator) => (
+                      <Badge
+                        key={indicator.key}
+                        tone={indicator.present ? 'success' : 'warn'}
+                        label={t(
+                          indicator.present
+                            ? 'hr.selfOnboarding.review.maskedPresent'
+                            : 'hr.selfOnboarding.review.maskedMissing',
+                          { label: t(indicator.labelKey) },
+                        )}
+                      />
+                    ))}
+                  </View>
+
+                  {revealed ? (
+                    <Banner tone="info">
+                      <Body tone="muted">{t('hr.selfOnboarding.review.revealedNotice')}</Body>
+                      {revealed.phone ? (
+                        <Body>
+                          {t('hr.selfOnboarding.review.detailPhone', { value: revealed.phone })}
+                        </Body>
+                      ) : null}
+                      {revealed.birthDate ? (
+                        <Body>
+                          {t('hr.selfOnboarding.review.detailBirthDate', {
+                            value: formatDateShort(revealed.birthDate, locale),
+                          })}
+                        </Body>
+                      ) : null}
+                      {revealed.address ? (
+                        <Body>
+                          {t('hr.selfOnboarding.review.detailAddress', { value: revealed.address })}
+                        </Body>
+                      ) : null}
+                      {revealed.emergencyContact ? (
+                        <Body>
+                          {t('hr.selfOnboarding.review.detailEmergencyContact', {
+                            value: revealed.emergencyContact,
+                          })}
+                        </Body>
+                      ) : null}
+                      {revealed.nationalId ? (
+                        <Body>
+                          {t('hr.selfOnboarding.review.detailNationalId', {
+                            value: revealed.nationalId,
+                          })}
+                        </Body>
+                      ) : null}
+                      {revealed.taxCode ? (
+                        <Body>
+                          {t('hr.selfOnboarding.review.detailTaxCode', { value: revealed.taxCode })}
+                        </Body>
+                      ) : null}
+                      {!isGlobal && revealed.insuranceNumber ? (
+                        <Body>
+                          {t('hr.selfOnboarding.review.detailInsurance', {
+                            value: revealed.insuranceNumber,
+                          })}
+                        </Body>
+                      ) : null}
+                      {bankSummary ? (
+                        <Body>
+                          {t('hr.selfOnboarding.review.detailBank', { value: bankSummary })}
+                        </Body>
+                      ) : null}
+                      <SecondaryButton
+                        label={t('hr.selfOnboarding.review.hideBtn')}
+                        onPress={() => handleHideRevealedInvite(invite.id)}
+                      />
+                    </Banner>
+                  ) : (
+                    <SecondaryButton
+                      label={
+                        isRevealing
+                          ? t('hr.selfOnboarding.review.revealing')
+                          : t('hr.selfOnboarding.review.revealBtn')
+                      }
+                      busy={isRevealing}
+                      disabled={isReadOnly || anyBusy}
+                      onPress={() => void handleRevealInvite(invite)}
+                    />
+                  )}
+
+                  <View style={styles.actionsRow}>
+                    <PrimaryButton
+                      label={
+                        isApproving
+                          ? t('hr.selfOnboarding.review.approving')
+                          : t('hr.selfOnboarding.review.approveBtn')
+                      }
+                      busy={isApproving}
+                      disabled={isReadOnly || anyBusy}
+                      onPress={() => void handleApproveInvite(invite)}
+                    />
+                    <DangerButton
+                      label={
+                        isRejecting
+                          ? t('hr.selfOnboarding.review.rejecting')
+                          : t('hr.selfOnboarding.review.rejectBtn')
+                      }
+                      busy={isRejecting}
+                      disabled={isReadOnly || anyBusy}
+                      onPress={() => void handleRejectInvite(invite)}
+                    />
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
+      </View>
+
+      {/* HR Ops Employee Roster with Missing-Docs Badges & 5 Filter Pills */}
+      <View style={{ gap: 8 }}>
+        <View style={{ gap: 2 }}>
+          <Text style={[styles.cardTitle, { color: palette.text }]}>
+            {t('hr.selfOnboarding.roster.heading', { count: String(employees.length) })}
+          </Text>
+          <Body tone="muted">{t('hr.selfOnboarding.roster.subtitle')}</Body>
+        </View>
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          accessibilityRole="tablist"
+          accessibilityLabel={t('hr.selfOnboarding.roster.filterA11y')}
+          style={{ flexGrow: 0 }}
+          contentContainerStyle={styles.actionsRow}
+        >
+          {HR_SELF_ONBOARDING_ROSTER_FILTERS.map((filter) => (
+            <ChoiceChip
+              key={filter}
+              accessibilityRole="tab"
+              label={t(rosterFilterLabelKey(filter))}
+              selected={rosterFilter === filter}
+              disabled={busyActionKey !== null}
+              onPress={() => setRosterFilter(filter)}
+            />
+          ))}
+        </ScrollView>
+
+        {employeesQuery.isPending ||
+        (employeesQuery.isError && employeesQuery.error.message === 'stale-session') ? (
+          <View style={{ paddingVertical: 10, alignItems: 'center', gap: 6 }}>
+            <ActivityIndicator accessibilityLabel={t('hr.selfOnboarding.loading')} />
+            <Body tone="muted">{t('hr.selfOnboarding.loading')}</Body>
+          </View>
+        ) : employeesQuery.isError ? (
+          <Banner tone="danger">
+            <Body tone="danger">
+              {t(selfOnboardingFailureMessageKey(employeesQuery.error.reason ?? 'refused'))}
+            </Body>
+            <SecondaryButton
+              label={t('home.retry')}
+              onPress={() => void employeesQuery.refetch()}
+            />
+          </Banner>
+        ) : employees.length === 0 ? (
+          <Banner tone="info">
+            <Body tone="muted">{t('hr.selfOnboarding.roster.empty')}</Body>
+          </Banner>
+        ) : (
+          <View style={{ gap: 10 }}>
+            {employees.map((emp) => {
+              const completeness = resolveEmployeeCompletenessView(emp, localizationPack);
+              const metaParts = [emp.jobTitle, emp.departmentName]
+                .filter((part): part is string => Boolean(part && part.trim().length > 0))
+                .join(' · ');
+              const isSendingLink = busyActionKey === `link:${emp.id}`;
+
+              return (
+                <View
+                  key={emp.id}
+                  style={[
+                    styles.card,
+                    {
+                      borderColor: completeness.hasPayrollBlocker
+                        ? palette.danger
+                        : palette.border,
+                      backgroundColor: palette.background,
+                      gap: 8,
+                    },
+                  ]}
+                >
+                  <View style={styles.row}>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text style={[styles.cardTitle, { color: palette.text }]}>
+                        {emp.displayName}
+                      </Text>
+                      {metaParts.length > 0 ? (
+                        <Text style={[styles.meta, { color: palette.muted }]}>{metaParts}</Text>
+                      ) : null}
+                    </View>
+                    <Badge
+                      tone={
+                        completeness.isComplete
+                          ? 'success'
+                          : completeness.hasPayrollBlocker
+                            ? 'danger'
+                            : 'warn'
+                      }
+                      label={
+                        completeness.isComplete
+                          ? t('hr.selfOnboarding.roster.completeBadge')
+                          : t('hr.selfOnboarding.roster.progressBadge', {
+                              done: String(completeness.done),
+                              total: String(completeness.total),
+                            })
+                      }
+                    />
+                  </View>
+
+                  {emp.current ? (
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {t('hr.selfOnboarding.roster.baseWage', {
+                        amount: formatHrMoney(emp.current.baseWage, currency, locale),
+                      })}
+                    </Text>
+                  ) : null}
+
+                  <View style={styles.actionsRow}>
+                    {completeness.latestStatus ? (
+                      <Badge
+                        tone={selfOnboardingStatusBadgeTone(completeness.latestStatus)}
+                        label={t(selfOnboardingStatusLabelKey(completeness.latestStatus))}
+                      />
+                    ) : null}
+
+                    {completeness.payrollBlockingMissing.map((field) => (
+                      <Badge
+                        key={`pb:${field}`}
+                        tone="danger"
+                        label={t('hr.selfOnboarding.roster.payrollBlockerPrefix', {
+                          field: t(payrollBlockingFieldLabelKey(field, localizationPack)),
+                        })}
+                      />
+                    ))}
+
+                    {completeness.profileDocsMissing.map((docKey) => (
+                      <Badge
+                        key={`doc:${docKey}`}
+                        tone="warn"
+                        label={t('hr.selfOnboarding.roster.missingDocPrefix', {
+                          doc: t(profileDocMissingLabelKey(docKey, localizationPack)),
+                        })}
+                      />
+                    ))}
+                  </View>
+
+                  {!completeness.isComplete ? (
+                    <SecondaryButton
+                      label={
+                        isSendingLink
+                          ? t('hr.selfOnboarding.roster.sendingLink')
+                          : t('hr.selfOnboarding.roster.sendLinkBtn')
+                      }
+                      busy={isSendingLink}
+                      disabled={isReadOnly || busyActionKey !== null}
+                      onPress={() => void handleGenerateLinkForEmployee(emp)}
+                    />
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
+        )}
+      </View>
+    </View>
+  );
+}
