@@ -266,7 +266,7 @@ const CLAUSE_CONNECTOR_SPLIT_RE =
 const GOVERNING_NEGATION_RE =
   /(?:(?<![\p{L}\p{N}])(?:không|khong|chưa|chua)(?:\s+(?:còn|con|phải|phai|thể|the|hề|he|đủ|du|điều\s+kiện|dieu\s+kien|hiệu\s+lực|hieu\s+luc|bảo\s+hành|bao\s+hanh|sửa\s+chữa|sua\s+chua|khắc\s+phục|khac\s+phuc|hỗ\s+trợ|ho\s+tro)){0,4}|(?<![\p{L}\p{N}])(?:ngoài|ngoai)(?!\s+ra(?![\p{L}\p{N}]))(?:\s+(?:phạm\s+vi|pham\s+vi|thời\s+hạn|thoi\s+han|bảo\s+hành|bao\s+hanh|hiệu\s+lực|hieu\s+luc)){0,3}|(?<![\p{L}\p{N}])(?:not|no\s+longer|outside|never|cannot|can['’]t|won['’]t|isn['’]t|aren['’]t|doesn['’]t|don['’]t)(?:\s+(?:be|currently|eligible\s+(?:for|to\s+be)|qualify\s+for|fall|active|warranty|repaired|covered|provided|offered)){0,4})\s*$/iu;
 const CONDITIONAL_QUALIFIER_RE =
-  /(?<![\p{L}\p{N}])(?:(?<!(?:dữ|du|tài|tai|số|so|vật|vat|nguyên|nguyen|nhiên|nhien)\s+)(?:liệu|lieu)|whether|(?:xác\s+minh|xac\s+minh|kiểm\s+tra|kiem\s+tra|đánh\s+giá|danh\s+gia|đối\s+chiếu|doi\s+chieu)\s+(?:xem|liệu|lieu|có|co|phạm\s+vi|pham\s+vi|điều\s+kiện|dieu\s+kien)|(?:verify|confirm|assess|determine|check)\s+(?:whether|if|eligibility|coverage))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:(?<!(?:dữ|du|tài|tai|số|so|vật|vat|nguyên|nguyen|nhiên|nhien)\s+)(?:liệu|lieu)|whether|(?:xác\s+minh|xac\s+minh|kiểm\s+tra|kiem\s+tra|đánh\s+giá|danh\s+gia|đối\s+chiếu|doi\s+chieu)\s+(?:xem|liệu|lieu)|(?:verify|confirm|assess|determine|check)\s+(?:whether|if))(?![\p{L}\p{N}])/iu;
 
 function hasUnqualifiedFreeCoverageClaim(text: string): boolean {
   FREE_WARRANTY_CLAIM_RE.lastIndex = 0;

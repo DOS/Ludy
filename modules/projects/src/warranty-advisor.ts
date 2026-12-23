@@ -734,6 +734,7 @@ function buildDeterministicRationale(args: {
   rematchedFromVoidedOrClosed?: boolean;
   rematchedFromExpired?: ProjectWarrantyAdvisorWarrantySnapshot | null;
   rematchedFromExpiredScopeMatched?: boolean;
+  rematchedFromPortalAutoLink?: boolean;
   closedWithinReportWindow?: boolean;
   inferredMatchLacksScopeEvidence?: boolean;
   flags: readonly ProjectWarrantyAdvisorFlagCode[];
@@ -747,6 +748,7 @@ function buildDeterministicRationale(args: {
     rematchedFromVoidedOrClosed,
     rematchedFromExpired,
     rematchedFromExpiredScopeMatched,
+    rematchedFromPortalAutoLink,
     closedWithinReportWindow,
     inferredMatchLacksScopeEvidence,
     flags,
@@ -779,6 +781,9 @@ function buildDeterministicRationale(args: {
     }
     if (matchedWarranty && rematchedFromVoidedOrClosed) {
       return `Defect ${snagCode} (reported ${reportedOn}) was linked to a voided or closed warranty, but active warranty ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}) covers the report date; verify scope on site and confirm relinking.`;
+    }
+    if (matchedWarranty && rematchedFromPortalAutoLink) {
+      return `Portal defect ${snagCode} (reported ${reportedOn}) was auto-linked to an unrelated warranty, while active warranty ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}) matches its trade scope; inspect on site and confirm relinking.`;
     }
     if (matchedWarranty && hasOutOfScope) {
       return `Defect ${snagCode} (reported ${reportedOn}) is within warranty ${matchedWarranty.code} window (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}), but contains potential out-of-scope damage signals requiring on-site inspection before confirming coverage.`;
@@ -813,6 +818,9 @@ function buildDeterministicRationale(args: {
   }
   if (matchedWarranty && rematchedFromVoidedOrClosed) {
     return `Phiếu bảo hành cũ gắn với lỗi ${snagCode} (ghi nhận ngày ${reportedOn}) đã đóng hoặc hủy, nhưng phiếu thay thế ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) còn hiệu lực tại ngày ghi nhận; cần kiểm tra phạm vi và xác nhận liên kết lại.`;
+  }
+  if (matchedWarranty && rematchedFromPortalAutoLink) {
+    return `Phản hồi từ cổng khách hàng ${snagCode} (ghi nhận ngày ${reportedOn}) đang gắn tự động vào phiếu khác, trong khi phiếu ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) khớp hạng mục hơn; cần kiểm tra thực tế và xác nhận liên kết lại.`;
   }
   if (matchedWarranty && hasOutOfScope) {
     return `Lỗi ${snagCode} (ghi nhận ngày ${reportedOn}) nằm trong thời hạn phiếu ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) nhưng có dấu hiệu hư hỏng ngoài phạm vi bảo hành; cần kiểm tra thực tế trước khi kết luận.`;
@@ -1134,16 +1142,26 @@ export const projectWarrantyAdvisorSource = defineQuery({
         dynamicRedactTokens,
       );
       const positiveTokens = tokenizeKeywords(`${cleanTitle} ${positiveScopeForTokens}`);
-      const rawExcludedTokens = tokenizeKeywords(excludedScopeForTokens);
+      // Strip exclusion trigger phrases BEFORE tokenizing excluded items so trigger words like
+      // "loại" (loại trừ), "áp" (áp dụng), or "exclusions" never pollute excluded tokens or
+      // mask an opaque exclusion whose trade words overlapped positiveTokens.
+      const excludedWithoutTriggers = excludedScopeForTokens.replace(
+        new RegExp(EXCLUSION_TRIGGER_RE.source, 'giu'),
+        ' ',
+      );
+      const rawExcludedTokens = tokenizeKeywords(excludedWithoutTriggers);
       const excludedExact = new Set<string>();
       const excludedFolded = new Set<string>();
+      let hadOverlappingExcludedTradeToken = false;
       for (const tok of rawExcludedTokens.exact) {
         const asc = foldAscii(tok);
         const coveredInPositive =
           positiveTokens.hasDiacritics && rawExcludedTokens.hasDiacritics
             ? positiveTokens.exact.has(tok)
             : positiveTokens.folded.has(asc);
-        if (!coveredInPositive && !EXCLUSION_GENERIC_WORDS.has(asc)) {
+        if (coveredInPositive) {
+          hadOverlappingExcludedTradeToken = true;
+        } else if (!EXCLUSION_GENERIC_WORDS.has(asc)) {
           excludedExact.add(tok);
           excludedFolded.add(asc);
         }
@@ -1153,12 +1171,12 @@ export const projectWarrantyAdvisorSource = defineQuery({
         exact: excludedExact,
         folded: excludedFolded,
       };
-      const nonTriggerExcludedText = excludedScopeForTokens
-        .replace(new RegExp(EXCLUSION_TRIGGER_RE.source, 'giu'), ' ')
-        .replace(/[^\p{L}\p{N}]+/gu, '');
+      // Mark opaque only when an excluded trade token overlapped positiveTokens and left no
+      // distinct excluded token (e.g. "Hệ thống điện, loại trừ thiết bị điện"); purely generic
+      // wear-and-tear exclusions ("Không bao gồm hao mòn tự nhiên") stay handled by hasOutOfScopeSignal.
       warrantyHasOpaqueExclusionById.set(
         row.id,
-        nonTriggerExcludedText.length > 0 && excludedExact.size === 0,
+        hadOverlappingExcludedTradeToken && excludedExact.size === 0,
       );
       warrantyFullTokensById.set(row.id, positiveTokens);
       warrantyExcludedTokensById.set(row.id, excludedTokens);
@@ -1213,6 +1231,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
     let linkedVoidedOrClosed: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
     let rematchedFromExpired: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
     let rematchedFromExpiredScopeMatched = false;
+    let rematchedFromPortalAutoLink = false;
     let matchNeedsScopeEvidence = false;
 
     if (snag.linkedWarrantyId) {
@@ -1262,8 +1281,27 @@ export const projectWarrantyAdvisorSource = defineQuery({
       } else {
         matchedWarranty = linked;
         // Portal defect intake auto-links the latest-ending active warranty without scope checking.
+        // If that warranty has zero scope overlap and another active warranty matches the defect's
+        // trade, rematch conservatively to the matching warranty while keeping needs_inspection
+        // so a manager verifies and confirms relinking.
         if (snag.origin === 'portal_defect') {
           matchNeedsScopeEvidence = true;
+          if (linked?.inDateWindow && warrantyScopeScore(linked) === 0) {
+            let bestPortalMatch: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
+            let bestPortalScore = 0;
+            for (const candidate of activeInWindow) {
+              if (candidate.id === linked.id) continue;
+              const score = warrantyScopeScore(candidate);
+              if (score > bestPortalScore) {
+                bestPortalMatch = candidate;
+                bestPortalScore = score;
+              }
+            }
+            if (bestPortalMatch) {
+              matchedWarranty = bestPortalMatch;
+              rematchedFromPortalAutoLink = true;
+            }
+          }
         }
       }
     }
@@ -1400,6 +1438,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
       deterministicCoverageVerdict =
         rematchedFromVoidedOrClosed ||
         rematchedFromExpired !== null ||
+        rematchedFromPortalAutoLink ||
         inferredMatchLacksScopeEvidence ||
         matchedWarrantyHasOpaqueExclusion ||
         flags.includes('OUT_OF_SCOPE_SIGNAL')
@@ -1568,6 +1607,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
       rematchedFromVoidedOrClosed,
       rematchedFromExpired,
       rematchedFromExpiredScopeMatched,
+      rematchedFromPortalAutoLink,
       closedWithinReportWindow,
       inferredMatchLacksScopeEvidence,
       flags,
