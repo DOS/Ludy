@@ -56373,7 +56373,7 @@ export const vi = {
       qrSha256Clear: 'Bỏ mã QR',
       qrMatchExact: 'Khớp hoàn toàn',
       qrMatchMismatch: 'Không khớp',
-      qrMatchExactDetail: 'Mã SHA-256 của tệp PDF khớp chính xác 100% với mã QR từ phiếu bàn giao.',
+      qrMatchExactDetail: 'Mã SHA-256 của PDF khớp mã trong liên kết/QR này (chưa xác thực máy chủ; hãy đối chiếu thêm bằng mã chứng chỉ hoặc certificate.json).',
       qrMatchMismatchDetail: 'Mã SHA-256 của tệp PDF không khớp với mã QR. Tệp có thể đã bị chỉnh sửa hoặc là bản khác.',
     },
     verifyVisual: {
@@ -59354,6 +59354,7 @@ export const vi = {
       openVerifyPage: 'Mở trang tra cứu xác thực',
       qrAria: 'Mã QR dẫn tới trang tra cứu xác thực',
       noCertificateCode: 'Hồ sơ chưa có mã chứng nhận nên chưa tạo được link tra cứu. Bản in vẫn ghi đủ các thông tin khác.',
+      noCertificateCodeWithQr: 'Hồ sơ chưa có mã chứng nhận. Bạn vẫn có thể quét mã QR bên dưới để đối chiếu SHA-256 ngoại tuyến.',
       signersHeading: 'Các bên đã ký',
       signersSummary: '{signed}/{total} người đã ký, {otp} người xác minh OTP.',
       signerSignedAt: 'Ký lúc {time}',

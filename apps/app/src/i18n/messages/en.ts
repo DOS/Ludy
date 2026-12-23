@@ -56347,7 +56347,7 @@ export const en = {
       qrSha256Clear: 'Clear QR hash',
       qrMatchExact: 'Exact match',
       qrMatchMismatch: 'Mismatch',
-      qrMatchExactDetail: 'The local PDF SHA-256 matches the handover slip QR code 100% identically.',
+      qrMatchExactDetail: 'Local PDF SHA-256 matches the hash in this link/QR (not yet server-verified; also check via certificate code or certificate.json).',
       qrMatchMismatchDetail: 'The local PDF SHA-256 does not match the QR code. The file may have been altered or is a different PDF.',
     },
     verifyVisual: {
@@ -59328,6 +59328,7 @@ export const en = {
       openVerifyPage: 'Open the verification page',
       qrAria: 'QR code to the verification page',
       noCertificateCode: 'This envelope has no certificate code yet, so there is no verification link. The printout still lists the rest.',
+      noCertificateCodeWithQr: 'No certificate code yet. You can still scan the QR code below to compare the SHA-256 offline.',
       signersHeading: 'Signers',
       signersSummary: '{signed}/{total} signed, {otp} verified by OTP.',
       signerSignedAt: 'Signed {time}',

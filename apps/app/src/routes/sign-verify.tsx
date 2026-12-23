@@ -159,9 +159,6 @@ function SignVerifyWorkspaceBody({
   }, [scopeKey]);
 
   const handleClearQrSha256 = () => {
-    if (verdict && !verdict.certificateCode && !verdict.title && verdict.expectedSha256 === expectedQrSha256) {
-      updateVerdict(null);
-    }
     onClearQrSha256?.();
   };
 
@@ -208,12 +205,6 @@ function SignVerifyWorkspaceBody({
       const digest = await hashFileSha256(file);
       if (pickGenerationRef.current !== gen) return;
       setComputedSha256(digest);
-      if (expectedQrSha256) {
-        updateVerdict({
-          matched: digest.toLowerCase() === expectedQrSha256,
-          expectedSha256: expectedQrSha256,
-        });
-      }
     } catch (err) {
       if (pickGenerationRef.current !== gen) return;
       setFileName(null);
@@ -777,11 +768,10 @@ function SignVerifyPageInner({ orgSlug }: { orgSlug: string }) {
   useEffect(() => {
     const syncFromHash = () => {
       const hash = typeof window !== 'undefined' ? window.location.hash : '';
+      if (!hash) return;
       const qrSha256 = parseVerifySha256Fragment(hash);
+      setExpectedQrSha256(qrSha256);
       if (qrSha256) {
-        setExpectedQrSha256(qrSha256);
-      }
-      if (typeof window !== 'undefined' && qrSha256) {
         scrubVerifyCodeHash();
       }
     };
@@ -843,18 +833,15 @@ export function SignPublicVerifyPage() {
   useEffect(() => {
     const syncFromHash = () => {
       const hash = typeof window !== 'undefined' ? window.location.hash : '';
+      if (!hash) return;
       const code = readVerifyCodeFromHash(hash);
       const qrSha256 = parseVerifySha256Fragment(hash);
       if (code) {
         setCertificateCode(code);
         setPrefilledFromHash(true);
       }
-      if (qrSha256) {
-        setExpectedQrSha256(qrSha256);
-      }
-      if (typeof window !== 'undefined' && window.location.hash) {
-        scrubVerifyCodeHash();
-      }
+      setExpectedQrSha256(qrSha256);
+      scrubVerifyCodeHash();
     };
     syncFromHash();
     return subscribeToHash(syncFromHash);

@@ -611,7 +611,7 @@ const PRINT_COPY: Record<CompletionLocale, PrintCopy> = {
     footer:
       'Trang này chỉ tóm tắt dữ liệu xác thực. Bản có giá trị là file PDF đã niêm phong; đối chiếu mã băm SHA-256 hoặc quét mã QR để kiểm tra.',
     legalFraming:
-      'Khung pháp lý: Xác nhận điện tử theo Khoản 4 Điều 22 Luật Giao dịch điện tử 20/2023/QH15; không phải chữ ký số từ tổ chức chứng thực CA/CeCA được cấp phép.',
+      'Khung pháp lý: Phiếu đối chiếu SHA-256 này hỗ trợ xác nhận điện tử theo Khoản 4 Điều 22 Luật Giao dịch điện tử 20/2023/QH15, không phải chứng thư số từ tổ chức CA/CeCA được cấp phép.',
     issuedBy: (org) => `Đơn vị phát hành: ${org}`,
   },
   en: {
@@ -644,7 +644,7 @@ const PRINT_COPY: Record<CompletionLocale, PrintCopy> = {
     footer:
       'This page only summarizes verification data. The sealed PDF is the document of record; compare the SHA-256 hash or scan the QR code to check it.',
     legalFraming:
-      'Legal framing: Electronic confirmation under Art. 22.4 of Vietnam Law on Electronic Transactions 20/2023/QH15; not a digital signature from a licensed CA/CeCA.',
+      'Legal framing: This SHA-256 verification slip supports electronic confirmation under Art. 22.4 of Vietnam Law on Electronic Transactions 20/2023/QH15 and is not a certificate from a licensed CA/CeCA.',
     issuedBy: (org) => `Issued by: ${org}`,
   },
 };

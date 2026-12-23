@@ -241,7 +241,9 @@ export function SignCompletionHandoffKit({
       ) : (
         <div className="space-y-2">
           <Alert data-testid="sign-completion-kit-no-code">
-            <AlertDescription className="text-xs">{t('noCertificateCode')}</AlertDescription>
+            <AlertDescription className="text-xs">
+              {data.verifyQrUrl && qr ? t('noCertificateCodeWithQr') : t('noCertificateCode')}
+            </AlertDescription>
           </Alert>
           {data.verifyQrUrl && qr ? (
             <div className="flex flex-wrap items-center gap-3" data-testid="sign-completion-kit-verify-qr-only">
