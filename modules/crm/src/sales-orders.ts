@@ -45,7 +45,7 @@ import {
   type SignEnvelopeBySourceItem,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { Decimal, money, sumLineTotals } from '@ludy/l10n-vn';
+import { Decimal, money, sumLineTotals, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { z } from 'zod';
 import { ORDER_ZNS_AUTO_TRIGGER_EVENT } from './order-zns.ts';
@@ -935,18 +935,26 @@ export async function loadLines(ctx: Reader, orderId: string) {
   }));
 }
 
-// The deliveries of an order's lines, by line: the day it was delivered, and whether the mark was taken back. A line with no delivery row is not delivered.
+// The deliveries of an order's lines, ordered by line and creation time: id, line number, decimal quantity, day delivered, and whether reversed.
 export async function loadDeliveries(ctx: Reader, orderId: string): Promise<SalesOrderDelivery[]> {
   const rows = await ctx.trx
     .selectFrom('ludy_crm.sales_order_delivery as d')
     .leftJoin('ludy_crm.sales_order_delivery as r', (j) => j.onRef('r.org_id', '=', 'd.org_id').onRef('r.reverses_id', '=', 'd.id').on('r.kind', '=', 'reversal'))
-    .select(['d.line_no', 'd.delivered_on', 'r.id as reversal_id'])
+    .select(['d.id', 'd.line_no', 'd.quantity', 'd.delivered_on', 'r.id as reversal_id'])
     .where('d.org_id', '=', ctx.orgId)
     .where('d.order_id', '=', orderId)
     .where('d.kind', '=', 'delivery')
     .orderBy('d.line_no')
+    .orderBy('d.created_at')
+    .orderBy('d.id')
     .execute();
-  return rows.map((r) => ({ lineNo: r.line_no, deliveredOn: r.delivered_on === null ? '' : day(r.delivered_on), reversed: r.reversal_id !== null }));
+  return rows.map((r) => ({
+    id: r.id,
+    lineNo: r.line_no,
+    quantity: money(r.quantity).toFixed(),
+    deliveredOn: r.delivered_on === null ? '' : day(r.delivered_on),
+    reversed: r.reversal_id !== null,
+  }));
 }
 
 async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrder> {
@@ -1134,10 +1142,19 @@ export const salesOrderCancel = defineCommand({
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// Delivery (Q4b, #2697, ADR-0050 point 4)
+// Delivery (Q4b, #2697, #11937, ADR-0050 point 4)
 // ---------------------------------------------------------------------------------------------------------------
 
-// Locks the order, then finds the goods line: the lock makes a delivery and a cancellation of the same order take turns. A cancelled order, a service line and a line that does
+function pgErrorInfo(error: unknown): { code: string | undefined; message: string | undefined } {
+  if (typeof error !== 'object' || error === null) return { code: undefined, message: undefined };
+  const rec = error as { code?: unknown; message?: unknown };
+  return {
+    code: typeof rec.code === 'string' ? rec.code : undefined,
+    message: typeof rec.message === 'string' ? rec.message : undefined,
+  };
+}
+
+// Locks the order, then finds the goods line: the lock makes deliveries, reversals and cancellations of the same order take turns. A cancelled order, a service line and a line that does
 // not exist are each refused with their own error, nothing written.
 async function lockedGoodsLine(ctx: Pick<CommandContext, 'trx' | 'orgId'>, orderId: string, lineNo: number) {
   const order = await ctx.trx
@@ -1151,32 +1168,78 @@ async function lockedGoodsLine(ctx: Pick<CommandContext, 'trx' | 'orgId'>, order
   if (order.status !== 'confirmed') throw new DomainError('ORDER_CANCELLED', 409, 'Đơn hàng đã hủy nên không ghi giao hàng được');
   const line = await ctx.trx
     .selectFrom('ludy_crm.sales_order_line')
-    .select(['line_no', 'kind'])
+    .select(['line_no', 'kind', 'quantity'])
     .where('org_id', '=', ctx.orgId)
     .where('order_id', '=', orderId)
     .where('line_no', '=', lineNo)
     .executeTakeFirst();
   if (!line) throw new DomainError('ORDER_LINE_NOT_FOUND', 404, 'Đơn hàng không có dòng này');
-  if (line.kind !== 'item') throw new DomainError('ORDER_LINE_NOT_DELIVERABLE', 422, 'Dòng ghi chú không có hàng để giao');
-  return order;
+  if (line.kind !== 'item' || line.quantity === null) throw new DomainError('ORDER_LINE_NOT_DELIVERABLE', 422, 'Dòng ghi chú không có hàng để giao');
+  return { order, lineQuantity: money(line.quantity) };
 }
 
-async function deliveryOf(ctx: Pick<CommandContext, 'trx' | 'orgId'>, orderId: string, lineNo: number): Promise<{ id: string; delivered_on: Date | string; reversed: boolean } | undefined> {
-  const row = await ctx.trx
-    .selectFrom('ludy_crm.sales_order_delivery as d')
-    .leftJoin('ludy_crm.sales_order_delivery as r', (j) => j.onRef('r.org_id', '=', 'd.org_id').onRef('r.reverses_id', '=', 'd.id').on('r.kind', '=', 'reversal'))
-    .select(['d.id', 'd.delivered_on', 'r.id as reversal_id'])
-    .where('d.org_id', '=', ctx.orgId)
-    .where('d.order_id', '=', orderId)
-    .where('d.line_no', '=', lineNo)
-    .where('d.kind', '=', 'delivery')
-    .executeTakeFirst();
-  return row && row.delivered_on !== null ? { id: row.id, delivered_on: row.delivered_on, reversed: row.reversal_id !== null } : undefined;
+async function activeLineDeliveredQty(ctx: Pick<CommandContext, 'trx' | 'orgId'>, orderId: string, lineNo: number): Promise<DecimalValue> {
+  const { rows } = await sql<{ delivered_qty: string }>`
+    SELECT COALESCE(pg_catalog.sum(d.quantity), 0)::text AS delivered_qty
+    FROM ludy_crm.sales_order_delivery d
+    WHERE d.org_id = ${ctx.orgId}::uuid
+      AND d.order_id = ${orderId}::uuid
+      AND d.line_no = ${lineNo}::smallint
+      AND d.kind = 'delivery'
+      AND NOT EXISTS (
+        SELECT 1
+        FROM ludy_crm.sales_order_delivery r
+        WHERE r.org_id = d.org_id
+          AND r.reverses_id = d.id
+          AND r.kind = 'reversal'
+      )
+  `.execute(ctx.trx);
+  return money(rows[0]?.delivered_qty ?? '0');
 }
 
-// A person marks a goods line of a confirmed order delivered. The command records it and nothing else: no stock moves here (Kế toán's own command does that, run by the screen
-// with the line from `crm.sales_order.handoff`, ADR-0050 point 4). A second call for the same line is refused, so nothing is recorded twice; a line whose delivery was taken back
-// is not delivered again in this slice.
+async function allOrderItemLinesDelivered(ctx: Pick<CommandContext, 'trx' | 'orgId'>, orderId: string): Promise<boolean> {
+  const { rows } = await sql<{ all_delivered: boolean }>`
+    SELECT (
+      EXISTS (
+        SELECT 1
+        FROM ludy_crm.sales_order_line l
+        WHERE l.org_id = ${ctx.orgId}::uuid
+          AND l.order_id = ${orderId}::uuid
+          AND l.kind = 'item'
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM ludy_crm.sales_order_line l
+        WHERE l.org_id = ${ctx.orgId}::uuid
+          AND l.order_id = ${orderId}::uuid
+          AND l.kind = 'item'
+          AND (
+            l.quantity IS NULL
+            OR COALESCE((
+              SELECT pg_catalog.sum(d.quantity)
+              FROM ludy_crm.sales_order_delivery d
+              WHERE d.org_id = l.org_id
+                AND d.order_id = l.order_id
+                AND d.line_no = l.line_no
+                AND d.kind = 'delivery'
+                AND NOT EXISTS (
+                  SELECT 1
+                  FROM ludy_crm.sales_order_delivery r
+                  WHERE r.org_id = d.org_id
+                    AND r.reverses_id = d.id
+                    AND r.kind = 'reversal'
+                )
+            ), 0) < l.quantity
+          )
+      )
+    ) AS all_delivered
+  `.execute(ctx.trx);
+  return rows[0]?.all_delivered === true;
+}
+
+// A person marks a goods line of a confirmed order delivered (full remaining quantity by default, or a positive partial quantity up to remaining). The command records it and
+// nothing else: no stock moves here (Kế toán's own command does that, run by the screen with the line from `crm.sales_order.handoff`, ADR-0050 point 4). Reversed deliveries free
+// up their quantity for re-delivery, and the DB guard trigger serializes concurrent inserts so active delivered quantity can never exceed the line's quantity (#11937).
 export const salesOrderDeliver = defineCommand({
   name: 'crm.sales_order.deliver',
   input: zSalesOrderDeliver,
@@ -1186,40 +1249,67 @@ export const salesOrderDeliver = defineCommand({
   target: (input) => ({ type: 'crm.sales_order', id: input.orderId }),
   handler: async (ctx, input): Promise<SalesOrderDeliveryChanged> => {
     const userId = userOf(ctx.actor);
-    const order = await lockedGoodsLine(ctx, input.orderId, input.lineNo);
+    const { order, lineQuantity } = await lockedGoodsLine(ctx, input.orderId, input.lineNo);
     const today = vietnamToday(ctx.now);
     const deliveredOn = input.deliveredOn ?? today;
     if (!validDate(deliveredOn)) throw new DomainError('VALIDATION', 400, 'Ngày giao hàng không hợp lệ');
     if (deliveredOn > today) throw new DomainError('ORDER_DELIVERY_DATE_FUTURE', 422, 'Ngày giao hàng không được sau hôm nay');
     if (deliveredOn < day(order.order_date)) throw new DomainError('ORDER_DELIVERY_DATE_BEFORE_ORDER', 422, 'Ngày giao hàng không được trước ngày đặt hàng');
-    const existing = await deliveryOf(ctx, input.orderId, input.lineNo);
-    if (existing?.reversed) throw new DomainError('ORDER_LINE_DELIVERY_REVERSED', 409, 'Dòng này đã được hoàn giao; bản này chưa cho giao lại');
-    if (existing) throw new DomainError('ORDER_LINE_ALREADY_DELIVERED', 409, 'Dòng này đã được ghi giao hàng');
-    await ctx.trx
-      .insertInto('ludy_crm.sales_order_delivery')
-      .values({ org_id: ctx.orgId, id: randomUUID(), order_id: input.orderId, line_no: input.lineNo, kind: 'delivery', delivered_on: deliveredOn, reverses_id: null, created_by: userId })
-      .execute();
-    ctx.audit({ orderId: input.orderId, lineNo: input.lineNo, partyId: order.party_id });
+    const activeDelivered = await activeLineDeliveredQty(ctx, input.orderId, input.lineNo);
+    const remaining = lineQuantity.minus(activeDelivered);
+    if (remaining.lessThanOrEqualTo(0)) {
+      throw new DomainError('ORDER_LINE_ALREADY_DELIVERED', 409, 'Dòng này đã được ghi giao hàng đủ số lượng');
+    }
+    const qty = input.quantity !== undefined ? money(input.quantity) : remaining;
+    if (!qty.isFinite() || qty.lessThanOrEqualTo(0)) {
+      throw new DomainError('ORDER_LINE_QUANTITY_INVALID', 422, 'Số lượng giao phải lớn hơn 0');
+    }
+    if (qty.greaterThan(remaining)) {
+      throw new DomainError('ORDER_LINE_OVER_DELIVERY', 422, 'Số lượng giao vượt quá số lượng còn lại của dòng hàng');
+    }
+    const deliveryId = randomUUID();
+    const qtyText = qty.toFixed();
+    try {
+      await ctx.trx
+        .insertInto('ludy_crm.sales_order_delivery')
+        .values({
+          org_id: ctx.orgId,
+          id: deliveryId,
+          order_id: input.orderId,
+          line_no: input.lineNo,
+          kind: 'delivery',
+          quantity: qtyText,
+          delivered_on: deliveredOn,
+          reverses_id: null,
+          created_by: userId,
+        })
+        .execute();
+    } catch (error) {
+      const pg = pgErrorInfo(error);
+      if (pg.code === '23514' && pg.message?.includes('ORDER_LINE_OVER_DELIVERY')) {
+        throw new DomainError('ORDER_LINE_OVER_DELIVERY', 422, 'Số lượng giao vượt quá số lượng còn lại của dòng hàng');
+      }
+      throw error;
+    }
+    const newDelivered = activeDelivered.plus(qty);
+    const newRemaining = Decimal.max(money('0'), lineQuantity.minus(newDelivered));
+    ctx.audit({ orderId: input.orderId, lineNo: input.lineNo, deliveryId, partyId: order.party_id });
     await ctx.activity('kernel.party', order.party_id, 'order.delivered', 'Giao hàng một dòng đơn hàng');
-    const [deliverableLines, deliveries] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_crm.sales_order_line')
-        .select('line_no')
-        .where('org_id', '=', ctx.orgId)
-        .where('order_id', '=', input.orderId)
-        .where('kind', '=', 'item')
-        .execute(),
-      loadDeliveries(ctx, input.orderId),
-    ]);
-    const deliveredCount = deliveries.filter((d) => !d.reversed).length;
-    if (deliverableLines.length > 0 && deliveredCount >= deliverableLines.length) {
+    if (await allOrderItemLinesDelivered(ctx, input.orderId)) {
       await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId: input.orderId, noticeType: 'order_delivered' });
     }
-    return { orderId: input.orderId, lineNo: input.lineNo, delivery: { lineNo: input.lineNo, deliveredOn, reversed: false } };
+    return {
+      orderId: input.orderId,
+      lineNo: input.lineNo,
+      delivery: { id: deliveryId, lineNo: input.lineNo, quantity: qtyText, deliveredOn, reversed: false },
+      deliveredQuantity: newDelivered.toFixed(),
+      remainingQuantity: newRemaining.toFixed(),
+    };
   },
 });
 
-// A person takes a delivery back (it was marked by mistake, or the goods came back): a reversing row naming the delivery, never a deletion. One reversal per delivery.
+// A person takes a delivery back (it was marked by mistake, or the goods came back): a reversing row naming the exact delivery, never a deletion. One reversal per delivery;
+// the freed quantity can then be re-delivered. When `deliveryId` is omitted, reverses the single active delivery on the line (or refuses if multiple active batches exist).
 export const salesOrderUndeliver = defineCommand({
   name: 'crm.sales_order.undeliver',
   input: zSalesOrderUndeliver,
@@ -1229,17 +1319,103 @@ export const salesOrderUndeliver = defineCommand({
   target: (input) => ({ type: 'crm.sales_order', id: input.orderId }),
   handler: async (ctx, input): Promise<SalesOrderDeliveryChanged> => {
     const userId = userOf(ctx.actor);
-    const order = await lockedGoodsLine(ctx, input.orderId, input.lineNo);
-    const existing = await deliveryOf(ctx, input.orderId, input.lineNo);
-    if (!existing) throw new DomainError('ORDER_LINE_NOT_DELIVERED', 409, 'Dòng này chưa được ghi giao hàng');
-    if (existing.reversed) throw new DomainError('ORDER_LINE_DELIVERY_REVERSED', 409, 'Dòng này đã được hoàn giao rồi');
-    await ctx.trx
-      .insertInto('ludy_crm.sales_order_delivery')
-      .values({ org_id: ctx.orgId, id: randomUUID(), order_id: input.orderId, line_no: input.lineNo, kind: 'reversal', delivered_on: null, reverses_id: existing.id, created_by: userId })
-      .execute();
-    ctx.audit({ orderId: input.orderId, lineNo: input.lineNo, partyId: order.party_id });
+    const { order, lineQuantity } = await lockedGoodsLine(ctx, input.orderId, input.lineNo);
+    let target: { id: string; quantity: DecimalValue; deliveredOn: string };
+    if (input.deliveryId !== undefined) {
+      const targetId = input.deliveryId.toLowerCase();
+      const found = await ctx.trx
+        .selectFrom('ludy_crm.sales_order_delivery as d')
+        .leftJoin('ludy_crm.sales_order_delivery as r', (j) =>
+          j.onRef('r.org_id', '=', 'd.org_id').onRef('r.reverses_id', '=', 'd.id').on('r.kind', '=', 'reversal'),
+        )
+        .select(['d.id', 'd.quantity', 'd.delivered_on', 'r.id as reversal_id'])
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.order_id', '=', input.orderId)
+        .where('d.line_no', '=', input.lineNo)
+        .where('d.kind', '=', 'delivery')
+        .where('d.id', '=', targetId)
+        .executeTakeFirst();
+      if (!found || found.delivered_on === null) {
+        throw new DomainError('ORDER_LINE_DELIVERY_NOT_FOUND', 404, 'Không tìm thấy lần giao hàng này trên dòng đơn hàng');
+      }
+      if (found.reversal_id !== null) {
+        throw new DomainError('ORDER_LINE_DELIVERY_REVERSED', 409, 'Lần giao hàng này đã được hoàn giao rồi');
+      }
+      target = { id: found.id, quantity: money(found.quantity), deliveredOn: day(found.delivered_on) };
+    } else {
+      const active = await ctx.trx
+        .selectFrom('ludy_crm.sales_order_delivery as d')
+        .leftJoin('ludy_crm.sales_order_delivery as r', (j) =>
+          j.onRef('r.org_id', '=', 'd.org_id').onRef('r.reverses_id', '=', 'd.id').on('r.kind', '=', 'reversal'),
+        )
+        .select(['d.id', 'd.quantity', 'd.delivered_on'])
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.order_id', '=', input.orderId)
+        .where('d.line_no', '=', input.lineNo)
+        .where('d.kind', '=', 'delivery')
+        .where('r.id', 'is', null)
+        .orderBy('d.created_at')
+        .orderBy('d.id')
+        .limit(2)
+        .execute();
+      if (active.length === 0) {
+        const anyDelivery = await ctx.trx
+          .selectFrom('ludy_crm.sales_order_delivery')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('order_id', '=', input.orderId)
+          .where('line_no', '=', input.lineNo)
+          .where('kind', '=', 'delivery')
+          .limit(1)
+          .executeTakeFirst();
+        if (!anyDelivery) {
+          throw new DomainError('ORDER_LINE_NOT_DELIVERED', 409, 'Dòng này chưa được ghi giao hàng');
+        }
+        throw new DomainError('ORDER_LINE_DELIVERY_REVERSED', 409, 'Lần giao hàng này đã được hoàn giao rồi');
+      }
+      if (active.length > 1) {
+        throw new DomainError('ORDER_LINE_MULTIPLE_ACTIVE_DELIVERIES', 409, 'Dòng này có nhiều lần giao hàng; hãy chọn đúng lần giao cần hoàn');
+      }
+      const single = active[0]!;
+      if (single.delivered_on === null) {
+        throw new DomainError('ORDER_LINE_DELIVERY_NOT_FOUND', 404, 'Không tìm thấy lần giao hàng này trên dòng đơn hàng');
+      }
+      target = { id: single.id, quantity: money(single.quantity), deliveredOn: day(single.delivered_on) };
+    }
+    const qtyText = target.quantity.toFixed();
+    try {
+      await ctx.trx
+        .insertInto('ludy_crm.sales_order_delivery')
+        .values({
+          org_id: ctx.orgId,
+          id: randomUUID(),
+          order_id: input.orderId,
+          line_no: input.lineNo,
+          kind: 'reversal',
+          quantity: qtyText,
+          delivered_on: null,
+          reverses_id: target.id,
+          created_by: userId,
+        })
+        .execute();
+    } catch (error) {
+      const pg = pgErrorInfo(error);
+      if (pg.code === '23505') {
+        throw new DomainError('ORDER_LINE_DELIVERY_REVERSED', 409, 'Lần giao hàng này đã được hoàn giao rồi');
+      }
+      throw error;
+    }
+    const newDelivered = await activeLineDeliveredQty(ctx, input.orderId, input.lineNo);
+    const newRemaining = Decimal.max(money('0'), lineQuantity.minus(newDelivered));
+    ctx.audit({ orderId: input.orderId, lineNo: input.lineNo, deliveryId: target.id, partyId: order.party_id });
     await ctx.activity('kernel.party', order.party_id, 'order.delivery_reversed', 'Hoàn giao một dòng đơn hàng');
-    return { orderId: input.orderId, lineNo: input.lineNo, delivery: { lineNo: input.lineNo, deliveredOn: day(existing.delivered_on), reversed: true } };
+    return {
+      orderId: input.orderId,
+      lineNo: input.lineNo,
+      delivery: { id: target.id, lineNo: input.lineNo, quantity: qtyText, deliveredOn: target.deliveredOn, reversed: true },
+      deliveredQuantity: newDelivered.toFixed(),
+      remainingQuantity: newRemaining.toFixed(),
+    };
   },
 });
 

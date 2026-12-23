@@ -4,11 +4,16 @@
 import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
+import { ACCOUNTING_STANDARD_META, type InternationalAccountingRegime } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { cn } from '@ludy/ui/lib/utils';
-import { getFrequentFinanceReports, type FinanceReportItem } from '../lib/finance-reports-catalog.ts';
+import {
+  getFrequentFinanceReports,
+  resolveFinanceReportDisplay,
+  type FinanceReportItem,
+} from '../lib/finance-reports-catalog.ts';
 
 export interface ReportTargetLinkProps {
   report: FinanceReportItem;
@@ -145,10 +150,19 @@ export function ReportTargetLink({ report, slug, className, testId, children }: 
   }
 }
 
-export function FrequentReportsCard({ slug, isGlobalPack = false }: { slug: string; isGlobalPack?: boolean | undefined }) {
+export function FrequentReportsCard({
+  slug,
+  isGlobalPack = false,
+  activeRegime = null,
+}: {
+  slug: string;
+  isGlobalPack?: boolean | undefined;
+  activeRegime?: InternationalAccountingRegime | null | undefined;
+}) {
   const t = useTranslations('financeReports');
   const locale = useLocale();
-  const reports = getFrequentFinanceReports({ isGlobalPack });
+  const isIntl = isGlobalPack || activeRegime !== null;
+  const reports = getFrequentFinanceReports({ isGlobalPack: isIntl });
 
   return (
     <section aria-labelledby="frequent-reports-heading" className="mt-8" data-testid="frequent-reports-card">
@@ -157,7 +171,9 @@ export function FrequentReportsCard({ slug, isGlobalPack = false }: { slug: stri
           <h2 id="frequent-reports-heading" className="text-sm font-semibold text-foreground">
             {t('frequent.title')}
           </h2>
-          <p className="mt-1 text-xs text-subtle-foreground">{t('frequent.subtitle')}</p>
+          <p className="mt-1 text-xs text-subtle-foreground">
+            {isIntl ? t('frequent.subtitleIntl') : t('frequent.subtitle')}
+          </p>
         </div>
         <Link
           to="/$slug/accounting/reports"
@@ -170,8 +186,22 @@ export function FrequentReportsCard({ slug, isGlobalPack = false }: { slug: stri
       </div>
       <Card className="mt-3 p-4">
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {isIntl && (
+            <Link
+              to="/$slug/ledger"
+              params={{ slug }}
+              search={{ report: 'statements' }}
+              data-testid="frequent-report-intl-statements"
+              className="flex min-h-11 items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm text-foreground transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <span className="truncate font-medium">{t('intl.statementsShortcutTitle')}</span>
+              <Badge variant="secondary" className="shrink-0 font-mono text-xs">
+                {activeRegime ? ACCOUNTING_STANDARD_META[activeRegime].shortLabel : t('intl.statementsBadgeFallback')}
+              </Badge>
+            </Link>
+          )}
           {reports.map((report) => {
-            const title = locale === 'en' ? report.titleEn : report.titleVi;
+            const display = resolveFinanceReportDisplay(report, locale, isIntl);
             return (
               <ReportTargetLink
                 key={report.id}
@@ -180,9 +210,9 @@ export function FrequentReportsCard({ slug, isGlobalPack = false }: { slug: stri
                 testId={`frequent-report-${report.id}`}
                 className="flex min-h-11 items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm text-foreground transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <span className="truncate font-medium">{title}</span>
+                <span className="truncate font-medium">{display.title}</span>
                 <Badge variant="secondary" className="shrink-0 font-mono text-xs">
-                  {report.code}
+                  {display.code}
                 </Badge>
               </ReportTargetLink>
             );
