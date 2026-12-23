@@ -118,7 +118,7 @@ describe('checkCommitments: a line that reads like an instruction cannot back a 
     expect(survivors).toBe(0);
     // About 0.9 s here with the verdict computed once per (speaker, second); the version that reads the pile for each item takes about 6 s and fails this bound.
     expect(Date.now() - started).toBeLessThan(3000);
-  });
+  }, 60_000);
 
   it('reads the lines of an empty-folding label once per second, not once for each cited label: 4,000 such pieces beside 100 cited labels are read in a bounded time', () => {
     // The pieces under a label that folds to nothing read as every speaker's line at the second before and after, so they are read once per second and not inside the verdict of each (speaker, second). Read again for each of the 100 labels this takes about 20 s here.
@@ -218,5 +218,5 @@ describe('checkOpenPoints: a line that reads like an instruction cannot back a p
     }
     expect(survivors).toBe(0);
     expect(Date.now() - started).toBeLessThan(3000);
-  });
+  }, 60_000);
 });

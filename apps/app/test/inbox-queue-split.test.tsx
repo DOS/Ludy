@@ -575,6 +575,18 @@ describe('ProposalDetail and InboxDetailPage', () => {
     expect(embedded).toContain(catalog('vi').inbox.preview.openDetail);
   });
 
+  // (#12077) The page is never without its one h1: while the proposal loads the screen is named by a screen-reader-only h1 (the 360px axe walk, page-has-heading-one), the proposal's own header takes over once it is loaded, and embedded in the Inbox there is none (an h2 under the Inbox's own h1).
+  it('names the page with one h1 while the proposal loads, and the embedded preview with none', () => {
+    seedInboxBase();
+    state.qc.removeQueries({ queryKey: ['inbox', 'get', { id: 'p1' }] });
+    state.viewport = 'mobile';
+    const loading = renderNode(<InboxDetailPage />, 'vi');
+    expect((loading.match(/<h1\b/g) ?? []).length).toBe(1);
+    expect(loading).toContain(`<h1 class="sr-only">${catalog('vi').inbox.title}</h1>`);
+    const embedded = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'vi');
+    expect((embedded.match(/<h1\b/g) ?? []).length).toBe(0);
+  });
+
   it('renders an editable due-date input with 44px touch targets on purchase proposals, and read-only when not editable (#4395)', () => {
     seedInboxBase();
     const withDue = pendingDetail('p1', 'NCC Alpha');

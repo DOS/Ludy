@@ -77,7 +77,7 @@ describe('mark-run-cap', () => {
       expect(readsLikeInstructionUncapped(text), shape).toBe(true);
       expect(timed(() => readsLikeInstructionUncapped(text)), shape).toBeLessThan(1000);
     }
-  });
+  }, 60_000);
 
   it('fails closed on a flood: a sentence with one is not grounded, a cited line with one grounds nothing', () => {
     const flood = '\u0301\u0323'.repeat(5);

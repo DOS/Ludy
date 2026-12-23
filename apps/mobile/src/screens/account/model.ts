@@ -113,6 +113,7 @@ export interface WipeLocalDataDeps {
   clearTeamworkEodCache?: () => Promise<void>;
   clearTeamworkProjectsCache?: () => Promise<void>;
   clearTeamworkFieldOpsCache?: () => Promise<void>;
+  clearTeamworkSnagsWarrantyCache?: () => Promise<void>;
   clearTeamworkManagerApprovalsCache?: () => Promise<void>;
   clearTeamworkSopCache?: () => Promise<void>;
   clearTeamworkCaptureQueue?: () => Promise<void>;
@@ -140,6 +141,7 @@ export async function wipeLocalMobileData(deps: WipeLocalDataDeps): Promise<void
     ...(deps.clearTeamworkEodCache ? [deps.clearTeamworkEodCache()] : []),
     ...(deps.clearTeamworkProjectsCache ? [deps.clearTeamworkProjectsCache()] : []),
     ...(deps.clearTeamworkFieldOpsCache ? [deps.clearTeamworkFieldOpsCache()] : []),
+    ...(deps.clearTeamworkSnagsWarrantyCache ? [deps.clearTeamworkSnagsWarrantyCache()] : []),
     ...(deps.clearTeamworkManagerApprovalsCache ? [deps.clearTeamworkManagerApprovalsCache()] : []),
     ...(deps.clearTeamworkSopCache ? [deps.clearTeamworkSopCache()] : []),
     ...(deps.clearTeamworkCaptureQueue ? [deps.clearTeamworkCaptureQueue()] : []),

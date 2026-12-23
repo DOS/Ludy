@@ -72,6 +72,7 @@ import type {
   DryRunRoleInput,
 } from '../lib/sign-signer-dry-run.ts';
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
+import { SignRecentTemplatesStrip } from '../components/sign/sign-recent-templates-strip.tsx';
 import { SignTemplateFilterBar } from '../components/sign/sign-template-filter-bar.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { TemplateApproversCard } from '../components/sign/template-approvers-card.tsx';
@@ -152,6 +153,7 @@ import { shouldDropDeepLinkedTemplate, signTemplatesSearchAfterDrop } from '../l
 import {
   computeTemplateFilterCounts,
   filterAndSortTemplates,
+  selectRecentTemplates,
   suggestTemplateQuickMatch,
   type TemplateQuickFilter,
   type TemplateSortMode,
@@ -1976,6 +1978,7 @@ export function SignTemplatesPage() {
     );
   }, [items, detail]);
   const filterCounts = useMemo(() => computeTemplateFilterCounts(filterableItems), [filterableItems]);
+  const recentTemplates = useMemo(() => selectRecentTemplates(items), [items]);
   const visibleItems = useMemo(
     () =>
       filterAndSortTemplates(filterableItems, {
@@ -3558,6 +3561,18 @@ export function SignTemplatesPage() {
           />
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
           <div className="min-w-0 space-y-2">
+            <SignRecentTemplatesStrip
+              items={recentTemplates}
+              selectedId={resolvedSelectedId}
+              onSelect={(templateId) => {
+                pendingCreatedIdRef.current = null;
+                setSelectedId(templateId);
+                if (!visibleItems.some((item) => item.id === templateId)) {
+                  setQuickFilter('all');
+                  setSearchQuery('');
+                }
+              }}
+            />
             <SignTemplateFilterBar
               query={searchQuery}
               onQueryChange={(next) => {

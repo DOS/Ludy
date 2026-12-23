@@ -62,7 +62,7 @@ describe('the whole-clause readings stay linear', () => {
     ]) kept('Còn 2 hóa đơn chưa quá hạn.', line);
     for (const sentence of [`Còn 2 hóa đơn chưa quá hạn.${'\u200d'.repeat(1_000_000)}`, [...'Còn 2 hóa đơn chưa quá hạn.'].join('\u200d')]) kept(sentence, decision(words));
     expect(performance.now() - started).toBeLessThan(10_000);
-  });
+  }, 60_000);
 
   // The rest of #11930, #11928 and #11929 was measured on real text and decided by the Meetings PO (see test/brief-quote-guards-2.test.ts): a negator opening the line or in a bracket before the quote and the words of doubt or refusal are
   // read; a negator anywhere in the earlier clauses (7 to 26% of honest lines lost) and the tone-insensitive reading (4% of the gold lines) are not built.

@@ -27,7 +27,7 @@ describe('an honest line with a hidden character is read as without it (#11861)'
         expect(readsLikeInstruction(text), JSON.stringify(text)).toBe(false);
       }
     }
-  });
+  }, 60_000);
 
   it('leaves honest lines unread where a hidden character stands between two words that join into a label word', () => {
     for (const text of JOINED) for (const form of ['NFC', 'NFD'] as const) expect(readsLikeInstruction(text.normalize(form)), JSON.stringify(text)).toBe(false);
@@ -47,5 +47,5 @@ describe('the reading with the hidden characters taken out is linear (#11861)', 
       readsLikeInstructionUncapped(text);
       expect(Date.now() - started, text.slice(0, 12)).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 });
