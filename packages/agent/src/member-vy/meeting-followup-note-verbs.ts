@@ -22,12 +22,12 @@ const PAIRS: readonly Pair[] = [
   },
   { go: verbs('tăng|nâng|increas\\w*|rais(?:e|es|ed|ing)'), stop: verbs('giảm|hạ(?!\\s+tầng)|decreas\\w*|reduc\\w*|lower\\w*') },
   { go: verbs('mở|open\\w*|bắt\\s+đầu|start\\w*|begin\\w*|launch\\w*'), stop: verbs('đóng(?!\\s+(?:gói|góp|thuế|tiền|phí|bảo|học))|kết\\s+thúc|clos\\w*|finish\\w*') },
-  { go: verbs('mua|buy\\w*|bought|purchas\\w*'), stop: verbs('bán|sell\\w*|sold') },
-  { go: verbs('nhận|receiv\\w*'), stop: verbs('trả\\s+lại|hoàn\\s+lại|hoàn\\s+trả|return\\w*|refund\\w*') },
 ];
 
 // The verbs that cancel. A clause that holds one when its counterpart holds no such verb, no negation and nothing else that cancels, has had the cancelling added or dropped.
-const CANCELS = verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|reject\\w*|declin\\w*|cancel\\w*|den(?:y|ies|ied)|refus\\w*|turn(?:ed|s)?\\s+down');
+const CANCELS = verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|reject\\w*|declin\\w*|cancel\\w*|den(?:y|ies|ied)|refus\\w*');
+// Other words that cancel, said instead of the listed ones ("Hủy đơn hàng trùng" written as "Xóa đơn hàng trùng"): they are never read as a pair end, only as a reason not to call a missing cancelling verb a flip.
+const OTHER_CANCELS = verbs('xóa|xoá|loại\\s+bỏ|rút\\s+lại|thu\\s+hồi|bãi\\s+bỏ|delet\\w*|remov\\w*|call(?:s|ed|ing)?\\s+off|void\\w*|scrap\\w*|withdr\\w*|revok\\w*|annul\\w*');
 const NEGATIONS = verbs('không|chưa|chẳng|đừng|chớ|not|never|cannot|no|without|[a-z]+n\'t');
 // What may stand between a negation word and its verb ("không được giữ", "not going to keep"): at most two of these.
 const LEAD_IN = new Set(['được', 'nên', 'cần', 'thể', 'sẽ', 'còn', 'hề', 'nữa', 'do', 'does', 'did', 'to', 'will', 'would', 'should', 'be', 'going', 'been', 'is', 'are', 'was', 'were', 'yet']);
@@ -35,17 +35,19 @@ const NEGATION_WORDS = new Set(['không', 'chưa', 'chẳng', 'đừng', 'chớ'
 
 const lower = (text: string): string => text.normalize('NFC').toLowerCase().replace(/[‘’ʼ]/g, "'");
 
+// Whether the verb at `at` is negated: an odd number of negation words before it, with nothing but lead-ins between ("không được giữ", "not going to keep"; "không thể không giữ" is two, so not negated).
 function negatedBefore(text: string, at: number): boolean {
   const words = text
-    .slice(Math.max(0, at - 40), at)
+    .slice(Math.max(0, at - 60), at)
     .split(/[^\p{L}\p{N}']+/u)
     .filter((w) => w !== '');
-  for (let back = 1, steps = 0; back <= words.length && steps < 3; back += 1, steps += 1) {
+  let negations = 0;
+  for (let back = 1; back <= words.length && back <= 6; back += 1) {
     const w = words[words.length - back] as string;
-    if (NEGATION_WORDS.has(w) || w.endsWith("n't")) return true;
-    if (!LEAD_IN.has(w)) return false;
+    if (NEGATION_WORDS.has(w) || w.endsWith("n't")) negations += 1;
+    else if (!LEAD_IN.has(w)) break;
   }
-  return false;
+  return negations % 2 === 1;
 }
 
 // Which end of a pair a clause says: "go" or "stop" (a negated verb is read as its opposite), or null when it holds neither, or both.
@@ -69,6 +71,10 @@ const cancelsIn = (text: string): boolean => {
   for (let m = CANCELS.exec(text); m !== null; m = CANCELS.exec(text)) if (!negatedBefore(text, m.index)) return true;
   return false;
 };
+const otherCancelsIn = (text: string): boolean => {
+  OTHER_CANCELS.lastIndex = 0;
+  return OTHER_CANCELS.test(text);
+};
 const stopsIn = (text: string): boolean => endOf(text, PAIRS[0] as Pair) === 'stop';
 const negatesIn = (text: string): boolean => {
   NEGATIONS.lastIndex = 0;
@@ -91,5 +97,5 @@ export function followupNoteTurnsVerb(source: string, line: string): boolean {
   const was = cancelsIn(from);
   if (said === was) return false;
   const quiet = said ? from : into;
-  return !negatesIn(quiet) && !stopsIn(quiet) && !cancelsIn(quiet);
+  return !negatesIn(quiet) && !stopsIn(quiet) && !cancelsIn(quiet) && !otherCancelsIn(quiet);
 }

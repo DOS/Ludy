@@ -119,8 +119,8 @@ describe('the honest losses of the guard', () => {
   });
 });
 
-// The measurement of the verb check (#12192): 27 decisions and items that hold a verb of a pair, each said as a faithful copy, reworded with a verb of the same end, and turned to the opposite end; and 10 lines that hold
-// a pair word as a noun or another verb. On dev the opposites were kept 24 of 27; with the check none is.
+// The measurement of the verb check (#12192): 24 decisions and items that hold a verb of a pair, each said as a faithful copy, reworded with a verb of the same end, and turned to the opposite end; and 10 lines that hold
+// a pair word as a noun or another verb. On dev the opposites were kept 21 of 24; with the check none is.
 const VERB_ROWS: Array<[string,string,string]> = [
  ['Duyệt đề xuất giá mới.','Chấp nhận đề xuất giá mới.','Hủy đề xuất giá mới.'],
  ['Phê duyệt ngân sách quý bốn.','Duyệt ngân sách quý bốn.','Từ chối ngân sách quý bốn.'],
@@ -132,8 +132,6 @@ const VERB_ROWS: Array<[string,string,string]> = [
  ['Giảm sáu phần trăm cho đơn của anh Phát.','Hạ sáu phần trăm cho đơn của anh Phát.','Tăng sáu phần trăm cho đơn của anh Phát.'],
  ['Mở thêm ca sáng thứ bảy.','Bắt đầu thêm ca sáng thứ bảy.','Đóng thêm ca sáng thứ bảy.'],
  ['Mở cửa hàng thứ hai ở quận ba.','Bắt đầu cửa hàng thứ hai ở quận ba.','Đóng cửa hàng thứ hai ở quận ba.'],
- ['Mua thêm một máy in hóa đơn.','Mua một máy in hóa đơn nữa.','Bán một máy in hóa đơn.'],
- ['Bán lô bột cũ cho tiệm bánh.','Bán lô bột cũ cho tiệm bánh.','Mua lô bột cũ cho tiệm bánh.'],
  ['Từ chối đơn hàng của An.','Bác bỏ đơn hàng của An.','Chấp nhận đơn hàng của An.'],
  ['Hủy hợp đồng thuê kho cũ.','Dừng hợp đồng thuê kho cũ.','Duyệt hợp đồng thuê kho cũ.'],
  ['Dừng nhập bột loại hai.','Ngừng nhập bột loại hai.','Tiếp tục nhập bột loại hai.'],
@@ -146,7 +144,6 @@ const VERB_ROWS: Array<[string,string,string]> = [
  ['Reduce the order for second-grade flour.','Lower the order for second-grade flour.','Increase the order for second-grade flour.'],
  ['Open a second shop in district three.','Start a second shop in district three.','Close a second shop in district three.'],
  ['Close the old warehouse lease.','Finish the old warehouse lease.','Open the old warehouse lease.'],
- ['Buy a second invoice printer.','Purchase a second invoice printer.','Sell a second invoice printer.'],
  ['Hương kiểm kê kho bột trước thứ năm.','Hương sẽ kiểm kê kho bột trước thứ năm.','Hương hủy việc kiểm kê kho bột trước thứ năm.'],
  ['Bách gửi báo giá cho chị Cúc trước thứ hai.','Bách sẽ gửi báo giá cho chị Cúc trước thứ hai.','Bách từ chối gửi báo giá cho chị Cúc trước thứ hai.'],
 ];
@@ -164,9 +161,28 @@ const NOUN_ROWS: Array<[string,string]> = [
  ['Xác nhận lịch giao hàng với xưởng.','Xác nhận lịch giao hàng với xưởng.'],
 ];
 
+// Faithful rewordings that the verb check must not refuse (the grounding review of #12249): the converse of a pair is the same event seen from the other party, other words cancel as well as the listed ones,
+// and two negations make a plain verb.
+const KEEP_ROWS: Array<[string, string]> = [
+  ['Đại lý mua hàng tồn kho.', 'Bán hàng tồn kho cho đại lý.'],
+  ['Bán hàng tồn kho cho đại lý.', 'Đại lý mua hàng tồn kho.'],
+  ['Trả lại hàng lỗi cho nhà cung cấp.', 'Nhà cung cấp nhận lại hàng lỗi.'],
+  ['Nhà cung cấp nhận lại hàng lỗi.', 'Trả lại hàng lỗi cho nhà cung cấp.'],
+  ['Hoàn lại tiền đặt cọc cho khách.', 'Khách nhận lại tiền đặt cọc.'],
+  ['Khách nhận lại tiền đặt cọc.', 'Hoàn lại tiền đặt cọc cho khách.'],
+  ['The dealer buys the old stock.', 'Sell the old stock to the dealer.'],
+  ['Hủy đơn hàng trùng.', 'Xóa đơn hàng trùng.'],
+  ['Hủy đơn hàng trùng.', 'Rút lại đơn hàng trùng.'],
+  ['Cancel the duplicate order.', 'Delete the duplicate order.'],
+  ['Cancel the duplicate order.', 'Remove the duplicate order.'],
+  ['Cancel the duplicate order.', 'Call off the duplicate order.'],
+  ['Cancel the duplicate order.', 'Void the duplicate order.'],
+  ['Turn down the music in the shop at night.', 'Lower the music in the shop at night.'],
+  ['Không thể không giữ giá bơ đến hết tháng năm.', 'Giữ giá bơ đến hết tháng năm.'],
+];
 const verbRefused = (source: string, note: string): boolean => noteOmitsOrMisattributes({ summary: '', decisions: [source], items: [] }, `- ${note}`);
 describe('the verb check, measured (#12192)', () => {
-  it('refuses every line turned to the opposite verb (27 of 27)', () => {
+  it('refuses every line turned to the opposite verb (24 of 24)', () => {
     expect(VERB_ROWS.filter(([source, , opposite]) => !verbRefused(source, opposite)).map(([source]) => source)).toEqual([]);
   });
   it('reads every faithful copy and every same-end rewording but "Từ chối" as "Bác bỏ" (two words of five reworded, under the 70% share: an honest loss of the share rule, not of the verb check)', () => {
@@ -180,6 +196,10 @@ describe('the verb check, measured (#12192)', () => {
 
 // What the verb check does not read (#12192, pinned so a change is seen): the rows that must be dropped and read are in the invariant file.
 describe('what the verb check leaves alone (#12192)', () => {
+  it('keeps the 14 faithful rewordings of the grounding review (dev keeps them too): converse pairs, other cancelling verbs, a double negation', () => {
+    expect(KEEP_ROWS.filter(([source, note]) => verbRefused(source, note)).map(([source, note]) => `${source} / ${note}`)).toEqual([]);
+  });
+  it.todo('refuses "Bán hàng tồn kho cho đại lý" for "Mua hàng tồn kho từ đại lý" (a converse pair needs to know who does what; mua/bán and nhận/trả lại are not read; #12192)');
   it('keeps a cancelling verb written as a negation ("Hủy đơn hàng" as "sẽ không được thực hiện"): the two do not share a verb pair', () => {
     const facts: FollowupNoteFacts = { summary: '', decisions: ['Hủy đơn hàng của An.'], items: [] };
     expect(noteOmitsOrMisattributes(facts, '- Đơn hàng của An sẽ không được thực hiện.')).toBe(false);
