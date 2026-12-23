@@ -1828,7 +1828,7 @@ async function loadReadOnlyFinanceBridge(
     ...overview.months,
   ];
   for (const m of allOverviewMonths) {
-    const rev = money(m.revenue);
+    const rev = roundBudgetAmount(money(m.revenue), minorUnits);
     // Keep negative net revenue months (sales returns/deductions) so ytdLedgerRevenueVnd sums accurately;
     // ratio calculations separately require a strictly positive revenue denominator.
     if (!rev.isZero()) {
@@ -1837,14 +1837,20 @@ async function loadReadOnlyFinanceBridge(
   }
 
   // True YTD B02 revenue: sum monthly B02 revenue strictly from ${fiscalYear}-01 through startMonth.
+  // Preserve zero and negative YTD sums whenever at least one YTD ledger month has revenue/return activity
+  // so callers do not silently fall back to current-month revenue; ratio calculations separately require > 0.
   const ytdStartYm = `${String(fiscalYear).padStart(4, '0')}-01`;
   let ytdSum = ZERO;
+  let hasYtdLedgerEntry = false;
   for (const [ym, revStr] of monthlyRevenueByMonth) {
     if (ym >= ytdStartYm && ym <= startMonth) {
       ytdSum = ytdSum.plus(money(revStr));
+      hasYtdLedgerEntry = true;
     }
   }
-  const ytdLedgerRevenueVnd = ytdSum.greaterThan(ZERO) ? fmt(ytdSum) : null;
+  const ytdLedgerRevenueVnd = hasYtdLedgerEntry
+    ? fmt(ytdSum.isZero() ? ZERO : ytdSum)
+    : null;
 
   const cashBalanceVnd = overview.empty ? null : fmt(money(overview.cash.amount));
 
@@ -2047,6 +2053,7 @@ export interface ComputedBudgetForecastInternal {
   forbiddenTerms: string[];
   orgMonthlyCashBurnVnd: string;
   scopeEmployerBurdenByKey: Map<string, boolean>;
+  resolveWorkLocationIdForLabel: (rawWorkLocation: string | null) => string | null;
 }
 
 export interface ComputeBudgetForecastOptions {
@@ -2174,11 +2181,12 @@ async function computeBudgetForecastSnapshotInner(
       .execute(),
     ctx.trx
       .selectFrom('ludy_hr.work_location')
-      .select(['id', 'name'])
+      .select(['id', 'name', 'code'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('archived_at', 'is', null)
       .orderBy('name', 'asc')
+      .orderBy('id', 'asc')
       .limit(200)
       .execute(),
     ctx.trx
@@ -2227,6 +2235,7 @@ async function computeBudgetForecastSnapshotInner(
         'jo.contract_type',
         'op.department_id as opening_department_id',
         'op.region as opening_region',
+        'op.work_location as opening_work_location',
       ])
       .where('jo.org_id', '=', ctx.orgId)
       .where('jo.legal_entity_id', '=', legalEntityId)
@@ -2285,6 +2294,14 @@ async function computeBudgetForecastSnapshotInner(
 
   const employeeIds = employees.map((e) => e.id);
   const runIds = runsRaw.map((r) => r.id);
+  const activeLocIdSet = new Set(activeLocs.map((l) => l.id));
+  const extraHcLocIds = [
+    ...new Set(
+      headcountLinesRaw
+        .map((hc) => hc.work_location_id)
+        .filter((id): id is string => id !== null && !activeLocIdSet.has(id)),
+    ),
+  ];
 
   const [
     employmentsRaw,
@@ -2292,6 +2309,7 @@ async function computeBudgetForecastSnapshotInner(
     probationReviewsRaw,
     addendaRaw,
     payrollLinesRaw,
+    extraHcLocs,
   ] = await Promise.all([
     employeeIds.length > 0
       ? ctx.trx
@@ -2402,6 +2420,16 @@ async function computeBudgetForecastSnapshotInner(
           .where('pl.run_id', 'in', runIds)
           .execute()
       : Promise.resolve([]),
+    extraHcLocIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.work_location')
+          .select(['id', 'name', 'code'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', legalEntityId)
+          .where('id', 'in', extraHcLocIds)
+          .orderBy('id', 'asc')
+          .execute()
+      : Promise.resolve([]),
   ]);
 
   const pieceRateEmployeeIds = [
@@ -2456,7 +2484,25 @@ async function computeBudgetForecastSnapshotInner(
   }
 
   const deptNameMap = new Map<string, string>(activeDepts.map((d) => [d.id, d.name]));
-  const locNameMap = new Map<string, string>(activeLocs.map((l) => [l.id, l.name]));
+  const allCandidateLocs = [...activeLocs, ...extraHcLocs];
+  const locNameMap = new Map<string, string>(allCandidateLocs.map((l) => [l.id, l.name]));
+  const locIdByCode = new Map<string, string>();
+  const locIdByName = new Map<string, string>();
+  for (const loc of allCandidateLocs) {
+    const codeKey = loc.code.trim().toLowerCase();
+    if (codeKey.length > 0 && !locIdByCode.has(codeKey)) {
+      locIdByCode.set(codeKey, loc.id);
+    }
+    const nameKey = loc.name.trim().toLowerCase();
+    if (nameKey.length > 0 && !locIdByName.has(nameKey)) {
+      locIdByName.set(nameKey, loc.id);
+    }
+  }
+  const resolveOfferWorkLocationId = (rawWorkLocation: string | null): string | null => {
+    const normalized = rawWorkLocation?.trim().toLowerCase() ?? '';
+    if (normalized.length === 0) return null;
+    return locIdByCode.get(normalized) ?? locIdByName.get(normalized) ?? null;
+  };
 
   // Group recurring allowances per employee so each month resolves exact effective_from / effective_to bounds
   // and separates contract-named (insurable) allowances from non-insurable allowances.
@@ -3002,17 +3048,25 @@ async function computeBudgetForecastSnapshotInner(
       currency,
     });
 
+    const matchedWorkLocationId = resolveOfferWorkLocationId(offer.opening_work_location);
+
     committedPipeline.push({
       itemKind: 'committed_offer',
       id: offer.id,
       label: offer.job_title,
-      scopeType: offer.opening_department_id ? 'department' : 'org',
+      scopeType: offer.opening_department_id
+        ? 'department'
+        : matchedWorkLocationId
+          ? 'work_location'
+          : 'org',
       departmentId: offer.opening_department_id,
       departmentName: offer.opening_department_id
         ? (deptNameMap.get(offer.opening_department_id) ?? null)
         : null,
-      workLocationId: null,
-      workLocationName: null,
+      workLocationId: matchedWorkLocationId,
+      workLocationName: matchedWorkLocationId
+        ? (locNameMap.get(matchedWorkLocationId) ?? null)
+        : null,
       effectiveOn: startOn,
       monthlyGrossDeltaVnd: fmt(fullGross),
       monthlyEmployerCostDeltaVnd: offerBurden.employerTotalCostVnd,
@@ -3033,7 +3087,7 @@ async function computeBudgetForecastSnapshotInner(
         insured,
       },
       departmentId: offer.opening_department_id,
-      workLocationId: null,
+      workLocationId: matchedWorkLocationId,
       jobTitle: offer.job_title,
     });
   }
@@ -3103,16 +3157,16 @@ async function computeBudgetForecastSnapshotInner(
           }
           return true;
         });
-        const scopeOffers =
-          sample.scope_type === 'work_location'
-            ? []
-            : scopedOffers.filter((so) => {
-                if (so.forecast.startOn > ymEnd) return false;
-                if (sample.scope_type === 'department') {
-                  return so.departmentId === sample.department_id;
-                }
-                return true;
-              });
+        const scopeOffers = scopedOffers.filter((so) => {
+          if (so.forecast.startOn > ymEnd) return false;
+          if (sample.scope_type === 'department') {
+            return so.departmentId === sample.department_id;
+          }
+          if (sample.scope_type === 'work_location') {
+            return so.workLocationId === sample.work_location_id;
+          }
+          return true;
+        });
 
         let remainingFilled = scopeEmps.length + scopeOffers.length;
         const rolePool = new Map<string, number>();
@@ -3393,12 +3447,13 @@ async function computeBudgetForecastSnapshotInner(
       const locPlan = resolveScopePlanForMonth(plansRaw, 'work_location', loc.id, startMonth, minorUnits);
       scopeEmployerBurdenByKey.set(`work_location:${loc.id}`, locPlan.employerBurdenIncluded);
       const locEmployees = scopedEmployees.filter((e) => e.workLocationId === loc.id);
+      const locOffers = scopedOffers.filter((o) => o.workLocationId === loc.id);
       const locPlanned = scopedPlannedHires.filter((h) => h.workLocationId === loc.id);
       const locProj = projectPayrollCashOutflow({
         startMonth,
         horizonMonths: 3,
         activeEmployees: locEmployees.map((e) => e.forecast),
-        committedOffers: [],
+        committedOffers: locOffers.map((o) => o.forecast),
         plannedHires: locPlanned.map((h) => h.forecast),
         includeTetAccrual: false,
         includeUnionFee,
@@ -3704,6 +3759,7 @@ async function computeBudgetForecastSnapshotInner(
     forbiddenTerms: [...forbiddenSet].slice(0, 300),
     orgMonthlyCashBurnVnd,
     scopeEmployerBurdenByKey,
+    resolveWorkLocationIdForLabel: resolveOfferWorkLocationId,
     result: {
       legalEntityId,
       fiscalYear,
@@ -4216,10 +4272,13 @@ export const budgetAdvisoryCheck = defineQuery({
         '0';
       const unitGross = roundBudgetAmount(money(unitGrossRaw), minorUnits);
       // Only subtract live offers already counted inside the chosen baseline
-      // (branch splits omit committedOffers; dept splits include offers only for that department).
-      const baselineIncludesOpeningOffers =
-        !useLocBudget &&
-        (!useDeptBudget || (openingRow !== undefined && openingRow.department_id === departmentId));
+      // (dept splits include offers for that department; branch splits include offers matched to that work location).
+      const baselineIncludesOpeningOffers = useDeptBudget
+        ? openingRow !== undefined && openingRow.department_id === departmentId
+        : useLocBudget
+          ? openingRow !== undefined &&
+            computed.resolveWorkLocationIdForLabel(openingRow.work_location) === workLocationId
+          : true;
       let alreadyCountedOffersForOpening = 0;
       if (openingRow && baselineIncludesOpeningOffers) {
         const offerAgg = await ctx.trx
