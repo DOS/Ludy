@@ -6118,6 +6118,7 @@ export const templateCreateFromEnvelope = defineCommand({
         'status',
         'source_kind',
         'source_id',
+        'parent_envelope_id',
         'created_by',
         'retained_org_visible',
         'retained_reader_ids',
@@ -6204,13 +6205,101 @@ export const templateCreateFromEnvelope = defineCommand({
       .orderBy('seq', 'asc')
       .limit(1)
       .executeTakeFirst();
-    const createdPayload = createdEvt?.payload_json as { pendingDocxMerge?: unknown } | null | undefined;
+    const createdPayload = createdEvt?.payload_json as {
+      pendingDocxMerge?: unknown;
+      duplicatedFromEnvelopeId?: unknown;
+    } | null | undefined;
     if (createdPayload?.pendingDocxMerge === true) {
       throw new DomainError(
         'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
         409,
         'Envelopes generated from Word merge templates contain filled counterparty values in the PDF; duplicate the source template instead',
       );
+    }
+
+    // Walk duplicatedFromEnvelopeId and parent_envelope_id lineage (depth cap 8, cycle guard) so
+    // duplicating a merged/quote/order/acceptance/external_archived envelope and editing its pages
+    // (which rotates file_id/sha256) cannot bypass the non-reusable PDF guards.
+    const visitedAncestors = new Set<string>([env.id]);
+    const ancestorQueue: string[] = [];
+    if (typeof createdPayload?.duplicatedFromEnvelopeId === 'string') {
+      ancestorQueue.push(createdPayload.duplicatedFromEnvelopeId);
+    }
+    if (env.parent_envelope_id) {
+      ancestorQueue.push(env.parent_envelope_id);
+    }
+    for (let depth = 0; depth < 8 && ancestorQueue.length > 0; depth += 1) {
+      const nextIds = ancestorQueue.splice(0, ancestorQueue.length).filter((aid) => !visitedAncestors.has(aid));
+      if (nextIds.length === 0) break;
+      for (const aid of nextIds) visitedAncestors.add(aid);
+
+      const ancRows = await ctx.trx
+        .selectFrom('ludy_sign.envelope')
+        .select(['id', 'source_kind', 'parent_envelope_id', 'pending_merge_values_json'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', nextIds)
+        .execute();
+      for (const anc of ancRows) {
+        if (anc.source_kind === 'hr_contract' || anc.source_kind === 'meeting_minutes') {
+          throw new DomainError(
+            'SIGN_FORBIDDEN',
+            403,
+            'Confidential HR contract or meeting minutes envelopes cannot be converted into organization-wide templates',
+          );
+        }
+        if (anc.source_kind === 'external_archived') {
+          throw new DomainError(
+            'SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED',
+            409,
+            'Externally archived signed contracts already contain baked-in signatures and cannot be converted into reusable templates',
+          );
+        }
+        if (
+          anc.source_kind === 'crm_quote' ||
+          anc.source_kind === 'crm_order' ||
+          anc.source_kind === 'project_acceptance'
+        ) {
+          throw new DomainError(
+            'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
+            409,
+            'Envelopes generated from quotes, orders, or project acceptances contain customer-specific values in the PDF and cannot be converted into reusable templates',
+          );
+        }
+        if (anc.pending_merge_values_json !== null) {
+          throw new DomainError(
+            'SIGN_DOCX_MERGE_PENDING',
+            409,
+            'Envelope Word merge is still in progress; duplicate the source template instead',
+          );
+        }
+        if (anc.parent_envelope_id && !visitedAncestors.has(anc.parent_envelope_id)) {
+          ancestorQueue.push(anc.parent_envelope_id);
+        }
+      }
+
+      const ancEvents = await ctx.trx
+        .selectFrom('ludy_sign.signing_event')
+        .select(['envelope_id', 'payload_json'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', 'in', nextIds)
+        .where('event_type', '=', 'envelope_created')
+        .execute();
+      for (const ev of ancEvents) {
+        const pl = ev.payload_json as {
+          pendingDocxMerge?: unknown;
+          duplicatedFromEnvelopeId?: unknown;
+        } | null | undefined;
+        if (pl?.pendingDocxMerge === true) {
+          throw new DomainError(
+            'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
+            409,
+            'Envelopes generated from Word merge templates contain filled counterparty values in the PDF; duplicate the source template instead',
+          );
+        }
+        if (typeof pl?.duplicatedFromEnvelopeId === 'string' && !visitedAncestors.has(pl.duplicatedFromEnvelopeId)) {
+          ancestorQueue.push(pl.duplicatedFromEnvelopeId);
+        }
+      }
     }
 
     const roleLabelStyle: SignTemplateRoleLabelStyle = input.roleLabelStyle ?? 'party_vi';
@@ -6541,7 +6630,7 @@ export const templateCreateFromEnvelope = defineCommand({
     const piiDigitTokens: string[] = [];
     const addPiiText = (value: string | null | undefined) => {
       const slug = value ? slugifyPii(value) : '';
-      if (slug && slug.length >= 2) piiSlugTokens.push(slug);
+      if (slug && slug.length >= 3) piiSlugTokens.push(slug);
     };
     for (const s of envSigners) {
       addPiiText(s.name);
@@ -6764,28 +6853,35 @@ export const templateCreateFromEnvelope = defineCommand({
         const effectiveFieldKey = remapFieldKey(f.field_key ?? null);
         const clonedOptions = scrubbedOptionsByFieldIndex.get(idx) ?? null;
         const rawCondition = parseFieldCondition(f.condition_json);
-        const clonedCondition = rawCondition
-          ? {
-              ...rawCondition,
-              rules: rawCondition.rules.map((rule) => {
-                const remappedKey = fieldKeyRemap.get(rule.fieldKey) ?? rule.fieldKey;
-                const optMap = optionRemapByKey.get(rule.fieldKey);
-                let nextValue = rule.value;
-                if (nextValue !== undefined) {
-                  if (optMap?.has(nextValue)) {
-                    nextValue = optMap.get(nextValue)!;
-                  } else if (containsPii(nextValue)) {
-                    nextValue = '';
-                  }
-                }
-                return {
-                  ...rule,
-                  fieldKey: remappedKey,
-                  ...(nextValue !== undefined ? { value: nextValue } : {}),
-                };
-              }),
+        let clonedCondition: ReturnType<typeof parseFieldCondition> = null;
+        if (rawCondition) {
+          const keptRules = rawCondition.rules.flatMap((rule) => {
+            const remappedKey = fieldKeyRemap.get(rule.fieldKey) ?? rule.fieldKey;
+            const optMap = optionRemapByKey.get(rule.fieldKey);
+            let nextValue = rule.value;
+            if (nextValue !== undefined) {
+              if (optMap?.has(nextValue)) {
+                nextValue = optMap.get(nextValue)!;
+              } else if (
+                rule.op !== 'gt' &&
+                rule.op !== 'gte' &&
+                rule.op !== 'lt' &&
+                rule.op !== 'lte' &&
+                containsPii(nextValue)
+              ) {
+                return [];
+              }
             }
-          : null;
+            return [
+              {
+                ...rule,
+                fieldKey: remappedKey,
+                ...(nextValue !== undefined ? { value: nextValue } : {}),
+              },
+            ];
+          });
+          clonedCondition = keptRules.length > 0 ? { ...rawCondition, rules: keptRules } : null;
+        }
         const rawFormula = parseFieldFormula(f.formula_json);
         const clonedFormula =
           rawFormula && fieldKeyRemap.size > 0

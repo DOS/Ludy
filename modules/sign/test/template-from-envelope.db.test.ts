@@ -833,6 +833,38 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
         { actor: asUser(ownerA), orgId: orgA },
       ),
     ).rejects.toMatchObject({ code: 'SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED', status: 409 });
+
+    // Duplicated envelope whose PDF was later rotated/replaced (new file_id/sha256) still fails via duplicatedFromEnvelopeId lineage.
+    const rotatedPdf = await ingestPdf(ownerA, orgA, 'rotated-from-external');
+    const rotatedDupEnv = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      { title: 'Rotated Copy', sourceKind: 'standalone', sourceFileId: rotatedPdf.fileId, routingMode: 'parallel' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const lineageClient = await adminPool!.connect();
+    try {
+      await lineageClient.query('BEGIN');
+      await lineageClient.query("SET LOCAL session_replication_role = 'replica'");
+      await lineageClient.query(
+        `UPDATE ludy_sign.signing_event
+           SET payload_json = jsonb_set(COALESCE(payload_json, '{}'::jsonb), '{duplicatedFromEnvelopeId}', to_jsonb($3::text))
+         WHERE org_id = $1::uuid AND envelope_id = $2::uuid AND event_type = 'envelope_created'`,
+        [orgA, rotatedDupEnv.envelopeId, extEnvId],
+      );
+      await lineageClient.query('COMMIT');
+    } catch (err) {
+      await lineageClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      lineageClient.release();
+    }
+    await expect(
+      runtime.execute(
+        'sign.template.create_from_envelope',
+        { envelopeId: rotatedDupEnv.envelopeId },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED', status: 409 });
   });
 
   it('enforces hr_contract and meeting_minutes confidentiality boundaries without existence leaks', async () => {
