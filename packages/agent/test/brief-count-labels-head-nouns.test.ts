@@ -96,6 +96,7 @@ describe('"công nợ" and "chứng từ" after a count written in words are rea
     for (const noun of ['công nợ', 'chứng từ']) {
       for (const opener of ['Còn', 'Có', 'Hiện còn', 'Chỉ còn']) for (const word of ['hai', 'cả hai']) for (const text of both(`${opener} ${word} ${noun} quá hạn.`)) expect(paired(text, [OBLIGATION(3, 2)]), text).toBe(true);
       for (const text of both(`Còn ba ${noun} mở.`)) expect(paired(text, [RECEIVABLE(3, 1)]), text).toBe(true);
+      for (const [word, overdue] of [['mười', 10], ['mười hai', 12]] as const) for (const text of both(`Còn ${word} ${noun} quá hạn.`)) expect(paired(text, [OBLIGATION(12, overdue), RECEIVABLE(15, 3)]), text).toBe(true);
     }
   });
 });

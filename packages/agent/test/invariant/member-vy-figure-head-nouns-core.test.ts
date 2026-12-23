@@ -42,6 +42,25 @@ describe('the counted noun itself, with a verb and a second noun in the next cla
   });
 });
 
+describe('a word of people before the noun keeps the count a count of people (the security review of #12022)', () => {
+  const SIGN_TITLE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng 2 bên cung cấp bơ (in progress; signed: 1 of 3; expires: 2026-12-05)';
+  it('drops "Còn 1 người công nợ quá hạn." and its forms over an obligation that holds 1 overdue and a receivable that holds 2, as on dev', () => {
+    for (const noun of ['công nợ', 'chứng từ']) {
+      for (const people of ['người', 'bên', 'chữ ký']) for (const num of people === 'chữ ký' ? ['1'] : ['1', 'hai']) {
+        for (const opener of OPENERS) expectDropped(`${opener} ${num} ${people} ${noun} quá hạn.`, [OBLIGATION(3, 1), RECEIVABLE(5, 2)], [KIND.obligation, KIND.receivable]);
+      }
+    }
+    expectDropped('Còn 1 người công nợ quá hạn.', [OBLIGATION(3, 1)], [KIND.obligation]);
+    expectDropped('Có 1 bên chứng từ quá hạn.', [OBLIGATION(3, 1), RECEIVABLE(5, 2)], [KIND.obligation, KIND.receivable]);
+    expectDropped('Còn hai người công nợ quá hạn.', [OBLIGATION(3, 1), RECEIVABLE(5, 2)], [KIND.obligation, KIND.receivable]);
+  });
+  it('drops "Có 2 bên chứng từ chưa ký." over a contract whose title says "2 bên" (the title guard stands)', () => {
+    for (const text of ['Có 2 bên chứng từ chưa ký.', 'Có 2 bên công nợ chưa ký.']) {
+      for (const form of [text, text.normalize('NFD')]) expect(briefFiguresPaired(form, [SIGN_TITLE], [['Hợp đồng 2 bên cung cấp bơ']], ['sign_contract']), form).toBe(false);
+    }
+  });
+});
+
 describe('end to end', () => {
   it('drops them in the brief (checkBrief)', () => {
     const answer = (text: string, cites: number[]): string => JSON.stringify({ sentences: [{ text, cites }] });
@@ -49,7 +68,7 @@ describe('end to end', () => {
       { kind: KIND.obligation, text: OBLIGATION(3, 1) },
       { kind: KIND.receivable, text: RECEIVABLE(5, 2) },
     ];
-    for (const [text, cites] of [['Còn 1 công nợ quá hạn.', [1, 2]], ['Còn 1 chứng từ quá hạn.', [1, 2]], ['Còn 1 chứng từ quá hạn.', [1]]] as const) {
+    for (const [text, cites] of [['Còn 1 công nợ quá hạn.', [1, 2]], ['Còn 1 chứng từ quá hạn.', [1, 2]], ['Còn 1 chứng từ quá hạn.', [1]], ['Còn 1 người công nợ quá hạn.', [1, 2]]] as const) {
       expect(checkBrief(answer(text, [...cites]), facts).sentences.length, `${text} ${cites}`).toBe(0);
     }
   });

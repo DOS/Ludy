@@ -324,7 +324,7 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
   });
 
   // (#11407) These sentences were `it.todo` rows as a known gap. Against THIS pair (both kinds hold 1 overdue and 2 pending or open) dev already dropped every one of them: the number 2 is no overdue count of either fact, so no reading keeps it. They are real rows now.
-  // What stays open is the same sentences over facts that SPLIT the kinds (the obligation holds 1 overdue and the receivable 2: a count of obligations that only the receivable holds), for the known noun "nghĩa vụ" out of reach or cut off: #12015. The unknown nouns "công nợ", "chứng từ" and "việc" are head nouns now
+  // What stays open is the same sentences over facts that SPLIT the kinds (the obligation holds 1 overdue and the receivable 2: a count of obligations that only the receivable holds), for the known noun "nghĩa vụ" out of reach or cut off: #12015. The unknown nouns "công nợ" and "chứng từ" are head nouns now, as the counted noun right after a digit ("việc" is not one: it stays the fallback)
   // (test/brief-count-labels-head-nouns.test.ts); "khoản", "đơn" and "hợp đồng" stay the fallback, pinned there.
   for (const text of [
     'Còn 2 khoản quá hạn.',

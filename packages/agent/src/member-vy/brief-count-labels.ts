@@ -219,8 +219,11 @@ function tokensOf(clause: string): Token[] {
   return tokens;
 }
 
-function phraseAt(tokens: readonly Token[], at: number): { cls: SentenceClass; length: number } | null {
+// A soft noun ("công nợ", "chứng từ") is a wording only to `foundIn` (`soft`): every other reader of the wordings (the people words, the orphan stretch, the orphan classes and subjects, a title) sees the list of dev, so a word that follows "người", "bên" or "chữ ký" is no head noun
+// there and no helper counts a soft noun by accident (the security review of #12022).
+function phraseAt(tokens: readonly Token[], at: number, soft = false): { cls: SentenceClass; length: number } | null {
   for (const [cls, phrase] of PHRASES) {
+    if (!soft && phrase.length === 2 && SOFT_NOUNS.has(`${phrase[0]} ${phrase[1]}`)) continue;
     if (phrase.every((word, k) => tokens[at + k] !== undefined && !tokens[at + k]!.figure && !tokens[at + k]!.barrier && tokens[at + k]!.text === word)) return { cls, length: phrase.length };
   }
   return null;
@@ -337,7 +340,7 @@ function foundIn(tokens: readonly Token[], from: number, to: number, figureAt: n
       at += notDue - 1;
       continue;
     }
-    const hit = phraseAt(tokens, at);
+    const hit = phraseAt(tokens, at, true);
     if (hit === null) continue;
     const noun = NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '));
     const weak = tokens[at]!.text === 'tong' && tokens[at - 1]?.text !== 'tren';
@@ -760,7 +763,8 @@ export function spokenBeforeSoftNoun(clause: string): boolean {
   const tokens = tokensOf(clause);
   for (let k = 0; k + 2 < tokens.length; k += 1) {
     const word = tokens[k]!;
-    if (word.figure || word.barrier || DIGIT_WORDS[word.text] === undefined) continue;
+    // The words `spokenCountsAsDigits` reads as a count: a digit word as spelled, and "mười" (10, also in "mười hai").
+    if (word.figure || word.barrier || !((DIGIT_WORDS[word.text] !== undefined && spelledAsDigitWord(word)) || word.raw === 'mười')) continue;
     const first = tokens[k + 1]!;
     const second = tokens[k + 2]!;
     if (first.figure || first.barrier || second.figure || second.barrier) continue;
