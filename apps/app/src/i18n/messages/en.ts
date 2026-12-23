@@ -60273,7 +60273,7 @@ export const en = {
         },
         cit_deductibility_provisional: {
           name: '7. CIT Deductibility & 80% Provisional CIT',
-          help: 'Checks Decree 132 30% EBITDA cap, Circular 96 TK 811, unpaid charter capital, welfare cap, and 80% provisional CIT.',
+          help: 'Checks Decree 132 30% EBITDA cap, Circular 96 TK 811, unpaid charter capital, welfare cap, Decree 441/2026 cash exceptions, and 80% provisional CIT.',
           linkLabel: 'Open Accounting',
         },
       },
@@ -60302,7 +60302,7 @@ export const en = {
         stock_156_inventory_mismatch: 'Closing stock value mismatch against account 156 ({count})',
         stock_1381_waiting_shortage: 'Non-zero balance on 1381 waiting shortage account ({count})',
         stock_632_cogs_variance: 'Stock out value variance against account 632 COGS ({count})',
-        non_cash_invoice_unchecked: 'Purchase invoices at or above threshold missing non-cash check ({count})',
+        non_cash_invoice_unchecked: 'Purchase invoices at or above threshold missing non-cash check for VAT deduction ({count})',
         cash_voucher_above_threshold: 'Cash payment vouchers 111 at or above statutory threshold ({count})',
         unusual_duplicate_invoice: 'Unreviewed duplicate invoice entries ({count})',
         unusual_control_manual: 'Unreviewed manual entries on control accounts ({count})',
@@ -60315,6 +60315,8 @@ export const en = {
         cit_tt96_unpaid_charter_capital: 'Interest expense on 6351 with unpaid or unconfigured charter capital 4111 ({count})',
         cit_tt96_welfare_cap: 'YTD staff welfare exceeds 1 month average actual salary (Circular 96) ({count})',
         cit_provisional_under_80pct: 'Provisional CIT paid (3334) is below 80% of estimated annual CIT ({count})',
+        cit_decree441_cash_purchase_review: 'Needs accountant verification under Decree 441/2026/ND-CP: cash agricultural / 01/TNDN purchases >= 5M VND/day ({count})',
+        cit_decree441_cash_payroll_review: 'Needs accountant verification under Decree 441/2026/ND-CP: cash salary/bonus payments requiring difficult-area check ({count})',
         generic: 'Finding {code} ({count})',
       },
       explanation: {
@@ -60885,6 +60887,9 @@ export const en = {
         notApplicablePair: 'Not applicable',
         noFindings: 'No discrepancies found in this period.',
         findingsSummary: '{count} items need review.',
+        vatScopeBadge: 'Input VAT deduction',
+        decree441VerifyBadge: 'Needs accountant verification under Decree 441/2026/ND-CP',
+        decree441NoAutoApproveNote: 'CIT deductibility is never auto-approved. An accountant must verify the 01/TNDN purchase list, seller or employee area/residence confirmation, and payment vouchers.',
       },
     },
     pairs: {

@@ -1050,3 +1050,10 @@ export {
   type DocumentRequestBankLineFact,
   type DocumentRequestCandidateDoc,
 } from './domain/document-request-match.ts';
+export {
+  VAT_NON_CASH_CHECK_KIND,
+  evaluateVatNonCashChecks,
+  type NonCashCheckKind,
+  type VatNonCashCheckItem,
+} from './domain/non-cash-payment.ts';
+export * from './domain/cit-non-cash-decree-441.ts';

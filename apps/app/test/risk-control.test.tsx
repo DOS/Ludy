@@ -628,4 +628,68 @@ describe('RiskControlView (#8259)', () => {
     // No redundant outer <div class="overflow-x-auto"> wrapping data-slot="table-container"
     expect(html).not.toMatch(/<div class="overflow-x-auto">\s*<div[^>]*data-slot="table-container"/);
   });
+
+  it('clearly distinguishes VAT non-cash flags from CIT Decree 441/2026/ND-CP verification items with AI off (#11958)', async () => {
+    const vatFinding = {
+      pair: 'cash_threshold_unusual' as const,
+      code: 'non_cash_invoice_unchecked',
+      severity: 'high' as const,
+      hardBlocker: true,
+      count: 1,
+      amount: '600000',
+      legalRefId: 'vn/nd/181-2025-nd-cp/art-26',
+      asOfDate: '2026-12-31',
+    };
+    const citPurchaseFinding = {
+      pair: 'cit_deductibility_provisional' as const,
+      code: 'cit_decree441_cash_purchase_review',
+      severity: 'medium' as const,
+      hardBlocker: false,
+      count: 2,
+      amount: '5500000',
+      legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+      asOfDate: '2026-12-31',
+    };
+    const citPayrollFinding = {
+      pair: 'cit_deductibility_provisional' as const,
+      code: 'cit_decree441_cash_payroll_review',
+      severity: 'medium' as const,
+      hardBlocker: false,
+      count: 1,
+      amount: '7500000',
+      legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+      asOfDate: '2026-12-31',
+    };
+
+    const auditWithDecree441: TaxRiskAuditOut = {
+      ...CLEAN_AUDIT,
+      month: '2026-12',
+      score: 70,
+      riskBand: 'needs_review',
+      counts: { high: 1, medium: 2, low: 0, hardBlockers: 1 },
+      pairs: CLEAN_AUDIT.pairs.map((p) => {
+        if (p.key === 'cash_threshold_unusual') {
+          return { ...p, status: 'finding', highestSeverity: 'high', findings: [vatFinding] };
+        }
+        if (p.key === 'cit_deductibility_provisional') {
+          return { ...p, status: 'finding', highestSeverity: 'medium', findings: [citPurchaseFinding, citPayrollFinding] };
+        }
+        return p;
+      }),
+      findings: [vatFinding, citPurchaseFinding, citPayrollFinding],
+    };
+
+    const htmlVi = await renderRiskControl(cleanSummary, 'vi', { audit: auditWithDecree441 });
+    expect(htmlVi).toContain('data-testid="risk-control-finding-non_cash_invoice_unchecked"');
+    expect(htmlVi).toContain('data-testid="risk-control-vat-scope-badge"');
+    expect(htmlVi).toContain('Khấu trừ thuế GTGT đầu vào');
+    expect(htmlVi).toContain('NĐ 181/2025/NĐ-CP Điều 26');
+
+    expect(htmlVi).toContain('data-testid="risk-control-finding-cit_decree441_cash_purchase_review"');
+    expect(htmlVi).toContain('data-testid="risk-control-finding-cit_decree441_cash_payroll_review"');
+    expect(htmlVi).toContain('data-testid="risk-control-decree441-verify-badge"');
+    expect(htmlVi).toContain('Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP');
+    expect(htmlVi).toContain('data-testid="risk-control-decree441-no-auto-note"');
+    expect(htmlVi).toContain('NĐ 441/2026/NĐ-CP');
+  });
 });
