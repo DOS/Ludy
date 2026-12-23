@@ -532,6 +532,10 @@ export function isOpenAdvanceStatus(status: EmployeeAdvanceStatusContract): bool
   return status === 'disbursed' || status === 'partially_settled';
 }
 
+export function isDisbursedAdvanceStatus(status: EmployeeAdvanceStatusContract): boolean {
+  return status === 'disbursed' || status === 'partially_settled' || status === 'settled';
+}
+
 // Deterministic calendar-day difference (UTC midnight to UTC midnight) clamped at >= 0.
 export function computeAdvanceDaysOpen(advanceDate: string, asOfDate: string): number {
   if (!isCalendarDate(advanceDate) || !isCalendarDate(asOfDate)) return 0;
@@ -630,6 +634,7 @@ export interface AdvancesCsvExportLabels {
     dueDate: string;
     purpose: string;
     currency: string;
+    requestedAmount: string;
     disbursedAmount: string;
     settledAmount: string;
     remainingBalance: string;
@@ -671,6 +676,7 @@ export function buildAdvancesCsv(
     labels.headers.dueDate,
     labels.headers.purpose,
     labels.headers.currency,
+    labels.headers.requestedAmount,
     labels.headers.disbursedAmount,
     labels.headers.settledAmount,
     labels.headers.remainingBalance,
@@ -684,9 +690,14 @@ export function buildAdvancesCsv(
 
   for (const adv of advances) {
     const open = isOpenAdvanceStatus(adv.status);
+    const disbursed = isDisbursedAdvanceStatus(adv.status);
     const daysOpen = open ? String(computeAdvanceDaysOpen(adv.advanceDate, asOfDate)) : '';
     const overdue = isAdvanceOverdue30d(adv, asOfDate);
     const refundStatus = deriveAdvanceRefundStatus(adv);
+    const requestedAmount = formatAdvanceCsvDecimal(adv.amount);
+    const disbursedAmount = disbursed ? requestedAmount : '0';
+    const settledAmount = disbursed ? formatAdvanceCsvDecimal(adv.settledAmount) : '0';
+    const remainingBalance = disbursed ? formatAdvanceCsvDecimal(adv.remainingAmount) : '0';
     const rowCells = [
       adv.id,
       adv.partyName,
@@ -694,9 +705,10 @@ export function buildAdvancesCsv(
       adv.dueDate ?? '',
       adv.purpose,
       adv.currency,
-      formatAdvanceCsvDecimal(adv.amount),
-      formatAdvanceCsvDecimal(adv.settledAmount),
-      formatAdvanceCsvDecimal(adv.remainingAmount),
+      requestedAmount,
+      disbursedAmount,
+      settledAmount,
+      remainingBalance,
       labels.statusLabels[adv.status] ?? adv.status,
       labels.refundStatusLabels[refundStatus] ?? refundStatus,
       daysOpen,

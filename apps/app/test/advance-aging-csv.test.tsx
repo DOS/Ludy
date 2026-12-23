@@ -29,6 +29,9 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const testState = vi.hoisted(() => ({
   qc: null as unknown as QueryClient,
   advances: [] as EmployeeAdvanceView[],
+  openDisbursedAdvances: [] as EmployeeAdvanceView[],
+  openPartialAdvances: [] as EmployeeAdvanceView[],
+  failOpenDisbursed: false,
   role: 'accountant' as string,
 }));
 
@@ -72,6 +75,16 @@ vi.mock('../src/lib/api.ts', async () => {
               const joined = path.join('.');
               if (joined === 'org.get') return { role: testState.role };
               if (joined === 'advanceRequests.list') {
+                const input = (opts?.input ?? {}) as { status?: string };
+                if (input.status === 'disbursed') {
+                  if (testState.failOpenDisbursed) {
+                    throw new Error('OPEN_DISBURSED_LOAD_FAILED');
+                  }
+                  return { legalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', items: testState.openDisbursedAdvances };
+                }
+                if (input.status === 'partially_settled') {
+                  return { legalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', items: testState.openPartialAdvances };
+                }
                 return { legalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', items: testState.advances };
               }
               if (joined === 'expenseClaims.list') {
@@ -153,6 +166,7 @@ const EN_CSV_LABELS: AdvancesCsvExportLabels = {
     dueDate: en.accountingAdvances.csv.headers.dueDate,
     purpose: en.accountingAdvances.csv.headers.purpose,
     currency: en.accountingAdvances.csv.headers.currency,
+    requestedAmount: en.accountingAdvances.csv.headers.requestedAmount,
     disbursedAmount: en.accountingAdvances.csv.headers.disbursedAmount,
     settledAmount: en.accountingAdvances.csv.headers.settledAmount,
     remainingBalance: en.accountingAdvances.csv.headers.remainingBalance,
@@ -331,6 +345,39 @@ describe('TK 141 safe UTF-8 BOM CSV export (#12021)', () => {
         remainingAmount: '1500000',
         status: 'disbursed',
       }),
+      makeAdvance({
+        id: '11111111-1111-4111-8111-111111111105',
+        partyName: 'Draft Requester',
+        advanceDate: '2026-10-01',
+        purpose: 'Unapproved draft',
+        currency: 'VND',
+        amount: '8000000',
+        settledAmount: '0',
+        remainingAmount: '8000000',
+        status: 'draft',
+      }),
+      makeAdvance({
+        id: '11111111-1111-4111-8111-111111111106',
+        partyName: 'Pending Requester',
+        advanceDate: '2026-10-01',
+        purpose: 'Awaiting approval',
+        currency: 'VND',
+        amount: '6000000',
+        settledAmount: '0',
+        remainingAmount: '6000000',
+        status: 'pending_approval',
+      }),
+      makeAdvance({
+        id: '11111111-1111-4111-8111-111111111107',
+        partyName: 'Cancelled Requester',
+        advanceDate: '2026-10-01',
+        purpose: 'Cancelled trip',
+        currency: 'VND',
+        amount: '10000000',
+        settledAmount: '0',
+        remainingAmount: '10000000',
+        status: 'cancelled',
+      }),
     ];
 
     const csv = buildAdvancesCsv(items, {
@@ -340,22 +387,23 @@ describe('TK 141 safe UTF-8 BOM CSV export (#12021)', () => {
 
     expect(csv.startsWith(ADVANCES_CSV_UTF8_BOM)).toBe(true);
     const lines = csv.slice(1).split('\r\n');
-    expect(lines).toHaveLength(5);
+    expect(lines).toHaveLength(8);
 
     // Header row
     expect(lines[0]).toContain('"Advance reference","Employee","Advance date"');
+    expect(lines[0]).toContain('"Requested amount","Disbursed amount","Settled / refunded amount","Remaining balance"');
     expect(lines[0]).toContain('"Remaining balance","Status","Refund status","Days open","Overdue > 30d"');
 
     // Row 1: formula triggers neutralized with leading apostrophe, big decimal exact, 52 days open, overdue = Yes
     expect(lines[1]).toContain('"\'=CMD|\' /C calc\'!A0"');
     expect(lines[1]).toContain('"\'  +SUM(A1:A2), ""quoted"" item"');
-    expect(lines[1]).toContain('"12345678901234567","2345678901234567","10000000000000000"');
+    expect(lines[1]).toContain('"12345678901234567","12345678901234567","2345678901234567","10000000000000000"');
     expect(lines[1]).toContain('"Partially settled","Partially settled / refunded","52","Yes"');
 
     // Row 2: @ and - neutralized, settled advance has empty daysOpen and overdue = No
     expect(lines[2]).toContain('"\'@IMPORTXML(""http://evil"")"');
     expect(lines[2]).toContain('"\'-2+3"');
-    expect(lines[2]).toContain('"USD","500","500","0"');
+    expect(lines[2]).toContain('"USD","500","500","500","0"');
     expect(lines[2]).toContain('"Settled","Settled / refunded","","No"');
 
     // Row 3: tab and CR formula triggers neutralized, unrefunded status reflected, 22 days open (not overdue)
@@ -365,6 +413,11 @@ describe('TK 141 safe UTF-8 BOM CSV export (#12021)', () => {
 
     // Row 4: leading newline formula trigger neutralized
     expect(lines[4]).toContain('"\'\n=1+1"');
+
+    // Rows 5-7: draft, pending_approval, cancelled export 0 for disbursed/settled/remaining while keeping requested amount
+    expect(lines[5]).toContain('"VND","8000000","0","0","0","Draft","N/A","","No"');
+    expect(lines[6]).toContain('"VND","6000000","0","0","0","Pending approval","N/A","","No"');
+    expect(lines[7]).toContain('"VND","10000000","0","0","0","Cancelled","N/A","","No"');
   });
 
   it('generates clean ASCII CSV filenames for each aging and status filter', () => {
@@ -383,6 +436,9 @@ describe('AccountingAdvancesPage aging filter pills, overdue badge, and CSV expo
   beforeEach(() => {
     harness.installScopedDom();
     testState.qc.clear();
+    testState.openDisbursedAdvances = [];
+    testState.openPartialAdvances = [];
+    testState.failOpenDisbursed = false;
   });
 
   afterEach(async () => {
@@ -591,6 +647,60 @@ describe('AccountingAdvancesPage aging filter pills, overdue badge, and CSV expo
     expect(html).toContain('data-testid="advances-truncated-notice"');
     expect(html).toContain('Old Overdue Open');
     expect(html).toMatch(/data-testid="advances-overdue-count-badge"[^>]*>1</);
+  });
+
+  it('surfaces LoadError and disables CSV export if a supplemental open-advances query rejects at 200-row cap', async () => {
+    const today = vietnamToday();
+    const settledBatch = Array.from({ length: 200 }, (_, i) =>
+      makeAdvance({
+        id: `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`,
+        partyName: `Settled ${i}`,
+        advanceDate: shiftIsoDays(today, -1),
+        settledAmount: '1000000',
+        remainingAmount: '0',
+        status: 'settled',
+      }),
+    );
+
+    testState.advances = settledBatch;
+    testState.failOpenDisbursed = true;
+    testState.qc.setQueryData(['org', 'get'], { role: 'accountant' });
+    testState.qc.setQueryData(
+      ['advanceRequests', 'list', { legalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', limit: 200 }],
+      { legalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', items: settledBatch },
+    );
+    testState.qc.setQueryData(
+      ['expenseClaims', 'list', { legalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', limit: 200 }],
+      { legalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', items: [] },
+    );
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.qc}>
+          <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+            <AccountingAdvancesPage />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    });
+
+    const rootNode = container as unknown as FakeDomNode;
+    const errBox = findByTestId(rootNode, 'advances-supplement-error');
+    const exportBtn = findByTestId(rootNode, 'advances-export-csv-btn')!;
+    expect(errBox).not.toBeNull();
+    expect(exportBtn.disabled).toBe(true);
+    expect(findByTestId(rootNode, 'advances-overdue-count-badge')).toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+    harness.setMountedRoot(null);
   });
 
   it('renders vi/en copy, >= 44px touch targets, zero coworker chat controls, and zero vendor branding', () => {

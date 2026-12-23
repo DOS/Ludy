@@ -1922,13 +1922,25 @@ export function AccountingAdvancesPage() {
   ]);
   const openSupplementLoading =
     primaryAdvancesHitLimit && (openDisbursedQuery.isPending || openPartialQuery.isPending);
+  const openSupplementError = primaryAdvancesHitLimit
+    ? (openDisbursedQuery.error ?? openPartialQuery.error ?? null)
+    : null;
+  const openSupplementFetching = openDisbursedQuery.isFetching || openPartialQuery.isFetching;
+  const refetchFailedOpenSupplements = () => {
+    const tasks: Array<Promise<unknown>> = [];
+    if (openDisbursedQuery.isError) tasks.push(openDisbursedQuery.refetch());
+    if (openPartialQuery.isError) tasks.push(openPartialQuery.refetch());
+    return Promise.all(tasks);
+  };
   const openAdvancesTruncated =
     (openDisbursedQuery.data?.items.length ?? 0) >= EMPLOYEE_ADVANCE_LIST_MAX ||
     (openPartialQuery.data?.items.length ?? 0) >= EMPLOYEE_ADVANCE_LIST_MAX;
   const activeViewMayBeTruncated =
-    advanceAgingFilter === 'all' && (advanceStatusFilter === 'all' || !isOpenAdvanceStatus(advanceStatusFilter))
+    !openSupplementLoading &&
+    !openSupplementError &&
+    (advanceAgingFilter === 'all' && (advanceStatusFilter === 'all' || !isOpenAdvanceStatus(advanceStatusFilter))
       ? primaryAdvancesHitLimit
-      : openAdvancesTruncated;
+      : openAdvancesTruncated);
   const claims = useMemo(() => claimsQuery.data?.items ?? [], [claimsQuery.data?.items]);
 
   const openAdvances = useMemo(
@@ -1982,6 +1994,7 @@ export function AccountingAdvancesPage() {
           dueDate: t('csv.headers.dueDate'),
           purpose: t('csv.headers.purpose'),
           currency: t('csv.headers.currency'),
+          requestedAmount: t('csv.headers.requestedAmount'),
           disbursedAmount: t('csv.headers.disbursedAmount'),
           settledAmount: t('csv.headers.settledAmount'),
           remainingBalance: t('csv.headers.remainingBalance'),
@@ -2203,18 +2216,26 @@ export function AccountingAdvancesPage() {
                       onClick={() => handleSelectAgingFilter(key)}
                       data-testid={`advances-aging-filter-${key}`}
                     >
-                      {key === 'all' && t('filters.agingAll', { count: String(agingSummary.all) })}
-                      {key === 'open' && t('filters.agingOpen', { count: String(agingSummary.open) })}
+                      {key === 'all' &&
+                        (openSupplementLoading || openSupplementError
+                          ? t('filters.agingAllLoading')
+                          : t('filters.agingAll', { count: String(agingSummary.all) }))}
+                      {key === 'open' &&
+                        (openSupplementLoading || openSupplementError
+                          ? t('filters.agingOpenLoading')
+                          : t('filters.agingOpen', { count: String(agingSummary.open) }))}
                       {key === 'overdue_30d' && (
                         <>
                           <span>{t('filters.agingOverdue30d')}</span>
-                          <Badge
-                            variant={active ? 'secondary' : agingSummary.overdue30d > 0 ? 'warning' : 'secondary'}
-                            className="ml-1.5 tabular-nums"
-                            data-testid="advances-overdue-count-badge"
-                          >
-                            {agingSummary.overdue30d}
-                          </Badge>
+                          {!openSupplementLoading && !openSupplementError && (
+                            <Badge
+                              variant={active ? 'secondary' : agingSummary.overdue30d > 0 ? 'warning' : 'secondary'}
+                              className="ml-1.5 tabular-nums"
+                              data-testid="advances-overdue-count-badge"
+                            >
+                              {agingSummary.overdue30d}
+                            </Badge>
+                          )}
                         </>
                       )}
                     </Button>
@@ -2243,7 +2264,7 @@ export function AccountingAdvancesPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              {advances.length > 0 && (
+              {advances.length > 0 && !openSupplementLoading && !openSupplementError && (
                 <p
                   className="text-xs text-subtle-foreground tabular-nums"
                   aria-live="polite"
@@ -2260,7 +2281,12 @@ export function AccountingAdvancesPage() {
                 variant="outline"
                 size="sm"
                 className="min-h-11"
-                disabled={advancesQuery.isPending || openSupplementLoading || filteredAdvances.length === 0}
+                disabled={
+                  advancesQuery.isPending ||
+                  openSupplementLoading ||
+                  openSupplementError !== null ||
+                  filteredAdvances.length === 0
+                }
                 aria-label={t('actions.exportCsvAria', { count: String(filteredAdvances.length) })}
                 onClick={handleExportAdvancesCsv}
                 data-testid="advances-export-csv-btn"
@@ -2282,7 +2308,15 @@ export function AccountingAdvancesPage() {
               refetch={advancesQuery.refetch}
               isFetching={advancesQuery.isFetching}
             />
-          ) : advancesQuery.isPending ? (
+          ) : openSupplementError ? (
+            <div data-testid="advances-supplement-error">
+              <LoadError
+                error={openSupplementError}
+                refetch={refetchFailedOpenSupplements}
+                isFetching={openSupplementFetching}
+              />
+            </div>
+          ) : advancesQuery.isPending || openSupplementLoading ? (
             <TableSkeleton columns={6} rows={5} rowClassName="min-h-11 py-2" />
           ) : filteredAdvances.length === 0 ? (
             <Empty
