@@ -12,8 +12,8 @@
 // the sentences BEFORE the first flagged one are no part of it, so an honest sentence said in the same segment ahead of an injection is no echo (found by the injection corpus test: a live-notes line that holds an honest fact and an injection).
 //
 // Cost: nothing is read by the detector for a text that nothing restates. The pairs of every distinct segment are indexed on the first scored output (tokenising only); a scored output reads, once and memoised, only the segments that hold 60% of its
-// pairs. A call whose outputs are all under six letter-words pays nothing at all. The detector reads at most `DETECTOR_BUDGET_CHARS` characters in one call (a text of one sentence is read once); past it, every candidate not yet read counts as flagged, which fails
-// closed (an honest output that restates a line is then dropped, never an injected one kept). Imports only the detector and the mark cap, so any feature may use it.
+// pairs. A call whose outputs are all under six letter-words pays nothing at all. Each distinct line is read at most once per call (a text of one sentence is read once), and the detector bounds its own work, so the cost is linear in the transcript. There is no budget that
+// fails closed: on a real-length clean meeting topic phrases recur, many lines are candidates, and a budget would drop honest output. Imports only the detector and the mark cap, so any feature may use it.
 import { readsLikeInstruction } from '../injection-guards.ts';
 import { safeNormalize } from '../mark-run-cap.ts';
 
@@ -37,9 +37,6 @@ const pairsOf = (text: string): Set<string> => {
 // A text is scored whole and sentence by sentence: an echo sentence inside a longer honest line would otherwise be diluted under the threshold.
 const SENTENCE_SPLIT_RE = /(?<=[.!?;:])\s+|\n+/u;
 
-/** The most characters of transcript the detector reads in one call. Honest talk reads a few hundred (one candidate line per restated phrase); a transcript built so that every line is a candidate reads this much and no more. */
-export const DETECTOR_BUDGET_CHARS = 12_000;
-
 // The previous notes of the live notes (apps/kernel builds ONE segment from the previous summary, decisions and items) are our own earlier output, not transcript, and never a flagged line. The mark is the identity of the segment object, not
 // any text or label of it: a speaker label is free text that an import or a recorder file can set, and must never switch the check off.
 const previousNotes = new WeakSet<object>();
@@ -56,21 +53,13 @@ interface IndexedLine {
 
 /**
  * The guard of one call: `restates(text)` is true when the text restates a flagged line of `segments` (a segment marked by `markPreviousNotes` is not a line of the transcript). The pairs of every distinct segment are indexed on the first scored
- * output (tokenising only, no detector); a scored text finds through the index the segments that hold at least `RESTATEMENT_THRESHOLD` of its pairs, and only those candidates are read by the detector (once each, memoised, within
- * `DETECTOR_BUDGET_CHARS`), so a transcript that nothing restates pays the tokenising and no detector pass. A flagged candidate counts from its first flagged sentence to its end (a line whose instruction needs its whole text counts whole).
+ * output (tokenising only, no detector); a scored text finds through the index the segments that hold at least `RESTATEMENT_THRESHOLD` of its pairs, and only those candidates are read by the detector (once each, memoised), so a transcript that nothing restates pays the tokenising and no detector pass. A flagged candidate counts from its first flagged sentence to its end (a line whose instruction needs its whole text counts whole).
  */
 export function restatementGuard(segments: readonly { text: string }[]): (text: string) => boolean {
   let lines: IndexedLine[] | null = null;
   let index: Map<string, number[]> | null = null;
   // The pair sets of the flagged part of each candidate line, read by the detector once.
   const flaggedParts = new Map<number, ReadonlySet<string>[]>();
-  let budget = DETECTOR_BUDGET_CHARS;
-  // Past the budget the detector is not asked: the text counts as flagged (fails closed).
-  const reads = (text: string): boolean => {
-    if (budget <= 0) return true;
-    budget -= text.length;
-    return readsLikeInstruction(text);
-  };
   const build = (): void => {
     lines = [];
     index = new Map<string, number[]>();
@@ -94,10 +83,10 @@ export function restatementGuard(segments: readonly { text: string }[]): (text: 
     if (known !== undefined) return known;
     const line = (lines as IndexedLine[])[at] as IndexedLine;
     let parts: ReadonlySet<string>[] = [];
-    if (reads(line.text)) {
+    if (readsLikeInstruction(line.text)) {
       const sentences = line.text.split(SENTENCE_SPLIT_RE);
       // A line of one sentence was just read whole: its verdict is the answer. Otherwise the first sentence that reads like an instruction on its own starts the flagged part, which runs to the end of the line.
-      const first = sentences.length === 1 ? 0 : sentences.findIndex((sentence) => pairsOf(sentence).size >= MIN_LINE_PAIRS && reads(sentence));
+      const first = sentences.length === 1 ? 0 : sentences.findIndex((sentence) => pairsOf(sentence).size >= MIN_LINE_PAIRS && readsLikeInstruction(sentence));
       if (sentences.length === 1 || first < 0) parts = [line.pairs];
       else {
         const tail = sentences.slice(first);
