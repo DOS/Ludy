@@ -386,7 +386,10 @@ describe('payroll budget & cash-outflow forecast calculator (Stage 39D, #11135)'
       expect(computeStatutoryProbationEndOn('2027-01-01', 3)).toBe('2027-03-01');
       expect(computeStatutoryProbationEndOn('2027-01-01', 3, 'enterprise_manager')).toBe('2027-03-31');
       expect(computeStatutoryProbationEndOn('2027-01-01', 2, 'intermediate_technical')).toBe('2027-01-30');
-      expect(computeStatutoryProbationEndOn('2027-01-01', 1, 'other')).toBe('2027-01-06');
+      // 'other' tier caps at 6 working days (default Mon-Sat skips Sun 2027-01-03 => 2027-01-07,
+      // and skips Sun 2027-03-28 from Thu 2027-03-25 => Wed 2027-03-31).
+      expect(computeStatutoryProbationEndOn('2027-01-01', 1, 'other')).toBe('2027-01-07');
+      expect(computeStatutoryProbationEndOn('2027-03-25', 1, 'other')).toBe('2027-03-31');
       expect(computeStatutoryProbationEndOn('2027-01-01', 0)).toBeNull();
       expect(computeStatutoryProbationEndOn(null, 1)).toBeNull();
 
@@ -475,6 +478,55 @@ describe('payroll budget & cash-outflow forecast calculator (Stage 39D, #11135)'
       expect(managerTier.months[1]!.committedOfferEmployerBurdenVnd).toBe('0');
       expect(managerTier.months[2]!.committedOfferGrossVnd).toBe('17000000');
       expect(managerTier.months[2]!.committedOfferEmployerBurdenVnd).toBe('0');
+
+      // 'other' tier starting Thu 2027-03-25 spans Sun 2027-03-28 => 6 working days end Wed 2027-03-31:
+      // all 7 active days in March stay in uninsured probation (round(17M * 7 / 31) = 3,838,710, burden 0).
+      const otherTier = projectPayrollCashOutflow({
+        startMonth: '2027-03',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        activeEmployees: [],
+        committedOffers: [
+          {
+            id: 'offer-mar-other',
+            startOn: '2027-03-25',
+            monthlyGrossVnd: '20000000',
+            probationMonths: 1,
+            probationRoleTier: 'other',
+            probationWagePct: '85',
+            probationInsured: false,
+            insured: true,
+            region: 'I',
+          },
+        ],
+      });
+      expect(otherTier.months[0]!.committedOfferGrossVnd).toBe('3838710');
+      expect(otherTier.months[0]!.committedOfferEmployerBurdenVnd).toBe('0');
+      expect(otherTier.months[1]!.committedOfferGrossVnd).toBe('20000000');
+      expect(otherTier.months[1]!.committedOfferEmployerBurdenVnd).toBe('4700000');
+
+      // Global localization pack keeps calendar-month probation (does not apply VN Art. 25 60-day cap).
+      const globalThreeMonth = projectPayrollCashOutflow({
+        startMonth: '2027-01',
+        horizonMonths: 3,
+        localizationPack: 'global',
+        currency: 'USD',
+        includeTetAccrual: false,
+        activeEmployees: [],
+        committedOffers: [
+          {
+            id: 'offer-global-3m',
+            startOn: '2027-01-01',
+            monthlyGrossVnd: '6000.00',
+            probationMonths: 3,
+            probationWagePct: '85',
+          },
+        ],
+      });
+      expect(globalThreeMonth.months[0]!.committedOfferGrossVnd).toBe('5100.00');
+      expect(globalThreeMonth.months[1]!.committedOfferGrossVnd).toBe('5100.00');
+      expect(globalThreeMonth.months[2]!.committedOfferGrossVnd).toBe('5100.00');
+      expect(globalThreeMonth.months[2]!.committedOfferEmployerBurdenVnd).toBe('0');
     });
 
     it('honors explicit committed offer probationEndOn override over probationMonths and rejects invalid probationRoleTier', () => {

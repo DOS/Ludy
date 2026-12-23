@@ -257,11 +257,14 @@ const PROBATION_DAYS_PER_MONTH = 30;
  *
  * Uses 30 calendar days per month (`Math.min(probationMonths * 30, maxDays)`), so `2027-01-01`
  * with 1 month ends inclusively on `2027-01-30` (formal/insured transition on `2027-01-31`).
+ * For tiers measured in working days (`'other'`, 6 working days under Art. 25(4)), counts
+ * inclusive working days using `workweek` (default `'mon_sat'`).
  */
 export function computeStatutoryProbationEndOn(
   startOn: string | null | undefined,
   probationMonths: number | null | undefined,
   probationRoleTier: ProbationRoleTier = 'college_or_above',
+  workweek: ProbationWorkweek = 'mon_sat',
 ): string | null {
   if (
     !startOn ||
@@ -275,9 +278,16 @@ export function computeStatutoryProbationEndOn(
   if (!isProbationRoleTier(probationRoleTier)) {
     return null;
   }
-  const maxDays = PROBATION_CAPS[probationRoleTier].maxDays;
-  const cappedDays = Math.min(probationMonths * PROBATION_DAYS_PER_MONTH, maxDays);
-  return addCalendarDaysIso(startOn, cappedDays - 1);
+  const startCal = parseIsoCalendarDate(startOn);
+  if (startCal === null) {
+    return null;
+  }
+  const cap = PROBATION_CAPS[probationRoleTier];
+  const cappedDays = Math.min(probationMonths * PROBATION_DAYS_PER_MONTH, cap.maxDays);
+  if (cap.unit === 'working_days') {
+    return formatIsoCalendarDate(addWorkingDaysInclusive(startCal, cappedDays, workweek));
+  }
+  return formatIsoCalendarDate(addCalendarDays(startCal, cappedDays - 1));
 }
 
 export function isLaborContractKind(value: string): value is LaborContractKind {

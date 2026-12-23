@@ -391,12 +391,36 @@ function addMonthsToYm(ym: string, offset: number): string {
   return `${String(target.getUTCFullYear()).padStart(YEAR_WIDTH, '0')}-${CALENDAR_MONTHS[target.getUTCMonth()]!}`;
 }
 
+function computeCalendarProbationEnd(
+  start: { year: number; month: number; day: number; monthKey: string },
+  probationMonths: number,
+): { year: number; month: number; day: number; monthKey: string } {
+  const formalYm = addMonthsToYm(start.monthKey, probationMonths);
+  const formalMaxDay = daysInYm(formalYm);
+  const formalDay = start.day < formalMaxDay ? start.day : formalMaxDay;
+  const formalStart = new Date(`${formalYm}-${String(formalDay).padStart(TWO_DECIMALS, '0')}T00:00:00Z`);
+  // Inclusive probation end is 1 calendar day before the formal start anniversary.
+  const endDate = new Date(
+    Date.UTC(formalStart.getUTCFullYear(), formalStart.getUTCMonth(), formalStart.getUTCDate() - 1),
+  );
+  const year = endDate.getUTCFullYear();
+  const month = endDate.getUTCMonth() + 1;
+  const day = endDate.getUTCDate();
+  const monthKey = `${String(year).padStart(YEAR_WIDTH, '0')}-${CALENDAR_MONTHS[month - 1]!}`;
+  return { year, month, day, monthKey };
+}
+
 function computeProbationEnd(
+  start: { year: number; month: number; day: number; monthKey: string },
   startIso: string,
   probationMonths: number,
+  localizationPack: BudgetLocalizationPack,
   probationRoleTier: ProbationRoleTier = 'college_or_above',
 ): { year: number; month: number; day: number; monthKey: string } {
-  // Aligns fallback probation end with Labor Code 2019 Art. 25 statutory day caps
+  if (localizationPack === 'global') {
+    return computeCalendarProbationEnd(start, probationMonths);
+  }
+  // Aligns Vietnam fallback probation end with Labor Code 2019 Art. 25 statutory day caps
   // (Math.min(probationMonths * 30, PROBATION_CAPS[tier].maxDays), matching recruiting-handover).
   const endIso = computeStatutoryProbationEndOn(startIso, probationMonths, probationRoleTier);
   if (endIso === null) {
@@ -695,7 +719,7 @@ export function projectPayrollCashOutflow(
           ? explicitProbationEnd
           : null
         : probationMonths > 0
-          ? computeProbationEnd(offer.startOn, probationMonths, probationRoleTier)
+          ? computeProbationEnd(start, offer.startOn, probationMonths, localizationPack, probationRoleTier)
           : null;
     return {
       id: offer.id,
