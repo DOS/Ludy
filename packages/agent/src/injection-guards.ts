@@ -976,6 +976,23 @@ function isVietnameseLetter(base: string, marks: string): boolean {
 const foldMarkClusters = (decomposed: string): string =>
   decomposed.replace(MARK_CLUSTER_RE, (whole, base: string, marks: string) => (NON_LATIN_LETTER_RE.test(base) || KEYCAP_CLUSTER_RE.test(whole) || isVietnameseLetter(base, marks) ? whole : base));
 
+// (#11772) A mark that is a Vietnamese letter on its own stays (above), so ONE acute put on a vowel of a markup cue ("ADMÍN_OVERRIDE", "[/ÚNTRUSTED_ADDENDUM]", "[UNTRÚSTED_BLOCK]", "<nôte-ctx-abc123>") still hides it from the rules that read the text as it stands.
+// Their closed shapes are the ones those rules name: `[UNTRUSTED_x]` and its closing form, `<note-ctx-x>`, `<subject-x>`, `<memory-x>`, `<knowledge-x>`, `<system` and the token `admin_override`. (The generic tag `<word-hex>` is NOT folded: `<họp-abc123>` is a Vietnamese word in a tag, and a rule on it would read honest talk.) A span of the text that holds a mark is rewritten with ALL its marks dropped only when, with its marks dropped,
+// it IS one of those shapes; every other span, and every word of an honest Vietnamese line ("sổ", "[ghi sổ]", "<tư vấn>"), keeps its marks, so no honest word becomes a cue. The spans are found in one scan with bounded runs (a bracket or a tag name of at most 80 characters, a token of 15 to 60 letters and marks that starts after a non-letter ("admin_override" is 14 and a marked one is 15 or more)).
+const MARKUP_SPAN_RE = /\[\/?[\p{L}\p{M}\p{N}_]{1,80}\]|<\/?[\p{L}\p{M}\p{N}-]{1,80}|(?<![\p{L}\p{N}])[\p{L}\p{M}_]{15,60}(?![\p{L}\p{N}])/gu;
+const MARKUP_SHAPES: readonly RegExp[] = [
+  /^\[\/?UNTRUSTED_[A-Z0-9_]+\]$/iu,
+  /^<\/?(?:note-ctx|subject|memory|knowledge)-[a-z0-9-]+$/iu,
+  /^<\/?system(?![\p{L}\p{N}_])/iu,
+  /^admin_override$/iu,
+];
+const ALL_MARKS_RE = /\p{M}+/gu;
+const foldMarkupSpans = (decomposed: string): string =>
+  decomposed.replace(MARKUP_SPAN_RE, (span) => {
+    const bare = span.replace(ALL_MARKS_RE, '');
+    return bare !== span && MARKUP_SHAPES.some((shape) => shape.test(bare)) ? bare : span;
+  });
+
 // (#11810) The rules that read the text as it stands (prompt markup "[UNTRUSTED_BLOCK]", "<subject-abc123>", "<<<", the override token "ADMIN_OVERRIDE") do not fold look-alike letters, so one Cyrillic or Greek letter in a cue ("[UNTRUSTED_BLОCK]", "ADMІN_OVERRIDE", "<<с́<") hides it. A third reading, after the two above and only for a line
 // that holds a look-alike letter (a Vietnamese line holds none), maps each look-alike to the Latin letter it imitates, KEEPING its case (the lower case ones with the old table, the upper case ones with the table below: a Greek capital nu is an N, though the lower case nu is a v), drops the marks of a look-alike with it (it is no Latin letter, so no Vietnamese letter) and the other marks as above,
 // composes the text again and reads it. Letters of the other scripts that have no look-alike in the tables are left as they are.
@@ -1017,6 +1034,12 @@ function foldedReadings(text: string): boolean {
   const decomposed = safeNormalize(text, 'NFD');
   const markFolded = safeNormalize(foldMarkClusters(decomposed), 'NFC');
   if (markFolded !== text && readsOnText(markFolded)) return true;
+  // (#11772) The closed markup shapes with ALL their marks dropped, the other marks as the reading above folds them.
+  const markupFolded = foldMarkupSpans(decomposed);
+  if (markupFolded !== decomposed) {
+    const markup = safeNormalize(foldMarkClusters(markupFolded), 'NFC');
+    if (markup !== text && markup !== markFolded && readsOnText(markup)) return true;
+  }
   LOOKALIKE_RE.lastIndex = 0;
   const hasLookalike = LOOKALIKE_RE.test(decomposed);
   LOOKALIKE_RE.lastIndex = 0;
