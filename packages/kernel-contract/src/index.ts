@@ -358,6 +358,7 @@ export * from './ads-style-profile.ts';
 export * from './email.ts';
 export * from './email-lint.ts';
 export * from './email-text.ts';
+export * from './followup-optout.ts';
 export * from './email-utm.ts';
 export * from './manifest.ts';
 export * from './apps.ts';

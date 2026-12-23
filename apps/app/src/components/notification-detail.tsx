@@ -198,6 +198,8 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.projects_portal_reminder_pending', { count: Math.max(1, Number(n.detail.pendingCount) || 1) });
       case 'meetings.series_open_items':
         return t('text.series_open_items', { count: Number(n.detail.count ?? 0) });
+      case 'meetings.followup_stop':
+        return t(n.detail.outcome === 'unverified' ? 'text.followup_stop_unverified' : 'text.followup_stop_applied');
       case 'meetings.summary_ready':
         return t('text.summary_ready');
       case 'meetings.morning':
@@ -356,6 +358,8 @@ export function useNotificationTitle() {
         return titles('projects_portal_reminder_pending');
       case 'meetings.series_open_items':
         return titles('meetings_series_open_items');
+      case 'meetings.followup_stop':
+        return titles('meetings_followup_stop');
       case 'meetings.summary_ready':
         return titles('meetings_summary_ready');
       case 'meetings.morning':

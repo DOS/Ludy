@@ -67,6 +67,7 @@ import { createOrgCommand, myOrgs, orgCreateCommand, type OrgCreateLimits, type 
 import { syncExternalOrgCommand, syncExternalOrgSystemCommand } from './external-org-sync.ts';
 import { acceptInvite, createInvite, inviteCreateCommand, revokeInvite, type InviteLimits } from './invites.ts';
 import { mailCommands, queueContactMail, queueMemberMail } from './mail.ts';
+import { mailReplyStopCommands } from './mail-reply-stop.ts';
 import { auditLogCommands } from './audit-log.ts';
 import { personalDataCommands } from './personal-data.ts';
 import { notificationCommands } from './notifications.ts';
@@ -1450,6 +1451,7 @@ const otherKernelCommands = [
   queueMemberMail,
   ...partyCommands,
   ...mailCommands,
+  ...mailReplyStopCommands,
   ...proposalReminderCommands,
   ...taxCalendarCommands,
   ...auditLogCommands,

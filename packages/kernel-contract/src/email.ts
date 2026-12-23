@@ -389,7 +389,7 @@ export const zEmailContact = z.strictObject({
   verifiedAt: z.iso.datetime({ offset: true }).nullable(),
   erasedAt: z.iso.datetime({ offset: true }).nullable(),
   suppressed: z.boolean(),
-  suppressionScope: z.enum(['all', 'marketing']).nullable(),
+  suppressionScope: z.enum(['all', 'marketing', 'followup']).nullable(),
   suppressionReason: z.string().nullable(),
   subscriptions: z.array(zEmailSubscriptionSummary),
   createdAt: z.iso.datetime({ offset: true }),
@@ -3080,6 +3080,9 @@ export type EmailDeliverabilityHealth = z.infer<typeof zEmailDeliverabilityHealt
 // and safe R2 lift strictly limited to manual suppressions (never complaint, hard_bounce, or PDPL erasure).
 export const EMAIL_SUPPRESSION_SCOPES = ['all', 'marketing'] as const;
 export type EmailSuppressionScope = (typeof EMAIL_SUPPRESSION_SCOPES)[number];
+// The scopes a listed row can carry: the two a person can add by hand and `followup`, which only a stop reply to a follow-up email makes (#12178) and which stops that one email alone.
+export const EMAIL_SUPPRESSION_ITEM_SCOPES = ['all', 'marketing', 'followup'] as const;
+export type EmailSuppressionItemScope = (typeof EMAIL_SUPPRESSION_ITEM_SCOPES)[number];
 export const EMAIL_SUPPRESSION_REASONS = [
   'hard_bounce',
   'complaint',
@@ -3099,7 +3102,7 @@ export function canLiftEmailSuppressionReason(reason: EmailSuppressionReason): b
 }
 
 export const zEmailSuppressionListInput = z.strictObject({
-  scope: z.enum(EMAIL_SUPPRESSION_SCOPES).optional(),
+  scope: z.enum(EMAIL_SUPPRESSION_ITEM_SCOPES).optional(),
   reason: z.enum(EMAIL_SUPPRESSION_REASONS).optional(),
   email: z.string().trim().max(320).optional(),
   limit: z.number().int().min(1).max(EMAIL_SUPPRESSION_MAX_LIMIT).default(EMAIL_SUPPRESSION_DEFAULT_LIMIT),
@@ -3111,7 +3114,7 @@ export const zEmailSuppressionItem = z.strictObject({
   id: zId,
   toHashPrefix: z.string().regex(/^[0-9a-f]{12}$/),
   maskedEmail: z.string().nullable(),
-  scope: z.enum(EMAIL_SUPPRESSION_SCOPES),
+  scope: z.enum(EMAIL_SUPPRESSION_ITEM_SCOPES),
   reason: z.enum(EMAIL_SUPPRESSION_REASONS),
   createdAt: z.iso.datetime({ offset: true }),
   canLift: z.boolean(),

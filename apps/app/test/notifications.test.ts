@@ -163,6 +163,9 @@ describe('notificationTarget', () => {
     // The series nudge opens the previous meeting, and nothing without one (#3542).
     expect(notificationTarget({ kind: 'meetings.series_open_items', subjectId: id, detail: { count: '2' } })).toEqual({ to: 'meeting', id });
     expect(notificationTarget({ kind: 'meetings.series_open_items', subjectId: null, detail: {} })).toBeNull();
+    // A reply that asked to stop a follow-up email opens the Inbox thread of the reply (#12178), else the Inbox.
+    expect(notificationTarget({ kind: 'meetings.followup_stop', subjectId: id, detail: { outcome: 'applied' } })).toEqual({ to: 'conversation', id });
+    expect(notificationTarget({ kind: 'meetings.followup_stop', subjectId: null, detail: { outcome: 'unverified' } })).toEqual({ to: 'conversations' });
     // The "minutes draft ready" notice opens its meeting, and nothing without one (#3730).
     expect(notificationTarget({ kind: 'meetings.summary_ready', subjectId: id, detail: {} })).toEqual({ to: 'meeting', id });
     expect(notificationTarget({ kind: 'meetings.summary_ready', subjectId: null, detail: {} })).toBeNull();
