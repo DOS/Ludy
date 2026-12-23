@@ -116,6 +116,9 @@ const EN_STOP_WORDS = new Set([
   'had', 'does', 'did', 'but', 'all', 'any', 'our', 'your', 'its', 'can', 'may', 'will',
   'per', 'via', 'only', 'also', 'other', 'without', 'except', 'excluding', 'include',
   'includes', 'including', 'covered', 'coverage', 'scope', 'item', 'items', 'work', 'works',
+  'system', 'systems', 'month', 'months', 'year', 'years', 'day', 'days', 'room', 'rooms',
+  'floor', 'floors', 'area', 'areas', 'zone', 'zones', 'building', 'office', 'lobby',
+  'hallway', 'house', 'home', 'period', 'term', 'active', 'standard', 'general',
 ]);
 
 const VI_ACCENTED_STOP_WORDS = new Set([
@@ -124,6 +127,9 @@ const VI_ACCENTED_STOP_WORDS = new Set([
   'không', 'chưa', 'bao', 'gồm', 'nhưng', 'những', 'người', 'ngoại', 'trừ', 'ngoài',
   'phạm', 'trên', 'dưới', 'trong', 'theo', 'tất', 'cũng', 'hoặc', 'nếu', 'phải', 'mọi',
   'toàn', 'vẫn', 'trước', 'khác', 'thuộc',
+  'thống', 'tháng', 'ngày', 'năm', 'phòng', 'tầng', 'khu', 'vực', 'nhà', 'văn', 'trình',
+  'thiết', 'thời', 'hạn', 'chính', 'tiêu', 'chuẩn', 'chung', 'lang', 'sảnh', 'tòa', 'toà',
+  'khối', 'căn', 'lầu',
 ]);
 
 const VI_FOLDED_STOP_WORDS = new Set([
@@ -132,6 +138,9 @@ const VI_FOLDED_STOP_WORDS = new Set([
   'khong', 'chua', 'gom', 'nhung', 'nguoi', 'ngoai', 'tru', 'pham', 'tren', 'duoi',
   'trong', 'theo', 'tat', 'cung', 'hoac', 'neu', 'phai', 'moi', 'toan', 'van', 'truoc',
   'khac', 'thuoc',
+  'thong', 'thang', 'ngay', 'nam', 'phong', 'tang', 'khu', 'vuc', 'nha', 'van', 'trinh',
+  'thiet', 'thoi', 'han', 'chinh', 'tieu', 'chuan', 'chung', 'lang', 'sanh', 'toa',
+  'khoi', 'can', 'lau',
 ]);
 
 const EXCLUSION_GENERIC_WORDS = new Set([
@@ -141,7 +150,7 @@ const EXCLUSION_GENERIC_WORDS = new Set([
 ]);
 
 const EXCLUSION_TRIGGER_RE =
-  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?<!(?:khấu|khau|giảm|giam)\s+)(?:trừ|tru)|(?:exclusions?|exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?<!(?:khấu|khau|giảm|giam|phòng|phong|diệt|diet|khử|khu|loại|loai)\s+)(?:trừ|tru)|(?:exclusions?|exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))(?![\p{L}\p{N}])/iu;
 
 const PREDICATE_EXCLUSION_RE =
   /^(?:(?:không|khong)\s+(?:áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:(?:bị|bi|được|duoc)\s+)?(?:loại\s+trừ|loai\s+tru)|not\s+(?:covered|included)|excluded)$/iu;
@@ -382,33 +391,52 @@ function foldAscii(raw: string): string {
     .toLowerCase();
 }
 
-function tokenizeKeywords(raw: string): Set<string> {
-  const nfc = raw.normalize('NFC');
-  if (VI_DIACRITIC_RE.test(nfc)) {
-    // Filter stop words BEFORE removing accents so meaningful words like "cửa" (door) are not
-    // conflated with stop words like "của" (of).
-    const rawTokens = nfc.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((t) => t.length >= 3);
-    const out = new Set<string>();
-    for (const tok of rawTokens) {
-      if (EN_STOP_WORDS.has(tok) || VI_ACCENTED_STOP_WORDS.has(tok)) continue;
-      const folded = foldAscii(tok);
-      if (folded.length >= 3 && !EN_STOP_WORDS.has(folded)) {
-        out.add(folded);
-      }
-    }
-    return out;
-  }
-  const folded = foldAscii(nfc);
-  const tokens = folded
-    .split(/[^a-z0-9]+/)
-    .filter((t) => t.length >= 3 && !EN_STOP_WORDS.has(t) && !VI_FOLDED_STOP_WORDS.has(t));
-  return new Set(tokens);
+interface KeywordTokenSet {
+  hasDiacritics: boolean;
+  exact: Set<string>;
+  folded: Set<string>;
 }
 
-function tokenOverlapScore(a: Set<string>, b: Set<string>): number {
+const EMPTY_KEYWORD_TOKENS: KeywordTokenSet = {
+  hasDiacritics: false,
+  exact: new Set<string>(),
+  folded: new Set<string>(),
+};
+
+function tokenizeKeywords(raw: string): KeywordTokenSet {
+  const nfc = raw.normalize('NFC');
+  if (VI_DIACRITIC_RE.test(nfc)) {
+    // Filter stop words BEFORE removing accents so meaningful words like "cửa" (door) or
+    // "thang" (elevator/stairs) are not conflated with stop words like "của" (of) or "tháng" (month).
+    const rawTokens = nfc.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((t) => t.length >= 3);
+    const exact = new Set<string>();
+    const folded = new Set<string>();
+    for (const tok of rawTokens) {
+      if (EN_STOP_WORDS.has(tok) || VI_ACCENTED_STOP_WORDS.has(tok)) continue;
+      const asc = foldAscii(tok);
+      if (asc.length >= 3 && !EN_STOP_WORDS.has(asc)) {
+        exact.add(tok);
+        folded.add(asc);
+      }
+    }
+    return { hasDiacritics: true, exact, folded };
+  }
+  const asc = foldAscii(nfc);
+  const tokens = asc
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3 && !EN_STOP_WORDS.has(t) && !VI_FOLDED_STOP_WORDS.has(t));
+  const set = new Set(tokens);
+  return { hasDiacritics: false, exact: set, folded: set };
+}
+
+function tokenOverlapScore(a: KeywordTokenSet, b: KeywordTokenSet): number {
+  // Compare accented tokens directly when both sides contain Vietnamese diacritics so distinct
+  // words like "thang" vs "tháng" or "mối" vs "mới" never collide via ASCII folding.
+  const left = a.hasDiacritics && b.hasDiacritics ? a.exact : a.folded;
+  const right = a.hasDiacritics && b.hasDiacritics ? b.exact : b.folded;
   let hits = 0;
-  for (const token of a) {
-    if (b.has(token)) hits += 1;
+  for (const token of left) {
+    if (right.has(token)) hits += 1;
   }
   return hits;
 }
@@ -982,8 +1010,8 @@ export const projectWarrantyAdvisorSource = defineQuery({
       resolutionNote: cleanResolutionNote,
     };
 
-    const warrantyFullTokensById = new Map<string, Set<string>>();
-    const warrantyExcludedTokensById = new Map<string, Set<string>>();
+    const warrantyFullTokensById = new Map<string, KeywordTokenSet>();
+    const warrantyExcludedTokensById = new Map<string, KeywordTokenSet>();
     const warranties: ProjectWarrantyAdvisorWarrantySnapshot[] = warrantiesResult.rows.map((row) => {
       const startOn = toDateString(row.warranty_start_on);
       const endOn = toDateString(row.warranty_end_on);
@@ -1011,12 +1039,25 @@ export const projectWarrantyAdvisorSource = defineQuery({
         dynamicRedactTokens,
       );
       const positiveTokens = tokenizeKeywords(`${cleanTitle} ${positiveScopeForTokens}`);
-      const excludedTokens = new Set<string>();
-      for (const tok of tokenizeKeywords(excludedScopeForTokens)) {
-        if (!positiveTokens.has(tok) && !EXCLUSION_GENERIC_WORDS.has(tok)) {
-          excludedTokens.add(tok);
+      const rawExcludedTokens = tokenizeKeywords(excludedScopeForTokens);
+      const excludedExact = new Set<string>();
+      const excludedFolded = new Set<string>();
+      for (const tok of rawExcludedTokens.exact) {
+        const asc = foldAscii(tok);
+        const coveredInPositive =
+          positiveTokens.hasDiacritics && rawExcludedTokens.hasDiacritics
+            ? positiveTokens.exact.has(tok)
+            : positiveTokens.folded.has(asc);
+        if (!coveredInPositive && !EXCLUSION_GENERIC_WORDS.has(asc)) {
+          excludedExact.add(tok);
+          excludedFolded.add(asc);
         }
       }
+      const excludedTokens: KeywordTokenSet = {
+        hasDiacritics: rawExcludedTokens.hasDiacritics,
+        exact: excludedExact,
+        folded: excludedFolded,
+      };
       warrantyFullTokensById.set(row.id, positiveTokens);
       warrantyExcludedTokensById.set(row.id, excludedTokens);
       return {
@@ -1034,11 +1075,12 @@ export const projectWarrantyAdvisorSource = defineQuery({
       };
     });
 
+    // Intentionally exclude snag.location from scope-evidence tokens so a shared room/area name
+    // ("Phòng khách" vs "Bảo hành văn phòng") never proves trade coverage.
     const snagTokens = tokenizeKeywords(
       [
         snag.title,
         stripWarrantyAdvisorPii(snagRow.description, 4000, dynamicRedactTokens),
-        snag.location ?? '',
       ].join(' '),
     );
     // Run out-of-scope detection on the full raw fields before truncation so exclusions past
@@ -1174,7 +1216,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
       matchedWarranty?.inDateWindow &&
         tokenOverlapScore(
           snagTokens,
-          warrantyExcludedTokensById.get(matchedWarranty.id) ?? new Set<string>(),
+          warrantyExcludedTokensById.get(matchedWarranty.id) ?? EMPTY_KEYWORD_TOKENS,
         ) > 0,
     );
     if (hasOutOfScopeSignal(rawSnagFieldsForScopeCheck) || matchedWarrantyExclusionOverlap) {

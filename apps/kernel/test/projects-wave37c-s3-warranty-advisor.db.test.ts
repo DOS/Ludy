@@ -1057,6 +1057,93 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     expect(performance.now() - startedAt).toBeLessThan(50);
     expect(splitRes.excludedScope.length).toBeGreaterThan(0);
 
+    // 4o. Generic words ("hệ thống", "tháng", "phòng", "tầng"), diacritic collisions ("thang máy"
+    // vs "24 tháng"), and snag.location-only overlap must NOT count as scope evidence; and
+    // "phòng trừ mối" must NOT misclassify "mối" as an exclusion.
+    const scopeGuardProj = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      { name: 'Du an scope collision guard', budgetCurrency: 'VND' },
+    );
+    await exec<ProjectWarrantyMutateResult>(orgId, owner.userId, 'projects.warranty.create', {
+      projectId: scopeGuardProj.projectId,
+      title: 'Bảo hành văn phòng',
+      scopeMd: 'Hệ thống dây dẫn điện bảo hành 24 tháng.',
+      warrantyStartOn: shiftVnDate(-30),
+      warrantyEndOn: shiftVnDate(180),
+      slaResponseHours: 24,
+      slaResolutionHours: 72,
+      retentionAmount: '0.0000',
+      retentionCurrency: 'VND',
+    });
+    for (const nonMatchingCase of [
+      { title: 'Hệ thống cấp nước rò rỉ', location: undefined },
+      { title: 'Thang máy kêu bất thường', location: undefined },
+      { title: 'Kính vỡ ngoài hành lang', location: 'Phòng khách' },
+    ]) {
+      const nonMatchSnag = await exec<ProjectSnagMutateResult>(
+        orgId,
+        owner.userId,
+        'projects.snag.create',
+        {
+          projectId: scopeGuardProj.projectId,
+          title: nonMatchingCase.title,
+          ...(nonMatchingCase.location ? { location: nonMatchingCase.location } : {}),
+          severity: 'major',
+        },
+      );
+      const nonMatchSource = await query<ProjectWarrantyAdvisorSource>(
+        orgId,
+        owner.userId,
+        'projects.warranty.advisor_source',
+        { projectId: scopeGuardProj.projectId, snagId: nonMatchSnag.snag.id, locale: 'vi' },
+      );
+      expect(nonMatchSource.deterministicCoverageVerdict).toBe('needs_inspection');
+    }
+
+    const termiteProj = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      { name: 'Du an phong tru moi', budgetCurrency: 'VND' },
+    );
+    const termiteWar = await exec<ProjectWarrantyMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.warranty.create',
+      {
+        projectId: termiteProj.projectId,
+        title: 'Gói bảo trì gỗ',
+        scopeMd: 'Xử lý phòng trừ mối công trình.',
+        warrantyStartOn: shiftVnDate(-30),
+        warrantyEndOn: shiftVnDate(180),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '0.0000',
+        retentionCurrency: 'VND',
+      },
+    );
+    const termiteSnag = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: termiteProj.projectId,
+        title: 'Phát hiện mối ăn khung tủ gỗ',
+        warrantyId: termiteWar.warranty.id,
+        severity: 'major',
+      },
+    );
+    const termiteSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: termiteProj.projectId, snagId: termiteSnag.snag.id, locale: 'vi' },
+    );
+    expect(termiteSource.deterministicCoverageVerdict).toBe('in_warranty');
+    expect(termiteSource.verifiedFlagCodes).not.toContain('OUT_OF_SCOPE_SIGNAL');
+
     // 5. Snapshot DB counts before AI orchestrator runs to prove ZERO DB writes
     const countRows = async () =>
       withAdmin(async (c) => {

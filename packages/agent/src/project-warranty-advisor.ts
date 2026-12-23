@@ -260,9 +260,9 @@ const CURRENCY_PATTERNS: Record<ProjectWarrantyAdvisorCurrencyAgent, RegExp> = {
 };
 
 const FREE_WARRANTY_CLAIM_RE =
-  /(?:thuộc\s+phạm\s+vi\s+bảo\s+hành|được\s+bảo\s+hành\s+miễn\s+phí|sửa\s+chữa\s+miễn\s+phí|miễn\s+phí\s+bảo\s+hành|qualifies\s+for\s+(?:free\s+)?warranty|covered\s+under\s+(?:the\s+)?warranty|free\s+of\s+charge|at\s+no\s+cost)/giu;
+  /(?:thuộc\s+phạm\s+vi\s+bảo\s+hành|nằm\s+trong\s+phạm\s+vi\s+bảo\s+hành|được\s+bảo\s+hành(?:\s+miễn\s+phí)?|còn\s+(?:trong\s+)?thời\s+hạn\s+bảo\s+hành|sửa\s+chữa\s+miễn\s+phí|miễn\s+phí\s+bảo\s+hành|miễn\s+phí\s+khắc\s+phục|qualifies\s+for\s+(?:free\s+)?warranty|covered\s+(?:under|by)\s+(?:the\s+|your\s+|our\s+)?warranty|within\s+(?:active\s+)?warranty\s+(?:coverage|period|scope)|free\s+of\s+charge|at\s+no\s+(?:extra\s+)?cost)/giu;
 const NEGATION_OR_CONDITIONAL_RE =
-  /(?<![\p{L}\p{N}])(?:không|khong|ngoài|ngoai|chưa|chua|liệu|lieu|nếu|neu|not|outside|whether|if|(?:xác\s+minh|kiểm\s+tra|đánh\s+giá)\s+(?:xem|liệu|có|phạm\s+vi|điều\s+kiện)|(?:verify|confirm|assess|determine)\s+(?:whether|if|eligibility|coverage))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:không|khong|ngoài|ngoai|chưa|chua|liệu|lieu|not|no\s+longer|outside|whether|(?:xác\s+minh|kiểm\s+tra|đánh\s+giá)\s+(?:xem|liệu|có|phạm\s+vi|điều\s+kiện)|(?:verify|confirm|assess|determine)\s+(?:whether|if|eligibility|coverage))(?![\p{L}\p{N}])/iu;
 
 function hasUnqualifiedFreeCoverageClaim(text: string): boolean {
   FREE_WARRANTY_CLAIM_RE.lastIndex = 0;
@@ -275,6 +275,7 @@ function hasUnqualifiedFreeCoverageClaim(text: string): boolean {
       prefix.lastIndexOf('!'),
       prefix.lastIndexOf('?'),
       prefix.lastIndexOf(';'),
+      prefix.lastIndexOf(','),
       prefix.lastIndexOf('\n'),
     );
     const sameClausePrefix = clauseStart >= 0 ? prefix.slice(clauseStart + 1) : prefix;
