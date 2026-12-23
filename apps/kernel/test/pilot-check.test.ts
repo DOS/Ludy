@@ -589,12 +589,13 @@ describe('pilot-check settings', () => {
     const postmarkBase: Env = {
       ...READY,
       MAIL_PROVIDER: 'postmark',
-      POSTMARK_SERVER_TOKEN: 'pm-server-token-prod-0123456789',
+      POSTMARK_SERVER_TOKEN: fake('pm-token', 28),
       POSTMARK_MESSAGE_STREAM: 'outbound',
+      POSTMARK_BROADCAST_MESSAGE_STREAM: 'broadcast',
       SMTP_HOST: 'smtp.postmarkapp.com',
       SMTP_PORT: '587',
-      SMTP_USER: 'pm-server-token-prod-0123456789',
-      SMTP_PASS: 'pm-server-token-prod-0123456789',
+      SMTP_USER: fake('pm-smtp-user', 24),
+      SMTP_PASS: fake('pm-smtp-pass', 24),
       SMTP_FROM: 'noreply@mail.example.com',
     };
     expect(failing(postmarkBase)).toEqual([]);
@@ -605,7 +606,7 @@ describe('pilot-check settings', () => {
 
     const postmarkWithSecret: Env = {
       ...postmarkBase,
-      POSTMARK_WEBHOOK_SECRET: 'pm-webhook-secret-prod-0123456789',
+      POSTMARK_WEBHOOK_SECRET: fake('pm-hook-secret', 28),
     };
     expect(failing(postmarkWithSecret)).toEqual([]);
     expect(checkEnv(postmarkWithSecret).some((r) => r.item === 'Outbound mail' && r.status === 'manual')).toBe(false);
@@ -616,7 +617,7 @@ describe('pilot-check settings', () => {
     const postmarkWithBasic: Env = {
       ...postmarkBase,
       POSTMARK_WEBHOOK_BASIC_USER: 'ludy-hook',
-      POSTMARK_WEBHOOK_BASIC_PASS: 'pm-basic-pass-prod-0123456789',
+      POSTMARK_WEBHOOK_BASIC_PASS: fake('pm-basic-pass', 28),
     };
     expect(failing(postmarkWithBasic)).toEqual([]);
     expect(checkEnv(postmarkWithBasic).some((r) => r.item === 'Outbound mail' && r.status === 'manual')).toBe(false);
@@ -627,6 +628,9 @@ describe('pilot-check settings', () => {
     ]);
     expect(failing({ ...postmarkBase, POSTMARK_MESSAGE_STREAM: 'bad stream!' })).toEqual([
       expect.stringContaining('POSTMARK_MESSAGE_STREAM is invalid'),
+    ]);
+    expect(failing({ ...postmarkBase, POSTMARK_BROADCAST_MESSAGE_STREAM: 'bad stream!' })).toEqual([
+      expect.stringContaining('POSTMARK_BROADCAST_MESSAGE_STREAM is invalid'),
     ]);
     expect(failing({ ...postmarkBase, POSTMARK_WEBHOOK_SECRET: 'short' })).toEqual([
       expect.stringContaining('POSTMARK_WEBHOOK_SECRET must be 16 to 256'),
@@ -643,8 +647,15 @@ describe('pilot-check settings', () => {
     expect(failing({ ...postmarkBase, SMTP_HOST: 'mailpit' })).toEqual([
       expect.stringContaining('smtp.postmarkapp.com'),
     ]);
+    expect(failing({ ...postmarkBase, SMTP_USER: undefined })).toEqual([
+      expect.stringContaining('SMTP_USER and SMTP_PASS'),
+    ]);
+    expect(failing({ ...postmarkBase, SMTP_PORT: '1025' })).toEqual([
+      expect.stringContaining('valid Postmark SMTP port'),
+    ]);
+    expect(failing({ ...postmarkBase, SMTP_PORT: '2525' })).toEqual([]);
 
-    // With a remote IdP (no bundled Supabase Auth), MAIL_PROVIDER=postmark does not require SMTP_HOST.
+    // With a remote IdP (no bundled Supabase Auth), MAIL_PROVIDER=postmark does not require SMTP_HOST or SMTP credentials/port.
     expect(
       failing({
         ...postmarkWithSecret,

@@ -439,6 +439,7 @@ describe('mail configuration', () => {
     expect(() => loadConfig({ ...base, MAIL_PROVIDER: 'postmark' })).toThrow(/POSTMARK_SERVER_TOKEN/);
     expect(() => loadConfig({ ...base, MAIL_PROVIDER: 'postmark', POSTMARK_SERVER_TOKEN: 'pm-token-test' })).toThrow(/SMTP_FROM/);
     expect(() => loadConfig({ ...base, POSTMARK_MESSAGE_STREAM: 'bad stream!' })).toThrow(/POSTMARK_MESSAGE_STREAM/);
+    expect(() => loadConfig({ ...base, POSTMARK_BROADCAST_MESSAGE_STREAM: 'bad stream!' })).toThrow(/POSTMARK_BROADCAST_MESSAGE_STREAM/);
     expect(() => loadConfig({ ...base, POSTMARK_WEBHOOK_SECRET: 'too-short' })).toThrow(/POSTMARK_WEBHOOK_SECRET/);
     expect(() => loadConfig({ ...base, POSTMARK_WEBHOOK_SECRET: 'change-me-in-production-1234' })).toThrow(/sample value/);
     expect(() => loadConfig({ ...base, POSTMARK_WEBHOOK_BASIC_USER: 'only-user' })).toThrow(/POSTMARK_WEBHOOK_BASIC_PASS/);

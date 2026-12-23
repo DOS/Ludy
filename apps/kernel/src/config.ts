@@ -1049,6 +1049,9 @@ const schema = z.object({
   POSTMARK_MESSAGE_STREAM: optional.pipe(
     z.string().regex(POSTMARK_MESSAGE_STREAM_PATTERN, 'POSTMARK_MESSAGE_STREAM is the Postmark message stream ID (letters, digits, ., - and _)').optional(),
   ),
+  POSTMARK_BROADCAST_MESSAGE_STREAM: optional.pipe(
+    z.string().regex(POSTMARK_MESSAGE_STREAM_PATTERN, 'POSTMARK_BROADCAST_MESSAGE_STREAM is the Postmark broadcast stream ID (letters, digits, ., - and _)').optional(),
+  ),
   POSTMARK_WEBHOOK_SECRET: optional.pipe(
     z.string().regex(/^[\x21-\x7e]{16,256}$/, 'POSTMARK_WEBHOOK_SECRET must be 16 to 256 printable ASCII characters without whitespace').optional(),
   ),

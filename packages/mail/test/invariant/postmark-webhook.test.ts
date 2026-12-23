@@ -41,8 +41,9 @@ function expectRejected(fn: () => unknown, reason: 'signature' | 'malformed'): v
 describe('Postmark provider and webhook security invariants (#11939)', () => {
   it('sends strictly to https://api.postmarkapp.com/email with redirect: manual and never exposes serverToken', async () => {
     const seenUrls: string[] = [];
-    const seenRedirects: Array<RequestRedirect | undefined> = [];
+    const seenRedirects: Array<RequestInit['redirect']> = [];
     const seenTokens: Array<string | undefined> = [];
+    let sentBody: Record<string, unknown> = {};
 
     const provider = createPostmarkProvider({
       serverToken: SERVER_TOKEN,
@@ -52,6 +53,7 @@ describe('Postmark provider and webhook security invariants (#11939)', () => {
         seenUrls.push(url);
         seenRedirects.push(init?.redirect);
         seenTokens.push((init?.headers as Record<string, string> | undefined)?.['x-postmark-server-token']);
+        sentBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
         return Response.json(
           { ErrorCode: 406, Message: `Rejected token ${SERVER_TOKEN} for victim@example.com` },
           { status: 422 },
@@ -63,6 +65,8 @@ describe('Postmark provider and webhook security invariants (#11939)', () => {
     expect(seenUrls).toEqual(['https://api.postmarkapp.com/email']);
     expect(seenRedirects).toEqual(['manual']);
     expect(seenTokens).toEqual([SERVER_TOKEN]);
+    expect(sentBody.TrackOpens).toBe(false);
+    expect(sentBody.TrackLinks).toBe('None');
     expect(res).toEqual({ status: 'rejected', error: 'suppressed_by_provider', code: 'POSTMARK_422_406' });
     expect(JSON.stringify(res)).not.toContain(SERVER_TOKEN);
     expect(JSON.stringify(res)).not.toContain('victim@example.com');

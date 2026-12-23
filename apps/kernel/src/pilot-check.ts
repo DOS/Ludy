@@ -43,6 +43,7 @@ export interface PilotArgs {
 export type Env = Readonly<Record<string, string | undefined>>;
 
 const SES_SMTP_PORTS = new Set(['25', '465', '587', '2465', '2587']);
+const POSTMARK_SMTP_PORTS = new Set(['25', '2525', '587']);
 
 // Secrets every pilot deployment sets, with the sample values shipped in .env.example and the fallbacks
 // docker-compose.yml and docker-compose.split.yml use when a variable is unset. pilot-check.test.ts keeps these lists
@@ -682,6 +683,17 @@ export function checkEnv(env: Env, now: number = Date.now()): CheckResult[] {
       );
     }
   }
+  if (!ownProvider && smtpHost && /^smtp(?:-broadcast)?\.postmarkapp\.com$/i.test(smtpHost)) {
+    if (!value(env, 'SMTP_USER') || !value(env, 'SMTP_PASS')) {
+      auth.push(`SMTP_HOST=${smtpHost} uses Postmark SMTP for bundled Supabase Auth, so SMTP_USER and SMTP_PASS (Postmark Server API Token) must both be set`);
+    }
+    const smtpPort = value(env, 'SMTP_PORT');
+    if (!smtpPort || !POSTMARK_SMTP_PORTS.has(smtpPort)) {
+      auth.push(
+        `SMTP_HOST=${smtpHost} uses Postmark SMTP for bundled Supabase Auth, so SMTP_PORT must be explicitly set to a valid Postmark SMTP port (25, 2525, or 587; docker compose defaults to 1025)`,
+      );
+    }
+  }
   const rawSmtpFrom = value(env, 'SMTP_FROM');
   if (!ownProvider && rawSmtpFrom && (rawSmtpFrom.includes('<') || rawSmtpFrom.includes('>'))) {
     auth.push('SMTP_FROM must be a bare email address (for example noreply@example.com): bundled Supabase Auth already adds GOTRUE_SMTP_SENDER_NAME (BRAND_NAME)');
@@ -743,6 +755,10 @@ export function checkEnv(env: Env, now: number = Date.now()): CheckResult[] {
     const stream = value(env, 'POSTMARK_MESSAGE_STREAM');
     if (stream && !POSTMARK_MESSAGE_STREAM_PATTERN.test(stream)) {
       postmarkProblems.push('POSTMARK_MESSAGE_STREAM is invalid (letters, digits, ., - and _, at most 64 characters)');
+    }
+    const broadcastStream = value(env, 'POSTMARK_BROADCAST_MESSAGE_STREAM');
+    if (broadcastStream && !POSTMARK_MESSAGE_STREAM_PATTERN.test(broadcastStream)) {
+      postmarkProblems.push('POSTMARK_BROADCAST_MESSAGE_STREAM is invalid (letters, digits, ., - and _, at most 64 characters)');
     }
     const webhookSecret = value(env, 'POSTMARK_WEBHOOK_SECRET');
     if (webhookSecret && !/^[\x21-\x7e]{16,256}$/.test(webhookSecret)) {

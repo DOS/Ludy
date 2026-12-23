@@ -53,6 +53,7 @@ describe('createPostmarkProvider outbound send (#11939)', () => {
       from: 'noreply@mail.example.com',
       senderName: 'Ludy Default',
       messageStream: 'outbound',
+      broadcastMessageStream: 'broadcast',
       fetch: cap.fetch,
     });
 
@@ -63,24 +64,22 @@ describe('createPostmarkProvider outbound send (#11939)', () => {
 
     const result = await provider.send({
       ...SAMPLE_MAIL,
+      stream: 'transactional',
       fromAddress: 'billing@mail.example.com',
       fromName: 'Acme "Billing" <vn>',
       replyTo: 'support@mail.example.com',
       messageId: '<msg-001@mail.example.com>',
       inReplyTo: '<parent-001@mail.example.com>',
       references: ['<root@mail.example.com>', '<parent-001@mail.example.com>'],
-      listUnsubscribe: {
-        httpsUrl: 'https://app.example.com/u/tok123',
-        mailtoAddress: 'unsubscribe@mail.example.com',
-        oneClick: true,
-      },
-      listId: 'updates.mail.example.com',
+      listUnsubscribe: ['https://app.example.com/u/tok123', 'mailto:unsubscribe@mail.example.com'],
+      listUnsubscribePost: true,
+      listId: '<updates.mail.example.com>',
       feedbackId: 'camp1:org1:marketing:ludy',
       tag: 'campaign-december',
       metadata: {
         campaign_id: 'camp-1',
         org_id: 'org-1',
-        __proto__: 'ignored',
+        ['__proto__']: 'ignored',
         constructor: 'ignored',
         prototype: 'ignored',
       },
@@ -105,6 +104,8 @@ describe('createPostmarkProvider outbound send (#11939)', () => {
       Subject: 'Monthly invoice',
       TextBody: 'Hello from Ludy',
       HtmlBody: '<p>Hello from Ludy</p>',
+      TrackOpens: false,
+      TrackLinks: 'None',
       ReplyTo: 'support@mail.example.com',
       MessageStream: 'outbound',
       Tag: 'campaign-december',
@@ -129,6 +130,12 @@ describe('createPostmarkProvider outbound send (#11939)', () => {
       { Name: 'invoice.txt', Content: Buffer.from('total=1000', 'utf8').toString('base64'), ContentType: 'text/plain' },
       { Name: 'receipt.pdf', Content: Buffer.from([0x25, 0x50, 0x44, 0x46]).toString('base64'), ContentType: 'application/pdf' },
     ]);
+
+    // Marketing mail routes to broadcastMessageStream when configured.
+    await provider.send({ ...SAMPLE_MAIL, stream: 'marketing' });
+    expect(cap.calls[1]!.body.MessageStream).toBe('broadcast');
+    expect(cap.calls[1]!.body.TrackOpens).toBe(false);
+    expect(cap.calls[1]!.body.TrackLinks).toBe('None');
   });
 
   it('uses senderName when from has no display name, and enforces metadata caps', async () => {
@@ -217,7 +224,12 @@ describe('createPostmarkProvider outbound send (#11939)', () => {
         expected: { status: 'rejected', error: 'bad_request', code: 'POSTMARK_REDIRECT' },
       },
       {
-        name: '503 service unavailable -> unknown',
+        name: '503 maintenance (ErrorCode 100) -> rejected transient POSTMARK_503_100',
+        fetch: async () => Response.json({ ErrorCode: 100, Message: 'Postmark API maintenance' }, { status: 503 }),
+        expected: { status: 'rejected', error: 'transient', code: 'POSTMARK_503_100' },
+      },
+      {
+        name: '503 service unavailable (non-maintenance) -> unknown',
         fetch: async () => new Response('down', { status: 503 }),
         expected: { status: 'unknown', code: 'POSTMARK_503' },
       },
@@ -255,6 +267,7 @@ describe('createPostmarkProvider outbound send (#11939)', () => {
     expect(() => createPostmarkProvider({ serverToken: 'bad token\r\n', from: 'a@example.com' })).toThrow(/server token/i);
     expect(() => createPostmarkProvider({ serverToken: SERVER_TOKEN, from: 'a@example.com\r\n' })).toThrow(/sender address/i);
     expect(() => createPostmarkProvider({ serverToken: SERVER_TOKEN, from: 'a@example.com', messageStream: 'bad stream!' })).toThrow(/message stream/i);
+    expect(() => createPostmarkProvider({ serverToken: SERVER_TOKEN, from: 'a@example.com', broadcastMessageStream: 'bad stream!' })).toThrow(/broadcast message stream/i);
     expect(() => createPostmarkProvider({ serverToken: SERVER_TOKEN, from: 'a@example.com', timeoutMs: 0 })).toThrow(/timeout/i);
     expect(() => createPostmarkProvider({ serverToken: SERVER_TOKEN, from: 'a@example.com', webhookUsername: 'only-user' })).toThrow(/Basic Auth/i);
     expect(() => createPostmarkProvider({ serverToken: SERVER_TOKEN, from: 'a@example.com', webhookSecretHeader: 'authorization' })).toThrow(/header/i);
@@ -328,7 +341,7 @@ describe('parsePostmarkWebhook event normalization (#11939)', () => {
           RecordType: 'Bounce',
           ID: 77,
           Type: 'BadEmailAddress',
-          TypeCode: 2048,
+          TypeCode: 100000,
           MessageID: 'pm-bounce-bad-email',
           BouncedAt: '2026-12-23T08:02:10Z',
         }),
@@ -352,6 +365,38 @@ describe('parsePostmarkWebhook event normalization (#11939)', () => {
       NOW,
     );
     expect(typeCode1Fallback[0]?.kind).toBe('bounce_hard');
+
+    const typeCode100000Fallback = parsePostmarkWebhook(
+      secretOpts,
+      {
+        headers: secretHeaders,
+        body: JSON.stringify({
+          RecordType: 'Bounce',
+          ID: 781,
+          TypeCode: 100000,
+          MessageID: 'pm-bounce-code100000',
+          BouncedAt: '2026-12-23T08:02:16Z',
+        }),
+      },
+      NOW,
+    );
+    expect(typeCode100000Fallback[0]?.kind).toBe('bounce_hard');
+
+    const typeCode100001Fallback = parsePostmarkWebhook(
+      secretOpts,
+      {
+        headers: secretHeaders,
+        body: JSON.stringify({
+          RecordType: 'Bounce',
+          ID: 782,
+          TypeCode: 100001,
+          MessageID: 'pm-bounce-code100001',
+          BouncedAt: '2026-12-23T08:02:17Z',
+        }),
+      },
+      NOW,
+    );
+    expect(typeCode100001Fallback[0]?.kind).toBe('complaint');
 
     const transient = parsePostmarkWebhook(
       secretOpts,
@@ -382,7 +427,7 @@ describe('parsePostmarkWebhook event normalization (#11939)', () => {
           RecordType: 'Bounce',
           ID: 80,
           Type: 'SpamComplaint',
-          TypeCode: 512,
+          TypeCode: 100001,
           MessageID: 'pm-bounce-spam',
           BouncedAt: '2026-12-23T08:02:30Z',
         }),
@@ -390,6 +435,33 @@ describe('parsePostmarkWebhook event normalization (#11939)', () => {
       NOW,
     );
     expect(bounceSpam[0]?.kind).toBe('complaint');
+
+    // Informational non-failure Bounce types must not be recorded as bounce_soft.
+    for (const nonFailure of [
+      { Type: 'AutoResponder', TypeCode: 64 },
+      { Type: 'Subscribe', TypeCode: 32 },
+      { Type: 'AddressChange', TypeCode: 128 },
+      { Type: 'ChallengeVerification', TypeCode: 16384 },
+      { TypeCode: 64 },
+    ]) {
+      expect(
+        parsePostmarkWebhook(
+          secretOpts,
+          {
+            headers: secretHeaders,
+            body: JSON.stringify({
+              RecordType: 'Bounce',
+              ID: 81,
+              ...nonFailure,
+              MessageID: 'pm-bounce-info',
+              BouncedAt: '2026-12-23T08:02:35Z',
+            }),
+          },
+          NOW,
+        ),
+        JSON.stringify(nonFailure),
+      ).toEqual([]);
+    }
   });
 
   it('normalizes SpamComplaint events', () => {
@@ -544,6 +616,12 @@ describe('parsePostmarkWebhook event normalization (#11939)', () => {
     const first = parsePostmarkWebhook(secretOpts, { headers: secretHeaders, body }, NOW);
     const second = parsePostmarkWebhook(secretOpts, { headers: secretHeaders, body }, NOW + 60_000);
     expect(first[0]!.providerEventId).toBe(second[0]!.providerEventId);
+
+    // Retries without ID and without timestamp still produce the exact same deterministic providerEventId.
+    const noTsBody = JSON.stringify({ RecordType: 'Delivery', MessageID: 'pm-idem-nots' });
+    const noTsFirst = parsePostmarkWebhook(secretOpts, { headers: secretHeaders, body: noTsBody }, NOW);
+    const noTsSecond = parsePostmarkWebhook(secretOpts, { headers: secretHeaders, body: noTsBody }, NOW + 120_000);
+    expect(noTsFirst[0]!.providerEventId).toBe(noTsSecond[0]!.providerEventId);
   });
 
   it('verifies header secret or Basic Auth via verifyPostmarkWebhook', () => {

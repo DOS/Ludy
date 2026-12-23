@@ -73,6 +73,15 @@ const POSTMARK_BOUNCE_TYPES: ReadonlySet<string> = new Set([
 
 const POSTMARK_SUBSCRIPTION_ORIGINS: ReadonlySet<string> = new Set(['Recipient', 'Customer', 'Admin']);
 
+// Informational Postmark Bounce types that are not delivery failures (must never trigger 30-day soft-bounce pause).
+const POSTMARK_NON_FAILURE_BOUNCE_TYPES: ReadonlySet<string> = new Set([
+  'AutoResponder',
+  'Subscribe',
+  'AddressChange',
+  'ChallengeVerification',
+]);
+const POSTMARK_NON_FAILURE_BOUNCE_TYPE_CODES: ReadonlySet<number> = new Set([32, 64, 128, 16384]);
+
 export interface PostmarkWebhookOptions {
   // Shared secret checked in constant time against webhookSecretHeader (default: x-postmark-webhook-secret).
   webhookSecret?: string | undefined;
@@ -88,6 +97,7 @@ export interface PostmarkOptions extends PostmarkWebhookOptions {
   from: string;
   senderName?: string | undefined;
   messageStream?: string | undefined;
+  broadcastMessageStream?: string | undefined;
   fetch?: typeof fetch;
   timeoutMs?: number;
 }
@@ -194,7 +204,7 @@ function buildMetadata(raw: Readonly<Record<string, string>> | undefined): Recor
 
 function buildPostmarkPayload(
   mail: OutboundMail,
-  options: Pick<PostmarkOptions, 'from' | 'senderName' | 'messageStream'>,
+  options: Pick<PostmarkOptions, 'from' | 'senderName' | 'messageStream' | 'broadcastMessageStream'>,
 ): Record<string, unknown> {
   const baseFrom = mail.fromAddress && isSafeSenderAddress(mail.fromAddress) ? mail.fromAddress : options.from;
   const from = mail.fromName
@@ -223,6 +233,7 @@ function buildPostmarkPayload(
 
   const tag = mail.tag ? cleanHeader(mail.tag).slice(0, MAX_TAG_LENGTH) : undefined;
   const metadata = buildMetadata(mail.metadata);
+  const resolvedStream = mail.stream === 'marketing' ? (options.broadcastMessageStream ?? options.messageStream) : options.messageStream;
 
   return {
     From: from,
@@ -230,8 +241,11 @@ function buildPostmarkPayload(
     Subject: cleanHeader(mail.subject),
     TextBody: mail.text,
     HtmlBody: mail.html,
+    // Keep provider-side open/link tracking explicitly off so Postmark server defaults never override Ludy's tracking-off-by-default rule (email plan §3.8).
+    TrackOpens: false,
+    TrackLinks: 'None',
     ...(mail.replyTo ? { ReplyTo: cleanHeader(mail.replyTo) } : {}),
-    ...(options.messageStream ? { MessageStream: options.messageStream } : {}),
+    ...(resolvedStream ? { MessageStream: resolvedStream } : {}),
     ...(tag ? { Tag: tag } : {}),
     ...(metadata ? { Metadata: metadata } : {}),
     ...(headersList.length > 0 ? { Headers: headersList } : {}),
@@ -336,6 +350,14 @@ async function classifyPostmarkResponse(response: Response): Promise<SendResult>
     return { status: 'rejected', error: 'bad_request', code: 'POSTMARK_REDIRECT' };
   }
   if (response.status >= 500) {
+    if (response.status === 503) {
+      const body = await readBoundedJson(response, MAX_ERROR_BODY_BYTES);
+      if (body?.ErrorCode === 100) {
+        // Postmark ErrorCode 100 on HTTP 503 means API maintenance refused the request before accepting mail.
+        return { status: 'rejected', error: 'transient', code: 'POSTMARK_503_100' };
+      }
+      return { status: 'unknown', code: 'POSTMARK_503' };
+    }
     await cancelResponseBody(response);
     return { status: 'unknown', code: `POSTMARK_${response.status}` };
   }
@@ -415,26 +437,36 @@ export function verifyPostmarkWebhook(options: PostmarkWebhookOptions, request: 
   if (!validated.hasAuth) {
     throw new WebhookRejected('signature');
   }
+  // Evaluate all configured auth mechanisms before throwing to avoid short-circuit timing leaks.
+  let secretOk = true;
   if (validated.secret !== undefined) {
     const givenSecret = getHeaderCaseInsensitive(request, validated.secretHeader);
-    if (!givenSecret || givenSecret.length > MAX_AUTH_HEADER_LENGTH || !constantTimeEqual(givenSecret, validated.secret)) {
-      throw new WebhookRejected('signature');
-    }
+    secretOk = Boolean(givenSecret && givenSecret.length <= MAX_AUTH_HEADER_LENGTH && constantTimeEqual(givenSecret, validated.secret));
   }
+  let basicOk = true;
   if (validated.basicUser !== undefined && validated.basicPass !== undefined) {
     const authHeader = getHeaderCaseInsensitive(request, 'authorization');
-    verifyBasicAuth(authHeader, validated.basicUser, validated.basicPass);
+    try {
+      verifyBasicAuth(authHeader, validated.basicUser, validated.basicPass);
+    } catch {
+      basicOk = false;
+    }
+  }
+  if (!(secretOk && basicOk)) {
+    throw new WebhookRejected('signature');
   }
 }
 
-function parseOccurredAt(raw: unknown, now: number): string {
+function parseOccurredAt(raw: unknown, now: number): { occurredAt: string; stableKey: string } {
   if (typeof raw === 'string' && raw.length > 0 && raw.length <= 64) {
     const parsed = new Date(raw);
     if (!Number.isNaN(parsed.getTime())) {
-      return parsed.toISOString();
+      const iso = parsed.toISOString();
+      return { occurredAt: iso, stableKey: iso };
     }
   }
-  return new Date(now).toISOString();
+  // Never include the fluctuating wall-clock fallback (`now`) in the fallback providerEventId hash key.
+  return { occurredAt: new Date(now).toISOString(), stableKey: '' };
 }
 
 function requireValidMessageId(raw: unknown): string {
@@ -499,28 +531,38 @@ export function parsePostmarkWebhook(
 
   if (recordType === 'Delivery') {
     const messageId = requireValidMessageId(payload['MessageID']);
-    const occurredAt = parseOccurredAt(payload['DeliveredAt'] ?? payload['ReceivedAt'], now);
-    const providerEventId = buildProviderEventId(recordType, payload['ID'], messageId, occurredAt);
+    const { occurredAt, stableKey } = parseOccurredAt(payload['DeliveredAt'] ?? payload['ReceivedAt'], now);
+    const providerEventId = buildProviderEventId(recordType, payload['ID'], messageId, stableKey);
     return [{ providerEventId, providerMessageId: messageId, kind: 'delivered', occurredAt, detail: {} }];
   }
 
   if (recordType === 'Bounce') {
     const messageId = requireValidMessageId(payload['MessageID']);
-    const occurredAt = parseOccurredAt(payload['BouncedAt'], now);
+    const { occurredAt, stableKey } = parseOccurredAt(payload['BouncedAt'], now);
     const bounceType = allowlisted(payload['Type'], POSTMARK_BOUNCE_TYPES);
     const rawTypeCode = payload['TypeCode'];
     const typeCode =
       typeof rawTypeCode === 'number' && Number.isSafeInteger(rawTypeCode) && rawTypeCode > 0 && rawTypeCode <= 999_999
         ? rawTypeCode
         : undefined;
+    if (
+      (bounceType !== undefined && POSTMARK_NON_FAILURE_BOUNCE_TYPES.has(bounceType)) ||
+      (bounceType === undefined && typeCode !== undefined && POSTMARK_NON_FAILURE_BOUNCE_TYPE_CODES.has(typeCode))
+    ) {
+      return [];
+    }
     const detail: Record<string, string> = {};
     if (bounceType) detail.bounceType = bounceType;
     if (typeCode !== undefined) detail.bounceTypeCode = String(typeCode);
 
     let kind: MailEventKind;
-    if (bounceType === 'SpamComplaint') {
+    if (bounceType === 'SpamComplaint' || (bounceType === undefined && typeCode === 100001)) {
       kind = 'complaint';
-    } else if (bounceType === 'HardBounce' || bounceType === 'BadEmailAddress' || (bounceType === undefined && typeCode === 1)) {
+    } else if (
+      bounceType === 'HardBounce' ||
+      bounceType === 'BadEmailAddress' ||
+      (bounceType === undefined && (typeCode === 1 || typeCode === 100000))
+    ) {
       kind = 'bounce_hard';
     } else {
       kind = 'bounce_soft';
@@ -530,7 +572,7 @@ export function parsePostmarkWebhook(
       recordType,
       payload['ID'],
       messageId,
-      occurredAt,
+      stableKey,
       `${bounceType ?? ''}:${typeCode ?? ''}`,
     );
     return [{ providerEventId, providerMessageId: messageId, kind, occurredAt, detail }];
@@ -538,11 +580,11 @@ export function parsePostmarkWebhook(
 
   if (recordType === 'SpamComplaint') {
     const messageId = requireValidMessageId(payload['MessageID']);
-    const occurredAt = parseOccurredAt(payload['BouncedAt'] ?? payload['ReceivedAt'], now);
+    const { occurredAt, stableKey } = parseOccurredAt(payload['BouncedAt'] ?? payload['ReceivedAt'], now);
     const detail: Record<string, string> = {};
     const complaintType = allowlisted(payload['Type'], POSTMARK_BOUNCE_TYPES);
     if (complaintType) detail.type = complaintType;
-    const providerEventId = buildProviderEventId(recordType, payload['ID'], messageId, occurredAt);
+    const providerEventId = buildProviderEventId(recordType, payload['ID'], messageId, stableKey);
     return [{ providerEventId, providerMessageId: messageId, kind: 'complaint', occurredAt, detail }];
   }
 
@@ -562,11 +604,11 @@ export function parsePostmarkWebhook(
     } else {
       return [];
     }
-    const occurredAt = parseOccurredAt(payload['ChangedAt'], now);
+    const { occurredAt, stableKey } = parseOccurredAt(payload['ChangedAt'], now);
     const detail: Record<string, string> = { suppressionReason };
     const origin = allowlisted(payload['Origin'], POSTMARK_SUBSCRIPTION_ORIGINS);
     if (origin) detail.origin = origin;
-    const providerEventId = buildProviderEventId(recordType, payload['ID'], messageId, occurredAt, suppressionReason);
+    const providerEventId = buildProviderEventId(recordType, payload['ID'], messageId, stableKey, suppressionReason);
     return [{ providerEventId, providerMessageId: messageId, kind, occurredAt, detail }];
   }
 
@@ -584,6 +626,9 @@ export function createPostmarkProvider(options: PostmarkOptions): MailProvider {
   }
   if (options.messageStream !== undefined && !POSTMARK_MESSAGE_STREAM_PATTERN.test(options.messageStream)) {
     throw new Error('invalid Postmark message stream');
+  }
+  if (options.broadcastMessageStream !== undefined && !POSTMARK_MESSAGE_STREAM_PATTERN.test(options.broadcastMessageStream)) {
+    throw new Error('invalid Postmark broadcast message stream');
   }
   const timeoutMs = options.timeoutMs ?? DEFAULT_SEND_TIMEOUT_MS;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 60_000) {

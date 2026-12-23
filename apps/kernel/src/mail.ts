@@ -33,6 +33,7 @@ type MailConfig = Pick<Config, 'MAIL_PROVIDER' | 'SMTP_HOST' | 'SMTP_PORT' | 'SM
       | 'SES_SNS_TOPIC_ARN'
       | 'POSTMARK_SERVER_TOKEN'
       | 'POSTMARK_MESSAGE_STREAM'
+      | 'POSTMARK_BROADCAST_MESSAGE_STREAM'
       | 'POSTMARK_WEBHOOK_SECRET'
       | 'POSTMARK_WEBHOOK_BASIC_USER'
       | 'POSTMARK_WEBHOOK_BASIC_PASS'
@@ -60,6 +61,7 @@ export function createMailer(config: MailConfig): MailProvider {
       from: config.SMTP_FROM,
       senderName: config.BRAND_NAME,
       messageStream: config.POSTMARK_MESSAGE_STREAM,
+      broadcastMessageStream: config.POSTMARK_BROADCAST_MESSAGE_STREAM,
       webhookSecret: config.POSTMARK_WEBHOOK_SECRET,
       webhookUsername: config.POSTMARK_WEBHOOK_BASIC_USER,
       webhookPassword: config.POSTMARK_WEBHOOK_BASIC_PASS,

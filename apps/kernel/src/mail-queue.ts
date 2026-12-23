@@ -386,6 +386,7 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
     text: content.text,
     html: content.html,
     messageId: mail.messageIdHeader,
+    stream: mail.stream,
     ...(returnPath ? { returnPath } : {}),
     ...(content.replyTo ? { replyTo: content.replyTo } : {}),
     ...(content.inReplyTo ? { inReplyTo: content.inReplyTo } : {}),

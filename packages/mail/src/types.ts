@@ -32,6 +32,8 @@ export interface OutboundMail {
   // RFC 2919 mailing list identifier (e.g. "<topic-id.domain>") and Gmail Feedback-ID for bulk campaign mail (#544).
   listId?: string;
   feedbackId?: string;
+  // Logical sending stream so providers with separate transactional/broadcast streams (e.g. Postmark) route cleanly (#11939).
+  stream?: 'transactional' | 'marketing';
   // Optional provider-level categorization tag and bounded string metadata (e.g. Postmark Tag / Metadata, #11939).
   tag?: string;
   metadata?: Readonly<Record<string, string>>;
