@@ -887,6 +887,7 @@ export function SignPrepareStudio({
   const [announcement, setAnnouncement] = useState('');
   const [extraSelectedFieldIds, setExtraSelectedFieldIds] = useState<string[]>([]);
   const skipClearExtraForIdRef = useRef<string | null>(null);
+  const pendingFocusFieldChangeRef = useRef(false);
 
   const selectedField = useMemo(
     () => (selectedFieldId ? fieldsOnDoc.find((field) => field.localId === selectedFieldId) ?? null : null),
@@ -910,6 +911,8 @@ export function SignPrepareStudio({
     [activeSelectedIdSet, samePageFields],
   );
   const canAlign = activeSelectedFields.length >= 2;
+  const canDuplicate = Boolean(selectedField && activeSelectedFields.length === 1);
+  const showSelectionBar = Boolean(selectedField && selectedField.pageNumber === pageNumber);
 
   const textFieldsOnDoc = useMemo(
     () => fieldsOnDoc.filter((field) => field.fieldType === 'text'),
@@ -932,7 +935,8 @@ export function SignPrepareStudio({
   }, [open, externalAnnouncement]);
 
   // Auto-switch right rail to Properties when a field is selected, and back to Pages if deselected.
-  // Also reset multi-selection whenever the primary selection changes externally (e.g. adding a new field).
+  // Also reset multi-selection whenever the primary selection changes externally (e.g. adding a new field)
+  // and move DOM focus to the newly selected field overlay after duplicate or toggle-off promotion.
   useEffect(() => {
     if (selectedFieldId) {
       setRightTab('properties');
@@ -941,9 +945,17 @@ export function SignPrepareStudio({
       } else {
         setExtraSelectedFieldIds([]);
       }
+      if (pendingFocusFieldChangeRef.current && dialogRef.current) {
+        pendingFocusFieldChangeRef.current = false;
+        const nextFieldEl = dialogRef.current.querySelector(
+          `[data-testid="placed-field-${selectedFieldId}"]`,
+        ) as HTMLElement | null;
+        nextFieldEl?.focus();
+      }
     } else {
       setRightTab('pages');
       skipClearExtraForIdRef.current = null;
+      pendingFocusFieldChangeRef.current = false;
       setExtraSelectedFieldIds([]);
     }
   }, [selectedFieldId]);
@@ -978,9 +990,10 @@ export function SignPrepareStudio({
   );
 
   const handleDuplicateSelected = useCallback(() => {
-    if (!selectedField) return;
+    if (!selectedField || activeSelectedFields.length !== 1) return;
     const duplicated = duplicateFieldWithinBounds(selectedField);
     const nextBox = clampFieldBox(duplicated);
+    pendingFocusFieldChangeRef.current = true;
     if (onDuplicateField) {
       onDuplicateField(selectedField.localId, nextBox);
     } else {
@@ -996,7 +1009,7 @@ export function SignPrepareStudio({
     }
     setExtraSelectedFieldIds([]);
     setAnnouncement(tStudio('selectionBar.announceDuplicated'));
-  }, [onAddField, onDuplicateField, selectedField, tStudio]);
+  }, [activeSelectedFields.length, onAddField, onDuplicateField, selectedField, tStudio]);
 
   const handleDeleteSelected = useCallback(() => {
     if (activeSelectedFields.length === 0) return;
@@ -1107,9 +1120,13 @@ export function SignPrepareStudio({
         return;
       }
       if (fieldId === selectedField.localId) {
-        if (extraSelectedFieldIds.length > 0) {
-          const [nextPrimary, ...rest] = extraSelectedFieldIds;
+        const remaining = activeSelectedFields
+          .map((field) => field.localId)
+          .filter((id) => id !== selectedField.localId);
+        if (remaining.length > 0) {
+          const [nextPrimary, ...rest] = remaining;
           skipClearExtraForIdRef.current = nextPrimary ?? null;
+          pendingFocusFieldChangeRef.current = true;
           setExtraSelectedFieldIds(rest);
           onSelectField(nextPrimary ?? null);
         }
@@ -1121,11 +1138,18 @@ export function SignPrepareStudio({
         onSelectField(fieldId);
         return;
       }
+      const isRemovingExtra = extraSelectedFieldIds.includes(fieldId);
       setExtraSelectedFieldIds((prev) =>
         prev.includes(fieldId) ? prev.filter((id) => id !== fieldId) : [...prev, fieldId],
       );
+      if (isRemovingExtra) {
+        const primaryEl = dialogRef.current?.querySelector(
+          `[data-testid="placed-field-${selectedField.localId}"]`,
+        ) as HTMLElement | null;
+        primaryEl?.focus();
+      }
     },
-    [extraSelectedFieldIds, fieldsOnDoc, onSelectField, selectedField],
+    [activeSelectedFields, extraSelectedFieldIds, fieldsOnDoc, onSelectField, selectedField],
   );
 
   // Focus management: focus studio heading on open; restore triggerRef on close.
@@ -1717,7 +1741,7 @@ export function SignPrepareStudio({
               )}
             </section>
           ) : null}
-          {selectedField ? (
+          {showSelectionBar ? (
             <div
               role="toolbar"
               aria-label={tStudio('selectionBar.toolbarLabel')}
@@ -1816,9 +1840,13 @@ export function SignPrepareStudio({
                 type="button"
                 size="sm"
                 variant="secondary"
-                className="min-h-11 shrink-0 text-xs"
+                className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                aria-disabled={!canDuplicate || undefined}
                 aria-label={tStudio('selectionBar.duplicateTitle')}
-                onClick={handleDuplicateSelected}
+                onClick={() => {
+                  if (!canDuplicate) return;
+                  handleDuplicateSelected();
+                }}
                 data-testid="studio-duplicate-field-btn"
               >
                 {tStudio('selectionBar.duplicateButton')}
