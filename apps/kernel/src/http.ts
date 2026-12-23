@@ -641,6 +641,23 @@ import {
   type BioInquiryFormValues,
 } from './bio-page.ts';
 import {
+  LANDING_PAGE_IMAGE_MAX_CONCURRENT_READS,
+  LANDING_PAGE_PER_IP_PER_SLUG_PER_HOUR,
+  LANDING_PAGE_PER_SLUG_PER_MINUTE,
+  LANDING_PAGE_SUBMITS_PER_MINUTE,
+  LANDING_PAGE_SUBMIT_BODY_MAX,
+  LANDING_PAGE_VIEWS_PER_MINUTE,
+  extractReferrerHost,
+  isValidLandingSlug,
+  landingPageCsp,
+  landingPageImage,
+  landingPageSubmit,
+  landingPageView,
+  renderLandingPage,
+  type LandingPageRenderValues,
+  type LandingPageUtms,
+} from './landing-page-http.ts';
+import {
   ChallengeStore,
   ConcurrencySemaphore,
   WindowRateLimiter,
@@ -1137,6 +1154,15 @@ export interface HttpDeps {
     now?: () => number;
   };
   bioImageSemaphore?: ConcurrencySemaphore;
+  // Per-client, per-slug, and image concurrency limiters for public campaign landing pages (/p/<slug>, #12123).
+  landingPageLimits?: {
+    views?: RateLimiter;
+    submits?: RateLimiter;
+    perSlug?: RateLimiter;
+    perIpPerSlugHour?: WindowRateLimiter;
+    now?: () => number;
+  };
+  landingPageImageSemaphore?: ConcurrencySemaphore;
   // The public booking page (#1318): page reads, requests per address, and requests per event type.
   bookingLimits?: { views: RateLimiter; requests: RateLimiter; perType: RateLimiter; polls: RateLimiter };
   // Checks a booking request's Turnstile token (#1353); unset, built from TURNSTILE_SECRET when the deployment sets it.
@@ -8127,6 +8153,307 @@ export function createHttpApp(deps: HttpDeps) {
             'x-content-type-options': 'nosniff',
             'content-security-policy': "default-src 'none'; sandbox",
             'x-ludy-image-variant': image.variant,
+          },
+        });
+      } catch (error) {
+        if (error instanceof DomainError && error.code === 'BUSY') {
+          const wait = (error.details as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds;
+          if (typeof wait === 'number' && Number.isFinite(wait) && wait > 0) {
+            c.header('retry-after', String(Math.ceil(wait)));
+          }
+        }
+        return problem(c, error);
+      }
+    });
+    // One-page campaign landing pages (/p/<slug>, /p/<slug>/submit, /p/<slug>/img/:file, #12123):
+    // pre-body slug validation -> per-IP / per-slug / per-(IP, slug) hourly rate limit -> 8 KB body cap ->
+    // optional Turnstile verification -> opaque 404 when unpublished or social app disabled.
+    const landingViews = deps.landingPageLimits?.views ?? new RateLimiter({ perMinute: LANDING_PAGE_VIEWS_PER_MINUTE });
+    const landingSubmits = deps.landingPageLimits?.submits ?? new RateLimiter({ perMinute: LANDING_PAGE_SUBMITS_PER_MINUTE });
+    const landingPerSlug = deps.landingPageLimits?.perSlug ?? new RateLimiter({ perMinute: LANDING_PAGE_PER_SLUG_PER_MINUTE });
+    const landingPerIpPerSlugHour =
+      deps.landingPageLimits?.perIpPerSlugHour ??
+      new WindowRateLimiter({
+        limit: LANDING_PAGE_PER_IP_PER_SLUG_PER_HOUR,
+        windowMs: 3_600_000,
+        now: deps.landingPageLimits?.now,
+      });
+    const landingErrorRenders = new RateLimiter({ perMinute: 30 });
+    const landingImageSemaphore =
+      deps.landingPageImageSemaphore ?? new ConcurrencySemaphore({ maxConcurrent: LANDING_PAGE_IMAGE_MAX_CONCURRENT_READS });
+    const landingTurnstile =
+      deps.turnstile !== undefined ? deps.turnstile : config.TURNSTILE_SECRET ? createTurnstileVerifier(config.TURNSTILE_SECRET) : null;
+    const landingTurnstileSiteKey = landingTurnstile ? (config.TURNSTILE_SITE_KEY ?? null) : null;
+    const landingRefunds = new WeakMap<Request, () => void>();
+    const landingNotFound = (c: Context) =>
+      c.text('Không tìm thấy trang này', 404, {
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'x-robots-tag': 'noindex',
+      });
+    const landingPageHeaders = (withTurnstile: boolean) => ({
+      'content-security-policy': landingPageCsp(withTurnstile),
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'x-robots-tag': 'noindex',
+    });
+    const renderLandingErrorPage = async (
+      slug: string,
+      state: Parameters<typeof renderLandingPage>[3],
+    ): Promise<string | null> => {
+      if (!isValidLandingSlug(slug)) return null;
+      const view = await landingPageView(runtime, slug).catch(() => null);
+      if (!view) return null;
+      return renderLandingPage(slug, view, config.BRAND_NAME, {
+        ...state,
+        turnstileSiteKey: landingTurnstileSiteKey,
+      });
+    };
+    const landingSubmitPreBodyGuard: MiddlewareHandler = async (c, next) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+      const slug = c.req.param('slug') ?? '';
+      if (!isValidLandingSlug(slug)) return landingNotFound(c);
+      const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const rl = rateLimit(c, {
+        ipKey,
+        target: slug,
+        perIp: landingSubmits,
+        perTarget: landingPerSlug,
+        perIpPerTarget: landingPerIpPerSlugHour,
+        onUntrustedProxy: () => warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS),
+      });
+      if (!rl.allowed) {
+        const message =
+          rl.scope === 'per_ip_target_hour'
+            ? 'Bạn đã đạt giới hạn gửi thông tin trong giờ này cho trang này, vui lòng thử lại sau.'
+            : 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau';
+        return formError(c, null, message, {
+          status: 429,
+          code: 'RATE_LIMITED',
+          retryAfterSeconds: rl.retryAfterSeconds,
+          backHref: `/p/${slug}`,
+          brand: config.BRAND_NAME,
+        });
+      }
+      landingRefunds.set(c.req.raw, rl.refundNotStored);
+      await next();
+    };
+    app.get('/p/:slug', async (c) => {
+      const limited = reviewBudget(c, landingViews);
+      if (limited) return limited;
+      try {
+        const slug = c.req.param('slug');
+        const view = await landingPageView(runtime, slug);
+        if (!view) return landingNotFound(c);
+        const utms: LandingPageUtms = {
+          utm_source: c.req.query('utm_source'),
+          utm_medium: c.req.query('utm_medium'),
+          utm_campaign: c.req.query('utm_campaign'),
+          utm_content: c.req.query('utm_content'),
+          utm_term: c.req.query('utm_term'),
+        };
+        const submitted = c.req.query('submitted') === '1';
+        const referrerHost = extractReferrerHost(c.req.header('referer'));
+        return c.html(
+          renderLandingPage(slug, view, config.BRAND_NAME, {
+            submitted,
+            utms,
+            referrerHost,
+            turnstileSiteKey: landingTurnstileSiteKey,
+          }),
+          200,
+          landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+        );
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    app.post(
+      '/p/:slug/submit',
+      landingSubmitPreBodyGuard,
+      bodyLimit({
+        maxSize: LANDING_PAGE_SUBMIT_BODY_MAX,
+        onError: async (c) => {
+          landingRefunds.get(c.req.raw)?.();
+          const slug = c.req.param('slug') ?? '';
+          const message = 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại';
+          const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const canRenderPage = !wantsJson(c) && isValidLandingSlug(slug) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage ? () => renderLandingErrorPage(slug, { error: message }) : null,
+            message,
+            {
+              status: 413,
+              code: 'TOO_LARGE',
+              backHref: isValidLandingSlug(slug) ? `/p/${slug}` : undefined,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        },
+      }),
+      async (c) => {
+        const slug = c.req.param('slug');
+        const refundNotStored = landingRefunds.get(c.req.raw) ?? (() => {});
+        const isJson = wantsJson(c);
+        const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+        let rawPayload: Record<string, unknown> | null = null;
+        if (contentType.includes('application/json') || contentType.includes('+json')) {
+          const parsed = await c.req.json().catch(() => null);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            rawPayload = parsed as Record<string, unknown>;
+          }
+        } else {
+          const form = await c.req.parseBody().catch(() => null);
+          if (form && typeof form === 'object') {
+            const obj: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(form)) {
+              if (typeof v === 'string') obj[k] = v;
+            }
+            rawPayload = obj;
+          }
+        }
+        const turnstileToken =
+          typeof rawPayload?.['cf-turnstile-response'] === 'string'
+            ? rawPayload['cf-turnstile-response']
+            : typeof rawPayload?.turnstile === 'string'
+              ? rawPayload.turnstile
+              : undefined;
+        const payloadObj: Record<string, unknown> = {};
+        if (rawPayload) {
+          for (const [k, v] of Object.entries(rawPayload)) {
+            if (k !== 'cf-turnstile-response' && k !== 'turnstile') payloadObj[k] = v;
+          }
+        }
+        if (typeof payloadObj.referrerHost !== 'string' || !payloadObj.referrerHost.trim()) {
+          const headerRefHost = extractReferrerHost(c.req.header('referer'));
+          if (headerRefHost) payloadObj.referrerHost = headerRefHost;
+        }
+        const safeValues: LandingPageRenderValues = {
+          ...(typeof rawPayload?.name === 'string' ? { name: rawPayload.name } : {}),
+          ...(typeof rawPayload?.email === 'string' ? { email: rawPayload.email } : {}),
+          ...(typeof rawPayload?.phone === 'string' ? { phone: rawPayload.phone } : {}),
+          ...(typeof rawPayload?.company === 'string' ? { company: rawPayload.company } : {}),
+          ...(typeof rawPayload?.note === 'string' ? { note: rawPayload.note } : {}),
+          ...(rawPayload?.consent === true || rawPayload?.consent === 'on' || rawPayload?.consent === 'true' || rawPayload?.consent === '1'
+            ? { consent: true }
+            : {}),
+          ...(rawPayload?.emailMarketingConsent === true ||
+          rawPayload?.emailMarketingConsent === 'on' ||
+          rawPayload?.emailMarketingConsent === 'true' ||
+          rawPayload?.emailMarketingConsent === '1'
+            ? { emailMarketingConsent: true }
+            : {}),
+        };
+        const safeUtms: LandingPageUtms = {
+          ...(typeof rawPayload?.utm_source === 'string' ? { utm_source: rawPayload.utm_source } : {}),
+          ...(typeof rawPayload?.utm_medium === 'string' ? { utm_medium: rawPayload.utm_medium } : {}),
+          ...(typeof rawPayload?.utm_campaign === 'string' ? { utm_campaign: rawPayload.utm_campaign } : {}),
+          ...(typeof rawPayload?.utm_content === 'string' ? { utm_content: rawPayload.utm_content } : {}),
+          ...(typeof rawPayload?.utm_term === 'string' ? { utm_term: rawPayload.utm_term } : {}),
+        };
+        if (landingTurnstile) {
+          const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
+          const verified = typeof turnstileToken === 'string' && (await landingTurnstile(turnstileToken, ip));
+          if (!verified) {
+            refundNotStored();
+            const message = 'Xác minh chống tự động không hợp lệ, vui lòng thử lại';
+            const canRenderPage = !isJson && landingErrorRenders.take(ipKey).allowed;
+            return formError(
+              c,
+              canRenderPage
+                ? () =>
+                    renderLandingErrorPage(slug, {
+                      error: message,
+                      values: safeValues,
+                      utms: safeUtms,
+                      referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                    })
+                : null,
+              message,
+              {
+                status: 403,
+                code: 'TURNSTILE_FAILED',
+                backHref: `/p/${slug}`,
+                brand: config.BRAND_NAME,
+                headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+              },
+            );
+          }
+        }
+        try {
+          const result = await landingPageSubmit(runtime, slug, payloadObj);
+          if (!result) {
+            refundNotStored();
+            return landingNotFound(c);
+          }
+          c.header('cache-control', 'no-store');
+          return isJson ? c.json({ accepted: true }, 202) : c.redirect(`/p/${slug}?submitted=1`, 303);
+        } catch (error) {
+          if (error instanceof DomainError && (error.status === 409 || error.status === 422 || error.status === 429)) {
+            refundNotStored();
+          }
+          const domain = error instanceof DomainError ? error : null;
+          const status: 400 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503 =
+            domain &&
+            (domain.status === 400 ||
+              domain.status === 403 ||
+              domain.status === 404 ||
+              domain.status === 409 ||
+              domain.status === 413 ||
+              domain.status === 422 ||
+              domain.status === 429 ||
+              domain.status === 503)
+              ? domain.status
+              : 500;
+          if (status === 500) console.error('[http]', error);
+          const message = domain ? domain.message : 'Lỗi hệ thống, vui lòng thử lại sau';
+          const code = domain ? domain.code : 'INTERNAL';
+          const canRenderPage =
+            !isJson && (status === 409 || status === 422 || status === 429) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage
+              ? () =>
+                  renderLandingErrorPage(slug, {
+                    error: message,
+                    values: safeValues,
+                    utms: safeUtms,
+                    referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                  })
+              : null,
+            message,
+            {
+              status,
+              code,
+              backHref: `/p/${slug}`,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        }
+      },
+    );
+    app.get('/p/:slug/img/:file', async (c) => {
+      const limited = reviewBudget(c, landingViews);
+      if (limited) return limited;
+      try {
+        const image = await landingPageImage(runtime, store, c.req.param('slug'), c.req.param('file'), {
+          semaphore: landingImageSemaphore,
+        });
+        if (!image) return landingNotFound(c);
+        return new Response(body(image.bytes), {
+          headers: {
+            'content-type': image.contentType,
+            'cache-control': 'public, max-age=300',
+            'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'; sandbox",
           },
         });
       } catch (error) {

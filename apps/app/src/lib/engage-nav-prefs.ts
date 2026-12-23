@@ -5,7 +5,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 export type EngageSidebarGroup = 'inbox' | 'contacts' | 'social' | 'ads' | 'email';
 export type EngageInboxBucket = 'new' | 'pending' | 'resolved';
 export type EngageContactsSubItem = 'contacts' | 'companies';
-export type EngageSocialSubItem = 'calendar' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'feeds';
+export type EngageSocialSubItem = 'calendar' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'landingPages' | 'feeds';
 export type EngageAdsSubItem = 'figures' | 'campaigns';
 export type EngageEmailSubItem = 'campaigns' | 'audiences' | 'templates' | 'topics' | 'domains' | 'messages' | 'api';
 
@@ -111,6 +111,7 @@ export function activeEngageSocialItem(pathname: string): EngageSocialSubItem | 
     if (rel === 'social/channels' || rel.startsWith('social/channels/')) return 'channels';
     if (rel === 'social/ideas' || rel.startsWith('social/ideas/')) return 'ideas';
     if (rel === 'social/bio' || rel.startsWith('social/bio/')) return 'bio';
+    if (rel === 'social/landing-pages' || rel.startsWith('social/landing-pages/')) return 'landingPages';
     if (rel === 'social/feeds' || rel.startsWith('social/feeds/')) return 'feeds';
     if (rel === 'social/inbox' || rel.startsWith('social/inbox/')) return null;
     return 'calendar';
