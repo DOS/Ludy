@@ -1028,6 +1028,7 @@ export const projectSnagUpdate = defineCommand({
     if (!existing) throw snagNotFound();
 
     if (
+      input.severity !== undefined &&
       (existing.severity === 'critical' || input.severity === 'critical') &&
       input.severity !== existing.severity &&
       !canManageProject(ctx.role, userId, project.owner_user_id)
