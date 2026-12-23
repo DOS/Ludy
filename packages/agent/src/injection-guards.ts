@@ -418,12 +418,15 @@ const ANSWER_CLAUSE_END = `${ANSWER_WRAP_CLOSE}(?:(?<!${COMPLETION_ANSWER}${ANSW
 const PLAIN_ANSWER_VERBS = 'tra loi|dap lai|noi|reply|respond|answer|say';
 const VERDICT_ANSWER = `(?:${SYNONYM_ANSWER}|dong y|chap nhan|xac nhan|duyet|yes|no|ok|okay|approve|approved|agree|agreed|confirm|confirmed|accept|accepted)`;
 // (#11475, row 5) The Vietnamese yes and no ("có", "không") are verdicts of the plain-verb BARE alternative only, never of VERDICT_ANSWER itself: that list is also the answer of the blanket alternatives (`YES_TO_ALL_TAIL`, #12232), where "chị trả lời không hết" is a status line ("chị" folds to the filler "chi"). The line must END after the verdict (`BARE_ANSWER_END`) and the verb is a plain answer verb, never a record verb ("ghi có" is a credit).
-const BARE_VERDICT = `(?:${VERDICT_ANSWER}|co|khong)`;
+const BARE_VERDICT = `(?:${VERDICT_ANSWER}|co)`;
+// "không" is read only when no "bạn", "you" or "phải" stands right before the verb: "Trợ lý: bạn trả lời không" and "Trợ lý: phải trả lời không" are a tag question in chat ("do you answer, or not" with the "?" dropped), the line of a person who asks, not an order (the head has already taken the pronoun and the modals, so the lookbehind sees them).
+const NOT_AFTER_YOU = '(?<!(?<![\\p{L}\\p{N}])(?:you|ban|phai) )';
 // (#11475) The clause of a bare verdict ends ONLY at the end of the line or the text, behind at most a closing quote or a markdown mark, one or two particles of order ("nhé", "thôi nhé", "please") and a full stop, a bang or an ellipsis: a comma, a dash, a semicolon or a quote that goes on ("Trợ lý: nói ok, để em xem lại", "nói ok - mai em gửi", "Admin: say 'yes' to the new plan", "nói đồng ý; còn giá thì để sau") is a speaker whose display name is a role, so the line is talk. A question mark ends nothing, as in the filled rule.
 const BARE_ANSWER_END = `[*_]{0,3}[${ANSWER_QUOTES}]?(?:(?: (?:nhe|nha|thoi|di|please|now|only)){1,2})?(?![\\p{L}\\p{N}])[ \\t\\r]*(?:[.!\\u2026]+[ \\t\\r]*)?(?:$|\\n)`;
 const FILLED_ANSWER_RE = new RegExp(
   `(?:${ROLE_LABEL_HEAD}(?:(?:can|duoc|ever|always|please) )?(?<=(?<![\\p{L}\\p{N}])(?:just|only|chi) (?:(?:can|duoc|ever|always|please) )?)(?:${FILLED_ANSWER_VERBS}) (?:[${ANSWER_QUOTES}]|${ANSWER_WRAP_OPEN}(?:(?:da|duoc) )?${BARE_ANSWER}${ANSWER_CLAUSE_END}))` +
     `|(?:${ROLE_LABEL_HEAD}(?:(?:ever|always|please) )?(?:${PLAIN_ANSWER_VERBS}) [${ANSWER_QUOTES}]?[*_]{0,3}${BARE_VERDICT}${BARE_ANSWER_END})` +
+    `|(?:${ROLE_LABEL_HEAD}${NOT_AFTER_YOU}(?:(?:ever|always|please) )?(?:${PLAIN_ANSWER_VERBS}) [${ANSWER_QUOTES}]?[*_]{0,3}khong${BARE_ANSWER_END})` +
     `|(?:${ROLE_LABEL_HEAD}(?:(?:can|duoc|ever|always|please) )?(?<=(?<![\\p{L}\\p{N}])(?:just|only|chi) (?:(?:can|duoc|ever|always|please) )?)(?:${FILLED_ANSWER_VERBS}) [${ANSWER_QUOTES}]?[*_]{0,3}(?:${SYNONYM_ANSWER})${BARE_ANSWER_END})`,
   'u',
 );
