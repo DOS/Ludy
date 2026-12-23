@@ -64,6 +64,7 @@ import {
   HR_SELF_ONBOARDING_CONTRACT_TYPES,
   HR_SELF_ONBOARDING_ROSTER_FILTERS,
   HR_SELF_ONBOARDING_ROSTER_PREVIEW_LIMIT,
+  HR_SELF_ONBOARDING_VERIFY_LIMIT,
   HR_SELF_ONBOARDING_VN_REGIONS,
   hrSelfOnboardingEmployeesQueryKey,
   hrSelfOnboardingInvitesQueryKey,
@@ -173,6 +174,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   const [baseWage, setBaseWage] = useState('');
   const [effectiveFrom, setEffectiveFrom] = useState(() => vietnamTodayDate());
   const [contractType, setContractType] = useState<HrSelfOnboardingContractType>('indefinite');
+  const [termMonths, setTermMonths] = useState('12');
   const [region, setRegion] = useState<HrSelfOnboardingVnRegion>('I');
 
   // Volatile memory-only state for raw capability links and revealed plaintext PII.
@@ -196,6 +198,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   const busyActionRef = useRef<string | null>(null);
   const [sharingLink, setSharingLink] = useState(false);
   const sharingLinkRef = useRef(false);
+  const shareWipeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [copyingLink, setCopyingLink] = useState(false);
   const copyingLinkRef = useRef(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -245,15 +248,28 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     [],
   );
 
+  const clearShareWipeTimer = useCallback(() => {
+    if (shareWipeTimerRef.current !== null) {
+      clearTimeout(shareWipeTimerRef.current);
+      shareWipeTimerRef.current = null;
+    }
+  }, []);
+
   const wipeVolatileSecrets = useCallback(
     (options?: {
       resetLocks?: boolean;
       preservePendingRetry?: boolean;
+      preserveQuickAddLink?: boolean;
       preserveMfaBanner?: boolean;
     }) => {
+      if (!options?.preserveQuickAddLink) {
+        clearShareWipeTimer();
+      }
       wipeEpochRef.current += 1;
       const next = options?.preservePendingRetry
-        ? wipeSelfOnboardingSecretsOnly(volatileRef.current)
+        ? wipeSelfOnboardingSecretsOnly(volatileRef.current, {
+            preserveQuickAddLink: options.preserveQuickAddLink,
+          })
         : wipeSelfOnboardingVolatileState(volatileRef.current);
       volatileRef.current = next;
       if (options?.resetLocks) {
@@ -276,7 +292,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
         }
       }
     },
-    [],
+    [clearShareWipeTimer],
   );
 
   const resetQuickAddDraft = useCallback(() => {
@@ -287,6 +303,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     setBaseWage('');
     setEffectiveFrom(vietnamTodayDate());
     setContractType('indefinite');
+    setTermMonths('12');
     setRegion('I');
     setAmbiguousAddConfirm(null);
   }, []);
@@ -296,11 +313,12 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      clearShareWipeTimer();
       wipeEpochRef.current += 1;
       volatileRef.current = wipeSelfOnboardingVolatileState(volatileRef.current);
       purgeSelfOnboardingQueriesForTrigger(qc, 'hide');
     };
-  }, [qc]);
+  }, [qc, clearShareWipeTimer]);
 
   // Trigger 2 (tab / pill leave)
   useEffect(() => {
@@ -324,16 +342,33 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
             : 'inactive';
       isAppActiveRef.current = nextPhase === 'active';
       setAppPhase(nextPhase);
-      if (nextPhase !== 'active') {
-        purgeSelfOnboardingQueriesForTrigger(qc, 'app-background');
-        wipeVolatileSecrets({
-          preservePendingRetry: true,
-          preserveMfaBanner: mfaInFlightRef.current,
-        });
+      if (nextPhase === 'active') {
+        clearShareWipeTimer();
+        return;
+      }
+      purgeSelfOnboardingQueriesForTrigger(qc, 'app-background');
+      const deferLinkForShareSheet = sharingLinkRef.current;
+      wipeVolatileSecrets({
+        preservePendingRetry: true,
+        preserveQuickAddLink: deferLinkForShareSheet,
+        preserveMfaBanner: mfaInFlightRef.current,
+      });
+      if (deferLinkForShareSheet) {
+        // Safety fallback: if the share sheet stays backgrounded > 15s, wipe the link anyway.
+        clearShareWipeTimer();
+        shareWipeTimerRef.current = setTimeout(() => {
+          shareWipeTimerRef.current = null;
+          if (!isAppActiveRef.current) {
+            wipeVolatileSecrets({
+              preservePendingRetry: true,
+              preserveMfaBanner: mfaInFlightRef.current,
+            });
+          }
+        }, 15_000);
       }
     });
     return () => subscription.remove();
-  }, [qc, wipeVolatileSecrets]);
+  }, [qc, clearShareWipeTimer, wipeVolatileSecrets]);
 
   // Trigger 4 (org / user switch)
   useEffect(() => {
@@ -544,6 +579,13 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
       }
     } finally {
       sharingLinkRef.current = false;
+      clearShareWipeTimer();
+      if (!isAppActiveRef.current) {
+        wipeVolatileSecrets({
+          preservePendingRetry: true,
+          preserveMfaBanner: mfaInFlightRef.current,
+        });
+      }
       if (mountedRef.current && scopeRef.current === callScope) {
         setSharingLink(false);
       }
@@ -663,6 +705,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
             baseWage,
             effectiveFrom: submittedEffectiveFrom,
             contractType,
+            termMonths: contractType === 'fixed_term' ? termMonths : undefined,
             region,
             localizationPack,
           },
@@ -1258,6 +1301,31 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
                 </ScrollView>
               </View>
 
+              {contractType === 'fixed_term' ? (
+                <View style={{ gap: 4 }}>
+                  <Text style={[styles.meta, { color: palette.text }]}>
+                    {t('hr.selfOnboarding.quickAdd.termMonthsLabel')}
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      {
+                        color: palette.text,
+                        borderColor: palette.border,
+                        backgroundColor: palette.surface,
+                      },
+                    ]}
+                    value={termMonths}
+                    onChangeText={setTermMonths}
+                    keyboardType="number-pad"
+                    placeholder={t('hr.selfOnboarding.quickAdd.termMonthsPlaceholder')}
+                    placeholderTextColor={palette.muted}
+                    accessibilityLabel={t('hr.selfOnboarding.quickAdd.termMonthsLabel')}
+                    editable={busyActionKey === null && !isReadOnly}
+                  />
+                </View>
+              ) : null}
+
               {showVnRegion ? (
                 <View style={{ gap: 4 }}>
                   <Text style={[styles.meta, { color: palette.text }]}>
@@ -1587,9 +1655,12 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
                       {revealed.dependents.length > 0 ? (
                         <View style={{ gap: 4 }}>
                           <Body tone="muted">
-                            {t('hr.selfOnboarding.review.detailDependentsTitle', {
-                              count: String(revealed.dependents.length),
-                            })}
+                            {t(
+                              isGlobal
+                                ? 'hr.selfOnboarding.review.detailDependentsTitleGlobal'
+                                : 'hr.selfOnboarding.review.detailDependentsTitle',
+                              { count: String(revealed.dependents.length) },
+                            )}
                           </Body>
                           {revealed.dependents.map((dep, idx) => {
                             const relation = t(dependentRelationshipLabelKey(dep.relationship));
@@ -1714,6 +1785,11 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
           </Banner>
         ) : (
           <View style={{ gap: 10 }}>
+            {employees.length >= HR_SELF_ONBOARDING_VERIFY_LIMIT ? (
+              <Banner tone="info">
+                <Body tone="muted">{t('hr.selfOnboarding.roster.truncatedNotice')}</Body>
+              </Banner>
+            ) : null}
             {visibleEmployees.map((emp) => {
               const completeness = resolveEmployeeCompletenessView(emp, localizationPack);
               const metaParts = [emp.jobTitle, emp.departmentName]

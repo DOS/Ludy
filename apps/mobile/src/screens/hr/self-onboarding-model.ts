@@ -228,12 +228,15 @@ export function wipeSelfOnboardingVolatileState(
  * Wipes one-time capability links and revealed plaintext PII while optionally
  * retaining the non-secret `pendingRetryEmployee` ID across transient wipes
  * (such as system-browser MFA backgrounding) so retrying cannot duplicate the employee.
+ * Plaintext PII (`revealedByInviteId`) is ALWAYS wiped unconditionally; `quickAddLink`
+ * may only be deferred while the native share sheet is actively open (`preserveQuickAddLink`).
  */
 export function wipeSelfOnboardingSecretsOnly(
   previous?: SelfOnboardingVolatileState | null,
+  options?: { preserveQuickAddLink?: boolean },
 ): SelfOnboardingVolatileState {
   return {
-    quickAddLink: null,
+    quickAddLink: options?.preserveQuickAddLink ? (previous?.quickAddLink ?? null) : null,
     pendingRetryEmployee: previous?.pendingRetryEmployee ?? null,
     revealedByInviteId: {},
   };
@@ -266,6 +269,7 @@ export type SelfOnboardingFailureReason =
   | 'validation-wage'
   | 'validation-date'
   | 'validation-phone'
+  | 'validation-term'
   | 'rate-limited'
   | 'invite-limit'
   | 'conflict'
@@ -435,6 +439,8 @@ export function selfOnboardingFailureMessageKey(
       return 'hr.selfOnboarding.error.validationDate';
     case 'validation-phone':
       return 'hr.selfOnboarding.error.validationPhone';
+    case 'validation-term':
+      return 'hr.selfOnboarding.error.validationTerm';
     case 'rate-limited':
       return 'hr.selfOnboarding.error.rateLimited';
     case 'invite-limit':
@@ -515,6 +521,7 @@ export interface QuickAddEmployeeDraft {
   baseWage: string;
   effectiveFrom?: string | null;
   contractType?: HrSelfOnboardingContractType;
+  termMonths?: string | number | null;
   region?: HrSelfOnboardingVnRegion;
   localizationPack?: HrLocalizationPack;
 }
@@ -523,8 +530,22 @@ export type BuiltQuickAddEmployeeInput =
   | { ok: true; payload: HrEmployeeAddInput }
   | {
       ok: false;
-      reason: 'validation-name' | 'validation-wage' | 'validation-date' | 'validation-phone';
+      reason:
+        | 'validation-name'
+        | 'validation-wage'
+        | 'validation-date'
+        | 'validation-phone'
+        | 'validation-term';
     };
+
+export function parseFixedTermMonths(raw: string | number | null | undefined): number | null {
+  if (raw === null || raw === undefined) return null;
+  const text = typeof raw === 'number' ? String(raw) : raw.trim();
+  if (!/^\d{1,2}$/.test(text)) return null;
+  const parsed = Number(text);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 36) return null;
+  return parsed;
+}
 
 function cleanNoNul(raw: string | null | undefined, maxLen: number): string | undefined {
   if (!raw) return undefined;
@@ -569,6 +590,14 @@ export function buildQuickAddEmployeeInput(
 
   const jobTitle = cleanNoNul(draft.jobTitle, 160);
   const contractType: HrSelfOnboardingContractType = draft.contractType ?? 'indefinite';
+  let termMonths: number | undefined;
+  if (contractType === 'fixed_term') {
+    const parsedTerm = parseFixedTermMonths(draft.termMonths);
+    if (parsedTerm === null) {
+      return { ok: false, reason: 'validation-term' };
+    }
+    termMonths = parsedTerm;
+  }
   const region: HrSelfOnboardingVnRegion = shouldShowVnRegionField(draft.localizationPack)
     ? (draft.region ?? 'I')
     : 'I';
@@ -584,6 +613,7 @@ export function buildQuickAddEmployeeInput(
       employment: {
         effectiveFrom: rawDate,
         contractType,
+        ...(termMonths !== undefined ? { termMonths } : {}),
         region,
         baseWage,
         payBasis: 'monthly',
@@ -687,7 +717,7 @@ export function formatPreboardingShareMessage(params: {
 
 export function buildEmployeeRosterListInput(
   filter: HrSelfOnboardingRosterFilter,
-  limit = 200,
+  limit = HR_SELF_ONBOARDING_VERIFY_LIMIT,
 ): HrEmployeeListInput {
   const safeLimit = Math.max(1, Math.min(HR_SELF_ONBOARDING_VERIFY_LIMIT, Math.trunc(limit)));
   switch (filter) {

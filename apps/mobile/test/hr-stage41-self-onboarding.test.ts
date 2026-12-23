@@ -57,6 +57,7 @@ import {
   isAmbiguousEmployeeAddFailure,
   matchesEmployeeRosterFilter,
   normalizeQuickAddWage,
+  parseFixedTermMonths,
   payrollBlockingFieldLabelKey,
   profileDocMissingLabelKey,
   purgeSelfOnboardingQueries,
@@ -338,6 +339,28 @@ describe('Stage 41 S41-4: RBAC, VN vs Global Quick-Add, Share/Copy & Retry-Witho
       ),
     ).toEqual({ ok: false, reason: 'validation-date' });
 
+    // Fixed-term contracts MUST specify termMonths (1..36); missing or invalid term is rejected
+    expect(parseFixedTermMonths('12')).toBe(12);
+    expect(parseFixedTermMonths('1')).toBe(1);
+    expect(parseFixedTermMonths('36')).toBe(36);
+    expect(parseFixedTermMonths('')).toBeNull();
+    expect(parseFixedTermMonths('0')).toBeNull();
+    expect(parseFixedTermMonths('37')).toBeNull();
+    expect(parseFixedTermMonths('12.5')).toBeNull();
+
+    expect(
+      buildQuickAddEmployeeInput(
+        {
+          displayName: 'Missing Term Staff',
+          baseWage: '15000000',
+          effectiveFrom: '2026-12-20',
+          contractType: 'fixed_term',
+          localizationPack: 'vn',
+        },
+        'vi',
+      ),
+    ).toEqual({ ok: false, reason: 'validation-term' });
+
     const vnBuilt = buildQuickAddEmployeeInput(
       {
         displayName: 'Tran Minh Tam',
@@ -346,6 +369,7 @@ describe('Stage 41 S41-4: RBAC, VN vs Global Quick-Add, Share/Copy & Retry-Witho
         baseWage: '18.500.000',
         effectiveFrom: '2026-12-20',
         contractType: 'fixed_term',
+        termMonths: '12',
         region: 'II',
         localizationPack: 'vn',
       },
@@ -356,6 +380,7 @@ describe('Stage 41 S41-4: RBAC, VN vs Global Quick-Add, Share/Copy & Retry-Witho
       expect(vnBuilt.payload.employment.region).toBe('II');
       expect(vnBuilt.payload.employment.baseWage).toBe('18500000');
       expect(vnBuilt.payload.employment.contractType).toBe('fixed_term');
+      expect(vnBuilt.payload.employment.termMonths).toBe(12);
     }
 
     // Global org hides VN region selector and always sends region: 'I' silently
@@ -776,26 +801,26 @@ describe('Stage 41 S41-4: Missing-Docs Progress Badges & 5 Filter Pills (VN vs G
       'pending_review',
       'complete',
     ]);
-    expect(buildEmployeeRosterListInput('all')).toEqual({ status: 'active', limit: 200 });
+    expect(buildEmployeeRosterListInput('all')).toEqual({ status: 'active', limit: 500 });
     expect(buildEmployeeRosterListInput('payroll_blocking')).toEqual({
       status: 'active',
       missing: 'payroll_blocking',
-      limit: 200,
+      limit: 500,
     });
     expect(buildEmployeeRosterListInput('docs')).toEqual({
       status: 'active',
       missing: 'docs',
-      limit: 200,
+      limit: 500,
     });
     expect(buildEmployeeRosterListInput('pending_review')).toEqual({
       status: 'active',
       onboarding: 'submitted',
-      limit: 200,
+      limit: 500,
     });
     expect(buildEmployeeRosterListInput('complete')).toEqual({
       status: 'active',
       missing: 'complete',
-      limit: 200,
+      limit: 500,
     });
   });
 
@@ -1165,6 +1190,13 @@ describe('Stage 41 S41-4: Ops Pulse Watches & 5-Trigger Cache/PII Wipe', () => {
       employeeId: EMP_ID_1,
       displayName: 'Nguyen Minh Anh',
     });
+
+    // While native share sheet is open, revealed PII is still wiped immediately while link wipe is deferred
+    const shareDeferredWiped = wipeSelfOnboardingSecretsOnly(populatedVolatile, {
+      preserveQuickAddLink: true,
+    });
+    expect(shareDeferredWiped.revealedByInviteId).toEqual({});
+    expect(shareDeferredWiped.quickAddLink?.url).toBe(populatedVolatile.quickAddLink?.url);
 
     const wiped = wipeSelfOnboardingVolatileState(populatedVolatile);
     expect(wiped.quickAddLink).toBeNull();
