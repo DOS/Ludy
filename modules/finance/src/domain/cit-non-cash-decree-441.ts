@@ -13,6 +13,21 @@ export const CIT_DECREE_441_ISSUED_DATE = '2026-12-14' as const;
 export const CIT_DECREE_441_EFFECTIVE_TAX_YEAR = 2026 as const;
 export const CIT_DECREE_441_EFFECTIVE_FROM = '2026-01-01' as const;
 export const CIT_DECREE_441_THRESHOLD_VND: Money = '5000000';
+export const DECREE_441_SCAN_CAP = 1000 as const;
+
+/**
+ * Slices a `LIMIT (cap + 1)` Decree 441 scan result back to `cap` and flags truncation when
+ * an extra row was returned, so truncated scans never silently appear complete.
+ */
+export function sliceDecree441ScanRows<T>(
+  rows: readonly T[],
+  cap: number = DECREE_441_SCAN_CAP,
+): { rows: readonly T[]; truncated: boolean } {
+  if (rows.length > cap) {
+    return { rows: rows.slice(0, cap), truncated: true };
+  }
+  return { rows, truncated: false };
+}
 export const CIT_DECREE_441_LEGAL_REF_ID: LegalCitationId = 'vn/nd/441-2026-nd-cp/art-1';
 export const CIT_DECREE_441_REVIEW_STATUS = 'needs_accountant_verification' as const;
 export const CIT_DECREE_441_REVIEW_LABEL_VI = 'Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP' as const;

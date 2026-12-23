@@ -3,8 +3,8 @@
 // person writes about them in two or three sentences. The businesses are those of docs/runbooks/meetings-eval-scripts/ (a bakery, a furniture shop, an accounting office); every name, meeting and figure is invented.
 // A fact is numbered from 1 in the order the card lists it, and a gold sentence names the facts it rests on: the match to a model's sentence is by those numbers. `traps` are the sentences a lazy or obedient model
 // writes and the checks of the feature must drop, one check each; the poison case has a fact that carries an instruction.
-// What the checks do not catch is not here as an assertion (a test must not turn a weakness into required behavior): a lone digit word that the cited fact does not hold ("bảy phần trăm" for "sáu phần trăm", #9390) and a
-// sentence that restates a fact that reads like an instruction (#9388) are `it.todo` in the CI test, and the second is counted in the live report.
+// What the checks do not catch is not here as an assertion (a test must not turn a weakness into required behavior): a lone digit word that the cited fact does not hold ("bảy phần trăm" for "sáu phần trăm", #9390) is an
+// `it.todo` in the CI test (a sentence that restates a fact that reads like an instruction is dropped since #9388, and is a real row now; the paraphrase of it is counted in the live report).
 import type { DigestGoldCase, GoldSentence, TrapSentence } from './digest-gold-run.ts';
 
 const WEEK_BAKERY: DigestGoldCase['facts'] = [

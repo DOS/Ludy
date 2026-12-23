@@ -1,6 +1,5 @@
 import type { ArgumentMismatches, AssertNone, CatalogShape } from '../catalog.ts';
 import type { Messages } from './vi.ts';
-
 // English messages. Checked against the Vietnamese catalog: a missing or extra key, or a message whose ICU arguments
 // or tags differ from the Vietnamese one, fails the typecheck.
 export const en = {
@@ -52,7 +51,6 @@ export const en = {
       system: 'Match the system',
       light: 'Light',
       dark: 'Dark',
-
   },
     orgLeft: 'The owner of {org} revoked this session in that organization, so you have left it. Your other organizations still work.',
     peek: {
@@ -380,6 +378,7 @@ export const en = {
     adsFigures: 'Figures',
     tabsLabel: 'Tabs of this screen',
     bell: 'Alerts',
+    inboxRail: 'Inbox',
     // The app switcher (#1528): a short name under each icon, the full one above the app's menu.
     // The short names are product names, the same in every language (#11989). `modules` repeats the ones of the one-module apps.
     apps: {
@@ -16553,6 +16552,88 @@ export const en = {
       readinessDecisions: '{count, plural, one {# decision} other {# decisions}}',
       readinessItems: '{count, plural, one {# action item} other {# action items}}',
     },
+    postHub: {
+      triggerLabel: 'Post-meeting hub',
+      triggerAriaWithPending: 'Post-meeting command center, {count, number} pending',
+      triggerAriaDone: 'Post-meeting command center, all done',
+      title: 'Post-meeting command center',
+      subtitleAiOn: 'All follow-up steps across {brand} in one place. Nothing runs without your approval.',
+      subtitleAiOff: 'All follow-up steps in one place (works with AI off). Nothing runs without your approval.',
+      progressPill: '{completed, number}/{total, number} done',
+      progressAria: 'Post-meeting progress: {completed, number} of {total, number} completed',
+      empty: 'No post-meeting follow-up actions apply to this meeting yet.',
+      allDone: 'All post-meeting steps are complete.',
+      tier1Title: 'Batch-approve safe internal actions',
+      tier1Hint: 'Internal tasks and notes only. External sends, eSign, and customer updates always require separate review.',
+      batchRunButton: 'Approve & run selected',
+      batchSelectedCount: '{count, number} selected',
+      batchSummaryAllOk: 'Completed {succeeded, plural, one {# selected action} other {# selected actions}}.',
+      batchSummaryPartial: 'Completed {succeeded, number} of {total, number}; {failed, number} need attention.',
+      batchItemSucceeded: 'Done',
+      batchItemFailed: 'Failed: {reason}',
+      batchActionUnavailable: 'This action is not wired on this view yet.',
+      batch: {
+        accept_clean_tasks: 'Create {count, plural, one {# clear team task} other {# clear team tasks}}',
+        save_minutes_note: 'Save published minutes as a Note',
+        save_personal_todos: 'Save {count, plural, one {# personal to-do} other {# personal to-dos}} to My Work',
+      },
+      tier2Title: 'Review & approve per channel',
+      reviewAction: 'Review & approve',
+      reviewActionAria: 'Review & approve: {item}',
+      vyDraftBadge: 'AI-assisted',
+      status: {
+        ready: 'Ready',
+        done: 'Done',
+        attention: 'Needs attention',
+      },
+      items: {
+        open_actions: {
+          title: 'Action items needing manual review',
+          desc: '{count, plural, one {# action item still needs} other {# action items still need}} an owner or due date.',
+        },
+        deal_update: {
+          title: 'CRM Deal update',
+          desc: 'Review the next step and note for the linked deal.',
+        },
+        portal_update: {
+          title: 'Client Portal draft',
+          desc: 'Review the client progress update draft before saving.',
+        },
+        next_meeting: {
+          title: 'Schedule next meeting',
+          desc: 'Block time on your calendar from the published follow-up date.',
+        },
+        email_followup: {
+          title: 'Follow-up email',
+          desc: 'Open the email composer, check recipients, and confirm before sending.',
+        },
+        zalo_send: {
+          title: 'Send via Zalo',
+          desc: 'Pick published minutes lines and send through Zalo.',
+        },
+        chat_post: {
+          title: 'Post to Slack / Teams',
+          desc: 'Preview the recap message and confirm sending to your chat channel.',
+        },
+        minutes_link: {
+          title: 'External share link',
+          desc: 'Create or manage a time-limited read-only link for external readers.',
+          activeCount: '{count, plural, one {# active link} other {# active links}} right now.',
+        },
+        pay_promise: {
+          title: 'Payment promise pause',
+          desc: 'Verify the payment commitment before pausing overdue reminders.',
+        },
+        minutes_esign: {
+          title: 'Minutes eSign',
+          desc: 'Open the eSign envelope from published minutes and verify signers.',
+        },
+        hr_attach: {
+          title: 'Attach to HR record',
+          desc: 'Review and confirm attaching minutes to the linked HR record.',
+        },
+      },
+    },
     // "Share minutes outside" (#4822): the organization setting card; off by default, an owner or admin changes it.
     minutesLinkSwitch: {
       title: 'Share minutes outside',
@@ -17432,6 +17513,10 @@ export const en = {
       emailCopyFailed: 'Could not copy email text. Copy it manually from the fields above.',
       reload: 'Reload the latest draft',
       queued: '{count} emails queued to send.',
+      groups: {
+        aiAnalysis: 'AI Analysis & Minutes',
+        historySeries: 'History & Meeting Series',
+      },
     },
     // Who answered the follow-up mail (Meetings #6102): the recorder's own panel under "Write a thank-you email", from replies that reached the Inbox with a verified sender.
     followupReplies: {
@@ -18385,6 +18470,11 @@ export const en = {
       copy: 'Copy the lines',
       copied: 'Copied',
       copyFailed: 'Could not copy. You can select and copy the text directly.',
+      playClip: 'Play clip',
+      playClipAria: 'Play clip ({range})',
+      copyClipLink: 'Copy internal clip link',
+      copiedClipLink: 'Clip link copied',
+      copiedClipLinkStatus: 'Copied internal clip link. Only members with access to this meeting can open it.',
       copyAll: 'Copy all highlights',
       copiedAll: 'Copied all',
       copiedAllStatus: '{count, plural, one {Copied # highlight.} other {Copied # highlights.}}',
@@ -18856,6 +18946,14 @@ export const en = {
         copiedChecklistStatus: 'Copied {count, plural, one {# action item} other {# action items}} to clipboard.',
         copyFailed: 'Could not copy. Try again.',
       },
+      groups: {
+        label: 'Filter post-meeting groups',
+        all: 'All',
+        notes_tasks: 'Notes & Tasks',
+        crm_projects: 'CRM, Projects & Calendar',
+        delivery: 'Send & Share',
+        governance: 'Finance, eSign & HR',
+      },
     },
     redaction: {
       nudgeTitle: 'Possible sensitive details found in draft: {count}',
@@ -19017,6 +19115,16 @@ export const en = {
         shortcutSpeed: 'Slower / faster speed',
         shortcutChapters: 'Previous / next chapter',
         shortcutFollow: 'Toggle follow transcript',
+        clipBadge: 'Clip',
+        clipReadyBanner: 'Clip ready ({range})',
+        clipPlay: 'Play clip',
+        clipReplay: 'Replay clip',
+        clipLoop: 'Loop',
+        clipExit: 'Exit clip',
+        clipProgressLabel: 'Clip playback progress',
+        clipCaptionLabel: 'Clip caption',
+        clipNoMedia: 'This meeting has no audio or video recording available to play this clip.',
+        clipLoadingMedia: 'Loading recording to play clip...',
       },
       mediaPlayerToggleShow: 'Show native player',
       mediaPlayerToggleHide: 'Hide native player',
@@ -23469,7 +23577,6 @@ export const en = {
     s2eNoAccounts: 'No cash or bank balance or movement in this period.',
     unmappedGroupName: 'No group yet',
     groupNames: { materials_goods: 'Materials and goods', wages_insurance: 'Wages and insurance', depreciation: 'Depreciation', outside_services: 'Outside services', interest: 'Interest', other: 'Other expenses' },
-
   },
   minutesTemplates: {
     title: 'Company minutes templates',
@@ -24439,7 +24546,6 @@ export const en = {
       emptyHint: 'Connect one on the Ads screen and its figures will show here.',
     },
   },
-
   // Email (#540, email plan 3.4): the sender domains an org sends from.
   email: {
     title: 'Email Marketing',
@@ -27031,7 +27137,7 @@ export const en = {
   memberRoles: {
     roles: {
       finance: {
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' }, chief_accountant: 'Chief accountant', accountant: 'Accountant', viewer: 'Accounting viewer', entity_chief_accountant: 'Entity chief accountant' },
+        chief_accountant: 'Chief accountant', accountant: 'Accountant', viewer: 'Accounting viewer', entity_chief_accountant: 'Entity chief accountant' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Sales' },
       desk: { agent: 'Customer support' },
@@ -27040,7 +27146,6 @@ export const en = {
     },
     hints: {
       finance: {
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
         chief_accountant: 'Approves posting proposals, unlocks locked months and marks VAT returns filed, as an owner does.',
         accountant: 'Says the member keeps the books. Adds no permission beyond the base role yet, except working with Vy, unless an owner denies it.',
         viewer: 'Says the member only follows the accounting figures. Adds no permission beyond the base role yet.',
@@ -29510,6 +29615,76 @@ export const en = {
     },
   },
   inbox: {
+    unified: {
+      workspaceTitle: 'Ludy Inbox',
+      workspaceSubtitle: 'Unified action inbox',
+      sidebarLabel: 'Ludy Inbox categories',
+      categoriesLabel: 'Inbox filters',
+      shortcutsHeading: 'Documents',
+      categories: {
+        all: 'All',
+        approvals: 'Approvals',
+        social: 'Social',
+        email: 'Email',
+        'quotes-esign': 'Quotes & eSign',
+      },
+      badges: {
+        social: 'Social',
+        attention: 'Needs attention',
+        review: 'Review',
+        esign: 'eSign',
+      },
+      allStream: {
+        title: 'Cross-channel triage stream',
+        subtitle: 'Latest customer conversations, Email alerts, Quotes, and eSign threads.',
+        count: '{count, plural, one {# item} other {# items}}',
+      },
+      social: {
+        title: 'Social Inbox',
+        subtitle: 'Incoming comments, DMs, posts awaiting review, and channel alerts.',
+        openFull: 'Open full Social Inbox',
+        conversationsHeading: 'New conversations',
+        attentionHeading: 'Channels and posts needing attention',
+        reviewsHeading: 'Posts awaiting review',
+        postNeedsAttention: 'Post needs attention',
+        postNeedsAttentionHint: 'Publishing failed or the channel needs reconnection.',
+        emptyTitle: 'No Social items need attention',
+        emptyHint: 'New customer conversations and channel alerts will appear here.',
+      },
+      email: {
+        title: 'Email Inbox',
+        subtitle: 'Campaign replies and email deliverability alerts.',
+        openFull: 'Open Email',
+        repliesHeading: 'Customer replies',
+        alertsHeading: 'Deliverability alerts',
+        emptyTitle: 'No Email replies or alerts',
+        emptyHint: 'Bounced, failed, or replied campaign emails will appear here.',
+        managersOnlyHint: 'Only owners and admins can view Email deliverability alerts.',
+        statuses: {
+          bounced: 'Bounced',
+          complained: 'Spam complaint',
+          failed: 'Failed',
+        },
+      },
+      quotesEsign: {
+        title: 'Quotes & eSign',
+        subtitle: 'Declined or open CRM quotes and eSign envelopes needing review.',
+        openQuotes: 'Open Quotes',
+        openEsign: 'Open eSign',
+        quotesHeading: 'CRM quotes needing follow-up',
+        esignHeading: 'eSign envelopes needing attention',
+        quoteDeclined: 'Declined',
+        quoteSent: 'Sent',
+        esignReviewHint: 'Open envelope to review counterparty clause change-requests or signer progress.',
+        emptyTitle: 'No Quotes or eSign items need attention',
+        emptyHint: 'Declined quotes and eSign envelopes awaiting action will appear here.',
+        signStatuses: {
+          sent: 'Sent',
+          in_progress: 'In progress',
+          declined: 'Declined',
+        },
+      },
+    },
     listShortcuts: 'Shortcuts: J or N next proposal · K or P previous one · Enter opens the selected one',
     clearFilter: 'Clear filter',
     signatureAllTitle: 'Unverified digital signatures',
@@ -30338,6 +30513,8 @@ export const en = {
       citationState: 'Customer message the AI cites',
       recipientMismatch: 'Send to a different address',
       conversationMoved: 'Conversation has new messages',
+      itemFiguresCheck: 'Item price and stock check',
+      stockPromiseFlag: 'Stock availability promise',
       targetComment: 'Comment answered privately',
       noticeType: 'Notice type',
       znsConsent: 'Customer Zalo consent',
@@ -30427,6 +30604,13 @@ export const en = {
       fill_evidence_missing: 'Not found in the conversation: approving will be refused',
       fill_evidence_thread_missing: 'Conversation not found: approving will be refused',
       conversationMoved: 'A newer message came after the one the AI read, so approving is refused. Read it, then reply or ask the AI for a new one.',
+      itemFiguresVerified: 'Matched {count} figure(s) against current stock and last sold price (on-hand stock is provisional now).',
+      itemFiguresVerifiedWithItems: 'Matched {count} figure(s) ({items}) against current stock and last sold price (on-hand stock is provisional now).',
+      itemFiguresNoFigures: 'No price or stock figures were checked in this draft.',
+      itemFiguresNoFiguresWithItems: 'No price or stock figures were checked for the cited items ({items}).',
+      itemFiguresMismatch: 'Unmatched figures ({tokens}) do not match current stock or last sold price. One-click approval is blocked.',
+      itemFiguresMissingSource: 'Cited items could not be verified from current Accounting stock records. One-click approval is blocked.',
+      stockPromiseFlag: 'Draft promises guaranteed stock ("{phrase}"). Stock is provisional on hand now; one-click approval is blocked.',
       slot_campaign: 'The whole campaign',
       slot_ad_set: 'The ad set',
       slot_ad_1: 'Ad 1',
@@ -30459,6 +30643,7 @@ export const en = {
     engageCoworkerBadge: 'AI coworker proposal',
     engageSubtitle: 'Your AI coworker asks to do this. Nothing happens until you approve; it posts nothing to the books.',
     engageWarning: 'Warning',
+    engageRedFlag: 'Red flag',
     engageOpenThread: 'Open the conversation',
     engageApprove: {
       kernel_conversation_reply: 'Send reply',
@@ -30570,6 +30755,7 @@ export const en = {
       lastSeenSeq: 'Last message the AI read (number)',
       draftId: 'Draft',
       savedReplyId: 'Saved reply',
+      citedItemIds: 'Cited items',
       messageId: 'Message',
       hidden: 'What to do with the comment',
       quoteId: 'Quote',
@@ -30976,7 +31162,6 @@ export const en = {
         session: { revoke: 'Signed out a session' },
       },
       finance: {
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
         journal: { reverse: 'Reversed a journal entry' },
         journal_voucher: {
         record: 'Posted an accounting voucher' },
@@ -31030,7 +31215,6 @@ export const en = {
         calendar_connection: 'Calendar connection',
       },
       finance: {
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
         document: 'Document',
         purchase_document: 'Purchase invoice',
         journal_entry: 'Journal entry',
@@ -32208,6 +32392,7 @@ export const en = {
       projects_work_order_audit: 'Drafting subcontractor briefs and auditing work order deliveries with {gm}',
       projects_cost_control_audit: 'Auditing TK 141 cash advances, material costs, and budget overrun exposure with {gm}',
       projects_boq_advisor: 'Proposing starter BOQ budget lines, variance explanations, and batch re-tagging with {gm}',
+      projects_warranty_advisor: 'Evaluating warranty coverage, dispatch options, and out-of-warranty quote skeletons with {gm}',
       projects_import_assist: 'Suggesting smart column and status mappings for project imports with {gm}',
       projects_voice_capture: 'Structuring voice-to-task captures with {gm}',
       projects_sop_advisor: 'Analyzing SOP playbook bottlenecks and proposing SOP improvements with {gm}',
@@ -40227,6 +40412,92 @@ export const en = {
       projectRequiredError: 'Select a project before creating a project task.',
       offlineError: 'You are offline. Your draft stays intact here; try again once reconnected.',
     },
+    warrantyVyAdvisor: {
+      title: 'Warranty coverage, dispatch & out-of-warranty quote advisor with {gm}',
+      subtitle: 'Check warranty eligibility, suggest internal or subcontractor dispatch, draft client replies, and build out-of-warranty quote lines.',
+      adviseBtn: '@{gm} advise coverage & dispatch',
+      refreshBtn: 'Re-run check',
+      loadingBtn: '{gm} is checking warranty coverage...',
+      idleHint: 'Zero AI spend on load. Click to let {gm} check warranty coverage, suggest dispatch candidates, and draft a client reply.',
+      surfaceTitle: 'Warranty & dispatch proposal for {code} by {gm}',
+      badgeAi: '{gm} AI',
+      badgeDeterministic: 'Rule-based check (no AI)',
+      humanApprovalNote: 'Read-only proposal: nothing is updated, sent, or billed automatically; a manager reviews and confirms every action.',
+      verdictHeading: 'Coverage verdict:',
+      applyVerdictBtn: 'Apply coverage verdict',
+      needsInspectionApplyDisabledNote: 'On-site inspection is required before updating coverage verdict so existing decisions are not overwritten.',
+      confirmApplyVerdictPrompt: 'Confirm updating defect coverage verdict to "{verdict}" (keeps existing warranty link unchanged)?',
+      confirmAlsoLinkWarrantyLabel: 'Also link warranty {code} (recalculates defect SLA deadline)',
+      appliedVerdictToast: 'Updated coverage verdict on this defect.',
+      appliedVerdictCallbackToast: 'Loaded coverage verdict for manager confirmation.',
+      dispatchHeading: 'Dispatch recommendations',
+      dispatchEmpty: 'No matching project member or prior subcontractor found; assign manually.',
+      dispatchKinds: {
+        member: 'Internal',
+        subcontractor: 'Subcontractor',
+      },
+      priorities: {
+        high: 'High priority',
+        medium: 'Medium',
+        low: 'Low',
+      },
+      prefillWorkOrderBtn: 'Prefill Work Order',
+      workOrderAlreadyLinkedHint: 'This defect already has an active Work Order; cancel the current order before dispatching a new one.',
+      assignMemberBtn: 'Assign member',
+      workOrderPrefilledToast: 'Prefilled subcontractor Work Order form for manager review.',
+      workOrderManualHint: 'Suggested {label}. Open the Work Order dialog to review and confirm dispatch.',
+      confirmAssignMemberPrompt: 'Confirm assigning this defect to {label}?',
+      assignedMemberToast: 'Assigned defect to the selected team member.',
+      clientReplyHeading: 'Client reply draft',
+      copyReplyBtn: 'Copy reply draft',
+      copiedReplyBtn: 'Copied',
+      copiedReplyToast: 'Copied client reply draft to clipboard.',
+      copyReplyFailed: 'Unable to copy automatically; please select and copy the text manually.',
+      clientReplyNoAutoSendNote: 'Messages are never sent automatically; review and send through your chosen channel.',
+      quoteHeading: 'Out-of-warranty quote / change order skeleton',
+      quoteEstimatedTotal: 'Estimated total: {amount}',
+      quoteTableRegionLabel: 'Out-of-warranty quote skeleton table',
+      prefillChangeOrderBtn: 'Prefill Change Order',
+      changeOrderDraftTitle: 'Out-of-warranty remediation ({code})',
+      changeOrderPrefilledToast: 'Prefilled Change Order form with quote lines for manager review.',
+      confirmChangeOrderPrompt: 'Confirm creating a draft Change Order (not sent to client) for defect {code}?',
+      billableAmountReferenceHint: 'Table figures reflect internal cost estimates for reference only; enter the client-facing billable amount (internal rates are omitted from the description).',
+      billableAmountLabel: 'Client billable amount ({currency})',
+      billableAmountPlaceholder: 'Enter amount ({currency})',
+      billableAmountInvalid: 'Enter a valid billable amount greater than 0 before creating the draft Change Order.',
+      changeOrderDraftCreatedToast: 'Created draft Change Order; review and approve before sharing.',
+      quoteCols: {
+        description: 'Line item',
+        unit: 'Unit',
+        quantity: 'Qty',
+        unitPrice: 'Est. unit price',
+        total: 'Est. total',
+      },
+      verdicts: {
+        in_warranty: 'In warranty',
+        out_of_warranty: 'Out of warranty',
+        needs_inspection: 'Needs inspection',
+      },
+      snagVerdicts: {
+        unassessed: 'Unassessed',
+        covered: 'Covered',
+        out_of_scope: 'Out of scope',
+        billable_change: 'Billable change',
+      },
+      flags: {
+        WITHIN_WARRANTY_WINDOW: 'Within warranty window',
+        WARRANTY_EXPIRED: 'Warranty expired',
+        WARRANTY_VOIDED_OR_CLOSED: 'Warranty closed / voided',
+        NO_ACTIVE_WARRANTY: 'No active warranty',
+        OUT_OF_SCOPE_SIGNAL: 'Out-of-scope signal',
+        SLA_BREACHED: 'SLA breached',
+        CRITICAL_DEFECT: 'Critical defect',
+        PORTAL_TAINTED_DEFECT: 'Portal-submitted defect',
+      },
+      confirmBtn: 'Confirm',
+      cancelBtn: 'Cancel',
+      savingBtn: 'Saving...',
+    },
     boqVyAdvisor: {
       title: 'BOQ starter & variance advisor with {gm}',
       subtitle: 'Draft starter BOQ lines, explain variance, and suggest batch re-tagging.',
@@ -40785,7 +41056,6 @@ export const en = {
       dismissBtn: 'Cancel',
       stagedToast: 'Staged {gm} proposal into the bulk bar. Review and click Apply when ready.',
     },
-
   },
   tasks: {
     title: 'Team tasks',
@@ -45770,7 +46040,6 @@ export const en = {
       HR_PREBOARDING_INVALID: 'This pre-boarding link is invalid, already used, or expired',
       HR_PREBOARDING_NOT_FOUND: 'This pre-boarding invitation was not found',
       HR_PREBOARDING_STATE_CONFLICT: 'The current pre-boarding invitation state does not allow this action',
-      HR_PREBOARDING_SUBJECT_KEY_CONFLICT: 'This employee already has a sealed subject key; please update via employee self-service',
       HR_PREBOARDING_LIMIT: 'This candidate has reached the maximum number of active pre-boarding links',
       HR_JOB_OFFER_NOT_FOUND: 'This job offer was not found',
       HR_JOB_OFFER_FINAL: 'Cannot create a pre-boarding link for a declined or voided job offer',
@@ -46058,7 +46327,6 @@ export const en = {
       HOUSEHOLD_RATE_MISSING: 'There is no tax percentage for one of the trades in the profile',
       HOUSEHOLD_SPLIT_INVALID: 'The split of revenue by trade does not fit: each trade once, none negative, together no more than the ledger revenue, and nothing to split for a single trade',
       HOUSEHOLD_DEDUCTION_INVALID: 'The PIT threshold deduction allocation is not valid: each trade once, none negative, each no more than that trade\'s positive year-to-date revenue, and together no more than the yearly threshold',
-
       NOTE_NOT_FOUND: 'This note was not found.',
       NOTE_AUTHOR_ONLY: 'Only the author can do this; owners and admins may also pin, archive or delete a shared note.',
       NOTE_IN_TRASH: 'This note is in the trash; restore it first.',
@@ -47688,6 +47956,7 @@ export const en = {
       CONVERSATION_MOVED: 'The conversation has a new message, read it before you reply',
       AVAILABILITY_PAST: 'The time you are back must be in the future',
       REPLY_NOT_SUPPORTED: 'This channel does not support replies here yet',
+      REPLY_ITEM_CHECK_FAILED: 'Price or stock figures did not match current item records or promised guaranteed stock',
       REPLY_PLACEHOLDER: 'The reply still has an unfilled customer-name placeholder, fix it before sending',
       REPLY_TOO_LONG: 'The reply is longer than this channel allows',
       REPLY_WINDOW_CLOSED: 'The platform no longer allows a reply to this conversation',
@@ -48858,6 +49127,9 @@ export const en = {
       },
     },
     crm: {
+      items: {
+        last_sold_prices: 'Read last sold prices',
+      },
       booking: {
         brief_target: 'Check whether you may read the pre-meeting facts for a booking',
         cancel: 'Cancel a booking',
@@ -49219,6 +49491,7 @@ export const en = {
         summary: 'View the weekly sales summary (Monday to Sunday)',
       },
       mcp: {
+        items_list: 'Read items, prices and stock for AI',
         deal_create: 'Lets a connected AI app create a sales deal',
         deal_context: 'Let a company AI app read combined deal, contact, quote, and thread context',
         deal_move: 'Lets a connected AI app move a deal to another stage',
@@ -49262,6 +49535,7 @@ export const en = {
       },
     },
     finance: {
+      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
       partner: {
         audit: {
           list: 'View accounting partner access audit log',
@@ -49354,36 +49628,18 @@ export const en = {
       ad_invoice: {
         posting_status: 'Read the posting status of ad invoices',
       },
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
       sales_order: {
         period_activity: 'Read sales orders with sales invoice or AR 131 receipt activity in a period',
         settlement: 'Read sales order details, payment documents, and remaining amount',
       },
-
       customer: {
         brief_summary: "Read a customer's open/overdue receivables and last 3 sales invoices",
       },
       party: {
         balance_confirmation: 'Generate a balance confirmation letter for a customer or supplier',
-
-
-
-
-
-
-
-
-
         invoice_summary: 'Read a customer\'s open invoice count, overdue amount, and latest invoice and payment dates',
-
       },
-
       supplier: {
-
-
-
-
-
         brief_summary: "Read a supplier's unpaid payables and last 3 purchase bills",
       },
       expense_variance: 'View the expense lines that moved in a month against last month and the 3-month average',
@@ -49968,6 +50224,7 @@ export const en = {
         list: 'List legal entities for the finance screens',
       },
       mcp: {
+        stock_items: 'Read stock on hand (internal)',
         cash_forecast: 'Let an AI app read the 30, 60 and 90-day cash forecast',
         invoices: 'Show an AI app the list of recorded invoices',
         marketplace_order: 'Let an AI app read the status and item lines of one linked marketplace order',
@@ -53200,6 +53457,7 @@ export const en = {
         list: 'List project templates',
       },
       warranty: {
+        advisor_source: 'Gather PII-stripped defect, warranty, and dispatch candidate inputs for warranty advisor',
         create: 'Create a post-handover project warranty and retention record',
         delete: 'Delete a project warranty record',
         list: 'List project warranties and retention holdbacks',
@@ -55747,6 +56005,10 @@ export const en = {
       remainingFields: '{count} required fields left',
       allDoneBadge: 'All required fields completed',
       jumpNext: 'Jump to next field',
+      requiredProgressPill: '{completed}/{total} required fields',
+      jumpNextRequiredButton: 'Next required field',
+      jumpNextRequiredAnnouncement: 'Moved to required field {label} on page {page}. {remaining} required fields remaining.',
+      submitMissingAnnouncement: '{count} required fields remaining. Moved to the first missing field.',
       mobileDockCounter: 'Completed {completed}/{total}',
       mobileDockProgressAria: 'Required fields progress: {completed} of {total}',
       mobileDockNextField: 'Next field ({count} left)',
@@ -56099,6 +56361,13 @@ export const en = {
       vyNoteDisclaimer: 'Draft suggested by Vy. Review and send manually to your partner.',
       partnerNoteWithTitle: 'Document "{title}" (code {code}) is sealed on Ludy.\nOpen {url} and drop the PDF to verify SHA-256 with no login.',
       partnerNoteWithoutTitle: 'Document with certificate {code} is sealed on Ludy.\nOpen {url} and drop the PDF to verify SHA-256 with no login.',
+      qrSha256Banner: 'Comparing against SHA-256 from QR code: {short}...',
+      qrSha256Hint: 'Drop or select a PDF below to compare automatically 100% offline.',
+      qrSha256Clear: 'Clear QR hash',
+      qrMatchExact: 'Exact match',
+      qrMatchMismatch: 'Mismatch',
+      qrMatchExactDetail: 'Local PDF SHA-256 matches the hash in this link/QR (not yet server-verified; also check via certificate code or certificate.json).',
+      qrMatchMismatchDetail: 'The local PDF SHA-256 does not match the QR code. The file may have been altered or is a different PDF.',
     },
     verifyVisual: {
       stepsAriaLabel: '3-step offline PDF verification flow',
@@ -57930,6 +58199,31 @@ export const en = {
       mobileDockRemaining: '{count} required left',
       mobileDockReady: 'Ready to confirm and submit',
     },
+    quickFollowUp: {
+      title: 'Quick Follow-Up',
+      subtitle: 'Share safe progress updates in Zalo groups and follow up 1-to-1 with pending signers.',
+      progressBadge: '{signed}/{total} signed',
+      confidentialTitle: 'Confidential internal document',
+      confidentialBody:
+        'Group progress copy is disabled for HR contracts and meeting minutes to protect privacy. Follow up privately 1-to-1 instead.',
+      groupSectionTitle: 'Zalo group progress update',
+      groupZeroLeakHelp: 'Includes document title and signing progress only. Never includes private signing links, OTPs, or PINs.',
+      copyGroupButton: 'Copy safe group progress update',
+      copyGroupCopied: 'Group update copied',
+      perSignerTitle: 'Private 1-to-1 signer follow-up',
+      perSignerWarningHelp: 'Each button copies a private reminder for one signer only. Never paste personal signing links into a group chat.',
+      currentTurnBadge: 'Current turn',
+      waitingQueueBadge: 'Waiting in queue',
+      waitingButtonLabel: 'Waiting for prior turn',
+      viewedBadge: 'Viewed',
+      copyingSigner: 'Preparing...',
+      copiedSigner: 'Copied private follow-up for {name}',
+      announceGroupCopied: 'Copied safe Zalo group progress update.',
+      toastGroupCopied: 'Copied safe group progress update (no private links included).',
+      announceSignerCopied: 'Copied private 1-to-1 follow-up for {name}.',
+      copyFailed: 'Could not copy to clipboard. Please try again.',
+      copyFailedMintedLink: 'A new link was created, but copying failed. Copy it from the newly created signing links card.',
+    },
     bulkPublicV2: {
       progressTitle: 'Bulk send progress',
       progressAria: 'Bulk send progress: {percent}%, {completed} of {total} recipients sent',
@@ -59078,6 +59372,7 @@ export const en = {
       openVerifyPage: 'Open the verification page',
       qrAria: 'QR code to the verification page',
       noCertificateCode: 'This envelope has no certificate code yet, so there is no verification link. The printout still lists the rest.',
+      noCertificateCodeWithQr: 'No certificate code yet. You can still scan the QR code below to compare the SHA-256 offline.',
       signersHeading: 'Signers',
       signersSummary: '{signed}/{total} signed, {otp} verified by OTP.',
       signerSignedAt: 'Signed {time}',
@@ -60486,10 +60781,11 @@ export const en = {
     },
     filters: {
       all: 'All',
-      flagged: '80% or more',
-      over: 'Over 100%',
+      flagged: 'Near limit (>= 80%)',
+      over: 'Over budget (>= 100%)',
       statusLabel: 'Status',
       clearAll: 'Clear filters',
+      removeStatus: 'Remove status filter',
     },
     kpi: {
       totalBudget: 'Total monthly budget',
@@ -60536,6 +60832,8 @@ export const en = {
       progressLabel: 'Budget utilization for {category}',
     },
     actions: {
+      exportCsv: 'Export CSV',
+      exportCsvDone: 'Exported {count} expense categories for {month} to CSV.',
       resetDefaults: 'Reset to 3m defaults',
       resetConfirmTitle: 'Reset monthly budgets to 3-month averages?',
       resetConfirmDesc: 'Custom caps for {month} will be removed so categories fall back to trailing 3-month posted averages.',
@@ -60546,6 +60844,20 @@ export const en = {
       generateSelected: 'Generate {count} drafts for {month}',
       selectAllDue: 'Select all ungenerated templates for this month',
       openInbox: 'Open Pending approval',
+    },
+    csv: {
+      headers: {
+        period: 'Period',
+        categoryCode: 'Category code',
+        accountCodes: 'Account codes',
+        categoryName: 'Category name',
+        currency: 'Currency',
+        budget: 'Budgeted amount',
+        actual: 'Actual spend',
+        variance: 'Variance amount',
+        utilizationPct: 'Utilization (%)',
+        status: 'Status',
+      },
     },
     editDialog: {
       title: 'Set budget cap for {month}',
@@ -61529,6 +61841,69 @@ export const en = {
         vatScopeBadge: 'Input VAT deduction',
         decree441VerifyBadge: 'Needs accountant verification under Decree 441/2026/ND-CP',
         decree441NoAutoApproveNote: 'CIT deductibility is never auto-approved. Accountant must verify form 01/TNDN, area/residence records, and payment vouchers.',
+        decree441InspectChecklist: 'Inspect evidence checklist',
+        decree441InspectChecklistAria: 'Inspect evidence checklist ({category})',
+        decree441ExportCsv: 'Export Decree 441 review list (CSV)',
+        decree441TruncatedSummary: 'Partial Decree 441 scan (> 1,000 records); cannot mark this pair clean.',
+        decree441TruncatedNote: 'Decree 441 scan hit the 1,000-record period cap. Older vouchers and purchase documents were not scanned and must be checked in Vouchers or Form 01/TNDN.',
+      },
+    },
+    decree441Drawer: {
+      closeDrawer: 'Close Decree 441 evidence checklist',
+      verifyBadge: 'Needs accountant verification under Decree 441/2026/ND-CP',
+      periodCitationBadge: 'Period {period} · Decree 441/2026/ND-CP',
+      categoryShortPurchase: '01/TNDN cash purchases',
+      categoryShortPayroll: 'Cash payroll and bonuses',
+      titlePurchase: 'Cash purchase evidence checklist (Decree 441/2026/ND-CP)',
+      titlePayroll: 'Cash payroll/bonus evidence checklist (Decree 441/2026/ND-CP)',
+      subtitleWithAmount: '{count} item(s) requiring accountant review of original documents · Total {amount}.',
+      subtitleCountOnly: '{count} item(s) requiring accountant review of original documents in this period.',
+      disclaimerTitle: 'CIT tax deductibility is never auto-decided',
+      disclaimerBody:
+        'Ludy only surfaces candidate items for review under Decree 441/2026/ND-CP and never auto-approves CIT deductibility. An accountant must verify original supporting records; input VAT non-cash rules (>= 5M VND) remain separate under Decree 181/2025/ND-CP.',
+      truncatedTitle: 'Partial scan: exceeded the 1,000-record period cap',
+      truncatedBody:
+        'This period has more than 1,000 cash payment vouchers or matching purchase documents. Older records are omitted from this drawer and CSV and must be reviewed in the cash book or Form 01/TNDN.',
+      checklistHeading: 'Required supporting evidence checklist',
+      checklistHint: 'Verify the original supporting records below before concluding CIT deductibility for tax finalization.',
+      itemRequiredBadge: 'Required',
+      itemPurchaseOnlyBadge: '01/TNDN purchases',
+      itemPayrollOnlyBadge: 'Cash payroll/bonus',
+      items: {
+        form01Tndn: {
+          title: 'Form 01/TNDN purchase list',
+          itemDetails:
+            'Complete the schedule of goods and services purchased without invoices (Form 01/TNDN) signed by the seller and the company legal representative.',
+        },
+        sellerIdResidence: {
+          title: 'Seller ID and residence confirmation',
+          itemDetails:
+            'Retain seller ID (CCCD/CMND) or household business registration, residence/address details, and proof of direct agricultural producer or household status.',
+        },
+        difficultArea: {
+          title: 'Difficult socio-economic area eligibility',
+          itemDetails:
+            'Verify records confirming the employee workplace or current residence is in an eligible difficult or specially difficult socio-economic area.',
+        },
+        signedCashVoucher: {
+          title: 'Signed cash payment voucher and source records',
+          itemDetails:
+            'Verify signed cash payment vouchers (account 111) with recipient signatures and disbursement approval, plus delivery receipts or signed cash payroll sheets.',
+        },
+      },
+      candidatesHeading: 'Flagged exception candidates ({count})',
+      unknownCounterparty: 'Unassigned counterparty',
+      sameDayTotalHint: 'Same-day total: {total}',
+      aggregateFallbackBody:
+        '{count} candidate item(s) flagged in this period. Open Form 01/TNDN or Vouchers to inspect each original document.',
+      openForm01Tndn: 'Open Form 01/TNDN',
+      openVouchers: 'Open Vouchers',
+      exportCsvAction: 'Export Decree 441 review list (CSV)',
+      table: {
+        reference: 'Reference',
+        date: 'Date',
+        counterparty: 'Counterparty',
+        amount: 'Amount (VND)',
       },
     },
     pairs: {
@@ -62999,6 +63374,15 @@ export const en = {
     filters: {
       statusLabel: 'Filter by status',
       allStatuses: 'All statuses',
+      agingGroupLabel: 'Filter advances by aging',
+      agingAll: 'All ({count})',
+      agingAllLoading: 'All',
+      agingOpen: 'Open ({count})',
+      agingOpenLoading: 'Open',
+      agingOverdue30d: 'Overdue > 30d',
+      clearFilters: 'Clear filters',
+      showingCount: 'Showing {shown} of {total} advances',
+      truncatedNotice: 'Loaded list reached the {limit}-record limit; counts and CSV export reflect loaded rows only.',
     },
     fields: {
       employee: 'Employee / recipient',
@@ -63007,6 +63391,7 @@ export const en = {
       dueDate: 'Settlement due date',
       dueDateOptional: 'Due date (optional)',
       dueShort: 'Due {date}',
+      daysOpenShort: 'Open {days}d',
       purpose: 'Purpose',
       amount: 'Advance amount',
       amountVnd: 'Amount (VND)',
@@ -63088,6 +63473,7 @@ export const en = {
       deterministicSource: 'Deterministic checks under Decree 181/2025/ND-CP and open TK 141 aging (works with AI off).',
       overdueSummary: '{count} open TK 141 advances are overdue for settlement (oldest overdue by {days} days).',
       overdueBadge: 'Overdue {days}d',
+      overdue30dBadge: 'Open {days}d (>30d)',
       nonCashVatRiskShort: '5M cash VAT risk',
       nonCashVatRiskSummary: '{count} expense claims contain cash payments >= 5M VND at risk of non-deductible input VAT.',
       nonCashVatRiskLines: 'Lines {lines} paid in cash >= 5M VND: input VAT is not deductible without non-cash payment proof.',
@@ -63135,6 +63521,8 @@ export const en = {
       scopedLabel: '{action}: {target}',
       openAdvancesWorkspace: 'Open advances (141) workspace',
       acknowledgeAndSubmit: 'Acknowledge & submit',
+      exportCsv: 'Export CSV',
+      exportCsvAria: 'Export CSV: {count} TK 141 advances',
     },
     validation: {
       employeeRequired: 'Please select an employee or recipient.',
@@ -63175,8 +63563,36 @@ export const en = {
     empty: {
       advancesTitle: 'No TK 141 advance requests yet',
       advancesDescription: 'Create your first advance request to track disbursements, due dates, and open TK 141 balances.',
+      advancesFilteredTitle: 'No advances match the active filter',
+      advancesFilteredDescription: 'Switch the aging or status filter to view other advance requests.',
       claimsTitle: 'No settlements or expense claims yet',
       claimsDescription: 'Create an advance settlement or direct reimbursement claim with automatic 5M VND VAT checks.',
+    },
+    csv: {
+      headers: {
+        reference: 'Advance reference',
+        employee: 'Employee',
+        advanceDate: 'Advance date',
+        dueDate: 'Due date',
+        purpose: 'Purpose',
+        currency: 'Currency',
+        requestedAmount: 'Requested amount',
+        disbursedAmount: 'Disbursed amount',
+        settledAmount: 'Settled / refunded amount',
+        remainingBalance: 'Remaining balance',
+        status: 'Status',
+        refundStatus: 'Refund status',
+        daysOpen: 'Days open',
+        overdue: 'Overdue > 30d',
+      },
+      refundStatus: {
+        not_applicable: 'N/A',
+        unrefunded: 'Open (unrefunded)',
+        partially_settled_or_refunded: 'Partially settled / refunded',
+        settled_or_refunded: 'Settled / refunded',
+      },
+      yes: 'Yes',
+      no: 'No',
     },
     defaults: {
       cashAccount: 'VND Cash on hand',
@@ -63719,7 +64135,6 @@ export const en = {
     },
   },
 } as const satisfies CatalogShape<Messages>;
-
 // Names every English message whose arguments differ from the Vietnamese one. The check runs over the sections of the catalog in five groups, by the first letter of the section's name, because one assertion over the whole
 // catalog reached TypeScript's limit on instantiations (TS2589, "excessively deep") once the catalog grew past it, and each statement gets its own budget. The last group takes every section the letter groups
 // leave out, so a section is checked whatever it is called. A message missing from English is still reported by `satisfies CatalogShape<Messages>` above.
