@@ -70,6 +70,18 @@ export function buildGntPrefillPatch(result: TaxFilingReceiptParseOut): GntPrefi
   return patch;
 }
 
+/**
+ * Returns `defaultValue` when a completed GNT auto-prefill applied `parsedValue` and the form
+ * field still holds that exact value; otherwise returns `currentValue` so user edits stay intact.
+ */
+export function resetUnmodifiedGntField<T extends string>(
+  currentValue: T,
+  parsedValue: T | undefined,
+  defaultValue: T,
+): T {
+  return parsedValue !== undefined && currentValue === parsedValue ? defaultValue : currentValue;
+}
+
 export interface GntReceiptAutoPrefillProps {
   canFile: boolean;
   slug: string;
