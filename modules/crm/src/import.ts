@@ -851,7 +851,7 @@ export const importCommit = defineCommand({
     if (input.customFields) {
       for (const entry of input.customFields) {
         if (Object.keys(entry.values).length > 0) {
-          customFieldsByRowNo.set(entry.rowNo, { ...(customFieldsByRowNo.get(entry.rowNo) ?? {}), ...entry.values });
+          customFieldsByRowNo.set(entry.rowNo, { ...customFieldsByRowNo.get(entry.rowNo), ...entry.values });
         }
       }
     }
