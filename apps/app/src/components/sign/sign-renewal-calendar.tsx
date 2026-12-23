@@ -121,7 +121,7 @@ export function SignRenewalCalendar({
     [renewals, deposits, installments, todayYmd, mode],
   );
 
-  const exportScope = useMemo(() => summarizeRenewalExportScope(renewals), [renewals]);
+  const exportScope = useMemo(() => summarizeRenewalExportScope(renewals, todayYmd), [renewals, todayYmd]);
   const renewalsAtSourceCap = (renewals?.length ?? 0) >= RENEWAL_CALENDAR_SOURCE_LIMIT;
 
   const handleExportCsv = () => {

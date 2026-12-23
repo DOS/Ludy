@@ -230,6 +230,38 @@ describe('renewal-export: RFC 5545 .ics builder', () => {
     expect(unfolded).toContain('Giá trị hợp đồng: 45000000 VND');
   });
 
+  it('filters past events and adjusts urgent VALARM triggers when todayYmd is provided', () => {
+    const items: RenewalExportItem[] = [
+      makeItem({
+        envelopeId: 'env-past',
+        envelopeTitle: 'Past Contract',
+        renewalNoticeDate: '2026-10-01',
+        renewalNoticeDays: 30,
+        expiryDate: '2026-11-01',
+      }),
+      makeItem({
+        envelopeId: 'env-urgent',
+        envelopeTitle: 'Urgent Contract',
+        renewalNoticeDate: '2026-12-10',
+        renewalNoticeDays: 30,
+        expiryDate: '2026-12-13',
+      }),
+    ];
+
+    expect(countRenewalCalendarIcsEvents(items, { todayYmd: '2026-12-10' })).toBe(2);
+    const ics = buildRenewalCalendarIcs(items, {
+      locale: 'en',
+      todayYmd: '2026-12-10',
+      now: new Date('2026-12-10T00:00:00Z'),
+    });
+    const unfolded = ics.replace(/\r\n /g, '');
+    expect(unfolded).not.toContain('env-past');
+    expect(unfolded).toContain('UID:ludy-sign-renewal-notice-env-urgent@ludy');
+    expect(unfolded).toContain('TRIGGER:PT0S');
+    expect(unfolded).toContain('UID:ludy-sign-renewal-expiry-env-urgent@ludy');
+    expect(unfolded).toContain('TRIGGER:-P3D');
+  });
+
   it('builds safe filenames with YYYY-MM-DD validation', () => {
     expect(renewalRegisterCsvFilename('2026-12-23')).toBe('ludy-sign-renewal-register-2026-12-23.csv');
     expect(renewalRegisterCsvFilename('bad-date')).toBe('ludy-sign-renewal-register-export.csv');

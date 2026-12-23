@@ -170,13 +170,36 @@ function sanitizeUidToken(id: string): string {
   return clean || 'renewal';
 }
 
-function filterItems(items: readonly RenewalExportItem[]): {
+function diffYmdDays(targetYmd: string, anchorYmd: string): number | null {
+  const target = parseValidYmd(targetYmd);
+  const anchor = parseValidYmd(anchorYmd);
+  if (!target || !anchor) return null;
+  const targetMs = Date.UTC(target.y, target.m - 1, target.d);
+  const anchorMs = Date.UTC(anchor.y, anchor.m - 1, anchor.d);
+  return Math.round((targetMs - anchorMs) / MS_PER_DAY);
+}
+
+function resolveAlarmTrigger(ymd: string, todayYmd: string | null): string {
+  if (!todayYmd) return `-P${String(DEFAULT_ALARM_DAYS_BEFORE)}D`;
+  const daysUntil = diffYmdDays(ymd, todayYmd);
+  if (daysUntil === null || daysUntil >= DEFAULT_ALARM_DAYS_BEFORE) {
+    return `-P${String(DEFAULT_ALARM_DAYS_BEFORE)}D`;
+  }
+  if (daysUntil >= 1) return `-P${String(daysUntil)}D`;
+  return 'PT0S';
+}
+
+function filterItems(
+  items: readonly RenewalExportItem[],
+  todayYmd?: string | undefined,
+): {
   items: RenewalExportItem[];
   excludedConfidentialCount: number;
   icsEventCount: number;
 } {
   const seen = new Set<string>();
   const filtered: RenewalExportItem[] = [];
+  const minYmd = validYmd(todayYmd);
   let excludedConfidentialCount = 0;
   let icsEventCount = 0;
 
@@ -191,8 +214,10 @@ function filterItems(items: readonly RenewalExportItem[]): {
     }
     if (isInactiveRenewal(item)) continue;
     filtered.push(item);
-    if (resolveActionableNoticeDate(item)) icsEventCount += 1;
-    if (validYmd(item.expiryDate)) icsEventCount += 1;
+    const notice = resolveActionableNoticeDate(item);
+    if (notice && (!minYmd || notice >= minYmd)) icsEventCount += 1;
+    const expiry = validYmd(item.expiryDate);
+    if (expiry && (!minYmd || expiry >= minYmd)) icsEventCount += 1;
   }
 
   filtered.sort((a, b) => {
@@ -335,6 +360,7 @@ function buildAllDayVEvent(params: {
   ymd: string;
   summary: string;
   description: string;
+  todayYmd: string | null;
 }): string[] {
   const startDate = params.ymd.replaceAll('-', '');
   const endDate = nextDayIcsDate(params.ymd);
@@ -342,6 +368,7 @@ function buildAllDayVEvent(params: {
 
   const escapedSummary = escapeIcsText(params.summary);
   const escapedDescription = escapeIcsText(params.description);
+  const trigger = resolveAlarmTrigger(params.ymd, params.todayYmd);
 
   return [
     'BEGIN:VEVENT',
@@ -354,7 +381,7 @@ function buildAllDayVEvent(params: {
     'STATUS:CONFIRMED',
     'BEGIN:VALARM',
     'ACTION:DISPLAY',
-    `TRIGGER:-P${String(DEFAULT_ALARM_DAYS_BEFORE)}D`,
+    `TRIGGER:${trigger}`,
     `DESCRIPTION:${escapedSummary}`,
     'END:VALARM',
     'END:VEVENT',
@@ -364,9 +391,10 @@ function buildAllDayVEvent(params: {
 function buildIcsFromFiltered(
   exportable: readonly RenewalExportItem[],
   locale: RenewalExportLocale,
-  now?: Date | undefined,
+  options?: { todayYmd?: string | undefined; now?: Date | undefined },
 ): string {
-  const dtstamp = icsUtcStamp(now ?? new Date());
+  const dtstamp = icsUtcStamp(options?.now ?? new Date());
+  const minYmd = validYmd(options?.todayYmd);
   const calName =
     locale === 'en'
       ? 'Ludy eSign - Contract Renewal Calendar'
@@ -388,7 +416,7 @@ function buildIcsFromFiltered(
     const noticeDate = resolveActionableNoticeDate(item);
     const expiryDate = validYmd(item.expiryDate);
 
-    if (noticeDate) {
+    if (noticeDate && (!minYmd || noticeDate >= minYmd)) {
       lines.push(
         ...buildAllDayVEvent({
           uid: `ludy-sign-renewal-notice-${uidToken}@ludy`,
@@ -396,11 +424,12 @@ function buildIcsFromFiltered(
           ymd: noticeDate,
           summary: locale === 'en' ? `[Renewal Notice] ${title}` : `[Hạn báo gia hạn] ${title}`,
           description,
+          todayYmd: minYmd,
         }),
       );
     }
 
-    if (expiryDate) {
+    if (expiryDate && (!minYmd || expiryDate >= minYmd)) {
       lines.push(
         ...buildAllDayVEvent({
           uid: `ludy-sign-renewal-expiry-${uidToken}@ludy`,
@@ -408,6 +437,7 @@ function buildIcsFromFiltered(
           ymd: expiryDate,
           summary: locale === 'en' ? `[Contract Expiry] ${title}` : `[Hết hạn hợp đồng] ${title}`,
           description,
+          todayYmd: minYmd,
         }),
       );
     }
@@ -415,6 +445,25 @@ function buildIcsFromFiltered(
 
   lines.push('END:VCALENDAR');
   return `${lines.map(foldIcsLine).join('\r\n')}\r\n`;
+}
+
+export function buildAppRenewalRegisterCsv(
+  renewals: readonly SignObligationRenewalListItem[] | null | undefined,
+  options: { locale: RenewalExportLocale },
+): string {
+  const filtered = filterItems(toRenewalExportItems(renewals));
+  return buildCsvFromFiltered(filtered.items, options.locale);
+}
+
+export function buildAppRenewalCalendarIcs(
+  renewals: readonly SignObligationRenewalListItem[] | null | undefined,
+  options: { locale: RenewalExportLocale; todayYmd?: string | undefined; now?: Date | undefined },
+): string {
+  const filtered = filterItems(toRenewalExportItems(renewals), options.todayYmd);
+  return buildIcsFromFiltered(filtered.items, options.locale, {
+    todayYmd: options.todayYmd,
+    now: options.now,
+  });
 }
 
 export function toRenewalExportItems(
@@ -443,12 +492,13 @@ export function toRenewalExportItems(
 
 export function summarizeRenewalExportScope(
   renewals: readonly SignObligationRenewalListItem[] | null | undefined,
+  todayYmd?: string | undefined,
 ): {
   exportableCount: number;
   icsEventCount: number;
   excludedConfidentialCount: number;
 } {
-  const filtered = filterItems(toRenewalExportItems(renewals));
+  const filtered = filterItems(toRenewalExportItems(renewals), todayYmd);
   return {
     exportableCount: filtered.items.length,
     icsEventCount: filtered.icsEventCount,
@@ -512,7 +562,7 @@ export function downloadRenewalCalendarIcs(
   renewals: readonly SignObligationRenewalListItem[] | null | undefined,
   options: { locale: RenewalExportLocale; todayYmd?: string | undefined; now?: Date | undefined },
 ): RenewalExportDownloadResult {
-  const filtered = filterItems(toRenewalExportItems(renewals));
+  const filtered = filterItems(toRenewalExportItems(renewals), options.todayYmd);
   if (filtered.icsEventCount === 0) {
     return {
       ok: false,
@@ -520,7 +570,10 @@ export function downloadRenewalCalendarIcs(
       excludedConfidentialCount: filtered.excludedConfidentialCount,
     };
   }
-  const ics = buildIcsFromFiltered(filtered.items, options.locale, options.now);
+  const ics = buildIcsFromFiltered(filtered.items, options.locale, {
+    todayYmd: options.todayYmd,
+    now: options.now,
+  });
   const safeDate = validYmd(options.todayYmd) ?? 'export';
   const filename = `ludy-sign-renewals-${safeDate}.ics`;
   const ok = triggerBrowserFileDownload(filename, ics, 'text/calendar;charset=utf-8');

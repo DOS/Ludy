@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// SSR and helper tests for eSign Wave 39B / Slice 113 (#12007):
+// SSR, real-output, and DOM-download tests for eSign Wave 39B / Slice 113 (#12007):
 // 1-click Contract Renewal Register CSV (Excel) and Calendar (.ics) export in SignRenewalCalendar.
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -8,7 +8,15 @@ import { describe, expect, it, vi as vitest } from 'vitest';
 import type { SignObligationRenewalListItem } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi } from '../src/i18n/messages/vi.ts';
-import { summarizeRenewalExportScope, toRenewalExportItems } from '../src/lib/sign-renewal-export.ts';
+import {
+  RENEWAL_EXPORT_UTF8_BOM,
+  buildAppRenewalCalendarIcs,
+  buildAppRenewalRegisterCsv,
+  downloadRenewalCalendarIcs,
+  downloadRenewalRegisterCsv,
+  summarizeRenewalExportScope,
+  toRenewalExportItems,
+} from '../src/lib/sign-renewal-export.ts';
 
 vitest.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement: h } = await import('react');
@@ -40,10 +48,13 @@ function makeRenewal(
   n: number,
   overrides: {
     title?: string;
+    counterpartyName?: string | null;
     sourceKind?: SignObligationRenewalListItem['envelope']['sourceKind'];
     expiryDate?: string | null;
     renewalNoticeDate?: string | null;
     renewalNoticeDays?: number | null;
+    contractValue?: string | null;
+    currency?: string;
   } = {},
 ): SignObligationRenewalListItem {
   const id = envId(n);
@@ -80,13 +91,13 @@ function makeRenewal(
       orgId: ORG_ID,
       envelopeId: id,
       status: 'confirmed',
-      counterpartyName: 'Công ty TNHH Minh An',
+      counterpartyName: overrides.counterpartyName === undefined ? 'Công ty TNHH Minh An' : overrides.counterpartyName,
       effectiveDate: '2026-01-01',
       expiryDate: overrides.expiryDate === undefined ? '2027-01-15' : overrides.expiryDate,
       renewalNoticeDays: overrides.renewalNoticeDays === undefined ? 30 : overrides.renewalNoticeDays,
       autoRenew: true,
-      contractValue: '24000000',
-      currency: 'VND',
+      contractValue: overrides.contractValue === undefined ? '24000000' : overrides.contractValue,
+      currency: overrides.currency ?? 'VND',
       obligations: [],
       proposal: null,
       promptVersion: null,
@@ -130,12 +141,144 @@ describe('SignRenewalCalendar CSV & .ics 1-click export (#12007)', () => {
       makeRenewal(3, { sourceKind: 'meeting_minutes', title: 'Biên bản họp' }),
     ];
     expect(toRenewalExportItems(renewals)).toHaveLength(3);
-    const scope = summarizeRenewalExportScope(renewals);
+    const scope = summarizeRenewalExportScope(renewals, TODAY);
     expect(scope).toEqual({
       exportableCount: 1,
       icsEventCount: 2,
       excludedConfidentialCount: 2,
     });
+  });
+
+  it('produces formula-safe UTF-8 BOM CSV with VND/USD decimals and excludes confidential titles', () => {
+    const csv = buildAppRenewalRegisterCsv(
+      [
+        makeRenewal(101, {
+          title: '=CMD("calc")',
+          counterpartyName: 'Công ty A, "Miền Nam"',
+          contractValue: '24000000.00',
+          currency: 'VND',
+        }),
+        makeRenewal(102, {
+          title: '  +SUM(A1:A2)',
+          counterpartyName: 'Global Partner',
+          contractValue: '1250.5',
+          currency: 'USD',
+        }),
+        makeRenewal(103, {
+          sourceKind: 'hr_contract',
+          title: 'Hợp đồng lao động bí mật',
+        }),
+        makeRenewal(104, {
+          sourceKind: 'meeting_minutes',
+          title: 'Biên bản họp kín HĐQT',
+        }),
+      ],
+      { locale: 'vi' },
+    );
+
+    expect(csv.startsWith(RENEWAL_EXPORT_UTF8_BOM)).toBe(true);
+    expect(csv).toContain('\r\n');
+    expect(csv).not.toContain('Hợp đồng lao động bí mật');
+    expect(csv).not.toContain('Biên bản họp kín HĐQT');
+    expect(csv).toContain(`"'=CMD(""calc"")"`);
+    expect(csv).toContain('"Công ty A, ""Miền Nam"""');
+    expect(csv).toContain(',24000000,VND,');
+    expect(csv).toContain("'  +SUM(A1:A2)");
+    expect(csv).toContain(',1250.50,USD,');
+  });
+
+  it('produces RFC 5545 .ics with CRLF, 75-octet UTF-8 folding, escaping, past-event filtering, and urgent alarms', () => {
+    const longTitle = `Hợp đồng dịch vụ; Quận 1, TP.HCM ${'gia hạn bảo trì định kỳ '.repeat(4)}`;
+    const ics = buildAppRenewalCalendarIcs(
+      [
+        makeRenewal(201, {
+          title: longTitle,
+          renewalNoticeDate: '2026-12-13',
+          renewalNoticeDays: 30,
+          expiryDate: '2027-01-15',
+        }),
+        makeRenewal(202, {
+          title: 'Hợp đồng đã hết hạn năm ngoái',
+          renewalNoticeDate: '2025-11-01',
+          renewalNoticeDays: 30,
+          expiryDate: '2025-12-01',
+        }),
+        makeRenewal(203, {
+          sourceKind: 'hr_contract',
+          title: 'Hợp đồng lao động mật',
+        }),
+      ],
+      {
+        locale: 'vi',
+        todayYmd: TODAY,
+        now: new Date('2026-12-10T09:00:00Z'),
+      },
+    );
+
+    expect(ics.startsWith('BEGIN:VCALENDAR\r\nVERSION:2.0\r\n')).toBe(true);
+    expect(ics.endsWith('END:VCALENDAR\r\n')).toBe(true);
+    expect(ics.replace(/\r\n/g, '')).not.toContain('\n');
+
+    const encoder = new TextEncoder();
+    for (const line of ics.slice(0, -2).split('\r\n')) {
+      expect(encoder.encode(line).length).toBeLessThanOrEqual(75);
+    }
+
+    const unfolded = ics.replace(/\r\n /g, '');
+    expect(unfolded).not.toContain('Hợp đồng đã hết hạn năm ngoái');
+    expect(unfolded).not.toContain('Hợp đồng lao động mật');
+    expect(unfolded).toContain('Hợp đồng dịch vụ\\; Quận 1\\, TP.HCM');
+    // Notice is 3 days after TODAY (2026-12-10 -> 2026-12-13), so trigger adjusts to -P3D; expiry keeps -P7D.
+    expect(unfolded).toContain('TRIGGER:-P3D');
+    expect(unfolded).toContain('TRIGGER:-P7D');
+  });
+
+  it('triggers browser file downloads via stubbed DOM for CSV and .ics', () => {
+    const clicked: Array<{ download: string; href: string }> = [];
+    const revoked: string[] = [];
+    const fakeAnchor = {
+      href: '',
+      download: '',
+      rel: '',
+      style: { display: '' },
+      click() {
+        clicked.push({ download: this.download, href: this.href });
+      },
+    };
+    const fakeDocument = {
+      createElement: () => fakeAnchor,
+      body: {
+        appendChild: () => {},
+        removeChild: () => {},
+      },
+    };
+    const origDocument = globalThis.document;
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+
+    Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true });
+    URL.createObjectURL = () => 'blob:ludy-test-download';
+    URL.revokeObjectURL = (url: string) => {
+      revoked.push(url);
+    };
+
+    try {
+      const sample = [makeRenewal(301)];
+      const csvRes = downloadRenewalRegisterCsv(sample, { locale: 'vi', todayYmd: TODAY });
+      const icsRes = downloadRenewalCalendarIcs(sample, { locale: 'vi', todayYmd: TODAY });
+
+      expect(csvRes).toEqual({ ok: true, exportedCount: 1, excludedConfidentialCount: 0 });
+      expect(icsRes).toEqual({ ok: true, exportedCount: 2, excludedConfidentialCount: 0 });
+      expect(clicked.map((entry) => entry.download)).toEqual([
+        `ludy-sign-renewal-register-${TODAY}.csv`,
+        `ludy-sign-renewals-${TODAY}.ics`,
+      ]);
+      expect(revoked).toEqual(['blob:ludy-test-download', 'blob:ludy-test-download']);
+    } finally {
+      Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true });
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+    }
   });
 
   it('renders enabled CSV and .ics buttons with 44px tap targets and confidential exclusion notice', () => {
@@ -158,6 +301,24 @@ describe('SignRenewalCalendar CSV & .ics 1-click export (#12007)', () => {
     expect(html).toContain('data-testid="sign-renewal-calendar-export-confidential-default"');
     expect(html).toContain('data-testid="sign-renewal-calendar-export-confidential-excluded"');
     expect(html).toContain('Đã loại trừ 1 hợp đồng nhân sự hoặc biên bản họp bảo mật khỏi tệp xuất.');
+  });
+
+  it('disables .ics button when all renewal dates are in the past while keeping CSV enabled', () => {
+    const html = renderEn(
+      <SignRenewalCalendar
+        slug="demo"
+        todayYmd={TODAY}
+        renewals={[
+          makeRenewal(15, {
+            renewalNoticeDate: '2025-11-01',
+            expiryDate: '2025-12-01',
+          }),
+        ]}
+      />,
+    );
+
+    expect(html).not.toMatch(/disabled=""[^>]*data-testid="sign-renewal-calendar-export-csv"/);
+    expect(html).toMatch(/disabled=""[^>]*data-testid="sign-renewal-calendar-export-ics"/);
   });
 
   it('disables CSV and .ics buttons when only confidential envelopes exist', () => {

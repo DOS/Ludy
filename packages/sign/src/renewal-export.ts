@@ -52,6 +52,12 @@ export interface RenewalRegisterCsvOptions extends RenewalExportFilterOptions {
 export interface RenewalCalendarIcsOptions extends RenewalExportFilterOptions {
   locale?: RenewalExportLocale | undefined;
   now?: Date | undefined;
+  /**
+   * Optional `YYYY-MM-DD` anchor date. When set, events dated before `todayYmd` are omitted from
+   * `.ics` exports and urgent events within `alarmDaysBefore` days receive an adjusted upcoming
+   * reminder trigger.
+   */
+  todayYmd?: string | undefined;
   /** Reminder lead time in days before each notice/expiry event (default 7 -> `-P7D`). */
   alarmDaysBefore?: number | undefined;
 }
@@ -394,6 +400,24 @@ function buildEventDescription(item: RenewalExportItem, locale: RenewalExportLoc
   return lines.join('\n');
 }
 
+function diffYmdDays(targetYmd: string, anchorYmd: string): number | null {
+  const target = parseValidYmd(targetYmd);
+  const anchor = parseValidYmd(anchorYmd);
+  if (!target || !anchor) return null;
+  const targetMs = Date.UTC(target.y, target.m - 1, target.d);
+  const anchorMs = Date.UTC(anchor.y, anchor.m - 1, anchor.d);
+  return Math.round((targetMs - anchorMs) / MS_PER_DAY);
+}
+
+function resolveAlarmTrigger(ymd: string, alarmDaysBefore: number, todayYmd: string | null): string | null {
+  if (alarmDaysBefore <= 0) return null;
+  if (!todayYmd) return `-P${String(alarmDaysBefore)}D`;
+  const daysUntil = diffYmdDays(ymd, todayYmd);
+  if (daysUntil === null || daysUntil >= alarmDaysBefore) return `-P${String(alarmDaysBefore)}D`;
+  if (daysUntil >= 1) return `-P${String(daysUntil)}D`;
+  return 'PT0S';
+}
+
 function buildAllDayVEvent(params: {
   uid: string;
   dtstamp: string;
@@ -401,6 +425,7 @@ function buildAllDayVEvent(params: {
   summary: string;
   description: string;
   alarmDaysBefore: number;
+  todayYmd: string | null;
 }): string[] {
   const startDate = params.ymd.replaceAll('-', '');
   const endDate = nextDayIcsDate(params.ymd);
@@ -420,11 +445,12 @@ function buildAllDayVEvent(params: {
     'STATUS:CONFIRMED',
   ];
 
-  if (params.alarmDaysBefore > 0) {
+  const trigger = resolveAlarmTrigger(params.ymd, params.alarmDaysBefore, params.todayYmd);
+  if (trigger) {
     lines.push(
       'BEGIN:VALARM',
       'ACTION:DISPLAY',
-      `TRIGGER:-P${String(params.alarmDaysBefore)}D`,
+      `TRIGGER:${trigger}`,
       `DESCRIPTION:${escapedSummary}`,
       'END:VALARM',
     );
@@ -439,13 +465,16 @@ function buildAllDayVEvent(params: {
  */
 export function countRenewalCalendarIcsEvents(
   items: readonly RenewalExportItem[] | null | undefined,
-  options: RenewalExportFilterOptions = {},
+  options: RenewalExportFilterOptions & { todayYmd?: string | undefined } = {},
 ): number {
   const { items: exportable } = filterExportableRenewalItems(items, options);
+  const minYmd = validYmd(options.todayYmd);
   let count = 0;
   for (const item of exportable) {
-    if (resolveActionableNoticeDate(item)) count += 1;
-    if (validYmd(item.expiryDate)) count += 1;
+    const notice = resolveActionableNoticeDate(item);
+    if (notice && (!minYmd || notice >= minYmd)) count += 1;
+    const expiry = validYmd(item.expiryDate);
+    if (expiry && (!minYmd || expiry >= minYmd)) count += 1;
   }
   return count;
 }
@@ -463,6 +492,7 @@ export function buildRenewalCalendarIcs(
   const locale: RenewalExportLocale = options.locale === 'en' ? 'en' : 'vi';
   const { items: exportable } = filterExportableRenewalItems(items, options);
   const dtstamp = icsUtcStamp(options.now ?? new Date());
+  const minYmd = validYmd(options.todayYmd);
   const alarmDaysBefore =
     typeof options.alarmDaysBefore === 'number' &&
     Number.isInteger(options.alarmDaysBefore) &&
@@ -491,7 +521,7 @@ export function buildRenewalCalendarIcs(
     const noticeDate = resolveActionableNoticeDate(item);
     const expiryDate = validYmd(item.expiryDate);
 
-    if (noticeDate) {
+    if (noticeDate && (!minYmd || noticeDate >= minYmd)) {
       const noticeSummary =
         locale === 'en' ? `[Renewal Notice] ${title}` : `[Hạn báo gia hạn] ${title}`;
       lines.push(
@@ -502,11 +532,12 @@ export function buildRenewalCalendarIcs(
           summary: noticeSummary,
           description,
           alarmDaysBefore,
+          todayYmd: minYmd,
         }),
       );
     }
 
-    if (expiryDate) {
+    if (expiryDate && (!minYmd || expiryDate >= minYmd)) {
       const expirySummary =
         locale === 'en' ? `[Contract Expiry] ${title}` : `[Hết hạn hợp đồng] ${title}`;
       lines.push(
@@ -517,6 +548,7 @@ export function buildRenewalCalendarIcs(
           summary: expirySummary,
           description,
           alarmDaysBefore,
+          todayYmd: minYmd,
         }),
       );
     }
