@@ -259,8 +259,8 @@ function isFullRangeToken(token: string): boolean {
   return token.split('/').every(isFullRangePart) && /\d{4}/u.test(token);
 }
 
-// A sign or a currency word right before a token (a "$", "€", "USD", "USD:" ahead of "12-15.10.2026"): the token is a figure's tail, not a date, so it is not taken out before the units are read.
-const AMOUNT_START_BEFORE = /(?:[$€₫£¥]|(?:^|[^a-z])(?:usd|eur|vnd|vnđ)\s*(?:[:)\]]\s*)?)$/iu;
+// A sign or a currency word right before a token, with or without a blank between them (a "$", "$ ", "€", "USD", "USD:" ahead of "12-15.10.2026"): the token is a figure's tail, not a date, so it is not taken out before the units are read.
+const AMOUNT_START_BEFORE = /(?:[$€₫£¥]\s*|(?:^|[^a-z])(?:usd|eur|vnd|vnđ)\s*(?:[:)\]]\s*)?)$/iu;
 
 // A chain of digit groups joined by slashes that holds seven digits or more ("0912/345/678"): a phone number split by slashes. A date or a range has been taken out before this is read, and "15/10" or "5/10 - 20/10" holds four.
 // The pattern always matches (zero slashes are allowed) and so consumes a whole run once: a long run of digits is read in one pass, not once from every digit.

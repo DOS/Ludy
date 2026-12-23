@@ -83,6 +83,7 @@ describe('a figure never leaks (the leak grid)', () => {
 describe('a figure glued to a date or a range is never taken for a date (review of #12253)', () => {
   it.each([
     'Giá 15.10.2026/1.5-2.5 triệu', 'Giảm 15.10.2026/1.5-2.5%', 'Lãi 2025-2026/7.50-8.50%', 'Giá 15.10.2026/1.50-2.50$', 'Giá 2025-2026/1.50-2.50 USD', 'Giá 1.50-2.50/15.10.2026 USD',
+    'Giá $ 12-15.10.2026', 'Giá $ 1.5-15.10.2026', 'Giá $ 15.10.2026-20.10.2026', 'Giá € 5-15.10.2026',
     'Phí 15.10.2026/2.5-3.5 tr', 'Giá 15.10.2026/1.5-2.5 (USD)', 'Giá 15.10.2026/1.5-2.5 €', '15.10.2026/2025-2026 đồng', 'Giá 15.10.2026-1.5 triệu', 'Giá $12-15.10.2026', 'Giá USD 5-15.10.2026',
   ])('leaves out %s', (line) => {
     for (const frame of FRAMES) for (const form of forms(frame(line))) expect(isLeftOut(form), form).toBe(true);
@@ -101,7 +102,7 @@ describe('a figure glued to a date or a range is never taken for a date (review 
   });
 
   it('leaves out a sign or a currency word right before a date range that a figure may end', () => {
-    for (const before of ['$', '€', '£', '₫', 'USD ', 'usd: ', 'EUR ', 'VND ', 'vnđ ', '(USD) ', 'Giá $', 'Giá USD ', 'Giá USD: ']) for (const token of ['12-15.10.2026', '5-15.10.2026', '1.5-15.10.2026', '15.10.2026-20.10.2026', '15.10-20.10.2026']) {
+    for (const before of ['$', '$ ', '€', '€ ', '£ ', '₫ ', '¥ ', '$  ', 'USD ', 'usd: ', 'EUR ', 'VND ', 'vnđ ', '(USD) ', 'Giá $', 'Giá $ ', 'Giá USD ', 'Giá USD: ']) for (const token of ['12-15.10.2026', '5-15.10.2026', '1.5-15.10.2026', '15.10.2026-20.10.2026', '15.10-20.10.2026']) {
       const line = `Giá ${before}${token}`;
       expect(isLeftOut(line), line).toBe(true);
     }
