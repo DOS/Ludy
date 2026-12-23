@@ -31915,6 +31915,7 @@ export const vi = {
     auditFilterAll: 'Tất cả kết nối đối tác',
     auditExportCsv: 'Xuất CSV',
     auditExportCsvAria: 'Xuất CSV nhật ký truy cập đối tác',
+    auditExportCappedNotice: 'Đã xuất {limit, number} bản ghi mới nhất (mức tối đa mỗi lần xuất). Hãy lọc theo từng đối tác để thu hẹp.',
     auditRefresh: 'Làm mới',
     auditEmpty: 'Chưa ghi nhận lượt gọi API nào từ đối tác kế toán.',
     auditNoScope: 'Không có',

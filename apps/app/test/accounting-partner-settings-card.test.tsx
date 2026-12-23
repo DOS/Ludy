@@ -40,9 +40,12 @@ vi.mock('../src/lib/api.ts', async () => {
 const {
   AccountingPartnerSettingsCard,
   PARTNER_AUDIT_CSV_HEADERS,
+  PARTNER_AUDIT_EXPORT_LIMIT,
   buildPartnerAuditCsv,
   daysUntilGrantExpiry,
+  downloadPartnerAuditCsv,
   escapePartnerAuditCsvCell,
+  exportPartnerAuditCsvRows,
   isPartnerGrantActive,
   isPartnerGrantExpiringSoon,
   partnerAuditCsvFilename,
@@ -261,9 +264,11 @@ describe('AccountingPartnerSettingsCard (#11761)', () => {
     expect(daysUntilGrantExpiry({ revokedAt: null, expiresAt: new Date(now).toISOString() }, now)).toBeNull();
     expect(isPartnerGrantExpiringSoon({ revokedAt: null, expiresAt: new Date(now).toISOString() }, now)).toBe(false);
 
-    // Invalid timestamp fails safe.
+    // Invalid timestamp or non-finite nowMs fails safe.
     expect(daysUntilGrantExpiry({ revokedAt: null, expiresAt: 'not-a-date' }, now)).toBeNull();
     expect(isPartnerGrantExpiringSoon({ revokedAt: null, expiresAt: 'not-a-date' }, now)).toBe(false);
+    expect(daysUntilGrantExpiry({ revokedAt: null, expiresAt: new Date(now + dayMs).toISOString() }, Number.NaN)).toBeNull();
+    expect(isPartnerGrantExpiringSoon({ revokedAt: null, expiresAt: new Date(now + dayMs).toISOString() }, Number.NaN)).toBe(false);
 
     // 1 ms remaining -> 1 day, expiring soon.
     expect(daysUntilGrantExpiry({ revokedAt: null, expiresAt: new Date(now + 1).toISOString() }, now)).toBe(1);
@@ -341,6 +346,121 @@ describe('AccountingPartnerSettingsCard (#11761)', () => {
       'accounting-partner-audit-00000000-2026-12-23.csv',
     );
     expect(partnerAuditCsvFilename('../bad/path', fixedDate)).toBe('accounting-partner-audit-badpath-2026-12-23.csv');
+  });
+
+  it('fetches up to 200 filtered rows, downloads a UTF-8 BOM CSV blob, and signals when the 200-row cap is reached (#12016)', async () => {
+    const makeRow = (index: number): PartnerAuditListItem => ({
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      grantId: '00000000-0000-4000-8000-000000000101',
+      clientId: index === 0 ? '=formula-client' : `client-${index}`,
+      scopeUsed: 'finance:partner:read',
+      httpMethod: 'GET',
+      endpoint: `/partner/v1/ledger/${index}`,
+      httpStatus: 200,
+      requestRef: `req-${index}`,
+      createdAt: '2026-12-23T06:00:00Z',
+    });
+
+    // Capture the Blob and anchor interactions in downloadPartnerAuditCsv.
+    const capturedBlobs: Blob[] = [];
+    let clicked = false;
+    let removed = false;
+    const fakeAnchor = {
+      href: '',
+      download: '',
+      style: { display: '' },
+      click: () => {
+        clicked = true;
+      },
+      remove: () => {
+        removed = true;
+      },
+    };
+    const origDocument = globalThis.document;
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const revokedUrls: string[] = [];
+      URL.createObjectURL = (blob: Blob | MediaSource) => {
+        capturedBlobs.push(blob as Blob);
+        return 'blob:partner-audit-test';
+      };
+      URL.revokeObjectURL = (url: string) => {
+        revokedUrls.push(url);
+      };
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {
+          createElement: () => fakeAnchor,
+          body: {
+            append: () => undefined,
+          },
+        },
+      });
+
+      const requestedInputs: Array<{ grantId?: string; limit: number }> = [];
+      const seventyFiveRows = Array.from({ length: 75 }, (_, i) => makeRow(i));
+      const partialResult = await exportPartnerAuditCsvRows({
+        grantId: '00000000-0000-4000-8000-000000000101',
+        fetchAudit: async (input) => {
+          requestedInputs.push(input);
+          return seventyFiveRows;
+        },
+        download: downloadPartnerAuditCsv,
+        now: new Date('2026-12-23T08:00:00Z'),
+      });
+
+      expect(requestedInputs).toEqual([
+        { grantId: '00000000-0000-4000-8000-000000000101', limit: PARTNER_AUDIT_EXPORT_LIMIT },
+      ]);
+      expect(partialResult).toEqual({
+        exportedCount: 75,
+        truncatedAtLimit: false,
+        filename: 'accounting-partner-audit-00000000-2026-12-23.csv',
+      });
+      expect(clicked).toBe(true);
+      expect(removed).toBe(true);
+      expect(fakeAnchor.download).toBe('accounting-partner-audit-00000000-2026-12-23.csv');
+      expect(capturedBlobs).toHaveLength(1);
+      expect(capturedBlobs[0]!.type).toBe('text/csv;charset=utf-8');
+      const blobText = await capturedBlobs[0]!.text();
+      expect(blobText.startsWith('\uFEFF')).toBe(true);
+      const blobLines = blobText.slice(1).split('\r\n');
+      expect(blobLines).toHaveLength(76);
+      expect(blobLines[1]).toContain("'=formula-client");
+
+      vi.advanceTimersByTime(1000);
+      expect(revokedUrls).toEqual(['blob:partner-audit-test']);
+
+      // When 200 rows come back, truncatedAtLimit is true so the UI displays the cap notice.
+      const cappedRows = Array.from({ length: PARTNER_AUDIT_EXPORT_LIMIT }, (_, i) => makeRow(i));
+      const cappedResult = await exportPartnerAuditCsvRows({
+        grantId: '',
+        fetchAudit: async (input) => {
+          requestedInputs.push(input);
+          return cappedRows;
+        },
+        download: () => undefined,
+        now: new Date('2026-12-23T08:00:00Z'),
+      });
+      expect(requestedInputs[1]).toEqual({ limit: PARTNER_AUDIT_EXPORT_LIMIT });
+      expect(cappedResult.exportedCount).toBe(PARTNER_AUDIT_EXPORT_LIMIT);
+      expect(cappedResult.truncatedAtLimit).toBe(true);
+      expect(cappedResult.filename).toBe('accounting-partner-audit-2026-12-23.csv');
+    } finally {
+      vi.useRealTimers();
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+      if (origDocument === undefined) {
+        delete (globalThis as { document?: Document }).document;
+      } else {
+        Object.defineProperty(globalThis, 'document', {
+          configurable: true,
+          value: origDocument,
+        });
+      }
+    }
   });
 
   it('renders 7-day expiring grant banner, warning badge, and renewal link only for active grants expiring within 7 days (#12016)', () => {

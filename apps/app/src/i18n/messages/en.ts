@@ -31893,6 +31893,7 @@ export const en = {
     auditFilterAll: 'All partner connections',
     auditExportCsv: 'Export CSV',
     auditExportCsvAria: 'Export CSV of partner access audit log',
+    auditExportCappedNotice: 'Exported the latest {limit, number} audit entries (the maximum per export). Filter by partner to narrow results.',
     auditRefresh: 'Refresh',
     auditEmpty: 'No partner API calls have been recorded yet.',
     auditNoScope: 'None',
