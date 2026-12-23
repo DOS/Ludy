@@ -713,6 +713,8 @@ export function MeetingMiniPlayer({
   onPlayingChangeRef.current = onPlayingChange;
   const activeClipRef = useRef<ActiveMeetingClip | null>(activeClip ?? null);
   activeClipRef.current = activeClip ?? null;
+  const onClearClipRef = useRef(onClearClip);
+  onClearClipRef.current = onClearClip;
 
   const setSectionNode = useCallback(
     (node: HTMLElement | null) => {
@@ -839,7 +841,8 @@ export function MeetingMiniPlayer({
     const clamped = clampSeekSeconds(targetSeconds, hasDuration ? durationSeconds : undefined);
     const clip = activeClipRef.current;
     if (clip && (clamped < clip.startSeconds || clamped >= clip.endSeconds)) {
-      onClearClip?.();
+      activeClipRef.current = null;
+      onClearClipRef.current?.();
     }
     onSeekSeconds(clamped);
     throttlerRef.current?.flush(clamped);
@@ -1083,6 +1086,17 @@ export function MeetingMiniPlayer({
       handlePauseOrEnded(el);
     };
 
+    const handleSeeking = (el: HTMLMediaElement) => {
+      const clip = activeClipRef.current;
+      if (!clip || !Number.isFinite(el.currentTime) || el.currentTime < 0) return;
+      const effectiveStart = hasValidDuration(el) ? Math.min(clip.startSeconds, el.duration) : clip.startSeconds;
+      const effectiveEnd = hasValidDuration(el) ? Math.min(clip.endSeconds, el.duration) : clip.endSeconds;
+      if (el.currentTime < effectiveStart - 0.25 || el.currentTime > effectiveEnd + 0.25) {
+        activeClipRef.current = null;
+        onClearClipRef.current?.();
+      }
+    };
+
     const handleSeeked = (el: HTMLMediaElement) => {
       if (pickDriver(el) !== el) return;
       syncDuration(el);
@@ -1130,6 +1144,7 @@ export function MeetingMiniPlayer({
       const onPause = () => handlePauseOrEnded(el);
       const onEnded = () => handleEnded(el);
       const onTimeUpdate = () => handleTimeUpdate(el);
+      const onSeeking = () => handleSeeking(el);
       const onSeeked = () => handleSeeked(el);
       const onLoadedMetadata = () => handleMetadata(el);
       const onDurationChange = () => handleMetadata(el);
@@ -1139,6 +1154,7 @@ export function MeetingMiniPlayer({
       el.addEventListener('pause', onPause);
       el.addEventListener('ended', onEnded);
       el.addEventListener('timeupdate', onTimeUpdate);
+      el.addEventListener('seeking', onSeeking);
       el.addEventListener('seeked', onSeeked);
       el.addEventListener('loadedmetadata', onLoadedMetadata);
       el.addEventListener('durationchange', onDurationChange);
@@ -1149,6 +1165,7 @@ export function MeetingMiniPlayer({
         el.removeEventListener('pause', onPause);
         el.removeEventListener('ended', onEnded);
         el.removeEventListener('timeupdate', onTimeUpdate);
+        el.removeEventListener('seeking', onSeeking);
         el.removeEventListener('seeked', onSeeked);
         el.removeEventListener('loadedmetadata', onLoadedMetadata);
         el.removeEventListener('durationchange', onDurationChange);

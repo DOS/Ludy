@@ -753,11 +753,62 @@ describe('MeetingMiniPlayer instant bounded clip stop, loop, and Clip Mode strip
       audio2.currentTime = 18;
       audio2.dispatchEvent({ type: 'seeked', bubbles: false });
     });
-    const stepForwardBtn = container.querySelector('[data-testid="mini-player-step-forward"]');
+    const stepForwardBtn = container.querySelector('[data-testid="mini-player-forward"]');
     await act(async () => {
       clickNode(stepForwardBtn);
     });
     expect(clearedCount).toBe(1);
+    expect(container.querySelector('[data-testid="mini-player-clip-bar"]')).toBeNull();
+
+    // Case 3: Native <audio controls> seeking outside clip bounds while PLAYING exits Clip Mode before timeupdate snaps back.
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <BoundaryHarness key="case3" initialClip={{ startSeconds: 10, endSeconds: 20, loop: false }} />
+        </IntlProvider>,
+      );
+    });
+    const audioNode3 = container.querySelector('[data-testid="clip-audio-boundary"]')!;
+    const { audio: audio3, pauseCalls: pauseCalls3 } = attachFakeAudio(audioNode3, 180);
+    await act(async () => {
+      audio3.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+      audio3.currentTime = 14;
+      await audio3.play();
+    });
+    await act(async () => {
+      audio3.currentTime = 45;
+      audio3.dispatchEvent({ type: 'seeking', bubbles: false });
+      audio3.dispatchEvent({ type: 'timeupdate', bubbles: false });
+    });
+    expect(clearedCount).toBe(2);
+    expect(audio3.paused).toBe(false);
+    expect(audio3.currentTime).toBe(45);
+    expect(pauseCalls3).toHaveLength(0);
+    expect(container.querySelector('[data-testid="mini-player-clip-bar"]')).toBeNull();
+
+    // Case 4: Native <audio controls> seeking outside clip bounds while PAUSED exits Clip Mode so native play does not jump back to clip start.
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <BoundaryHarness key="case4" initialClip={{ startSeconds: 10, endSeconds: 20, loop: false }} />
+        </IntlProvider>,
+      );
+    });
+    const audioNode4 = container.querySelector('[data-testid="clip-audio-boundary"]')!;
+    const { audio: audio4 } = attachFakeAudio(audioNode4, 180);
+    await act(async () => {
+      audio4.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+      audio4.currentTime = 20;
+      audio4.paused = true;
+    });
+    await act(async () => {
+      audio4.currentTime = 50;
+      audio4.dispatchEvent({ type: 'seeking', bubbles: false });
+      await audio4.play();
+    });
+    expect(clearedCount).toBe(3);
+    expect(audio4.currentTime).toBe(50);
+    expect(audio4.paused).toBe(false);
     expect(container.querySelector('[data-testid="mini-player-clip-bar"]')).toBeNull();
   });
 });

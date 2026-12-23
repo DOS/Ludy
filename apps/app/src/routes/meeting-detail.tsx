@@ -868,7 +868,11 @@ function MeetingSyncedMediaColumn({
                 {`${formatClipTimestamp(activeClip.startSeconds)} - ${formatClipTimestamp(activeClip.endSeconds)}`}
               </span>
               <span role="status" className="text-xs text-muted-foreground">
-                {isMediaLoading ? t('detail.miniPlayer.clipLoadingMedia') : t('detail.miniPlayer.clipNoMedia')}
+                {!meeting.hasAudio && !meeting.hasVideo
+                  ? t('detail.miniPlayer.clipNoMedia')
+                  : audioError || videoError
+                    ? (audioError ?? videoError)
+                    : t('detail.miniPlayer.clipLoadingMedia')}
               </span>
             </div>
             <Button
@@ -1126,6 +1130,7 @@ export function MeetingDetailPage() {
   // preserving mounted child form/draft flags when only the transcript segment (?seg=) changes.
   const lastMediaKindRef = useRef<'audio' | 'video' | null>(null);
   const clipClearedRef = useRef(false);
+  const suppressClipClearRef = useRef(false);
   const handleMediaPlayKind = useCallback((kind: 'audio' | 'video') => {
     lastMediaKindRef.current = kind;
   }, []);
@@ -1176,6 +1181,7 @@ export function MeetingDetailPage() {
     applyRate(rate, [audioRef.current, videoRef.current]);
   }, [rate, audioUrl, videoUrl]);
   const handleClearClip = useCallback(() => {
+    if (suppressClipClearRef.current) return;
     clipClearedRef.current = true;
     primedClipKeyRef.current = null;
     setActiveClip(null);
@@ -1219,8 +1225,13 @@ export function MeetingDetailPage() {
         };
       });
       setJump((j) => ({ second: clip.startSeconds, token: (j?.token ?? 0) + 1 }));
-      if (seekPlayers([audioRef.current, videoRef.current], clip.startSeconds)) {
-        setExternalSeek((s) => ({ second: clip.startSeconds, token: (s?.token ?? 0) + 1 }));
+      suppressClipClearRef.current = true;
+      try {
+        if (seekPlayers([audioRef.current, videoRef.current], clip.startSeconds)) {
+          setExternalSeek((s) => ({ second: clip.startSeconds, token: (s?.token ?? 0) + 1 }));
+        }
+      } finally {
+        suppressClipClearRef.current = false;
       }
       if (preferred) {
         void Promise.resolve(preferred.play?.()).catch(() => undefined);
@@ -2298,6 +2309,17 @@ export function MeetingDetailPage() {
                 setLastRedacted(result);
                 setDoneOrigin(nudgeOrigin);
                 setRedactedEpoch((n) => n + 1);
+                setActiveClip((prev) =>
+                  prev
+                    ? {
+                        startSeconds: prev.startSeconds,
+                        endSeconds: prev.endSeconds,
+                        ...(prev.highlightId ? { highlightId: prev.highlightId } : {}),
+                        ...(prev.loop !== undefined ? { loop: prev.loop } : {}),
+                        ...(prev.primedFromDeepLink !== undefined ? { primedFromDeepLink: prev.primedFromDeepLink } : {}),
+                      }
+                    : null,
+                );
                 toast(t('redaction.doneSummary', { count: result.redactedCount }), 'success');
               }}
             />
