@@ -3,6 +3,13 @@
 // columns, and posts the rows. The server stages them with how each one was classified, the person looks at the preview,
 // and only then commits, which creates the new parties. Nothing is written to `party` before the commit.
 import { z } from 'zod';
+import {
+  CRM_CUSTOM_FIELD_MAX_ACTIVE,
+  CRM_CUSTOM_FIELD_TEXT_MAX,
+  zCrmCustomFieldImportCells,
+  zCrmCustomFieldRejectedCell,
+  type CrmCustomFieldRejectedCell,
+} from './crm-custom-fields.ts';
 import { zId } from './schemas.ts';
 
 export const IMPORT_MAX_ROWS = 2000;
@@ -64,9 +71,62 @@ export const zImportStage = z.strictObject({
 });
 export type ImportStage = z.infer<typeof zImportStage>;
 
+// Chunked staging of custom field cells onto already-staged import rows (#12122): columnar `fieldIds` + positional
+// `values` keeps 2000-row x 25-field imports well under the 1 MiB /api/rpc body cap.
+export const zImportStageCustomFields = z.strictObject({
+  batchId: zId,
+  fieldIds: z
+    .array(zId)
+    .min(1)
+    .max(CRM_CUSTOM_FIELD_MAX_ACTIVE)
+    .refine((ids) => new Set(ids).size === ids.length, { message: 'Duplicate fieldId in staged custom fields' }),
+  rows: z
+    .array(
+      z.strictObject({
+        rowNo: z.number().int().min(1).max(IMPORT_MAX_ROWS),
+        values: z
+          .array(
+            z
+              .string()
+              .max(CRM_CUSTOM_FIELD_TEXT_MAX)
+              .refine((v) => !v.includes('\u0000'), 'NUL character')
+              .nullable(),
+          )
+          .min(1)
+          .max(CRM_CUSTOM_FIELD_MAX_ACTIVE),
+      }),
+    )
+    .min(1)
+    .max(IMPORT_MAX_ROWS)
+    .refine((rows) => new Set(rows.map((r) => r.rowNo)).size === rows.length, { message: 'Duplicate rowNo in staged custom fields' }),
+});
+export type ImportStageCustomFields = z.infer<typeof zImportStageCustomFields>;
+
+export interface ImportStageCustomFieldsResult {
+  batchId: string;
+  stagedRows: number;
+}
+export const zImportStageCustomFieldsResult = z.object({
+  batchId: zId,
+  stagedRows: z.number().int().min(0),
+});
+
 export const zImportRef = z.strictObject({ batchId: zId });
 // createCompanies: make the companies the file names that the org does not have (the preview counts them); without it those people are imported with no company.
-export const zImportCommit = z.strictObject({ batchId: zId, onDuplicate: z.enum(IMPORT_ON_DUPLICATE), createCompanies: z.boolean().default(false) });
+export const zImportCommit = z.strictObject({
+  batchId: zId,
+  onDuplicate: z.enum(IMPORT_ON_DUPLICATE),
+  createCompanies: z.boolean().default(false),
+  customFields: z
+    .array(
+      z.strictObject({
+        rowNo: z.number().int().min(1).max(IMPORT_MAX_ROWS),
+        values: zCrmCustomFieldImportCells,
+      }),
+    )
+    .max(IMPORT_MAX_ROWS)
+    .optional(),
+});
 export const zImportPreviewQuery = z.strictObject({
   batchId: zId,
   outcome: z.enum(IMPORT_OUTCOMES).optional(),
@@ -123,6 +183,7 @@ export interface ImportPreview {
 export interface ImportCommitted {
   batch: ImportBatch;
   skipped: { rowNo: number; reason: ImportReason }[];
+  customFieldRejects?: CrmCustomFieldRejectedCell[] | undefined;
 }
 
 const zIso = z.string();
@@ -166,6 +227,7 @@ export const zImportPreview = z.object({
 export const zImportCommitted = z.object({
   batch: zImportBatch,
   skipped: z.array(z.object({ rowNo: z.number().int(), reason: z.enum(IMPORT_REASONS) })),
+  customFieldRejects: z.array(zCrmCustomFieldRejectedCell).optional(),
 });
 
 export const zImportTaxLookupItem = z.object({

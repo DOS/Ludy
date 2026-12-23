@@ -274,6 +274,8 @@ export const EXPORT_TABLES = {
   // deliveries, and the contact imports with their rows. The hash of a quote's public link token is the visitor's credential and stays out.
   'crm.activity_log': { from: 'ludy_crm.activity_log', omit: [] },
   'crm.company_dossier': { from: 'ludy_crm.company_dossier', omit: [] },
+  'crm.custom_field_definition': { from: 'ludy_crm.custom_field_definition', omit: [] },
+  'crm.custom_field_value': { from: 'ludy_crm.custom_field_value', omit: [] },
   'crm.pipeline': { from: 'ludy_crm.pipeline', omit: [] },
   'crm.pipeline_stage': { from: 'ludy_crm.pipeline_stage', omit: [] },
   'crm.deal': { from: 'ludy_crm.deal', omit: [] },
@@ -390,6 +392,8 @@ export const EXPORT_TABLES = {
   'social.bio_click': { from: 'ludy_social.bio_click', omit: [] },
   'social.bio_inquiry': { from: 'ludy_social.bio_inquiry', omit: [] },
   'social.bio_page': { from: 'ludy_social.bio_page', omit: [] },
+  'social.landing_page': { from: 'ludy_social.landing_page', omit: [] },
+  'social.landing_page_submission': { from: 'ludy_social.landing_page_submission', omit: [] },
   'social.brand_voice': { from: 'ludy_social.brand_voice', omit: [] },
   'social.calendar_note': { from: 'ludy_social.calendar_note', omit: [] },
   'social.channel_option': { from: 'ludy_social.channel_option', omit: [] },

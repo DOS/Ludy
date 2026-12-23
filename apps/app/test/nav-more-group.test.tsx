@@ -383,6 +383,7 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
       'Kênh đã kết nối',
       'Ý tưởng',
       'Trang bio',
+      'Trang đích',
       'Nguồn tin',
       'Quảng cáo',
       'Số liệu QC',

@@ -47,6 +47,7 @@ import { AiWrittenBadge, isAiWritten } from './ai-written-badge.tsx';
 import { AmountInput } from './amount-input.tsx';
 import { CompanyAvatar } from './company-avatar.tsx';
 import { CompanyDossierPanel } from './company-dossier-panel.tsx';
+import { CrmCustomFieldsSection } from './crm-custom-fields-section.tsx';
 import { HygieneRiskBanner, isCrmAiEnabled } from './crm-hygiene-badge.tsx';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { DealPartyDuplicate, PartyPicker, refreshDeals, type Member } from './deal-form.tsx';
@@ -1208,6 +1209,8 @@ export function DealPropertyRail({
           </div>
         </div>
       </RailSection>
+
+      <CrmCustomFieldsSection key={`deal-cf-${deal.id}`} entityType="deal" entityId={deal.id} canEdit={canEdit} />
 
       {/* Section 3: Record details + "See all fields" toggle (collapsed by default) */}
       <Card className="overflow-hidden p-0" data-testid="deal-detail-record-details">

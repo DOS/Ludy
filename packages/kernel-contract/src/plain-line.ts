@@ -8,6 +8,8 @@
 //  - control characters and the line and paragraph separators (U+2028, U+2029) become a space, runs of space collapse into one, and the ends are trimmed;
 //  - it is cut at `max` characters (code points) and trimmed again, so the cut leaves no trailing space.
 // The text stays data for the client: the tool's description says so; this removes the cheap channels, it does not make a model immune.
+// (#11603) Hermes, the engine of the mobile app: the patterns of this file use Unicode property classes (\p{Cf}, \p{Extended_Pictographic}, ...). Checked with `hermesc` of hermes-compiler 260318099.0.5, the version react-native 0.88.1 depends on: it compiles every pattern here (and refuses a made-up
+// property such as \p{Bogus}, so the check is real). Hermes documents property escapes as supported, and the build flag is on by default, so they are not replaced. The patterns of meeting-portal-update.ts and the label rules keep avoiding them (their own tests hold them to it).
 const DROPPED_LINE_CHARS_RE = /[\p{Cf}\p{Co}\p{Cn}\p{Cs}\u115f\u1160\u180b-\u180d\u2800\u3164\uffa0]+|\u034f/gu;
 
 // The variation selectors: U+FE00 to U+FE0F and the supplement U+E0100 to U+E01EF (a base character is optional, so a lone or repeated selector is dropped as well).

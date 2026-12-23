@@ -45,6 +45,7 @@ import {
   type PipelineStage,
 } from '@ludy/kernel-contract';
 import { filterCondition, sortTerms } from '@ludy/kernel';
+import { crmCustomFieldFilterResolver } from './custom-fields.ts';
 import type { Database, MemberRole } from '@ludy/db';
 import { z } from 'zod';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -749,7 +750,15 @@ export const dealList = defineQuery({
       // A query has no command clock: one read takes the process clock once, for "created within the last N days".
       const now = new Date();
       const me = ctx.actor.type === 'user' ? ctx.actor.userId : null;
-      q = q.where(filterCondition('crm.deal', (input.filters as FilterAst | undefined) ?? { v: 1, all: [] }, dealFields(), { me, today: vietnamToday(now), now }));
+      q = q.where(
+        filterCondition(
+          'crm.deal',
+          (input.filters as FilterAst | undefined) ?? { v: 1, all: [] },
+          dealFields(),
+          { me, today: vietnamToday(now), now },
+          crmCustomFieldFilterResolver('deal', sql`d.id`, sql`d.org_id`),
+        ),
+      );
       // The sort is checked against the registry before anything is built from it.
       const order = sortTerms('crm.deal', input.sort ?? null, dealSortColumns(), sql`d.id`, DEAL_DEFAULT_SORT);
       if (input.after) q = q.where(dealsAfter(sort, input.after));
@@ -881,7 +890,6 @@ export const dealCreateFromLead = defineCommand({
   target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
   handler: async (ctx, input): Promise<{ dealId: string; created: boolean }> => {
     if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới chạy được việc này');
-    const stages = await ensureStages(ctx);
     await lockPipeline(ctx);
     const existing = await ctx.trx
       .selectFrom('ludy_crm.deal')
@@ -900,8 +908,41 @@ export const dealCreateFromLead = defineCommand({
     if (!conv || conv.kind !== 'lead') throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy khách hàng tiềm năng này');
     await assertParty(ctx, input.partyId);
 
-    const stage = stages.find((s) => s.kind === 'open');
-    if (!stage) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn đang mở');
+    // Resolve target stage: explicit active open stage -> explicit active pipeline's first open stage -> default pipeline's first open stage.
+    let targetStageId: string | null = null;
+    if (input.stageId) {
+      let stageQuery = ctx.trx
+        .selectFrom('ludy_crm.pipeline_stage as s')
+        .innerJoin('ludy_crm.pipeline as p', (j) => j.onRef('p.org_id', '=', 's.org_id').onRef('p.id', '=', 's.pipeline_id'))
+        .select(['s.id'])
+        .where('s.org_id', '=', ctx.orgId)
+        .where('s.id', '=', input.stageId)
+        .where('s.kind', '=', 'open')
+        .where('p.archived_at', 'is', null);
+      if (input.pipelineId) {
+        stageQuery = stageQuery.where('s.pipeline_id', '=', input.pipelineId);
+      }
+      const explicitStage = await stageQuery.executeTakeFirst();
+      if (explicitStage) targetStageId = explicitStage.id;
+    }
+    if (!targetStageId && input.pipelineId) {
+      const activePipeline = await ctx.trx
+        .selectFrom('ludy_crm.pipeline')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.pipelineId)
+        .where('archived_at', 'is', null)
+        .executeTakeFirst();
+      if (activePipeline) {
+        const pipelineStagesList = await ensureStages(ctx, activePipeline.id);
+        targetStageId = pipelineStagesList.find((s) => s.kind === 'open')?.id ?? null;
+      }
+    }
+    if (!targetStageId) {
+      const defaultStages = await ensureStages(ctx);
+      targetStageId = defaultStages.find((s) => s.kind === 'open')?.id ?? null;
+    }
+    if (!targetStageId) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn đang mở');
 
     const tenant = await ctx.trx
       .selectFrom('ludy_kernel.tenant')
@@ -922,7 +963,7 @@ export const dealCreateFromLead = defineCommand({
 
     const rawTitle = input.formName ? oneLine(input.formName).slice(0, 200) : '';
     const title = rawTitle !== '' ? rawTitle : LEAD_DEAL_DEFAULT_TITLE;
-    const sortKey = await keyFor(ctx, stage.id, null, null, null);
+    const sortKey = await keyFor(ctx, targetStageId, null, null, null);
     const row = await ctx.trx
       .insertInto('ludy_crm.deal')
       .values({
@@ -931,7 +972,7 @@ export const dealCreateFromLead = defineCommand({
         title,
         amount: '0',
         currency,
-        stage_id: stage.id,
+        stage_id: targetStageId,
         sort_key: sortKey,
         expected_close: null,
         owner_user_id: null,
@@ -949,12 +990,18 @@ export const dealCreateFromLead = defineCommand({
         org_id: ctx.orgId,
         deal_id: row.id,
         from_stage_id: null,
-        to_stage_id: stage.id,
+        to_stage_id: targetStageId,
         changed_by: createdBy,
         changed_at: ctx.now,
       })
       .execute();
-    ctx.audit({ dealId: row.id, partyId: input.partyId, conversationId: input.conversationId, stageId: stage.id });
+    ctx.audit({
+      dealId: row.id,
+      partyId: input.partyId,
+      conversationId: input.conversationId,
+      stageId: targetStageId,
+      ...(input.sourceTag ? { sourceTag: input.sourceTag } : {}),
+    });
     await ctx.activity('kernel.party', input.partyId, 'deal.created', 'Mở cơ hội mới');
     return { dealId: row.id, created: true };
   },

@@ -212,6 +212,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'quotes',
       'conversations',
       'contacts',
+      'crmCustomFields',
       'bookings',
       'messenger',
       'contactImport',

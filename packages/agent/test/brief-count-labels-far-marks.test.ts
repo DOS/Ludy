@@ -39,5 +39,6 @@ describe('a mark after the first noun does not drop a count that is honest for t
 
 // The marks that are no symbol keep dev's verdict: a reference mark ("\u203b") is punctuation, so "Hóa đơn \u203b và nghĩa vụ ..." still counts as a bare list. "!", "?", "." and the ellipsis cut the clause before the list is read, so they never reach it.
 describe('what stays as it was', () => {
-  it.todo('drops "Hóa đơn \u203b và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn." over the receivable that holds the 2 overdue: a reference mark (punctuation, no symbol) can carry a state too (#12080)');
+  // Marks that are punctuation or a format mark, not a symbol, pass as on dev: "*", "‣", "⁃", "†", the keycap marks and "※".
+  it.todo('drops "Hóa đơn \u203b và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn." over the receivable that holds the 2 overdue, and the same with "*", "\u2023", "\u2043", "\u2020" or a keycap mark: a mark that is punctuation (no symbol) can carry a state too (#12080)');
 });

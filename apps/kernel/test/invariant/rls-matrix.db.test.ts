@@ -199,9 +199,7 @@ const PENDING_TABLES = new Set<string>([
   // #9188 Step 0 (#9944) -> Step 1: ludy_crm.deal_stage_history graduated to active RLS and APPEND_ONLY checks.
   // #10368 (External Email API v1 Slice 1, graduated from Step 0 #10378): ludy_email.api_daily_usage graduated to active MACHINERY RLS checks.
   // #11938 Step 0 -> Step 1: ludy_crm.pipeline graduated to active RLS checks.
-  // #12122 (Wave D2, step 0): tenant-scoped CRM custom field definitions (with explicit PDPL data_class) and typed entity values (with human/ai_accepted provenance). Land before their migration.
-  'ludy_crm.custom_field_definition',
-  'ludy_crm.custom_field_value',
+  // #12122 (Wave D2, graduated from Step 0 #12140): ludy_crm.custom_field_definition and ludy_crm.custom_field_value graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -311,8 +309,6 @@ const PENDING_TABLES = new Set<string>([
   // #8318 Step 0 -> Step 1: ludy_social.occasion_off graduated to active RLS checks (NO_UPDATE: insert and delete only).
   // #9894 Step 0 (#10002) -> Slice 1: ludy_social.listening_item, ludy_social.listening_source, and ludy_social.listening_source_secret graduated to active RLS checks.
   // #12123 (Wave D3, Step 0): one-page campaign landing pages (/p/<slug>) and PII-free submission consent/attribution linkage. Land before their tables.
-  'ludy_social.landing_page',
-  'ludy_social.landing_page_submission',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -2615,7 +2611,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
     update: { set: 'updated_at = updated_at' },
   },
-  // #12122 (Wave D2, step 0): tenant-scoped CRM custom field definition for contacts, companies, and deals with explicit PDPL data_class (`internal` or `pii`). Lands in PENDING_TABLES before its migration.
+  // #12122 (Wave D2, graduated from Step 0 #12140): tenant-scoped CRM custom field definition for contacts, companies, and deals with explicit PDPL data_class (`internal` or `pii`).
   'ludy_crm.custom_field_definition': {
     make: (o) => ({
       row: {
@@ -2632,7 +2628,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
     update: { set: 'name = name' },
   },
-  // #12122 (Wave D2, step 0): typed CRM custom field values on contacts, companies, and deals with provenance (`human` | `ai_accepted`). Lands in PENDING_TABLES before its migration.
+  // #12122 (Wave D2, graduated from Step 0 #12140): typed CRM custom field values on contacts, companies, and deals with provenance (`human` | `ai_accepted`).
   'ludy_crm.custom_field_value': {
     make: (o) => {
       const fieldId = randomUUID();

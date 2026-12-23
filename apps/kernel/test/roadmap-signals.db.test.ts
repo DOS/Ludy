@@ -52,6 +52,7 @@ import { createHttpApp } from '../src/http.ts';
 import { orgPurgeCommand } from '../src/org-purge.ts';
 import { prepareRoadmapSignalMatch, projectRoadmapAi } from '../src/project-roadmap-ai.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
+import { dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -185,7 +186,7 @@ describe.skipIf(!ADMIN)('Projects #4492: Omnichannel Roadmap Signals (PG17)', ()
     workerUrl.username = 'ludy_worker';
     workerUrl.password = 'test-worker-pw';
 
-    adminPool = new pg.Pool({ connectionString: adminUrl, max: 2 });
+    adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
     pool = createPool({ connectionString: appUrl.toString(), max: 4 });
     workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
     db = createDb(pool);
@@ -289,13 +290,7 @@ describe.skipIf(!ADMIN)('Projects #4492: Omnichannel Roadmap Signals (PG17)', ()
     await workerPool?.end();
     await adminPool?.end();
     if (!ADMIN) return;
-    const root = new pg.Client({ connectionString: ADMIN });
-    await root.connect();
-    try {
-      await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    } finally {
-      await root.end();
-    }
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   it('keeps public_roadmap_view and public_roadmap_* functions completely blind to roadmap_signal', async () => {

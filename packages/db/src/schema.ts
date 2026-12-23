@@ -1484,6 +1484,13 @@ export const SOCIAL_REVIEW_LINK_KINDS = ['post', 'plan'] as const;
 // What an in-app notification is about (#637); a member may turn each kind off. weekly_digest is the weekly email
 // digest (#1104): never a notification row, only a member's switch to turn the digest off.
 export const SOCIAL_NOTIFICATION_KINDS = ['review_requested', 'decided', 'failed', 'needs_attention', 'channel_expired', 'comment', 'client_answer', 'assigned', 'review_reminder', 'feed_paused', 'mention', 'publishing_hold', 'queue_low', 'weekly_digest', 'post_outperforming', 'assignment_due', 'listening_urgent'] as const;
+// Campaign landing pages (#12123).
+export const SOCIAL_LANDING_PAGE_STATUSES = ['draft', 'published', 'archived'] as const;
+export const SOCIAL_LANDING_PAGE_ACCENTS = ['brand', 'emerald', 'amber', 'rose', 'slate'] as const;
+export const SOCIAL_LANDING_PAGE_SUBMISSION_STATUSES = ['queued', 'processed', 'failed'] as const;
+export type SocialLandingPageStatus = (typeof SOCIAL_LANDING_PAGE_STATUSES)[number];
+export type SocialLandingPageAccent = (typeof SOCIAL_LANDING_PAGE_ACCENTS)[number];
+export type SocialLandingPageSubmissionStatus = (typeof SOCIAL_LANDING_PAGE_SUBMISSION_STATUSES)[number];
 // BYO social listening & review connector enums (#9894).
 export const SOCIAL_LISTENING_SOURCE_KINDS = ['webhook', 'mcp', 'rss', 'owned_mentions'] as const;
 export const SOCIAL_LISTENING_INGEST_CHANNELS = ['webhook', 'mcp_external', 'rss', 'owned_scan', 'manual'] as const;
@@ -1568,6 +1575,19 @@ export type SocialReportRunKind = (typeof SOCIAL_REPORT_RUN_KINDS)[number];
 export type SocialReportSection = (typeof SOCIAL_REPORT_SECTIONS)[number];
 export type SocialBannedWordLevel = (typeof SOCIAL_BANNED_WORD_LEVELS)[number];
 
+export type SocialLandingPageTable = Refine<
+  G.SocialLandingPageTable,
+  {
+    status: Generated<SocialLandingPageStatus>;
+    accent: Generated<SocialLandingPageAccent>;
+  }
+>;
+export type SocialLandingPageSubmissionTable = Refine<
+  G.SocialLandingPageSubmissionTable,
+  {
+    status: Generated<SocialLandingPageSubmissionStatus>;
+  }
+>;
 export type SocialListeningSourceTable = Refine<
   G.SocialListeningSourceTable,
   {
@@ -1835,6 +1855,26 @@ export type CrmCompanyDossierTable = Refine<
     status: Generated<(typeof CRM_COMPANY_DOSSIER_STATUSES)[number]>;
   }
 >;
+// CRM custom fields for Contacts, Companies, and Deals (#12122, Wave D2).
+export const CRM_CUSTOM_FIELD_ENTITY_TYPES = ['contact', 'company', 'deal'] as const;
+export const CRM_CUSTOM_FIELD_TYPES = ['text', 'number', 'decimal', 'date', 'boolean', 'select'] as const;
+export const CRM_CUSTOM_FIELD_DATA_CLASSES = ['internal', 'pii'] as const;
+export const CRM_CUSTOM_FIELD_VALUE_SOURCES = ['human', 'ai_accepted'] as const;
+export type CrmCustomFieldDefinitionTable = Refine<
+  G.CrmCustomFieldDefinitionTable,
+  {
+    entity_type: (typeof CRM_CUSTOM_FIELD_ENTITY_TYPES)[number];
+    field_type: (typeof CRM_CUSTOM_FIELD_TYPES)[number];
+    data_class: Generated<(typeof CRM_CUSTOM_FIELD_DATA_CLASSES)[number]>;
+  }
+>;
+export type CrmCustomFieldValueTable = Refine<
+  G.CrmCustomFieldValueTable,
+  {
+    entity_type: (typeof CRM_CUSTOM_FIELD_ENTITY_TYPES)[number];
+    source: Generated<(typeof CRM_CUSTOM_FIELD_VALUE_SOURCES)[number]>;
+  }
+>;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
 // new, a duplicate of a party or of an earlier row, a conflict between two parties, or invalid.
 export const IMPORT_BATCH_STATUSES = ['staged', 'committed', 'cancelled', 'expired'] as const;
@@ -1874,6 +1914,7 @@ export const CONVERSATION_ROUTING_PROVIDERS = [
   'tiktok_shop',
   'email',
   'bio_inquiry',
+  'landing_page',
 ] as const;
 export type ConversationSettingTable = Refine<
   G.KernelConversationSettingTable,
@@ -5007,6 +5048,8 @@ type Refined = Tables<{
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
+  'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
+  'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.dy_action_bundle': CrmDyActionBundleTable;
@@ -5415,6 +5458,8 @@ type Refined = Tables<{
   'ludy_social.review_link': SocialReviewLinkTable;
   'ludy_social.account_snapshot': SocialAccountSnapshotTable;
   'ludy_social.external_import': SocialExternalImportTable;
+  'ludy_social.landing_page': SocialLandingPageTable;
+  'ludy_social.landing_page_submission': SocialLandingPageSubmissionTable;
   'ludy_social.link_preview': SocialLinkPreviewTable;
   'ludy_social.listening_item': SocialListeningItemTable;
   'ludy_social.listening_source': SocialListeningSourceTable;

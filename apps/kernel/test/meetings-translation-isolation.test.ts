@@ -475,6 +475,10 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_conversation_routing.sql',
       // #12196 (Phase A2): org_purge restates the full table list adding ludy_kernel.member_nav_prefs next to ludy_kernel.member_home_layout in v_kernel_first, preserving the meetings translation policy intact.
       'ludy_kernel_member_nav_prefs.sql',
+      // #12122 (Wave D2 CRM custom fields): org_purge restates the full table list adding ludy_crm.custom_field_value and ludy_crm.custom_field_definition, preserving the meetings translation policy intact.
+      'ludy_crm_custom_fields.sql',
+      // #12123 (Wave D3 campaign landing pages): org_purge restates the full table list adding ludy_social.landing_page_submission ahead of ludy_social.landing_page, preserving the meetings translation policy intact.
+      'ludy_social_landing_pages.sql',
     ]);
   });
 });

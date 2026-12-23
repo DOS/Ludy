@@ -27,6 +27,7 @@ import {
   zImportPreviewQuery,
   zImportRef,
   zImportStage,
+  zImportStageCustomFields,
   normalizeTaxCode,
   type ImportBatch,
   type ImportCommitted,
@@ -38,11 +39,13 @@ import {
   type ImportPreviewRow,
   type ImportReason,
   type ImportRowInput,
+  type ImportStageCustomFieldsResult,
   type ImportStatus,
 } from '@ludy/kernel-contract';
 import { checkPartyFields, isEnterpriseTaxCode, readTaxLookupCacheBatch, readTaxLookupSwitch, type CachedTaxLookupEntry } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { applyCsvCustomFieldValues, type CsvCustomFieldRowAssignment } from './custom-fields.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const IMPORTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -524,6 +527,122 @@ export const importStage = defineCommand({
   },
 });
 
+function readStagedCustomFields(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'string' && v.length > 0) out[k] = v;
+  }
+  return out;
+}
+
+// Stage custom field cells onto already-staged import rows in chunks (#12122): keeps 2000-row x 25-field imports well
+// under the 1 MiB /api/rpc body cap and preserves immutability via atomic DELETE + INSERT on ludy_crm.import_row.
+export const importStageCustomFields = defineCommand({
+  name: 'crm.import.stage_custom_fields',
+  input: zImportStageCustomFields,
+  target: (input) => ({ type: 'crm.import', id: input.batchId }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: IMPORTERS,
+  handler: async (ctx, input): Promise<ImportStageCustomFieldsResult> => {
+    userOf(ctx.actor);
+    await expireStale(ctx);
+    const batch = await lockBatch(ctx, input.batchId);
+    if (batch.status !== 'staged') {
+      throw new DomainError('IMPORT_NOT_STAGED', 409, 'Lần nhập này không còn ở trạng thái chờ nhập');
+    }
+    const fieldCount = input.fieldIds.length;
+    for (const row of input.rows) {
+      if (row.values.length !== fieldCount) {
+        throw new DomainError('VALIDATION', 422, 'Số cột trường tùy chỉnh không khớp danh sách trường');
+      }
+    }
+    const targetRowNos = input.rows.map((r) => r.rowNo);
+    const existingRows = await ctx.trx
+      .selectFrom('ludy_crm.import_row')
+      .select([
+        'row_no',
+        'kind',
+        'name',
+        'tax_code',
+        'email',
+        'phone',
+        'address',
+        'outcome',
+        'reason',
+        'match_party_id',
+        'company_name',
+        'company_state',
+        'company_party_id',
+        'custom_fields',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('batch_id', '=', batch.id)
+      .where('row_no', 'in', targetRowNos)
+      .orderBy('row_no')
+      .execute();
+    const byRowNo = new Map(existingRows.map((r) => [r.row_no, r]));
+    const replacements: Array<
+      Omit<(typeof existingRows)[number], 'custom_fields'> & {
+        org_id: string;
+        batch_id: string;
+        custom_fields: string;
+      }
+    > = [];
+    for (const item of input.rows) {
+      const existing = byRowNo.get(item.rowNo);
+      if (!existing) continue;
+      const merged = readStagedCustomFields(existing.custom_fields);
+      let changed = false;
+      for (let idx = 0; idx < fieldCount; idx++) {
+        const fid = input.fieldIds[idx]!;
+        const val = item.values[idx];
+        if (val !== null && val !== undefined && val.trim().length > 0) {
+          merged[fid] = val;
+          changed = true;
+        }
+      }
+      if (!changed) continue;
+      replacements.push({
+        org_id: ctx.orgId,
+        batch_id: batch.id,
+        row_no: existing.row_no,
+        kind: existing.kind,
+        name: existing.name,
+        tax_code: existing.tax_code,
+        email: existing.email,
+        phone: existing.phone,
+        address: existing.address,
+        outcome: existing.outcome,
+        reason: existing.reason,
+        match_party_id: existing.match_party_id,
+        company_name: existing.company_name,
+        company_state: existing.company_state,
+        company_party_id: existing.company_party_id,
+        custom_fields: JSON.stringify(merged),
+      });
+    }
+    if (replacements.length > 0) {
+      const replaceNos = replacements.map((r) => r.row_no);
+      for (let i = 0; i < replaceNos.length; i += CHUNK) {
+        await ctx.trx
+          .deleteFrom('ludy_crm.import_row')
+          .where('org_id', '=', ctx.orgId)
+          .where('batch_id', '=', batch.id)
+          .where('row_no', 'in', replaceNos.slice(i, i + CHUNK))
+          .execute();
+      }
+      for (let i = 0; i < replacements.length; i += CHUNK) {
+        await ctx.trx.insertInto('ludy_crm.import_row').values(replacements.slice(i, i + CHUNK)).execute();
+      }
+    }
+    // Counts only: staged custom fields may carry personal data.
+    ctx.audit({ batchId: batch.id, stagedRows: replacements.length, fieldCount });
+    return { batchId: batch.id, stagedRows: replacements.length };
+  },
+});
+
 async function previewOf(ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor' | 'role'>, input: { batchId: string; outcome?: ImportOutcome | undefined; after?: number | undefined; limit?: number | undefined }): Promise<ImportPreview> {
   const row = await ctx.trx
     .selectFrom('ludy_crm.import_batch')
@@ -614,6 +733,7 @@ export const importCancel = defineCommand({
 interface StagedRow extends Candidate {
   outcome: ImportOutcome;
   reason: ImportReason | null;
+  customFields: Record<string, string>;
 }
 
 export const importCommit = defineCommand({
@@ -624,7 +744,7 @@ export const importCommit = defineCommand({
   sideEffect: 'internal',
   access: IMPORTERS,
   handler: async (ctx, input): Promise<ImportCommitted> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     await expireStale(ctx);
     const batch = await lockBatch(ctx, input.batchId);
     // A second commit changes nothing and answers the first one's counts. The rows that were not imported are not kept (the staged
@@ -640,12 +760,12 @@ export const importCommit = defineCommand({
     const staged = (
       await ctx.trx
         .selectFrom('ludy_crm.import_row')
-        .select(['row_no', 'kind', 'name', 'tax_code', 'email', 'phone', 'address', 'outcome', 'reason', 'company_name', 'company_state'])
+        .select(['row_no', 'kind', 'name', 'tax_code', 'email', 'phone', 'address', 'outcome', 'reason', 'company_name', 'company_state', 'custom_fields'])
         .where('org_id', '=', ctx.orgId)
         .where('batch_id', '=', batch.id)
         .orderBy('row_no')
         .execute()
-    ).map((r): StagedRow => ({ rowNo: r.row_no, kind: r.kind, name: r.name, taxCode: r.tax_code, email: r.email, phone: r.phone, address: r.address, company: r.kind === 'person' && r.company_state !== 'none' ? usableCompany(r.company_name) : null, companyRaw: r.company_name, outcome: r.outcome as ImportOutcome, reason: r.reason as ImportReason | null }));
+    ).map((r): StagedRow => ({ rowNo: r.row_no, kind: r.kind, name: r.name, taxCode: r.tax_code, email: r.email, phone: r.phone, address: r.address, company: r.kind === 'person' && r.company_state !== 'none' ? usableCompany(r.company_name) : null, companyRaw: r.company_name, outcome: r.outcome as ImportOutcome, reason: r.reason as ImportReason | null, customFields: readStagedCustomFields(r.custom_fields) }));
     // The parties may have changed since the preview: every row that was not invalid is judged again.
     const live = staged.filter((s) => s.outcome !== 'invalid');
     const existing = await existingFor(ctx, live);
@@ -711,6 +831,26 @@ export const importCommit = defineCommand({
     const taken = { email: new Set<string>(), phone: new Set<string>() };
     // The fields each filled party got, by name, for the audit row.
     const filled: { partyId: string; fields: string[] }[] = [];
+    const customFieldsByRowNo = new Map<number, Record<string, string>>();
+    for (const row of staged) {
+      if (Object.keys(row.customFields).length > 0) {
+        customFieldsByRowNo.set(row.rowNo, { ...row.customFields });
+      }
+    }
+    if (input.customFields) {
+      for (const entry of input.customFields) {
+        if (Object.keys(entry.values).length > 0) {
+          customFieldsByRowNo.set(entry.rowNo, { ...customFieldsByRowNo.get(entry.rowNo), ...entry.values });
+        }
+      }
+    }
+    const customFieldAssignments: CsvCustomFieldRowAssignment[] = [];
+    const cfOnlyDuplicates: Array<{
+      assignment: CsvCustomFieldRowAssignment;
+      partyId: string;
+      reason: ImportReason;
+    }> = [];
+    const customFieldRejects: Array<{ rowNo: number; fieldId: string; code: string }> = [];
     // The companies of the file go first, so a person's row that names one finds it made, wherever it stands in the file.
     const ordered = [...live.filter((c) => c.kind === 'organization'), ...live.filter((c) => c.kind !== 'organization')];
     for (const c of ordered) {
@@ -745,6 +885,16 @@ export const importCommit = defineCommand({
         if (c.email) taken.email.add(c.email.toLowerCase());
         const pk = phoneKey(c.phone);
         if (pk) taken.phone.add(pk);
+        const rowCf = customFieldsByRowNo.get(c.rowNo);
+        if (rowCf) {
+          customFieldAssignments.push({
+            rowNo: c.rowNo,
+            entityType: c.kind === 'organization' ? 'company' : 'contact',
+            entityId: id,
+            cells: rowCf,
+            fillEmptyOnly: false,
+          });
+        }
         await ctx.activity('kernel.party', id, 'party.imported', 'Nhập từ tệp');
         continue;
       }
@@ -794,12 +944,55 @@ export const importCommit = defineCommand({
             if ('email' in set && c.email) taken.email.add(c.email.toLowerCase());
             if ('phone' in set && pk) taken.phone.add(pk);
             await ctx.activity('kernel.party', locked.id, 'party.import_filled', 'Bổ sung thông tin từ tệp');
+            const rowCf = customFieldsByRowNo.get(c.rowNo);
+            if (rowCf) {
+              customFieldAssignments.push({
+                rowNo: c.rowNo,
+                entityType: locked.kind === 'organization' ? 'company' : 'contact',
+                entityId: locked.id,
+                cells: rowCf,
+                fillEmptyOnly: true,
+              });
+            }
+            continue;
+          }
+          const rowCf = customFieldsByRowNo.get(c.rowNo);
+          if (rowCf) {
+            cfOnlyDuplicates.push({
+              assignment: {
+                rowNo: c.rowNo,
+                entityType: locked.kind === 'organization' ? 'company' : 'contact',
+                entityId: locked.id,
+                cells: rowCf,
+                fillEmptyOnly: true,
+              },
+              partyId: locked.id,
+              reason: v.reason ?? 'DUPLICATE_IN_FILE',
+            });
             continue;
           }
         }
       }
       skipped.push({ rowNo: c.rowNo, reason: v.reason ?? 'DUPLICATE_IN_FILE' });
     }
+    // Process all custom-field assignments in strict CSV row order so fill_empty keeps the first valid value across rows.
+    const allCustomFieldAssignments = [
+      ...customFieldAssignments,
+      ...cfOnlyDuplicates.map((entry) => entry.assignment),
+    ].sort((a, b) => a.rowNo - b.rowNo);
+    if (allCustomFieldAssignments.length > 0) {
+      const cfBatch = await applyCsvCustomFieldValues(ctx, userId, allCustomFieldAssignments);
+      if (cfBatch.rejected.length > 0) customFieldRejects.push(...cfBatch.rejected);
+      for (const entry of cfOnlyDuplicates) {
+        if (cfBatch.updatedRowNos.has(entry.assignment.rowNo)) {
+          updated++;
+          await ctx.activity('kernel.party', entry.partyId, 'party.import_filled', 'Bổ sung thông tin từ tệp');
+        } else {
+          skipped.push({ rowNo: entry.assignment.rowNo, reason: entry.reason });
+        }
+      }
+    }
+    customFieldRejects.sort((a, b) => a.rowNo - b.rowNo);
     skipped.sort((a, b) => a.rowNo - b.rowNo);
     await ctx.trx.deleteFrom('ludy_crm.import_row').where('org_id', '=', ctx.orgId).where('batch_id', '=', batch.id).execute();
     await ctx.trx
@@ -809,9 +1002,13 @@ export const importCommit = defineCommand({
       .where('id', '=', batch.id)
       .execute();
     // Counts only: the rows held personal data, and audit rows outlive an erasure.
-    ctx.audit({ batchId: batch.id, rows: staged.length, created, updated, notImported: skipped.length, onDuplicate: input.onDuplicate, createCompanies: input.createCompanies, createdCompanies, linked, filled });
+    ctx.audit({ batchId: batch.id, rows: staged.length, created, updated, notImported: skipped.length, onDuplicate: input.onDuplicate, createCompanies: input.createCompanies, createdCompanies, linked, filled, customFieldRejectedCells: customFieldRejects.length });
     const after = await ctx.trx.selectFrom('ludy_crm.import_batch').select(BATCH_COLUMNS).where('org_id', '=', ctx.orgId).where('id', '=', batch.id).executeTakeFirstOrThrow();
-    return { batch: batchView(after), skipped };
+    return {
+      batch: batchView(after),
+      skipped,
+      ...(customFieldRejects.length > 0 ? { customFieldRejects } : {}),
+    };
   },
 });
 
@@ -944,7 +1141,7 @@ export const importFillTaxSuggestions = defineCommand({
 
     const existingRows = await ctx.trx
       .selectFrom('ludy_crm.import_row')
-      .select(['row_no', 'kind', 'name', 'tax_code', 'email', 'phone', 'address', 'outcome', 'reason', 'match_party_id', 'company_name', 'company_state', 'company_party_id'])
+      .select(['row_no', 'kind', 'name', 'tax_code', 'email', 'phone', 'address', 'outcome', 'reason', 'match_party_id', 'company_name', 'company_state', 'company_party_id', 'custom_fields'])
       .where('org_id', '=', ctx.orgId)
       .where('batch_id', '=', batch.id)
       .orderBy('row_no')
@@ -1044,8 +1241,12 @@ export const importFillTaxSuggestions = defineCommand({
           .where('row_no', 'in', changedNos.slice(i, i + CHUNK))
           .execute();
       }
-      for (let i = 0; i < changedRows.length; i += CHUNK) {
-        await ctx.trx.insertInto('ludy_crm.import_row').values(changedRows.slice(i, i + CHUNK)).execute();
+      const rowsWithCustomFields = changedRows.map((row) => ({
+        ...row,
+        custom_fields: JSON.stringify(readStagedCustomFields(prevByRow.get(row.row_no)?.custom_fields)),
+      }));
+      for (let i = 0; i < rowsWithCustomFields.length; i += CHUNK) {
+        await ctx.trx.insertInto('ludy_crm.import_row').values(rowsWithCustomFields.slice(i, i + CHUNK)).execute();
       }
     }
 
@@ -1082,5 +1283,5 @@ export const importFillTaxSuggestions = defineCommand({
   },
 });
 
-export const importCommands = [importStage, importFillTaxSuggestions, importCommit, importCancel, importExpire];
+export const importCommands = [importStage, importStageCustomFields, importFillTaxSuggestions, importCommit, importCancel, importExpire];
 export const importQueries = [importPreview, importTaxLookupCandidates];

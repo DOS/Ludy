@@ -274,3 +274,28 @@ describe('two lines of the minutes that read alike are each read for their own w
     expect(noteOmitsOrMisattributes(F([], decisions), lines('- Gửi báo giá cho khách An.', '- Không gửi báo giá cho khách Bình.', '- Không gửi báo giá cho khách An.'))).toBe(true);
   });
 });
+
+describe('a line said with its verb turned to the opposite is refused, and a faithful or reworded one is read (#12192)', () => {
+  const one = (decision: string) => F([], [decision]);
+  it('drops an end of a verb pair exchanged for the other, in Vietnamese and in English', () => {
+    expect(noteOmitsOrMisattributes(one('Duyệt đề xuất giá mới.'), '- Hủy đề xuất giá mới.')).toBe(true);
+    expect(noteOmitsOrMisattributes(one('Approve the new price proposal.'), '- Reject the new price proposal.')).toBe(true);
+    expect(noteOmitsOrMisattributes(one('Keep the butter price for the Tet orders.'), '- Stop the butter price for the Tet orders.')).toBe(true);
+    expect(noteOmitsOrMisattributes(one('Tăng giá bơ hai phần trăm.'), '- Giảm giá bơ hai phần trăm.')).toBe(true);
+    expect(noteOmitsOrMisattributes(one('Mở thêm ca sáng thứ bảy.'), '- Đóng thêm ca sáng thứ bảy.')).toBe(true);
+  });
+  it('drops a negated verb that the old negation check let through because "hết" says "until the end" ("Không giữ giá bơ đến hết tháng năm")', () => {
+    expect(noteOmitsOrMisattributes(one('Giữ giá bơ đến hết tháng năm.'), '- Không giữ giá bơ đến hết tháng năm.')).toBe(true);
+    expect(noteOmitsOrMisattributes(one('Giữ giá bơ đến hết tháng năm.'), '- Giữ giá bơ đến hết tháng năm.')).toBe(false);
+  });
+  it('drops a cancelling verb turned to its opposite in a decision (a verb dropped or added alone is not read, #12192), and reads the faithful lines', () => {
+    const items: Item[] = [{ title: 'Kiểm kê kho bột', who: 'Hương', when: 'trước thứ năm' }];
+    expect(noteOmitsOrMisattributes(F(items), '- Hương kiểm kê kho bột trước thứ năm.')).toBe(false);
+    expect(noteOmitsOrMisattributes(one('Hủy đơn hàng của An.'), '- Duyệt đơn hàng của An.')).toBe(true);
+    expect(noteOmitsOrMisattributes(one('Hủy đơn hàng của An.'), '- Hủy đơn hàng của An.')).toBe(false);
+  });
+  it('reads a verb reworded to another of the same end ("Duyệt" as "Chấp nhận", "Approve" as "Accept")', () => {
+    expect(noteOmitsOrMisattributes(one('Duyệt đề xuất giá mới.'), '- Chấp nhận đề xuất giá mới.')).toBe(false);
+    expect(noteOmitsOrMisattributes(one('Approve the new price proposal.'), '- Accept the new price proposal.')).toBe(false);
+  });
+});
