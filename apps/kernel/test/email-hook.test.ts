@@ -195,6 +195,51 @@ describe('email-hook secret sealing, sweep, & delivery (#10370)', () => {
     expect(executed).toEqual([{ name: 'email.hook.record', input: { id: DELIVERY, outcome: 'sent', code: 200 } }]);
   });
 
+  it('preserves validated custom ASCII tags on mail delivery webhook payloads (#11819)', async () => {
+    const r = await startReceiver((_req, res) => res.writeHead(200).end('ok'));
+    const secret = `whsec_${randomUUID()}`;
+    const taggedPayload: EmailWebhookPayload = {
+      ...DELIVERED_PAYLOAD,
+      tags: [
+        { name: 'service', value: 'dos-billing' },
+        { name: 'env', value: 'prod' },
+      ],
+    };
+    const { runtime, executed } = stubRuntime({
+      delivery: {
+        id: DELIVERY,
+        endpointId: ENDPOINT,
+        messageId: MESSAGE,
+        messageSource: 'email.api_v1',
+        contactPointId: null,
+        eventType: 'email.delivered',
+        payload: taggedPayload,
+        status: 'queued',
+        attempts: 0,
+      },
+      target: {
+        id: ENDPOINT,
+        url: `http://hooks.example.test:${r.port}/email`,
+        sealed: sealSecret(secret),
+        previous: null,
+      },
+    });
+
+    const outcome = await runEmailHookDelivery(
+      { runtime, broker: vault, now: () => 1_700_000_000_000, egress: localEgress },
+      { orgId: ORG, id: DELIVERY },
+      { retryCount: 0, retryLimit: WAKE_RETRY_LIMIT },
+    );
+    expect(outcome).toBe('sent');
+    expect(r.seen).toHaveLength(1);
+    const body = JSON.parse(r.seen[0]!.body) as Record<string, unknown>;
+    expect(body['tags']).toEqual([
+      { name: 'service', value: 'dos-billing' },
+      { name: 'env', value: 'prod' },
+    ]);
+    expect(executed).toEqual([{ name: 'email.hook.record', input: { id: DELIVERY, outcome: 'sent', code: 200 } }]);
+  });
+
   it('drops non-email.api_v1 mail deliveries and orgs with email app disabled without opening secrets or hitting network', async () => {
     const r = await startReceiver((_req, res) => res.writeHead(200).end('ok'));
     for (const badSource of ['email.campaign', 'email.api_v1.doi', 'hr.payslip', null] as const) {
