@@ -529,7 +529,14 @@ function SnagDispatchWorkOrderDialog({
   const [agreedAmount, setAgreedAmount] = useState('');
   const [vatRate, setVatRate] = useState<WorkOrderVatRate>('KCT');
   const [dueOn, setDueOn] = useState(snag.dueOn ?? '');
-  const [scopeMd, setScopeMd] = useState(snag.description ?? '');
+  const [scopeMd, setScopeMd] = useState(() =>
+    [
+      snag.location ? t('snags.locationMeta', { location: snag.location }) : null,
+      snag.description?.trim() ? snag.description.trim() : null,
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+  );
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const projectIdRef = useRef(projectId);
@@ -1519,7 +1526,7 @@ function MarkRetentionStatusDialog({
   const idPrefix = useId();
 
   const [targetStatus, setTargetStatus] = useState<RetentionMarkTarget>(
-    warranty.retentionStatus === 'released'
+    warranty.retentionStatus === 'released' || warranty.retentionStatus === 'release_proposed'
       ? 'held'
       : warranty.retentionStatus === 'forfeited'
         ? 'forfeited'

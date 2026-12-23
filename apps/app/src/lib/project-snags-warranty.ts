@@ -2,6 +2,7 @@
 // Pure deterministic helpers for Projects Snag/Punch List & Post-Handover Warranty UI (Wave 37C Slice 2, #11968).
 import {
   PROJECT_PORTAL_PAGE_PREFIX,
+  PROJECT_PORTAL_TOKEN_PATTERN,
   vietnamToday,
   type ProjectSnagCoverageVerdict,
   type ProjectSnagItem,
@@ -180,7 +181,19 @@ export function normalizeWarrantyStickerPortalUrl(
       parsed.protocol === 'http:' &&
       (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]');
     if (parsed.protocol !== 'https:' && !isLocalHttp) return null;
-    if (!parsed.pathname.startsWith(PROJECT_PORTAL_PAGE_PREFIX)) return null;
+    let portalToken: string | null = null;
+    if (parsed.pathname === PROJECT_PORTAL_PAGE_PREFIX) {
+      const hashToken = parsed.hash.startsWith('#') ? parsed.hash.slice(1) : '';
+      if (PROJECT_PORTAL_TOKEN_PATTERN.test(hashToken)) {
+        portalToken = hashToken;
+      }
+    } else if (parsed.pathname.startsWith(`${PROJECT_PORTAL_PAGE_PREFIX}/`)) {
+      const pathToken = parsed.pathname.slice(`${PROJECT_PORTAL_PAGE_PREFIX}/`.length);
+      if (PROJECT_PORTAL_TOKEN_PATTERN.test(pathToken)) {
+        portalToken = pathToken;
+      }
+    }
+    if (!portalToken) return null;
     const href = parsed.href;
     if (new TextEncoder().encode(href).length > QR_MAX_UTF8_BYTES) return null;
     return href;

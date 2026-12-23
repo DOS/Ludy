@@ -5,6 +5,9 @@
 //   - ProjectWarrantyQrStickerDialog (lazy mount, pure SVG QR path, zero dangerouslySetInnerHTML, no raw token leak, print trigger, missing portal link guidance)
 //   - ProjectHandoverPackDrawer (openCriticalSnagCount readiness banner + requireZeroCriticalSnags publish guard)
 //   - VI/EN i18n parity, zero em dashes, zero operational coworker assistant copy, min-h-11 touch targets, error code coverage.
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   type ProjectHandoverPack,
@@ -725,12 +728,22 @@ describe('Wave 37C Slice 2: Snags & Warranty helpers', () => {
   });
 
   it('validates sticker portal URLs strictly and strips markdown from coverage preview', () => {
-    expect(normalizeWarrantyStickerPortalUrl('https://app.ludy.vn/-/portal/token123')).toBe(
-      'https://app.ludy.vn/-/portal/token123',
+    const validToken = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-12345';
+    expect(normalizeWarrantyStickerPortalUrl(`https://app.ludy.vn/-/portal#${validToken}`)).toBe(
+      `https://app.ludy.vn/-/portal#${validToken}`,
     );
-    expect(normalizeWarrantyStickerPortalUrl('/-/portal/token123', 'https://app.ludy.vn')).toBe(
-      'https://app.ludy.vn/-/portal/token123',
+    expect(normalizeWarrantyStickerPortalUrl(`https://app.ludy.vn/-/portal/${validToken}`)).toBe(
+      `https://app.ludy.vn/-/portal/${validToken}`,
     );
+    expect(normalizeWarrantyStickerPortalUrl(`/-/portal#${validToken}`, 'https://app.ludy.vn')).toBe(
+      `https://app.ludy.vn/-/portal#${validToken}`,
+    );
+    expect(normalizeWarrantyStickerPortalUrl(`/-/portal/${validToken}`, 'https://app.ludy.vn')).toBe(
+      `https://app.ludy.vn/-/portal/${validToken}`,
+    );
+    expect(normalizeWarrantyStickerPortalUrl('https://app.ludy.vn/-/portal')).toBeNull();
+    expect(normalizeWarrantyStickerPortalUrl('https://app.ludy.vn/-/portalfoo')).toBeNull();
+    expect(normalizeWarrantyStickerPortalUrl('https://app.ludy.vn/-/portal/token123')).toBeNull();
     expect(normalizeWarrantyStickerPortalUrl('javascript:alert(1)')).toBeNull();
     expect(normalizeWarrantyStickerPortalUrl('//evil.example/steal')).toBeNull();
     expect(plainWarrantyCoveragePreview('## **Bảo hành** _12 tháng_ [chi tiết](https://example.com)')).toBe(
@@ -936,6 +949,8 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     expect(rpcState.snagDispatchCalls).toHaveLength(1);
     expect(rpcState.snagDispatchCalls[0]?.vendorName).toBe('Đội cơ điện Minh Phát');
     expect(rpcState.snagDispatchCalls[0]?.agreedAmount).toBe('3500000.00');
+    expect(String(rpcState.snagDispatchCalls[0]?.scopeMd ?? '')).toContain('Phòng kỹ thuật tầng 2');
+    expect(String(rpcState.snagDispatchCalls[0]?.scopeMd ?? '')).toContain('Nước rò nhỏ giọt tại khớp nối chính');
 
     // 5. Retention release proposal for USD warranty requires explicit exchangeRate
     await act(async () => {
@@ -1067,7 +1082,7 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     expect(container.querySelector(`[data-testid="warranty-spawn-maintenance-btn-${WAR_CLOSED_ID}"]`)).toBeNull();
     expect(container.querySelector(`[data-testid="warranty-mark-retention-btn-${WAR_CLOSED_ID}"]`)).toBeNull();
 
-    // 2. release_proposed exposes Mark retention button and supports both executed -> released and rejected -> held
+    // 2. release_proposed exposes Mark retention button: defaults to 'held' (rejected path) and allows selecting 'released' (executed path)
     const markBtn = container.querySelector(`[data-testid="warranty-mark-retention-btn-${WAR_1_ID}"]`);
     expect(markBtn).not.toBeNull();
     await act(async () => {
@@ -1081,9 +1096,9 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
       await flushAsync();
     });
     expect(rpcState.retentionStatusCalls).toHaveLength(1);
-    expect(rpcState.retentionStatusCalls[0]?.retentionStatus).toBe('released');
+    expect(rpcState.retentionStatusCalls[0]?.retentionStatus).toBe('held');
 
-    // Re-open and mark back to 'held' (rejected proposal path)
+    // Re-open and mark as 'released' (executed proposal path)
     await act(async () => {
       container.querySelector(`[data-testid="warranty-mark-retention-btn-${WAR_1_ID}"]`)!.dispatchEvent({
         type: 'click',
@@ -1094,7 +1109,7 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     });
     const markSelect2 = container.querySelector('[data-testid="warranty-mark-retention-select"]');
     await act(async () => {
-      setFakeInputValue(markSelect2!, 'held');
+      setFakeInputValue(markSelect2!, 'released');
       await flushAsync();
     });
     await act(async () => {
@@ -1102,7 +1117,7 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
       await flushAsync();
     });
     expect(rpcState.retentionStatusCalls).toHaveLength(2);
-    expect(rpcState.retentionStatusCalls[1]?.retentionStatus).toBe('held');
+    expect(rpcState.retentionStatusCalls[1]?.retentionStatus).toBe('released');
 
     // 3. Edit snag linked to voided warranty omits unchanged warrantyId
     await act(async () => {
@@ -1156,7 +1171,7 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     );
     expect(closedHtml).toBe('');
 
-    const secretToken = 'SecretPortalToken_1234567890_ABCDEF';
+    const secretToken = 'SecretPortalToken_1234567890_ABCDEFGHIJKLMN';
     const withUrlHtml = renderToStaticMarkup(
       wrap(
         'vi',
@@ -1166,12 +1181,13 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
           projectName="Nhà xưởng A"
           warranty={sampleWarranty()}
           portalLinks={[samplePortalLink()]}
-          initialPortalUrl={`https://app.ludy.vn/-/portal/${secretToken}`}
+          initialPortalUrl={`https://app.ludy.vn/-/portal#${secretToken}`}
         />,
       ),
     );
 
     expect(withUrlHtml).toContain('data-testid="warranty-qr-sticker-dialog"');
+    expect(withUrlHtml).toContain('warranty-sticker-print-sheet');
     expect(withUrlHtml).toContain('data-testid="warranty-qr-svg"');
     expect(withUrlHtml).toContain('<path ');
     expect(withUrlHtml).toContain('WAR-001');
@@ -1180,6 +1196,16 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     expect(withUrlHtml).not.toContain('50000000');
     expect(withUrlHtml).not.toContain('Phụ lục 02');
     expect(withUrlHtml).not.toContain('dangerouslySetInnerHTML');
+
+    // Print isolation CSS ties warranty-sticker-print-sheet to A6 @page and hides #root & dialog chrome
+    const stylesCssPath = resolve(dirname(fileURLToPath(import.meta.url)), '../src/styles.css');
+    const stylesCss = readFileSync(stylesCssPath, 'utf8');
+    expect(stylesCss).toContain('@page warranty-sticker');
+    expect(stylesCss).toContain('size: A6 portrait;');
+    expect(stylesCss).toContain('body:has(.warranty-sticker-print-sheet) #root');
+    expect(stylesCss).toContain("body:has(.warranty-sticker-print-sheet) [data-slot='dialog-overlay']");
+    expect(stylesCss).toContain("body:has(.warranty-sticker-print-sheet) [data-slot='dialog-close']");
+    expect(stylesCss).toContain('.warranty-sticker-print-sheet');
 
     const noPortalHtml = renderToStaticMarkup(
       wrap(

@@ -185,7 +185,7 @@ function ProjectWarrantyQrStickerDialogContent({
           <article
             aria-label={t('qrSticker.cardAria', { code: warranty.code })}
             data-testid="warranty-qr-sticker-card"
-            className="mx-auto w-full max-w-[105mm] rounded-xl border-2 border-border bg-card p-5 text-foreground shadow-xs print:mx-0 print:max-w-[105mm] print:break-inside-avoid print:rounded-none print:border print:border-foreground print:bg-background print:shadow-none"
+            className="warranty-sticker-print-sheet mx-auto w-full max-w-[105mm] rounded-xl border-2 border-border bg-card p-5 text-foreground shadow-xs print:mx-0 print:max-w-[105mm] print:break-inside-avoid print:rounded-none print:border print:border-foreground print:bg-background print:shadow-none"
           >
             <header className="space-y-1 border-b border-border pb-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
