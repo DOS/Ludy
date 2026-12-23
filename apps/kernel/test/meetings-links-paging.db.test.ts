@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Keyset paging of the meetings linked to a target (#9579) on PostgreSQL 17: `meetings.link.by_target` caps at 50 rows and, with `keyset`, pages by (the meeting's day, the link id) so the CRM deal
 // timeline reads past the newest 50 links. The default answer (no keyset) is unchanged; every page is read under the row policies (an unreadable meeting is no row and never shortens a page); the
-// order is total on ties; and `crm.deal.timeline` shows every linked meeting across its own pages, newest first, with no repeat.
+// order is total on ties; and `crm.deal.timeline` shows every linked meeting across its own pages, newest first, with no repeat. `onlyOpenItems` (#12260) keeps only the meetings with an open item, as the card counts them,
+// and only narrows: the same rows, order and cursor as the unfiltered listing, under the same policies.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -57,6 +58,27 @@ suite('keyset paging of the meetings linked to a target on PostgreSQL (#9579)', 
       await c.query('INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4, $5)', [orgId, linkId, meetingId, dealId, users[recorder]]);
     });
     return { meetingId, linkId };
+  };
+  // A published action item of a meeting (#12260). `task` makes it an accepted item with a task of that status; `hiddenTask` puts that task in a private project the caller is not part of, so its status is not readable.
+  const openItem = async (meetingId: string, over: { stage?: string; status?: string; task?: string; hiddenTask?: boolean } = {}): Promise<void> => {
+    await admin(async (c) => {
+      let taskId: string | null = null;
+      if (over.task !== undefined) {
+        taskId = randomUUID();
+        await c.query("INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status) VALUES ($1, $2, 'Việc của họp', 'human', 'system', $3)", [orgId, taskId, over.task]);
+        if (over.hiddenTask === true) {
+          const project = (await c.query<{ id: string }>("INSERT INTO ludy_projects.project (org_id, name, visibility, owner_user_id, created_by) VALUES ($1, 'Dự án riêng', 'private', $2, $2) RETURNING id", [orgId, users.owner])).rows[0]!.id;
+          await c.query('INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, added_by) VALUES ($1, $2, $3, $4)', [orgId, project, taskId, users.owner]);
+        }
+      }
+      // A dismissed item carries who dismissed it and when, and no task (the table's check).
+      const dismissed = (over.status ?? '') === 'dismissed';
+      await c.query(
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, task_id, tainted, transcript_seconds, dismissed_at, dismissed_by)
+         VALUES ($1, $2, $3, 'Việc cần làm', 'Lan', 'thứ sáu', $4, $5, $6, false, 10, CASE WHEN $7::boolean THEN now() END, CASE WHEN $7::boolean THEN $8::uuid END)`,
+        [orgId, randomUUID(), meetingId, over.stage ?? 'published', over.status ?? (taskId === null ? 'suggested' : 'accepted'), taskId, dismissed, users.recorder],
+      );
+    });
   };
   const party = (name: string) => admin((c) => c.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, $2, 'organization') RETURNING id", [orgId, name]).then((r) => r.rows[0]!.id));
   const deal = async (who: string, partyId: string) => {
@@ -225,6 +247,113 @@ suite('keyset paging of the meetings linked to a target on PostgreSQL (#9579)', 
     expect(page.items.filter((item) => item.source === 'ai_meeting')).toEqual([]);
     expect(page.nextCursor).toBeNull();
   });
+
+  it('keeps only the meetings with an open item under `onlyOpenItems`, as the card counts them, and only narrows: the same rows, order and cursor, the unchanged answer when omitted or false (#12260)', async () => {
+    const p = await party('Công ty việc mở nguồn');
+    const d = await deal('recorder', p);
+    const mk = async (title: string, day: number, visibility: 'attendees' | 'org' = 'org') => (await linkedMeeting('recorder', d, title, dayOf(4000 + day), visibility)).meetingId;
+    await openItem(await mk('A mở', 1));
+    await mk('B không việc', 2);
+    await openItem(await mk('C đã bỏ', 3), { status: 'dismissed' });
+    await openItem(await mk('D nháp', 4), { stage: 'draft' });
+    await openItem(await mk('E việc đã xong', 5), { task: 'done' });
+    await openItem(await mk('F việc đang làm', 6), { task: 'todo' });
+    await openItem(await mk('G việc ẩn đã xong', 7), { task: 'done', hiddenTask: true });
+    await openItem(await mk('H kín', 8, 'attendees'));
+    const all = (await pagesOf('recorder', d, 50)).flat();
+    const flagged = async (who: string, limit: number, before?: { at: string; linkId: string }) =>
+      query<MeetingOfTarget[]>(who, 'meetings.link.by_target', { kind: 'deal', targetId: d, limit, keyset: before === undefined ? {} : { before }, onlyOpenItems: true });
+    // The recorder: A, F, G, H are open (a dismissed or draft item, a done task and no item are not; a task the caller cannot read keeps its item open), newest first.
+    const first = await flagged('recorder', 50);
+    expect(first.map((r) => r.title)).toEqual(['H kín', 'G việc ẩn đã xong', 'F việc đang làm', 'A mở']);
+    // The flag only narrows: every flagged row is the same row of the unfiltered listing, in its order, and every dropped row has no open item.
+    expect(first).toEqual(all.filter((r) => (r.openItems ?? 0) > 0));
+    expect(all.filter((r) => (r.openItems ?? 0) === 0).map((r) => r.title).sort()).toEqual(['B không việc', 'C đã bỏ', 'D nháp', 'E việc đã xong']);
+    // The cursor is the one of the unfiltered listing: pages of one walk the same rows.
+    const walked: string[] = [];
+    let before: { at: string; linkId: string } | undefined;
+    for (let guard = 0; guard < 10; guard += 1) {
+      const page = await flagged('recorder', 1, before);
+      if (page.length === 0) break;
+      walked.push(page[0]!.title);
+      before = { at: page[0]!.sortAt as string, linkId: page[0]!.linkId };
+    }
+    expect(walked).toEqual(first.map((r) => r.title));
+    // Another member does not read the attendees-only meeting: the flag never brings it back, and a title never leaks.
+    const other = await flagged('other', 50);
+    expect(other.map((r) => r.title)).toEqual(['G việc ẩn đã xong', 'F việc đang làm', 'A mở']);
+    expect(JSON.stringify(other)).not.toContain('kín');
+    // Omitted and false are the unchanged answer, with no `sortAt` and every meeting.
+    const plain = await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: d });
+    const off = await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: d, onlyOpenItems: false });
+    expect(off).toEqual(plain);
+    expect(plain).toHaveLength(8);
+    // A target the caller cannot read lists nothing with the flag too, and a flag that is not a boolean is refused.
+    expect(await query('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: randomUUID(), onlyOpenItems: true })).toEqual([]);
+    expect(await refuses(query('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: d, onlyOpenItems: 'yes' }))).not.toBeNull();
+  });
+
+  it('never lists the meeting of another org, with or without `onlyOpenItems`: each org sees only its own deal, and the other org\'s deal id lists nothing (#12260)', async () => {
+    const orgA = orgId;
+    const dA = await deal('recorder', await party('Công ty org A'));
+    const mA = await linkedMeeting('recorder', dA, 'Họp org A', dayOf(5000));
+    await openItem(mA.meetingId);
+    // A second org with the same setup: a deal, a linked meeting, an open item.
+    users.ownerB = await upsertIdentity(db, { issuer: 'paging', subject: 'ownerB', email: 'ownerb@paging.test', name: null });
+    const orgB = (await createOrg(rt, asUser('ownerB'), 'Paging B')).orgId;
+    let dB = '';
+    try {
+      orgId = orgB;
+      dB = await deal('ownerB', await party('Công ty org B'));
+      const mB = await linkedMeeting('ownerB', dB, 'Họp org B', dayOf(5001));
+      await openItem(mB.meetingId);
+    } finally {
+      orgId = orgA;
+    }
+    const titles = (rows: MeetingOfTarget[]) => rows.map((r) => r.title);
+    for (const onlyOpenItems of [true, false]) {
+      // Org A: its own deal lists its own meeting; org B's deal id lists nothing.
+      expect(titles(await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: dA, onlyOpenItems }))).toEqual(['Họp org A']);
+      expect(await query('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: dB, onlyOpenItems })).toEqual([]);
+    }
+    const timelineA = await query<CrmDealTimeline>('recorder', 'crm.deal.timeline', { dealId: dA, filter: 'tasks' });
+    expect(JSON.stringify(timelineA)).not.toContain('org B');
+    try {
+      orgId = orgB;
+      for (const onlyOpenItems of [true, false]) {
+        expect(titles(await query<MeetingOfTarget[]>('ownerB', 'meetings.link.by_target', { kind: 'deal', targetId: dB, onlyOpenItems }))).toEqual(['Họp org B']);
+        expect(await query('ownerB', 'meetings.link.by_target', { kind: 'deal', targetId: dA, onlyOpenItems })).toEqual([]);
+      }
+    } finally {
+      orgId = orgA;
+    }
+  });
+
+  it('shows the one meeting with an open item under the tasks filter of a deal with 1,200 linked meetings, in one read (#12260)', async () => {
+    const p = await party('Công ty 1.200 họp');
+    const d = await deal('recorder', p);
+    const ids = Array.from({ length: 1200 }, () => randomUUID());
+    const links = Array.from({ length: 1200 }, () => randomUUID());
+    const nums = Array.from({ length: 1200 }, (_, i) => i);
+    await admin(async (c) => {
+      // Meeting n is n minutes before 2027-01-01, so number 1199 is the oldest.
+      await c.query(
+        `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, created_at, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+         SELECT $1, u.id, 'Họp ' || u.n, 'vi', '2027-01-01T00:00:00Z'::timestamptz - (u.n || ' minutes')::interval, '2026-01-01T00:00:00Z', $4, 'org', 'ready', 'told_at_start', $4, now(), '1.0', current_date + 30, current_date + 365
+         FROM unnest($2::uuid[], $3::int[]) AS u(id, n)`,
+        [orgId, ids, nums, users.recorder],
+      );
+      await c.query('INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, deal_id, created_by) SELECT $1, u.link_id, u.id, $4, $5 FROM unnest($2::uuid[], $3::uuid[]) AS u(id, link_id)', [orgId, ids, links, d, users.recorder]);
+    });
+    await openItem(ids[1199]!);
+    const flagged = await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: d, limit: 50, keyset: {}, onlyOpenItems: true });
+    expect(flagged.map((r) => r.title)).toEqual(['Họp 1199']);
+    const tasks = await query<CrmDealTimeline>('recorder', 'crm.deal.timeline', { dealId: d, filter: 'tasks' });
+    expect(tasks.items.filter((item) => item.source === 'ai_meeting').map((item) => (item.source === 'ai_meeting' ? item.title : ''))).toEqual(['Họp 1199']);
+    expect(tasks.nextCursor).toBeNull();
+    // The default listing still pages all 1,200 links.
+    expect((await pagesOf('recorder', d, 50)).flat()).toHaveLength(1200);
+  }, 120_000);
 
   it('uses the meeting day as the timeline key, so a meeting with no start time sits where the source orders it', async () => {
     const p = await party('Công ty khóa sắp xếp');
