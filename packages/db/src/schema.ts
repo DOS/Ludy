@@ -498,7 +498,19 @@ export type ExternalMcpActionProposalTable = Refine<
 
 // Outbound mail (Email plan §3.2-3.3, #538): one row per mail, and the addresses an org must not mail.
 export const MAIL_STREAMS = ['system', 'transactional', 'marketing'] as const;
-export const MAIL_STATUSES = ['queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'suppressed', 'failed', 'ambiguous'] as const;
+export const MAIL_STATUSES = [
+  'queued',
+  'scheduled',
+  'sending',
+  'sent',
+  'delivered',
+  'bounced',
+  'complained',
+  'suppressed',
+  'failed',
+  'ambiguous',
+  'cancelled',
+] as const;
 export type MailStatus = (typeof MAIL_STATUSES)[number];
 export type MailMessageTable = Refine<
   G.KernelMailMessageTable,

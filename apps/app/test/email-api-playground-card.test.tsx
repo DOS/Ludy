@@ -569,6 +569,7 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
         await Promise.resolve();
       });
       expect(codeBox()).toContain('https://custom-mail.acme.example:9443/api/v1/email/messages/');
+      expect(codeBox()).toContain('/cancel');
       expect(container.querySelector('[data-testid="email-api-playground-openapi-url"]')!.textContent).toBe(
         'https://custom-mail.acme.example:9443/api/email/openapi.json',
       );
@@ -576,6 +577,31 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
         container.querySelector('[data-testid="email-api-playground-download-openapi"]')!.getAttribute('disabled'),
       ).not.toBeNull();
       expect(container.querySelector('[data-testid="email-api-playground-openapi-custom-hint"]')).not.toBeNull();
+
+      // Switch to Batch and Suppressions v1.3 workflows (#11819)
+      await act(async () => {
+        container
+          .querySelector('[data-testid="email-api-playground-workflow-batch"]')!
+          .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        await Promise.resolve();
+      });
+      expect(codeBox()).toContain('https://custom-mail.acme.example:9443/api/v1/email/send-batch');
+
+      await act(async () => {
+        container
+          .querySelector('[data-testid="email-api-playground-workflow-suppressions"]')!
+          .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        await Promise.resolve();
+      });
+      expect(codeBox()).toContain('https://custom-mail.acme.example:9443/api/v1/email/suppressions');
+
+      // Switch back to Message Status workflow and Python language tab.
+      await act(async () => {
+        container
+          .querySelector('[data-testid="email-api-playground-workflow-status"]')!
+          .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        await Promise.resolve();
+      });
 
       await act(async () => {
         container
