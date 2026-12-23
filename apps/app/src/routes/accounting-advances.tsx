@@ -12,6 +12,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   ADVANCE_REFUND_COMMAND,
   EMPLOYEE_ADVANCE_LINE_MAX,
+  EMPLOYEE_ADVANCE_LIST_MAX,
   cashRootOf,
   isCalendarDate,
   isInternationalRegime,
@@ -61,22 +62,33 @@ import {
 import type { Locale } from '../i18n/locale.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import {
+  ADVANCE_AGING_FILTERS,
   ADVANCE_STATUS_ORDER,
   ADVANCE_STATUS_VARIANT,
   CLAIM_STATUS_ORDER,
   CLAIM_STATUS_VARIANT,
+  advancesCsvFilename,
+  buildAdvancesCsv,
   collectWorkspaceLyFlags,
+  computeAdvanceDaysOpen,
   computeAdvancesKpis,
   computeClaimDeltaPreview,
+  downloadAdvancesCsv,
   evaluateDraftClaimLines,
+  filterAdvancesByAging,
   formatRefundDefaultAmount,
+  isAdvanceOverdue30d,
   isCashOrBankPayoutAccount,
   isNonNegativeWholeVnd,
+  isOpenAdvanceStatus,
   isPositiveWholeVnd,
+  mergeAdvancesById,
   normalizeMoneyInput,
   normalizeRefundAmount,
   previewAdvanceRefundJournalLines,
+  summarizeAdvanceAging,
   validateAdvanceRefundInput,
+  type AdvanceAgingFilter,
   type AdvanceRefundErrorCode,
   type DraftExpenseClaimLine,
 } from '../lib/accounting-advances.ts';
@@ -1633,6 +1645,7 @@ export function AccountingAdvancesPage() {
   const today = useMemo(() => vietnamToday(), []);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('advances');
+  const [advanceAgingFilter, setAdvanceAgingFilter] = useState<AdvanceAgingFilter>('all');
   const [advanceStatusFilter, setAdvanceStatusFilter] = useState<EmployeeAdvanceStatusContract | 'all'>('all');
   const [claimStatusFilter, setClaimStatusFilter] = useState<ExpenseClaimStatusContract | 'all'>('all');
 
@@ -1684,7 +1697,25 @@ export function AccountingAdvancesPage() {
   const advancesInput = useMemo(
     () => ({
       ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
-      limit: 200,
+      limit: EMPLOYEE_ADVANCE_LIST_MAX,
+    }),
+    [entity.legalEntityId],
+  );
+
+  const openDisbursedInput = useMemo(
+    () => ({
+      ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      status: 'disbursed' as const,
+      limit: EMPLOYEE_ADVANCE_LIST_MAX,
+    }),
+    [entity.legalEntityId],
+  );
+
+  const openPartialInput = useMemo(
+    () => ({
+      ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      status: 'partially_settled' as const,
+      limit: EMPLOYEE_ADVANCE_LIST_MAX,
     }),
     [entity.legalEntityId],
   );
@@ -1692,7 +1723,7 @@ export function AccountingAdvancesPage() {
   const claimsInput = useMemo(
     () => ({
       ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
-      limit: 200,
+      limit: EMPLOYEE_ADVANCE_LIST_MAX,
     }),
     [entity.legalEntityId],
   );
@@ -1700,6 +1731,22 @@ export function AccountingAdvancesPage() {
   const advancesQuery = useQuery({
     ...orpc.advanceRequests.list.queryOptions({ input: advancesInput }),
     enabled: entity.ready,
+    staleTime: 60_000,
+  });
+
+  const primaryAdvancesHitLimit = (advancesQuery.data?.items.length ?? 0) >= EMPLOYEE_ADVANCE_LIST_MAX;
+
+  // When the general 200-row list hits the server cap, fetch open statuses separately so long-open
+  // disbursed/partially_settled advances are not hidden behind newer settled/cancelled records.
+  const openDisbursedQuery = useQuery({
+    ...orpc.advanceRequests.list.queryOptions({ input: openDisbursedInput }),
+    enabled: entity.ready && primaryAdvancesHitLimit,
+    staleTime: 60_000,
+  });
+
+  const openPartialQuery = useQuery({
+    ...orpc.advanceRequests.list.queryOptions({ input: openPartialInput }),
+    enabled: entity.ready && primaryAdvancesHitLimit,
     staleTime: 60_000,
   });
 
@@ -1831,6 +1878,7 @@ export function AccountingAdvancesPage() {
 
   // Clean state reset when switching legal entity (#10103).
   useEffect(() => {
+    setAdvanceAgingFilter('all');
     setAdvanceStatusFilter('all');
     setClaimStatusFilter('all');
     setNewAdvanceOpen(false);
@@ -1858,21 +1906,123 @@ export function AccountingAdvancesPage() {
     }
   }, [feedbackError]);
 
-  const advances = useMemo(() => advancesQuery.data?.items ?? [], [advancesQuery.data?.items]);
+  const advances = useMemo(() => {
+    const base = advancesQuery.data?.items ?? [];
+    if (!primaryAdvancesHitLimit) return base;
+    return mergeAdvancesById(
+      base,
+      openDisbursedQuery.data?.items ?? [],
+      openPartialQuery.data?.items ?? [],
+    );
+  }, [
+    advancesQuery.data?.items,
+    primaryAdvancesHitLimit,
+    openDisbursedQuery.data?.items,
+    openPartialQuery.data?.items,
+  ]);
+  const openSupplementLoading =
+    primaryAdvancesHitLimit && (openDisbursedQuery.isPending || openPartialQuery.isPending);
+  const openSupplementError = primaryAdvancesHitLimit
+    ? (openDisbursedQuery.error ?? openPartialQuery.error ?? null)
+    : null;
+  const openSupplementFetching = openDisbursedQuery.isFetching || openPartialQuery.isFetching;
+  const refetchFailedOpenSupplements = () => {
+    const tasks: Array<Promise<unknown>> = [];
+    if (openDisbursedQuery.isError) tasks.push(openDisbursedQuery.refetch());
+    if (openPartialQuery.isError) tasks.push(openPartialQuery.refetch());
+    return Promise.all(tasks);
+  };
+  const openAdvancesTruncated =
+    (openDisbursedQuery.data?.items.length ?? 0) >= EMPLOYEE_ADVANCE_LIST_MAX ||
+    (openPartialQuery.data?.items.length ?? 0) >= EMPLOYEE_ADVANCE_LIST_MAX;
+  const activeViewMayBeTruncated =
+    !openSupplementLoading &&
+    !openSupplementError &&
+    (advanceAgingFilter === 'all' && (advanceStatusFilter === 'all' || !isOpenAdvanceStatus(advanceStatusFilter))
+      ? primaryAdvancesHitLimit
+      : openAdvancesTruncated);
   const claims = useMemo(() => claimsQuery.data?.items ?? [], [claimsQuery.data?.items]);
 
   const openAdvances = useMemo(
-    () => advances.filter((adv) => adv.status === 'disbursed' || adv.status === 'partially_settled'),
+    () => advances.filter((adv) => isOpenAdvanceStatus(adv.status)),
     [advances],
   );
 
-  const filteredAdvances = useMemo(
-    () =>
-      advanceStatusFilter === 'all'
-        ? advances
-        : advances.filter((adv) => adv.status === advanceStatusFilter),
-    [advances, advanceStatusFilter],
+  const agingSummary = useMemo(
+    () => summarizeAdvanceAging(advances, today),
+    [advances, today],
   );
+
+  const filteredAdvances = useMemo(() => {
+    const aged = filterAdvancesByAging(advances, advanceAgingFilter, today);
+    if (advanceStatusFilter === 'all') return aged;
+    return aged.filter((adv) => adv.status === advanceStatusFilter);
+  }, [advances, advanceAgingFilter, advanceStatusFilter, today]);
+
+  const hasActiveAdvanceFilters = advanceAgingFilter !== 'all' || advanceStatusFilter !== 'all';
+
+  const handleSelectAgingFilter = (nextFilter: AdvanceAgingFilter) => {
+    setAdvanceAgingFilter(nextFilter);
+    if (
+      nextFilter !== 'all' &&
+      advanceStatusFilter !== 'all' &&
+      !isOpenAdvanceStatus(advanceStatusFilter)
+    ) {
+      setAdvanceStatusFilter('all');
+    }
+  };
+
+  const handleSelectStatusFilter = (nextStatus: EmployeeAdvanceStatusContract | 'all') => {
+    setAdvanceStatusFilter(nextStatus);
+    if (
+      nextStatus !== 'all' &&
+      !isOpenAdvanceStatus(nextStatus) &&
+      advanceAgingFilter !== 'all'
+    ) {
+      setAdvanceAgingFilter('all');
+    }
+  };
+
+  const handleExportAdvancesCsv = () => {
+    const csv = buildAdvancesCsv(filteredAdvances, {
+      asOfDate: today,
+      labels: {
+        headers: {
+          reference: t('csv.headers.reference'),
+          employee: t('csv.headers.employee'),
+          advanceDate: t('csv.headers.advanceDate'),
+          dueDate: t('csv.headers.dueDate'),
+          purpose: t('csv.headers.purpose'),
+          currency: t('csv.headers.currency'),
+          requestedAmount: t('csv.headers.requestedAmount'),
+          disbursedAmount: t('csv.headers.disbursedAmount'),
+          settledAmount: t('csv.headers.settledAmount'),
+          remainingBalance: t('csv.headers.remainingBalance'),
+          status: t('csv.headers.status'),
+          refundStatus: t('csv.headers.refundStatus'),
+          daysOpen: t('csv.headers.daysOpen'),
+          overdue: t('csv.headers.overdue'),
+        },
+        statusLabels: {
+          draft: t('advanceStatus.draft'),
+          pending_approval: t('advanceStatus.pending_approval'),
+          disbursed: t('advanceStatus.disbursed'),
+          partially_settled: t('advanceStatus.partially_settled'),
+          settled: t('advanceStatus.settled'),
+          cancelled: t('advanceStatus.cancelled'),
+        },
+        refundStatusLabels: {
+          not_applicable: t('csv.refundStatus.not_applicable'),
+          unrefunded: t('csv.refundStatus.unrefunded'),
+          partially_settled_or_refunded: t('csv.refundStatus.partially_settled_or_refunded'),
+          settled_or_refunded: t('csv.refundStatus.settled_or_refunded'),
+        },
+        yesLabel: t('csv.yes'),
+        noLabel: t('csv.no'),
+      },
+    });
+    downloadAdvancesCsv(advancesCsvFilename(advanceAgingFilter, slug, today, advanceStatusFilter), csv);
+  };
 
   const filteredClaims = useMemo(
     () =>
@@ -2046,25 +2196,111 @@ export function AccountingAdvancesPage() {
 
         <TabsContent value="advances" className="space-y-4 accounting-entry-reveal">
           <div className="flex flex-wrap items-end justify-between gap-3">
-            <div className="w-full max-w-xs space-y-1">
-              <Label htmlFor={advanceFilterId}>{t('filters.statusLabel')}</Label>
-              <NativeSelect
-                id={advanceFilterId}
-                className="w-full min-h-11"
-                value={advanceStatusFilter}
-                onChange={(e) =>
-                  setAdvanceStatusFilter(e.target.value as EmployeeAdvanceStatusContract | 'all')
-                }
+            <div className="flex flex-wrap items-end gap-3">
+              <div
+                role="group"
+                aria-label={t('filters.agingGroupLabel')}
+                className="flex flex-wrap items-center gap-1.5"
+                data-testid="advances-aging-filters"
               >
-                <NativeSelectOption value="all">{t('filters.allStatuses')}</NativeSelectOption>
-                {ADVANCE_STATUS_ORDER.map((status) => (
-                  <NativeSelectOption key={status} value={status}>
-                    {t(`advanceStatus.${status}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+                {ADVANCE_AGING_FILTERS.map((key) => {
+                  const active = advanceAgingFilter === key;
+                  return (
+                    <Button
+                      key={key}
+                      type="button"
+                      size="sm"
+                      variant={active ? 'default' : 'outline'}
+                      aria-pressed={active}
+                      className="min-h-11"
+                      onClick={() => handleSelectAgingFilter(key)}
+                      data-testid={`advances-aging-filter-${key}`}
+                    >
+                      {key === 'all' &&
+                        (openSupplementLoading || openSupplementError
+                          ? t('filters.agingAllLoading')
+                          : t('filters.agingAll', { count: String(agingSummary.all) }))}
+                      {key === 'open' &&
+                        (openSupplementLoading || openSupplementError
+                          ? t('filters.agingOpenLoading')
+                          : t('filters.agingOpen', { count: String(agingSummary.open) }))}
+                      {key === 'overdue_30d' && (
+                        <>
+                          <span>{t('filters.agingOverdue30d')}</span>
+                          {!openSupplementLoading && !openSupplementError && (
+                            <Badge
+                              variant={active ? 'secondary' : agingSummary.overdue30d > 0 ? 'warning' : 'secondary'}
+                              className="ml-1.5 tabular-nums"
+                              data-testid="advances-overdue-count-badge"
+                            >
+                              {agingSummary.overdue30d}
+                            </Badge>
+                          )}
+                        </>
+                      )}
+                    </Button>
+                  );
+                })}
+              </div>
+
+              <div className="w-full max-w-xs space-y-1 sm:w-56">
+                <Label htmlFor={advanceFilterId}>{t('filters.statusLabel')}</Label>
+                <NativeSelect
+                  id={advanceFilterId}
+                  className="w-full min-h-11"
+                  value={advanceStatusFilter}
+                  onChange={(e) =>
+                    handleSelectStatusFilter(e.target.value as EmployeeAdvanceStatusContract | 'all')
+                  }
+                >
+                  <NativeSelectOption value="all">{t('filters.allStatuses')}</NativeSelectOption>
+                  {ADVANCE_STATUS_ORDER.map((status) => (
+                    <NativeSelectOption key={status} value={status}>
+                      {t(`advanceStatus.${status}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              {advances.length > 0 && !openSupplementLoading && !openSupplementError && (
+                <p
+                  className="text-xs text-subtle-foreground tabular-nums"
+                  aria-live="polite"
+                  data-testid="advances-showing-count"
+                >
+                  {t('filters.showingCount', {
+                    shown: String(filteredAdvances.length),
+                    total: String(advances.length),
+                  })}
+                </p>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                disabled={
+                  advancesQuery.isPending ||
+                  openSupplementLoading ||
+                  openSupplementError !== null ||
+                  filteredAdvances.length === 0
+                }
+                aria-label={t('actions.exportCsvAria', { count: String(filteredAdvances.length) })}
+                onClick={handleExportAdvancesCsv}
+                data-testid="advances-export-csv-btn"
+              >
+                {t('actions.exportCsv')}
+              </Button>
             </div>
           </div>
+
+          {activeViewMayBeTruncated && (
+            <div data-testid="advances-truncated-notice">
+              <Notice>{t('filters.truncatedNotice', { limit: String(EMPLOYEE_ADVANCE_LIST_MAX) })}</Notice>
+            </div>
+          )}
 
           {advancesQuery.isError ? (
             <LoadError
@@ -2072,14 +2308,39 @@ export function AccountingAdvancesPage() {
               refetch={advancesQuery.refetch}
               isFetching={advancesQuery.isFetching}
             />
-          ) : advancesQuery.isPending ? (
+          ) : openSupplementError ? (
+            <div data-testid="advances-supplement-error">
+              <LoadError
+                error={openSupplementError}
+                refetch={refetchFailedOpenSupplements}
+                isFetching={openSupplementFetching}
+              />
+            </div>
+          ) : advancesQuery.isPending || openSupplementLoading ? (
             <TableSkeleton columns={6} rows={5} rowClassName="min-h-11 py-2" />
           ) : filteredAdvances.length === 0 ? (
             <Empty
-              title={t('empty.advancesTitle')}
-              hint={t('empty.advancesDescription')}
+              title={hasActiveAdvanceFilters ? t('empty.advancesFilteredTitle') : t('empty.advancesTitle')}
+              hint={
+                hasActiveAdvanceFilters
+                  ? t('empty.advancesFilteredDescription')
+                  : t('empty.advancesDescription')
+              }
               action={
-                canEdit ? (
+                hasActiveAdvanceFilters ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11"
+                    onClick={() => {
+                      setAdvanceAgingFilter('all');
+                      setAdvanceStatusFilter('all');
+                    }}
+                    data-testid="advances-clear-filters-btn"
+                  >
+                    {t('filters.clearFilters')}
+                  </Button>
+                ) : canEdit ? (
                   <Button type="button" className="min-h-11" onClick={() => setNewAdvanceOpen(true)}>
                     {t('actions.newAdvance')}
                   </Button>
@@ -2090,8 +2351,12 @@ export function AccountingAdvancesPage() {
             <div className="accounting-table-region accounting-stacked-cv">
             <DataTable head={advancesHead} stacked>
               {filteredAdvances.map((adv) => {
-                const overdueFlag = adv.lyFlags.find((flag) => flag.code === 'overdue_advance_141');
-                const canSettle = adv.status === 'disbursed' || adv.status === 'partially_settled';
+                const canSettle = isOpenAdvanceStatus(adv.status);
+                const overdueFlag = canSettle
+                  ? adv.lyFlags.find((flag) => flag.code === 'overdue_advance_141')
+                  : undefined;
+                const daysOpen = canSettle ? computeAdvanceDaysOpen(adv.advanceDate, today) : 0;
+                const isOverdue30d = isAdvanceOverdue30d(adv, today);
                 const pendingEntry = canSettle ? pendingRefundByAdvance[adv.id] : undefined;
                 const pendingRefundProposalId =
                   pendingEntry && pendingEntry.remainingAmount === adv.remainingAmount
@@ -2107,6 +2372,11 @@ export function AccountingAdvancesPage() {
                       {adv.dueDate && (
                         <div className="text-xs text-subtle-foreground">
                           {t('fields.dueShort', { date: f.date(adv.dueDate) })}
+                        </div>
+                      )}
+                      {canSettle && (
+                        <div className="text-xs text-subtle-foreground" data-testid="advance-days-open">
+                          {t('fields.daysOpenShort', { days: String(daysOpen) })}
                         </div>
                       )}
                     </TableCell>
@@ -2135,11 +2405,23 @@ export function AccountingAdvancesPage() {
                             {t('returnRefund.pendingBadge')}
                           </Badge>
                         )}
-                        {overdueFlag && (
-                          <Badge variant="warning" className="accounting-status-badge">
+                        {overdueFlag ? (
+                          <Badge
+                            variant="warning"
+                            className="accounting-status-badge"
+                            data-testid="advance-overdue-badge"
+                          >
                             {t('flags.overdueBadge', { days: String(overdueFlag.daysOverdue ?? 0) })}
                           </Badge>
-                        )}
+                        ) : isOverdue30d ? (
+                          <Badge
+                            variant="warning"
+                            className="accounting-status-badge"
+                            data-testid="advance-overdue-badge"
+                          >
+                            {t('flags.overdue30dBadge', { days: String(daysOpen) })}
+                          </Badge>
+                        ) : null}
                       </div>
                     </TableCell>
                     <TableCell data-label={t('fields.actions')}>
