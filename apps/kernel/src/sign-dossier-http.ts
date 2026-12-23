@@ -22,13 +22,16 @@ import {
   type Runtime,
 } from '@ludy/kernel-runtime';
 import {
+  SIGN_KYC_PDF_MAX_PNG_PIXELS,
   buildAuditDossierCsv,
   buildAuditDossierReadme,
   buildAuditReadinessJson,
   buildDossierZipWithManifest,
+  buildWatermarkedKycAuditPdf,
   sanitizeZipSegment,
   type DossierZipEntryInput,
   type SignDossierDataResult,
+  type WatermarkedKycAttachmentInput,
 } from '@ludy/mod-sign';
 import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
 import { actorOf, type AuthUser } from './auth.ts';
@@ -152,7 +155,15 @@ async function buildAndRespondZip(
     kind: 'readiness_json',
   });
 
+  const README_RESERVE_BYTES = 256 * 1024;
+  const pendingWatermarkedPdfs: Array<{
+    readonly item: SignDossierDataResult['items'][number];
+    readonly attachments: WatermarkedKycAttachmentInput[];
+  }> = [];
+
+  // Pass 1: pack all original files across all envelopes first so derived watermarked PDFs never starve originals.
   for (const item of data.items) {
+    const kycImageAttachments: WatermarkedKycAttachmentInput[] = [];
     for (const file of item.files) {
       if (file.sizeBytes > remainingRawBytes) {
         throw new DomainError(
@@ -193,6 +204,60 @@ async function buildAndRespondZip(
         sizeBytes: bytes.byteLength,
         envelopeId: item.envelopeId,
         kind: file.kind,
+      });
+
+      if (
+        file.kind === 'attachment' &&
+        (file.contentType === 'image/png' || file.contentType === 'image/jpeg')
+      ) {
+        kycImageAttachments.push({
+          filename: file.filename,
+          contentType: file.contentType,
+          sha256: file.sha256,
+          fieldLabel: file.fieldLabel ?? null,
+          signerName: file.signerName ?? null,
+          bytes,
+        });
+      }
+    }
+
+    if (kycImageAttachments.length > 0) {
+      pendingWatermarkedPdfs.push({ item, attachments: kycImageAttachments });
+    }
+  }
+
+  // Pass 2: append optional watermarked KYC evidence PDFs only while headroom (excluding README reserve) remains.
+  const pngPixelBudget = { remaining: SIGN_KYC_PDF_MAX_PNG_PIXELS };
+  for (const pending of pendingWatermarkedPdfs) {
+    const availableForDerived = remainingRawBytes - README_RESERVE_BYTES;
+    if (availableForDerived <= 0) break;
+    const minJpegBytes = pending.attachments.reduce(
+      (sum, att) => sum + (att.contentType === 'image/jpeg' ? att.bytes.byteLength : 0),
+      0,
+    );
+    if (minJpegBytes > availableForDerived) continue;
+    const watermarkedPdf = buildWatermarkedKycAuditPdf({
+      envelopeId: pending.item.envelopeId,
+      envelopeTitle: pending.item.readiness.title,
+      certificateCode: pending.item.readiness.certificateCode,
+      signingDateIso: pending.item.readiness.completedAt ?? pending.item.readiness.sentAt ?? data.generatedAt,
+      locale: 'vi',
+      attachments: pending.attachments,
+      pngPixelBudget,
+    });
+    if (watermarkedPdf.byteLength <= remainingRawBytes - README_RESERVE_BYTES) {
+      remainingRawBytes -= watermarkedPdf.byteLength;
+      const pdfEntryPath =
+        data.mode === 'bundle'
+          ? `${pending.item.folderName}/attachments/kyc-attachments-watermarked.pdf`
+          : 'attachments/kyc-attachments-watermarked.pdf';
+      entries.push({ name: pdfEntryPath, data: watermarkedPdf, compression: 'store' });
+      fileManifest.push({
+        path: pdfEntryPath,
+        sha256: sha256Hex(watermarkedPdf),
+        sizeBytes: watermarkedPdf.byteLength,
+        envelopeId: pending.item.envelopeId,
+        kind: 'kyc_watermarked_pdf',
       });
     }
   }
@@ -348,10 +413,153 @@ async function handleSignAuditDossierZip(
   }
 }
 
+async function handleSignEnvelopeKycAuditPdf(
+  c: Context,
+  deps: SignDossierHttpDeps,
+): Promise<Response> {
+  if (c.req.method === 'HEAD') return c.body(null, 405, { allow: 'GET' });
+  try {
+    const { user, orgId, orgSlug } = await authorizeDossierUser(c, deps);
+    const parsedId = zId.safeParse(c.req.param('id'));
+    if (!parsedId.success) {
+      throw new DomainError('BAD_REQUEST', 400, 'ID hồ sơ ký không hợp lệ');
+    }
+    const localeRaw = c.req.query('locale')?.trim().toLowerCase();
+    const locale: 'vi' | 'en' = localeRaw === 'en' ? 'en' : 'vi';
+    const release = deps.exportSlots.tryAcquire(user.userId);
+    if (!release) {
+      c.header('retry-after', String(EXPORT_BUSY_RETRY_SECONDS));
+      throw new DomainError('EXPORT_BUSY', 503, 'Đang có nhiều lượt xuất; hãy thử lại sau vài giây');
+    }
+    try {
+      const actor = actorOf(user);
+      const data = await deps.runtime.query<SignDossierDataResult>(
+        'sign.dossier.single_data',
+        { envelopeId: parsedId.data },
+        { actor, orgId },
+      );
+      const item = data.items[0];
+      if (!item) {
+        throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+      }
+      const imageFiles = item.files.filter(
+        (f) => f.kind === 'attachment' && (f.contentType === 'image/png' || f.contentType === 'image/jpeg'),
+      );
+      if (imageFiles.length === 0) {
+        throw new DomainError(
+          'SIGN_NO_IMAGE_ATTACHMENTS',
+          404,
+          'Hồ sơ ký này chưa có ảnh đính kèm CCCD/ĐKKD để đóng dấu nước',
+        );
+      }
+
+      let remainingRawBytes = SIGN_DOSSIER_MAX_RAW_BYTES;
+      const attachments: WatermarkedKycAttachmentInput[] = [];
+      for (const file of imageFiles) {
+        if (file.sizeBytes > remainingRawBytes) {
+          throw new DomainError(
+            'SIGN_DOSSIER_TOO_LARGE',
+            413,
+            'Tổng dung lượng ảnh đính kèm vượt quá giới hạn xuất',
+          );
+        }
+        let bytes: Uint8Array;
+        try {
+          bytes = await readVerified(
+            deps.store,
+            { key: file.storageKey, generation: file.generation, sha256: file.sha256 },
+            remainingRawBytes,
+          );
+        } catch (error) {
+          if (error instanceof BlobTooLargeError) {
+            throw new DomainError(
+              'SIGN_DOSSIER_TOO_LARGE',
+              413,
+              'Tổng dung lượng ảnh đính kèm vượt quá giới hạn xuất',
+            );
+          }
+          throw error;
+        }
+        if (bytes.byteLength > remainingRawBytes) {
+          throw new DomainError(
+            'SIGN_DOSSIER_TOO_LARGE',
+            413,
+            'Tổng dung lượng ảnh đính kèm vượt quá giới hạn xuất',
+          );
+        }
+        remainingRawBytes -= bytes.byteLength;
+        attachments.push({
+          filename: file.filename,
+          contentType: file.contentType,
+          sha256: file.sha256,
+          fieldLabel: file.fieldLabel ?? null,
+          signerName: file.signerName ?? null,
+          bytes,
+        });
+      }
+
+      const pdfBytes = buildWatermarkedKycAuditPdf({
+        envelopeId: item.envelopeId,
+        envelopeTitle: item.readiness.title,
+        certificateCode: item.readiness.certificateCode,
+        signingDateIso: item.readiness.completedAt ?? item.readiness.sentAt ?? data.generatedAt,
+        locale,
+        attachments,
+      });
+      if (pdfBytes.byteLength > SIGN_DOSSIER_MAX_RAW_BYTES) {
+        throw new DomainError(
+          'SIGN_DOSSIER_TOO_LARGE',
+          413,
+          'Dung lượng PDF chứng từ KYC vượt quá giới hạn xuất',
+        );
+      }
+
+      const certOrId = sanitizeZipSegment(
+        item.readiness.certificateCode ?? parsedId.data.slice(0, 8),
+        parsedId.data.slice(0, 8),
+        32,
+      ).replace(/[^A-Za-z0-9_.-]/g, '-');
+      const contentDisposition = attachmentDisposition(
+        orgSlug,
+        [brandSlug(deps.brandName), 'kyc-watermark', certOrId, ORG_SLUG],
+        'pdf',
+      );
+
+      await deps.runtime.execute(
+        'sign.dossier.export',
+        {
+          mode: 'single',
+          envelopeId: parsedId.data,
+          envelopeCount: 1,
+          entryCount: attachments.length,
+          rawBytes: pdfBytes.byteLength,
+        },
+        { actor, orgId },
+      );
+
+      return new Response(deps.held(pdfBytes, release, c), {
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': contentDisposition,
+          'cache-control': 'private, no-store',
+          'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'; sandbox",
+        },
+      });
+    } catch (error) {
+      release();
+      throw error;
+    }
+  } catch (error) {
+    return deps.problem(c, error);
+  }
+}
+
 export function registerSignDossierRoutes(
   app: Hono<{ Variables: { user: AuthUser } }>,
   deps: SignDossierHttpDeps,
 ): void {
   app.get('/api/sign/envelopes/:id/dossier.zip', (c) => handleSignEnvelopeDossierZip(c, deps));
+  app.get('/api/sign/envelopes/:id/kyc-audit.pdf', (c) => handleSignEnvelopeKycAuditPdf(c, deps));
   app.get('/api/sign/audit-dossier.zip', (c) => handleSignAuditDossierZip(c, deps));
 }
