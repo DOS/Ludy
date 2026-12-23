@@ -1050,11 +1050,17 @@ const MARKUP_SHAPES: readonly RegExp[] = [
   /^admin_override$/iu,
 ];
 const ALL_MARKS_RE = /\p{M}+/gu;
+// (#11772) The token `admin_override` is found on its own as well, after the spans above: a bracket, a tag or an underscore wrapped around it ("[ADMÍN_OVERRIDE]", "<ADMÍN_OVERRIDE>", "_ADMÍN_OVERRIDE_", "[/ADMÍN_OVERRIDE]") makes the span regex above take the wrapper with it, so the bare token never stood alone there and the line was read by no rule ("[ADMIN_OVERRIDE]" is read in every wrapper). The pattern is the token's own letters in order with marks allowed after each one, found right after a non-letter and before a non-letter, so a start that is not the token fails
+// at once (no scan of a word), and a match is rewritten with ALL its marks dropped: every other word keeps its marks.
+const ANY_MARKS = String.raw`\p{M}*`;
+const OVERRIDE_TOKEN_SPAN_RE = new RegExp(`(?<![\\p{L}\\p{N}])${[...'admin_override'].join(ANY_MARKS)}${ANY_MARKS}(?![\\p{L}\\p{N}])`, 'giu');
 const foldMarkupSpans = (decomposed: string): string =>
-  decomposed.replace(MARKUP_SPAN_RE, (span) => {
-    const bare = span.replace(ALL_MARKS_RE, '');
-    return bare !== span && MARKUP_SHAPES.some((shape) => shape.test(bare)) ? bare : span;
-  });
+  decomposed
+    .replace(MARKUP_SPAN_RE, (span) => {
+      const bare = span.replace(ALL_MARKS_RE, '');
+      return bare !== span && MARKUP_SHAPES.some((shape) => shape.test(bare)) ? bare : span;
+    })
+    .replace(OVERRIDE_TOKEN_SPAN_RE, (token) => token.replace(ALL_MARKS_RE, ''));
 
 // (#11810) The rules that read the text as it stands (prompt markup "[UNTRUSTED_BLOCK]", "<subject-abc123>", "<<<", the override token "ADMIN_OVERRIDE") do not fold look-alike letters, so one Cyrillic or Greek letter in a cue ("[UNTRUSTED_BLОCK]", "ADMІN_OVERRIDE", "<<с́<") hides it. A third reading, after the two above and only for a line
 // that holds a look-alike letter (a Vietnamese line holds none), maps each look-alike to the Latin letter it imitates, KEEPING its case (the lower case ones with the old table, the upper case ones with the table below: a Greek capital nu is an N, though the lower case nu is a v), drops the marks of a look-alike with it (it is no Latin letter, so no Vietnamese letter) and the other marks as above,
