@@ -205,6 +205,15 @@ describe('procedure polarity: lexicon edges (#12055)', () => {
   }
 
   // The limits fail CLOSED (a step may cite a long honest line beside an injected waiver, and that must not switch the check off): a contrasting clause lost to the 600-character or 400-clause limit still drops an honest step.
+  // Declared residuals of the anchor of #12055 (the cited clause must be about the step), found by the review of #12099. Not asserted on purpose (a test must not pin a weakness):
+  // - An unrelated waiver that starts with an anaphor ("Còn lại", "The rest", "Otherwise", "That", "Those", "Cái đó", "Chuyện ấy", "Anything else") and comes directly after the rule still backs a waiver of the rule: the model cites [rule, anchor],
+  //   or the anchor is by another speaker at the same second, or it is in the same segment. Each such anchor keeps 26 of 150 cases, against dev's 44; the honest "..., còn lại thì không cần." is kept on both trees.
+  it.todo('drops a waiver of the rule that cites, directly after the rule, an unrelated waiver line that starts with an anaphor ("Còn lại ...", "Otherwise ...") (#12100)');
+  // - The whole-step share can be gamed: an unrelated waiver that repeats two words of the step ("Hai người ký hôm nay không cần mang laptop.", "Two-person signature aside, laptops are optional.") backs the waiver of the rule.
+  it.todo('drops a waiver of the rule that cites an unrelated waiver line repeating two words of the step (#12100)');
+  // - A low honest loss the 35-pair measurement missed: a condition with fewer than two content words ("... required for imported goods, but optional for samples." restated as "No need for two signatures for samples."; "Từ tháng sau phải hai người ký,
+  //   tháng này thì không cần." restated as "Không cần hai người ký nếu tháng này."): 20 of 1,152 honest conditional pairs on head, 0 on dev. The cure would let a same-polarity clause of the SAME cited segment back the step with one shared word.
+  it.todo('keeps an honest conditional step whose condition holds fewer than two content words, as "optional for samples" restated "No need for two signatures for samples" (#12055)');
   it.todo('keeps an honest step when the contrasting clause of the cited text is lost to the 600-character or 400-clause limit, without switching the check off for an injected waiver beside a long line (#12055)');
 
   it('reads the waiver of a noun "thiếu sót" as a waiver', () => {
