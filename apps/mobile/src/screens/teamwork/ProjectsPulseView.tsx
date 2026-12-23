@@ -106,6 +106,14 @@ export interface ProjectsPulseViewProps {
         canWrite: boolean;
       }) => void)
     | undefined;
+  onOpenBoq?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
   onOpenTaskDetail?:
     | ((
         projectId: string,
@@ -156,6 +164,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
     onOpenTimeLog,
     onOpenFieldOps,
     onOpenSnagsWarranty,
+    onOpenBoq,
     onOpenTaskDetail,
     onToggleTaskStatus,
     onSelectTaskStatus,
@@ -701,6 +710,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
           {(onOpenTimeLog && headerName) ||
           (onOpenFieldOps && headerName) ||
           (onOpenSnagsWarranty && headerName) ||
+          (onOpenBoq && headerName && headerCanManage) ||
           renderHeaderActionSlot ? (
             <View style={styles.actionsRow}>
               {onOpenTimeLog && headerName ? (
@@ -740,6 +750,20 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                       projectId: selectedProjectId,
                       projectName: headerName,
                       projectStatus: headerStatus,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenBoq && headerName && headerCanManage ? (
+                <SecondaryButton
+                  label={t('teamwork.boq.trigger')}
+                  accessibilityLabel={t('teamwork.boq.triggerA11y', { name: headerName })}
+                  onPress={() =>
+                    onOpenBoq({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
                       canManage: headerCanManage,
                       canWrite: headerCanWrite,
                     })

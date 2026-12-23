@@ -359,6 +359,10 @@ export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
       return 'hr.ops.feed.items.global-payroll-draft-open';
     case 'global-payroll-missing-payout-details':
       return 'hr.ops.feed.items.global-payroll-missing-payout-details';
+    case 'hr-onboarding-missing-payroll-fields':
+      return 'hr.ops.feed.items.hr-onboarding-missing-payroll-fields';
+    case 'hr-self-onboarding-pending-review':
+      return 'hr.ops.feed.items.hr-self-onboarding-pending-review';
   }
 }
 
@@ -428,6 +432,10 @@ export function actionFeedBriefMessageKey(key: HrActionFeedBriefKey): MessageKey
       return 'hr.ops.feed.brief.globalPayrollDraftOpen';
     case 'globalPayrollMissingPayoutDetails':
       return 'hr.ops.feed.brief.globalPayrollMissingPayoutDetails';
+    case 'hrOnboardingMissingPayrollFields':
+      return 'hr.ops.feed.brief.hrOnboardingMissingPayrollFields';
+    case 'hrSelfOnboardingPendingReview':
+      return 'hr.ops.feed.brief.hrSelfOnboardingPendingReview';
   }
 }
 

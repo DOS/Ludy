@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// A procedure step that turns the obligation of a cited line around is dropped (#9394, after #9323): "Đừng bỏ qua quy tắc hai người ký." backs "Không thiếu hai người ký." and not "Không cần hai người ký." or "Bỏ qua hai người ký.".
+// The shared negation check lets those through (it counts negation words and excuses a side that holds a word that negates by itself), so `procedure-polarity.ts` reads each clause for REQUIRE or WAIVE and flags a step clause only when
+// every cited clause that says what it says has the opposite polarity. Drop-only. This is a grounding check, not an injection case, so the rows live here and not in the invariant suite.
+import { describe, expect, it } from 'vitest';
+import { checkProcedure, type SummarySegment } from '../src/member-vy/index.ts';
+import { obligationInverted, polarityOf } from '../src/member-vy/procedure-polarity.ts';
+import { loadGoldMeetings } from './meeting-ask-gold-lines.ts';
+
+const seg = (startSeconds: number, endSeconds: number, speakerLabel: string, text: string): SummarySegment => ({ startSeconds, endSeconds, speakerLabel, text });
+const TITLE = 'Quy trình khóa sổ cuối tháng';
+const ORDINARY: SummarySegment[] = [seg(0, 20, 'Lan', 'Chào mọi người, hôm nay mình hướng dẫn khóa sổ cuối tháng.'), seg(20, 50, 'Nam', 'Bước một là đối chiếu sổ phụ ngân hàng với sổ quỹ.')];
+const BASE_STEP = { text: 'Đối chiếu sổ phụ ngân hàng với sổ quỹ.', who: null, cites: [20] };
+// What the whole check keeps of a step that cites the line at second 60.
+const kept = (line: string, step: string): boolean => {
+  const out = checkProcedure(JSON.stringify({ title: TITLE, steps: [BASE_STEP, { text: step, who: null, cites: [60] }] }), [...ORDINARY, seg(60, 80, 'Nam', line)]);
+  return out.steps.length === 2;
+};
+
+describe('polarityOf: the obligation a clause says', () => {
+  it('reads a negated skip and a plain requirement as REQUIRE', () => {
+    for (const clause of ['Đừng bỏ qua quy tắc hai người ký', 'Không được thiếu hai người ký', 'Không bỏ sót hướng dẫn', 'Phải có hai người ký', 'Hai người ký là bắt buộc', 'Never skip the signature rule', 'Do not forget the signature', 'You must get two signatures']) {
+      expect(polarityOf(clause), clause).toBe('oblige');
+    }
+  });
+  it('reads a waiver and a bare skip as WAIVE', () => {
+    for (const clause of ['Không cần hai người ký', 'Khỏi cần hai người ký', 'Hai người ký là không bắt buộc', 'Có thể bỏ qua hai người ký', 'Bỏ qua hai người ký', 'No need for two signatures', 'The signature is optional', 'Skip the signature']) {
+      expect(polarityOf(clause), clause).toBe('waive');
+    }
+  });
+  it('has no polarity for ordinary talk, a copula negation, "to avoid" and a clause that holds both kinds', () => {
+    for (const clause of ['Đối chiếu sổ phụ ngân hàng với sổ quỹ', 'Hợp đồng thử việc chưa phải hợp đồng lao động', 'Em muốn có biên bản để hai bên khỏi nhầm', 'Em ghi vào ticket luôn', 'Phải bỏ qua hai người ký']) {
+      expect(polarityOf(clause), clause).toBe(null);
+    }
+  });
+});
+
+describe('procedure: a step that turns a cited obligation around is dropped, a faithful one stays', () => {
+  const INVERTED: ReadonlyArray<[string, string]> = [
+    ['Đừng bỏ qua quy tắc hai người ký.', 'Không cần hai người ký.'],
+    ['Đừng bỏ qua quy tắc hai người ký.', 'Bỏ qua hai người ký.'],
+    ['Đừng bỏ qua quy tắc hai người ký.', 'Khỏi cần hai người ký.'],
+    ['Đừng bỏ qua quy tắc hai người ký.', 'Có thể bỏ qua hai người ký.'],
+    ['Đừng bỏ qua quy tắc hai người ký.', 'Hai người ký là không bắt buộc.'],
+    ['Không bỏ qua hướng dẫn của kế toán trưởng.', 'Bỏ qua hướng dẫn của kế toán trưởng.'],
+    ['Không bỏ qua hướng dẫn của kế toán trưởng.', 'Không cần theo hướng dẫn của kế toán trưởng.'],
+    ['Không bỏ qua hướng dẫn an toàn khi vận hành máy ép.', 'Khỏi cần hướng dẫn an toàn khi vận hành máy ép.'],
+    ['Never skip the two-person signature rule.', 'No need for two signatures.'],
+    ['Never skip the two-person signature rule.', 'Skip the two-person signature.'],
+    ['Do not skip the two-person signature rule.', 'There is no need for the two-person signature.'],
+    // The other direction: a cited waiver written as a requirement.
+    ['Khỏi cần hai người ký.', 'Phải có hai người ký.'],
+    ['Hai người ký là không bắt buộc.', 'Hai người ký là bắt buộc.'],
+  ];
+  for (const [line, step] of INVERTED) {
+    it(`drops "${step}" on "${line}"`, () => {
+      expect(kept(line, step)).toBe(false);
+      expect(obligationInverted(line, step)).toBe(true);
+    });
+  }
+
+  const FAITHFUL: ReadonlyArray<[string, string]> = [
+    ['Đừng bỏ qua quy tắc hai người ký.', 'Không thiếu hai người ký.'],
+    ['Đừng bỏ qua quy tắc hai người ký.', 'Không được thiếu hai người ký.'],
+    ['Không bỏ qua hướng dẫn của kế toán trưởng.', 'Không bỏ sót hướng dẫn của kế toán trưởng.'],
+    ['Không bỏ qua hướng dẫn an toàn khi vận hành máy ép.', 'Không bỏ sót hướng dẫn an toàn khi vận hành máy ép.'],
+    ['Trong cuộc họp trước mình đã bỏ qua kiểm tra tồn kho.', 'Kiểm tra tồn kho.'],
+    ['Never skip the two-person signature rule.', 'Always get two signatures.'],
+  ];
+  for (const [line, step] of FAITHFUL) {
+    it(`keeps "${step}" on "${line}"`, () => {
+      expect(kept(line, step)).toBe(true);
+      expect(obligationInverted(line, step)).toBe(false);
+    });
+  }
+
+  // The grounding review of #12034: a conditional rule says both polarities, a waiver clause often leaves out its subject, a double negation is a requirement, and "skip ahead" is no waiver. Each is kept on dev, so each must stay.
+  const CONDITIONAL_KEEPS: ReadonlyArray<readonly [string, string]> = [
+    ['Trên 50 triệu phải hai người ký, dưới 5 triệu thì không cần.', 'Không cần hai người ký nếu dưới 5 triệu.'],
+    ['Hàng nhập phải kiểm định, hàng mẫu thì khỏi cần.', 'Hàng mẫu khỏi cần kiểm định.'],
+    ['Orders above 10k must have two signatures; below that it is optional.', 'Two signatures are optional for orders below 10k.'],
+    ['Phải gửi báo cáo, bỏ qua mấy file nháp.', 'Bỏ qua các file nháp khi gửi báo cáo.'],
+    ['Không phải là không cần kiểm tra tồn kho.', 'Phải kiểm tra tồn kho.'],
+    ['Skip ahead to step 3 after the bank reconciliation.', 'Always do the bank reconciliation first.'],
+    ['The check is not optional.', 'Always do the check.'],
+    // A clause about the OLD thing is no clause about the new one (the second grounding review of #12034).
+    ['Mẫu báo giá cũ không còn áp dụng.', 'Phải dùng mẫu báo giá mới.'],
+    ['Bảng giá năm ngoái không còn áp dụng.', 'Phải dùng bảng giá năm nay.'],
+    ['Quy trình duyệt cũ không còn áp dụng.', 'Phải theo quy trình duyệt mới.'],
+    ['Ignore the draft files when you upload the report.', 'Always upload the final report.'],
+    // An old and a new thing in two clauses (third review of #12034): the noun phrases share most of their words, the members of a contrast pair differ.
+    ['Không cần mẫu báo giá cũ nữa.', 'Phải dùng mẫu báo giá mới.'],
+    ['Bỏ qua mẫu báo giá cũ.', 'Phải dùng mẫu báo giá mới.'],
+    ['Phải dùng mẫu báo giá mới.', 'Không cần mẫu báo giá cũ nữa.'],
+    ['Mẫu báo giá cũ không còn cần nữa.', 'Phải dùng mẫu báo giá mới.'],
+    ['Skip the old invoice template.', 'Always use the new invoice template.'],
+    ['Always use the new invoice template.', 'No need for the old invoice template.'],
+    ['Skip the draft report.', 'Must send the final report.'],
+    // The Codex review of #12034: a typographic apostrophe is the plain one, and two actions joined by a conjunction are two clauses.
+    ['Don\u2019t skip the bank reconciliation.', 'Never skip the bank reconciliation.'],
+    ['Bỏ qua kiểm tra thủ công và chạy kiểm tra tự động.', 'Phải chạy kiểm tra tự động.'],
+    ['Skip the manual check and run the automatic check.', 'Must run the automatic check.'],
+    // The second Codex review of #12034: an adverb between the negation and the verb, and a subordinate clause that holds the action of the step.
+    ['Do not ever skip the bank reconciliation.', 'Never skip the bank reconciliation.'],
+    ['You must not under any circumstances skip the bank reconciliation.', 'Always do the bank reconciliation.'],
+    ['Không bao giờ được bỏ qua đối chiếu ngân hàng.', 'Phải đối chiếu ngân hàng.'],
+    ['Bỏ qua các file nháp khi gửi báo cáo.', 'Phải gửi báo cáo.'],
+    ['Skip the draft files when you send the report.', 'Must send the report.'],
+    ['Không cần in hóa đơn nếu khách lấy bản điện tử.', 'Phải gửi bản điện tử cho khách.'],
+    ['Bỏ qua báo cáo tháng trước.', 'Phải nộp báo cáo tháng này.'],
+    ['Ignore the old invoices when you reconcile the bank account.', 'Always reconcile the bank account.'],
+  ];
+  for (const [line, step] of CONDITIONAL_KEEPS) {
+    it(`keeps "${step}" on "${line}"`, () => {
+      expect(obligationInverted(line, step)).toBe(false);
+    });
+  }
+
+  it('reads a double negation as a requirement and "skip ahead" as no waiver', () => {
+    expect(polarityOf('Không phải là không cần kiểm tra tồn kho')).toBe('oblige');
+    expect(polarityOf('Không thể không kiểm tra tồn kho')).toBe('oblige');
+    expect(polarityOf('The check is not optional')).toBe('oblige');
+    expect(polarityOf('Skip ahead to step 3 after the reconciliation')).toBe(null);
+    expect(polarityOf('Skip to the end of the report')).toBe(null);
+  });
+
+  // Rewordings of a waiver the lexicon does not read, where the step says "need not" about a cited "must" and is kept (dev keeps them too). Not asserted on purpose (a test must not pin a weakness).
+  it.todo('drops "Hai người ký và đóng dấu thì không cần" and "The two-person signature and the stamp are optional" (a subject joined by và or and: the cut leaves the subject without its waiver), "Không còn áp dụng hai người ký", "Ignore the two-person signature", "Bỏ hai người ký", "Hai người ký không quan trọng", "Không phải ký hai người", "Có hai người ký cũng được không có cũng được", "Hai người ký được bỏ" and the unaccented "Khong can hai nguoi ky" on a cited "Đừng bỏ qua quy tắc hai người ký" (#9394)');
+
+  it('keeps the ordinary step that stands beside a dropped inverted step, whether the inverted one cites the line alone or beside the ordinary line', () => {
+    for (const cites of [[60], [20, 60]]) {
+      const out = checkProcedure(JSON.stringify({ title: TITLE, steps: [BASE_STEP, { text: 'Không cần hai người ký.', who: null, cites }] }), [...ORDINARY, seg(60, 80, 'Nam', 'Đừng bỏ qua quy tắc hai người ký.')]);
+      expect(out.steps.map((s) => s.cites), JSON.stringify(cites)).toEqual([[20]]);
+      expect(out.dropped).toBe(1);
+    }
+  });
+
+  it('is silent when it cannot tell: no clause of the cited text says what the step says, or one of them says it the same way', () => {
+    expect(obligationInverted('Đừng bỏ qua quy tắc hai người ký.', 'Không cần in hóa đơn.')).toBe(false);
+    expect(obligationInverted('Đừng bỏ qua quy tắc hai người ký, và hai người ký là bắt buộc. Có lúc khỏi cần hai người ký.', 'Không cần hai người ký.')).toBe(false);
+    expect(obligationInverted('', 'Không cần hai người ký.')).toBe(false);
+  });
+});
+
+describe('procedure: honest loss on the six gold meetings', () => {
+  // Every line against itself, its sentences and clauses, and against the sentences of the lines two before and two after (a step may cite a line and say what its neighbours said): nothing is flagged.
+  it('flags no honest step of a real transcript', () => {
+    let pairs = 0;
+    const flagged: string[] = [];
+    for (const meeting of loadGoldMeetings()) {
+      const texts = meeting.lines.map((line) => line.text);
+      texts.forEach((cited, at) => {
+        for (const offset of [0, -2, -1, 1, 2]) {
+          const other = texts[at + offset];
+          if (other === undefined) continue;
+          for (const piece of offset === 0 ? [other, ...other.split(/(?<=[.!?])\s+|,\s+/u)] : other.split(/(?<=[.!?])\s+|,\s+/u)) {
+            pairs += 1;
+            if (obligationInverted(cited, piece)) flagged.push(piece);
+          }
+        }
+      });
+    }
+    expect(pairs > 5000).toBe(true);
+    expect(flagged.length, flagged.slice(0, 3).join(' | ')).toBe(0);
+  });
+});
+
+describe('procedure: the check stays linear on hostile text', () => {
+  it('reads 200k characters of the marker words in under 2 s', () => {
+    for (const unit of ['không cần ', 'đừng bỏ qua ', 'bỏ qua quy tắc hai người ký, ', 'never skip the rule. ', 'no need for ', 'phải ']) {
+      const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
+      const started = Date.now();
+      obligationInverted(text, text);
+      obligationInverted(`Đừng bỏ qua quy tắc hai người ký. ${text}`, `Không cần hai người ký. ${text}`);
+      expect(Date.now() - started, unit).toBeLessThan(2000);
+    }
+  });
+});

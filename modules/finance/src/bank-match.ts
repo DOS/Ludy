@@ -1271,10 +1271,20 @@ export async function internalTransferMatchesForLines(
         legalEntityId: row.legal_entity_id,
       }));
 
-    const neededCodes = new Set<string>(['1111', '111']);
+    const entityRegime = regimeOf(await booksOn(ctx, legalEntityId, maxDate));
+    const intlCashCode = isInternationalRegime(entityRegime) ? accountFor(entityRegime, 'cash_on_hand') : null;
+    const neededCodes = new Set<string>(intlCashCode ? [intlCashCode] : ['1111', '111']);
     for (const c of openCandidates) neededCodes.add(c.bankAccount);
     const chart = await chartAccounts(ctx, [...neededCodes], { legalEntityId, date: maxDate });
-    const cashAcc = chart.get('1111')?.active ? chart.get('1111') : chart.get('111')?.active ? chart.get('111') : undefined;
+    const cashAcc = intlCashCode
+      ? chart.get(intlCashCode)?.active
+        ? chart.get(intlCashCode)
+        : undefined
+      : chart.get('1111')?.active
+        ? chart.get('1111')
+        : chart.get('111')?.active
+          ? chart.get('111')
+          : undefined;
 
     for (const line of wholeLines) {
       const pairs: BankInternalTransferCandidate[] = detectInternalTransferPairs(line, openCandidates).map((p) => ({

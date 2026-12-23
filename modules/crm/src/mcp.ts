@@ -26,7 +26,7 @@
 // security and the `org_id` filters keep other orgs out.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zMcpDealContextInput, zonedDate, zonedInstant, type DyBundleOrigin, type DyBundleSourceKind, type DyBundleStatus, type EventTypeAssignment, type EventTypeLocationKind, type OrderZnsNoticeType, type SalesOrderDelivery, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
+import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zMcpDealContextInput, zonedDate, zonedInstant, type DealStageKind, type DyBundleOrigin, type DyBundleSourceKind, type DyBundleStatus, type EventTypeAssignment, type EventTypeLocationKind, type OrderZnsNoticeType, type SalesOrderDelivery, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
 import { computeMcpSourceSnapshotToken, resolvePartyZnsConsents } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
@@ -58,6 +58,7 @@ function cursorAt(column: 'd.created_at' | 'q.created_at' | 'qp.created_at' | 'o
 
 export const zMcpDealsInput = z.strictObject({
   status: z.enum(DEAL_STAGE_KINDS).optional().describe('Only deals in this state: open, won or lost. Leave out for all.'),
+  pipelineId: zId.optional().describe('Only deals in this sales pipeline.'),
   stageId: zId.optional().describe('Only deals in this pipeline stage.'),
   partyId: zId.optional().describe('Only deals of this customer (a party id from ludy_parties_list).'),
   limit: zLimit,
@@ -110,6 +111,7 @@ export interface McpDeal {
   title: string;
   amount: string;
   currency: string;
+  pipelineId: string;
   stageId: string;
   stageKind: 'open' | 'won' | 'lost';
   expectedClose: string | null;
@@ -130,8 +132,10 @@ export interface McpDeal {
 }
 export interface McpDeals {
   deals: McpDeal[];
-  // The stages of the pipeline (empty until the first deal is made), so a client can name where to move a deal, the closing ones included.
-  stages: Array<{ id: string; name: string; kind: 'open' | 'won' | 'lost'; position: number }>;
+  // The organization's sales pipelines (empty until the first pipeline or deal is created).
+  pipelines: Array<{ id: string; name: string; isDefault: boolean; position: number; archivedAt: string | null }>;
+  // The stages of the pipeline(s) (empty until the first deal is made), so a client can name where to move a deal, the closing ones included.
+  stages: Array<{ id: string; pipelineId: string; name: string; kind: 'open' | 'won' | 'lost'; position: number }>;
   next: { createdAt: string; id: string } | null;
 }
 
@@ -144,6 +148,7 @@ function dealOf(row: Parameters<typeof dealView>[0]): McpDeal {
     title: plainLine(d.title, TEXT_MAX),
     amount: d.amount,
     currency: d.currency,
+    pipelineId: d.pipelineId ?? row.pipeline_id,
     stageId: d.stageId,
     stageKind: d.stageKind,
     expectedClose: d.expectedClose,
@@ -168,6 +173,7 @@ export const mcpDeals = defineQuery({
   handler: async (ctx, input): Promise<McpDeals> => {
     requireMcpGrant(ctx);
     let q = dealBase(ctx);
+    if (input.pipelineId) q = q.where('s.pipeline_id', '=', input.pipelineId);
     if (input.stageId) q = q.where('d.stage_id', '=', input.stageId);
     if (input.partyId) q = q.where('d.party_id', '=', input.partyId);
     if (input.status) q = q.where('s.kind', '=', input.status);
@@ -176,8 +182,57 @@ export const mcpDeals = defineQuery({
     const page = rows.slice(0, input.limit);
     const deals = page.map(dealOf);
     const last = page.at(-1);
-    const stages = (await loadStages(ctx)).map((st) => ({ id: st.id, name: plainLine(st.name, TEXT_MAX), kind: st.kind, position: st.position }));
-    return { deals, stages, next: rows.length > input.limit && last ? { createdAt: last.cursor_at, id: last.id } : null };
+    const referencedIds = [...new Set([...(input.pipelineId ? [input.pipelineId] : []), ...deals.map((d) => d.pipelineId).filter((id): id is string => Boolean(id))])];
+    const pipelineRows = await ctx.trx
+      .selectFrom('ludy_crm.pipeline')
+      .select(['id', 'name', 'is_default', 'position', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where((eb) =>
+        referencedIds.length > 0
+          ? eb.or([eb('archived_at', 'is', null), eb('id', 'in', referencedIds)])
+          : eb('archived_at', 'is', null),
+      )
+      .orderBy(sql`(archived_at IS NOT NULL)`, 'asc')
+      .orderBy('position', 'asc')
+      .orderBy('id', 'asc')
+      .execute();
+    const boundedPipelineIds = input.pipelineId ? [input.pipelineId] : pipelineRows.map((pl) => pl.id);
+    const rawStages =
+      boundedPipelineIds.length === 0
+        ? []
+        : input.pipelineId
+          ? await loadStages(ctx, input.pipelineId)
+          : (
+              await ctx.trx
+                .selectFrom('ludy_crm.pipeline_stage')
+                .select(['id', 'pipeline_id', 'name', 'kind', 'position'])
+                .where('org_id', '=', ctx.orgId)
+                .where('pipeline_id', 'in', boundedPipelineIds)
+                .orderBy('position', 'asc')
+                .orderBy('id', 'asc')
+                .execute()
+            ).map((r) => ({
+              id: r.id,
+              pipelineId: r.pipeline_id,
+              name: r.name,
+              kind: r.kind as DealStageKind,
+              position: r.position,
+            }));
+    const pipelines = pipelineRows.map((pl) => ({
+      id: pl.id,
+      name: plainLine(pl.name, TEXT_MAX),
+      isDefault: pl.is_default,
+      position: pl.position,
+      archivedAt: pl.archived_at ? new Date(pl.archived_at).toISOString() : null,
+    }));
+    const stages = rawStages.map((st) => ({
+      id: st.id,
+      pipelineId: st.pipelineId ?? '',
+      name: plainLine(st.name, TEXT_MAX),
+      kind: st.kind,
+      position: st.position,
+    }));
+    return { deals, pipelines, stages, next: rows.length > input.limit && last ? { createdAt: last.cursor_at, id: last.id } : null };
   },
 });
 

@@ -88,6 +88,8 @@ const HR_OPS_PULSE_MESSAGES_VI = {
   'hr.ops.feed.items.hiring-budget-alert': 'Định biên tuyển dụng đã đầy hoặc vượt chỉ tiêu',
   'hr.ops.feed.items.global-payroll-draft-open': 'Bảng lương nháp chế độ toàn cầu chưa chốt duyệt',
   'hr.ops.feed.items.global-payroll-missing-payout-details': 'Nhân sự chưa cập nhật thông tin tài khoản nhận lương',
+  'hr.ops.feed.items.hr-onboarding-missing-payroll-fields': 'Nhân sự thiếu thông tin hồ sơ chặn kỳ lương',
+  'hr.ops.feed.items.hr-self-onboarding-pending-review': 'Hồ sơ nhân viên tự khai chờ HR duyệt',
 
   'hr.ops.feed.brief.probationOverdue': '{count} nhân sự đã quá hạn kết thúc thử việc (từ {date}).',
   'hr.ops.feed.brief.probationUpcoming': '{count} nhân sự sắp kết thúc thử việc (hạn gần nhất {date}).',
@@ -122,6 +124,8 @@ const HR_OPS_PULSE_MESSAGES_VI = {
   'hr.ops.feed.brief.hiringBudgetAlert': 'Có {count} phạm vi định biên tuyển dụng đã đầy hoặc vượt số suất được duyệt.',
   'hr.ops.feed.brief.globalPayrollDraftOpen': 'Có {count} bảng lương nháp chế độ toàn cầu đang mở cần rà soát.',
   'hr.ops.feed.brief.globalPayrollMissingPayoutDetails': 'Có {count} nhân sự đang làm việc chưa có thông tin tài khoản nhận lương.',
+  'hr.ops.feed.brief.hrOnboardingMissingPayrollFields': 'Có {count} nhân sự đang làm việc còn thiếu thông tin hồ sơ chặn kỳ lương tới.',
+  'hr.ops.feed.brief.hrSelfOnboardingPendingReview': 'Có {count} hồ sơ nhân viên tự khai đã gửi và đang chờ HR kiểm tra, phê duyệt.',
 
   'hr.ops.exec.title': 'Nhịp đập Nhân sự & Quỹ lương',
   'hr.ops.exec.subtitle': 'Chỉ số điều hành chuẩn xác theo kỳ lương và biến động nhân sự theo phòng ban.',
@@ -296,6 +300,8 @@ const HR_OPS_PULSE_MESSAGES_EN: Record<HrOpsPulseMessageKey, string> = {
   'hr.ops.feed.items.hiring-budget-alert': 'Hiring headcount plan slots full or exceeded',
   'hr.ops.feed.items.global-payroll-draft-open': 'Open draft Global payroll runs',
   'hr.ops.feed.items.global-payroll-missing-payout-details': 'Employees missing bank payout details',
+  'hr.ops.feed.items.hr-onboarding-missing-payroll-fields': 'Employees missing payroll-blocking profile fields',
+  'hr.ops.feed.items.hr-self-onboarding-pending-review': 'Employee self-onboarding submissions awaiting HR review',
 
   'hr.ops.feed.brief.probationOverdue': '{count} employee(s) have overdue probation end dates (since {date}).',
   'hr.ops.feed.brief.probationUpcoming': '{count} employee(s) finish probation soon (earliest {date}).',
@@ -330,6 +336,8 @@ const HR_OPS_PULSE_MESSAGES_EN: Record<HrOpsPulseMessageKey, string> = {
   'hr.ops.feed.brief.hiringBudgetAlert': '{count} hiring headcount scope(s) reached or exceeded approved headcount slots.',
   'hr.ops.feed.brief.globalPayrollDraftOpen': '{count} draft Global payroll run(s) are open for review.',
   'hr.ops.feed.brief.globalPayrollMissingPayoutDetails': '{count} active employee(s) are missing bank payout details.',
+  'hr.ops.feed.brief.hrOnboardingMissingPayrollFields': '{count} active employee(s) are missing payroll-blocking onboarding fields before the next pay run.',
+  'hr.ops.feed.brief.hrSelfOnboardingPendingReview': '{count} employee self-onboarding submission(s) are awaiting HR review and approval.',
 
   'hr.ops.exec.title': 'Executive HR & Payroll Pulse',
   'hr.ops.exec.subtitle': 'Deterministic headcount, payroll cost, leave liability, and department metrics.',

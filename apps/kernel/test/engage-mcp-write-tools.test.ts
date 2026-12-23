@@ -12,7 +12,7 @@ const calls: Array<[string, unknown]> = [];
 const runtime = {
   execute: async (name: string, input: unknown) => {
     calls.push([name, input]);
-    return { conversationId: 'c1', extra: 'never leaves', id: 'd1', partyId: 'p1', referredByPartyId: null, referredByOrigin: 'ui', stageId: 's1', stageKind: 'open', amount: '1', currency: 'VND', version: 2, title: 'a stored text' };
+    return { conversationId: 'c1', extra: 'never leaves', id: 'd1', partyId: 'p1', pipelineId: 'pl1', referredByPartyId: null, referredByOrigin: 'ui', stageId: 's1', stageKind: 'open', amount: '1', currency: 'VND', version: 2, title: 'a stored text' };
   },
 } as unknown as Runtime;
 const listed = (actor: UserActor, budget = new McpWriteBudget()) => toolsFor(runtime, actor, 'org', new DraftBudget(), budget);
@@ -85,7 +85,7 @@ describe('the Engage write tools in the tool list (#3861)', () => {
     const resolve = tools.find((t) => t.name === 'ludy_conversation_resolve');
     expect(await resolve?.read({ conversationId: 'c1' })).toEqual({ conversationId: 'c1' });
     const deal = tools.find((t) => t.name === 'ludy_deal_move');
-    expect(Object.keys((await deal?.read({})) ?? {}).sort()).toEqual(['amount', 'currency', 'id', 'partyId', 'referredByOrigin', 'referredByPartyId', 'stageId', 'stageKind', 'version']);
+    expect(Object.keys((await deal?.read({})) ?? {}).sort()).toEqual(['amount', 'currency', 'id', 'partyId', 'pipelineId', 'referredByOrigin', 'referredByPartyId', 'stageId', 'stageKind', 'version']);
     expect(calls.map((c) => c[0])).toEqual(['kernel.mcp.conversation_resolve', 'crm.mcp.deal_move']);
   });
 

@@ -364,6 +364,8 @@ const CONTRACT_SIGNED: ReadonlyArray<readonly string[]> = [['đã', 'ký', 'xong
 function contractClauseAt(tokens: readonly Token[], from: number): boolean {
   let end = tokens.length;
   while (end > from && /^[.!?]$/u.test(tokens[end - 1]!.raw)) end -= 1;
+  // The clause is "hợp đồng" and 2 or 3 words (CONTRACT_SIGNED), so 4 or 5 tokens: any other length is no such clause, and the rest of a long clause is never read or normalised (it was, once for each count that reaches a stop word: quadratic, #12036).
+  if (end - from < 4 || end - from > 5) return false;
   const words = tokens.slice(from, end).map((token) => (token.figure || token.barrier ? '' : safeNormalize(token.raw, 'NFC')));
   if (words.length < 2 || words[0] !== 'hợp' || words[1] !== 'đồng') return false;
   const rest = words.slice(2);

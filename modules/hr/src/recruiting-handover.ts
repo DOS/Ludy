@@ -32,7 +32,11 @@ import {
   userOf,
 } from './employees.ts';
 import { isoDate } from './payroll-dates.ts';
-import { parseRequestedFieldsJson, resolveEffectiveBankCode } from './preboarding.ts';
+import {
+  parseRequestedFieldsJson,
+  resolveEffectiveBankCode,
+  syncVnPreboardingDependents,
+} from './preboarding.ts';
 
 const isoDateNullable = (value: Date | string | null | undefined): string | null => {
   if (value === null || value === undefined) return null;
@@ -172,6 +176,7 @@ export interface LockedHandoverPreboardingInvite {
   bank_code: string | null;
   bank_name: string | null;
   bank_routing_code: string | null;
+  dependents_json: unknown;
   requested_fields: HrPreboardingRequestableField[] | null;
   staging_subject_ref: string | null;
   national_id_sealed: string | null;
@@ -200,6 +205,7 @@ export async function lockHandoverPreboardingInvite(
       'bank_code',
       'bank_name',
       'bank_routing_code',
+      'dependents_json',
       'requested_fields',
       'staging_subject_ref',
       'national_id_sealed',
@@ -252,6 +258,7 @@ export async function lockHandoverPreboardingInvite(
     bank_code: row.bank_code,
     bank_name: row.bank_name,
     bank_routing_code: row.bank_routing_code,
+    dependents_json: row.dependents_json,
     requested_fields: parseRequestedFieldsJson(row.requested_fields),
     staging_subject_ref: row.staging_subject_ref,
     national_id_sealed: row.national_id_sealed,
@@ -278,11 +285,13 @@ export async function syncPreboardingEmployeeForHire(
     hasExplicitJobTitle: boolean;
     candidateDisplayName: string;
     candidatePhone: string | null;
+    effectiveFrom: string;
     userId: string;
   },
 ): Promise<{
   employeeId: string;
   reusedExistingEmployee: boolean;
+  dependentsCreated: number;
 }> {
   const { invite } = params;
   const requestedSet =
@@ -497,6 +506,19 @@ export async function syncPreboardingEmployeeForHire(
       .execute();
   }
 
+  // Sync submitted VN dependents only when transitioning an unapproved submission,
+  // never re-applying dependents from an already-approved invite (which could resurrect ended rows).
+  const dependentsCreated =
+    invite.status === 'submitted' && fieldAllowed('dependents')
+      ? await syncVnPreboardingDependents(ctx, {
+          legalEntityId: params.legalEntityId,
+          employeeId,
+          dependentsJson: invite.dependents_json,
+          expectedStartDate: invite.expected_start_date ?? params.effectiveFrom,
+          actorUserId: params.userId,
+        })
+      : 0;
+
   if (!invite.hasOwnEmployeeLink || invite.status !== 'approved' || invite.employee_id !== employeeId || stagingRef !== null) {
     await ctx.trx
       .updateTable('ludy_hr.preboarding_invite')
@@ -525,7 +547,7 @@ export async function syncPreboardingEmployeeForHire(
     await sql`SELECT ludy_kernel.subject_key_shred(${[stagingRef]}::text[]) AS n`.execute(ctx.trx);
   }
 
-  return { employeeId, reusedExistingEmployee };
+  return { employeeId, reusedExistingEmployee, dependentsCreated };
 }
 
 export const candidateHirePreview = defineQuery({

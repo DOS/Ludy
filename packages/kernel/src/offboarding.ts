@@ -272,6 +272,7 @@ export const EXPORT_TABLES = {
   // deliveries, and the contact imports with their rows. The hash of a quote's public link token is the visitor's credential and stays out.
   'crm.activity_log': { from: 'ludy_crm.activity_log', omit: [] },
   'crm.company_dossier': { from: 'ludy_crm.company_dossier', omit: [] },
+  'crm.pipeline': { from: 'ludy_crm.pipeline', omit: [] },
   'crm.pipeline_stage': { from: 'ludy_crm.pipeline_stage', omit: [] },
   'crm.deal': { from: 'ludy_crm.deal', omit: [] },
   'crm.deal_stage_history': { from: 'ludy_crm.deal_stage_history', omit: [] },
