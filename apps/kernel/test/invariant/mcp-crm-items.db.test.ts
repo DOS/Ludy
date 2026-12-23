@@ -392,8 +392,8 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
     );
     await queryAdmin(
       `INSERT INTO ludy_crm.sales_order (org_id, id, number, quote_id, deal_id, party_id, issuer_entity_id, order_date, currency, status, subtotal, vat_amount, total, buyer_name, created_by, updated_by)
-       VALUES ($1, $2, 'DH-2026-0002', $3, $4, $5, $6, '2026-12-11', 'VND', 'confirmed', 150000, 0, 150000, 'Khách Hàng A', $7, $7)`,
-      [a.orgId, orderShirt, null, dealA, partyA, a.entityId, a.owner],
+       VALUES ($1, $2, 'DH-2026-0002', NULL, $4, $5, $6, '2026-12-11', 'VND', 'confirmed', 150000, 0, 150000, 'Khách Hàng A', $7, $7)`,
+      [a.orgId, orderShirt, quoteA, dealA, partyA, a.entityId, a.owner],
     );
     await queryAdmin(
       `INSERT INTO ludy_crm.sales_order_line (org_id, id, order_id, line_no, kind, description, unit, quantity, unit_price, discount_percent, vat_rate, amount, vat_amount, stock_item_id)
