@@ -26,6 +26,7 @@ import {
   type SalesOrderPage,
 } from '@ludy/kernel-contract';
 import type { ChatOrderSuggestSource } from '@ludy/mod-crm';
+import { financeQueries } from '@ludy/mod-finance';
 import { ADMIN, ENGAGE_SCOPE, startHarness, type Harness } from './engage-proposals-harness.ts';
 
 const suite = ADMIN ? describe : describe.skip;
@@ -60,7 +61,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
   let tick = 0;
 
   beforeAll(async () => {
-    h = await startHarness('crm_direct_orders', { commands: [clearOrderConvAsPerson] });
+    h = await startHarness('crm_direct_orders', { commands: [clearOrderConvAsPerson], queries: financeQueries });
     zaloConnId = randomUUID();
     await h.q(
       `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
@@ -607,5 +608,151 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
         { actor: h.person(foreignUser), orgId: foreignOrg },
       ),
     ).rejects.toMatchObject({ code: 'CONVERSATION_NOT_FOUND', status: 404 });
+  });
+
+  it('validates stockItemId and previews resolved SKU/name/unit on crm.sales_order.create_direct_approved', async () => {
+    const { conversationId, messageId } = await seedZaloThread({
+      text: 'Chốt 2 gói cà phê rang xay 500g nhé',
+      linkTo: partyId,
+    });
+    const defaultEntityId = (
+      await h.q<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY is_default DESC, created_at ASC, id ASC LIMIT 1`,
+        [h.orgId],
+      )
+    ).rows[0]?.id as string;
+    const branchEntityId = (
+      await h.q<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh phụ', 'branch', $2) RETURNING id`,
+        [h.orgId, h.owner],
+      )
+    ).rows[0]?.id as string;
+
+    const activeItemId = (
+      await h.q<{ id: string }>(
+        `INSERT INTO ludy_finance.stock_item (org_id, legal_entity_id, code, name, unit, stock_account, trade, active)
+         VALUES ($1, $2, 'CF-500', 'Cà phê rang xay 500g', 'gói', '156', 'goods', true)
+         RETURNING id`,
+        [h.orgId, defaultEntityId],
+      )
+    ).rows[0]?.id as string;
+    const inactiveItemId = (
+      await h.q<{ id: string }>(
+        `INSERT INTO ludy_finance.stock_item (org_id, legal_entity_id, code, name, unit, stock_account, trade, active)
+         VALUES ($1, $2, 'CF-OLD', 'Cà phê cũ ngừng bán', 'gói', '156', 'goods', false)
+         RETURNING id`,
+        [h.orgId, defaultEntityId],
+      )
+    ).rows[0]?.id as string;
+    const wrongEntityItemId = (
+      await h.q<{ id: string }>(
+        `INSERT INTO ludy_finance.stock_item (org_id, legal_entity_id, code, name, unit, stock_account, trade, active)
+         VALUES ($1, $2, 'CF-BR', 'Cà phê chi nhánh phụ', 'gói', '156', 'goods', true)
+         RETURNING id`,
+        [h.orgId, branchEntityId],
+      )
+    ).rows[0]?.id as string;
+
+    // Foreign org active stock item (must never resolve or pass validation across org boundaries).
+    const foreignUser = await upsertIdentity(h.db, {
+      issuer: 'crm-direct-orders',
+      subject: `foreign-stock-${randomUUID()}`,
+      email: `foreign-stock-${randomUUID().slice(0, 8)}@direct-orders.test`,
+      name: 'Foreign Stock',
+    });
+    const foreignOrg = (await createOrg(h.runtime, h.person(foreignUser), 'Foreign Stock Org')).orgId;
+    const foreignEntityId = (
+      await h.q<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY is_default DESC, created_at ASC, id ASC LIMIT 1`,
+        [foreignOrg],
+      )
+    ).rows[0]?.id as string;
+    const foreignItemId = (
+      await h.q<{ id: string }>(
+        `INSERT INTO ludy_finance.stock_item (org_id, legal_entity_id, code, name, unit, stock_account, trade, active)
+         VALUES ($1, $2, 'SECRET-SKU', 'Mặt hàng tổ chức khác', 'gói', '156', 'goods', true)
+         RETURNING id`,
+        [foreignOrg, foreignEntityId],
+      )
+    ).rows[0]?.id as string;
+
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+
+    // 1. Valid active stock item in default issuer entity (case-insensitive unit match + omitted unit):
+    // preview shows resolved SKU, name, and unit; approval succeeds and links stockItemId.
+    const { unit: _omittedUnit, ...lineWithoutUnit } = itemLine({
+      description: 'Cà phê không ghi đơn vị',
+      stockItemId: activeItemId,
+    });
+    const validProp = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
+      conversationId,
+      messageId,
+      lines: [
+        itemLine({ description: 'Cà phê rang xay', unit: ' GÓI ', stockItemId: activeItemId }),
+        lineWithoutUnit,
+      ],
+    });
+    const validView = await query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: validProp.proposalId });
+    const validAbout = new Map((validView.engage?.about ?? []).map((a) => [a.label, a.value]));
+    expect(validAbout.get('orderItems')).toContain('[CF-500 - Cà phê rang xay 500g (gói)]');
+    expect(JSON.parse(validAbout.get('orderStockLinks') ?? '[]')).toEqual([
+      { line: 1, status: 'ok', code: 'CF-500', name: 'Cà phê rang xay 500g', unit: 'gói' },
+      { line: 2, status: 'ok', code: 'CF-500', name: 'Cà phê rang xay 500g', unit: 'gói' },
+    ]);
+    const approvedOrder = (await h.approve(validProp.proposalId)) as SalesOrder;
+    expect(approvedOrder.lines[0]?.stockItemId).toBe(activeItemId);
+    expect(approvedOrder.lines[1]?.stockItemId).toBe(activeItemId);
+
+    // 2. Unknown, inactive, wrong-legal-entity, and cross-org stockItemId are all flagged invalid (zero cross-org leak)
+    // and rejected with ORDER_STOCK_ITEM_INVALID (422) at approval.
+    for (const badId of [randomUUID(), inactiveItemId, wrongEntityItemId, foreignItemId]) {
+      const prop = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
+        conversationId,
+        messageId,
+        lines: [itemLine({ stockItemId: badId })],
+      });
+      const view = await query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: prop.proposalId });
+      const about = new Map((view.engage?.about ?? []).map((a) => [a.label, a.value]));
+      expect(about.get('orderItems')).toContain('[stock: invalid]');
+      expect(about.get('orderItems')).not.toContain('SECRET-SKU');
+      expect(about.get('orderItems')).not.toContain('Mặt hàng tổ chức khác');
+      expect(JSON.parse(about.get('orderStockLinks') ?? '[]')).toEqual([{ line: 1, status: 'invalid' }]);
+      await expect(h.approve(prop.proposalId)).rejects.toMatchObject({ code: 'ORDER_STOCK_ITEM_INVALID', status: 422 });
+      expect((await h.proposal(prop.proposalId)).status).toBe('pending');
+      expect(await h.executions('crm.sales_order.create_direct', prop.proposalId)).toBe(0);
+    }
+
+    // 3. Unit mismatch surfaces status: 'unit_mismatch' with server SKU/name/units and is rejected (422).
+    const mismatchProp = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
+      conversationId,
+      messageId,
+      lines: [itemLine({ unit: 'hộp', stockItemId: activeItemId })],
+    });
+    const mismatchView = await query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: mismatchProp.proposalId });
+    const mismatchAbout = new Map((mismatchView.engage?.about ?? []).map((a) => [a.label, a.value]));
+    expect(JSON.parse(mismatchAbout.get('orderStockLinks') ?? '[]')).toEqual([
+      { line: 1, status: 'unit_mismatch', code: 'CF-500', name: 'Cà phê rang xay 500g', unit: 'gói', lineUnit: 'hộp' },
+    ]);
+    await expect(h.approve(mismatchProp.proposalId)).rejects.toMatchObject({ code: 'ORDER_STOCK_ITEM_INVALID', status: 422 });
+    expect((await h.proposal(mismatchProp.proposalId)).status).toBe('pending');
+    expect(await h.executions('crm.sales_order.create_direct', mismatchProp.proposalId)).toBe(0);
+
+    // 4. Finance disabled for org: stockItemId cannot be validated, surfaces invalid, and approval is rejected (422).
+    await h.runtime.execute('kernel.org.set_app', { module: 'finance', enabled: false }, { actor: h.person(h.owner, true), orgId: h.orgId });
+    try {
+      const offProp = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
+        conversationId,
+        messageId,
+        lines: [itemLine({ stockItemId: activeItemId })],
+      });
+      const offView = await query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: offProp.proposalId });
+      const offAbout = new Map((offView.engage?.about ?? []).map((a) => [a.label, a.value]));
+      expect(JSON.parse(offAbout.get('orderStockLinks') ?? '[]')).toEqual([{ line: 1, status: 'invalid' }]);
+      await expect(h.approve(offProp.proposalId)).rejects.toMatchObject({ code: 'ORDER_STOCK_ITEM_INVALID', status: 422 });
+      expect((await h.proposal(offProp.proposalId)).status).toBe('pending');
+      expect(await h.executions('crm.sales_order.create_direct', offProp.proposalId)).toBe(0);
+    } finally {
+      await h.runtime.execute('kernel.org.set_app', { module: 'finance', enabled: true }, { actor: h.person(h.owner, true), orgId: h.orgId });
+    }
   });
 });

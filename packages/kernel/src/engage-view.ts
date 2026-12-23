@@ -19,7 +19,7 @@ import {
   type WhatsAppTemplateNoticeType,
 } from '@ludy/kernel-contract';
 import type { Database } from '@ludy/db';
-import type { QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { canonicalPhoneKey, conversationShowsContact } from './parties.ts';
 import { resolvePartyWhatsAppConsents } from './whatsapp-consent.ts';
@@ -102,7 +102,7 @@ export async function engageAboutOf(
     case 'crm.quote.accept_approved':
       return quoteAcceptAbout(trx, orgId, p);
     case 'crm.sales_order.create_direct_approved':
-      return salesOrderCreateDirectAbout(trx, orgId, p);
+      return salesOrderCreateDirectAbout(trx, orgId, p, query);
     case 'crm.order.shipment_create_approved':
       return orderShipmentAbout(trx, orgId, p);
     case 'crm.order.zns_notify_approved':
@@ -444,9 +444,18 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
   return out;
 }
 
+const normalizeStockUnit = (value: string): string => value.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+const cleanPreviewText = (value: string, max: number): string => markHiddenText(value.slice(0, max)).slice(0, max);
+
 // Creating a direct sales order from an Inbox conversation (#12121, ADR-0051): shows the channel, customer,
-// cited message with deterministic citationState, line summary, and server-computed total (never trusts AI totals).
-async function salesOrderCreateDirectAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+// cited message with deterministic citationState, line summary with server-resolved stock SKU/name/unit,
+// and server-computed total (never trusts AI totals or blind stockItemId labels).
+async function salesOrderCreateDirectAbout(
+  trx: Transaction<Database>,
+  orgId: string,
+  p: Record<string, unknown>,
+  query?: QueryContext['query'],
+): Promise<About> {
   const out: About = [];
   const conversationId = idOf(p.conversationId);
   const messageId = idOf(p.messageId);
@@ -520,7 +529,62 @@ async function salesOrderCreateDirectAbout(trx: Transaction<Database>, orgId: st
     const pricedTotals: Array<{ amount: string; vatAmount: string }> = [];
     let totalValid = p.lines.length <= DIRECT_ORDER_PROPOSAL_LINES_MAX;
     const boundedLines = p.lines.slice(0, DIRECT_ORDER_PROPOSAL_LINES_MAX);
-    for (const raw of boundedLines) {
+    const requestedStockIds = [
+      ...new Set(
+        boundedLines
+          .filter(
+            (raw): raw is Record<string, unknown> =>
+              typeof raw === 'object' && raw !== null && (raw as Record<string, unknown>).kind === 'item',
+          )
+          .map((raw) => idOf(raw.stockItemId))
+          .filter((id): id is string => id !== null),
+      ),
+    ];
+    type StockItemPreview = { id: string; legalEntityId: string; code: string; name: string; unit: string; active: boolean };
+    const stockById = new Map<string, StockItemPreview>();
+    if (query && requestedStockIds.length > 0) {
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .orderBy('is_default', 'desc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .limit(1)
+        .executeTakeFirst();
+      if (entity) {
+        try {
+          const res = await query<StockItemPreview[]>('finance.stock_item.list', {
+            legalEntityId: entity.id,
+            includeInactive: false,
+            ids: requestedStockIds,
+          });
+          if (res.status === 'ok') {
+            for (const s of res.value) {
+              if (s.active && s.legalEntityId.toLowerCase() === entity.id.toLowerCase()) {
+                stockById.set(s.id.toLowerCase(), s);
+              }
+            }
+          }
+        } catch (error) {
+          if (
+            !(
+              error instanceof DomainError &&
+              (error.code === 'MODULE_OFF' || error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED')
+            )
+          ) {
+            throw error;
+          }
+        }
+      }
+    }
+    type OrderStockLinkPreview =
+      | { line: number; status: 'ok'; code: string; name: string; unit: string }
+      | { line: number; status: 'unit_mismatch'; code: string; name: string; unit: string; lineUnit: string }
+      | { line: number; status: 'invalid' };
+    const stockLinks: OrderStockLinkPreview[] = [];
+    for (let idx = 0; idx < boundedLines.length; idx += 1) {
+      const raw = boundedLines[idx];
       if (typeof raw !== 'object' || raw === null) {
         totalValid = false;
         continue;
@@ -531,10 +595,32 @@ async function salesOrderCreateDirectAbout(trx: Transaction<Database>, orgId: st
         totalValid = false;
         continue;
       }
+      let stockSuffix = '';
+      if (item.kind === 'item' && typeof item.stockItemId === 'string' && item.stockItemId.trim() !== '') {
+        const sid = idOf(item.stockItemId);
+        const resolved = sid ? stockById.get(sid) : undefined;
+        if (!resolved) {
+          stockLinks.push({ line: idx + 1, status: 'invalid' });
+          stockSuffix = ' [stock: invalid]';
+        } else {
+          const rawLineUnit = typeof item.unit === 'string' ? item.unit.trim() : '';
+          const code = cleanPreviewText(resolved.code, 60);
+          const name = cleanPreviewText(resolved.name, 100);
+          const unit = cleanPreviewText(resolved.unit, 32);
+          if (rawLineUnit !== '' && normalizeStockUnit(rawLineUnit) !== normalizeStockUnit(resolved.unit)) {
+            const lineUnit = cleanPreviewText(rawLineUnit, 32);
+            stockLinks.push({ line: idx + 1, status: 'unit_mismatch', code, name, unit, lineUnit });
+            stockSuffix = ` [${code} - ${name} (${unit} != ${lineUnit})]`;
+          } else {
+            stockLinks.push({ line: idx + 1, status: 'ok', code, name, unit });
+            stockSuffix = ` [${code} - ${name} (${unit})]`;
+          }
+        }
+      }
       if (item.kind === 'item') {
         if (typeof item.quantity !== 'string' || typeof item.unitPrice !== 'string') {
           totalValid = false;
-          if (lineSummaries.length < 20) lineSummaries.push(desc);
+          if (lineSummaries.length < 20) lineSummaries.push(`${desc}${stockSuffix}`);
           continue;
         }
         const rate = normalizeVatRate(typeof item.vatRate === 'string' ? item.vatRate : defaultVat) ?? defaultVat;
@@ -549,11 +635,11 @@ async function salesOrderCreateDirectAbout(trx: Transaction<Database>, orgId: st
           });
           pricedTotals.push({ amount: calc.amount, vatAmount: calc.vatAmount });
           if (lineSummaries.length < 20) {
-            lineSummaries.push(`${money(item.quantity).toFixed()} x ${desc} (${money(item.unitPrice).toFixed()} ${currency})`);
+            lineSummaries.push(`${money(item.quantity).toFixed()} x ${desc} (${money(item.unitPrice).toFixed()} ${currency})${stockSuffix}`);
           }
         } catch {
           totalValid = false;
-          if (lineSummaries.length < 20) lineSummaries.push(`${item.quantity} x ${desc}`);
+          if (lineSummaries.length < 20) lineSummaries.push(`${item.quantity} x ${desc}${stockSuffix}`);
         }
       } else if (lineSummaries.length < 20) {
         lineSummaries.push(desc);
@@ -562,6 +648,9 @@ async function salesOrderCreateDirectAbout(trx: Transaction<Database>, orgId: st
     if (lineSummaries.length > 0) {
       const overflow = p.lines.length > 20 ? `; (+${p.lines.length - 20})` : '';
       push(out, 'orderItems', `${lineSummaries.join('; ')}${overflow}`, 600);
+    }
+    if (stockLinks.length > 0) {
+      push(out, 'orderStockLinks', JSON.stringify(stockLinks), VALUE_MAX);
     }
     if (totalValid && pricedTotals.length > 0) {
       const sums = sumLineTotals(pricedTotals);

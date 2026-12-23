@@ -262,6 +262,7 @@ const ABOUT_KEYS = [
   "stockPromiseFlag",
   "orderItems",
   "orderTotal",
+  "orderStockLinks",
 ] as const satisfies readonly EngageProposalView["about"][number]["label"][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView["about"][number]["label"] extends (typeof ABOUT_KEYS)[number]
@@ -478,6 +479,66 @@ export type EngageProposalClient = {
   coworker?: ProposalCoworkerKey | null | undefined;
 };
 
+type OrderStockLinkEntry =
+  | { line: number; status: "ok"; code: string; name: string; unit: string }
+  | {
+      line: number;
+      status: "unit_mismatch";
+      code: string;
+      name: string;
+      unit: string;
+      lineUnit: string;
+    }
+  | { line: number; status: "invalid" };
+
+function parseOrderStockLinks(raw: string | undefined): Map<number, OrderStockLinkEntry> {
+  const out = new Map<number, OrderStockLinkEntry>();
+  if (!raw) return out;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return out;
+    for (const entry of parsed) {
+      if (typeof entry !== "object" || entry === null) continue;
+      const row = entry as Record<string, unknown>;
+      if (typeof row.line !== "number" || !Number.isInteger(row.line) || row.line < 1) continue;
+      if (
+        row.status === "ok" &&
+        typeof row.code === "string" &&
+        typeof row.name === "string" &&
+        typeof row.unit === "string"
+      ) {
+        out.set(row.line, {
+          line: row.line,
+          status: "ok",
+          code: row.code,
+          name: row.name,
+          unit: row.unit,
+        });
+      } else if (
+        row.status === "unit_mismatch" &&
+        typeof row.code === "string" &&
+        typeof row.name === "string" &&
+        typeof row.unit === "string" &&
+        typeof row.lineUnit === "string"
+      ) {
+        out.set(row.line, {
+          line: row.line,
+          status: "unit_mismatch",
+          code: row.code,
+          name: row.name,
+          unit: row.unit,
+          lineUnit: row.lineUnit,
+        });
+      } else if (row.status === "invalid") {
+        out.set(row.line, { line: row.line, status: "invalid" });
+      }
+    }
+  } catch {
+    return out;
+  }
+  return out;
+}
+
 export function EngageProposalCard({
   engage,
   kind,
@@ -510,6 +571,33 @@ export function EngageProposalCard({
     )?.[2] ??
     engage.fields.find((f) => f.key === "currency")?.value ??
     "VND";
+  const orderStockLinksByLine = parseOrderStockLinks(
+    engage.about.find((a) => a.label === "orderStockLinks")?.value,
+  );
+  const hasOrderStockLinkIssue = (() => {
+    if (kindKey !== "crm_sales_order_create_direct" || status !== "pending") return false;
+    for (const link of orderStockLinksByLine.values()) {
+      if (link.status !== "ok") return true;
+    }
+    const linesField = engage.fields.find((f) => f.key === "lines")?.value;
+    if (!linesField) return false;
+    try {
+      const parsed: unknown = JSON.parse(linesField);
+      if (!Array.isArray(parsed)) return false;
+      for (let i = 0; i < parsed.length; i += 1) {
+        const entry = parsed[i];
+        if (typeof entry !== "object" || entry === null) continue;
+        const stockId = (entry as Record<string, unknown>).stockItemId;
+        if (typeof stockId === "string" && stockId.trim() !== "") {
+          const link = orderStockLinksByLine.get(i + 1);
+          if (!link || link.status !== "ok") return true;
+        }
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  })();
   const hiddenId = (f: { key: string; value: string }): boolean => {
     if (f.key === "detector" && aboutLabels.has("suppressionDetector"))
       return true;
@@ -574,7 +662,7 @@ export function EngageProposalCard({
         const parsed: unknown = JSON.parse(f.value);
         if (Array.isArray(parsed)) {
           return parsed
-            .map((entry) => {
+            .map((entry, idx) => {
               if (typeof entry !== "object" || entry === null) return String(entry);
               const row = entry as Record<string, unknown>;
               const desc = typeof row.description === "string" ? row.description : "";
@@ -590,10 +678,18 @@ export function EngageProposalCard({
                   ? ` (-${row.discountPercent.trim()}%)`
                   : "";
               const vat = typeof row.vatRate === "string" && row.vatRate.trim() !== "" ? ` · ${row.vatRate.trim()}` : "";
-              const stock =
-                typeof row.stockItemId === "string" && row.stockItemId.trim() !== ""
-                  ? ` · ${t("engageField.stockLinked")}`
-                  : "";
+              const hasStockId = typeof row.stockItemId === "string" && row.stockItemId.trim() !== "";
+              let stock = "";
+              if (hasStockId) {
+                const resolved = orderStockLinksByLine.get(idx + 1);
+                if (resolved?.status === "ok") {
+                  stock = ` · ${t("engageField.stockResolved", { sku: resolved.code, name: resolved.name, unit: resolved.unit })}`;
+                } else if (resolved?.status === "unit_mismatch") {
+                  stock = ` · ${t("engageField.stockUnitMismatch", { sku: resolved.code, name: resolved.name, stockUnit: resolved.unit, lineUnit: resolved.lineUnit })}`;
+                } else {
+                  stock = ` · ${t("engageField.stockUnresolved")}`;
+                }
+              }
               const head = qty ? `${qty}${unit} × ${desc}` : desc;
               return `${head}${price ? ` · ${price}` : ""}${discount}${vat}${stock}`;
             })
@@ -648,6 +744,7 @@ export function EngageProposalCard({
       a.label !== "contactEmailTrust" &&
       a.label !== "contactPhoneTrust" &&
       a.label !== "stockPromiseFlag" &&
+      a.label !== "orderStockLinks" &&
       !(
         a.label === "itemFiguresCheck" &&
         (a.value.startsWith("mismatch:") || a.value === "missing_source")
@@ -896,6 +993,19 @@ export function EngageProposalCard({
         >
           <strong className="font-semibold">{t("engageWarning")}: </strong>
           {t("engageAboutValue.recipientMismatch")}
+        </p>
+      )}
+      {hasOrderStockLinkIssue && (
+        // One or more proposed lines reference an invalid, inactive, cross-entity, or unit-mismatched stock item (#12121).
+        <p
+          role="alert"
+          className="rounded-md border border-destructive/60 bg-destructive/10 p-3 text-sm text-foreground"
+          data-testid="engage-stock-link-warning"
+        >
+          <strong className="font-semibold text-destructive">
+            {t("engageRedFlag")}:{" "}
+          </strong>
+          {t("engageAboutValue.stockLinkWarning")}
         </p>
       )}
       {itemFlagged && (

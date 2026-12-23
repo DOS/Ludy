@@ -12,6 +12,7 @@ import {
   zQuoteAcceptProposal,
   zSalesOrderCreateDirectProposal,
   type DirectOrderLineInput,
+  type StockItem,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { requireApprover } from '@ludy/kernel';
@@ -22,6 +23,7 @@ import { orderZnsNotify } from './order-zns.ts';
 import { whatsappTemplateSend } from './whatsapp-templates.ts';
 import { orderShipmentCreate } from './shipping.ts';
 import { quoteSend } from './quotes.ts';
+import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
 import { salesOrderCancel, salesOrderDeliver } from './sales-orders.ts';
 
 export const quoteSendApproved = defineCommand({
@@ -102,6 +104,86 @@ export function assertDirectOrderProposalLinesValid(lines: readonly DirectOrderL
   const issue = findDirectOrderProposalLinesIssue(lines);
   if (issue) {
     throw new DomainError('ORDER_LINE_INVALID', 422, issue);
+  }
+}
+
+const isFinanceOffError = (error: unknown): boolean =>
+  error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED');
+
+const normalizeStockUnit = (value: string): string => value.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+
+// Verify every linked stockItemId on a direct-order proposal through Finance's read query (zero cross-module SQL):
+// rejects missing, inactive, cross-org, wrong-legal-entity, or unit-mismatched links (matching order-handoff.ts)
+// as well as any stockItemId proposed while Finance is unavailable.
+async function assertDirectOrderProposalStockItemsValid(
+  ctx: CommandContext,
+  lines: readonly DirectOrderLineInput[],
+): Promise<void> {
+  const linkedLines = lines
+    .map((line, index) => ({ line, lineNo: index + 1 }))
+    .filter(
+      (entry): entry is { line: Extract<DirectOrderLineInput, { kind: 'item' }>; lineNo: number } =>
+        entry.line.kind === 'item' && typeof entry.line.stockItemId === 'string' && entry.line.stockItemId.trim() !== '',
+    );
+  if (linkedLines.length === 0) return;
+  if (!(await isFinanceActive(ctx))) {
+    throw new DomainError(
+      'ORDER_STOCK_ITEM_INVALID',
+      422,
+      'Không thể xác thực mặt hàng kho liên kết vì mô-đun Kế toán đang tắt hoặc chưa cài đặt',
+      { lineNo: linkedLines[0]?.lineNo ?? 1 },
+    );
+  }
+  const issuerEntityId = await resolveQuoteIssuerEntityId(ctx);
+  if (!issuerEntityId) {
+    throw new DomainError('ISSUER_ENTITY_MISSING', 422, 'Doanh nghiệp chưa có pháp nhân phát hành; hãy thiết lập trong Cài đặt');
+  }
+  const ids = [...new Set(linkedLines.map((entry) => (entry.line.stockItemId as string).toLowerCase()))];
+  let lookup: Awaited<ReturnType<CommandContext['query']>>;
+  try {
+    lookup = await ctx.query<StockItem[]>('finance.stock_item.list', {
+      legalEntityId: issuerEntityId,
+      includeInactive: false,
+      ids,
+    });
+  } catch (error) {
+    if (isFinanceOffError(error)) {
+      throw new DomainError(
+        'ORDER_STOCK_ITEM_INVALID',
+        422,
+        'Không thể xác thực mặt hàng kho liên kết vì mô-đun Kế toán đang tắt hoặc chưa cài đặt',
+        { lineNo: linkedLines[0]?.lineNo ?? 1 },
+      );
+    }
+    throw error;
+  }
+  if (lookup.status !== 'ok') {
+    throw new DomainError(
+      'ORDER_STOCK_ITEM_INVALID',
+      422,
+      'Không thể xác thực mặt hàng kho liên kết vì mô-đun Kế toán đang tắt hoặc chưa cài đặt',
+      { lineNo: linkedLines[0]?.lineNo ?? 1 },
+    );
+  }
+  const byId = new Map((lookup.value as StockItem[]).map((item) => [item.id.toLowerCase(), item]));
+  for (const { line, lineNo } of linkedLines) {
+    const item = byId.get((line.stockItemId as string).toLowerCase());
+    if (!item || !item.active || item.legalEntityId.toLowerCase() !== issuerEntityId.toLowerCase()) {
+      throw new DomainError(
+        'ORDER_STOCK_ITEM_INVALID',
+        422,
+        'Mặt hàng kho liên kết trên dòng đơn hàng không tồn tại, đã ngừng hoạt động hoặc thuộc pháp nhân khác',
+        { lineNo },
+      );
+    }
+    if (line.unit && line.unit.trim() !== '' && normalizeStockUnit(line.unit) !== normalizeStockUnit(item.unit)) {
+      throw new DomainError(
+        'ORDER_STOCK_ITEM_INVALID',
+        422,
+        'Đơn vị tính trên dòng đơn hàng không khớp đơn vị của mặt hàng kho đã liên kết',
+        { lineNo },
+      );
+    }
   }
 }
 
@@ -188,6 +270,7 @@ export const salesOrderCreateDirectApproved = defineCommand({
         throw new DomainError('ORDER_DATE_INVALID', 422, 'Ngày đặt hàng không được trước ngày tin nhắn dẫn ra');
       }
     }
+    await assertDirectOrderProposalStockItemsValid(ctx, createDirect.lines);
     const created = await ctx.run<Record<string, unknown>>('crm.sales_order.create_direct', createDirect);
     ctx.audit({
       approved_command: 'crm.sales_order.create_direct',

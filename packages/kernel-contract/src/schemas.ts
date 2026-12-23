@@ -1206,6 +1206,7 @@ export const zEngageProposalAbout = z.object({
     'stockPromiseFlag',
     'orderItems',
     'orderTotal',
+    'orderStockLinks',
   ]),
   value: z.string(),
 });
