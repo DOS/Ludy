@@ -3,7 +3,7 @@
 // (HrTeamConsoleView) and owners/HR admins (HrOpsPulseSection) (issue #10097).
 // Zero salary, wage, VND, or labor cost imports/fields.
 
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { type InfiniteData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, Text, TextInput, View } from 'react-native';
 import { clientFor, session, t } from '../../runtime.ts';
@@ -26,17 +26,21 @@ import {
 } from './kiosk-actions.ts';
 import {
   countHighClockSkewPunches,
-  extractOfflinePunchBranches,
   filterOfflinePunches,
+  flattenOfflinePunchPages,
   formatClockSkew,
   HR_KIOSK_OFFLINE_DECIDE_MAX,
   HR_KIOSK_REVIEW_NOTE_MAX,
   hrKioskOfflinePunchQueryKey,
   hrKioskOfflinePunchScopeKey,
   maskKioskEmployeeCode,
+  mergeOfflinePunchBranches,
+  nextOfflinePunchPageOffset,
   offlinePunchFailureMessageKey,
+  resolveOfflineQueueTotalPending,
   type HrKioskOfflinePunchItem,
   type HrKioskOfflinePunchListResult,
+  type OfflinePunchBranchOption,
   type OfflinePunchFailureReason,
 } from './kiosk-model.ts';
 import { formatVietnamClockTime } from './model.ts';
@@ -194,10 +198,12 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
   const [selectedBranchId, setSelectedBranchId] = useState<string>('');
+  const [knownBranches, setKnownBranches] = useState<OfflinePunchBranchOption[]>([]);
   const [highSkewOnly, setHighSkewOnly] = useState<boolean>(initialHighSkewOnly);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [reviewNote, setReviewNote] = useState<string>('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [loadMoreError, setLoadMoreError] = useState(false);
   const [needsMfaStepUp, setNeedsMfaStepUp] = useState(false);
   const [verifyingMfa, setVerifyingMfa] = useState(false);
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
@@ -207,6 +213,8 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
   } | null>(null);
 
   const mountedRef = useRef(true);
+  const decisionInFlightRef = useRef(false);
+  const loadMoreInFlightRef = useRef(false);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
@@ -222,11 +230,15 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
 
   useEffect(() => {
     revokedSentRef.current = false;
+    decisionInFlightRef.current = false;
+    loadMoreInFlightRef.current = false;
     setSelectedBranchId('');
+    setKnownBranches([]);
     setHighSkewOnly(initialHighSkewOnly);
     setSelectedIds([]);
     setReviewNote('');
     setBusyKey(null);
+    setLoadMoreError(false);
     setNeedsMfaStepUp(false);
     setVerifyingMfa(false);
     setMfaFeedback(null);
@@ -263,16 +275,20 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
   );
 
   const queryKey = useMemo(
-    () => hrKioskOfflinePunchQueryKey(serverUrl, orgSlug, userId),
-    [serverUrl, orgSlug, userId],
+    () => hrKioskOfflinePunchQueryKey(serverUrl, orgSlug, userId, selectedBranchId || null),
+    [serverUrl, orgSlug, userId, selectedBranchId],
   );
 
-  const listQuery = useQuery<
+  const listQuery = useInfiniteQuery<
     HrKioskOfflinePunchListResult | null,
-    Error & { reason?: OfflinePunchFailureReason }
+    Error & { reason?: OfflinePunchFailureReason },
+    InfiniteData<HrKioskOfflinePunchListResult | null, number>,
+    ReturnType<typeof hrKioskOfflinePunchQueryKey>,
+    number
   >({
     queryKey,
-    queryFn: async ({ signal }) => {
+    initialPageParam: 0,
+    queryFn: async ({ pageParam, signal }) => {
       const callScope = scopeRef.current;
       const outcome = await loadHrKioskOfflinePunches(
         {
@@ -280,7 +296,12 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
           isOffline: isReadOnly,
           onKernelError: (err) => void session.reportKernelError(err),
         },
-        { reviewStatus: 'pending', limit: HR_KIOSK_OFFLINE_DECIDE_MAX, offset: 0 },
+        {
+          reviewStatus: 'pending',
+          ...(selectedBranchId ? { workLocationId: selectedBranchId } : {}),
+          limit: HR_KIOSK_OFFLINE_DECIDE_MAX,
+          offset: pageParam,
+        },
       );
 
       if (signal.aborted || !isScopeActive(callScope)) {
@@ -288,7 +309,7 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
       }
 
       if (!outcome.ok) {
-        if (outcome.reason === 'forbidden') {
+        if (outcome.reason === 'forbidden' && !selectedBranchId) {
           // Non-branch-managers cleanly hide the offline kiosk queue with zero clutter.
           return null;
         }
@@ -301,16 +322,26 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
       }
       return outcome.value;
     },
+    getNextPageParam: (lastPage, allPages) => {
+      const loadedRawCount = allPages.reduce((sum, page) => sum + (page?.items.length ?? 0), 0);
+      return nextOfflinePunchPageOffset(lastPage, loadedRawCount);
+    },
     enabled: !isReadOnly && isActive,
     retry: false,
     staleTime: 15_000,
   });
 
-  const refetchList = listQuery.refetch;
+  const {
+    refetch: refetchList,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = listQuery;
   useEffect(() => {
     if (refreshSignal !== lastRefreshSignalRef.current) {
       lastRefreshSignalRef.current = refreshSignal;
       if (!isReadOnly && isActive) {
+        setLoadMoreError(false);
         void refetchList();
       }
     }
@@ -337,6 +368,7 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
       setNeedsMfaStepUp(false);
       setMfaFeedback(null);
       setFeedback(null);
+      setLoadMoreError(false);
       await qc.invalidateQueries({ queryKey: hrKioskOfflinePunchScopeKey(serverUrl, orgSlug) });
       await refetchList();
     } finally {
@@ -350,26 +382,98 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
   const listErrorReason: OfflinePunchFailureReason | null =
     listQuery.isError && !isStaleError ? (listQuery.error.reason ?? 'refused') : null;
 
-  const data = listQuery.data;
-  const allItems = useMemo(() => data?.items ?? [], [data]);
-  const pendingCount = data?.pendingCount ?? 0;
+  const pages = listQuery.data?.pages;
+  const firstPage = pages?.[0];
+  const latestPage = useMemo(() => {
+    if (!pages || pages.length === 0) return null;
+    for (let i = pages.length - 1; i >= 0; i -= 1) {
+      const page = pages[i];
+      if (page) return page;
+    }
+    return null;
+  }, [pages]);
+  const hasLoadedPages = Boolean(pages && pages.some((page) => page !== null && page !== undefined));
 
-  const branches = useMemo(() => extractOfflinePunchBranches(allItems), [allItems]);
+  const allItems = useMemo(() => flattenOfflinePunchPages(pages), [pages]);
+  const pendingCount = latestPage?.pendingCount ?? 0;
+
+  useEffect(() => {
+    if (!pages || pages.length === 0) return;
+    if (allItems.length === 0 && !latestPage?.pendingBranches?.length) return;
+    setKnownBranches((prev) => {
+      const merged = mergeOfflinePunchBranches(pages, allItems, prev);
+      if (
+        merged.length === prev.length &&
+        merged.every(
+          (b, idx) =>
+            b.workLocationId === prev[idx]?.workLocationId &&
+            b.name === prev[idx]?.name &&
+            b.count === prev[idx]?.count,
+        )
+      ) {
+        return prev;
+      }
+      return merged;
+    });
+  }, [pages, allItems, latestPage]);
+
+  const branches = useMemo(
+    () => mergeOfflinePunchBranches(pages, allItems, knownBranches),
+    [pages, allItems, knownBranches],
+  );
+  const totalPendingInScope = useMemo(
+    () => resolveOfflineQueueTotalPending(pages, branches, allItems.length),
+    [pages, branches, allItems.length],
+  );
   const highSkewCount = useMemo(() => countHighClockSkewPunches(allItems), [allItems]);
-
-  const effectiveBranchId = useMemo(() => {
-    if (!selectedBranchId) return '';
-    return branches.some((b) => b.workLocationId === selectedBranchId) ? selectedBranchId : '';
-  }, [selectedBranchId, branches]);
 
   const visibleItems = useMemo(
     () =>
       filterOfflinePunches(allItems, {
-        workLocationId: effectiveBranchId || null,
+        workLocationId: selectedBranchId || null,
         highSkewOnly,
       }),
-    [allItems, effectiveBranchId, highSkewOnly],
+    [allItems, selectedBranchId, highSkewOnly],
   );
+
+  const handleSelectBranch = useCallback((branchId: string) => {
+    setSelectedBranchId(branchId);
+    setSelectedIds([]);
+    setLoadMoreError(false);
+  }, []);
+
+  const handleLoadMore = useCallback(async () => {
+    if (
+      isReadOnly ||
+      busyKey !== null ||
+      decisionInFlightRef.current ||
+      loadMoreInFlightRef.current ||
+      isFetchingNextPage ||
+      !hasNextPage
+    ) {
+      return;
+    }
+    const callScope = scopeRef.current;
+    loadMoreInFlightRef.current = true;
+    setLoadMoreError(false);
+    try {
+      const res = await fetchNextPage();
+      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (res.isError) {
+        if (res.error.reason === 'kernel-step-up') {
+          setNeedsMfaStepUp(true);
+          setMfaFeedback(null);
+          setFeedback({ tone: 'warn', text: t('stepUp.kernelMfaPrompt') });
+        } else if (res.error.message !== 'stale-session') {
+          setLoadMoreError(true);
+        }
+      }
+    } finally {
+      if (scopeRef.current === callScope) {
+        loadMoreInFlightRef.current = false;
+      }
+    }
+  }, [isReadOnly, busyKey, isFetchingNextPage, hasNextPage, fetchNextPage]);
 
   // Drop stale selections whenever the list refreshes.
   const validVisibleIdSet = useMemo(
@@ -398,8 +502,11 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
 
   const runDecision = useCallback(
     async (ids: readonly string[], decision: 'approve' | 'reject', lockKey: string) => {
-      if (isReadOnly || busyKey !== null) return;
+      if (isReadOnly || ids.length === 0 || decisionInFlightRef.current || busyKey !== null) {
+        return;
+      }
       const callScope = scopeRef.current;
+      decisionInFlightRef.current = true;
       setBusyKey(lockKey);
       setNeedsMfaStepUp(false);
       setMfaFeedback(null);
@@ -441,6 +548,7 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
         const decidedSet = new Set(ids);
         setSelectedIds((prev) => prev.filter((id) => !decidedSet.has(id)));
         setReviewNote('');
+        setLoadMoreError(false);
         setFeedback({
           tone: 'info',
           text:
@@ -460,6 +568,9 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
         ]);
         onDecided?.();
       } finally {
+        if (scopeRef.current === callScope) {
+          decisionInFlightRef.current = false;
+        }
         if (mountedRef.current && scopeRef.current === callScope) {
           setBusyKey(null);
         }
@@ -495,25 +606,32 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
   );
 
   if (isReadOnly) return null;
-  // Forbidden returns null from listQuery; always hide the queue even when deep-linked.
-  if (listQuery.data === null) return null;
+  // Forbidden returns null from listQuery when unfiltered; always hide the queue even when deep-linked.
+  if (!selectedBranchId && firstPage === null) return null;
   if (
     !listQuery.isPending &&
     listErrorReason === null &&
     pendingCount === 0 &&
+    totalPendingInScope === 0 &&
     allItems.length === 0 &&
+    selectedBranchId === '' &&
     !forceVisible &&
     feedback === null
   ) {
     return null;
   }
 
+  const badgeCount = selectedBranchId ? pendingCount : totalPendingInScope;
+  const showBranchBar = branches.length >= 2 || selectedBranchId !== '';
+  const showPaginationFooter =
+    hasLoadedPages && (Boolean(hasNextPage) || allItems.length < pendingCount || loadMoreError);
+
   return (
     <View
       style={[
         styles.card,
         {
-          borderColor: pendingCount > 0 ? palette.warning : palette.border,
+          borderColor: badgeCount > 0 ? palette.warning : palette.border,
           backgroundColor: palette.surface,
           gap: 10,
         },
@@ -524,10 +642,10 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
           <SectionHeading>{t('hr.kiosk.offline.title')}</SectionHeading>
           <Body tone="muted">{t('hr.kiosk.offline.subtitle')}</Body>
         </View>
-        {pendingCount > 0 ? (
+        {badgeCount > 0 ? (
           <Badge
             tone="warn"
-            label={t('hr.kiosk.offline.pendingBadge', { count: String(pendingCount) })}
+            label={t('hr.kiosk.offline.pendingBadge', { count: String(badgeCount) })}
           />
         ) : null}
       </View>
@@ -562,12 +680,37 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
         </Banner>
       ) : null}
 
+      {showBranchBar ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={{ flexGrow: 0 }}
+          contentContainerStyle={styles.actionsRow}
+        >
+          <ChoiceChip
+            label={t('hr.kiosk.offline.branchAll', { count: String(totalPendingInScope) })}
+            selected={selectedBranchId === ''}
+            disabled={busyKey !== null}
+            onPress={() => handleSelectBranch('')}
+          />
+          {branches.map((branch) => (
+            <ChoiceChip
+              key={branch.workLocationId}
+              label={`${branch.name} (${branch.count})`}
+              selected={selectedBranchId === branch.workLocationId}
+              disabled={busyKey !== null}
+              onPress={() => handleSelectBranch(branch.workLocationId)}
+            />
+          ))}
+        </ScrollView>
+      ) : null}
+
       {listQuery.isPending ? (
         <View style={{ paddingVertical: 14, alignItems: 'center', gap: 8 }}>
           <ActivityIndicator accessibilityLabel={t('hr.kiosk.offline.loading')} />
           <Body tone="muted">{t('hr.kiosk.offline.loading')}</Body>
         </View>
-      ) : listErrorReason ? (
+      ) : listErrorReason && !hasLoadedPages ? (
         <Banner
           tone={
             listErrorReason === 'forbidden' || listErrorReason === 'kernel-step-up'
@@ -600,32 +743,11 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
           )}
         </Banner>
       ) : allItems.length === 0 ? (
-        <Body tone="muted">{t('hr.kiosk.offline.empty')}</Body>
+        <Body tone="muted">
+          {selectedBranchId ? t('hr.kiosk.offline.emptyBranch') : t('hr.kiosk.offline.empty')}
+        </Body>
       ) : (
         <View style={{ gap: 10 }}>
-          {branches.length >= 2 ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={{ flexGrow: 0 }}
-              contentContainerStyle={styles.actionsRow}
-            >
-              <ChoiceChip
-                label={t('hr.kiosk.offline.branchAll', { count: String(allItems.length) })}
-                selected={effectiveBranchId === ''}
-                onPress={() => setSelectedBranchId('')}
-              />
-              {branches.map((branch) => (
-                <ChoiceChip
-                  key={branch.workLocationId}
-                  label={`${branch.name} (${branch.count})`}
-                  selected={effectiveBranchId === branch.workLocationId}
-                  onPress={() => setSelectedBranchId(branch.workLocationId)}
-                />
-              ))}
-            </ScrollView>
-          ) : null}
-
           {highSkewCount > 0 || highSkewOnly ? (
             <View style={styles.actionsRow}>
               <ChoiceChip
@@ -745,6 +867,32 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
               </View>
             </View>
           )}
+
+          {showPaginationFooter ? (
+            <View style={{ gap: 8 }}>
+              <Body tone="muted">
+                {t('hr.kiosk.offline.showingCount', {
+                  loaded: String(allItems.length),
+                  total: String(Math.max(pendingCount, allItems.length)),
+                })}
+              </Body>
+              {loadMoreError ? (
+                <Body tone="danger">{t('hr.kiosk.offline.loadMoreError')}</Body>
+              ) : null}
+              {hasNextPage ? (
+                <SecondaryButton
+                  label={
+                    isFetchingNextPage
+                      ? t('hr.kiosk.offline.loadingMore')
+                      : t('hr.kiosk.offline.loadMoreBtn')
+                  }
+                  busy={isFetchingNextPage}
+                  disabled={busyKey !== null || isFetchingNextPage}
+                  onPress={() => void handleLoadMore()}
+                />
+              ) : null}
+            </View>
+          ) : null}
         </View>
       )}
     </View>

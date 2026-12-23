@@ -30,17 +30,28 @@ import {
   countHighClockSkewPunches,
   extractOfflinePunchBranches,
   filterOfflinePunches,
+  flattenOfflinePunchPages,
   formatClockSkew,
+  HR_KIOSK_OFFLINE_OFFSET_MAX,
   hrKioskOfflinePunchQueryKey,
   hrSelfKioskPinStatusQueryKey,
   kioskPinFailureMessageKey,
   maskKioskEmployeeCode,
+  mergeOfflinePunchBranches,
+  nextOfflinePunchPageOffset,
   offlinePunchFailureMessageKey,
   resolveAttendanceQrErrorMessageKey,
+  resolveOfflineQueueTotalPending,
   shouldEscalateKioskPinScopeFailure,
+  toggleCheckOutQrPanelState,
   type HrKioskOfflinePunchItem,
+  type HrKioskOfflinePunchListResult,
 } from '../src/screens/hr/kiosk-model.ts';
-import { buildCheckInInput, buildCheckOutInput } from '../src/screens/hr/model.ts';
+import {
+  buildCheckInInput,
+  buildCheckOutInput,
+  classifyHrActionError,
+} from '../src/screens/hr/model.ts';
 import { resolveActionFeedNavigation } from '../src/screens/hr/ops-pulse-model.ts';
 
 const SAMPLE_ROTATING_TOKEN = ['lqr1', 'loc_hcm_01', '58420123', 'a'.repeat(32)].join('.');
@@ -872,5 +883,208 @@ describe('Stage 38B-4 static hygiene, i18n parity, privacy, and #1210 compliance
         expect(kioskKeySet.has(key), `missing i18n key ${key} referenced in ${rel}`).toBe(true);
       }
     }
+  });
+});
+
+describe('Stage 38B-4 follow-ups: server pagination, double-tap lock, checkout QR collapse, and wrong-branch subcode (#10317)', () => {
+  const ROOT = join(import.meta.dirname, '..');
+
+  it('forwards structured HR_ATTENDANCE_QR_WRONG_BRANCH subcode through submitHrCheckOut without relying on message text', async () => {
+    // 1) ORPCError.data.subcode (kernel wire format preserving code: HR_ATTENDANCE_QR_INVALID)
+    const classifiedOrpc = classifyHrActionError({
+      code: 'HR_ATTENDANCE_QR_INVALID',
+      status: 400,
+      message: 'Generic non-matching error text',
+      data: { subcode: 'HR_ATTENDANCE_QR_WRONG_BRANCH' },
+    });
+    expect(classifiedOrpc.reason).toBe('qr-invalid');
+    expect(classifiedOrpc.code).toBe('HR_ATTENDANCE_QR_INVALID');
+    expect(classifiedOrpc.subcode).toBe('HR_ATTENDANCE_QR_WRONG_BRANCH');
+    expect(
+      resolveAttendanceQrErrorMessageKey(classifiedOrpc, SAMPLE_ROTATING_TOKEN, 'checkout'),
+    ).toBe('hr.kiosk.qr.error.wrongBranchCheckOut');
+
+    // 2) DomainError.details.subcode fallback shape
+    const classifiedDetails = classifyHrActionError({
+      code: 'HR_ATTENDANCE_QR_INVALID',
+      status: 400,
+      message: 'Unrelated message',
+      details: { subcode: 'HR_ATTENDANCE_QR_WRONG_BRANCH' },
+    });
+    expect(classifiedDetails.subcode).toBe('HR_ATTENDANCE_QR_WRONG_BRANCH');
+    expect(
+      resolveAttendanceQrErrorMessageKey(classifiedDetails, 'STATIC-CODE', 'checkout'),
+    ).toBe('hr.kiosk.qr.error.wrongBranchCheckOut');
+
+    // 3) Direct dedicated code HR_ATTENDANCE_QR_WRONG_BRANCH
+    const classifiedDirect = classifyHrActionError({
+      code: 'HR_ATTENDANCE_QR_WRONG_BRANCH',
+      status: 400,
+      message: 'Wrong branch',
+    });
+    expect(classifiedDirect.reason).toBe('qr-invalid');
+    expect(
+      resolveAttendanceQrErrorMessageKey(classifiedDirect, SAMPLE_ROTATING_TOKEN, 'checkout'),
+    ).toBe('hr.kiosk.qr.error.wrongBranchCheckOut');
+
+    // 4) End-to-end forwarding through submitHrCheckOut
+    const checkOutFailSpy = vi.fn(async () => {
+      throw {
+        code: 'HR_ATTENDANCE_QR_INVALID',
+        status: 400,
+        message: 'Different localized copy',
+        data: { subcode: 'HR_ATTENDANCE_QR_WRONG_BRANCH' },
+      };
+    });
+    const client = {
+      hr: {
+        self: {
+          attendance: {
+            checkOut: checkOutFailSpy,
+          },
+        },
+      },
+    } as unknown as LudyClient;
+    const outcome = await submitHrCheckOut(
+      { client },
+      { workDate: '2026-12-19', qrToken: SAMPLE_ROTATING_TOKEN },
+    );
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.reason).toBe('qr-invalid');
+      expect(outcome.code).toBe('HR_ATTENDANCE_QR_INVALID');
+      expect(outcome.subcode).toBe('HR_ATTENDANCE_QR_WRONG_BRANCH');
+      expect(
+        resolveAttendanceQrErrorMessageKey(outcome, SAMPLE_ROTATING_TOKEN, 'checkout'),
+      ).toBe('hr.kiosk.qr.error.wrongBranchCheckOut');
+    }
+  });
+
+  it('clears checkOutQrToken on panel collapse and reports clearedToken only when a token was active', () => {
+    expect(toggleCheckOutQrPanelState({ open: false, token: '' })).toEqual({
+      open: true,
+      token: '',
+      clearedToken: false,
+    });
+
+    expect(toggleCheckOutQrPanelState({ open: true, token: SAMPLE_ROTATING_TOKEN })).toEqual({
+      open: false,
+      token: '',
+      clearedToken: true,
+    });
+
+    expect(toggleCheckOutQrPanelState({ open: true, token: '   ' })).toEqual({
+      open: false,
+      token: '',
+      clearedToken: false,
+    });
+  });
+
+  it('paginates, deduplicates, merges server branch summaries, and forwards workLocationId + offset', async () => {
+    const p1 = makeOfflinePunch({ id: PUNCH_ID_1, workLocationId: LOC_ID_1 });
+    const p2 = makeOfflinePunch({
+      id: PUNCH_ID_2,
+      workLocationId: LOC_ID_2,
+      workLocationCode: 'HCM-07',
+      workLocationName: 'Chi nhánh Quận 7',
+    });
+    const page1: HrKioskOfflinePunchListResult = {
+      legalEntityId: ENTITY_ID,
+      items: [p1],
+      hasMore: true,
+      pendingCount: 3,
+      totalPendingCount: 5,
+      pendingBranches: [
+        { workLocationId: LOC_ID_1, workLocationCode: 'HCM-01', workLocationName: 'Chi nhánh Quận 1', pendingCount: 3 },
+        { workLocationId: LOC_ID_2, workLocationCode: 'HCM-07', workLocationName: 'Chi nhánh Quận 7', pendingCount: 2 },
+      ],
+    };
+    const page2: HrKioskOfflinePunchListResult = {
+      legalEntityId: ENTITY_ID,
+      items: [p1, p2],
+      hasMore: false,
+      pendingCount: 3,
+      totalPendingCount: 5,
+    };
+
+    expect(nextOfflinePunchPageOffset(page1, 1)).toBe(1);
+    expect(nextOfflinePunchPageOffset(page1, 0)).toBeUndefined();
+    expect(nextOfflinePunchPageOffset(page2, 2)).toBeUndefined();
+    expect(nextOfflinePunchPageOffset({ items: [], hasMore: true }, 1)).toBeUndefined();
+    expect(
+      nextOfflinePunchPageOffset({ items: [p1], hasMore: true }, HR_KIOSK_OFFLINE_OFFSET_MAX),
+    ).toBe(HR_KIOSK_OFFLINE_OFFSET_MAX);
+    expect(
+      nextOfflinePunchPageOffset({ items: [p1], hasMore: true }, HR_KIOSK_OFFLINE_OFFSET_MAX + 1),
+    ).toBeUndefined();
+
+    const flattened = flattenOfflinePunchPages([page1, page2]);
+    expect(flattened.map((item) => item.id)).toEqual([PUNCH_ID_1, PUNCH_ID_2]);
+
+    const mergedBranches = mergeOfflinePunchBranches([page1], [p1], []);
+    expect(mergedBranches).toEqual([
+      { workLocationId: LOC_ID_1, code: 'HCM-01', name: 'Chi nhánh Quận 1', count: 3 },
+      { workLocationId: LOC_ID_2, code: 'HCM-07', name: 'Chi nhánh Quận 7', count: 2 },
+    ]);
+
+    expect(resolveOfflineQueueTotalPending([page1], mergedBranches, 1)).toBe(5);
+    expect(
+      resolveOfflineQueueTotalPending(
+        [{ legalEntityId: ENTITY_ID, items: [p1], hasMore: false, pendingCount: 1 }],
+        [{ workLocationId: LOC_ID_2, code: 'HCM-07', name: 'Chi nhánh Quận 7', count: 4 }],
+        1,
+      ),
+    ).toBe(4);
+
+    // Fallback to cached knownBranches when an older kernel omits pendingBranches.
+    expect(
+      mergeOfflinePunchBranches(
+        [{ legalEntityId: ENTITY_ID, items: [], hasMore: false, pendingCount: 0 }],
+        [],
+        [{ workLocationId: LOC_ID_2, code: 'HCM-07', name: 'Chi nhánh Quận 7', count: 2 }],
+      ),
+    ).toEqual([{ workLocationId: LOC_ID_2, code: 'HCM-07', name: 'Chi nhánh Quận 7', count: 2 }]);
+
+    // loadHrKioskOfflinePunches forwards server-side workLocationId and offset.
+    const listSpy = vi.fn(async () => page1);
+    const client = {
+      hr: {
+        kiosk: {
+          offlinePunch: {
+            list: listSpy,
+          },
+        },
+      },
+    } as unknown as LudyClient;
+    const loaded = await loadHrKioskOfflinePunches(
+      { client },
+      { workLocationId: LOC_ID_2, reviewStatus: 'pending', limit: 100, offset: 100 },
+    );
+    expect(loaded.ok).toBe(true);
+    expect(listSpy).toHaveBeenCalledWith({
+      workLocationId: LOC_ID_2,
+      reviewStatus: 'pending',
+      limit: 100,
+      offset: 100,
+    });
+  });
+
+  it('wires synchronous ref lock, server-side pagination, and checkout QR collapse notice in mobile screens', () => {
+    const offlineQueueSrc = readFileSync(
+      join(ROOT, 'src/screens/hr/HrKioskOfflineQueueSection.tsx'),
+      'utf8',
+    );
+    expect(offlineQueueSrc).toContain('useInfiniteQuery');
+    expect(offlineQueueSrc).toContain('decisionInFlightRef');
+    expect(offlineQueueSrc).toContain('decisionInFlightRef.current = true');
+    expect(offlineQueueSrc).toContain('loadMoreInFlightRef');
+    expect(offlineQueueSrc).toContain('workLocationId: selectedBranchId');
+    expect(offlineQueueSrc).toContain('hr.kiosk.offline.loadMoreBtn');
+    expect(offlineQueueSrc).toContain('hr.kiosk.offline.showingCount');
+
+    const attendanceSrc = readFileSync(join(ROOT, 'src/screens/hr/HrAttendanceView.tsx'), 'utf8');
+    expect(attendanceSrc).toContain('toggleCheckOutQrPanelState');
+    expect(attendanceSrc).toContain('hr.kiosk.qr.checkOutQrCleared');
+    expect(attendanceSrc).toContain('HrActionOutcome<unknown>');
   });
 });

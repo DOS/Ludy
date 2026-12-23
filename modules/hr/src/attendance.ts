@@ -1185,6 +1185,7 @@ export const selfAttendanceCheckOut = defineCommand({
         'HR_ATTENDANCE_QR_INVALID',
         400,
         'Mã QR check-out không khớp với chi nhánh đã check-in',
+        { subcode: 'HR_ATTENDANCE_QR_WRONG_BRANCH' },
       );
     }
     if (!existing.checked_in_at || existing.checked_out_at !== null || existing.status === 'adjusted') {
