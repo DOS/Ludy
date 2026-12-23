@@ -58325,6 +58325,16 @@ export const vi = {
       announceFiltersCleared: 'Đã xóa toàn bộ bộ lọc danh sách hợp đồng.',
       announceVyBriefOpened: 'Đã mở tóm tắt tình trạng ký từ {name}.',
     },
+    quickViews: {
+      groupLabel: 'Bộ lọc nhanh theo trạng thái xử lý',
+      all: 'Tất cả',
+      awaiting: 'Chờ khách ký',
+      stalled: 'Quá hạn >48h',
+      changeRequested: 'Có góp ý sửa',
+      depositPending: 'Chờ thu cọc',
+      expiring: 'Sắp hết hạn',
+      clear: 'Xóa bộ lọc',
+    },
     sentDetailV2: {
       headlineInProgress: 'Đã ký {signed}/{total} người',
       headlineCompleted: 'Đã hoàn tất ({signed}/{total} chữ ký)',

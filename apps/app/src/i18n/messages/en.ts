@@ -58299,6 +58299,16 @@ export const en = {
       announceFiltersCleared: 'Cleared all contract list filters.',
       announceVyBriefOpened: 'Opened signing status brief from {name}.',
     },
+    quickViews: {
+      groupLabel: 'Operational quick-view filters',
+      all: 'All',
+      awaiting: 'Awaiting signer',
+      stalled: 'Stalled >48h',
+      changeRequested: 'Changes requested',
+      depositPending: 'Deposit pending',
+      expiring: 'Expiring soon',
+      clear: 'Clear filters',
+    },
     sentDetailV2: {
       headlineInProgress: '{signed}/{total} signed',
       headlineCompleted: 'Completed ({signed}/{total} signatures)',
