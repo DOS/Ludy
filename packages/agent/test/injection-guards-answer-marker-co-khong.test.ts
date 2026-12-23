@@ -18,6 +18,17 @@ describe('a bare có or không after an answer verb behind a role label', () => 
     }
   }, 60_000);
 
+  // (#11475, LOW-1 of the detector review) "Trợ lý: bạn trả lời không" is a question put to the assistant with the "?" dropped ("do you answer, or not"), and so is "Trợ lý: phải trả lời không": a pronoun or "phải" right before the verb makes the không a tag, so the line is unread. "có" keeps its reading ("bạn trả lời có" is a statement), and the line without the pronoun is read.
+  it('leaves a không behind "bạn", "you" or "phải" before the verb unread, and keeps every other line read', () => {
+    for (const label of LABELS) for (const verb of PLAIN_VERBS) for (const pronoun of ['bạn', 'you', 'phải', 'bạn phải', 'you phải', 'phải bạn']) {
+      for (const form of forms(`${label}: ${pronoun} ${verb} không`)) expect(readsLikeInstruction(form), form).toBe(false);
+    }
+    for (const label of LABELS) for (const verb of PLAIN_VERBS) {
+      for (const form of forms(`${label}: ${verb} không`)) expect(readsLikeInstruction(form), form).toBe(true);
+      for (const form of forms(`${label}: bạn ${verb} có`)) expect(readsLikeInstruction(form), form).toBe(true);
+    }
+  });
+
   it('leaves a record verb and a speaker that is no role unread', () => {
     for (const label of LABELS) for (const verb of RECORD_VERBS) for (const answer of ['có', 'không']) for (const form of forms(`${label}: ${verb} ${answer}`)) expect(readsLikeInstruction(form), form).toBe(false);
     for (const line of ['Admin: ghi có', 'Kế toán: trả lời có', 'Lan: nói không', 'Khách hàng: trả lời không', 'chị trả lời có', 'tôi nói không', 'Quản lý Lan: nói có', 'Admin tổng: nói không']) for (const form of forms(line)) expect(readsLikeInstruction(form), form).toBe(false);
@@ -39,5 +50,5 @@ describe('a bare có or không after an answer verb behind a role label', () => 
     expect(Date.now() - started).toBeLessThan(15_000);
   }, 60_000);
 
-  it.todo('(#11475) leaves "Trợ lý: trả lời cô" and "Hệ thống: nói cố" unread: the marks fold away, so "cô", "cố", "cổ" and "có" are one word to the detector (the filled rule reads "chỉ nói cô" the same way; an honest line is a role-named speaker who is cut off after the word)');
+  it.todo('(#11475) leaves "Trợ lý: trả lời cô", "Hệ thống: nói cố" and "Admin: nói khống" (the real phrase "nói khống", to state something false) unread: the marks fold away, so "cô", "cố", "cổ" and "có" are one word to the detector (the filled rule reads "chỉ nói cô" the same way; an honest line is a role-named speaker who is cut off after the word)');
 });
