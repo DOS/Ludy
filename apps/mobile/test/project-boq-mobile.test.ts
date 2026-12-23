@@ -24,6 +24,7 @@ import {
 import {
   applyBoqRetagSuggestionsOnServer,
   applyBoqStarterRowsOnServer,
+  buildBoqEditPatch,
   computeBoqLineVarianceMetrics,
   computeBoqProgressBarWidthPct,
   computeBoqUtilizationPct,
@@ -38,6 +39,7 @@ import {
   loadProjectBoqFromServer,
   purgeBoqCacheOnError,
   requestVyBoqAdviceOnServer,
+  shouldMirrorBoqRevisedFromPlanned,
   sumBoqMoneyStrings,
   updateBoqLineOnServer,
   validateBoqAlertThresholdPct,
@@ -45,6 +47,7 @@ import {
   validateBoqMoneyInput,
   validateBoqName,
   type BoqClient,
+  type BoqEditBaseline,
   type BoqVyAdviseApiResult,
   type BoqVyRetagSuggestion,
 } from '../src/screens/teamwork/boq-model.ts';
@@ -323,6 +326,67 @@ describe('BOQ pure BigInt decimal math & validators', () => {
     });
     expect(filterBoqLines(lines, 'attention').map((l) => l.id)).toEqual(['l2', 'l3']);
     expect(filterBoqLines(lines, 'archived').map((l) => l.id)).toEqual(['l4']);
+  });
+
+  it('mirrors planned edits into revised when untouched and preserves explicit revised keep', () => {
+    const unrevisedBaseline: BoqEditBaseline = {
+      code: 'MAT-01',
+      name: 'Steel',
+      category: 'materials',
+      unit: 'kg',
+      plannedAmount: '100',
+      revisedAmount: '100',
+      baselinePlannedRaw: '100.0000',
+      baselineRevisedRaw: '100.0000',
+      thresholdPct: '80',
+      note: '',
+    };
+
+    // Case 1: untouched line with no prior revision mirrors planned edits into revised.
+    expect(
+      shouldMirrorBoqRevisedFromPlanned({ baseline: unrevisedBaseline, revisedTouched: false }),
+    ).toBe(true);
+    const mirroredPatch = buildBoqEditPatch({
+      baseline: unrevisedBaseline,
+      draft: { ...unrevisedBaseline, plannedAmount: '200', revisedAmount: '200' },
+      revisedTouched: false,
+    });
+    expect(mirroredPatch).toEqual({ plannedAmount: '200' });
+
+    // Case 2: manager edits planned to 200 and explicitly keeps revised at 100 (revisedTouched=true).
+    expect(
+      shouldMirrorBoqRevisedFromPlanned({ baseline: unrevisedBaseline, revisedTouched: true }),
+    ).toBe(false);
+    const keepRevisedPatch = buildBoqEditPatch({
+      baseline: unrevisedBaseline,
+      draft: { ...unrevisedBaseline, plannedAmount: '200', revisedAmount: '100' },
+      revisedTouched: true,
+    });
+    expect(keepRevisedPatch).toEqual({ plannedAmount: '200', revisedAmount: '100' });
+
+    // Case 3: line with prior revision (planned 100 != revised 120) does not mirror planned into revised.
+    const revisedBaseline: BoqEditBaseline = {
+      ...unrevisedBaseline,
+      revisedAmount: '120',
+      baselineRevisedRaw: '120.0000',
+    };
+    expect(
+      shouldMirrorBoqRevisedFromPlanned({ baseline: revisedBaseline, revisedTouched: false }),
+    ).toBe(false);
+    expect(
+      buildBoqEditPatch({
+        baseline: revisedBaseline,
+        draft: { ...revisedBaseline, plannedAmount: '110' },
+        revisedTouched: false,
+      }),
+    ).toEqual({ plannedAmount: '110' });
+    expect(
+      buildBoqEditPatch({
+        baseline: revisedBaseline,
+        draft: { ...revisedBaseline, revisedAmount: '130' },
+        revisedTouched: true,
+      }),
+    ).toEqual({ revisedAmount: '130' });
   });
 });
 

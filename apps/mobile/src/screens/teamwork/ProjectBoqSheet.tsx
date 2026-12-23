@@ -61,6 +61,7 @@ import {
   boqStatusLabelKey,
   boqVyAiStateLabelKey,
   boqVyFlagLabelKey,
+  buildBoqEditPatch,
   computeBoqProgressBarWidthPct,
   countBoqLinesByFilter,
   createBoqActionLock,
@@ -72,12 +73,14 @@ import {
   purgeBoqCacheOnError,
   requestVyBoqAdviceOnServer,
   sharedBoqIdempotencyStore,
+  shouldMirrorBoqRevisedFromPlanned,
   shouldRetainBoqIdempotencyKeyAfterError,
   sumBoqMoneyStrings,
   updateBoqLineOnServer,
   validateBoqMoneyInput,
   type BoqActionOutcome,
   type BoqClient,
+  type BoqEditBaseline,
   type BoqFilterMode,
   type BoqVyAdviseApiResult,
   type BoqVyAdvisorMode,
@@ -175,16 +178,8 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
   // Create / Edit BOQ line form state
   const [formOpen, setFormOpen] = useState(false);
   const [editingLineId, setEditingLineId] = useState<string | null>(null);
-  const [editingBaseline, setEditingBaseline] = useState<{
-    code: string;
-    name: string;
-    category: CachedBoqCategory;
-    unit: string;
-    plannedAmount: string;
-    revisedAmount: string;
-    thresholdPct: string;
-    note: string;
-  } | null>(null);
+  const [editingBaseline, setEditingBaseline] = useState<BoqEditBaseline | null>(null);
+  const [revisedTouched, setRevisedTouched] = useState(false);
   const [formCode, setFormCode] = useState('');
   const [formName, setFormName] = useState('');
   const [formCategory, setFormCategory] = useState<CachedBoqCategory>('materials');
@@ -193,6 +188,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
   const [formRevisedAmount, setFormRevisedAmount] = useState('');
   const [formThresholdPct, setFormThresholdPct] = useState(String(BOQ_THRESHOLD_DEFAULT));
   const [formNote, setFormNote] = useState('');
+  const formSessionRef = useRef(0);
 
   // Click-only metered @Vy BOQ Advisor state (never auto-invoked on mount)
   const [vyAdvice, setVyAdvice] = useState<BoqVyAdviseApiResult | null>(null);
@@ -489,8 +485,10 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
   }
 
   function resetForm(): void {
+    formSessionRef.current += 1;
     setEditingLineId(null);
     setEditingBaseline(null);
+    setRevisedTouched(false);
     setFormCode('');
     setFormName('');
     setFormCategory('materials');
@@ -502,6 +500,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
   }
 
   function openEditForm(line: CachedBoqLine): void {
+    formSessionRef.current += 1;
     const prefillPlanned = formatMoneyInputPrefill(line.plannedAmount, line.currency, locale);
     const prefillRevised = formatMoneyInputPrefill(line.revisedAmount, line.currency, locale);
     const prefillThreshold = String(line.alertThresholdPct);
@@ -515,9 +514,12 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
       unit: prefillUnit,
       plannedAmount: prefillPlanned,
       revisedAmount: prefillRevised,
+      baselinePlannedRaw: line.plannedAmount,
+      baselineRevisedRaw: line.revisedAmount,
       thresholdPct: prefillThreshold,
       note: prefillNote,
     });
+    setRevisedTouched(false);
     setFormCode(line.code);
     setFormName(line.name);
     setFormCategory(line.category);
@@ -538,32 +540,22 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
       return;
     }
     const targetProjectId = projectId;
+    const submitSession = formSessionRef.current;
     if (editingLineId) {
-      const base = editingBaseline;
-      const patch: {
-        code?: string;
-        name?: string;
-        category?: CachedBoqCategory;
-        unit?: string;
-        plannedAmount?: string;
-        revisedAmount?: string;
-        alertThresholdPct?: string;
-        note?: string;
-      } = {};
-      if (!base || formCode.trim() !== base.code.trim()) patch.code = formCode;
-      if (!base || formName.trim() !== base.name.trim()) patch.name = formName;
-      if (!base || formCategory !== base.category) patch.category = formCategory;
-      if (!base || formUnit.trim() !== base.unit.trim()) patch.unit = formUnit;
-      if (!base || formPlannedAmount.trim() !== base.plannedAmount.trim()) {
-        patch.plannedAmount = formPlannedAmount;
-      }
-      if (!base || formRevisedAmount.trim() !== base.revisedAmount.trim()) {
-        patch.revisedAmount = formRevisedAmount;
-      }
-      if (!base || formThresholdPct.trim() !== base.thresholdPct.trim()) {
-        patch.alertThresholdPct = formThresholdPct;
-      }
-      if (!base || formNote.trim() !== base.note.trim()) patch.note = formNote;
+      const patch = buildBoqEditPatch({
+        baseline: editingBaseline,
+        draft: {
+          code: formCode,
+          name: formName,
+          category: formCategory,
+          unit: formUnit,
+          plannedAmount: formPlannedAmount,
+          revisedAmount: formRevisedAmount,
+          thresholdPct: formThresholdPct,
+          note: formNote,
+        },
+        revisedTouched,
+      });
 
       if (Object.keys(patch).length === 0) {
         resetForm();
@@ -609,8 +601,10 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
             name: res.value.line.name,
           }),
         });
-        resetForm();
-        setFormOpen(false);
+        if (formSessionRef.current === submitSession) {
+          resetForm();
+          setFormOpen(false);
+        }
         await loadData({ isRefresh: true, preserveFeedback: true });
       });
       return;
@@ -664,8 +658,10 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
           name: res.value.line.name,
         }),
       });
-      resetForm();
-      setFormOpen(false);
+      if (formSessionRef.current === submitSession) {
+        resetForm();
+        setFormOpen(false);
+      }
       await loadData({ isRefresh: true, preserveFeedback: true });
     });
   }
@@ -1039,9 +1035,10 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
     return sumBoqMoneyStrings(amounts);
   }, [locale, vyAdvice, vyStarterAmounts]);
 
-  const formBusy = editingLineId
-    ? busyKeys.has(`boq:update:${editingLineId}`)
-    : busyKeys.has('boq:create');
+  const anyFormMutationBusy =
+    busyKeys.has('boq:create') ||
+    Array.from(busyKeys).some((key) => key.startsWith('boq:update:'));
+  const formBusy = anyFormMutationBusy;
   const vyStarterBusy = busyKeys.has('boq:vy:starter');
   const vyVarianceBusy = busyKeys.has('boq:vy:variance_retag');
   const vyApplyingStarter = busyKeys.has('boq:vy:applyStarter');
@@ -1096,7 +1093,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
         <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
           {projectName}
         </Text>
-        {snapshot?.savedAt ? (
+        {snapshot?.savedAt && (!isLiveSnapshot || effectiveReadOnly) ? (
           <Text style={[styles.meta, { color: palette.muted }]}>
             {t('teamwork.boq.cachedHint', {
               time: formatDateTimeShort(new Date(snapshot.savedAt).toISOString(), locale),
@@ -1549,7 +1546,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
               formOpen ? t('teamwork.boq.form.closeTrigger') : t('teamwork.boq.form.newTrigger')
             }
             expanded={formOpen}
-            disabled={effectiveReadOnly}
+            disabled={effectiveReadOnly || anyFormMutationBusy}
             onPress={() => {
               if (formOpen) {
                 resetForm();
@@ -1669,7 +1666,17 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
                   },
                 ]}
                 value={formPlannedAmount}
-                onChangeText={setFormPlannedAmount}
+                onChangeText={(nextText) => {
+                  setFormPlannedAmount(nextText);
+                  if (
+                    shouldMirrorBoqRevisedFromPlanned({
+                      baseline: editingBaseline,
+                      revisedTouched,
+                    })
+                  ) {
+                    setFormRevisedAmount(nextText);
+                  }
+                }}
                 placeholder={t('teamwork.boq.form.amountPlaceholder')}
                 placeholderTextColor={palette.muted}
                 keyboardType="decimal-pad"
@@ -1695,7 +1702,10 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
                       },
                     ]}
                     value={formRevisedAmount}
-                    onChangeText={setFormRevisedAmount}
+                    onChangeText={(nextText) => {
+                      setRevisedTouched(true);
+                      setFormRevisedAmount(nextText);
+                    }}
                     placeholder={t('teamwork.boq.form.amountPlaceholder')}
                     placeholderTextColor={palette.muted}
                     keyboardType="decimal-pad"
@@ -1942,7 +1952,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
                     <>
                       <SecondaryButton
                         label={t('teamwork.boq.line.editAction')}
-                        disabled={effectiveReadOnly || statusBusy}
+                        disabled={effectiveReadOnly || statusBusy || anyFormMutationBusy}
                         onPress={() => openEditForm(line)}
                       />
                       <SecondaryButton

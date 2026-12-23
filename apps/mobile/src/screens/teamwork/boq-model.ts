@@ -541,6 +541,92 @@ export function boqCategoryLabelKey(category: CachedBoqCategory): MessageKey {
   }
 }
 
+export interface BoqEditBaseline {
+  code: string;
+  name: string;
+  category: CachedBoqCategory;
+  unit: string;
+  plannedAmount: string;
+  revisedAmount: string;
+  baselinePlannedRaw: string;
+  baselineRevisedRaw: string;
+  thresholdPct: string;
+  note: string;
+}
+
+interface BoqEditDraft {
+  code: string;
+  name: string;
+  category: CachedBoqCategory;
+  unit: string;
+  plannedAmount: string;
+  revisedAmount: string;
+  thresholdPct: string;
+  note: string;
+}
+
+interface BoqEditPatch {
+  code?: string;
+  name?: string;
+  category?: CachedBoqCategory;
+  unit?: string;
+  plannedAmount?: string;
+  revisedAmount?: string;
+  alertThresholdPct?: string;
+  note?: string;
+}
+
+/**
+ * Mirrors planned-amount edits into revisedAmount while the user has not explicitly touched
+ * revisedAmount and the line had no prior revision (baseline planned equals revised).
+ * Matches web `project-budget-lines-card.tsx` and kernel `budgetLines.update` auto-sync semantics.
+ */
+export function shouldMirrorBoqRevisedFromPlanned(input: {
+  baseline: BoqEditBaseline | null;
+  revisedTouched: boolean;
+}): boolean {
+  if (!input.baseline || input.revisedTouched) return false;
+  return (
+    (compareDecimalStrings(
+      input.baseline.baselineRevisedRaw,
+      input.baseline.baselinePlannedRaw,
+      4,
+    ) ?? 1) === 0
+  );
+}
+
+/**
+ * Builds the minimal BOQ edit patch from draft vs baseline. When the manager explicitly touches
+ * `revisedAmount`, it is always included in the patch even if its text matches the baseline so
+ * editing `plannedAmount` does not let the server silently overwrite `revisedAmount`.
+ */
+export function buildBoqEditPatch(input: {
+  baseline: BoqEditBaseline | null;
+  draft: BoqEditDraft;
+  revisedTouched: boolean;
+}): BoqEditPatch {
+  const { baseline, draft, revisedTouched } = input;
+  const patch: BoqEditPatch = {};
+  if (!baseline || draft.code.trim() !== baseline.code.trim()) patch.code = draft.code;
+  if (!baseline || draft.name.trim() !== baseline.name.trim()) patch.name = draft.name;
+  if (!baseline || draft.category !== baseline.category) patch.category = draft.category;
+  if (!baseline || draft.unit.trim() !== baseline.unit.trim()) patch.unit = draft.unit;
+  if (!baseline || draft.plannedAmount.trim() !== baseline.plannedAmount.trim()) {
+    patch.plannedAmount = draft.plannedAmount;
+  }
+  const mirrorRevised = shouldMirrorBoqRevisedFromPlanned({ baseline, revisedTouched });
+  const revisedChanged =
+    !baseline || draft.revisedAmount.trim() !== baseline.revisedAmount.trim();
+  if (revisedTouched || (revisedChanged && !mirrorRevised)) {
+    patch.revisedAmount = draft.revisedAmount;
+  }
+  if (!baseline || draft.thresholdPct.trim() !== baseline.thresholdPct.trim()) {
+    patch.alertThresholdPct = draft.thresholdPct;
+  }
+  if (!baseline || draft.note.trim() !== baseline.note.trim()) patch.note = draft.note;
+  return patch;
+}
+
 export function boqStatusLabelKey(status: CachedBoqStatus): MessageKey {
   switch (status) {
     case 'locked':
