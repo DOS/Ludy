@@ -2458,6 +2458,8 @@ export const HR_INTERVIEW_BOOKING_LINK_STATUSES = ['active', 'booked', 'cancelle
 export type HrInterviewBookingLinkStatus = (typeof HR_INTERVIEW_BOOKING_LINK_STATUSES)[number];
 export const HR_PREBOARDING_INVITE_STATUSES = ['pending', 'submitted', 'approved', 'rejected', 'revoked'] as const;
 export type HrPreboardingInviteStatus = (typeof HR_PREBOARDING_INVITE_STATUSES)[number];
+export const HR_PREBOARDING_INVITE_KINDS = ['candidate', 'employee_self_onboarding'] as const;
+export type HrPreboardingInviteKind = (typeof HR_PREBOARDING_INVITE_KINDS)[number];
 // Departments per legal entity (#3412): optional team structure with default pay_function.
 export type HrDepartmentTable = Refine<
   G.HrDepartmentTable,
@@ -2501,6 +2503,7 @@ export type HrPreboardingInviteTable = Refine<
   {
     legal_entity_id: LegalEntityColumn;
     status: Generated<HrPreboardingInviteStatus>;
+    invite_kind: ColumnType<HrPreboardingInviteKind, HrPreboardingInviteKind | undefined, G.NotGranted>;
   },
   'legal_entity_id'
 >;

@@ -292,6 +292,10 @@ const PENDING_TABLES = new Set<string>([
   // #11385 Step 0 (#11384) -> Slice 1 (Wave 36C): ludy_projects.project_cash_advance, project_cash_advance_settlement, project_material_issue, and project_material_return graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11763 Step 0 (#11746) -> Slice 1 (Wave 37A): ludy_projects.project_budget_line graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11829 Step 0 (#11799) -> Slice 1 (Wave 37C): ludy_projects.project_snag and ludy_projects.project_warranty graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_warranty).
+  // #12051 (Projects Wave 38A Step 0): visual deliverable proofing headers, revision snapshots, and coordinate markup pins under #2604 project_visibility + user/system read + briefing_sealed_closed. Land before their tables.
+  'ludy_projects.project_deliverable_proof',
+  'ludy_projects.project_deliverable_proof_pin',
+  'ludy_projects.project_deliverable_proof_revision',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -562,6 +566,9 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_comms_read', () => 'false'], // Projects Comms Wave 15G (#7715 / #7716 / #7717); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_comms_thread', () => 'false'], // Projects Comms Wave 15G (#7715 / #7716 / #7717); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_custom_field', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6620, ADR-0066); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_deliverable_proof', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-project visual deliverable proof headers, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_deliverable_proof_pin', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-revision visual proofing markup pins, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_deliverable_proof_revision', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-proof file revisions, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_expense', () => 'false'], // Projects Wave 25 Slice 1 (#9539 / #9538); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal_link', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
@@ -1014,6 +1021,9 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_comms_read',
   'ludy_projects.project_comms_thread',
   'ludy_projects.project_custom_field',
+  'ludy_projects.project_deliverable_proof',
+  'ludy_projects.project_deliverable_proof_pin',
+  'ludy_projects.project_deliverable_proof_revision',
   'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
   'ludy_projects.project_handover_pack',
@@ -1093,6 +1103,9 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_comms_read', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_comms_thread', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_custom_field', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_deliverable_proof', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_deliverable_proof_pin', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_deliverable_proof_revision', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_expense', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_goal_link', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_handover_pack', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1797,6 +1810,39 @@ const projectsMaterialIssueRow = (o: { id: string; owner: string }, projectId: s
   note: 'RLS matrix material issue',
   created_by: o.owner,
 });
+const projectsDeliverableProofRow = (o: { id: string; owner: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  seq_no: 1,
+  code: 'PRF-001',
+  title: 'RLS matrix deliverable proof',
+  status: 'in_review',
+  portal_visible: 'false',
+  tainted: 'false',
+  created_by: o.owner,
+});
+const projectsDeliverableProofRevisionRow = (
+  o: { id: string; owner: string },
+  projectId: string,
+  proofId: string,
+) => {
+  const id = randomUUID();
+  return {
+    org_id: o.id,
+    id,
+    project_id: projectId,
+    proof_id: proofId,
+    revision_no: 1,
+    filename: 'proof-v1.png',
+    content_type: 'image/png',
+    size_bytes: 1024,
+    sha256: hex64(),
+    storage_key: `projects/${o.id}/${id}`,
+    page_count: 1,
+    uploaded_by: o.owner,
+  };
+};
 const projectsTaskSetup = (o: { id: string; owner: string }) => {
   const project = projectsProjectRow(o);
   const task = { org_id: o.id, id: randomUUID(), title: 'RLS matrix task', source: 'human', created_by_type: 'user' };
@@ -9957,6 +10003,65 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 38A Step 0 (#12051): per-project visual deliverable proof header under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_deliverable_proof': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix deliverable proof updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsDeliverableProofRow(o, project.id),
+      };
+    },
+  },
+  // Projects Wave 38A Step 0 (#12051): per-revision coordinate markup pin under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_deliverable_proof_pin': {
+    update: { set: 'body = body', blindSet: "body = 'RLS matrix proof pin updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const proof = projectsDeliverableProofRow(o, project.id);
+      const revision = projectsDeliverableProofRevisionRow(o, project.id, proof.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_deliverable_proof', values: proof },
+          { table: 'ludy_projects.project_deliverable_proof_revision', values: revision },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          proof_id: proof.id,
+          revision_id: revision.id,
+          pin_no: 1,
+          page_no: 1,
+          x_pct: '50.0000',
+          y_pct: '50.0000',
+          body: 'RLS matrix proof pin',
+          author_kind: 'member',
+          author_name: 'RLS matrix reviewer',
+          status: 'open',
+          tainted: 'false',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // Projects Wave 38A Step 0 (#12051): per-proof deliverable file revision under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_deliverable_proof_revision': {
+    update: { set: 'filename = filename', blindSet: "filename = 'proof-v1-updated.png'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const proof = projectsDeliverableProofRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_deliverable_proof', values: proof },
+        ],
+        row: projectsDeliverableProofRevisionRow(o, project.id, proof.id),
+      };
+    },
+  },
   // Projects Wave 25 Slice 1 (#9539, Refs #9538): per-project non-labor expenses under #2604 project_visibility + user/system read + project_owner_write_allowed; Step 0 (#9544) graduated to active RLS checks.
   'ludy_projects.project_expense': {
     update: { set: 'note = note', blindSet: "note = 'RLS matrix expense'" },
@@ -14005,6 +14110,9 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...(table === 'ludy_projects.project_budget_line' && 'code' in baseRow ? { code: `BOQ-${String(++freshSeqNo).padStart(2, '0')}` } : {}),
               ...(table === 'ludy_projects.project_snag' && 'code' in baseRow ? { code: `SNAG-${String('seq_no' in baseRow ? freshSeqNo : ++freshSeqNo).padStart(3, '0')}` } : {}),
               ...(table === 'ludy_projects.project_warranty' && 'code' in baseRow ? { code: `WAR-${String('seq_no' in baseRow ? freshSeqNo : ++freshSeqNo).padStart(3, '0')}` } : {}),
+              ...(table === 'ludy_projects.project_deliverable_proof' && 'code' in baseRow ? { code: `PRF-${String('seq_no' in baseRow ? freshSeqNo : ++freshSeqNo).padStart(3, '0')}` } : {}),
+              ...(table === 'ludy_projects.project_deliverable_proof_revision' && 'revision_no' in baseRow ? { revision_no: ++freshSeqNo } : {}),
+              ...(table === 'ludy_projects.project_deliverable_proof_pin' && 'pin_no' in baseRow ? { pin_no: ++freshSeqNo } : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),
               ...(extra?.goalId ? { goal_id: extra.goalId } : {}),

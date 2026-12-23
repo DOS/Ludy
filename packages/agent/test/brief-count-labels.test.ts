@@ -177,9 +177,28 @@ describe('briefFiguresPaired with count labels: the honest wordings stay', () =>
 
 // Known gaps, not pinned as behavior (#11333): what the text rules cannot close without a false drop of an honest sentence.
 describe('count labels: open gaps (#11333)', () => {
-  it.todo('drops "2 người đã ký" when a user-typed title writes the label grammar itself ("... signed: 2 of 2 ...") #11333');
-  it.todo('drops a count with a wording that is not on the list when the free text of the same fact writes the same number ("cả 2 bên đều chốt" for "signed: 1 of 3" with a title that says "2 bên") #11333');
-  it.todo('reads a lone "một" before a wording as a count ("một hóa đơn quá hạn" for 2 overdue), it is also the article #11333');
+  // Items 1 and 2 of #11333 are closed on dev (the typed pieces of #11383, the fail-closed readings of #11401, the people rule of #11547) and pinned as must-drop rows in invariant/member-vy-figure-typed-core.test.ts (titles that write "signed: 2 of 2"), invariant/member-vy-figure-labels-core.test.ts ("Cả 2 bên đều ký." against a title that says "2 bên") and invariant/member-vy-figure-domains-core.test.ts (the SIGN_FREE rows).
+  it('drops "2 người đã ký" when a user-typed title writes the label grammar itself ("... signed: 2 of 2 ..."), typed or not, and keeps the honest count (item 1 of #11333, closed)', () => {
+    const fact = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng signed: 2 of 2 bơ (in progress; signed: 1 of 3; expires: 2026-12-05)';
+    const typed = [['Hợp đồng signed: 2 of 2 bơ']];
+    for (const text of ['Mới có 2 người đã ký.', 'Cả 2 người đã ký.', 'Hợp đồng có 2 trên 2 người đã ký.']) {
+      expect(paired(text, [fact], typed), `${text} (typed)`).toBe(false);
+      expect(paired(text, [fact]), `${text} (untyped)`).toBe(false);
+    }
+    expect(paired('Mới có 1 người đã ký.', [fact], typed)).toBe(true);
+  });
+  it('drops a count with a wording that is not on the list when the free text of the same fact writes the same number ("cả 2 bên đều chốt" for "signed: 1 of 3" with a title that says "2 bên"), typed or not (item 2 of #11333, closed)', () => {
+    const typed = [['Hợp đồng 2 bên cung cấp bơ']];
+    for (const text of ['Cả 2 bên đều chốt.', 'Có 2 bên sẽ ký.', 'Cả 2 bên đều ký.']) {
+      expect(paired(text, [SIGN_TITLE], typed), `${text} (typed)`).toBe(false);
+      expect(paired(text, [SIGN_TITLE]), `${text} (untyped)`).toBe(false);
+    }
+    expect(paired('Hợp đồng 2 bên.', [SIGN_TITLE], typed)).toBe(true);
+    expect(paired('Mới có 1 người đã ký.', [SIGN_TITLE], typed)).toBe(true);
+  });
+  // Item 3 of #11333, measured on 2026-12-23 and NOT built: "một" is read as the count 1 next to a wording of the list by a candidate that equals the digit reading on 297 of 297 cells of a grid (27 facts x 11 sentences; dev keeps 267 of them), but it also drops 5 honest article sentences out of 75 probes
+  // against labelled facts ("Có một hóa đơn mới.", "Còn một hóa đơn mở nữa.", "Một hóa đơn quá hạn đã được thanh toán.", "Có một hóa đơn quá hạn từ 2026-10-30.", "Một người trong nhóm đã ký."), the same sentences with the digit 1 that dev drops. Reading only "mười một" as 11 also costs honest drops next to a wording ("lúc mười một giờ", "quá hạn mười một ngày", "đã ký mười một lần": 35 of 104 probes).
+  it.todo('reads a lone "một" before a wording as a count ("một hóa đơn quá hạn" for 2 overdue), it is also the article: measured, 5 honest article drops out of 75 probes, not built #11333');
   // False drops of an honest sentence (never a keep beyond the untyped reading): the typed piece is cut at its first occurrence in the text, which can be inside a word code wrote. #11502
   it.todo('keeps "Mới có 1 người đã ký." for an eSign contract whose customer is named "Sign" (the cut lands inside "eSign") #11502');
   it.todo('keeps "Còn 2 nghĩa vụ chờ xử lý, 1 quá hạn." for a confirmed obligation titled "overdue" (the cut lands inside "(1 overdue)") #11502');
@@ -323,8 +342,9 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     expect(orphanSubjectsOf('quá hạn')).toEqual([]);
   });
 
-  // Known gap, the same on dev (#11407): a head noun that is not on the list leaves the count with the wide reading, so these are kept against [obligation, receivable]. Not asserted as wanted behaviour (not in the invariant file:
-  // a todo there fails the protected job for every later pull request).
+  // (#11407) These sentences were `it.todo` rows as a known gap. Against THIS pair (both kinds hold 1 overdue and 2 pending or open) dev already dropped every one of them: the number 2 is no overdue count of either fact, so no reading keeps it. They are real rows now.
+  // What stays open is the same sentences over facts that SPLIT the kinds (the obligation holds 1 overdue and the receivable 2: a count of obligations that only the receivable holds), for the known noun "nghĩa vụ" out of reach or cut off: #12015. The unknown nouns "công nợ" and "chứng từ" are head nouns now, as the counted noun right after a digit ("việc" is not one: it stays the fallback)
+  // (test/brief-count-labels-head-nouns.test.ts); "khoản", "đơn" and "hợp đồng" stay the fallback, pinned there.
   for (const text of [
     'Còn 2 khoản quá hạn.',
     'Còn 1 nghĩa vụ chờ, 2 quá hạn.',
@@ -333,7 +353,10 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     'Trong các nghĩa vụ của Tiệm Bánh Nắng Mai, còn 2 quá hạn.',
     'Nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn.',
     'Còn 2 quá hạn, để là nghĩa vụ.',
-  ]) it.todo(`${text} is dropped against an obligation and a receivable (a noun that is not on the list; #11407)`);
+  ]) it(`${text} is dropped against an obligation and a receivable that both hold 1 overdue (#11407)`, () => expect(paired(text, [OBLIGATION, RECEIVABLE])).toBe(false));
+
+  // The same sentences over facts that split the kinds (the obligation holds 1 overdue, the receivable 2), citing both or only the receivable: kept on dev, a known noun out of reach or cut off (#12015).
+  for (const text of ['Về nghĩa vụ, 2 quá hạn.', 'Trong các nghĩa vụ của Tiệm Bánh Nắng Mai, còn 2 quá hạn.', 'Còn 2 quá hạn, để là nghĩa vụ.', 'Còn 3 nghĩa vụ chờ và 2 quá hạn.']) it.todo(`${text} is dropped when the receivable holds the 2 overdue and the obligation 1 (#12015)`);
 
   // False drops (fail closed), tracked in #11539: an honest sentence that dev keeps.
   it('keeps "Có 1 nghĩa vụ xuất hóa đơn quá hạn." for an obligation line whose task is "Xuất hóa đơn": the count is of the noun next to the figure (#11539)', () => {
