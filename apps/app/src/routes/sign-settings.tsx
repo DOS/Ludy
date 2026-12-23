@@ -41,6 +41,7 @@ import { SignSealConfigCard } from '../components/sign/sign-seal-config-card.tsx
 import { SignSettingsReadinessBar } from '../components/sign/sign-settings-readiness-bar.tsx';
 import { SignaturePadModal } from '../components/sign/signature-pad-modal.tsx';
 import { SignWebhooksSection } from '../components/sign/sign-webhooks-card.tsx';
+import { SignDeveloperQuickstartCard } from '../components/sign-developer-quickstart.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { Empty, ErrorText, ListSkeleton, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -2549,8 +2550,9 @@ export function SignSettingsPage() {
         </TabsContent>
 
         <TabsContent value="settings-api-keys" keepMounted>
-          <section id="settings-api-keys" className="scroll-mt-20">
+          <section id="settings-api-keys" className="scroll-mt-20 space-y-6">
             <SignApiKeysSection slug={slug} role={orgQuery.data?.role} />
+            <SignDeveloperQuickstartCard orgSlug={slug} />
           </section>
         </TabsContent>
 
