@@ -2142,6 +2142,40 @@ export const AD_SYNC_RUN_STATUSES = ['ok', 'failed'] as const;
 export const AD_ERROR_KINDS = ['token_expired', 'permission', 'bad_request', 'rate_limited', 'transient', 'unknown'] as const;
 export type AdErrorKind = (typeof AD_ERROR_KINDS)[number];
 export type AdsAdAccountTable = Refine<G.AdsAdAccountTable, { last_error_kind: AdErrorKind | null }>;
+export const EMAIL_BYO_PROVIDERS = ['resend', 'ses', 'postmark'] as const;
+export type EmailByoProvider = (typeof EMAIL_BYO_PROVIDERS)[number];
+export const EMAIL_PROVIDER_ACCOUNT_STATUSES = ['active', 'auth_error'] as const;
+export type EmailProviderAccountStatus = (typeof EMAIL_PROVIDER_ACCOUNT_STATUSES)[number];
+export const EMAIL_PROVIDER_SES_REGIONS = [
+  'us-east-1',
+  'us-east-2',
+  'us-west-1',
+  'us-west-2',
+  'ap-southeast-1',
+  'ap-southeast-2',
+  'ap-northeast-1',
+  'ap-northeast-2',
+  'ap-south-1',
+  'eu-west-1',
+  'eu-west-2',
+  'eu-west-3',
+  'eu-central-1',
+  'eu-north-1',
+  'ca-central-1',
+  'sa-east-1',
+] as const;
+export type EmailProviderSesRegion = (typeof EMAIL_PROVIDER_SES_REGIONS)[number];
+export const EMAIL_PROVIDER_HEALTH_CHECK_STATUSES = ['untested', 'ok', 'auth_error', 'error'] as const;
+export type EmailProviderHealthCheckStatus = (typeof EMAIL_PROVIDER_HEALTH_CHECK_STATUSES)[number];
+export type EmailProviderAccountTable = Refine<
+  G.EmailProviderAccountTable,
+  {
+    provider: EmailByoProvider;
+    status: Generated<EmailProviderAccountStatus>;
+    ses_region: EmailProviderSesRegion | null;
+    last_health_check_status: Generated<EmailProviderHealthCheckStatus>;
+  }
+>;
 // The email module (#540, #541, email plan 3.4-3.5): sender domains and block templates.
 export const EMAIL_SENDER_DOMAIN_STATUSES = ['pending', 'verified', 'failing'] as const;
 export type EmailSenderDomainStatus = (typeof EMAIL_SENDER_DOMAIN_STATUSES)[number];
@@ -4823,6 +4857,7 @@ type Refined = Tables<{
   'ludy_email.campaign_recipient': EmailCampaignRecipientTable;
   'ludy_email.consent_event': EmailConsentEventTable;
   'ludy_email.marketing_setting': EmailMarketingSettingTable;
+  'ludy_email.provider_account': EmailProviderAccountTable;
   'ludy_email.sender_domain': EmailSenderDomainTable;
   'ludy_email.sequence': EmailSequenceTable;
   'ludy_email.sequence_enrollment': EmailSequenceEnrollmentTable;

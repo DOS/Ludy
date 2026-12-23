@@ -93,6 +93,12 @@ export class WebhookRejected extends Error {
   }
 }
 
+export interface EmailProviderHealthCheckResult {
+  ok: boolean;
+  status: 'ok' | 'auth_error' | 'error';
+  code: string;
+}
+
 export interface MailProvider {
   // Stored in mail_message.provider: lower case, digits and underscores, at most 32 characters.
   readonly name: string;

@@ -7,6 +7,7 @@ import MailComposer from 'nodemailer/lib/mail-composer';
 import { buildOutboundHeaders, isSafeSenderAddress } from './headers.ts';
 import { withDisplayName } from './smtp.ts';
 import {
+  type EmailProviderHealthCheckResult,
   type MailErrorKind,
   type MailEvent,
   type MailEventKind,
@@ -16,6 +17,27 @@ import {
   WebhookRejected,
   type WebhookRequest,
 } from './types.ts';
+
+export const SES_ALLOWED_REGIONS = [
+  'us-east-1',
+  'us-east-2',
+  'us-west-1',
+  'us-west-2',
+  'ap-southeast-1',
+  'ap-southeast-2',
+  'ap-northeast-1',
+  'ap-northeast-2',
+  'ap-south-1',
+  'eu-west-1',
+  'eu-west-2',
+  'eu-west-3',
+  'eu-central-1',
+  'eu-north-1',
+  'ca-central-1',
+  'sa-east-1',
+] as const;
+export type SesAllowedRegion = (typeof SES_ALLOWED_REGIONS)[number];
+const SES_ALLOWED_REGION_SET: ReadonlySet<string> = new Set(SES_ALLOWED_REGIONS);
 
 export const SES_REGION_PATTERN = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
 export const SES_CONFIGURATION_SET_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -99,6 +121,7 @@ export interface SesWebhookOptions {
 }
 
 export interface SignedSesRequestInput {
+  method?: 'POST' | 'GET';
   region: string;
   accessKeyId: string;
   secretAccessKey: string;
@@ -106,6 +129,15 @@ export interface SignedSesRequestInput {
   path: string;
   body: string;
   now?: number;
+}
+
+export interface SesConnectionTestOptions {
+  region: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+  now?: () => number;
 }
 
 function assertValidRegion(region: string): string {
@@ -143,14 +175,15 @@ function hmacSha256(key: string | Buffer, data: string): Buffer {
   return createHmac('sha256', key).update(data, 'utf8').digest();
 }
 
-/** Signs an Amazon SES v2 POST request using AWS Signature Version 4 (AWS4-HMAC-SHA256). */
+/** Signs an Amazon SES v2 HTTP request using AWS Signature Version 4 (AWS4-HMAC-SHA256). */
 export function signSesRequest(input: SignedSesRequestInput): Record<string, string> {
   const region = assertValidRegion(input.region);
+  const method = input.method ?? 'POST';
   const amzDate = new Date(input.now ?? Date.now()).toISOString().replace(/[:-]|\.\d{3}/g, '');
   const dateStamp = amzDate.slice(0, 8);
   const payloadHash = sha256Hex(input.body);
   const baseHeaders: Record<string, string> = {
-    'content-type': 'application/json',
+    ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
     host: input.host,
     'x-amz-content-sha256': payloadHash,
     'x-amz-date': amzDate,
@@ -158,7 +191,7 @@ export function signSesRequest(input: SignedSesRequestInput): Record<string, str
   const sortedEntries = Object.entries(baseHeaders).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const canonicalHeaders = sortedEntries.map(([k, v]) => `${k}:${v}\n`).join('');
   const signedHeaders = sortedEntries.map(([k]) => k).join(';');
-  const canonicalRequest = ['POST', input.path, '', canonicalHeaders, signedHeaders, payloadHash].join('\n');
+  const canonicalRequest = [method, input.path, '', canonicalHeaders, signedHeaders, payloadHash].join('\n');
   const credentialScope = `${dateStamp}/${region}/ses/aws4_request`;
   const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256Hex(canonicalRequest)].join('\n');
   const kDate = hmacSha256(`AWS4${input.secretAccessKey}`, dateStamp);
@@ -752,6 +785,64 @@ export async function parseSesWebhook(options: SesWebhookOptions, request: Webho
     return [];
   }
   return parseSesNotification(envelope, now);
+}
+
+/**
+ * Verifies Amazon SES v2 credentials with a read-only GET /v2/email/account call against an allowlisted region host.
+ * Never returns or logs raw credentials or provider error bodies.
+ */
+export async function testSesConnection(options: SesConnectionTestOptions): Promise<EmailProviderHealthCheckResult> {
+  if (!SES_ALLOWED_REGION_SET.has(options.region)) {
+    return { ok: false, status: 'error', code: 'SES_INVALID_REGION' };
+  }
+  if (!options.accessKeyId.trim() || !options.secretAccessKey.trim()) {
+    return { ok: false, status: 'auth_error', code: 'SES_INVALID_CREDENTIALS' };
+  }
+  const expectedHost = `email.${options.region}.amazonaws.com`;
+  const url = new URL(`https://${expectedHost}/v2/email/account`);
+  if (url.protocol !== 'https:' || url.hostname !== expectedHost || url.port !== '' || url.pathname !== '/v2/email/account') {
+    return { ok: false, status: 'error', code: 'SES_INVALID_REGION' };
+  }
+  const headers = signSesRequest({
+    method: 'GET',
+    region: options.region,
+    accessKeyId: options.accessKeyId,
+    secretAccessKey: options.secretAccessKey,
+    host: url.host,
+    path: url.pathname,
+    body: '',
+    ...(options.now ? { now: options.now() } : {}),
+  });
+  const fetchImpl = options.fetch ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SEND_TIMEOUT_MS;
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers,
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      status: 'error',
+      code: error instanceof Error && error.name === 'TimeoutError' ? 'SES_TIMEOUT' : 'SES_NETWORK',
+    };
+  }
+  const errorType = normalizeSesErrorType(response.headers.get('x-amzn-errortype'));
+  await cancelResponseBody(response);
+  if (response.ok) {
+    return { ok: true, status: 'ok', code: 'SES_OK' };
+  }
+  if (response.status >= 300 && response.status < 400) {
+    return { ok: false, status: 'error', code: 'SES_REDIRECT' };
+  }
+  const code = errorType ? `SES_${response.status}_${errorType}` : `SES_${response.status}`;
+  if (response.status === 401 || response.status === 403 || (errorType !== undefined && AUTH_ERROR_TYPES.has(errorType))) {
+    return { ok: false, status: 'auth_error', code };
+  }
+  return { ok: false, status: 'error', code };
 }
 
 /** Creates an Amazon SES v2 outbound mail provider with optional verified SNS webhook support. */

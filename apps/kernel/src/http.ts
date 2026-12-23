@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, type X509Certificate } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
@@ -230,6 +230,13 @@ import { exportAad, exportSealer } from './export-seal.ts';
 import { streamedBody } from './owner-run-export.ts';
 import { MAX_EMAIL_BYTES, acceptInboundEmail, secretMatches } from './inbound.ts';
 import { MAX_MAIL_WEBHOOK_BYTES, acceptMailWebhook } from './mail-events.ts';
+import {
+  EMAIL_PROVIDER_WEBHOOKS_PER_MINUTE,
+  EMAIL_PROVIDER_WEBHOOK_PATH,
+  acceptEmailProviderWebhook,
+  isValidEmailProviderName,
+  isValidEmailProviderWebhookKey,
+} from './email-provider-webhook.ts';
 import { MAX_BANK_FEED_WEBHOOK_BYTES, acceptBankFeedWebhook } from './bank-feed-webhook.ts';
 import { BANK_FEED_HOOKS_PER_MINUTE, MAX_BANK_FEED_HOOK_BYTES, acceptBankFeedHook, bankFeedHookAckOf } from './bank-feed-hook.ts';
 import {
@@ -794,6 +801,8 @@ export interface HttpDeps {
   unsubscribeKeyRing?: UnsubscribeKeyRing;
   // Refused requests per minute per client address on POST /webhooks/mail/:provider (counted on 400/401, peeked before bodyLimit).
   mailWebhookLimit?: RateLimiter;
+  // Refused requests per minute per client address on POST /webhooks/mail/org/:provider/:webhookKey (#11940, Wave C5b).
+  emailProviderWebhookLimit?: RateLimiter;
   // The bank feed adapters that take signed notices, by provider id (ADR-0039): POST /api/bank-feed/<id>/webhook exists
   // for these alone, with finance installed.
   bankFeedWebhooks?: Readonly<Record<string, BankFeedProvider>>;
@@ -2213,6 +2222,87 @@ export function createHttpApp(deps: HttpDeps) {
         }
       },
     );
+  }
+
+  // Per-org BYO email provider signed webhooks (#11940, Wave C5b): Resend, Amazon SES (SNS), and Postmark.
+  // Outside /api: each org's provider authenticates with its sealed webhook secret / SNS topic ARN / Basic Auth.
+  // Unknown providers, malformed webhook keys, and throttled probes are refused before bodyLimit; reserve atomically
+  // with take() ahead of bodyLimit and refund on verified 200/202 deliveries or transient 503 capacity.
+  if (runtime.installed('email')) {
+    const emailProviderBroker = deps.channels?.broker ?? deps.broker;
+    if (emailProviderBroker && emailProviderBroker.id !== 'none') {
+      const emailProviderBilling = deps.billing ?? { entitlements: async () => ['full'] };
+      const emailProviderLimit = deps.emailProviderWebhookLimit ?? new RateLimiter({ perMinute: EMAIL_PROVIDER_WEBHOOKS_PER_MINUTE });
+      const sesCertCache = new Map<string, X509Certificate>();
+      app.post(
+        EMAIL_PROVIDER_WEBHOOK_PATH,
+        async (c, next) => {
+          c.header('cache-control', 'no-store');
+          if (
+            !isValidEmailProviderName(c.req.param('provider') ?? '') ||
+            !isValidEmailProviderWebhookKey(c.req.param('webhookKey') ?? '')
+          ) {
+            c.header('connection', 'close');
+            return c.json({ code: 'NOT_FOUND' }, 404);
+          }
+          const decision = emailProviderLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+          if (!decision.allowed) {
+            warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+            c.header('retry-after', String(decision.retryAfterSeconds));
+            c.header('connection', 'close');
+            return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+          }
+          await next();
+          c.res.headers.set('cache-control', 'no-store');
+        },
+        bodyLimit({ maxSize: MAX_MAIL_WEBHOOK_BYTES }),
+        async (c) => {
+          const bucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          try {
+            const rawBytes = new Uint8Array(await c.req.arrayBuffer());
+            let rawBody: string;
+            try {
+              rawBody = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBytes);
+            } catch {
+              return c.json({ code: 'WEBHOOK_MALFORMED' }, 400);
+            }
+            const headers: Record<string, string | undefined> = {};
+            c.req.raw.headers.forEach((value, name) => {
+              headers[name.toLowerCase()] = value;
+            });
+            const outcome = await acceptEmailProviderWebhook(
+              runtime,
+              emailProviderBroker,
+              {
+                provider: c.req.param('provider') ?? '',
+                webhookKey: c.req.param('webhookKey') ?? '',
+                headers,
+                rawBody,
+                bodyBytes: rawBytes.byteLength,
+              },
+              emailProviderBilling,
+              { sesCertCache },
+            );
+            if (outcome.status === 404) {
+              c.header('connection', 'close');
+              return c.json({ code: 'NOT_FOUND' }, 404);
+            }
+            if (outcome.status === 503) {
+              emailProviderLimit.refund(bucket);
+              c.header('retry-after', String(outcome.retryAfterSeconds));
+              return c.json({ code: outcome.code }, 503);
+            }
+            if (outcome.status === 401 || outcome.status === 400) {
+              return c.json({ code: outcome.code }, outcome.status);
+            }
+            emailProviderLimit.refund(bucket);
+            return c.json({ queued: outcome.queued }, outcome.status);
+          } catch (error) {
+            return problem(c, error);
+          }
+        },
+      );
+    }
   }
 
   // A bank feed provider's signed notice (ADR-0039, #2044): public like the mail provider's, checked by the adapter's

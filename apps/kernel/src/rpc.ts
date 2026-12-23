@@ -64,7 +64,7 @@ import {
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -90,6 +90,11 @@ import { markableDetail, markableListed } from './conversation-sender-mark.ts';
 import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
 import { makeEmailWebhookSecret } from './email-hook.ts';
+import {
+  attachProviderGetWebhookUrl,
+  configureEmailProviderAccount,
+  testEmailProviderAccount,
+} from './email-provider-rpc.ts';
 import { makeMessengerOutgoingWebhookSecret } from './messenger-hook.ts';
 import {
   makeMessengerIncomingWebhookCredentials,
@@ -12097,6 +12102,45 @@ export function createRpcHandler(
       deliverabilityHealth: os.email.deliverabilityHealth.handler(({ context }) =>
         inEmail(context, (orgId, actor) => runtime.query('email.deliverability.health', {}, { actor, orgId })),
       ),
+      providerGet: os.email.providerGet.handler(({ context }) =>
+        inEmail(context, async (orgId, actor) => {
+          const result = await runtime.query<EmailProviderGetResult>('email.provider.get', {}, { actor, orgId });
+          return attachProviderGetWebhookUrl(result, channels?.apiUrl ?? channels?.publicUrl ?? '');
+        }),
+      ),
+      providerConfigure: os.email.providerConfigure.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) =>
+          configureEmailProviderAccount({
+            runtime,
+            broker: channels?.broker,
+            orgId,
+            actor,
+            input,
+            apiBaseUrl: channels?.apiUrl ?? channels?.publicUrl ?? '',
+          }),
+        ),
+      ),
+      providerTest: os.email.providerTest.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) =>
+          testEmailProviderAccount({
+            runtime,
+            broker: channels?.broker,
+            orgId,
+            actor,
+            idempotencyKey: input.idempotencyKey,
+            apiBaseUrl: channels?.apiUrl ?? channels?.publicUrl ?? '',
+          }),
+        ),
+      ),
+      providerDisconnect: os.email.providerDisconnect.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) =>
+          runtime.execute<EmailProviderDisconnectResult>(
+            'email.provider.disconnect',
+            {},
+            { actor, orgId, idempotencyKey: input.idempotencyKey },
+          ),
+        ),
+      ),
       resumeApiGuard: os.email.resumeApiGuard.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) =>
           runtime.execute('email.api_guard.resume', {}, { actor, orgId, idempotencyKey: input.idempotencyKey }),
@@ -12734,6 +12778,21 @@ export function createRpcHandler(
               clickedLinksCount = positive.length;
               topLinkClicks = positive.slice(0, 3).map((link) => link.totalClicks);
             }
+            let byoProvider:
+              | { provider: 'resend' | 'ses' | 'postmark'; status: 'active' | 'auth_error'; webhookConfigured: boolean }
+              | undefined;
+            if (role === 'owner' || role === 'admin') {
+              const providerState = await runtime
+                .query<EmailProviderGetResult>('email.provider.get', {}, { actor, orgId })
+                .catch(() => null);
+              if (providerState?.account) {
+                byoProvider = {
+                  provider: providerState.account.provider,
+                  status: providerState.account.status,
+                  webhookConfigured: providerState.account.webhookConfigured,
+                };
+              }
+            }
             summaryResult = await emailWriter.summarizeCampaign({
               campaignName: detail.campaign.name,
               status: detail.campaign.status,
@@ -12765,6 +12824,7 @@ export function createRpcHandler(
                     abVariantBClicks: detail.analytics.ab.variantB.clicked,
                   }
                 : { abEnabled: detail.campaign.abEnabled, abWinner: detail.campaign.abWinner }),
+              ...(byoProvider ? { byoProvider } : {}),
             });
           } catch (error: unknown) {
             refuseBudget(error);

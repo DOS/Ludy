@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave C5b (#11940): Per-org opt-in BYO email provider accounts (Resend, Amazon SES, Postmark).
+// - All writes go through Runtime.execute() with owner-only access + R3 fresh MFA step-up (zero agent/MCP/extension access).
+// - Secrets live exclusively in definer-only MACHINERY table ludy_email.provider_account_secret as CredentialBroker envelopes.
+// - No network I/O runs inside module handlers (job-egress invariant): provider connection tests run in rpc.ts via @ludy/mail.
+import { sql } from 'kysely';
+import { z } from 'zod';
+import type { MemberRole } from '@ludy/db';
+import {
+  EMAIL_PROVIDER_WEBHOOK_PATH_PREFIX,
+  tableWrite,
+  zEmailProviderConfigureInput,
+  zEmailProviderRecordAuthFailureInput,
+  zEmailProviderRecordHealthInput,
+  type EmailByoProvider,
+  type EmailProviderAccountStatus,
+  type EmailProviderAccountView,
+  type EmailProviderByoSummary,
+  type EmailProviderDisconnectResult,
+  type EmailProviderGetResult,
+  type EmailProviderHealthCheckStatus,
+  type EmailProviderSesRegion,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { emailManifest } from './manifest.ts';
+import { configuredMailProvider } from './settings.ts';
+
+const OWNERS: readonly MemberRole[] = ['owner'];
+const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
+
+const PROVIDER_COLUMNS = [
+  'id',
+  'provider',
+  'is_active',
+  'status',
+  'webhook_key',
+  'webhook_configured',
+  'masked_key_hint',
+  'ses_region',
+  'ses_configuration_set',
+  'ses_sns_topic_arn',
+  'postmark_message_stream',
+  'postmark_broadcast_stream',
+  'postmark_webhook_secret_header',
+  'last_health_check_at',
+  'last_health_check_status',
+  'last_error_code',
+  'last_error_at',
+  'created_at',
+  'updated_at',
+] as const;
+
+interface ProviderAccountRow {
+  id: string;
+  provider: EmailByoProvider;
+  is_active: boolean;
+  status: EmailProviderAccountStatus;
+  webhook_key: string;
+  webhook_configured: boolean;
+  masked_key_hint: string;
+  ses_region: EmailProviderSesRegion | null;
+  ses_configuration_set: string | null;
+  ses_sns_topic_arn: string | null;
+  postmark_message_stream: string | null;
+  postmark_broadcast_stream: string | null;
+  postmark_webhook_secret_header: string | null;
+  last_health_check_at: Date | null;
+  last_health_check_status: EmailProviderHealthCheckStatus;
+  last_error_code: string | null;
+  last_error_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+const iso = (d: Date | null): string | null => (d ? new Date(d).toISOString() : null);
+
+export function providerAccountWebhookPath(provider: EmailByoProvider, webhookKey: string): string {
+  return `${EMAIL_PROVIDER_WEBHOOK_PATH_PREFIX}/${provider}/${webhookKey}`;
+}
+
+export function providerAccountView(row: ProviderAccountRow, webhookUrl: string | null = null): EmailProviderAccountView {
+  return {
+    id: row.id,
+    provider: row.provider,
+    status: row.status,
+    webhookPath: providerAccountWebhookPath(row.provider, row.webhook_key),
+    webhookUrl,
+    webhookConfigured: row.webhook_configured,
+    maskedKeyHint: row.masked_key_hint,
+    sesRegion: row.ses_region,
+    sesConfigurationSet: row.ses_configuration_set,
+    sesSnsTopicArn: row.ses_sns_topic_arn,
+    postmarkMessageStream: row.postmark_message_stream,
+    postmarkBroadcastStream: row.postmark_broadcast_stream,
+    postmarkWebhookSecretHeader: row.postmark_webhook_secret_header,
+    lastHealthCheckAt: iso(row.last_health_check_at),
+    lastHealthCheckStatus: row.last_health_check_status,
+    lastErrorCode: row.last_error_code,
+    lastErrorAt: iso(row.last_error_at),
+    createdAt: new Date(row.created_at).toISOString(),
+    updatedAt: new Date(row.updated_at).toISOString(),
+  };
+}
+
+export function providerAccountByoSummary(row: ProviderAccountRow | null): EmailProviderByoSummary | null {
+  if (!row) return null;
+  return {
+    provider: row.provider,
+    status: row.status,
+    webhookConfigured: row.webhook_configured,
+    lastHealthCheckStatus: row.last_health_check_status,
+    lastHealthCheckAt: iso(row.last_health_check_at),
+    lastErrorCode: row.last_error_code,
+  };
+}
+
+export async function activeProviderAccountOf(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+): Promise<ProviderAccountRow | null> {
+  const row = await ctx.trx
+    .selectFrom('ludy_email.provider_account')
+    .select(PROVIDER_COLUMNS)
+    .where('org_id', '=', ctx.orgId)
+    .where('is_active', '=', true)
+    .executeTakeFirst();
+  return (row as ProviderAccountRow | undefined) ?? null;
+}
+
+export interface EmailProviderSealedGetResult {
+  account: EmailProviderAccountView;
+  webhookKey: string;
+  sealedCredential: {
+    keyId: string;
+    envelope: string;
+  } | null;
+}
+
+export const emailProviderGet = defineQuery({
+  name: 'email.provider.get',
+  input: z.strictObject({}),
+  access: MANAGERS,
+  handler: async (ctx): Promise<EmailProviderGetResult> => {
+    if (ctx.actor.type !== 'user' && ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được cấu hình nhà cung cấp email');
+    }
+    const row = await activeProviderAccountOf(ctx);
+    let canManage = false;
+    if (ctx.actor.type === 'user') {
+      const membership = await ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select(['role'])
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', ctx.actor.userId)
+        .executeTakeFirst();
+      canManage = membership?.role === 'owner';
+    }
+    return {
+      mode: row ? 'byo' : 'platform',
+      platformProvider: configuredMailProvider(),
+      canManage,
+      account: row ? providerAccountView(row) : null,
+    };
+  },
+});
+
+// Owner-only fresh-MFA query used internally by rpc.ts for email.providerTest and secret-preserving updates.
+// Marked sensitive + stepUp so MCP, Vy, extensions, and partners can never call it.
+export const emailProviderSealedGet = defineQuery({
+  name: 'email.provider.sealed_get',
+  input: z.strictObject({}),
+  access: OWNERS,
+  stepUp: true,
+  sensitive: true,
+  handler: async (ctx): Promise<EmailProviderSealedGetResult | null> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu đang đăng nhập mới truy cập được cấu hình kết nối email');
+    }
+    const row = await activeProviderAccountOf(ctx);
+    if (!row) return null;
+    const { rows } = await sql<{ key_id: string; envelope: Buffer }>`
+      SELECT key_id, envelope FROM ludy_email.provider_account_secret_get(${row.id}::uuid)`.execute(ctx.trx);
+    const secret = rows[0];
+    return {
+      account: providerAccountView(row),
+      webhookKey: row.webhook_key,
+      sealedCredential: secret
+        ? {
+            keyId: secret.key_id,
+            envelope: Buffer.from(secret.envelope).toString('base64'),
+          }
+        : null,
+    };
+  },
+});
+
+export const emailProviderConfigure = defineCommand({
+  name: 'email.provider.configure',
+  input: zEmailProviderConfigureInput,
+  risk: 'R3',
+  sideEffect: 'internal',
+  access: OWNERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'provider_account', [
+      'id',
+      'provider',
+      'is_active',
+      'status',
+      'webhook_key',
+      'webhook_configured',
+      'masked_key_hint',
+      'ses_region',
+      'ses_configuration_set',
+      'ses_sns_topic_arn',
+      'postmark_message_stream',
+      'postmark_broadcast_stream',
+      'postmark_webhook_secret_header',
+      'last_health_check_at',
+      'last_health_check_status',
+      'last_error_code',
+      'last_error_at',
+      'created_by',
+      'updated_by',
+      'updated_at',
+    ]),
+    tableWrite(emailManifest.tables, 'ludy_email', 'provider_account_secret', ['provider_account_id', 'key_id', 'envelope', 'sealed_at']),
+  ],
+  handler: async (ctx, input): Promise<EmailProviderAccountView> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu đang đăng nhập mới cấu hình được nhà cung cấp email riêng');
+    }
+    if (input.provider === 'ses' && !input.sesRegion) {
+      throw new DomainError('EMAIL_PROVIDER_INVALID', 422, 'Amazon SES yêu cầu chọn khu vực AWS (region) hợp lệ');
+    }
+    if (input.provider === 'ses' && input.sesSnsTopicArn && input.sesRegion) {
+      const arnRegion = input.sesSnsTopicArn.split(':')[3];
+      if (arnRegion !== input.sesRegion) {
+        throw new DomainError('EMAIL_PROVIDER_INVALID', 422, 'Khu vực trong SNS Topic ARN phải trùng khớp với khu vực Amazon SES đã chọn');
+      }
+    }
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_email.provider_account:${ctx.orgId}`}, 0))`.execute(ctx.trx);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_email.provider_account')
+      .select(PROVIDER_COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .where('is_active', '=', true)
+      .forUpdate()
+      .executeTakeFirst();
+
+    const sesRegion = input.provider === 'ses' ? input.sesRegion : null;
+    const sesConfigurationSet = input.provider === 'ses' ? input.sesConfigurationSet : null;
+    const sesSnsTopicArn = input.provider === 'ses' ? input.sesSnsTopicArn : null;
+    const postmarkMessageStream = input.provider === 'postmark' ? input.postmarkMessageStream : null;
+    const postmarkBroadcastStream = input.provider === 'postmark' ? input.postmarkBroadcastStream : null;
+    const postmarkWebhookSecretHeader = input.provider === 'postmark' ? input.postmarkWebhookSecretHeader : null;
+
+    let saved: ProviderAccountRow;
+    if (existing && existing.id === input.accountId && existing.provider === input.provider) {
+      saved = (await ctx.trx
+        .updateTable('ludy_email.provider_account')
+        .set({
+          status: 'active',
+          webhook_configured: input.webhookConfigured,
+          masked_key_hint: input.maskedKeyHint,
+          ses_region: sesRegion,
+          ses_configuration_set: sesConfigurationSet,
+          ses_sns_topic_arn: sesSnsTopicArn,
+          postmark_message_stream: postmarkMessageStream,
+          postmark_broadcast_stream: postmarkBroadcastStream,
+          postmark_webhook_secret_header: postmarkWebhookSecretHeader,
+          last_health_check_at: null,
+          last_health_check_status: 'untested',
+          last_error_code: null,
+          last_error_at: null,
+          updated_by: ctx.actor.userId,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .returning(PROVIDER_COLUMNS)
+        .executeTakeFirstOrThrow()) as ProviderAccountRow;
+    } else {
+      if (existing) {
+        await sql`SELECT ludy_email.provider_account_secret_drop(${existing.id}::uuid)`.execute(ctx.trx);
+        await ctx.trx
+          .deleteFrom('ludy_email.provider_account')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .execute();
+      }
+      saved = (await ctx.trx
+        .insertInto('ludy_email.provider_account')
+        .values({
+          org_id: ctx.orgId,
+          id: input.accountId,
+          provider: input.provider,
+          is_active: true,
+          status: 'active',
+          webhook_key: input.webhookKey,
+          webhook_configured: input.webhookConfigured,
+          masked_key_hint: input.maskedKeyHint,
+          ses_region: sesRegion,
+          ses_configuration_set: sesConfigurationSet,
+          ses_sns_topic_arn: sesSnsTopicArn,
+          postmark_message_stream: postmarkMessageStream,
+          postmark_broadcast_stream: postmarkBroadcastStream,
+          postmark_webhook_secret_header: postmarkWebhookSecretHeader,
+          last_health_check_at: null,
+          last_health_check_status: 'untested',
+          last_error_code: null,
+          last_error_at: null,
+          created_by: ctx.actor.userId,
+          updated_by: ctx.actor.userId,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning(PROVIDER_COLUMNS)
+        .executeTakeFirstOrThrow()) as ProviderAccountRow;
+    }
+
+    await sql`SELECT ludy_email.provider_account_secret_put(${saved.id}::uuid, ${input.credential.keyId}, decode(${input.credential.envelope}, 'base64'))`.execute(ctx.trx);
+
+    // Audit metadata only: never include raw API keys, tokens, webhook secrets, or ciphertext.
+    ctx.audit({
+      accountId: saved.id,
+      provider: saved.provider,
+      webhookConfigured: saved.webhook_configured,
+      sesRegion: saved.ses_region,
+      action: existing ? (existing.provider === saved.provider ? 'updated' : 'switched') : 'connected',
+    });
+
+    return providerAccountView(saved);
+  },
+});
+
+export const emailProviderRecordHealth = defineCommand({
+  name: 'email.provider.record_health',
+  input: zEmailProviderRecordHealthInput,
+  risk: 'R3',
+  sideEffect: 'internal',
+  access: OWNERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'provider_account', [
+      'status',
+      'last_health_check_at',
+      'last_health_check_status',
+      'last_error_code',
+      'last_error_at',
+      'updated_by',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<EmailProviderAccountView> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu đang đăng nhập mới kiểm tra được kết nối nhà cung cấp email');
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_email.provider_account')
+      .select(PROVIDER_COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.accountId)
+      .where('is_active', '=', true)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) {
+      throw new DomainError('EMAIL_PROVIDER_NOT_FOUND', 404, 'Chưa có nhà cung cấp email riêng nào được kết nối');
+    }
+    const nextStatus: EmailProviderAccountStatus =
+      input.status === 'auth_error' ? 'auth_error' : input.status === 'ok' ? 'active' : (existing.status as EmailProviderAccountStatus);
+    const updated = (await ctx.trx
+      .updateTable('ludy_email.provider_account')
+      .set({
+        status: nextStatus,
+        last_health_check_at: ctx.now,
+        last_health_check_status: input.status,
+        last_error_code: input.ok ? null : input.code,
+        last_error_at: input.ok ? null : ctx.now,
+        updated_by: ctx.actor.userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returning(PROVIDER_COLUMNS)
+      .executeTakeFirstOrThrow()) as ProviderAccountRow;
+
+    ctx.audit({
+      accountId: updated.id,
+      provider: updated.provider,
+      healthStatus: input.status,
+      code: input.code,
+    });
+    return providerAccountView(updated);
+  },
+});
+
+export const emailProviderDisconnect = defineCommand({
+  name: 'email.provider.disconnect',
+  input: z.strictObject({}),
+  risk: 'R3',
+  sideEffect: 'internal',
+  access: OWNERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'provider_account', ['is_active']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'provider_account_secret', ['provider_account_id']),
+  ],
+  handler: async (ctx): Promise<EmailProviderDisconnectResult> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu đang đăng nhập mới ngắt kết nối nhà cung cấp email riêng');
+    }
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_email.provider_account:${ctx.orgId}`}, 0))`.execute(ctx.trx);
+    const existing = await ctx.trx
+      .selectFrom('ludy_email.provider_account')
+      .select(['id', 'provider'])
+      .where('org_id', '=', ctx.orgId)
+      .where('is_active', '=', true)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) {
+      throw new DomainError('EMAIL_PROVIDER_NOT_FOUND', 404, 'Tổ chức hiện đang dùng máy chủ email mặc định của Ludy');
+    }
+    await sql`SELECT ludy_email.provider_account_secret_drop(${existing.id}::uuid)`.execute(ctx.trx);
+    await ctx.trx
+      .deleteFrom('ludy_email.provider_account')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+
+    ctx.audit({
+      accountId: existing.id,
+      provider: existing.provider,
+      action: 'disconnected',
+    });
+    return { disconnected: true };
+  },
+});
+
+export const emailProviderRecordAuthFailure = defineCommand({
+  name: 'email.provider.record_auth_failure',
+  input: zEmailProviderRecordAuthFailureInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'provider_account', [
+      'status',
+      'last_error_code',
+      'last_error_at',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<{ recorded: boolean }> => {
+    const existing = await ctx.trx
+      .selectFrom('ludy_email.provider_account')
+      .select(['id', 'provider'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.accountId)
+      .where('is_active', '=', true)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) return { recorded: false };
+    await ctx.trx
+      .updateTable('ludy_email.provider_account')
+      .set({
+        status: 'auth_error',
+        last_error_code: input.code,
+        last_error_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+    ctx.audit({
+      accountId: existing.id,
+      provider: existing.provider,
+      code: input.code,
+    });
+    return { recorded: true };
+  },
+});
+
+export const providerCommands = [
+  emailProviderConfigure,
+  emailProviderRecordHealth,
+  emailProviderDisconnect,
+  emailProviderRecordAuthFailure,
+];
+export const providerQueries = [emailProviderGet, emailProviderSealedGet];
