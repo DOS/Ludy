@@ -12,7 +12,7 @@ import {
   type RecurringSalesInvoiceStatus,
   type RecurringSalesInvoiceUpdateInput,
 } from '@ludy/kernel-contract';
-import { Decimal, normalizeVatRate, parseVatRate } from '@ludy/l10n-vn';
+import { Decimal, normalizeVatRate, parseVatRate, ratePercent } from '@ludy/l10n-vn';
 import type { Locale } from '../i18n/locale.ts';
 import { decimalToSend, readDecimal, showDecimal } from './decimal-input.ts';
 
@@ -22,12 +22,12 @@ export type RecurringSalesFilter = (typeof RECURRING_SALES_FILTERS)[number];
 export const RECURRING_SALES_VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
 
 // Rates offered to an org on the Global pack (as on Sales invoices, #12085). They are suggestions: any percentage from
-// 0 to 100, with up to four decimals, may be typed.
+// 0 to 100, with up to six decimals, may be typed.
 export const RECURRING_SALES_INTL_TAX_RATES = ['0%', '5%', '7%', '8%', '9%', '10%', '15%', '20%'] as const;
 
 const EXEMPT_WORDS = new Set(['kct', 'exempt', 'tax-exempt', 'tax exempt', 'not subject to tax', 'không chịu thuế', 'khong chiu thue', 'miễn thuế', 'mien thue']);
 const UNDECLARED_WORDS = new Set(['kkknt', 'not declared', 'không kê khai', 'khong ke khai']);
-const INTL_RATE_RE = /^(?:khac:)?(\d{1,3}(?:\.\d{1,4})?) ?%?$/;
+const INTL_RATE_RE = /^(?:khac:)?(\d{1,3}(?:\.\d{1,6})?) ?%?$/;
 
 /**
  * Reads a tax rate typed by a person on a Global org ("8.25", "7,5%", "Exempt") into the code the server stores, or null
@@ -203,14 +203,9 @@ export function computeMonthlyEstimatedVnd(
   return sum.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP).toFixed(minor);
 }
 
+// A rate that cannot be sent (above 100%, unreadable) previews as no tax, as the server's own reader does.
 function parseVatRateDecimal(vatRate: string) {
-  const trimmed = (normalizeIntlTaxRate(vatRate) ?? vatRate).trim().toUpperCase();
-  if (trimmed === 'KCT' || trimmed === 'KKKNT' || trimmed === '0%') return new Decimal(0);
-  const pct = /^(\d+(?:\.\d+)?)%$/.exec(trimmed);
-  if (pct?.[1]) return new Decimal(pct[1]).div(100);
-  const khac = /^KHAC:(\d+(?:\.\d+)?)%?$/.exec(trimmed);
-  if (khac?.[1]) return new Decimal(khac[1]).div(100);
-  return new Decimal(0);
+  return ratePercent(normalizeIntlTaxRate(vatRate) ?? vatRate).div(100);
 }
 
 /**

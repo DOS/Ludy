@@ -126,7 +126,7 @@ describe('tax rates of a Global org (#12108)', () => {
     expect(['8.25%', '8,25', '7%', 'KHAC:7%'].map(normalizeIntlTaxRate)).toEqual(['KHAC:8.25%', 'KHAC:8.25%', 'KHAC:7%', 'KHAC:7%']);
     expect(['KCT', 'Exempt', 'Tax-Exempt', en.recurringSalesInvoices.form.vatExempt, viMessages.recurringSalesInvoices.form.vatExempt].map(normalizeIntlTaxRate)).toEqual(Array(5).fill('KCT'));
     expect([en.recurringSalesInvoices.form.vatUndeclared, viMessages.recurringSalesInvoices.form.vatUndeclared].map(normalizeIntlTaxRate)).toEqual(['KKKNT', 'KKKNT']);
-    expect(['', 'abc', '101%', '-5%', '1.2.3', '8.12345%'].map(normalizeIntlTaxRate)).toEqual(Array(6).fill(null));
+    expect(['', 'abc', '101%', '-5%', '1.2.3', '8.1234567%'].map(normalizeIntlTaxRate)).toEqual(Array(6).fill(null));
   });
 
   it('shows a stored rate without its Vietnam code', () => {
@@ -137,6 +137,7 @@ describe('tax rates of a Global org (#12108)', () => {
   it('previews, checks and sends a fractional rate, and sends no invoice series', () => {
     const form = filledForm('8,25', true);
     expect(computeLineDraftTotals(form.lines, 'en', 'USD')).toEqual({ subtotal: '100.00', vatAmount: '8.25', total: '108.25' });
+    expect(computeLineDraftTotals(filledForm('101%', true).lines, 'en', 'USD').vatAmount).toBe('0.00');
     expect(validateRecurringScheduleForm(form, 'en', true)).toEqual({});
     expect(validateRecurringScheduleForm(filledForm('abc', true), 'en', true)).toEqual({ lines: 'taxRate' });
     for (const payload of [
