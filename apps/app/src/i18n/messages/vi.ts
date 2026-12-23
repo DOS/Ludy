@@ -429,6 +429,14 @@ export const vi = {
     // The words on the rail's own button; each opens the full name above, so the spoken name holds the seen one.
     expandAppRailShort: 'Mở rộng',
     collapseAppRailShort: 'Thu gọn',
+    pinMenu: {
+      sectionLabel: 'Đã ghim',
+      pin: 'Ghim lên thanh bên',
+      unpin: 'Bỏ ghim',
+      moveUp: 'Di chuyển lên',
+      moveDown: 'Di chuyển xuống',
+      actions: 'Tùy chọn cho {name}',
+    },
     unreadBadge: 'Chưa đọc',
     appsLabel: 'Ứng dụng',
     appSwitcherLabel: 'Chuyển ứng dụng',

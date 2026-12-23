@@ -1,25 +1,46 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@ludy/ui/components/dropdown-menu';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
-import { ADMIN_ITEMS, isSettingsPath, TOP_ITEMS, type AppId, type InstalledApp } from '../lib/apps.ts';
+import {
+  ADMIN_ITEMS,
+  MENU_JOB_NAME,
+  TOP_ITEMS,
+  currentMenuItem,
+  isSettingsPath,
+  type AppId,
+  type InstalledApp,
+  type NavItem,
+} from '../lib/apps.ts';
 import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
 import { useAppRailCollapsed } from '../lib/app-rail-prefs.ts';
 import { isVyWorkspacePath } from '../lib/vy.ts';
+import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 
 export interface AppRailProps {
   variant?: 'desktop' | 'drawer';
   slug: string;
   apps: readonly InstalledApp[];
+  pinnedItems?: readonly NavItem[] | undefined;
   currentAppId: AppId | null;
   badges: Partial<Record<string, number | string | null>>;
   appDots: Partial<Record<string, boolean>>;
   vyOpen?: boolean | undefined;
   onOpenVy?: (() => void) | undefined;
   onNavigate?: (() => void) | undefined;
+  onUnpinItem?: ((to: NavItem['to']) => void) | undefined;
+  onReorderPin?: ((to: NavItem['to'], direction: 'up' | 'down') => void) | undefined;
   canUseVy: boolean;
   gmName: string;
 }
@@ -57,14 +78,175 @@ function RailItemBody({ layout, icon, label, badge }: { layout: RailLayout; icon
   );
 }
 
+function PinnedRailItem({
+  item,
+  slug,
+  encodedSlug,
+  layout,
+  isDrawer,
+  isCollapsed,
+  isSelected,
+  badge,
+  index,
+  total,
+  onSelect,
+  onUnpinItem,
+  onReorderPin,
+}: {
+  item: NavItem;
+  slug: string;
+  encodedSlug: string;
+  layout: RailLayout;
+  isDrawer: boolean;
+  isCollapsed: boolean;
+  isSelected: boolean;
+  badge: number | string | null | undefined;
+  index: number;
+  total: number;
+  onSelect: (to: NavItem['to']) => void;
+  onUnpinItem?: ((to: NavItem['to']) => void) | undefined;
+  onReorderPin?: ((to: NavItem['to'], direction: 'up' | 'down') => void) | undefined;
+}) {
+  const t = useTranslations('nav');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const label = t(MENU_JOB_NAME[item.label] ?? item.label);
+  const hasBadge = badge != null && badge !== 0 && badge !== '';
+  const fullAriaLabel = hasBadge ? `${label} (${badge})` : label;
+  const hasActions = !isDrawer && Boolean(onUnpinItem || onReorderPin);
+  const canMoveUp = Boolean(onReorderPin) && index > 0;
+  const canMoveDown = Boolean(onReorderPin) && index < total - 1;
+  const itemSizeClass = RAIL_ITEM_CLASS[layout];
+  const href = item.to.replace('$slug', encodedSlug || slug);
+
+  return (
+    <div
+      data-testid={`rail-pinned-item-${item.label}`}
+      className={cn('group/pin relative shrink-0', isDrawer ? 'flex justify-center' : 'w-full')}
+    >
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            // Use a plain anchor with router navigate so TanStack Router's fuzzy Link matching
+            // never injects aria-current="page" on sub-paths (e.g. /social matching /social/inbox).
+            <a
+              href={href}
+              aria-current={isSelected ? 'page' : undefined}
+              aria-label={fullAriaLabel}
+              onClick={(event) => {
+                if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+                  return;
+                }
+                event.preventDefault();
+                onSelect(item.to);
+              }}
+              onContextMenu={
+                hasActions
+                  ? (event) => {
+                      event.preventDefault();
+                      setMenuOpen(true);
+                    }
+                  : undefined
+              }
+              className={cn(
+                'group relative flex shrink-0 items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                itemSizeClass,
+                isSelected ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
+              )}
+            >
+              <RailItemBody
+                layout={layout}
+                label={label}
+                icon={
+                  <NavIcon
+                    name={menuIcon(item.label)}
+                    className={cn(
+                      'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
+                      isSelected ? 'text-primary' : 'group-hover:text-foreground',
+                    )}
+                  />
+                }
+                badge={
+                  hasBadge && (
+                    <span
+                      className={cn(
+                        'absolute flex h-3 min-w-[12px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground ring-2 ring-sidebar',
+                        layout === 'stacked' ? '-top-1 left-3' : 'right-1.5 top-1.5',
+                      )}
+                      aria-hidden="true"
+                    >
+                      {badge}
+                    </span>
+                  )
+                }
+              />
+            </a>
+          }
+        />
+        {!isDrawer && isCollapsed && <TooltipContent side="right">{label}</TooltipContent>}
+      </Tooltip>
+      {hasActions && (
+        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+          <DropdownMenuTrigger
+            type="button"
+            data-rail-item-action="true"
+            data-testid={`rail-pin-actions-${item.label}`}
+            aria-label={t('pinMenu.actions', { name: label })}
+            className={cn(
+              'absolute z-10 flex items-center justify-center rounded-md bg-sidebar/90 text-muted-foreground opacity-0 transition-opacity hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none group-hover/pin:opacity-100 group-focus-within/pin:opacity-100 data-popup-open:opacity-100 motion-reduce:transition-none',
+              layout === 'stacked' ? 'top-0.5 right-0.5 size-5' : 'top-1/2 right-1 size-6 -translate-y-1/2',
+            )}
+          >
+            <MoreHorizontalIcon className="size-3.5" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="right" align="start" sideOffset={6} className="w-44 min-w-44">
+            {onReorderPin && (
+              <>
+                <DropdownMenuItem
+                  disabled={!canMoveUp}
+                  data-testid={`rail-pin-move-up-${item.label}`}
+                  onClick={() => onReorderPin(item.to, 'up')}
+                >
+                  <ProjectIcon name="arrowUp" className="size-3.5" />
+                  {t('pinMenu.moveUp')}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={!canMoveDown}
+                  data-testid={`rail-pin-move-down-${item.label}`}
+                  onClick={() => onReorderPin(item.to, 'down')}
+                >
+                  <ProjectIcon name="arrowDown" className="size-3.5" />
+                  {t('pinMenu.moveDown')}
+                </DropdownMenuItem>
+              </>
+            )}
+            {onReorderPin && onUnpinItem && <DropdownMenuSeparator />}
+            {onUnpinItem && (
+              <DropdownMenuItem
+                data-testid={`rail-pin-unpin-${item.label}`}
+                onClick={() => onUnpinItem(item.to)}
+              >
+                <NavIcon name="close" className="size-3.5" />
+                {t('pinMenu.unpin')}
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </div>
+  );
+}
+
 export function AppRail({
   variant = 'desktop',
   slug,
   apps,
+  pinnedItems = [],
   currentAppId,
   badges,
   appDots,
   onNavigate,
+  onUnpinItem,
+  onReorderPin,
   canUseVy: _canUseVy,
   gmName,
 }: AppRailProps) {
@@ -76,6 +258,8 @@ export function AppRail({
   const isDrawer = variant === 'drawer';
   const isCollapsed = isDrawer ? true : collapsed;
   const encodedSlug = encodeURIComponent(slug);
+  const currentTo = currentMenuItem(pathname);
+  const activePinnedTo = pinnedItems.some((item) => item.to === currentTo) ? currentTo : null;
   const isHomeOrOverview =
     currentAppId === null &&
     (pathname === `/${slug}` ||
@@ -84,8 +268,8 @@ export function AppRail({
       pathname === `/${encodedSlug}/` ||
       pathname === `/${slug}/overview` ||
       pathname === `/${encodedSlug}/overview`);
-  const isVyCurrent = isVyWorkspacePath(pathname) || isHomeOrOverview;
-  const settingsSelected = currentAppId === null && isSettingsPath(pathname);
+  const isVyCurrent = activePinnedTo === null && (isVyWorkspacePath(pathname) || isHomeOrOverview);
+  const settingsSelected = activePinnedTo === null && currentAppId === null && isSettingsPath(pathname);
   const topItems = TOP_ITEMS.filter((item) => item.label !== 'overview');
 
   const layout: RailLayout = isDrawer ? 'icon' : isCollapsed ? 'stacked' : 'row';
@@ -104,10 +288,12 @@ export function AppRail({
             ),
       )}
       onKeyDown={(e) => {
-        const items = Array.from(e.currentTarget.querySelectorAll('a[href], button:not([disabled])')).filter(
-          (el) => (el as HTMLElement).offsetParent !== null,
-        ) as HTMLElement[];
-        const index = items.indexOf(e.target as HTMLElement);
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('[role="menu"], [data-slot="dropdown-menu-content"]')) return;
+        const items = Array.from(
+          e.currentTarget.querySelectorAll('a[href], button:not([disabled]):not([data-rail-item-action])'),
+        ).filter((el) => (el as HTMLElement).offsetParent !== null) as HTMLElement[];
+        const index = items.indexOf(target as HTMLElement);
         if (index === -1) return;
         let nextIndex = index;
         if (e.key === 'ArrowDown') {
@@ -131,7 +317,7 @@ export function AppRail({
       <div
         className={cn(
           'flex flex-1 flex-col gap-1',
-          !isDrawer && 'min-h-0 overflow-y-auto',
+          !isDrawer && 'min-h-0 overflow-y-auto overscroll-contain scroll-smooth',
           isDrawer ? 'items-center' : isCollapsed ? 'gap-0.5 px-0.5 py-2 [scrollbar-width:none]' : 'p-2',
         )}
       >
@@ -146,7 +332,7 @@ export function AppRail({
                 aria-label={gmName}
                 onClick={onNavigate}
                 className={cn(
-                  'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                  'group relative flex shrink-0 items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
                   itemSizeClass,
                   isVyCurrent ? 'bg-primary/15 text-primary' : 'text-muted-foreground',
                 )}
@@ -172,7 +358,7 @@ export function AppRail({
 
         {topItems.map((item) => {
           const resolvedPath = item.to.replace('/$slug', `/${slug}`);
-          const isSelected = currentAppId === null && pathname === resolvedPath;
+          const isSelected = activePinnedTo === null && currentAppId === null && pathname === resolvedPath;
           const label = t(item.label);
           return (
             <Tooltip key={item.to}>
@@ -184,7 +370,7 @@ export function AppRail({
                     aria-current={isSelected ? 'page' : undefined}
                     aria-label={label}
                     className={cn(
-                      'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                      'group relative flex shrink-0 items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
                       itemSizeClass,
                       isSelected ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
                     )}
@@ -210,8 +396,47 @@ export function AppRail({
           );
         })}
 
+        {pinnedItems.length > 0 && (
+          <div
+            role="group"
+            aria-label={t('pinMenu.sectionLabel')}
+            data-testid="rail-pinned-section"
+            className={cn(
+              'my-1 flex shrink-0 flex-col border-y border-sidebar-border/60 py-1',
+              isDrawer ? 'w-full items-center gap-1' : isCollapsed ? 'gap-0.5' : 'gap-1',
+            )}
+          >
+            {layout === 'row' && (
+              <p aria-hidden="true" className="px-2.5 pt-0.5 pb-0.5 text-xs font-medium text-subtle-foreground">
+                {t('pinMenu.sectionLabel')}
+              </p>
+            )}
+            {pinnedItems.map((item, index) => (
+              <PinnedRailItem
+                key={item.to}
+                item={item}
+                slug={slug}
+                encodedSlug={encodedSlug}
+                layout={layout}
+                isDrawer={isDrawer}
+                isCollapsed={isCollapsed}
+                isSelected={activePinnedTo === item.to}
+                badge={badges[item.label]}
+                index={index}
+                total={pinnedItems.length}
+                onSelect={(to) => {
+                  void navigate({ to, params: { slug } });
+                  onNavigate?.();
+                }}
+                onUnpinItem={onUnpinItem}
+                onReorderPin={onReorderPin}
+              />
+            ))}
+          </div>
+        )}
+
         {apps.map((a) => {
-          const selected = a.id === currentAppId;
+          const selected = activePinnedTo === null && a.id === currentAppId;
           const showDot = appDots?.[a.id] === true;
           const badgeValues = a.groups
             .flatMap((g) => g.items)
@@ -235,13 +460,21 @@ export function AppRail({
             <Tooltip key={a.id}>
               <TooltipTrigger
                 render={
-                  <Link
-                    to={a.home}
-                    params={{ slug }}
+                  // Plain anchor with router navigate so TanStack Router never overwrites aria-current="page"
+                  // onto a parent app icon when its home sub-app is pinned and active (#12161).
+                  <a
+                    href={a.home.replace('$slug', encodedSlug)}
                     aria-current={selected ? 'page' : undefined}
                     aria-label={fullAriaLabel}
+                    onClick={(event) => {
+                      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+                        return;
+                      }
+                      event.preventDefault();
+                      void navigate({ to: a.home, params: { slug } });
+                    }}
                     className={cn(
-                      'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                      'group relative flex shrink-0 items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
                       itemSizeClass,
                       selected ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
                     )}
@@ -272,7 +505,7 @@ export function AppRail({
                         )
                       }
                     />
-                  </Link>
+                  </a>
                 }
               />
               {!isDrawer && isCollapsed && <TooltipContent side="right">{label}</TooltipContent>}
