@@ -958,9 +958,23 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
         envelopeId: env.envelopeId,
         routingOrder: 3,
         signerRole: 'signer',
-        roleLabel: '李明',
-        name: '李明',
+        roleLabel: '李 明',
+        name: '李 明',
         email: 'liming@example.com',
+        deliveryMode: 'link',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const signerJohn = await runtime.execute<{ signerId: string }>(
+      'sign.signer.add',
+      {
+        envelopeId: env.envelopeId,
+        routingOrder: 4,
+        signerRole: 'signer',
+        roleLabel: 'John Smith',
+        name: 'John Smith',
+        email: 'john@example.com',
         deliveryMode: 'link',
       },
       { actor: asUser(ownerA), orgId: orgA },
@@ -1011,6 +1025,32 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
             proposedByAi: false,
           },
           {
+            signerId: signerJohn.signerId,
+            fieldType: 'signature',
+            fieldKey: 'party_d_sig',
+            label: 'John Smith签名',
+            pageNumber: 1,
+            xNorm: 0.6,
+            yNorm: 0.8,
+            wNorm: 0.2,
+            hNorm: 0.08,
+            required: true,
+            proposedByAi: false,
+          },
+          {
+            signerId: signerJohn.signerId,
+            fieldType: 'text',
+            fieldKey: 'contact_ref',
+            label: 'john@example.com签名',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.8,
+            wNorm: 0.3,
+            hNorm: 0.05,
+            required: false,
+            proposedByAi: false,
+          },
+          {
             signerId: signerAn.signerId,
             fieldType: 'text',
             fieldKey: 'payment_note',
@@ -1055,6 +1095,26 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
               rules: [{ fieldKey: 'payment_note', op: 'equals', value: 'An' }],
             },
           },
+          {
+            signerId: signerAn.signerId,
+            fieldType: 'text',
+            fieldKey: 'partial_cond_clause',
+            label: 'Điều khoản lọc một phần',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.6,
+            wNorm: 0.3,
+            hNorm: 0.05,
+            required: false,
+            proposedByAi: false,
+            condition: {
+              mode: 'all',
+              rules: [
+                { fieldKey: 'plan_choice', op: 'equals', value: 'Bản tiêu chuẩn' },
+                { fieldKey: 'payment_note', op: 'equals', value: 'An' },
+              ],
+            },
+          },
         ],
       },
       { actor: asUser(ownerA), orgId: orgA },
@@ -1070,7 +1130,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
       { actor: asUser(ownerA), orgId: orgA },
     );
 
-    // Stripped signer-specific visibility condition became unconditional, so template stays in draft.
+    // Stripped signer-specific visibility condition keeps template in draft.
     expect(created.status).toBe('draft');
     expect(created.strippedPii).toBe(true);
 
@@ -1080,7 +1140,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
         fieldKey: string | null;
         label: string | null;
         options?: string[] | null;
-        condition?: unknown;
+        condition?: { mode: string; rules: Array<{ fieldKey: string; op: string; value?: string }> } | null;
         validation?: { hint?: string } | null;
       }>;
     }>('sign.template.get', { templateId: created.templateId }, { actor: asUser(ownerA), orgId: orgA });
@@ -1093,6 +1153,8 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
     expect(serialized).not.toContain('Chữ ký Lý');
     expect(serialized).not.toContain('chu_ky_ly');
     expect(serialized).not.toContain('李明');
+    expect(serialized).not.toContain('John Smith');
+    expect(serialized).not.toContain('john@example.com');
     expect(serialized).not.toContain('Gói An');
     expect(serialized).not.toContain('Gói Lý');
 
@@ -1106,6 +1168,109 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
 
     const vipField = detail.fields.find((f) => f.fieldKey === 'vip_clause');
     expect(vipField?.condition ?? null).toBeNull();
+
+    const partialCondField = detail.fields.find((f) => f.fieldKey === 'partial_cond_clause');
+    expect(partialCondField?.condition).toEqual({
+      mode: 'all',
+      rules: [{ fieldKey: 'plan_choice', op: 'equals', value: 'Bản tiêu chuẩn' }],
+    });
+
+    // Also verify partial-only condition stripping (without any fully-stripped condition) keeps template in draft.
+    const partialEnv = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      {
+        title: 'Partial condition draft test',
+        sourceKind: 'standalone',
+        sourceFileId: pdf.fileId,
+        routingMode: 'parallel',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await workerRuntime.execute(
+      'sign.envelope.inspect_complete',
+      {
+        envelopeId: partialEnv.envelopeId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        pages: [{ page: 1, text: 'Trang 1' }],
+      },
+      { actor: asWorker, orgId: orgA },
+    );
+    const partialSigner = await runtime.execute<{ signerId: string }>(
+      'sign.signer.add',
+      {
+        envelopeId: partialEnv.envelopeId,
+        routingOrder: 1,
+        signerRole: 'signer',
+        roleLabel: 'An',
+        name: 'An',
+        deliveryMode: 'link',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await runtime.execute(
+      'sign.field.set',
+      {
+        envelopeId: partialEnv.envelopeId,
+        fields: [
+          {
+            signerId: partialSigner.signerId,
+            fieldType: 'dropdown',
+            fieldKey: 'tier',
+            label: 'Gói',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.2,
+            wNorm: 0.3,
+            hNorm: 0.05,
+            required: true,
+            proposedByAi: false,
+            options: ['VIP', 'Standard'],
+          },
+          {
+            signerId: partialSigner.signerId,
+            fieldType: 'text',
+            fieldKey: 'signer_alias',
+            label: 'Ghi chú',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.3,
+            wNorm: 0.3,
+            hNorm: 0.05,
+            required: false,
+            proposedByAi: false,
+          },
+          {
+            signerId: partialSigner.signerId,
+            fieldType: 'text',
+            fieldKey: 'scoped_clause',
+            label: 'Điều khoản VIP',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.4,
+            wNorm: 0.3,
+            hNorm: 0.05,
+            required: false,
+            proposedByAi: false,
+            condition: {
+              mode: 'all',
+              rules: [
+                { fieldKey: 'tier', op: 'equals', value: 'VIP' },
+                { fieldKey: 'signer_alias', op: 'equals', value: 'An' },
+              ],
+            },
+          },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const partialTpl = await runtime.execute<{ templateId: string; status: string }>(
+      'sign.template.create_from_envelope',
+      { envelopeId: partialEnv.envelopeId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(partialTpl.status).toBe('draft');
   });
 
   it('fails closed when envelope ancestor lineage exceeds the 8-level inspection depth (#12234)', async () => {

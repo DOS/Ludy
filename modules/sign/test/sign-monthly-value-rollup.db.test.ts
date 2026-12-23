@@ -425,13 +425,44 @@ suite('eSign #12136 monthly contract value and deposit rollup on PostgreSQL 17',
       [orgA, envBatch, signerBatchId, unfilledOptionsJson, highComputedJson, lowComputedJson],
     );
 
-    // Insert an unfilled pricing_table (value_text IS NULL) on envUnfilled and an excluded HR pricing_table on envHrPricing.
+    // Insert 105 unfilled pricing_table rows (value_text IS NULL) on envUnfilled (crossing the 100-row keyset batch boundary)
+    // with the highest default package in batch 2, plus an excluded HR pricing_table on envHrPricing.
+    const unfilledHighOptionsJson = JSON.stringify({
+      currency: 'VND',
+      vatRate: '0',
+      packages: [{ id: 'plus', name: 'Goi Plus', unitPrice: '15000000', defaultSelected: true }],
+      addons: [],
+    });
+    const unfilledLowOptionsJson = JSON.stringify({
+      currency: 'VND',
+      vatRate: '0',
+      packages: [{ id: 'mini', name: 'Goi Mini', unitPrice: '5000000', defaultSelected: true }],
+      addons: [],
+    });
+    await adminReplica(
+      `INSERT INTO ludy_sign.field
+         (id, org_id, envelope_id, signer_id, field_type, page_number, x_norm, y_norm, w_norm, h_norm, options_json, value_text)
+       SELECT
+         ('00000000-0000-4000-9000-' || lpad(g::text, 12, '0'))::uuid,
+         $1::uuid,
+         $2::uuid,
+         $3::uuid,
+         'pricing_table',
+         1,
+         0.1,
+         0.2,
+         0.4,
+         0.2,
+         CASE WHEN g = 105 THEN $4::jsonb ELSE $5::jsonb END,
+         NULL
+       FROM generate_series(1, 105) AS g`,
+      [orgA, envUnfilled, signerUnfilledId, unfilledHighOptionsJson, unfilledLowOptionsJson],
+    );
     await adminReplica(
       `INSERT INTO ludy_sign.field
          (org_id, envelope_id, signer_id, field_type, page_number, x_norm, y_norm, w_norm, h_norm, options_json, value_text)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, 'pricing_table', 1, 0.1, 0.2, 0.4, 0.2, $4::jsonb, NULL),
-              ($1::uuid, $5::uuid, $6::uuid, 'pricing_table', 1, 0.1, 0.2, 0.4, 0.2, $4::jsonb, $7)`,
-      [orgA, envUnfilled, signerUnfilledId, unfilledOptionsJson, envHrPricing, signerHrId, highComputedJson],
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'pricing_table', 1, 0.1, 0.2, 0.4, 0.2, $4::jsonb, $5)`,
+      [orgA, envHrPricing, signerHrId, unfilledOptionsJson, highComputedJson],
     );
 
     const res = await runtime.query<SignObligationRenewalsListResult>(

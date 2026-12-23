@@ -1582,6 +1582,58 @@ async function loadBoundedAwaitingPricingMaxByEnvelope(
   maxRows = MONTHLY_ROLLUP_PRICING_MAX_ROWS,
 ): Promise<Map<string, InstanceType<typeof Decimal>>> {
   const pricingMaxByEnvelope = new Map<string, InstanceType<typeof Decimal>>();
+
+  // 1. Aggregate already-computed pricing_table value_text totals directly in SQL without touching options_json
+  //    and without any row-count truncation cap.
+  const computedRows = await ctx.trx
+    .selectFrom('ludy_sign.field as f')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'f.org_id').onRef('e.id', '=', 'f.envelope_id'),
+    )
+    .select([
+      'f.envelope_id',
+      sql<string | null>`pg_catalog.max(
+        CASE WHEN f.value_text IS JSON OBJECT THEN
+          CASE WHEN (f.value_text::jsonb ->> 'grandTotal') ~ '^[0-9]+(\\.[0-9]+)?$'
+            THEN (f.value_text::jsonb ->> 'grandTotal')::numeric
+            ELSE NULL
+          END
+        ELSE NULL END
+      )::text`.as('max_total'),
+    ])
+    .where('f.org_id', '=', ctx.orgId)
+    .where('f.field_type', '=', 'pricing_table')
+    .where('f.value_text', 'is not', null)
+    .where(sql<boolean>`f.value_text IS JSON OBJECT`)
+    .where('e.status', 'in', ['sent', 'in_progress'])
+    .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+    .where(
+      sql<boolean>`NOT EXISTS (
+        SELECT 1
+        FROM ludy_sign.envelope_installment AS si
+        WHERE si.org_id = f.org_id
+          AND si.envelope_id = f.envelope_id
+          AND si.status IN ('pending', 'paid')
+          AND si.amount > 0
+      )`,
+    )
+    .groupBy('f.envelope_id')
+    .execute();
+
+  for (const row of computedRows) {
+    if (!row.max_total) continue;
+    try {
+      const dec = new Decimal(row.max_total);
+      if (dec.isFinite() && dec.gt(0)) {
+        pricingMaxByEnvelope.set(row.envelope_id, dec);
+      }
+    } catch {
+      // Ignore malformed or overflowing values defensively.
+    }
+  }
+
+  // 2. Bounded keyset-batched fallback ONLY for unfilled pricing_table fields (value_text NULL or non-JSON)
+  //    that still need options_json evaluated for default package selection.
   let scannedRows = 0;
   let cursorEnvelopeId: string | null = null;
   let cursorFieldId: string | null = null;
@@ -1589,26 +1641,15 @@ async function loadBoundedAwaitingPricingMaxByEnvelope(
   while (scannedRows < maxRows) {
     const remaining = maxRows - scannedRows;
     const pageLimit = Math.min(batchSize, remaining);
-    // Pricing-table fallback for in-flight envelopes without an installment schedule (never double-counted).
-    // Deposit-only envelopes are intentionally omitted from contract value because deposits are partial percentages.
-    // Skip transferring options_json over the wire when value_text already carries a computed grandTotal.
     let q = ctx.trx
       .selectFrom('ludy_sign.field as f')
       .innerJoin('ludy_sign.envelope as e', (join) =>
         join.onRef('e.org_id', '=', 'f.org_id').onRef('e.id', '=', 'f.envelope_id'),
       )
-      .select([
-        'f.id',
-        'f.envelope_id',
-        'f.value_text',
-        sql<unknown>`CASE
-          WHEN f.value_text IS NULL OR f.value_text NOT LIKE '{%"grandTotal"%'
-          THEN f.options_json
-          ELSE NULL
-        END`.as('options_json'),
-      ])
+      .select(['f.id', 'f.envelope_id', 'f.value_text', 'f.options_json'])
       .where('f.org_id', '=', ctx.orgId)
       .where('f.field_type', '=', 'pricing_table')
+      .where(sql<boolean>`(f.value_text IS NULL OR NOT (f.value_text IS JSON OBJECT))`)
       .where('e.status', 'in', ['sent', 'in_progress'])
       .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
       .where(

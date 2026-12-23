@@ -6626,6 +6626,8 @@ export const templateCreateFromEnvelope = defineCommand({
 
     const SPACELESS_SCRIPT_RE =
       /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+    const SPACELESS_RUN_RE =
+      /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]+/gu;
     const slugifyPii = (value: string): string =>
       value
         .normalize('NFKC')
@@ -6634,6 +6636,7 @@ export const templateCreateFromEnvelope = defineCommand({
         .replace(/\p{Mn}+/gu, '')
         .normalize('NFC')
         .toLowerCase()
+        .replace(SPACELESS_RUN_RE, (run) => `_${run}_`)
         .replace(/[^\p{L}\p{N}]+/gu, '_')
         .replace(/^_+|_+$/g, '');
 
@@ -6646,7 +6649,10 @@ export const templateCreateFromEnvelope = defineCommand({
       if (Array.from(slug).length >= 2) {
         piiSlugTokens.add(slug);
         if (SPACELESS_SCRIPT_RE.test(slug)) {
-          piiSpacelessTokens.add(slug);
+          const compact = slug.replace(/_/g, '');
+          if (Array.from(compact).length >= 2) {
+            piiSpacelessTokens.add(compact);
+          }
         }
       }
     };
@@ -6674,9 +6680,12 @@ export const templateCreateFromEnvelope = defineCommand({
             return true;
           }
         }
-        for (const tok of piiSpacelessTokens) {
-          if (slug.includes(tok)) {
-            return true;
+        if (piiSpacelessTokens.size > 0) {
+          const compactSlug = slug.replace(/_/g, '');
+          for (const tok of piiSpacelessTokens) {
+            if (compactSlug.includes(tok)) {
+              return true;
+            }
           }
         }
       }
@@ -6692,7 +6701,7 @@ export const templateCreateFromEnvelope = defineCommand({
     let rolesCount = 0;
     let fieldsCount = 0;
     let effectiveStatus = tpl.status;
-    let strippedConditionToUnconditional = false;
+    let strippedConditionRule = false;
 
     if (envSigners.length > 0) {
       let signerIdx = 0;
@@ -6911,8 +6920,8 @@ export const templateCreateFromEnvelope = defineCommand({
             ];
           });
           clonedCondition = keptRules.length > 0 ? { ...rawCondition, rules: keptRules } : null;
-          if (rawCondition.rules.length > 0 && clonedCondition === null) {
-            strippedConditionToUnconditional = true;
+          if (keptRules.length < rawCondition.rules.length) {
+            strippedConditionRule = true;
           }
         }
         const rawFormula = parseFieldFormula(f.formula_json);
@@ -6988,7 +6997,7 @@ export const templateCreateFromEnvelope = defineCommand({
       }
     }
 
-    if (strippedConditionToUnconditional && effectiveStatus !== 'draft') {
+    if (strippedConditionRule && effectiveStatus !== 'draft') {
       await ctx.trx
         .updateTable('ludy_sign.template')
         .set({ status: 'draft', updated_at: ctx.now })
