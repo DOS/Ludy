@@ -110,10 +110,19 @@ const OUT_OF_SCOPE_VI_FOLDED_PATTERNS = [
   /\bkhong\s+thuoc\s+bao\s+hanh\b/i,
 ];
 
-const STOP_WORDS = new Set([
+const EN_STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'over', 'under', 'check',
-  'project', 'snag', 'defect', 'warranty', 'cua', 'cho', 'voi', 'tai', 'cac', 'mot',
-  'bao', 'hanh', 'loi', 'hang', 'muc', 'du', 'an', 'thi', 'cong', 'sua', 'chua',
+  'project', 'snag', 'defect', 'warranty',
+]);
+
+const VI_ACCENTED_STOP_WORDS = new Set([
+  'của', 'cho', 'với', 'tại', 'các', 'một', 'bảo', 'hành', 'lỗi', 'hạng', 'mục', 'dự',
+  'án', 'thi', 'công', 'sửa', 'chữa', 'sau', 'khi', 'cần', 'được', 'đang', 'này',
+]);
+
+const VI_FOLDED_STOP_WORDS = new Set([
+  'cua', 'cho', 'voi', 'tai', 'cac', 'mot', 'bao', 'hanh', 'loi', 'hang', 'muc', 'du',
+  'an', 'thi', 'cong', 'sua', 'chua', 'sau', 'khi', 'can', 'duoc', 'dang', 'nay',
 ]);
 
 function escapeRegExp(literal: string): string {
@@ -129,8 +138,25 @@ function foldAscii(raw: string): string {
 }
 
 function tokenizeKeywords(raw: string): Set<string> {
-  const folded = foldAscii(raw);
-  const tokens = folded.split(/[^a-z0-9]+/).filter((t) => t.length >= 3 && !STOP_WORDS.has(t));
+  const nfc = raw.normalize('NFC');
+  if (VI_DIACRITIC_RE.test(nfc)) {
+    // Filter stop words BEFORE removing accents so meaningful words like "cửa" (door) are not
+    // conflated with stop words like "của" (of).
+    const rawTokens = nfc.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((t) => t.length >= 3);
+    const out = new Set<string>();
+    for (const tok of rawTokens) {
+      if (EN_STOP_WORDS.has(tok) || VI_ACCENTED_STOP_WORDS.has(tok)) continue;
+      const folded = foldAscii(tok);
+      if (folded.length >= 3 && !EN_STOP_WORDS.has(folded)) {
+        out.add(folded);
+      }
+    }
+    return out;
+  }
+  const folded = foldAscii(nfc);
+  const tokens = folded
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3 && !EN_STOP_WORDS.has(t) && !VI_FOLDED_STOP_WORDS.has(t));
   return new Set(tokens);
 }
 
@@ -344,6 +370,7 @@ function buildDeterministicRationale(args: {
   matchedWarranty: ProjectWarrantyAdvisorWarrantySnapshot | null;
   rematchedFromVoidedOrClosed?: boolean;
   rematchedFromExpired?: ProjectWarrantyAdvisorWarrantySnapshot | null;
+  closedWithinReportWindow?: boolean;
   inferredMatchLacksScopeEvidence?: boolean;
   flags: readonly ProjectWarrantyAdvisorFlagCode[];
 }): string {
@@ -355,6 +382,7 @@ function buildDeterministicRationale(args: {
     matchedWarranty,
     rematchedFromVoidedOrClosed,
     rematchedFromExpired,
+    closedWithinReportWindow,
     inferredMatchLacksScopeEvidence,
     flags,
   } = args;
@@ -374,6 +402,9 @@ function buildDeterministicRationale(args: {
         return `Defect ${snagCode} references warranty ${matchedWarranty.code} with status ${matchedWarranty.status}; no active coverage applies.`;
       }
       return `Project has no warranty covering defect ${snagCode} as of report date ${reportedOn}. Paid remediation requires a client-approved quote or change order.`;
+    }
+    if (matchedWarranty && closedWithinReportWindow) {
+      return `Defect ${snagCode} was reported on ${reportedOn} within warranty ${matchedWarranty.code} term (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}), which has since been closed; manager review is required before confirming coverage or paid work.`;
     }
     if (matchedWarranty && rematchedFromExpired) {
       return `Defect ${snagCode} (reported ${reportedOn}) is linked to expired warranty ${rematchedFromExpired.code} (ended ${rematchedFromExpired.warrantyEndOn}), but active renewal warranty ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}) matches its trade scope; inspect on site and confirm relinking.`;
@@ -402,6 +433,9 @@ function buildDeterministicRationale(args: {
       return `Phiếu bảo hành ${matchedWarranty.code} gắn với lỗi ${snagCode} hiện ở trạng thái đã đóng hoặc hủy, không còn hiệu lực bảo hành miễn phí.`;
     }
     return `Dự án chưa có phiếu bảo hành còn hiệu lực cho lỗi ${snagCode} tại ngày ghi nhận ${reportedOn}. Cần lập báo giá phát sinh để khách hàng phê duyệt trước khi thi công.`;
+  }
+  if (matchedWarranty && closedWithinReportWindow) {
+    return `Lỗi ${snagCode} được ghi nhận ngày ${reportedOn} trong thời hạn phiếu bảo hành ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}), nhưng phiếu này hiện đã đóng; cần quản lý kiểm tra trước khi xác nhận bảo hành hay báo giá phát sinh.`;
   }
   if (matchedWarranty && rematchedFromExpired) {
     return `Lỗi ${snagCode} (ghi nhận ngày ${reportedOn}) đang gắn phiếu đã hết hạn ${rematchedFromExpired.code} (${rematchedFromExpired.warrantyEndOn}), nhưng phiếu gia hạn ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) còn hiệu lực và khớp hạng mục; cần kiểm tra phạm vi và xác nhận liên kết lại.`;
@@ -699,6 +733,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
       resolutionNote: cleanResolutionNote,
     };
 
+    const warrantyFullTokensById = new Map<string, Set<string>>();
     const warranties: ProjectWarrantyAdvisorWarrantySnapshot[] = warrantiesResult.rows.map((row) => {
       const startOn = toDateString(row.warranty_start_on);
       const endOn = toDateString(row.warranty_end_on);
@@ -708,11 +743,16 @@ export const projectWarrantyAdvisorSource = defineQuery({
       const inDateWindow =
         !isClosedOrVoided && reportedOn >= startOn && reportedOn <= endOn;
       const expiredAsOfToday = !isClosedOrVoided && reportedOn > endOn;
+      const cleanTitle = stripWarrantyAdvisorPii(row.title, 160, dynamicRedactTokens) || row.code;
+      // Keep full stripped scope_md (up to 8000 chars) for deterministic scope matching,
+      // while exposing a bounded 400-char summary to the LLM prompt.
+      const fullStrippedScope = stripWarrantyAdvisorPii(row.scope_md, 8000, dynamicRedactTokens);
+      warrantyFullTokensById.set(row.id, tokenizeKeywords(`${cleanTitle} ${fullStrippedScope}`));
       return {
         id: row.id,
         code: row.code,
-        title: stripWarrantyAdvisorPii(row.title, 160, dynamicRedactTokens) || row.code,
-        scopeSummary: stripWarrantyAdvisorPii(row.scope_md, 400, dynamicRedactTokens) || null,
+        title: cleanTitle,
+        scopeSummary: fullStrippedScope.slice(0, 400) || null,
         warrantyStartOn: startOn,
         warrantyEndOn: endOn,
         slaResponseHours: row.sla_response_hours,
@@ -740,7 +780,18 @@ export const projectWarrantyAdvisorSource = defineQuery({
     ];
 
     const warrantyScopeScore = (w: ProjectWarrantyAdvisorWarrantySnapshot): number =>
-      tokenOverlapScore(snagTokens, tokenizeKeywords(`${w.title} ${w.scopeSummary ?? ''}`));
+      tokenOverlapScore(
+        snagTokens,
+        warrantyFullTokensById.get(w.id) ?? tokenizeKeywords(`${w.title} ${w.scopeSummary ?? ''}`),
+      );
+    const warrantyTradeOverlap = (
+      a: ProjectWarrantyAdvisorWarrantySnapshot,
+      b: ProjectWarrantyAdvisorWarrantySnapshot,
+    ): number =>
+      tokenOverlapScore(
+        warrantyFullTokensById.get(a.id) ?? tokenizeKeywords(`${a.title} ${a.scopeSummary ?? ''}`),
+        warrantyFullTokensById.get(b.id) ?? tokenizeKeywords(`${b.title} ${b.scopeSummary ?? ''}`),
+      );
 
     const activeInWindow = warranties.filter((w) => w.inDateWindow);
     let matchedWarranty: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
@@ -753,17 +804,24 @@ export const projectWarrantyAdvisorSource = defineQuery({
       if (linked && (linked.status === 'voided' || linked.status === 'closed')) {
         linkedVoidedOrClosed = linked;
       } else if (linked && linked.expiredAsOfToday) {
-        // If an expired linked warranty has an active renewal matching the defect trade at least
-        // as closely as the expired warranty, rematch conservatively for inspection instead of
-        // assuming out_of_warranty.
-        const linkedScore = warrantyScopeScore(linked);
+        // If an expired linked warranty has an active renewal sharing both defect tokens and
+        // trade tokens with the expired warranty (even with fewer tokens than the original),
+        // rematch conservatively for inspection instead of assuming out_of_warranty.
         let bestRenewal: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
         let bestRenewalScore = 0;
+        let bestRenewalTradeOverlap = 0;
         for (const candidate of activeInWindow) {
           const candScore = warrantyScopeScore(candidate);
-          if (candScore > 0 && candScore >= linkedScore && candScore > bestRenewalScore) {
+          const tradeOverlap = warrantyTradeOverlap(candidate, linked);
+          if (
+            candScore > 0 &&
+            tradeOverlap > 0 &&
+            (candScore > bestRenewalScore ||
+              (candScore === bestRenewalScore && tradeOverlap > bestRenewalTradeOverlap))
+          ) {
             bestRenewal = candidate;
             bestRenewalScore = candScore;
+            bestRenewalTradeOverlap = tradeOverlap;
           }
         }
         if (bestRenewal) {
@@ -798,6 +856,12 @@ export const projectWarrantyAdvisorSource = defineQuery({
 
     const rematchedFromVoidedOrClosed = Boolean(
       linkedVoidedOrClosed && matchedWarranty && matchedWarranty.id !== linkedVoidedOrClosed.id,
+    );
+    const closedWithinReportWindow = Boolean(
+      matchedWarranty &&
+        matchedWarranty.status === 'closed' &&
+        reportedOn >= matchedWarranty.warrantyStartOn &&
+        reportedOn <= matchedWarranty.warrantyEndOn,
     );
     const inferredMatchLacksScopeEvidence = Boolean(
       matchNeedsScopeEvidence &&
@@ -847,6 +911,10 @@ export const projectWarrantyAdvisorSource = defineQuery({
         flags.includes('OUT_OF_SCOPE_SIGNAL')
           ? 'needs_inspection'
           : 'in_warranty';
+    } else if (closedWithinReportWindow) {
+      // Defect was reported during the warranty term before the warranty was closed;
+      // require manager inspection rather than declaring it out_of_warranty.
+      deterministicCoverageVerdict = 'needs_inspection';
     } else if (
       matchedWarranty.expiredAsOfToday ||
       matchedWarranty.status === 'voided' ||
@@ -972,6 +1040,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
       matchedWarranty,
       rematchedFromVoidedOrClosed,
       rematchedFromExpired,
+      closedWithinReportWindow,
       inferredMatchLacksScopeEvidence,
       flags,
     });

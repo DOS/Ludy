@@ -212,7 +212,7 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       {
         projectId: proj.projectId,
         title: 'Bao hanh chong tham va tran thach cao',
-        scopeMd: 'Chong tham san mai, tran thach cao, son nuoc noi that.',
+        scopeMd: 'Chong tham san mai, tran thach cao, son noi that.',
         warrantyStartOn: shiftVnDate(-60),
         warrantyEndOn: shiftVnDate(180),
         slaResponseHours: 24,
@@ -580,7 +580,7 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     expect(unlinkedUnrelatedSource.deterministicCoverageVerdict).toBe('needs_inspection');
     expect(unlinkedUnrelatedSource.deterministicOutOfWarrantyQuoteLines.length).toBeGreaterThan(0);
 
-    // 4i. Renewed warranty matching an expired linked warranty's trade -> rematches conservatively to needs_inspection
+    // 4i. Renewed warranty with weaker keyword overlap than expired linked warranty still rematches -> needs_inspection
     const renewedPlumbingWarranty = await exec<ProjectWarrantyMutateResult>(
       orgId,
       owner.userId,
@@ -588,7 +588,7 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       {
         projectId: proj.projectId,
         title: 'Gia han bao hanh he thong dien nuoc',
-        scopeMd: 'He thong ong nuoc va van khoa tang 1 den tang 3.',
+        scopeMd: 'Gia han he thong dien nuoc cong trinh.',
         warrantyStartOn: shiftVnDate(-29),
         warrantyEndOn: shiftVnDate(335),
         slaResponseHours: 24,
@@ -607,6 +607,58 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     expect(renewedSource.deterministicCoverageVerdict).toBe('needs_inspection');
     expect(renewedSource.verifiedFlagCodes).toContain('WITHIN_WARRANTY_WINDOW');
     expect(renewedSource.verifiedFlagCodes).toContain('WARRANTY_EXPIRED');
+
+    // 4j. Closed warranty on a separate project where defect was reported during its term -> needs_inspection
+    const closedProj = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      {
+        name: 'Du an kiem tra phieu da dong',
+        budgetCurrency: 'VND',
+      },
+    );
+    const closedWarranty = await exec<ProjectWarrantyMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.warranty.create',
+      {
+        projectId: closedProj.projectId,
+        title: 'Bao hanh cua go noi that',
+        scopeMd: 'Cua go, ban le va khoa cua.',
+        warrantyStartOn: shiftVnDate(-60),
+        warrantyEndOn: shiftVnDate(120),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '0.0000',
+        retentionCurrency: 'VND',
+      },
+    );
+    const snagOnClosed = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: closedProj.projectId,
+        title: 'Cửa gỗ phòng họp bị kẹt bản lề',
+        severity: 'minor',
+        warrantyId: closedWarranty.warranty.id,
+      },
+    );
+    await exec(orgId, owner.userId, 'projects.warranty.update', {
+      projectId: closedProj.projectId,
+      warrantyId: closedWarranty.warranty.id,
+      status: 'closed',
+    });
+    const closedSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: closedProj.projectId, snagId: snagOnClosed.snag.id, locale: 'vi' },
+    );
+    expect(closedSource.deterministicMatchedWarrantyId).toBe(closedWarranty.warranty.id);
+    expect(closedSource.deterministicCoverageVerdict).toBe('needs_inspection');
+    expect(closedSource.verifiedFlagCodes).toContain('WARRANTY_VOIDED_OR_CLOSED');
 
     // 5. Snapshot DB counts before AI orchestrator runs to prove ZERO DB writes
     const countRows = async () =>

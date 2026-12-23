@@ -260,7 +260,8 @@ const CURRENCY_PATTERNS: Record<ProjectWarrantyAdvisorCurrencyAgent, RegExp> = {
 };
 
 const DECIMAL_SCALED4_RE = /^(\d{1,14})(?:\.(\d{1,4}))?$/;
-const MAX_QTY_SCALED4 = 10_000_000_000n * 10_000n;
+// Strictly within contract zPositiveQtyDecimal's 10-integer-digit limit and realistic for labor/lot quotes.
+const MAX_QTY_SCALED4 = 100_000n * 10_000n;
 
 function parseNonNegativeScaled4(raw: string): bigint | null {
   const trimmed = raw.trim();
