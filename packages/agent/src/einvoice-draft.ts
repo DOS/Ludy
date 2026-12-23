@@ -502,6 +502,7 @@ const BARE_UNACCENTED_PRICE_PREFIX = /(?<![\p{L}])gia\s*(?:[:=]\s*)?$/iu;
 const COMPOUND_GIA_BEFORE = /(?<![\p{L}])(?:chuyên|chuyen|quốc|quoc|hoàng|hoang|tham|thương|thuong)\s+gia\s*$/iu;
 const DEAL_VALUE_PREFIX = /(?<![\p{L}])(?:giá\s+trị|gia\s+tri)(?:\s+(?:là|la|is)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
 const FOR_AMOUNT_PREFIX = /(?<![\p{L}])for\s*(?:[:=]\s*)?$/iu;
+const FOR_AMOUNT_AFTER = /^\s*for\s+(?:(?:a|the|all)\s+)?\d/iu;
 const PRICE_PREFIX = /(?:(?<![\p{L}])(?:đơn\s+giá|don\s+gia|giá\s+bán|gia\s+ban|giá\s+trị|gia\s+tri|giá|unit\s+price|price)(?:\s+(?:bán|lẻ|sỉ|mới|cũ))?(?:\s+(?:(?:(?:chưa|chua|không|khong|đã|da|trước|truoc|sau)\s+)?(?:(?:bao\s+)?(?:gồm|gom|tính|tinh|có|co)\s+)?(?:thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|vat|gtgt|tax)|trước\s+thuế|truoc\s+thue|sau\s+thuế|sau\s+thue|dự\s+kiến|khoảng|tầm))?(?:\s+(?:là|la|is)(?![\p{L}]))?|@)\s*(?:[:=]\s*)?$/iu;
 const TAX_INCLUSIVE_BEFORE = /(?:^|[\s(])((?:chưa|không|chua|khong|trước|truoc|not\s+including|excl(?:uding)?\.?)(?:\s+(?:tính|tinh))?\s+)?(?:(?:đã|da)\s+(?:bao\s+)?(?:gồm|gom|có|co)|gồm|gom|bao\s+gồm|bao\s+gom|có\s+cả|co\s+ca|sau|incl(?:uding|usive(?:\s+of)?|udes)?\.?|inc\.?|includes)\s+(?:\d{1,3}(?:[.,]\d+)?\s*%\s*)?(?:vat|gtgt|thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|sales\s+tax|tax|gst|hst)(?:\s+\d{1,3}(?:[.,]\d+)?\s*%)?(?:\s+(?:là|la|is)(?![\p{L}]))?\s*\)?\s*(?:[:=]\s*)?$/iu;
 const PRICE_SUBJECT_OPT = String.raw`(?:(?:(?:đơn\s+)?giá|don\s+gia|gia|unit\s+price|price)(?:\s+(?:bán|lẻ|sỉ|trên|này|đó|ban|le|si|tren|nay|do|nêu\s+trên|neu\s+tren))?\s+)?`;
@@ -533,7 +534,7 @@ const STANDALONE_DISCOUNT_HEADER = /^\s*(?:chiết\s+khấu|chiet\s+khau|giảm(
 const TAX_AMOUNT_PREFIX = /(?<![\p{L}])(?:tiền\s+thuế(?:\s+(?:gtgt|vat))?|tien\s+thue(?:\s+(?:gtgt|vat))?|thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|vat|gtgt)(?:\s+(?:là|la|is)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
 const INTL_TAX_AMOUNT_PREFIX = /(?<![\p{L}])(?:tiền\s+thuế(?:\s+(?:gtgt|vat))?|tien\s+thue(?:\s+(?:gtgt|vat))?|thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|vat|gtgt|sales\s+tax(?:\s+amount)?|tax(?:\s+amount)?|gst(?:\s+amount)?|hst(?:\s+amount)?)(?:\s+(?:là|la|is|of)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
 const PAYMENT_PREFIX = /(?<![\p{L}])(?:trả\s+trước|tra\s+truoc|đặt\s+cọc|dat\s+coc|cọc|đã\s+trả|da\s+tra|còn\s+lại|con\s+lai|thanh\s+toán|thanh\s+toan|down\s+payment|balance\s+due|amount\s+due|prepaid|deposit|paid)(?:\s+(?:là|la|is|of)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
-const TOTAL_PREFIX = /(?<![\p{L}])(?:tổng\s+cộng|tong\s+cong|thành\s+tiền|thanh\s+tien|tổng\s+tiền(?:\s+hàng)?|tong\s+tien(?:\s+hang)?|tổng\s+thanh\s+toán|tong\s+thanh\s+toan|tổng\s+giá\s+trị|tong\s+gia\s+tri|tổng\s+số\s+lượng|tong\s+so\s+luong|tổng|totaling|totalling|total|amount)(?:\s+(?:hàng|thanh\s+toán|bán|chưa\s+thuế|chưa\s+vat|gồm\s+vat|sau\s+thuế|trước\s+thuế|dự\s+kiến))?(?:\s+(?:là|la|is|of)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
+const TOTAL_PREFIX = /(?<![\p{L}])(?:tổng\s+cộng|tong\s+cong|thành\s+tiền|thanh\s+tien|tổng\s+tiền(?:\s+hàng)?|tong\s+tien(?:\s+hang)?|tổng\s+thanh\s+toán|tong\s+thanh\s+toan|tổng\s+giá\s+trị|tong\s+gia\s+tri|tổng\s+số\s+lượng|tong\s+so\s+luong|tổng|sub[-\s]?total|totaling|totalling|total|amount)(?:\s+(?:hàng|thanh\s+toán|bán|chưa\s+thuế|chưa\s+vat|gồm\s+vat|sau\s+thuế|trước\s+thuế|dự\s+kiến))?(?:\s+(?:là|la|is|of)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
 const TOTAL_AFTER = /^\s*(?:in\s+total|total|altogether)(?![\p{L}])/iu;
 const MULTIPLY_PREFIX = /(?:\*|×|(?<![\p{L}])x)\s*$/iu;
 const MULTIPLY_AFTER = /^\s*(?:\*|×|x(?![\p{L}]))\s*(?=\d)/iu;
@@ -997,7 +998,12 @@ function extractFigureTokens(body: string, opts: DraftParseOptions = DEFAULT_PAR
       }
     }
     const labeledPrice = role === 'price' && hasPricePrefix;
-    const forDealValue = opts.international && role === 'price' && !hasPerUnitLabel && !hasPricePrefix && FOR_AMOUNT_PREFIX.test(beforeCue);
+    const forDealValue =
+      opts.international &&
+      role === 'price' &&
+      !hasPerUnitLabel &&
+      !hasPricePrefix &&
+      (FOR_AMOUNT_PREFIX.test(beforeCue) || FOR_AMOUNT_AFTER.test(afterCue));
     const dealValueOnly =
       forDealValue ||
       (labeledPrice &&

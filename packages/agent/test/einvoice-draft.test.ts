@@ -3213,9 +3213,12 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
       ),
     ).toEqual({ kind: 'none', code: 'FIGURES' });
 
-    // English total and payment phrases (including bare "for $1,200" when qty > 1) are never treated as unit prices, while "for $120 each" is accepted.
+    // English total and payment phrases (including bare "for $1,200" and "$1,200 for 10 units" when qty > 1) are never treated as unit prices, while qty 1 and "for $120 each" are accepted.
     for (const [text, price] of [
       ['10 units of Consulting for $1,200', '1200'],
+      ['$1,200 for 10 units of Consulting', '1200'],
+      ['1,200 USD for 10 units of Consulting', '1200'],
+      ['10 units of Consulting subtotal $1,200', '1200'],
       ['10 units of Consulting for $1,200 total', '1200'],
       ['10 units of Consulting for a total of $1,200', '1200'],
       ['10 units of Consulting totaling $1,200', '1200'],
@@ -3231,6 +3234,16 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
         text,
       ).toEqual({ kind: 'none', code: 'FIGURES' });
     }
+    expect(
+      checkEInvoiceDraft(
+        { text: '$1,200 for 1 unit of Consulting', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'unit', quantity: '1', unitPrice: '1200', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'unit', quantity: '1', unitPrice: '1200', vatRate: null }],
+      buyerIndex: null,
+    });
     expect(
       checkEInvoiceDraft(
         { text: '10 units of Consulting for $120 each', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
