@@ -36,10 +36,27 @@ import { ErrorText, MoneyText } from '../ui.tsx';
 
 const FULFILL_UPLOAD_ACCEPT = '.pdf,.xml,image/jpeg,image/png,image/webp';
 
-interface UploadTarget {
+export interface PartnerFulfillUploadTarget {
   requestId: string;
   legalEntityId: string;
   itemId?: string | undefined;
+}
+
+export async function fulfillPartnerDocumentUpload(
+  file: File,
+  target: PartnerFulfillUploadTarget,
+  deps: {
+    upload: typeof uploadDocument;
+    fulfill: (input: { requestId: string; itemId?: string; fileId: string }) => Promise<unknown>;
+  },
+): Promise<{ fileId: string }> {
+  const uploaded = await deps.upload(file, target.legalEntityId);
+  await deps.fulfill({
+    requestId: target.requestId,
+    ...(target.itemId ? { itemId: target.itemId } : {}),
+    fileId: uploaded.fileId,
+  });
+  return { fileId: uploaded.fileId };
 }
 
 export function shouldShowPartnerRequestsPanel(data: PartnerInboxResponse | undefined): boolean {
@@ -77,7 +94,7 @@ function RequestCard({
   request: PartnerInboxDocumentRequest;
   canUpload: boolean;
   uploadingKey: string | null;
-  onTriggerUpload: (target: UploadTarget) => void;
+  onTriggerUpload: (target: PartnerFulfillUploadTarget) => void;
 }) {
   const t = useTranslations('accountingPartnerInbox');
   const f = useFormat();
@@ -285,7 +302,7 @@ export function PartnerRequestsPanel({
   const t = useTranslations('accountingPartnerInbox');
   const headingId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [uploadTarget, setUploadTarget] = useState<UploadTarget | null>(null);
+  const uploadTargetRef = useRef<PartnerFulfillUploadTarget | null>(null);
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
@@ -314,9 +331,9 @@ export function PartnerRequestsPanel({
   const data = inboxQuery.data!;
   const pendingProposalsCount = data.proposals.filter((p) => p.status === 'pending_approval').length;
 
-  const triggerUpload = (target: UploadTarget) => {
+  const triggerUpload = (target: PartnerFulfillUploadTarget) => {
     setUploadError(null);
-    setUploadTarget(target);
+    uploadTargetRef.current = target;
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
       fileInputRef.current.click();
@@ -325,18 +342,16 @@ export function PartnerRequestsPanel({
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    const target = uploadTarget;
+    const target = uploadTargetRef.current;
     if (!file || !target) return;
 
     const key = `${target.requestId}:${target.itemId ?? 'general'}`;
     setUploadingKey(key);
     setUploadError(null);
     try {
-      const uploaded = await uploadDocument(file, target.legalEntityId);
-      await fulfillMutation.mutateAsync({
-        requestId: target.requestId,
-        ...(target.itemId ? { itemId: target.itemId } : {}),
-        fileId: uploaded.id,
+      await fulfillPartnerDocumentUpload(file, target, {
+        upload: uploadDocument,
+        fulfill: (input) => fulfillMutation.mutateAsync(input),
       });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: orpc.financePartnerConnect.key() }),
@@ -350,7 +365,7 @@ export function PartnerRequestsPanel({
       toast(`${t('uploadFailed')}: ${message}`, 'error');
     } finally {
       setUploadingKey(null);
-      setUploadTarget(null);
+      uploadTargetRef.current = null;
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }

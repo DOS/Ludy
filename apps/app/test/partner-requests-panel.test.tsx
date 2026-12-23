@@ -59,7 +59,7 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
-const { PartnerRequestsPanel, shouldShowPartnerRequestsPanel } = await import(
+const { PartnerRequestsPanel, fulfillPartnerDocumentUpload, shouldShowPartnerRequestsPanel } = await import(
   '../src/components/finance/partner-requests-panel.tsx'
 );
 
@@ -222,5 +222,31 @@ describe('PartnerRequestsPanel (#11953)', () => {
     expect(htmlMemberEn).toContain('Only an owner or admin can approve and post this partner proposal.');
     expect(htmlMemberEn).toContain('Journal proposal');
     expect(htmlMemberEn).toContain('Reconciliation proposal');
+  });
+
+  it('passes Uploaded.fileId to fulfill mutation for both line-level and general uploads', async () => {
+    const fileId = '00000000-0000-4000-8000-000000000999';
+    const requestId = '00000000-0000-4000-8000-000000000101';
+    const legalEntityId = '00000000-0000-4000-8000-000000000010';
+    const itemId = '00000000-0000-4000-8000-000000000301';
+    const file = new File(['%PDF-1.4'], 'vat-invoice.pdf', { type: 'application/pdf' });
+
+    const upload = vi.fn().mockResolvedValue({ fileId, duplicate: false });
+    const fulfill = vi.fn().mockResolvedValue({
+      requestId,
+      itemId,
+      fileId,
+      requestStatus: 'partially_received',
+      itemStatus: 'received',
+      alreadyAttached: false,
+    });
+
+    await fulfillPartnerDocumentUpload(file, { requestId, legalEntityId, itemId }, { upload, fulfill });
+    expect(upload).toHaveBeenCalledWith(file, legalEntityId);
+    expect(fulfill).toHaveBeenCalledWith({ requestId, itemId, fileId });
+
+    fulfill.mockClear();
+    await fulfillPartnerDocumentUpload(file, { requestId, legalEntityId }, { upload, fulfill });
+    expect(fulfill).toHaveBeenCalledWith({ requestId, fileId });
   });
 });

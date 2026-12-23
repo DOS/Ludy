@@ -31643,7 +31643,6 @@ export const en = {
     uploadFile: 'Upload',
     uploadForRequest: 'Upload supporting document for request from {partner}',
     uploadForLine: 'Upload supporting document for transaction on {date}',
-    fileInputLabel: 'Choose a supporting document to upload',
     linkedTransactionsCaption: 'Bank transactions linked to the document request from {partner}',
     filesAttached: '{count, plural, one {# file} other {# files}}',
     uploadSuccess: 'Uploaded and attached {filename} to the document request.',

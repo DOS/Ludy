@@ -198,8 +198,9 @@ suite('Accounting Partner Connect Finance Inbox DB integration (#11953)', () => 
 
     // Create two earlier-due internal (non-partner) document requests exceeding limit=1
     // to prove partner-origin filtering happens in SQL before ORDER BY ... LIMIT.
+    let internalRequestId = '';
     for (const [idx, blId] of [internalBankLineId1, internalBankLineId2].entries()) {
-      await rt.execute(
+      const createdInternal = await rt.execute<{ id: string }>(
         'finance.document_request.create',
         {
           legalEntityId: orgA.entity,
@@ -210,6 +211,7 @@ suite('Accounting Partner Connect Finance Inbox DB integration (#11953)', () => 
         },
         { actor: asUser(orgA.owner), orgId: orgA.orgId },
       );
+      if (idx === 0) internalRequestId = createdInternal.id;
     }
 
     // Create one partner-originated document request via partner API command.
@@ -286,6 +288,15 @@ suite('Accounting Partner Connect Finance Inbox DB integration (#11953)', () => 
       itemStatus: 'received',
       alreadyAttached: false,
     });
+
+    // Partner fulfill command refuses non-partner internal document requests.
+    await expect(
+      rt.execute(
+        'finance.partner.document_request.fulfill',
+        { requestId: internalRequestId, fileId: fileA },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId },
+      ),
+    ).rejects.toThrow();
 
     // Repeat fulfillment with the same file is idempotent.
     const repeat = await rt.execute<PartnerDocumentRequestFulfillResult>(

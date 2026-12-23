@@ -392,7 +392,7 @@ export const financePartnerDocumentRequestFulfill = defineCommand({
 
     const req = await ctx.trx
       .selectFrom('ludy_finance.document_request')
-      .select(['id', 'legal_entity_id', 'status', 'general_file_ids', 'upload_count'])
+      .select(['id', 'legal_entity_id', 'status', 'general_file_ids', 'upload_count', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.requestId)
       .forUpdate()
@@ -400,6 +400,22 @@ export const financePartnerDocumentRequestFulfill = defineCommand({
 
     if (!req) {
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy yêu cầu chứng từ');
+    }
+
+    const { rows: partnerOriginRows } = await sql<{ found: boolean }>`
+      SELECT true AS found
+      FROM ludy_kernel.audit_event ae
+      WHERE ae.org_id = ${ctx.orgId}::uuid
+        AND ae.occurred_at >= ${req.created_at}::timestamptz - interval '5 minutes'
+        AND ae.occurred_at <= ${req.created_at}::timestamptz + interval '5 minutes'
+        AND ae.command = 'finance.partner.document_request.create'
+        AND ae.outcome = 'ok'
+        AND (ae.detail ->> 'document_request_id') = ${req.id}::text
+      LIMIT 1
+    `.execute(ctx.trx);
+
+    if (partnerOriginRows.length === 0) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy yêu cầu chứng từ từ đối tác kế toán');
     }
 
     const legalEntityId = await resolveLegalEntity(ctx, req.legal_entity_id);

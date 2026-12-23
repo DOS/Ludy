@@ -31664,7 +31664,6 @@ export const vi = {
     uploadFile: 'Tải lên',
     uploadForRequest: 'Tải lên chứng từ cho yêu cầu của {partner}',
     uploadForLine: 'Tải lên chứng từ cho giao dịch ngày {date}',
-    fileInputLabel: 'Chọn tệp chứng từ để tải lên',
     linkedTransactionsCaption: 'Các giao dịch ngân hàng liên kết với yêu cầu chứng từ từ {partner}',
     filesAttached: '{count, number} tệp',
     uploadSuccess: 'Đã tải lên và đính kèm tệp {filename} vào yêu cầu chứng từ.',
