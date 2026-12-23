@@ -433,8 +433,15 @@ function AccountRow({
   const feedFromId = useId();
   const fields = useFieldErrors<'bankAccount'>(() => (bankAccount ? null : t('bankAccountNeeded')));
   const several = entities.length > 1;
+  const switchedEntity =
+    several && Boolean(international) && Boolean(legalEntityId) && legalEntityId !== defaultEntity?.id;
+  const entityChart = useQuery({
+    ...orpc.accounts.list.queryOptions({ input: { legalEntityId } }),
+    enabled: switchedEntity,
+  });
+  const effectiveAccounts = switchedEntity ? (entityChart.data ?? []) : bankAccounts;
   const choices = bankAccountChoices(
-    bankAccounts,
+    effectiveAccounts,
     mapped?.bankAccount,
     international !== undefined ? { international } : undefined,
   );
@@ -527,7 +534,17 @@ function AccountRow({
                 <Label htmlFor={entityId} className="text-xs font-normal text-muted-foreground">
                   {t('legalEntity')}
                 </Label>
-                <NativeSelect id={entityId} className="w-full min-h-11 [&_select]:min-h-11" value={legalEntityId} disabled={!active || Boolean(mapped)} title={mapped ? t('entityLocked') : undefined} onChange={(e) => setLegalEntityId(e.target.value)}>
+                <NativeSelect
+                  id={entityId}
+                  className="w-full min-h-11 [&_select]:min-h-11"
+                  value={legalEntityId}
+                  disabled={!active || Boolean(mapped)}
+                  title={mapped ? t('entityLocked') : undefined}
+                  onChange={(e) => {
+                    setLegalEntityId(e.target.value);
+                    if (international) setBankAccount('');
+                  }}
+                >
                   {entities.map((e) => (
                     <NativeSelectOption key={e.id} value={e.id}>
                       {e.name}
@@ -541,10 +558,15 @@ function AccountRow({
             </Button>
           </div>
           <FieldError id={bankId}>{fields.of('bankAccount')}</FieldError>
-          {choices.length === 0 && (
-            <p className="text-xs text-subtle-foreground">
-              {international ? t('noBankAccountsIntl') : t('noBankAccounts')}
-            </p>
+          {switchedEntity && entityChart.error && !entityChart.data ? (
+            <LoadError error={entityChart.error} refetch={entityChart.refetch} isFetching={entityChart.isFetching} />
+          ) : (
+            choices.length === 0 &&
+            !entityChart.isLoading && (
+              <p className="text-xs text-subtle-foreground">
+                {international ? t('noBankAccountsIntl') : t('noBankAccounts')}
+              </p>
+            )
           )}
         </form>
       )}

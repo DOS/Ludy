@@ -335,6 +335,7 @@ export function bankMatchedCsvFilename(options: {
   bankAccount?: string | undefined;
   status?: BankMatchedStatusFilter | undefined;
   source?: BankMatchedSourceFilter | undefined;
+  partial?: boolean | undefined;
 }): string {
   const slugSegment = options.orgSlug
     ? sanitizeBankMatchedFilenameSegment(options.orgSlug, '')
@@ -352,6 +353,7 @@ export function bankMatchedCsvFilename(options: {
     options.source && options.source !== 'all'
       ? sanitizeBankMatchedFilenameSegment(options.source, '', 16)
       : '';
+  const partialSegment = options.partial ? 'partial' : '';
 
   const parts = [
     slugSegment,
@@ -360,6 +362,7 @@ export function bankMatchedCsvFilename(options: {
     accountSegment,
     statusSegment,
     sourceSegment,
+    partialSegment,
   ].filter((part) => part.length > 0);
 
   return sanitizeBankMatchedCsvFilename(`${parts.join('-')}.csv`);

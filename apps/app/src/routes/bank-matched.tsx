@@ -243,6 +243,7 @@ export function BankMatchedPage() {
     orgMatchesSlug &&
     (org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member');
   const items = orgMatchesSlug ? (matched.data?.items ?? []) : [];
+  const hasMore = orgMatchesSlug && Boolean(matched.data?.more);
   const isLoading = !orgMatchesSlug || matched.isLoading;
   const filteredItems = useMemo(
     () =>
@@ -307,6 +308,7 @@ export function BankMatchedPage() {
       bankAccount: effectiveAccount || undefined,
       status: statusFilter,
       source: sourceFilter,
+      partial: hasMore,
     });
     if (downloadBankMatchedCsv(filename, csv)) {
       setExportedCount(filteredItems.length);
@@ -315,15 +317,26 @@ export function BankMatchedPage() {
 
   const liveStatusText = orgMatchesSlug && matched.data && !isLoading
     ? exportedCount !== null
-      ? t('exportedStatus', { count: exportedCount })
-      : t('liveSummary', {
-          title: t('title'),
-          shown: filteredItems.length,
-          total: items.length,
-          inflow: f.money(totals.inflow),
-          outflow: f.money(totals.outflow),
-          net: f.money(totals.net),
-        })
+      ? hasMore
+        ? t('exportedStatusPartial', { count: exportedCount, loaded: items.length })
+        : t('exportedStatus', { count: exportedCount })
+      : hasMore
+        ? t('liveSummaryPartial', {
+            title: t('title'),
+            shown: filteredItems.length,
+            loaded: items.length,
+            inflow: f.money(totals.inflow),
+            outflow: f.money(totals.outflow),
+            net: f.money(totals.net),
+          })
+        : t('liveSummary', {
+            title: t('title'),
+            shown: filteredItems.length,
+            total: items.length,
+            inflow: f.money(totals.inflow),
+            outflow: f.money(totals.outflow),
+            net: f.money(totals.net),
+          })
     : '';
 
   return (
@@ -340,11 +353,15 @@ export function BankMatchedPage() {
               size="sm"
               className="max-md:min-h-11 pointer-coarse:min-h-11"
               disabled={isLoading || filteredItems.length === 0}
-              aria-label={t('exportCsvAria', { count: filteredItems.length })}
+              aria-label={
+                hasMore
+                  ? t('exportCsvPartialAria', { count: filteredItems.length, loaded: items.length })
+                  : t('exportCsvAria', { count: filteredItems.length })
+              }
               onClick={handleExportCsv}
               data-testid="bank-matched-export-csv"
             >
-              {t('exportCsv')}
+              {hasMore ? t('exportCsvPartial') : t('exportCsv')}
             </Button>
             <Link
               to="/$slug/bank"
@@ -457,9 +474,14 @@ export function BankMatchedPage() {
           {liveStatusText}
         </p>
       )}
+      {orgMatchesSlug && matched.data && !isLoading && hasMore && (
+        <Alert role="status" aria-live="polite" className="accounting-panel-reveal mb-4" data-testid="bank-matched-more-alert">
+          <AlertDescription>{t('more')}</AlertDescription>
+        </Alert>
+      )}
       {orgMatchesSlug && matched.data && !isLoading && items.length > 0 && (
         <section
-          aria-label={t('summaryLabel')}
+          aria-label={hasMore ? t('summaryPartialLabel') : t('summaryLabel')}
           className="accounting-panel-reveal mb-4 rounded-lg border border-border bg-muted/25 px-4 py-3"
           data-testid="bank-matched-summary-strip"
         >
@@ -485,9 +507,16 @@ export function BankMatchedPage() {
               </div>
             </dl>
             <p className="text-xs text-subtle-foreground tabular-nums" data-testid="bank-matched-count-summary">
-              {t('summaryShowing', { shown: filteredItems.length, total: items.length })}
+              {hasMore
+                ? t('summaryShowingPartial', { shown: filteredItems.length, loaded: items.length })
+                : t('summaryShowing', { shown: filteredItems.length, total: items.length })}
             </p>
           </div>
+          {hasMore && (
+            <p className="mt-1.5 text-xs text-subtle-foreground" data-testid="bank-matched-partial-note">
+              {t('summaryPartialNote', { loaded: items.length })}
+            </p>
+          )}
           {totals.reversedCount > 0 && (
             <p className="mt-1.5 text-xs text-subtle-foreground" data-testid="bank-matched-reversed-disclosure">
               {t('summaryExcludesReversed', { count: totals.reversedCount })}
@@ -580,11 +609,6 @@ export function BankMatchedPage() {
               })}
             </DataTable>
           </div>
-          {matched.data?.more && (
-            <Alert role="status" aria-live="polite" className="accounting-panel-reveal mt-4">
-              <AlertDescription>{t('more')}</AlertDescription>
-            </Alert>
-          )}
         </>
       )}
     </PageCanvas>

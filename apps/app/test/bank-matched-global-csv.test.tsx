@@ -521,6 +521,14 @@ describe('bank-matched-csv search, filters, decimal.js totals, and formula-safe 
         source: 'auto',
       }),
     ).toBe('global-org-2026-bank-matched-2026-12-1010-usd-posted-auto.csv');
+    expect(
+      bankMatchedCsvFilename({
+        orgSlug: 'global-co',
+        period: '2026-12',
+        bankAccount: '1010',
+        partial: true,
+      }),
+    ).toBe('global-co-bank-matched-2026-12-1010-partial.csv');
     expect(sanitizeBankMatchedCsvFilename('CON.csv')).toBe('_con.csv');
     expect(sanitizeBankMatchedCsvFilename('..\\..\\bad\u202Ename\x00.csv')).toBe('badname.csv');
   });
@@ -836,6 +844,92 @@ describe('BankMatchedPage & BankAccountNumbersCard Global COA (1010) SSR and mou
       expect(csvText).toContain('BN-2026-002');
       expect(csvText).toContain('BN-2026-003');
       expect(rootNode.querySelector('[data-testid="bank-matched-live-status"]')?.textContent).toContain('Exported 3');
+
+      await act(async () => {
+        root.unmount();
+      });
+    } finally {
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+    }
+  });
+
+  it('mounted DOM: discloses 500-row cap (more: true) on summary strip, filtered-empty state, and -partial CSV export', async () => {
+    testState.matched = { items: SAMPLE_ITEMS, more: true };
+    domHarness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    domHarness.setMountedRoot(root);
+
+    const createdBlobs: Blob[] = [];
+    const clickSpy = vi.fn();
+    const downloadAnchors: Array<FakeDomNode & { download?: string }> = [];
+    const origCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const node = origCreateElement(tag) as unknown as FakeDomNode & {
+        download?: string;
+        click?: () => void;
+      };
+      if (tag.toLowerCase() === 'a') {
+        node.click = () => {
+          clickSpy();
+          downloadAnchors.push(node);
+        };
+      }
+      return node as unknown as HTMLElement;
+    }) as typeof document.createElement);
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      createdBlobs.push(blob as Blob);
+      return 'blob:matched-partial-export';
+    });
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.qc}>
+            <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+              <BankMatchedPage />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+        await flushDom();
+      });
+
+      const rootNode = container as unknown as FakeDomNode;
+      expect(rootNode.querySelector('[data-testid="bank-matched-more-alert"]')).not.toBeNull();
+      expect(rootNode.querySelector('[data-testid="bank-matched-partial-note"]')?.textContent).toContain('first 3 loaded lines');
+      expect(rootNode.querySelector('[data-testid="bank-matched-count-summary"]')?.textContent).toContain('partial');
+      expect(rootNode.querySelector('[data-testid="bank-matched-live-status"]')?.textContent).toContain('partial');
+
+      // Even when client-side filters match 0 rows, the 500-row truncation alert remains visible.
+      const searchInput = rootNode.querySelector('[data-testid="bank-matched-search-input"]');
+      await act(async () => {
+        setInputValue(searchInput!, 'no-such-voucher-anywhere');
+        await flushDom();
+      });
+      expect(rootNode.querySelector('[data-testid="bank-matched-filtered-empty"]')).not.toBeNull();
+      expect(rootNode.querySelector('[data-testid="bank-matched-more-alert"]')).not.toBeNull();
+
+      // Clear search and export partial CSV -> filename includes -partial.csv and live status announces partial export.
+      const clearBtn = rootNode.querySelector('[data-testid="bank-matched-clear-filters"]');
+      await act(async () => {
+        clickNode(clearBtn!);
+        await flushDom();
+      });
+      const exportBtn = rootNode.querySelector('[data-testid="bank-matched-export-csv"]');
+      expect(exportBtn?.textContent).toBe(en.bank.matched.exportCsvPartial);
+      await act(async () => {
+        clickNode(exportBtn!);
+        await flushDom();
+      });
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(downloadAnchors.at(-1)?.download?.endsWith('-partial.csv')).toBe(true);
+      expect(createdBlobs).toHaveLength(1);
+      expect(rootNode.querySelector('[data-testid="bank-matched-live-status"]')?.textContent).toContain('partial CSV');
 
       await act(async () => {
         root.unmount();

@@ -17,7 +17,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DuplicateHint } from '../components/form-panel.tsx';
 import { FormDialog } from '../components/form-dialog.tsx';
-import { ErrorText, Field, focusFirstInvalid, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
+import { ErrorText, Field, focusFirstInvalid, LoadError, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { StepUpDialog } from '../components/two-factor.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient, type client } from '../lib/api.ts';
 import { accountLabel, type ChartAccount } from '../lib/accounts.ts';
@@ -201,10 +201,15 @@ export function AddBankNumberDialog({
             )}
           </Field>
         )}
-        {choices.length === 0 && !entityChart.isLoading && (
-          <p className="text-xs text-subtle-foreground">
-            {international ? t('noBankAccountsIntl') : t('noBankAccounts')}
-          </p>
+        {switchedEntity && entityChart.error && !entityChart.data ? (
+          <LoadError error={entityChart.error} refetch={entityChart.refetch} isFetching={entityChart.isFetching} />
+        ) : (
+          choices.length === 0 &&
+          !entityChart.isLoading && (
+            <p className="text-xs text-subtle-foreground">
+              {international ? t('noBankAccountsIntl') : t('noBankAccounts')}
+            </p>
+          )
         )}
         {error && <ErrorText>{errorMessage(error)}</ErrorText>}
       </FormDialog>
