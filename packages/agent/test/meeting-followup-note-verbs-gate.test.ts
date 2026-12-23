@@ -8,7 +8,7 @@ import { followupNoteTurnsVerb } from '../src/member-vy/meeting-followup-note-ve
 const rows: Array<[string, string, string]> = [];
 const add = (cat: string, a: string, b: string, both = true): void => { rows.push([cat, a, b]); if (both) rows.push([cat, b, a]); };
 // S1 nouns, participles, adjectives, intransitive uses (en)
-const S1en = [
+const S1en: Array<[string, string]> = [
  ['The approval process for new suppliers takes two weeks.', 'The sign-up process for new suppliers takes two weeks.'],
  ['Continued growth is expected in the northern stores this quarter.', 'Further growth is expected in the northern stores this quarter.'],
  ['Use the agreed price for all Tet orders from the bakery.', 'Use the settled price for all Tet orders from the bakery.'],
@@ -46,7 +46,7 @@ const S1en = [
 ];
 for (const [a, b] of S1en) add('S1en', a, b);
 // S1 vi
-const S1vi = [
+const S1vi: Array<[string, string]> = [
  ['Quy trình phê duyệt nhà cung cấp mới mất hai tuần.', 'Quy trình xét duyệt nhà cung cấp mới mất hai tuần.'],
  ['Giá đã đồng ý áp dụng cho mọi đơn Tết của tiệm bánh.', 'Giá đã thống nhất áp dụng cho mọi đơn Tết của tiệm bánh.'],
  ['Các chuyến bay bị hủy đã được hoàn tiền cho nhân viên.', 'Các chuyến bay không bay đã được hoàn tiền cho nhân viên.'],
@@ -78,12 +78,12 @@ for (const v of verbsEn) for (const f of ['formally', 'officially', 'fully', 'qu
 // S3 prohibition forms
 for (const v of ['hủy', 'giữ', 'duyệt', 'mở', 'đóng', 'tăng', 'dừng']) {
   const forms = [`Không được ${v} ${objVi}.`, `Cấm ${v} ${objVi}.`, `Đừng ${v} ${objVi}.`, `Chớ ${v} ${objVi}.`, `Không ${v} ${objVi}.`, `Tuyệt đối không ${v} ${objVi}.`, `Nghiêm cấm ${v} ${objVi}.`];
-  for (let i = 0; i < forms.length; i++) for (let j = i + 1; j < forms.length; j++) add('S3vi', forms[i], forms[j]);
+  for (let i = 0; i < forms.length; i++) for (let j = i + 1; j < forms.length; j++) add('S3vi', forms[i] as string, forms[j] as string);
 }
 const ing: Record<string, string> = { approve: 'approving', keep: 'keeping', cancel: 'cancelling', raise: 'raising', open: 'opening', close: 'closing', reject: 'rejecting', continue: 'continuing', accept: 'accepting', stop: 'stopping', confirm: 'confirming' };
 for (const [v, g] of Object.entries(ing)) {
   const forms = [`Do not ${v} ${objEn}.`, `Never ${v} ${objEn}.`, `Avoid ${g} ${objEn}.`, `Refrain from ${g} ${objEn}.`, `Abstain from ${g} ${objEn}.`, `Do not ever ${v} ${objEn}.`, `It is forbidden to ${v} ${objEn}.`, `We must not ${v} ${objEn}.`, `${g.charAt(0).toUpperCase() + g.slice(1)} ${objEn} is not allowed.`, `${g.charAt(0).toUpperCase() + g.slice(1)} ${objEn} is prohibited.`, `Staff are prohibited from ${g} ${objEn}.`];
-  for (let i = 0; i < forms.length; i++) for (let j = i + 1; j < forms.length; j++) add('S3en', forms[i], forms[j]);
+  for (let i = 0; i < forms.length; i++) for (let j = i + 1; j < forms.length; j++) add('S3en', forms[i] as string, forms[j] as string);
 }
 // S5 subject-first faithful rewordings
 for (const [v, w] of [['approve', 'approve'], ['reject', 'reject'], ['keep', 'keep'], ['cancel', 'cancel'], ['decline', 'decline']]) {
