@@ -356,7 +356,7 @@ const EMPTY_FCT_REPORT: FctPeriodReportContract = {
     vatAmountVnd: '0',
     totalTaxVnd: '0',
   },
-  filingLifecycle: 'filed',
+  filingLifecycle: 'not_filed',
   receipt: null,
   candidates: [],
 };
@@ -1046,6 +1046,107 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
     });
   });
 
+  it('clears stale GNT values on clear-prefill, consecutive partial GNT prefill, and post-submit in month-end hub (#11972)', async () => {
+    testState.nextGntResult = SAMPLE_GNT_RESULT({
+      receiptNumber: 'GNT-CIT-A',
+      paymentDate: '2026-10-15',
+      suggestedReturnKind: 'cit_03_tndn',
+      taxPeriod: '2026-Q3',
+    });
+
+    root = createRoot(container as unknown as Element);
+    await act(async () => {
+      root?.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <TaxFilingReceiptsPanel
+              receiptsData={EMPTY_RECEIPTS_DATA}
+              month="2026-10"
+              legalEntityId={ENTITY_UUID}
+              slug="acme"
+              canFile={true}
+              today={new Date('2026-10-22T12:00:00Z')}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // 1. Prefill A -> edit period only -> Clear prefill keeps edited period and resets unmodified fields.
+    const gntInput = container.querySelector('[data-testid="gnt-prefill-file-input"]');
+    (gntInput as unknown as { files: File[] }).files = [
+      new File(['%PDF-1.7 a'], 'gnt-a.pdf', { type: 'application/pdf' }),
+    ];
+    await act(async () => {
+      gntInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="gnt-prefill-summary"]') !== null,
+      'GNT prefill A to complete before clear',
+    );
+    await act(async () => {
+      setInputValue(container.querySelector('[data-testid="receipt-period-input"]')!, '2026-08');
+    });
+    await act(async () => {
+      container
+        .querySelector('[data-testid="gnt-prefill-clear"]')
+        ?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="gnt-prefill-summary"]')).toBeNull();
+    expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('');
+    expect(container.querySelector('[data-testid="receipt-submitted-on"]')?.value).toBe('22/10/2026');
+    expect(container.querySelector('[data-testid="receipt-return-kind"]')?.value).toBe('vat_01_gtgt');
+    expect(container.querySelector('[data-testid="receipt-period-input"]')?.value).toBe('2026-08');
+
+    // 2. Prefill A -> consecutive partial prefill B (missing returnKind/period/receiptNumber) clears A's leftovers.
+    (gntInput as unknown as { files: File[] }).files = [
+      new File(['%PDF-1.7 a2'], 'gnt-a2.pdf', { type: 'application/pdf' }),
+    ];
+    await act(async () => {
+      gntInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="gnt-prefill-summary"]') !== null,
+      'GNT prefill A2 to complete',
+    );
+    testState.nextGntResult = SAMPLE_GNT_RESULT({
+      receiptNumber: null,
+      paymentDate: '2026-10-18',
+      suggestedReturnKind: null,
+      taxPeriod: null,
+    });
+    (gntInput as unknown as { files: File[] }).files = [
+      new File(['%PDF-1.7 b-partial'], 'gnt-b-partial.pdf', { type: 'application/pdf' }),
+    ];
+    await act(async () => {
+      gntInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="receipt-submitted-on"]')?.value === '18/10/2026',
+      'partial GNT prefill B to apply paymentDate',
+    );
+    expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('');
+    expect(container.querySelector('[data-testid="receipt-return-kind"]')?.value).toBe('vat_01_gtgt');
+    expect(container.querySelector('[data-testid="receipt-period-input"]')?.value).toBe('2026-10');
+
+    // 3. Submitting resets submittedOn and returnKind back to defaults so the next manual pick starts clean.
+    await act(async () => {
+      setSelectValue(container.querySelector('[data-testid="receipt-return-kind"]')!, 'cit_03_tndn');
+    });
+    await act(async () => {
+      container
+        .querySelector('[data-testid="receipt-upload-form"]')
+        ?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => testState.gntRecordCalls.length === 1, 'partial GNT receipt B to be recorded');
+    await waitUntil(
+      () => container.querySelector('[data-testid="receipt-submitted-on"]')?.value === '22/10/2026',
+      'hub submittedOn to reset after record',
+    );
+    expect(container.querySelector('[data-testid="receipt-return-kind"]')?.value).toBe('vat_01_gtgt');
+    expect(container.querySelector('[data-testid="receipt-period-input"]')?.value).toBe('2026-10');
+  });
+
   it('resets unmodified GNT fields and preserves user edits on manual pick in the mounted FCT receipt form (#11972)', async () => {
     testState.nextFctReport = EMPTY_FCT_REPORT;
     testState.nextGntResult = SAMPLE_GNT_RESULT({
@@ -1084,7 +1185,14 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
       expect(defaultSubmittedOnText).not.toBe('');
       expect(defaultSubmittedOnText).not.toBe('15/03/2025');
 
-      // Case 1: unmodified prefilled fields return to defaults on manual pick.
+      // Case 1: unmodified prefilled fields (including >120-char receiptNumber truncated on apply) return to defaults on manual pick.
+      const overlongReceiptNumber = `GNT-FCT-${'9'.repeat(130)}`;
+      testState.nextGntResult = SAMPLE_GNT_RESULT({
+        receiptNumber: overlongReceiptNumber,
+        paymentDate: '2025-03-15',
+        suggestedReturnKind: 'fct_01_ntnn',
+        taxPeriod: '2026-10',
+      });
       const gntInput = container.querySelector('[data-testid="fct-gnt-prefill-file-input"]');
       (gntInput as unknown as { files: File[] }).files = [
         new File(['%PDF-1.7 fct-a'], 'fct-gnt-a.pdf', { type: 'application/pdf' }),
@@ -1096,7 +1204,9 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
         () => container.querySelector('[data-testid="fct-gnt-prefill-summary"]') !== null,
         'FCT GNT prefill of file A to complete',
       );
-      expect(container.querySelector('[data-testid="fct-receipt-number"]')?.value).toBe('GNT-FCT-A');
+      expect(container.querySelector('[data-testid="fct-receipt-number"]')?.value).toBe(
+        overlongReceiptNumber.slice(0, 120),
+      );
       expect(container.querySelector('[data-testid="fct-receipt-submitted-on"]')?.value).toBe('15/03/2025');
 
       const manualInput = container.querySelector('[data-testid="fct-receipt-file-input"]');
@@ -1155,6 +1265,12 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
         receiptNumber: 'USER-FCT-99',
         submittedOn: '2025-03-18',
       });
+      // After recording succeeds, submittedOn also returns to today's default for the next receipt.
+      await waitUntil(
+        () => container.querySelector('[data-testid="fct-receipt-submitted-on"]')?.value === defaultSubmittedOnText,
+        'FCT submittedOn to reset to default after submit',
+      );
+      expect(container.querySelector('[data-testid="fct-receipt-number"]')?.value).toBe('');
     } finally {
       if (hadLocation) (globalThis as Record<string, unknown>).location = prevLocation;
       else delete (globalThis as Record<string, unknown>).location;

@@ -1511,6 +1511,19 @@ export function TaxFilingReceiptsPanel({
   const [manualPickCount, setManualPickCount] = useState(0);
   const defaultSubmittedOnRef = useRef(vietnamToday(today));
   defaultSubmittedOnRef.current = vietnamToday(today);
+  const gntParsedRef = useRef<TaxFilingReceiptParseOut | null>(null);
+  gntParsedRef.current = gntParsed;
+
+  const resetUnmodifiedPrefillFields = (prevParsed: TaxFilingReceiptParseOut | null) => {
+    if (!prevParsed) return;
+    const prevPatch = buildGntPrefillPatch(prevParsed);
+    setReceiptNumber((curr) => resetUnmodifiedGntField(curr, prevPatch.receiptNumber, ''));
+    setSubmittedOn((curr) =>
+      resetUnmodifiedGntField(curr, prevPatch.submittedOn, defaultSubmittedOnRef.current),
+    );
+    setReturnKind((curr) => resetUnmodifiedGntField(curr, prevPatch.returnKind, 'vat_01_gtgt'));
+    setReceiptPeriod((curr) => resetUnmodifiedGntField(curr, prevPatch.period, month));
+  };
 
   // Clear uploaded/prefilled receipt state and cancel pending hashes when switching period or legal entity.
   useEffect(() => {
@@ -1518,6 +1531,7 @@ export function TaxFilingReceiptsPanel({
     setSelectedFile(null);
     setComputedSha256(null);
     setUploadedPrefill(null);
+    gntParsedRef.current = null;
     setGntParsed(null);
     setReceiptNumber('');
     setSubmittedOn(defaultSubmittedOnRef.current);
@@ -1535,15 +1549,8 @@ export function TaxFilingReceiptsPanel({
     setFileError(null);
     setComputedSha256(null);
     setUploadedPrefill(null);
-    if (gntParsed) {
-      const prevPatch = buildGntPrefillPatch(gntParsed);
-      setReceiptNumber((curr) => resetUnmodifiedGntField(curr, prevPatch.receiptNumber, ''));
-      setSubmittedOn((curr) =>
-        resetUnmodifiedGntField(curr, prevPatch.submittedOn, defaultSubmittedOnRef.current),
-      );
-      setReturnKind((curr) => resetUnmodifiedGntField(curr, prevPatch.returnKind, 'vat_01_gtgt'));
-      setReceiptPeriod((curr) => resetUnmodifiedGntField(curr, prevPatch.period, month));
-    }
+    resetUnmodifiedPrefillFields(gntParsedRef.current);
+    gntParsedRef.current = null;
     setGntParsed(null);
     setSelectedFile(null);
     setHashing(false);
@@ -1571,6 +1578,8 @@ export function TaxFilingReceiptsPanel({
     setHashing(false);
     setUploadNotice(null);
     setFileError(null);
+    resetUnmodifiedPrefillFields(gntParsedRef.current);
+    gntParsedRef.current = result;
     setGntParsed(result);
     setSelectedFile(file);
     setComputedSha256(result.fileSha256);
@@ -1591,11 +1600,12 @@ export function TaxFilingReceiptsPanel({
   const handleClearGntPrefill = () => {
     fileSeqRef.current += 1;
     setHashing(false);
+    resetUnmodifiedPrefillFields(gntParsedRef.current);
+    gntParsedRef.current = null;
     setGntParsed(null);
     setUploadedPrefill(null);
     setSelectedFile(null);
     setComputedSha256(null);
-    setReceiptPeriod(month);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -1640,8 +1650,11 @@ export function TaxFilingReceiptsPanel({
       setSelectedFile(null);
       setComputedSha256(null);
       setUploadedPrefill(null);
+      gntParsedRef.current = null;
       setGntParsed(null);
       setReceiptNumber('');
+      setSubmittedOn(defaultSubmittedOnRef.current);
+      setReturnKind('vat_01_gtgt');
       setReceiptPeriod(month);
       if (fileInputRef.current) fileInputRef.current.value = '';
       setUploadNotice(t('uploadSuccess'));
