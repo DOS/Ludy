@@ -225,6 +225,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
   // CRM care activity state
   const [careExpanded, setCareExpanded] = useState(false);
   const [careDirty, setCareDirty] = useState(false);
+  const [selectedCarePartyId, setSelectedCarePartyId] = useState<string | null>(null);
   const [careChannel, setCareChannel] = useState<CrmActivityChannel>('video');
   const [careOutcome, setCareOutcome] = useState<CrmActivityOutcome>('completed');
   const [careTitle, setCareTitle] = useState('');
@@ -357,6 +358,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
 
     setCareExpanded(false);
     setCareDirty(false);
+    setSelectedCarePartyId(null);
     setCareChannel('video');
     setCareOutcome('completed');
     setCareTitle('');
@@ -491,8 +493,8 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
   });
 
   const links = useMemo(() => linksQuery.data?.links ?? [], [linksQuery.data]);
-  const linkedPartyLink = useMemo(
-    () => links.find((link) => link.kind === 'party') ?? null,
+  const linkedPartyLinks = useMemo(
+    () => links.filter((link) => link.kind === 'party'),
     [links],
   );
   const linkedDealLink = useMemo(
@@ -503,6 +505,16 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
     () => links.find((link) => link.kind === 'project') ?? null,
     [links],
   );
+
+  // Clear selectedCarePartyId if that party link was removed.
+  useEffect(() => {
+    if (
+      selectedCarePartyId &&
+      !linkedPartyLinks.some((link) => link.targetId === selectedCarePartyId)
+    ) {
+      setSelectedCarePartyId(null);
+    }
+  }, [linkedPartyLinks, selectedCarePartyId]);
 
   // Reset per-deal draft and invalidate any in-flight deal op if the linked deal changes.
   const linkedDealId = linkedDealLink?.targetId ?? null;
@@ -618,6 +630,37 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
   }, [linksQuery.error, dealStatusQuery.error, currentScope, onScopeRevoked, onMeetingNotFound]);
 
   const dealStatus = dealStatusQuery.data ?? null;
+
+  // Invalidate cached deal-update-status (and its minutesKey) whenever published minutes or action items change
+  // (e.g. after accept, dismiss, publish, or republish on MeetingDetailScreen).
+  const publishedMinutesSignature = useMemo(
+    () =>
+      [
+        hasPublishedMinutes ? '1' : '0',
+        publishedSummary ?? '',
+        (publishedDecisions ?? []).join('\x1f'),
+        actionItems
+          .map(
+            (item) =>
+              `${item.id}:${item.stage}:${item.status}:${item.taskId ?? ''}:${item.whenDate ?? ''}:${item.updatedAt ?? ''}`,
+          )
+          .join('\x1e'),
+      ].join('\x1d'),
+    [hasPublishedMinutes, publishedSummary, publishedDecisions, actionItems],
+  );
+  const prevMinutesSigRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      prevMinutesSigRef.current !== null &&
+      prevMinutesSigRef.current !== publishedMinutesSignature
+    ) {
+      void qc.invalidateQueries({
+        queryKey: ['meetings', 'deal-update-status', serverUrl, orgSlug, userId ?? '', meetingId],
+        exact: false,
+      });
+    }
+    prevMinutesSigRef.current = publishedMinutesSignature;
+  }, [publishedMinutesSignature, qc, serverUrl, orgSlug, userId, meetingId]);
 
   const dealValidation = useMemo(
     () =>
@@ -1039,7 +1082,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
   }
 
   async function handleSaveCareActivity() {
-    if (isReadOnly || (!linkedPartyLink && !linkedDealLink)) return;
+    if (isReadOnly || (linkedPartyLinks.length === 0 && !linkedDealLink)) return;
     if (!careOrgVisible && !careOrgVisibleAck) {
       setCareFeedback({
         tone: 'warn',
@@ -1057,6 +1100,10 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
     setCareSaving(true);
     setCareFeedback(null);
 
+    const candidatePartyIds = linkedPartyLinks.map((link) => link.targetId);
+    const explicitPartyId =
+      selectedCarePartyId ?? (linkedDealLink ? null : (linkedPartyLinks[0]?.targetId ?? null));
+
     try {
       const outcome = await createMeetingCrmActivity(
         {
@@ -1069,7 +1116,8 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
           },
         },
         {
-          partyId: linkedPartyLink?.targetId ?? null,
+          partyId: explicitPartyId,
+          candidatePartyIds,
           dealId: linkedDealLink?.targetId ?? null,
           channel: careChannel,
           outcome: careOutcome,
@@ -1091,6 +1139,13 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
       if (!outcome.ok) {
         if (outcome.reason === 'auth') {
           onScopeRevoked();
+          return;
+        }
+        if (outcome.code === 'OUTCOME_UNKNOWN') {
+          setCareFeedback({
+            tone: 'warn',
+            text: t('meetings.detail.ecosystemSync.care.error.outcomeUnknown'),
+          });
           return;
         }
         if (outcome.reason === 'crm-module-disabled') {
@@ -1144,10 +1199,12 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
       setCareOrgVisibleAck(false);
       setCareExpanded(false);
       setCareFeedback({
-        tone: 'info',
-        text: outcome.value.linkedTaskId
-          ? t('meetings.detail.ecosystemSync.care.savedWithTask')
-          : t('meetings.detail.ecosystemSync.care.savedSuccess'),
+        tone: outcome.value.dealOmitted ? 'warn' : 'info',
+        text: outcome.value.dealOmitted
+          ? t('meetings.detail.ecosystemSync.care.savedWithoutDeal')
+          : outcome.value.linkedTaskId
+            ? t('meetings.detail.ecosystemSync.care.savedWithTask')
+            : t('meetings.detail.ecosystemSync.care.savedSuccess'),
       });
     } finally {
       if (scopeRef.current === activeScope && careOpSeqRef.current === seq) {
@@ -1296,16 +1353,23 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
   if (!canView) return null;
   if (isDetailPending && !hasLiveDetail) return null;
 
-  const hasCrmTarget = Boolean(linkedPartyLink || linkedDealLink);
+  const hasCrmTarget = linkedPartyLinks.length > 0 || Boolean(linkedDealLink);
   const showHandoffs =
     commercialSignals.quote || commercialSignals.contract || Boolean(linkedDealLink);
   const hasAnySection = hasCrmTarget || Boolean(linkedProjectLink) || showHandoffs;
 
-  const crmTargetDisplay = linkedPartyLink
-    ? safeMeetingLinkText(linkedPartyLink.displayName, unnamed)
+  const activePartyLink =
+    (selectedCarePartyId
+      ? linkedPartyLinks.find((link) => link.targetId === selectedCarePartyId)
+      : null) ?? (!linkedDealLink ? (linkedPartyLinks[0] ?? null) : null);
+
+  const crmTargetDisplay = activePartyLink
+    ? safeMeetingLinkText(activePartyLink.displayName, unnamed)
     : linkedDealLink
       ? safeMeetingLinkText(linkedDealLink.displayName, unnamed)
-      : unnamed;
+      : linkedPartyLinks[0]
+        ? safeMeetingLinkText(linkedPartyLinks[0].displayName, unnamed)
+        : unnamed;
   const projectTargetDisplay = linkedProjectLink
     ? safeMeetingLinkText(linkedProjectLink.displayName, unnamed)
     : unnamed;
@@ -1627,6 +1691,38 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
 
           {careExpanded ? (
             <View style={{ gap: 10 }}>
+              {linkedPartyLinks.length > 1 ? (
+                <View style={{ gap: 6 }}>
+                  <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                    {t('meetings.detail.ecosystemSync.care.partyPickerLabel')}
+                  </Text>
+                  <View style={styles.actionsRow}>
+                    {linkedPartyLinks.map((party) => {
+                      const isSelected =
+                        selectedCarePartyId !== null
+                          ? selectedCarePartyId === party.targetId
+                          : !linkedDealLink && linkedPartyLinks[0]?.targetId === party.targetId;
+                      return (
+                        <ChoiceChip
+                          key={party.targetId}
+                          label={safeMeetingLinkText(party.displayName, unnamed)}
+                          selected={isSelected}
+                          disabled={isReadOnly || careSaving}
+                          onPress={() => {
+                            setSelectedCarePartyId(
+                              selectedCarePartyId === party.targetId && linkedDealLink
+                                ? null
+                                : party.targetId,
+                            );
+                            setCareFeedback(null);
+                          }}
+                        />
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+
               <View style={{ gap: 6 }}>
                 <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
                   {t('meetings.detail.ecosystemSync.care.channelLabel')}

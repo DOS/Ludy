@@ -6738,7 +6738,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 }
                 publishedSummary={resultsRestricted ? null : minutesView.publishedSummary}
                 publishedDecisions={resultsRestricted ? null : minutesView.publishedDecisions}
-                actionItems={resultsRestricted ? [] : (results?.items ?? [])}
+                actionItems={resultsRestricted ? [] : minutesView.publishedItems}
                 hasPublishedMinutes={hasPublishedMinutes && !resultsRestricted}
                 aiEnabled={aiEnabled}
                 serverUrl={serverUrl}

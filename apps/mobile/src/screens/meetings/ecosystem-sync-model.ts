@@ -338,7 +338,7 @@ export function detectMeetingCommercialSignals(input: {
   title?: string | null;
   summary?: string | null;
   decisions?: readonly string[] | null;
-  actionItems?: readonly Pick<MeetingActionItem, 'title' | 'status'>[] | null;
+  actionItems?: readonly Pick<MeetingActionItem, 'title' | 'stage' | 'status'>[] | null;
 }): MeetingCommercialSignals {
   const parts: string[] = [];
   if (typeof input.title === 'string' && input.title.trim().length > 0) {
@@ -356,7 +356,7 @@ export function detectMeetingCommercialSignals(input: {
   }
   if (Array.isArray(input.actionItems)) {
     for (const item of input.actionItems) {
-      if (!item || item.status === 'dismissed') continue;
+      if (!item || item.stage !== 'published' || item.status === 'dismissed') continue;
       if (typeof item.title === 'string' && item.title.trim().length > 0) {
         parts.push(item.title);
       }
@@ -736,7 +736,7 @@ export function buildCrmCareActivityPrefill(input: {
   meetingTitle?: string | null;
   summary?: string | null;
   decisions?: readonly string[] | null;
-  actionItems?: readonly Pick<MeetingActionItem, 'title' | 'whenDate' | 'status'>[] | null;
+  actionItems?: readonly Pick<MeetingActionItem, 'title' | 'whenDate' | 'stage' | 'status'>[] | null;
   startedAt?: string | null;
   durationSeconds?: number | null;
   fallbackTitle: string;
@@ -768,7 +768,7 @@ export function buildCrmCareActivityPrefill(input: {
   let nextStepDueOn = '';
   if (Array.isArray(input.actionItems)) {
     for (const item of input.actionItems) {
-      if (!item || item.status === 'dismissed') continue;
+      if (!item || item.stage !== 'published' || item.status === 'dismissed') continue;
       const itemTitle = cleanSingleLineText(item.title);
       if (itemTitle.length === 0) continue;
       nextStepText = truncateUtf16(itemTitle, CRM_ACTIVITY_NEXT_STEP_MAX);
@@ -913,6 +913,7 @@ export interface SanitizedCrmActivityCreated {
   dealId: string | null;
   title: string;
   linkedTaskId: string | null;
+  dealOmitted?: boolean;
 }
 
 export function sanitizeCrmActivityCreated(raw: unknown): SanitizedCrmActivityCreated | null {

@@ -176,12 +176,13 @@ describe('detectMeetingCommercialSignals (deterministic AI-off)', () => {
     expect(signals.contract).toBe(true);
   });
 
-  it('ignores dismissed action items and avoids substring false positives', () => {
+  it('ignores dismissed and draft action items and avoids substring false positives', () => {
     const signals = detectMeetingCommercialSignals({
       title: 'Standard weekly sync and show notes',
       summary: 'No commercial items discussed, just standard standup.',
       actionItems: [
         makeActionItem({ title: 'Gửi báo giá và hợp đồng', status: 'dismissed' }),
+        makeActionItem({ title: 'Draft quote and contract', stage: 'draft', status: 'suggested' }),
       ],
     });
     expect(signals.quote).toBe(false);
@@ -381,6 +382,7 @@ describe('CRM Care Activity prefill and Project Task sync helpers', () => {
       summary: 'Discussed phase 1 scope.\n\n\nConfirmed timeline.',
       decisions: ['Proceed with Phase 1', 'Target January launch'],
       actionItems: [
+        makeActionItem({ title: 'Draft unpublished item', stage: 'draft', status: 'suggested' }),
         makeActionItem({ title: 'Dismissed item', status: 'dismissed' }),
         makeActionItem({ title: 'Send revised quote', whenDate: '2026-12-30', status: 'accepted' }),
       ],
@@ -799,6 +801,9 @@ describe('Typed oRPC action wrappers (actions.ts)', () => {
       },
     );
     expect(allowed.ok).toBe(true);
+    if (allowed.ok) {
+      expect(allowed.value.dealOmitted).toBe(true);
+    }
     expect(createCalls).toBe(1);
     expect(capturedPayload).toMatchObject({
       partyId: UUID_PARTY,
@@ -806,6 +811,166 @@ describe('Typed oRPC action wrappers (actions.ts)', () => {
       title: 'Partner check-in',
     });
     expect(capturedPayload && 'dealId' in capturedPayload).toBe(false);
+  });
+
+  it('prefers matching second linked party for deal in createMeetingCrmActivity and aborts on transient deals.get errors', async () => {
+    const secondPartyId = '99999999-9999-4999-8999-999999999999';
+    let captured: Record<string, unknown> | null = null;
+    const multiPartyClient = {
+      crm: {
+        deals: {
+          get: async ({ dealId }: { dealId: string }) => ({
+            id: dealId,
+            partyId: secondPartyId,
+            title: 'Second Party Deal',
+            partyName: 'Second Co',
+          }),
+        },
+        activities: {
+          create: async (payload: Record<string, unknown>) => {
+            captured = payload;
+            return {
+              id: UUID_ACTIVITY,
+              partyId: secondPartyId,
+              dealId: UUID_DEAL,
+              title: 'Sync call',
+              linkedTaskId: null,
+            };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    const multiRes = await createMeetingCrmActivity(
+      { client: multiPartyClient, isOffline: false },
+      {
+        partyId: null,
+        candidatePartyIds: [UUID_PARTY, secondPartyId],
+        dealId: UUID_DEAL,
+        title: 'Sync call',
+        summary: 'Matched deal customer.',
+        nextStepText: '',
+        nextStepDueOn: '',
+        createNextStepTask: false,
+        orgVisible: true,
+        role: 'member',
+      },
+    );
+    expect(multiRes.ok).toBe(true);
+    expect(captured).toMatchObject({
+      partyId: secondPartyId,
+      dealId: UUID_DEAL,
+      kind: 'meeting',
+    });
+
+    // 429 rate-limited on deals.get MUST NOT call activities.create
+    let createCalls = 0;
+    const rateLimitedClient = {
+      crm: {
+        deals: {
+          get: async () => {
+            const err = new Error('rate limited') as Error & { status?: number; code?: string };
+            err.status = 429;
+            err.code = 'RATE_LIMITED';
+            throw err;
+          },
+        },
+        activities: {
+          create: async () => {
+            createCalls += 1;
+            return {};
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    const rateRes = await createMeetingCrmActivity(
+      { client: rateLimitedClient, isOffline: false },
+      {
+        partyId: UUID_PARTY,
+        candidatePartyIds: [UUID_PARTY],
+        dealId: UUID_DEAL,
+        title: 'Sync call',
+        summary: '',
+        nextStepText: '',
+        nextStepDueOn: '',
+        createNextStepTask: false,
+        orgVisible: true,
+        role: 'member',
+      },
+    );
+    expect(rateRes.ok).toBe(false);
+    if (!rateRes.ok) {
+      expect(rateRes.reason).toBe('rate-limited');
+    }
+    expect(createCalls).toBe(0);
+
+    // Network failure on deals.get MUST NOT call activities.create
+    const networkClient = {
+      crm: {
+        deals: {
+          get: async () => {
+            throw new TypeError('Network request failed');
+          },
+        },
+        activities: {
+          create: async () => {
+            createCalls += 1;
+            return {};
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    const netRes = await createMeetingCrmActivity(
+      { client: networkClient, isOffline: false },
+      {
+        partyId: UUID_PARTY,
+        candidatePartyIds: [UUID_PARTY],
+        dealId: UUID_DEAL,
+        title: 'Sync call',
+        summary: '',
+        nextStepText: '',
+        nextStepDueOn: '',
+        createNextStepTask: false,
+        orgVisible: true,
+        role: 'member',
+      },
+    );
+    expect(netRes.ok).toBe(false);
+    if (!netRes.ok) {
+      expect(netRes.reason).toBe('offline');
+    }
+    expect(createCalls).toBe(0);
+
+    // Network/5xx on activities.create flags OUTCOME_UNKNOWN so user checks timeline before retrying
+    const ambiguousClient = {
+      crm: {
+        activities: {
+          create: async () => {
+            throw new TypeError('Network request failed');
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    const ambiguousRes = await createMeetingCrmActivity(
+      { client: ambiguousClient, isOffline: false },
+      {
+        partyId: UUID_PARTY,
+        title: 'Sync call',
+        summary: '',
+        nextStepText: '',
+        nextStepDueOn: '',
+        createNextStepTask: false,
+        orgVisible: true,
+        role: 'member',
+      },
+    );
+    expect(ambiguousRes.ok).toBe(false);
+    if (!ambiguousRes.ok) {
+      expect(ambiguousRes.code).toBe('OUTCOME_UNKNOWN');
+    }
   });
 
   it('maps attachMeetingTaskToProject success and TASK_ALREADY_IN_PROJECT conflict cleanly', async () => {

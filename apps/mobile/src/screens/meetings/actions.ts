@@ -6245,14 +6245,21 @@ export async function confirmMeetingDealUpdate(
 /**
  * Logs a post-meeting CRM Care Activity (`crm.activities.create`, `kind: 'meeting'`).
  * - Enforces explicit `orgVisibleAck` when the meeting is not org-visible (attendees-only).
- * - Resolves `crm.deals.get` whenever a linked Deal is present: uses `deal.partyId` for Deal-only
- *   meetings, or omits `dealId` if the linked Party differs from the Deal's Party (avoiding
- *   `422 ACTIVITY_DEAL_PARTY_MISMATCH` while honoring the displayed Party target).
+ * - Resolves `crm.deals.get` whenever a linked Deal is present:
+ *   - If no explicit `partyId` is chosen, prefers a linked party in `candidatePartyIds` matching
+ *     `deal.partyId` (or falls back to `deal.partyId`) so the deal stays linked and `touchDealActivity` runs.
+ *   - If an explicit `partyId` is provided and differs from `deal.partyId`, omits `dealId` and marks
+ *     `dealOmitted: true` so the user is informed instead of hitting `422 ACTIVITY_DEAL_PARTY_MISMATCH`.
+ *   - Omits `dealId` on error ONLY for a definitive `DEAL_NOT_FOUND`; all transient/rate-limit/5xx/network
+ *     failures abort BEFORE calling `crm.activities.create` so the draft can be retried cleanly.
+ * - Flags network/5xx failures on `crm.activities.create` with `code: 'OUTCOME_UNKNOWN'` because the
+ *   contracted endpoint does not accept an idempotency key.
  */
 export async function createMeetingCrmActivity(
   deps: MeetingActionDeps,
   input: {
     partyId?: string | null;
+    candidatePartyIds?: readonly string[];
     dealId?: string | null;
     channel?: CrmActivityChannel | null;
     outcome?: CrmActivityOutcome | null;
@@ -6274,29 +6281,46 @@ export async function createMeetingCrmActivity(
     return { ok: false, reason: 'invalid-input', code: 'need-audience' };
   }
 
-  let resolvedPartyId = isValidUuid(input.partyId) ? input.partyId : null;
+  const validCandidates = Array.isArray(input.candidatePartyIds)
+    ? input.candidatePartyIds.filter((id): id is string => isValidUuid(id))
+    : [];
+  const explicitPartyId = isValidUuid(input.partyId) ? input.partyId : null;
+  let resolvedPartyId: string | null = explicitPartyId;
   let effectiveDealId: string | null = isValidUuid(input.dealId) ? input.dealId : null;
+  let dealOmitted = false;
 
   if (effectiveDealId) {
     try {
       const deal = await deps.client.crm.deals.get({ dealId: effectiveDealId });
       const dealPartyId = deal && isValidUuid(deal.partyId) ? deal.partyId : null;
-      if (!resolvedPartyId) {
-        resolvedPartyId = dealPartyId;
-      } else if (!dealPartyId || dealPartyId.toLowerCase() !== resolvedPartyId.toLowerCase()) {
-        // Linked party differs from deal's party: keep the displayed party and omit dealId to avoid mismatch.
+      if (explicitPartyId) {
+        if (!dealPartyId || dealPartyId.toLowerCase() !== explicitPartyId.toLowerCase()) {
+          effectiveDealId = null;
+          dealOmitted = true;
+        }
+      } else if (dealPartyId) {
+        const matchedCandidate = validCandidates.find(
+          (id) => id.toLowerCase() === dealPartyId.toLowerCase(),
+        );
+        resolvedPartyId = matchedCandidate ?? dealPartyId;
+      } else {
+        resolvedPartyId = validCandidates[0] ?? null;
         effectiveDealId = null;
+        dealOmitted = true;
       }
     } catch (error) {
-      if (isStepUpRequired(error) || isMfaRequired(error) || isAuthBlockingError(error)) {
+      const { code } = readErrorCodeAndStatus(error);
+      const fallbackParty = explicitPartyId ?? validCandidates[0] ?? null;
+      if (code === 'DEAL_NOT_FOUND' && fallbackParty) {
+        resolvedPartyId = fallbackParty;
+        effectiveDealId = null;
+        dealOmitted = true;
+      } else {
         return mapOptionalModuleError(error, 'crm', ['DEAL_NOT_FOUND'], deps.onKernelError);
       }
-      if (!resolvedPartyId) {
-        return mapOptionalModuleError(error, 'crm', ['DEAL_NOT_FOUND'], deps.onKernelError);
-      }
-      // Party link is valid even if the deal could not be verified: omit dealId and proceed with partyId.
-      effectiveDealId = null;
     }
+  } else if (!resolvedPartyId) {
+    resolvedPartyId = validCandidates[0] ?? null;
   }
 
   if (!resolvedPartyId) {
@@ -6326,14 +6350,27 @@ export async function createMeetingCrmActivity(
     const raw = await deps.client.crm.activities.create(built.payload);
     const parsed = sanitizeCrmActivityCreated(raw);
     if (!parsed) return { ok: false, reason: 'refused' };
-    return { ok: true, value: parsed };
+    return {
+      ok: true,
+      value: dealOmitted ? { ...parsed, dealOmitted: true } : parsed,
+    };
   } catch (error) {
-    return mapOptionalModuleError(
+    const mapped = mapOptionalModuleError<SanitizedCrmActivityCreated>(
       error,
       'crm',
       ['PARTY_NOT_FOUND', 'DEAL_NOT_FOUND', 'ACTIVITY_NOT_FOUND', 'ACTIVITY_DEAL_PARTY_MISMATCH'],
       deps.onKernelError,
     );
+    if (!mapped.ok) {
+      const { status } = readErrorCodeAndStatus(error);
+      const isAmbiguousCommit =
+        mapped.reason === 'offline' ||
+        (mapped.reason === 'refused' && typeof status === 'number' && status >= 500);
+      if (isAmbiguousCommit) {
+        return { ...mapped, code: 'OUTCOME_UNKNOWN' };
+      }
+    }
+    return mapped;
   }
 }
 
