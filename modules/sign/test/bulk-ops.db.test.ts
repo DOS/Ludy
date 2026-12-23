@@ -271,9 +271,9 @@ suite('eSign Wave 38C Bulk Send Operations Console on PostgreSQL 17 (#11872)', (
     viewerA = await upsertIdentity(appDb, { issuer: 'bulk-ops', subject: 'viewer-a', email: 'viewera@bulkops.test', name: 'Viewer A' });
     ownerB = await upsertIdentity(appDb, { issuer: 'bulk-ops', subject: 'owner-b', email: 'ownerb@bulkops.test', name: 'Owner B' });
 
-    const createdA = await createOrg(appDb, { name: 'Bulk Ops Org A', slug: 'bulk-ops-org-a', ownerId: ownerA });
+    const createdA = await createOrg(runtime, asUser(ownerA), 'Bulk Ops Org A');
     orgA = createdA.orgId;
-    const createdB = await createOrg(appDb, { name: 'Bulk Ops Org B', slug: 'bulk-ops-org-b', ownerId: ownerB });
+    const createdB = await createOrg(runtime, asUser(ownerB), 'Bulk Ops Org B');
     orgB = createdB.orgId;
 
     await adminPool.query(

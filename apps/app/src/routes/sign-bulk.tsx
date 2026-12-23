@@ -20,7 +20,6 @@ import { SignBulkWizard } from '../components/sign/sign-bulk-wizard.tsx';
 import { DataTable, Empty, ListSkeleton, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import {
   SIGN_BULK_MAX_RETRY_ATTEMPTS,
   SIGN_BULK_OPS_STATUSES,
@@ -297,8 +296,19 @@ export function SignBulkBatchDetailPage() {
   const t = useTranslations('sign.bulk');
   const signT = useTranslations('sign');
   const f = useFormat();
-  const coworkerNames = useCoworkerNames();
-  const gmName = coworkerNames.gm;
+
+  const opsStatusLabel = (st: SignBulkOpsStatus): string => {
+    switch (st) {
+      case 'viewed':
+        return t('opsStatusViewed');
+      case 'signed':
+        return t('opsStatusSigned');
+      case 'declined':
+        return t('opsStatusDeclined');
+      default:
+        return t(`recipientStatuses.${st}`);
+    }
+  };
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const { slug, batchId = '' } = useParams({ strict: false }) as { slug?: string; batchId?: string };
 
@@ -683,7 +693,7 @@ export function SignBulkBatchDetailPage() {
                         onClick={() => setStatusFilter(active ? 'all' : st)}
                         data-testid={`sign-bulk-ops-pill-${st}`}
                       >
-                        <span className="text-xs text-muted-foreground">{t(`opsStatuses.${st}`)}</span>
+                        <span className="text-xs text-muted-foreground">{opsStatusLabel(st)}</span>
                         <span className="text-base font-semibold tabular-nums text-foreground">{count}</span>
                       </Button>
                     );
@@ -709,7 +719,7 @@ export function SignBulkBatchDetailPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <CardTitle className="text-base">{t('anomalyCardTitle')}</CardTitle>
                 <Badge variant={anomalySummary?.source === 'ai' ? 'brand' : 'secondary'}>
-                  {anomalySummary?.source === 'ai' ? t('anomalyVyBadge', { gm: gmName }) : t('anomalyDeterministicBadge')}
+                  {anomalySummary?.source === 'ai' ? t('anomalyVyBadge') : t('anomalyDeterministicBadge')}
                 </Badge>
               </div>
               <Button
@@ -721,8 +731,8 @@ export function SignBulkBatchDetailPage() {
                 data-testid="sign-bulk-vy-anomaly-btn"
               >
                 {anomalyMutation.isPending
-                  ? t('anomalyRunningVyButton', { gm: gmName })
-                  : t('anomalyRunVyButton', { gm: gmName })}
+                  ? t('anomalyRunningVyButton')
+                  : t('anomalyRunVyButton')}
               </Button>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -803,7 +813,7 @@ export function SignBulkBatchDetailPage() {
                     </TabsTrigger>
                     {SIGN_BULK_OPS_STATUSES.map((st) => (
                       <TabsTrigger key={st} value={st} className="min-h-11" data-testid={`sign-bulk-filter-${st}`}>
-                        {t(`opsStatuses.${st}`)} ({statusBreakdown[st]})
+                        {opsStatusLabel(st)} ({statusBreakdown[st]})
                       </TabsTrigger>
                     ))}
                   </TabsList>
@@ -841,7 +851,7 @@ export function SignBulkBatchDetailPage() {
                       </TableCell>
                       <TableCell data-label={t('colStatus')} className="space-y-1">
                         <Badge variant={OPS_BADGE_VARIANT[opsStatus]}>
-                          {t(`opsStatuses.${opsStatus}`)}
+                          {opsStatusLabel(opsStatus)}
                         </Badge>
                         {recipient.errorCode ? (
                           <p className="text-xs font-mono text-destructive">{recipient.errorCode}</p>

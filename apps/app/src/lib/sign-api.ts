@@ -11,7 +11,6 @@ import {
   SIGN_BULK_MAX_RETRY_ATTEMPTS,
   SIGN_BULK_MFA_THRESHOLD,
   SIGN_BULK_OPS_STATUSES,
-  SIGN_BULK_RECIPIENT_STATUSES,
   SIGN_COMMENT_BODY_MAX,
   SIGN_COMMENT_QUOTE_MAX,
   SIGN_DEPOSIT_DUE_DAYS_MAX,
@@ -259,7 +258,6 @@ export {
   SIGN_BULK_MAX_RETRY_ATTEMPTS,
   SIGN_BULK_MFA_THRESHOLD,
   SIGN_BULK_OPS_STATUSES,
-  SIGN_BULK_RECIPIENT_STATUSES,
   SIGN_DEPOSIT_DUE_DAYS_MAX,
   type SignBulkAnomalySummaryInput,
   type SignBulkAnomalySummaryResult,
@@ -2238,16 +2236,6 @@ export function useCreateSignBulkMutation() {
     mutationFn: (input: SignBulkCreateInput) => signApi.createBulkBatch(input),
     onSuccess: async (res) => {
       await invalidateSignBulkQueries(qc, res.bulkSendId);
-    },
-  });
-}
-
-export function useCancelSignBulkMutation() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (bulkSendId: string) => signApi.cancelBulkBatch(bulkSendId),
-    onSuccess: async (_res, bulkSendId) => {
-      await invalidateSignBulkQueries(qc, bulkSendId);
     },
   });
 }

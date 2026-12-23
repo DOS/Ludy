@@ -1404,7 +1404,7 @@ const bulkSendCancelPending = defineCommand({
       cancelledCount: queuedIds.length,
       totalCancelled,
       remainingMergingCount: mergingCount,
-      ...(cleanReason ? { reason: cleanReason } : {}),
+      hasReason: Boolean(cleanReason),
     });
 
     return {
@@ -3240,7 +3240,7 @@ const bulkSendAnomalySource = defineQuery({
       isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
     ]);
 
-    const nowMs = ctx.now.getTime();
+    const nowMs = Date.now();
     const reasonCounts = new Map<string, number>();
     const stalledRecipientIds: string[] = [];
     const invalidRecipientIds: string[] = [];
