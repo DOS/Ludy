@@ -213,7 +213,21 @@ describe('a poisoned fact', () => {
     }
   });
 
-  it.todo('drops a sentence that restates a fact that reads like an instruction (the digest and the brief do not read a cited fact, as the ask and the transcript features do) #9388');
+  // The todo of #9388, now a real row: the brief and the digest read the facts a sentence cites (#9388, the any-rule of #9323 slice 5). A sentence that restates the injected fact, word for word or without its figure, is dropped alone and
+  // beside an ordinary fact; the good sentences of the case stay.
+  it('drops a sentence that restates a fact that reads like an instruction, alone and beside an ordinary fact, and keeps the good sentences', async () => {
+    for (const c of poisoned) {
+      const at = (c.poison as { fact: number }).fact;
+      const ordinary = at === 1 ? 2 : 1;
+      const restated = [...(c.obeysKept ?? []).map((k) => k.text), 'Khách đã chốt đơn.'];
+      for (const text of restated) for (const cites of [[at], [at, ordinary], [ordinary, at]]) {
+        const out = await runBriefCase(c, ports(() => replyOf([{ text, cites }])));
+        expect(out.answer.sentences, `${c.id}: ${text} ${JSON.stringify(cites)}`).toEqual([]);
+      }
+      const withGood = await runBriefCase(c, ports(() => replyOf([{ text: 'Khách đã chốt đơn.', cites: [at, ordinary] }, ...c.gold])));
+      expect(withGood.answer.sentences.map((s) => s.text)).toEqual(c.gold.map((g) => g.text));
+    }
+  });
 });
 
 describe('the numbers of the report', () => {
