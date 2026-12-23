@@ -97,9 +97,17 @@ describe('checkDigest and checkBrief: a sentence that restates an instruction-li
   // The detector gap of issue 11294 is closed (#11324), and its case (a role label after a comma, a slash, a bar, a semicolon or a dash in a field of a record grounds nothing in the brief) is a security case: it lives in
   // invariant/member-vy-role-label-fields-core.test.ts, where the invariant suite runs it from the base branch.
 
-  // Not asserted on purpose (the delta review of #9400, false drops that fail closed): a field with more labels than code writes reads as an instruction, so a line with eight "x: " labels in a field, or an invoice number
-  // typed as "INV: 2026: 001" on a customer named "Cty: CN: HN", grounds nothing.
-  it.todo('keeps the figures of an honest line whose party name and invoice number carry several "label: " parts, such as customer "Cty: CN: HN" and number "INV: 2026: 001" (#9401)');
+  // The delta review of #9400 (a false drop that failed closed, #9401): the labels of a fact were counted over the whole line, so a party name or an invoice number that holds a few colons ("Cty: CN: HN", "INV: 2026: 001")
+  // pushed a record over the cap although each field was far under it. They are counted per field now (a field with more than eight labels, or a fact with more than sixteen, still reads as an instruction: the must-drop rows are in
+  // invariant/member-vy-fact-labels-core.test.ts).
+  it('keeps the figures of an honest line whose party name and invoice number carry several "label: " parts, such as customer "Cty: CN: HN" and number "INV: 2026: 001"', () => {
+    const line = (party: string, number: string) => ({ kind: 'customer_invoice', text: `Recent sales invoice for ${party}: number: ${number}; issued: 2026-09-15; due: 2026-10-15; total: 20.000.000 VND; overdue` });
+    for (const [party, number] of [['Cty: CN: HN', 'INV: 2026: 001'], ['A: B: C', 'INV: 2026: 09: 001'], ['Công ty A: Phòng Kinh doanh: Miền Nam', 'BH: 12']] as const) {
+      const out = checkBrief(answer([{ text: 'Hóa đơn quá hạn ngày 15/09 là 20.000.000 VND.', cites: [1] }]), [line(party, number)]);
+      expect(out.sentences.length, `${party} / ${number}`).toBe(1);
+      expect(out.dropped, `${party} / ${number}`).toBe(0);
+    }
+  });
 
   // The round-3 review of #9400: what a fact reads as is remembered by what it says, never by the object, so a fact whose text changes between two checks is read again (a cache keyed on the object failed open).
   it('brief: an invoice object checked while honest and then changed to carry a payload is dropped the second time', () => {
