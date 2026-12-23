@@ -5,7 +5,7 @@
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { QUOTE_BANK_NOTE_MAX, QUOTE_PHONE_MAX, QUOTE_TEXT_MAX, QUOTE_VALID_DAYS_MAX, QUOTE_VALID_DAYS_MIN, type Quote, type QuoteLinkCreated, type QuoteSummary } from '@ludy/kernel-contract';
+import { QUOTE_BANK_NOTE_MAX, QUOTE_PHONE_MAX, QUOTE_TEXT_MAX, QUOTE_VALID_DAYS_MAX, QUOTE_VALID_DAYS_MIN, zQuoteDiscountThreshold, type Quote, type QuoteLinkCreated, type QuoteSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -66,7 +66,8 @@ export function NewLink({ quote, link }: { quote: Quote; link: QuoteLinkCreated 
 
 // The send controls of a saved draft: by link (the person then copies it) or by email (queued with the link). Not offered while there are unsaved changes, since a
 // send is of what was saved.
-export function QuoteSendPanel({ quote, dirty, onSent }: { quote: Quote; dirty: boolean; onSent: (sent: { quote: Quote; link: QuoteLinkCreated | null; mailed: string | null }) => void }) {
+// `canManage`: an owner or an admin, who sends any discount and approves a member's (#11936).
+export function QuoteSendPanel({ quote, dirty, canManage = false, onSent }: { quote: Quote; dirty: boolean; canManage?: boolean; onSent: (sent: { quote: Quote; link: QuoteLinkCreated | null; mailed: string | null }) => void }) {
   const t = useTranslations('quotes.send');
   const [via, setVia] = useState<'link' | 'email'>('link');
   const [to, setTo] = useState('');
@@ -103,8 +104,10 @@ export function QuoteSendPanel({ quote, dirty, onSent }: { quote: Quote; dirty: 
   });
   // This panel sits inside the editor's <form> and has no form of its own: a nested form's submit bubbles up and would run the editor's save with the same version as
   // the send (#2825). So the button is a plain button, and Enter in the address box sends instead of submitting the editor.
+  // A member's quote above the org's discount threshold waits for an owner or an admin; the server refuses the send too.
+  const waitsForApproval = !canManage && quote.discountApproval != null && quote.discountApproval.state !== 'approved';
   const sendNow = () => {
-    if (!dirty && !send.isPending) send.mutate();
+    if (!dirty && !waitsForApproval && !send.isPending) send.mutate();
   };
   return (
     <div role="group" className="space-y-3 rounded-lg border border-border bg-card p-3.5" aria-label={t('title')} data-testid="quote-send">
@@ -152,11 +155,53 @@ export function QuoteSendPanel({ quote, dirty, onSent }: { quote: Quote; dirty: 
           compact
         />
       )}
+      <QuoteDiscountNotice quote={quote} dirty={dirty} canManage={canManage} />
       {dirty && <p className="text-xs text-muted-foreground">{t('saveFirst')}</p>}
       {send.error && <ErrorText>{errorMessage(send.error)}</ErrorText>}
-      <Button type="button" size="sm" className={`w-full justify-center ${PHONE_TARGET}`} loading={send.isPending} disabled={dirty} onClick={sendNow}>
+      <Button type="button" size="sm" className={`w-full justify-center ${PHONE_TARGET}`} loading={send.isPending} disabled={dirty || waitsForApproval} onClick={sendNow}>
         {via === 'email' ? t('sendEmail') : t('sendLink')}
       </Button>
+    </div>
+  );
+}
+
+// A draft discounted above the org's threshold (#11936): what the discount is, where its approval stands, and the one step this person can take. Nothing shows while no threshold is set or the
+// discount is within it. The buttons are plain ones: the panel sits inside the editor's form.
+function QuoteDiscountNotice({ quote, dirty, canManage }: { quote: Quote; dirty: boolean; canManage: boolean }) {
+  const t = useTranslations('quotes.discountApproval');
+  const f = useFormat();
+  const input = { quoteId: quote.id, version: quote.version };
+  const request = useMutation({ mutationFn: () => client.crm.quotes.requestDiscountApproval(input), onSettled: refreshQuoteQueries });
+  const decide = useMutation({ mutationFn: (approve: boolean) => client.crm.quotes.decideDiscount({ ...input, approve }), onSettled: refreshQuoteQueries });
+  const discount = quote.discountApproval;
+  if (!discount) return null;
+  const { state } = discount;
+  const error = request.error ?? decide.error;
+  const busy = request.isPending || decide.isPending;
+  return (
+    <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground" data-testid="quote-discount-approval">
+      <div role="status" className="space-y-0.5">
+        <p className="font-medium">{t('above', { percent: f.decimal(discount.percent, 2), threshold: f.decimal(discount.thresholdPercent, 2) })}</p>
+        <p className="text-xs text-muted-foreground">{t(canManage ? `manager.${state}` : `member.${state}`)}</p>
+      </div>
+      {!canManage && state === 'needed' && (
+        <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} loading={request.isPending} disabled={dirty} onClick={() => request.mutate()}>
+          {t('request')}
+        </Button>
+      )}
+      {canManage && state !== 'approved' && (
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} loading={decide.isPending && decide.variables === true} disabled={dirty || busy} onClick={() => decide.mutate(true)}>
+            {t('approve')}
+          </Button>
+          {state === 'requested' && (
+            <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} loading={decide.isPending && decide.variables === false} disabled={dirty || busy} onClick={() => decide.mutate(false)}>
+              {t('decline')}
+            </Button>
+          )}
+        </div>
+      )}
+      {error && <ErrorText>{errorMessage(error)}</ErrorText>}
     </div>
   );
 }
@@ -219,7 +264,7 @@ export function QuoteSettingsForm() {
   return <SettingsFields initial={setting.data} />;
 }
 
-function SettingsFields({ initial }: { initial: { validDays: number; defaultVat: string; defaultTerms: string | null; phone: string | null; email: string | null; bankNote: string | null; logoFileId: string | null } }) {
+function SettingsFields({ initial }: { initial: { validDays: number; defaultVat: string; defaultTerms: string | null; phone: string | null; email: string | null; bankNote: string | null; logoFileId: string | null; discountApprovalThresholdPct?: string | null | undefined } }) {
   const t = useTranslations('quotes.settings');
   const [validDays, setValidDays] = useState(String(initial.validDays));
   const [vat, setVat] = useState(initial.defaultVat);
@@ -227,10 +272,14 @@ function SettingsFields({ initial }: { initial: { validDays: number; defaultVat:
   const [phone, setPhone] = useState(initial.phone ?? '');
   const [email, setEmail] = useState(initial.email ?? '');
   const [bank, setBank] = useState(initial.bankNote ?? '');
+  const [threshold, setThreshold] = useState(initial.discountApprovalThresholdPct ?? '');
   const [saved, setSaved] = useState(false);
+  // Typed with a comma or a point; empty is off.
+  const thresholdPct = threshold.trim().replace(',', '.');
+  const thresholdValid = thresholdPct === '' || zQuoteDiscountThreshold.safeParse(thresholdPct).success;
   const save = useMutation({
     mutationFn: () =>
-      client.crm.quotes.setSetting({ validDays: Number(validDays), defaultVat: vat, defaultTerms: terms.trim() || null, phone: phone.trim() || null, email: email.trim() || null, bankNote: bank.trim() || null }),
+      client.crm.quotes.setSetting({ validDays: Number(validDays), defaultVat: vat, defaultTerms: terms.trim() || null, phone: phone.trim() || null, email: email.trim() || null, bankNote: bank.trim() || null, discountApprovalThresholdPct: thresholdPct || null }),
     onSuccess: () => {
       refreshQuoteQueries();
       setSaved(true);
@@ -259,6 +308,9 @@ function SettingsFields({ initial }: { initial: { validDays: number; defaultVat:
           </NativeSelect>
         )}
       </Field>
+      <Field label={t('discountThreshold')} hint={t('discountThresholdHint')} error={thresholdValid ? undefined : t('discountThresholdInvalid')} className="sm:col-span-2">
+        {(c) => <Input {...c} inputMode="decimal" autoComplete="off" maxLength={6} className="sm:max-w-40" value={threshold} onChange={(e) => setThreshold(e.target.value)} />}
+      </Field>
       <Field label={t('phone')}>{(c) => <Input {...c} type="tel" maxLength={QUOTE_PHONE_MAX} value={phone} onChange={(e) => setPhone(e.target.value)} />}</Field>
       <Field label={t('email')}>{(c) => <Input {...c} type="email" maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} />}</Field>
       <QuoteLogoField fileId={initial.logoFileId} />
@@ -274,7 +326,7 @@ function SettingsFields({ initial }: { initial: { validDays: number; defaultVat:
         </div>
       )}
       <div className="flex gap-2 sm:col-span-2">
-        <Button type="submit" loading={save.isPending} disabled={!valid}>
+        <Button type="submit" loading={save.isPending} disabled={!valid || !thresholdValid}>
           {t('save')}
         </Button>
         {saved && (

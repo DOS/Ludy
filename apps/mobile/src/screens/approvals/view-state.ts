@@ -485,6 +485,10 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Báo giá sắp hết hiệu lực',
     en: 'Quote is about to expire',
   },
+  'crm.quoteDiscountApproval': {
+    vi: 'Một báo giá giảm giá vượt ngưỡng đang chờ bạn duyệt',
+    en: 'A quote discount above your threshold is waiting for your approval',
+  },
   'crm.nextStepsMore': {
     vi: '{count} deal khác cần được theo dõi',
     en: '{count} more deal(s) need follow-up',

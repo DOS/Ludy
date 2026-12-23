@@ -174,6 +174,31 @@ export const crmToday = defineQuery({
         });
       }
       const isManager = ctx.role === 'owner' || ctx.role === 'admin';
+      // Discounts above the org's threshold that a member asked an owner or an admin to approve (#11936): drafts asked about as they now stand, oldest first.
+      if (isManager) {
+        const asked = await ctx.trx
+          .selectFrom('ludy_crm.quote')
+          .select(['id', 'deal_id', 'total', 'currency'])
+          .where('org_id', '=', ctx.orgId)
+          .where('status', '=', 'draft')
+          .whereRef('discount_requested_version', '=', 'version')
+          .orderBy('discount_requested_at')
+          .orderBy('id')
+          .limit(DEAL_ITEMS)
+          .execute();
+        for (const quote of asked) {
+          items.push({
+            kind: 'flag',
+            app: 'crm',
+            id: `quote-discount:${quote.id}`,
+            title: { key: 'crm.quoteDiscountApproval' },
+            severity: 'warn',
+            amount: quote.total,
+            currency: quote.currency,
+            href: `/deals/${quote.deal_id}?quote=${quote.id}`,
+          });
+        }
+      }
       const shipmentCounts = await sql<{ failed_orders: string; delivered_unmarked_orders: string }>`
         SELECT
           COUNT(DISTINCT CASE WHEN s.status = 'delivery_failed' THEN o.id END)::text AS failed_orders,

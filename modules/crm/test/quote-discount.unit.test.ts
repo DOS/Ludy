@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The discount threshold of a quote (#11936): the one deterministic rule the send, the request and the approval card share, on decimal strings.
+import { describe, expect, it } from 'vitest';
+import { discountAbove, discountBlocks, type DiscountLine } from '../src/quote-discount.ts';
+
+const line = (quantity: string, unitPrice: string, discountPercent: string, optional = false): DiscountLine => ({ quantity, unitPrice, discountPercent, optional });
+
+describe('discountAbove', () => {
+  it('lets a discount at the threshold through and stops one just above it', () => {
+    expect(discountAbove([line('1', '1000000', '10')], '10')).toBeNull();
+    expect(discountAbove([line('1', '1000000', '10.00')], '10.00')).toBeNull();
+    expect(discountAbove([line('1', '1000000', '10.01')], '10')).toBe('10.01');
+  });
+
+  it('weighs the lines together by their price, not each on its own', () => {
+    // 50% off a tenth of the value is 5% off the quote.
+    expect(discountAbove([line('1', '100000', '50'), line('9', '100000', '0')], '10')).toBeNull();
+    // 12% and 9% of equal prices are 10.5%.
+    expect(discountAbove([line('1', '100000', '12'), line('1', '100000', '9')], '10')).toBe('10.5');
+  });
+
+  it('counts an optional line above the threshold, since the customer can take it, and ignores one that only lowers the discount', () => {
+    expect(discountAbove([line('1', '100000', '0'), line('1', '900000', '50', true)], '10')).toBe('45');
+    // The customer can leave the undiscounted option out: what is left is 20%.
+    expect(discountAbove([line('1', '100000', '20'), line('9', '100000', '0', true)], '10')).toBe('20');
+  });
+
+  it('is exact on decimals and never shows a percent equal to a threshold it is above', () => {
+    // 0.1 x 3 in binary floating point is not 0.3: a decimal sum is.
+    expect(discountAbove([line('0.1', '3', '10'), line('0.2', '3', '10')], '10')).toBeNull();
+    expect(discountAbove([line('1', '999999999', '10'), line('1', '1', '11')], '10')).toBe('10.01');
+  });
+
+  it('works in any currency amount, with a zero threshold and with nothing priced', () => {
+    expect(discountAbove([line('3', '19.99', '15')], '12.5')).toBe('15');
+    expect(discountAbove([line('1', '100', '0')], '0')).toBeNull();
+    expect(discountAbove([line('1', '100', '0.01')], '0')).toBe('0.01');
+    expect(discountAbove([line('1', '0', '100')], '10')).toBeNull();
+    expect(discountAbove([], '0')).toBeNull();
+  });
+});
+
+describe('discountBlocks', () => {
+  const above = (state: 'needed' | 'requested' | 'approved') => ({ percent: '15', thresholdPercent: '10', state });
+  it('holds a member until the approval, never an owner or an admin, and nobody when nothing is above', () => {
+    expect(discountBlocks(above('needed'), 'member')).toBe(true);
+    expect(discountBlocks(above('requested'), 'member')).toBe(true);
+    expect(discountBlocks(above('approved'), 'member')).toBe(false);
+    expect(discountBlocks(above('needed'), null)).toBe(true);
+    expect(discountBlocks(above('needed'), 'owner')).toBe(false);
+    expect(discountBlocks(above('needed'), 'admin')).toBe(false);
+    expect(discountBlocks(null, 'member')).toBe(false);
+  });
+});

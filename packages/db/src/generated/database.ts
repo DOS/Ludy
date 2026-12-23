@@ -1618,6 +1618,7 @@ export interface CrmQuoteSettingTable {
   email: string | null;
   bank_note: string | null;
   logo_file_id: string | null;
+  discount_approval_threshold_pct: string | null;
 }
 
 /** ludy_crm.quote */
@@ -1683,6 +1684,13 @@ export interface CrmQuoteTable {
   payment_paid_source: string | null;
   payment_paid_ref_id: string | null;
   payment_paid_amount: string | null;
+  discount_requested_version: number | null;
+  discount_requested_by: string | null;
+  discount_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  discount_approved_version: number | null;
+  discount_approved_by: string | null;
+  discount_approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  discount_approved_pct: string | null;
 }
 
 /** ludy_crm.rep_style_profile */

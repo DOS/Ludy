@@ -376,6 +376,7 @@ type SentState = { link: QuoteLinkCreated | null; mailed: string | null };
 export function QuoteEditor({
   quote,
   canEdit,
+  canManage,
   sent,
   onSent,
   onClose,
@@ -393,6 +394,7 @@ export function QuoteEditor({
 }: {
   quote: Quote;
   canEdit: boolean;
+  canManage?: boolean | undefined;
   sent: SentState | null;
   onSent: (done: SentState) => void;
   onClose: () => void;
@@ -891,7 +893,7 @@ export function QuoteEditor({
             {!readOnly && !sent && meetingsInstalled() && (
               <QuoteMinutesCheck key={`${quote.id}-${quote.version}`} quoteId={quote.id} quoteVersion={quote.version} dirty={dirty} />
             )}
-            {!readOnly && !sent && <QuoteSendPanel quote={quote} dirty={dirty} onSent={(done) => onSent({ link: done.link, mailed: done.mailed })} />}
+            {!readOnly && !sent && <QuoteSendPanel quote={quote} dirty={dirty} canManage={canManage ?? false} onSent={(done) => onSent({ link: done.link, mailed: done.mailed })} />}
             {!isDraft && <QuoteLinks quote={quote} canEdit={canEdit} />}
           </div>
         </div>
@@ -1485,6 +1487,7 @@ export function DealQuotes({
             key={`${opened.data.id}:${opened.data.version}`}
             quote={opened.data}
             canEdit={canEdit}
+            canManage={canManage}
             sent={sentFor?.quoteId === opened.data.id ? sentFor : null}
             fallbackCurrency={dealCurrency}
             orgBaseCurrency={org.data?.baseCurrency}

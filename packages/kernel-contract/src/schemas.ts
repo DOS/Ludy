@@ -1190,6 +1190,7 @@ export const zEngageProposalAbout = z.object({
     'zaloBroadcastCooldown',
     'citationState',
     'recipientMismatch',
+    'requiresDiscountApproval',
     'conversationMoved',
     'targetComment',
     'packPosts',

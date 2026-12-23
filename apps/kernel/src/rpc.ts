@@ -6349,6 +6349,8 @@ export function createRpcHandler(
         decline: os.crm.quotes.decline.handler(crmCommand('crm.quote.decline')),
         confirmPayment: os.crm.quotes.confirmPayment.handler(crmCommand('crm.quote.confirm_payment')),
         dismissPaymentProposal: os.crm.quotes.dismissPaymentProposal.handler(crmCommand('crm.quote.dismiss_payment_proposal')),
+        requestDiscountApproval: os.crm.quotes.requestDiscountApproval.handler(crmCommand('crm.quote.request_discount_approval')),
+        decideDiscount: os.crm.quotes.decideDiscount.handler(crmCommand('crm.quote.decide_discount')),
         syncPaymentMatches: os.crm.quotes.syncPaymentMatches.handler(crmCommand('crm.quote.sync_payment_matches')),
         setSetting: os.crm.quotes.setSetting.handler(crmCommand('crm.quote_setting.set')),
         setLogo: os.crm.quotes.setLogo.handler(crmCommand('crm.quote_setting.logo_set')),

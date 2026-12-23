@@ -670,6 +670,18 @@ describe('typed renderers on every kind of card (#8200)', () => {
     expect(vi).not.toContain('engageAbout');
   });
 
+  it('says when a quote is discounted above the org\'s threshold (#11936), in both languages, and nothing otherwise', () => {
+    const base = KINDS.find((k) => k.kind === 'crm.quote_send')!;
+    const flagged: EngageProposalView = { ...base.view, about: [...base.view.about, { label: 'requiresDiscountApproval', value: '12.5% > 10%' }] };
+    const vi = render('vi', 'pending', flagged, base.kind);
+    expect(vi).toContain('data-testid="engage-discount-above"');
+    expect(vi).toContain('Cảnh báo: ');
+    expect(vi).toContain('vượt ngưỡng bạn đặt (12.5% &gt; 10%)');
+    expect(render('en', 'pending', flagged, base.kind)).toContain('above your threshold (12.5% &gt; 10%)');
+    expect(render('en', 'pending', base.view, base.kind)).not.toContain('engage-discount-above');
+    expect(vi).not.toContain('engageAbout');
+  });
+
   it('names the act on the approve button of every kind, in both languages, and the generic verb for an unknown kind', async () => {
     const { engageApproveKey } = await import('../src/components/engage-proposal-card.tsx');
     const verbs = new Set<string>();
