@@ -862,7 +862,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     undefined,
     counts.data !== undefined,
   );
-  const facetsOptions = orpc.conversations.inboxFacets.queryOptions({ input: {} });
+  const facetsOptions = orpc.conversations.inboxFacets.queryOptions({ input: inboxCountsInput(search) });
   const facets = useQuery({
     ...facetsOptions,
     enabled: facetsActive,
@@ -1302,7 +1302,17 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     (search.assignee ? 1 : 0) +
     (search.intent ? 1 : 0) +
     (canWrite && status === 'new' && search.order === 'intent' ? 1 : 0);
-  const selectedChannelName = search.channel ? channelList.find((c) => c.id === search.channel)?.displayName ?? search.channel : null;
+  const everyChannelList = (everyChannel.data ?? []).filter((c) => c.status !== 'revoked');
+  const selectedChannelName = search.channel
+    ? facets.data?.byChannel?.find((c) => c.connectionId === search.channel)?.displayName ??
+      everyChannelList.find((c) => c.id === search.channel)?.displayName ??
+      channelList.find((c) => c.id === search.channel)?.displayName ??
+      search.channel
+    : null;
+  const filterChannelOptions =
+    search.channel && !channelList.some((c) => c.id === search.channel)
+      ? [...channelList, { id: search.channel, displayName: selectedChannelName ?? search.channel }]
+      : channelList;
   const activeChips: FilterChip[] = [];
   if (selectedChannelName) {
     activeChips.push({
@@ -1493,7 +1503,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                         data-testid="inbox-channel"
                       >
                         <option value="">{ti('filters.channelAll')}</option>
-                        {channelList.map((c) => (
+                        {filterChannelOptions.map((c) => (
                           <option key={c.id} value={c.id}>
                             {c.displayName}
                           </option>

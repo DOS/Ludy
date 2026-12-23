@@ -133,8 +133,9 @@ export function isSocialInboxPath(pathname: string): boolean {
 }
 
 /** Whether the current route owns a secondary sidebar menu (an installed App with sub-navigation, or Settings). */
-export function hasSecondaryNav(app: AppId | null, apps: readonly InstalledApp[], pathname: string): boolean {
-  if (app === 'messenger' || isVyWorkspacePath(pathname) || isSocialInboxPath(pathname)) return false;
+export function hasSecondaryNav(app: AppId | null, apps: readonly InstalledApp[], pathname: string, inboxSplitUp = true): boolean {
+  if (app === 'messenger' || isVyWorkspacePath(pathname)) return false;
+  if (inboxSplitUp && isSocialInboxPath(pathname)) return false;
   const firstSegment = parseOrgPathname(pathname)?.segments[0]?.toLowerCase();
   if (firstSegment && RAIL_ONLY_SCREENS.has(firstSegment)) return false;
   return (app !== null && apps.some((a) => a.id === app)) || isSettingsPath(pathname);

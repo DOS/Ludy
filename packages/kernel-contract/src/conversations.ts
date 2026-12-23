@@ -1004,7 +1004,10 @@ export type ConversationCounted = z.infer<typeof zConversationCounted>;
 // Grouped facet counts for the 3-column Customer Inbox (#12162): assignee views (open threads),
 // status counts, kind counts, and per-channel open/unread counts scoped strictly to channels and
 // conversations visible to the caller under tenant RLS and conversation_access RBAC.
-export const zConversationInboxFacetsInput = z.strictObject({});
+export const zConversationInboxFacetsInput = z.strictObject({
+  kind: zConversationKind.optional(),
+  connectionId: zId.optional(),
+});
 export type ConversationInboxFacetsInput = z.infer<typeof zConversationInboxFacetsInput>;
 export const zConversationChannelFacet = z.strictObject({
   connectionId: zId,

@@ -210,7 +210,25 @@ suite('kernel.conversation.inbox_facets (#12162)', () => {
     ]);
     expect(plainFacets.byChannel.some((c) => c.connectionId === chZalo)).toBe(false);
 
-    // 4. Org B owner sees strictly Org B's data.
+    // 4. Filtered facets: filtering by connectionId or kind narrows byStatus/byAssignee/byKind while keeping byChannel complete.
+    const filteredChannel = await rt.query<ConversationInboxFacets>(
+      'kernel.conversation.inbox_facets',
+      { connectionId: chPublic },
+      { actor: asUser(owner), orgId },
+    );
+    expect(filteredChannel.byStatus).toEqual({ new: 2, pending: 0, resolved: 0 });
+    expect(filteredChannel.byAssignee).toEqual({ me: 0, unassigned: 1 });
+    expect(filteredChannel.byChannel).toHaveLength(3);
+
+    const filteredKind = await rt.query<ConversationInboxFacets>(
+      'kernel.conversation.inbox_facets',
+      { kind: 'comment_thread' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(filteredKind.byStatus).toEqual({ new: 2, pending: 0, resolved: 0 });
+    expect(filteredKind.byChannel).toHaveLength(3);
+
+    // 5. Org B owner sees strictly Org B's data.
     const orgBFacets = await rt.query<ConversationInboxFacets>('kernel.conversation.inbox_facets', {}, { actor: asUser(otherOwner), orgId: orgB });
     expect(orgBFacets.byStatus).toEqual({ new: 1, pending: 0, resolved: 0 });
     expect(orgBFacets.byChannel).toEqual([

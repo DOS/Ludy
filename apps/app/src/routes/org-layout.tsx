@@ -70,6 +70,7 @@ import { canApproveProposals, proposalName } from '../lib/review.ts';
 import { useThemeSetting } from '../lib/theme-runtime.ts';
 import { signOut } from '../lib/session-actions.ts';
 import { DESKTOP_SUB_SIDEBAR_WIDTH_CLASS, hasSecondaryNav, isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
+import { INBOX_SPLIT_UP, useMediaQuery } from '../lib/media.ts';
 import { signApi } from '../lib/sign-api.ts';
 import { computeDashboardStatusCounts } from '../lib/sign-dashboard-layout.ts';
 import { isFullBleedWorkspacePath } from '../lib/project-nav-prefs.ts';
@@ -225,7 +226,8 @@ export function OrgLayout() {
   const isVyWorkspace = isVyWorkspacePath(pathname);
   const isVyWorkspaceRef = useRef(isVyWorkspace);
   isVyWorkspaceRef.current = isVyWorkspace;
-  const hasSecondary = hasSecondaryNav(screenApp, apps, pathname);
+  const inboxSplitUp = useMediaQuery(INBOX_SPLIT_UP);
+  const hasSecondary = hasSecondaryNav(screenApp, apps, pathname, inboxSplitUp);
   const sidebarCollapsed = !hasSecondary || userCollapsed;
   const sidebarPresence = useAnimatedPresence(!sidebarCollapsed, desktopSidebarRef);
   useEffect(() => {

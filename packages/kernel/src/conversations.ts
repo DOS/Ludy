@@ -3624,9 +3624,12 @@ export const conversationInboxFacets = defineQuery({
   name: 'kernel.conversation.inbox_facets',
   input: zConversationInboxFacetsInput,
   access: ALL,
-  handler: async (ctx): Promise<ConversationInboxFacets> => {
+  handler: async (ctx, input): Promise<ConversationInboxFacets> => {
     const me = viewerOf(ctx);
     const conversationProviders = Object.keys(CONVERSATION_PROVIDER_RULES);
+    const summaryFilters = [sql`true`];
+    if (input.kind) summaryFilters.push(sql`kind = ${input.kind}`);
+    if (input.connectionId) summaryFilters.push(sql`channel_connection_id = ${input.connectionId}::uuid`);
     const { rows } = await sql<{
       assignee_me: number;
       assignee_unassigned: number;
@@ -3681,6 +3684,7 @@ export const conversationInboxFacets = defineQuery({
           count(*) FILTER (WHERE kind = 'email')::int AS kind_email,
           count(*) FILTER (WHERE kind = 'lead')::int AS kind_lead
         FROM visible_conv
+        WHERE ${sql.join(summaryFilters, sql` AND `)}
       ),
       channel_agg AS (
         SELECT
