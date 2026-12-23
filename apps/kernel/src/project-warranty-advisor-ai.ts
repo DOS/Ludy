@@ -150,7 +150,10 @@ export async function prepareProjectWarrantyAdvisor(
     coverageRationale: payload.coverageRationale,
     matchedWarrantyId: payload.matchedWarrantyId,
     matchedWarrantyCode: payload.matchedWarrantyCode,
-    dispatchRecommendations: payload.dispatchRecommendations,
+    dispatchRecommendations: payload.dispatchRecommendations.map((rec) => {
+      const displayLabel = source.displayLabelsByTargetId[rec.targetId];
+      return displayLabel ? { ...rec, label: displayLabel } : rec;
+    }),
     clientReplyDraft: payload.clientReplyDraft,
     outOfWarrantyQuoteLines: payload.outOfWarrantyQuoteLines,
     currency: source.currency,

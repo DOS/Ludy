@@ -141,17 +141,51 @@ const EXCLUSION_GENERIC_WORDS = new Set([
 ]);
 
 const EXCLUSION_TRIGGER_RE =
-  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?:exclusions?|exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?<!(?:khấu|khau|giảm|giam)\s+)(?:trừ|tru)|(?:exclusions?|exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))(?![\p{L}\p{N}])/iu;
+
+const PREDICATE_EXCLUSION_RE =
+  /^(?:(?:không|khong)\s+(?:áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|not\s+(?:covered|included)|excluded)$/iu;
+const POSITIVE_COVERAGE_VERB_RE =
+  /(?<![\p{L}\p{N}])(?:bao\s+hanh|covered|includes?|pham\s+vi|scope)(?![\p{L}\p{N}])/i;
+const PREDICATE_NO_OBJECT_AFTER_RE =
+  /^\s*(?:[.;!?]|$|(?:under|by|in|within|per|theo|trong|tại|tai|với|voi)\b)/iu;
 
 const UNORDERED_BULLET_RE = /^[-*•+]\s+/;
 const ORDERED_BULLET_RE = /^\d+[.)]\s+/;
 const MARKDOWN_HEADING_RE = /^#{1,6}\s+/;
 const INLINE_SENTENCE_END_RE = /(?<!\d)\.(?=\s|$)|!/;
 
+function splitPrecedingClause(before: string): { prefix: string; clause: string } {
+  let splitIdx = -1;
+  for (let i = before.length - 1; i >= 0; i -= 1) {
+    const ch = before[i];
+    if (ch === ';' || ch === '!' || ch === '?') {
+      splitIdx = i;
+      break;
+    }
+    if (ch === '.') {
+      const prev = i > 0 ? before[i - 1] : '';
+      const next = i + 1 < before.length ? before[i + 1] : '';
+      if (!(/\d/.test(prev) && /\d/.test(next)) && !/\d/.test(prev)) {
+        splitIdx = i;
+        break;
+      }
+    }
+  }
+  if (splitIdx < 0) {
+    return { prefix: '', clause: before };
+  }
+  return {
+    prefix: before.slice(0, splitIdx + 1),
+    clause: before.slice(splitIdx + 1),
+  };
+}
+
 // Linear O(N) line-by-line parser separating positive scope text from excluded scope clauses/blocks.
 // Handles semicolon lists, inline numbered lists (1. ... 2. ...), unbulleted blocks after headings
 // ending in ":", lead-in headings with words before ":", loose markdown lists separated by blank
-// lines, numbered headings followed by unindented unordered bullets, and nested bullet lists
+// lines, numbered headings followed by unindented unordered bullets, nested bullet lists, and
+// subject-first predicate exclusions ("Bóng đèn không bảo hành", "Light bulbs are not covered.")
 // without regex ReDoS.
 export function splitWarrantyScopeClauses(rawScope: string): {
   positiveScope: string;
@@ -236,13 +270,16 @@ export function splitWarrantyScopeClauses(rawScope: string): {
 
     const before = line.slice(0, firstMatch.index);
     const after = line.slice(firstMatch.index + firstMatch[0].length);
-    const afterStripped = after.replace(/[*_`:\s]+/g, '');
+    const cleanBefore = before
+      .replace(/^\s*(?:[-*•+]|\d+[.)])\s+/, '')
+      .replace(/^[#*\s_-]+|[#*\s_-]+$/g, '');
+    const afterStripped = after.replace(/[*_`:\s.!?]+/g, '');
     const isColonLeadIn = /:\s*[*_`]*$/.test(after.trim());
+    const isBareHeading = cleanBefore === '' && afterStripped === '';
 
-    if (afterStripped === '' || isColonLeadIn) {
-      const cleanBefore = before
-        .replace(/^\s*(?:[-*•+]|\d+[.)])\s+/, '')
-        .replace(/^[#*\s_-]+|[#*\s_-]+$/g, '');
+    // Only enter block mode when the line ends in ":" or is a bare heading (never for
+    // subject-first sentences like "Bóng đèn không bảo hành").
+    if (isColonLeadIn || isBareHeading) {
       if (cleanBefore) positiveParts.push(cleanBefore);
       excludedParts.push(`${firstMatch[0]}${after}`);
       if (isBullet) {
@@ -257,31 +294,47 @@ export function splitWarrantyScopeClauses(rawScope: string): {
       continue;
     }
 
-    // Inline exclusion clause(s) on this line: keep everything before the trigger in positiveScope,
-    // move the clause (continuing through ";" and inline "1. ... 2. ...") to excludedScope, and
-    // scan any subsequent sentence on the same line.
-    if (before.trim()) positiveParts.push(before);
-    let cursor = after;
-    let triggerText = firstMatch[0];
-    while (true) {
-      const endMatch = INLINE_SENTENCE_END_RE.exec(cursor);
+    // Inline exclusion clause(s) on this line: handles both object-following triggers
+    // ("Phạm vi: dây điện, trừ bóng đèn.") and subject-first predicate triggers
+    // ("Bóng đèn không bảo hành.", "Light bulbs are not covered. Electrical wiring is covered.").
+    let segment = line;
+    while (segment.trim()) {
+      const triggerMatch = EXCLUSION_TRIGGER_RE.exec(segment);
+      if (!triggerMatch) {
+        positiveParts.push(segment);
+        break;
+      }
+      const segBefore = segment.slice(0, triggerMatch.index);
+      const triggerText = triggerMatch[0];
+      const segAfter = segment.slice(triggerMatch.index + triggerText.length);
+      const isPredicateTrigger = PREDICATE_EXCLUSION_RE.test(triggerText);
+
+      const { prefix, clause } = splitPrecedingClause(segBefore);
+      const cleanedClause = clause
+        .replace(/^\s*(?:[-*•+]|\d+[.)])\s+/, '')
+        .replace(/^[#*\s_-]+|[#*\s_-]+$/g, '');
+      const treatAsSubjectFirst =
+        isPredicateTrigger &&
+        cleanedClause.length > 0 &&
+        PREDICATE_NO_OBJECT_AFTER_RE.test(segAfter) &&
+        !POSITIVE_COVERAGE_VERB_RE.test(foldAscii(cleanedClause));
+
+      let excludedLead = triggerText;
+      if (treatAsSubjectFirst) {
+        if (prefix.trim()) positiveParts.push(prefix);
+        excludedLead = `${clause}${triggerText}`;
+      } else if (segBefore.trim()) {
+        positiveParts.push(segBefore);
+      }
+
+      const endMatch = INLINE_SENTENCE_END_RE.exec(segAfter);
       if (!endMatch) {
-        excludedParts.push(`${triggerText}${cursor}`);
+        excludedParts.push(`${excludedLead}${segAfter}`);
         break;
       }
       const endPos = endMatch.index + endMatch[0].length;
-      excludedParts.push(`${triggerText}${cursor.slice(0, endPos)}`);
-      const rest = cursor.slice(endPos);
-      if (!rest.trim()) break;
-      const nextTrigger = EXCLUSION_TRIGGER_RE.exec(rest);
-      if (!nextTrigger) {
-        positiveParts.push(rest);
-        break;
-      }
-      const between = rest.slice(0, nextTrigger.index);
-      if (between.trim()) positiveParts.push(between);
-      triggerText = nextTrigger[0];
-      cursor = rest.slice(nextTrigger.index + nextTrigger[0].length);
+      excludedParts.push(`${excludedLead}${segAfter.slice(0, endPos)}`);
+      segment = segAfter.slice(endPos);
     }
 
     if (isBullet) {
@@ -456,6 +509,10 @@ export interface ProjectWarrantyAdvisorSource {
   snag: ProjectWarrantyAdvisorSnagSnapshot;
   warranties: ProjectWarrantyAdvisorWarrantySnapshot[];
   candidates: ProjectWarrantyAdvisorCandidate[];
+  // Server-only human display labels keyed by candidate targetId (member display_name/email or
+  // subcontractor vendor_name). Never forwarded into LLM prompts; applied after verification so
+  // managers see the real person or vendor name before approving assignment or dispatch.
+  displayLabelsByTargetId: Record<string, string>;
   verifiedFlagCodes: ProjectWarrantyAdvisorFlagCode[];
   deterministicCoverageVerdict: ProjectWarrantyAdvisorVerdict;
   deterministicMatchedWarrantyId: string | null;
@@ -1139,7 +1196,9 @@ export const projectWarrantyAdvisorSource = defineQuery({
     }
 
     const candidates: ProjectWarrantyAdvisorCandidate[] = [];
+    const displayLabelsByTargetId: Record<string, string> = {};
     const seenMembers = new Set<string>();
+    const memberRoleHintById = new Map<string, string>();
     const addMemberCandidate = (memberUserId: string | null | undefined, roleKey: 'assignee' | 'owner' | 'member') => {
       if (!memberUserId || seenMembers.has(memberUserId)) return;
       seenMembers.add(memberUserId);
@@ -1156,6 +1215,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
             : roleKey === 'owner'
               ? 'Chủ dự án'
               : 'Thành viên dự án';
+      memberRoleHintById.set(memberUserId, roleHint);
       const label =
         locale === 'en'
           ? `Member #${idx} (${roleHint})`
@@ -1176,6 +1236,29 @@ export const projectWarrantyAdvisorSource = defineQuery({
       addMemberCandidate(row.user_id, 'member');
     }
 
+    const memberIds = [...seenMembers];
+    if (memberIds.length > 0) {
+      const profileRows = await sql<{
+        user_id: string;
+        display_name: string | null;
+        email: string | null;
+      }>`
+        SELECT user_id, display_name, email
+        FROM ludy_kernel.member_profiles(${memberIds}::uuid[])
+      `.execute(ctx.trx);
+      for (const row of profileRows.rows) {
+        const rawName = (row.display_name?.trim() || row.email?.trim() || '')
+          .replace(/[\r\n\t]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!rawName) continue;
+        const roleHint = memberRoleHintById.get(row.user_id);
+        displayLabelsByTargetId[row.user_id] = (
+          roleHint ? `${rawName} (${roleHint})` : rawName
+        ).slice(0, 160);
+      }
+    }
+
     let subIdx = 0;
     for (const wo of workOrdersResult.rows) {
       subIdx += 1;
@@ -1189,6 +1272,13 @@ export const projectWarrantyAdvisorSource = defineQuery({
         locale === 'en'
           ? `Subcontractor #${subIdx} (${cleanTitle})`
           : `Nhà thầu phụ #${subIdx} (${cleanTitle})`;
+      const cleanVendorName = wo.vendor_name
+        .replace(/[\r\n\t]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleanVendorName) {
+        displayLabelsByTargetId[wo.id] = `${cleanVendorName} (${cleanTitle})`.slice(0, 160);
+      }
       candidates.push({
         kind: 'subcontractor',
         targetId: wo.id,
@@ -1287,6 +1377,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
       snag,
       warranties,
       candidates: rankedCandidates,
+      displayLabelsByTargetId,
       verifiedFlagCodes: flags,
       deterministicCoverageVerdict,
       deterministicMatchedWarrantyId: matchedWarranty?.id ?? null,

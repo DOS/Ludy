@@ -165,14 +165,14 @@ function makeOutOfWarrantyResult(
       {
         kind: 'subcontractor',
         targetId: WO_1,
-        label: 'Nhà thầu phụ #1 (Thi cong dien nuoc)',
+        label: 'Công ty Điện Nước Minh Tâm (Thi cong dien nuoc)',
         rationale: 'Lệnh thầu phụ khớp hạng mục sửa chữa đường nước.',
         priority: 'high',
       },
       {
         kind: 'member',
         targetId: USER_1,
-        label: 'Thành viên #1 (Người phụ trách hiện tại)',
+        label: 'Trần Minh Quân (Người phụ trách hiện tại)',
         rationale: 'Điều phối kiểm tra hiện trường và nghiệm thu.',
         priority: 'medium',
       },
@@ -612,6 +612,61 @@ describe('ProjectWarrantyVyCard (#11969, Wave 37C Slice 3)', () => {
     expect(firstCoInput.description).not.toContain('500000');
     expect(firstCoInput.description).not.toContain('1000000');
     expect(secondCoInput.idempotencyKey).toBe(firstCoInput.idempotencyKey);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('disables member assignment when target label is an unresolved anonymized placeholder and enables it once display name is provided', async () => {
+    const unresolvedResult = makeAdvisorResult({
+      dispatchRecommendations: [
+        {
+          kind: 'member',
+          targetId: USER_1,
+          label: 'Thành viên #2 (Thành viên dự án)',
+          rationale: 'Điều phối kiểm tra hiện trường.',
+          priority: 'medium',
+        },
+      ],
+    });
+
+    const { container, root } = renderInDom(
+      <ProjectWarrantyVyCard
+        projectId={PROJ_1}
+        snagId={SNAG_1}
+        snagCode="SNAG-001"
+        canManage={true}
+        initialResult={unresolvedResult}
+      />,
+    );
+
+    const assignBtn = findByTestId(container, 'warranty-vy-dispatch-btn-member') as HTMLButtonElement | null;
+    expect(assignBtn).not.toBeNull();
+    expect(assignBtn!.disabled).toBe(true);
+
+    // Providing memberDisplayNames resolves the real name and unlocks human-approved assignment
+    await act(async () => {
+      root.render(
+        <ProjectWarrantyVyCard
+          projectId={PROJ_1}
+          snagId={SNAG_1}
+          snagCode="SNAG-001"
+          canManage={true}
+          initialResult={unresolvedResult}
+          memberDisplayNames={{ [USER_1]: 'Lê Quang Huy (Thành viên dự án)' }}
+        />,
+      );
+    });
+
+    const resolvedBtn = findByTestId(container, 'warranty-vy-dispatch-btn-member') as HTMLButtonElement | null;
+    expect(resolvedBtn!.disabled).toBe(false);
+    expect(container.textContent).toContain('Lê Quang Huy (Thành viên dự án)');
+    await act(async () => {
+      clickNode(resolvedBtn!);
+    });
+    const confirmBar = findByTestId(container, 'warranty-vy-confirm-assign-bar');
+    expect(confirmBar?.textContent).toContain('Lê Quang Huy (Thành viên dự án)');
 
     await act(async () => {
       root.unmount();

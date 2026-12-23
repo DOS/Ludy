@@ -458,6 +458,43 @@ describe('project-warranty-advisor (#11969, Wave 37C Slice 3)', () => {
       ).toBeNull();
     }
 
+    // Free-coverage claims on non-in_warranty verdicts are also rejected in rationale, highlights, and quote lines
+    expect(
+      verifyProjectWarrantyAdvisorOutput(
+        {
+          ...baseOut,
+          coverageRationale: 'Lỗi SNAG-001 thuộc phạm vi bảo hành và sẽ được sửa chữa miễn phí.',
+        },
+        unratedOutInput,
+      ),
+    ).toBeNull();
+    expect(
+      verifyProjectWarrantyAdvisorOutput(
+        {
+          ...baseOut,
+          highlights: [
+            'Phiếu WAR-002 đã hết hạn ngày 2026-01-01.',
+            'Hạng mục SNAG-001 được bảo hành miễn phí.',
+          ],
+        },
+        unratedOutInput,
+      ),
+    ).toBeNull();
+    expect(
+      verifyProjectWarrantyAdvisorOutput(
+        {
+          ...baseOut,
+          outOfWarrantyQuoteLines: [
+            {
+              ...baseOut.outOfWarrantyQuoteLines[0]!,
+              description: 'Sửa chữa miễn phí lỗi SNAG-001 (covered under warranty)',
+            },
+          ],
+        },
+        unratedOutInput,
+      ),
+    ).toBeNull();
+
     // Tainted portal snag title with injected money/negative figures must NOT be trusted in prose
     const taintedSnagInput = makeInWarrantyInput({
       snag: {

@@ -809,11 +809,21 @@ export function verifyProjectWarrantyAdvisorOutput(
     input.currency,
   );
   if (!cleanCoverageRationale || !cleanClientReplyDraft) return null;
-  if (
-    output.coverageVerdict !== 'in_warranty' &&
-    hasUnqualifiedFreeCoverageClaim(cleanClientReplyDraft)
-  ) {
-    return null;
+  if (output.coverageVerdict !== 'in_warranty') {
+    if (
+      hasUnqualifiedFreeCoverageClaim(cleanClientReplyDraft) ||
+      hasUnqualifiedFreeCoverageClaim(cleanCoverageRationale)
+    ) {
+      return null;
+    }
+    for (const q of verifiedQuoteLines) {
+      if (
+        hasUnqualifiedFreeCoverageClaim(q.description) ||
+        hasUnqualifiedFreeCoverageClaim(q.rationale)
+      ) {
+        return null;
+      }
+    }
   }
 
   if (
@@ -827,6 +837,9 @@ export function verifyProjectWarrantyAdvisorOutput(
   for (const h of output.highlights) {
     const cleanH = validateProseSegment(h, PROJECT_WARRANTY_ADVISOR_HIGHLIGHT_MAX, input.currency);
     if (!cleanH) return null;
+    if (output.coverageVerdict !== 'in_warranty' && hasUnqualifiedFreeCoverageClaim(cleanH)) {
+      return null;
+    }
     verifiedHighlights.push(cleanH);
   }
 

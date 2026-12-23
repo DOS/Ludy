@@ -51,6 +51,7 @@ export interface ProjectWarrantyVyCardProps {
   snagTitle?: string | undefined;
   canManage?: boolean | undefined;
   initialResult?: ProjectWarrantyAdvisorResult | null | undefined;
+  memberDisplayNames?: Record<string, string> | undefined;
   disabled?: boolean | undefined;
   onApplyCoverageVerdict?:
     | ((payload: {
@@ -143,6 +144,25 @@ function buildClientSafeChangeOrderDescription(
 }
 
 const VALID_BILLABLE_AMOUNT_RE = /^\d{1,14}(?:\.\d{1,2})?$/;
+const UNRESOLVED_MEMBER_LABEL_RE = /^(?:Thành viên|Member)\s+#\d+\b/i;
+
+function resolveDispatchLabel(
+  rec: ProjectWarrantyAdvisorDispatchRecommendation,
+  memberDisplayNames?: Record<string, string>,
+): string {
+  if (rec.kind === 'member') {
+    const mapped = memberDisplayNames?.[rec.targetId]?.trim();
+    if (mapped) return mapped;
+  }
+  return rec.label;
+}
+
+function isUnresolvedMemberLabel(
+  rec: ProjectWarrantyAdvisorDispatchRecommendation,
+  resolvedLabel: string,
+): boolean {
+  return rec.kind === 'member' && UNRESOLVED_MEMBER_LABEL_RE.test(resolvedLabel.trim());
+}
 
 function newIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -158,6 +178,7 @@ export function ProjectWarrantyVyCard({
   snagTitle,
   canManage = true,
   initialResult = null,
+  memberDisplayNames,
   disabled = false,
   onApplyCoverageVerdict,
   onPrefillWorkOrder,
@@ -419,18 +440,22 @@ export function ProjectWarrantyVyCard({
 
   const handleDispatchActionClick = (rec: ProjectWarrantyAdvisorDispatchRecommendation) => {
     if (!result) return;
+    const displayLabel = resolveDispatchLabel(rec, memberDisplayNames);
+    if (isUnresolvedMemberLabel(rec, displayLabel)) return;
+    const resolvedRec: ProjectWarrantyAdvisorDispatchRecommendation =
+      displayLabel === rec.label ? rec : { ...rec, label: displayLabel };
     setActionNotice(null);
     setActionError(null);
-    if (rec.kind === 'subcontractor') {
+    if (resolvedRec.kind === 'subcontractor') {
       if (onPrefillWorkOrder) {
-        onPrefillWorkOrder({ snagId: result.snagId, recommendation: rec, result });
+        onPrefillWorkOrder({ snagId: result.snagId, recommendation: resolvedRec, result });
         setActionNotice(t('workOrderPrefilledToast'));
       } else {
-        setActionNotice(t('workOrderManualHint', { label: rec.label }));
+        setActionNotice(t('workOrderManualHint', { label: resolvedRec.label }));
       }
       return;
     }
-    setConfirmAssignMember(rec);
+    setConfirmAssignMember(resolvedRec);
   };
 
   const handleCopyClientReply = async () => {
@@ -779,41 +804,52 @@ export function ProjectWarrantyVyCard({
                 <p className="text-xs text-muted-foreground">{t('dispatchEmpty')}</p>
               ) : (
                 <div className="space-y-2" data-testid="warranty-vy-dispatch-list">
-                  {result.dispatchRecommendations.map((rec) => (
-                    <div
-                      key={`${rec.kind}:${rec.targetId}`}
-                      className="flex flex-col gap-2 rounded-md border border-border bg-background p-3 sm:flex-row sm:items-center sm:justify-between"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant={priorityBadgeVariant(rec.priority)} className="text-xs">
-                            {priorityLabel(rec.priority)}
-                          </Badge>
-                          <Badge variant="outline" className="text-xs">
-                            {rec.kind === 'subcontractor'
-                              ? t('dispatchKinds.subcontractor')
-                              : t('dispatchKinds.member')}
-                          </Badge>
-                          <span className="text-sm font-medium text-foreground">{rec.label}</span>
-                        </div>
-                        <p className="text-xs text-muted-foreground">{rec.rationale}</p>
-                      </div>
-
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="min-h-11 shrink-0"
-                        disabled={disabled || adviseMutation.isPending || assignMemberMutation.isPending}
-                        onClick={() => handleDispatchActionClick(rec)}
-                        data-testid={`warranty-vy-dispatch-btn-${rec.kind}`}
+                  {result.dispatchRecommendations.map((rec) => {
+                    const displayLabel = resolveDispatchLabel(rec, memberDisplayNames);
+                    const unresolvedMember = isUnresolvedMemberLabel(rec, displayLabel);
+                    return (
+                      <div
+                        key={`${rec.kind}:${rec.targetId}`}
+                        className="flex flex-col gap-2 rounded-md border border-border bg-background p-3 sm:flex-row sm:items-center sm:justify-between"
                       >
-                        {rec.kind === 'subcontractor'
-                          ? t('prefillWorkOrderBtn')
-                          : t('assignMemberBtn')}
-                      </Button>
-                    </div>
-                  ))}
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant={priorityBadgeVariant(rec.priority)} className="text-xs">
+                              {priorityLabel(rec.priority)}
+                            </Badge>
+                            <Badge variant="outline" className="text-xs">
+                              {rec.kind === 'subcontractor'
+                                ? t('dispatchKinds.subcontractor')
+                                : t('dispatchKinds.member')}
+                            </Badge>
+                            <span className="text-sm font-medium text-foreground">
+                              {displayLabel}
+                            </span>
+                          </div>
+                          <p className="text-xs text-muted-foreground">{rec.rationale}</p>
+                        </div>
+
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="min-h-11 shrink-0"
+                          disabled={
+                            disabled ||
+                            adviseMutation.isPending ||
+                            assignMemberMutation.isPending ||
+                            unresolvedMember
+                          }
+                          onClick={() => handleDispatchActionClick(rec)}
+                          data-testid={`warranty-vy-dispatch-btn-${rec.kind}`}
+                        >
+                          {rec.kind === 'subcontractor'
+                            ? t('prefillWorkOrderBtn')
+                            : t('assignMemberBtn')}
+                        </Button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 

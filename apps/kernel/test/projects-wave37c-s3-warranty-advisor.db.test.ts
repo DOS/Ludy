@@ -945,6 +945,30 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
         excludedSnagTitle: 'Hỏng công tắc tầng 1',
         coveredSnagTitle: 'Thấm nước sàn mái khu vực sân thượng',
       },
+      {
+        // Subject-first VI exclusion must NOT invert coverage or swallow following covered line
+        scopeMd: 'Bóng đèn không bảo hành\nHệ thống dây dẫn điện bảo hành 24 tháng',
+        excludedSnagTitle: 'Bóng đèn phòng họp bị cháy',
+        coveredSnagTitle: 'Đứt dây dẫn điện tầng 3',
+      },
+      {
+        // Subject-first VI "không được bảo hành" phrasing
+        scopeMd: 'Hệ thống dây dẫn điện. Bóng đèn không được bảo hành.',
+        excludedSnagTitle: 'Bóng đèn hành lang không sáng',
+        coveredSnagTitle: 'Đứt dây dẫn điện tầng 3',
+      },
+      {
+        // Bare "trừ" phrasing in VI
+        scopeMd: 'Hệ thống dây dẫn điện, trừ bóng đèn và công tắc.',
+        excludedSnagTitle: 'Hỏng công tắc phòng giám đốc',
+        coveredSnagTitle: 'Đứt dây dẫn điện tầng 3',
+      },
+      {
+        // Subject-first EN exclusion followed by covered sentence on same line
+        scopeMd: 'Light bulbs are not covered. Electrical wiring is covered.',
+        excludedSnagTitle: 'Flickering light bulbs in lobby',
+        coveredSnagTitle: 'Damaged electrical wiring on floor 2',
+      },
     ].entries()) {
       const fmtProj = await exec<{ projectId: string }>(
         orgId,
@@ -1090,6 +1114,9 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     expect(aiResult.operation).toBe('projects.warranty_advisor');
     expect(aiResult.notice).toBeNull();
     expect(recordedFeature).toBe('projects.warranty_advisor');
+    // LLM input stayed anonymized while server-side kernel response resolved real vendor & member names for manager approval
+    expect(JSON.stringify(adminSource.candidates)).not.toContain(workOrder.workOrder.vendorName);
+    expect(aiResult.dispatchRecommendations[0]?.label).toContain(workOrder.workOrder.vendorName);
 
     // Off fallback
     const offRes = await prepareProjectWarrantyAdvisor(
@@ -1103,6 +1130,9 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     expect(offRes.aiState).toBe('off');
     expect(offRes.fallbackReason).toBe('off');
     expect(offRes.notice).toBeTruthy();
+    const resolvedMemberRec = offRes.dispatchRecommendations.find((r) => r.kind === 'member');
+    expect(resolvedMemberRec).toBeDefined();
+    expect(resolvedMemberRec!.label).not.toMatch(/^(?:Thành viên|Member)\s+#\d+/);
 
     // Forbidden fallback
     const forbiddenRes = await prepareProjectWarrantyAdvisor(
