@@ -3302,5 +3302,56 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
       lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null }],
       buyerIndex: null,
     });
+
+    // Multi-word English tax and exemption phrases bind cleanly as VAT-only notes (accepting stated rate and refusing null).
+    for (const [phrase, expectedRate] of [
+      ['tax rate 20%', '20%'],
+      ['VAT at 20%', '20%'],
+      ['tax of 20%', '20%'],
+      ['not subject to tax', 'KCT'],
+      ['exempt from VAT', 'KCT'],
+    ] as const) {
+      const reqText = `10 units of Consulting at $120 each, ${phrase}`;
+      expect(
+        checkEInvoiceDraft(
+          { text: reqText, date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+          answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: expectedRate })], null),
+        ),
+        phrase,
+      ).toEqual({
+        kind: 'proposal',
+        lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: expectedRate }],
+        buyerIndex: null,
+      });
+      expect(
+        checkEInvoiceDraft(
+          { text: reqText, date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+          answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+        ),
+        `${phrase} (null refused)`,
+      ).toEqual({ kind: 'none', code: 'RATE' });
+    }
+
+    // "pounds" as a weight unit works in both USD and GBP orgs without colliding with sterling currency.
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 pounds of coffee at $12 each', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'coffee', unit: 'pounds', quantity: '10', unitPrice: '12', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'coffee', unit: 'pounds', quantity: '10', unitPrice: '12', vatRate: null }],
+      buyerIndex: null,
+    });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 pounds of coffee at £12 each', date: '2026-11-05', parties: [], international: true, currency: 'GBP' },
+        answer([line({ description: 'coffee', unit: 'pounds', quantity: '10', unitPrice: '12', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'coffee', unit: 'pounds', quantity: '10', unitPrice: '12', vatRate: null }],
+      buyerIndex: null,
+    });
   });
 });

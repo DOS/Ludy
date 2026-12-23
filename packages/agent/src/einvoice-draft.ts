@@ -166,6 +166,7 @@ const MONEY_END_BEFORE_RATE = /(?:\d\s*(?:đồng|dong|vnđ|vnd|đ|₫|tr(?:iệ
 const RATE_BEFORE_SIGN = /(?<!(?:giảm(?:\s+giá)?|giam(?:\s+gia)?|chiết khấu|chiet khau|ck|discount|off)\s{0,3})(?<![\d.,])(\d{1,3}(?:[.,]\d+)?)(?![\d.,]\d)\s*%/gu;
 const RATE_AFTER_WORD = /(?<![\p{L}])(?:vat|gtgt|thuế\s+suất|thuế|thue\s+suat|thue)(?:\s+(?:là|la|is)(?![\p{L}]))?\s*(?:[:=]\s*)?(\d{1,3}(?:[.,]\d+)?)(?![\d.,]\d)(?!\d)(?!\s*(?:tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan|đồng|dong|vnđ|vnd|đ|₫)(?![\p{L}]))/giu;
 const INTL_RATE_AFTER_WORD = /(?<![\p{L}])(?:vat|gtgt|thuế\s+suất|thuế|thue\s+suat|thue|sales\s+tax|tax(?:\s+rate)?|gst|hst)(?:\s+(?:là|la|is|at|of)(?![\p{L}]))?\s*(?:[:=]\s*)?(\d{1,3}(?:[.,]\d+)?)(?![\d.,]\d)(?!\d)(?!\s*(?:tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan|đồng|dong|vnđ|vnd|đ|₫)(?![\p{L}]))/giu;
+const INTL_RATE_AFTER_WORD_WITH_PCT = new RegExp(String.raw`${INTL_RATE_AFTER_WORD.source}\s*%?`, 'giu');
 const ALT_VAT_NUM = /^\s*(?:hoặc|hoac|hay|or|\/)\s*(\d{1,3}(?:[.,]\d+)?)(?![\d.,])(\s*%)?(?!\s*(?:tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan|đồng|dong|vnđ|vnd|đ|₫)(?![\p{L}]))/iu;
 const EXEMPT_VAT_EXPR = String.raw`(?:không\s+chịu(?:\s+(?:thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|vat|gtgt))?|khong\s+chiu(?:\s+(?:thue(?:\s+(?:gtgt|vat))?|vat|gtgt))?|kct|không\s+kê\s+khai(?:\s+(?:tính\s+)?(?:nộp\s+)?(?:thuế|thue))?|khong\s+ke\s+khai(?:\s+(?:tinh\s+)?(?:nop\s+)?(?:thue))?|kkknt)`;
 const INTL_EXEMPT_ONLY_EXPR = String.raw`(?:(?:sales\s+tax|tax|vat|gst|hst)[-\s]+exempt|exempt(?:\s+from\s+(?:sales\s+tax|tax|vat|gst|hst))?|not\s+subject\s+to\s+(?:sales\s+tax|tax|vat|gst|hst))`;
@@ -447,21 +448,31 @@ function stripTrailingCurrencyPrefix(before: string, opts: DraftParseOptions): {
   return { stripped: before, matchedOwn: false, matchedForeign: false };
 }
 
-function stripLeadingCurrencySuffix(after: string, opts: DraftParseOptions): { stripped: string; matchedOwn: boolean; matchedForeign: boolean } {
+function isWeightPoundSuffix(token: string, rest: string): boolean {
+  const lower = token.trim().toLowerCase();
+  if (lower !== 'pound' && lower !== 'pounds') return false;
+  return /^\s+of\s+[\p{L}]/iu.test(rest) || /(?:(?<![\p{L}])at\s+(?:[$€£¥₩]|\d)|(?<![\p{L}])(?:unit\s+)?price(?![\p{L}])|[$€£¥₩]|(?<![\p{L}])(?:usd|eur|gbp)(?![\p{L}]))/iu.test(rest);
+}
+
+function stripLeadingCurrencySuffix(after: string, opts: DraftParseOptions): { stripped: string; matchedOwn: boolean; matchedForeign: boolean; isWeightPound: boolean } {
   const m = OWN_CURRENCY_SUFFIX_START.exec(after);
   if (m) {
     const token = m[0].trim();
-    if (tokenMatchesBookCurrency(token, opts.currency)) {
-      return { stripped: after.slice(m[0].length), matchedOwn: true, matchedForeign: false };
+    const rest = after.slice(m[0].length);
+    if (isWeightPoundSuffix(token, rest)) {
+      return { stripped: after, matchedOwn: false, matchedForeign: false, isWeightPound: true };
     }
-    return { stripped: after, matchedOwn: false, matchedForeign: true };
+    if (tokenMatchesBookCurrency(token, opts.currency)) {
+      return { stripped: rest, matchedOwn: true, matchedForeign: false, isWeightPound: false };
+    }
+    return { stripped: after, matchedOwn: false, matchedForeign: true, isWeightPound: false };
   }
   if (opts.international && opts.currency !== 'VND') {
     const customRe = new RegExp(`^\\s*${opts.currency}(?![\\p{L}])`, 'iu');
     const custom = customRe.exec(after);
-    if (custom) return { stripped: after.slice(custom[0].length), matchedOwn: true, matchedForeign: false };
+    if (custom) return { stripped: after.slice(custom[0].length), matchedOwn: true, matchedForeign: false, isWeightPound: false };
   }
-  return { stripped: after, matchedOwn: false, matchedForeign: false };
+  return { stripped: after, matchedOwn: false, matchedForeign: false, isWeightPound: false };
 }
 
 const PER_UNIT_SUFFIX = /^\s*(?:(?:đồng|dong|vnđ|vnd|đ|₫)(?![\p{L}]))?\s*(?:\/\s*(?:1\s+)?[\p{L}][\p{L}\p{N}]*|mỗi\s+[\p{L}][\p{L}\p{N}]*|moi\s+[\p{L}][\p{L}\p{N}]*|per\s+[\p{L}][\p{L}\p{N}]*)/iu;
@@ -554,6 +565,7 @@ const NEGATION_TOKENS = new Set(['không', 'khong', 'chưa', 'chua', 'phi', 'vô
 const UNIT_ALIASES: Record<string, string> = {
   g: 'gam', gram: 'gam', grams: 'gam', gam: 'gam',
   kg: 'kg', kilogram: 'kg', kilograms: 'kg',
+  lb: 'lb', lbs: 'lb', pound: 'lb', pounds: 'lb',
   l: 'lit', lit: 'lit', lít: 'lit', liter: 'lit', liters: 'lit', litre: 'lit', litres: 'lit',
   m: 'met', met: 'met', mét: 'met', meter: 'met', meters: 'met', metre: 'met', metres: 'met',
   pc: 'pcs', pcs: 'pcs', piece: 'pcs', pieces: 'pcs',
@@ -891,7 +903,7 @@ function extractFigureTokens(body: string, opts: DraftParseOptions = DEFAULT_PAR
     const rawBeforeTaxCue = rawBeforeTaxPrefixCur.stripped;
     const isNegativeNumber = (prevChar === '-' || prevChar === '−') && (start < 2 || /[\s:=(,;]/u.test(body[start - 2] ?? ''));
     const afterCurrencyProbe = /^\s*(?:[\p{L}]+[$€£¥₩₫]?|[$€£¥₩₫])/u.exec(after)?.[0] ?? '';
-    const hasForeignCurrencyAfter = suffixCur.matchedForeign || hasForeignCurrency(afterCurrencyProbe, opts);
+    const hasForeignCurrencyAfter = suffixCur.matchedForeign || (!suffixCur.isWeightPound && hasForeignCurrency(afterCurrencyProbe, opts));
     const hasForeignCurrencyBefore = prefixCur.matchedForeign || rawBeforeTaxPrefixCur.matchedForeign;
     let role: FigureRole = 'unknown';
     if (isNegativeNumber || hasForeignCurrencyAfter || hasForeignCurrencyBefore) role = 'total';
@@ -1056,13 +1068,16 @@ function summarizeSubPiece(rawText: string, afterConjunction = false, opts: Draf
   const hasTaxIncPhrase = TAX_INCLUSIVE_PIECE.test(text);
   const taxIncScoped = hasTaxIncPhrase ? text.replace(TAX_INCLUSIVE_PIECE, ' ').replace(INVOICE_VAT_SCOPE, ' ') : text;
   const isTaxInclusiveNote = tokens.length === 0 && hasTaxIncPhrase && !descriptionTokens(taxIncScoped).hasProduct;
+  const vatScopeStripped = text.replace(VAT_ALT_SCOPED_STRIP, ' ').replace(INVOICE_VAT_SCOPE, ' ');
   const scopedText =
     (rates.size > 0 || unsupportedVat) && tokens.length === 0
-      ? text.replace(VAT_ALT_SCOPED_STRIP, ' ').replace(INVOICE_VAT_SCOPE, ' ')
+      ? opts.international
+        ? vatScopeStripped.replace(INTL_RATE_AFTER_WORD_WITH_PCT, ' ').replace(INTL_EXEMPT_ONLY_RE, ' ')
+        : vatScopeStripped
       : text;
   const { exact, hasProduct } = descriptionTokens(scopedText);
   const isInvoiceScopeTaxInc = isTaxInclusiveNote && text.replace(INVOICE_VAT_SCOPE, ' ') !== text;
-  const isInvoiceScopeVat = isInvoiceScopeTaxInc || (rates.size > 0 && tokens.length === 0 && !hasProduct && scopedText !== text);
+  const isInvoiceScopeVat = isInvoiceScopeTaxInc || (rates.size > 0 && tokens.length === 0 && !hasProduct && vatScopeStripped !== text);
   const isTaxInclusiveVat = isTaxInclusiveNote;
   const isUnsupportedVat = tokens.length === 0 && !isTaxInclusiveNote && unsupportedVat;
   const pieceHasProduct = isTaxInclusiveNote || (isUnsupportedVat && !hasProduct) ? false : hasProduct;
