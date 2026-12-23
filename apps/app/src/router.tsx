@@ -163,8 +163,8 @@ const SocialPostPage = lazyPage(['core', 'crm', 'email-ads', 'finance', 'project
 const SocialSharePage = lazyPage(['core', 'social'], () => import('./routes/social-share.tsx'), 'SocialSharePage');
 const TaskDetailPage = lazyPage(['core', 'meetings', 'notes', 'projects', 'settings'], () => import('./routes/tasks.tsx'), 'TaskDetailPage');
 const TasksPage = lazyPage(['core', 'meetings', 'notes', 'projects', 'settings'], () => import('./routes/tasks.tsx'), 'TasksPage');
-const ProjectDetailPage = lazyPage(['core', 'meetings', 'notes', 'projects'], () => import('./routes/projects.tsx'), 'ProjectDetailPage');
-const ProjectsPage = lazyPage(['core', 'meetings', 'notes', 'projects'], () => import('./routes/projects.tsx'), 'ProjectsPage');
+const ProjectDetailPage = lazyPage(['core', 'crm', 'meetings', 'notes', 'projects'], () => import('./routes/projects.tsx'), 'ProjectDetailPage');
+const ProjectsPage = lazyPage(['core', 'crm', 'meetings', 'notes', 'projects'], () => import('./routes/projects.tsx'), 'ProjectsPage');
 const BookingsPage = lazyPage(['core', 'crm', 'meetings', 'notes', 'projects'], () => import('./routes/bookings.tsx'), 'BookingsPage');
 const ContactImportPage = lazyPage(['core', 'crm'], () => import('./routes/contact-import.tsx'), 'ContactImportPage');
 const CompanyImportPage = lazyPage(['core', 'crm'], () => import('./routes/contact-import.tsx'), 'CompanyImportPage');
@@ -177,7 +177,7 @@ const DealsPage = lazyPage(['core', 'crm'], () => import('./routes/deals.tsx'), 
 const QuotesPage = lazyPage(['core', 'crm'], () => import('./routes/quotes.tsx'), 'QuotesPage');
 const SalesOrdersPage = lazyPage(['core', 'crm'], () => import('./routes/sales-orders.tsx'), 'SalesOrdersPage');
 const NotesPage = lazyPage(['core', 'meetings', 'notes', 'projects', 'sign'], () => import('./routes/notes.tsx'), 'NotesPage');
-const MyWorkPage = lazyPage(['core', 'meetings', 'notes'], () => import('./routes/my-work.tsx'), 'MyWorkPage');
+const MyWorkPage = lazyPage(['core', 'meetings', 'notes', 'projects'], () => import('./routes/my-work.tsx'), 'MyWorkPage');
 const VatPage = lazyPage(['core', 'finance', 'sign'], () => import('./routes/vat.tsx'), 'VatPage');
 const PortalListPage = lazyPage(['core', 'finance', 'settings'], () => import('./routes/portal-list.tsx'), 'PortalListPage');
 const VendorsPage = lazyPage(['core', 'crm', 'finance', 'notes'], () => import('./routes/vendors.tsx'), 'VendorsPage');
@@ -215,7 +215,7 @@ const SignBulkBatchDetailPage = lazyPage(['core', 'sign'], () => import('./route
 const SignBulkPage = lazyPage(['core', 'sign'], () => import('./routes/sign-bulk.tsx'), 'SignBulkPage');
 const SignDirectPage = lazyPage(['public-core', 'public-sign'], () => import('./routes/sign-direct.tsx'), 'SignDirectPage');
 const SignEnvelopeDetailPage = lazyPage(['core', 'crm', 'settings', 'sign'], () => import('./routes/sign-envelope-detail.tsx'), 'SignEnvelopeDetailPage');
-const SignEnvelopesPage = lazyPage(['core', 'sign'], () => import('./routes/sign-envelopes.tsx'), 'SignEnvelopesPage');
+const SignEnvelopesPage = lazyPage(['core', 'settings', 'sign'], () => import('./routes/sign-envelopes.tsx'), 'SignEnvelopesPage');
 const SignPublicHubPage = lazyPage(['public-core', 'public-sign'], () => import('./routes/sign-public-hub.tsx'), 'SignPublicHubPage');
 const SignTemplatesPage = lazyPage(['core', 'settings', 'sign'], () => import('./routes/sign-templates.tsx'), 'SignTemplatesPage');
 const SignPublicVerifyPage = lazyPage(['public-core', 'public-sign'], () => import('./routes/sign-verify.tsx'), 'SignPublicVerifyPage');
@@ -1705,7 +1705,7 @@ const meetingSampleRoute = createRoute({
 const meetingDetailRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'meetings/$id',
-  component: lazyPage(['core', 'crm', 'meetings', 'notes', 'projects'], () => import('./routes/meeting-detail.tsx'), 'MeetingDetailPage'),
+  component: lazyPage(['core', 'crm', 'meetings', 'notes', 'projects', 'settings', 'sign'], () => import('./routes/meeting-detail.tsx'), 'MeetingDetailPage'),
   // A search hit opens the transcript at its line (L2, #2589): ?seg= the transcript line to scroll to and mark.
   // Clip deep-links (#12057) add strict ?clip=start-end, optional UUID ?hl=, and ?tab=; only shape is validated here while access stays enforced by auth + RLS.
   validateSearch: (search: Record<string, unknown>): { seg?: string; clip?: string; hl?: string; tab?: string } => ({ ...(typeof search.seg === 'string' && /^[0-9a-f-]{36}$/i.test(search.seg) ? { seg: search.seg.toLowerCase() } : {}), ...(typeof search.clip === 'string' && parseClipParam(search.clip) !== null ? { clip: search.clip } : {}), ...(typeof search.hl === 'string' && parseHighlightIdParam(search.hl) !== null ? { hl: search.hl.toLowerCase() } : {}), ...(typeof search.tab === 'string' && isMeetingDetailTab(search.tab) ? { tab: search.tab } : {}) }),

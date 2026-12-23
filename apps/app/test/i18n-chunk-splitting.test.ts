@@ -101,6 +101,8 @@ describe('i18n catalog chunk splitting (#12172)', () => {
       path.join(srcRoot, 'components/recording-chip.tsx'),
       path.join(srcRoot, 'components/recording-host.tsx'),
       path.join(srcRoot, 'i18n/chunk-manifest.ts'),
+      path.join(srcRoot, 'i18n/catalog-source.ts'),
+      path.join(srcRoot, 'i18n/catalog-source.browser.ts'),
     ]);
 
     const hasPath = (obj: Record<string, unknown>, dotPath: string): boolean => {
@@ -124,7 +126,7 @@ describe('i18n catalog chunk splitting (#12172)', () => {
         for (const match of code.matchAll(/useTranslations\(\s*['"]([^'"]+)['"]\s*\)/g)) {
           if (match[1]) uses.add(match[1]);
         }
-        for (const match of code.matchAll(/from\s+['"](\.[^'"]+)['"]/g)) {
+        for (const match of code.matchAll(/(?:from\s+|import\(\s*)['"](\.[^'"]+)['"]/g)) {
           const spec = match[1];
           if (!spec) continue;
           const target = path.resolve(path.dirname(current), spec);
