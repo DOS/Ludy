@@ -79,6 +79,8 @@ import {
 } from './saved-view.ts';
 import {
   zConversationAssign,
+  zConversationAvatars,
+  zConversationAvatarsResult,
   zConversationBulkAssign,
   zConversationBulkResolve,
   zConversationBulkResult,
@@ -483,6 +485,7 @@ export const inboxContractParts = {
   // carries the last seq its sender saw (409 CONVERSATION_MOVED when a newer message exists).
   conversations: {
     list: oc.input(zConversationList).output(zConversationListed),
+    avatars: oc.input(zConversationAvatars).output(zConversationAvatarsResult),
     counts: oc.input(zConversationCounts).output(zConversationCounted),
     // The comment threads still New under each of the posts a screen shows, in one read (#3298).
     postCounts: oc.input(zConversationPostCounts).output(zConversationPostCounted),
