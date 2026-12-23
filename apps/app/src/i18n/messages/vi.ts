@@ -29540,12 +29540,12 @@ export const vi = {
       categories: {
         all: 'Tất cả',
         approvals: 'Chờ duyệt',
-        social: 'Social',
+        social: 'Hội thoại',
         email: 'Email',
         'quotes-esign': 'Báo giá & eSign',
       },
       badges: {
-        social: 'Social',
+        social: 'Hội thoại',
         attention: 'Cần xử lý',
         review: 'Chờ duyệt bài',
         esign: 'eSign',
@@ -29556,15 +29556,15 @@ export const vi = {
         count: '{count, number} mục',
       },
       social: {
-        title: 'Hộp thư Social',
+        title: 'Hộp thư & Bài đăng',
         subtitle: 'Bình luận, tin nhắn, bài chờ duyệt và kênh cần xử lý.',
-        openFull: 'Mở toàn bộ Hộp thư Social',
+        openFull: 'Mở toàn bộ Hộp thư khách hàng',
         conversationsHeading: 'Hội thoại mới',
         attentionHeading: 'Kênh và bài đăng cần xử lý',
         reviewsHeading: 'Bài đăng chờ duyệt',
         postNeedsAttention: 'Bài đăng cần kiểm tra lại',
         postNeedsAttentionHint: 'Đăng bài gặp lỗi hoặc cần kết nối lại kênh.',
-        emptyTitle: 'Chưa có mục Social nào cần xử lý',
+        emptyTitle: 'Chưa có mục hội thoại hay bài đăng nào cần xử lý',
         emptyHint: 'Hội thoại mới và cảnh báo kênh sẽ hiển thị tại đây.',
       },
       email: {

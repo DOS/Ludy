@@ -184,7 +184,7 @@ export function AppRail({
                 params={{ slug }}
                 data-testid="rail-inbox-link"
                 aria-current={isInboxCurrent ? 'page' : undefined}
-                aria-label={inboxAriaLabel}
+                aria-label={layout === 'icon' ? inboxAriaLabel : undefined}
                 onClick={onNavigate}
                 className={cn(
                   'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
@@ -219,6 +219,7 @@ export function AppRail({
                     )
                   }
                 />
+                {layout !== 'icon' && inboxBadge !== null && <span className="sr-only">{` (${inboxBadge})`}</span>}
               </Link>
             }
           />

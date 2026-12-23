@@ -439,7 +439,7 @@ describe('AppRail', () => {
     );
     expect(html).toContain('data-testid="rail-inbox-link"');
     expect(html).toContain('href="/acme/inbox"');
-    expect(html).toContain('aria-label="inboxRail (7)"');
+    expect(html).toContain('<span class="sr-only"> (7)</span>');
     expect(html).toContain('data-testid="rail-inbox-badge"');
     expect(html).toMatch(/<a[^>]*href="\/acme\/inbox"[^>]*aria-current="page"[^>]*data-testid="rail-inbox-link"/);
     // Active-state exclusivity: Inbox is active, Finance is not also aria-current="page".
