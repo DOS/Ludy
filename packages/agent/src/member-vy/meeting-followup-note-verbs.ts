@@ -2,8 +2,8 @@
 // A verb of the minutes turned to its opposite in the personal follow-up note (#12192): "Duyệt đề xuất giá mới" written as "Hủy đề xuất giá mới", "Approve the new price" as "Reject the new price", "Giữ giá bơ" as
 // "Không giữ giá bơ" or as "Bỏ giá bơ". The negation check counts negation words, and a word that negates by itself ("hủy", "dừng", "hết") makes it say "not flipped" on purpose (a fair translation of
 // "không đồng ý" is "disagreed"), so an exchange of verbs with no negation word is invisible to it. This is the coverage guard's own check, a small closed list in the two languages the product serves, read
-// clause against clause with the same alignment the negation check uses: it speaks only when the two sides hold OPPOSITE verbs of one pair, and, for the cancelling verbs, when one side cancels and the other
-// holds neither a cancelling verb nor any negation. Code on the model's text, linear in it, never the model; it says "no" only when it can see the change.
+// clause against clause with the same alignment the negation check uses: it speaks only when the two sides hold OPPOSITE verbs of one pair. A cancelling verb present on one side and missing on the other is NOT
+// a signal (reviewer sweeps of #12249: it refused faithful rewordings that move the same verb into a passive, a relative or a reported clause). Code on the model's text, linear in it, never the model; it says "no" only when it can see the change.
 
 import { safeNormalize } from '../mark-run-cap.ts';
 
@@ -29,11 +29,6 @@ const PAIRS: readonly Pair[] = [
   { go: verbs('mở|open(?:s|ed|ing)?|bắt\\s+đầu|start(?:s|ed|ing)?(?!\\s+to(?![\\p{L}\\p{N}_]))|(?:begin(?:s|ning)?|began|begun)(?!\\s+to(?![\\p{L}\\p{N}_]))|launch(?:es|ed|ing)?'), stop: verbs('đóng(?!\\s+(?:gói|góp|thuế|tiền|phí|bảo|học))|kết\\s+thúc|clos(?:e|es|ed|ing)|finish(?:es|ed|ing)?') },
 ];
 
-// The verbs that cancel. A clause that holds one when its counterpart holds no such verb, no negation and nothing else that cancels, has had the cancelling added or dropped.
-const CANCELS = verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|reject(?:s|ed|ing)?|' + DECLINE + '|cancel(?:s|l?ed|l?ing)?|den(?:y|ies|ied)|refus(?:e|es|ed|ing)');
-// Other words that cancel, said instead of the listed ones ("Hủy đơn hàng trùng" written as "Xóa đơn hàng trùng"): they are never read as a pair end, only as a reason not to call a missing cancelling verb a flip.
-const OTHER_CANCELS = verbs('xóa|xoá|loại\\s+bỏ|rút\\s+lại|thu\\s+hồi|bãi\\s+bỏ|delet(?:e|es|ed|ing)|remov(?:e|es|ed|ing)|call(?:s|ed|ing)?\\s+off|void(?:s|ed|ing)?|scrap(?:s|ped|ping)?|withdr(?:aw|aws|ew|awn|awing)|revok(?:e|es|ed|ing)|annul(?:s|led|ling)?');
-const NEGATIONS = verbs('không|chưa|chẳng|đừng|chớ|not|never|cannot|no|without|[a-z]+n\'t');
 // What may stand between a negation word and its verb ("không được giữ", "not going to keep"): up to six words back, only these.
 const LEAD_IN = new Set(['được', 'nên', 'cần', 'thể', 'sẽ', 'còn', 'hề', 'nữa', 'do', 'does', 'did', 'to', 'will', 'would', 'should', 'be', 'going', 'have', 'has', 'had', 'been', 'is', 'are', 'was', 'were', 'yet', 'immediately', 'always', 'really', 'ever', 'simply', 'just', 'actually', 'currently', 'still', 'also', 'then', 'now', 'from', 'ngay', 'tiếp', 'tục', 'bắt', 'đầu', 'luôn', 'vẫn', 'phép', 'đâu']);
 // "Cấm" and the English prohibitions turn the verb after them around the way a negation does ("Không được hủy" and "Cấm hủy" say the same).
@@ -57,6 +52,8 @@ const OPENERS = new Set(['please', 'xin', 'vui', 'lòng', 'hãy', 'then', 'also'
 const INFLECTED = /(?:ed|ing|es)$/u;
 // A past form that opens a clause is a verb when a determiner follows ("Declined the offer") and a participle before a noun otherwise ("Cancelled flights"); a gerund that opens a clause never counts.
 const DETERMINERS = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'his', 'her', 'their', 'our', 'your', 'its', 'all', 'any', 'each', 'to']);
+// "Not just keep ... but also offer" and "not simply keep" do not say that the verb is not done: a negation that reaches its verb through one of these is unsure (the negation check has the same exception).
+const FOCUS = new Set(['just', 'simply']);
 const isNegation = (w: string): boolean => NEGATION_WORDS.has(w) || w.endsWith("n't");
 const wordsOf = (clause: string): string[] => clause.split(/[^\p{L}\p{N}']+/u).filter((w) => w !== '');
 function useAt(text: string, at: number, length: number): Use {
@@ -66,16 +63,19 @@ function useAt(text: string, at: number, length: number): Use {
   let negations = 0;
   let back = 0;
   let modal = false;
+  let focus = false;
   for (; back < before.length && back < WINDOW_WORDS; back += 1) {
     const w = before[before.length - 1 - back] as string;
     if (isNegation(w)) negations += 1;
     else if (!LEAD_IN.has(w)) break;
+    else if (FOCUS.has(w)) focus = true;
     else if (SUBJECTS.has(w) || AUXILIARIES.has(w)) modal = true;
   }
   const rest = before.slice(0, before.length - back);
   if (rest.some(isNegation) || after.some(isNegation)) return 'unsure';
   // "Stop the shop from closing" and "Keep the shop from closing" both prevent: a verb that is followed by "from" and a gerund is not read.
   if (/(?:^| )from [\p{L}]+ing(?: |$)/u.test(after.join(' '))) return 'unsure';
+  if (negations > 0 && focus) return 'unsure';
   if (negations > 0) return negations % 2 === 1 ? 'negated' : 'plain';
   if (modal) return 'plain';
   const open = rest.filter((w) => !OPENERS.has(w));
@@ -102,25 +102,9 @@ function endOf(text: string, pair: Pair): 'go' | 'stop' | null {
   return go ? 'go' : 'stop';
 }
 
-// A cancelling verb counts only as a sure, plain verb of the clause ("Cancel the order", "We will reject the quote"): a participle or a noun before a noun ("cancelled flights", "refusal rate") never does.
-const cancelsIn = (text: string): boolean => {
-  CANCELS.lastIndex = 0;
-  for (let m = CANCELS.exec(text); m !== null; m = CANCELS.exec(text)) if (useAt(text, m.index, m[0].length) === 'plain') return true;
-  return false;
-};
-const otherCancelsIn = (text: string): boolean => {
-  OTHER_CANCELS.lastIndex = 0;
-  return OTHER_CANCELS.test(text);
-};
-const stopsIn = (text: string): boolean => endOf(text, PAIRS[0] as Pair) === 'stop';
-const negatesIn = (text: string): boolean => {
-  NEGATIONS.lastIndex = 0;
-  return NEGATIONS.test(text);
-};
-
 /**
- * Whether a clause of the note says the opposite verb of the clause of the minutes it rests on: an end of one pair against the other end, a negated verb read as its opposite ("không giữ" as "dừng"), or a
- * cancelling verb ("hủy", "từ chối", "reject") present on one side and not on the other when the other holds no negation and no stopping verb. Silent when it cannot tell.
+ * Whether a clause of the note says the opposite verb of the clause of the minutes it rests on: an end of one pair against the other end, a negated verb read as its opposite ("không giữ" as "dừng"). Both
+ * sides must hold a sure verb; silent when it cannot tell.
  */
 export function followupNoteTurnsVerb(source: string, line: string): boolean {
   const from = lower(source);
@@ -130,9 +114,5 @@ export function followupNoteTurnsVerb(source: string, line: string): boolean {
     const b = endOf(into, pair);
     if (a !== null && b !== null && a !== b) return true;
   }
-  const said = cancelsIn(into);
-  const was = cancelsIn(from);
-  if (said === was) return false;
-  const quiet = said ? from : into;
-  return !negatesIn(quiet) && !stopsIn(quiet) && !cancelsIn(quiet) && !otherCancelsIn(quiet);
+  return false;
 }

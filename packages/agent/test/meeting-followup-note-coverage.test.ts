@@ -226,6 +226,17 @@ describe('the verb check, measured (#12192)', () => {
 
 // What the verb check does not read (#12192, pinned so a change is seen): the rows that must be dropped and read are in the invariant file.
 describe('what the verb check leaves alone (#12192)', () => {
+  it.todo('refuses "Hủy đơn hàng của An." for "Đơn hàng của An." and "Đơn hàng của An." for "Hủy đơn hàng của An." (a cancelling verb present on one side and missing on the other: the cancel rule of the first round was CUT, it refused 273 faithful rewordings of the reviewer sweep, "Cancel the order" against "The order is cancelled"; only the pair flip, both sides holding opposite verbs, is read; #12192)');
+  it('reads the Vietnamese aspect word as no noun: "Chúng tôi đã duyệt" against "Chúng tôi đã hủy" is a flip, and "Hợp đồng đã hủy" (the contract that was cancelled) is not read', () => {
+    expect(verbRefused('Chúng tôi đã duyệt báo giá của nhà cung cấp bột.', 'Chúng tôi đã hủy báo giá của nhà cung cấp bột.')).toBe(true);
+    expect(verbRefused('Chúng tôi đã hủy báo giá của nhà cung cấp bột.', 'Chúng tôi đã duyệt báo giá của nhà cung cấp bột.')).toBe(true);
+    expect(verbRefused('Chúng tôi sẽ duyệt hợp đồng với nhà cung cấp bột.', 'Chúng tôi sẽ hủy hợp đồng với nhà cung cấp bột.')).toBe(true);
+    expect(verbRefused('Chúng tôi đã duyệt hợp đồng với nhà cung cấp bột.', 'Hợp đồng với nhà cung cấp bột đã hủy.')).toBe(false);
+  });
+  it('reads "not just keep ... but also" as no negation of the verb (a review finding)', () => {
+    expect(verbRefused('We will not just keep the butter price for the Tet orders but also offer free delivery.', 'We will keep the butter price for the Tet orders and also offer free delivery.')).toBe(false);
+    expect(verbRefused('We will not simply keep the butter price for the Tet orders.', 'We will keep the butter price for the Tet orders.')).toBe(false);
+  });
   it.todo('refuses "Hương hủy việc kiểm kê kho bột" for "Hương kiểm kê kho bột" and "Bách từ chối gửi báo giá" for "Bách gửi báo giá" (a verb right after a name is not told from a participle after a noun, so it is unsure; #12192)');
   it('keeps the 39 faithful rewordings of the second grounding review: a negation the lead-in list does not reach, an intransitive declined', () => {
     expect(FILLED.filter(([source, note]) => verbRefused(source, note)).map(([source, note]) => `${source} / ${note}`)).toEqual([]);
