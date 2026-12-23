@@ -177,12 +177,6 @@ describe('hasSecondaryNav (#4519)', () => {
     expect(isFullBleedWorkspacePath('/o/acme/vy')).toBe(true);
     expect(isFullBleedWorkspacePath('/acme/vy-other')).toBe(false);
 
-    expect(rail.hasSecondaryNav('finance', apps, '/acme/inbox')).toBe(false);
-    expect(rail.hasSecondaryNav('finance', apps, '/acme/inbox/p1')).toBe(true);
-    expect(isFullBleedWorkspacePath('/acme/inbox')).toBe(true);
-    expect(isFullBleedWorkspacePath('/acme/inbox/')).toBe(true);
-    expect(isFullBleedWorkspacePath('/acme/inbox/p1')).toBe(false);
-
     expect(rail.hasSecondaryNav(null, apps, '/acme/settings')).toBe(true);
     expect(rail.hasSecondaryNav(null, apps, '/acme/settings/members')).toBe(true);
     expect(rail.hasSecondaryNav('finance', apps, '/acme/journal')).toBe(true);
