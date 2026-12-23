@@ -101,9 +101,43 @@ export function isEmailIssueStatus(status: string): boolean {
   return status === 'bounced' || status === 'complained' || status === 'failed';
 }
 
+/** Recent window (days) for declined CRM quotes to surface as actionable inbox work (#11990). */
+export const INBOX_RECENT_DECLINE_DAYS = 30;
+
 /** True for CRM quotes needing follow-up or revision review (declined or open sent quotes). */
 export function isQuoteActionNeeded(quote: { status: string }): boolean {
   return quote.status === 'declined' || quote.status === 'sent';
+}
+
+/** True when a declined quote was updated within the actionable recent window (default 30 days). */
+export function isRecentDeclinedQuote(
+  quote: { status: string; updatedAt: string },
+  nowMs: number = Date.now(),
+  windowDays: number = INBOX_RECENT_DECLINE_DAYS,
+): boolean {
+  if (quote.status !== 'declined') return false;
+  const updatedMs = Date.parse(quote.updatedAt);
+  if (!Number.isFinite(updatedMs)) return false;
+  return nowMs - updatedMs <= windowDays * 24 * 60 * 60 * 1000;
+}
+
+/** Sums declined quote counts across all currency buckets (or top-level byStatus when single-currency). */
+export function countReportDeclinedQuotes(
+  report:
+    | {
+        byStatus: readonly { status: string; count: number }[];
+        byCurrency?: readonly { byStatus: readonly { status: string; count: number }[] }[] | undefined;
+      }
+    | undefined,
+): number {
+  if (!report) return 0;
+  if (report.byCurrency && report.byCurrency.length > 0) {
+    return report.byCurrency.reduce(
+      (sum, group) => sum + (group.byStatus.find((entry) => entry.status === 'declined')?.count ?? 0),
+      0,
+    );
+  }
+  return report.byStatus.find((entry) => entry.status === 'declined')?.count ?? 0;
 }
 
 /** True for eSign envelopes needing sender follow-up, counterparty change-request review, or decline acknowledgement. */
@@ -117,6 +151,13 @@ export function isSignEnvelopeActionNeeded(envelope: {
 
 export type UnifiedStreamSource = 'social' | 'email' | 'quote' | 'esign';
 
+export type UnifiedStreamTarget =
+  | { readonly to: '/$slug/social/inbox'; readonly search: { readonly c: string } }
+  | { readonly to: '/$slug/social/$id'; readonly id: string }
+  | { readonly to: '/$slug/email' }
+  | { readonly to: '/$slug/deals/$dealId'; readonly dealId: string }
+  | { readonly to: '/$slug/sign/envelopes/$id'; readonly id: string };
+
 export interface UnifiedStreamItem {
   readonly id: string;
   readonly source: UnifiedStreamSource;
@@ -125,7 +166,7 @@ export interface UnifiedStreamItem {
   readonly badge: string;
   readonly tone: 'default' | 'warning' | 'destructive';
   readonly timestamp: string | null;
-  readonly href: string;
+  readonly target: UnifiedStreamTarget;
 }
 
 /** Sorts unified stream items newest-first with deterministic id tie-breaking. */

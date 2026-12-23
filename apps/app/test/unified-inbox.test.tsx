@@ -11,11 +11,13 @@ import { catalog } from '../src/i18n/runtime.ts';
 import { DESKTOP_SUB_SIDEBAR_WIDTH_CLASS } from '../src/lib/sidebar-rail.ts';
 import {
   aggregateInboxCounts,
+  countReportDeclinedQuotes,
   formatInboxBadge,
   isEmailIssueStatus,
   isExactInboxRootPath,
   isInboxWorkspacePath,
   isQuoteActionNeeded,
+  isRecentDeclinedQuote,
   isSignEnvelopeActionNeeded,
   resolveInboxCategory,
   sortUnifiedStream,
@@ -226,10 +228,23 @@ describe('unified-inbox pure helpers (#11990)', () => {
     expect(isSignEnvelopeActionNeeded({ status: 'in_progress' })).toBe(true);
     expect(isSignEnvelopeActionNeeded({ status: 'completed' })).toBe(false);
 
+    const nowMs = Date.parse('2026-12-23T00:00:00Z');
+    expect(isRecentDeclinedQuote({ status: 'declined', updatedAt: '2026-12-20T00:00:00Z' }, nowMs)).toBe(true);
+    expect(isRecentDeclinedQuote({ status: 'declined', updatedAt: '2026-10-01T00:00:00Z' }, nowMs)).toBe(false);
+    expect(
+      countReportDeclinedQuotes({
+        byStatus: [{ status: 'declined', count: 2 }],
+        byCurrency: [
+          { byStatus: [{ status: 'declined', count: 2 }] },
+          { byStatus: [{ status: 'declined', count: 3 }] },
+        ],
+      }),
+    ).toBe(5);
+
     const sorted = sortUnifiedStream([
-      { id: 'b', source: 'email', title: 'B', subtitle: '', badge: 'Failed', tone: 'destructive', timestamp: '2026-12-20T08:00:00Z', href: '/acme/email' },
-      { id: 'a', source: 'social', title: 'A', subtitle: '', badge: 'Social', tone: 'warning', timestamp: '2026-12-21T09:00:00Z', href: '/acme/social/inbox' },
-      { id: 'c', source: 'quote', title: 'C', subtitle: '', badge: 'Declined', tone: 'warning', timestamp: null, href: '/acme/quotes' },
+      { id: 'b', source: 'email', title: 'B', subtitle: '', badge: 'Failed', tone: 'destructive', timestamp: '2026-12-20T08:00:00Z', target: { to: '/$slug/email' } },
+      { id: 'a', source: 'social', title: 'A', subtitle: '', badge: 'Social', tone: 'warning', timestamp: '2026-12-21T09:00:00Z', target: { to: '/$slug/social/inbox', search: { c: 'c1' } } },
+      { id: 'c', source: 'quote', title: 'C', subtitle: '', badge: 'Declined', tone: 'warning', timestamp: null, target: { to: '/$slug/deals/$dealId', dealId: 'd1' } },
     ]);
     expect(sorted.map((item) => item.id)).toEqual(['a', 'b', 'c']);
   });
@@ -270,7 +285,7 @@ describe('Unified InboxPage category switching & rendering (#11990)', () => {
     state.qc.setQueryData(['files', 'recent'], []);
     state.qc.setQueryData(['inbox', 'list', { status: 'pending' }], []);
     state.qc.setQueryData(['inbox', 'raised', {}], { total: 0, items: [] });
-    state.qc.setQueryData(['conversations', 'counts', {}], { new: 1, pending: 0, resolved: 0, unread: 1 });
+    state.qc.setQueryData(['conversations', 'counts', {}], { new: 1, pending: 2, resolved: 0, unread: 3 });
     state.qc.setQueryData(['conversations', 'list', { status: 'new', limit: 20 }], {
       conversations: [
         {
@@ -288,7 +303,7 @@ describe('Unified InboxPage category switching & rendering (#11990)', () => {
     });
     state.qc.setQueryData(['social', 'attentionInbox', {}], { total: 0, channels: [], posts: [] });
     state.qc.setQueryData(['social', 'reviewInbox', {}], { total: 0, items: [] });
-    state.qc.setQueryData(['email', 'messages', { limit: 30, offset: 0 }], {
+    state.qc.setQueryData(['email', 'messages', { status: 'bounced', limit: 20, offset: 0 }], {
       messages: [
         {
           id: 'em-1',
@@ -301,6 +316,14 @@ describe('Unified InboxPage category switching & rendering (#11990)', () => {
       ],
       total: 1,
     });
+    state.qc.setQueryData(['email', 'messages', { status: 'complained', limit: 20, offset: 0 }], { messages: [], total: 0 });
+    state.qc.setQueryData(['email', 'messages', { status: 'failed', limit: 20, offset: 0 }], { messages: [], total: 0 });
+    state.qc.setQueryData(['conversations', 'list', { kind: 'email', status: 'new', limit: 20 }], { conversations: [], more: false });
+    state.qc.setQueryData(['crm', 'quotes', 'report', { days: 30 }], {
+      days: 30,
+      sent: { count: 1, total: '15000000' },
+      byStatus: [{ status: 'declined', count: 1, total: '15000000' }],
+    });
     state.qc.setQueryData(['crm', 'quotes', 'list', { status: 'declined', limit: 20 }], {
       items: [
         {
@@ -312,13 +335,14 @@ describe('Unified InboxPage category switching & rendering (#11990)', () => {
           status: 'declined',
           total: '15000000',
           currency: 'VND',
-          updatedAt: '2026-12-22T08:00:00Z',
+          updatedAt: new Date().toISOString(),
         },
       ],
       next: null,
     });
     state.qc.setQueryData(['crm', 'quotes', 'list', { status: 'sent', limit: 20 }], { items: [], next: null });
-    state.qc.setQueryData(['sign', 'envelope', 'list', { limit: 30 }], {
+    state.qc.setQueryData(['sign', 'envelope', 'list', { status: 'declined', limit: 20 }], { items: [] });
+    state.qc.setQueryData(['sign', 'envelope', 'list', { status: 'in_progress', limit: 20 }], {
       items: [
         {
           id: 'env-1',
@@ -328,6 +352,7 @@ describe('Unified InboxPage category switching & rendering (#11990)', () => {
         },
       ],
     });
+    state.qc.setQueryData(['sign', 'envelope', 'list', { status: 'sent', limit: 20 }], { items: [] });
   }
 
   it('renders unified cross-channel stream on All and category panels on Social, Email, and Quotes & eSign', () => {
@@ -377,5 +402,15 @@ describe('Unified InboxPage category switching & rendering (#11990)', () => {
     const loadingHtml = renderWithProviders(<InboxPage />, 'en');
     expect(loadingHtml).toContain('data-testid="unified-inbox-social-panel"');
     expect(loadingHtml).toContain('data-testid="unified-inbox-skeleton"');
+  });
+
+  it('shows managers-only hint for non-manager roles on Email tab and counts only new Social threads', () => {
+    seedBase();
+    state.qc.setQueryData(['org', 'get'], { role: 'member', permissions: [], baseCurrency: 'VND', inboundAddress: 'hd@example.com' });
+    state.search = { category: 'email' };
+    const memberEmailHtml = renderWithProviders(<InboxPage />, 'en');
+    expect(memberEmailHtml).toContain('data-testid="email-managers-only-hint"');
+    // Social badge reflects counts.new (1), not counts.unread (3) which includes pending threads.
+    expect(memberEmailHtml).toMatch(/data-testid="inbox-category-badge-social"[^>]*>1</);
   });
 });

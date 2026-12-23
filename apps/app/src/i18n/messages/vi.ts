@@ -29575,6 +29575,7 @@ export const vi = {
         alertsHeading: 'Cảnh báo gửi thư',
         emptyTitle: 'Không có cảnh báo hay phản hồi Email mới',
         emptyHint: 'Thư trả lại, lỗi gửi hoặc phản hồi khách hàng sẽ xuất hiện tại đây.',
+        managersOnlyHint: 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được cảnh báo gửi nhận Email.',
         statuses: {
           bounced: 'Bị trả lại',
           complained: 'Báo spam',

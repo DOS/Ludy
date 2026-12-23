@@ -16,16 +16,19 @@ import { orpc } from '../lib/api.ts';
 import { DESKTOP_SUB_SIDEBAR_WIDTH_CLASS } from '../lib/sidebar-rail.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import {
+  INBOX_RECENT_DECLINE_DAYS,
   aggregateInboxCounts,
+  countReportDeclinedQuotes,
   formatInboxBadge,
-  isEmailIssueStatus,
   isQuoteActionNeeded,
+  isRecentDeclinedQuote,
   isSignEnvelopeActionNeeded,
   sortUnifiedStream,
   visibleInboxCategories,
   type UnifiedInboxCategory,
   type UnifiedInboxCounts,
   type UnifiedStreamItem,
+  type UnifiedStreamTarget,
 } from '../lib/unified-inbox.ts';
 
 const CATEGORY_ICON: Record<UnifiedInboxCategory, NavIconName> = {
@@ -300,7 +303,6 @@ export interface UnifiedInboxLiveData {
 }
 
 export function useUnifiedInboxData({
-  slug,
   modules,
   activeCategory,
   isManager,
@@ -308,7 +310,6 @@ export function useUnifiedInboxData({
   failedJobsCount,
   bookCurrency,
 }: {
-  slug: string;
   modules: readonly string[];
   activeCategory: UnifiedInboxCategory;
   isManager: boolean;
@@ -326,9 +327,10 @@ export function useUnifiedInboxData({
   const signOn = modules.includes('sign');
 
   const needSocialDetails = socialOn && (activeCategory === 'all' || activeCategory === 'social');
-  const needEmailDetails = emailOn && isManager && (activeCategory === 'all' || activeCategory === 'email');
+  const needEmailIssues = emailOn && isManager;
   const needQuotesDetails = crmOn && (activeCategory === 'all' || activeCategory === 'quotes-esign');
-  const needSignDetails = signOn && (activeCategory === 'all' || activeCategory === 'quotes-esign');
+  const needQuotesSent = crmOn && activeCategory === 'quotes-esign';
+  const needSignActive = signOn && (activeCategory === 'all' || activeCategory === 'quotes-esign');
 
   const socialCountsQuery = useQuery({
     ...orpc.conversations.counts.queryOptions({ input: {} }),
@@ -358,18 +360,39 @@ export function useUnifiedInboxData({
     refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS),
   });
 
-  const emailMessagesQuery = useQuery({
-    ...orpc.email.messages.queryOptions({ input: { limit: 30, offset: 0 } }),
-    enabled: needEmailDetails,
+  const emailBouncedQuery = useQuery({
+    ...orpc.email.messages.queryOptions({ input: { status: 'bounced', limit: 20, offset: 0 } }),
+    enabled: needEmailIssues,
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+
+  const emailComplainedQuery = useQuery({
+    ...orpc.email.messages.queryOptions({ input: { status: 'complained', limit: 20, offset: 0 } }),
+    enabled: needEmailIssues,
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+
+  const emailFailedQuery = useQuery({
+    ...orpc.email.messages.queryOptions({ input: { status: 'failed', limit: 20, offset: 0 } }),
+    enabled: needEmailIssues,
     staleTime: 30_000,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
   const emailRepliesQuery = useQuery({
-    ...orpc.conversations.list.queryOptions({ input: { kind: 'email', limit: 20 } }),
+    ...orpc.conversations.list.queryOptions({ input: { kind: 'email', status: 'new', limit: 20 } }),
     enabled: emailOn && socialOn && activeCategory === 'email',
     staleTime: 30_000,
     refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS),
+  });
+
+  const quotesReportQuery = useQuery({
+    ...orpc.crm.quotes.report.queryOptions({ input: { days: INBOX_RECENT_DECLINE_DAYS } }),
+    enabled: crmOn,
+    staleTime: 60_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
   const quotesDeclinedQuery = useQuery({
@@ -381,14 +404,28 @@ export function useUnifiedInboxData({
 
   const quotesSentQuery = useQuery({
     ...orpc.crm.quotes.list.queryOptions({ input: { status: 'sent', limit: 20 } }),
-    enabled: crmOn && activeCategory === 'quotes-esign',
+    enabled: needQuotesSent,
     staleTime: 30_000,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
-  const signEnvelopesQuery = useQuery({
-    ...orpc.sign.envelope.list.queryOptions({ input: { limit: 30 } }),
-    enabled: needSignDetails,
+  const signDeclinedQuery = useQuery({
+    ...orpc.sign.envelope.list.queryOptions({ input: { status: 'declined', limit: 20 } }),
+    enabled: signOn,
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+
+  const signInProgressQuery = useQuery({
+    ...orpc.sign.envelope.list.queryOptions({ input: { status: 'in_progress', limit: 20 } }),
+    enabled: needSignActive,
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+
+  const signSentQuery = useQuery({
+    ...orpc.sign.envelope.list.queryOptions({ input: { status: 'sent', limit: 20 } }),
+    enabled: needSignActive,
     staleTime: 30_000,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
@@ -398,29 +435,63 @@ export function useUnifiedInboxData({
   const socialAttentionPosts = socialAttentionQuery.data?.posts ?? [];
   const socialReviewPosts = socialReviewsQuery.data?.items ?? [];
 
-  const emailIssues = useMemo(
-    () => (emailMessagesQuery.data?.messages ?? []).filter((m) => isEmailIssueStatus(m.status)),
-    [emailMessagesQuery.data?.messages],
-  );
+  const emailIssues = useMemo(() => {
+    const merged = [
+      ...(emailBouncedQuery.data?.messages ?? []),
+      ...(emailComplainedQuery.data?.messages ?? []),
+      ...(emailFailedQuery.data?.messages ?? []),
+    ];
+    return merged.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  }, [emailBouncedQuery.data?.messages, emailComplainedQuery.data?.messages, emailFailedQuery.data?.messages]);
+
+  const emailIssuesTotal =
+    (emailBouncedQuery.data?.total ?? 0) +
+    (emailComplainedQuery.data?.total ?? 0) +
+    (emailFailedQuery.data?.total ?? 0);
+
   const emailReplies = emailRepliesQuery.data?.conversations ?? [];
 
+  const recentDeclinedQuotes = useMemo(
+    () => (quotesDeclinedQuery.data?.items ?? []).filter((q) => isRecentDeclinedQuote(q)),
+    [quotesDeclinedQuery.data?.items],
+  );
+
   const quotes = useMemo(() => {
-    const declined = quotesDeclinedQuery.data?.items ?? [];
-    const sent = activeCategory === 'quotes-esign' ? (quotesSentQuery.data?.items ?? []) : [];
+    const sent = needQuotesSent ? (quotesSentQuery.data?.items ?? []) : [];
     const seen = new Set<string>();
     const combined = [];
-    for (const q of [...declined, ...sent]) {
+    for (const q of [...recentDeclinedQuotes, ...sent]) {
       if (seen.has(q.id) || !isQuoteActionNeeded(q)) continue;
       seen.add(q.id);
       combined.push(q);
     }
     return combined;
-  }, [quotesDeclinedQuery.data?.items, quotesSentQuery.data?.items, activeCategory]);
+  }, [recentDeclinedQuotes, quotesSentQuery.data?.items, needQuotesSent]);
 
-  const signEnvelopes = useMemo(
-    () => (signEnvelopesQuery.data?.items ?? []).filter((env) => isSignEnvelopeActionNeeded(env)),
-    [signEnvelopesQuery.data?.items],
+  const unacknowledgedSignDeclines = useMemo(
+    () => (signDeclinedQuery.data?.items ?? []).filter((env) => isSignEnvelopeActionNeeded(env)),
+    [signDeclinedQuery.data?.items],
   );
+
+  const signEnvelopes = useMemo(() => {
+    const active = [
+      ...unacknowledgedSignDeclines,
+      ...(signInProgressQuery.data?.items ?? []),
+      ...(signSentQuery.data?.items ?? []),
+    ];
+    const seen = new Set<string>();
+    const combined = [];
+    for (const env of active) {
+      if (seen.has(env.id) || !isSignEnvelopeActionNeeded(env)) continue;
+      seen.add(env.id);
+      combined.push(env);
+    }
+    return combined;
+  }, [unacknowledgedSignDeclines, signInProgressQuery.data?.items, signSentQuery.data?.items]);
+
+  const recentDeclinedQuotesCount = quotesReportQuery.data
+    ? countReportDeclinedQuotes(quotesReportQuery.data)
+    : recentDeclinedQuotes.length;
 
   const counts = useMemo(
     () =>
@@ -428,28 +499,26 @@ export function useUnifiedInboxData({
         modules,
         pendingApprovals: pendingApprovalsCount,
         failedJobs: failedJobsCount,
-        socialUnread: socialCountsQuery.data?.unread ?? socialCountsQuery.data?.new ?? 0,
+        socialUnread: socialCountsQuery.data?.new ?? 0,
         socialAttention: socialAttentionQuery.data?.total ?? 0,
         socialReviews: socialReviewsQuery.data?.total ?? 0,
-        emailIssues: emailIssues.length,
-        quotesAction: quotesDeclinedQuery.data?.items.length ?? 0,
-        esignAction: signEnvelopes.filter((e) => e.status === 'declined' && !e.declineAcknowledgedAt).length,
+        emailIssues: emailIssuesTotal,
+        quotesAction: recentDeclinedQuotesCount,
+        esignAction: unacknowledgedSignDeclines.length,
       }),
     [
       modules,
       pendingApprovalsCount,
       failedJobsCount,
-      socialCountsQuery.data?.unread,
       socialCountsQuery.data?.new,
       socialAttentionQuery.data?.total,
       socialReviewsQuery.data?.total,
-      emailIssues.length,
-      quotesDeclinedQuery.data?.items.length,
-      signEnvelopes,
+      emailIssuesTotal,
+      recentDeclinedQuotesCount,
+      unacknowledgedSignDeclines.length,
     ],
   );
 
-  const encodedSlug = encodeURIComponent(slug);
   const streamItems = useMemo<UnifiedStreamItem[]>(() => {
     const items: UnifiedStreamItem[] = [];
 
@@ -464,7 +533,7 @@ export function useUnifiedInboxData({
           badge: t('badges.social'),
           tone: conv.unread ? 'warning' : 'default',
           timestamp: conv.lastMessageAt,
-          href: `/${encodedSlug}/social/inbox?c=${encodeURIComponent(conv.id)}`,
+          target: { to: '/$slug/social/inbox', search: { c: conv.id } },
         });
       }
       for (const post of socialAttentionPosts.slice(0, 3)) {
@@ -476,12 +545,12 @@ export function useUnifiedInboxData({
           badge: t('badges.attention'),
           tone: 'destructive',
           timestamp: post.updatedAt,
-          href: `/${encodedSlug}/social/${encodeURIComponent(post.postId)}`,
+          target: { to: '/$slug/social/$id', id: post.postId },
         });
       }
     }
 
-    if (emailOn) {
+    if (emailOn && isManager) {
       for (const msg of emailIssues.slice(0, 5)) {
         items.push({
           id: `email-msg:${msg.id}`,
@@ -491,13 +560,13 @@ export function useUnifiedInboxData({
           badge: t(`email.statuses.${msg.status}` as 'email.statuses.bounced'),
           tone: 'destructive',
           timestamp: msg.updatedAt,
-          href: `/${encodedSlug}/email`,
+          target: { to: '/$slug/email' },
         });
       }
     }
 
     if (crmOn) {
-      for (const q of (quotesDeclinedQuery.data?.items ?? []).slice(0, 5)) {
+      for (const q of recentDeclinedQuotes.slice(0, 5)) {
         items.push({
           id: `crm-quote:${q.id}`,
           source: 'quote',
@@ -506,7 +575,7 @@ export function useUnifiedInboxData({
           badge: t('quotesEsign.quoteDeclined'),
           tone: 'warning',
           timestamp: q.updatedAt,
-          href: `/${encodedSlug}/deals/${encodeURIComponent(q.dealId)}`,
+          target: { to: '/$slug/deals/$dealId', dealId: q.dealId },
         });
       }
     }
@@ -521,7 +590,7 @@ export function useUnifiedInboxData({
           badge: t('badges.esign'),
           tone: env.status === 'declined' ? 'destructive' : 'default',
           timestamp: env.updatedAt,
-          href: `/${encodedSlug}/sign/envelopes/${encodeURIComponent(env.id)}`,
+          target: { to: '/$slug/sign/envelopes/$id', id: env.id },
         });
       }
     }
@@ -530,14 +599,14 @@ export function useUnifiedInboxData({
   }, [
     socialOn,
     emailOn,
+    isManager,
     crmOn,
     signOn,
     socialConversations,
     socialAttentionPosts,
     emailIssues,
-    quotesDeclinedQuery.data?.items,
+    recentDeclinedQuotes,
     signEnvelopes,
-    encodedSlug,
     t,
     f,
     bookCurrency,
@@ -556,13 +625,27 @@ export function useUnifiedInboxData({
     signEnvelopes,
     loading: {
       social: socialOn && (socialConversationsQuery.isLoading || socialAttentionQuery.isLoading),
-      email: (emailOn && isManager && emailMessagesQuery.isLoading) || (emailOn && socialOn && emailRepliesQuery.isLoading),
-      quotesEsign: (crmOn && quotesDeclinedQuery.isLoading) || (signOn && signEnvelopesQuery.isLoading),
+      email:
+        (needEmailIssues &&
+          (emailBouncedQuery.isLoading || emailComplainedQuery.isLoading || emailFailedQuery.isLoading)) ||
+        (emailOn && socialOn && activeCategory === 'email' && emailRepliesQuery.isLoading),
+      quotesEsign:
+        (crmOn && (quotesDeclinedQuery.isLoading || (needQuotesSent && quotesSentQuery.isLoading))) ||
+        (signOn && (signDeclinedQuery.isLoading || signInProgressQuery.isLoading || signSentQuery.isLoading)),
     },
     errors: {
       social: socialConversationsQuery.error ?? socialAttentionQuery.error ?? null,
-      email: (isManager ? emailMessagesQuery.error : null) ?? emailRepliesQuery.error ?? null,
-      quotesEsign: quotesDeclinedQuery.error ?? signEnvelopesQuery.error ?? null,
+      email:
+        (needEmailIssues ? (emailBouncedQuery.error ?? emailComplainedQuery.error ?? emailFailedQuery.error) : null) ??
+        emailRepliesQuery.error ??
+        null,
+      quotesEsign:
+        quotesDeclinedQuery.error ??
+        (needQuotesSent ? quotesSentQuery.error : null) ??
+        signDeclinedQuery.error ??
+        signInProgressQuery.error ??
+        signSentQuery.error ??
+        null,
     },
     refetch: {
       social: () => {
@@ -571,24 +654,80 @@ export function useUnifiedInboxData({
         void socialReviewsQuery.refetch();
       },
       email: () => {
-        void emailMessagesQuery.refetch();
+        if (needEmailIssues) {
+          void emailBouncedQuery.refetch();
+          void emailComplainedQuery.refetch();
+          void emailFailedQuery.refetch();
+        }
         if (socialOn) void emailRepliesQuery.refetch();
       },
       quotesEsign: () => {
         if (crmOn) {
+          void quotesReportQuery.refetch();
           void quotesDeclinedQuery.refetch();
-          void quotesSentQuery.refetch();
+          if (needQuotesSent) void quotesSentQuery.refetch();
         }
-        if (signOn) void signEnvelopesQuery.refetch();
+        if (signOn) {
+          void signDeclinedQuery.refetch();
+          void signInProgressQuery.refetch();
+          void signSentQuery.refetch();
+        }
       },
     },
   };
 }
 
+function StreamItemLink({
+  slug,
+  target,
+  title,
+}: {
+  slug: string;
+  target: UnifiedStreamTarget;
+  title: string;
+}) {
+  const linkClass =
+    'inline-flex min-h-11 max-w-full items-center truncate rounded-sm text-sm font-medium text-foreground hover:text-link focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:min-h-0';
+  switch (target.to) {
+    case '/$slug/social/inbox':
+      return (
+        <Link to="/$slug/social/inbox" params={{ slug }} search={target.search} className={linkClass}>
+          {title}
+        </Link>
+      );
+    case '/$slug/social/$id':
+      return (
+        <Link to="/$slug/social/$id" params={{ slug, id: target.id }} className={linkClass}>
+          {title}
+        </Link>
+      );
+    case '/$slug/email':
+      return (
+        <Link to="/$slug/email" params={{ slug }} className={linkClass}>
+          {title}
+        </Link>
+      );
+    case '/$slug/deals/$dealId':
+      return (
+        <Link to="/$slug/deals/$dealId" params={{ slug, dealId: target.dealId }} className={linkClass}>
+          {title}
+        </Link>
+      );
+    case '/$slug/sign/envelopes/$id':
+      return (
+        <Link to="/$slug/sign/envelopes/$id" params={{ slug, id: target.id }} className={linkClass}>
+          {title}
+        </Link>
+      );
+  }
+}
+
 export function UnifiedAllSummaryStrip({
+  slug,
   streamItems,
   onOpenCategory,
 }: {
+  slug: string;
   streamItems: readonly UnifiedStreamItem[];
   onOpenCategory: (category: UnifiedInboxCategory) => void;
 }) {
@@ -615,12 +754,7 @@ export function UnifiedAllSummaryStrip({
           return (
             <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0">
               <div className="min-w-0 flex-1">
-                <a
-                  href={item.href}
-                  className="inline-flex min-h-11 max-w-full items-center truncate rounded-sm text-sm font-medium text-foreground hover:text-link focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:min-h-0"
-                >
-                  {item.title}
-                </a>
+                <StreamItemLink slug={slug} target={item.target} title={item.title} />
                 <p className="truncate text-xs text-muted-foreground">{item.subtitle}</p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
@@ -788,9 +922,11 @@ export function SocialInboxCategoryPanel({
 
 export function EmailInboxCategoryPanel({
   slug,
+  isManager,
   data,
 }: {
   slug: string;
+  isManager: boolean;
   data: UnifiedInboxLiveData;
 }) {
   const t = useTranslations('inbox.unified');
@@ -813,6 +949,12 @@ export function EmailInboxCategoryPanel({
           </Link>
         }
       />
+
+      {!isManager && (
+        <p className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground" data-testid="email-managers-only-hint">
+          {t('email.managersOnlyHint')}
+        </p>
+      )}
 
       {data.loading.email ? (
         <StreamRowSkeleton rows={4} />

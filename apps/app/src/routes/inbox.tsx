@@ -219,7 +219,6 @@ export function InboxPage() {
   const failedJobsCount = raisedJobs.data?.total ?? 0;
   const bookCurrency = org.data?.baseCurrency ?? 'VND';
   const unifiedData = useUnifiedInboxData({
-    slug,
     modules,
     activeCategory,
     isManager,
@@ -481,7 +480,7 @@ export function InboxPage() {
           {activeCategory === 'social' ? (
             <SocialInboxCategoryPanel slug={slug} data={unifiedData} />
           ) : activeCategory === 'email' ? (
-            <EmailInboxCategoryPanel slug={slug} data={unifiedData} />
+            <EmailInboxCategoryPanel slug={slug} isManager={isManager} data={unifiedData} />
           ) : activeCategory === 'quotes-esign' ? (
             <QuotesEsignCategoryPanel slug={slug} modules={modules} bookCurrency={bookCurrency} data={unifiedData} />
           ) : (
@@ -611,7 +610,7 @@ export function InboxPage() {
       />
 
       {activeCategory === 'all' && (
-        <UnifiedAllSummaryStrip streamItems={unifiedData.streamItems} onOpenCategory={setCategory} />
+        <UnifiedAllSummaryStrip slug={slug} streamItems={unifiedData.streamItems} onOpenCategory={setCategory} />
       )}
 
       <Tabs

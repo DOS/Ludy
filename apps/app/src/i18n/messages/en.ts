@@ -29555,6 +29555,7 @@ export const en = {
         alertsHeading: 'Deliverability alerts',
         emptyTitle: 'No Email replies or alerts',
         emptyHint: 'Bounced, failed, or replied campaign emails will appear here.',
+        managersOnlyHint: 'Only owners and admins can view Email deliverability alerts.',
         statuses: {
           bounced: 'Bounced',
           complained: 'Spam complaint',

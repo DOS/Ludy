@@ -69,7 +69,12 @@ import { useRouteFocus } from '../lib/route-focus.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { SAFETY_POLL_MS, pollEvery, useInvalidationStream, useStreamLive } from '../lib/stream-hook.ts';
 import { totalMessengerUnread } from '../lib/messenger.ts';
-import { aggregateInboxCounts, formatInboxBadge } from '../lib/unified-inbox.ts';
+import {
+  INBOX_RECENT_DECLINE_DAYS,
+  aggregateInboxCounts,
+  countReportDeclinedQuotes,
+  formatInboxBadge,
+} from '../lib/unified-inbox.ts';
 import { unreadLabel } from '../lib/social-notifications.ts';
 import { canUseVy as hasVyPermission, isVyWorkspacePath } from '../lib/vy.ts';
 import {
@@ -329,6 +334,8 @@ export function OrgLayout() {
     [notesOn, sidebarNotesQuery.data?.allCount, sidebarNotesQuery.data?.notebooks],
   );
   const crmOn = installedModules().includes('crm');
+  const emailOn = installedModules().includes('email');
+  const signOn = installedModules().includes('sign');
   const sidebarEngageQuery = useQuery({
     ...orpc.conversations.counts.queryOptions({ input: {} }),
     enabled: socialOn && Boolean(org),
@@ -336,33 +343,66 @@ export function OrgLayout() {
     refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS),
   });
   const inboxQuotesReportQuery = useQuery({
-    ...orpc.crm.quotes.report.queryOptions({ input: { days: null } }),
+    ...orpc.crm.quotes.report.queryOptions({ input: { days: INBOX_RECENT_DECLINE_DAYS } }),
     enabled: crmOn && Boolean(org),
     staleTime: 60_000,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
-  const declinedQuotesCount =
-    inboxQuotesReportQuery.data?.byStatus.find((entry) => entry.status === 'declined')?.count ?? 0;
+  const inboxEmailBouncedQuery = useQuery({
+    ...orpc.email.messages.queryOptions({ input: { status: 'bounced', limit: 1, offset: 0 } }),
+    enabled: emailOn && managerHere && Boolean(org),
+    staleTime: 60_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const inboxEmailComplainedQuery = useQuery({
+    ...orpc.email.messages.queryOptions({ input: { status: 'complained', limit: 1, offset: 0 } }),
+    enabled: emailOn && managerHere && Boolean(org),
+    staleTime: 60_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const inboxEmailFailedQuery = useQuery({
+    ...orpc.email.messages.queryOptions({ input: { status: 'failed', limit: 1, offset: 0 } }),
+    enabled: emailOn && managerHere && Boolean(org),
+    staleTime: 60_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const inboxSignDeclinedQuery = useQuery({
+    ...orpc.sign.envelope.list.queryOptions({ input: { status: 'declined', limit: 20 } }),
+    enabled: signOn && Boolean(org),
+    staleTime: 60_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const declinedQuotesCount = countReportDeclinedQuotes(inboxQuotesReportQuery.data);
+  const emailIssuesCount =
+    (inboxEmailBouncedQuery.data?.total ?? 0) +
+    (inboxEmailComplainedQuery.data?.total ?? 0) +
+    (inboxEmailFailedQuery.data?.total ?? 0);
+  const esignDeclinedCount = (inboxSignDeclinedQuery.data?.items ?? []).filter(
+    (env) => !env.declineAcknowledgedAt,
+  ).length;
   const unifiedInboxBadge = useMemo(() => {
     const counts = aggregateInboxCounts({
       modules: installedModules(),
       pendingApprovals: pending.data?.length ?? 0,
       failedJobs: failedJobs.data?.total ?? 0,
-      socialUnread: sidebarEngageQuery.data?.unread ?? (sidebarEngageQuery.data?.new ?? 0),
+      socialUnread: sidebarEngageQuery.data?.new ?? 0,
       socialAttention: attention.data?.total ?? 0,
       socialReviews: reviews.data?.total ?? 0,
+      emailIssues: emailIssuesCount,
       quotesAction: declinedQuotesCount,
+      esignAction: esignDeclinedCount,
     });
     return formatInboxBadge(counts.all);
   }, [
     modulesVersion, // oxlint-disable-line react-hooks/exhaustive-deps
     pending.data?.length,
     failedJobs.data?.total,
-    sidebarEngageQuery.data?.unread,
     sidebarEngageQuery.data?.new,
     attention.data?.total,
     reviews.data?.total,
+    emailIssuesCount,
     declinedQuotesCount,
+    esignDeclinedCount,
   ]);
   const sidebarEngage: SidebarEngageData | undefined = useMemo(
     () =>
@@ -374,7 +414,6 @@ export function OrgLayout() {
         : undefined,
     [socialOn, sidebarEngageQuery.data?.new, sidebarEngageQuery.data?.pending],
   );
-  const signOn = installedModules().includes('sign');
   const signSidebarQueryEnabled =
     signOn && Boolean(org) && screenApp === 'sign' && typeof signApi.listEnvelopes === 'function';
   const sidebarSignEnvelopesQuery = useQuery({
