@@ -24,6 +24,7 @@ export const OWNER_TAX_BRIEF_RISK_LEVELS = ['R2', 'R3'] as const;
 export type OwnerTaxBriefRiskLevel = (typeof OWNER_TAX_BRIEF_RISK_LEVELS)[number];
 
 export interface OwnerTaxBriefVatSummary {
+  taxableBase: Money;
   outputVat: Money;
   inputVat: Money;
   carriedIn: Money;
@@ -38,6 +39,7 @@ export interface OwnerTaxBriefCitSummary {
   tt58PercentageMethod?: true;
   quarter: string | null;
   ratePercent: string | null;
+  taxableBase: Money | null;
   estimatedQuarter: Money;
   ledger3334Balance: Money;
   payable: Money;
@@ -113,6 +115,14 @@ export function relevantReceiptPeriodsForMonth(month: string): readonly [string,
 
 export function requiredConfirmationRiskLevel(hardBlockers: number): OwnerTaxBriefRiskLevel {
   return hardBlockers > 0 ? 'R3' : 'R2';
+}
+
+export function computeVatTaxableBase(outputTaxable: string): Money {
+  return canonical(money(outputTaxable));
+}
+
+export function computeCitTaxableBase(profitQuarter: string): Money {
+  return positivePayable(profitQuarter);
 }
 
 export function computeVatPayable(input: {

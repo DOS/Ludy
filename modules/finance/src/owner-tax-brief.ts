@@ -20,10 +20,12 @@ import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { monthBounds } from './domain/month-close.ts';
 import {
   computeBriefSha256,
+  computeCitTaxableBase,
   computeLedgerEntriesFingerprint,
   computeLedgerFingerprint,
   computeTotalTaxPayable,
   computeVatPayable,
+  computeVatTaxableBase,
   positivePayable,
   quarterOfMonth,
   relevantReceiptPeriodsForMonth,
@@ -258,6 +260,7 @@ async function computeOwnerTaxBriefSnapshot(
     money(vatReport.carryForward.amount).greaterThan(0);
 
   const vat: OwnerTaxBriefVatSummary = {
+    taxableBase: computeVatTaxableBase(vatReport.output.totals.taxable),
     outputVat: canonical(money(vatReport.output.totals.vat)),
     inputVat: canonical(money(vatReport.input.totals.vat)),
     carriedIn: canonical(money(vatReport.carryForward.amount)),
@@ -281,6 +284,7 @@ async function computeOwnerTaxBriefSnapshot(
       householdExempt: true,
       quarter: null,
       ratePercent: null,
+      taxableBase: '0',
       estimatedQuarter: '0',
       ledger3334Balance: '0',
       payable: '0',
@@ -297,12 +301,14 @@ async function computeOwnerTaxBriefSnapshot(
       }
     }
     let ratePercent: string | null = null;
+    let citTaxableBase: string | null = null;
     let estimatedQuarter = '0';
     let citPayable = positivePayable(ledgerBalances.net3334);
     if (!tt58PercentageMethod && year >= CIT_RATE_FIRST_YEAR) {
       try {
         const estimate = await financeCitEstimate(ctx, { quarter, legalEntityId }, b.last);
         ratePercent = estimate.rate.percent;
+        citTaxableBase = computeCitTaxableBase(estimate.profitQuarter);
         estimatedQuarter = canonical(money(estimate.estimateQuarter));
         citPayable = positivePayable(
           money(estimate.estimateQuarter).greaterThan(money(ledgerBalances.net3334))
@@ -328,6 +334,7 @@ async function computeOwnerTaxBriefSnapshot(
       ...(tt58PercentageMethod ? { tt58PercentageMethod: true as const } : {}),
       quarter,
       ratePercent,
+      taxableBase: citTaxableBase,
       estimatedQuarter,
       ledger3334Balance: ledgerBalances.net3334,
       payable: citPayable,

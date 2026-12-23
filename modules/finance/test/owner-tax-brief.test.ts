@@ -4,10 +4,12 @@ import { describe, expect, it } from 'vitest';
 import { portalInvoiceCarryForwardSourceRef } from '../src/carry-forward.ts';
 import {
   computeBriefSha256,
+  computeCitTaxableBase,
   computeLedgerEntriesFingerprint,
   computeLedgerFingerprint,
   computeTotalTaxPayable,
   computeVatPayable,
+  computeVatTaxableBase,
   positivePayable,
   quarterOfMonth,
   relevantReceiptPeriodsForMonth,
@@ -211,6 +213,7 @@ describe('owner tax brief domain math and fingerprinting (#8732)', () => {
       entityKind: 'company',
       regime: 'tt133',
       vat: {
+        taxableBase: '100000000',
         outputVat: '10000000',
         inputVat: '3000000',
         carriedIn: '0',
@@ -223,6 +226,7 @@ describe('owner tax brief domain math and fingerprinting (#8732)', () => {
         householdExempt: false,
         quarter: '2026-Q2',
         ratePercent: '20',
+        taxableBase: '25000000',
         estimatedQuarter: '5000000',
         ledger3334Balance: '5000000',
         payable: '5000000',
@@ -249,5 +253,18 @@ describe('owner tax brief domain math and fingerprinting (#8732)', () => {
     expect(h1).toBe(h2);
     expect(hWithEntriesFp).toBe(h1);
     expect(h3).not.toBe(h1);
+    expect(computeBriefSha256({ ...snapshot, vat: { ...snapshot.vat, taxableBase: '100000001' } })).not.toBe(h1);
+  });
+
+  it('computes canonical decimal.js taxableBase values for VAT and CIT (#11955)', () => {
+    expect(computeVatTaxableBase('25000000.00')).toBe('25000000');
+    expect(computeVatTaxableBase('1234567.50')).toBe('1234567.5');
+    expect(computeVatTaxableBase('0.00')).toBe('0');
+    expect(computeVatTaxableBase('-500000.00')).toBe('-500000');
+
+    expect(computeCitTaxableBase('10000000.00')).toBe('10000000');
+    expect(computeCitTaxableBase('1500000.25')).toBe('1500000.25');
+    expect(computeCitTaxableBase('0')).toBe('0');
+    expect(computeCitTaxableBase('-4500000')).toBe('0');
   });
 });
