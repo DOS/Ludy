@@ -53880,6 +53880,7 @@ export const en = {
         approvers_set: 'Configure default pre-send internal approvers on a signing template',
         archive: 'Archive a reusable signing template',
         create: 'Create a reusable signing template',
+        create_from_envelope: 'Create a reusable template from an envelope with signer details removed',
         direct_link_rotate: 'Rotate the template direct signing link',
         ai_source: 'Read template metadata for Vy form-field suggestions',
         direct_link_set: 'Enable, disable, or configure OTP on a template direct link',

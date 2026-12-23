@@ -326,7 +326,24 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
             hNorm: 0.045,
             required: true,
             proposedByAi: false,
-            options: ['Co ban', 'Tieu chuan', 'Cao cap'],
+            options: ['Co ban', 'Tieu chuan', 'Goi Tran Thi Secret'],
+          },
+          {
+            signerId: signer2.signerId,
+            fieldType: 'text',
+            fieldKey: 'extra_note',
+            label: 'Ghi chu them',
+            pageNumber: 1,
+            xNorm: 0.55,
+            yNorm: 0.52,
+            wNorm: 0.28,
+            hNorm: 0.045,
+            required: false,
+            proposedByAi: false,
+            condition: {
+              mode: 'all',
+              rules: [{ fieldKey: 'service_tier', op: 'equals', value: 'Goi Tran Thi Secret' }],
+            },
           },
         ],
       },
@@ -364,7 +381,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
        WHERE org_id = $1::uuid AND id = $2::uuid`,
       [orgA, env.envelopeId, sealedPdf.fileId, sealedPdf.storageKey, sealedPdf.generation, sealedPdf.sha256],
     );
-    expect(fieldSet.fieldIds).toHaveLength(3);
+    expect(fieldSet.fieldIds).toHaveLength(4);
 
     // Convert completed envelope to reusable template in 1 click.
     const created = await runtime.execute<{
@@ -387,7 +404,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
     expect(created.status).toBe('active');
     expect(created.inspectStatus).toBe('passed');
     expect(created.rolesCount).toBe(2);
-    expect(created.fieldsCount).toBe(3);
+    expect(created.fieldsCount).toBe(4);
     expect(created.documentCount).toBe(1);
     expect(created.strippedPii).toBe(true);
 
@@ -495,7 +512,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
       xNorm: 0.55,
       yNorm: 0.42,
       required: true,
-      options: ['Co ban', 'Tieu chuan', 'Cao cap'],
+      options: ['Co ban', 'Tieu chuan', 'Lựa chọn 1'],
     });
   });
 

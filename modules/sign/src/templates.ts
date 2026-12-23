@@ -6537,14 +6537,11 @@ export const templateCreateFromEnvelope = defineCommand({
         .replace(/[^a-z0-9]+/g, '_')
         .replace(/^_+|_+$/g, '');
 
-    const piiTokens: string[] = [];
     const piiSlugTokens: string[] = [];
     const piiDigitTokens: string[] = [];
     const addPiiText = (value: string | null | undefined) => {
-      const normalized = value?.trim().normalize('NFC').toLowerCase();
-      if (normalized && normalized.length >= 3) piiTokens.push(normalized);
       const slug = value ? slugifyPii(value) : '';
-      if (slug && slug.length >= 3) piiSlugTokens.push(slug);
+      if (slug && slug.length >= 2) piiSlugTokens.push(slug);
     };
     for (const s of envSigners) {
       addPiiText(s.name);
@@ -6561,13 +6558,17 @@ export const templateCreateFromEnvelope = defineCommand({
         }
       }
     }
+    const containsPii = (value: string): boolean => {
+      const paddedSlug = `_${slugifyPii(value)}_`;
+      if (paddedSlug.length > 2 && piiSlugTokens.some((tok) => paddedSlug.includes(`_${tok}_`))) {
+        return true;
+      }
+      const digits = value.replace(/\D+/g, '');
+      return digits.length >= 7 && piiDigitTokens.some((tok) => digits.includes(tok));
+    };
     const sanitizeFieldLabel = (label: string | null): string | null => {
       if (!label) return null;
-      const lower = label.normalize('NFC').toLowerCase();
-      if (piiTokens.some((tok) => lower.includes(tok))) return null;
-      const digits = label.replace(/\D+/g, '');
-      if (digits.length >= 7 && piiDigitTokens.some((tok) => digits.includes(tok))) return null;
-      return label;
+      return containsPii(label) ? null : label;
     };
 
     const signerToTemplateRole = new Map<string, { id: string; signerRole: string; routingOrder: number }>();
@@ -6676,14 +6677,8 @@ export const templateCreateFromEnvelope = defineCommand({
         .forShare()
         .execute();
 
-      const fieldKeyContainsPii = (key: string): boolean => {
-        const slug = slugifyPii(key);
-        if (piiSlugTokens.some((tok) => slug.includes(tok))) return true;
-        const digits = key.replace(/\D+/g, '');
-        return digits.length >= 7 && piiDigitTokens.some((tok) => digits.includes(tok));
-      };
       const existingSafeKeys = new Set<string>(
-        envFields.flatMap((f) => (f.field_key && !fieldKeyContainsPii(f.field_key) ? [f.field_key] : [])),
+        envFields.flatMap((f) => (f.field_key && !containsPii(f.field_key) ? [f.field_key] : [])),
       );
       const fieldKeyRemap = new Map<string, string>();
       const fieldTypeCounters = new Map<string, number>();
@@ -6698,14 +6693,67 @@ export const templateCreateFromEnvelope = defineCommand({
         return key;
       };
       for (const f of envFields) {
-        if (f.field_key && fieldKeyContainsPii(f.field_key) && !fieldKeyRemap.has(f.field_key)) {
+        if (f.field_key && containsPii(f.field_key) && !fieldKeyRemap.has(f.field_key)) {
           fieldKeyRemap.set(f.field_key, allocateNeutralKey(f.field_type));
         }
       }
       const remapFieldKey = (key: string | null): string | null =>
         key ? (fieldKeyRemap.get(key) ?? key) : null;
 
-      const clonedFields = envFields.flatMap((f) => {
+      // Pre-scrub choice options & pricing tables so condition rules referencing a scrubbed option value can be remapped cleanly.
+      const optionRemapByKey = new Map<string, Map<string, string>>();
+      const scrubbedOptionsByFieldIndex = new Map<number, ReturnType<typeof parseFieldOptions>>();
+      envFields.forEach((f, idx) => {
+        const parsed = parseFieldOptions(f.options_json);
+        if (!parsed) {
+          scrubbedOptionsByFieldIndex.set(idx, null);
+          return;
+        }
+        if (Array.isArray(parsed)) {
+          const taken = new Set<string>(parsed.filter((opt) => !containsPii(opt)));
+          const localMap = new Map<string, string>();
+          let optCounter = 1;
+          const nextOpts = parsed.map((opt) => {
+            if (!containsPii(opt)) return opt;
+            const prefix = roleLabelStyle === 'signer_en' ? 'Option' : 'Lựa chọn';
+            while (taken.has(`${prefix} ${optCounter}`)) {
+              optCounter += 1;
+            }
+            const neutral = `${prefix} ${optCounter}`;
+            optCounter += 1;
+            taken.add(neutral);
+            localMap.set(opt, neutral);
+            return neutral;
+          });
+          if (localMap.size > 0 && f.field_key) {
+            optionRemapByKey.set(f.field_key, localMap);
+          }
+          scrubbedOptionsByFieldIndex.set(idx, nextOpts);
+          return;
+        }
+        // Pricing table config: neutralize package/addon names matching PII and drop matching descriptions.
+        const pkgPrefix = roleLabelStyle === 'signer_en' ? 'Package' : 'Gói';
+        const addonPrefix = roleLabelStyle === 'signer_en' ? 'Add-on' : 'Tùy chọn';
+        scrubbedOptionsByFieldIndex.set(idx, {
+          ...parsed,
+          packages: parsed.packages.map((pkg, pIdx) => ({
+            ...pkg,
+            name: containsPii(pkg.name) ? `${pkgPrefix} ${pIdx + 1}` : pkg.name,
+            ...(pkg.description !== undefined
+              ? { description: containsPii(pkg.description) ? undefined : pkg.description }
+              : {}),
+          })),
+          addons: parsed.addons.map((addon, aIdx) => ({
+            ...addon,
+            name: containsPii(addon.name) ? `${addonPrefix} ${aIdx + 1}` : addon.name,
+            ...(addon.description !== undefined
+              ? { description: containsPii(addon.description) ? undefined : addon.description }
+              : {}),
+          })),
+        });
+      });
+
+      const clonedFields = envFields.flatMap((f, idx) => {
         const targetDocIndex =
           f.document_id !== null && envDocIdToDocIndex.size > 0
             ? envDocIdToDocIndex.get(f.document_id)
@@ -6714,18 +6762,30 @@ export const templateCreateFromEnvelope = defineCommand({
         const mappedRole = signerToTemplateRole.get(f.signer_id);
         if (!mappedRole || mappedRole.signerRole === 'cc') return [];
         const effectiveFieldKey = remapFieldKey(f.field_key ?? null);
-        const clonedOptions = parseFieldOptions(f.options_json);
+        const clonedOptions = scrubbedOptionsByFieldIndex.get(idx) ?? null;
         const rawCondition = parseFieldCondition(f.condition_json);
-        const clonedCondition =
-          rawCondition && fieldKeyRemap.size > 0
-            ? {
-                ...rawCondition,
-                rules: rawCondition.rules.map((rule) => ({
+        const clonedCondition = rawCondition
+          ? {
+              ...rawCondition,
+              rules: rawCondition.rules.map((rule) => {
+                const remappedKey = fieldKeyRemap.get(rule.fieldKey) ?? rule.fieldKey;
+                const optMap = optionRemapByKey.get(rule.fieldKey);
+                let nextValue = rule.value;
+                if (nextValue !== undefined) {
+                  if (optMap?.has(nextValue)) {
+                    nextValue = optMap.get(nextValue)!;
+                  } else if (containsPii(nextValue)) {
+                    nextValue = '';
+                  }
+                }
+                return {
                   ...rule,
-                  fieldKey: fieldKeyRemap.get(rule.fieldKey) ?? rule.fieldKey,
-                })),
-              }
-            : rawCondition;
+                  fieldKey: remappedKey,
+                  ...(nextValue !== undefined ? { value: nextValue } : {}),
+                };
+              }),
+            }
+          : null;
         const rawFormula = parseFieldFormula(f.formula_json);
         const clonedFormula =
           rawFormula && fieldKeyRemap.size > 0

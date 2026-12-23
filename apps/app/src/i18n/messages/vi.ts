@@ -53906,6 +53906,7 @@ export const vi = {
         approvers_set: 'Cấu hình người duyệt nội bộ mặc định trên mẫu tài liệu ký kết',
         archive: 'Lưu trữ mẫu tài liệu ký kết',
         create: 'Tạo mẫu tài liệu ký kết mới',
+        create_from_envelope: 'Tạo mẫu dùng lại từ hồ sơ ký, đã xóa thông tin người ký',
         direct_link_rotate: 'Tạo lại liên kết ký trực tiếp mới cho mẫu',
         ai_source: 'Đọc thông tin mẫu PDF để Vy gợi ý các trường biểu mẫu',
         direct_link_set: 'Bật, tắt hoặc cấu hình OTP cho liên kết ký trực tiếp của mẫu',
