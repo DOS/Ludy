@@ -13103,6 +13103,7 @@ export const en = {
       aiLabel: 'Draft invoice lines from a sales message',
       aiPlaceholder: 'For example: 10 units of Consulting Package A at 120 each for Acme Corp, tax 0%',
       aiButton: 'Suggest invoice lines',
+      lineTaxRateInvalid: 'Line {line}: enter a valid tax percentage from 0% to 100% (or Exempt).',
       states: {
         pending: 'Pending',
       },

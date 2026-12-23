@@ -3010,4 +3010,57 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
       ).kind,
     ).toBe('proposal');
   });
+
+  it('accepts international tax percentages (20%, 8.25%) when international is true while keeping VN strict', () => {
+    const intlPrompt = einvoiceDraftPrompt({ ...REQUEST, international: true });
+    expect(intlPrompt).toContain('0% to 100%');
+    expect(ratesOfText('2 hộp sữa giá 50, VAT 20%', true).has('20%')).toBe(true);
+    expect(ratesOfText('2 hộp sữa giá 50, VAT 20%', false).has('20%')).toBe(false);
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hộp sữa giá 50, VAT 20%', date: '2026-11-05', parties: [], international: true },
+        answer([line({ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: '20%' })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: '20%' }],
+      buyerIndex: null,
+    });
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hộp sữa giá 50, VAT 20%', date: '2026-11-05', parties: [] },
+        answer([line({ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: '20%' })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hộp sữa giá 50, VAT 8.25%', date: '2026-11-05', parties: [], international: true },
+        answer([line({ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: '8.25%' })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: '8.25%' }],
+      buyerIndex: null,
+    });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hộp sữa giá 50, VAT 150%', date: '2026-11-05', parties: [], international: true },
+        answer([line({ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: '150%' })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hộp sữa giá 50', date: '2026-11-05', parties: [], international: true },
+        answer([line({ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: null }],
+      buyerIndex: null,
+    });
+  });
 });

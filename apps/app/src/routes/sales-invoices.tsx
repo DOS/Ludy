@@ -101,6 +101,7 @@ export const fromDraft = (d: EInvoiceDraft, locale: Locale): FormState => ({
   lines: d.lines.map((l) => ({ description: l.description, unit: l.unit ?? '', quantity: showDecimal(l.quantity, locale), unitPrice: showDecimal(l.unitPrice, locale), vatRate: l.vatRate, ai: null })),
 });
 const orNull = (value: string): string | null => (value.trim() === '' ? null : value.trim());
+const normalizeVatRateToSend = (rate: string): string => rate.trim().replace(/(\d),(\d)/g, '$1.$2');
 // The form as the server takes it. A quantity or price is read the reader's way ("1.500.000", "1,5") into the plain decimal; one that is empty or unclear goes
 // as empty, so the server's check says so on the field and the app never picks a meaning (#8169).
 const toInput = (s: FormState, locale: Locale): EInvoiceDraftForm => ({
@@ -126,7 +127,7 @@ const toInput = (s: FormState, locale: Locale): EInvoiceDraftForm => ({
               ? { kind: s.buyer.identityKind, value: s.buyer.identity.trim(), nationality: s.buyer.identityKind === 'passport' ? (orNull(s.buyer.nationality)?.toUpperCase() ?? null) : null }
               : null,
         },
-  lines: s.lines.map((l) => ({ description: l.description, unit: orNull(l.unit), quantity: decimalToSend(l.quantity, locale), unitPrice: decimalToSend(l.unitPrice, locale, { signed: s.correction?.kind === 'adjustment' }), vatRate: l.vatRate })),
+  lines: s.lines.map((l) => ({ description: l.description, unit: orNull(l.unit), quantity: decimalToSend(l.quantity, locale), unitPrice: decimalToSend(l.unitPrice, locale, { signed: s.correction?.kind === 'adjustment' }), vatRate: normalizeVatRateToSend(l.vatRate) })),
 });
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.einvoice.key() });
@@ -473,8 +474,16 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
           i.code !== 'LATE_REASON_REQUIRED',
       )
     : rawIssues;
-  // What cannot be stored yet (a date, a quantity or a price that is not a value): the rest is saved with its issues shown.
-  const unsaveable = rawIssues.some((i) => (['DATE_REQUIRED', 'DATE_INVALID', 'SALE_DATE_INVALID', 'SALE_DATE_AFTER_INVOICE', 'RATE_DATE_INVALID', 'LINE_QUANTITY_INVALID', 'LINE_PRICE_INVALID', 'BUYER_NATIONALITY_REQUIRED', 'BUYER_NATIONALITY_INVALID'] as const).some((c) => c === i.code)) || check.data === undefined;
+  // What cannot be stored yet (a date, a quantity, a price, or an empty/oversized tax rate that violates the table check): the rest is saved with its issues shown.
+  const unsaveable =
+    rawIssues.some((i) =>
+      (['DATE_REQUIRED', 'DATE_INVALID', 'SALE_DATE_INVALID', 'SALE_DATE_AFTER_INVOICE', 'RATE_DATE_INVALID', 'LINE_QUANTITY_INVALID', 'LINE_PRICE_INVALID', 'BUYER_NATIONALITY_REQUIRED', 'BUYER_NATIONALITY_INVALID'] as const).some((c) => c === i.code),
+    ) ||
+    form.lines.some((l) => {
+      const rate = l.vatRate.trim();
+      return rate === '' || rate.length > 20;
+    }) ||
+    check.data === undefined;
   const bad = (field: string) => issues.some((i) => i.field === field);
   // The error of each of the two late-sale fields sits under it and is linked to it, and a field shows only its own (#3535).
   const saleDateIssue = issues.find((i) => i.field === 'saleDate');
@@ -757,9 +766,14 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
           <AlertDescription>
             <p className="font-medium">{t('issuesTitle', { count: String(issues.length) })}</p>
             <ul className="mt-1 list-disc pl-5">
-              {issues.map((issue, i) => (
-                <li key={`${issue.field}-${issue.code}-${i}`}>{t(`issues.${issue.code satisfies DraftIssueCode}`, { line: /^lines\.(\d+)\./.exec(issue.field)?.[1] ?? '' })}</li>
-              ))}
+              {issues.map((issue, i) => {
+                const line = /^lines\.(\d+)\./.exec(issue.field)?.[1] ?? '';
+                const text =
+                  isInternational && issue.code === 'LINE_VAT_RATE_INVALID'
+                    ? t('intl.lineTaxRateInvalid', { line })
+                    : t(`issues.${issue.code satisfies DraftIssueCode}`, { line });
+                return <li key={`${issue.field}-${issue.code}-${i}`}>{text}</li>;
+              })}
             </ul>
           </AlertDescription>
         </Alert>

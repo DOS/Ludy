@@ -49,6 +49,8 @@ export interface EInvoiceDraftRequest {
   parties: ReadonlyArray<{ name: string }>;
   // Exact plain decimal strings from server-formatted previous invoice lines that fit in `text`.
   trustedNumbers?: readonly string[];
+  // True for Global-pack organizations where any valid 0% to 100% tax percentage (or KCT/KKKNT) may appear.
+  international?: boolean;
 }
 
 export interface EInvoiceDraftModelLine {
@@ -93,7 +95,11 @@ export function einvoiceDraftInstructions(): string {
 export function einvoiceDraftPrompt(request: EInvoiceDraftRequest): string {
   const names = request.parties.slice(0, EINVOICE_DRAFT_PARTIES_MAX).map((p, i) => `${i + 1}. ${oneLine(p.name, NAME_CHARS)}`);
   const parts = [`Text about the sale (untrusted):\n<<<\n${fenced(cut(request.text, EINVOICE_DRAFT_TEXT_MAX))}\n>>>`];
-  parts.push(`VAT rates the invoice may carry: ${salesVatRatesOn(request.date).join(', ')}.`);
+  parts.push(
+    request.international
+      ? 'Tax / VAT rates the invoice may carry: any tax percentage from 0% to 100% (for example 0%, 5%, 8.25%, 20%), KCT (exempt), or KKKNT.'
+      : `VAT rates the invoice may carry: ${salesVatRatesOn(request.date).join(', ')}.`,
+  );
   parts.push(names.length > 0 ? `Customers of the business (untrusted names):\n<<<\n${names.join('\n')}\n>>>` : 'The business has no customer in the list: answer null for the customer.');
   parts.push('Give the lines and the number of the customer.');
   return parts.join('\n\n');
@@ -152,10 +158,11 @@ const EXEMPT_VAT_RE = new RegExp(String.raw`(?<![\p{L}])${EXEMPT_VAT_EXPR}(?![\p
 const EXEMPT_ALT_BEFORE = new RegExp(String.raw`(?:^|\s)${EXEMPT_VAT_EXPR}\s*(?:hoặc|hoac|hay|or|\/)\s*$`, 'iu');
 const EXEMPT_ALT_AFTER = new RegExp(String.raw`^\s*(?:hoặc|hoac|hay|or|\/)\s*${EXEMPT_VAT_EXPR}(?![\p{L}])`, 'iu');
 
-function ratesInBody(rawBody: string): Set<string> {
+function ratesInBody(rawBody: string, international = false): Set<string> {
   const body = stripTaxAmountNotes(rawBody);
   const rates = new Set<string>();
   const boundTaxWordSpans: Span[] = [];
+  const rateAccepted = (written: string | null): written is string => written !== null && (international || VALID_PERCENT_VAT_RATES.has(written));
   const collectAltNums = (startPos: number) => {
     let spanEnd = startPos;
     let alt = ALT_VAT_NUM.exec(body.slice(spanEnd));
@@ -163,7 +170,7 @@ function ratesInBody(rawBody: string): Set<string> {
       const altStart = spanEnd;
       spanEnd += alt[0].length;
       const altWritten = writtenVatRate(canon(alt[1] ?? ''));
-      if (altWritten !== null && VALID_PERCENT_VAT_RATES.has(altWritten)) {
+      if (rateAccepted(altWritten)) {
         rates.add(altWritten);
         boundTaxWordSpans.push([altStart, spanEnd]);
       }
@@ -176,7 +183,7 @@ function ratesInBody(rawBody: string): Set<string> {
     const pct = /^\s*%/.exec(body.slice(spanEnd));
     if (pct !== null) spanEnd += pct[0].length;
     const written = writtenVatRate(canon(match[1] ?? ''));
-    if (written !== null && VALID_PERCENT_VAT_RATES.has(written)) {
+    if (rateAccepted(written)) {
       rates.add(written);
       boundTaxWordSpans.push([start, spanEnd]);
     }
@@ -187,7 +194,7 @@ function ratesInBody(rawBody: string): Set<string> {
   }
   for (const match of body.matchAll(RATE_BEFORE_SIGN)) {
     const written = writtenVatRate(canon(match[1] ?? ''));
-    if (written === null || !VALID_PERCENT_VAT_RATES.has(written)) continue;
+    if (!rateAccepted(written)) continue;
     const start = match.index ?? 0;
     const end = start + match[0].length;
     const before = body.slice(0, start);
@@ -220,8 +227,8 @@ function ratesInBody(rawBody: string): Set<string> {
   return rates;
 }
 
-export function ratesOfText(text: string): Set<string> {
-  return ratesInBody(read(text));
+export function ratesOfText(text: string, international = false): Set<string> {
+  return ratesInBody(read(text), international);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -499,14 +506,15 @@ const ALLOWED_VN_VAT_TEXT = new Set(['0%', '5%', '8%', '10%', 'KCT', 'KKKNT']);
 
 const ALT_VAT_BEFORE = /(\d{1,3}(?:[.,]\d+)?)(?![\d.,])(?:\s*%)?\s*(?:hoặc|hoac|hay|or|\/)\s*$/iu;
 
-const hasUnsupportedVatText = (rawText: string): boolean => {
+const hasUnsupportedVatText = (rawText: string, international = false): boolean => {
   const text = stripTaxAmountNotes(rawText);
+  const rateUnsupported = (rate: string | null): boolean => rate === null || (!international && !ALLOWED_VN_VAT_TEXT.has(rate));
   const checkForwardAlts = (startPos: number): boolean => {
     let cursor = startPos;
     let alt = ALT_VAT_NUM.exec(text.slice(cursor));
     while (alt !== null) {
       const altRate = writtenVatRate(canon(alt[1] ?? ''));
-      if (altRate === null || !ALLOWED_VN_VAT_TEXT.has(altRate)) return true;
+      if (rateUnsupported(altRate)) return true;
       cursor += alt[0].length;
       alt = ALT_VAT_NUM.exec(text.slice(cursor));
     }
@@ -517,7 +525,7 @@ const hasUnsupportedVatText = (rawText: string): boolean => {
     let prevAlt = ALT_VAT_BEFORE.exec(text.slice(0, backEnd));
     while (prevAlt !== null) {
       const prevRate = writtenVatRate(canon(prevAlt[1] ?? ''));
-      if (prevRate === null || !ALLOWED_VN_VAT_TEXT.has(prevRate)) return true;
+      if (rateUnsupported(prevRate)) return true;
       backEnd -= prevAlt[0].length;
       prevAlt = ALT_VAT_BEFORE.exec(text.slice(0, backEnd));
     }
@@ -529,7 +537,7 @@ const hasUnsupportedVatText = (rawText: string): boolean => {
     const rawRate = m[1] ?? m[2] ?? m[3];
     if (rawRate === undefined) continue;
     const rate = writtenVatRate(canon(rawRate));
-    if (rate === null || !ALLOWED_VN_VAT_TEXT.has(rate)) return true;
+    if (rateUnsupported(rate)) return true;
     if (m[3] === undefined && m.index !== undefined) {
       let cursor = m.index + m[0].length;
       if (m[1] === undefined) {
@@ -849,13 +857,13 @@ const VAT_ALT_SCOPED_STRIP = new RegExp(
   'giu',
 );
 
-function summarizeSubPiece(rawText: string, afterConjunction = false): SubPiece {
+function summarizeSubPiece(rawText: string, afterConjunction = false, international = false): SubPiece {
   const plainText = rawText.trim();
   const text = collapseGroupedSpaces(plainText);
   const { tokens } = chooseClauseTokens(plainText, text);
   const usable = tokens.filter(isUsableToken);
-  const rates = ratesInBody(text);
-  const unsupportedVat = hasUnsupportedVatText(text);
+  const rates = ratesInBody(text, international);
+  const unsupportedVat = hasUnsupportedVatText(text, international);
   const hasTaxIncPhrase = TAX_INCLUSIVE_PIECE.test(text);
   const taxIncScoped = hasTaxIncPhrase ? text.replace(TAX_INCLUSIVE_PIECE, ' ').replace(INVOICE_VAT_SCOPE, ' ') : text;
   const isTaxInclusiveNote = tokens.length === 0 && hasTaxIncPhrase && !descriptionTokens(taxIncScoped).hasProduct;
@@ -929,7 +937,7 @@ function isSlashVatAltJoin(left: string, right: string): boolean {
   return extractFigureTokens(strippedRight).length === 0 && !descriptionTokens(strippedRight).hasProduct;
 }
 
-function splitSubPieces(bodySeg: string): SubPiece[] {
+function splitSubPieces(bodySeg: string, international = false): SubPiece[] {
   const pieces: SubPiece[] = [];
   let start = 0;
   let afterConjunction = false;
@@ -958,12 +966,12 @@ function splitSubPieces(bodySeg: string): SubPiece[] {
         /^\s*\d+(?:[.,]\d+)?(?:\s+(?!(?:vat|gtgt|thuế|thue)(?![\p{L}]))[\p{L}]+){0,2}(?=\s*(?:$|,|vat|gtgt|thuế|thue))/iu.test(right);
       if (packDenomAfterPrice || isSlashVatAltJoin(left, right) || !/\d/u.test(left) || !(/\d/u.test(right) || AMP_RIGHT_CUE.test(right))) continue;
     }
-    const piece = summarizeSubPiece(bodySeg.slice(start, idx), afterConjunction);
+    const piece = summarizeSubPiece(bodySeg.slice(start, idx), afterConjunction, international);
     if (piece.text !== '' && !piece.isBuyerOnly) pieces.push(piece);
     afterConjunction = !sep.includes(',') && !sep.includes('/') && !sep.includes('|');
     start = idx + sep.length;
   }
-  const tail = summarizeSubPiece(bodySeg.slice(start), afterConjunction);
+  const tail = summarizeSubPiece(bodySeg.slice(start), afterConjunction, international);
   if (tail.text !== '' && !tail.isBuyerOnly) pieces.push(tail);
   return pieces;
 }
@@ -1111,7 +1119,7 @@ function coreProductTokens(basisText: string, tokens: readonly FigureToken[] = [
   return core;
 }
 
-function makeClause(plainText: string, localRates: Set<string>, conjunctionParts: readonly ConjunctionGroup[]): SourceClause {
+function makeClause(plainText: string, localRates: Set<string>, conjunctionParts: readonly ConjunctionGroup[], international = false): SourceClause {
   const text = collapseGroupedSpaces(plainText);
   const { tokens, basisText } = chooseClauseTokens(plainText, text);
   const usable = tokens.filter(isUsableToken);
@@ -1119,11 +1127,11 @@ function makeClause(plainText: string, localRates: Set<string>, conjunctionParts
   const explicitUnits = extractExplicitUnits(plainText);
   for (const u of explicitUnits) unitTokens.add(u);
   const coreExactTokens = coreProductTokens(basisText, tokens);
-  const hasAmbiguousLocalVat = hasUnsupportedVatText(text);
+  const hasAmbiguousLocalVat = hasUnsupportedVatText(text, international);
   return { plainText, text, tokens, usable, localRates, exactTokens: exact, coreExactTokens, foldedTokens: folded, unitTokens, explicitUnits, conjunctionParts, lockedFromTable: false, taxInclusive: false, hasAmbiguousLocalVat };
 }
 
-function appendToClause(cur: SourceClause, piece: SubPiece): SourceClause {
+function appendToClause(cur: SourceClause, piece: SubPiece, international = false): SourceClause {
   let conjunctionParts = cur.conjunctionParts;
   if (piece.afterConjunction && cur.usable.length === 1 && piece.usable.length === 1 && descriptionTokens(cur.text).hasProduct && piece.hasProductWords) {
     const leftGroup = nonAttrProductGroup(cur.exactTokens);
@@ -1132,13 +1140,13 @@ function appendToClause(cur: SourceClause, piece: SubPiece): SourceClause {
       conjunctionParts = conjunctionParts.length > 0 ? [...conjunctionParts, rightGroup] : [leftGroup, rightGroup];
     }
   }
-  const merged = makeClause(`${cur.plainText}, ${piece.plainText}`, new Set([...cur.localRates, ...piece.rates]), conjunctionParts);
+  const merged = makeClause(`${cur.plainText}, ${piece.plainText}`, new Set([...cur.localRates, ...piece.rates]), conjunctionParts, international);
   if (cur.taxInclusive) markPricesTaxInclusive(merged);
   if (cur.hasAmbiguousLocalVat) merged.hasAmbiguousLocalVat = true;
   return merged;
 }
 
-function buildClause(piece: SubPiece): SourceClause {
+function buildClause(piece: SubPiece, international = false): SourceClause {
   const { exact, folded, unitTokens } = descriptionTokens(piece.text);
   const explicitUnits = extractExplicitUnits(piece.plainText);
   for (const u of explicitUnits) unitTokens.add(u);
@@ -1157,7 +1165,7 @@ function buildClause(piece: SubPiece): SourceClause {
     conjunctionParts: [],
     lockedFromTable: false,
     taxInclusive: false,
-    hasAmbiguousLocalVat: hasUnsupportedVatText(piece.text),
+    hasAmbiguousLocalVat: hasUnsupportedVatText(piece.text, international),
   };
 }
 
@@ -1366,7 +1374,7 @@ function detectTableHeader(cells: readonly string[]): TableColSpec[] | null {
 
 const PLAIN_QTY_CELL = /^(?:(?:số\s+lượng|so\s+luong|sl|qty|quantity)\s*(?:[:=]\s*)?)?[\d.,\s]+(?:\s*([\p{L}][\p{L}\p{N}]*))?$/iu;
 
-function buildTableRowClause(rawCells: readonly string[], cols: readonly TableColSpec[]): SourceClause | null {
+function buildTableRowClause(rawCells: readonly string[], cols: readonly TableColSpec[], international = false): SourceClause | null {
   const itemIdx = cols.findIndex((c) => c.role === 'item');
   const itemVal = itemIdx >= 0 ? (rawCells[itemIdx] ?? '') : '';
   if (/^(?:tổng(?:\s+cộng)?|tong(?:\s+cong)?|cộng|cong|thành\s+tiền|thanh\s+tien|total|subtotal)\s*:?$/iu.test(itemVal)) {
@@ -1434,7 +1442,7 @@ function buildTableRowClause(rawCells: readonly string[], cols: readonly TableCo
         }
       }
     } else if (col.role === 'vat' && /[\p{L}\p{N}%]/u.test(cell)) {
-      const parsedVat = parseStructuredVatField(cell);
+      const parsedVat = parseStructuredVatField(cell, international);
       if (parsedVat.taxInclusive) rowTaxInclusive = true;
       if (parsedVat.ambiguous) {
         rowAmbiguousLocalVat = true;
@@ -1443,8 +1451,8 @@ function buildTableRowClause(rawCells: readonly string[], cols: readonly TableCo
       }
     } else if (col.role === 'note' && /(?<![\p{L}])(?:vat|gtgt|thuế|thue|tax|không\s+chịu|khong\s+chiu|kct|không\s+kê\s+khai|khong\s+ke\s+khai|kkknt)(?![\p{L}])/iu.test(cell)) {
       const noteLower = collapseGroupedSpaces(readPlain(cell));
-      const noteRates = ratesInBody(noteLower);
-      const noteUnsupported = hasUnsupportedVatText(noteLower);
+      const noteRates = ratesInBody(noteLower, international);
+      const noteUnsupported = hasUnsupportedVatText(noteLower, international);
       if (noteUnsupported || noteRates.size > 1) {
         rowAmbiguousLocalVat = true;
       } else if (noteRates.size === 1) {
@@ -1506,7 +1514,7 @@ const STRUCTURED_VAT_CELL = new RegExp(
   'iu',
 );
 
-function parseStructuredVatField(cell: string): { rates: string[]; taxInclusive: boolean; ambiguous: boolean } {
+function parseStructuredVatField(cell: string, international = false): { rates: string[]; taxInclusive: boolean; ambiguous: boolean } {
   if (UNSUPPORTED_CELL_CURRENCY.test(cell)) {
     return { rates: [], taxInclusive: false, ambiguous: true };
   }
@@ -1522,7 +1530,7 @@ function parseStructuredVatField(cell: string): { rates: string[]; taxInclusive:
   const taxText = /^(?:vat|gtgt|thuế|thue|kct|kkknt|không)|\d+(?:[.,]\d+)?\s*%\s*(?:vat|gtgt|thuế|thue)/iu.test(strippedVat)
     ? strippedVat
     : `vat ${strippedVat}`;
-  const extractedRates = ratesInBody(collapseGroupedSpaces(taxText));
+  const extractedRates = ratesInBody(collapseGroupedSpaces(taxText), international);
   if (extractedRates.size === 0) return { rates: [], taxInclusive, ambiguous: true };
   return { rates: [...extractedRates], taxInclusive, ambiguous: false };
 }
@@ -1580,7 +1588,7 @@ const PREVIOUS_INVOICE_HEADER = /^\s*hóa\s+đơn\s+trước\s+gửi\s+cùng\s+k
 const STRUCTURED_INVOICE_ROW =
   /^\s*-\s+(.+?)(?:,\s*(?:đơn\s+vị|don\s+vi)\s+([^,\r\n]+?))?,\s*(?:số\s+lượng|so\s+luong)\s+([^,\r\n]+?),\s*(?:đơn\s+giá|don\s+gia)\s+([^,\r\n]+?)(?:,\s*(?:vat|gtgt)\s+([^,\r\n]+?))?\s*$/iu;
 
-function buildStructuredInvoiceRowClause(rawLine: string, trustedNumbers: ReadonlySet<string>): SourceClause | null {
+function buildStructuredInvoiceRowClause(rawLine: string, trustedNumbers: ReadonlySet<string>, international = false): SourceClause | null {
   const m = STRUCTURED_INVOICE_ROW.exec(rawLine);
   if (!m) return null;
   const desc = m[1]!.trim();
@@ -1592,8 +1600,8 @@ function buildStructuredInvoiceRowClause(rawLine: string, trustedNumbers: Readon
   // Refuse structured shortcut when the description itself carries a labeled figure/price or VAT rate so prose checks still adjudicate it.
   if (
     descToks.some((t) => t.role !== 'unknown') ||
-    ratesInBody(desc).size > 0 ||
-    hasUnsupportedVatText(desc)
+    ratesInBody(desc, international).size > 0 ||
+    hasUnsupportedVatText(desc, international)
   ) {
     return null;
   }
@@ -1642,7 +1650,7 @@ function buildStructuredInvoiceRowClause(rawLine: string, trustedNumbers: Readon
   let rowTaxInclusive = HAS_TAX_INCLUSIVE_NOTE.test(desc) && !TAX_EXCLUSIVE_NOTE.test(desc);
   let rowAmbiguousLocalVat = false;
   if (rawVat !== undefined && rawVat !== '') {
-    const parsedVat = parseStructuredVatField(rawVat);
+    const parsedVat = parseStructuredVatField(rawVat, international);
     if (parsedVat.taxInclusive) rowTaxInclusive = true;
     if (parsedVat.ambiguous) {
       rowAmbiguousLocalVat = true;
@@ -1685,7 +1693,7 @@ function isTableHeaderCandidate(cells: readonly string[]): boolean {
 
 type SourceBlock = { kind: 'table'; clauses: SourceClause[] } | { kind: 'prose'; text: string };
 
-function splitSourceBlocks(body: string, trustedNumbers: ReadonlySet<string>): SourceBlock[] {
+function splitSourceBlocks(body: string, trustedNumbers: ReadonlySet<string>, international = false): SourceBlock[] {
   if (!body.includes('\t') && !/(?:^|\n)\s*hóa\s+đơn\s+trước\s+gửi\s+cùng\s+khách\s*:/iu.test(body)) return [{ kind: 'prose', text: body }];
   const lines = body.split(/\r?\n/u);
   const blocks: SourceBlock[] = [];
@@ -1720,7 +1728,7 @@ function splitSourceBlocks(body: string, trustedNumbers: ReadonlySet<string>): S
           proseBuf.push(line);
           continue;
         }
-        const invClause = buildStructuredInvoiceRowClause(line, trustedNumbers);
+        const invClause = buildStructuredInvoiceRowClause(line, trustedNumbers, international);
         if (invClause !== null) {
           pushTableClause(invClause);
           continue;
@@ -1756,7 +1764,7 @@ function splitSourceBlocks(body: string, trustedNumbers: ReadonlySet<string>): S
       proseBuf.push(line);
       continue;
     }
-    const clause = buildTableRowClause(rawCells, activeCols);
+    const clause = buildTableRowClause(rawCells, activeCols, international);
     if (clause !== null) pushTableClause(clause);
   }
   flushProse();
@@ -1804,9 +1812,9 @@ function clearClauseFigures(clause: SourceClause): void {
   clause.usable = [];
 }
 
-function parsePriceTaxInclusivePreamble(rawPrefix: string): { isPriceTaxInclusive: boolean; rates: Set<string> } | null {
+function parsePriceTaxInclusivePreamble(rawPrefix: string, international = false): { isPriceTaxInclusive: boolean; rates: Set<string> } | null {
   const prefix = rawPrefix.trim();
-  const rates = ratesInBody(collapseGroupedSpaces(prefix));
+  const rates = ratesInBody(collapseGroupedSpaces(prefix), international);
   const prefixHasPriceLabel = /(?<![\p{L}])(?:đơn\s+giá|don\s+gia|giá(?:\s+bán)?|gia(?:\s+ban)?|unit\s+price|price)(?![\p{L}])/iu.test(prefix);
   const prefixTaxIncMatch = TAX_INCLUSIVE_BEFORE.exec(`${prefix} `);
   const hasSubjectTaxInc = TAX_SUBJECT_INCLUSIVE.test(prefix);
@@ -1832,8 +1840,8 @@ function parsePriceTaxInclusivePreamble(rawPrefix: string): { isPriceTaxInclusiv
   return { isPriceTaxInclusive, rates };
 }
 
-function parseSourceClauses(source: string, trustedNumbers: ReadonlySet<string>): { clauses: SourceClause[]; sharedRates: Set<string> } {
-  const blocks = splitSourceBlocks(readPlain(source), trustedNumbers);
+function parseSourceClauses(source: string, trustedNumbers: ReadonlySet<string>, international = false): { clauses: SourceClause[]; sharedRates: Set<string> } {
+  const blocks = splitSourceBlocks(readPlain(source), trustedNumbers, international);
   const clauses: SourceClause[] = [];
   const leadingShared = new Set<string>();
   const trailingShared = new Set<string>();
@@ -1897,7 +1905,7 @@ function parseSourceClauses(source: string, trustedNumbers: ReadonlySet<string>)
       const colonMatch = COLON_PREAMBLE.exec(bodySeg);
       if (colonMatch) {
         const prefix = colonMatch[1]!.trim();
-        const preamble = parsePriceTaxInclusivePreamble(prefix);
+        const preamble = parsePriceTaxInclusivePreamble(prefix, international);
         if (preamble !== null) {
           if (isSingleSegment || (!anyItemSeen && segIdx === 0 && (INVOICE_HEADER_SCOPE.test(prefix) || preamble.isPriceTaxInclusive))) {
             for (const r of preamble.rates) leadingShared.add(r);
@@ -1913,7 +1921,7 @@ function parseSourceClauses(source: string, trustedNumbers: ReadonlySet<string>)
           (!anyItemSeen || (isLastBlock && segIdx === rawSegments.length - 1))
         ) {
           const noteBody = colonMatch[2]!.replace(/:\s*$/u, '').trim();
-          const notePreamble = noteBody === '' ? null : parsePriceTaxInclusivePreamble(noteBody);
+          const notePreamble = noteBody === '' ? null : parsePriceTaxInclusivePreamble(noteBody, international);
           if (notePreamble !== null && (notePreamble.isPriceTaxInclusive || notePreamble.rates.size > 0)) {
             if (!anyItemSeen) {
               for (const r of notePreamble.rates) leadingShared.add(r);
@@ -1927,7 +1935,7 @@ function parseSourceClauses(source: string, trustedNumbers: ReadonlySet<string>)
         }
       } else if (!isBullet && (!anyItemSeen || (isLastBlock && segIdx === rawSegments.length - 1))) {
         const standalonePrefix = bodySeg.replace(/:\s*$/u, '').trim();
-        const standalonePreamble = standalonePrefix === '' ? null : parsePriceTaxInclusivePreamble(standalonePrefix);
+        const standalonePreamble = standalonePrefix === '' ? null : parsePriceTaxInclusivePreamble(standalonePrefix, international);
         if (standalonePreamble !== null && (standalonePreamble.isPriceTaxInclusive || /:\s*$/u.test(bodySeg))) {
           if (!anyItemSeen) {
             for (const r of standalonePreamble.rates) leadingShared.add(r);
@@ -1939,7 +1947,7 @@ function parseSourceClauses(source: string, trustedNumbers: ReadonlySet<string>)
           continue;
         }
       }
-      const pieces = splitSubPieces(bodySeg);
+      const pieces = splitSubPieces(bodySeg, international);
       if (pieces.length === 0) continue;
       if (
         afterDiscountHeader &&
@@ -1955,7 +1963,7 @@ function parseSourceClauses(source: string, trustedNumbers: ReadonlySet<string>)
       if (pieces.every((p) => p.isVatOnly && !p.hasProductWords) && (!isBullet || pieces.some((p) => p.isInvoiceScopeVat))) {
         const rates = pieces.flatMap((p) => [...p.rates]);
         const prevClause = clauses[clauses.length - 1];
-        const hasUnsupported = pieces.some((p) => !p.isTaxInclusiveVat && hasUnsupportedVatText(p.text));
+        const hasUnsupported = pieces.some((p) => !p.isTaxInclusiveVat && hasUnsupportedVatText(p.text, international));
         if (hasUnsupported) {
           if (!anyItemSeen) {
             leadingUnsupportedVat = true;
@@ -2015,7 +2023,7 @@ function parseSourceClauses(source: string, trustedNumbers: ReadonlySet<string>)
             break;
           }
           if (piece.isTaxInclusiveVat) sawTaxInclusive = true;
-          else mergedClause = appendToClause(mergedClause, piece);
+          else mergedClause = appendToClause(mergedClause, piece, international);
         }
         if (canMergeAll) {
           if (sawTaxInclusive) markPricesTaxInclusive(mergedClause);
@@ -2034,17 +2042,17 @@ function parseSourceClauses(source: string, trustedNumbers: ReadonlySet<string>)
           if (piece.hasProductWords) {
             // Product-named VAT clause ("sách VAT 5%") stays an item clause and never leaks into sharedRates.
             if (cur === null) {
-              cur = buildClause(piece);
+              cur = buildClause(piece, international);
             } else if (cur.usable.length === 0 && !descriptionTokens(cur.text).hasProduct) {
-              cur = appendToClause(cur, piece);
+              cur = appendToClause(cur, piece, international);
             } else {
               segClauses.push(cur);
-              cur = buildClause(piece);
+              cur = buildClause(piece, international);
             }
             anyLocalVatSeen = true;
             continue;
           }
-          if (!piece.isTaxInclusiveVat && hasUnsupportedVatText(piece.text)) {
+          if (!piece.isTaxInclusiveVat && hasUnsupportedVatText(piece.text, international)) {
             if (cur !== null && (cur.usable.length > 0 || cur.localRates.size > 0)) {
               cur.hasAmbiguousLocalVat = true;
               anyLocalVatSeen = true;
@@ -2108,14 +2116,14 @@ function parseSourceClauses(source: string, trustedNumbers: ReadonlySet<string>)
           continue;
         }
         if (cur === null) {
-          cur = buildClause(piece);
+          cur = buildClause(piece, international);
         } else if (shouldMergePiece(cur, piece)) {
-          cur = appendToClause(cur, piece);
+          cur = appendToClause(cur, piece, international);
         } else {
           if (cur.usable.length > 0 || cur.localRates.size > 0 || descriptionTokens(cur.text).hasProduct) {
             segClauses.push(cur);
           }
-          cur = buildClause(piece);
+          cur = buildClause(piece, international);
         }
       }
       if (cur !== null) {
@@ -2146,6 +2154,7 @@ function parseSourceClauses(source: string, trustedNumbers: ReadonlySet<string>)
             `${prevClause.plainText}, ${nextClause.plainText}`,
             new Set(nextClause.localRates),
             nextClause.conjunctionParts,
+            international,
           );
           if ((leadingPriceTaxInclusive || segPriceTaxInclusive) && !TAX_EXCLUSIVE_NOTE.test(merged.plainText)) {
             markPricesTaxInclusive(merged);
@@ -2388,7 +2397,7 @@ const addressIn = (value: string, source: string) => hasAddress(value) || draftL
 
 type LineProblem = 'FIGURES' | 'RATE' | 'LINK' | 'LINE';
 
-function checkLineSyntax(line: EInvoiceDraftModelLine, source: string, allowed: readonly string[]): EInvoiceProposedLine | LineProblem {
+function checkLineSyntax(line: EInvoiceDraftModelLine, source: string, allowed: readonly string[] | null): EInvoiceProposedLine | LineProblem {
   if (hasStealthControls(line.description) || hasPromptMarkupLeak(line.description)) return 'LINK';
   if (line.unit !== null && (hasStealthControls(line.unit) || hasPromptMarkupLeak(line.unit))) return 'LINK';
   const description = oneLine(line.description, DESCRIPTION_MAX).replace(/<<<|>>>/g, '');
@@ -2406,7 +2415,7 @@ function checkLineSyntax(line: EInvoiceDraftModelLine, source: string, allowed: 
   if (line.vatRate !== null && line.vatRate.trim() !== '') {
     vatRate = writtenVatRate(line.vatRate);
     // A rate the date does not allow (not a plain rate, 8% outside its periods) is refused: the rate is never a guess.
-    if (vatRate === null || !allowed.includes(vatRate)) return 'RATE';
+    if (vatRate === null || (allowed !== null && !allowed.includes(vatRate))) return 'RATE';
   }
   return { description, unit, quantity, unitPrice, vatRate };
 }
@@ -2421,7 +2430,8 @@ export function checkEInvoiceDraft(request: EInvoiceDraftRequest, output: EInvoi
   const buyerIndex = buyer !== null && Number.isInteger(buyer) && buyer >= 1 && buyer <= offered ? buyer - 1 : null;
   if (proposed.length === 0 && buyerIndex === null) return { kind: 'none', code: 'EMPTY' };
   if (proposed.length > EINVOICE_DRAFT_LINES_MAX) return { kind: 'none', code: 'TOO_MANY' };
-  const allowed = salesVatRatesOn(request.date);
+  const international = Boolean(request.international);
+  const allowed = international ? null : salesVatRatesOn(request.date);
   const lines: EInvoiceProposedLine[] = [];
   for (const line of proposed) {
     const checked = checkLineSyntax(line, source, allowed);
@@ -2431,7 +2441,7 @@ export function checkEInvoiceDraft(request: EInvoiceDraftRequest, output: EInvoi
   if (lines.length === 0) return { kind: 'proposal', lines, buyerIndex };
 
   const trustedNumbers = parseTrustedNumbers(request.trustedNumbers);
-  const { clauses, sharedRates } = parseSourceClauses(source, trustedNumbers);
+  const { clauses, sharedRates } = parseSourceClauses(source, trustedNumbers, international);
   const validClauseCount = clauses.filter((c) => c.usable.length >= 2).length;
   if (lines.length > validClauseCount) return { kind: 'none', code: 'FIGURES' };
 

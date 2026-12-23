@@ -160,6 +160,68 @@ describe('suggestEInvoiceDraft', () => {
     expect(await suggestEInvoiceDraft(broken.ai, ORG, USER, SOURCE, INPUT)).toEqual({ ai: 'failed', lines: [], buyer: null });
     expect(JSON.stringify(error.mock.calls)).not.toContain('bánh');
   });
+
+  it('uses international tax defaults (0%), retains non-VN history/stated rates (20%), and preserves Global buyer tax IDs', async () => {
+    const intlParty = {
+      id: 'party-intl',
+      kind: 'organization' as const,
+      name: 'Acme UK Ltd',
+      taxCode: 'GB123456789',
+      address: '10 Downing St, London',
+      email: 'ap@acme.example',
+      rates: [{ vatRate: '20%', n: 4 }],
+    };
+    const intlSource: EInvoiceSuggestSource = {
+      parties: [intlParty],
+      orgRates: [{ vatRate: '20%', n: 6 }],
+      invoice: null,
+      formBuyerRates: null,
+      international: true,
+    };
+    const unstated = setup({
+      ask: async () => ({
+        kind: 'proposal',
+        lines: [{ description: 'Advisory', unit: 'hour', quantity: '2', unitPrice: '150', vatRate: null }],
+        buyerIndex: 0,
+      }),
+    });
+    const withHistory = await suggestEInvoiceDraft(unstated.ai, ORG, USER, intlSource, { text: '2 hours Advisory at 150 for Acme UK Ltd', date: '2026-11-05' });
+    expect(unstated.asked[0]?.international).toBe(true);
+    expect(withHistory.lines[0]).toMatchObject({ vatRate: '20%', vatFrom: 'earlier' });
+    expect(withHistory.buyer?.taxCode).toBe('GB123456789');
+
+    const bare = setup({
+      ask: async () => ({
+        kind: 'proposal',
+        lines: [{ description: 'Advisory', unit: 'hour', quantity: '2', unitPrice: '150', vatRate: null }],
+        buyerIndex: 0,
+      }),
+    });
+    const noHistory = await suggestEInvoiceDraft(
+      bare.ai,
+      ORG,
+      USER,
+      { ...intlSource, orgRates: [], parties: [{ ...intlParty, rates: [] }] },
+      { text: '2 hours Advisory at 150 for Acme UK Ltd', date: '2026-11-05' },
+    );
+    expect(noHistory.lines[0]).toMatchObject({ vatRate: '0%', vatFrom: 'default' });
+
+    const stated = setup({
+      ask: async () => ({
+        kind: 'proposal',
+        lines: [{ description: 'Advisory', unit: 'hour', quantity: '2', unitPrice: '150', vatRate: '20%' }],
+        buyerIndex: 0,
+      }),
+    });
+    const statedAnswer = await suggestEInvoiceDraft(
+      stated.ai,
+      ORG,
+      USER,
+      { ...intlSource, orgRates: [], parties: [{ ...intlParty, rates: [] }] },
+      { text: '2 hours Advisory at 150, VAT 20% for Acme UK Ltd', date: '2026-11-05' },
+    );
+    expect(statedAnswer.lines[0]).toMatchObject({ vatRate: '20%', vatFrom: 'text' });
+  });
 });
 
 describe('buyerOf', () => {
@@ -174,6 +236,14 @@ describe('buyerOf', () => {
     const party = { ...SOURCE.parties[0]!, email: `${'a'.repeat(250)}@example.com`, address: 'x'.repeat(501), name: 'y'.repeat(401) };
     expect(buyerOf(party)).toMatchObject({ email: null, address: null, name: null, partyId: party.id });
   });
+
+  it('preserves international tax IDs up to 20 chars when international is true', () => {
+    const einParty = { ...SOURCE.parties[0]!, taxCode: ' 12-3456789 ' };
+    expect(buyerOf(einParty, false).taxCode).toBeNull();
+    expect(buyerOf(einParty, true).taxCode).toBe('12-3456789');
+    expect(buyerOf({ ...einParty, taxCode: 'CHE-123.456.789' }, true).taxCode).toBe('CHE-123.456.789');
+    expect(buyerOf({ ...einParty, taxCode: 'X'.repeat(21) }, true).taxCode).toBeNull();
+  });
 });
 
 describe('usualRate', () => {
@@ -184,6 +254,9 @@ describe('usualRate', () => {
     expect(usualRate([{ vatRate: '10%', n: 3 }, { vatRate: '5%', n: 3 }], ['5%', '10%'])).toBe('10%');
     expect(usualRate([], ['10%'])).toBeNull();
     expect(usualRate([{ vatRate: 'KHAC:3%', n: 4 }], ['10%'])).toBeNull();
+    // International mode (allowed === null) keeps any valid percentage rate and rejects invalid ones.
+    expect(usualRate([{ vatRate: '20%', n: 5 }, { vatRate: '8.25%', n: 2 }], null)).toBe('20%');
+    expect(usualRate([{ vatRate: '150%', n: 4 }], null)).toBeNull();
   });
 });
 

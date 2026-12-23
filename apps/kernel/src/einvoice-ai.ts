@@ -17,7 +17,7 @@
 // so the form works as it does with AI off. A failure is named, never quoted: neither the text nor the model's answer is logged.
 import { AiBudgetExhaustedError, EINVOICE_DRAFT_TEXT_MAX, type EInvoiceDraftRequest, type InboxReader } from '@ludy/agent';
 import type { EInvoiceSuggestInput, EInvoiceSuggested } from '@ludy/kernel-contract';
-import { parseTaxCode, salesVatRatesOn } from '@ludy/l10n-vn';
+import { parseTaxCode, salesVatRatesOn, writtenVatRate } from '@ludy/l10n-vn';
 import type { EInvoiceSuggestParty, EInvoiceSuggestSource, RateCount } from '@ludy/mod-finance';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
@@ -30,19 +30,28 @@ export function einvoiceAi(reader: EInvoiceAi['reader'], budget: DraftBudget): E
   return { reader, budget };
 }
 
-/** The most used VAT rate among `rates` that the invoice date allows, or null. A tie goes to the rate that sorts first, so the answer does not depend on the order of the rows. */
-export function usualRate(rates: readonly RateCount[], allowed: readonly string[]): string | null {
-  const best = [...rates].filter((r) => allowed.includes(r.vatRate) && r.n > 0).sort((a, b) => b.n - a.n || a.vatRate.localeCompare(b.vatRate))[0];
+/** The most used VAT rate among `rates` that the invoice date allows (or any valid international tax rate when `allowed` is null), or null. A tie goes to the rate that sorts first, so the answer does not depend on the order of the rows. */
+export function usualRate(rates: readonly RateCount[], allowed: readonly string[] | null): string | null {
+  const isAllowed = (vatRate: string) => (allowed === null ? writtenVatRate(vatRate) !== null : allowed.includes(vatRate));
+  const best = [...rates].filter((r) => isAllowed(r.vatRate) && r.n > 0).sort((a, b) => b.n - a.n || a.vatRate.localeCompare(b.vatRate))[0];
   return best?.vatRate ?? null;
 }
 
-/** The buyer a customer's record gives, for the form: name, address and email as the record holds them, the tax code only when it passes its checksum. An organisation is a business (the
+/** The buyer a customer's record gives, for the form: name, address and email as the record holds them, the tax code only when it passes its checksum (or up to 20 chars for international orgs). An organisation is a business (the
  * form's checks then ask for a tax code it lacks), a person an individual. */
-export function buyerOf(party: EInvoiceSuggestParty): NonNullable<EInvoiceSuggested['buyer']> {
-  const info = party.taxCode ? parseTaxCode(party.taxCode) : null;
-  const taxCode = party.taxCode && info !== null && info.checksumValid !== false ? party.taxCode : null;
+export function buyerOf(party: EInvoiceSuggestParty, international = false): NonNullable<EInvoiceSuggested['buyer']> {
   // A field longer than the draft takes is left out, so one odd record does not refuse the lines as well.
   const within = (value: string | null, max: number) => (value !== null && value.length <= max ? value : null);
+  let taxCode: string | null = null;
+  if (party.taxCode) {
+    if (international) {
+      const trimmed = party.taxCode.trim();
+      taxCode = trimmed !== '' ? within(trimmed, 20) : null;
+    } else {
+      const info = parseTaxCode(party.taxCode);
+      taxCode = info !== null && info.checksumValid !== false ? party.taxCode : null;
+    }
+  }
   return { kind: party.kind === 'organization' ? 'business' : 'individual', partyId: party.id, taxCode, name: within(party.name, 400), address: within(party.address, 500), email: within(party.email, 254), identity: null };
 }
 
@@ -80,12 +89,14 @@ export async function suggestEInvoiceDraft(ai: EInvoiceAi, orgId: string, userId
     // What the model reads and what its figures are checked against are one text (packages/agent cuts both at the same length): what the person typed, then the lines of the invoice they picked as
     // a source (#2721). A figure the invoice holds is a figure the source holds; one that neither holds refuses the proposal, as before.
     // Only whole invoice lines that fit under the cut are added: a cut inside a figure would make the model and the check read a different number.
+    const international = Boolean(source.international);
     const { text, trustedNumbers } = withInvoiceDetails(input.text, source.invoice);
     const request: EInvoiceDraftRequest = {
       text,
       date: input.date,
       parties: source.parties.map((p) => ({ name: p.name })),
       ...(trustedNumbers.length > 0 ? { trustedNumbers } : {}),
+      ...(international ? { international: true } : {}),
     };
     const result = await ask(request);
     if (result.kind === 'none') {
@@ -93,15 +104,16 @@ export async function suggestEInvoiceDraft(ai: EInvoiceAi, orgId: string, userId
       return answer('refused');
     }
     const party = result.buyerIndex === null ? undefined : source.parties[result.buyerIndex];
-    const allowed = salesVatRatesOn(input.date);
+    const allowed = international ? null : salesVatRatesOn(input.date);
     // The rate to give a line that did not state one: the usual rate of the customer the form already names (#2713: the form keeps that buyer, so its history is the one that counts, not the history of
     // another customer the model picked from the text), else of the customer the model picked, else the org's.
     const fallback = usualRate(source.formBuyerRates ?? party?.rates ?? [], allowed) ?? usualRate(source.orgRates, allowed);
+    const defaultRate = international ? '0%' : '10%';
     const lines = result.lines.map((line) => {
-      const vatRate = line.vatRate ?? fallback ?? '10%';
+      const vatRate = line.vatRate ?? fallback ?? defaultRate;
       return { description: line.description, unit: line.unit, quantity: line.quantity, unitPrice: line.unitPrice, vatRate, vatFrom: line.vatRate !== null ? ('text' as const) : fallback !== null ? ('earlier' as const) : ('default' as const) };
     });
-    return answer('used', lines, party ? buyerOf(party) : null);
+    return answer('used', lines, party ? buyerOf(party, international) : null);
   } catch (error: unknown) {
     if (error instanceof AiBudgetExhaustedError) return answer('budget');
     console.error('[einvoice-ai] draft failed', error instanceof Error ? error.name : typeof error);
