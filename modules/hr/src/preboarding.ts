@@ -137,6 +137,16 @@ function toIsoTimestamp(value: Date | string | null | undefined): string | null 
   return value.toISOString();
 }
 
+function isValidIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [yStr, mStr, dStr] = value.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 function parseDependentsJson(raw: unknown): HrPreboardingDependentView[] {
   if (!Array.isArray(raw)) return [];
   const items: HrPreboardingDependentView[] = [];
@@ -149,7 +159,7 @@ function parseDependentsJson(raw: unknown): HrPreboardingDependentView[] {
       (HR_RELATIONS as readonly string[]).includes(rec.relationship)
         ? (rec.relationship as HrPreboardingDependentView['relationship'])
         : null;
-    const birthDate = typeof rec.birthDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rec.birthDate)
+    const birthDate = typeof rec.birthDate === 'string' && isValidIsoDate(rec.birthDate)
       ? rec.birthDate
       : null;
     if (fullName && relationship) {
@@ -841,45 +851,55 @@ export async function syncVnPreboardingDependents(
       .executeTakeFirst();
     fallbackStartDate = toIsoDate(latestEmployment?.effective_from);
   }
-  const registeredOn = fallbackStartDate ?? vietnamDayOf(ctx.now);
+  const baseRegisteredOn = fallbackStartDate ?? vietnamDayOf(ctx.now);
 
-  // Check active or future-ended dependents overlapping registeredOn so re-submission never double-counts PIT deductions.
+  // Check active or future-ended dependents overlapping each dependent's effective registered_on
+  // so re-submission never double-counts PIT deductions. Because each dependent's effective
+  // registered_on is >= baseRegisteredOn, querying ended_on IS NULL OR ended_on >= baseRegisteredOn
+  // covers every possible overlapping row, and exact overlap is checked per dependent below.
   const existingDeps = await ctx.trx
     .selectFrom('ludy_hr.payroll_dependent')
-    .select(['display_name', 'relation', 'birth_date'])
+    .select(['display_name', 'relation', 'birth_date', 'ended_on'])
     .where('org_id', '=', ctx.orgId)
     .where('employee_id', '=', params.employeeId)
-    .where((eb) => eb.or([eb('ended_on', 'is', null), eb('ended_on', '>=', registeredOn)]))
+    .where((eb) => eb.or([eb('ended_on', 'is', null), eb('ended_on', '>=', baseRegisteredOn)]))
     .execute();
   const baseKey = (name: string, relation: string) => `${name.trim().toLowerCase()}|${relation}`;
-  const seenDatesByBase = new Map<string, Set<string | null>>();
-  const recordSeen = (key: string, birthIso: string | null) => {
-    let dates = seenDatesByBase.get(key);
-    if (!dates) {
-      dates = new Set<string | null>();
-      seenDatesByBase.set(key, dates);
+  const seenByBase = new Map<string, Array<{ birthIso: string | null; endedOn: string | null }>>();
+  const recordSeen = (key: string, birthIso: string | null, endedOn: string | null) => {
+    let entries = seenByBase.get(key);
+    if (!entries) {
+      entries = [];
+      seenByBase.set(key, entries);
     }
-    dates.add(birthIso);
+    entries.push({ birthIso, endedOn });
   };
-  const isDuplicateDependent = (key: string, birthIso: string | null): boolean => {
-    const dates = seenDatesByBase.get(key);
-    if (!dates || dates.size === 0) return false;
-    // Treat same normalized name + relation as duplicate whenever either birth date is unknown,
-    // inserting a second row only when both birth dates are known and differ.
-    if (birthIso === null || dates.has(null)) return true;
-    return dates.has(birthIso);
+  const isDuplicateDependent = (key: string, birthIso: string | null, effectiveRegisteredOn: string): boolean => {
+    const entries = seenByBase.get(key);
+    if (!entries || entries.length === 0) return false;
+    // Treat same normalized name + relation as duplicate whenever an overlapping row has matching birth date
+    // or either birth date is unknown, inserting a second row only when both birth dates are known and differ.
+    return entries.some(
+      (entry) =>
+        (entry.endedOn === null || entry.endedOn >= effectiveRegisteredOn) &&
+        (birthIso === null || entry.birthIso === null || entry.birthIso === birthIso),
+    );
   };
   for (const d of existingDeps) {
-    recordSeen(baseKey(d.display_name, d.relation), toIsoDate(d.birth_date));
+    recordSeen(baseKey(d.display_name, d.relation), toIsoDate(d.birth_date), toIsoDate(d.ended_on));
   }
   let dependentsCreated = 0;
   for (const dep of submittedDependents) {
     const cleanName = dep.fullName.trim();
     if (!cleanName) continue;
     const birthIso = dep.birthDate ?? null;
+    // Clamp registered_on to max(start_date, birth_date) so retroactive payroll recalculation
+    // for months before a child's birth month never over-applies dependent PIT deduction (#12236).
+    const dependentRegisteredOn =
+      birthIso !== null && birthIso > baseRegisteredOn ? birthIso : baseRegisteredOn;
     const key = baseKey(cleanName, dep.relationship);
-    if (isDuplicateDependent(key, birthIso)) continue;
-    recordSeen(key, birthIso);
+    if (isDuplicateDependent(key, birthIso, dependentRegisteredOn)) continue;
+    recordSeen(key, birthIso, null);
     await ctx.trx
       .insertInto('ludy_hr.payroll_dependent')
       .values({
@@ -889,7 +909,7 @@ export async function syncVnPreboardingDependents(
         display_name: cleanName,
         relation: dep.relationship,
         birth_date: birthIso,
-        registered_on: registeredOn,
+        registered_on: dependentRegisteredOn,
         national_id_sealed: null,
         tax_code_sealed: null,
         created_by: params.actorUserId,

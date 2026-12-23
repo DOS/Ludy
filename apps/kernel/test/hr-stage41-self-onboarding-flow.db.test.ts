@@ -30,6 +30,7 @@ import {
   type HrPreboardingInviteApproveResult,
   type HrPreboardingInviteCreated,
   type HrPreboardingInviteSummary,
+  type HrRunSheet,
   type HrRunWritten,
   type HrWritten,
 } from '@ludy/kernel-contract';
@@ -584,6 +585,82 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       ),
     );
     expect(Number(glDeps.rows[0]?.cnt ?? 0)).toBe(0);
+  });
+
+  it('clamps preboarding dependent registered_on to max(start_date, birth_date) so retroactive payroll never over-applies PIT deduction (#12236)', async () => {
+    const vn = await setupOrg({ global: false });
+    const vnHttp = makeHttp(vn);
+
+    const emp = await vn.exec<HrWritten>(vn.owner, 'hr.payroll.employee.add', {
+      displayName: 'Vo Van Sinh Con Giua Nam',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        region: 'I',
+        baseWage: '30000000',
+      },
+    });
+
+    const inv = await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
+      employeeId: emp.employeeId,
+      inviteKind: 'employee_self_onboarding',
+      requestedFields: ['dependents'],
+    });
+
+    const sub = await vnHttp.request('/api/hr/preboarding/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: inv.token,
+        displayName: 'Vo Van Sinh Con Giua Nam',
+        pdplConsentAccepted: true,
+        dependents: [
+          { fullName: 'Vo Be Sinh Truoc', relationship: 'child', birthDate: '2020-04-10' },
+          { fullName: 'Vo Be Sinh Thang Ba', relationship: 'child', birthDate: '2026-03-15' },
+          { fullName: 'Vo Me Khong Ngay Sinh', relationship: 'parent' },
+        ],
+      }),
+    });
+    expect(sub.status).toBe(200);
+
+    await vn.exec<HrPreboardingInviteApproveResult>(vn.admin, 'hr.preboarding.invite.approve', {
+      inviteId: inv.inviteId,
+    });
+
+    const depRows = await withAdmin((c) =>
+      c.query<{ display_name: string; birth_date: Date | string | null; registered_on: Date | string }>(
+        `SELECT display_name, birth_date, registered_on
+           FROM ludy_hr.payroll_dependent
+          WHERE org_id = $1 AND employee_id = $2
+          ORDER BY display_name`,
+        [vn.orgId, emp.employeeId],
+      ),
+    );
+    const toIso = (val: Date | string | null) =>
+      val === null ? null : typeof val === 'string' ? val.slice(0, 10) : val.toISOString().slice(0, 10);
+    expect(
+      depRows.rows.map((r) => ({
+        name: r.display_name,
+        birthDate: toIso(r.birth_date),
+        registeredOn: toIso(r.registered_on),
+      })),
+    ).toEqual([
+      { name: 'Vo Be Sinh Thang Ba', birthDate: '2026-03-15', registeredOn: '2026-03-15' },
+      { name: 'Vo Be Sinh Truoc', birthDate: '2020-04-10', registeredOn: '2026-01-01' },
+      { name: 'Vo Me Khong Ngay Sinh', birthDate: null, registeredOn: '2026-01-01' },
+    ]);
+
+    // Retroactive payroll for February 2026 counts only the 2 dependents already eligible before March 2026.
+    const febRun = await vn.exec<HrRunWritten>(vn.owner, 'hr.payroll.run.open', { month: '2026-02' });
+    const febSheet = await vn.query<HrRunSheet>(vn.owner, 'hr.payroll.run.sheet', { runId: febRun.runId });
+    const febLine = febSheet.lines.find((l) => l.employeeId === emp.employeeId);
+    expect((febLine?.breakdown?.pit as { dependentsCounted?: number } | undefined)?.dependentsCounted).toBe(2);
+
+    // Payroll for March 2026 (the newborn's birth month) counts all 3 dependents.
+    const marRun = await vn.exec<HrRunWritten>(vn.owner, 'hr.payroll.run.open', { month: '2026-03' });
+    const marSheet = await vn.query<HrRunSheet>(vn.owner, 'hr.payroll.run.sheet', { runId: marRun.runId });
+    const marLine = marSheet.lines.find((l) => l.employeeId === emp.employeeId);
+    expect((marLine?.breakdown?.pit as { dependentsCounted?: number } | undefined)?.dependentsCounted).toBe(3);
   });
 
   it('shreds staging subject keys and clears PII/bank/emergency fields across revoke, reject, and employeeErase', async () => {

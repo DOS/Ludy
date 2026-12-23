@@ -183,6 +183,47 @@ export async function runPublicPreboardingView(
   };
 }
 
+function findUnrequestedPreboardingFields(
+  input: {
+    birthDate?: string;
+    phone?: string;
+    address?: string;
+    emergencyContact?: string;
+    nationalId?: string;
+    taxCode?: string;
+    insuranceNumber?: string;
+    bankCode?: string;
+    bankName?: string;
+    bankRoutingCode?: string;
+    bankAccount?: string;
+    dependents?: readonly unknown[];
+  },
+  requestedSet: ReadonlySet<HrPreboardingRequestableField>,
+): HrPreboardingRequestableField[] {
+  const unrequested: HrPreboardingRequestableField[] = [];
+  if (input.birthDate !== undefined && !requestedSet.has('birthDate')) unrequested.push('birthDate');
+  if (input.phone !== undefined && !requestedSet.has('phone')) unrequested.push('phone');
+  if (input.address !== undefined && !requestedSet.has('address')) unrequested.push('address');
+  if (input.emergencyContact !== undefined && !requestedSet.has('emergencyContact')) {
+    unrequested.push('emergencyContact');
+  }
+  if (input.nationalId !== undefined && !requestedSet.has('nationalId')) unrequested.push('nationalId');
+  if (input.taxCode !== undefined && !requestedSet.has('taxCode')) unrequested.push('taxCode');
+  if (input.insuranceNumber !== undefined && !requestedSet.has('insuranceNumber')) {
+    unrequested.push('insuranceNumber');
+  }
+  const hasBankInput =
+    input.bankCode !== undefined ||
+    input.bankName !== undefined ||
+    input.bankRoutingCode !== undefined ||
+    input.bankAccount !== undefined;
+  if (hasBankInput && !requestedSet.has('bankPayout')) unrequested.push('bankPayout');
+  if (input.dependents !== undefined && input.dependents.length > 0 && !requestedSet.has('dependents')) {
+    unrequested.push('dependents');
+  }
+  return unrequested;
+}
+
 export type PublicPreboardingSubmitOutcome =
   | { status: 'not_found' }
   | { status: 'ok'; result: HrPublicPreboardingSubmitResult };
@@ -209,6 +250,11 @@ export async function runPublicPreboardingSubmit(
   if (!viewRow) return { status: 'not_found' };
   const localizationPack = normalizeLocalizationPack(viewRow.localizationPack);
   const isGlobal = localizationPack === 'global';
+  const requestedFields = normalizeRequestedFields(viewRow.requestedFields);
+  const requestedSet =
+    requestedFields && requestedFields.length > 0
+      ? new Set<HrPreboardingRequestableField>(requestedFields)
+      : null;
 
   const parsed = zHrPublicPreboardingSubmitAsk.safeParse(rawBody);
   if (!parsed.success) {
@@ -240,6 +286,19 @@ export async function runPublicPreboardingSubmit(
       422,
       'Privacy notice version does not match organization localization pack',
     );
+  }
+
+  // Enforce requestedFields fail-closed BEFORE sealing PII or writing to preboarding_invite (#12236).
+  // Legacy/unrestricted invites (requested_fields null or empty) remain unrestricted.
+  if (requestedSet !== null) {
+    const unrequested = findUnrequestedPreboardingFields(input, requestedSet);
+    if (unrequested.length > 0) {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        `Unrequested onboarding fields cannot be submitted: ${unrequested.join(', ')}`,
+      );
+    }
   }
 
   if (!isGlobal) {
@@ -316,7 +375,7 @@ export async function runPublicPreboardingSubmit(
     taxCodeSealed,
     insuranceNumberSealed,
     bankAccountSealed,
-    dependents: input.dependents ?? null,
+    dependents: input.dependents && input.dependents.length > 0 ? input.dependents : null,
     subjectId,
     subjectKeyId,
     subjectWrappedKeyB64,
