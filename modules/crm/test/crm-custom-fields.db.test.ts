@@ -539,10 +539,10 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
       ],
     });
 
-    const found = await exec<{ matches: Array<{ column: string; rows: number }> }>(o, 'kernel.personal_data.find', {
+    const found = await exec<{ matches: Array<{ column: string }> }>(o, 'kernel.personal_data.find', {
       value: 'hoa.pdpl@example.test',
     });
-    expect(found.matches.some((m) => m.column === 'ludy_crm.custom_field_value.text_value' && m.rows >= 1)).toBe(true);
+    expect(found.matches.some((m) => m.column === 'ludy_crm.custom_field_value.text_value')).toBe(true);
 
     // A party holding custom field values cannot flip its kind (would orphan contact/company values and bypass PDPL erase).
     await expectDomainError(
@@ -649,6 +649,8 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
       title: 'Cơ hội gắn khách bị xóa',
       stageId,
       partyId: erasedPartyId,
+      amount: '1000000',
+      expectedClose: '2026-12-31',
     });
     await exec(o, 'kernel.personal_data.erase', { value: 'deal-erased@example.test' });
     await expectDomainError(

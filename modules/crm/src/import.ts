@@ -975,19 +975,16 @@ export const importCommit = defineCommand({
       }
       skipped.push({ rowNo: c.rowNo, reason: v.reason ?? 'DUPLICATE_IN_FILE' });
     }
-    if (customFieldAssignments.length > 0) {
-      const cfBatch = await applyCsvCustomFieldValues(ctx, userId, customFieldAssignments);
+    // Process all custom-field assignments in strict CSV row order so fill_empty keeps the first valid value across rows.
+    const allCustomFieldAssignments = [
+      ...customFieldAssignments,
+      ...cfOnlyDuplicates.map((entry) => entry.assignment),
+    ].sort((a, b) => a.rowNo - b.rowNo);
+    if (allCustomFieldAssignments.length > 0) {
+      const cfBatch = await applyCsvCustomFieldValues(ctx, userId, allCustomFieldAssignments);
       if (cfBatch.rejected.length > 0) customFieldRejects.push(...cfBatch.rejected);
-    }
-    if (cfOnlyDuplicates.length > 0) {
-      const cfOnlyBatch = await applyCsvCustomFieldValues(
-        ctx,
-        userId,
-        cfOnlyDuplicates.map((entry) => entry.assignment),
-      );
-      if (cfOnlyBatch.rejected.length > 0) customFieldRejects.push(...cfOnlyBatch.rejected);
       for (const entry of cfOnlyDuplicates) {
-        if (cfOnlyBatch.updatedRowNos.has(entry.assignment.rowNo)) {
+        if (cfBatch.updatedRowNos.has(entry.assignment.rowNo)) {
           updated++;
           await ctx.activity('kernel.party', entry.partyId, 'party.import_filled', 'Bổ sung thông tin từ tệp');
         } else {

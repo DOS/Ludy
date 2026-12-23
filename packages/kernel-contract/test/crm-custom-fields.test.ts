@@ -83,6 +83,25 @@ describe('CRM custom fields contract helpers (#12122)', () => {
       ok: true,
       value: 'standard',
     });
+
+    // Export also emits key when an option's label collides with another option's key (case-insensitively).
+    const crossKeyLabelDef = {
+      fieldType: 'select' as const,
+      options: [
+        { key: 'vip', label: 'Gold', colorToken: 'slate' as const },
+        { key: 'gold', label: 'Silver', colorToken: 'slate' as const },
+      ],
+    };
+    expect(formatCustomFieldExportValue(crossKeyLabelDef, 'vip')).toBe('vip');
+    expect(parseCustomFieldCsvCell(crossKeyLabelDef, formatCustomFieldExportValue(crossKeyLabelDef, 'vip'))).toEqual({
+      ok: true,
+      value: 'vip',
+    });
+    expect(formatCustomFieldExportValue(crossKeyLabelDef, 'gold')).toBe('Silver');
+    expect(parseCustomFieldCsvCell(crossKeyLabelDef, formatCustomFieldExportValue(crossKeyLabelDef, 'gold'))).toEqual({
+      ok: true,
+      value: 'gold',
+    });
   });
 
   it('rejects blank proposal values, NUL characters, and over-500-char CSV cells', () => {

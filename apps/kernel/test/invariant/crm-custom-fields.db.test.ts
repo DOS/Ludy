@@ -246,7 +246,7 @@ suite('CRM custom fields RLS, PDPL MCP redaction, and zero-PII audit invariants 
           values: [{ fieldId: cfInternal.id, value: 'Bán lẻ', citation: 'Khách nhắc ngành bán lẻ' }],
         },
       },
-      { actor: engageActorA, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      { actor: engageActorA, orgId: orgA.orgId },
     );
     expect(overwriteProp.status).toBe('pending');
     const overwriteErr = await refusal(
@@ -267,7 +267,7 @@ suite('CRM custom fields RLS, PDPL MCP redaction, and zero-PII audit invariants 
           values: [{ fieldId: cfBudget.id, value: '12500.50', citation: 'Ngân sách 12500.50 triệu' }],
         },
       },
-      { actor: engageActorA, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      { actor: engageActorA, orgId: orgA.orgId },
     );
     expect(sameDecimalProp.status).toBe('pending');
     await rt.execute(

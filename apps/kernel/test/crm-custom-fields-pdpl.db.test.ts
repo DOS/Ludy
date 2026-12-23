@@ -64,37 +64,35 @@ suite('CRM custom fields cross-module PDPL erasure (#12122)', () => {
     rt.query<T>(name, input, { actor, orgId: o.orgId });
 
   beforeAll(async () => {
-    const base = new URL(ADMIN as string);
-    const rootPool = createPool({ connectionString: ADMIN as string, max: 1 });
-    try {
-      await rootPool.query(`CREATE DATABASE "${dbName}"`);
-    } finally {
-      await rootPool.end();
-    }
+    if (!ADMIN) return;
+    const rootPool = createPool({ connectionString: ADMIN, max: 1, resetOnRelease: false });
+    await rootPool.query(`CREATE DATABASE ${dbName}`);
+    await rootPool.end();
+    const base = new URL(ADMIN);
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
-    adminPool = createPool({ connectionString: adminUrl, max: 4 });
-    await migrate(adminPool, MIGRATIONS);
-    await setRolePasswords(adminPool, { app: 'test-app-pw', worker: 'test-worker-pw' });
-
-    const appUrl = new URL(adminUrl);
-    appUrl.username = 'ludy_app';
-    appUrl.password = 'test-app-pw';
-    appPool = createPool({ connectionString: appUrl.toString(), max: 8 });
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
+    const app = new URL(adminUrl);
+    app.username = 'ludy_app';
+    app.password = 'test-app-pw';
+    appPool = createPool({ connectionString: app.toString(), max: 4 });
     db = createDb(appPool);
-
-    rt = new Runtime(db, { manifests: [kernelManifest, crmManifest] });
-    for (const c of [...kernelCommands, ...crmCommands]) rt.register(c);
-    for (const q of [...kernelQueries, ...crmQueries]) rt.registerQuery(q);
+    rt = new Runtime(db, { manifests: [kernelManifest.tables, crmManifest.tables] }).register({
+      commands: [...kernelCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
+    });
   }, 300_000);
 
   afterAll(async () => {
     await appPool?.end();
     await adminPool?.end();
     if (!ADMIN) return;
-    const rootPool = createPool({ connectionString: ADMIN, max: 1 });
+    const rootPool = createPool({ connectionString: ADMIN, max: 1, resetOnRelease: false });
     try {
-      await rootPool.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+      await rootPool.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()', [dbName]);
+      await rootPool.query(`DROP DATABASE IF EXISTS ${dbName}`);
     } finally {
       await rootPool.end();
     }
@@ -128,6 +126,8 @@ suite('CRM custom fields cross-module PDPL erasure (#12122)', () => {
       title: 'Cơ hội khách trên sổ sách',
       stageId,
       partyId,
+      amount: '1000000',
+      expectedClose: '2026-12-31',
     });
     await exec(o, 'crm.custom_field.set_values', {
       entityType: 'contact',
@@ -141,22 +141,28 @@ suite('CRM custom fields cross-module PDPL erasure (#12122)', () => {
     try {
       await c.query('BEGIN');
       await c.query("SET LOCAL session_replication_role = 'replica'");
+      const { rows: legalEntities } = await c.query<{ id: string }>(
+        'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1',
+        [o.orgId],
+      );
+      const legalEntityId = legalEntities[0]!.id;
       await c.query(
         `INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value_norm)
          VALUES ($1, $2, 'email', 'doc-cp-only@example.test')`,
         [o.orgId, partyId],
       );
       await c.query(
-        `INSERT INTO ludy_finance.purchase_document (org_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total)
-         VALUES ($1, $2, 'C26TAA', '901', '2026-09-01', 100, 10, 110)`,
-        [o.orgId, partyId],
+        `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total)
+         VALUES ($1, $2, $3, 'C26TAA', '901', '2026-09-01', 100, 10, 110)`,
+        [o.orgId, legalEntityId, partyId],
       );
       await c.query(
-        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, title, payload, eligible_approvers, authors, status)
-         VALUES ($1, $2, 'crm.custom_field_fill', 'crm.custom_field.fill_approved', 'Đề xuất điền trường tùy chỉnh', $3::jsonb, ARRAY[$4]::uuid[], '[]'::jsonb, 'pending'),
-                ($1, $5, 'crm.custom_field_fill', 'crm.custom_field.fill_approved', 'Đề xuất điền trường tùy chỉnh', $6::jsonb, ARRAY[$4]::uuid[], '[]'::jsonb, 'pending')`,
+        `INSERT INTO ludy_kernel.proposal (org_id, legal_entity_id, id, kind, command, title, payload, eligible_approvers, authors, status)
+         VALUES ($1, $2, $3, 'crm.custom_field_fill', 'crm.custom_field.fill_approved', 'Đề xuất điền trường tùy chỉnh', $4::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, 'pending'),
+                ($1, $2, $6, 'crm.custom_field_fill', 'crm.custom_field.fill_approved', 'Đề xuất điền trường tùy chỉnh', $7::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, 'pending')`,
         [
           o.orgId,
+          legalEntityId,
           contactPropId,
           JSON.stringify({
             entityType: 'contact',

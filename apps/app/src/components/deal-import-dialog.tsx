@@ -374,6 +374,13 @@ function DealImportDialogBody({
     );
   };
 
+  const chunkProgressRef = useRef<{
+    runKey: string;
+    nextIndex: number;
+    merged: DealImportCsvResult;
+    mergedCfRejects: CrmCustomFieldRejectedCell[];
+  } | null>(null);
+
   const importMutation = useMutation({
     mutationFn: async () => {
       if (!preview) throw new Error('missing preview');
@@ -407,40 +414,60 @@ function DealImportDialogBody({
           chunks.push(currentChunk);
         }
 
-        const merged: DealImportCsvResult = {
-          totalRows: 0,
-          createdDeals: 0,
-          createdCompanies: 0,
-          createdContacts: 0,
-          linkedContacts: 0,
-          skippedRows: 0,
-          duplicateRows: 0,
-          errorRows: 0,
-          rows: [],
-        };
-        const mergedCfRejects: CrmCustomFieldRejectedCell[] = [];
-        for (const chunkRows of chunks) {
-          const part = await client.crm.deals.importCsv({
-            rows: chunkRows,
-            createMissingParties,
-            skipDuplicates,
-            ...(selectedPipelineId ? { pipelineId: selectedPipelineId } : {}),
-          });
-          merged.totalRows += part.totalRows;
-          merged.createdDeals += part.createdDeals;
-          merged.createdCompanies += part.createdCompanies;
-          merged.createdContacts += part.createdContacts;
-          merged.linkedContacts += part.linkedContacts;
-          merged.skippedRows += part.skippedRows;
-          merged.duplicateRows += part.duplicateRows;
-          merged.errorRows += part.errorRows;
-          merged.rows.push(...part.rows);
-          if (part.customFieldRejects && part.customFieldRejects.length > 0) {
-            mergedCfRejects.push(...part.customFieldRejects);
+        const runKey = JSON.stringify({ chunks, createMissingParties, skipDuplicates, selectedPipelineId });
+        const progress =
+          chunkProgressRef.current && chunkProgressRef.current.runKey === runKey
+            ? chunkProgressRef.current
+            : {
+                runKey,
+                nextIndex: 0,
+                merged: {
+                  totalRows: 0,
+                  createdDeals: 0,
+                  createdCompanies: 0,
+                  createdContacts: 0,
+                  linkedContacts: 0,
+                  skippedRows: 0,
+                  duplicateRows: 0,
+                  errorRows: 0,
+                  rows: [],
+                },
+                mergedCfRejects: [],
+              };
+        chunkProgressRef.current = progress;
+
+        for (let idx = progress.nextIndex; idx < chunks.length; idx++) {
+          const chunkRows = chunks[idx]!;
+          try {
+            const part = await client.crm.deals.importCsv({
+              rows: chunkRows,
+              createMissingParties,
+              skipDuplicates,
+              ...(selectedPipelineId ? { pipelineId: selectedPipelineId } : {}),
+            });
+            progress.merged.totalRows += part.totalRows;
+            progress.merged.createdDeals += part.createdDeals;
+            progress.merged.createdCompanies += part.createdCompanies;
+            progress.merged.createdContacts += part.createdContacts;
+            progress.merged.linkedContacts += part.linkedContacts;
+            progress.merged.skippedRows += part.skippedRows;
+            progress.merged.duplicateRows += part.duplicateRows;
+            progress.merged.errorRows += part.errorRows;
+            progress.merged.rows.push(...part.rows);
+            if (part.customFieldRejects && part.customFieldRejects.length > 0) {
+              progress.mergedCfRejects.push(...part.customFieldRejects);
+            }
+            progress.nextIndex = idx + 1;
+          } catch (error) {
+            if (progress.nextIndex > 0) refreshDeals();
+            throw error;
           }
         }
+        chunkProgressRef.current = null;
         const result: DealImportCsvResult =
-          mergedCfRejects.length > 0 ? { ...merged, customFieldRejects: mergedCfRejects } : merged;
+          progress.mergedCfRejects.length > 0
+            ? { ...progress.merged, customFieldRejects: progress.mergedCfRejects }
+            : progress.merged;
         return { result, snapshotItems };
       } finally {
         onPendingChange(false);

@@ -928,16 +928,21 @@ export const crmCustomFieldSuggestSource = defineQuery({
       }
     }
 
-    // 3. Verified company dossier facts (if company or linked party has a dossier)
-    if (entity.partyId) {
-      const dossiers = await ctx.trx
+    // 3. Verified company dossier facts (match dossiers attached directly to a deal as well as the linked party)
+    if (input.entityType === 'deal' || entity.partyId) {
+      let dossierQuery = ctx.trx
         .selectFrom('ludy_crm.company_dossier')
         .select(['id', 'public_verified', 'deck_claims', 'updated_at'])
-        .where('org_id', '=', ctx.orgId)
-        .where('party_id', '=', entity.partyId)
-        .orderBy('updated_at', 'desc')
-        .limit(2)
-        .execute();
+        .where('org_id', '=', ctx.orgId);
+      if (input.entityType === 'deal') {
+        const partyId = entity.partyId;
+        dossierQuery = dossierQuery.where((eb) =>
+          partyId ? eb.or([eb('deal_id', '=', input.entityId), eb('party_id', '=', partyId)]) : eb('deal_id', '=', input.entityId),
+        );
+      } else {
+        dossierQuery = dossierQuery.where('party_id', '=', entity.partyId!);
+      }
+      const dossiers = await dossierQuery.orderBy('updated_at', 'desc').limit(2).execute();
       for (const d of dossiers) {
         const claims: string[] = [];
         if (d.public_verified && typeof d.public_verified === 'object' && !Array.isArray(d.public_verified)) {
