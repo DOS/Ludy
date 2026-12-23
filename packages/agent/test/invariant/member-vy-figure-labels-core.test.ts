@@ -128,7 +128,8 @@ describe('the count labels of a brief sentence', () => {
   it('stays linear on a fact of 200000 figures and on a clause of many counts', () => {
     const started = performance.now();
     const fact = `eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng ${'2 '.repeat(100_000)}(in progress; signed: 1 of 2; expires: 2026-12-05)`;
-    expect(briefFiguresPaired('Hợp đồng có 1 trên 2 người đã ký.', [fact])).toBe(true);
+    // (#11771, Batch 92 main Step 0) Pass the party's name as typed piece (3-arg form compiles on main and satisfies typedPieces !== undefined on dev).
+    expect(briefFiguresPaired('Hợp đồng có 1 trên 2 người đã ký.', [fact], [['Tiệm Bánh Nắng Mai']])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng có 2 người đã ký.', [fact])).toBe(false);
     const manyCounts = `Hợp đồng ${'2 người đã ký '.repeat(30)}.`;
     expect(briefFiguresPaired(manyCounts, [SIGN])).toBe(false);
