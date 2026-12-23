@@ -779,7 +779,8 @@ export const dealTimeline = defineQuery({
       try {
         // The newest meetings linked to the deal, by keyset pages (#9579): the timeline needs the first `limit + 1` that match and come after the cursor, so it asks for the pages below the cursor until it has them
         // (one page when no filter drops a row) instead of filtering the newest 50 after the cap. The source orders by the meeting's own day (started_at, else created_at) and the link id, and so does the cursor.
-        const pageSize = Math.min(MEETING_LINK_PAGE, limit + 1);
+        // With the tasks filter most meetings may be dropped, so it reads the full page each call (a tiny `limit` must not shrink the scan below the 50 the single read had); otherwise `limit + 1` rows are all it needs.
+        const pageSize = onlyOpenItemAiMeetings ? MEETING_LINK_PAGE : Math.min(MEETING_LINK_PAGE, limit + 1);
         const matchingAi: Array<{ m: MeetingOfTarget; at: string }> = [];
         let before: { at: string; linkId: string } | undefined = cursor ? { at: isoUs(cursor.at), linkId: cursor.id.toLowerCase() } : undefined;
         for (let page = 0; page < AI_MEETING_PAGES_MAX; page += 1) {
