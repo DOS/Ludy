@@ -34,6 +34,11 @@ import {
   type RenewalCalendarMode,
   type RenewalCalendarRow,
 } from '../../lib/sign-renewal-calendar.ts';
+import {
+  downloadRenewalCalendarIcs,
+  downloadRenewalRegisterCsv,
+  summarizeRenewalExportScope,
+} from '../../lib/sign-renewal-export.ts';
 import { toast } from '../../lib/toast.ts';
 
 /** Rows shown per period before "show more". */
@@ -114,6 +119,20 @@ export function SignRenewalCalendar({
     () => buildRenewalCalendar({ renewals, deposits, installments, todayYmd, mode }),
     [renewals, deposits, installments, todayYmd, mode],
   );
+
+  const exportScope = useMemo(() => summarizeRenewalExportScope(renewals), [renewals]);
+
+  const handleExportCsv = () => {
+    const res = downloadRenewalRegisterCsv(renewals, { locale, todayYmd });
+    if (res.ok) toast(t('exportCsvSuccess'), 'success');
+    else toast(t('exportError'), 'error');
+  };
+
+  const handleExportIcs = () => {
+    const res = downloadRenewalCalendarIcs(renewals, { locale, todayYmd });
+    if (res.ok) toast(t('exportIcsSuccess'), 'success');
+    else toast(t('exportError'), 'error');
+  };
 
   const planText = useMemo(
     () =>
@@ -219,6 +238,28 @@ export function SignRenewalCalendar({
             onClick={() => void copyTextSafe(planText, t('copyPlanSuccess'), t('copyError'))}
           >
             {t('copyPlanButton')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 text-xs"
+            data-testid="sign-renewal-calendar-export-csv"
+            disabled={isLoading || isError || exportScope.exportableCount === 0}
+            onClick={handleExportCsv}
+          >
+            {t('exportCsvButton')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 text-xs"
+            data-testid="sign-renewal-calendar-export-ics"
+            disabled={isLoading || isError || exportScope.icsEventCount === 0}
+            onClick={handleExportIcs}
+          >
+            {t('exportIcsButton')}
           </Button>
         </div>
       </CardHeader>
@@ -491,6 +532,16 @@ export function SignRenewalCalendar({
             ) : null}
 
             <p className="text-xs text-muted-foreground">{t('copyOnlyHint')}</p>
+            <div className="space-y-0.5 text-xs text-muted-foreground">
+              <p data-testid="sign-renewal-calendar-export-confidential-default">
+                {t('exportConfidentialDefaultNote')}
+              </p>
+              {exportScope.excludedConfidentialCount > 0 ? (
+                <p data-testid="sign-renewal-calendar-export-confidential-excluded">
+                  {t('exportConfidentialExcludedNote', { count: exportScope.excludedConfidentialCount })}
+                </p>
+              ) : null}
+            </div>
 
             {vy ? (
               <div

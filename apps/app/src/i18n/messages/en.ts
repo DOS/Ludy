@@ -57686,6 +57686,13 @@ export const en = {
       vyOffNote: 'AI is off, so this is the rule-based summary.',
       copyVyButton: 'Copy summary',
       copyVySuccess: "Copied {name}'s org-wide brief.",
+      exportCsvButton: 'Export CSV (Excel)',
+      exportIcsButton: 'Download calendar (.ics)',
+      exportCsvSuccess: 'Downloaded the contract renewal register (.csv).',
+      exportIcsSuccess: 'Downloaded the renewal calendar file (.ics).',
+      exportError: 'Could not export file. Try again.',
+      exportConfidentialDefaultNote: 'CSV and .ics exports exclude confidential HR contracts and meeting minutes by default.',
+      exportConfidentialExcludedNote: '{count, plural, one {Excluded # confidential HR contract or meeting minutes from export.} other {Excluded # confidential HR contracts or meeting minutes from export.}}',
     },
     teamDigest: {
       openButton: 'Team weekly digest',

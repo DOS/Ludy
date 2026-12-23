@@ -57712,6 +57712,13 @@ export const vi = {
       vyOffNote: 'AI đang tắt, đây là tóm tắt theo quy tắc.',
       copyVyButton: 'Sao chép tóm tắt',
       copyVySuccess: 'Đã sao chép tóm tắt toàn tổ chức của {name}.',
+      exportCsvButton: 'Xuất CSV (Excel)',
+      exportIcsButton: 'Tải lịch (.ics)',
+      exportCsvSuccess: 'Đã tải sổ gia hạn hợp đồng (.csv).',
+      exportIcsSuccess: 'Đã tải tệp lịch gia hạn (.ics).',
+      exportError: 'Không thể xuất tệp. Hãy thử lại.',
+      exportConfidentialDefaultNote: 'Tệp xuất CSV và .ics mặc định loại trừ hợp đồng nhân sự và biên bản họp bảo mật.',
+      exportConfidentialExcludedNote: '{count, plural, other {Đã loại trừ # hợp đồng nhân sự hoặc biên bản họp bảo mật khỏi tệp xuất.}}',
     },
     teamDigest: {
       openButton: 'Bản tin việc của nhóm',
