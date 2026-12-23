@@ -111,6 +111,18 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#11871 (eSign Wave 38B Slice 108 Step 0: counterparty clause change-request submission RPC enforcing org_app_on(org_id, sign), signing token/passcode/OTP verification, and resolvePublicToken entitlement gate in sign-link.ts)',
     expires: '2027-02-28',
   },
+  // #11935 (CRM public quote decline and revision request, Step 0): orgless ludy_app definer enforcing ludy_kernel.org_app_on(..., 'crm') + publicPageAllowed in quote-link.ts.
+  {
+    fn: 'ludy_crm.quote_link_decline(text,text,text,text,text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'quote-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11935 (Step 0: public quote customer decline and revision-request definer enforcing org_app_on(org_id, crm), active tenant, atomic FOR UPDATE transition guard, and publicPageAllowed entitlement gate in quote-link.ts)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
