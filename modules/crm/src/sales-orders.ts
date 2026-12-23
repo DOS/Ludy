@@ -921,6 +921,19 @@ const clipBuyerText = (value: string | null | undefined, max: number, min = 1): 
   return clipped.length >= min ? clipped : null;
 };
 
+// Mirrors ludy_kernel.phone_key(text) / packages/kernel/src/parties.ts so +84/84/0 and punctuation compare equal.
+function canonicalPhoneKey(raw: string): string | null {
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (digits === '') return null;
+  const intl = /^\s*\+/.test(raw) || digits.startsWith('00');
+  const d = digits.startsWith('00') ? digits.slice(2) : digits;
+  if (d === '') return null;
+  if (d.startsWith('84') && (intl || d.length === 11 || d.length === 12)) {
+    return `0${d.slice(2).replace(/^0/, '')}`;
+  }
+  return d;
+}
+
 // Direct Sales Order from Inbox / Chat Commerce (Wave D1, #12121):
 // A person creates a confirmed sales order directly from an Inbox conversation (or contact) without a prior quote
 // or deal. Auto-creates and links a person contact via kernel.party.create + kernel.conversation.link_contact when
@@ -955,6 +968,12 @@ export const salesOrderCreateDirect = defineCommand({
         .executeTakeFirst();
       if (!convPeek) {
         throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
+      }
+      const writeAccess = await sql<{ ok: boolean }>`
+        SELECT (ludy_kernel.conversation_access(${convPeek.kind}, ${convPeek.channel_connection_id}::uuid, true)
+                OR ludy_kernel.ctx_mcp_engage_write()) AS ok`.execute(ctx.trx);
+      if (!writeAccess.rows[0]?.ok) {
+        throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền thao tác trên cuộc trò chuyện này');
       }
       // Lock the target conversation and matching same-kind verified sibling threads in deterministic id order
       // (matching kernel.conversation.link_contact) so concurrent direct orders on an unlinked thread serialize
@@ -1061,12 +1080,19 @@ export const salesOrderCreateDirect = defineCommand({
     if (!party || party.erased_at !== null) {
       throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy khách hàng này');
     }
-    if (!autoCreatedParty && input.buyerPhone !== undefined && input.buyerPhone !== null && input.buyerPhone !== party.phone) {
-      throw new DomainError(
-        'BUYER_PHONE_CONTACT_EXISTS',
-        422,
-        'Liên hệ đã tồn tại; hãy cập nhật số điện thoại trên hồ sơ liên hệ thay vì nhập qua đơn hàng',
-      );
+    if (!autoCreatedParty && input.buyerPhone !== undefined && input.buyerPhone !== null) {
+      const inputPhoneKey = canonicalPhoneKey(input.buyerPhone);
+      const partyPhoneKey = party.phone ? canonicalPhoneKey(party.phone) : null;
+      const samePhone =
+        input.buyerPhone === party.phone ||
+        (inputPhoneKey !== null && partyPhoneKey !== null && inputPhoneKey === partyPhoneKey);
+      if (!samePhone) {
+        throw new DomainError(
+          'BUYER_PHONE_CONTACT_EXISTS',
+          422,
+          'Liên hệ đã tồn tại; hãy cập nhật số điện thoại trên hồ sơ liên hệ thay vì nhập qua đơn hàng',
+        );
+      }
     }
 
     if (input.dealId) {

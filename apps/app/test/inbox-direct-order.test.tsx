@@ -19,6 +19,9 @@ const MSG_ID = '00000000-0000-4000-8000-000000000054';
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
   orders: [] as SalesOrderSummary[],
+  baseCurrency: 'VND',
+  localizationPack: 'vn' as 'vn' | 'global',
+  defaultVat: '10%',
   createDirectCalls: [] as Array<Record<string, unknown>>,
   chatSuggestCalls: [] as Array<Record<string, unknown>>,
   handoffCalls: [] as Array<Record<string, unknown>>,
@@ -56,8 +59,8 @@ vi.mock('../src/lib/api.ts', async () => {
             queryKey: opts?.input !== undefined ? [...path, opts.input] : path,
             queryFn: async () => {
               const route = path.join('.');
-              if (route === 'org.get') return { id: 'org-1', slug: 'acme', name: 'ACME', baseCurrency: 'VND', localizationPack: 'vn' };
-              if (route === 'crm.quotes.setting') return { defaultVat: '10%', validDays: 14, defaultTerms: null, phone: null, email: null, bankNote: null, logoFileId: null };
+              if (route === 'org.get') return { id: 'org-1', slug: 'acme', name: 'ACME', baseCurrency: testState.baseCurrency, localizationPack: testState.localizationPack };
+              if (route === 'crm.quotes.setting') return { defaultVat: testState.defaultVat, validDays: 14, defaultTerms: null, phone: null, email: null, bankNote: null, logoFileId: null };
               if (route === 'crm.salesOrders.list') return { items: testState.orders, next: null };
               if (route === 'crm.salesOrders.handoff') {
                 testState.handoffCalls.push((opts?.input ?? {}) as Record<string, unknown>);
@@ -167,6 +170,9 @@ describe('InboxDirectOrderSection (#12121)', () => {
 
   beforeEach(() => {
     testState.orders = [];
+    testState.baseCurrency = 'VND';
+    testState.localizationPack = 'vn';
+    testState.defaultVat = '10%';
     testState.createDirectCalls = [];
     testState.chatSuggestCalls = [];
     testState.handoffCalls = [];
@@ -389,5 +395,102 @@ describe('InboxDirectOrderSection (#12121)', () => {
       await flushAsync();
     });
     expect(findByTestId(container, 'inbox-order-buyer-phone')).toBeNull();
+  });
+
+  it('preserves 3-decimal unit prices (0.125 and 1.125) in USD without 1000x inflation for manual entry and Dy suggestions, and rejects ambiguous grouped quantity 1.000', async () => {
+    testState.baseCurrency = 'USD';
+    testState.localizationPack = 'global';
+    testState.defaultVat = '0%';
+    testState.suggestResponse = {
+      ai: 'used',
+      tainted: true,
+      buyerName: 'Alex',
+      buyerPhone: null,
+      buyerAddress: null,
+      citedMessageId: MSG_ID,
+      lines: [
+        {
+          description: 'API Token Pack',
+          unit: 'pack',
+          quantity: '2',
+          unitPrice: '0.125',
+          priceFrom: 'preset',
+          vatRate: '0%',
+        },
+        {
+          description: 'Sticker Sheet',
+          unit: 'sheet',
+          quantity: '4',
+          unitPrice: '1.125',
+          priceFrom: 'message',
+          vatRate: '0%',
+        },
+      ],
+    };
+
+    await mount(
+      <InboxDirectOrderSection
+        conversationId={CONV_ID}
+        partyId={null}
+        defaultBuyerName="Alex"
+        canWrite={true}
+      />,
+    );
+
+    const disclosureBtn = container.querySelector('button[aria-expanded]');
+    if (disclosureBtn && disclosureBtn.getAttribute('aria-expanded') === 'false') {
+      await act(async () => {
+        clickNode(disclosureBtn);
+        await flushAsync();
+      });
+    }
+    await act(async () => {
+      clickNode(findByTestId(container, 'inbox-order-open-form')!);
+      await flushAsync();
+    });
+
+    // Apply Dy suggestion containing canonical 0.125 and 1.125 USD unit prices: total must be 2*0.125 + 4*1.125 = 4.75 USD (NOT 4,750).
+    await act(async () => {
+      clickNode(findByTestId(container, 'inbox-order-suggest-button')!);
+      await flushAsync();
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'inbox-order-suggest-apply')!);
+      await flushAsync();
+    });
+
+    const totalBeforeSubmit = findByTestId(container, 'inbox-order-total-value')?.textContent ?? '';
+    expect(totalBeforeSubmit).toMatch(/4[.,]75/);
+    expect(totalBeforeSubmit).not.toMatch(/4[.,]750/);
+
+    // Ambiguous grouped quantity "1.000" is rejected instead of silently turning into 1.
+    const qtyInput = findByTestId(container, 'inbox-order-line-qty-0')!;
+    await act(async () => {
+      setFakeInputValue(qtyInput, '1.000');
+      await flushAsync();
+    });
+    const form = findByTestId(container, 'inbox-direct-order-form')!;
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+    expect(testState.createDirectCalls).toHaveLength(0);
+
+    // Fix quantity back to "2" and manually re-enter "1.125" on line 1 -> submits exact decimal strings "0.125" and "1.125".
+    const priceInput1 = findByTestId(container, 'inbox-order-line-price-1')!;
+    await act(async () => {
+      setFakeInputValue(qtyInput, '2');
+      setFakeInputValue(priceInput1, '1.125');
+      await flushAsync();
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+    expect(testState.createDirectCalls).toHaveLength(1);
+    expect(testState.createDirectCalls[0]?.lines).toEqual([
+      expect.objectContaining({ description: 'API Token Pack', quantity: '2', unitPrice: '0.125', vatRate: '0%' }),
+      expect.objectContaining({ description: 'Sticker Sheet', quantity: '4', unitPrice: '1.125', vatRate: '0%' }),
+    ]);
   });
 });

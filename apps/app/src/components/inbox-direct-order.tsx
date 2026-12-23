@@ -74,10 +74,19 @@ function emptyLine(defaultVat: string): DirectLineDraft {
 const QUANTITY_DECIMAL = /^\d{1,14}(?:\.\d{1,6})?$/;
 const PRICE_DECIMAL = /^\d{1,16}(?:\.\d{1,8})?$/;
 const PRICE_INTEGER = /^\d{1,16}$/;
-const GROUPED_THOUSANDS = /^\d{1,3}(?:[.,]\d{3})+$/;
+const GROUPED_DOT_THOUSANDS = /^[1-9]\d{0,2}(?:\.\d{3})+$/;
+const GROUPED_COMMA_THOUSANDS = /^[1-9]\d{0,2}(?:,\d{3})+$/;
+
+function isGroupedThousands(value: string): boolean {
+  return GROUPED_DOT_THOUSANDS.test(value) || GROUPED_COMMA_THOUSANDS.test(value);
+}
 
 function parseQuantityInput(raw: string): string | null {
-  const cleaned = raw.trim().replace(/\s+/g, '').replace(',', '.');
+  const compact = raw.trim().replace(/\s+/g, '');
+  if (compact === '') return null;
+  // Reject ambiguous grouped thousands like "1.000" or "1,000" so Vietnamese users never get 1 instead of 1000.
+  if (isGroupedThousands(compact)) return null;
+  const cleaned = compact.replace(',', '.');
   return QUANTITY_DECIMAL.test(cleaned) ? cleaned : null;
 }
 
@@ -85,11 +94,15 @@ function parseUnitPriceInput(raw: string, minorUnits: number): string | null {
   const compact = raw.trim().replace(/\s+/g, '');
   if (compact === '') return null;
   if (minorUnits === 0) {
-    const normalized = GROUPED_THOUSANDS.test(compact) ? compact.replace(/[.,]/g, '') : compact;
+    const normalized = isGroupedThousands(compact) ? compact.replace(/[.,]/g, '') : compact;
     return PRICE_INTEGER.test(normalized) ? normalized : null;
   }
-  const normalized = GROUPED_THOUSANDS.test(compact) ? compact.replace(/[.,]/g, '') : compact.replace(',', '.');
-  return PRICE_DECIMAL.test(normalized) ? normalized : null;
+  // For fractional currencies (e.g. USD), canonical dot-decimals ("0.125", "1.125") are always decimals, never grouped thousands.
+  if (PRICE_DECIMAL.test(compact)) return compact;
+  // Reject ambiguous comma-grouped thousands like "1,000" in fractional currencies; allow unambiguous comma decimals like "1,25".
+  if (GROUPED_COMMA_THOUSANDS.test(compact)) return null;
+  const commaDecimal = compact.replace(',', '.');
+  return PRICE_DECIMAL.test(commaDecimal) ? commaDecimal : null;
 }
 
 function computeDraftTotals(

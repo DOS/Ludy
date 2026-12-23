@@ -30,15 +30,15 @@ import { ADMIN, ENGAGE_SCOPE, startHarness, type Harness } from './engage-propos
 
 const suite = ADMIN ? describe : describe.skip;
 
-const eraseGone = defineCommand({
-  name: 'kernel.direct_order_erase_test.run',
-  input: z.strictObject({}),
+const clearOrderConvAsPerson = defineCommand({
+  name: 'kernel.direct_order_guard_test.clear_conv',
+  input: z.strictObject({ orderId: z.string().uuid() }),
   risk: 'R1',
   sideEffect: 'internal',
   access: ['owner', 'admin'],
-  handler: async (ctx) => {
-    const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.engage_proposal_erase_gone() AS n`.execute(ctx.trx);
-    return { n: rows[0]?.n ?? 0 };
+  handler: async (ctx, input) => {
+    await sql`UPDATE ludy_crm.sales_order SET conversation_id = NULL WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.orderId}::uuid`.execute(ctx.trx);
+    return { ok: true };
   },
 });
 
@@ -60,7 +60,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
   let tick = 0;
 
   beforeAll(async () => {
-    h = await startHarness('crm_direct_orders', { commands: [eraseGone] });
+    h = await startHarness('crm_direct_orders', { commands: [clearOrderConvAsPerson] });
     zaloConnId = randomUUID();
     await h.q(
       `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
@@ -262,9 +262,18 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
     ).rows[0];
     expect(party).toEqual({ kind: 'person', name: 'Trần Văn Minh', phone: '0912345678' });
 
-    // Deleting the conversation triggers ON DELETE SET NULL on sales_order.conversation_id cleanly
-    // (permitted by sales_order_guard) without deleting or altering financial fields.
-    await h.q(`DELETE FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2`, [h.orgId, conversationId]);
+    // Clearing conversation_id while the conversation still exists is refused under a human actor.
+    await expect(
+      exec('kernel.direct_order_guard_test.clear_conv', { orderId: created.id }),
+    ).rejects.toThrow(/ORDER_FROZEN|permission denied/);
+
+    // Erasing the conversation via kernel.conversation.erase_contact as owner (v_actor = 'user', R3 MFA)
+    // exercises the real ON DELETE SET NULL branch in sales_order_guard() without altering financial fields.
+    await h.runtime.execute(
+      'kernel.conversation.erase_contact',
+      { conversationId, confirm: true },
+      { actor: h.person(h.owner, true), orgId: h.orgId },
+    );
     const afterDelete = await query<SalesOrder>('crm.sales_order.get', { orderId: created.id });
     expect(afterDelete.conversationId).toBeNull();
     expect(afterDelete.sourceChannel).toBe('zalo_oa');
@@ -278,6 +287,34 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
     await expect(
       exec('crm.sales_order.create_direct', { conversationId, lines: [itemLine()] }, viewerId),
     ).rejects.toMatchObject({ status: 403 });
+
+    // Member with direct.read ONLY (no direct.write) is refused (403) even when the thread is already linked.
+    const readOnlyMemberId = await upsertIdentity(h.db, {
+      issuer: 'crm-direct-orders',
+      subject: `ro-member-${randomUUID()}`,
+      email: `ro-member-${randomUUID().slice(0, 8)}@direct-orders.test`,
+      name: 'Read Only Desk Member',
+    });
+    await h.q(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [h.orgId, readOnlyMemberId]);
+    await h.q(
+      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'desk.agent', $3)`,
+      [h.orgId, readOnlyMemberId, h.owner],
+    );
+    await h.q(
+      `INSERT INTO ludy_kernel.role_permission (role_key, permission) VALUES ('desk.agent', 'kernel.conversation.direct.read') ON CONFLICT DO NOTHING`,
+    );
+    await h.q(
+      `DELETE FROM ludy_kernel.role_permission WHERE role_key = 'desk.agent' AND permission = 'kernel.conversation.direct.write'`,
+    );
+    try {
+      await expect(
+        exec('crm.sales_order.create_direct', { conversationId, lines: [itemLine()] }, readOnlyMemberId),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    } finally {
+      await h.q(
+        `INSERT INTO ludy_kernel.role_permission (role_key, permission) VALUES ('desk.agent', 'kernel.conversation.direct.write') ON CONFLICT DO NOTHING`,
+      );
+    }
 
     // Cross-org conversation is refused (404).
     const foreignUser = await upsertIdentity(h.db, {
@@ -451,16 +488,25 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
     expect(manyAbout.get('orderTotal')).toBe('250000 VND');
     expect(manyAbout.get('orderItems')).toContain('(+5)');
 
-    // PDPL erasure: deleting the conversation sweeps pending crm.sales_order.create_direct_approved
-    // via engage_proposal_erase_gone() (payload blanked to { erased: true }, status rejected).
-    await h.q(`DELETE FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2`, [h.orgId, unlinked.conversationId]);
-    const swept = await exec<{ n: number }>('kernel.direct_order_erase_test.run', {});
-    expect(swept.n).toBeGreaterThanOrEqual(1);
+    // PDPL erasure: erasing the conversation via kernel.conversation.erase_contact sweeps pending
+    // crm.sales_order.create_direct_approved via engage_proposal_erase_gone() (payload blanked, status rejected).
+    await h.runtime.execute(
+      'kernel.conversation.erase_contact',
+      { conversationId: unlinked.conversationId, confirm: true },
+      { actor: h.person(h.owner, true), orgId: h.orgId },
+    );
     const erasedProp = await h.proposal(hijackProp.proposalId);
     expect(erasedProp.status).toBe('rejected');
     expect(erasedProp.payload).toEqual({ erased: true });
 
-    // Linked contact + conflicting buyerPhone is refused cleanly rather than silently dropped.
+    // Linked contact + equivalent phone in +84 format is accepted (canonicalPhoneKey match),
+    // while a genuinely conflicting buyerPhone is refused cleanly (422) rather than silently dropped.
+    const samePhoneOrder = await exec<SalesOrder>('crm.sales_order.create_direct', {
+      conversationId,
+      buyerPhone: '+84 909 123 456',
+      lines: [itemLine()],
+    });
+    expect(samePhoneOrder.partyId).toBe(partyId);
     await expect(
       exec('crm.sales_order.create_direct', {
         conversationId,
