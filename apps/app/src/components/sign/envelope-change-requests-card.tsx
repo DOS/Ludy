@@ -143,16 +143,16 @@ export function EnvelopeChangeRequestsCard(props: EnvelopeChangeRequestsCardProp
                 >
                   {summarizeMutation.isPending ? t('summarizingButton') : t('summarizeButton')}
                 </AiActionButton>
-                {summaryNotice ? (
-                  <p
-                    role="status"
-                    aria-live="polite"
-                    className="text-xs text-muted-foreground"
-                    data-testid="change-requests-ai-notice"
-                  >
-                    {summaryNotice}
-                  </p>
-                ) : null}
+                <div role="status" aria-live="polite">
+                  {summaryNotice ? (
+                    <p
+                      className="text-xs text-muted-foreground"
+                      data-testid="change-requests-ai-notice"
+                    >
+                      {summaryNotice}
+                    </p>
+                  ) : null}
+                </div>
                 {summaryText ? (
                   <ProposalSurface className="space-y-2">
                     <div className="flex flex-wrap items-start justify-between gap-2">

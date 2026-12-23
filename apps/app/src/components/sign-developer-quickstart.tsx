@@ -196,9 +196,6 @@ export function SignDeveloperQuickstartCard({
       data-testid="sign-developer-quickstart-card"
     >
       <div className="min-w-0 space-y-4">
-        <div role="status" aria-live="polite" className="sr-only" data-testid="sign-quickstart-live">
-          {copiedTab ? t('quickstartCopiedToast') : ''}
-        </div>
         <p className="text-xs text-muted-foreground">{t('quickstartSecurityNotice')}</p>
 
         <Tabs

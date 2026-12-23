@@ -88,6 +88,7 @@ vi.mock('@ludy/ui/components/dialog', async () => {
     DialogFooter: wrap('div'),
     DialogHeader: wrap('div'),
     DialogTitle: wrap('h2'),
+    DialogTrigger: wrap('button'),
   };
 });
 
@@ -109,6 +110,20 @@ vi.mock('../src/lib/api.ts', async () => {
           queryOptions: () => ({
             queryKey: ['ai', 'meter'],
             queryFn: async () => ({ aiOn: false, state: 'ok', resetAt: null, percent: null }),
+          }),
+        },
+      },
+      chart: {
+        get: {
+          queryOptions: () => ({
+            queryKey: ['chart', 'get'],
+            queryFn: async () => ({ agents: [] }),
+          }),
+        },
+        templates: {
+          queryOptions: () => ({
+            queryKey: ['chart', 'templates'],
+            queryFn: async () => [],
           }),
         },
       },
@@ -282,8 +297,6 @@ describe('Wave 40E (Slice 121): Wave 38 & Wave 39 Regression & 375px Mobile Poli
         locale,
       );
       expect(html).toContain('data-testid="sign-developer-quickstart-card"');
-      expect(html).toContain('data-testid="sign-quickstart-live"');
-      expect(html).toContain('aria-live="polite"');
       expect(html).toContain('aria-label=');
       expect(html).toContain('min-h-11');
       expect(html).toContain('flex-wrap');
@@ -468,13 +481,24 @@ describe('Wave 40E (Slice 121): Wave 38 & Wave 39 Regression & 375px Mobile Poli
       expect(html).toContain('data-testid="sign-bulk-retry-failed-btn"');
       expect(html).toContain('data-testid="sign-bulk-export-all-csv-btn"');
       expect(html).toContain('data-testid="sign-bulk-export-failed-csv-btn"');
-      expect(html).toContain('data-testid="sign-bulk-ops-pill-failed"');
+      for (const opsStatus of ['queued', 'sent', 'viewed', 'signed', 'declined', 'failed', 'cancelled'] as const) {
+        expect(html).toContain(`data-testid="sign-bulk-ops-pill-${opsStatus}"`);
+      }
       expect(html).toContain('aria-pressed=');
       expect(html).toContain('data-testid="sign-bulk-vy-anomaly-btn"');
       expect(html).toContain('data-testid="sign-bulk-mint-link-1"');
       expect(html).toContain('min-h-11');
       expect(html).toContain('grid-cols-2');
     }
+
+    const activeQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    activeQc.setQueryData(['sign', 'bulk', 'get', MOCK_BATCH_ID], {
+      ...bulkDetail,
+      batch: { ...bulkDetail.batch, status: 'processing', finishedAt: null },
+    });
+    const activeHtml = renderWithProviders(<SignBulkBatchDetailPage />, activeQc, 'vi');
+    expect(activeHtml).toContain('aria-live="polite"');
+    expect(activeHtml).toContain('data-testid="sign-bulk-cancel-batch-btn"');
   });
 
   it('Wave 38D: EnvelopeKycCard renders Watermarked CCCD Audit PDF button, paired labels, 44px mobile inputs, and confidential AI notice', () => {
@@ -600,7 +624,7 @@ describe('Wave 40E (Slice 121): Wave 38 & Wave 39 Regression & 375px Mobile Poli
       expect(html).toContain('flex-wrap');
     }
 
-    const csv = buildAppRenewalRegisterCsv(renewals, { locale: 'vi', todayYmd: '2026-12-10' });
+    const csv = buildAppRenewalRegisterCsv(renewals, { locale: 'vi' });
     expect(csv.startsWith(RENEWAL_EXPORT_UTF8_BOM)).toBe(true);
     expect(csv).toContain("'=HYPERLINK");
     expect(csv).toContain("'+SUM(A1:A2)");
@@ -732,7 +756,9 @@ describe('Wave 40E (Slice 121): Wave 38 & Wave 39 Regression & 375px Mobile Poli
             id: MOCK_ENV_ID,
             title: 'Hop dong dich vu 2026',
             status: 'completed',
+            sourceKind: 'standalone',
             sealStatus: 'sealed',
+            sealedFileId: '01950000-0000-7000-8000-000000000999',
             certificateCode: 'LDY-2026-ABCDEF',
             sealedSha256: MOCK_SHA256,
             completedAt: '2026-12-22T10:00:00.000Z',
@@ -743,6 +769,7 @@ describe('Wave 40E (Slice 121): Wave 38 & Wave 39 Regression & 375px Mobile Poli
               name: 'Nguyen Van An',
               roleLabel: 'Ben A',
               signerRole: 'signer',
+              routingOrder: 1,
               status: 'signed',
               signedAt: '2026-12-22T09:50:00.000Z',
               otpVerifiedAt: '2026-12-22T09:49:00.000Z',
@@ -770,7 +797,9 @@ describe('Wave 40E (Slice 121): Wave 38 & Wave 39 Regression & 375px Mobile Poli
           id: MOCK_ENV_ID,
           title: 'Hop dong dich vu 2026',
           status: 'completed',
+          sourceKind: 'standalone',
           sealStatus: 'sealed',
+          sealedFileId: '01950000-0000-7000-8000-000000000999',
           certificateCode: null,
           sealedSha256: MOCK_SHA256,
           completedAt: '2026-12-22T10:00:00.000Z',
@@ -781,6 +810,7 @@ describe('Wave 40E (Slice 121): Wave 38 & Wave 39 Regression & 375px Mobile Poli
             name: 'Nguyen Van An',
             roleLabel: 'Ben A',
             signerRole: 'signer',
+            routingOrder: 1,
             status: 'signed',
             signedAt: '2026-12-22T09:50:00.000Z',
             otpVerifiedAt: null,
@@ -803,7 +833,7 @@ describe('Wave 40E (Slice 121): Wave 38 & Wave 39 Regression & 375px Mobile Poli
     expect(parseVerifySha256Fragment(`#sha256=${'g'.repeat(64)}`)).toBeNull();
     expect(parseVerifySha256Fragment(`#sha256=${MOCK_SHA256}&sha256=${MOCK_SHA256}`)).toBeNull();
     expect(parseVerifySha256Fragment(`#sha256=${MOCK_SHA256}<script>alert(1)</script>`)).toBeNull();
-    expect(parseVerifySha256Fragment(`#sha256=${MOCK_SHA256}\n`)).toBeNull();
+    expect(parseVerifySha256Fragment(`#sha256=${MOCK_SHA256.slice(0, 32)}\n${MOCK_SHA256.slice(32)}`)).toBeNull();
     expect(parseVerifySha256Fragment('')).toBeNull();
 
     // Strict QR URL origin validation
