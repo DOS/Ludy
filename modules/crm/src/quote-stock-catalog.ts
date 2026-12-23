@@ -122,11 +122,16 @@ export const quoteStockCatalog = defineQuery({
     const lastSoldByItem = new Map<string, { price: string; currency: string }>();
     if (pageItems.length > 0) {
       const partyId = input.partyId ?? null;
+      const currentQuoteId = input.quoteId ?? null;
       const targetCurrency = input.currency?.trim().toUpperCase() ?? null;
       const itemUnits = pageItems.map((item) => item.unit.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim());
       const { rows } = await sql<LastSoldPriceRow>`
         WITH target_items AS (
-          SELECT * FROM pg_catalog.unnest(${itemIds}::uuid[], ${itemUnits}::text[]) AS t(item_id, normalized_unit)
+          SELECT *
+          FROM ROWS FROM (
+            pg_catalog.unnest(${itemIds}::uuid[]),
+            pg_catalog.unnest(${itemUnits}::text[])
+          ) AS t(item_id, normalized_unit)
         )
         SELECT DISTINCT ON (l.stock_item_id)
           l.stock_item_id::text AS stock_item_id,
@@ -137,7 +142,8 @@ export const quoteStockCatalog = defineQuery({
         JOIN ludy_crm.quote q ON q.org_id = l.org_id AND q.id = l.quote_id
         WHERE l.kind = 'item'
           AND l.unit_price > 0
-          AND q.status <> 'declined'
+          AND q.status IN ('accepted', 'sent')
+          AND (${currentQuoteId}::uuid IS NULL OR q.id <> ${currentQuoteId}::uuid)
           AND (
             l.unit IS NULL
             OR pg_catalog.btrim(l.unit) = ''
@@ -151,6 +157,7 @@ export const quoteStockCatalog = defineQuery({
           l.stock_item_id,
           (CASE WHEN ${targetCurrency}::text IS NOT NULL AND q.currency = ${targetCurrency}::text THEN 0 ELSE 1 END) ASC,
           (CASE WHEN ${partyId}::uuid IS NOT NULL AND q.party_id = ${partyId}::uuid THEN 0 ELSE 1 END) ASC,
+          (CASE WHEN q.status = 'accepted' THEN 0 ELSE 1 END) ASC,
           q.created_at DESC,
           q.id DESC,
           l.line_no ASC`.execute(ctx.trx);

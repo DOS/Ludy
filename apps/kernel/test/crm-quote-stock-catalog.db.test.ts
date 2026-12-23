@@ -238,7 +238,7 @@ suite('crm.quote.stock_catalog & stock-linked suggest_source on PostgreSQL (#119
     });
 
     const draftVnd = await orgA.exec<Quote>(orgA.member, 'crm.quote.save', { dealId: dealA.id, lines: [] });
-    await orgA.exec<Quote>(orgA.member, 'crm.quote.save', {
+    const savedVnd = await orgA.exec<Quote>(orgA.member, 'crm.quote.save', {
       quoteId: draftVnd.id,
       version: draftVnd.version,
       currency: 'VND',
@@ -254,8 +254,31 @@ suite('crm.quote.stock_catalog & stock-linked suggest_source on PostgreSQL (#119
         },
       ],
     });
-    const draftUsd = await orgA.exec<Quote>(orgA.member, 'crm.quote.save', { dealId: dealB.id, lines: [] });
+    await orgA.exec<QuoteSent>(orgA.member, 'crm.quote.send', {
+      quoteId: savedVnd.id,
+      version: savedVnd.version,
+      via: 'link',
+    });
+    // Unsent draft with a different price must NOT override sent/accepted last-quoted price.
+    const unsentDraft = await orgA.exec<Quote>(orgA.member, 'crm.quote.save', { dealId: dealA.id, lines: [] });
     await orgA.exec<Quote>(orgA.member, 'crm.quote.save', {
+      quoteId: unsentDraft.id,
+      version: unsentDraft.version,
+      currency: 'VND',
+      lines: [
+        {
+          kind: 'item',
+          description: 'Bánh trung thu 100%',
+          unit: 'hộp',
+          quantity: '1',
+          unitPrice: '999999',
+          vatRate: '8%',
+          stockItemId: item1.id,
+        },
+      ],
+    });
+    const draftUsd = await orgA.exec<Quote>(orgA.member, 'crm.quote.save', { dealId: dealB.id, lines: [] });
+    const savedUsd = await orgA.exec<Quote>(orgA.member, 'crm.quote.save', {
       quoteId: draftUsd.id,
       version: draftUsd.version,
       currency: 'USD',
@@ -270,6 +293,11 @@ suite('crm.quote.stock_catalog & stock-linked suggest_source on PostgreSQL (#119
           stockItemId: item1.id,
         },
       ],
+    });
+    await orgA.exec<QuoteSent>(orgA.member, 'crm.quote.send', {
+      quoteId: savedUsd.id,
+      version: savedUsd.version,
+      via: 'link',
     });
 
     // Query as viewer in VND for partyA: returns only active items, matching VND price, live onHand=8, zero cost keys.
@@ -484,9 +512,9 @@ suite('crm.quote.stock_catalog & stock-linked suggest_source on PostgreSQL (#119
       trade: 'goods',
     });
 
-    // Older quote with matching unit 'chai' at 10000, newer quote with mismatched unit 'thùng' at 240000.
+    // Older sent quote with matching unit 'chai' at 10000, newer sent quote with mismatched unit 'thùng' at 240000.
     const oldDraft = await org.exec<Quote>(org.member, 'crm.quote.save', { dealId: dealA.id, lines: [] });
-    await org.exec<Quote>(org.member, 'crm.quote.save', {
+    const oldSaved = await org.exec<Quote>(org.member, 'crm.quote.save', {
       quoteId: oldDraft.id,
       version: oldDraft.version,
       currency: 'VND',
@@ -501,6 +529,11 @@ suite('crm.quote.stock_catalog & stock-linked suggest_source on PostgreSQL (#119
           stockItemId: mainItem.id,
         },
       ],
+    });
+    await org.exec<QuoteSent>(org.member, 'crm.quote.send', {
+      quoteId: oldSaved.id,
+      version: oldSaved.version,
+      via: 'link',
     });
     const wrongUnitDraft = await org.exec<Quote>(org.member, 'crm.quote.save', { dealId: dealA.id, lines: [] });
     const wrongUnitSaved = await org.exec<Quote>(org.member, 'crm.quote.save', {
@@ -519,6 +552,11 @@ suite('crm.quote.stock_catalog & stock-linked suggest_source on PostgreSQL (#119
         },
       ],
     });
+    const wrongSent = await org.exec<QuoteSent>(org.member, 'crm.quote.send', {
+      quoteId: wrongUnitSaved.id,
+      version: wrongUnitSaved.version,
+      via: 'link',
+    });
 
     // Catalog must skip the mismatched 'thùng' price (240000) and return the matching 'chai' price (10000).
     const catalog = await org.query<QuoteStockCatalogResult>(org.member, 'crm.quote.stock_catalog', {
@@ -532,11 +570,6 @@ suite('crm.quote.stock_catalog & stock-linked suggest_source on PostgreSQL (#119
     });
 
     // Finance stock handoff must refuse factor-1 delivery when the order line unit ('thùng') differs from item unit ('chai').
-    const wrongSent = await org.exec<QuoteSent>(org.member, 'crm.quote.send', {
-      quoteId: wrongUnitSaved.id,
-      version: wrongUnitSaved.version,
-      via: 'link',
-    });
     const wrongAccepted = await org.exec<QuoteDecided>(org.member, 'crm.quote.accept', {
       quoteId: wrongSent.quote.id,
       version: wrongSent.quote.version,

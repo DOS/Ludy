@@ -201,6 +201,13 @@ let nextKey = 1;
 const blank = (kind: 'item' | 'text', vatRate: string): LineDraft => ({ key: nextKey++, kind, description: '', unit: '', quantity: '1', unitPrice: '', discount: '', vatRate, stockItemId: null, optional: false, selected: true });
 const decimal = (value: string): string => value.trim().replace(',', '.');
 
+const isStockUnitMismatch = (line: Pick<LineDraft, 'stockItemId' | 'stockUnit' | 'unit'>): boolean =>
+  line.stockItemId !== null &&
+  line.stockUnit != null &&
+  line.stockUnit.trim() !== '' &&
+  line.unit.trim() !== '' &&
+  line.unit.trim().toLowerCase() !== line.stockUnit.trim().toLowerCase();
+
 function fromQuote(quote: Quote): LineDraft[] {
   return quote.lines.map((l) => ({
     key: nextKey++,
@@ -212,7 +219,7 @@ function fromQuote(quote: Quote): LineDraft[] {
     discount: l.discountPercent === '0' ? '' : l.discountPercent,
     vatRate: l.vatRate ?? '10%',
     stockItemId: l.stockItemId,
-    stockUnit: l.stockItemId ? (l.unit ?? '') : null,
+    stockUnit: l.stockItemId && l.unit?.trim() ? l.unit : null,
     optional: l.optional ?? false,
     selected: l.selected ?? true,
   }));
@@ -228,7 +235,7 @@ function toInput(line: LineDraft): QuoteLineInput {
     unitPrice: decimal(line.unitPrice),
     ...(line.discount.trim() ? { discountPercent: decimal(line.discount) } : {}),
     vatRate: line.vatRate,
-    stockItemId: line.stockItemId,
+    stockItemId: isStockUnitMismatch(line) ? null : line.stockItemId,
     ...(line.optional ? { optional: true, selected: line.selected } : {}),
   };
 }
@@ -338,7 +345,7 @@ export function QuoteSuggestions({
         vatRate: l.vatRate ?? vat,
         stockItemId: l.stockItemId ?? null,
         stockSku: l.stockSku ?? null,
-        stockUnit: l.stockItemId ? (l.unit ?? '') : null,
+        stockUnit: l.stockItemId && l.unit?.trim() ? l.unit : null,
         stockOnHand: l.stockOnHand ?? null,
         stockWarning: l.stockWarning ?? null,
         stockPriceCurrency: null,
@@ -766,30 +773,22 @@ export function QuoteEditor({
                               maxLength={QUOTE_UNIT_MAX}
                               disabled={readOnly}
                               value={line.unit}
-                              onChange={(e) => {
-                                const nextUnit = e.target.value;
-                                // If the user changes a stock-linked line's unit away from the stock item's canonical unit,
-                                // unlink stockItemId so Finance handoff never issues the wrong unit at factor 1.
-                                const stockUnitMismatch =
-                                  line.stockItemId !== null &&
-                                  line.stockUnit != null &&
-                                  nextUnit.trim() !== '' &&
-                                  nextUnit.trim().toLowerCase() !== line.stockUnit.trim().toLowerCase();
-                                patch(
-                                  line.key,
-                                  stockUnitMismatch
-                                    ? {
-                                        unit: nextUnit,
-                                        stockItemId: null,
-                                        stockSku: null,
-                                        stockUnit: null,
-                                        stockOnHand: null,
-                                        stockWarning: null,
-                                        stockPriceCurrency: null,
-                                        stockPriceMismatch: null,
-                                      }
-                                    : { unit: nextUnit },
-                                );
+                              onChange={(e) => patch(line.key, { unit: e.target.value })}
+                              onBlur={() => {
+                                // Unlink on blur (and in toInput on submit) when the edited unit disagrees with the stock item's
+                                // unit so retyping the same unit mid-keystroke never destroys the stock link, while mismatched
+                                // units never reach Finance handoff at factor 1.
+                                if (isStockUnitMismatch(line)) {
+                                  patch(line.key, {
+                                    stockItemId: null,
+                                    stockSku: null,
+                                    stockUnit: null,
+                                    stockOnHand: null,
+                                    stockWarning: null,
+                                    stockPriceCurrency: null,
+                                    stockPriceMismatch: null,
+                                  });
+                                }
                               }}
                             />
                           )}
@@ -822,7 +821,7 @@ export function QuoteEditor({
                         </Field>
                       </>
                     )}
-                    {line.kind === 'item' && line.stockItemId && (() => {
+                    {line.kind === 'item' && line.stockItemId && !isStockUnitMismatch(line) && (() => {
                       const liveWarning =
                         line.stockOnHand != null
                           ? computeLineStockWarning(decimal(line.quantity), line.stockOnHand)

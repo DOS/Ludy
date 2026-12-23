@@ -21489,7 +21489,7 @@ export const vi = {
       onHandWithUnit: 'Tồn: {onHand} {unit} (tạm tính)',
       outOfStockProvisional: 'Hết hàng (tạm tính)',
       lowStockProvisional: 'Số lượng vượt tồn tạm tính',
-      currencyMismatch: 'Giá bán gần nhất {price} ({itemCurrency}); báo giá đang dùng {quoteCurrency}, hãy tự nhập đơn giá.',
+      currencyMismatch: 'Giá báo gần nhất {price} ({itemCurrency}); báo giá đang dùng {quoteCurrency}, hãy tự nhập đơn giá.',
       unlink: 'Gỡ liên kết kho',
       unlinkAria: 'Gỡ liên kết hàng hóa Kế toán khỏi dòng báo giá này',
       prevPage: 'Trang trước',

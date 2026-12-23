@@ -483,25 +483,38 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
     // Saved stock link badge is initially shown on the reopened line.
     expect(container.querySelector('[data-testid="quote-line-stock-sku"]')).not.toBeNull();
 
-    // Locate the unit input ("chai") inside the first quote line and change it to "thùng".
-    const lineEl = container.querySelector('[data-testid="quote-line"]')!;
-    const unitInput = lineEl.querySelectorAll('input').find((inp) => {
-      const props = Object.entries(inp as unknown as Record<string, unknown>).find(([k]) => k.startsWith('__reactProps$'))?.[1] as
-        | { value?: string }
+    // Locate the unit input ("chai") inside the first quote line.
+    const findUnitProps = () => {
+      const lineEl = container.querySelector('[data-testid="quote-line"]')!;
+      const unitInput = lineEl.querySelectorAll('input')[2];
+      return Object.entries(unitInput as unknown as Record<string, unknown>).find(([k]) => k.startsWith('__reactProps$'))?.[1] as
+        | { value?: string; onChange?: (e: { target: { value: string } }) => void; onBlur?: () => void }
         | undefined;
-      return props?.value === 'chai';
-    });
-    expect(unitInput).toBeDefined();
-    const unitProps = Object.entries(unitInput as unknown as Record<string, unknown>).find(([k]) => k.startsWith('__reactProps$'))?.[1] as
-      | { onChange?: (e: { target: { value: string } }) => void }
-      | undefined;
+    };
+    expect(findUnitProps()?.value).toBe('chai');
 
+    // Clearing and retyping "chai" mid-keystroke must NOT destroy the stock link.
     await act(async () => {
-      unitProps?.onChange?.({ target: { value: 'thùng' } });
+      findUnitProps()?.onChange?.({ target: { value: 'c' } });
       await flushAsync();
     });
+    expect(container.querySelector('[data-testid="quote-line-stock-sku"]')).toBeNull();
+    await act(async () => {
+      findUnitProps()?.onChange?.({ target: { value: 'chai' } });
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="quote-line-stock-sku"]')).not.toBeNull();
 
-    // Stock link badge must be removed immediately so Finance handoff never issues wrong units at factor 1.
+    // Changing to a mismatched unit ("thùng") hides the stock badge and unlinks on blur + submit.
+    await act(async () => {
+      findUnitProps()?.onChange?.({ target: { value: 'thùng' } });
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="quote-line-stock-sku"]')).toBeNull();
+    await act(async () => {
+      findUnitProps()?.onBlur?.();
+      await flushAsync();
+    });
     expect(container.querySelector('[data-testid="quote-line-stock-sku"]')).toBeNull();
 
     // Submitting the form sends stockItemId: null for the edited line.

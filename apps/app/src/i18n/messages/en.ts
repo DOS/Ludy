@@ -21468,7 +21468,7 @@ export const en = {
       onHandWithUnit: 'Stock: {onHand} {unit} (provisional)',
       outOfStockProvisional: 'Out of stock (provisional)',
       lowStockProvisional: 'Qty exceeds provisional stock',
-      currencyMismatch: 'Last sold at {price} ({itemCurrency}); quote is {quoteCurrency}, enter unit price manually.',
+      currencyMismatch: 'Last quoted at {price} ({itemCurrency}); quote is {quoteCurrency}, enter unit price manually.',
       unlink: 'Unlink stock',
       unlinkAria: 'Unlink Finance stock item from this quote line',
       prevPage: 'Previous',
