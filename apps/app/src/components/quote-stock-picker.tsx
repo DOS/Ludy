@@ -2,8 +2,8 @@
 // Searchable, keyboard-accessible Finance stock catalog picker for CRM Quote Editor (#11934, docs/plan/crm-quotes.md sections 2, 4.2, 5, 10).
 // Consumes `crm.quotes.stockCatalog` (selling-side fields only; zero cost/margin/supplier data).
 // Preserves decimal string money formatting and refuses silent cross-currency price overwrites.
-import { useQuery } from '@tanstack/react-query';
-import { useEffect, useId, useState, type KeyboardEvent } from 'react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   QUOTE_STOCK_CATALOG_PAGE_SIZE,
@@ -22,6 +22,8 @@ import { errorMessage, orpc } from '../lib/api.ts';
 import { formatMoney } from '../lib/format.ts';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 
+const SEARCH_DEBOUNCE_MS = 200;
+
 export interface StockPriceMismatch {
   price: string;
   currency: string;
@@ -39,8 +41,10 @@ export interface StockLineDraftFields {
   optional: boolean;
   selected: boolean;
   stockSku: string;
+  stockUnit: string | null;
   stockOnHand: string;
   stockWarning: QuoteStockWarningKind | null;
+  stockPriceCurrency: string | null;
   stockPriceMismatch: StockPriceMismatch | null;
 }
 
@@ -73,7 +77,8 @@ export function computeLineStockWarning(
 
 /**
  * Pure helper mapping a Finance stock catalog item into QuoteEditor line draft fields.
- * Never copies a last-sold price whose currency differs from the active quote currency.
+ * Never copies a last-sold price whose currency differs from the active quote currency,
+ * and records `stockPriceCurrency` when auto-filled so switching quote currency later clears it cleanly.
  */
 export function buildStockLineDraft(
   item: QuoteStockCatalogItem,
@@ -99,8 +104,10 @@ export function buildStockLineDraft(
     vatRate: defaultVat,
     stockItemId: item.id,
     stockSku: item.sku,
+    stockUnit: item.unit,
     stockOnHand: item.onHand,
     stockWarning: computeLineStockWarning('1', item.onHand),
+    stockPriceCurrency: currencyMatches ? normalizedQuoteCurrency : null,
     stockPriceMismatch: currencyMismatch,
     optional: false,
     selected: true,
@@ -108,11 +115,13 @@ export function buildStockLineDraft(
 }
 
 export function QuoteStockPicker({
+  quoteId,
   partyId,
   currency = 'VND',
   room,
   onInsert,
 }: {
+  quoteId?: string | undefined;
   partyId: string;
   currency?: string | undefined;
   room: number;
@@ -122,64 +131,84 @@ export function QuoteStockPicker({
   const { locale } = useLocaleSetting();
   const listboxId = useId();
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
-  const trimmedSearch = search.trim();
+  const optionRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const normalizedCurrency = currency.trim().toUpperCase();
   const parsedCurrency = zBaseCurrency.safeParse(normalizedCurrency);
 
-  const catalog = useQuery(
-    orpc.crm.quotes.stockCatalog.queryOptions({
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (trimmed === '') {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedSearch(trimmed), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const catalog = useQuery({
+    ...orpc.crm.quotes.stockCatalog.queryOptions({
       input: {
+        ...(quoteId ? { quoteId } : {}),
         partyId,
         ...(parsedCurrency.success ? { currency: parsedCurrency.data } : {}),
-        ...(trimmedSearch ? { search: trimmedSearch } : {}),
+        ...(debouncedSearch ? { search: debouncedSearch } : {}),
         limit: QUOTE_STOCK_CATALOG_PAGE_SIZE,
         offset: page * QUOTE_STOCK_CATALOG_PAGE_SIZE,
       },
     }),
-  );
+    placeholderData: keepPreviousData,
+  });
 
   const items = catalog.data?.items ?? [];
   const hasMore = catalog.data?.hasMore ?? false;
   const financeEnabled = catalog.data?.financeEnabled ?? true;
+  const listVisible = !catalog.isPending && !catalog.isError && items.length > 0;
+  const activeItem = listVisible ? (items[activeIndex] ?? null) : null;
 
   useEffect(() => {
     setActiveIndex((prev) => {
       if (items.length === 0) return 0;
       return prev >= items.length ? 0 : prev;
     });
-  }, [items.length, trimmedSearch, page]);
+  }, [items.length, debouncedSearch, page]);
+
+  useEffect(() => {
+    if (!activeItem) return;
+    optionRefs.current.get(activeItem.id)?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeItem?.id]);
 
   if (!catalog.isPending && catalog.data && !financeEnabled) {
     return null;
   }
 
-  const activeItem = items[activeIndex] ?? null;
-
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') {
-      if (items.length === 0) return;
+      if (!listVisible) return;
       e.preventDefault();
       setActiveIndex((prev) => (prev + 1) % items.length);
     } else if (e.key === 'ArrowUp') {
-      if (items.length === 0) return;
+      if (!listVisible) return;
       e.preventDefault();
       setActiveIndex((prev) => (prev - 1 + items.length) % items.length);
     } else if (e.key === 'Enter') {
-      if (!activeItem || room <= 0) return;
+      // Always prevent accidental parent quote form submission from the stock search input.
       e.preventDefault();
+      if (!activeItem || room <= 0) return;
       onInsert(activeItem);
     } else if (e.key === 'Escape') {
       if (search !== '') {
         e.preventDefault();
         setSearch('');
+        setDebouncedSearch('');
         setPage(0);
       }
     }
   };
 
-  const hasActiveFilter = trimmedSearch !== '' || page > 0;
+  const hasActiveFilter = debouncedSearch !== '' || search.trim() !== '' || page > 0;
 
   return (
     <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3" data-testid="quote-stock-picker">
@@ -191,8 +220,8 @@ export function QuoteStockPicker({
         type="search"
         role="combobox"
         aria-label={t('searchLabel')}
-        aria-expanded={items.length > 0}
-        aria-controls={listboxId}
+        aria-expanded={listVisible}
+        aria-controls={listVisible ? listboxId : undefined}
         aria-autocomplete="list"
         aria-activedescendant={activeItem ? `${listboxId}-${activeItem.id}` : undefined}
         value={search}
@@ -215,7 +244,7 @@ export function QuoteStockPicker({
           {hasActiveFilter ? t('emptyFiltered') : t('emptyCatalog')}
         </p>
       )}
-      {!catalog.isPending && !catalog.isError && items.length > 0 && (
+      {listVisible && (
         <ul
           id={listboxId}
           role="listbox"
@@ -231,13 +260,15 @@ export function QuoteStockPicker({
             const priceMatchesCurrency = hasPrice && itemCurrency === normalizedCurrency;
             const priceDiffersCurrency = hasPrice && itemCurrency !== null && itemCurrency !== normalizedCurrency;
             return (
-              <li
-                key={item.id}
-                id={`${listboxId}-${item.id}`}
-                role="option"
-                aria-selected={isSelected}
-              >
+              <li key={item.id} role="none">
                 <button
+                  ref={(el) => {
+                    if (el) optionRefs.current.set(item.id, el);
+                    else optionRefs.current.delete(item.id);
+                  }}
+                  id={`${listboxId}-${item.id}`}
+                  role="option"
+                  aria-selected={isSelected}
                   type="button"
                   disabled={room <= 0}
                   onMouseEnter={() => setActiveIndex(idx)}

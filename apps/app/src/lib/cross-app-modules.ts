@@ -22,7 +22,7 @@ export function useCrossAppModuleEnabled(moduleId: string, active = true): boole
     retry: false,
   });
   if (!deployed) return false;
-  return orgApps.data?.apps.find((app) => app.id === moduleId)?.effective === true;
+  return orgApps.data?.apps?.find((app) => app.id === moduleId)?.effective === true;
 }
 
 export function useProjectsAppEnabled(active = true): boolean {

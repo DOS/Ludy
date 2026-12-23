@@ -128,6 +128,7 @@ describe('Quote stock picker helpers (#11934)', () => {
     expect(matchedVnd).toMatchObject({
       stockItemId: ITEM_1.id,
       stockSku: 'BANH-01',
+      stockUnit: 'hộp',
       description: 'Bánh trung thu',
       unit: 'hộp',
       quantity: '1',
@@ -135,12 +136,14 @@ describe('Quote stock picker helpers (#11934)', () => {
       vatRate: '8%',
       stockOnHand: '12',
       stockWarning: null,
+      stockPriceCurrency: 'VND',
       stockPriceMismatch: null,
     });
 
     // VND last-sold price must NEVER silently paste into a USD quote.
     const mismatchUsd = buildStockLineDraft(ITEM_1, 'USD', '0%');
     expect(mismatchUsd.unitPrice).toBe('');
+    expect(mismatchUsd.stockPriceCurrency).toBeNull();
     expect(mismatchUsd.stockPriceMismatch).toEqual({ price: '120000', currency: 'VND' });
 
     // USD last-sold price must NEVER silently paste into a VND quote, and out-of-stock flag triggers.
@@ -365,8 +368,8 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
     expect(Object.keys(enMessages.quotes.stockPicker).sort()).toEqual(
       Object.keys(viMessages.quotes.stockPicker).sort(),
     );
-    expect(enMessages.audit.commands.crm.quote.stock_catalog).toBeTruthy();
-    expect(viMessages.audit.commands.crm.quote.stock_catalog).toBeTruthy();
+    expect(enMessages.commands.crm.quote.stock_catalog).toBeTruthy();
+    expect(viMessages.commands.crm.quote.stock_catalog).toBeTruthy();
 
     const allStrings = [
       ...Object.values(enMessages.quotes.stockPicker),

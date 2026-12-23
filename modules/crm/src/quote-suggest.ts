@@ -10,7 +10,7 @@ import { zQuoteSuggestInput, type LocalizationPack, type StockItem } from '@ludy
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
-import { isFinanceActive } from './quote-stock-catalog.ts';
+import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
@@ -43,6 +43,7 @@ export interface QuoteSuggestSource {
   earlier: Array<{ description: string; unit: string | null; unitPrice: string; vatRate: string; stockItemId?: string }>;
   presets?: Array<{ name: string; description: string; unit: string | null; unitPrice: string; vatRate: string }>;
   stockItems?: QuoteSuggestStockItem[];
+  stockCatalogTruncated?: boolean;
 }
 
 export const quoteSuggestSource = defineQuery({
@@ -107,20 +108,27 @@ export const quoteSuggestSource = defineQuery({
     }));
     // Bounded active Finance stock catalog via ctx.query (zero cross-module SQL, selling-side fields only; #11934).
     const stockItems: QuoteSuggestStockItem[] = [];
+    let stockCatalogTruncated = false;
     if (await isFinanceActive(ctx)) {
-      const financeItems = await ctx.query<StockItem[]>('finance.stock_item.list', {
+      const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
+      const lookup = await ctx.query<StockItem[]>('finance.stock_item.list', {
         includeInactive: false,
-        limit: SUGGEST_STOCK_ITEMS_MAX,
+        ...(legalEntityId ? { legalEntityId } : {}),
+        limit: SUGGEST_STOCK_ITEMS_MAX + 1,
       });
-      for (const item of financeItems) {
-        const unit = item.unit.trim();
-        stockItems.push({
-          id: item.id,
-          sku: item.code,
-          name: item.name,
-          unit: unit === '' ? null : unit,
-          onHand: money(item.onHand).toFixed(),
-        });
+      if (lookup.status === 'ok') {
+        stockCatalogTruncated = lookup.value.length > SUGGEST_STOCK_ITEMS_MAX;
+        const boundedItems = stockCatalogTruncated ? lookup.value.slice(0, SUGGEST_STOCK_ITEMS_MAX) : lookup.value;
+        for (const item of boundedItems) {
+          const unit = item.unit.trim();
+          stockItems.push({
+            id: item.id,
+            sku: item.code,
+            name: item.name,
+            unit: unit === '' ? null : unit,
+            onHand: money(item.onHand).toFixed(),
+          });
+        }
       }
     }
     const amount = money(row.amount);
@@ -143,6 +151,7 @@ export const quoteSuggestSource = defineQuery({
       })),
       ...(presets.length > 0 ? { presets } : {}),
       ...(stockItems.length > 0 ? { stockItems } : {}),
+      ...(stockCatalogTruncated ? { stockCatalogTruncated: true } : {}),
     };
   },
 });

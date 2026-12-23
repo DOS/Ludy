@@ -5,6 +5,7 @@
 // COGS, margin, stock account, or supplier fields.
 import { sql } from 'kysely';
 import {
+  QUOTE_STOCK_CATALOG_MAX_OFFSET,
   QUOTE_STOCK_CATALOG_PAGE_SIZE,
   zQuoteStockCatalogQuery,
   type QuoteStockCatalogItem,
@@ -19,7 +20,51 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 export async function isFinanceActive(ctx: Pick<QueryContext, 'installed' | 'appEnabled'>): Promise<boolean> {
   if (!ctx.installed('finance')) return false;
-  return ctx.appEnabled('finance');
+  if (ctx.appEnabled && !(await ctx.appEnabled('finance'))) return false;
+  return true;
+}
+
+/**
+ * Resolves the issuing legal entity ID for a quote (matching `quoteSend`): the quote's own issuer_entity_id,
+ * its revised source's issuer_entity_id, or the org's default / oldest legal entity.
+ */
+export async function resolveQuoteIssuerEntityId(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  quoteId?: string,
+): Promise<string | null> {
+  if (quoteId) {
+    const quoteRow = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select(['issuer_entity_id', 'revises_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', quoteId)
+      .executeTakeFirst();
+    if (quoteRow?.issuer_entity_id) return quoteRow.issuer_entity_id;
+    if (quoteRow?.revises_id) {
+      const source = await ctx.trx
+        .selectFrom('ludy_crm.quote')
+        .select(['issuer_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', quoteRow.revises_id)
+        .executeTakeFirst();
+      if (source?.issuer_entity_id) return source.issuer_entity_id;
+    }
+  }
+  const entity =
+    (await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('is_default', '=', true)
+      .executeTakeFirst()) ??
+    (await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('created_at')
+      .orderBy('id')
+      .executeTakeFirst());
+  return entity?.id ?? null;
 }
 
 interface LastSoldPriceRow {
@@ -52,15 +97,26 @@ export const quoteStockCatalog = defineQuery({
     const limit = input.limit ?? QUOTE_STOCK_CATALOG_PAGE_SIZE;
     const offset = input.offset ?? 0;
     const search = input.search?.trim() || undefined;
-    const rawItems = await ctx.query<StockItem[]>('finance.stock_item.list', {
+    const legalEntityId = await resolveQuoteIssuerEntityId(ctx, input.quoteId);
+    const lookup = await ctx.query<StockItem[]>('finance.stock_item.list', {
       includeInactive: false,
+      ...(legalEntityId ? { legalEntityId } : {}),
       ...(search ? { search } : {}),
       limit: limit + 1,
       offset,
     });
+    if (lookup.status !== 'ok') {
+      return {
+        financeEnabled: false,
+        orgBaseCurrency,
+        items: [],
+        hasMore: false,
+      };
+    }
 
-    const hasMore = rawItems.length > limit;
-    const pageItems = hasMore ? rawItems.slice(0, limit) : rawItems;
+    const rawItems = lookup.value;
+    const hasMore = rawItems.length > limit && offset + limit <= QUOTE_STOCK_CATALOG_MAX_OFFSET;
+    const pageItems = rawItems.length > limit ? rawItems.slice(0, limit) : rawItems;
     const itemIds = pageItems.map((item) => item.id);
 
     const lastSoldByItem = new Map<string, { price: string; currency: string }>();
@@ -79,11 +135,16 @@ export const quoteStockCatalog = defineQuery({
           AND l.stock_item_id = ANY (${itemIds}::uuid[])
           AND l.unit_price > 0
           AND q.status <> 'declined'
+          AND (
+            (q.status = 'accepted' AND q.accepted_line_nos IS NOT NULL AND l.line_no = ANY (q.accepted_line_nos))
+            OR ((q.status <> 'accepted' OR q.accepted_line_nos IS NULL) AND l.selected)
+          )
         ORDER BY
           l.stock_item_id,
           (CASE WHEN ${targetCurrency}::text IS NOT NULL AND q.currency = ${targetCurrency}::text THEN 0 ELSE 1 END) ASC,
           (CASE WHEN ${partyId}::uuid IS NOT NULL AND q.party_id = ${partyId}::uuid THEN 0 ELSE 1 END) ASC,
           q.created_at DESC,
+          q.id DESC,
           l.line_no ASC`.execute(ctx.trx);
       for (const row of rows) {
         const normalizedCurrency = row.currency.trim().toUpperCase();

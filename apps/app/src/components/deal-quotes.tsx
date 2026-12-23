@@ -60,8 +60,7 @@ import type { QuoteKickoffSource } from './projects/quote-project-kickoff-dialog
 import { Empty, ErrorText, Field, MoneyText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useFinanceAppEnabled } from '../lib/cross-app-modules.ts';
-import { useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
+import { useFinanceAppEnabled, useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -187,8 +186,10 @@ interface LineDraft {
   vatRate: string;
   stockItemId: string | null;
   stockSku?: string | null;
+  stockUnit?: string | null;
   stockOnHand?: string | null;
   stockWarning?: QuoteStockWarningKind | null;
+  stockPriceCurrency?: string | null;
   stockPriceMismatch?: StockPriceMismatch | null;
   optional: boolean;
   selected: boolean;
@@ -330,8 +331,10 @@ export function QuoteSuggestions({
         vatRate: l.vatRate ?? vat,
         stockItemId: l.stockItemId ?? null,
         stockSku: l.stockSku ?? null,
+        stockUnit: l.stockItemId ? (l.unit ?? null) : null,
         stockOnHand: l.stockOnHand ?? null,
         stockWarning: l.stockWarning ?? null,
+        stockPriceCurrency: null,
         stockPriceMismatch: null,
         optional: false,
         selected: true,
@@ -509,6 +512,28 @@ export function QuoteEditor({
     onSuccess: (source) => setLines((current) => [...current, ...fromQuote(source)].slice(0, QUOTE_LINES_MAX)),
   });
 
+  const handleCurrencyChange = (nextCurrency: string) => {
+    const normalizedNext = nextCurrency.trim().toUpperCase();
+    setCurrency(nextCurrency);
+    setLines((current) =>
+      current.map((line) => {
+        if (line.stockPriceCurrency && line.stockPriceCurrency !== normalizedNext && line.unitPrice.trim() !== '') {
+          // Never carry an auto-filled stock last-sold price across currencies silently (#11934).
+          return {
+            ...line,
+            unitPrice: '',
+            stockPriceCurrency: null,
+            stockPriceMismatch: { price: line.unitPrice, currency: line.stockPriceCurrency },
+          };
+        }
+        if (line.stockPriceMismatch && line.stockPriceMismatch.currency === normalizedNext) {
+          return { ...line, stockPriceMismatch: null };
+        }
+        return line;
+      }),
+    );
+  };
+
   const patch = (key: number, change: Partial<LineDraft>) => setLines((current) => current.map((l) => (l.key === key ? { ...l, ...change } : l)));
   const move = (index: number, by: -1 | 1) =>
     setLines((current) => {
@@ -611,6 +636,7 @@ export function QuoteEditor({
                     {financeEnabled && (
                       <div className={presetsMatchQuoteCurrency || others.length > 0 ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
                         <QuoteStockPicker
+                          quoteId={quote.id}
                           partyId={quote.partyId}
                           currency={quoteCurrency}
                           room={QUOTE_LINES_MAX - lines.length}
@@ -659,7 +685,7 @@ export function QuoteEditor({
                       </div>
                     )}
                     {others.length > 0 && (
-                      <div className={presetsMatchQuoteCurrency && !financeEnabled ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
+                      <div className={presetsMatchQuoteCurrency !== financeEnabled ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
                         <Field label={t('editor.copyFrom')}>
                           {(c) => (
                             <NativeSelect
@@ -726,7 +752,40 @@ export function QuoteEditor({
                           {(c) => <Input {...c} inputMode="decimal" disabled={readOnly} value={line.quantity} onChange={(e) => patch(line.key, { quantity: e.target.value })} />}
                         </Field>
                         <Field label={t('editor.unit')} className="sm:col-span-1">
-                          {(c) => <Input {...c} maxLength={QUOTE_UNIT_MAX} disabled={readOnly} value={line.unit} onChange={(e) => patch(line.key, { unit: e.target.value })} />}
+                          {(c) => (
+                            <Input
+                              {...c}
+                              maxLength={QUOTE_UNIT_MAX}
+                              disabled={readOnly}
+                              value={line.unit}
+                              onChange={(e) => {
+                                const nextUnit = e.target.value;
+                                // If the user changes a stock-linked line's unit away from the stock item's canonical unit,
+                                // unlink stockItemId so Finance handoff never issues the wrong unit at factor 1.
+                                const stockUnitMismatch =
+                                  line.stockItemId !== null &&
+                                  line.stockUnit != null &&
+                                  line.stockUnit.trim() !== '' &&
+                                  nextUnit.trim() !== '' &&
+                                  nextUnit.trim().toLowerCase() !== line.stockUnit.trim().toLowerCase();
+                                patch(
+                                  line.key,
+                                  stockUnitMismatch
+                                    ? {
+                                        unit: nextUnit,
+                                        stockItemId: null,
+                                        stockSku: null,
+                                        stockUnit: null,
+                                        stockOnHand: null,
+                                        stockWarning: null,
+                                        stockPriceCurrency: null,
+                                        stockPriceMismatch: null,
+                                      }
+                                    : { unit: nextUnit },
+                                );
+                              }}
+                            />
+                          )}
                         </Field>
                         <Field label={t('editor.unitPrice')} className="sm:col-span-2">
                           {(c) => (
@@ -735,7 +794,7 @@ export function QuoteEditor({
                               inputMode="decimal"
                               disabled={readOnly}
                               value={line.unitPrice}
-                              onChange={(e) => patch(line.key, { unitPrice: e.target.value, stockPriceMismatch: null })}
+                              onChange={(e) => patch(line.key, { unitPrice: e.target.value, stockPriceCurrency: null, stockPriceMismatch: null })}
                             />
                           )}
                         </Field>
@@ -784,15 +843,17 @@ export function QuoteEditor({
                                 {t('stockPicker.lowStockProvisional')}
                               </Badge>
                             )}
-                            {line.stockPriceMismatch && line.unitPrice === '' && (
-                              <span className="text-muted-foreground" role="status" data-testid="quote-line-currency-mismatch">
-                                {t('stockPicker.currencyMismatch', {
-                                  price: formatMoney(line.stockPriceMismatch.price, locale, line.stockPriceMismatch.currency),
-                                  itemCurrency: line.stockPriceMismatch.currency,
-                                  quoteCurrency,
-                                })}
-                              </span>
-                            )}
+                            {line.stockPriceMismatch &&
+                              line.unitPrice === '' &&
+                              line.stockPriceMismatch.currency !== quoteCurrency && (
+                                <span className="text-muted-foreground" role="status" data-testid="quote-line-currency-mismatch">
+                                  {t('stockPicker.currencyMismatch', {
+                                    price: formatMoney(line.stockPriceMismatch.price, locale, line.stockPriceMismatch.currency),
+                                    itemCurrency: line.stockPriceMismatch.currency,
+                                    quoteCurrency,
+                                  })}
+                                </span>
+                              )}
                           </div>
                           {!readOnly && (
                             <Button
@@ -805,8 +866,10 @@ export function QuoteEditor({
                                 patch(line.key, {
                                   stockItemId: null,
                                   stockSku: null,
+                                  stockUnit: null,
                                   stockOnHand: null,
                                   stockWarning: null,
+                                  stockPriceCurrency: null,
                                   stockPriceMismatch: null,
                                 })
                               }
@@ -960,7 +1023,7 @@ export function QuoteEditor({
                     disabled={readOnly}
                     className="w-full"
                     value={quoteCurrency}
-                    onChange={(e) => setCurrency(e.target.value)}
+                    onChange={(e) => handleCurrencyChange(e.target.value)}
                     data-testid="quote-currency-select"
                   >
                     {currencyOptions.map((code) => (

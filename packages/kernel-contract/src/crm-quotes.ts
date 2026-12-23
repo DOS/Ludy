@@ -463,12 +463,14 @@ export type QuoteSuggested = z.infer<typeof zQuoteSuggested>;
 
 // Bounded read-only Finance stock catalog lookup for CRM Quote Editor (#11934, docs/plan/crm-quotes.md sections 2, 4.2, 5, 10).
 // Strictly selling-side fields only: never exposes unit cost, purchase price, COGS, margin, stock account, or supplier data.
+export const QUOTE_STOCK_CATALOG_MAX_OFFSET = 5000;
 export const zQuoteStockCatalogQuery = z.strictObject({
   search: z.string().trim().max(QUOTE_STOCK_CATALOG_SEARCH_MAX).optional(),
+  quoteId: zId.optional(),
   partyId: zId.optional(),
   currency: zBaseCurrency.optional(),
   limit: z.number().int().min(1).max(50).optional(),
-  offset: z.number().int().min(0).max(5000).optional(),
+  offset: z.number().int().min(0).max(QUOTE_STOCK_CATALOG_MAX_OFFSET).optional(),
 });
 export type QuoteStockCatalogQuery = z.infer<typeof zQuoteStockCatalogQuery>;
 

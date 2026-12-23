@@ -918,4 +918,66 @@ describe('deterministic Finance stock linkage (#11934)', () => {
       code: 'LINK',
     });
   });
+
+  it('refuses partial SKU prefix matches, unit mismatches, and name-only matches when stock catalog is truncated', () => {
+    const req: QuoteSuggestRequest = {
+      ...REQUEST,
+      dealAmount: null,
+      earlier: [],
+      messages: ['Khách cần 2 thùng Bánh A, 1 cái Hàng ABC-RED, và 1 gói In tờ rơi'],
+      stockItems: [
+        { id: STOCK_A, sku: 'BANH-A', name: 'Bánh A', unit: 'chai', onHand: '10' },
+        { id: STOCK_B, sku: 'ABC', name: 'Hàng ABC chuẩn', unit: 'cái', onHand: '5' },
+        { id: STOCK_C, sku: 'IN', name: 'Mực in', unit: 'gói', onHand: '5' },
+      ],
+    };
+    const got = checkQuoteLines(req, {
+      lines: [
+        // Unit mismatch ("thùng" vs stock "chai") must NOT attach stockItemId.
+        line({ description: 'Bánh A', unit: 'thùng', quantity: '2', unitPrice: null }),
+        // Partial SKU prefix ("ABC" inside "ABC-RED") must NOT attach stockItemId.
+        line({ description: 'Hàng ABC-RED', unit: 'cái', quantity: '1', unitPrice: null }),
+        // 2-char SKU ("IN") inside ordinary prose ("In tờ rơi") must NOT attach stockItemId.
+        line({ description: 'In tờ rơi', unit: 'gói', quantity: '1', unitPrice: null }),
+      ],
+    });
+    expect(got).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Bánh A', unit: 'thùng', quantity: '2', unitPrice: null, priceFrom: null, vatRate: null },
+        { description: 'Hàng ABC-RED', unit: 'cái', quantity: '1', unitPrice: null, priceFrom: null, vatRate: null },
+        { description: 'In tờ rơi', unit: 'gói', quantity: '1', unitPrice: null, priceFrom: null, vatRate: null },
+      ],
+    });
+
+    // When stockCatalogTruncated is true, name-only match is skipped while exact SKU match still links deterministically.
+    const truncated = checkQuoteLines(
+      { ...req, stockCatalogTruncated: true, messages: ['Khách cần 1 chai Bánh A và 1 chai BANH-A'] },
+      {
+        lines: [
+          line({ description: 'Bánh A', unit: 'chai', quantity: '1', unitPrice: null }),
+          line({ description: 'BANH-A', unit: 'chai', quantity: '1', unitPrice: null }),
+        ],
+      },
+    );
+    expect(truncated).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Bánh A', unit: 'chai', quantity: '1', unitPrice: null, priceFrom: null, vatRate: null },
+        {
+          description: 'BANH-A',
+          unit: 'chai',
+          quantity: '1',
+          unitPrice: null,
+          priceFrom: null,
+          vatRate: null,
+          stockItemId: STOCK_A,
+          stockSku: 'BANH-A',
+          stockOnHand: '10',
+          stockWarning: null,
+          stockProvisional: true,
+        },
+      ],
+    });
+  });
 });

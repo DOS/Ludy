@@ -96,6 +96,8 @@ export interface QuoteSuggestRequest {
   presets?: readonly QuotePresetSuggestLine[] | undefined;
   // Active Finance stock items for deterministic SKU linkage and provisional stock warnings (#11934).
   stockItems?: readonly QuoteStockSuggestItem[] | undefined;
+  // True when Finance has more active stock items than the bounded prompt slice (disables name-only matching to avoid cross-page name collisions).
+  stockCatalogTruncated?: boolean | undefined;
 }
 
 export interface QuoteModelLine {
@@ -184,33 +186,56 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+interface CompiledSkuMatcher {
+  item: QuoteStockSuggestItem;
+  pattern: RegExp;
+}
+
+// Finance stock codes allow letters, digits, and - . _ /; respect the full code character class at token boundaries
+// so "ABC" never matches a prefix of "ABC-RED" and "IN" never matches ordinary words in descriptions.
+const SKU_BOUNDARY_CLASS = String.raw`[\p{L}\p{N}._/-]`;
+const EMBEDDED_SKU_SHAPE = /[\d._/-]/u;
+
+function compileSkuTokenPattern(sku: string, global = false): RegExp {
+  return new RegExp(`(?<!${SKU_BOUNDARY_CLASS})${escapeRegExp(sku)}(?!${SKU_BOUNDARY_CLASS})`, global ? 'giu' : 'iu');
+}
+
+function stripRecognizedSkusForNumericGrounding(text: string, patterns: readonly RegExp[]): string {
+  let out = text.normalize('NFKC');
+  for (const pattern of patterns) {
+    pattern.lastIndex = 0;
+    out = out.replace(pattern, ' ');
+  }
+  return out;
+}
+
 function matchStockItem(
   description: string,
   earlierStockItemId: string | null | undefined,
   byStockId: ReadonlyMap<string, QuoteStockSuggestItem>,
   byStockName: ReadonlyMap<string, QuoteStockSuggestItem | 'ambiguous'>,
   byStockSku: ReadonlyMap<string, QuoteStockSuggestItem | 'ambiguous'>,
-  stockItems: readonly QuoteStockSuggestItem[],
+  embeddedSkuMatchers: readonly CompiledSkuMatcher[],
+  allowNameMatch: boolean,
 ): QuoteStockSuggestItem | null {
   if (earlierStockItemId) {
     const linked = byStockId.get(earlierStockItemId);
     if (linked) return linked;
   }
   const descKey = key(description);
-  const byName = byStockName.get(descKey);
-  if (byName && byName !== 'ambiguous') return byName;
+  if (allowNameMatch) {
+    const byName = byStockName.get(descKey);
+    if (byName && byName !== 'ambiguous') return byName;
+  }
   const bySku = byStockSku.get(descKey);
   if (bySku && bySku !== 'ambiguous') return bySku;
-  // Unique standalone SKU token inside a longer description (e.g. "Banh A (SKU-01)").
+  // Unique standalone SKU token inside a longer description (e.g. "Banh A (SKU-01)"), restricted to structured codes (length >= 3 with a digit or separator).
   const normalizedDesc = description.normalize('NFKC');
   let found: QuoteStockSuggestItem | null = null;
-  for (const item of stockItems) {
-    const sku = item.sku.normalize('NFKC').trim();
-    if (sku.length < 2) continue;
-    const tokenPattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(sku)}(?![\\p{L}\\p{N}])`, 'iu');
-    if (tokenPattern.test(normalizedDesc)) {
-      if (found && found.id !== item.id) return null;
-      found = item;
+  for (const matcher of embeddedSkuMatchers) {
+    if (matcher.pattern.test(normalizedDesc)) {
+      if (found && found.id !== matcher.item.id) return null;
+      found = matcher.item;
     }
   }
   return found;
@@ -595,12 +620,41 @@ export function checkQuoteLines(request: QuoteSuggestRequest, output: QuoteModel
   const earlier = request.earlier.slice(0, QUOTE_SUGGEST_EARLIER_MAX);
   const presets = (request.presets ?? []).slice(0, QUOTE_SUGGEST_PRESETS_MAX);
   const stockItems = (request.stockItems ?? []).slice(0, QUOTE_SUGGEST_STOCK_ITEMS_MAX);
+  const skuStripPatterns: RegExp[] = [];
+  const embeddedSkuMatchers: CompiledSkuMatcher[] = [];
+  const byStockId = new Map<string, QuoteStockSuggestItem>();
+  const byStockName = new Map<string, QuoteStockSuggestItem | 'ambiguous'>();
+  const byStockSku = new Map<string, QuoteStockSuggestItem | 'ambiguous'>();
+  for (const s of stockItems) {
+    byStockId.set(s.id, s);
+    const nameKey = key(s.name);
+    if (nameKey !== '') {
+      const prev = byStockName.get(nameKey);
+      byStockName.set(nameKey, prev && prev !== 'ambiguous' && prev.id !== s.id ? 'ambiguous' : prev ?? s);
+    }
+    const skuTrimmed = s.sku.normalize('NFKC').trim();
+    const skuKey = key(skuTrimmed);
+    if (skuKey !== '') {
+      const prev = byStockSku.get(skuKey);
+      byStockSku.set(skuKey, prev && prev !== 'ambiguous' && prev.id !== s.id ? 'ambiguous' : prev ?? s);
+      // Strip recognized alphanumeric SKUs (containing both letters/separators and digits, e.g. "SKU-500") before extracting numeric quantities/prices so code digits never ground a quantity or price.
+      if (skuTrimmed.length >= 2 && /\d/u.test(skuTrimmed) && /[\p{L}._/-]/u.test(skuTrimmed)) {
+        skuStripPatterns.push(compileSkuTokenPattern(skuTrimmed, true));
+      }
+      if (skuTrimmed.length >= 3 && EMBEDDED_SKU_SHAPE.test(skuTrimmed)) {
+        embeddedSkuMatchers.push({ item: s, pattern: compileSkuTokenPattern(skuTrimmed, false) });
+      }
+    }
+  }
   const written = messages.join('\n');
   // The sources of a figure: the customer's words, the published minutes and the deal's title for a quantity; the customer's words, the deal's amount, earlier prices and active quote presets for a price.
+  // Recognized SKU tokens (e.g. "SKU-500") are stripped before numeric extraction so digits inside a SKU never become a quantity or price.
   const sourceText = [written, ...minutes, request.dealTitle];
-  const quantities = figuresOfText(sourceText.join('\n'));
+  const numericSource = skuStripPatterns.length > 0 ? stripRecognizedSkusForNumericGrounding(sourceText.join('\n'), skuStripPatterns) : sourceText.join('\n');
+  const numericWritten = skuStripPatterns.length > 0 ? stripRecognizedSkusForNumericGrounding(written, skuStripPatterns) : written;
+  const quantities = figuresOfText(numericSource);
   const currency = (request.currency ?? 'VND').trim().toUpperCase();
-  const messagePrices = messagePricesOf(written, currency);
+  const messagePrices = messagePricesOf(numericWritten, currency);
   const earlierPrices = new Set(earlier.map((l) => plainDecimal(l.unitPrice)).filter((p): p is string => p !== null));
   const presetPrices = new Set(presets.map((p) => plainDecimal(p.unitPrice)).filter((p): p is string => p !== null));
   const dealAmount = request.dealAmount === null ? null : plainDecimal(request.dealAmount);
@@ -612,22 +666,7 @@ export function checkQuoteLines(request: QuoteSuggestRequest, output: QuoteModel
     if (!byPresetKey.has(key(p.description))) byPresetKey.set(key(p.description), p);
     if (!byPresetKey.has(key(p.name))) byPresetKey.set(key(p.name), p);
   }
-  const byStockId = new Map<string, QuoteStockSuggestItem>();
-  const byStockName = new Map<string, QuoteStockSuggestItem | 'ambiguous'>();
-  const byStockSku = new Map<string, QuoteStockSuggestItem | 'ambiguous'>();
-  for (const s of stockItems) {
-    byStockId.set(s.id, s);
-    const nameKey = key(s.name);
-    if (nameKey !== '') {
-      const prev = byStockName.get(nameKey);
-      byStockName.set(nameKey, prev && prev !== 'ambiguous' && prev.id !== s.id ? 'ambiguous' : prev ?? s);
-    }
-    const skuKey = key(s.sku);
-    if (skuKey !== '') {
-      const prev = byStockSku.get(skuKey);
-      byStockSku.set(skuKey, prev && prev !== 'ambiguous' && prev.id !== s.id ? 'ambiguous' : prev ?? s);
-    }
-  }
+  const allowStockNameMatch = request.stockCatalogTruncated !== true;
   // Links remain grounded only in messages, deal, and earlier lines; figures in descriptions/units may also match active preset or stock catalog text (#9084, #11934).
   const trusted = [written, request.dealTitle, ...earlier.map((l) => l.description), ...earlier.map((l) => l.unit ?? ''), dealAmount ?? ''];
   const figureTrusted = [
@@ -687,10 +726,19 @@ export function checkQuoteLines(request: QuoteSuggestRequest, output: QuoteModel
       else if (messagePrices.has(stated)) [unitPrice, priceFrom] = [stated, 'message'];
       else if (dealAmount !== null && stated === dealAmount) [unitPrice, priceFrom] = [stated, 'deal'];
     }
-    const matchedStock =
+    const candidateStock =
       stockItems.length > 0
-        ? matchStockItem(description, match?.stockItemId, byStockId, byStockName, byStockSku, stockItems)
+        ? matchStockItem(description, match?.stockItemId, byStockId, byStockName, byStockSku, embeddedSkuMatchers, allowStockNameMatch)
         : null;
+    const baseUnit = unitText ?? match?.unit ?? presetMatch?.unit ?? null;
+    // Never attach stockItemId when the line's explicit unit conflicts with the stock item's inventory unit:
+    // Finance handoff issues linked stock lines at factor 1, so linking "thùng" to a "chai" SKU would issue wrong quantities.
+    const unitConflictsWithStock =
+      candidateStock !== null &&
+      candidateStock.unit !== null &&
+      baseUnit !== null &&
+      key(baseUnit) !== key(candidateStock.unit);
+    const matchedStock = unitConflictsWithStock ? null : candidateStock;
     const matchedUnit = match?.unit ?? presetMatch?.unit ?? matchedStock?.unit ?? null;
     const matchedVat = match ? normalizeVatRate(match.vatRate) : presetMatch ? normalizeVatRate(presetMatch.vatRate) : null;
     const proposedLine: QuoteProposedLine = {

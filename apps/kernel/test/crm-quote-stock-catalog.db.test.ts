@@ -209,7 +209,7 @@ suite('crm.quote.stock_catalog & stock-linked suggest_source on PostgreSQL (#119
     )[0]!;
     const period = (
       await adminQuery<{ id: string }>(
-        "INSERT INTO ludy_finance.stock_period (org_id, legal_entity_id, period_month, total_cost) VALUES ($1, $2, '2026-10-01', 520000) RETURNING id",
+        "INSERT INTO ludy_finance.stock_period (org_id, legal_entity_id, period_month, total_cost) VALUES ($1, $2, '2026-10-01', 0) RETURNING id",
         [orgA.orgId, entity.id],
       )
     )[0]!;
@@ -374,9 +374,9 @@ suite('crm.quote.stock_catalog & stock-linked suggest_source on PostgreSQL (#119
       quoteId: sent.quote.id,
       version: sent.quote.version,
     });
-    expect(accepted.order).not.toBeNull();
+    expect(accepted.orderId).toBeTruthy();
     const handoff = await orgA.query<SalesOrderHandoff>(orgA.member, 'crm.sales_order.handoff', {
-      orderId: accepted.order!.id,
+      orderId: accepted.orderId!,
     });
     expect(handoff.lines[0]?.stockItemId).toBe(item1.id);
 

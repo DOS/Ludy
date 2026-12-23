@@ -182,7 +182,7 @@ export { dealHasQuotes, dealQuotes, quoteCommands, quoteDefaults, quoteDeleteDra
 export { QUOTE_MAIL_SOURCE, QUOTE_MAIL_TEMPLATE, renderQuoteMail, zQuoteMail } from './quote-mail.ts';
 
 export { SUGGEST_STOCK_ITEMS_MAX, quoteSuggestSource, type QuoteSuggestSource, type QuoteSuggestStockItem } from './quote-suggest.ts';
-export { isFinanceActive, quoteStockCatalog, quoteStockCatalogQueries } from './quote-stock-catalog.ts';
+export { isFinanceActive, quoteStockCatalog, quoteStockCatalogQueries, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
 export { quotePresetArchive, quotePresetCommands, quotePresetCreate, quotePresetList, quotePresetQueries, quotePresetUpdate } from './quote-presets.ts';
 export { classifyLostReason, collectDealAnalyticsFigures, computeDealAnalytics, dealAnalyticsQueries, dealsAnalytics, loadDealAnalytics, pipelineInsightsSource, type DealInsightsSourceOutput } from './deal-analytics.ts';
 export { computeDealForecast, dealForecast, dealForecastQueries, forecastMonthSequence, loadDealForecast, type DealForecastAggRow } from './deal-forecast.ts';
