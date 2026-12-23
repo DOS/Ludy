@@ -1,0 +1,472 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Decree 441/2026/ND-CP CIT non-cash payment exceptions separated from VAT checks (#11958).
+import { describe, expect, it } from 'vitest';
+import {
+  CIT_DECREE_441_CHECK_KIND,
+  CIT_DECREE_441_LEGAL_REF_ID,
+  CIT_DECREE_441_PROVENANCE,
+  CIT_DECREE_441_REVIEW_LABEL_EN,
+  CIT_DECREE_441_REVIEW_LABEL_VI,
+  CIT_DECREE_441_REVIEW_STATUS,
+  evaluateCitDecree441Exceptions,
+  findCitDecree441PayrollCandidates,
+  findCitDecree441PurchaseCandidates,
+} from '../src/domain/cit-non-cash-decree-441.ts';
+import {
+  VAT_NON_CASH_CHECK_KIND,
+  evaluateVatNonCashChecks,
+  findPaymentChecks,
+} from '../src/domain/non-cash-payment.ts';
+import {
+  attachTaxRiskLegalCitations,
+  evaluateTaxRiskAudit,
+  type TaxRiskAuditFacts,
+  type TaxRiskPair7Facts,
+} from '../src/domain/tax-risk-audit.ts';
+
+function basePair7(overrides: Partial<TaxRiskPair7Facts> = {}): TaxRiskPair7Facts {
+  return {
+    applicable: true,
+    year: 2026,
+    monthNumber: 12,
+    today: '2026-12-31',
+    hasRelatedPartyTransactions: false,
+    interestExpense6351: '0',
+    interestIncome515: '0',
+    operatingProfit: '0',
+    depreciation: '0',
+    priorDisallowedInterestCarryforward: [],
+    tk811TotalDebit: '0',
+    tk811EntryCount: 0,
+    tk811PenaltyEntryCount: 0,
+    registeredCharterCapital: null,
+    paidInCapital4111: '0',
+    ytdWelfareExpense: '0',
+    ytd334SalaryCredit: '0',
+    citEstimateYtd: '0',
+    provisionalPaid3334: '0',
+    ...overrides,
+  };
+}
+
+function baseAuditFacts(pair7: Partial<TaxRiskPair7Facts>): TaxRiskAuditFacts {
+  return {
+    month: `${pair7.year ?? 2026}-12`,
+    legalEntityId: '00000000-0000-4000-8000-000000000001',
+    regime: 'tt133',
+    pair1InvoicesVat: {
+      portalListUploaded: true,
+      missingPortalCount: 0,
+      amountMismatchCount: 0,
+      supplementarySalesCount: 0,
+      salesNumberGapCount: 0,
+      rateSplitWarningCount: 0,
+    },
+    pair2VatLedger: {
+      inputDifference: '0',
+      outputDifference: '0',
+      explainedByMarketplaceOrOpening: false,
+    },
+    pair3BankCashArAp: {
+      bankMismatchCount: 0,
+      bankMismatchTotal: '0',
+      negativeCashDays: 0,
+      balanceBreakCount: 0,
+      unbookedBankLines: 0,
+      duplicateLineCount: 0,
+      unallocatedArApLines: 0,
+      openStaffAdvances: 0,
+      manualBankVoucherCount: 0,
+    },
+    pair4PayrollLedger: {
+      account334NetDebit: '0',
+      account338NetDebit: '0',
+      reversedUnreplacedPayrollRuns: 0,
+      pendingPayrollProposals: 0,
+    },
+    pair5StockLedger: {
+      hasStockActivity: false,
+      stockCloseOpen: false,
+      stockPeriodClosed: false,
+      negativeClosingItems: 0,
+      inventory156Difference: '0',
+      waitingShortage1381Applies: false,
+      waitingShortage1381Balance: '0',
+      cogs632Difference: '0',
+    },
+    pair6CashThresholdUnusual: {
+      unresolvedNonCashInvoices: 1,
+      unresolvedNonCashVatAtRisk: '500000',
+      cashVouchersAboveThreshold: 0,
+      cashVouchersAboveThresholdTotal: '0',
+      unreviewedDuplicateInvoices: 0,
+      unreviewedControlManual: 0,
+      unreviewedAmountOutliers: 0,
+      unreviewedNewAccounts: 0,
+      unreviewedOffDay: 0,
+    },
+    pair7CitDeductibilityProvisional: basePair7(pair7),
+  };
+}
+
+describe('VAT non-cash check separation (#11958)', () => {
+  it('preserves existing VAT 5M rules unchanged and tags structured output as vat_non_cash_required', () => {
+    const invoices = [
+      { id: 'vat-1', issueDate: '2026-12-15', total: '3000000', paymentMethod: 'TM', sellerTaxCode: '0101234567' },
+      { id: 'vat-2', issueDate: '2026-12-15', total: '2500000', paymentMethod: 'TM', sellerTaxCode: '0101234567' },
+      { id: 'vat-bank', issueDate: '2026-12-15', total: '8000000', paymentMethod: 'CK', sellerTaxCode: '0109999999' },
+    ];
+
+    const raw = findPaymentChecks(invoices);
+    expect(raw).toEqual(
+      new Map([
+        ['vat-1', 'same_day_total'],
+        ['vat-2', 'same_day_total'],
+      ]),
+    );
+
+    const structured = evaluateVatNonCashChecks(invoices);
+    expect(structured).toHaveLength(2);
+    for (const item of structured) {
+      expect(item.kind).toBe(VAT_NON_CASH_CHECK_KIND);
+      expect(item.taxScope).toBe('vat_input_deduction');
+      expect(item.threshold).toBe('5000000');
+      expect(item.reason).toBe('same_day_total');
+    }
+  });
+});
+
+describe('CIT Decree 441/2026/ND-CP exception candidates (#11958)', () => {
+  it('flags same-seller same-day individual cash purchases totaling >= 5,000,000 VND (3M + 2.5M = 5.5M) in 2026+', () => {
+    const candidates = findCitDecree441PurchaseCandidates([
+      {
+        id: 'cv-1',
+        sourceKind: 'cash_voucher',
+        transactionDate: '2026-12-15',
+        amount: '3000000',
+        partyId: 'seller-farmer-1',
+        partyKind: 'person',
+        sellerName: 'Nguyen Van A',
+        description: 'Thu mua nong san truc tiep bang ke 01/TNDN dot 1',
+      },
+      {
+        id: 'cv-2',
+        sourceKind: 'cash_voucher',
+        transactionDate: '2026-12-15',
+        amount: '2500000',
+        partyId: 'seller-farmer-1',
+        partyKind: 'person',
+        sellerName: 'Nguyen Van A',
+        description: 'Thu mua nong san truc tiep bang ke 01/TNDN dot 2',
+      },
+      {
+        id: 'cv-other-day',
+        sourceKind: 'cash_voucher',
+        transactionDate: '2026-12-16',
+        amount: '3000000',
+        partyId: 'seller-farmer-1',
+        partyKind: 'person',
+        sellerName: 'Nguyen Van A',
+        description: 'Thu mua nong san dot 3',
+      },
+      {
+        id: 'cv-other-seller',
+        sourceKind: 'cash_voucher',
+        transactionDate: '2026-12-15',
+        amount: '3000000',
+        partyId: 'seller-farmer-2',
+        partyKind: 'person',
+        sellerName: 'Tran Thi B',
+        description: 'Thu mua nong san',
+      },
+    ]);
+
+    expect(candidates).toHaveLength(2);
+    expect(candidates.map((c) => c.id)).toEqual(['cv-1', 'cv-2']);
+    for (const c of candidates) {
+      expect(c.kind).toBe(CIT_DECREE_441_CHECK_KIND);
+      expect(c.taxScope).toBe('cit_deductible_expense');
+      expect(c.category).toBe('agricultural_or_01_tndn_cash_purchase');
+      expect(c.triggerReason).toBe('same_day_total');
+      expect(c.groupDayTotal).toBe('5500000');
+      expect(c.status).toBe(CIT_DECREE_441_REVIEW_STATUS);
+      expect(c.deductibilityConcluded).toBe(false);
+      expect(c.provenance).toBe(CIT_DECREE_441_PROVENANCE);
+      expect(c.legalRefId).toBe(CIT_DECREE_441_LEGAL_REF_ID);
+      expect(c.labelVi).toBe(CIT_DECREE_441_REVIEW_LABEL_VI);
+      expect(c.labelEn).toBe(CIT_DECREE_441_REVIEW_LABEL_EN);
+      expect(c.evidenceChecklistVi.length).toBeGreaterThanOrEqual(3);
+      expect(c.evidenceChecklistEn.length).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it('flags single >= 5M agricultural/01-TNDN cash purchases and ignores bank transfers, pre-2026 dates, and cross-source double counting', () => {
+    const candidates = findCitDecree441PurchaseCandidates([
+      {
+        id: 'single-5m',
+        sourceKind: 'purchase_document',
+        transactionDate: '2026-12-20',
+        amount: '5000000',
+        paymentMethod: 'TM',
+        partyKind: 'household',
+        sellerName: 'Ho kinh doanh Minh Tam',
+      },
+      {
+        id: 'bank-paid',
+        sourceKind: 'purchase_document',
+        transactionDate: '2026-12-20',
+        amount: '9000000',
+        paymentMethod: 'CK',
+        partyKind: 'person',
+        sellerName: 'Nguyen Van C',
+      },
+      {
+        id: 'pre-2026',
+        sourceKind: 'cash_voucher',
+        transactionDate: '2025-12-31',
+        amount: '6000000',
+        partyKind: 'person',
+        sellerName: 'Nguyen Van D',
+        description: 'Bang ke 01/TNDN',
+      },
+      // Same seller, same day, but 3M purchase_document + 3M cash_voucher must not be summed across sourceKind
+      {
+        id: 'doc-3m',
+        sourceKind: 'purchase_document',
+        transactionDate: '2026-12-21',
+        amount: '3000000',
+        paymentMethod: 'TM',
+        partyId: 'seller-x',
+        partyKind: 'person',
+      },
+      {
+        id: 'voucher-3m',
+        sourceKind: 'cash_voucher',
+        transactionDate: '2026-12-21',
+        amount: '3000000',
+        partyId: 'seller-x',
+        partyKind: 'person',
+      },
+    ]);
+
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]?.id).toBe('single-5m');
+    expect(candidates[0]?.triggerReason).toBe('single');
+    expect(candidates[0]?.amount).toBe('5000000');
+  });
+
+  it('flags 2026+ cash salary/bonus payments for difficult-area accountant verification and skips pre-2026 or BHXH remittances', () => {
+    const candidates = findCitDecree441PayrollCandidates([
+      {
+        id: 'pay-1',
+        voucherDate: '2026-12-25',
+        amount: '8500000',
+        description: 'Chi luong thang 12 bang tien mat',
+        touchesAccount334: true,
+      },
+      {
+        id: 'bonus-1',
+        voucherDate: '2026-12-28',
+        amount: '4000000',
+        description: 'Chi thuong cuoi nam cho nhan vien',
+      },
+      {
+        id: 'bhxh-1',
+        voucherDate: '2026-12-25',
+        amount: '3000000',
+        payrollPaymentKind: 'insurance',
+        description: 'Nop BHXH thang 12',
+      },
+      {
+        id: 'union-1',
+        voucherDate: '2026-12-25',
+        amount: '1500000',
+        payrollPaymentKind: 'union',
+        description: 'Nop kinh phi cong doan thang 12',
+      },
+      {
+        id: 'pay-2025',
+        voucherDate: '2025-12-25',
+        amount: '9000000',
+        touchesAccount334: true,
+        description: 'Chi luong thang 12/2025',
+      },
+    ]);
+
+    expect(candidates).toHaveLength(2);
+    expect(candidates.map((c) => c.id)).toEqual(['pay-1', 'bonus-1']);
+    for (const c of candidates) {
+      expect(c.category).toBe('difficult_area_cash_payroll_bonus');
+      expect(c.deductibilityConcluded).toBe(false);
+      expect(c.legalRefId).toBe(CIT_DECREE_441_LEGAL_REF_ID);
+    }
+
+    // Employee advances (TK 141) and non-purchase debits (3411 loan, 131 refund) must never be misclassified
+    const excluded = findCitDecree441PurchaseCandidates([
+      {
+        id: 'adv-141',
+        sourceKind: 'cash_voucher',
+        transactionDate: '2026-12-20',
+        amount: '6000000',
+        partyId: 'emp-1',
+        partyKind: 'person',
+        description: 'Tam ung cong tac nhan vien',
+        isEmployeeAdvance: true,
+      },
+      {
+        id: 'loan-3411',
+        sourceKind: 'cash_voucher',
+        transactionDate: '2026-12-20',
+        amount: '8000000',
+        partyId: 'lender-1',
+        partyKind: 'person',
+        description: 'Tra no vay ca nhan',
+        hasPurchaseDebitAccount: false,
+      },
+      {
+        id: 'refund-131',
+        sourceKind: 'cash_voucher',
+        transactionDate: '2026-12-20',
+        amount: '7000000',
+        partyId: 'cust-1',
+        partyKind: 'person',
+        description: 'Hoan tien khach hang',
+        hasPurchaseDebitAccount: false,
+      },
+    ]);
+    expect(excluded).toHaveLength(0);
+
+    // Lookalike Vietnamese phrases and 333x/338x tax remittances must never false-positive as cash payroll/bonus
+    const falsePositivePhrases = findCitDecree441PayrollCandidates([
+      { id: 'fp-1', voucherDate: '2026-12-20', amount: '6000000', description: 'Chi thường xuyên văn phòng' },
+      { id: 'fp-2', voucherDate: '2026-12-20', amount: '6000000', description: 'Kiểm tra lượng hàng nhập kho' },
+      { id: 'fp-3', voucherDate: '2026-12-20', amount: '6000000', description: 'Thu mua nông sản, số lượng tháng 12' },
+      {
+        id: 'fp-4',
+        voucherDate: '2026-12-20',
+        amount: '5000000',
+        description: 'Nộp thuế TNCN từ tiền lương tháng 12',
+        touchesRemittanceAccount: true,
+      },
+    ]);
+    expect(falsePositivePhrases).toHaveLength(0);
+  });
+
+  it('aggregates purchase and payroll totals using decimal strings in evaluateCitDecree441Exceptions', () => {
+    const result = evaluateCitDecree441Exceptions({
+      purchases: [
+        {
+          id: 'p1',
+          sourceKind: 'cash_voucher',
+          transactionDate: '2026-12-15',
+          amount: '3000000.5',
+          partyId: 'farmer-1',
+          partyKind: 'person',
+        },
+        {
+          id: 'p2',
+          sourceKind: 'cash_voucher',
+          transactionDate: '2026-12-15',
+          amount: '2500000.5',
+          partyId: 'farmer-1',
+          partyKind: 'person',
+        },
+      ],
+      payrollPayments: [
+        {
+          id: 'w1',
+          voucherDate: '2026-12-20',
+          amount: '4500000',
+          touchesAccount334: true,
+          description: 'Chi luong tien mat',
+        },
+      ],
+    });
+
+    expect(result.purchaseCandidateCount).toBe(2);
+    expect(result.purchaseCandidateTotal).toBe('5500001');
+    expect(result.payrollCandidateCount).toBe(1);
+    expect(result.payrollCandidateTotal).toBe('4500000');
+    expect(result.totalCandidateCount).toBe(3);
+    expect(result.totalCandidateAmount).toBe('10000001');
+    expect(result.reviewLabelVi).toBe(CIT_DECREE_441_REVIEW_LABEL_VI);
+  });
+});
+
+describe('Tax Risk Audit separation of Pair 6 (VAT) vs Pair 7 (CIT Decree 441) (#11958)', () => {
+  it('emits distinct VAT and CIT Decree 441 findings with separate legal citations in 2026+ and skips Decree 441 pre-2026', () => {
+    const report2026 = attachTaxRiskLegalCitations(
+      evaluateTaxRiskAudit(
+        baseAuditFacts({
+          year: 2026,
+          decree441PurchaseCandidateCount: 2,
+          decree441PurchaseCandidateAmount: '5500000',
+          decree441PayrollCandidateCount: 1,
+          decree441PayrollCandidateAmount: '8500000',
+        }),
+      ),
+      '2026-12-31',
+    );
+
+    const vatFinding = report2026.findings.find((f) => f.code === 'non_cash_invoice_unchecked');
+    expect(vatFinding).toMatchObject({
+      pair: 'cash_threshold_unusual',
+      severity: 'high',
+      hardBlocker: true,
+      legalRefId: 'vn/nd/181-2025-nd-cp/art-26',
+    });
+
+    const citPurchase = report2026.findings.find((f) => f.code === 'cit_decree441_cash_purchase_review');
+    expect(citPurchase).toMatchObject({
+      pair: 'cit_deductibility_provisional',
+      severity: 'medium',
+      hardBlocker: false,
+      count: 2,
+      amount: '5500000',
+      legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+    });
+
+    const citPayroll = report2026.findings.find((f) => f.code === 'cit_decree441_cash_payroll_review');
+    expect(citPayroll).toMatchObject({
+      pair: 'cit_deductibility_provisional',
+      severity: 'medium',
+      hardBlocker: false,
+      count: 1,
+      amount: '8500000',
+      legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+    });
+
+    // Mid-year 2026 (Jan-Nov) clamps Decree 441 legal citation asOfDate to 2026-12-14 so the drawer shows effective
+    const reportMid2026 = attachTaxRiskLegalCitations(
+      evaluateTaxRiskAudit(
+        baseAuditFacts({
+          year: 2026,
+          monthNumber: 6,
+          decree441PurchaseCandidateCount: 1,
+          decree441PurchaseCandidateAmount: '5500000',
+        }),
+      ),
+      '2026-06-30',
+    );
+    expect(reportMid2026.findings.find((f) => f.code === 'cit_decree441_cash_purchase_review')).toMatchObject({
+      legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+      asOfDate: '2026-12-14',
+    });
+
+    // Pre-2026 does not emit Decree 441 CIT findings
+    const report2025 = attachTaxRiskLegalCitations(
+      evaluateTaxRiskAudit(
+        baseAuditFacts({
+          year: 2025,
+          decree441PurchaseCandidateCount: 2,
+          decree441PurchaseCandidateAmount: '5500000',
+          decree441PayrollCandidateCount: 1,
+          decree441PayrollCandidateAmount: '8500000',
+        }),
+      ),
+      '2025-12-31',
+    );
+    expect(report2025.findings.find((f) => f.code === 'cit_decree441_cash_purchase_review')).toBeUndefined();
+    expect(report2025.findings.find((f) => f.code === 'cit_decree441_cash_payroll_review')).toBeUndefined();
+  });
+});

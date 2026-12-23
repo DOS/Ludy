@@ -1686,6 +1686,11 @@ export interface CrmQuoteTable {
   payment_paid_source: string | null;
   payment_paid_ref_id: string | null;
   payment_paid_amount: string | null;
+  customer_response_action: ColumnType<string | null, string | null, NotGranted>;
+  customer_response_reason_code: ColumnType<string | null, string | null, NotGranted>;
+  customer_response_note: ColumnType<string | null, string | null, NotGranted>;
+  customer_response_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  customer_response_idempotency_key: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_crm.rep_style_profile */
@@ -1713,6 +1718,7 @@ export interface CrmSalesOrderDeliveryTable {
   reverses_kind: ColumnType<string | null, never, NotGranted>;
   created_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  quantity: ColumnType<string, string, NotGranted>;
 }
 
 /** ludy_crm.sales_order_line */

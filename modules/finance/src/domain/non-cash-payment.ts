@@ -119,3 +119,44 @@ export function findPaymentChecks(invoices: readonly PaymentCheckInvoice[], rule
 
   return flagged;
 }
+
+// Explicit VAT-scope discriminator distinguishing input-VAT non-cash checks (Law on VAT 48/2024/QH15 Art. 14
+// & Decree 181/2025/ND-CP Art. 26) from CIT deductible-expense exception reviews under Decree 441/2026/ND-CP (#11958).
+export const VAT_NON_CASH_CHECK_KIND = 'vat_non_cash_required' as const;
+export type NonCashCheckKind = 'vat_non_cash_required' | 'cit_decree_441_exception_review';
+
+export interface VatNonCashCheckItem {
+  id: string;
+  kind: typeof VAT_NON_CASH_CHECK_KIND;
+  taxScope: 'vat_input_deduction';
+  reason: PaymentCheckReason;
+  threshold: Money;
+  ruleSource: string;
+}
+
+// Structured wrapper over findPaymentChecks() that attaches explicit VAT input-deduction scope and legal provenance
+// without altering any existing VAT threshold or same-day aggregation behavior (#11958).
+export function evaluateVatNonCashChecks(
+  invoices: readonly PaymentCheckInvoice[],
+  rules: readonly NonCashThreshold[] = NON_CASH_THRESHOLDS,
+): VatNonCashCheckItem[] {
+  const flagged = findPaymentChecks(invoices, rules);
+  const byId = new Map<string, PaymentCheckInvoice>();
+  for (const inv of invoices) byId.set(inv.id, inv);
+
+  const items: VatNonCashCheckItem[] = [];
+  for (const [id, reason] of flagged.entries()) {
+    const inv = byId.get(id);
+    if (!inv) continue;
+    const rule = nonCashThreshold(inv.issueDate, rules);
+    items.push({
+      id,
+      kind: VAT_NON_CASH_CHECK_KIND,
+      taxScope: 'vat_input_deduction',
+      reason,
+      threshold: rule.amount,
+      ruleSource: rule.source,
+    });
+  }
+  return items;
+}

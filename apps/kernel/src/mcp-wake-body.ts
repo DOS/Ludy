@@ -15,6 +15,7 @@ import {
   PROJECT_AUTOMATION_TASK_STATUSES,
   PROPOSAL_DECIDED_OUTCOMES,
   PROJECT_TASK_PRIORITIES,
+  QUOTE_DECLINE_REASON_CODES,
   REVIEW_ASK_SOURCES,
   ZNS_UNKNOWN_TARGET_KINDS,
   zProjectAutomationTriggerEvent,
@@ -137,6 +138,9 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.dossier_requested': { scope: ENGAGE, fields: { dossier_id: 'id', requested_on: 'date' } },
   // A customer self-accepted a sent quote on its public link (#9750): quote, deal, and sales order ids plus Vietnam acceptance day only; zero customer names, notes, or amounts. Not a sweep rule (ENGAGE_WAKE_RULES).
   'engage.quote_accepted': { scope: ENGAGE, fields: { quote_id: 'id', deal_id: 'id', order_id: 'id', accepted_on: 'date' } },
+  // A customer declined or requested a revision on a sent quote via its public link (#11935): quote and deal ids, closed reason enum, and Vietnam response day only; zero customer names, emails, or free-text notes.
+  'engage.quote_declined': { scope: ENGAGE, fields: { quote_id: 'id', deal_id: 'id', reason_code: QUOTE_DECLINE_REASON_CODES, responded_on: 'date' } },
+  'engage.quote_revision_requested': { scope: ENGAGE, fields: { quote_id: 'id', deal_id: 'id', reason_code: QUOTE_DECLINE_REASON_CODES, responded_on: 'date' } },
   'social.post_comment_new': { scope: SOCIAL, fields: { conversation_id: 'id', since: 'date' } },
   'social.post_failed': { scope: SOCIAL, fields: { post_id: 'id', variant_id: 'id', failed_on: 'date' } },
   'social.queue_low': { scope: SOCIAL, fields: { queue_id: 'id', alerted_on: 'date' } },

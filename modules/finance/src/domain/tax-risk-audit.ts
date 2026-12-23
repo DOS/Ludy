@@ -16,6 +16,11 @@ import {
 } from '@ludy/l10n-vn';
 import type { CitInterestCarryforwardEntry } from '@ludy/kernel-contract';
 import { canonical } from './money.ts';
+import {
+  CIT_DECREE_441_EFFECTIVE_TAX_YEAR,
+  CIT_DECREE_441_ISSUED_DATE,
+  CIT_DECREE_441_LEGAL_REF_ID,
+} from './cit-non-cash-decree-441.ts';
 import { nonCashThreshold, type NonCashThreshold } from './non-cash-payment.ts';
 import type { SupplierRiskScanResult } from './supplier-risk.ts';
 import type {
@@ -484,6 +489,10 @@ export interface TaxRiskPair7Facts {
   citEstimateYtd: Money | null;
   provisionalPaid3334: Money;
   calendarYear?: boolean | undefined;
+  decree441PurchaseCandidateCount?: number | undefined;
+  decree441PurchaseCandidateAmount?: Money | undefined;
+  decree441PayrollCandidateCount?: number | undefined;
+  decree441PayrollCandidateAmount?: Money | undefined;
 }
 
 export interface TaxRiskAuditFacts {
@@ -1039,6 +1048,33 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
         });
       }
     }
+
+    // 6. Decree 441/2026/ND-CP (tax year 2026+): CIT deductible-expense non-cash payment exceptions
+    //    separated from VAT input-deduction checks; never auto-concludes deductibility.
+    if (p7Facts.year >= CIT_DECREE_441_EFFECTIVE_TAX_YEAR) {
+      const purchaseCount = p7Facts.decree441PurchaseCandidateCount ?? 0;
+      if (purchaseCount > 0) {
+        p7.push({
+          pair: 'cit_deductibility_provisional',
+          code: 'cit_decree441_cash_purchase_review',
+          severity: 'medium',
+          hardBlocker: false,
+          count: purchaseCount,
+          amount: canonical(money(p7Facts.decree441PurchaseCandidateAmount ?? '0').abs()),
+        });
+      }
+      const payrollCount = p7Facts.decree441PayrollCandidateCount ?? 0;
+      if (payrollCount > 0) {
+        p7.push({
+          pair: 'cit_deductibility_provisional',
+          code: 'cit_decree441_cash_payroll_review',
+          severity: 'medium',
+          hardBlocker: false,
+          count: payrollCount,
+          amount: canonical(money(p7Facts.decree441PayrollCandidateAmount ?? '0').abs()),
+        });
+      }
+    }
   }
 
   const pairs: TaxRiskPairSummary[] = [
@@ -1108,6 +1144,9 @@ export function legalRefIdForTaxRiskCode(
       return resolveCitDeductibilityLegalRefId(asOfDate);
     case 'cit_provisional_under_80pct':
       return 'vn/nd/126-2020-cp/art-8';
+    case 'cit_decree441_cash_purchase_review':
+    case 'cit_decree441_cash_payroll_review':
+      return CIT_DECREE_441_LEGAL_REF_ID;
     case 'bank_112_balance_mismatch':
     case 'negative_cash_111_days':
     case 'bank_statement_balance_break':
@@ -1138,11 +1177,18 @@ export function attachTaxRiskLegalCitations(
   report: TaxRiskAuditReport,
   asOfDate: string,
 ): TaxRiskAuditReport {
-  const enrich = (finding: TaxRiskFinding): TaxRiskFinding => ({
-    ...finding,
-    legalRefId: finding.legalRefId ?? legalRefIdForTaxRiskCode(finding.code, asOfDate, report.regime),
-    asOfDate: finding.asOfDate ?? asOfDate,
-  });
+  const enrich = (finding: TaxRiskFinding): TaxRiskFinding => {
+    const isDecree441 =
+      finding.code === 'cit_decree441_cash_purchase_review' ||
+      finding.code === 'cit_decree441_cash_payroll_review';
+    const effectiveAsOf =
+      isDecree441 && asOfDate < CIT_DECREE_441_ISSUED_DATE ? CIT_DECREE_441_ISSUED_DATE : asOfDate;
+    return {
+      ...finding,
+      legalRefId: finding.legalRefId ?? legalRefIdForTaxRiskCode(finding.code, effectiveAsOf, report.regime),
+      asOfDate: finding.asOfDate ?? effectiveAsOf,
+    };
+  };
   const pairs = report.pairs.map((pair) => ({
     ...pair,
     findings: pair.findings.map(enrich),

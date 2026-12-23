@@ -3,9 +3,13 @@ import {
   zAccountingPartnerDirectory,
   zPartnerAuditListInput,
   zPartnerAuditListItem,
+  zPartnerDocumentRequestFulfillInput,
+  zPartnerDocumentRequestFulfillResult,
   zPartnerGrantListItem,
   zPartnerGrantRevokeInput,
   zPartnerGrantRevokedOutput,
+  zPartnerInboxInput,
+  zPartnerInboxResponse,
 } from './accounting-partner-connect.ts';
 import { zBooksConfigureGlobalInput, zBooksConfigureGlobalResult, zBooksEffective, zBooksEffectiveInput } from './finance-books.ts';
 import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
@@ -1914,5 +1918,7 @@ export const financeContractParts = {
     partnerGrantList: oc.input(z.strictObject({}).optional()).output(z.array(zPartnerGrantListItem)),
     partnerGrantRevoke: oc.input(zPartnerGrantRevokeInput).output(zPartnerGrantRevokedOutput),
     partnerAuditList: oc.input(zPartnerAuditListInput.optional()).output(z.array(zPartnerAuditListItem)),
+    partnerInbox: oc.input(zPartnerInboxInput.optional()).output(zPartnerInboxResponse),
+    partnerDocumentRequestFulfill: oc.input(zPartnerDocumentRequestFulfillInput).output(zPartnerDocumentRequestFulfillResult),
   },
 };

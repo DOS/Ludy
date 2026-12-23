@@ -65,6 +65,7 @@ const PUBLIC: Record<string, string> = {
   '/api/minutes/view': "the published minutes of a meeting, for a person outside the org (#4822): the link's token is the credential, in the POST JSON body (never the URL), stored hashed, 30 day expiry, revocable; rate limited per client; one opaque 404 for an unknown, revoked, expired, switched-off or unpublished link; no-store, no-referrer and noindex; answers only the published summary, decisions and action items, never the transcript, a draft or the recording",
   '/api/quote/logo': "the logo of a sent quote's letterhead (#2814): the quote link's token is the credential, as for /api/quote/view; rate limited per client, it answers that one quote's seller logo and nothing else",
   '/api/quote/accept': 'public CRM quote direct customer self-accept (#9750): 43-char fragment token in POST JSON body (never URL), per-IP and per-token-hash rate limits, 4 KB cap, no-store/no-referrer headers, publicPageAllowed -> opaque 404, atomic server-side NUMERIC recalculation and worker Runtime.execute order finalization',
+  '/api/quote/decline': 'public CRM quote direct customer decline and revision request (#11935, graduated from Step 0 #11943): 43-char 256-bit fragment token in POST JSON body (never URL), per-IP and per-token-hash rate limits, 4 KB cap, no-store/no-referrer/nosniff/noindex headers, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, atomic FOR UPDATE transition guard via ludy_crm.quote_link_decline, bounded reason code enum (price|scope|timeline|other), optional scrubbed tainted note, and zero-PII Dy wake',
   '/api/sign/view': 'public eSign link view (#3324): single-use fragment token is the credential in the JSON body; rate limited per IP and token hash, enforces org_app_on and entitlement with opaque 404',
   '/api/sign/pdf': 'public eSign source PDF stream (#3324): same token in JSON body; enforces OTP gate (403 OTP_REQUIRED), bounded concurrency, and opaque 404',
   '/api/sign/otp/request': 'public eSign email OTP challenge request (#3324): same token in JSON body; rate limited per IP, token hash, and DB hourly cap',
@@ -285,8 +286,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/quote/decline':
-    'public CRM quote direct customer decline and revision request (#11935, Step 0): POST JSON with 43-char 256-bit fragment token in body (never URL), enforces per-IP and per-token-hash rate limits, 4 KB body cap, no-store/no-referrer/nosniff headers, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, atomic FOR UPDATE transition guard via ludy_crm.quote_link_decline, bounded reason code enum (price|scope|timeline|other), optional scrubbed tainted note, and zero-PII Dy wake',
+  '/webhooks/mail/org/:provider/:webhookKey':
+    'per-org BYO email provider signed delivery webhook (#11940, Step 0): validates provider allowlist (resend|ses|postmark) and 32-hex webhookKey before per-IP rate limit and 512 KiB body cap, sets Cache-Control: no-store, gates via ludy_email.provider_account_webhook_lookup (org_app_on(email) + active tenant + webhook_configured = true) + runtime.appOn(..., email) + entitledTo(..., email) -> opaque 404, verifies provider signature/auth with CredentialBroker-sealed per-org webhook secret before JSON.parse, and enqueues events strictly bound to the authenticated org_id via ludy_email.provider_event_enqueue',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

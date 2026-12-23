@@ -61,6 +61,10 @@ export const crmWakeFacts = defineQuery({
       WHERE n.org_id = ${ctx.orgId}::uuid AND n.status = 'open' AND n.reason = 'quote_unanswered'
         AND (n.snoozed_until IS NULL OR n.snoozed_until <= ${now}::timestamptz)
         AND n.raised_at >= ${raisedSince}::timestamptz AND d.closed_at IS NULL
+        AND EXISTS (
+          SELECT 1 FROM ludy_crm.quote q
+          WHERE q.org_id = d.org_id AND q.deal_id = d.id AND q.status = 'sent' AND q.customer_response_at IS NULL
+        )
       ORDER BY n.since_on DESC, n.id
       LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
 
@@ -124,6 +128,7 @@ export const crmWakeFacts = defineQuery({
         AND q.payment_status = 'unpaid'
         AND q.valid_until < ${todayVn}::date
         AND q.valid_until >= ${overdueSince}::date
+        AND NOT (q.status = 'sent' AND q.customer_response_at IS NOT NULL)
         AND (d.closed_at IS NULL OR q.status = 'accepted')
         AND NOT (
           q.status = 'accepted'
@@ -189,7 +194,7 @@ export const crmWakeSignals = defineQuery({
         FROM ludy_crm.quote q
         JOIN ludy_crm.deal d ON d.org_id = q.org_id AND d.id = q.deal_id
         LEFT JOIN ludy_crm.quote_link ql ON ql.org_id = q.org_id AND ql.quote_id = q.id AND ql.first_viewed_at IS NOT NULL
-        WHERE q.org_id = ${ctx.orgId}::uuid AND q.status = 'sent' AND q.number IS NOT NULL AND d.closed_at IS NULL
+        WHERE q.org_id = ${ctx.orgId}::uuid AND q.status = 'sent' AND q.customer_response_at IS NULL AND q.number IS NOT NULL AND d.closed_at IS NULL
           AND (q.first_viewed_at >= ${since}::timestamptz OR EXISTS (
             SELECT 1 FROM ludy_crm.quote_link w WHERE w.org_id = q.org_id AND w.quote_id = q.id AND w.first_viewed_at >= ${since}::timestamptz))
         GROUP BY q.id, q.deal_id, q.first_viewed_at
@@ -259,14 +264,16 @@ export const crmWakeShipments = defineQuery({
         AND EXISTS (
           SELECT 1 FROM ludy_crm.sales_order_line l
           WHERE l.org_id = o.org_id AND l.order_id = o.id AND l.kind = 'item'
-            AND NOT EXISTS (
-              SELECT 1 FROM ludy_crm.sales_order_delivery d
+            AND l.quantity IS NOT NULL
+            AND (
+              SELECT COALESCE(pg_catalog.sum(d.quantity), 0)
+              FROM ludy_crm.sales_order_delivery d
               WHERE d.org_id = l.org_id AND d.order_id = l.order_id AND d.line_no = l.line_no AND d.kind = 'delivery'
                 AND NOT EXISTS (
                   SELECT 1 FROM ludy_crm.sales_order_delivery r
                   WHERE r.org_id = d.org_id AND r.reverses_id = d.id AND r.kind = 'reversal'
                 )
-            )
+            ) < l.quantity
         )
         AND NOT EXISTS (
           SELECT 1 FROM ludy_crm.sales_order_shipment s
