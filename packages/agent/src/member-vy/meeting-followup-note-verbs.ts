@@ -5,6 +5,8 @@
 // clause against clause with the same alignment the negation check uses: it speaks only when the two sides hold OPPOSITE verbs of one pair, and, for the cancelling verbs, when one side cancels and the other
 // holds neither a cancelling verb nor any negation. Code on the model's text, linear in it, never the model; it says "no" only when it can see the change.
 
+import { safeNormalize } from '../mark-run-cap.ts';
+
 const BEFORE = '(?<![\\p{L}\\p{N}_])';
 const AFTER = '(?![\\p{L}\\p{N}_])';
 const verbs = (alternatives: string): RegExp => new RegExp(`${BEFORE}(?:${alternatives})${AFTER}`, 'giu');
@@ -33,7 +35,7 @@ const NEGATIONS = verbs('không|chưa|chẳng|đừng|chớ|not|never|cannot|no|
 const LEAD_IN = new Set(['được', 'nên', 'cần', 'thể', 'sẽ', 'còn', 'hề', 'nữa', 'do', 'does', 'did', 'to', 'will', 'would', 'should', 'be', 'going', 'been', 'is', 'are', 'was', 'were', 'yet', 'immediately', 'always', 'really', 'ever', 'simply', 'just', 'actually', 'currently', 'still', 'also', 'then', 'now', 'ngay', 'luôn', 'vẫn', 'đâu']);
 const NEGATION_WORDS = new Set(['không', 'chưa', 'chẳng', 'đừng', 'chớ', 'not', 'never', 'cannot', 'no', 'without']);
 
-const lower = (text: string): string => text.normalize('NFC').toLowerCase().replace(/[‘’ʼ]/g, "'");
+const lower = (text: string): string => safeNormalize(text, 'NFC').toLowerCase().replace(/[‘’ʼ]/g, "'");
 
 // Whether the verb at `at` is negated: an odd number of negation words before it, with nothing but lead-ins between ("không được giữ", "not going to keep"; "không thể không giữ" is two, so not negated).
 function negatedBefore(text: string, at: number): boolean {
