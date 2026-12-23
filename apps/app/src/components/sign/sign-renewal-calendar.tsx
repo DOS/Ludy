@@ -129,7 +129,7 @@ export function SignRenewalCalendar({
     if (res.ok) {
       toast(
         renewalsAtSourceCap
-          ? t('exportCsvTruncatedSuccess', { limit: RENEWAL_CALENDAR_SOURCE_LIMIT })
+          ? t('exportCsvTruncatedSuccess', { limit: String(RENEWAL_CALENDAR_SOURCE_LIMIT) })
           : t('exportCsvSuccess'),
         'success',
       );
@@ -143,7 +143,7 @@ export function SignRenewalCalendar({
     if (res.ok) {
       toast(
         renewalsAtSourceCap
-          ? t('exportIcsTruncatedSuccess', { limit: RENEWAL_CALENDAR_SOURCE_LIMIT })
+          ? t('exportIcsTruncatedSuccess', { limit: String(RENEWAL_CALENDAR_SOURCE_LIMIT) })
           : t('exportIcsSuccess'),
         'success',
       );
@@ -561,7 +561,7 @@ export function SignRenewalCalendar({
               ) : null}
               {renewalsAtSourceCap ? (
                 <p data-testid="sign-renewal-calendar-export-truncated-note">
-                  {t('exportTruncatedNote', { limit: RENEWAL_CALENDAR_SOURCE_LIMIT })}
+                  {t('exportTruncatedNote', { limit: String(RENEWAL_CALENDAR_SOURCE_LIMIT) })}
                 </p>
               ) : null}
             </div>
