@@ -606,6 +606,7 @@ suite('HR Stage 23 contract expiry & Art. 20 queue, SME addendum templates & PDP
       audit: () => undefined,
       permissionEntity: () => undefined,
       seal: async (_ref, _place, value) => value,
+      resealSubject: async (_from, _to, items) => items.map((i) => i.sealed),
       subjectHash: async () => '0'.repeat(64),
       keyedHash: () => '0'.repeat(64),
       keyedHashKeyId: () => 'test-key',

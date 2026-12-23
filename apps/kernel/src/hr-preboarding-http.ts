@@ -9,13 +9,22 @@ import { proposeIdOcrDraft } from '@ludy/agent';
 import { ExtractServiceError, type ExtractClient, type ExtractResult } from '@ludy/extract-contract';
 import {
   HR_ID_OCR_MAX_BYTES,
+  HR_PREBOARDING_GLOBAL_PRIVACY_NOTICE_VERSION,
+  HR_PREBOARDING_INVITE_KINDS,
+  HR_PREBOARDING_PDPL_NOTICE_VERSION,
+  HR_PREBOARDING_REQUESTABLE_FIELDS,
   HR_PREBOARDING_TOKEN_PATTERN,
+  isValidVietnamTaxCode,
   zHrPublicPreboardingOcrInput,
   zHrPublicPreboardingSubmitAsk,
   zHrPublicPreboardingViewAsk,
   type HrIdOcrAutofillResult,
+  type HrPreboardingExistingFieldFlags,
+  type HrPreboardingInviteKind,
+  type HrPreboardingRequestableField,
   type HrPublicPreboardingSubmitResult,
   type HrPublicPreboardingView,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -80,6 +89,61 @@ export type PublicPreboardingViewOutcome =
   | { status: 'not_found' }
   | { status: 'ok'; result: HrPublicPreboardingView };
 
+interface RawPublicPreboardingViewRow {
+  orgName: string;
+  legalEntityName: string;
+  localizationPack?: string | null;
+  baseCurrency?: string | null;
+  inviteKind?: string | null;
+  requestedFields?: unknown;
+  existingFieldFlags?: Partial<HrPreboardingExistingFieldFlags> | null;
+  jobTitle: string | null;
+  welcomeNote: string | null;
+  expectedStartDate: string | null;
+  displayName: string | null;
+  expiresAt: string;
+}
+
+function normalizeLocalizationPack(raw: string | null | undefined): LocalizationPack {
+  return raw === 'global' ? 'global' : 'vn';
+}
+
+function normalizeInviteKind(raw: string | null | undefined): HrPreboardingInviteKind {
+  return raw && (HR_PREBOARDING_INVITE_KINDS as readonly string[]).includes(raw)
+    ? (raw as HrPreboardingInviteKind)
+    : 'candidate';
+}
+
+function normalizeRequestedFields(raw: unknown): HrPreboardingRequestableField[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: HrPreboardingRequestableField[] = [];
+  for (const item of raw) {
+    if (
+      typeof item === 'string' &&
+      (HR_PREBOARDING_REQUESTABLE_FIELDS as readonly string[]).includes(item) &&
+      !out.includes(item as HrPreboardingRequestableField)
+    ) {
+      out.push(item as HrPreboardingRequestableField);
+    }
+  }
+  return out;
+}
+
+function normalizeExistingFieldFlags(
+  raw: Partial<HrPreboardingExistingFieldFlags> | null | undefined,
+): HrPreboardingExistingFieldFlags {
+  return {
+    hasBirthDate: Boolean(raw?.hasBirthDate),
+    hasPhone: Boolean(raw?.hasPhone),
+    hasAddress: Boolean(raw?.hasAddress),
+    hasEmergencyContact: Boolean(raw?.hasEmergencyContact),
+    hasNationalId: Boolean(raw?.hasNationalId),
+    hasTaxCode: Boolean(raw?.hasTaxCode),
+    hasInsuranceNumber: Boolean(raw?.hasInsuranceNumber),
+    hasBankPayout: Boolean(raw?.hasBankPayout),
+  };
+}
+
 export async function runPublicPreboardingView(
   runtime: Runtime,
   billing: SignBilling | null,
@@ -93,17 +157,7 @@ export async function runPublicPreboardingView(
   if (!orgId) return { status: 'not_found' };
 
   const row = await runtime.orgless(async (db) => {
-    const { rows } = await sql<{
-      view: {
-        orgName: string;
-        legalEntityName: string;
-        jobTitle: string | null;
-        welcomeNote: string | null;
-        expectedStartDate: string | null;
-        displayName: string | null;
-        expiresAt: string;
-      } | null;
-    }>`
+    const { rows } = await sql<{ view: RawPublicPreboardingViewRow | null }>`
       SELECT ludy_hr.public_preboarding_view(${tokenHash}) AS view
     `.execute(db);
     return rows[0]?.view ?? null;
@@ -115,6 +169,11 @@ export async function runPublicPreboardingView(
     result: {
       orgName: row.orgName,
       legalEntityName: row.legalEntityName,
+      localizationPack: normalizeLocalizationPack(row.localizationPack),
+      baseCurrency: typeof row.baseCurrency === 'string' && row.baseCurrency.length > 0 ? row.baseCurrency : 'VND',
+      inviteKind: normalizeInviteKind(row.inviteKind),
+      requestedFields: normalizeRequestedFields(row.requestedFields),
+      existingFieldFlags: normalizeExistingFieldFlags(row.existingFieldFlags),
       jobTitle: row.jobTitle ?? null,
       welcomeNote: row.welcomeNote ?? null,
       expectedStartDate: row.expectedStartDate ?? null,
@@ -141,12 +200,22 @@ export async function runPublicPreboardingSubmit(
   const orgId = await resolvePreboardingOrg(runtime, billing, tokenHash);
   if (!orgId) return { status: 'not_found' };
 
+  const viewRow = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ view: RawPublicPreboardingViewRow | null }>`
+      SELECT ludy_hr.public_preboarding_view(${tokenHash}) AS view
+    `.execute(db);
+    return rows[0]?.view ?? null;
+  });
+  if (!viewRow) return { status: 'not_found' };
+  const localizationPack = normalizeLocalizationPack(viewRow.localizationPack);
+  const isGlobal = localizationPack === 'global';
+
   const parsed = zHrPublicPreboardingSubmitAsk.safeParse(rawBody);
   if (!parsed.success) {
     throw new DomainError(
       'VALIDATION',
       422,
-      parsed.error.issues[0]?.message ?? 'Thông tin tiếp nhận không hợp lệ',
+      parsed.error.issues[0]?.message ?? 'Invalid onboarding submission',
     );
   }
   const input = parsed.data;
@@ -157,8 +226,36 @@ export async function runPublicPreboardingSubmit(
       'Cần xác nhận đồng ý xử lý dữ liệu cá nhân theo PDPL trước khi gửi hồ sơ',
     );
   }
-  if (input.bankCode !== undefined && !bankByCode(input.bankCode)) {
-    throw new DomainError('HR_BANK_UNKNOWN', 422, 'Ngân hàng này không có trong danh sách ngân hàng của Ludy');
+  const expectedNoticeVersion = isGlobal
+    ? HR_PREBOARDING_GLOBAL_PRIVACY_NOTICE_VERSION
+    : HR_PREBOARDING_PDPL_NOTICE_VERSION;
+  const pdplNoticeVersion = input.pdplNoticeVersion ?? expectedNoticeVersion;
+  const allowedNoticeVersion = isGlobal
+    ? pdplNoticeVersion === HR_PREBOARDING_GLOBAL_PRIVACY_NOTICE_VERSION ||
+      pdplNoticeVersion === HR_PREBOARDING_PDPL_NOTICE_VERSION
+    : pdplNoticeVersion === HR_PREBOARDING_PDPL_NOTICE_VERSION;
+  if (!allowedNoticeVersion) {
+    throw new DomainError(
+      'HR_PDPL_CONSENT_REQUIRED',
+      422,
+      'Privacy notice version does not match organization localization pack',
+    );
+  }
+
+  if (!isGlobal) {
+    if ((input.bankCode === undefined) !== (input.bankAccount === undefined)) {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        'bankCode and bankAccount must be provided together',
+      );
+    }
+    if (input.bankCode !== undefined && !bankByCode(input.bankCode)) {
+      throw new DomainError('HR_BANK_UNKNOWN', 422, 'Ngân hàng này không có trong danh sách ngân hàng của Ludy');
+    }
+    if (input.taxCode !== undefined && !isValidVietnamTaxCode(input.taxCode)) {
+      throw new DomainError('VALIDATION', 422, 'tax code: 10 or 12 digits');
+    }
   }
 
   let nationalIdSealed: string | null = null;
@@ -205,13 +302,16 @@ export async function runPublicPreboardingSubmit(
 
   const sqlPayload = {
     pdplConsentAccepted: input.pdplConsentAccepted,
-    pdplNoticeVersion: input.pdplNoticeVersion,
+    pdplNoticeVersion,
     displayName: input.displayName,
     email: input.email ?? null,
     phone: input.phone ?? null,
     address: input.address ?? null,
+    emergencyContact: input.emergencyContact ?? null,
     birthDate: input.birthDate ?? null,
     bankCode: input.bankCode ?? null,
+    bankName: input.bankName ?? null,
+    bankRoutingCode: input.bankRoutingCode ?? null,
     nationalIdSealed,
     taxCodeSealed,
     insuranceNumberSealed,
