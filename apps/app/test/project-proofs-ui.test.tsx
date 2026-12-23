@@ -70,6 +70,7 @@ const rpcState = vi.hoisted(() => ({
   pdfRenderPages: [] as number[],
   pdfFailPages: new Set<number>(),
   pdfPageCount: 2,
+  queryHandler: null as ((path: string, input: unknown) => Promise<unknown>) | null,
 }));
 
 vi.mock('../src/lib/sign-pdf.ts', () => ({
@@ -194,10 +195,14 @@ vi.mock('../src/lib/api.ts', async () => {
           return () => ['orpc', ...path];
         }
         if (prop === 'queryOptions') {
-          return (args?: { input?: unknown }) => ({
-            queryKey: ['orpc', ...path, args?.input ?? {}],
-            queryFn: async () => ({}),
-          });
+          return (args?: { input?: unknown }) => {
+            const fullPath = path.join('.');
+            return {
+              queryKey: ['orpc', ...path, args?.input ?? {}],
+              queryFn: async () =>
+                rpcState.queryHandler ? rpcState.queryHandler(fullPath, args?.input) : {},
+            };
+          };
         }
         if (prop === 'mutationOptions') {
           return (opts: Record<string, unknown> = {}) => {
@@ -933,6 +938,7 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
     rpcState.pinLinkTaskCalls = [];
     rpcState.decideCalls = [];
     rpcState.toastCalls = [];
+    rpcState.queryHandler = null;
     createdUrls = [];
     revokedUrls = [];
     origCreateObjectURL = URL.createObjectURL;
@@ -1273,6 +1279,181 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
     expect(container.querySelector('[data-testid="studio-decision-confirm"]')).toBeNull();
     expect(container.querySelector('[data-testid="studio-decision-note"]')!.value).toBe('');
     expect(rpcState.decideCalls).toHaveLength(0);
+  });
+
+  it('clears pendingRevisionIdRef on automatic proof switch after upload under draft filter so pins work on the next proof', async () => {
+    const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    const REV_P2_ID = '00000000-0000-4000-8000-000000000399';
+    const REV_UPLOADED_ID = '00000000-0000-4000-8000-000000000398';
+
+    const proof1Draft = sampleProofItem({
+      id: PROOF_1_ID,
+      code: 'PRF-001',
+      status: 'draft',
+      currentRevisionNo: 1,
+      latestRevisionId: REV_1_ID,
+    });
+    const proof2Draft = sampleProofItem({
+      id: PROOF_2_ID,
+      code: 'PRF-002',
+      seqNo: 2,
+      title: 'Bản vẽ tầng 2',
+      status: 'draft',
+      currentRevisionNo: 1,
+      latestRevisionId: REV_P2_ID,
+    });
+    const detail1 = sampleDetailResult({
+      proof: proof1Draft,
+      revisions: [sampleRevisionItem({ id: REV_1_ID, revisionNo: 1, proofId: PROOF_1_ID })],
+      pins: [],
+      canManage: true,
+    });
+    const detail2 = sampleDetailResult({
+      proof: proof2Draft,
+      revisions: [
+        sampleRevisionItem({
+          id: REV_P2_ID,
+          revisionNo: 1,
+          proofId: PROOF_2_ID,
+          filename: 'tang-2-v1.png',
+        }),
+      ],
+      pins: [],
+      canManage: true,
+    });
+
+    const mockApiFetch = vi.fn(async (path: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && path.endsWith('/revisions')) {
+        return new Response(
+          JSON.stringify({
+            revision: sampleRevisionItem({
+              id: REV_UPLOADED_ID,
+              revisionNo: 2,
+              proofId: PROOF_1_ID,
+              filename: 'tang-1-v2.png',
+            }),
+            proof: sampleProofItem({
+              id: PROOF_1_ID,
+              status: 'in_review',
+              currentRevisionNo: 2,
+              latestRevisionId: REV_UPLOADED_ID,
+            }),
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(new Blob(['png-bytes'], { type: 'image/png' }), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    });
+
+    let uploaded = false;
+    const releaseDetail1Ref: { fn: (() => void) | null } = { fn: null };
+    rpcState.queryHandler = async (path, input) => {
+      const args = (input ?? {}) as Record<string, unknown>;
+      if (path === 'projects.proofs.list') {
+        const items = uploaded ? [proof2Draft] : [proof1Draft, proof2Draft];
+        return sampleListResult(items, true);
+      }
+      if (path === 'projects.proofs.get') {
+        if (args.proofId === PROOF_2_ID) return detail2;
+        if (uploaded) {
+          await new Promise<void>((resolvePromise) => {
+            releaseDetail1Ref.fn = resolvePromise;
+          });
+        }
+        return detail1;
+      }
+      return {};
+    };
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectProofsPanel
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Showroom Quận 1"
+            projectStatus="active"
+            canWrite={true}
+            canManage={true}
+            doApiFetch={mockApiFetch}
+          />,
+        ),
+      );
+      await flushAsync(8);
+    });
+
+    // Filter to 'draft'
+    const draftFilterBtn = container.querySelector('[data-testid="proofs-filter-status-draft"]');
+    expect(draftFilterBtn).not.toBeNull();
+    await act(async () => {
+      draftFilterBtn!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      await flushAsync(8);
+    });
+
+    // Upload a revision on Proof 1 (moves Proof 1 to in_review); list refetch returns [proof2Draft]
+    // before Proof 1 detail refetch completes, auto-selecting Proof 2.
+    uploaded = true;
+    const uploadInput = container.querySelector('[data-testid="proof-upload-input"]');
+    await act(async () => {
+      (uploadInput as unknown as { files: File[] }).files = [
+        new File(['png-v2'], 'tang-1-v2.png', { type: 'image/png' }),
+      ];
+      uploadInput!.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      await flushAsync(10);
+    });
+    if (releaseDetail1Ref.fn) {
+      await act(async () => {
+        releaseDetail1Ref.fn?.();
+        await flushAsync(6);
+      });
+    }
+
+    // Load Proof 2 image and place + submit a pin; composer must close cleanly
+    const img2 = container.querySelector('[data-testid="studio-proof-canvas-image"]');
+    expect(img2).not.toBeNull();
+    await act(async () => {
+      img2!.dispatchEvent({ type: 'load', bubbles: false, cancelable: false });
+      await flushAsync();
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="studio-proof-canvas-keyboard-pin-btn"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    const pinInput = container.querySelector('[data-testid="studio-pin-body-input"]');
+    expect(pinInput).not.toBeNull();
+    await act(async () => {
+      setFakeInputValue(pinInput!, 'Kiểm tra cốt trần tầng 2');
+      await flushAsync();
+    });
+    await act(async () => {
+      pinInput!.closest('form')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync(8);
+    });
+
+    expect(rpcState.pinCreateCalls).toHaveLength(1);
+    expect(rpcState.pinCreateCalls[0]?.proofId).toBe(PROOF_2_ID);
+    expect(rpcState.pinCreateCalls[0]?.revisionId).toBe(REV_P2_ID);
+    expect(container.querySelector('[data-testid="studio-pin-body-input"]')).toBeNull();
   });
 });
 

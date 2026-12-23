@@ -438,6 +438,7 @@ export function ProjectProofsPanel({
 
   // Always clear per-proof draft/decision state whenever the active proof changes.
   useEffect(() => {
+    pendingRevisionIdRef.current = null;
     jumpToLatestFromRef.current = null;
     setActivePage(1);
     setSelectedPinId(null);
@@ -531,6 +532,8 @@ export function ProjectProofsPanel({
         setActivePage(1);
         setDraftPin(null);
         setSelectedPinId(null);
+        setPinBody('');
+        setPinError(null);
         setPendingDecision(null);
         setDecisionNote('');
         return;
@@ -541,6 +544,8 @@ export function ProjectProofsPanel({
       pendingRevisionIdRef.current = null;
       if (selectedRevisionId !== targetId) {
         setSelectedRevisionId(targetId);
+        setPinBody('');
+        setPinError(null);
         setPendingDecision(null);
         setDecisionNote('');
         setDecisionError(null);
@@ -560,6 +565,8 @@ export function ProjectProofsPanel({
       setActivePage(1);
       setDraftPin(null);
       setSelectedPinId(null);
+      setPinBody('');
+      setPinError(null);
       setPendingDecision(null);
       setDecisionNote('');
     }
@@ -1235,6 +1242,8 @@ export function ProjectProofsPanel({
                                     setActivePage(1);
                                     setSelectedPinId(null);
                                     setDraftPin(null);
+                                    setPinBody('');
+                                    setPinError(null);
                                     setPendingDecision(null);
                                     setDecisionNote('');
                                     setDecisionError(null);

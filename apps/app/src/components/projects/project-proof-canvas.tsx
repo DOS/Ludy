@@ -512,6 +512,22 @@ export function ProjectProofCanvas({
                     <Badge variant="outline" className="tabular-nums">
                       {labels.pdfPageLabel(clampedPage, totalPages)}
                     </Badge>
+                    {onRetryLoad && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="mt-1 min-h-11 md:min-h-8"
+                        onClick={() => {
+                          setPdfDocLoadFailed(false);
+                          setPdfFailedPage(null);
+                          onRetryLoad();
+                        }}
+                        data-testid={`${testIdPrefix}-pdf-retry-btn`}
+                      >
+                        {labels.retryBtn}
+                      </Button>
+                    )}
                   </div>
                 )}
               </div>

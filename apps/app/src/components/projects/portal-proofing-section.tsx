@@ -265,6 +265,9 @@ export function PortalProofingSection({
       setActivePage(1);
       setSelectedPinId(null);
       setDraftPin(null);
+      setPinBody('');
+      setPinError(null);
+      setPinSuccess(null);
       setPendingDecision(null);
       setDecisionNote('');
     }
@@ -787,6 +790,9 @@ export function PortalProofingSection({
                       setActivePage(1);
                       setSelectedPinId(null);
                       setDraftPin(null);
+                      setPinBody('');
+                      setPinError(null);
+                      setPinSuccess(null);
                       setPendingDecision(null);
                       setDecisionNote('');
                       setDecisionError(null);
