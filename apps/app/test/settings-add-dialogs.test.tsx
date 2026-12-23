@@ -94,13 +94,62 @@ describe('Settings cards hold a button, not an open form (#3608)', () => {
     expect(render(<BankAccountNumbersCard canManage />, 'vi')).toContain(viMessages.bankAccountNumbers.noBank);
   });
 
-  it('chart of accounts: a button for a sub-account, only for who manages', () => {
+  it('chart of accounts: a button for a sub-account, only for who manages, plus full browser toggle and CSV export (#12112)', () => {
     const html = render(<ChartOfAccountsCard canManage />);
     expect(html).toContain('role="region"');
     expect(html).toContain(`aria-label="${en.accounts.title}"`);
     expect(html).not.toContain('<form');
     expect(html).toContain(`>${en.accounts.addTitle}<`);
-    expect(render(<ChartOfAccountsCard canManage={false} />)).not.toContain(`>${en.accounts.addTitle}<`);
+    expect(html).toContain('data-testid="coa-browser-toggle"');
+    expect(html).toContain('data-testid="coa-export-csv"');
+    expect(html).toContain('aria-expanded="false"');
+    const readOnlyHtml = render(<ChartOfAccountsCard canManage={false} />);
+    expect(readOnlyHtml).not.toContain(`>${en.accounts.addTitle}<`);
+    // Read-only members can still browse the chart and export CSV.
+    expect(readOnlyHtml).toContain('data-testid="coa-browser-toggle"');
+    expect(readOnlyHtml).toContain('data-testid="coa-export-csv"');
+
+    // Open full browser renders search input, class filter pills with aria-pressed, show-inactive toggle, and full COA table in both en and vi.
+    for (const locale of ['en', 'vi'] as const) {
+      const messages = catalog(locale).accounts;
+      const openHtml = render(<ChartOfAccountsCard canManage defaultBrowserOpen />, locale);
+      expect(openHtml).not.toContain('<form');
+      expect(openHtml).toContain('data-testid="coa-browser-panel"');
+      expect(openHtml).toContain('data-testid="coa-search-input"');
+      expect(openHtml).toContain('data-testid="coa-toggle-inactive"');
+      expect(openHtml).toContain('aria-pressed="true"');
+      expect(openHtml).toContain('aria-pressed="false"');
+      expect(openHtml).toContain('data-testid="coa-filter-all"');
+      expect(openHtml).toContain('data-testid="coa-filter-custom"');
+      expect(openHtml).toContain('data-testid="coa-filter-asset"');
+      expect(openHtml).toContain('data-testid="coa-filter-liability"');
+      expect(openHtml).toContain('data-testid="coa-filter-equity"');
+      expect(openHtml).toContain('data-testid="coa-filter-revenue"');
+      expect(openHtml).toContain('data-testid="coa-filter-expense"');
+      expect(openHtml).toContain('data-testid="coa-browser-table"');
+      expect(openHtml).toContain('max-md:min-h-11');
+      expect(openHtml).toContain(messages.filters.all);
+      expect(openHtml).toContain(messages.filters.custom);
+      expect(openHtml).toContain(messages.showInactive);
+      expect(openHtml).toContain(messages.exportCsv);
+      expect(openHtml).toContain('Tiền gửi ngân hàng');
+      expect(openHtml).toContain('1121.VCB');
+      // Zero coworker chat controls (DESIGN.md 1.1 / #1210).
+      expect(openHtml).not.toContain('Hỏi Ly');
+      expect(openHtml).not.toContain('Ask Ly');
+    }
+
+    // Global mode renders global intro and classifies Global 4-digit codes accurately.
+    client.current.setQueryData(['accounts', 'list'], [
+      { code: '1000', name: 'Cash on Hand', parentCode: null, rootCode: '1000', active: true, custom: false },
+      { code: '2000', name: 'Accounts Payable', parentCode: null, rootCode: '2000', active: true, custom: false },
+      { code: '4000', name: 'Operating Revenue', parentCode: null, rootCode: '4000', active: true, custom: false },
+    ]);
+    const globalHtml = render(<ChartOfAccountsCard canManage isGlobal orgSlug="acme-global" defaultBrowserOpen />);
+    expect(globalHtml).toContain(en.accounts.globalIntro);
+    expect(globalHtml).toContain('Cash on Hand');
+    expect(globalHtml).toContain('Accounts Payable');
+    expect(globalHtml).toContain('Operating Revenue');
   });
 
   it('keyword rules: a button for a rule, only for who manages', () => {

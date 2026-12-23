@@ -1,9 +1,10 @@
-// The org's chart of accounts in Settings (issue #319): the TT133 accounts are shared and read-only; owners and admins
-// add sub-accounts under them (a bank account per bank, a cost center), rename them, and stop or resume using them.
+// The org's chart of accounts in Settings (issue #319, #12112): standard chart accounts are shared and read-only;
+// owners and admins add sub-accounts under them (a bank account per bank, a cost center), rename them, and stop or
+// resume using them, while any member can browse, search, filter by class, and export the Chart of Accounts to CSV.
 // A sub-account is never deleted, so every posted entry keeps its account. The server enforces every rule; the screen
 // only offers what can succeed and shows the server's reason otherwise.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useId, useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { normalizeAccountCode } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -11,10 +12,26 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { cn } from '@ludy/ui/lib/utils';
 import { FormDialog } from '../components/form-dialog.tsx';
 import { DuplicateHint } from '../components/form-panel.tsx';
 import { ErrorText, Field, LoadError, RowsSkeleton } from '../components/ui.tsx';
-import { accountLabel, parentChoices, subAccounts, type ChartAccount } from '../lib/accounts.ts';
+import {
+  ACCOUNT_BROWSER_FILTERS,
+  accountLabel,
+  buildChartOfAccountsCsv,
+  chartOfAccountsCsvFilename,
+  classifyAccountClass,
+  countChartOfAccountsByFilter,
+  detectChartStyle,
+  downloadChartOfAccountsCsv,
+  filterChartOfAccounts,
+  parentChoices,
+  subAccounts,
+  type AccountBrowserFilter,
+  type ChartAccount,
+} from '../lib/accounts.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { duplicateAccountCode } from '../lib/duplicates.ts';
 
@@ -156,15 +173,96 @@ function SubAccountRow({ account, canManage }: { account: ChartAccount; canManag
   );
 }
 
-export function ChartOfAccountsCard({ canManage }: { canManage: boolean }) {
+export function ChartOfAccountsCard({
+  canManage,
+  isGlobal,
+  orgSlug,
+  defaultBrowserOpen = false,
+}: {
+  canManage: boolean;
+  isGlobal?: boolean | undefined;
+  orgSlug?: string | undefined;
+  defaultBrowserOpen?: boolean | undefined;
+}) {
   const t = useTranslations('accounts');
   const accounts = useQuery(orpc.accounts.list.queryOptions());
-  const own = subAccounts(accounts.data ?? []);
+  const allAccounts = accounts.data ?? [];
+  const own = subAccounts(allAccounts);
   const [adding, setAdding] = useState(false);
+  const [browserOpen, setBrowserOpen] = useState(defaultBrowserOpen);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<AccountBrowserFilter>('all');
+  const [showInactive, setShowInactive] = useState(false);
+  const browserPanelId = useId();
+  const searchId = useId();
+
+  const chartStyle = useMemo(
+    () => (isGlobal === undefined ? detectChartStyle(allAccounts) : isGlobal ? 'global' : 'vn'),
+    [allAccounts, isGlobal],
+  );
+  const filterCounts = useMemo(
+    () => countChartOfAccountsByFilter(allAccounts, { query, includeInactive: showInactive, style: chartStyle }),
+    [allAccounts, query, showInactive, chartStyle],
+  );
+  const filtered = useMemo(
+    () => filterChartOfAccounts(allAccounts, { query, filter, includeInactive: showInactive, style: chartStyle }),
+    [allAccounts, query, filter, showInactive, chartStyle],
+  );
+
+  const hasActiveFilters = query !== '' || filter !== 'all' || showInactive;
+  const activeAccounts = useMemo(
+    () => filterChartOfAccounts(allAccounts, { includeInactive: false, style: chartStyle }),
+    [allAccounts, chartStyle],
+  );
+  const exportedAccounts = browserOpen ? filtered : activeAccounts;
+  const resetFilters = () => {
+    setQuery('');
+    setFilter('all');
+    setShowInactive(false);
+  };
+  const handleExportCsv = () => {
+    if (exportedAccounts.length === 0) return;
+    const csv = buildChartOfAccountsCsv(exportedAccounts);
+    const filename = chartOfAccountsCsvFilename(browserOpen ? filter : 'all', orgSlug);
+    downloadChartOfAccountsCsv(filename, csv);
+  };
+
   return (
     <Card className="block p-4" role="region" aria-label={t('title')}>
-      <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
-      <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
+          <p className="mt-2 text-sm text-muted-foreground">{isGlobal ? t('globalIntro') : t('intro')}</p>
+        </div>
+        {!accounts.isLoading && !(accounts.error && !accounts.data) && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="max-md:min-h-11"
+              aria-expanded={browserOpen}
+              aria-controls={browserPanelId}
+              onClick={() => setBrowserOpen((prev) => !prev)}
+              data-testid="coa-browser-toggle"
+            >
+              {browserOpen ? t('browseClose') : t('browseOpen', { count: String(allAccounts.length) })}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="max-md:min-h-11"
+              disabled={exportedAccounts.length === 0}
+              aria-label={t('exportCsvLabel', { count: String(exportedAccounts.length) })}
+              onClick={handleExportCsv}
+              data-testid="coa-export-csv"
+            >
+              {t('exportCsv')}
+            </Button>
+          </div>
+        )}
+      </div>
       {accounts.isLoading ? (
         <RowsSkeleton />
       ) : accounts.error && !accounts.data ? (
@@ -182,12 +280,167 @@ export function ChartOfAccountsCard({ canManage }: { canManage: boolean }) {
           )}
           {canManage && (
             <div className="mt-4">
-              <Button type="button" variant="outline" size="sm" onClick={() => setAdding(true)}>
+              <Button type="button" variant="outline" size="sm" className="max-md:min-h-11" onClick={() => setAdding(true)}>
                 {t('addTitle')}
               </Button>
             </div>
           )}
-          {adding && <AddSubAccountDialog accounts={accounts.data ?? []} onClose={() => setAdding(false)} />}
+          {browserOpen && (
+            <div id={browserPanelId} className="mt-4 space-y-3 border-t pt-4" data-testid="coa-browser-panel">
+              <div className="flex flex-wrap items-center gap-2">
+                <label htmlFor={searchId} className="sr-only">
+                  {t('searchLabel')}
+                </label>
+                <Input
+                  id={searchId}
+                  type="search"
+                  className="min-w-48 flex-1 max-md:min-h-11"
+                  placeholder={t('searchPlaceholder')}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  data-testid="coa-search-input"
+                />
+                {query !== '' && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="max-md:min-h-11"
+                    onClick={() => setQuery('')}
+                    data-testid="coa-search-clear"
+                  >
+                    {t('clearSearch')}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={showInactive ? 'secondary' : 'outline'}
+                  aria-pressed={showInactive}
+                  className="max-md:min-h-11"
+                  onClick={() => setShowInactive((prev) => !prev)}
+                  data-testid="coa-toggle-inactive"
+                >
+                  {t('showInactive')}
+                </Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('filterGroupLabel')}>
+                {ACCOUNT_BROWSER_FILTERS.map((choice) => {
+                  const active = filter === choice;
+                  return (
+                    <Button
+                      key={choice}
+                      type="button"
+                      size="sm"
+                      variant={active ? 'default' : 'outline'}
+                      aria-pressed={active}
+                      className="gap-1.5 max-md:min-h-11"
+                      onClick={() => setFilter(choice)}
+                      data-testid={`coa-filter-${choice}`}
+                    >
+                      <span>{t(`filters.${choice}`)}</span>
+                      <span
+                        className={cn(
+                          'inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums',
+                          active ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground',
+                        )}
+                        data-testid={`coa-filter-count-${choice}`}
+                      >
+                        {String(filterCounts[choice])}
+                      </span>
+                    </Button>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-subtle-foreground" aria-live="polite" data-testid="coa-result-count">
+                  {t('showingCount', { shown: String(filtered.length), total: String(allAccounts.length) })}
+                </p>
+                {hasActiveFilters && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="max-md:min-h-11"
+                    onClick={resetFilters}
+                    data-testid="coa-reset-filters"
+                  >
+                    {t('resetFilters')}
+                  </Button>
+                )}
+              </div>
+              {filtered.length === 0 ? (
+                <div className="rounded-md border border-dashed p-4 text-center text-sm text-subtle-foreground" data-testid="coa-empty-matches">
+                  <p>{t('noMatches')}</p>
+                  {hasActiveFilters && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="mt-2 max-md:min-h-11"
+                      onClick={resetFilters}
+                    >
+                      {t('resetFilters')}
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                <Table
+                  container={{
+                    tabIndex: 0,
+                    role: 'region',
+                    'aria-label': t('browserTableLabel'),
+                    className: 'max-h-[420px] overflow-auto rounded-md border',
+                  }}
+                  data-testid="coa-browser-table"
+                >
+                  <TableCaption className="sr-only">{t('browserTableLabel')}</TableCaption>
+                  <TableHeader className="sticky top-0 z-10 bg-muted">
+                    <TableRow>
+                      <TableHead scope="col">{t('colCode')}</TableHead>
+                      <TableHead scope="col">{t('colName')}</TableHead>
+                      <TableHead scope="col">{t('colClass')}</TableHead>
+                      <TableHead scope="col">{t('colParent')}</TableHead>
+                      <TableHead scope="col">{t('colType')}</TableHead>
+                      <TableHead scope="col">{t('colStatus')}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filtered.map((account) => {
+                      const accountClass = classifyAccountClass(account, chartStyle);
+                      return (
+                        <TableRow key={account.code}>
+                          <TableHead scope="row" className="h-auto py-2 font-mono text-sm font-medium">
+                            {account.code}
+                          </TableHead>
+                          <TableCell className="min-w-44 whitespace-normal py-2 text-foreground">
+                            {account.name}
+                          </TableCell>
+                          <TableCell className="py-2 text-muted-foreground">
+                            {t(`classes.${accountClass}`)}
+                          </TableCell>
+                          <TableCell className="py-2 font-mono text-muted-foreground">
+                            {account.parentCode ?? '-'}
+                          </TableCell>
+                          <TableCell className="py-2">
+                            <Badge variant={account.custom ? 'default' : 'outline'}>
+                              {account.custom ? t('typeCustom') : t('typeStandard')}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="py-2">
+                            <Badge variant={account.active ? 'outline' : 'secondary'}>
+                              {account.active ? t('active') : t('inactive')}
+                            </Badge>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              )}
+            </div>
+          )}
+          {adding && <AddSubAccountDialog accounts={allAccounts} onClose={() => setAdding(false)} />}
         </>
       )}
     </Card>
