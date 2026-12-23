@@ -113,6 +113,14 @@ export interface TaxRiskDecree441Candidate {
   legalRefId: LegalCitationId;
 }
 
+export interface TaxRiskDecree441ScanStatus {
+  vouchersScanned: number;
+  purchaseDocumentsScanned: number;
+  vouchersTruncated: boolean;
+  purchaseDocumentsTruncated: boolean;
+  truncated: boolean;
+}
+
 export interface TaxRiskAuditReport extends TaxRiskScoreResult {
   month: string;
   legalEntityId: string;
@@ -122,6 +130,7 @@ export interface TaxRiskAuditReport extends TaxRiskScoreResult {
   supplierRisk?: SupplierRiskScanResult | undefined;
   decree441Candidates?: TaxRiskDecree441Candidate[] | undefined;
   decree441Truncated?: boolean | undefined;
+  decree441Scan?: TaxRiskDecree441ScanStatus | undefined;
   explainedCount?: number;
   reopenedCount?: number;
 }
@@ -513,6 +522,11 @@ export interface TaxRiskPair7Facts {
   decree441PayrollCandidateAmount?: Money | undefined;
   decree441Candidates?: readonly TaxRiskDecree441Candidate[] | undefined;
   decree441Truncated?: boolean | undefined;
+  decree441VouchersScanned?: number | undefined;
+  decree441PurchaseDocumentsScanned?: number | undefined;
+  decree441VouchersTruncated?: boolean | undefined;
+  decree441PurchaseDocumentsTruncated?: boolean | undefined;
+  decree441ScanTruncated?: boolean | undefined;
 }
 
 export interface TaxRiskAuditFacts {
@@ -1099,7 +1113,12 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
       if (p7Facts.decree441Candidates && p7Facts.decree441Candidates.length > 0) {
         decree441Candidates = [...p7Facts.decree441Candidates];
       }
-      if (p7Facts.decree441Truncated) {
+      if (
+        p7Facts.decree441Truncated ||
+        p7Facts.decree441ScanTruncated ||
+        p7Facts.decree441VouchersTruncated ||
+        p7Facts.decree441PurchaseDocumentsTruncated
+      ) {
         decree441Truncated = true;
       }
     }
@@ -1118,6 +1137,25 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
   const findings = pairs.flatMap((pair) => pair.findings);
   const scored = scoreTaxRiskFindings(findings);
 
+  const hasDecree441ScanStats =
+    p7Applicable &&
+    p7Facts !== undefined &&
+    p7Facts.year >= CIT_DECREE_441_EFFECTIVE_TAX_YEAR &&
+    (p7Facts.decree441ScanTruncated !== undefined ||
+      p7Facts.decree441VouchersScanned !== undefined ||
+      p7Facts.decree441PurchaseDocumentsScanned !== undefined ||
+      p7Facts.decree441VouchersTruncated !== undefined ||
+      p7Facts.decree441PurchaseDocumentsTruncated !== undefined);
+  const decree441Scan: TaxRiskDecree441ScanStatus | undefined = hasDecree441ScanStats
+    ? {
+        vouchersScanned: p7Facts.decree441VouchersScanned ?? 0,
+        purchaseDocumentsScanned: p7Facts.decree441PurchaseDocumentsScanned ?? 0,
+        vouchersTruncated: p7Facts.decree441VouchersTruncated ?? false,
+        purchaseDocumentsTruncated: p7Facts.decree441PurchaseDocumentsTruncated ?? false,
+        truncated: Boolean(decree441Truncated),
+      }
+    : undefined;
+
   return {
     month: facts.month,
     legalEntityId: facts.legalEntityId,
@@ -1127,6 +1165,7 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
     findings,
     ...(decree441Candidates ? { decree441Candidates } : {}),
     ...(decree441Truncated ? { decree441Truncated } : {}),
+    ...(decree441Scan ? { decree441Scan } : {}),
   };
 }
 

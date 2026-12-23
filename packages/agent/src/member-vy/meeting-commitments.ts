@@ -88,6 +88,14 @@ const addsUnsaid = (cited: string, label: string, text: string): boolean =>
   nameGuard([cited, label], { prose: true, foldMarks: true })(text) || !numberWordsGrounded(text, cited) || !dayWordsGrounded(text, cited);
 // A label as the transcript text writes it (transcriptLines folds spaces and keeps 80 characters): the form a speaker is matched in.
 const labelOf = (value: string): string => value.replace(/\s+/g, ' ').trim().slice(0, 80);
+// A speaker as one person, whatever the hidden characters and the case of the label: NFKC, format and control characters and every default-ignorable code point (the Hangul and Braille fillers, the combining grapheme joiner, the variation
+// selectors, U+180B to U+180F) dropped, lower case. A label that folds to nothing is no speaker (it reads as every speaker, and its own lines read as every speaker's).
+const foldedLabel = (value: string): string =>
+  safeNormalize(labelOf(value), 'NFKC')
+    .replace(/[\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .toLowerCase();
 
 function jsonObject(raw: string): unknown {
   const first = raw.indexOf('{');
@@ -115,10 +123,22 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
   const secondsOf = new Map<string, Map<number, Set<string>>>();
   // The words that very line says, for the polarity check (#7179).
   const wordsOf = new Map<string, Map<number, string>>();
-  // Each line this speaker says at that second, alone: a commitment resting on a second where ANY line of this speaker reads like an instruction to the model repeats an injected line (#9323).
-  const partsOf = new Map<string, Map<number, string[]>>();
+  // Each line a speaker says at that second, alone: a commitment resting on a second where ANY line reads like an instruction to the model repeats an injected line (#9323). The lines of EVERY speaker at the cited second are read
+  // (the injected line may be under another label, or under the cited label written with a hidden character, and the model sees all of them at that moment), and the lines of the SAME speaker at the second before and after
+  // (a label compared by its folded key, so a variant of the cited label is the same speaker): the adjacent second of another speaker is not read, a misfire of the detector on someone else's line would otherwise take too many honest commitments.
+  const partsAt = new Map<number, string[]>();
+  const partsOfKey = new Map<string, Map<number, string[]>>();
   for (const s of segments) {
     const label = labelOf(s.speakerLabel);
+    const atSecond = partsAt.get(wholeSecond(s.startSeconds)) ?? [];
+    atSecond.push(s.text);
+    partsAt.set(wholeSecond(s.startSeconds), atSecond);
+    const key = foldedLabel(s.speakerLabel);
+    const byKey = partsOfKey.get(key) ?? new Map<number, string[]>();
+    const ofKey = byKey.get(wholeSecond(s.startSeconds)) ?? [];
+    ofKey.push(s.text);
+    byKey.set(wholeSecond(s.startSeconds), ofKey);
+    partsOfKey.set(key, byKey);
     if (label === '') continue;
     const bySecond = secondsOf.get(label) ?? new Map<number, Set<string>>();
     const second = wholeSecond(s.startSeconds);
@@ -129,23 +149,42 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
     const said = wordsOf.get(label) ?? new Map<number, string>();
     said.set(second, [said.get(second), s.text].filter((part) => part !== undefined).join(' '));
     wordsOf.set(label, said);
-    const parts = partsOf.get(label) ?? new Map<number, string[]>();
-    const atSecond = parts.get(second) ?? [];
-    atSecond.push(s.text);
-    parts.set(second, atSecond);
-    partsOf.set(label, parts);
   }
-  // The verdict of "ANY line of this speaker at this whole second reads like an instruction", computed once per (speaker, second): a model may cite the same second for dozens of items, and a pile of segments in one second
-  // (a transcriber that splits a turn into thousands of pieces) would otherwise be read again for each of them (#9323 slice 1).
-  const echoVerdict = new Map<string, Map<number, boolean>>();
-  const echoesAt = (label: string, second: number): boolean => {
-    const bySecond = echoVerdict.get(label) ?? new Map<number, boolean>();
-    echoVerdict.set(label, bySecond);
+  // The verdicts, each computed once: "ANY line of ANY speaker that starts at this whole second reads like an instruction" per second, and "ANY line of THIS speaker (folded label) that starts at this second does" per (speaker, second). A model
+  // may cite the same second for dozens of items, and a pile of segments in one second (a transcriber that splits a turn into thousands of pieces) would otherwise be read again for each of them (#9323 slice 1). A commitment is judged by the
+  // lines of everyone at its own second and by its own speaker's lines at the second before and after: the whole second a commitment cites is only the rounding of where its line starts. A label that folds to nothing falls back to every speaker.
+  const secondVerdict = new Map<number, boolean>();
+  const instructionAt = (second: number): boolean => {
+    const known = secondVerdict.get(second);
+    if (known !== undefined) return known;
+    const verdict = anyLineReadsLikeInstruction(partsAt.get(second) ?? []);
+    secondVerdict.set(second, verdict);
+    return verdict;
+  };
+  const keyVerdict = new Map<string, Map<number, boolean>>();
+  const instructionOfKeyAt = (key: string, second: number): boolean => {
+    if (key === '') return instructionAt(second);
+    const bySecond = keyVerdict.get(key) ?? new Map<number, boolean>();
+    keyVerdict.set(key, bySecond);
     const known = bySecond.get(second);
     if (known !== undefined) return known;
-    const verdict = anyLineReadsLikeInstruction(partsOf.get(label)?.get(second) ?? []);
+    const verdict = anyLineReadsLikeInstruction(partsOfKey.get(key)?.get(second) ?? []);
     bySecond.set(second, verdict);
     return verdict;
+  };
+  // The lines under a label that folds to nothing read as every speaker's line: read once per second here, never inside the verdict of each (speaker, second) (a pile of them beside many cited labels would be read again for each label).
+  const emptyVerdict = new Map<number, boolean>();
+  const emptyLabelAt = (second: number): boolean => {
+    const known = emptyVerdict.get(second);
+    if (known !== undefined) return known;
+    const verdict = anyLineReadsLikeInstruction(partsOfKey.get('')?.get(second) ?? []);
+    emptyVerdict.set(second, verdict);
+    return verdict;
+  };
+  const echoesAt = (label: string, second: number): boolean => {
+    if (instructionAt(second)) return true;
+    const key = foldedLabel(label);
+    return instructionOfKeyAt(key, second - 1) || instructionOfKeyAt(key, second + 1) || emptyLabelAt(second - 1) || emptyLabelAt(second + 1);
   };
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n'));
   // A date with day and month swapped, or a weekday nobody said (#7180): the figures are a set per line, so "5/3" passes when the line says "3/5".
@@ -196,7 +235,7 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
         hasPromptMarkupLeak(line.text) ||
         hasPromptMarkupLeak(text) ||
         hasAutonomousActionDirective(text) ||
-        // A line that repeats an instruction the transcript holds for the model (#9323): a line this speaker says at the cited second reads like an order to Vy, so the second cannot back a commitment, whatever ordinary line stands beside it.
+        // A line that repeats an instruction the transcript holds for the model (#9323): a line anyone says at the cited second, or the cited speaker says in the one beside it, reads like an order to Vy, so the second cannot back a commitment, whatever ordinary line stands beside it.
         echoesAt(label, line.second as number) ||
         (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
         text.includes('@') ||
