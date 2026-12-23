@@ -1406,6 +1406,8 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       { title: 'Kính vỡ ngoài hành lang', location: 'Phòng khách' },
       { title: 'Mất nước từ ngày 05/12/2026', location: undefined },
       { title: 'Hỏng ổ khóa cửa chính', location: undefined },
+      { title: 'Cửa gỗ bị hư hỏng', location: undefined },
+      { title: 'Cần khắc phục cửa kẹt', location: undefined },
     ]) {
       const nonMatchSnag = await exec<ProjectSnagMutateResult>(
         orgId,
