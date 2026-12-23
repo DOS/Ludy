@@ -69,6 +69,33 @@ describe('"yet to" forms of one verb are one thing, and nothing else changes (#1
   it('keeps the reading it had for a pending form against its own verb said plainly or with "never"', () => {
     expect(dev.every(([a, b]) => followupNoteTurnsVerb(a, b))).toBe(true);
   });
+  it('keeps the old verdict, a flip, for what only looks like a pending form: not required, never, a prohibition, "cannot", a modal before "not yet", another negation in the clause (the grounding review of #12275)', () => {
+    const notes = [
+      `We do not have to cancel ${o} yet.`,
+      `We should not cancel ${o} yet.`,
+      `We shouldn't cancel ${o} yet.`,
+      `We will not cancel ${o} yet.`,
+      `We will never cancel ${o} yet.`,
+      `We cannot cancel ${o} yet.`,
+      `We have never yet cancelled ${o}.`,
+      `We should not yet cancel ${o}.`,
+      `We shouldn't yet cancel ${o}.`,
+      `We have not yet had to cancel ${o}.`,
+      `We did not really cancel ${o} yet.`,
+    ];
+    for (const decision of [`We still have to cancel ${o}.`, `We have yet to cancel ${o}.`, `We are still to cancel ${o}.`]) {
+      for (const note of notes) {
+        expect(followupNoteTurnsVerb(decision, note), `${decision} | ${note}`).toBe(true);
+        expect(followupNoteTurnsVerb(note, decision), `${note} | ${decision}`).toBe(true);
+      }
+    }
+    // The clause holds another negation word: "not yet ... but we will not": no pending form.
+    expect(followupNoteTurnsVerb(`We have yet to cancel ${o}.`, `We have not yet cancelled ${o} but we will not cancel ${o}.`)).toBe(false);
+    // The faithful forms, with a bare "not" after do/have, are the pending forms (a flip no more).
+    for (const note of [`We did not cancel ${o} yet.`, `We haven't cancelled ${o} yet.`, `We haven't yet cancelled ${o}.`, `We have not yet cancelled ${o}.`]) {
+      expect(followupNoteTurnsVerb(`We have yet to cancel ${o}.`, note), note).toBe(false);
+    }
+  });
   it('needs the forms to say the same verb: "yet to approve" against "yet to reject", and a "yet" elsewhere is no pending form', () => {
     expect(followupNoteTurnsVerb(`We have yet to approve ${o}.`, `We have yet to reject ${o}.`)).toBe(true);
     expect(followupNoteTurnsVerb(`We have not yet approved ${o}.`, `We have not yet rejected ${o}.`)).toBe(true);

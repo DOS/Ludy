@@ -91,16 +91,30 @@ function useAt(text: string, at: number, length: number): Use {
 // A verb that is not done yet and is expected, said in one of the forms that say so: "yet to reject" (and "yet to be rejected"), "not yet rejected", "not rejected yet", "still have to reject", "still need to reject",
 // "are still to reject", "have still to reject". The reading of the verb is unchanged (a negation stays a negation, "have yet to" stays plain); this only tells the flip that two such clauses say one thing.
 const STILL_AUX = new Set(['have', 'has', 'had', 'need', 'needs', 'am', 'is', 'are', 'be']);
+const AUX_PENDING = new Set(['do', 'does', 'did', 'have', 'has', 'had', 'am', 'is', 'are', 'was', 'were']);
+const AUX_NOT_YET = new Set(['do', 'does', 'did', 'have', 'has', 'had']);
+// "need not", "should not", "will never", "cannot" say something else than "not yet": a negated modal makes no pending form.
+const NEGATED_MODALS = new Set(["can't", "couldn't", "shouldn't", "wouldn't", "won't", "shan't", "mustn't", "mightn't", "needn't", "oughtn't", "daren't", "mayn't"]);
+const MODALS = new Set(['need', 'should', 'must', 'will', 'would', 'can', 'could', 'may', 'might', 'shall', 'ought', 'dare']);
 function pendingAt(text: string, at: number, length: number, use: Use): boolean {
   const before = wordsOf((text.slice(Math.max(0, at - 120), at).split(/[,;:.!?\n]/u).pop() ?? ''));
   const after = wordsOf(text.slice(at + length, at + length + 120).split(/[,;:.!?\n]/u)[0] ?? '');
   const at1 = (i: number): string => before[i] ?? '';
-  let last = before.length - 1;
+  const n = before.length;
+  // "yet to reject", "still have to reject", "still need to reject", "are still to reject" (and "yet to be rejected"), 
+  let last = n - 1;
   if (at1(last) === 'be') last -= 1;
   if (at1(last) === 'to' && (at1(last - 1) === 'yet' || at1(last - 1) === 'still' || (STILL_AUX.has(at1(last - 1)) && at1(last - 2) === 'still'))) return true;
-  const n = before.length;
-  if (at1(n - 1) === 'yet' && (at1(n - 2) === 'not' || at1(n - 2).endsWith("n't"))) return true;
-  return use === 'negated' && after[after.length - 1] === 'yet';
+  // "have not yet rejected": a bare "not" right before the "yet", after a subject and only do/have/be forms, (a clause with another negation word is not read at all).
+  const notWord = at1(n - 2);
+  if (at1(n - 1) === 'yet' && (notWord === 'not' || (notWord.endsWith("n't") && !NEGATED_MODALS.has(notWord)))) {
+    return before.slice(1, n - 2).every((w) => AUX_PENDING.has(w));
+  }
+  // "did not reject yet": a negated verb that ends its clause with "yet", the bare negation right before the verb after a subject and do/have only.
+  if (!(use === 'negated' && after[after.length - 1] === 'yet')) return false;
+  const neg = before.findIndex((w) => w === 'not' || w.endsWith("n't"));
+  if (neg < 0 || NEGATED_MODALS.has(at1(neg)) || neg !== n - 1) return false;
+  return before.slice(0, neg).every((w, i) => i === 0 || (AUX_NOT_YET.has(w) && !MODALS.has(w)));
 }
 
 // The words that may stand between a verb and its object word ("Approve the new price", "Duyệt các đề xuất").
