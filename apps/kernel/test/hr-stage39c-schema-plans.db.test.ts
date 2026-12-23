@@ -647,6 +647,9 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
     expect(selfA.employeeId).toBe(o.empAId);
     expect(selfA.activePlan?.departmentId).toBe(o.deptAId);
     expect(selfA.items.every((i) => i.employeeId === o.empAId)).toBe(true);
+    // Server-aggregated eligibleRevenueVnd counts active (draft + approved) commission lines only:
+    // line1 (80,000,000 approved) is included; line2 (rejected) and clawbacks are excluded.
+    expect(selfA.summary.eligibleRevenueVnd).toBe('80000000');
     expect(selfA.summary.grossCommissionVnd).toBe('1600000');
     expect(selfA.summary.totalClawbackVnd).toBe('-2800000');
     expect(selfA.summary.rawNetVnd).toBe('-1200000');
@@ -702,13 +705,15 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
       'hr.commission.statement.list',
       { periodMonth: '2026-11' },
     );
+    // line1 (80M approved) + lineBApproved (50M approved) = 130M; rejected line2 & cancelled lineB excluded
+    expect(orgList.summary.eligibleRevenueVnd).toBe('130000000');
     expect(orgList.summary.grossCommissionVnd).toBe('3100000');
     expect(orgList.summary.totalClawbackVnd).toBe('-2800000');
     expect(orgList.summary.payableCommissionVnd).toBe('1500000');
     expect(orgList.summary.carryoverClawbackVnd).toBe('1200000');
     expect(orgList.summary.art102FloorApplied).toBe(true);
 
-    // Pagination limit only trims items; summary still aggregates ALL matching lines
+    // Pagination limit only trims items; summary (including eligibleRevenueVnd) still aggregates ALL matching lines
     const orgListLimited = await o.query<HrCommissionStatementListResult>(
       o.owner,
       'hr.commission.statement.list',
@@ -716,6 +721,45 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
     );
     expect(orgListLimited.items).toHaveLength(1);
     expect(orgListLimited.summary).toEqual(orgList.summary);
+    expect(orgListLimited.summary.eligibleRevenueVnd).toBe('130000000');
+
+    // Stage 39C #11102: all-months self statement with pagination limit=1 still returns exact
+    // server-aggregated eligibleRevenueVnd across ALL matching active (draft + approved) commission rows
+    const repAOctDraft = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-10',
+        employeeId: o.empAId,
+        sourceOrderNumber: 'SO-2026-1001',
+        grossRevenueVnd: '45000000',
+      },
+    );
+    const selfAllLimited = await o.query<HrSelfCommissionStatementListResult>(
+      o.repA,
+      'hr.self.commission.statement.list',
+      { limit: 1 },
+    );
+    expect(selfAllLimited.items).toHaveLength(1);
+    // 80,000,000 (2026-11 approved) + 45,000,000 (2026-10 draft) = 125,000,000
+    expect(selfAllLimited.summary.eligibleRevenueVnd).toBe('125000000');
+
+    // Stage 39C #11102: non-beneficiary draft creator (owner) CAN reject their own created draft line
+    // for another employee (matching UI canRejectCommissionLine); rejecting cleans up the draft cleanly
+    const rejectedOctByCreator = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.reject',
+      { lineId: repAOctDraft.lineId, decisionNote: 'Tao nham ky thang' },
+    );
+    expect(rejectedOctByCreator.status).toBe('rejected');
+
+    // Once rejected, repAOctDraft is excluded from server-aggregated eligibleRevenueVnd
+    const selfAllAfterReject = await o.query<HrSelfCommissionStatementListResult>(
+      o.repA,
+      'hr.self.commission.statement.list',
+      { limit: 1 },
+    );
+    expect(selfAllAfterReject.summary.eligibleRevenueVnd).toBe('80000000');
 
     // Unlinked member gets 403 HR_SELF_NOT_LINKED
     await expect(

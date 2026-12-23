@@ -68,6 +68,7 @@ import {
   calculateNetPayrollCommission,
   calculateSalesCommission,
   money,
+  toMoney,
   validateCommissionPlanRule,
   type CommissionTier,
 } from '@ludy/l10n-vn';
@@ -370,6 +371,7 @@ type StatementSummaryBucketRow = {
   cancelled_count: number;
   synced_count: number;
   unsynced_approved_count: number;
+  eligible_revenue_vnd: string;
   approved_pos_vnd: string;
   approved_neg_vnd: string;
 };
@@ -383,6 +385,7 @@ function computeStatementSummaryFromBuckets(
   let cancelledCount = 0;
   let syncedCount = 0;
   let unsyncedApprovedCount = 0;
+  let eligibleRevenue = ZERO;
   let grossCommission = ZERO;
   let totalClawback = ZERO;
   let rawNet = ZERO;
@@ -400,6 +403,7 @@ function computeStatementSummaryFromBuckets(
     cancelledCount += b.cancelled_count;
     syncedCount += b.synced_count;
     unsyncedApprovedCount += b.unsynced_approved_count;
+    eligibleRevenue = eligibleRevenue.plus(money(b.eligible_revenue_vnd));
 
     if (b.approved_count > 0) {
       const bucketLines: Array<{ commissionAmountVnd: string }> = [];
@@ -428,6 +432,7 @@ function computeStatementSummaryFromBuckets(
     cancelledCount,
     syncedCount,
     unsyncedApprovedCount,
+    eligibleRevenueVnd: eligibleRevenue.isZero() ? '0' : toMoney(eligibleRevenue),
     grossCommissionVnd: fmtInt(grossCommission),
     totalClawbackVnd: fmtInt(totalClawback),
     rawNetVnd: fmtInt(rawNet),
@@ -1249,6 +1254,9 @@ export const commissionStatementList = defineQuery({
           ),
           sql<number>`COUNT(*) FILTER (WHERE status = 'approved' AND payroll_run_id IS NULL)::int`.as(
             'unsynced_approved_count',
+          ),
+          sql<string>`COALESCE(SUM(CASE WHEN line_kind = 'commission' AND status IN ('draft', 'approved') THEN eligible_revenue_vnd ELSE 0 END), 0)::text`.as(
+            'eligible_revenue_vnd',
           ),
           sql<string>`COALESCE(SUM(CASE WHEN status = 'approved' AND commission_amount_vnd > 0 THEN commission_amount_vnd ELSE 0 END), 0)::text`.as(
             'approved_pos_vnd',
@@ -2088,6 +2096,9 @@ export const selfCommissionStatementList = defineQuery({
           sql<number>`COUNT(*) FILTER (WHERE status = 'approved' AND payroll_run_id IS NULL)::int`.as(
             'unsynced_approved_count',
           ),
+          sql<string>`COALESCE(SUM(CASE WHEN line_kind = 'commission' AND status IN ('draft', 'approved') THEN eligible_revenue_vnd ELSE 0 END), 0)::text`.as(
+            'eligible_revenue_vnd',
+          ),
           sql<string>`COALESCE(SUM(CASE WHEN status = 'approved' AND commission_amount_vnd > 0 THEN commission_amount_vnd ELSE 0 END), 0)::text`.as(
             'approved_pos_vnd',
           ),
@@ -2882,9 +2893,9 @@ async function buildCommissionAttributionPlan(
           reason: periodActivityFailureReason,
           byOrderId: new Map<string, SalesOrderSettlementItem>(),
         };
-  const financeUnavailable = !financeLookup.available;
-  const financeOff = financeUnavailable && financeLookup.reason === 'off';
-  const financeDenied = financeUnavailable && financeLookup.reason === 'denied';
+  const periodEndFinanceUnavailable = !financeLookup.available;
+  const periodEndFinanceOff = periodEndFinanceUnavailable && financeLookup.reason === 'off';
+  const periodEndFinanceDenied = periodEndFinanceUnavailable && financeLookup.reason === 'denied';
 
   // Allow bypassing a collected_131 plan via recognitionBasisOverride='confirmed_order' ONLY
   // when the Finance app is actually off (MODULE_OFF), never when Finance is live or when the
@@ -2892,9 +2903,9 @@ async function buildCommissionAttributionPlan(
   if (
     recognitionBasisOverride === 'confirmed_order' &&
     planRequiresCollected131 &&
-    !financeOff
+    !periodEndFinanceOff
   ) {
-    if (financeDenied) {
+    if (periodEndFinanceDenied) {
       throw new DomainError(
         SIGNAL_PARTIAL_VIEW_CODE,
         403,
@@ -2911,7 +2922,7 @@ async function buildCommissionAttributionPlan(
   // For prior-month orders paid by periodEnd, verify they were NOT already paid as of
   // previousMonthEndDate(periodMonth) so an ungenerated/skipped earlier month's already-paid
   // order never shifts into a later PIT period.
-  const paidPriorMonthOrderIds = !financeUnavailable
+  const paidPriorMonthOrderIds = !periodEndFinanceUnavailable
     ? orders
         .filter(
           (o) =>
@@ -2926,6 +2937,24 @@ async function buildCommissionAttributionPlan(
     paidPriorMonthOrderIds.length > 0
       ? await loadFinanceSettlementsForOrders(ctx, paidPriorMonthOrderIds, lookbackEnd)
       : { available: true, reason: null, byOrderId: new Map<string, SalesOrderSettlementItem>() };
+  // If Finance becomes unavailable mid-transaction (e.g., tenant.apps_off toggled or partial
+  // view denied across period_activity, periodEnd, and lookbackEnd queries), keep prior-month
+  // attribution fail-closed while surfacing financeUnavailable and matching fallback metadata so
+  // operators know prior-month late-collected orders were skipped (#11068).
+  const priorEndFinanceUnavailable = !priorEndFinanceLookup.available;
+  const financeUnavailable =
+    periodEndFinanceUnavailable ||
+    priorEndFinanceUnavailable ||
+    periodActivityFailureReason !== null;
+  const financeDenied =
+    periodEndFinanceDenied ||
+    (priorEndFinanceUnavailable && priorEndFinanceLookup.reason === 'denied') ||
+    periodActivityFailureReason === 'denied';
+  const financeOff =
+    !financeDenied &&
+    (periodEndFinanceOff ||
+      (priorEndFinanceUnavailable && priorEndFinanceLookup.reason === 'off') ||
+      periodActivityFailureReason === 'off');
 
   const needsQuota =
     (explicitPlan !== null && explicitPlan.preset_kind === 'quota_attainment') ||
@@ -2982,7 +3011,7 @@ async function buildCommissionAttributionPlan(
     // late-collected AR 131 orders that became paid DURING periodMonth (not already paid by
     // previousMonthEndDate(periodMonth)) and have never been attributed yet.
     if (isPriorMonthOrder) {
-      const priorSettlement = !financeUnavailable
+      const priorSettlement = !periodEndFinanceUnavailable
         ? financeLookup.byOrderId.get(orderIdLower)
         : undefined;
       const alreadyPaidBeforePeriod =
@@ -3025,7 +3054,7 @@ async function buildCommissionAttributionPlan(
       settlementState = 'cancelled';
       skipReason = 'cancelled';
     } else if (!emp) {
-      settlementState = !financeUnavailable
+      settlementState = !periodEndFinanceUnavailable
         ? (financeLookup.byOrderId.get(orderIdLower)?.state ?? 'not_invoiced')
         : 'confirmed_order';
       skipReason =
@@ -3036,7 +3065,7 @@ async function buildCommissionAttributionPlan(
       explicitPlan !== null &&
       (!isPlanEffectiveOn(explicitPlan, order.orderDate) ||
         !planAppliesToEmployee(explicitPlan, emp.id, emp.departmentId) ||
-        (!financeOff &&
+        (!periodEndFinanceOff &&
           explicitPlan.recognition_basis !== 'collected_131' &&
           (() => {
             const bestPlan = resolveBestPlanFromRows(
@@ -3052,13 +3081,13 @@ async function buildCommissionAttributionPlan(
             );
           })()))
     ) {
-      settlementState = !financeUnavailable
+      settlementState = !periodEndFinanceUnavailable
         ? (financeLookup.byOrderId.get(orderIdLower)?.state ?? 'not_invoiced')
         : 'confirmed_order';
       skipReason = 'plan_not_applicable';
     } else if (alreadyAttributedOrderIds.has(orderIdLower)) {
       alreadyAttributed = true;
-      settlementState = !financeUnavailable
+      settlementState = !periodEndFinanceUnavailable
         ? (financeLookup.byOrderId.get(orderIdLower)?.state ?? 'not_invoiced')
         : 'confirmed_order';
       skipReason = 'already_attributed';
@@ -3066,7 +3095,7 @@ async function buildCommissionAttributionPlan(
       settlementState = 'manual';
       skipReason = 'manual_only_plan';
     } else if (recognitionBasis === 'collected_131') {
-      if (financeUnavailable) {
+      if (periodEndFinanceUnavailable) {
         settlementState = 'not_invoiced';
         skipReason = 'finance_unavailable';
       } else {
@@ -3084,7 +3113,7 @@ async function buildCommissionAttributionPlan(
     } else {
       // confirmed_order: record real Finance 131 state when Finance is available,
       // falling back to 'confirmed_order' only when Finance is unavailable.
-      if (financeUnavailable) {
+      if (periodEndFinanceUnavailable) {
         settlementState = 'confirmed_order';
       } else {
         const settlement = financeLookup.byOrderId.get(orderIdLower);

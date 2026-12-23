@@ -240,7 +240,8 @@ export const emailProviderConfigure = defineCommand({
       'updated_at',
     ]),
     tableWrite(emailManifest.tables, 'ludy_email', 'provider_account_secret', ['provider_account_id', 'purpose', 'key_id', 'envelope', 'sealed_at']),
-    tableWrite(emailManifest.tables, 'ludy_email', 'marketing_setting', ['qc_label_enabled', 'byo_complaints_supported', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'marketing_setting', ['qc_label_enabled', 'byo_complaints_supported', 'byo_provider', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'sender_domain', ['next_check_at', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<EmailProviderAccountView> => {
     if (ctx.actor.type !== 'user') {
@@ -285,6 +286,10 @@ export const emailProviderConfigure = defineCommand({
     const postmarkMessageStream = input.provider === 'postmark' ? input.postmarkMessageStream : null;
     const postmarkBroadcastStream = input.provider === 'postmark' ? input.postmarkBroadcastStream : null;
     const postmarkWebhookSecretHeader = input.provider === 'postmark' ? input.postmarkWebhookSecretHeader : null;
+
+    // Initialize marketing_setting (with localization-aware qc_label_enabled) before mutating
+    // provider_account so the z_provider_account_sync_byo_provider trigger updates an existing row.
+    await ensureMarketingSettingForWrite(ctx);
 
     let saved: ProviderAccountRow;
     const isSameAccountUpdate = existing !== undefined && existing.id === input.accountId && existing.provider === input.provider;
@@ -386,15 +391,25 @@ export const emailProviderConfigure = defineCommand({
       await sql`SELECT ludy_email.provider_account_secret_put(${saved.id}::uuid, 'webhook:clear', NULL::bytea)`.execute(ctx.trx);
     }
 
-    await ensureMarketingSettingForWrite(ctx);
     await ctx.trx
       .updateTable('ludy_email.marketing_setting')
       .set({
         byo_complaints_supported: saved.webhook_configured,
+        byo_provider: saved.provider,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
       .execute();
+
+    // Reschedule org sender domains immediately whenever connecting or switching BYO provider so the worker
+    // re-evaluates SPF against the new provider's include (effectiveSpfOk treats prior spf_ok as pending meanwhile).
+    if (!existing || existing.provider !== saved.provider) {
+      await ctx.trx
+        .updateTable('ludy_email.sender_domain')
+        .set({ next_check_at: ctx.now, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .execute();
+    }
 
     // Audit metadata only: never include raw API keys, tokens, webhook secrets, or ciphertext.
     ctx.audit({
@@ -509,7 +524,8 @@ export const emailProviderDisconnect = defineCommand({
   writes: [
     tableWrite(emailManifest.tables, 'ludy_email', 'provider_account', ['is_active']),
     tableWrite(emailManifest.tables, 'ludy_email', 'provider_account_secret', ['provider_account_id']),
-    tableWrite(emailManifest.tables, 'ludy_email', 'marketing_setting', ['byo_complaints_supported', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'marketing_setting', ['byo_complaints_supported', 'byo_provider', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'sender_domain', ['next_check_at', 'updated_at']),
   ],
   handler: async (ctx): Promise<EmailProviderDisconnectResult> => {
     if (ctx.actor.type !== 'user') {
@@ -534,7 +550,12 @@ export const emailProviderDisconnect = defineCommand({
       .execute();
     await ctx.trx
       .updateTable('ludy_email.marketing_setting')
-      .set({ byo_complaints_supported: null, updated_at: ctx.now })
+      .set({ byo_complaints_supported: null, byo_provider: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .execute();
+    await ctx.trx
+      .updateTable('ludy_email.sender_domain')
+      .set({ next_check_at: ctx.now, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .execute();
 

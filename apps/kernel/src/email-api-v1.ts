@@ -19,6 +19,7 @@ import {
   zOrgApiKeyScope,
   type EmailApiTag,
   type EmailBlock,
+  type EmailByoProvider,
   type EmailTemplateLocale,
   type EmailTemplateSlot,
   type OrgApiKeyScope,
@@ -32,6 +33,8 @@ import {
 } from '@ludy/kernel-runtime';
 import {
   cleanHeaderText,
+  effectiveSpfInclude,
+  effectiveSpfOk,
   extractEmailTemplateVariables,
   marketingEligible,
   safeRenderedUrl,
@@ -1393,6 +1396,7 @@ interface RawDomainRow {
   isDefault: boolean;
   dkimSelector: string;
   spfOk: boolean | null;
+  spfCheckedInclude?: string | null;
   dkimOk: boolean | null;
   dmarcPresent: boolean | null;
   dmarcPolicy?: 'none' | 'quarantine' | 'reject' | null;
@@ -1404,6 +1408,7 @@ interface RawDomainsListResult {
   status: 'unauthorized' | 'not_found' | 'forbidden' | 'ok';
   domains?: RawDomainRow[];
   verifiedCount?: number;
+  byoProvider?: EmailByoProvider | null;
 }
 
 function parseBoundedIntQuery(
@@ -1597,25 +1602,39 @@ export async function runEmailApiV1DomainsList(
   if (row.status !== 'ok') return { status: 'not_found' };
 
   const requireVerifiedDomain = !isLocalUrl(cfg.publicUrl) || cfg.mailProvider !== 'smtp';
-  const domains: EmailApiV1DomainSummary[] = (row.domains ?? []).map((d) => ({
-    id: d.id,
-    domain: d.domain,
-    status: d.status,
-    isDefault: d.isDefault === true,
-    dkimSelector: d.dkimSelector,
-    spfOk: d.spfOk ?? null,
-    dkimOk: d.dkimOk ?? null,
-    dmarcPresent: d.dmarcPresent ?? null,
-    dmarcPolicy: d.dmarcPolicy ?? null,
-    marketingReady: marketingEligible({
-      status: d.status,
+  const byoProvider = row.byoProvider ?? null;
+  const spfInclude = effectiveSpfInclude(byoProvider);
+  const domains: EmailApiV1DomainSummary[] = (row.domains ?? []).map((d) => {
+    const spfOk = effectiveSpfOk({
+      checkedAt: d.checkedAt ?? null,
       spfOk: d.spfOk ?? null,
+      spfCheckedInclude: d.spfCheckedInclude ?? null,
+      effectiveInclude: spfInclude,
+      hasByoProvider: byoProvider !== null,
+    });
+    return {
+      id: d.id,
+      domain: d.domain,
+      status: d.status,
+      isDefault: d.isDefault === true,
+      dkimSelector: d.dkimSelector,
+      spfOk,
       dkimOk: d.dkimOk ?? null,
       dmarcPresent: d.dmarcPresent ?? null,
-    }),
-    verifiedAt: d.verifiedAt ?? null,
-    checkedAt: d.checkedAt ?? null,
-  }));
+      dmarcPolicy: d.dmarcPolicy ?? null,
+      marketingReady: marketingEligible(
+        {
+          status: d.status,
+          spfOk,
+          dkimOk: d.dkimOk ?? null,
+          dmarcPresent: d.dmarcPresent ?? null,
+        },
+        spfInclude,
+      ),
+      verifiedAt: d.verifiedAt ?? null,
+      checkedAt: d.checkedAt ?? null,
+    };
+  });
 
   return {
     status: 'ok',
