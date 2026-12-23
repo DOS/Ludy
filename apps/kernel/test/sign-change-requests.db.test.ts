@@ -503,11 +503,121 @@ suite('eSign Wave 38B counterparty clause change-requests on PostgreSQL 17 (#118
       );
     }
 
-    // org_purge definition includes ludy_sign.envelope_change_request.
+    // org_purge definition includes ludy_sign.envelope_change_request and deletes rows cleanly on purge.
     const prosrc = await adminSql<{ src: string }>(
       `SELECT prosrc AS src FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
        WHERE n.nspname = 'ludy_kernel' AND p.proname = 'org_purge'`,
     );
     expect(prosrc.rows[0]?.src).toContain("'ludy_sign.envelope_change_request'");
+
+    // Seed a disposable org to verify real org_purge deletes ludy_sign.envelope_change_request rows.
+    const purgeOrg = await createOrg(runtime, ownerActor(), 'Purge CR Org');
+    const purgeSeeded = await seedEnvelopeAndSigner({ targetOrgId: purgeOrg.orgId, targetOwnerId: ownerId });
+    const purgeCr = await runSignChangeRequest(runtime, fullBilling, {
+      token: purgeSeeded.rawToken,
+      pageNumber: 1,
+      comment: 'Will be purged with org',
+    });
+    expect(purgeCr.status).toBe('ok');
+    await adminSql(
+      `UPDATE ludy_kernel.tenant SET status = 'offboarded', offboarded_at = now() - interval '60 days' WHERE org_id = $1`,
+      [purgeOrg.orgId],
+    );
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'cr-worker-pw';
+    const workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
+    try {
+      const workerDb = createDb(workerPool);
+      await workerDb.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.set_request_context(${purgeOrg.orgId}::uuid, 'system', NULL, NULL, NULL, NULL, NULL)`.execute(trx);
+        const { rows } = await sql<{ outcome: string }>`SELECT outcome FROM ludy_kernel.org_purge(30)`.execute(trx);
+        expect(rows[0]?.outcome).toBe('purged');
+      });
+    } finally {
+      await workerPool.end();
+    }
+    const remaining = await adminSql<{ cnt: string }>(
+      `SELECT count(*)::text AS cnt FROM ludy_sign.envelope_change_request WHERE org_id = $1`,
+      [purgeOrg.orgId],
+    );
+    expect(Number(remaining.rows[0]?.cnt ?? '1')).toBe(0);
+  });
+
+  it('erases unsealed signer change requests accurately across delegation', async () => {
+    const seeded = await seedEnvelopeAndSigner({});
+
+    // Original signer A submits a change request.
+    const reqA = await runSignChangeRequest(runtime, fullBilling, {
+      token: seeded.rawToken,
+      pageNumber: 1,
+      comment: 'Delegator A clause request',
+    });
+    expect(reqA.status).toBe('ok');
+
+    // Simulate delegation A -> B on the same signer row.
+    const tokenB = (randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '')).slice(0, 43);
+    const tokenBHash = sha256Hex(tokenB);
+    await adminSql(
+      `UPDATE ludy_sign.signer
+         SET delegated_from_name = name,
+             delegated_from_email = email,
+             name = 'Delegate B',
+             email = 'delegate-b@example.test',
+             delegation_count = delegation_count + 1
+       WHERE org_id = $1 AND id = $2`,
+      [orgId, seeded.signerId],
+    );
+    await adminSql(
+      `INSERT INTO ludy_sign.signing_token (org_id, id, envelope_id, signer_id, token_sha256, expires_at, created_by)
+       VALUES ($1, $2, $3, $4, $5, now() + interval '7 days', $6)`,
+      [orgId, randomUUID(), seeded.envelopeId, seeded.signerId, tokenBHash, ownerId],
+    );
+
+    // Delegate B submits a change request.
+    const reqB = await runSignChangeRequest(runtime, fullBilling, {
+      token: tokenB,
+      pageNumber: 2,
+      comment: 'Delegate B clause request',
+    });
+    expect(reqB.status).toBe('ok');
+
+    // Void the envelope so it is eligible for unsealed PDPL erasure.
+    await adminSql(
+      `UPDATE ludy_sign.envelope SET status = 'voided', voided_at = now() WHERE org_id = $1 AND id = $2`,
+      [orgId, seeded.envelopeId],
+    );
+
+    // Erase Delegate B -> B's request is removed, signer row is preserved, Delegator A's request survives!
+    const eraseB = await db.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.set_request_context(${orgId}::uuid, 'user', ${ownerId}::uuid, NULL, NULL, NULL, NULL)`.execute(trx);
+      const { rows } = await sql<{ counts: { changeRequests?: number } }>`
+        SELECT ludy_sign.personal_erase_unsealed_signers('email', 'delegate-b@example.test') AS counts
+      `.execute(trx);
+      return rows[0]?.counts;
+    });
+    expect(eraseB?.changeRequests).toBe(1);
+
+    const afterEraseB = await adminSql<{ comment: string }>(
+      `SELECT comment FROM ludy_sign.envelope_change_request WHERE org_id = $1 AND envelope_id = $2`,
+      [orgId, seeded.envelopeId],
+    );
+    expect(afterEraseB.rows.map((r) => r.comment)).toEqual(['Delegator A clause request']);
+
+    // Erase Delegator A -> A's request is now removed as well!
+    const eraseA = await db.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.set_request_context(${orgId}::uuid, 'user', ${ownerId}::uuid, NULL, NULL, NULL, NULL)`.execute(trx);
+      const { rows } = await sql<{ counts: { changeRequests?: number } }>`
+        SELECT ludy_sign.personal_erase_unsealed_signers('email', 'counterparty@example.test') AS counts
+      `.execute(trx);
+      return rows[0]?.counts;
+    });
+    expect(eraseA?.changeRequests).toBe(1);
+
+    const afterEraseA = await adminSql<{ cnt: string }>(
+      `SELECT count(*)::text AS cnt FROM ludy_sign.envelope_change_request WHERE org_id = $1 AND envelope_id = $2`,
+      [orgId, seeded.envelopeId],
+    );
+    expect(Number(afterEraseA.rows[0]?.cnt ?? '1')).toBe(0);
   });
 });

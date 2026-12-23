@@ -550,29 +550,9 @@ BEGIN
         )
         OR (
           p_kind = 'email'
-          AND (
-            EXISTS (
-              SELECT 1
-              FROM ludy_sign.envelope_change_request cr
-              WHERE cr.org_id = s.org_id
-                AND cr.signer_id = s.id
-                AND cr.signer_identity_hash IS DISTINCT FROM pg_catalog.encode(
-                  pg_catalog.sha256(
-                    pg_catalog.convert_to(
-                      s.org_id::text
-                        || '|' || s.id::text
-                        || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(s.name, '')))
-                        || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(s.email, '')))
-                        || '|' || s.delegation_count::text,
-                      'UTF8'
-                    )
-                  ),
-                  'hex'
-                )
-            )
-            OR EXISTS (
-              SELECT 1
-              FROM ludy_sign.envelope_comment c
+          AND EXISTS (
+            SELECT 1
+            FROM ludy_sign.envelope_comment c
             WHERE c.org_id = e.org_id
               AND c.envelope_id = e.id
               AND c.author_type = 'signer'
@@ -668,24 +648,44 @@ BEGIN
         FROM ludy_sign.signer s
         WHERE s.org_id = v_org
           AND s.id = ANY (v_signer_ids)
-          AND EXISTS (
-            SELECT 1
-            FROM ludy_sign.envelope_comment c
-            WHERE c.org_id = s.org_id
-              AND c.signer_id = s.id
-              AND c.signer_identity_hash IS DISTINCT FROM pg_catalog.encode(
-                pg_catalog.sha256(
-                  pg_catalog.convert_to(
-                    s.org_id::text
-                      || '|' || s.id::text
-                      || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(s.name, '')))
-                      || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(s.email, '')))
-                      || '|' || s.delegation_count::text,
-                    'UTF8'
-                  )
-                ),
-                'hex'
-              )
+          AND (
+            EXISTS (
+              SELECT 1
+              FROM ludy_sign.envelope_change_request cr
+              WHERE cr.org_id = s.org_id
+                AND cr.signer_id = s.id
+                AND cr.signer_identity_hash IS DISTINCT FROM pg_catalog.encode(
+                  pg_catalog.sha256(
+                    pg_catalog.convert_to(
+                      s.org_id::text
+                        || '|' || s.id::text
+                        || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(s.name, '')))
+                        || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(s.email, '')))
+                        || '|' || s.delegation_count::text,
+                      'UTF8'
+                    )
+                  ),
+                  'hex'
+                )
+            )
+            OR EXISTS (
+              SELECT 1
+              FROM ludy_sign.envelope_comment c
+              WHERE c.org_id = s.org_id
+                AND c.signer_id = s.id
+                AND c.signer_identity_hash IS DISTINCT FROM pg_catalog.encode(
+                  pg_catalog.sha256(
+                    pg_catalog.convert_to(
+                      s.org_id::text
+                        || '|' || s.id::text
+                        || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(s.name, '')))
+                        || '|' || pg_catalog.lower(pg_catalog.btrim(COALESCE(s.email, '')))
+                        || '|' || s.delegation_count::text,
+                      'UTF8'
+                    )
+                  ),
+                  'hex'
+                )
             )
           )
         ORDER BY s.id

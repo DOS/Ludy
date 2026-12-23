@@ -270,13 +270,22 @@ const signEnvelopeChangeRequestsSummarySource = defineQuery({
       isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
       ctx.trx
         .selectFrom('ludy_sign.envelope_page_text')
-        .select(['page_number', 'page_text'])
+        .select(['global_page_number', 'page_text'])
         .where('org_id', '=', ctx.orgId)
         .where('envelope_id', '=', env.id)
-        .orderBy('page_number', 'asc')
-        .limit(25)
+        .orderBy('global_page_number', 'asc')
+        .limit(100)
         .execute(),
     ]);
+
+    const citedPages = new Set(rows.map((r) => r.page_number));
+    const nonEmptyPages = pageRows
+      .filter((p) => p.page_text.trim().length > 0)
+      .map((p) => ({ page: p.global_page_number, text: p.page_text }));
+    const prioritizedPages = [
+      ...nonEmptyPages.filter((p) => citedPages.has(p.page)),
+      ...nonEmptyPages.filter((p) => !citedPages.has(p.page)),
+    ].slice(0, 10);
 
     const rules = effectiveRules.filter((r) => r.active).slice(0, 15);
     return {
@@ -298,9 +307,7 @@ const signEnvelopeChangeRequestsSummarySource = defineQuery({
         severity: r.severity,
         matchKeywords: [...r.matchKeywords],
       })),
-      pages: pageRows
-        .filter((p) => p.page_text.trim().length > 0)
-        .map((p) => ({ page: p.page_number, text: p.page_text })),
+      pages: prioritizedPages,
       aiStopped,
     };
   },
