@@ -768,7 +768,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const hasUserId = Boolean(userId && userId.trim().length > 0);
 
   const [activeTab, setActiveTab] = useState<MeetingDetailMobileTab>(() =>
-    resolveInitialMobileMeetingTab(initialSegmentId),
+    resolveInitialMobileMeetingTab(isValidUuid(initialSegmentId) ? initialSegmentId : null),
   );
   const [cachedDetail, setCachedDetail] = useState<CachedMeetingDetail | null>(null);
   const [cacheLoaded, setCacheLoaded] = useState(false);
@@ -1009,7 +1009,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     pendingScrollSegmentIdRef.current = null;
     lastScrolledYRef.current = null;
     userScrolledRef.current = false;
-    setActiveTab(resolveInitialMobileMeetingTab(initialSegmentId));
+    // initialSegmentId is synced via the dedicated [targetSegmentId, meetingId] effect below.
+    setActiveTab(resolveInitialMobileMeetingTab(isValidUuid(initialSegmentId) ? initialSegmentId : null));
     setCachedDetail(null);
     setCacheLoaded(false);
     setAcceptingItemId(null);
@@ -1348,10 +1349,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   useEffect(() => {
     if (activeTab !== 'transcript') {
       transcriptPanelYRef.current = null;
-      transcriptCardYRef.current = null;
-      segmentListYRef.current = null;
-      focusedSegmentYRef.current = null;
-      segmentYMapRef.current = {};
+      lastScrolledYRef.current = null;
     }
   }, [activeTab]);
 
@@ -1881,11 +1879,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   function maybeScrollToSegmentId(segmentId: string) {
     if (activeTab !== 'transcript') return false;
+    const panelY = transcriptPanelYRef.current;
     const cardY = transcriptCardYRef.current;
     const listY = segmentListYRef.current;
     const segY = segmentYMapRef.current[segmentId];
-    if (cardY === null || listY === null || segY === undefined) return false;
-    const panelY = transcriptPanelYRef.current ?? 0;
+    if (panelY === null || cardY === null || listY === null || segY === undefined) return false;
     const targetY = Math.max(0, panelY + cardY + listY + segY - 24);
     lastAutoScrolledIdRef.current = segmentId;
     scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
@@ -2232,11 +2230,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   function maybeScrollToFocusedSegment() {
     if (activeTab !== 'transcript' || !resolvedFocusedSegmentId || userScrolledRef.current) return;
+    const panelY = transcriptPanelYRef.current;
     const cardY = transcriptCardYRef.current;
     const listY = segmentListYRef.current;
     const segY = focusedSegmentYRef.current;
-    if (cardY === null || listY === null || segY === null) return;
-    const panelY = transcriptPanelYRef.current ?? 0;
+    if (panelY === null || cardY === null || listY === null || segY === null) return;
     const targetY = Math.max(0, panelY + cardY + listY + segY - 24);
     if (lastScrolledYRef.current !== null && Math.abs(targetY - lastScrolledYRef.current) <= 8) {
       return;
@@ -4472,9 +4470,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     [allActionItems],
   );
   const canJumpNextMeeting = Boolean(
-    effectiveIsRecorder && role !== 'viewer' && hasPublishedMinutes && !resultsRestricted,
+    effectiveIsRecorder && role !== 'viewer' && hasPublishedMinutes && !resultsRestricted && !accessRevoked,
   );
-  const canJumpMinutesLink = Boolean(!resultsRestricted && hasPublishedMinutes);
+  const canJumpMinutesLink = Boolean(!resultsRestricted && hasPublishedMinutes && !accessRevoked);
   const postStripModel = useMemo(
     () =>
       buildMobilePostStripModel({
@@ -5399,6 +5397,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             accessibilityElementsHidden={activeTab !== 'transcript'}
             importantForAccessibility={activeTab === 'transcript' ? 'auto' : 'no-hide-descendants'}
             onLayout={(event) => {
+              if (activeTab !== 'transcript' || event.nativeEvent.layout.height <= 0) return;
               transcriptPanelYRef.current = event.nativeEvent.layout.y;
               maybeScrollToFocusedSegment();
               if (pendingScrollSegmentIdRef.current && maybeScrollToSegmentId(pendingScrollSegmentIdRef.current)) {
@@ -5531,6 +5530,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
           <View
             onLayout={(event) => {
+              if (activeTab !== 'transcript') return;
               transcriptCardYRef.current = event.nativeEvent.layout.y;
               maybeScrollToFocusedSegment();
               if (pendingScrollSegmentIdRef.current && maybeScrollToSegmentId(pendingScrollSegmentIdRef.current)) {
@@ -5603,6 +5603,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             ) : (
               <View
                 onLayout={(event) => {
+                  if (activeTab !== 'transcript') return;
                   segmentListYRef.current = event.nativeEvent.layout.y;
                   maybeScrollToFocusedSegment();
                   if (pendingScrollSegmentIdRef.current && maybeScrollToSegmentId(pendingScrollSegmentIdRef.current)) {
@@ -6024,6 +6025,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                     <View
                       key={segment.id}
                       onLayout={(event) => {
+                        if (activeTab !== 'transcript') return;
                         segmentYMapRef.current[segment.id] = event.nativeEvent.layout.y;
                         if (isFocused) {
                           focusedSegmentYRef.current = event.nativeEvent.layout.y;

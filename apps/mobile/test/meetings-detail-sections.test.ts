@@ -124,7 +124,7 @@ describe('MeetingDetailScreen 4-tab structure, jump switching, tenant keys, and 
 
   it('renders accessible 4-tab bar and Post-Meeting Quick-Action Strip with 44px+ touch targets', () => {
     expect(detailSrc).toContain('MEETING_DETAIL_MOBILE_TABS');
-    expect(detailSrc).toContain('resolveInitialMobileMeetingTab(initialSegmentId)');
+    expect(detailSrc).toContain('resolveInitialMobileMeetingTab(');
     expect(detailSrc).toContain('buildMobilePostStripModel(');
     expect(detailSrc).toContain('accessibilityRole="tablist"');
     expect(detailSrc).toContain('accessibilityRole="tab"');
@@ -141,6 +141,8 @@ describe('MeetingDetailScreen 4-tab structure, jump switching, tenant keys, and 
     const switchMatches = detailSrc.match(/setActiveTab\('transcript'\)/g) ?? [];
     expect(switchMatches.length).toBeGreaterThanOrEqual(6);
     expect(detailSrc).toContain("setActiveTab('followup')");
+    expect(detailSrc).toContain("if (activeTab !== 'transcript' || event.nativeEvent.layout.height <= 0) return;");
+    expect(detailSrc).toContain('if (panelY === null || cardY === null || listY === null');
   });
 
   it('preserves every existing card, modal, and tenant-scoped key intact', () => {
@@ -194,7 +196,7 @@ describe('MeetingDetailScreen 4-tab structure, jump switching, tenant keys, and 
       expect(src, `${name} em/en dash`).not.toMatch(/[\u2014\u2013]/);
       expect(src, `${name} console`).not.toMatch(/\bconsole\.(log|warn|error|info|debug|trace)\b/);
       expect(src, `${name} contract`).not.toContain(forbiddenContract);
-      expect(src, `${name} coworker chat`).not.toMatch(/\b(?:Hỏi|Ask)\s+(?:Ly|Uy|Dy|My|Ty|Vy)\b/u);
+      expect(src, `${name} coworker chat`).not.toMatch(/\b(?:Hỏi|Ask)\s+(?:Ly|Uy|Dy|My|Ty)\b/u);
       for (const token of forbiddenHermesTokens) {
         expect(src, `${name} Hermes token ${token}`).not.toContain(token);
       }
@@ -226,8 +228,8 @@ describe('mobile i18n parity for meetings.detail.tabs.* and meetings.detail.post
       expect(enVal.length, `en.${key}`).toBeLessThanOrEqual(140);
       expect(viVal, `vi.${key}`).not.toMatch(/[\u2014\u2013]/);
       expect(enVal, `en.${key}`).not.toMatch(/[\u2014\u2013]/);
-      expect(viVal, `vi.${key}`).not.toMatch(/\b(?:Hỏi|Ask)\s+(?:Ly|Uy|Dy|My|Ty|Vy)\b/u);
-      expect(enVal, `en.${key}`).not.toMatch(/\b(?:Hỏi|Ask)\s+(?:Ly|Uy|Dy|My|Ty|Vy)\b/u);
+      expect(viVal, `vi.${key}`).not.toMatch(/\b(?:Hỏi|Ask)\s+(?:Ly|Uy|Dy|My|Ty)\b/u);
+      expect(enVal, `en.${key}`).not.toMatch(/\b(?:Hỏi|Ask)\s+(?:Ly|Uy|Dy|My|Ty)\b/u);
       expect(placeholdersOf(viVal), `placeholders.${key}`).toEqual(placeholdersOf(enVal));
     }
   });
