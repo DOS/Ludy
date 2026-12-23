@@ -407,7 +407,20 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       }
     });
 
-    // Test connection (read-only) records health status without sending email.
+    // Test connection (read-only) checks both API key and that the org's default sender domain is verified in Resend.
+    const testMissingDomain = await testEmailProviderAccount({
+      runtime: api,
+      broker: vault1,
+      orgId,
+      actor: asFreshOwner(owner),
+      idempotencyKey: randomUUID(),
+      apiBaseUrl: 'https://api.ludy.test',
+      fetch: async () => new Response(JSON.stringify({ data: [] }), { status: 200 }),
+    });
+    expect(testMissingDomain.ok).toBe(false);
+    expect(testMissingDomain.status).toBe('error');
+    expect(testMissingDomain.code).toBe('RESEND_DOMAIN_NOT_VERIFIED');
+
     const testOk = await testEmailProviderAccount({
       runtime: api,
       broker: vault1,
@@ -418,7 +431,10 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       fetch: async (input, init) => {
         expect(String(input)).toBe('https://api.resend.com/domains');
         expect(init?.method).toBe('GET');
-        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+        return new Response(
+          JSON.stringify({ data: [{ name: `byo-${orgId.slice(0, 8)}.example.test`, status: 'verified' }] }),
+          { status: 200 },
+        );
       },
     });
     expect(testOk.ok).toBe(true);
@@ -1212,6 +1228,81 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     } finally {
       await stopWorker();
     }
+
+    // 5f. Unverified sender domain rejection on Resend (403 validation_error) pauses the BYO account
+    //     immediately so a second queued message is neither swept nor sent (no campaign recipient burn).
+    const unverifiedOrg = await makeOrg();
+    await configureEmailProviderAccount({
+      runtime: api,
+      broker: vault1,
+      orgId: unverifiedOrg.orgId,
+      actor: asFreshOwner(unverifiedOrg.owner),
+      input: { provider: 'resend', apiKey: `re_unver_${randomBytes(8).toString('hex')}`, idempotencyKey: randomUUID() },
+      apiBaseUrl: 'https://api.ludy.test',
+    });
+    const unverMsg1 = await worker.execute<{ id: string }>(
+      'kernel.byo_test.queue',
+      { stream: 'marketing', templateKey: 'email.test_byo', to: 'unver-1@example.test' },
+      { actor: asFreshOwner(unverifiedOrg.owner), orgId: unverifiedOrg.orgId },
+    );
+    const unverMsg2 = await worker.execute<{ id: string }>(
+      'kernel.byo_test.queue',
+      { stream: 'marketing', templateKey: 'email.test_byo', to: 'unver-2@example.test' },
+      { actor: asFreshOwner(unverifiedOrg.owner), orgId: unverifiedOrg.orgId },
+    );
+    let unverFetchCalls = 0;
+    const unverOutcome1 = await runMailJob(
+      {
+        runtime: worker,
+        mailer: platformMailer,
+        templates,
+        broker: vault1,
+        publicUrl: 'https://app.ludy.test',
+        bounceDomain: null,
+        workerDb,
+        byoFetch: async () => {
+          unverFetchCalls += 1;
+          return new Response(
+            JSON.stringify({ statusCode: 403, name: 'validation_error', message: 'The domain is not verified.' }),
+            { status: 403 },
+          );
+        },
+      },
+      { orgId: unverifiedOrg.orgId, messageId: unverMsg1.id },
+    );
+    expect(unverOutcome1).toEqual({ action: 'recorded', outcome: 'failed', code: 'RESEND_DOMAIN_NOT_VERIFIED' });
+    expect(unverFetchCalls).toBe(1);
+    const sweptAfterUnverified: MailJob[] = [];
+    await sweepMail(
+      {
+        send: async (_q, data) => {
+          sweptAfterUnverified.push(data);
+        },
+      },
+      workerDb,
+      worker,
+      platformMailer,
+      vault1,
+    );
+    expect(sweptAfterUnverified.some((j) => j.messageId === unverMsg2.id)).toBe(false);
+    const unverOutcome2 = await runMailJob(
+      {
+        runtime: worker,
+        mailer: platformMailer,
+        templates,
+        broker: vault1,
+        publicUrl: 'https://app.ludy.test',
+        bounceDomain: null,
+        workerDb,
+        byoFetch: async () => {
+          unverFetchCalls += 1;
+          return new Response(JSON.stringify({ id: 'should_not_send' }), { status: 200 });
+        },
+      },
+      { orgId: unverifiedOrg.orgId, messageId: unverMsg2.id },
+    );
+    expect(unverOutcome2).toEqual({ action: 'none', reason: 'BYO_AUTH_PAUSED' });
+    expect(unverFetchCalls).toBe(1);
 
     // 6. org_purge deletes provider_account, provider_account_secret, and provider_event_pending.
     await admin(async (c) => {

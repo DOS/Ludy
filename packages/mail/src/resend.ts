@@ -99,9 +99,9 @@ async function classifyResponse(response: Response): Promise<SendResult> {
     const errName = (errBody?.name ?? '').toLowerCase();
     const errMsg = (errBody?.message ?? '').toLowerCase();
     // Resend returns 403 validation_error when the sender domain is not verified in the org's Resend account;
-    // do not misclassify a domain verification mismatch as an invalid API key.
+    // classify distinctly as unverified_sender so BYO mail pauses immediately without burning remaining recipients.
     if (errName === 'validation_error' || errMsg.includes('domain is not verified') || errMsg.includes('not verified')) {
-      return { status: 'rejected', error: 'bad_request', code: 'RESEND_DOMAIN_NOT_VERIFIED' };
+      return { status: 'rejected', error: 'unverified_sender', code: 'RESEND_DOMAIN_NOT_VERIFIED' };
     }
     return { status: 'rejected', error: 'auth', code };
   }
@@ -251,12 +251,50 @@ function isPrintableResendKey(value: string): boolean {
   return true;
 }
 
+async function readBoundedDomainsJson(response: Response, maxBytes = 128 * 1024): Promise<Array<{ name?: unknown; status?: unknown }> | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (total + value.byteLength > maxBytes) {
+        return null;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } catch {
+    return null;
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  if (total === 0) return null;
+  try {
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    const parsed = JSON.parse(new TextDecoder('utf-8').decode(merged)) as { data?: unknown };
+    return Array.isArray(parsed?.data) ? (parsed.data as Array<{ name?: unknown; status?: unknown }>) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Verifies a Resend API key with a read-only GET https://api.resend.com/domains call.
+ * When expectedDomain is provided, also checks that the domain is listed with status 'verified' in Resend.
  * Never logs or returns raw credentials or provider error messages.
  */
 export async function testResendConnection(options: {
   apiKey: string;
+  expectedDomain?: string | null;
   fetch?: typeof fetch;
   timeoutMs?: number;
 }): Promise<EmailProviderHealthCheckResult> {
@@ -287,7 +325,25 @@ export async function testResendConnection(options: {
     };
   }
   if (response.ok) {
-    await response.body?.cancel().catch(() => undefined);
+    const expected = options.expectedDomain?.trim().toLowerCase();
+    if (expected) {
+      const domains = await readBoundedDomainsJson(response);
+      if (!domains) {
+        return { ok: false, status: 'error', code: 'RESEND_DOMAIN_CHECK_FAILED' };
+      }
+      const verified = domains.some(
+        (d) =>
+          typeof d?.name === 'string' &&
+          d.name.trim().toLowerCase() === expected &&
+          typeof d?.status === 'string' &&
+          d.status.trim().toLowerCase() === 'verified',
+      );
+      if (!verified) {
+        return { ok: false, status: 'error', code: 'RESEND_DOMAIN_NOT_VERIFIED' };
+      }
+    } else {
+      await response.body?.cancel().catch(() => undefined);
+    }
     return { ok: true, status: 'ok', code: 'RESEND_OK' };
   }
   if (response.status >= 300 && response.status < 400) {

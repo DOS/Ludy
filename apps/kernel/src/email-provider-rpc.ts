@@ -502,8 +502,25 @@ export async function testEmailProviderAccount(args: {
       if (!payload || payload.provider !== existing.account.provider) {
         check = { ok: false, status: 'auth_error', code: 'BYO_SECRET_UNSEAL_FAILED' };
       } else if (payload.provider === 'resend') {
+        const domainList = await args.runtime.query<{
+          domains: Array<{ domain: string; status: string; isDefault: boolean; verifiedAt: string | null; createdAt: string }>;
+        }>('email.sender_domain.list', {}, { actor: args.actor, orgId: args.orgId });
+        const verifiedDomains = domainList.domains
+          .filter((d) => d.status === 'verified')
+          .sort((a, b) => {
+            if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+            const aVer = a.verifiedAt ? Date.parse(a.verifiedAt) : -Infinity;
+            const bVer = b.verifiedAt ? Date.parse(b.verifiedAt) : -Infinity;
+            if (aVer !== bVer) return bVer - aVer;
+            const aCre = Date.parse(a.createdAt);
+            const bCre = Date.parse(b.createdAt);
+            if (aCre !== bCre) return aCre - bCre;
+            return a.domain.localeCompare(b.domain);
+          });
+        const expectedDomain = verifiedDomains[0]?.domain ?? null;
         check = await testResendConnection({
           apiKey: payload.apiKey,
+          expectedDomain,
           ...(args.fetch ? { fetch: args.fetch } : {}),
         });
       } else if (payload.provider === 'ses') {
@@ -529,6 +546,8 @@ export async function testEmailProviderAccount(args: {
     payload = null;
   }
 
+  // Each live connection check produces a fresh check result and updated_at precondition, so derive a
+  // distinct idempotency key per check rather than reusing the RPC caller's key across retries.
   const updated = await args.runtime.execute<EmailProviderAccountView>(
     'email.provider.record_health',
     {
@@ -538,7 +557,7 @@ export async function testEmailProviderAccount(args: {
       code: check.code,
       expectedAccountUpdatedAt: existing.account.updatedAt,
     },
-    { actor: args.actor, orgId: args.orgId, idempotencyKey: args.idempotencyKey },
+    { actor: args.actor, orgId: args.orgId, idempotencyKey: randomUUID() },
   );
 
   const sendOnlyStillPaused = updated.status === 'auth_error' && check.ok && check.code === 'SES_SEND_ONLY_OK';

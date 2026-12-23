@@ -910,6 +910,7 @@ const CALL_ERROR_KIND = {
   suppressed_by_provider: 'bad_request',
   rate_limited: 'rate_limited',
   auth: 'permission',
+  unverified_sender: 'permission',
   bad_request: 'bad_request',
   transient: 'transient',
 } as const;
@@ -928,7 +929,9 @@ export const recordQueuedMail = defineCommand({
       .string()
       .regex(/^[A-Z][A-Z0-9_]{0,63}$/)
       .optional(),
-    errorKind: z.enum(['invalid_recipient', 'suppressed_by_provider', 'rate_limited', 'auth', 'bad_request', 'transient']).optional(),
+    errorKind: z
+      .enum(['invalid_recipient', 'suppressed_by_provider', 'rate_limited', 'auth', 'unverified_sender', 'bad_request', 'transient'])
+      .optional(),
     suppressionScope: z.enum(['all', 'marketing']).optional(),
     providerMessageId: z.string().min(1).max(255).optional(),
   }),

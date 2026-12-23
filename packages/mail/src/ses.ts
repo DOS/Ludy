@@ -293,6 +293,9 @@ function classifyMessageRejected(message: string): MailErrorKind {
   if (/(?:account[- ]level )?suppression list|address(?: is)? blacklisted/i.test(message)) {
     return 'suppressed_by_provider';
   }
+  if (/\b(?:email address|identity|domain)\s+is\s+not\s+verified\b|\bfailed\s+the\s+check\s+in\s+region\b/i.test(message)) {
+    return 'unverified_sender';
+  }
   return 'bad_request';
 }
 
@@ -317,6 +320,9 @@ async function classifySesResponse(response: Response): Promise<SendResult> {
   }
   if (response.status === 401 || response.status === 403 || (errorType !== undefined && AUTH_ERROR_TYPES.has(errorType))) {
     return { status: 'rejected', error: 'auth', code };
+  }
+  if (errorType === 'MailFromDomainNotVerifiedException') {
+    return { status: 'rejected', error: 'unverified_sender', code };
   }
   if (errorType === 'MessageRejected') {
     const message = typeof body?.message === 'string' ? body.message : typeof body?.Message === 'string' ? body.Message : '';

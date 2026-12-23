@@ -265,11 +265,20 @@ describe('SES send & RFC 5322 raw MIME', () => {
         code: type ? `SES_${status}_${type}` : `SES_${status}`,
       });
     }
-    for (const type of ['SendingPausedException', 'AccountSuspendedException', 'BadRequestException', 'MailFromDomainNotVerifiedException']) {
+    for (const type of ['SendingPausedException', 'AccountSuspendedException', 'BadRequestException']) {
       expect(await send(errRes(400, type))).toEqual({ status: 'rejected', error: 'bad_request', code: `SES_400_${type}` });
     }
+    expect(await send(errRes(400, 'MailFromDomainNotVerifiedException'))).toEqual({
+      status: 'rejected',
+      error: 'unverified_sender',
+      code: 'SES_400_MailFromDomainNotVerifiedException',
+    });
+    expect(await send(errRes(400, 'MessageRejected', 'Email address is not verified'))).toEqual({
+      status: 'rejected',
+      error: 'unverified_sender',
+      code: 'SES_400_MessageRejected',
+    });
     for (const msg of [
-      'Email address is not verified',
       "Missing final '@domain'",
       'Illegal address',
       'Domain contains control or whitespace',

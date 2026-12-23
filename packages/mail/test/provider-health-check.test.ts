@@ -22,6 +22,22 @@ describe('BYO email provider read-only connection checks (#11940)', () => {
     expect(calls[0]?.init?.method).toBe('GET');
     expect(calls[0]?.init?.redirect).toBe('manual');
 
+    const verifiedDomainOk = await testResendConnection({
+      apiKey: 'test-resend-key',
+      expectedDomain: 'mail.example.test',
+      fetch: async () =>
+        new Response(JSON.stringify({ data: [{ name: 'mail.example.test', status: 'verified' }] }), { status: 200 }),
+    });
+    expect(verifiedDomainOk).toEqual({ ok: true, status: 'ok', code: 'RESEND_OK' });
+
+    const missingDomain = await testResendConnection({
+      apiKey: 'test-resend-key',
+      expectedDomain: 'mail.example.test',
+      fetch: async () =>
+        new Response(JSON.stringify({ data: [{ name: 'other.example.test', status: 'verified' }] }), { status: 200 }),
+    });
+    expect(missingDomain).toEqual({ ok: false, status: 'error', code: 'RESEND_DOMAIN_NOT_VERIFIED' });
+
     const authFail = await testResendConnection({
       apiKey: 're_bad_key',
       fetch: async () => new Response('unauthorized', { status: 401 }),

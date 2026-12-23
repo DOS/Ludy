@@ -53,7 +53,14 @@ export interface MailAttachment {
 // of the same mail, 'never' when a repeat may deliver it twice.
 export type RetrySafety = 'safe' | 'idempotent' | 'reconcile_only' | 'never';
 
-export type MailErrorKind = 'invalid_recipient' | 'suppressed_by_provider' | 'rate_limited' | 'auth' | 'bad_request' | 'transient';
+export type MailErrorKind =
+  | 'invalid_recipient'
+  | 'suppressed_by_provider'
+  | 'rate_limited'
+  | 'auth'
+  | 'unverified_sender'
+  | 'bad_request'
+  | 'transient';
 
 // 'rejected': the provider did not take the mail, for the reason `error` names (`transient` and `rate_limited` may
 // succeed later). 'unknown': the provider may have taken it (a timeout, a 5xx after the request was sent).

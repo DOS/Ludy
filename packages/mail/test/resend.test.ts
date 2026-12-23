@@ -70,7 +70,7 @@ describe('Resend send', () => {
           { status: 403 },
         ),
       ),
-    ).toEqual({ status: 'rejected', error: 'bad_request', code: 'RESEND_DOMAIN_NOT_VERIFIED' });
+    ).toEqual({ status: 'rejected', error: 'unverified_sender', code: 'RESEND_DOMAIN_NOT_VERIFIED' });
     expect(await send(json(422))).toEqual({ status: 'rejected', error: 'bad_request', code: 'RESEND_422' });
     expect(await send(json(409))).toEqual({ status: 'rejected', error: 'transient', code: 'RESEND_409' });
     // A 5xx or a lost connection may follow an accepted mail: unknown, and safe to repeat under the same key.

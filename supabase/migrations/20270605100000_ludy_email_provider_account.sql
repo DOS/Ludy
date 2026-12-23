@@ -605,15 +605,17 @@ BEGIN
     RETURN 0;
   END IF;
 
-  SELECT pg_catalog.count(*) INTO v_total FROM ludy_email.provider_event_pending;
-  IF v_total >= 10000 THEN
-    RAISE EXCEPTION 'PROVIDER_EVENT_BACKLOG_FULL' USING ERRCODE = '53000';
-  END IF;
+  -- Enforce per-org backlog cap first, and reserve a 200-event floor per org under the raised global cap
+  -- so noisy tenants with full backlogs cannot block healthy tenants' bounce/complaint webhooks.
   SELECT pg_catalog.count(*) INTO v_org_total
   FROM ludy_email.provider_event_pending p
   WHERE p.org_id = p_org;
   IF v_org_total >= 2000 THEN
     RAISE EXCEPTION 'PROVIDER_EVENT_ORG_BACKLOG_FULL' USING ERRCODE = '53000';
+  END IF;
+  SELECT pg_catalog.count(*) INTO v_total FROM ludy_email.provider_event_pending;
+  IF v_total >= 100000 AND v_org_total >= 200 THEN
+    RAISE EXCEPTION 'PROVIDER_EVENT_BACKLOG_FULL' USING ERRCODE = '53000';
   END IF;
 
   INSERT INTO ludy_email.provider_event_pending (
