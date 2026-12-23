@@ -3628,7 +3628,7 @@ export function ReplyBox({
                 role="listbox"
                 aria-label={t('noteMentionListLabel')}
                 data-testid="note-mention-popover"
-                className="absolute right-3 bottom-full left-3 z-20 mb-1 max-h-48 overflow-y-auto rounded-xl bg-popover p-1 shadow-md ring-1 ring-border"
+                className="absolute right-3 bottom-full left-3 z-20 mb-1 max-h-48 overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-xs"
               >
                 {mentionCandidates.map((member, idx) => {
                   const label = member.displayName ?? member.email;
