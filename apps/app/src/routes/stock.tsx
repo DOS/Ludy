@@ -102,7 +102,7 @@ function ItemForm({ initial, legalEntityId, locked, onClose }: { initial: ItemFo
   const flag = (field: ItemField) => (failing === field ? { 'aria-invalid': true as const, 'aria-describedby': `${id}-error` } : {});
   const ready = form.code.trim() !== '' && form.name.trim() !== '' && form.unit.trim() !== '' && form.stockAccount.trim() !== '';
   return (
-    <Card className="mb-6 block p-4" aria-label={form.itemId ? t('editTitle') : t('newTitle')} data-testid="stock-item-form">
+    <Card className="accounting-panel-reveal mb-6 block p-4" aria-label={form.itemId ? t('editTitle') : t('newTitle')} data-testid="stock-item-form">
       <h2 className="text-base font-medium text-foreground">{form.itemId ? t('editTitle') : t('newTitle')}</h2>
       <div className="mt-3 grid gap-3 sm:grid-cols-3">
         <div className="space-y-1">
@@ -148,10 +148,10 @@ function ItemForm({ initial, legalEntityId, locked, onClose }: { initial: ItemFo
       {locked && <p className="mt-2 text-xs text-subtle-foreground">{t('lockedHint')}</p>}
       {save.error && <ErrorText id={`${id}-error`}>{errorMessage(save.error)}</ErrorText>}
       <div className="mt-4 flex flex-wrap gap-2">
-        <Button loading={save.isPending} disabled={!ready} onClick={() => save.mutate()} data-testid="stock-item-save">
+        <Button className="max-md:min-h-11" loading={save.isPending} disabled={!ready} onClick={() => save.mutate()} data-testid="stock-item-save">
           {t('save')}
         </Button>
-        <Button variant="ghost" onClick={onClose}>
+        <Button variant="ghost" className="max-md:min-h-11" onClick={onClose}>
           {t('cancel')}
         </Button>
       </div>
@@ -186,20 +186,21 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
     },
   });
   return (
-    <Card className="mb-6 block p-4" data-testid="stock-moves">
+    <Card className="accounting-panel-reveal mb-6 block p-4" data-testid="stock-moves">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <h2 className="text-base font-medium text-foreground">{t('movesTitle', { name: item.name })}</h2>
-        <Button variant="ghost" size="sm" onClick={onClose}>
+        <Button variant="ghost" size="sm" className="max-md:min-h-11" onClick={onClose}>
           {t('close')}
         </Button>
       </div>
       {moves.isPending ? (
-        <TableSkeleton columns={4} />
+        <TableSkeleton columns={4} rows={5} rowClassName="min-h-11 py-2" />
       ) : moves.error ? (
         <LoadError error={moves.error} refetch={moves.refetch} isFetching={moves.isFetching} />
       ) : moves.data.length === 0 ? (
         <p className="mt-3 text-sm text-subtle-foreground">{t('movesEmpty')}</p>
       ) : (
+        <div className="accounting-table-region">
         <DataTable head={[t('moveDate'), t('moveQuantity'), t('moveSource'), '']} numeric={[1]}>
           {moves.data.map((m) => (
             <TableRow key={m.id} data-testid="stock-move">
@@ -241,7 +242,7 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
                   )
                 )}
                 {m.reversed ? (
-                  <Badge variant="secondary">{t('reversed')}</Badge>
+                  <Badge variant="secondary" className="accounting-status-badge">{t('reversed')}</Badge>
                 ) : (
                   canWrite &&
                   !m.isOpening &&
@@ -285,6 +286,7 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
             </TableRow>
           ))}
         </DataTable>
+        </div>
       )}
       {moves.data?.some((m) => m.source === 'sale_return') && (
         <p className="mt-3 text-xs text-subtle-foreground" data-testid="stock-return-hint">
@@ -334,24 +336,24 @@ function CardPanel({
   const exportXlsx = useStockExport(month, legalEntityId, warehouseId);
   const card = useQuery(orpc.stock.card.queryOptions({ input: { itemId: item.id, month, ...(warehouseId ? { warehouseId } : {}) } }));
   return (
-    <Card className="mb-6 block p-4" data-testid="stock-card">
+    <Card className="accounting-panel-reveal mb-6 block p-4" data-testid="stock-card">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <h3 className="text-base font-medium text-foreground">
           {t('cardTitle', { name: item.name, month })}{' '}
-          {card.data && <Badge variant={card.data.provisional ? 'secondary' : 'success'}>{card.data.provisional ? t('provisional') : t('closedBadge')}</Badge>}
+          {card.data && <Badge variant={card.data.provisional ? 'secondary' : 'success'} className="accounting-status-badge">{card.data.provisional ? t('provisional') : t('closedBadge')}</Badge>}
         </h3>
         <span className="flex gap-1">
-          <Button variant="ghost" size="sm" loading={exportXlsx.isPending} onClick={() => exportXlsx.mutate(item.id)} data-testid="stock-card-export">
+          <Button variant="ghost" size="sm" className="max-md:min-h-11" loading={exportXlsx.isPending} onClick={() => exportXlsx.mutate(item.id)} data-testid="stock-card-export">
             {t('export')}
           </Button>
-          <Button variant="ghost" size="sm" onClick={onClose}>
+          <Button variant="ghost" size="sm" className="max-md:min-h-11" onClick={onClose}>
             {t('close')}
           </Button>
         </span>
       </div>
       {exportXlsx.error && <ErrorText>{errorMessage(exportXlsx.error)}</ErrorText>}
       {card.isPending ? (
-        <TableSkeleton columns={5} />
+        <TableSkeleton columns={5} rows={5} />
       ) : card.error ? (
         <LoadError error={card.error} refetch={card.refetch} isFetching={card.isFetching} />
       ) : (
@@ -362,6 +364,7 @@ function CardPanel({
           {card.data.moves.length === 0 ? (
             <p className="mt-3 text-sm text-subtle-foreground">{t('movesEmpty')}</p>
           ) : (
+            <div className="accounting-table-region">
             <DataTable head={[t('moveDate'), t('moveSource'), t('moveQuantity'), t('cardValue'), t('balance')]} numeric={[2, 3, 4]}>
               {card.data.moves.map((m) => (
                 <TableRow key={m.id}>
@@ -373,6 +376,7 @@ function CardPanel({
                 </TableRow>
               ))}
             </DataTable>
+            </div>
           )}
         </>
       )}
@@ -425,12 +429,12 @@ function CloseMonthCard({ month, legalEntityId, slug }: { month: string; legalEn
   const outcome = close.data;
   if (outcome?.kind === 'requested' || outcome?.kind === 'closed') {
     return (
-      <Alert className="mb-4" data-testid="stock-close-done">
+      <Alert className="accounting-panel-reveal mb-4" role="status" aria-live="polite" data-testid="stock-close-done">
         <AlertDescription>
           {outcome.kind === 'requested' ? (
             <>
               {t('closeRequested', { month })}{' '}
-              <Link to="/$slug/inbox/$id" params={{ slug, id: outcome.proposalId }} className="text-link underline">
+              <Link to="/$slug/inbox/$id" params={{ slug, id: outcome.proposalId }} className="inline-flex min-h-11 items-center rounded-sm text-link underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0">
                 {t('closeViewProposal')}
               </Link>
             </>
@@ -448,20 +452,20 @@ function CloseMonthCard({ month, legalEntityId, slug }: { month: string; legalEn
     close.error && <ErrorText>{errorMessage(close.error)}</ErrorText>
   );
   const card = direct ? (
-    <Card className="mb-4 block p-4" data-testid="stock-close-direct">
+    <Card className="accounting-panel-reveal mb-4 block p-4" data-testid="stock-close-direct">
       <p className="max-w-3xl text-sm text-foreground">{t('closeDirectWarning', { month })}</p>
       {error}
       <div className="mt-3 flex gap-2">
-        <Button loading={close.isPending} onClick={() => close.mutate(true)} data-testid="stock-close-direct-submit">
+        <Button className="max-md:min-h-11" loading={close.isPending} onClick={() => close.mutate(true)} data-testid="stock-close-direct-submit">
           {t('closeDirectSubmit')}
         </Button>
-        <Button variant="ghost" onClick={() => setDirect(false)} disabled={close.isPending}>
+        <Button variant="ghost" className="max-md:min-h-11" onClick={() => setDirect(false)} disabled={close.isPending}>
           {t('cancel')}
         </Button>
       </div>
     </Card>
   ) : confirming ? (
-    <Card className="mb-4 block p-4" data-testid="stock-close-confirm">
+    <Card className="accounting-panel-reveal mb-4 block p-4" data-testid="stock-close-confirm">
       <div className="flex items-center gap-1.5">
         <p className="max-w-3xl text-sm text-foreground">{t('closeWarning', { month })}</p>
         <InfoPopover label={t('closeSubmit')} side="top" align="start">
@@ -470,17 +474,17 @@ function CloseMonthCard({ month, legalEntityId, slug }: { month: string; legalEn
       </div>
       {error}
       <div className="mt-3 flex gap-2">
-        <Button loading={close.isPending} onClick={() => close.mutate(false)} data-testid="stock-close-submit">
+        <Button className="max-md:min-h-11" loading={close.isPending} onClick={() => close.mutate(false)} data-testid="stock-close-submit">
           {t('closeSubmit')}
         </Button>
-        <Button variant="ghost" onClick={() => setConfirming(false)} disabled={close.isPending}>
+        <Button variant="ghost" className="max-md:min-h-11" onClick={() => setConfirming(false)} disabled={close.isPending}>
           {t('cancel')}
         </Button>
       </div>
     </Card>
   ) : (
     <div className="mb-4">
-      <Button variant="outline" onClick={() => setConfirming(true)} data-testid="stock-close-open">
+      <Button variant="outline" className="max-md:min-h-11" onClick={() => setConfirming(true)} data-testid="stock-close-open">
         {t('closeMonth', { month })}
       </Button>
     </div>
@@ -531,12 +535,12 @@ function ReportSection({
   const closedAll = rowsClosed || periodClosed;
   const closable = canWrite && valid && closeEntity !== undefined && month < vietnamToday().slice(0, 7) && !closedAll && report.data !== undefined;
   return (
-    <section className="mt-10" aria-label={t('reportTitle')} data-testid="stock-report">
+    <section className="accounting-below-fold -mx-1 mt-10 px-1" aria-label={t('reportTitle')} data-testid="stock-report">
       <div className="mb-2 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-base font-medium text-foreground">
             {t('reportTitle')}{' '}
-            <Badge variant={closedAll ? 'success' : 'secondary'} data-testid="stock-report-state">
+            <Badge variant={closedAll ? 'success' : 'secondary'} className="accounting-status-badge" data-testid="stock-report-state">
               {closedAll ? t('closedBadge') : t('provisional')}
             </Badge>
             {report.data?.[0]?.costingMethod && (
@@ -591,12 +595,13 @@ function ReportSection({
         />
       )}
       {!valid ? null : report.isPending ? (
-        <TableSkeleton columns={12} />
+        <TableSkeleton columns={12} rows={6} />
       ) : report.error ? (
         <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} />
       ) : report.data.length === 0 ? (
         <p className="text-sm text-subtle-foreground">{t('reportEmpty')}</p>
       ) : (
+        <div className="accounting-table-region">
         <DataTable
           head={[t('code'), t('name'), t('openingQty'), t('openingVal'), t('inQty'), t('inVal'), t('outQty'), t('outVal'), t('closingQty'), t('closingVal'), t('unitCost'), '']}
           numeric={[2, 3, 4, 5, 6, 7, 8, 9, 10]}
@@ -623,13 +628,14 @@ function ReportSection({
               <TableCell className={NUM}>{f.money(r.closingValue)}</TableCell>
               <TableCell className={NUM}>{r.unitCost === null ? '' : f.decimal(r.unitCost, 6)}</TableCell>
               <TableCell className="text-right">
-                <Button variant="ghost" size="sm" onClick={() => setCardOf({ id: r.itemId, name: r.name, unit: r.unit })} data-testid="stock-report-card">
+                <Button variant="ghost" size="sm" className="max-md:min-h-11" onClick={() => setCardOf({ id: r.itemId, name: r.name, unit: r.unit })} data-testid="stock-report-card">
                   {t('card')}
                 </Button>
               </TableCell>
             </TableRow>
           ))}
         </DataTable>
+        </div>
       )}
     </section>
   );
@@ -693,7 +699,7 @@ function UnassignedRow({
               <Label htmlFor={`${id}-item`} className="sr-only">
                 {t('pickItem')}
               </Label>
-              <NativeSelect id={`${id}-item`} value={itemId} onChange={(e) => setItemId(e.target.value)}>
+              <NativeSelect id={`${id}-item`} className="[&_select]:max-md:min-h-11" value={itemId} onChange={(e) => setItemId(e.target.value)}>
                 <NativeSelectOption value="">{t('pickItem')}</NativeSelectOption>
                 {choices.map((i) => (
                   <NativeSelectOption key={i.id} value={i.id}>
@@ -706,7 +712,7 @@ function UnassignedRow({
               <Label htmlFor={`${id}-factor`} className="sr-only">
                 {t('factor')}
               </Label>
-              <Input id={`${id}-factor`} className="w-20" value={factor} inputMode="decimal" title={t('factorHint')} onChange={(e) => setFactor(e.target.value)} />
+              <Input id={`${id}-factor`} className="w-20 max-md:min-h-11" value={factor} inputMode="decimal" title={t('factorHint')} onChange={(e) => setFactor(e.target.value)} />
             </div>
             {entityWarehouses.length > 1 && (
               <div className="space-y-1">
@@ -727,7 +733,7 @@ function UnassignedRow({
               <Checkbox checked={teach} onCheckedChange={(on) => setTeach(on === true)} />
               {t('teach')}
             </label>
-            <Button size="sm" loading={assign.isPending} disabled={itemId === '' || factor.trim() === ''} onClick={() => assign.mutate()} data-testid="stock-assign">
+            <Button size="sm" className="max-md:min-h-11" loading={assign.isPending} disabled={itemId === '' || factor.trim() === ''} onClick={() => assign.mutate()} data-testid="stock-assign">
               {t('assign')}
             </Button>
           </div>
@@ -806,7 +812,7 @@ export function StockPage() {
         info={t('subtitleInfo')}
         actions={
           canWrite ? (
-            <Button disabled={editing !== null} onClick={() => setEditing(blankItem())} data-testid="stock-new">
+            <Button className="min-h-11 md:min-h-10" disabled={editing !== null} onClick={() => setEditing(blankItem())} data-testid="stock-new">
               {t('new')}
             </Button>
           ) : undefined
@@ -837,25 +843,25 @@ export function StockPage() {
       <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as (typeof STOCK_TABS)[number])}>
         <div className="-mb-1 overflow-x-auto pb-1">
           <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
-            <TabsTrigger value="inventory" className="flex-none px-3" data-testid="stock-tab-inventory">
+            <TabsTrigger value="inventory" className="min-h-11 flex-none px-3 md:min-h-9" data-testid="stock-tab-inventory">
               {t('tabs.inventory')}
             </TabsTrigger>
-            <TabsTrigger value="health" className="flex-none px-3" data-testid="stock-tab-health">
+            <TabsTrigger value="health" className="min-h-11 flex-none px-3 md:min-h-9" data-testid="stock-tab-health">
               {t('tabs.health')}
             </TabsTrigger>
-            <TabsTrigger value="movements" className="flex-none px-3" data-testid="stock-tab-movements">
+            <TabsTrigger value="movements" className="min-h-11 flex-none px-3 md:min-h-9" data-testid="stock-tab-movements">
               {t('tabs.movements')}
             </TabsTrigger>
-            <TabsTrigger value="warehouses" className="flex-none px-3" data-testid="stock-tab-warehouses">
+            <TabsTrigger value="warehouses" className="min-h-11 flex-none px-3 md:min-h-9" data-testid="stock-tab-warehouses">
               {t('tabs.warehouses')}
             </TabsTrigger>
-            <TabsTrigger value="settings" className="flex-none px-3" data-testid="stock-tab-settings">
+            <TabsTrigger value="settings" className="min-h-11 flex-none px-3 md:min-h-9" data-testid="stock-tab-settings">
               {t('tabs.settings')}
             </TabsTrigger>
           </TabsList>
         </div>
 
-        <TabsContent value="inventory" className="pt-4">
+        <TabsContent value="inventory" className="accounting-entry-reveal pt-4">
           {/* The delivery time the running-low list uses, changed by owners and admins (#7283); it stays reachable when no item is low. */}
           {canRecordOpening && <StockLeadTime ready={entity.ready} />}
           <LowStock legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
@@ -872,11 +878,13 @@ export function StockPage() {
                 </p>
               )}
               {canWrite && catalogList.some((i) => i.active) && <SuggestBar suggestions={suggestions} />}
+              <div className="accounting-table-region">
               <DataTable head={[t('invoice'), t('description'), t('quantity'), '']} numeric={[2]}>
                 {lines.map((line) => (
                   <UnassignedRow key={`${line.documentId}-${line.lineNo}`} line={line} items={catalogList} warehouses={activeWarehouses} canWrite={canWrite} suggestion={suggestions.suggestionOf(lineKey(line))} asked={suggestions.isAsked(lineKey(line))} />
                 ))}
               </DataTable>
+              </div>
             </section>
           )}
           {unassigned.error && <ErrorText>{errorMessage(unassigned.error)}</ErrorText>}
@@ -902,12 +910,13 @@ export function StockPage() {
             </div>
           </div>
           {items.isPending ? (
-            <TableSkeleton columns={5} />
+            <TableSkeleton columns={5} rows={6} rowClassName="min-h-11 py-2" />
           ) : items.error ? (
             <LoadError error={items.error} refetch={items.refetch} isFetching={items.isFetching} />
           ) : list.length === 0 ? (
             <Empty title={t('empty')} hint={t('emptyHint')} />
           ) : (
+            <div className="accounting-table-region accounting-stacked-cv">
             <DataTable head={[t('code'), t('name'), t('unit'), t('onHand'), '']} numeric={[3]} stacked>
               {list.map((i) => (
                 <TableRow key={i.id} data-testid="stock-item">
@@ -915,12 +924,12 @@ export function StockPage() {
                   <TableCell>
                     {i.name}
                     {i.trackLots && (
-                      <Badge className="ml-2" variant="outline">
+                      <Badge className="accounting-status-badge ml-2" variant="outline">
                         {t('trackLotsBadge')}
                       </Badge>
                     )}
                     {!i.active && (
-                      <Badge className="ml-2" variant="secondary">
+                      <Badge className="accounting-status-badge ml-2" variant="secondary">
                         {t('inactive')}
                       </Badge>
                     )}
@@ -929,7 +938,7 @@ export function StockPage() {
                   <TableCell data-label={t('onHand')} className={NUM}>
                     {i.onHand}
                     {i.onHand.startsWith('-') && (
-                      <Badge className="ml-2" variant="destructive">
+                      <Badge className="accounting-status-badge ml-2" variant="destructive">
                         {t('negative')}
                       </Badge>
                     )}
@@ -957,6 +966,7 @@ export function StockPage() {
                 </TableRow>
               ))}
             </DataTable>
+            </div>
           )}
           {(page > 0 || hasMore) && (
             <nav
@@ -964,7 +974,7 @@ export function StockPage() {
               className="mt-3 flex flex-wrap items-center justify-between gap-2"
               data-testid="stock-items-pagination"
             >
-              <span className="text-sm text-subtle-foreground tabular-nums" data-testid="stock-items-page">
+              <span role="status" aria-live="polite" className="text-sm text-subtle-foreground tabular-nums" data-testid="stock-items-page">
                 {tPage('pageOption', { page: String(page + 1) })}
               </span>
               <div className="flex items-center gap-2">
@@ -1000,7 +1010,7 @@ export function StockPage() {
           <MarketplaceOrders legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
         </TabsContent>
 
-        <TabsContent value="health" className="pt-4">
+        <TabsContent value="health" className="accounting-entry-reveal pt-4">
           <InventoryHealthWorkbench
             key={`health-${entity.legalEntityId ?? 'all'}`}
             slug={slug}
@@ -1012,7 +1022,7 @@ export function StockPage() {
           />
         </TabsContent>
 
-        <TabsContent value="movements" className="pt-4">
+        <TabsContent value="movements" className="accounting-entry-reveal pt-4">
           <StockOpeningPanel key={`opening-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} items={catalogList} warehouses={activeWarehouses} canRecord={canRecordOpening} />
           <StockTransfersSection
             key={`transfers-${entity.legalEntityId ?? 'all'}`}
@@ -1025,7 +1035,7 @@ export function StockPage() {
           />
         </TabsContent>
 
-        <TabsContent value="warehouses" className="pt-4">
+        <TabsContent value="warehouses" className="accounting-entry-reveal pt-4">
           <StockLotsSection
             key={`lots-${entity.legalEntityId ?? 'all'}`}
             legalEntityId={entity.legalEntityId}
@@ -1038,9 +1048,9 @@ export function StockPage() {
           <StockWarehousesCard key={`warehouses-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canRecordOpening} />
         </TabsContent>
 
-        <TabsContent value="settings" className="pt-4">
+        <TabsContent value="settings" className="accounting-entry-reveal pt-4">
           <p className="mb-4 text-sm">
-            <Link to="/$slug/marketplace" params={{ slug }} className="text-link underline" data-testid="stock-marketplace-link">
+            <Link to="/$slug/marketplace" params={{ slug }} className="inline-flex min-h-11 items-center rounded-sm text-link underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0" data-testid="stock-marketplace-link">
               {t('marketplaceLink')}
             </Link>
           </p>

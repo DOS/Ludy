@@ -6165,7 +6165,11 @@ export function createRpcHandler(
     },
     crm: {
       pipeline: {
-        stages: os.crm.pipeline.stages.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.stage.list', {}, { actor, orgId }))),
+        list: os.crm.pipeline.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.pipeline.list', input, { actor, orgId }))),
+        create: os.crm.pipeline.create.handler(crmCommand('crm.pipeline.create')),
+        update: os.crm.pipeline.update.handler(crmCommand('crm.pipeline.update')),
+        archive: os.crm.pipeline.archive.handler(crmCommand('crm.pipeline.archive')),
+        stages: os.crm.pipeline.stages.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.stage.list', input, { actor, orgId }))),
         setup: os.crm.pipeline.setup.handler(crmCommand('crm.pipeline.setup')),
         addStage: os.crm.pipeline.addStage.handler(crmCommand('crm.stage.add')),
         renameStage: os.crm.pipeline.renameStage.handler(crmCommand('crm.stage.rename')),
@@ -17164,6 +17168,7 @@ export function createRpcHandler(
           }),
         ),
         create: os.sign.template.create.handler(signCommand('sign.template.create')),
+        create_from_envelope: os.sign.template.create_from_envelope.handler(signCommand('sign.template.create_from_envelope')),
         update: os.sign.template.update.handler(signCommand('sign.template.update')),
         shared_summary_set: os.sign.template.shared_summary_set.handler(signCommand('sign.template.shared_summary_set')),
         roles_set: os.sign.template.roles_set.handler(signCommand('sign.template.roles_set')),

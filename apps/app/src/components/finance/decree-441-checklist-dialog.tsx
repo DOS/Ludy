@@ -271,8 +271,8 @@ export function buildDecree441ReviewCsv(input: BuildDecree441ReviewCsvInput): st
   if (input.truncated) {
     const truncatedNotice =
       input.locale === 'en'
-        ? 'PARTIAL SCAN: Exceeded 1,000-row scan cap; older period records were not scanned and must be reviewed manually.'
-        : 'QUÉT CHƯA ĐỦ: Vượt giới hạn quét 1.000 chứng từ/kỳ; các chứng từ cũ hơn chưa được quét và cần kiểm tra thủ công.';
+        ? 'PARTIAL SCAN: Exceeded 10,000-row scan cap; later-dated period records were not scanned and must be reviewed manually.'
+        : 'QUÉT CHƯA ĐỦ: Vượt giới hạn quét 10.000 chứng từ/kỳ; các chứng từ cuối kỳ sau giới hạn chưa được quét và cần kiểm tra thủ công.';
     lines.push(
       [input.period, 'decree441_scan_truncated', '', '', '', '', '', truncatedNotice, truncatedNotice]
         .map(escapeDecree441CsvCell)

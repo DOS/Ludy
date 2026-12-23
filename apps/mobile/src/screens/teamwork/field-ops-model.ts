@@ -133,6 +133,7 @@ export interface FieldOpsClient {
       LudyClient['projects']['materials'],
       'list' | 'financeCatalog' | 'issue' | 'returnMaterial'
     >;
+    budgetLines?: Pick<LudyClient['projects']['budgetLines'], 'list'> | undefined;
   };
 }
 
@@ -280,6 +281,392 @@ export interface WorkOrderAmountMismatchCheck {
   agreedAmount: string;
   claimedAmount: string | null;
   acceptedAmount: string;
+}
+
+export type WorkOrderClaimedAmountSource = Pick<
+  CachedFieldOpsWorkOrder,
+  'latestClaimedAmount'
+> & {
+  latestRoundNo?: number;
+};
+
+export interface WorkOrderDetailClaimedAmountSource {
+  latestClaimedAmount?: string | null;
+  latestRoundNo?: number;
+  submissions?: ReadonlyArray<{
+    roundNo: number;
+    claimedAmount: string;
+  }>;
+}
+
+export interface WorkOrderAcceptFormValues {
+  amount: string;
+  vatRate: CachedWorkOrderVatRate;
+  createPayable: boolean;
+  createVendorIfMissing: boolean;
+}
+
+export interface WorkOrderAcceptFormDirty {
+  amount: boolean;
+  vatRate: boolean;
+  createPayable: boolean;
+  createVendorIfMissing: boolean;
+}
+
+export interface WorkOrderDetailSeqFence {
+  /** Issues a globally monotonic sequence token scoped to one work order. */
+  next(workOrderId: string): number;
+  /** Invalidates any in-flight detail fetch for only this work order. */
+  invalidate(workOrderId: string): void;
+  /** Invalidates all in-flight detail fetches across every work order (e.g. scope/project switch). */
+  invalidateAll(): void;
+  /** Returns true iff `seq` is still the latest issued sequence for `workOrderId`. */
+  isCurrent(workOrderId: string, seq: number): boolean;
+}
+
+export function createWorkOrderDetailSeqFence(): WorkOrderDetailSeqFence {
+  let counter = 0;
+  const seqById = new Map<string, number>();
+  return {
+    next(workOrderId: string): number {
+      counter += 1;
+      seqById.set(workOrderId, counter);
+      return counter;
+    },
+    invalidate(workOrderId: string): void {
+      counter += 1;
+      seqById.set(workOrderId, counter);
+    },
+    invalidateAll(): void {
+      counter += 1;
+      seqById.clear();
+    },
+    isCurrent(workOrderId: string, seq: number): boolean {
+      return seqById.get(workOrderId) === seq;
+    },
+  };
+}
+
+/**
+ * Acceptance is allowed only when online and a fresh work-order detail load has succeeded
+ * (never while detail is loading, failed, or unloaded).
+ */
+export function canAcceptWorkOrderWithDetailState(state: {
+  isReadOnly: boolean;
+  isLoadingDetail: boolean;
+  hasDetailLoadError: boolean;
+  hasLoadedDetail: boolean;
+}): boolean {
+  if (state.isReadOnly) return false;
+  if (state.isLoadingDetail) return false;
+  if (state.hasDetailLoadError) return false;
+  return state.hasLoadedDetail;
+}
+
+function findLatestWorkOrderSubmission(
+  submissions: ReadonlyArray<{ roundNo: number; claimedAmount: string }> | undefined,
+): { roundNo: number; claimedAmount: string } | null {
+  if (!Array.isArray(submissions) || submissions.length === 0) return null;
+  let latest: { roundNo: number; claimedAmount: string } | null = null;
+  for (const sub of submissions) {
+    const claimed = sub.claimedAmount?.trim() || '';
+    if (!claimed) continue;
+    if (!latest || sub.roundNo > latest.roundNo) {
+      latest = { roundNo: sub.roundNo, claimedAmount: claimed };
+    }
+  }
+  return latest;
+}
+
+/**
+ * Resolves the effective submission round number, preferring the highest round across the list
+ * snapshot and freshly fetched detail without ever regressing to a stale detail.
+ */
+export function resolveEffectiveWorkOrderRoundNo(
+  wo: Pick<CachedFieldOpsWorkOrder, 'latestRoundNo'>,
+  detail: WorkOrderDetailClaimedAmountSource | null | undefined,
+): number {
+  if (!detail) return wo.latestRoundNo;
+  const latestSub = findLatestWorkOrderSubmission(detail.submissions);
+  const detailRoundNo = Math.max(detail.latestRoundNo ?? 0, latestSub?.roundNo ?? 0);
+  return Math.max(wo.latestRoundNo, detailRoundNo);
+}
+
+/**
+ * Resolves the effective claimed amount for work-order mismatch checks and display, preferring
+ * the latest submission (highest roundNo, matching server ORDER BY round_no DESC) from freshly
+ * fetched work-order detail when it is at least as recent as the list snapshot, and falling back
+ * to `wo.latestClaimedAmount` when detail is unloaded or has no submissions.
+ */
+export function resolveEffectiveWorkOrderClaimedAmount(
+  wo: WorkOrderClaimedAmountSource,
+  detail: WorkOrderDetailClaimedAmountSource | null | undefined,
+): string | null {
+  const listClaimed = wo.latestClaimedAmount?.trim() || null;
+  const listRoundNo = wo.latestRoundNo ?? 0;
+  if (!detail) return listClaimed;
+
+  const latestSub = findLatestWorkOrderSubmission(detail.submissions);
+  if (latestSub) {
+    if (latestSub.roundNo >= listRoundNo || listClaimed === null) {
+      return latestSub.claimedAmount;
+    }
+    return listClaimed;
+  }
+
+  const detailClaimed = detail.latestClaimedAmount?.trim() || null;
+  if (
+    detailClaimed !== null &&
+    (detail.latestRoundNo === undefined ||
+      detail.latestRoundNo >= listRoundNo ||
+      listClaimed === null)
+  ) {
+    return detailClaimed;
+  }
+
+  return listClaimed;
+}
+
+/**
+ * Builds a deterministic confirmation fingerprint binding a manager's mismatch acknowledgment to
+ * the exact work order, submission round, agreed amount, claimed amount, and accepted amount.
+ * Any change to any of these values automatically invalidates a prior tick.
+ */
+export function buildWorkOrderMismatchConfirmationKey(input: {
+  workOrderId: string;
+  roundNo: number;
+  agreedAmount: string;
+  claimedAmount: string | null;
+  acceptedAmount: string;
+}): string {
+  const norm = (raw: string | null): string | null => {
+    if (raw === null) return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const parsed = parseDecimalToScaledBigInt(trimmed, 4);
+    return parsed !== null ? formatScaledBigInt(parsed, 4) : trimmed;
+  };
+  return JSON.stringify([
+    input.workOrderId,
+    input.roundNo,
+    norm(input.agreedAmount),
+    norm(input.claimedAmount),
+    norm(input.acceptedAmount),
+  ]);
+}
+
+/**
+ * Returns true when a fetched detail payload is at least as recent as the existing list snapshot
+ * entry (guards against an older in-flight detail overwriting a newer list refresh).
+ */
+export function isWorkOrderDetailAtLeastAsFresh(
+  existing: Pick<CachedFieldOpsWorkOrder, 'latestRoundNo' | 'updatedAt'>,
+  detail: Pick<WorkOrderGetApiResult['workOrder'], 'latestRoundNo' | 'updatedAt' | 'submissions'>,
+): boolean {
+  const latestSub = findLatestWorkOrderSubmission(detail.submissions);
+  const detailRoundNo = latestSub
+    ? Math.max(detail.latestRoundNo, latestSub.roundNo)
+    : detail.latestRoundNo;
+  if (detailRoundNo < existing.latestRoundNo) {
+    return false;
+  }
+  if (detailRoundNo === existing.latestRoundNo) {
+    const detailUpdatedMs = Date.parse(detail.updatedAt);
+    const existingUpdatedMs = Date.parse(existing.updatedAt);
+    if (
+      !Number.isNaN(detailUpdatedMs) &&
+      !Number.isNaN(existingUpdatedMs) &&
+      detailUpdatedMs < existingUpdatedMs
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Re-seeds untouched work-order accept form fields from freshly fetched detail so web edits made
+ * before submission (e.g., VAT rate, agreed amount, or linked vendor party) are never overwritten
+ * by stale list snapshot prefills. Untrusted vendor claimedAmount is never auto-prefilled.
+ */
+export function reseedWorkOrderAcceptFormFromDetail(
+  current: WorkOrderAcceptFormValues,
+  dirty: WorkOrderAcceptFormDirty,
+  detail: Pick<
+    WorkOrderGetApiResult['workOrder'],
+    'agreedAmount' | 'currency' | 'vatRate' | 'vendorPartyId'
+  >,
+  options: { financeEnabled: boolean; locale: Locale },
+): WorkOrderAcceptFormValues {
+  return {
+    amount: dirty.amount
+      ? current.amount
+      : formatMoneyInputPrefill(detail.agreedAmount, detail.currency, options.locale),
+    vatRate: dirty.vatRate ? current.vatRate : detail.vatRate,
+    createPayable: dirty.createPayable
+      ? current.createPayable
+      : options.financeEnabled && detail.currency === 'VND',
+    createVendorIfMissing: dirty.createVendorIfMissing
+      ? current.createVendorIfMissing
+      : detail.vendorPartyId === null,
+  };
+}
+
+function workOrderSummaryBucket(
+  status: CachedWorkOrderStatus,
+): 'open' | 'submitted' | 'accepted' | null {
+  if (status === 'draft' || status === 'sent' || status === 'revision_requested') return 'open';
+  if (status === 'submitted') return 'submitted';
+  if (status === 'accepted') return 'accepted';
+  return null;
+}
+
+function adjustCurrencyTotalMap(
+  totals: Record<string, string>,
+  oldEntry: { currency: string; amount: string | null } | null,
+  newEntry: { currency: string; amount: string | null } | null,
+): Record<string, string> {
+  const oldScaled =
+    oldEntry?.amount ? parseDecimalToScaledBigInt(oldEntry.amount, 4) : null;
+  const newScaled =
+    newEntry?.amount ? parseDecimalToScaledBigInt(newEntry.amount, 4) : null;
+
+  if (
+    oldEntry?.currency === newEntry?.currency &&
+    (oldScaled ?? 0n) === (newScaled ?? 0n)
+  ) {
+    return totals;
+  }
+
+  const next: Record<string, string> = { ...totals };
+  const applyDelta = (currency: string, delta: bigint) => {
+    if (delta === 0n) return;
+    const prevScaled = parseDecimalToScaledBigInt(next[currency] ?? '0', 4) ?? 0n;
+    const updated = prevScaled + delta;
+    next[currency] = formatScaledBigInt(updated < 0n ? 0n : updated, 4);
+  };
+
+  if (oldEntry && oldScaled !== null) {
+    applyDelta(oldEntry.currency, -oldScaled);
+  }
+  if (newEntry && newScaled !== null) {
+    applyDelta(newEntry.currency, newScaled);
+  }
+  return next;
+}
+
+/**
+ * Syncs freshly fetched work-order detail metadata into the in-memory list snapshot (including
+ * summary status counts and totals) without copying sensitive detail-only fields (bankInfo,
+ * vendorContact, vendorTaxCode, submissions).
+ */
+export function syncWorkOrderDetailIntoSnapshot(
+  snapshot: CachedProjectFieldOpsSnapshot | null,
+  detail: WorkOrderGetApiResult['workOrder'],
+): CachedProjectFieldOpsSnapshot | null {
+  if (!snapshot || snapshot.projectId !== detail.projectId) return snapshot;
+  const idx = snapshot.workOrders.findIndex((item) => item.id === detail.id);
+  if (idx < 0) return snapshot;
+  const existing = snapshot.workOrders[idx]!;
+
+  if (!isWorkOrderDetailAtLeastAsFresh(existing, detail)) {
+    return snapshot;
+  }
+
+  const latestSub = findLatestWorkOrderSubmission(detail.submissions);
+  const detailRoundNo = latestSub
+    ? Math.max(detail.latestRoundNo, latestSub.roundNo)
+    : detail.latestRoundNo;
+  const nextClaimedAmount = resolveEffectiveWorkOrderClaimedAmount(existing, detail);
+  const updatedItem: CachedFieldOpsWorkOrder = {
+    ...existing,
+    vendorName: detail.vendorName,
+    vendorKind: detail.vendorKind,
+    title: detail.title,
+    agreedAmount: detail.agreedAmount,
+    currency: detail.currency,
+    vatRate: detail.vatRate,
+    dueOn: detail.dueOn,
+    status: detail.status,
+    acceptedAmount: detail.acceptedAmount,
+    acceptedVatAmount: detail.acceptedVatAmount,
+    payableStatus: detail.payableStatus,
+    financeProposalId: detail.financeProposalId,
+    latestRoundNo: detailRoundNo,
+    latestClaimedAmount: nextClaimedAmount,
+    pitReminderRequired: detail.pitReminderRequired,
+    hasVendorParty: detail.vendorPartyId !== null,
+    budgetLineId: detail.budgetLineId,
+    updatedAt: detail.updatedAt,
+  };
+
+  let openCount = snapshot.workOrdersSummary.openCount;
+  let submittedCount = snapshot.workOrdersSummary.submittedCount;
+  let acceptedCount = snapshot.workOrdersSummary.acceptedCount;
+  const oldBucket = workOrderSummaryBucket(existing.status);
+  const newBucket = workOrderSummaryBucket(updatedItem.status);
+  if (oldBucket !== newBucket) {
+    if (oldBucket === 'open') openCount = Math.max(0, openCount - 1);
+    else if (oldBucket === 'submitted') submittedCount = Math.max(0, submittedCount - 1);
+    else if (oldBucket === 'accepted') acceptedCount = Math.max(0, acceptedCount - 1);
+
+    if (newBucket === 'open') openCount += 1;
+    else if (newBucket === 'submitted') submittedCount += 1;
+    else if (newBucket === 'accepted') acceptedCount += 1;
+  }
+
+  const agreedTotalByCurrency = adjustCurrencyTotalMap(
+    snapshot.workOrdersSummary.agreedTotalByCurrency,
+    existing.status !== 'cancelled'
+      ? { currency: existing.currency, amount: existing.agreedAmount }
+      : null,
+    updatedItem.status !== 'cancelled'
+      ? { currency: updatedItem.currency, amount: updatedItem.agreedAmount }
+      : null,
+  );
+  const acceptedTotalByCurrency = adjustCurrencyTotalMap(
+    snapshot.workOrdersSummary.acceptedTotalByCurrency,
+    existing.status === 'accepted'
+      ? { currency: existing.currency, amount: existing.acceptedAmount }
+      : null,
+    updatedItem.status === 'accepted'
+      ? { currency: updatedItem.currency, amount: updatedItem.acceptedAmount }
+      : null,
+  );
+
+  const nextWorkOrders = snapshot.workOrders.slice();
+  nextWorkOrders[idx] = updatedItem;
+  return {
+    ...snapshot,
+    workOrders: nextWorkOrders,
+    workOrdersSummary: {
+      ...snapshot.workOrdersSummary,
+      openCount,
+      submittedCount,
+      acceptedCount,
+      agreedTotalByCurrency,
+      acceptedTotalByCurrency,
+    },
+  };
+}
+
+/**
+ * Re-applies any already-loaded work-order details that are newer than a newly arrived list
+ * snapshot so an older in-flight list fetch can never revert a fresher inspected detail.
+ */
+export function reconcileSnapshotWithLoadedWorkOrderDetails(
+  snapshot: CachedProjectFieldOpsSnapshot,
+  detailById: Readonly<Record<string, WorkOrderGetApiResult['workOrder']>>,
+): CachedProjectFieldOpsSnapshot {
+  let current = snapshot;
+  for (const detail of Object.values(detailById)) {
+    if (!detail || detail.projectId !== current.projectId) continue;
+    const next = syncWorkOrderDetailIntoSnapshot(current, detail);
+    if (next) {
+      current = next;
+    }
+  }
+  return current;
 }
 
 /**
@@ -1136,6 +1523,7 @@ export async function loadProjectFieldOpsFromServer(input: {
     latestClaimedAmount: item.latestClaimedAmount,
     pitReminderRequired: item.pitReminderRequired,
     hasVendorParty: item.vendorPartyId !== null,
+    budgetLineId: item.budgetLineId ?? null,
     updatedAt: item.updatedAt,
   }));
 
@@ -1166,6 +1554,7 @@ export async function loadProjectFieldOpsFromServer(input: {
       unbridgedCashReturnCount: item.unbridgedCashReturnCount,
       hasRecipientParty: item.recipientPartyId !== null,
       canManage: item.canManage,
+      budgetLineId: item.budgetLineId ?? null,
       updatedAt: item.updatedAt,
     };
   });
@@ -1188,6 +1577,7 @@ export async function loadProjectFieldOpsFromServer(input: {
     status: item.status,
     returnCount: item.returnCount,
     canManage: item.canManage,
+    budgetLineId: item.budgetLineId ?? null,
     updatedAt: item.updatedAt,
   }));
 
@@ -1394,6 +1784,7 @@ export async function acceptWorkOrderOnServer(input: {
   deductibleVat?: boolean;
   incurredOn?: string;
   billable?: boolean;
+  budgetLineId?: string | null;
   decisionNote?: string;
   createFinancePayableProposal: boolean;
   createVendorPartyIfMissing?: boolean;
@@ -1440,6 +1831,7 @@ export async function acceptWorkOrderOnServer(input: {
       deductibleVat: input.deductibleVat === true,
       ...(validDate ? { incurredOn: validDate } : {}),
       billable: input.billable === true,
+      ...(input.budgetLineId !== undefined ? { budgetLineId: input.budgetLineId } : {}),
       ...(noteCheck.value !== undefined ? { decisionNote: noteCheck.value } : {}),
       createFinancePayableProposal: input.createFinancePayableProposal,
       createVendorPartyIfMissing: input.createVendorPartyIfMissing === true,
@@ -1536,6 +1928,7 @@ export async function createCashAdvanceOnServer(input: {
   amount: string;
   currency?: CachedFieldOpsCurrency;
   purpose: string;
+  budgetLineId?: string | null;
   note?: string;
   locale?: Locale;
   isOffline?: boolean;
@@ -1586,6 +1979,7 @@ export async function createCashAdvanceOnServer(input: {
       amount: amountCheck.value,
       ...(input.currency ? { currency: input.currency } : {}),
       purpose: purposeCheck.value,
+      ...(input.budgetLineId !== undefined ? { budgetLineId: input.budgetLineId } : {}),
       ...(noteCheck.value !== undefined ? { note: noteCheck.value } : {}),
       idempotencyKey,
     });
@@ -1607,6 +2001,7 @@ export async function settleCashAdvanceExpenseOnServer(input: {
   incurredOn: string;
   amount: string;
   billable?: boolean;
+  budgetLineId?: string | null;
   note?: string;
   locale?: Locale;
   isOffline?: boolean;
@@ -1650,6 +2045,7 @@ export async function settleCashAdvanceExpenseOnServer(input: {
       incurredOn: dateCheck.value,
       amount: amountCheck.value,
       billable: input.billable === true,
+      ...(input.budgetLineId !== undefined ? { budgetLineId: input.budgetLineId } : {}),
       ...(noteCheck.value !== undefined ? { note: noteCheck.value } : {}),
       idempotencyKey,
     });
@@ -1826,6 +2222,7 @@ export async function issueProjectMaterialOnServer(input: {
   financeStockItemId?: string;
   financeWarehouseId?: string | null;
   exchangeRate?: string;
+  budgetLineId?: string | null;
   note?: string;
   locale?: Locale;
   stepUpPrompt: string;
@@ -1877,6 +2274,7 @@ export async function issueProjectMaterialOnServer(input: {
           financeStockItemId: stockId,
           ...(whId ? { financeWarehouseId: whId } : {}),
           ...(validRate ? { exchangeRate: validRate } : {}),
+          ...(input.budgetLineId !== undefined ? { budgetLineId: input.budgetLineId } : {}),
           ...(noteCheck.value !== undefined ? { note: noteCheck.value } : {}),
           idempotencyKey,
         }),
@@ -1916,6 +2314,7 @@ export async function issueProjectMaterialOnServer(input: {
         itemName: nameCheck.value,
         unit: unitCheck.value,
         unitCost: costCheck.value,
+        ...(input.budgetLineId !== undefined ? { budgetLineId: input.budgetLineId } : {}),
         ...(noteCheck.value !== undefined ? { note: noteCheck.value } : {}),
         idempotencyKey,
       }),

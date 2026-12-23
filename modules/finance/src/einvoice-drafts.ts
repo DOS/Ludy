@@ -16,10 +16,11 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { SANDBOX_EINVOICE_SECRET, createSandboxEInvoiceProvider } from '@ludy/einvoice';
-import { zEInvoiceDraftCheckInput, zEInvoiceDraftSave, zEInvoiceSeriesSync, zId, zLocalDate, type EInvoiceDraft, type EInvoiceDraftCheck, type EInvoiceDraftLine, type EInvoiceDraftSummary, type EInvoiceSeries, type EInvoiceSeriesSynced } from '@ludy/kernel-contract';
+import { isGlobalPack, zEInvoiceDraftCheckInput, zEInvoiceDraftSave, zEInvoiceSeriesSync, zId, zLocalDate, type EInvoiceDraft, type EInvoiceDraftCheck, type EInvoiceDraftLine, type EInvoiceDraftSummary, type EInvoiceSeries, type EInvoiceSeriesSynced } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { buyerNameOnInvoice, classifyEInvoiceSeries, money, normalizeVatRate, parseTaxCode, writtenVatRate } from '@ludy/l10n-vn';
+import { CURRENCY_MINOR_UNITS, minorUnits, orgLocale } from './book-currency.ts';
 import { checkDraft, computeDraft, computeDraftPreview, isLateSale, isNationalityCode, maskBuyerIdentity, type ComputedDraft, type DraftInput } from './domain/einvoice-draft.ts';
 import { correctionRateDate } from './domain/einvoice-correction-rate.ts';
 import { einvoiceDraftSuggestSource, einvoicePreviousInvoice } from './einvoice-suggest.ts';
@@ -185,7 +186,14 @@ const rateDateOf = (row: Pick<DraftRow, 'correction_rate_basis' | 'invoice_date'
 
 // A draft as the API gives it, from its row and its line rows: the amounts as the API writes them, and the checks run on what is stored.
 // `rateDate` is the invoice date of the original a correcting draft corrects (#2504), or the draft's own invoice date when the rate follows the correction's date (#3709, `rateDateOf`).
-function buildDraft(row: DraftRow, lineRows: readonly LineRow[], today: string, rateDate: string | null = null, seriesSymbol: string | null = null): EInvoiceDraft {
+function buildDraft(
+  row: DraftRow,
+  lineRows: readonly LineRow[],
+  today: string,
+  rateDate: string | null = null,
+  seriesSymbol: string | null = null,
+  international = false,
+): EInvoiceDraft {
   const lines: EInvoiceDraftLine[] = [...lineRows]
     .sort((x, y) => x.line_no - y.line_no)
     .map((l) => ({
@@ -229,7 +237,7 @@ function buildDraft(row: DraftRow, lineRows: readonly LineRow[], today: string, 
     total: plain(row.total),
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
-    issues: checkDraft(input, computed, today),
+    issues: checkDraft(input, computed, today, { international }),
     issuedNumber: row.issued_number,
     issuedAt: row.issued_at ? new Date(row.issued_at).toISOString() : null,
     eodTransmissionState: row.eod_transmission_state,
@@ -245,11 +253,13 @@ function buildDraft(row: DraftRow, lineRows: readonly LineRow[], today: string, 
 export async function loadDraft(ctx: Ctx, id: string, today: string): Promise<EInvoiceDraft> {
   const row = await selectDrafts(ctx).where('id', '=', id).executeTakeFirst();
   if (!row) throw new DomainError('EINVOICE_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp hóa đơn');
+  const locale = await orgLocale(ctx);
+  const international = isGlobalPack({ localizationPack: locale.localizationPack });
   const original = row.original_draft_id ? await selectDrafts(ctx).select('invoice_date').where('id', '=', row.original_draft_id).executeTakeFirst() : undefined;
   const series = row.series_id
     ? await ctx.trx.selectFrom('ludy_finance.einvoice_series').select('symbol').where('org_id', '=', ctx.orgId).where('id', '=', row.series_id).executeTakeFirst()
     : undefined;
-  return buildDraft(row, await selectLines(ctx).where('draft_id', '=', id).execute(), today, rateDateOf(row, original?.invoice_date ?? null), series?.symbol ?? null);
+  return buildDraft(row, await selectLines(ctx).where('draft_id', '=', id).execute(), today, rateDateOf(row, original?.invoice_date ?? null), series?.symbol ?? null, international);
 }
 
 export const EINVOICE_DRAFT_LIST_LIMIT = 200;
@@ -328,10 +338,12 @@ export async function listEInvoiceDrafts(
     if (!firstKind.has(c.original_draft_id)) firstKind.set(c.original_draft_id, c.correction_kind);
     if (c.correction_kind === 'replacement') replaced.add(c.original_draft_id);
   }
+  const locale = await orgLocale(ctx);
+  const international = isGlobalPack({ localizationPack: locale.localizationPack });
   const items: EInvoiceDraftSummary[] = rows.map((row): EInvoiceDraftSummary => {
     const seriesSymbol = row.series_id ? (seriesSymbols.get(row.series_id) ?? null) : null;
     const seriesKind = seriesSymbol ? classifyEInvoiceSeries(seriesSymbol) : null;
-    const draft = buildDraft(row, linesByDraft.get(row.id) ?? [], today, rateDateOf(row, row.original_draft_id ? (originals.get(row.original_draft_id) ?? null) : null), seriesSymbol);
+    const draft = buildDraft(row, linesByDraft.get(row.id) ?? [], today, rateDateOf(row, row.original_draft_id ? (originals.get(row.original_draft_id) ?? null) : null), seriesSymbol, international);
     const correction: EInvoiceDraftSummary['correction'] =
       (row.correction_kind === 'adjustment' || row.correction_kind === 'replacement') && row.original_draft_id
         ? { kind: row.correction_kind, originalDraftId: row.original_draft_id }
@@ -344,6 +356,7 @@ export async function listEInvoiceDrafts(
       buyerName: buyerNameOnInvoice(row.buyer_kind, row.buyer_name),
       buyerIdentity: ((identity) => (identity ? { kind: identity.kind, masked: maskBuyerIdentity(identity.value) } : null))(identityOf(row)),
       total: plain(row.total),
+      currency: row.currency,
       issueCount: draft.issues.length,
       issuedNumber: row.issued_number,
       issuedAt: row.issued_at ? new Date(row.issued_at).toISOString() : null,
@@ -399,31 +412,46 @@ export const einvoiceDraftCheck = defineQuery({
   access: EDITORS,
   handler: async (ctx, input): Promise<EInvoiceDraftCheck> => {
     const today = await databaseToday(ctx.trx);
-    const draft = toDraftInput(input);
+    const locale = await orgLocale(ctx);
+    const international = isGlobalPack({ localizationPack: locale.localizationPack });
+    const requestedCurrency = input.currency?.trim().toUpperCase();
+    const currency =
+      international && requestedCurrency && requestedCurrency in CURRENCY_MINOR_UNITS
+        ? requestedCurrency
+        : international
+          ? locale.baseCurrency
+          : 'VND';
+    const draft = toDraftInput(input, { currency, international });
     // A correction is checked as it will be stored: signed prices for an adjustment, and the rate day of its original (#2504).
     if (input.correction) {
       draft.adjustment = input.correction.kind === 'adjustment';
       const original = await selectDrafts(ctx).select('invoice_date').where('id', '=', input.correction.originalDraftId).executeTakeFirst();
       draft.rateDate = correctionRateDate(input.correction.rateBasis, original?.invoice_date ?? null, input.date);
     }
-    const computed = computeDraftPreview(draft.lines);
+    const computed = computeDraftPreview(draft.lines, { minorUnits: minorUnits(currency) });
     return {
       lines: computed.lines.map((l, i) => ({ lineNo: i + 1, description: l.description, unit: l.unit, quantity: l.quantity, unitPrice: l.unitPrice, amount: l.amount, vatRate: l.vatRate, vatAmount: l.vatAmount })),
       subtotal: computed.subtotal,
       vatAmount: computed.vatAmount,
       total: computed.total,
-      issues: checkDraft(draft, computed, today),
-      lateSale: isLateSale(draft.saleDate, draft.date),
+      currency,
+      issues: checkDraft(draft, computed, today, { international }),
+      lateSale: international ? false : isLateSale(draft.saleDate, draft.date),
     };
   },
 });
 
-export function toDraftInput(input: Pick<z.infer<typeof zEInvoiceDraftSave>, 'date' | 'seriesId' | 'buyer' | 'lines'> & Partial<Pick<z.infer<typeof zEInvoiceDraftSave>, 'saleDate' | 'lateReason'>>): DraftInput {
+export function toDraftInput(
+  input: Pick<z.infer<typeof zEInvoiceDraftSave>, 'date' | 'seriesId' | 'buyer' | 'lines'> & Partial<Pick<z.infer<typeof zEInvoiceDraftSave>, 'saleDate' | 'lateReason'>>,
+  options?: { currency?: string | undefined; international?: boolean | undefined },
+): DraftInput {
+  const international = options?.international === true;
   const blank = (value: string | null): string | null => (value && value.trim() !== '' ? value.trim() : null);
   // A tax code that reads as one is kept in its written form (spaces and dots out, a branch code with its dash); one that does not is kept as typed, for the checks to report.
   const taxCode = (value: string | null): string | null => {
     const text = blank(value);
-    return text === null ? null : (parseTaxCode(text)?.normalized ?? text);
+    if (text === null) return null;
+    return international ? text : (parseTaxCode(text)?.normalized ?? text);
   };
   // A sale to a consumer carries no buyer details, whatever the form still held from before the kind was chosen.
   const consumer = input.buyer.kind === 'consumer';
@@ -434,17 +462,23 @@ export function toDraftInput(input: Pick<z.infer<typeof zEInvoiceDraftSave>, 'da
   const nationality = given?.kind === 'passport' ? (given.nationality ?? '').replace(/\s+/g, '').toUpperCase() : '';
   const identity = input.buyer.kind === 'individual' && given && written !== '' ? { kind: given.kind, value: written, nationality: nationality === '' ? null : nationality } : null;
   // A sale date equal to the invoice's day is no sale date of its own; the reason belongs only to a late sale.
-  const saleDate = input.saleDate && input.saleDate !== input.date ? input.saleDate : null;
+  const saleDate = !international && input.saleDate && input.saleDate !== input.date ? input.saleDate : null;
   return {
     date: input.date,
     saleDate,
-    lateReason: isLateSale(saleDate, input.date) ? blank(input.lateReason ?? null) : null,
-    currency: 'VND',
+    lateReason: !international && isLateSale(saleDate, input.date) ? blank(input.lateReason ?? null) : null,
+    currency: options?.currency ?? 'VND',
     seriesId: input.seriesId,
     buyer: consumer
       ? { kind: input.buyer.kind, taxCode: null, name: null, address: null, email: null, identity: null }
       : { kind: input.buyer.kind, taxCode: taxCode(input.buyer.taxCode), name: blank(input.buyer.name), address: blank(input.buyer.address), email: blank(input.buyer.email), identity },
-    lines: input.lines.map((l) => ({ description: l.description.trim(), unit: blank(l.unit), quantity: l.quantity, unitPrice: l.unitPrice, vatRate: l.vatRate })),
+    lines: input.lines.map((l) => ({
+      description: l.description.trim(),
+      unit: blank(l.unit),
+      quantity: l.quantity,
+      unitPrice: l.unitPrice,
+      vatRate: international ? (writtenVatRate(l.vatRate) ?? l.vatRate) : l.vatRate,
+    })),
   };
 }
 
@@ -459,8 +493,34 @@ export const einvoiceDraftSave = defineCommand({
   target: (input) => (input.draftId ? { type: 'finance.einvoice_draft', id: input.draftId } : null),
   handler: async (ctx, input): Promise<EInvoiceDraft> => {
     const today = await databaseToday(ctx.trx);
-    const draft = toDraftInput(input);
-    const computed = computeDraft(draft.lines);
+    const locale = await orgLocale(ctx);
+    const international = isGlobalPack({ localizationPack: locale.localizationPack });
+
+    let draftId = input.draftId;
+    let entity: string;
+    let existingCurrency: string | null = null;
+    if (draftId === null) {
+      entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    } else {
+      const existing = await ctx.trx
+        .selectFrom('ludy_finance.einvoice_draft')
+        .select(['legal_entity_id', 'state', 'currency'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', draftId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!existing) throw new DomainError('EINVOICE_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp hóa đơn');
+      if (existing.state !== 'draft') throw new DomainError('EINVOICE_NOT_DRAFT', 409, 'Hóa đơn đã được gửi đi, không sửa được nữa');
+      if (input.legalEntityId && input.legalEntityId !== existing.legal_entity_id) throw new DomainError('EINVOICE_ENTITY_FIXED', 422, 'Bản nháp thuộc về một pháp nhân và không đổi được');
+      entity = existing.legal_entity_id;
+      existingCurrency = existing.currency;
+    }
+
+    // Preserve an existing draft's stored currency (e.g. a VND order draft inside a USD Global org) so edits never relabel amounts.
+    const currency = existingCurrency ?? (international ? locale.baseCurrency : 'VND');
+    const draft = toDraftInput(input, { currency, international });
+    const scale = currency in CURRENCY_MINOR_UNITS ? minorUnits(currency) : 0;
+    const computed = computeDraft(draft.lines, { minorUnits: scale });
     // The amounts the database can hold (20 digits with 4 decimals): a sum above 15 digits is refused here with its own words, it is no draft.
     if ([computed.subtotal, computed.vatAmount, computed.total, ...computed.lines.flatMap((l) => [l.amount, l.vatAmount])].some((v) => money(v).abs().toFixed(0).length > 15)) {
       throw new DomainError('EINVOICE_TOTAL_TOO_LARGE', 422, 'Số tiền của hóa đơn quá lớn');
@@ -477,24 +537,6 @@ export const einvoiceDraftSave = defineCommand({
     if (input.buyer.partyId && draft.buyer.kind !== 'consumer') {
       const party = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.buyer.partyId).executeTakeFirst();
       if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy khách hàng này');
-    }
-
-    let draftId = input.draftId;
-    let entity: string;
-    if (draftId === null) {
-      entity = await resolveLegalEntity(ctx, input.legalEntityId);
-    } else {
-      const existing = await ctx.trx
-        .selectFrom('ludy_finance.einvoice_draft')
-        .select(['legal_entity_id', 'state'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', draftId)
-        .forUpdate()
-        .executeTakeFirst();
-      if (!existing) throw new DomainError('EINVOICE_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp hóa đơn');
-      if (existing.state !== 'draft') throw new DomainError('EINVOICE_NOT_DRAFT', 409, 'Hóa đơn đã được gửi đi, không sửa được nữa');
-      if (input.legalEntityId && input.legalEntityId !== existing.legal_entity_id) throw new DomainError('EINVOICE_ENTITY_FIXED', 422, 'Bản nháp thuộc về một pháp nhân và không đổi được');
-      entity = existing.legal_entity_id;
     }
 
     // A series of another entity is refused, here with a message and by the database's composite key.

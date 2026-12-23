@@ -22,7 +22,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
 import { InternationalStatementsPanel } from '../components/finance/international-statements-panel.tsx';
 import { ReportTargetLink } from '../components/frequent-reports-card.tsx';
-import { Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { CardSkeleton, Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { GlobalFinanceInfoNote } from '../components/vn-only-guard.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
@@ -67,11 +67,11 @@ export function InternationalReportsHero({
       className="mb-6"
       data-testid="finance-reports-intl-hero"
     >
-      <Card className="p-4 space-y-4">
+      <Card className="accounting-panel-reveal p-4 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="secondary" data-testid="finance-reports-intl-standard-badge">
+              <Badge variant="secondary" className="accounting-status-badge" data-testid="finance-reports-intl-standard-badge">
                 {meta.displayLabel}
               </Badge>
               <span className="font-mono text-xs text-muted-foreground">
@@ -116,7 +116,7 @@ export function InternationalReportsHero({
             to="/$slug/ledger"
             params={{ slug }}
             search={statementsSearch}
-            className="flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="accounting-card-hover flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="finance-reports-intl-card-bs"
           >
             <span className="text-xs font-medium text-foreground">{meta.statementTitles.balanceSheet}</span>
@@ -126,7 +126,7 @@ export function InternationalReportsHero({
             to="/$slug/ledger"
             params={{ slug }}
             search={statementsSearch}
-            className="flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="accounting-card-hover flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="finance-reports-intl-card-is"
           >
             <span className="text-xs font-medium text-foreground">{meta.statementTitles.incomeStatement}</span>
@@ -136,7 +136,7 @@ export function InternationalReportsHero({
             to="/$slug/ledger"
             params={{ slug }}
             search={statementsSearch}
-            className="flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="accounting-card-hover flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="finance-reports-intl-card-cf"
           >
             <span className="text-xs font-medium text-foreground">{meta.statementTitles.cashFlow}</span>
@@ -146,7 +146,7 @@ export function InternationalReportsHero({
             to="/$slug/ledger"
             params={{ slug }}
             search={trialBalanceSearch}
-            className="flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="accounting-card-hover flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="finance-reports-intl-card-tb"
           >
             <span className="text-xs font-medium text-foreground">{meta.statementTitles.trialBalance}</span>
@@ -182,11 +182,11 @@ function ReportCard({
   const { code, title, description } = resolveFinanceReportDisplay(report, locale, isInternational);
 
   return (
-    <Card className="flex h-full flex-col justify-between gap-3 p-4" data-testid={`finance-report-card-${report.id}`}>
+    <Card className="accounting-card-hover flex h-full flex-col justify-between gap-3 p-4" data-testid={`finance-report-card-${report.id}`}>
       <div className="space-y-1.5">
         <div className="flex items-start justify-between gap-2">
           <h3 className="text-sm font-semibold text-foreground">{title}</h3>
-          <Badge variant="secondary" className="shrink-0 font-mono text-xs">
+          <Badge variant="secondary" className="accounting-status-badge shrink-0 font-mono text-xs">
             {code}
           </Badge>
         </div>
@@ -369,7 +369,7 @@ export function FinanceReportsPage() {
 
       {isGlobalOrg && (!entity.ready || booksEffective.isPending) && (
         <div className="mb-6" data-testid="finance-reports-regime-loading">
-          <TableSkeleton rows={4} columns={3} />
+          <CardSkeleton className="min-h-[196px]" />
         </div>
       )}
 
@@ -398,14 +398,14 @@ export function FinanceReportsPage() {
 
       {activeIntlRegime && intlStatementsQuery.isPending && (
         <div className="mb-8" data-testid="finance-reports-intl-statements-loading">
-          <TableSkeleton rows={6} columns={3} />
+          <TableSkeleton rows={8} columns={3} />
         </div>
       )}
 
       {activeIntlRegime && intlStatementsQuery.data?.international && (
         <section
           aria-labelledby="finance-reports-intl-live-heading"
-          className="mb-8 space-y-3"
+          className="accounting-entry-reveal accounting-table-region mb-8 space-y-3"
           data-testid="finance-reports-intl-statements-panel"
         >
           <h2 id="finance-reports-intl-live-heading" className="text-sm font-semibold text-foreground">
@@ -477,7 +477,7 @@ export function FinanceReportsPage() {
               {t(`categories.${cat}`)}
             </Button>
           ))}
-          <span className="ml-auto text-xs text-subtle-foreground" data-testid="finance-reports-count">
+          <span role="status" aria-live="polite" className="ml-auto text-xs text-subtle-foreground tabular-nums" data-testid="finance-reports-count">
             {t('resultCount', { shown: String(filtered.length), total: String(totalAvailableReports) })}
           </span>
         </div>
@@ -502,9 +502,9 @@ export function FinanceReportsPage() {
           }
         />
       ) : (
-        <div className="space-y-8">
+        <div className="accounting-entry-reveal space-y-8">
           {pinnedReports.length > 0 && (
-            <section aria-labelledby="finance-reports-pinned" data-testid="finance-reports-pinned-section">
+            <section aria-labelledby="finance-reports-pinned" className="accounting-panel-reveal" data-testid="finance-reports-pinned-section">
               <h2 id="finance-reports-pinned" className="text-sm font-semibold text-foreground">
                 {t('pinnedTitle')}
               </h2>
@@ -526,10 +526,11 @@ export function FinanceReportsPage() {
             </section>
           )}
 
-          {groupedByCategory.map(({ category: cat, items }) => (
+          {groupedByCategory.map(({ category: cat, items }, groupIndex) => (
             <section
               key={cat}
               aria-labelledby={`finance-reports-group-${cat}`}
+              className={groupIndex >= 2 ? 'accounting-below-fold -mx-1 px-1' : undefined}
               data-testid={`finance-reports-group-${cat}`}
             >
               <h2 id={`finance-reports-group-${cat}`} className="text-sm font-semibold text-foreground">

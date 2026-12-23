@@ -978,7 +978,7 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
             return (
               <Card key={tp.id} padding="md" className="space-y-2" data-testid="email-topic-card">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="font-medium text-foreground">{tp.name}</h3>
+                  <h2 className="font-medium text-foreground">{tp.name}</h2>
                   {tp.isDefault && <Badge variant="secondary">{t('topicDefault')}</Badge>}
                 </div>
                 <p className="text-sm text-muted-foreground">{tp.preferenceText}</p>

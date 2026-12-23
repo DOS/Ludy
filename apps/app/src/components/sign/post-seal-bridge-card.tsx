@@ -38,6 +38,7 @@ import { toUnits } from '../../lib/decimal.ts';
 import { ApiError } from '../../lib/errors.ts';
 import { installedModules, useModulesVersion } from '../../lib/org-modules.ts';
 import { invoiceInput, invoicePlan } from '../../lib/order-handoff.ts';
+import { stagesForPipeline } from '../../lib/pipelines.ts';
 import { buildSalesInvoiceEnvelopeSearch } from '../../lib/project-acceptance-pdf.ts';
 import {
   signApi,
@@ -758,7 +759,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
   const quote = quoteQuery.data ?? null;
   const order = directOrderQuery.data ?? null;
   const deal: Deal | null = dealQuery.data ?? null;
-  const wonStage = findWonPipelineStage(stagesQuery.data);
+  const wonStage = findWonPipelineStage(stagesQuery.data ? stagesForPipeline(stagesQuery.data, deal?.pipelineId) : undefined);
 
   const quoteIsStale = Boolean(
     quote &&
