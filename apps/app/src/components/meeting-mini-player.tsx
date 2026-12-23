@@ -9,6 +9,13 @@ import { Button } from '@ludy/ui/components/button';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { isImeComposing, type ImeKeyboardEventLike } from '../lib/ime.ts';
+import {
+  computeClipProgressPercent,
+  evaluateClipPlaybackBound,
+  sanitizeClipText,
+  type ActiveMeetingClip,
+  type ClipCaptionLine,
+} from '../lib/meeting-clips.ts';
 import { PLAYBACK_RATES, type PlaybackRate } from '../lib/playback.ts';
 import {
   FollowTranscriptIcon,
@@ -655,6 +662,11 @@ export interface MeetingMiniPlayerProps {
   onSeekSeconds: (seconds: number) => void;
   onAutoFollowChange: (follow: boolean) => void;
   onRateChange: (rate: PlaybackRate) => void;
+  activeClip?: ActiveMeetingClip | null | undefined;
+  activeClipCaption?: ClipCaptionLine | null | undefined;
+  onClearClip?: (() => void) | undefined;
+  onToggleClipLoop?: (() => void) | undefined;
+  onPlayClip?: ((clip: ActiveMeetingClip) => void) | undefined;
 }
 
 function isActivelyPlaying(el: HTMLMediaElement): boolean {
@@ -681,6 +693,11 @@ export function MeetingMiniPlayer({
   onSeekSeconds,
   onAutoFollowChange,
   onRateChange,
+  activeClip,
+  activeClipCaption,
+  onClearClip,
+  onToggleClipLoop,
+  onPlayClip,
 }: MeetingMiniPlayerProps) {
   const t = useTranslations('meetings.detail.miniPlayer');
   const shortcutsPanelId = useId();
@@ -694,6 +711,8 @@ export function MeetingMiniPlayer({
   onTimeChangeRef.current = onTimeChange;
   const onPlayingChangeRef = useRef(onPlayingChange);
   onPlayingChangeRef.current = onPlayingChange;
+  const activeClipRef = useRef<ActiveMeetingClip | null>(activeClip ?? null);
+  activeClipRef.current = activeClip ?? null;
 
   const setSectionNode = useCallback(
     (node: HTMLElement | null) => {
@@ -754,6 +773,45 @@ export function MeetingMiniPlayer({
       audioRef.current ??
       videoRef.current;
     if (!preferred) return;
+    const clip = activeClipRef.current;
+    if (clip) {
+      const cur = Number.isFinite(preferred.currentTime) ? preferred.currentTime : 0;
+      if (cur < clip.startSeconds || cur >= clip.endSeconds - 0.05) {
+        const start = clampSeekSeconds(clip.startSeconds, hasDuration ? durationSeconds : undefined);
+        try {
+          preferred.currentTime = start;
+        } catch {
+          // Ignore unready media elements.
+        }
+        onSeekSeconds(start);
+        throttlerRef.current?.flush(start);
+      }
+    }
+    activeElementRef.current = preferred;
+    void Promise.resolve(preferred.play?.()).catch(() => undefined);
+  };
+
+  const handleClipPlayClick = () => {
+    const clip = activeClipRef.current;
+    if (!clip) return;
+    if (onPlayClip) {
+      onPlayClip(clip);
+      return;
+    }
+    const elements = [audioRef.current, videoRef.current].filter((el): el is HTMLMediaElement => el !== null);
+    const preferred =
+      (activeElementRef.current && elements.includes(activeElementRef.current) ? activeElementRef.current : null) ??
+      audioRef.current ??
+      videoRef.current;
+    if (!preferred) return;
+    const start = clampSeekSeconds(clip.startSeconds, hasDuration ? durationSeconds : undefined);
+    try {
+      preferred.currentTime = start;
+    } catch {
+      // Ignore unready media elements.
+    }
+    onSeekSeconds(start);
+    throttlerRef.current?.flush(start);
     activeElementRef.current = preferred;
     void Promise.resolve(preferred.play?.()).catch(() => undefined);
   };
@@ -779,6 +837,10 @@ export function MeetingMiniPlayer({
 
   const applySeek = (targetSeconds: number) => {
     const clamped = clampSeekSeconds(targetSeconds, hasDuration ? durationSeconds : undefined);
+    const clip = activeClipRef.current;
+    if (clip && (clamped < clip.startSeconds || clamped >= clip.endSeconds)) {
+      onClearClip?.();
+    }
     onSeekSeconds(clamped);
     throttlerRef.current?.flush(clamped);
     return clamped;
@@ -947,6 +1009,15 @@ export function MeetingMiniPlayer({
           sibling.pause();
         }
       }
+      const clip = activeClipRef.current;
+      if (clip && Number.isFinite(el.currentTime) && el.currentTime >= clip.endSeconds - 0.05) {
+        const start = clampSeekSeconds(clip.startSeconds, hasValidDuration(el) ? el.duration : undefined);
+        try {
+          el.currentTime = start;
+        } catch {
+          // Ignore unready media elements.
+        }
+      }
       syncDuration(el);
       onPlayingChangeRef.current(true);
       if (Number.isFinite(el.currentTime) && el.currentTime >= 0) {
@@ -967,8 +1038,49 @@ export function MeetingMiniPlayer({
       if (pickDriver(el) !== el) return;
       syncDuration(el);
       if (Number.isFinite(el.currentTime) && el.currentTime >= 0) {
+        // Enforce bounded clip stop/loop on raw timeupdate BEFORE TimeUpdateThrottler for instant boundary latency (#12057).
+        const clip = activeClipRef.current;
+        if (clip && isActivelyPlaying(el)) {
+          const decision = evaluateClipPlaybackBound(el.currentTime, clip);
+          if (decision.action === 'stop') {
+            el.pause();
+            try {
+              el.currentTime = decision.targetSeconds;
+            } catch {
+              // Ignore unready media elements.
+            }
+            onPlayingChangeRef.current(elements.some(isActivelyPlaying));
+            throttler.flush(decision.targetSeconds);
+            return;
+          }
+          if (decision.action === 'loop') {
+            try {
+              el.currentTime = decision.targetSeconds;
+            } catch {
+              // Ignore unready media elements.
+            }
+            throttler.flush(decision.targetSeconds);
+            return;
+          }
+        }
         throttler.push(el.currentTime);
       }
+    };
+
+    const handleEnded = (el: HTMLMediaElement) => {
+      const clip = activeClipRef.current;
+      const canLoop = Boolean(clip && clip.loop === true && (!hasValidDuration(el) || clip.startSeconds < el.duration - 0.1));
+      if (clip && canLoop && pickDriver(el) === el) {
+        try {
+          el.currentTime = clip.startSeconds;
+        } catch {
+          // Ignore unready media elements.
+        }
+        throttler.flush(clip.startSeconds);
+        void Promise.resolve(el.play?.()).catch(() => undefined);
+        return;
+      }
+      handlePauseOrEnded(el);
     };
 
     const handleSeeked = (el: HTMLMediaElement) => {
@@ -1016,7 +1128,7 @@ export function MeetingMiniPlayer({
     const cleanups = elements.map((el) => {
       const onPlay = () => handlePlay(el);
       const onPause = () => handlePauseOrEnded(el);
-      const onEnded = () => handlePauseOrEnded(el);
+      const onEnded = () => handleEnded(el);
       const onTimeUpdate = () => handleTimeUpdate(el);
       const onSeeked = () => handleSeeked(el);
       const onLoadedMetadata = () => handleMetadata(el);
@@ -1093,6 +1205,15 @@ export function MeetingMiniPlayer({
   const formattedCurrent = formatMiniPlayerTime(displayCurrent, '0:00');
   const formattedDuration = hasDuration ? formatMiniPlayerTime(durationSeconds, t('durationUnknown')) : t('durationUnknown');
   const sliderStyle = { '--slider-progress': `${progress}%` } as CSSProperties;
+  const clipRangeText = activeClip
+    ? `${formatMiniPlayerTime(activeClip.startSeconds, '0:00')} - ${formatMiniPlayerTime(activeClip.endSeconds, '0:00')}`
+    : '';
+  const clipProgress = activeClip ? computeClipProgressPercent(displayCurrent, activeClip) : 0;
+  const sanitizedClipLabel = activeClip?.label ? sanitizeClipText(activeClip.label) : '';
+  const sanitizedCaptionSpeaker = activeClipCaption?.speakerLabel ? sanitizeClipText(activeClipCaption.speakerLabel) : '';
+  const sanitizedCaptionText = activeClipCaption?.text ? sanitizeClipText(activeClipCaption.text) : '';
+  const clipWindowStartPercent = activeClip && hasDuration ? sliderProgressPercent(activeClip.startSeconds, durationSeconds) : 0;
+  const clipWindowEndPercent = activeClip && hasDuration ? sliderProgressPercent(activeClip.endSeconds, durationSeconds) : 0;
 
   return (
     <section
@@ -1104,6 +1225,7 @@ export function MeetingMiniPlayer({
         stickyClassName,
       )}
       data-playing={isPlaying ? 'true' : undefined}
+      data-clip-active={activeClip ? 'true' : undefined}
       data-testid="meeting-mini-player"
     >
       <div className="space-y-2">
@@ -1201,23 +1323,128 @@ export function MeetingMiniPlayer({
           </div>
         )}
 
+        {activeClip && (
+          <div
+            className="meetings-mini-player-clip-bar"
+            data-testid="mini-player-clip-bar"
+            data-clip-primed={activeClip.primedFromDeepLink ? 'true' : undefined}
+            data-clip-loop={activeClip.loop ? 'true' : undefined}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center rounded-full bg-primary/15 px-2 py-0.5 text-xs font-semibold text-primary">
+                {t('clipBadge')}
+              </span>
+              <span
+                className="font-mono text-xs font-medium text-foreground tabular-nums"
+                data-testid="mini-player-clip-range"
+              >
+                {activeClip.primedFromDeepLink && !isPlaying
+                  ? t('clipReadyBanner', { range: clipRangeText })
+                  : clipRangeText}
+              </span>
+              {sanitizedClipLabel !== '' && (
+                <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" data-testid="mini-player-clip-label">
+                  {sanitizedClipLabel}
+                </span>
+              )}
+              <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                {(!isPlaying || activeClip.primedFromDeepLink) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={activeClip.primedFromDeepLink ? 'default' : 'outline'}
+                    className="h-7 px-2 text-xs max-md:min-h-11"
+                    onClick={handleClipPlayClick}
+                    data-testid="mini-player-clip-play"
+                  >
+                    <PlayIcon className="size-3.5" />
+                    <span>{activeClip.primedFromDeepLink ? t('clipPlay') : t('clipReplay')}</span>
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={activeClip.loop ? 'secondary' : 'outline'}
+                  aria-pressed={Boolean(activeClip.loop)}
+                  className="h-7 px-2 text-xs max-md:min-h-11"
+                  onClick={() => onToggleClipLoop?.()}
+                  data-testid="mini-player-clip-loop"
+                >
+                  {t('clipLoop')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs max-md:min-h-11"
+                  onClick={() => onClearClip?.()}
+                  data-testid="mini-player-clip-exit"
+                >
+                  {t('clipExit')}
+                </Button>
+              </div>
+            </div>
+            <div
+              className="meetings-mini-player-clip-progress"
+              role="progressbar"
+              aria-label={t('clipProgressLabel')}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(clipProgress)}
+              data-testid="mini-player-clip-progress"
+            >
+              <div
+                className="meetings-mini-player-clip-progress-fill"
+                style={{ inlineSize: `${clipProgress}%` }}
+              />
+            </div>
+            {sanitizedCaptionText !== '' && (
+              <p
+                className="line-clamp-2 text-xs text-muted-foreground"
+                data-testid="mini-player-clip-caption"
+              >
+                {sanitizedCaptionSpeaker !== '' && (
+                  <span className="font-medium text-foreground">{sanitizedCaptionSpeaker}: </span>
+                )}
+                {sanitizedCaptionText}
+              </p>
+            )}
+          </div>
+        )}
+
         <div className="meetings-mini-player-scrub">
-          <input
-            type="range"
-            min={0}
-            max={hasDuration ? durationSeconds : 0}
-            step={0.1}
-            value={displayCurrent}
-            disabled={!hasDuration}
-            aria-label={t('seekLabel')}
-            aria-valuetext={t('seekValueText', { current: formattedCurrent, duration: formattedDuration })}
-            style={sliderStyle}
-            className="meetings-mini-player-slider"
-            onChange={(e) => {
-              applySeek(Number(e.target.value));
-            }}
-            data-testid="mini-player-seek"
-          />
+          <div className="meetings-mini-player-track">
+            {activeClip && hasDuration && (
+              <div className="meetings-mini-player-clip-track" aria-hidden="true">
+                <div
+                  className="meetings-mini-player-clip-window"
+                  style={
+                    {
+                      '--clip-start-percent': `${clipWindowStartPercent}%`,
+                      '--clip-width-percent': `${Math.max(0.5, clipWindowEndPercent - clipWindowStartPercent)}%`,
+                    } as CSSProperties
+                  }
+                  data-testid="mini-player-clip-window"
+                />
+              </div>
+            )}
+            <input
+              type="range"
+              min={0}
+              max={hasDuration ? durationSeconds : 0}
+              step={0.1}
+              value={displayCurrent}
+              disabled={!hasDuration}
+              aria-label={t('seekLabel')}
+              aria-valuetext={t('seekValueText', { current: formattedCurrent, duration: formattedDuration })}
+              style={sliderStyle}
+              className="meetings-mini-player-slider"
+              onChange={(e) => {
+                applySeek(Number(e.target.value));
+              }}
+              data-testid="mini-player-seek"
+            />
+          </div>
           {chapterMarkers.length > 0 && (
             <div
               className="meetings-mini-player-markers"
