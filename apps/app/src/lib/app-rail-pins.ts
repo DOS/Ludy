@@ -49,6 +49,7 @@ const customFallbacks = new WeakMap<
 const listenersByKey = new Map<string, Set<() => void>>();
 const snapshotCache = new Map<string, { cacheKey: string; items: readonly NavItem['to'][] }>();
 let stopWindowStorageListener: (() => void) | null = null;
+let clearGeneration = 0;
 
 function browserStorageOrNull(): AppRailPinsStorageLike | null {
   try {
@@ -265,6 +266,7 @@ export function clearAppRailPins(scope?: AppRailPinsScope): void {
   const store = scope?.storage ?? browserStorageOrNull();
   const fallback = fallbackStateFor(scope?.storage);
   const key = appRailPinsStorageKey(scope);
+  clearGeneration += 1;
 
   if (key) {
     fallback.store.delete(key);
@@ -272,6 +274,7 @@ export function clearAppRailPins(scope?: AppRailPinsScope): void {
     if (store) {
       try {
         store.removeItem?.(key);
+        store.removeItem?.(`${key}:dirty`);
       } catch {
         // Ignore storage errors during cleanup.
       }
@@ -432,7 +435,7 @@ interface ScopeSyncState {
   hydrated: boolean;
   migrated: boolean;
   inFlight: boolean;
-  dirty: boolean;
+  dirtyPayload: string[] | null;
   pendingPayload: string[] | null;
   pendingSlug: string | null;
   queuedOps: AppRailPinEditOp[];
@@ -444,30 +447,34 @@ function dirtyStorageKey(scope: AppRailPinsScope): string | null {
   return base ? `${base}:dirty` : null;
 }
 
-function readDirtyFlag(scope: AppRailPinsScope): boolean {
+function readDirtyPayload(scope: AppRailPinsScope): string[] | null {
   const key = dirtyStorageKey(scope);
-  if (!key) return false;
+  if (!key) return null;
   const store = scope.storage ?? browserStorageOrNull();
-  if (!store) return false;
+  if (!store) return null;
   try {
-    return store.getItem(key) === '1';
+    const raw = store.getItem(key);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed) || !parsed.every((item) => typeof item === 'string')) return null;
+    return parsed as string[];
   } catch {
-    return false;
+    return null;
   }
 }
 
-function writeDirtyFlag(scope: AppRailPinsScope, dirty: boolean): void {
+function writeDirtyPayload(scope: AppRailPinsScope, payload: readonly string[] | null): void {
   const key = dirtyStorageKey(scope);
   if (!key) return;
   const store = scope.storage ?? browserStorageOrNull();
   if (!store) return;
   try {
-    if (dirty) {
-      store.setItem(key, '1');
+    if (payload !== null) {
+      store.setItem(key, JSON.stringify(payload));
     } else if (typeof store.removeItem === 'function') {
       store.removeItem(key);
     } else {
-      store.setItem(key, '0');
+      store.setItem(key, '');
     }
   } catch {
     // Ignore storage quota / private mode errors.
@@ -517,15 +524,24 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
   const maxServerPaths = options.maxServerPaths ?? 50;
   const states = new Map<string, ScopeSyncState>();
   let activeScopeKey: string | null = null;
+  let controllerGen = clearGeneration;
+
+  const syncGen = (): void => {
+    if (controllerGen !== clearGeneration) {
+      states.clear();
+      controllerGen = clearGeneration;
+    }
+  };
 
   const getState = (scopeKey: string, scope?: AppRailPinsScope): ScopeSyncState => {
+    syncGen();
     let state = states.get(scopeKey);
     if (!state) {
       state = {
         hydrated: false,
         migrated: false,
         inFlight: false,
-        dirty: scope ? readDirtyFlag(scope) : false,
+        dirtyPayload: scope ? readDirtyPayload(scope) : null,
         pendingPayload: null,
         pendingSlug: null,
         queuedOps: [],
@@ -552,6 +568,7 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
     const state = getState(scopeKey, scope);
     if (state.inFlight || state.pendingPayload === null) return;
     if (activeScopeKey !== scopeKey) return;
+    const gen = clearGeneration;
     const payload = state.pendingPayload;
     const targetSlug = state.pendingSlug ?? slug;
     state.pendingPayload = null;
@@ -560,18 +577,21 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
     void options
       .saveToServer(targetSlug, payload)
       .then((saved) => {
-        state.dirty = false;
-        writeDirtyFlag(scope, false);
+        if (gen !== clearGeneration) return;
+        state.dirtyPayload = null;
+        writeDirtyPayload(scope, null);
         if (activeScopeKey === scopeKey) {
           options.onServerSaved?.(scopeKey, targetSlug, saved);
         }
       })
       .catch(() => {
-        // Offline / transient network error: persist dirty flag so reload, refetch, or reconnect retries.
-        state.dirty = true;
-        writeDirtyFlag(scope, true);
+        if (gen !== clearGeneration) return;
+        // Offline / transient network error: persist exact unsaved payload so reload, refetch, or reconnect retries safely.
+        state.dirtyPayload = payload;
+        writeDirtyPayload(scope, payload);
       })
       .finally(() => {
+        if (gen !== clearGeneration) return;
         state.inFlight = false;
         if (state.pendingPayload !== null && activeScopeKey === scopeKey) {
           flushScope(scope, scopeKey, targetSlug);
@@ -579,15 +599,21 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
       });
   };
 
-  const enqueueSave = (scope: AppRailPinsScope, scopeKey: string, slug: string, localPins: readonly NavItem['to'][]): void => {
+  const enqueuePayload = (scope: AppRailPinsScope, scopeKey: string, slug: string, payload: string[]): void => {
     const state = getState(scopeKey, scope);
-    state.pendingPayload = buildServerPayload(localPins, state.unknownServerPaths);
+    state.pendingPayload = payload;
     state.pendingSlug = slug;
     flushScope(scope, scopeKey, slug);
   };
 
+  const enqueueSave = (scope: AppRailPinsScope, scopeKey: string, slug: string, localPins: readonly NavItem['to'][]): void => {
+    const state = getState(scopeKey, scope);
+    enqueuePayload(scope, scopeKey, slug, buildServerPayload(localPins, state.unknownServerPaths));
+  };
+
   return {
     setActiveScope(scopeKey: string | null) {
+      syncGen();
       activeScopeKey = scopeKey;
     },
 
@@ -602,10 +628,21 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
         return;
       }
 
-      // If a previous save failed while offline (or before reload), retry local state before letting stale server data overwrite it.
-      if (state.dirty) {
+      // If a previous save failed while offline (or before reload), replay any pre-hydration edits onto
+      // the saved dirty payload, clear queuedOps, and retry before letting stale server data overwrite it.
+      if (state.dirtyPayload !== null) {
         state.hydrated = true;
-        enqueueSave(scope, scopeKey, slug, readAppRailPins(scope));
+        let retryList: NavItem['to'][] = [...normalizePinnedList(state.dirtyPayload)];
+        const dirtyUnknown = state.dirtyPayload.filter((p) => !isCanonicalPinnablePath(p));
+        if (state.queuedOps.length > 0) {
+          const ops = state.queuedOps.splice(0);
+          for (const op of ops) retryList = applyPinEditOp(retryList, op);
+          replaceAppRailPins(scope, retryList);
+        }
+        const mergedPayload = buildServerPayload(retryList, [...dirtyUnknown, ...state.unknownServerPaths]);
+        state.dirtyPayload = mergedPayload;
+        writeDirtyPayload(scope, mergedPayload);
+        enqueuePayload(scope, scopeKey, slug, mergedPayload);
         return;
       }
 
@@ -675,8 +712,8 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
         flushScope(scope, scopeKey, slug);
         return;
       }
-      if (state.dirty) {
-        enqueueSave(scope, scopeKey, slug, readAppRailPins(scope));
+      if (state.dirtyPayload !== null) {
+        enqueuePayload(scope, scopeKey, slug, state.dirtyPayload);
       }
     },
   };

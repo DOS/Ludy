@@ -384,4 +384,65 @@ describe('app-rail-pins', () => {
     await Promise.resolve();
     expect(savedCallbacks).toEqual([{ scopeKey: 'user-1:org-a', slug: 'org-a', paths: sentPayloads[2]!.paths }]);
   });
+
+  it('clears queuedOps on dirty retry and ignores late failures after clearAppRailPins (sign-out safety, #12196)', async () => {
+    const scope = { orgId: 'org-c', userId: 'user-9' };
+    const key = appRailPinsStorageKey(scope)!;
+    const deferreds: Array<{
+      resolve: (v: { pinnedPaths: string[]; updatedAt: string }) => void;
+      reject: (e: Error) => void;
+    }> = [];
+    const sent: string[][] = [];
+
+    // Seed persisted dirty payload from a prior failed save before reload.
+    mockStorage.setItem(key, JSON.stringify({ version: 1, items: ['/$slug/tasks', '/$slug/deals'] }));
+    mockStorage.setItem(`${key}:dirty`, JSON.stringify(['/$slug/tasks', '/$slug/deals']));
+
+    const controller = createAppRailPinSyncController({
+      saveToServer: (_slug, paths) => {
+        sent.push(paths);
+        return new Promise((resolve, reject) => {
+          deferreds.push({ resolve, reject });
+        });
+      },
+    });
+    controller.setActiveScope('user-9:org-c');
+
+    // Pre-hydration reorder on top of dirty reload must apply ONCE, not replay again after retry succeeds.
+    controller.applyEdit(scope, 'user-9:org-c', 'org-c', { type: 'reorder', to: '/$slug/deals', direction: 'up' });
+    controller.onServerData(scope, 'user-9:org-c', 'org-c', {
+      pinnedPaths: ['/$slug/tasks'],
+      updatedAt: '2026-12-23T00:00:00.000Z',
+    });
+    expect(sent).toEqual([['/$slug/deals', '/$slug/tasks']]);
+
+    deferreds.shift()!.resolve({ pinnedPaths: ['/$slug/deals', '/$slug/tasks'], updatedAt: '2026-12-23T00:00:02.000Z' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Subsequent onServerData with the saved result must NOT replay the old reorder again.
+    controller.onServerData(scope, 'user-9:org-c', 'org-c', {
+      pinnedPaths: ['/$slug/deals', '/$slug/tasks'],
+      updatedAt: '2026-12-23T00:00:02.000Z',
+    });
+    expect(sent).toHaveLength(1);
+    expect(readAppRailPins(scope)).toEqual(['/$slug/deals', '/$slug/tasks']);
+
+    // Start another save, then sign out (clearAppRailPins) before it rejects — must NOT write :dirty or wipe server on next sign-in.
+    controller.applyEdit(scope, 'user-9:org-c', 'org-c', { type: 'toggle', to: '/$slug/inbox' });
+    expect(sent).toHaveLength(2);
+    clearAppRailPins();
+    deferreds.shift()!.reject(new Error('401 during sign-out'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockStorage.getItem(`${key}:dirty`)).toBeNull();
+
+    // On next sign-in, server data hydrates cleanly without pushing [].
+    controller.onServerData(scope, 'user-9:org-c', 'org-c', {
+      pinnedPaths: ['/$slug/deals', '/$slug/tasks'],
+      updatedAt: '2026-12-23T00:00:02.000Z',
+    });
+    expect(sent).toHaveLength(2);
+    expect(readAppRailPins(scope)).toEqual(['/$slug/deals', '/$slug/tasks']);
+  });
 });
