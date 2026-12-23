@@ -1643,7 +1643,12 @@ export function DealQuotes({
     }
     return recentAcceptedOrders[quoteId];
   };
-  const opened = useQuery({ ...orpc.crm.quotes.get.queryOptions({ input: { quoteId: openId ?? '' } }), enabled: openId !== null });
+  const opened = useQuery({
+    ...orpc.crm.quotes.get.queryOptions({ input: { quoteId: openId ?? '' } }),
+    enabled: openId !== null,
+    // While a member waits for a discount approval (#11936) the answer comes from someone else's screen; the editor is keyed by version, so unsaved text stays.
+    refetchInterval: (query) => (!canManage && query.state.data?.discountApproval?.state === 'requested' ? 30_000 : false),
+  });
   const create = useMutation(
     orpc.crm.quotes.save.mutationOptions({
       onSuccess: (quote) => {

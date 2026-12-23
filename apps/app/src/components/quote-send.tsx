@@ -313,7 +313,7 @@ function SettingsFields({ initial }: { initial: { validDays: number; defaultVat:
         )}
       </Field>
       <Field label={t('discountThreshold')} hint={t('discountThresholdHint')} error={thresholdValid ? undefined : t('discountThresholdInvalid')} className="sm:col-span-2">
-        {(c) => <Input {...c} inputMode="decimal" autoComplete="off" maxLength={6} className="sm:max-w-40" value={threshold} onChange={(e) => setTypedThreshold(e.target.value)} />}
+        {(c) => <Input {...c} inputMode="decimal" autoComplete="off" maxLength={6} readOnly={save.isPending} className="sm:max-w-40" value={threshold} onChange={(e) => setTypedThreshold(e.target.value)} />}
       </Field>
       <Field label={t('phone')}>{(c) => <Input {...c} type="tel" maxLength={QUOTE_PHONE_MAX} value={phone} onChange={(e) => setPhone(e.target.value)} />}</Field>
       <Field label={t('email')}>{(c) => <Input {...c} type="email" maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} />}</Field>

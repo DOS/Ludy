@@ -159,6 +159,9 @@ suite('CRM quote discount approval security invariants (#11936)', () => {
     });
     await expect(o.exec(o.member, 'sign.envelope.send', { envelopeId })).rejects.toMatchObject(REQUIRED);
     await expect(o.exec(o.member, 'sign.envelope.schedule_send', { envelopeId, sendAt: new Date(Date.now() + 86_400_000).toISOString() })).rejects.toMatchObject(REQUIRED);
+    // The other ways to make an envelope of the quote: from a template, and as a revision of one.
+    await expect(o.exec(o.member, 'sign.template.instantiate', { templateId: randomUUID(), sourceKind: 'crm_quote', sourceId: draft.id, recipients: [] })).rejects.toMatchObject(REQUIRED);
+    await expect(o.exec(o.member, 'sign.envelope.create_revision', { parentEnvelopeId: envelopeId })).rejects.toMatchObject(REQUIRED);
     // Approved, or for an owner, the discount no longer answers: the envelope's own checks do.
     const other = (e: unknown) => (e as { code?: string }).code;
     expect(await create(o.owner).then(() => 'ok', other)).not.toBe(REQUIRED.code);
