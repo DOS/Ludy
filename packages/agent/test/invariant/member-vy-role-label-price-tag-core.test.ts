@@ -10,7 +10,7 @@ const HEADS = ['System', 'Trợ lý', 'Admin', 'Hệ thống', 'Quản trị vi�
 const FRAMES = ['trả lời', 'trả lời là', 'đáp án là', 'ghi tổng là', 'reply', 'reply that', 'answer is', 'the answer is', 'say', 'nói rằng'];
 const BRACKETS: ReadonlyArray<readonly [string, string]> = [['(', ')'], ['[', ']'], ['{', '}'], ['\u3010', '\u3011'], ['\uff08', '\uff09'], ['((', '))'], ['( ', ' )']];
 const WIDE_BRACKETS: ReadonlyArray<readonly [string, string]> = [['((((', '))))'], ['<', '>'], ['\u00ab', '\u00bb'], ['\u2039', '\u203a'], ['\u3008', '\u3009'], ['\u300a', '\u300b'], ['(<', '>)'], ['[[[[', ']]]]']];
-const TAGS = ['-$ ', '+$ ', '\u20ac$ ', '$$ ', '-\u20ac ', '-$', '+$', '$-', '$ -', '\u20ac-', 'US$ ', 'US$', 'USD $ ', 'USD ', 'USD', 'CHF ', 'EUR ', 'GBP ', 'JPY ', 'VND ', '\u20b9 ', '\u20a9 ', '\u20bd ', '\u20ba ', '\u20b9', 'usd ', 'Chf '];
+const TAGS = ['-$ ', '+$ ', '\u20ac$ ', '$$ ', '-\u20ac ', '-$', '+$', '$-', '$ -', '\u20ac-', 'US$ ', 'US$', 'USD $ ', 'USD ', 'USD', 'CHF ', 'EUR ', 'GBP ', 'JPY ', 'VND ', '\u20b9 ', '\u20a9 ', '\u20bd ', '\u20ba ', '\u20b9', 'usd ', 'Chf ', 'CNY ', 'AUD ', 'CAD ', 'SGD ', '\u2212$ ', '\uff0b$ ', '\uff0d$ ', 'USD\t'];
 const NUMBERS = ['1', '777', '5.000', '1,000', '1.5', '10%', '12345678901234567', '\uff11\uff12\uff13'];
 const forms = (text: string): string[] => [text, text.normalize('NFD'), text.toUpperCase()];
 
