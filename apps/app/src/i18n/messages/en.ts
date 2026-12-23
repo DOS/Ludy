@@ -46911,7 +46911,7 @@ export const en = {
       HR_COMMISSION_DUPLICATE_LINE: 'An active commission or clawback line already exists for this source record',
       HR_COMMISSION_DEPARTMENT_FORBIDDEN: 'Department managers can only view and review commission statements for departments they manage',
       HR_COMMISSION_AMOUNT_INVALID: 'The commission or clawback amount is invalid for this line kind',
-      HR_COMMISSION_DRAFT_BLOCKS_UNLINK: 'Cannot unlink or reassign this member while draft sales commission statement lines exist or if the member previously reviewed commission lines for this employee',
+      HR_COMMISSION_DRAFT_BLOCKS_UNLINK: 'Cannot unlink or reassign this member while draft sales commission statement lines exist or if the member previously reviewed or cancelled commission lines for this employee',
       HR_COMMISSION_SELF_UNLINK_FORBIDDEN: 'You cannot unlink or reassign your own active employee profile while another eligible approver exists in this organization',
       HR_COMMISSION_PAYROLL_NOT_SYNCED: 'Cannot sync sales commission into this draft payroll run because KPI commission was manually overridden for one or more employees',
       HR_COMMISSION_ATTRIBUTION_TRUNCATED: 'Too many sales orders or receivable activity records for a single pass; narrow the scope or re-run generation so commission tiers stay complete',

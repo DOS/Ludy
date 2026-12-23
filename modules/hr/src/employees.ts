@@ -384,7 +384,7 @@ export async function requireValidTaxCodeForOrg(ctx: Ctx, taxCode: string | null
 export async function loadEmployee(ctx: Ctx, employeeId: string, options: { allowErased?: boolean } = {}) {
   const row = await ctx.trx
     .selectFrom('ludy_hr.payroll_employee')
-    .select(['id', 'legal_entity_id', 'department_id', 'home_location_id', 'status', 'ended_on', 'erased_at'])
+    .select(['id', 'legal_entity_id', 'department_id', 'home_location_id', 'user_id', 'status', 'ended_on', 'erased_at'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', employeeId)
     .forUpdate()
@@ -1096,6 +1096,7 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'global_deduction_rule', ['label', 'active', 'note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', [
       'status',
+      'cancelled_by',
       'source_order_number',
       'note',
       'decision_note',
@@ -1281,9 +1282,10 @@ export const employeeErase = defineCommand({
       .where('status', 'in', ['draft', 'submitted'])
       .returning('id')
       .execute();
+    const actorUserId = userOf(ctx.actor);
     const cancelledCommissionLines = await ctx.trx
       .updateTable('ludy_hr.commission_statement_line')
-      .set({ status: 'cancelled', updated_at: ctx.now })
+      .set({ status: 'cancelled', cancelled_by: actorUserId, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', input.employeeId)
       .where('status', '=', 'draft')
@@ -1352,7 +1354,6 @@ export const employeeErase = defineCommand({
       .where('status', 'in', ['pending', 'approved'])
       .returning('id')
       .execute();
-    const actorUserId = userOf(ctx.actor);
     const revokedKudos = await ctx.trx
       .updateTable('ludy_hr.employee_recognition_discipline')
       .set({
@@ -2156,6 +2157,9 @@ export const employeeLinkMember = defineCommand({
   target: targetOf,
   writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['user_id', 'updated_at'])],
   handler: async (ctx, input): Promise<HrWritten> => {
+    const callerUserId = userOf(ctx.actor);
+    // Serialize with commission cancel/approve/reject/sync and employee erase in global lock order.
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, input.employeeId);
     const employee = await loadEmployee(ctx, input.employeeId);
     if (input.userId !== null) {
       requireActive(employee);
@@ -2170,6 +2174,44 @@ export const employeeLinkMember = defineCommand({
       }
       if (member.role === 'viewer') {
         throw new DomainError('HR_MEMBER_ROLE_VIEWER', 422, 'Người xem (viewer) không thể liên kết với hồ sơ nhân viên');
+      }
+      if (input.userId !== employee.user_id && employee.user_id !== callerUserId) {
+        const guardRes = await sql<{
+          sole_owner: boolean;
+          has_other_l1: boolean;
+          acted_before: boolean;
+        }>`
+          SELECT
+            ludy_hr.is_sole_owner_org(${ctx.orgId}::uuid) AS sole_owner,
+            (${employee.department_id}::uuid IS NOT NULL AND EXISTS (
+              SELECT 1
+                FROM ludy_hr.department d
+                JOIN ludy_kernel.tenant_member m
+                  ON m.org_id = d.org_id
+                 AND m.user_id = d.manager_user_id
+               WHERE d.org_id = ${ctx.orgId}::uuid
+                 AND d.id = ${employee.department_id}::uuid
+                 AND d.archived_at IS NULL
+                 AND d.manager_user_id IS NOT NULL
+                 AND d.manager_user_id <> ${input.userId}::uuid
+                 AND m.role IN ('owner', 'admin', 'member')
+            )) AS has_other_l1,
+            EXISTS (
+              SELECT 1
+                FROM ludy_hr.commission_statement_line l
+               WHERE l.org_id = ${ctx.orgId}::uuid
+                 AND l.employee_id = ${input.employeeId}::uuid
+                 AND (l.reviewed_by = ${input.userId}::uuid OR l.cancelled_by = ${input.userId}::uuid)
+            ) AS acted_before
+        `.execute(ctx.trx);
+        const guard = guardRes.rows[0];
+        if (guard?.acted_before && !(guard.sole_owner && !guard.has_other_l1)) {
+          throw new DomainError(
+            'HR_COMMISSION_DRAFT_BLOCKS_UNLINK',
+            409,
+            'Không thể đổi hoặc gỡ liên kết thành viên khi nhân viên còn dòng sao kê hoa hồng ở trạng thái nháp hoặc thành viên này đã từng duyệt hoặc hủy hoa hồng của hồ sơ đó',
+          );
+        }
       }
     }
     try {
@@ -2188,7 +2230,7 @@ export const employeeLinkMember = defineCommand({
         throw new DomainError(
           'HR_COMMISSION_DRAFT_BLOCKS_UNLINK',
           409,
-          'Không thể đổi hoặc gỡ liên kết thành viên khi nhân viên còn dòng sao kê hoa hồng ở trạng thái nháp hoặc thành viên này đã từng duyệt hoa hồng của hồ sơ đó',
+          'Không thể đổi hoặc gỡ liên kết thành viên khi nhân viên còn dòng sao kê hoa hồng ở trạng thái nháp hoặc thành viên này đã từng duyệt hoặc hủy hoa hồng của hồ sơ đó',
         );
       }
       if (typeof pg.message === 'string' && pg.message.includes('HR_COMMISSION_SELF_UNLINK_FORBIDDEN')) {

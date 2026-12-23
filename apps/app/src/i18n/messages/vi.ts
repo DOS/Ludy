@@ -46937,7 +46937,7 @@ export const vi = {
       HR_COMMISSION_DUPLICATE_LINE: 'Dòng hoa hồng hoặc hoàn trừ tương ứng đã tồn tại và đang hoạt động',
       HR_COMMISSION_DEPARTMENT_FORBIDDEN: 'Quản lý phòng ban chỉ được xem và duyệt hoa hồng của phòng ban mình phụ trách',
       HR_COMMISSION_AMOUNT_INVALID: 'Số tiền hoa hồng hoặc hoàn trừ không hợp lệ với loại dòng này',
-      HR_COMMISSION_DRAFT_BLOCKS_UNLINK: 'Không thể đổi hoặc gỡ liên kết khi còn dòng hoa hồng nháp hoặc thành viên này đã từng duyệt hoa hồng của hồ sơ đó',
+      HR_COMMISSION_DRAFT_BLOCKS_UNLINK: 'Không thể đổi hoặc gỡ liên kết khi còn dòng hoa hồng nháp hoặc thành viên này đã từng duyệt hoặc hủy hoa hồng của hồ sơ đó',
       HR_COMMISSION_SELF_UNLINK_FORBIDDEN: 'Bạn không thể tự gỡ hoặc đổi liên kết tài khoản khỏi hồ sơ nhân viên của chính mình khi tổ chức có người duyệt khác',
       HR_COMMISSION_PAYROLL_NOT_SYNCED: 'Không thể đồng bộ hoa hồng vào bảng lương nháp vì cột hoa hồng KPI của một số nhân sự đã được chỉnh tay',
       HR_COMMISSION_ATTRIBUTION_TRUNCATED: 'Số lượng đơn hàng hoặc chứng từ thu tiền vượt ngưỡng xử lý một lượt; hãy tạo lại bảng kê hoặc thu hẹp phạm vi để tránh tính thiếu hoa hồng',

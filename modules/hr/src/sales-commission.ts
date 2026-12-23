@@ -234,6 +234,7 @@ interface RawCommissionLineRow {
   decision_note: string | null;
   reviewed_by: string | null;
   reviewed_at: Date | string | null;
+  cancelled_by: string | null;
   payroll_run_id: string | null;
   synced_at: Date | string | null;
   created_by: string | null;
@@ -1925,10 +1926,22 @@ export const commissionStatementCancel = defineCommand({
     type: 'hr.commission_statement_line',
     id: input.lineId,
   }),
-  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', ['status', 'updated_at'])],
+  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', ['status', 'cancelled_by', 'updated_at'])],
   handler: async (ctx, input): Promise<HrCommissionStatementActionResult> => {
     const callerUserId = userOf(ctx.actor);
     const role = requireStage6bRole(ctx.role);
+    // Peek without locking first so employee advisory lock is always acquired BEFORE locking the
+    // statement line (matching employeeErase, employeeLinkMember, approve, and reject).
+    const peek = await ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .select(['id', 'legal_entity_id', 'employee_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.lineId)
+      .executeTakeFirst();
+    if (!peek) throw lineNotFound();
+    await assertLegalEntityAllowed(ctx, peek.legal_entity_id);
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, peek.employee_id);
+
     const existing = await ctx.trx
       .selectFrom('ludy_hr.commission_statement_line')
       .select([
@@ -1945,7 +1958,6 @@ export const commissionStatementCancel = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw lineNotFound();
-    await assertLegalEntityAllowed(ctx, existing.legal_entity_id);
 
     if (existing.status !== 'draft') {
       throw invalidLineState('Chỉ hủy được dòng sao kê hoa hồng đang ở trạng thái nháp');
@@ -1988,7 +2000,7 @@ export const commissionStatementCancel = defineCommand({
     try {
       updated = await ctx.trx
         .updateTable('ludy_hr.commission_statement_line')
-        .set({ status: 'cancelled', updated_at: ctx.now })
+        .set({ status: 'cancelled', cancelled_by: callerUserId, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
         .returning([
@@ -3975,6 +3987,7 @@ export const commissionSyncPayroll = defineCommand({
       'commission_amount_vnd',
       'clawback_of_line_id',
       'status',
+      'cancelled_by',
       'note',
       'created_by',
       'created_at',
@@ -4138,7 +4151,7 @@ export const commissionSyncPayroll = defineCommand({
         for (const staleDraft of rowsToCancel) {
           await ctx.trx
             .updateTable('ludy_hr.commission_statement_line')
-            .set({ status: 'cancelled', updated_at: ctx.now })
+            .set({ status: 'cancelled', cancelled_by: callerUserId, updated_at: ctx.now })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', staleDraft.id)
             .execute();
