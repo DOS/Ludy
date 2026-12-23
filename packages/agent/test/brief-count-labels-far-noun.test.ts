@@ -146,6 +146,39 @@ describe('the noun after "tổng hợp", a period of time or a contract still sa
   });
 });
 
+// (#12015, the grounding review of the first head) "Tổng hợp" opens a bare list of nouns like "Về" and "Các" do: "Tổng hợp nghĩa vụ và hóa đơn ..." holds two head nouns, so the clause after "và" is read as on dev. These are honest and dev keeps them; the plain form below is honest and dev dropped it (a justified new keep: the list is bare, so the other noun of the list may be the one the count is of).
+describe('"tổng hợp" before a list of nouns joined by "và" is read as on dev for the clause after it (#12015)', () => {
+  it('keeps the honest counts of a list of nouns after "tổng hợp"', () => {
+    const rows: ReadonlyArray<readonly [string, string]> = [
+      ['Tổng hợp nghĩa vụ và hóa đơn theo hợp đồng bơ sáu tháng với Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', OBLIGATION(3, 1)],
+      ['Tổng hợp hóa đơn và nghĩa vụ của Khách sạn Biển Xanh tháng mười hiện còn 2 quá hạn.', RECEIVABLE(5, 2)],
+      ['Tổng hợp hóa đơn và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', OBLIGATION(3, 1)],
+      ['Tổng hợp nghĩa vụ và hóa đơn của Khách sạn Biển Xanh tháng mười hiện còn 2 quá hạn.', RECEIVABLE(5, 2)],
+      // The plain form: dev dropped this honest sentence, the list is bare so it is kept.
+      ['Tổng hợp nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', OBLIGATION(3, 1)],
+      // The other openers of the far noun ("Trong các", "Riêng") are leads of a bare list too, the same as "Về" and "Các".
+      ['Trong các hóa đơn và nghĩa vụ của Khách sạn Biển Xanh tháng mười hiện có 1 quá hạn.', RECEIVABLE(5, 1)],
+      ['Riêng nghĩa vụ và hóa đơn theo hợp đồng bơ sáu tháng với Tiệm Bánh Nắng Mai hiện còn 1 quá hạn.', OBLIGATION(3, 1)],
+    ];
+    for (const [text, fact] of rows) for (const form of both(text)) expect(paired(form, [fact]), form).toBe(true);
+  });
+  it('still drops a clause after "và" that follows a state and not a bare list of nouns', () => {
+    for (const form of both('Tổng hợp đã ký và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.')) expect(paired(form, [RECEIVABLE(5, 1)]), form).toBe(false);
+  });
+});
+
+// (#12015, the Gemini review) The words after a unit of time that name the next or the last one ("tháng tới", "quý ngoái") are on the list, like "tháng này" and "tuần trước".
+describe('"tới" and "ngoái" after a unit of time are on the list of time words (#12015)', () => {
+  it('keeps the honest counts and drops the one of the wrong kind', () => {
+    for (const text of ['Tổng hợp hóa đơn của Khách sạn Biển Xanh tháng tới hiện còn 2 quá hạn.', 'Hóa đơn của Khách sạn Biển Xanh quý ngoái hiện có 2 quá hạn.', 'Tổng hợp hóa đơn của Khách sạn Biển Xanh tuần tới tính đến nay còn 2 quá hạn.']) {
+      for (const form of both(text)) expect(paired(form, [RECEIVABLE(5, 2)]), form).toBe(true);
+    }
+    for (const text of ['Tổng hợp hóa đơn của Khách sạn Biển Xanh tháng tới hiện còn 1 quá hạn.', 'Hóa đơn của Khách sạn Biển Xanh quý ngoái hiện có 1 quá hạn.']) {
+      for (const form of both(text)) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(false);
+    }
+  });
+});
+
 // Measured and not built, by decision of the Meetings PO (the comment on #12015): each closes the shapes of the issue but drops an honest sentence that dev keeps.
 describe('not built (#12015)', () => {
   it.todo('(#12015) with BOTH facts cited and the count that only the obligation holds, the party-named form "Nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn." is kept (the party names the fact) while the adjacent form "Còn 2 nghĩa vụ quá hạn." is dropped (it does not say which fact it counts): the leftover of the far reading, 8 of 16 wrong nghĩa vụ sentences of each shape, the same as on dev for "Nghĩa vụ của X hiện có K quá hạn."');
