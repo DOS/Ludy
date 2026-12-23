@@ -39,6 +39,8 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const rpcState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
   queryPaths: [] as string[],
+  mutationPaths: [] as string[],
+  warrantyAdviseCalls: [] as Array<Record<string, unknown>>,
   snagsListInputs: [] as Array<Record<string, unknown>>,
   snagsList: [] as ProjectSnagItem[],
   snagsPage2List: [] as ProjectSnagItem[],
@@ -259,6 +261,11 @@ vi.mock('../src/lib/api.ts', async () => {
             return {
               ...opts,
               mutationFn: async (input: Record<string, unknown>) => {
+                rpcState.mutationPaths.push(fullPath);
+                if (fullPath === 'projects.warranties.advise') {
+                  rpcState.warrantyAdviseCalls.push(input);
+                  return {};
+                }
                 if (fullPath === 'projects.snags.create') {
                   rpcState.snagCreateCalls.push(input);
                   const created = sampleSnag({ title: String(input.title ?? 'New snag') });
@@ -770,6 +777,8 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     domHarness = createScopedDomHarness();
     rpcState.queryClient.clear();
     rpcState.queryPaths = [];
+    rpcState.mutationPaths = [];
+    rpcState.warrantyAdviseCalls = [];
     rpcState.snagsListInputs = [];
     rpcState.snagsList = [sampleSnag()];
     rpcState.snagsPage2List = [];
@@ -1358,5 +1367,100 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     expect(KERNEL_ERROR_CODES).toContain('PROJECT_SNAG_NOT_FOUND');
     expect(KERNEL_ERROR_CODES).toContain('PROJECT_SNAG_WORK_ORDER_ALREADY_LINKED');
     expect(KERNEL_ERROR_CODES).toContain('PROJECT_WARRANTY_VOIDED');
+  });
+
+  it('mounts click-only ProjectWarrantyVyCard in advisorSlot for managers, hides for non-managers/archived, and switches selected snag', async () => {
+    const snag2Id = '01900000-0000-7000-8000-000000037c12';
+    const snag1 = sampleSnag({ id: SNAG_1_ID, code: 'SNAG-001', title: 'Rò rỉ ống nước tầng 2' });
+    const snag2 = sampleSnag({ id: snag2Id, code: 'SNAG-002', title: 'Chập dây điện sảnh' });
+    const warranty = sampleWarranty();
+
+    // Non-manager without explicit advisorSlot override: Vy warranty advisor card is hidden
+    const nonMgrHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectSnagsWarrantyPanel
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          projectName="Nhà xưởng A"
+          projectStatus="active"
+          canWrite={true}
+          canManage={false}
+          currentUserId={USER_1_ID}
+          initialSnagsData={sampleSnagListResult([snag1, snag2])}
+          initialWarrantiesData={sampleWarrantyListResult([warranty], false)}
+          initialSummaryData={sampleWarrantySummary({ canManage: false })}
+        />,
+      ),
+    );
+    expect(nonMgrHtml).not.toContain('data-testid="snags-warranty-advisor-slot"');
+    expect(nonMgrHtml).not.toContain('data-testid="project-warranty-vy-card"');
+
+    // Archived project: Vy warranty advisor card is hidden even for managers
+    const archivedHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectSnagsWarrantyPanel
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          projectName="Nhà xưởng A"
+          projectStatus="archived"
+          canWrite={true}
+          canManage={true}
+          currentUserId={USER_1_ID}
+          initialSnagsData={sampleSnagListResult([snag1])}
+          initialWarrantiesData={sampleWarrantyListResult([warranty], true)}
+          initialSummaryData={sampleWarrantySummary()}
+        />,
+      ),
+    );
+    expect(archivedHtml).not.toContain('data-testid="project-warranty-vy-card"');
+
+    // Manager on active project: mounted inside advisorSlot with click-only trigger (zero auto-spend)
+    const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectSnagsWarrantyPanel
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Nhà xưởng A"
+            projectStatus="active"
+            canWrite={true}
+            canManage={true}
+            currentUserId={USER_1_ID}
+            initialSnagsData={sampleSnagListResult([snag1, snag2])}
+            initialWarrantiesData={sampleWarrantyListResult([warranty], true)}
+            initialSummaryData={sampleWarrantySummary()}
+          />,
+        ),
+      );
+    });
+
+    const advisorSlotNode = container.querySelector('[data-testid="snags-warranty-advisor-slot"]');
+    expect(advisorSlotNode).not.toBeNull();
+    const vyCard = container.querySelector('[data-testid="project-warranty-vy-card"]');
+    expect(vyCard).not.toBeNull();
+    expect(container.querySelector('[data-testid="warranty-vy-advise-trigger"]')).not.toBeNull();
+    expect(vyCard?.textContent).toContain('SNAG-001');
+    expect(rpcState.queryPaths).not.toContain('projects.warranties.advise');
+    expect(rpcState.mutationPaths).not.toContain('projects.warranties.advise');
+    expect(rpcState.warrantyAdviseCalls).toHaveLength(0);
+
+    // Clicking snag2 switches the Vy advisor card target to SNAG-002
+    const snag2Row = container.querySelector(`[data-testid="snag-row-${snag2Id}"]`);
+    expect(snag2Row).not.toBeNull();
+    await act(async () => {
+      snag2Row!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+    });
+    expect(vyCard?.textContent).toContain('SNAG-002');
   });
 });

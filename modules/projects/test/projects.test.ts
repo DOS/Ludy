@@ -740,6 +740,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage_assist_source',
       'projects.unassigned_tasks',
       'projects.voice_capture.context',
+      'projects.warranty.advisor_source',
       'projects.warranty.list',
       'projects.warranty.summary',
       'projects.weekly_status_source',
