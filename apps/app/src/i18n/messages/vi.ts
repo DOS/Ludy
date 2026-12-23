@@ -806,6 +806,8 @@ export const vi = {
         },
       },
       crm: {
+      items: { last_sold_prices: 'Đọc giá bán gần nhất' },
+      mcp: { items_list: 'Đọc danh sách hàng hóa, giá bán và tồn kho cho AI' },
         noActivity: 'Nhắc: deal này đã {days, plural, other {# ngày}} chưa có cập nhật',
         pastClose: 'Nhắc: deal này đã quá ngày dự kiến chốt {days, plural, other {# ngày}}',
         quoteUnanswered: 'Nhắc: báo giá của deal này đã gửi {days, plural, other {# ngày}} mà chưa có trả lời',
@@ -26967,6 +26969,7 @@ export const vi = {
   memberRoles: {
     roles: {
       finance: {
+      mcp: { stock_items: 'Đọc tồn kho (nội bộ)' },
       debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' }, chief_accountant: 'Kế toán trưởng', accountant: 'Kế toán viên', viewer: 'Xem số liệu kế toán', entity_chief_accountant: 'Kế toán trưởng của pháp nhân' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Nhân viên kinh doanh' },

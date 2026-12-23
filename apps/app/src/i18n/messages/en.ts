@@ -784,6 +784,8 @@ export const en = {
         },
       },
       crm: {
+      items: { last_sold_prices: 'Read last sold prices' },
+      mcp: { items_list: 'Read items, prices and stock for AI' },
         noActivity: 'Reminder: this deal has had no update for {days, plural, one {# day} other {# days}}',
         pastClose: 'Reminder: this deal is {days, plural, one {# day} other {# days}} past its expected close',
         quoteUnanswered: 'Reminder: the quote of this deal was sent {days, plural, one {# day} other {# days}} ago and has no answer',
@@ -26948,6 +26950,7 @@ export const en = {
   memberRoles: {
     roles: {
       finance: {
+      mcp: { stock_items: 'Read stock on hand (internal)' },
       debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' }, chief_accountant: 'Chief accountant', accountant: 'Accountant', viewer: 'Accounting viewer', entity_chief_accountant: 'Entity chief accountant' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Sales' },

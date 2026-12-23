@@ -518,11 +518,11 @@ export function detectStockAvailabilityPromise(body: string): string | null {
     if (trimmedRaw === '') continue;
     const trimmed = foldDiacritics(trimmedRaw);
     const verbs: Array<{ text: string; start: number; end: number }> = [];
-    for (const vm of trimmed.matchAll(PROMISE_VERB_IN_CLAUSE_RE)) {
-      const start = vm.index ?? 0;
+    for (const verbMatch of trimmed.matchAll(PROMISE_VERB_IN_CLAUSE_RE)) {
+      const start = verbMatch.index ?? 0;
       const before = commaSegBefore(trimmed, start);
       if (NEGATION_BEFORE_PROMISE_RE.test(before)) continue;
-      verbs.push({ text: vm[0], start, end: start + vm[0].length });
+      verbs.push({ text: verbMatch[0], start, end: start + verbMatch[0].length });
     }
     if (verbs.length === 0) continue;
 
@@ -625,11 +625,12 @@ function stripNonFigureTokens(text: string, items: readonly VerifiedReplyItemSou
     }
     return maskLengthPreserving(match);
   };
-  return stripShortDatesWithCue(stripDurationRanges(text, items), items)
+  let step1 = text
     .replace(URL_RE, maskLengthPreserving)
     .replace(UUID_RE, maskLengthPreserving)
     .replace(ISO_DATE_RE, maskLengthPreserving)
-    .replace(FULL_DMY_DATE_RE, maskLengthPreserving)
+    .replace(FULL_DMY_DATE_RE, maskLengthPreserving);
+  return stripShortDatesWithCue(stripDurationRanges(step1, items), items)
     .replace(YEAR_WITH_CUE_RE, maskLengthPreserving)
     .replace(CLOCK_TIME_RE, maskLengthPreserving)
     .replace(VN_CLOCK_TIME_RE, maskClockTimeUnlessStock)
@@ -1947,6 +1948,9 @@ export function checkReplyItemFigures(
       }
 
       if (fig.kind === 'unrecognized' && !fig.cueDriven) {
+        continue;
+      }
+      if (fig.kind === 'bare' && !fig.thousandsGrouped && !fig.largeBareNumber && !fig.cueDriven) {
         continue;
       }
       // When items are cited or mentioned in the reply, exempt ONLY shipping fees and deposits (`fee_or_deposit`),
