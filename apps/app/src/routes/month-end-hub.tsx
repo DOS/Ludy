@@ -1245,12 +1245,12 @@ export function CrossAuditPanel({
 
               {isOpen && pair.findings.length > 0 && (
                 <ul className="accounting-panel-reveal mt-2.5 space-y-2 rounded-lg bg-muted/40 p-3" data-testid={`pair-findings-${pair.key}`}>
-                  {pair.findings.map((finding, idx) => {
+                  {pair.findings.map((finding) => {
                     const isPair7Decree441 =
                       !isGlobalOrg &&
                       pair.key === 'cit_deductibility_provisional' &&
                       isDecree441FindingCode(finding.code);
-                    const decree441Key = `month-end-cross-audit:${pair.key}:${finding.code}:${idx}`;
+                    const decree441Key = `month-end-cross-audit:${pair.key}:${finding.code}`;
                     const isDecree441DrawerOpen =
                       activeDecree441?.key === decree441Key && activeDecree441Finding !== null;
                     const decree441CategoryLabel =
@@ -2623,6 +2623,14 @@ export function MonthEndHubView({
   }, [activeTab, isGlobalOrg, orgMatchesSlug, orgQuery.isPending]);
 
   const audit = crossAuditQuery.data;
+  const auditDecree441Truncated = Boolean(
+    !isGlobalOrg &&
+      audit &&
+      (audit.decree441Truncated || audit.decree441Scan?.truncated) &&
+      audit.pairs.some(
+        (pair) => pair.key === 'cit_deductibility_provisional' && pair.status !== 'not_applicable',
+      ),
+  );
   const pnl = managerialPnlQuery.data;
   const receipts = receiptsQuery.data;
   const checklist = checklistQuery.data;
@@ -2841,9 +2849,32 @@ export function MonthEndHubView({
                 <span className="font-mono tabular-nums" data-testid="stat-risk-score">
                   {t('stats.riskScoreValue', { score: String(audit.score) })}
                 </span>
-                <Badge variant={riskBandVariant(audit.riskBand)} className="accounting-status-badge" data-testid="stat-risk-band">
-                  {t(`riskBand.${audit.riskBand}`)}
-                </Badge>
+                {auditDecree441Truncated && audit.riskBand === 'low_risk' ? (
+                  <Badge
+                    variant="warning"
+                    className="accounting-status-badge"
+                    data-testid="stat-risk-band"
+                    data-partial-scan="true"
+                  >
+                    {t('crossAudit.statusPartialScan')}
+                  </Badge>
+                ) : (
+                  <>
+                    <Badge variant={riskBandVariant(audit.riskBand)} className="accounting-status-badge" data-testid="stat-risk-band">
+                      {t(`riskBand.${audit.riskBand}`)}
+                    </Badge>
+                    {auditDecree441Truncated && (
+                      <Badge
+                        variant="warning"
+                        className="accounting-status-badge"
+                        data-testid="stat-risk-partial-scan"
+                        data-partial-scan="true"
+                      >
+                        {t('crossAudit.statusPartialScan')}
+                      </Badge>
+                    )}
+                  </>
+                )}
               </span>
             ) : (
               '...'

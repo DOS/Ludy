@@ -932,6 +932,10 @@ describe('MonthEndHubView rendering', () => {
       expect(pair7Vi).toContain('data-testid="cross-audit-decree441-risk-control-link"');
       expect(pair7Vi).toContain('href="/demo/accounting/risk-control"');
       expect(pair7Vi).toContain('min-h-11');
+      // StatStrip also avoids showing a misleading green low_risk badge when Pair 7 Decree 441 scan is truncated
+      const statBandVi = /<[^>]*data-testid="stat-risk-band"[^>]*>[^<]*</.exec(viHtml)?.[0] ?? '';
+      expect(statBandVi).toContain('data-partial-scan="true"');
+      expect(statBandVi).toContain('Quét chưa đủ');
       expect(viHtml).not.toContain('data-testid="cross-audit-decree441-export-csv"');
       expect(viHtml).not.toMatch(/Hỏi\s+Ly|Hoi\s+Ly|Ask\s+Ly/i);
 
@@ -945,6 +949,9 @@ describe('MonthEndHubView rendering', () => {
       expect(pair7En).toContain('Partial scan');
       expect(pair7En).not.toContain('>Clean<');
       expect(pair7En).toContain('Open Tax Risk Control');
+      const statBandEn = /<[^>]*data-testid="stat-risk-band"[^>]*>[^<]*</.exec(enHtml)?.[0] ?? '';
+      expect(statBandEn).toContain('data-partial-scan="true"');
+      expect(statBandEn).toContain('Partial scan');
       expect(enHtml).not.toMatch(/Hỏi\s+Ly|Hoi\s+Ly|Ask\s+Ly/i);
     }
 
@@ -1204,7 +1211,8 @@ describe('CrossAuditPanel Pair 7 Decree 441 checklist drawer & CSV export parity
       expect(body.querySelector('[data-testid="month-end-decree441-drawer"]')).toBeNull();
       expect(focusRef?.current).toBeNull();
 
-      // 1-click CSV export carries formula neutralization + truncated flag
+      // 1-click CSV export carries UTF-8 BOM, formula neutralization, and truncated flag
+      createdAnchors.length = 0;
       await act(async () => {
         exportBtn!.dispatchEvent({ type: 'click', bubbles: true });
       });
@@ -1213,8 +1221,9 @@ describe('CrossAuditPanel Pair 7 Decree 441 checklist drawer & CSV export parity
       expect(createdAnchors[0]?.clicked).toBe(true);
       expect(createdAnchors[0]?.removed).toBe(true);
       expect(capturedBlobs).toHaveLength(1);
+      const csvBytes = new Uint8Array(await capturedBlobs[0]!.arrayBuffer());
+      expect(Array.from(csvBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
       const csvText = await capturedBlobs[0]!.text();
-      expect(csvText.startsWith('\uFEFF')).toBe(true);
       expect(csvText).toContain("'=PC00001");
       expect(csvText).toContain('Nguyen Van Nong Dan');
       expect(csvText).toContain('decree441_scan_truncated');
