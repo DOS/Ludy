@@ -200,6 +200,9 @@ const PENDING_TABLES = new Set<string>([
   // #10368 (External Email API v1 Slice 1, graduated from Step 0 #10378): ludy_email.api_daily_usage graduated to active MACHINERY RLS checks.
   // #11938 Step 0 -> Step 1: ludy_crm.pipeline graduated to active RLS checks.
   // #12122 (Wave D2, graduated from Step 0 #12140): ludy_crm.custom_field_definition and ludy_crm.custom_field_value graduated to active RLS checks.
+  // #12304 (Wave E2, step 0): recurring CRM retainers and per-cycle auto-renewal tracking (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Land before their tables.
+  'ludy_crm.retainer',
+  'ludy_crm.retainer_cycle',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -3052,6 +3055,93 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
     update: { set: 'salutation = salutation' },
+  },
+  // #12304 (Wave E2, step 0): recurring CRM retainers linked to a won deal or confirmed sales order (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.retainer': {
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          {
+            table: 'ludy_crm.deal',
+            values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS retainer source deal', stage_id: stage, sort_key: 'V', created_by: o.owner, closed_at: '2026-10-01T00:00:00Z' },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          source_kind: 'deal',
+          source_deal_id: deal,
+          party_id: o.party,
+          title: 'RLS matrix retainer',
+          cadence: 'monthly',
+          status: 'active',
+          amount: '1000000.0000',
+          currency: 'VND',
+          next_renewal_date: '2027-01-15',
+          lead_days: 14,
+          created_by: o.owner,
+          updated_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'title = title' },
+  },
+  // #12304 (Wave E2, step 0): idempotent per-cycle renewal deal and Dy proposal tracking for a CRM retainer (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.retainer_cycle': {
+    make: (o) => {
+      const sourceStage = randomUUID();
+      const openStage = randomUUID();
+      const sourceDeal = randomUUID();
+      const renewalDeal = randomUUID();
+      const retainer = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: sourceStage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: openStage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          {
+            table: 'ludy_crm.deal',
+            values: { org_id: o.id, id: sourceDeal, party_id: o.party, title: 'RLS retainer source deal', stage_id: sourceStage, sort_key: 'V', created_by: o.owner, closed_at: '2026-10-01T00:00:00Z' },
+          },
+          {
+            table: 'ludy_crm.retainer',
+            values: {
+              org_id: o.id,
+              id: retainer,
+              source_kind: 'deal',
+              source_deal_id: sourceDeal,
+              party_id: o.party,
+              title: 'RLS matrix retainer',
+              cadence: 'monthly',
+              status: 'active',
+              amount: '1000000.0000',
+              currency: 'VND',
+              next_renewal_date: '2027-01-15',
+              lead_days: 14,
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+          {
+            table: 'ludy_crm.deal',
+            values: { org_id: o.id, id: renewalDeal, party_id: o.party, title: 'RLS renewal deal', stage_id: openStage, sort_key: 'W', created_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          retainer_id: retainer,
+          cycle_no: 1,
+          renewal_date: '2027-01-15',
+          renewal_deal_id: renewalDeal,
+          status: 'open',
+          ai_origin: 'deterministic',
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
   },
   // The sales order of an accepted quote (Q4 of docs/plan/crm-quotes.md, ADR-0050, #2696): one per quote, in the quote's issuing entity (named by issuer_entity_id, so it
   // stays out of the legal-entity scope machinery, as the quote's own column does), with a frozen copy of the buyer. The quote it names is sent and carries the same deal, customer and issuing entity
