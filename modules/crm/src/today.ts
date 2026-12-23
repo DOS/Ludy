@@ -198,14 +198,16 @@ export const crmToday = defineQuery({
             WHEN s.status = 'delivered' AND EXISTS (
               SELECT 1 FROM ludy_crm.sales_order_line l
               WHERE l.org_id = o.org_id AND l.order_id = o.id AND l.kind = 'item'
-                AND NOT EXISTS (
-                  SELECT 1 FROM ludy_crm.sales_order_delivery dl
+                AND l.quantity IS NOT NULL
+                AND (
+                  SELECT COALESCE(pg_catalog.sum(dl.quantity), 0)
+                  FROM ludy_crm.sales_order_delivery dl
                   WHERE dl.org_id = l.org_id AND dl.order_id = l.order_id AND dl.line_no = l.line_no AND dl.kind = 'delivery'
                     AND NOT EXISTS (
                       SELECT 1 FROM ludy_crm.sales_order_delivery rv
                       WHERE rv.org_id = dl.org_id AND rv.reverses_id = dl.id AND rv.kind = 'reversal'
                     )
-                )
+                ) < l.quantity
             ) THEN o.id END)::text AS delivered_unmarked_orders
         FROM ludy_crm.sales_order_shipment s
         JOIN ludy_crm.sales_order o ON o.org_id = s.org_id AND o.id = s.order_id
@@ -371,6 +373,47 @@ export const crmToday = defineQuery({
             href: '/deals?tab=next',
           });
         }
+      }
+
+      // Customer public quote revision requests and recent declines (#11935): zero-PII Home attention flags with
+      // full AI-off parity, scoped to org for owner/admin and own deals for member; clears once a newer revision exists.
+      const declinedSince = new Date(now.getTime() - 14 * DAY_MS);
+      const { rows: quoteResponseRows } = await sql<{
+        quote_id: string;
+        deal_id: string;
+        action: 'decline' | 'request_revision';
+        total: string;
+        currency: string;
+      }>`
+        SELECT q.id AS quote_id, q.deal_id, q.customer_response_action AS action, pg_catalog.trim_scale(q.total)::text AS total, q.currency
+        FROM ludy_crm.quote q
+        JOIN ludy_crm.deal d ON d.org_id = q.org_id AND d.id = q.deal_id
+        WHERE q.org_id = ${ctx.orgId}::uuid
+          AND q.customer_response_action IS NOT NULL
+          AND q.customer_response_at IS NOT NULL
+          AND (
+            (q.status = 'sent' AND q.customer_response_action = 'request_revision' AND q.payment_status <> 'paid' AND d.closed_at IS NULL)
+            OR (q.status = 'declined' AND q.customer_response_action = 'decline' AND q.customer_response_at >= ${declinedSince}::timestamptz)
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_crm.quote r
+            WHERE r.org_id = q.org_id AND r.revises_id = q.id AND r.status <> 'superseded'
+          )
+          AND (${isManager}::boolean OR d.owner_user_id = ${me}::uuid)
+        ORDER BY (q.customer_response_action = 'request_revision') DESC, q.customer_response_at DESC, q.id
+        LIMIT ${DEAL_ITEMS}`.execute(ctx.trx);
+      for (const r of quoteResponseRows) {
+        const isRevision = r.action === 'request_revision';
+        items.push({
+          kind: 'flag',
+          app: 'crm',
+          id: isRevision ? `quote-revision-requested:${r.quote_id}` : `quote-declined:${r.quote_id}`,
+          title: { key: isRevision ? 'crm.quoteRevisionRequested' : 'crm.quoteDeclined' },
+          severity: isRevision ? 'warn' : 'info',
+          amount: r.total,
+          currency: r.currency,
+          href: `/deals?deal=${r.deal_id}&quote=${r.quote_id}`,
+        });
       }
 
       // Wake-driven Dy pre-meeting brief drafts (#9751): zero-text Home count flag for upcoming briefs visible to this member.

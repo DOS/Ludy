@@ -4,10 +4,13 @@ import { describe, expect, it } from 'vitest';
 import { portalInvoiceCarryForwardSourceRef } from '../src/carry-forward.ts';
 import {
   computeBriefSha256,
+  computeCitTaxableBase,
   computeLedgerEntriesFingerprint,
   computeLedgerFingerprint,
+  computeLegacyBriefSha256,
   computeTotalTaxPayable,
   computeVatPayable,
+  computeVatTaxableBase,
   positivePayable,
   quarterOfMonth,
   relevantReceiptPeriodsForMonth,
@@ -211,6 +214,7 @@ describe('owner tax brief domain math and fingerprinting (#8732)', () => {
       entityKind: 'company',
       regime: 'tt133',
       vat: {
+        taxableBase: '100000000',
         outputVat: '10000000',
         inputVat: '3000000',
         carriedIn: '0',
@@ -223,6 +227,7 @@ describe('owner tax brief domain math and fingerprinting (#8732)', () => {
         householdExempt: false,
         quarter: '2026-Q2',
         ratePercent: '20',
+        taxableBase: '25000000',
         estimatedQuarter: '5000000',
         ledger3334Balance: '5000000',
         payable: '5000000',
@@ -249,5 +254,123 @@ describe('owner tax brief domain math and fingerprinting (#8732)', () => {
     expect(h1).toBe(h2);
     expect(hWithEntriesFp).toBe(h1);
     expect(h3).not.toBe(h1);
+    expect(computeBriefSha256({ ...snapshot, vat: { ...snapshot.vat, taxableBase: '100000001' } })).not.toBe(h1);
+  });
+
+  it('computes canonical decimal.js taxableBase values for VAT (excluding KCT/other) and CIT (with YTD loss offset) (#11955)', () => {
+    // VAT: matches Form 01/GTGT [27] = 0% + 5% + 8% + 10% + KKKNT; excludes KCT ([26]) and 'other'.
+    expect(
+      computeVatTaxableBase([
+        { rate: 'KCT', taxable: '100000000' },
+        { rate: '0', taxable: '5000000' },
+        { rate: '5', taxable: '10000000' },
+        { rate: '8', taxable: '2000000.50' },
+        { rate: '10', taxable: '30000000.00' },
+        { rate: 'KKKNT', taxable: '1000000' },
+        { rate: 'other', taxable: '7500000' },
+      ]),
+    ).toBe('48000000.5');
+    expect(computeVatTaxableBase([{ rate: 'KCT', taxable: '50000000' }])).toBe('0');
+    expect(computeVatTaxableBase([], false)).toBeNull();
+
+    // CIT: aligns with citFigures() YTD loss offset: max(0, max(0, profitYtd) - max(0, profitBefore)).
+    expect(computeCitTaxableBase('10000000.00', '10000000.00')).toBe('10000000');
+    expect(computeCitTaxableBase('1500000.25', '1500000.25')).toBe('1500000.25');
+    // Q1 loss -100M, Q2 profit +150M -> YTD +50M, quarterly taxable base is 50M (not 150M).
+    expect(computeCitTaxableBase('50000000', '150000000')).toBe('50000000');
+    // Q1 loss -100M, Q2 profit +60M -> YTD -40M, quarterly taxable base is 0.
+    expect(computeCitTaxableBase('-40000000', '60000000')).toBe('0');
+    // Q1 profit +100M, Q2 loss -30M -> YTD +70M, quarterly taxable base clamped to 0.
+    expect(computeCitTaxableBase('70000000', '-30000000')).toBe('0');
+    // Pure loss quarter.
+    expect(computeCitTaxableBase('-4500000', '-4500000')).toBe('0');
+  });
+
+  it('keeps unchanged pre-deploy confirmations confirmed via computeLegacyBriefSha256 (#11955)', () => {
+    const snapshot: OwnerTaxBriefSnapshot = {
+      period: '2026-05',
+      legalEntityId: '00000000-0000-0000-0000-000000000001',
+      entityKind: 'company',
+      regime: 'tt133',
+      vat: {
+        taxableBase: '30000000',
+        outputVat: '3000000',
+        inputVat: '1000000',
+        carriedIn: '0',
+        deductible: '1000000',
+        ledger3331Balance: '3000000',
+        ledger133Balance: '1000000',
+        payable: '2000000',
+      },
+      cit: {
+        householdExempt: false,
+        quarter: '2026-Q2',
+        ratePercent: '20',
+        taxableBase: '25000000',
+        estimatedQuarter: '5000000',
+        ledger3334Balance: '5000000',
+        payable: '5000000',
+      },
+      pit: { ledger3335Balance: '0', payable: '0' },
+      fct: { ledger33382Balance: '0', payable: '0' },
+      totalTaxPayable: '7000000',
+      risk: {
+        score: 100,
+        riskBand: 'low_risk',
+        hardBlockers: 0,
+        highCount: 0,
+        mediumCount: 0,
+        lowCount: 0,
+        requiredRiskLevel: 'R2',
+      },
+      ledgerFingerprint: 'a'.repeat(64),
+    };
+    const legacyHash = computeLegacyBriefSha256(snapshot);
+    const fullHash = computeBriefSha256(snapshot);
+    // Must match byte-for-byte the SHA-256 of a pre-deploy snapshot object that never had taxableBase keys.
+    const preDeploySnapshot = {
+      period: snapshot.period,
+      legalEntityId: snapshot.legalEntityId,
+      entityKind: snapshot.entityKind,
+      regime: snapshot.regime,
+      vat: {
+        outputVat: '3000000',
+        inputVat: '1000000',
+        carriedIn: '0',
+        deductible: '1000000',
+        ledger3331Balance: '3000000',
+        ledger133Balance: '1000000',
+        payable: '2000000',
+      },
+      cit: {
+        householdExempt: false,
+        quarter: '2026-Q2',
+        ratePercent: '20',
+        estimatedQuarter: '5000000',
+        ledger3334Balance: '5000000',
+        payable: '5000000',
+      },
+      pit: snapshot.pit,
+      fct: snapshot.fct,
+      totalTaxPayable: snapshot.totalTaxPayable,
+      risk: snapshot.risk,
+      ledgerFingerprint: snapshot.ledgerFingerprint,
+    } as unknown as OwnerTaxBriefSnapshot;
+    expect(legacyHash).toBe(computeBriefSha256(preDeploySnapshot));
+    expect(legacyHash).not.toBe(fullHash);
+    // Changing only taxableBase does not change legacyHash, so pre-deploy confirmations stay confirmed.
+    expect(
+      computeLegacyBriefSha256({
+        ...snapshot,
+        vat: { ...snapshot.vat, taxableBase: '99999999' },
+        cit: { ...snapshot.cit, taxableBase: null },
+      }),
+    ).toBe(legacyHash);
+    expect(
+      resolveConfirmationStatus(
+        { ledgerFingerprint: snapshot.ledgerFingerprint, briefSha256: legacyHash },
+        { ledgerFingerprint: snapshot.ledgerFingerprint, briefSha256: legacyHash },
+      ),
+    ).toEqual({ confirmationStatus: 'confirmed', invalidatedReason: null });
   });
 });

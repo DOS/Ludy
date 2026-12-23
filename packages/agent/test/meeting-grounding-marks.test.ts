@@ -37,12 +37,24 @@ describe('a stray mark does not change a number that the unmarked text grounds',
 });
 
 describe('the second reading is only for a text that has a stray mark, and costs a linear time', () => {
-  it('runs the mark-aware reading only behind the stray-mark test (a text with no mark is read once, as before)', () => {
+  it('runs the extra readings only behind their own gates (a text with no stray mark and no foreign composed letter is read once, as before)', () => {
     const source = readFileSync(new URL('../src/member-vy/meeting-grounding.ts', import.meta.url), 'utf8');
     const code = source.split('\n').filter((line) => !line.trimStart().startsWith('//')).join('\n');
-    expect(code.match(/groundedWith\(true\)/gu)?.length).toBe(1);
-    expect(/\|\| groundedWith\(true\)/u.test(code)).toBe(true);
-    expect(/!\(hasStrayMark\(sentence\) \|\| hasStrayMark\(citedText\)\) \|\|/u.test(code)).toBe(true);
+    const gate = code.indexOf('if (hasStrayMark(withoutQuotedPhrases(text)) || hasStrayMark(citedText)) {');
+    const foreign = code.indexOf('if (hasForeignComposed(withoutQuotedPhrases(text)) || hasForeignComposed(citedText))');
+    expect(gate).toBeGreaterThan(-1);
+    expect(foreign).toBeGreaterThan(gate);
+    // the plain reading comes first and returns when it fails; the mark-aware and the mark-stripped readings sit inside the stray-mark gate, the folded one behind the foreign-letter gate
+    expect(code.indexOf('if (!groundedOn(text, citedText, false)) return false;')).toBeLessThan(gate);
+    expect(code.match(/groundedOn\(text, citedText, true\)/gu)?.length).toBe(1);
+    expect(code.indexOf('groundedOn(text, citedText, true)')).toBeGreaterThan(gate);
+    expect(code.indexOf('groundedOn(text, citedText, true)')).toBeLessThan(foreign);
+    expect(code.match(/groundedOn\(withoutStrayMarks\(text\), withoutStrayMarks\(citedText\), false\)/gu)?.length).toBe(1);
+    expect(code.match(/groundedOn\(withoutForeignComposedMarks\(text\), withoutForeignComposedMarks\(citedText\), false\)/gu)?.length).toBe(1);
+    expect(code.indexOf('groundedOn(withoutForeignComposedMarks(text)')).toBeGreaterThan(foreign);
+    // only a LATIN letter that is no Vietnamese letter is folded: a Hangul syllable, a Greek or a Cyrillic letter never opens the gate
+    expect(code.includes('const LATIN_LETTER_RE = /^\\p{Script=Latin}$/u;')).toBe(true);
+    expect(code.includes('LATIN_LETTER_RE.test(char) && safeNormalize(char, \'NFD\').length > 1 && !VIETNAMESE_COMPOSED.has(char)')).toBe(true);
   });
 
   it('reads 200,000 marks on each side in a bounded time (the same order as the text without the second reading)', () => {
@@ -55,10 +67,4 @@ describe('the second reading is only for a text that has a stray mark, and costs
       expect(performance.now() - started, JSON.stringify(mark)).toBeLessThan(20_000);
     }
   });
-});
-
-// Left as found, not part of #11907 / #11903 (the PO asked for them to stay out of this change):
-describe('the stray-mark cases that stay open', () => {
-  it.todo('(#11922) drops "Có hai mươi tư\ufe0f ngày." for a cited "Có hai mươi bốn người.": a mark on the sentence side before a unit tail hides the unit from the comparison of `numberWordsIn`');
-  it.todo('(#11899) drops "Có hai mươi bốn người." for a cited "Có hai mươi tư\ufe0f tư nhân.": a mark between two number words splits the cited run');
 });

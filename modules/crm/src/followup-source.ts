@@ -164,7 +164,7 @@ export const followupSource = defineQuery({
              greatest((q.valid_until - (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date), 0)::int AS left_days,
              greatest(((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - (coalesce(q.sent_at, q.created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date), 0)::int AS sent_days
       FROM ludy_crm.quote q
-      WHERE q.org_id = ${ctx.orgId}::uuid AND q.deal_id = ${step.deal_id}::uuid AND q.party_id = ${step.party_id}::uuid AND q.status = 'sent' AND q.number IS NOT NULL
+      WHERE q.org_id = ${ctx.orgId}::uuid AND q.deal_id = ${step.deal_id}::uuid AND q.party_id = ${step.party_id}::uuid AND q.status = 'sent' AND q.customer_response_at IS NULL AND q.number IS NOT NULL
         AND q.valid_until >= (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
       ORDER BY ${order}
       LIMIT 1`.execute(ctx.trx);

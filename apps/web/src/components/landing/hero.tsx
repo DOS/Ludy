@@ -25,7 +25,7 @@ export function Hero({ dict, edition = 'vn' }: { dict: Dictionary; edition?: Edi
               <span>{hero.primary}</span>
               <ArrowRight className="size-4" aria-hidden="true" />
             </ButtonLink>
-            <ButtonLink href="#san-pham" variant="secondary" className="min-h-11 px-5">
+            <ButtonLink href="#apps" variant="secondary" className="min-h-11 px-5">
               <span>{hero.secondary}</span>
               <ArrowDown className="size-4" aria-hidden="true" />
             </ButtonLink>

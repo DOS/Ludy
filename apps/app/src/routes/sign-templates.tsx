@@ -72,6 +72,7 @@ import type {
   DryRunRoleInput,
 } from '../lib/sign-signer-dry-run.ts';
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
+import { SignRecentTemplatesStrip } from '../components/sign/sign-recent-templates-strip.tsx';
 import { SignTemplateFilterBar } from '../components/sign/sign-template-filter-bar.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { TemplateApproversCard } from '../components/sign/template-approvers-card.tsx';
@@ -134,6 +135,7 @@ import {
   canUndoFieldHistory,
   commitDraggedFieldHistory,
   createFieldHistory,
+  cloneFieldPlacement,
   hasStudioQueryParam,
   pushFieldHistory,
   redoFieldHistory,
@@ -152,6 +154,7 @@ import { shouldDropDeepLinkedTemplate, signTemplatesSearchAfterDrop } from '../l
 import {
   computeTemplateFilterCounts,
   filterAndSortTemplates,
+  selectRecentTemplates,
   suggestTemplateQuickMatch,
   type TemplateQuickFilter,
   type TemplateSortMode,
@@ -1976,6 +1979,7 @@ export function SignTemplatesPage() {
     );
   }, [items, detail]);
   const filterCounts = useMemo(() => computeTemplateFilterCounts(filterableItems), [filterableItems]);
+  const recentTemplates = useMemo(() => selectRecentTemplates(items), [items]);
   const visibleItems = useMemo(
     () =>
       filterAndSortTemplates(filterableItems, {
@@ -3558,6 +3562,18 @@ export function SignTemplatesPage() {
           />
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
           <div className="min-w-0 space-y-2">
+            <SignRecentTemplatesStrip
+              items={recentTemplates}
+              selectedId={resolvedSelectedId}
+              onSelect={(templateId) => {
+                pendingCreatedIdRef.current = null;
+                setSelectedId(templateId);
+                if (!visibleItems.some((item) => item.id === templateId)) {
+                  setQuickFilter('all');
+                  setSearchQuery('');
+                }
+              }}
+            />
             <SignTemplateFilterBar
               query={searchQuery}
               onQueryChange={(next) => {
@@ -4969,6 +4985,44 @@ export function SignTemplatesPage() {
             )
           }
           onCommitFieldBox={handleCommitFieldBox}
+          onDuplicateField={(sourceLocalId, nextBox) => {
+            if (!fieldsDraft.some((f) => f.localId === sourceLocalId)) return;
+            const newLocalId = `dup-${globalThis.crypto.randomUUID()}`;
+            updateFieldsDraft((prev) => {
+              const source = prev.find((f) => f.localId === sourceLocalId);
+              if (!source) return [...prev];
+              const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+              const fieldKey = autoFieldKeyFromLabel(source.label, source.fieldType, existingKeys);
+              const clone = cloneFieldPlacement(source);
+              return [
+                ...prev,
+                {
+                  ...clone,
+                  ...clampFieldBox(nextBox),
+                  localId: newLocalId,
+                  fieldKey,
+                  proposedByAi: false,
+                },
+              ];
+            });
+            setSelectedFieldId(newLocalId);
+          }}
+          onBatchUpdateFieldBoxes={(updates) => {
+            if (updates.length === 0) return;
+            const byId = new Map<string, NormalizedBox>(updates.map((u) => [u.fieldId, clampFieldBox(u.box)]));
+            updateFieldsDraft((prev) =>
+              prev.map((f) => {
+                const nextBox = byId.get(f.localId);
+                return nextBox ? { ...f, ...nextBox } : f;
+              }),
+            );
+          }}
+          onBatchDeleteFields={(fieldIds) => {
+            if (fieldIds.length === 0) return;
+            const idSet = new Set(fieldIds);
+            updateFieldsDraft((prev) => prev.filter((f) => !idSet.has(f.localId)));
+            if (selectedFieldId && idSet.has(selectedFieldId)) setSelectedFieldId(null);
+          }}
           onDeleteField={(fieldId) => {
             updateFieldsDraft((prev) => prev.filter((f) => f.localId !== fieldId));
             if (selectedFieldId === fieldId) setSelectedFieldId(null);

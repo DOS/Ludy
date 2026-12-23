@@ -422,6 +422,8 @@ import {
   zQuoteLogoSet,
   zQuoteSetting,
   zQuoteSettingSet,
+  zQuoteStockCatalogQuery,
+  zQuoteStockCatalogResult,
   zQuoteSuggestInput,
   zQuoteSuggested,
   zQuoteSummary,
@@ -450,7 +452,6 @@ import {
   zDealSetting,
   zDealSettingSet,
   zDealUpdate,
-  zPipelineInsightsResult,
   zNextStepChanged,
   zNextStepDone,
   zNextStepListQuery,
@@ -459,8 +460,16 @@ import {
   zPartyChoice,
   zPartyDealsQuery,
   zPartySearchQuery,
+  zPipelineArchive,
+  zPipelineCreate,
+  zPipelineInsightsResult,
+  zPipelineListQuery,
+  zPipelineSetupInput,
   zPipelineStage,
+  zPipelineUpdate,
+  zSalesPipeline,
   zStageAdd,
+  zStageListQuery,
   zStageRemove,
   zStageRename,
   zStageSetProbability,
@@ -1455,12 +1464,16 @@ export const crmContract = {
     commit: oc.input(zImportCommit).output(zImportCommitted),
     cancel: oc.input(zImportRef).output(zImportBatch),
   },
-  // The org's one pipeline and its deals (#2225, docs/plan/crm.md): everyone reads; owners, admins and members write.
+  // The org's sales pipelines and deals (#2225, #11938, docs/plan/crm.md): everyone reads; owners, admins and members write deals; owners and admins manage pipelines and stages.
   pipeline: {
-    stages: oc.input(z.strictObject({})).output(z.array(zPipelineStage)),
-    // Creates the default stages when the org has none; answers the stages either way.
-    setup: oc.input(z.strictObject({})).output(z.array(zPipelineStage)),
-    // Owners and admins edit the open stages; each answers the stages afterwards.
+    list: oc.input(zPipelineListQuery).output(z.array(zSalesPipeline)),
+    create: oc.input(zPipelineCreate).output(zSalesPipeline),
+    update: oc.input(zPipelineUpdate).output(zSalesPipeline),
+    archive: oc.input(zPipelineArchive).output(zSalesPipeline),
+    stages: oc.input(zStageListQuery).output(z.array(zPipelineStage)),
+    // Creates the default pipeline and stages when the org has none; answers the target pipeline's stages either way.
+    setup: oc.input(zPipelineSetupInput).output(z.array(zPipelineStage)),
+    // Owners and admins edit the open stages; each answers the pipeline's stages afterwards.
     addStage: oc.input(zStageAdd).output(z.array(zPipelineStage)),
     renameStage: oc.input(zStageRename).output(z.array(zPipelineStage)),
     reorderStages: oc.input(zStageReorder).output(z.array(zPipelineStage)),
@@ -1576,6 +1589,8 @@ export const crmContract = {
     defaults: oc.input(zQuoteDefaultsQuery).output(zQuoteDefaults),
     // Dy's proposal for the lines (#2698): a read that never stores; a person applies or drops each line, and saves with `save`.
     suggest: oc.input(zQuoteSuggestInput).output(zQuoteSuggested),
+    // Bounded read-only Finance stock catalog lookup for Quote Editor (#11934): selling-side fields only, graceful fallback when Finance is off.
+    stockCatalog: oc.input(zQuoteStockCatalogQuery).output(zQuoteStockCatalogResult),
     // The "Báo giá" tab of the Reports screen (#2699): counts and totals by status.
     report: oc.input(zQuoteReportQuery).output(zQuoteReport),
     presets: {
@@ -1617,8 +1632,8 @@ export const crmContract = {
       .input(zSalesOrderCommissionFactsQuery)
       .output(zSalesOrderCommissionFactsResult),
     cancel: oc.input(zSalesOrderCancel).output(zSalesOrderSummary),
-    // A person marks a goods line delivered, or takes the mark back (#2697, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
-    deliver: oc.input(zSalesOrderDeliver).output(zSalesOrderDeliveryChanged),
+    // A person marks a goods line delivered, or takes the mark back (#2697, #11937, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
+    deliver: oc.input(zSalesOrderDeliver.extend({ idempotencyKey: z.uuid().optional() })).output(zSalesOrderDeliveryChanged),
     undeliver: oc.input(zSalesOrderUndeliver).output(zSalesOrderDeliveryChanged),
     // GHN shipping from a confirmed sales order (#6823, owner decision 2026-12-06).
     ghnConfig: oc.input(z.strictObject({})).output(zGhnConfigView),

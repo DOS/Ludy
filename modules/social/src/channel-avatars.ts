@@ -114,9 +114,10 @@ export const channelAvatarSet = defineCommand({
       .returning(['avatar_data_url', 'avatar_synced_at'])
       .executeTakeFirstOrThrow();
 
+    const cleared = saved.avatar_data_url === null;
     ctx.audit({
       connection_id: input.connectionId,
-      cleared: saved.avatar_data_url === null,
+      cleared,
       ...(bytes !== null ? { bytes } : {}),
     });
     return {

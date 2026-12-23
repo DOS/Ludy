@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695, #8932, #8967, #8993, #9035, #9647, #10085, #10382, #11453):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695, #8932, #8967, #8993, #9035, #9647, #10085, #10382, #11453, #11984, #12041):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 10 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -120,6 +120,35 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
         expect(item.a.length, `${lang} faq[${i}].a`).toBeLessThanOrEqual(165);
       }
 
+      // 6 Feature Visual captions (fragments.*.sub, #12041): one short plain SME sentence each (<= 120 chars), zero internal jargon
+      const visualCaptions = [
+        ['templatesAndDrafting', copy.fragments.templatesAndDrafting.sub],
+        ['handoffs', copy.fragments.handoffs.sub],
+        ['ceremony', copy.fragments.ceremony.sub],
+        ['sealing', copy.fragments.sealing.sub],
+        ['obligationsAndPlaybook', copy.fragments.obligationsAndPlaybook.sub],
+        ['integrations', copy.fragments.integrations.sub],
+      ] as const;
+      const BANNED_CAPTION_PATTERNS = [
+        /\(\s*X\s*\/\s*5\s*\)/i,
+        /adapter/i,
+        /postMessage/i,
+        /timingSafeEqual/i,
+        /CSC Cloud HSM/i,
+        /2FA OTP/i,
+        /\(122\)/,
+        /0 byte/i,
+        /0 file bytes/i,
+        /·/,
+      ];
+      for (const [key, caption] of visualCaptions) {
+        expect(caption.length, `${lang} fragments.${key}.sub`).toBeGreaterThan(20);
+        expect(caption.length, `${lang} fragments.${key}.sub`).toBeLessThanOrEqual(120);
+        for (const pattern of BANNED_CAPTION_PATTERNS) {
+          expect(caption, `${lang} fragments.${key}.sub must not match ${pattern}`).not.toMatch(pattern);
+        }
+      }
+
       // Zero developer jargon on public landing page
       const text = JSON.stringify(copy);
       for (const banned of BANNED_DEV_JARGON) {
@@ -187,16 +216,21 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // and zero-dependency iframe Embedded Signing SDK (strict per-org HTTPS allowlist) + opt-in REST API send with MFA step-up excluding HR contracts & meeting minutes (Slice 100, #9929 / #9930 / PR #9973, Gap A7).
       // Wave 35 eSign upgrades (#10382): Direct PDF, .docx & Google Docs import from Google Drive via ADR-0025 narrow drive.file Google Picker (Slice 101, #10245 / PR #10263, Gap A6),
       // and opt-in BYO Zalo OA ZNS & SMS OTP / signer push delivery with monthly cost caps, encrypted credentials, strict HR & meeting minutes exclusion, and $0 self-host default (Slice 102, #10246 / PR #10254 + #10247 / PR #10273, Gap A10).
-      // Wave 37 & MISA Open API upgrades (#11453): 10 built-in offline Vietnam SME starter templates + metered Vy variable pre-fill check (Wave 37A-1, #11263 / PR #11269, LIVE),
+      // Wave 37 & MISA Open API upgrades (#11453, LIVE on Production 830b57fc6a): 10 built-in offline Vietnam SME starter templates + metered Vy variable pre-fill check (Wave 37A-1, #11263 / PR #11269),
       // opt-in open-standard External Template Catalog adapter ready for luat.app (Wave 37A-2, #11284 / PR #11296),
       // self-service Intake-to-Sign direct link (Wave 37B, #11264 / PR #11270),
       // privacy-preserving page-by-page signer engagement telemetry + metered Vy follow-up guidance (Wave 37C, #11285 / PR #11292 + #11311),
-      // and opt-in BYO PDF Document Sealing (PKCS#12 / CSC Cloud HSM for Adobe AATL green tick) + official MISA Developer Open API gateway (#10962 / PR #10964, LIVE) & MISA eSign 2FA OTP 122 (Wave 37D, #11286 / PR #11310).
+      // and opt-in BYO PDF Document Sealing (PKCS#12 / CSC Cloud HSM for Adobe AATL green tick) + official MISA Developer Open API gateway (#10962 / PR #10964) & MISA eSign 2FA OTP 122 (Wave 37D, #11286 / PR #11310).
+      // Wave 38 upgrades (#11984, promoted to main 5f4ca43): Developer Embed & Webhook Verification Kit (Wave 38A, Slice 107, #11870 / PR #11917),
+      // pre-signing counterparty clause change-request thread without declining + 1-click Revise & Resend + metered Vy Playbook summary (Wave 38B, Slice 108, #11871 / PR #11926),
+      // Bulk Send Operations Console with per-recipient status, 1-click Retry Failed Only, Cancel Remaining Pending, formula-safe CSV & metered Vy anomaly summary (Wave 38C, Slice 109, #11872 / PR #11916),
+      // Vietnam Signer Trust Upgrade with deterministic purpose-bound watermarked CCCD/ID Audit PDF, public signing reassurance badge & metered sender-side Vy CCCD/MST check excluding HR & meetings (Wave 38D, Slice 110, #11873 / PR #11919),
+      // and Wave 37 375 px mobile QA polish + MISA Developer live-signing runbook (Wave 38E, Slice 111, #11874 / PR #11915).
+      // Visual captions (fragments.*.sub) are strictly capped at <= 120 chars (#12041); detailed wave logs live in docs/, while these markers verify high-level SME copy across the page.
       const packageMarkers =
         lang === 'vi'
           ? [
               'thư mục',
-              'gắn sao',
               'Ký dẫn đường',
               'form 2 bước',
               'Radar gia hạn',
@@ -225,22 +259,17 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'lưu hợp đồng ký giấy vào Kho',
               'nhắc thu VietQR tự động',
               'phụ lục gia hạn',
-              'Lưu lô PDF ký giấy',
               'biên nhận QR Zalo sau ký',
-              'Màn hình quầy đổi QR 5 phút',
               'công nợ VietQR',
               'CSV kế toán',
               'chuỗi hợp đồng theo đối tác',
               '10 mẫu SME',
-              'kiểm giá trị/VAT',
               'cổng tra cứu khách',
-              'tiến độ người ký & tự dừng nhắc',
               'Mốc cọc từ báo giá',
               'ngưỡng duyệt VND',
               'ký nháy mọi trang nhiều bên',
               'biên bản nghiệm thu & thanh lý 1 chạm',
               'xuất quý .xlsx/PDF',
-              'mẫu nhắc Zalo/Email theo loại',
               'gộp nhiều đợt thành 1 hoá đơn',
               'gói bàn giao khách .zip',
               'tạo việc nhắc nghĩa vụ lên Công việc',
@@ -267,7 +296,6 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Gói hồ sơ theo ngành, tạo bộ nhiều tệp 1 chạm',
               'tiến độ gửi lô theo chi nhánh/trạng thái, in/CSV điểm danh & chép lời nhắc nhóm',
               'Lịch gia hạn, nhắc Zalo/SMS 1 chạm',
-              'Lịch gia hạn & phí định kỳ theo tháng/quý',
               'in phiếu xác minh 1 trang',
               'chép tin bàn giao Zalo/email',
               'hồ sơ đối tác, gia hạn & cọc',
@@ -289,43 +317,17 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'bạn xác nhận mọi áp dụng, lịch hẹn gửi & lần gửi',
               'tự hẹn gửi',
               'Xem thử góc nhìn người ký trước gửi',
-              'Xem thử Người ký/Duyệt/CC (máy tính & điện thoại 375 px, Việt/Anh)',
-              'ô điều kiện, công thức, bảng giá & thẻ cọc VietQR ngay trên trình duyệt',
               'rà luồng xem thử',
               'Bảng câu trả lời & bảng giá đã ký',
-              'Bảng câu trả lời biểu mẫu/bảng giá & CSV UTF-8 an toàn công thức (link trực tiếp, cổng mẫu, gửi lô, mẫu, thư mục; tự rà MST/lệch tổng)',
               'tạo biến thể mẫu 1 chạm',
-              'Nhân bản biến thể mẫu 1 chạm (giữ biến .docx nhiều tệp, vai trò, ô điều kiện/công thức, tách riêng link ký & cổng mẫu)',
               'MST/lệch tổng & ô biến thể',
               'Không tự thêm ô',
               'Trang chủ 4 tầng gọn & lối tắt thanh bên',
-              'Studio 3 cột kéo thả ô lên PDF (Hoàn tác/Làm lại, căn lề & ảnh trang)',
-              'cho cả hồ sơ & mẫu (ô màu theo vai trò, xem thử 1 chạm, đủ khi tắt AI)',
-              'Soạn 2 bước & Tự ký 1 chạm',
-              'Chi tiết hồ sơ đã gửi gọn: dòng thời gian người ký, nhãn hạn ký & 1 chạm nhắc Zalo, chép link, gia hạn, tải PDF & gói chứng cứ',
-              'Ký di động mượt: nút chạm 44 px & thanh đáy an toàn',
-              'So sánh dấu vân tay SHA-256 8 cụm trực quan & thẻ chứng nhận xác minh in/chép 1 chạm (0 byte tệp rời trình duyệt)',
-              'Tìm mẫu tức thì không dấu, bộ lọc nhanh 1 hàng & sắp xếp chuẩn',
-              'Trung tâm Cài đặt 3 nhóm việc & bảng kiểm sẵn sàng 5 mục (X/5) nhảy 1 chạm tới mục chưa cấu hình',
-              'Tổng quan gửi lô gọn: thanh tiến độ 1 nhìn & lọc 1 chạm Lỗi/Chờ ký',
-              'Link ký trực tiếp & cổng mẫu tự ký tìm không dấu tức thì, nút chạm 44 px',
-              'Ô liên hệ tự điền (Họ tên, Email, Công ty, Chức danh, SĐT) & Người gửi tự điền sẵn trước khi gửi',
-              'Xoay/xóa/đổi thứ tự trang PDF & gộp 1-20 ảnh chụp thành PDF A4',
-              'Kiểm tra định dạng ô (MST, CCCD 12 số, SĐT VN, Email) & chèn ảnh trực tiếp lên trang PDF',
-              'Bảng giá tương tác có dòng bắt buộc/tùy chọn nhiều mục (mô tả, đơn vị, giới hạn SL, chiết khấu trước VAT) tính lại chuẩn máy chủ vào cọc VietQR/Tingee',
-              'SDK nhúng ký iframe không phụ thuộc (danh sách tên miền HTTPS riêng; trang ký mặc định chặn nhúng) & REST API gửi bật riêng (MFA mới, trừ hồ sơ HR & họp)',
-              'Nhập trực tiếp PDF, .docx & Google Docs từ Google Drive qua Google Picker phạm vi hẹp (chỉ tệp bạn chọn, không mở rộng quyền Drive)',
-              'Tùy chọn tự cắm Zalo OA ZNS & SMS OTP/nhắc ký có trần chi phí tháng & mã hóa khóa (tắt mặc định giữ tự host 0 đ, trừ hồ sơ HR & họp)',
-              `10 mẫu SME Việt Nam ngoại tuyến (tự host 0 đ, không phụ thuộc bên ngoài) kèm ${N.gm} rà điền biến`,
-              'Kho mẫu ngoài chuẩn mở bật tùy chọn sẵn sàng nối luat.app (tải mẫu trắng & biến về Ludy, giữ 100% hợp đồng và dữ liệu khách trong Ludy)',
-              'Link trực tiếp tự nhập thông tin sang ký 1 luồng (khách điền biểu mẫu vào biến mẫu và ký ngay)',
-              `Thống kê mức độ đọc từng trang của người ký tôn trọng quyền riêng tư (không mã theo dõi bên thứ ba) kèm ${N.gm} gợi ý nhắc ký`,
-              'Tùy chọn tự mang chứng thư niêm phong PDF (PKCS#12 hoặc CSC Cloud HSM đạt dấu tích xanh Adobe AATL, giữ mặc định tự ký SHA-256 0 đ)',
-              'Cổng MISA Developer Open API (developer.misa.vn/apis) & MISA eSign 2FA OTP (122) cùng VNPT SmartCA, Viettel MySign đã dựng sẵn adapter (kích hoạt CA thật chờ đối tác & pháp lý; Ludy không phải CA/CeCA)',
+              'Studio 3 cột kéo thả',
+              'Webhook bảo mật, REST API và MCP',
+              'QR xác minh công khai',
             ]
           : [
-              'Folders',
-              'Starred',
               'Guided signing',
               '2-step',
               'Deposit Radar',
@@ -354,22 +356,17 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'paper-signed contract archive',
               'Auto VietQR installment reminders',
               '1-click renewal addendum',
-              'Bulk paper-signed PDF archive',
               'post-seal QR Zalo receipt',
-              'Screen QR rotates 5 min',
               'VietQR receivables',
               'accountant CSV',
               'counterparty lineage',
               '10 SME templates',
-              'value/VAT',
               'zero-login customer status portal',
-              'signer progress auto-pause',
               'Quote-to-installment presets',
               'VND approval threshold rules',
               'multi-party page initials',
               '1-click acceptance & liquidation',
               'quarterly .xlsx/PDF export',
-              'custom Zalo/Email reminder templates',
               'Combined multi-installment invoice',
               '1-click handover ZIP',
               'obligation task reminders',
@@ -396,7 +393,6 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Industry packet presets, 1-tap multi-doc bundle',
               'bulk send roster by branch/status, print/CSV & copy group reminder',
               'Renewal calendar, 1-tap Zalo/SMS',
-              'Renewals & recurring fees by month/quarter',
               'print 1-page verification sheet',
               'Zalo/email handoff copy',
               'renewals & deposits',
@@ -418,48 +414,28 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'you confirm every apply, schedule & send',
               'schedules',
               'Dry-run as signer before send',
-              'Preview as Signer/Approver/CC on desktop & 375 px phone (VI/EN)',
-              'test conditional fields, decimal formulas/pricing & VietQR cards in-browser',
               'checks dry-run logic',
               'signed response table/CSV',
-              'Collected form/pricing responses table & formula-safe UTF-8 CSV across direct link, hub, bulk, template & folder contracts (built-in tax ID & total outlier check)',
               '1-click acceptance & liquidation, variants',
-              '1-click template variant clone (keeps multi-doc .docx merge vars, roles & conditional/formula fields without touching live direct/hub links)',
               'tax ID/totals & variant fields',
               'Never auto-adds fields',
               'Calm 4-tier Home & sidebar shortcuts',
-              'Full-screen 3-pane Prepare Studio (drag-drop on PDF, Undo/Redo, snapping & page thumbnails)',
-              'for drafts & templates (role-colored tiles, 1-click Preview, AI-off parity)',
-              '2-step setup & 1-click Self-Sign',
-              'Calm sent-envelope detail: visual signer timeline, deadline badge & 1-tap Zalo remind, copy link, extend expiry, download PDF & evidence bundle',
-              'Polished mobile ceremony: 44 px touch targets & safe-area dock',
-              'Visual 8-block SHA-256 fingerprint comparison & 1-click printable/copyable verification proof card (0 file bytes leave browser)',
-              'Instant diacritic-aware template search, 1-row filter chips & deterministic sort',
-              'Grouped Settings Hub (3 task sections) & 5-point readiness checklist (X/5) with 1-click setup jumps',
-              'Calm bulk send overview: 1-glance progress bar & 1-click Failed/Waiting filter jumps',
-              'Public direct link & template hub: instant accent-free search & 44 px mobile targets',
-              'Auto-fill Contact Info fields (Full Name, Email, Company, Title, Phone) & Sender Pre-Fill before send',
-              'Pre-send PDF page rotate/delete/reorder & 1-20 photo-to-PDF A4 conversion',
-              'Per-field validation (VN MST, 12-digit CCCD, VN Phone, Email) & inline image on PDF pages',
-              'Interactive pricing table: mandatory/optional multi-select rows (desc, unit, qty bounds, pre-VAT discount) live server-recalculated into VietQR/Tingee',
-              'Zero-dependency iframe Embedded Signing SDK (per-org HTTPS allowlist; default blocks framing) & opt-in REST API send (owner/admin + MFA, no HR/meetings)',
-              'Direct PDF, .docx & Google Docs import from Google Drive via narrow Google Picker (selected files only, zero broad Drive scopes)',
-              'Opt-in BYO Zalo OA ZNS & SMS OTP/push delivery with monthly cost caps & encrypted keys (off by default for zero-cost self-host, no HR/meetings)',
-              `10 built-in offline Vietnam SME starter templates (zero-cost AGPL self-host, zero external dependency) with metered ${N.gm} variable pre-fill check`,
-              'Opt-in open-standard External Template Catalog adapter ready for luat.app (fetches blank templates & variables into Ludy while keeping 100% customer contracts and PII inside Ludy)',
-              'Self-service Intake-to-Sign direct link (public form fills template variables and enters signing in one flow)',
-              `Privacy-preserving page-by-page signer engagement telemetry (zero third-party tracking scripts) with metered ${N.gm} follow-up guidance`,
-              'Opt-in Bring-Your-Own PDF Document Sealing (PKCS#12 or CSC Cloud HSM for Adobe AATL green tick; zero-cost self-signed SHA-256 seal stays default)',
-              'MISA Developer Open API gateway (developer.misa.vn/apis) & MISA eSign 2FA OTP (122) adapters built alongside VNPT SmartCA and Viettel MySign (live CA activation awaits partner & legal sign-off; Ludy is not a licensed CA or CeCA)',
+              '3-pane Prepare Studio',
+              'signed webhooks, scoped REST API keys, and org-isolated MCP',
+              'public QR verification',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
       }
       // Vy only drafts the re-engagement text (#8472): a person copies and sends it, so the page keeps the never-sends line.
       expect(copy.coworker.doesNot[0]).toContain(lang === 'vi' ? 'Không tự gửi hợp đồng hay tin nhắc' : 'Never sends envelopes/reminders');
-      // Live Vietnam public CA remains gated on #62; legal FAQ and integrations must keep the pending caveat and non-CA/CeCA disclaimer.
+      // Live Vietnam public CA remains gated on #62; legal FAQ and Coming soon must keep the pending caveat, non-CA/CeCA disclaimer, legal refs, and zero USB Token claims (#11453, #11984, #12041).
+      expect(text, `${lang} landing page must not claim unsupported USB Token`).not.toMatch(/usb\s*token/i);
+      expect(copy.faq.items[0]!.a).toContain(lang === 'vi' ? 'Luật 20/2023/QH15' : 'Law 20/2023/QH15');
+      expect(copy.faq.items[0]!.a).toContain(lang === 'vi' ? 'Ludy không phải CA/CeCA' : 'Ludy is not a licensed CA/CeCA');
       expect(copy.faq.items[0]!.a).toContain(lang === 'vi' ? 'CA công cộng chờ duyệt đối tác' : 'live public CA awaits partner activation');
-      expect(copy.fragments.integrations.sub).toContain(lang === 'vi' ? 'chờ đối tác & pháp lý' : 'awaits partner & legal sign-off');
+      expect(copy.soon.items[0]!.body).toContain(lang === 'vi' ? 'CA trực tiếp chờ đối tác' : 'Live CA awaits partner credentials');
+      expect(copy.soon.items[1]!.title).toContain(lang === 'vi' ? 'NĐ 337/2025' : 'Decree 337/2025');
     }
   });
 

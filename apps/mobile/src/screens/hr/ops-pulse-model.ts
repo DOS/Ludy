@@ -359,6 +359,10 @@ export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
       return 'hr.ops.feed.items.global-payroll-draft-open';
     case 'global-payroll-missing-payout-details':
       return 'hr.ops.feed.items.global-payroll-missing-payout-details';
+    case 'hr-onboarding-missing-payroll-fields':
+      return 'hr.ops.feed.items.hr-onboarding-missing-payroll-fields';
+    case 'hr-self-onboarding-pending-review':
+      return 'hr.ops.feed.items.hr-self-onboarding-pending-review';
   }
 }
 
@@ -428,6 +432,10 @@ export function actionFeedBriefMessageKey(key: HrActionFeedBriefKey): MessageKey
       return 'hr.ops.feed.brief.globalPayrollDraftOpen';
     case 'globalPayrollMissingPayoutDetails':
       return 'hr.ops.feed.brief.globalPayrollMissingPayoutDetails';
+    case 'hrOnboardingMissingPayrollFields':
+      return 'hr.ops.feed.brief.hrOnboardingMissingPayrollFields';
+    case 'hrSelfOnboardingPendingReview':
+      return 'hr.ops.feed.brief.hrSelfOnboardingPendingReview';
   }
 }
 
@@ -470,6 +478,12 @@ export type ActionFeedNavigationTarget =
       filterHighSkew?: boolean;
       buttonLabelKey: MessageKey;
     }
+  | {
+      kind: 'in-app-section';
+      section: 'self-onboarding';
+      onboardingFilter: 'payroll_blocking' | 'pending_review';
+      buttonLabelKey: MessageKey;
+    }
   | { kind: 'web-only'; guidanceKey: MessageKey };
 
 function webGuidanceKeyForHref(href: string): MessageKey {
@@ -489,6 +503,28 @@ export function resolveActionFeedNavigation(
   item: Pick<HrActionFeedItem, 'id' | 'category' | 'href'>,
   options: { canOpenTeam: boolean },
 ): ActionFeedNavigationTarget {
+  if (
+    item.id === 'hr-onboarding-missing-payroll-fields' ||
+    item.category === 'onboarding_missing_payroll_fields'
+  ) {
+    return {
+      kind: 'in-app-section',
+      section: 'self-onboarding',
+      onboardingFilter: 'payroll_blocking',
+      buttonLabelKey: 'hr.ops.feed.actions.openOnboardingMissingPayroll',
+    };
+  }
+  if (
+    item.id === 'hr-self-onboarding-pending-review' ||
+    item.category === 'self_onboarding_pending_review'
+  ) {
+    return {
+      kind: 'in-app-section',
+      section: 'self-onboarding',
+      onboardingFilter: 'pending_review',
+      buttonLabelKey: 'hr.ops.feed.actions.openSelfOnboardingReview',
+    };
+  }
   if (item.id === 'kiosk-offline-pending' || item.category === 'kiosk_offline_pending') {
     return {
       kind: 'in-app-section',

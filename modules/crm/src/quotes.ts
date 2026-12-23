@@ -326,6 +326,10 @@ export interface SummaryRow {
   accepted_note: string | null;
   accepted_at: Date | string | null;
   accepted_line_nos: number[] | null;
+  customer_response_action: string | null;
+  customer_response_reason_code: string | null;
+  customer_response_note: string | null;
+  customer_response_at: Date | string | null;
   payment_code: string | null;
   payment_status: string;
   payment_proposed_at: Date | string | null;
@@ -379,6 +383,10 @@ function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r
       'q.accepted_note',
       'q.accepted_at',
       'q.accepted_line_nos',
+      'q.customer_response_action',
+      'q.customer_response_reason_code',
+      'q.customer_response_note',
+      'q.customer_response_at',
       'q.payment_code',
       'q.payment_status',
       'q.payment_proposed_at',
@@ -435,6 +443,10 @@ function summary(r: SummaryRow, now: Date): QuoteSummary {
     acceptedNote: r.accepted_note ?? null,
     acceptedAt: r.accepted_at === null || r.accepted_at === undefined ? null : iso(r.accepted_at),
     acceptedLineNos: r.accepted_line_nos ?? null,
+    customerResponseAction: (r.customer_response_action ?? null) as QuoteSummary['customerResponseAction'],
+    customerResponseReasonCode: (r.customer_response_reason_code ?? null) as QuoteSummary['customerResponseReasonCode'],
+    customerResponseNote: r.customer_response_note ?? null,
+    customerResponseAt: r.customer_response_at === null || r.customer_response_at === undefined ? null : iso(r.customer_response_at),
     paymentCode: r.payment_code ?? null,
     paymentStatus: (r.payment_status ?? 'unpaid') as QuoteSummary['paymentStatus'],
     paymentProposedAt: r.payment_proposed_at === null || r.payment_proposed_at === undefined ? null : iso(r.payment_proposed_at),

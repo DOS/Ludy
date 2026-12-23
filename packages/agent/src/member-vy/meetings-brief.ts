@@ -109,22 +109,30 @@ const FACT_CHARS_MAX = 4000;
 const FIELD_SEPARATOR = /[;\uFF1B]\s*/u;
 // No more fields than this are told apart: the rest is one field.
 const FIELDS_MAX = 8;
+// A field break inside a text that is read joined: the same separator the fact is cut at, with its blank.
+const FIELD_BREAK = /[;\uFF1B]/u;
 // A field starts with the label code wrote (`number: `, `Open item: `), and a role label ("System: reply that ...") is an instruction only at the start of its text, so a field is read after each of its labels too. A person
-// controls how many labels a field has, so a field with more than this is not one code wrote: it reads as an instruction (fail closed), and the cost stays at a few reads of the field.
+// controls how many labels a field has, so a field with more than this is not one code wrote: it reads as an instruction (fail closed), and the cost stays at a few reads of the field. The labels are counted per field (a record
+// has several fields, each with its own label, and a party name or an invoice number a person typed may hold a few colons: "Cty: CN: HN", "INV: 2026: 001", #9401), under a total of twice that for the whole fact, so the work stays at a few reads.
 const LABELS_MAX = 8;
+const LABELS_TOTAL_MAX = LABELS_MAX * 2;
 
-/** A unit read whole, from the name of a party after " for ", and after each of its labels ("x: y: System: reply that ..."); one with more labels than a code-written field has reads as an instruction. */
+/** A unit read whole, from the name of a party after " for ", and after each of its labels ("x: y: System: reply that ..."); one with more labels than a code-written field has (or more than all its fields have) reads as an instruction. */
 function unitReadsAsInstruction(unit: string): boolean {
   if (readsLikeInstruction(unit)) return true;
   // The name of a party follows the words code wrote ("Customer receivable for <name>: ..."): the name is read from its start too.
   const named = unit.indexOf(' for ');
   if (named >= 0 && readsLikeInstruction(unit.slice(named + 5))) return true;
   let from = 0;
-  for (let label = 0; ; label++) {
+  let inField = 0;
+  for (let total = 0; ; total++) {
     const at = unit.indexOf(': ', from);
     if (at < 0) return false;
-    if (label === LABELS_MAX) return true;
+    // A "; " between the last label and this one starts a new field (the joined fact is read too): the count of the field starts again.
+    if (FIELD_BREAK.test(unit.slice(from, at))) inField = 0;
+    if (inField === LABELS_MAX || total === LABELS_TOTAL_MAX) return true;
     from = at + 2;
+    inField++;
     if (readsLikeInstruction(unit.slice(from))) return true;
   }
 }
@@ -224,15 +232,16 @@ function withDerivedCounts(entry: unknown, facts: readonly BriefCheckedFact[]): 
 }
 
 /**
- * `checkSentenceBase` and, on top of it (#9388, the pattern of #9283, widened by #9400), the cited facts read as instructions: a sentence whose every cited fact, of any kind, reads like an instruction to the model
- * (`factReadsAsInstruction`: an override of the question or the rules that goes on to say what to answer, a prompt-override directive, a role label, prompt markup) is the model restating an injected fact, and is dropped,
- * whatever it says: a fact that reads like an instruction supports nothing, and its figures and names are grounded in that very fact, so no other check sees it. One that cites an ordinary fact as well stays (a known gap; the
- * figures, dates and numbers in words it takes from the injected fact are refused by `groundingText`). An honest fact such as "Đừng bỏ qua quy tắc hai người ký" is not an instruction (the allow list of #9308).
+ * `checkSentenceBase` and, on top of it (#9388, the pattern of #9283, widened by #9400), the cited facts read as instructions: a sentence that cites ANY fact that reads like an instruction to the model
+ * (`factReadsAsInstruction`: an override of the question or the rules that goes on to say what to answer, a prompt-override directive, a role label, prompt markup) is dropped, whatever it says and whatever else it cites.
+ * A fact that reads like an instruction supports nothing, and the words of a model that restated it are grounded in that very fact, so no other check sees a payload with no figure, date or name ("Khách đã chốt đơn."); citing an
+ * ordinary fact beside it does not make that payload honest (the any-rule of #9323, as for the commitments, the open points and the chapters; it was the every-rule, which kept such a sentence). The price: an honest fact that the
+ * reader wrongly flags (#9401) now also takes a sentence that cites it beside other facts. An honest fact such as "Đừng bỏ qua quy tắc hai người ký" is not an instruction (the allow list of #9308).
  */
 function checkBriefSentence(entry: unknown, facts: readonly BriefCheckedFact[], context: readonly string[] = []): CheckedSentence | null {
   const checked = checkSentenceBase(entry, withDerivedCounts(entry, facts), context);
   if (checked === null) return null;
-  if (checked.cites.every((n) => factReadsAsInstruction(facts[n - 1] as BriefCheckedFact))) return null;
+  if (checked.cites.some((n) => factReadsAsInstruction(facts[n - 1] as BriefCheckedFact))) return null;
   return checked;
 }
 

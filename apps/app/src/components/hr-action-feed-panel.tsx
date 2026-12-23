@@ -11,6 +11,8 @@ import type {
   HrActionFeedItem,
   HrActionFeedResult,
   HrActionFeedSeverity,
+  HrEmployeeMissingFilter,
+  HrEmployeeOnboardingFilter,
   LegalEntity,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -84,12 +86,17 @@ export function HrActionFeedPanel({
   orgSlug,
   initialBucket = 'all',
   onFocusSelect,
+  onDirectoryFilterSelect,
 }: {
   entities?: readonly LegalEntity[];
   initialData?: HrActionFeedResult;
   orgSlug?: string | undefined;
   initialBucket?: HrActionFeedFilterBucket;
   onFocusSelect?: (focus: 'probation' | 'expiring') => void;
+  onDirectoryFilterSelect?: (filter: {
+    missing?: HrEmployeeMissingFilter;
+    onboarding?: HrEmployeeOnboardingFilter;
+  }) => void;
 }) {
   const t = useTranslations('hrEmployees.actionFeed');
   const f = useFormat();
@@ -196,6 +203,10 @@ export function HrActionFeedPanel({
         return t('brief.globalPayrollDraftOpen', { count });
       case 'globalPayrollMissingPayoutDetails':
         return t('brief.globalPayrollMissingPayoutDetails', { count });
+      case 'hrOnboardingMissingPayrollFields':
+        return t('brief.hrOnboardingMissingPayrollFields', { count });
+      case 'hrSelfOnboardingPendingReview':
+        return t('brief.hrSelfOnboardingPendingReview', { count });
     }
   };
 
@@ -214,6 +225,13 @@ export function HrActionFeedPanel({
       if (onFocusSelect) {
         if (item.href === '/hr/employees?focus=probation') onFocusSelect('probation');
         else if (item.href === '/hr/employees?focus=expiring') onFocusSelect('expiring');
+      }
+      if (onDirectoryFilterSelect) {
+        if (item.href === '/hr/employees?missing=payroll_blocking' || item.category === 'onboarding_missing_payroll_fields') {
+          onDirectoryFilterSelect({ missing: 'payroll_blocking' });
+        } else if (item.href === '/hr/employees?onboarding=submitted' || item.category === 'self_onboarding_pending_review') {
+          onDirectoryFilterSelect({ onboarding: 'submitted' });
+        }
       }
       if (!router?.history) return;
       event.preventDefault();

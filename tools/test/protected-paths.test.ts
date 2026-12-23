@@ -133,6 +133,7 @@ describe('protected-path detection (G6)', () => {
       'apps/kernel/src/stream.ts',
       'apps/kernel/src/credentials.ts',
       'apps/kernel/src/credential-reseal.ts',
+      'apps/kernel/src/email-provider-rpc.ts',
       'apps/kernel/src/meeting-platform-credential.ts',
       'apps/kernel/src/export-seal.ts',
       'apps/kernel/src/media-seal.ts',

@@ -43,7 +43,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_conversation_reply',
     title: 'Propose a reply to a customer',
     description:
-      'Proposes a reply to a customer in an inbox thread (conversationId from ludy_conversations_list; body: the exact text the customer will read; lastSeenSeq: the number of the last message you read, so a newer message refuses the reply; draftId and savedReplyId are optional; ludy_saved_replies lists the business\'s own saved answers, and its id goes in savedReplyId when your reply is that text). Customer-facing: write it as the organization would, in the customer\'s language, with no placeholders left. On a comment thread (kind comment_thread in ludy_conversations_list) the reply is PUBLIC under the post: everyone who sees the post can read it, so keep it short and never put a customer\'s phone number, email or order details in it (offer ludy_conversation_reply_privately or a private channel for those). A reply that still holds the {tên} placeholder is refused at once. The platform\'s reply window and its length limit for that channel are checked only when a person approves: a reply that is too long is refused then and stays pending, so keep the text within the limit.' +
+      'Proposes a reply to a customer in an inbox thread (conversationId from ludy_conversations_list; body: the exact text the customer will read; lastSeenSeq: the number of the last message you read, so a newer message refuses the reply; draftId, savedReplyId, and citedItemIds are optional; ludy_saved_replies lists the business\'s own saved answers, and its id goes in savedReplyId when your reply is that text; when answering a price or stock question using ludy_items_list, pass the cited item IDs in citedItemIds and state stock as provisional on hand now without guaranteeing availability; the approval card deterministically checks every price/stock figure against those sources and flags mismatches or availability promises with a red flag that blocks one-click approval). Customer-facing: write it as the organization would, in the customer\'s language, with no placeholders left. On a comment thread (kind comment_thread in ludy_conversations_list) the reply is PUBLIC under the post: everyone who sees the post can read it, so keep it short and never put a customer\'s phone number, email or order details in it (offer ludy_conversation_reply_privately or a private channel for those). A reply that still holds the {tên} placeholder is refused at once. The platform\'s reply window and its length limit for that channel are checked only when a person approves: a reply that is too long is refused then and stays pending, so keep the text within the limit.' +
       HOW,
   },
   {
@@ -51,7 +51,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_conversation_reply_privately',
     title: 'Propose a private reply to a comment',
     description:
-      'Proposes a private Messenger reply to a customer\'s comment on a Facebook Page post (messageId: the id of the comment message from ludy_conversation; body: the exact text). Allowed by the platform only within seven days of the comment.' + HOW,
+      'Proposes a private Messenger reply to a customer\'s comment on a Facebook Page post (messageId: the id of the comment message from ludy_conversation; body: the exact text; citedItemIds is optional — when answering a price or stock question using ludy_items_list, pass the cited item IDs in citedItemIds so the approval card and approval gate deterministically ground figures against those sources). Allowed by the platform only within seven days of the comment.' + HOW,
   },
   {
     command: 'kernel.conversation.hide_approved',
@@ -189,7 +189,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_sales_order_deliver',
     title: 'Propose marking a sales order goods line delivered',
     description:
-      'Proposes marking ONE goods line of a confirmed sales order delivered (orderId and lineNo from ludy_sales_order; optional deliveredOn as YYYY-MM-DD, never before the order date or after today). Use after GHN reports delivered via engage.shipment_update or ludy_order_shipments. Records delivery ONLY when a person approves: it never moves stock and never posts COD accounting.' +
+      'Proposes marking ONE goods line of a confirmed sales order delivered (orderId and lineNo from ludy_sales_order; optional positive decimal `quantity` up to the line\'s `remainingQuantity` for partial deliveries or post-reversal re-deliveries, defaulting to full remaining quantity when omitted; optional deliveredOn as YYYY-MM-DD, never before the order date or after today). Use after GHN reports delivered via engage.shipment_update or ludy_order_shipments, or when a partial batch leaves. Records delivery ONLY when a person approves: it never moves stock and never posts COD accounting.' +
       HOW,
     module: 'crm',
   },

@@ -34,7 +34,11 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
-import { GntReceiptAutoPrefill, buildGntPrefillPatch } from '../components/tax-receipt-gnt-prefill.tsx';
+import {
+  GntReceiptAutoPrefill,
+  buildGntPrefillPatch,
+  resetUnmodifiedGntField,
+} from '../components/tax-receipt-gnt-prefill.tsx';
 import {
   DataTable,
   Empty,
@@ -180,6 +184,8 @@ export function FctPage() {
   // Receipt upload state (returnKind: 'fct_01_ntnn')
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const receiptFileSeqRef = useRef(0);
+  // Bumped on every manual file pick so an in-flight GNT parse cannot overwrite the newer file (#10993).
+  const [manualPickCount, setManualPickCount] = useState(0);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [computedSha256, setComputedSha256] = useState<string | null>(null);
   const [gntParsed, setGntParsed] = useState<TaxFilingReceiptParseOut | null>(null);
@@ -196,12 +202,22 @@ export function FctPage() {
   const [receiptNotice, setReceiptNotice] = useState<string | null>(null);
   const [downloadingReceipt, setDownloadingReceipt] = useState(false);
   const [receiptDownloadErr, setReceiptDownloadErr] = useState<string | null>(null);
+  const gntParsedRef = useRef<TaxFilingReceiptParseOut | null>(null);
+
+  const resetUnmodifiedPrefillFields = (prevParsed: TaxFilingReceiptParseOut | null) => {
+    if (!prevParsed) return;
+    const prevPatch = buildGntPrefillPatch(prevParsed);
+    const prevReceiptNumber = prevPatch.receiptNumber?.slice(0, 120);
+    setReceiptNumber((curr) => resetUnmodifiedGntField(curr, prevReceiptNumber, ''));
+    setSubmittedOn((curr) => resetUnmodifiedGntField(curr, prevPatch.submittedOn, today));
+  };
 
   useEffect(() => {
     receiptFileSeqRef.current += 1;
     setSelectedFile(null);
     setComputedSha256(null);
     setUploadedPrefill(null);
+    gntParsedRef.current = null;
     setGntParsed(null);
     setReceiptNumber('');
     setSubmittedOn(today);
@@ -351,8 +367,10 @@ export function FctPage() {
       setSelectedFile(null);
       setComputedSha256(null);
       setUploadedPrefill(null);
+      gntParsedRef.current = null;
       setGntParsed(null);
       setReceiptNumber('');
+      setSubmittedOn(today);
       if (fileInputRef.current) fileInputRef.current.value = '';
       setReceiptNotice(t('filing.uploadSuccess'));
       refreshPeriod();
@@ -361,9 +379,12 @@ export function FctPage() {
 
   const handleReceiptFileChange = async (file: File | null) => {
     const seq = ++receiptFileSeqRef.current;
+    setManualPickCount((n) => n + 1);
     setFileError(null);
     setReceiptNotice(null);
     setUploadedPrefill(null);
+    resetUnmodifiedPrefillFields(gntParsedRef.current);
+    gntParsedRef.current = null;
     setGntParsed(null);
     setHashing(false);
     if (!file) {
@@ -400,6 +421,8 @@ export function FctPage() {
     setHashing(false);
     setFileError(null);
     setReceiptNotice(null);
+    resetUnmodifiedPrefillFields(gntParsedRef.current);
+    gntParsedRef.current = result;
     setGntParsed(result);
     setSelectedFile(file);
     setComputedSha256(result.fileSha256);
@@ -418,6 +441,8 @@ export function FctPage() {
   const handleClearFctGntPrefill = () => {
     receiptFileSeqRef.current += 1;
     setHashing(false);
+    resetUnmodifiedPrefillFields(gntParsedRef.current);
+    gntParsedRef.current = null;
     setGntParsed(null);
     setUploadedPrefill(null);
     setSelectedFile(null);
@@ -1252,7 +1277,7 @@ export function FctPage() {
                       canFile={canFile}
                       slug={slug}
                       legalEntityId={entity.legalEntityId}
-                      resetKey={period}
+                      resetKey={`${period}:${manualPickCount}`}
                       parsedResult={gntParsed}
                       onPrefilled={handleFctGntPrefilled}
                       onClear={handleClearFctGntPrefill}

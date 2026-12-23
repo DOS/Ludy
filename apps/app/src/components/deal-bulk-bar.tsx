@@ -12,6 +12,7 @@ import {
   type DealBulkUpdate,
   type DealBulkUpdateResult,
   type PipelineStage,
+  type SalesPipeline,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -27,6 +28,7 @@ import {
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { useLocaleSetting } from '../i18n/provider.tsx';
+import { activePipelinesOf, activeStagesOf } from '../lib/pipelines.ts';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { buildDealsCsv, dealsCsvFilename, downloadDealsCsv } from '../lib/deal-csv-export.ts';
 import { formatDate } from '../lib/format.ts';
@@ -45,6 +47,7 @@ export interface DealBulkBarProps {
   cappedAtMax: boolean;
   canEdit: boolean;
   stages: readonly PipelineStage[];
+  pipelines?: readonly SalesPipeline[] | undefined;
   members: readonly Member[];
   orgSlug?: string | undefined;
   onClearSelection: () => void;
@@ -56,6 +59,7 @@ export function DealBulkBar({
   cappedAtMax,
   canEdit,
   stages,
+  pipelines = [],
   members,
   orgSlug,
   onClearSelection,
@@ -362,11 +366,30 @@ export function DealBulkBar({
                         }}
                       >
                         <option value="">{t('bulk.stagePlaceholder')}</option>
-                        {stages.map((stage) => (
-                          <option key={stage.id} value={stage.id}>
-                            {stage.name}
-                          </option>
-                        ))}
+                        {(() => {
+                          const active = activePipelinesOf(pipelines);
+                          const hasTagged = stages.some((s) => Boolean(s.pipelineId));
+                          if (active.length >= 2 && hasTagged) {
+                            return active.map((pipeline) => {
+                              const groupStages = stages.filter((s) => s.pipelineId === pipeline.id);
+                              if (groupStages.length === 0) return null;
+                              return (
+                                <optgroup key={pipeline.id} label={pipeline.name}>
+                                  {groupStages.map((stage) => (
+                                    <option key={stage.id} value={stage.id}>
+                                      {stage.name}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              );
+                            });
+                          }
+                          return activeStagesOf(stages, pipelines).map((stage) => (
+                            <option key={stage.id} value={stage.id}>
+                              {stage.name}
+                            </option>
+                          ));
+                        })()}
                       </NativeSelect>
                     )}
                   </Field>

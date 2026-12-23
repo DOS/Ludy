@@ -79,7 +79,8 @@ export const EXPORT_TABLES = {
   // identities they wrote under, the org's internal notes on them and its retention. Read marks are per-member state and stay out.
   'kernel.channel_access': { from: 'ludy_kernel.channel_access', omit: [] },
   'kernel.conversation_setting': { from: 'ludy_kernel.conversation_setting', omit: [] },
-  'kernel.conversation_identity': { from: 'ludy_kernel.conversation_identity', omit: [] },
+  // Cached platform avatar thumbnails (avatar_data_url, #11991) are omitted from org offboarding exports.
+  'kernel.conversation_identity': { from: 'ludy_kernel.conversation_identity', omit: ['avatar_data_url'] },
   'kernel.conversation': { from: 'ludy_kernel.conversation', omit: [] },
   'kernel.conversation_message': { from: 'ludy_kernel.conversation_message', omit: [] },
   // A customer's image: its metadata only (the bytes stay in the store under conversation/<org_id>/, which an export never copies, and the
@@ -272,6 +273,7 @@ export const EXPORT_TABLES = {
   // deliveries, and the contact imports with their rows. The hash of a quote's public link token is the visitor's credential and stays out.
   'crm.activity_log': { from: 'ludy_crm.activity_log', omit: [] },
   'crm.company_dossier': { from: 'ludy_crm.company_dossier', omit: [] },
+  'crm.pipeline': { from: 'ludy_crm.pipeline', omit: [] },
   'crm.pipeline_stage': { from: 'ludy_crm.pipeline_stage', omit: [] },
   'crm.deal': { from: 'ludy_crm.deal', omit: [] },
   'crm.deal_stage_history': { from: 'ludy_crm.deal_stage_history', omit: [] },
@@ -493,9 +495,11 @@ export const EXPORT_TABLES = {
   'projects.project_meta_field_value': { from: 'ludy_projects.project_meta_field_value', omit: [] },
   'projects.project_milestone': { from: 'ludy_projects.project_milestone', omit: [] },
   'projects.project_saved_view': { from: '(SELECT v.* FROM ludy_projects.project_saved_view v WHERE v.shared)', omit: [] },
+  'projects.project_snag': { from: 'ludy_projects.project_snag', omit: ['reporter_email_hash'] },
   'projects.project_task': { from: 'ludy_projects.project_task', omit: [] },
   'projects.project_task_field_value': { from: 'ludy_projects.project_task_field_value', omit: [] },
   'projects.project_task_label': { from: 'ludy_projects.project_task_label', omit: [] },
+  'projects.project_warranty': { from: 'ludy_projects.project_warranty', omit: [] },
   'projects.project_work_order': { from: 'ludy_projects.project_work_order', omit: ['token_hash'] },
   'projects.project_work_order_attachment': { from: 'ludy_projects.project_work_order_attachment', omit: ['uploader_ip_hash'] },
   'projects.project_work_order_submission': { from: 'ludy_projects.project_work_order_submission', omit: ['ip_hash'] },
@@ -532,6 +536,10 @@ export const EXPORT_TABLES = {
   'sign.envelope_approval_step': {
     from: '(SELECT eas.* FROM ludy_sign.envelope_approval_step eas WHERE ludy_sign.is_exportable_envelope_id(eas.org_id, eas.envelope_id))',
     omit: [],
+  },
+  'sign.envelope_change_request': {
+    from: '(SELECT ecr.* FROM ludy_sign.envelope_change_request ecr WHERE ludy_sign.is_exportable_envelope_id(ecr.org_id, ecr.envelope_id))',
+    omit: ['signer_identity_hash', 'author_email_hash'],
   },
   'sign.envelope_comment': {
     from: '(SELECT ec.* FROM ludy_sign.envelope_comment ec WHERE ludy_sign.is_exportable_envelope_id(ec.org_id, ec.envelope_id))',

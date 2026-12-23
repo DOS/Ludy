@@ -97,6 +97,23 @@ export interface ProjectsPulseViewProps {
         canWrite: boolean;
       }) => void)
     | undefined;
+  onOpenSnagsWarranty?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        projectStatus: CachedProjectPulseItem['status'];
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
+  onOpenBoq?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
   onOpenTaskDetail?:
     | ((
         projectId: string,
@@ -146,6 +163,8 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
     onOpenApprovals,
     onOpenTimeLog,
     onOpenFieldOps,
+    onOpenSnagsWarranty,
+    onOpenBoq,
     onOpenTaskDetail,
     onToggleTaskStatus,
     onSelectTaskStatus,
@@ -688,7 +707,11 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
             ) : null}
           </View>
 
-          {(onOpenTimeLog && headerName) || (onOpenFieldOps && headerName) || renderHeaderActionSlot ? (
+          {(onOpenTimeLog && headerName) ||
+          (onOpenFieldOps && headerName) ||
+          (onOpenSnagsWarranty && headerName) ||
+          (onOpenBoq && headerName && headerCanManage) ||
+          renderHeaderActionSlot ? (
             <View style={styles.actionsRow}>
               {onOpenTimeLog && headerName ? (
                 <SecondaryButton
@@ -708,6 +731,37 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                   accessibilityLabel={t('teamwork.fieldOps.triggerA11y', { name: headerName })}
                   onPress={() =>
                     onOpenFieldOps({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenSnagsWarranty && headerName ? (
+                <SecondaryButton
+                  label={t('teamwork.snagsWarranty.trigger')}
+                  accessibilityLabel={t('teamwork.snagsWarranty.triggerA11y', {
+                    name: headerName,
+                  })}
+                  onPress={() =>
+                    onOpenSnagsWarranty({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      projectStatus: headerStatus,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenBoq && headerName && headerCanManage ? (
+                <SecondaryButton
+                  label={t('teamwork.boq.trigger')}
+                  accessibilityLabel={t('teamwork.boq.triggerA11y', { name: headerName })}
+                  onPress={() =>
+                    onOpenBoq({
                       projectId: selectedProjectId,
                       projectName: headerName,
                       canManage: headerCanManage,

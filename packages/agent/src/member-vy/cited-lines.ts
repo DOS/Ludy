@@ -20,8 +20,11 @@ export function citedLinesAt<T extends TimedLine>(segments: readonly T[], second
   return segments.filter((s) => second >= wholeSecond(s.startSeconds) && second <= Math.ceil(s.endSeconds));
 }
 
-/** True when there is at least one cited line and every one of them reads like an instruction to the model (`readsLikeInstruction`). A citation that also rests on an ordinary line is kept (a known gap, #9323). */
+/** True when there is at least one cited line and every one of them reads like an instruction to the model (`readsLikeInstruction`). A citation that also rests on an ordinary line is kept: no caller uses this rule any more since slice 3a of #9323 (`anyLineEchoes`), and the length-cap invariant still pins how an oversized line counts under it. */
 export const everyLineEchoes = (lines: readonly { text: string }[]): boolean => lines.length > 0 && lines.every((line) => readsLikeInstruction(line.text));
+
+/** True when ANY cited line reads like an instruction to the model (`readsLikeInstruction`, #9323 slice 3a): a citation that rests on a second where an injected line stands next to an ordinary line repeats the injected line, so one ordinary line beside it is no cover. No cited line at all is not an echo. */
+export const anyLineEchoes = (lines: readonly { text: string }[]): boolean => lines.some((line) => readsLikeInstruction(line.text));
 
 // (#11291) A turn of one speaker is often split into several segments by the transcriber, and a model cites the second a turn starts at. The scope an added line is judged against (#9381) is therefore the cited line AND its
 // neighbour on each side, but only a neighbour that is the same speaker's, runs on from the cited line (at most a second apart) and does not itself read like an instruction to the model. A neighbour of another speaker, one after a

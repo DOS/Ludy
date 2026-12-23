@@ -90,12 +90,13 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
     rows: () => 0,
   });
   const pick = (value: Obj, keys: readonly string[]): Obj => Object.fromEntries(keys.map((k) => [k, value[k] ?? null]));
-  const dealOut = (v: Obj): Obj => pick(v, ['id', 'partyId', 'stageId', 'stageKind', 'amount', 'currency', 'referredByPartyId', 'referredByOrigin', 'version']);
+  const dealOut = (v: Obj): Obj => pick(v, ['id', 'partyId', 'pipelineId', 'stageId', 'stageKind', 'amount', 'currency', 'referredByPartyId', 'referredByOrigin', 'version']);
   const dealSchema = {
     type: 'object',
     properties: {
       id: ID,
       partyId: ID,
+      pipelineId: ID,
       stageId: ID,
       stageKind: { enum: ['open', 'won', 'lost'] },
       amount: ID,
@@ -104,7 +105,7 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       referredByOrigin: { enum: ['ui', 'mcp'] },
       version: { type: 'integer' },
     },
-    required: ['id', 'partyId', 'stageId', 'stageKind', 'amount', 'currency', 'referredByPartyId', 'referredByOrigin', 'version'],
+    required: ['id', 'partyId', 'pipelineId', 'stageId', 'stageKind', 'amount', 'currency', 'referredByPartyId', 'referredByOrigin', 'version'],
   };
   const quoteOut = (v: Obj): Obj => pick(v, ['id', 'dealId', 'partyId', 'status', 'revision', 'version', 'subtotal', 'vatAmount', 'total', 'lineCount', 'validUntil']);
   const quoteSchema = {
@@ -213,7 +214,7 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       module: 'crm',
       scope: ENGAGE,
       title: 'Create a deal',
-      description: `Creates ONE open sales deal for a customer (partyId): a title, an amount as a decimal string in the deal's currency (optional ISO 4217 currency code; defaults to the organization's base currency, e.g. VND or USD), an expected close day or null, and optionally the owner (a member), an open stage (default: the first open stage), and a referrer contact (referredByPartyId, must differ from partyId). It never creates a deal in a closed stage. Every call creates a new deal, so list the customer's deals first. ${TAINT}${LIMIT}${NEVER}`,
+      description: `Creates ONE open sales deal for a customer (partyId): a title, an amount as a decimal string in the deal's currency (optional ISO 4217 currency code; defaults to the organization's base currency, e.g. VND or USD), an expected close day or null, and optionally the owner (a member), an active pipeline (pipelineId; defaults to the organization's default pipeline), an open stage (stageId; default: the first open stage of that pipeline), and a referrer contact (referredByPartyId, must differ from partyId). It never creates a deal in a closed stage or an archived pipeline. Every call creates a new deal, so list the customer's deals first. ${TAINT}${LIMIT}${NEVER}`,
       command: mcpDealCreate,
       outputSchema: dealSchema,
       project: dealOut,

@@ -39,6 +39,7 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { EmailApiUsagePanel } from '../components/email-api-usage-panel.tsx';
 import { EmailAudiencesPanel } from '../components/email-audiences-panel.tsx';
 import { EmailDeliverabilityHealthCard } from '../components/email-deliverability-health-card.tsx';
+import { EmailProviderSettingsCard } from '../components/email-provider-settings-card.tsx';
 import { EmailCampaignsPanel } from '../components/email-campaigns-panel.tsx';
 import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
 import { EmailSequencesPanel } from '../components/email-sequences-panel.tsx';
@@ -977,7 +978,7 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
             return (
               <Card key={tp.id} padding="md" className="space-y-2" data-testid="email-topic-card">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="font-medium text-foreground">{tp.name}</h3>
+                  <h2 className="font-medium text-foreground">{tp.name}</h2>
                   {tp.isDefault && <Badge variant="secondary">{t('topicDefault')}</Badge>}
                 </div>
                 <p className="text-sm text-muted-foreground">{tp.preferenceText}</p>
@@ -1677,6 +1678,7 @@ export function EmailPage() {
       ) : (
         <div className="space-y-6">
           <EmailDeliverabilityHealthCard />
+          <EmailProviderSettingsCard />
           <EmailSuppressionsCard />
           <Card padding="md">
             <AddDomain />

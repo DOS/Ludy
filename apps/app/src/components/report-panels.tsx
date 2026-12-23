@@ -18,6 +18,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { adsRange, hasFigures } from '../lib/ads.ts';
 import { client, errorMessage, orpc } from '../lib/api.ts';
+import { activePipelinesOf, defaultPipelineOf, normalizePipelines } from '../lib/pipelines.ts';
 import { pipelineTotals } from '../lib/reports.ts';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { CoworkerTelemetrySection } from './coworker-telemetry-section.tsx';
@@ -292,15 +293,41 @@ function SalesAnalyticsSection({
 // paired with the configurable 30/90/365d conversion funnel & lost-reason breakdown.
 export function SalesPanel({ slug }: { slug: string }) {
   const t = useTranslations('reports.sales');
+  const tDeals = useTranslations('deals');
   const f = useFormat();
   const [period, setPeriod] = useState<(typeof SALES_PERIODS)[number]>('90');
   const days = Number(period) as 30 | 90 | 365;
-  const board = useQuery(orpc.crm.deals.board.queryOptions({ input: {} }));
-  const analytics = useQuery(orpc.crm.deals.analytics.queryOptions({ input: { days } }));
+  const pipelinesQuery = useQuery(orpc.crm.pipeline.list.queryOptions({ input: {} }));
+  const activePipelines = activePipelinesOf(normalizePipelines(pipelinesQuery.data));
+  const hasMultiplePipelines = activePipelines.length >= 2;
+  const defaultPipeline = defaultPipelineOf(activePipelines);
+  const [pickedPipelineId, setPickedPipelineId] = useState<string | null>(null);
+  const scopedPipelineId = hasMultiplePipelines
+    ? (pickedPipelineId && activePipelines.some((p) => p.id === pickedPipelineId) ? pickedPipelineId : (defaultPipeline?.id ?? undefined))
+    : undefined;
+  const board = useQuery(orpc.crm.deals.board.queryOptions({ input: scopedPipelineId ? { pipelineId: scopedPipelineId } : {} }));
+  const analytics = useQuery(orpc.crm.deals.analytics.queryOptions({ input: scopedPipelineId ? { days, pipelineId: scopedPipelineId } : { days } }));
   const link = (
-    <Link to="/$slug/deals" params={{ slug }} className={linkClass}>
-      {t('open')}
-    </Link>
+    <div className="flex flex-wrap items-center gap-2">
+      {hasMultiplePipelines && (
+        <NativeSelect
+          size="sm"
+          aria-label={tDeals('pipeline.switcherLabel')}
+          data-testid="reports-sales-pipeline-select"
+          value={scopedPipelineId ?? ''}
+          onChange={(e) => setPickedPipelineId(e.target.value || null)}
+        >
+          {activePipelines.map((pl) => (
+            <option key={pl.id} value={pl.id}>
+              {pl.name}
+            </option>
+          ))}
+        </NativeSelect>
+      )}
+      <Link to="/$slug/deals" params={{ slug }} className={linkClass}>
+        {t('open')}
+      </Link>
+    </div>
   );
   const columns = board.data?.columns ?? [];
   const totals = pipelineTotals(columns);

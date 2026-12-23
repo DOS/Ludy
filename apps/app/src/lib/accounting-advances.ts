@@ -1,23 +1,49 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure, decimal-safe domain helpers for the Standalone TK 141 Advances & Expense Claims workspace (#10103, Wave 5C-B2; Refs #10099).
 // Zero JS floating-point arithmetic: every monetary calculation runs through decimal.js (@ludy/l10n-vn money()).
-import type {
-  EmployeeAdvanceStatusContract,
-  EmployeeAdvanceView,
-  ExpenseClaimDeltaModeContract,
-  ExpenseClaimKindContract,
-  ExpenseClaimLinePaymentMethodContract,
-  ExpenseClaimStatusContract,
-  ExpenseClaimView,
-  InboxAdvanceRefundPreview,
-  InboxAdvanceRequestPreview,
+import {
+  cashRootOf,
+  isCalendarDate,
+  isInternationalRegime,
+  vietnamToday,
+  type AccountingRegime,
+  type EmployeeAdvanceStatusContract,
+  type EmployeeAdvanceView,
+  type ExpenseClaimDeltaModeContract,
+  type ExpenseClaimKindContract,
+  type ExpenseClaimLinePaymentMethodContract,
+  type ExpenseClaimStatusContract,
+  type ExpenseClaimView,
+  type InboxAdvanceRefundPreview,
+  type InboxAdvanceRequestPreview,
 } from '@ludy/kernel-contract';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, money, toMoney } from '@ludy/l10n-vn';
+import type { Locale } from '../i18n/locale.ts';
+import { DEAL_CSV_UTF8_BOM, escapeCsvCell } from './deal-csv-export.ts';
+import { showDecimal } from './decimal-input.ts';
+import { isVoucherAmount, minorUnitsOf, normalizeAmount } from './vouchers.ts';
 
 export const ADVANCE_ACCOUNT_CODE = '141';
+export const ADVANCE_OVERDUE_THRESHOLD_DAYS = 30;
+export const ADVANCES_CSV_UTF8_BOM = DEAL_CSV_UTF8_BOM;
 export const NON_CASH_VAT_EFFECTIVE_DATE = '2025-07-01';
 export const NON_CASH_VAT_THRESHOLD_VND = '5000000';
 export const LEGACY_NON_CASH_VAT_THRESHOLD_VND = '20000000';
+
+export const ADVANCE_AGING_FILTERS = ['all', 'open', 'overdue_30d'] as const;
+export type AdvanceAgingFilter = (typeof ADVANCE_AGING_FILTERS)[number];
+
+export type AdvanceRefundStatus =
+  | 'not_applicable'
+  | 'unrefunded'
+  | 'partially_settled_or_refunded'
+  | 'settled_or_refunded';
+
+export interface AdvanceAgingSummary {
+  all: number;
+  open: number;
+  overdue30d: number;
+}
 
 export const ADVANCE_STATUS_ORDER: readonly EmployeeAdvanceStatusContract[] = [
   'draft',
@@ -40,8 +66,108 @@ export function nonCashThresholdForDate(isoDate: string): string {
   return isoDate >= NON_CASH_VAT_EFFECTIVE_DATE ? NON_CASH_VAT_THRESHOLD_VND : LEGACY_NON_CASH_VAT_THRESHOLD_VND;
 }
 
-export function isCashOrBankPayoutAccount(accountCode: string): boolean {
+export function isCashOrBankPayoutAccount(accountCode: string, regime?: AccountingRegime): boolean {
+  if (regime !== undefined && isInternationalRegime(regime)) {
+    const cashRoot = cashRootOf('cash_receipt', regime);
+    const bankRoot = cashRootOf('bank_credit', regime);
+    return (
+      accountCode === cashRoot ||
+      accountCode.startsWith(`${cashRoot}.`) ||
+      accountCode === bankRoot ||
+      accountCode.startsWith(`${bankRoot}.`)
+    );
+  }
   return accountCode.startsWith('111') || accountCode.startsWith('112');
+}
+
+function hasControlChars(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function formatRefundDefaultAmount(
+  remainingAmount: string,
+  currency: string,
+  locale: Locale,
+): string {
+  const parsed = parseDecimalSafe(remainingAmount);
+  if (!parsed || !parsed.greaterThan(0)) return '';
+  const minor = minorUnitsOf(currency);
+  const fixed = parsed.toFixed(minor);
+  const canonicalStr = minor > 0 ? fixed.replace(/\.?0+$/, '') : fixed;
+  return minor > 0 ? showDecimal(canonicalStr, locale) : canonicalStr;
+}
+
+export function normalizeRefundAmount(raw: string, currency = 'VND', locale?: Locale): string {
+  return normalizeAmount(raw, currency, locale);
+}
+
+export type AdvanceRefundFieldKey = 'refundDate' | 'amount' | 'receiptAccount' | 'note';
+export type AdvanceRefundErrorCode =
+  | 'dateRequired'
+  | 'refundBeforeAdvance'
+  | 'amountPositiveCurrency'
+  | 'refundExceedsRemaining'
+  | 'receiptAccountRequired'
+  | 'noteInvalid';
+
+export type AdvanceRefundValidationResult =
+  | { ok: true; normalizedAmount: string; trimmedNote: string | undefined }
+  | { ok: false; errors: Partial<Record<AdvanceRefundFieldKey, AdvanceRefundErrorCode>> };
+
+export function validateAdvanceRefundInput(input: {
+  refundDate: string;
+  advanceDate: string;
+  amount: string;
+  remainingAmount: string;
+  currency: string;
+  receiptAccount: string;
+  note: string;
+  locale: Locale;
+  regime?: AccountingRegime | undefined;
+}): AdvanceRefundValidationResult {
+  const errors: Partial<Record<AdvanceRefundFieldKey, AdvanceRefundErrorCode>> = {};
+
+  if (!input.refundDate || !isCalendarDate(input.refundDate)) {
+    errors.refundDate = 'dateRequired';
+  } else if (input.advanceDate && input.refundDate < input.advanceDate) {
+    errors.refundDate = 'refundBeforeAdvance';
+  }
+
+  const normalizedAmount = normalizeRefundAmount(input.amount, input.currency, input.locale);
+  if (!isVoucherAmount(normalizedAmount, input.currency)) {
+    errors.amount = 'amountPositiveCurrency';
+  } else {
+    const refundDecimal = parseDecimalSafe(normalizedAmount);
+    const remainingDecimal = parseDecimalSafe(input.remainingAmount);
+    if (!refundDecimal || !refundDecimal.greaterThan(0)) {
+      errors.amount = 'amountPositiveCurrency';
+    } else if (remainingDecimal && refundDecimal.greaterThan(remainingDecimal)) {
+      errors.amount = 'refundExceedsRemaining';
+    }
+  }
+
+  if (!input.receiptAccount || !isCashOrBankPayoutAccount(input.receiptAccount, input.regime)) {
+    errors.receiptAccount = 'receiptAccountRequired';
+  }
+
+  const cleanedNote = input.note.replace(/[\r\n]+/g, ' ').trim();
+  if (cleanedNote.length > 300 || hasControlChars(cleanedNote)) {
+    errors.note = 'noteInvalid';
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return { ok: false, errors };
+  }
+
+  return {
+    ok: true,
+    normalizedAmount,
+    trimmedNote: cleanedNote.length > 0 ? cleanedNote : undefined,
+  };
 }
 
 export function normalizeMoneyInput(raw: string): string {
@@ -397,3 +523,234 @@ export const CLAIM_STATUS_VARIANT: Readonly<Record<ExpenseClaimStatusContract, '
   rejected: 'destructive',
   cancelled: 'destructive',
 };
+
+const MS_PER_DAY = 86_400_000;
+
+export function isOpenAdvanceStatus(status: EmployeeAdvanceStatusContract): boolean {
+  return status === 'disbursed' || status === 'partially_settled';
+}
+
+export function isDisbursedAdvanceStatus(status: EmployeeAdvanceStatusContract): boolean {
+  return status === 'disbursed' || status === 'partially_settled' || status === 'settled';
+}
+
+// Deterministic calendar-day difference (UTC midnight to UTC midnight) clamped at >= 0.
+export function computeAdvanceDaysOpen(advanceDate: string, asOfDate: string): number {
+  if (!isCalendarDate(advanceDate) || !isCalendarDate(asOfDate)) return 0;
+  const startMs = Date.parse(`${advanceDate}T00:00:00Z`);
+  const endMs = Date.parse(`${asOfDate}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return 0;
+  return Math.max(0, Math.floor((endMs - startMs) / MS_PER_DAY));
+}
+
+// Only disbursed or partially_settled advances open for strictly more than thresholdDays (default 30) count as overdue.
+// Settled, cancelled, draft, and pending_approval advances are never flagged overdue.
+export function isAdvanceOverdue30d(
+  advance: Pick<EmployeeAdvanceView, 'status' | 'advanceDate'>,
+  asOfDate: string,
+  thresholdDays = ADVANCE_OVERDUE_THRESHOLD_DAYS,
+): boolean {
+  if (!isOpenAdvanceStatus(advance.status)) return false;
+  return computeAdvanceDaysOpen(advance.advanceDate, asOfDate) > thresholdDays;
+}
+
+export function filterAdvancesByAging<T extends Pick<EmployeeAdvanceView, 'status' | 'advanceDate'>>(
+  advances: readonly T[],
+  filter: AdvanceAgingFilter,
+  asOfDate: string,
+): T[] {
+  if (filter === 'all') return [...advances];
+  if (filter === 'open') return advances.filter((adv) => isOpenAdvanceStatus(adv.status));
+  return advances.filter((adv) => isAdvanceOverdue30d(adv, asOfDate));
+}
+
+export function summarizeAdvanceAging(
+  advances: readonly Pick<EmployeeAdvanceView, 'status' | 'advanceDate'>[],
+  asOfDate: string,
+): AdvanceAgingSummary {
+  let open = 0;
+  let overdue30d = 0;
+  for (const adv of advances) {
+    if (isOpenAdvanceStatus(adv.status)) {
+      open += 1;
+      if (isAdvanceOverdue30d(adv, asOfDate)) {
+        overdue30d += 1;
+      }
+    }
+  }
+  return { all: advances.length, open, overdue30d };
+}
+
+export function mergeAdvancesById<T extends Pick<EmployeeAdvanceView, 'id' | 'advanceDate'>>(
+  primary: readonly T[],
+  ...supplements: ReadonlyArray<readonly T[]>
+): T[] {
+  const byId = new Map<string, T>();
+  for (const item of primary) {
+    byId.set(item.id, item);
+  }
+  for (const list of supplements) {
+    for (const item of list) {
+      if (!byId.has(item.id)) {
+        byId.set(item.id, item);
+      }
+    }
+  }
+  return [...byId.values()].sort(
+    (a, b) => b.advanceDate.localeCompare(a.advanceDate) || a.id.localeCompare(b.id),
+  );
+}
+
+export function deriveAdvanceRefundStatus(
+  advance: Pick<EmployeeAdvanceView, 'status' | 'settledAmount'>,
+): AdvanceRefundStatus {
+  if (advance.status === 'settled') {
+    return 'settled_or_refunded';
+  }
+  if (advance.status === 'partially_settled') {
+    return 'partially_settled_or_refunded';
+  }
+  if (advance.status === 'disbursed') {
+    const settled = parseDecimalSafe(advance.settledAmount);
+    return settled && settled.greaterThan(0) ? 'partially_settled_or_refunded' : 'unrefunded';
+  }
+  return 'not_applicable';
+}
+
+// Canonical decimal string via decimal.js (never JS Number floating-point math).
+export function formatAdvanceCsvDecimal(raw: string): string {
+  const parsed = parseDecimalSafe(raw);
+  if (!parsed) return raw;
+  return parsed.isZero() ? '0' : toMoney(parsed);
+}
+
+export interface AdvancesCsvExportLabels {
+  headers: {
+    reference: string;
+    employee: string;
+    advanceDate: string;
+    dueDate: string;
+    purpose: string;
+    currency: string;
+    requestedAmount: string;
+    disbursedAmount: string;
+    settledAmount: string;
+    remainingBalance: string;
+    status: string;
+    refundStatus: string;
+    daysOpen: string;
+    overdue: string;
+  };
+  statusLabels: Readonly<Record<EmployeeAdvanceStatusContract, string>>;
+  refundStatusLabels: Readonly<Record<AdvanceRefundStatus, string>>;
+  yesLabel: string;
+  noLabel: string;
+}
+
+export function buildAdvancesCsv(
+  advances: readonly Pick<
+    EmployeeAdvanceView,
+    | 'id'
+    | 'partyName'
+    | 'advanceDate'
+    | 'dueDate'
+    | 'purpose'
+    | 'currency'
+    | 'amount'
+    | 'settledAmount'
+    | 'remainingAmount'
+    | 'status'
+  >[],
+  options: {
+    asOfDate: string;
+    labels: AdvancesCsvExportLabels;
+  },
+): string {
+  const { asOfDate, labels } = options;
+  const headerCells = [
+    labels.headers.reference,
+    labels.headers.employee,
+    labels.headers.advanceDate,
+    labels.headers.dueDate,
+    labels.headers.purpose,
+    labels.headers.currency,
+    labels.headers.requestedAmount,
+    labels.headers.disbursedAmount,
+    labels.headers.settledAmount,
+    labels.headers.remainingBalance,
+    labels.headers.status,
+    labels.headers.refundStatus,
+    labels.headers.daysOpen,
+    labels.headers.overdue,
+  ];
+
+  const lines: string[] = [headerCells.map(escapeCsvCell).join(',')];
+
+  for (const adv of advances) {
+    const open = isOpenAdvanceStatus(adv.status);
+    const disbursed = isDisbursedAdvanceStatus(adv.status);
+    const daysOpen = open ? String(computeAdvanceDaysOpen(adv.advanceDate, asOfDate)) : '';
+    const overdue = isAdvanceOverdue30d(adv, asOfDate);
+    const refundStatus = deriveAdvanceRefundStatus(adv);
+    const requestedAmount = formatAdvanceCsvDecimal(adv.amount);
+    const disbursedAmount = disbursed ? requestedAmount : '0';
+    const settledAmount = disbursed ? formatAdvanceCsvDecimal(adv.settledAmount) : '0';
+    const remainingBalance = disbursed ? formatAdvanceCsvDecimal(adv.remainingAmount) : '0';
+    const rowCells = [
+      adv.id,
+      adv.partyName,
+      adv.advanceDate,
+      adv.dueDate ?? '',
+      adv.purpose,
+      adv.currency,
+      requestedAmount,
+      disbursedAmount,
+      settledAmount,
+      remainingBalance,
+      labels.statusLabels[adv.status] ?? adv.status,
+      labels.refundStatusLabels[refundStatus] ?? refundStatus,
+      daysOpen,
+      overdue ? labels.yesLabel : labels.noLabel,
+    ];
+    lines.push(rowCells.map(escapeCsvCell).join(','));
+  }
+
+  return `${ADVANCES_CSV_UTF8_BOM}${lines.join('\r\n')}`;
+}
+
+export function advancesCsvFilename(
+  filter: AdvanceAgingFilter,
+  orgSlug?: string,
+  dateStr?: string,
+  statusFilter: EmployeeAdvanceStatusContract | 'all' = 'all',
+): string {
+  const cleanSlug = (orgSlug ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  const filterSlug = filter === 'overdue_30d' ? 'overdue-30d' : filter;
+  const statusSlug = statusFilter === 'all' ? '' : `-${statusFilter.replaceAll('_', '-')}`;
+  const safeDate = dateStr && isCalendarDate(dateStr) ? dateStr : vietnamToday();
+  return `${cleanSlug ? `${cleanSlug}-` : ''}tk141-advances-${filterSlug}${statusSlug}-${safeDate}.csv`;
+}
+
+export function downloadAdvancesCsv(filename: string, csvContent: string): void {
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  try {
+    anchor.click();
+  } finally {
+    anchor.parentNode?.removeChild(anchor);
+    URL.revokeObjectURL(url);
+  }
+}

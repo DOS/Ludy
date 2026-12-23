@@ -209,6 +209,7 @@ export {
   type VnSmeStarterRole,
 } from './starter-templates.ts';
 export {
+  buildGenericReusableRoleLabel,
   signTemplateCommands,
   signTemplateQueries,
   type SignTemplateInspectJobData,
@@ -449,6 +450,11 @@ export {
   type SignDossierDataResult,
 } from './dossier.ts';
 export type { SignCommentDraftSource } from './comments.ts';
+export {
+  signChangeRequestCommands,
+  signChangeRequestQueries,
+  type SignChangeRequestSummarySource,
+} from './change-requests.ts';
 export {
   mapClosedBulkErrorCode,
   signBulkCommands,

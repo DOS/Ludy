@@ -1,0 +1,1784 @@
+openapi: 3.1.0
+info:
+  title: Ludy Accounting Partner Connect API
+  version: 1.0.0
+  summary: OAuth 2.1 scoped accounting partner read, delta sync, document request, and approval-queued proposal API
+  description: |
+    Accounting Partner Connect API v1 (`/partner/v1/*`, ADR-0070) for external accounting firms,
+    bookkeepers, and tax software integrating with any Ludy deployment (cloud or self-hosted).
+
+    Authentication uses OAuth 2.1 Authorization Code + PKCE (`S256` only) with RFC 8707 resource
+    indicator `{baseUrl}/partner/v1` and ES256 RFC 9068 JWT access tokens (`aud = {baseUrl}/partner/v1`,
+    TTL 600s, custom claims `ludy_grant` and `ludy_org`). Partner tokens are strictly isolated from
+    `/mcp` and `/api`. Every request verifies the live `partner_grant` row in Postgres (`30d` or
+    `continuous` lifetime, instant revocation) and synchronously records an append-only audit row
+    before releasing the HTTP response.
+
+    All money amounts are serialized as decimal strings (never IEEE-754 floating-point numbers).
+    Write operations never post directly to the general ledger: they either create Wave 6A
+    missing-document requests or submit draft proposals (`status: pending_approval`) into the
+    organization's human Approval Queue.
+
+    See `docs/integrations/partner-connect.md` (English) and `docs/integrations/partner-connect.vi.md`
+    (Vietnamese) for complete OAuth 2.1 onboarding, delta sync cursor pagination, and code recipes.
+  license:
+    name: AGPL-3.0-only
+    identifier: AGPL-3.0-only
+
+servers:
+  - url: '{baseUrl}'
+    description: Configurable Ludy deployment origin (cloud or self-hosted)
+    variables:
+      baseUrl:
+        default: https://api.example.com
+        description: Base URL of the Ludy API server without a trailing slash
+
+security:
+  - partnerOAuth2: []
+
+tags:
+  - name: Books and Sync
+    description: Organization profile, trial balance, vouchers, bank lines, tax snapshots, and commit-safe delta sync
+  - name: Dossiers
+    description: Tax-audit dossier and period archive readiness metadata
+  - name: Document Requests
+    description: Missing-document requests linked to bank lines
+  - name: Proposals
+    description: Human-approved draft journal and bank reconciliation proposals (zero direct ledger posting)
+
+paths:
+  /partner/v1/org:
+    get:
+      tags:
+        - Books and Sync
+      operationId: getPartnerOrgProfile
+      summary: Get connected organization accounting profile
+      description: |
+        Requires scope `finance:partner:read`. Returns the single organization bound to the active
+        partner grant, including its default legal entity tax code, country code, localization pack,
+        base book currency, and active accounting regime.
+      security:
+        - partnerOAuth2:
+            - finance:partner:read
+      responses:
+        '200':
+          description: Connected organization accounting profile
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/ContentTypeOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerOrgProfileResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /partner/v1/ledger/trial-balance:
+    get:
+      tags:
+        - Books and Sync
+      operationId: getPartnerTrialBalance
+      summary: Get trial balance for a date range
+      description: |
+        Requires scope `finance:partner:read`. Computes opening balances before `fromDate`, period
+        movements between `fromDate` and `toDate` (inclusive), and closing balances per chart account
+        for the requested legal entity (or the organization's default legal entity when omitted).
+        All money fields are decimal strings in the organization's book currency.
+      security:
+        - partnerOAuth2:
+            - finance:partner:read
+      parameters:
+        - name: fromDate
+          in: query
+          required: true
+          description: Inclusive start calendar date (`YYYY-MM-DD`, must be on or before `toDate`)
+          schema:
+            $ref: '#/components/schemas/LocalDate'
+        - name: toDate
+          in: query
+          required: true
+          description: Inclusive end calendar date (`YYYY-MM-DD`, must be on or after `fromDate`)
+          schema:
+            $ref: '#/components/schemas/LocalDate'
+        - $ref: '#/components/parameters/LegalEntityIdQuery'
+      responses:
+        '200':
+          description: Trial balance lines and column totals
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/ContentTypeOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerTrialBalanceResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /partner/v1/vouchers:
+    get:
+      tags:
+        - Books and Sync
+      operationId: listPartnerVouchers
+      summary: List accounting vouchers with cursor pagination
+      description: |
+        Requires scope `finance:partner:read`. Returns unified voucher summaries across sales
+        invoices, purchase bills, cash/bank vouchers, and manual journal vouchers, ordered by
+        `(voucherDate DESC, id DESC)`.
+      security:
+        - partnerOAuth2:
+            - finance:partner:read
+      parameters:
+        - $ref: '#/components/parameters/FromDateOptionalQuery'
+        - $ref: '#/components/parameters/ToDateOptionalQuery'
+        - $ref: '#/components/parameters/LegalEntityIdQuery'
+        - $ref: '#/components/parameters/CursorQuery'
+        - $ref: '#/components/parameters/LimitQuery'
+      responses:
+        '200':
+          description: Paginated list of voucher summaries
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/ContentTypeOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerVouchersResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /partner/v1/bank-lines:
+    get:
+      tags:
+        - Books and Sync
+      operationId: listPartnerBankLines
+      summary: List imported bank statement lines with reconciliation state
+      description: |
+        Requires scope `finance:partner:read`. Returns imported bank statement lines ordered by
+        `(transactionDate DESC, id DESC)` together with their derived reconciliation status and
+        currently matched voucher UUIDs.
+      security:
+        - partnerOAuth2:
+            - finance:partner:read
+      parameters:
+        - $ref: '#/components/parameters/FromDateOptionalQuery'
+        - $ref: '#/components/parameters/ToDateOptionalQuery'
+        - name: reconciliationStatus
+          in: query
+          required: false
+          description: Filter bank lines by reconciliation status
+          schema:
+            $ref: '#/components/schemas/PartnerBankReconciliationStatus'
+        - $ref: '#/components/parameters/CursorQuery'
+        - $ref: '#/components/parameters/LimitQuery'
+      responses:
+        '200':
+          description: Paginated list of bank statement lines
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/ContentTypeOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerBankLinesResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /partner/v1/tax/snapshots:
+    get:
+      tags:
+        - Books and Sync
+      operationId: listPartnerTaxSnapshots
+      summary: List confirmed VAT and CIT tax snapshots
+      description: |
+        Requires scope `finance:partner:read`. Returns the latest confirmed VAT and CIT summary
+        snapshots per legal entity and period (`YYYY-MM` or `YYYY-Qn`), ordered by
+        `(calculatedAt DESC, taxType DESC, id DESC)`.
+      security:
+        - partnerOAuth2:
+            - finance:partner:read
+      parameters:
+        - name: period
+          in: query
+          required: false
+          description: Filter by exact tax period (`YYYY-MM` or `YYYY-Qn`, for example `2026-03` or `2026-Q1`)
+          schema:
+            $ref: '#/components/schemas/PartnerPeriod'
+        - name: taxType
+          in: query
+          required: false
+          description: Filter by tax type (`vat` or `cit`)
+          schema:
+            $ref: '#/components/schemas/PartnerTaxType'
+        - $ref: '#/components/parameters/CursorQuery'
+        - $ref: '#/components/parameters/LimitQuery'
+      responses:
+        '200':
+          description: Paginated list of tax snapshots
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/ContentTypeOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerTaxSnapshotsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /partner/v1/sync/delta:
+    get:
+      tags:
+        - Books and Sync
+      operationId: listPartnerSyncDelta
+      summary: Poll commit-safe incremental change events
+      description: |
+        Requires scope `finance:partner:read`. Returns an ascending, commit-safe stream of
+        accounting change events (`voucher`, `bank_line`, `document_request`, and
+        `proposal_decision` scoped to the calling partner client) ordered by Postgres transaction
+        visibility (`row_xid ASC, entityType ASC, changeType ASC, entityId ASC`) strictly below
+        `pg_snapshot_xmin` so concurrent transactions committing during a poll are never skipped.
+
+        Treat every `cursor` and `nextCursor` value as an opaque base64url token. Persist the
+        final event's `cursor` when `hasMore` is `false` (or keep your previously saved cursor
+        when `events` is empty) to resume cleanly on the next poll cycle.
+      security:
+        - partnerOAuth2:
+            - finance:partner:read
+      parameters:
+        - $ref: '#/components/parameters/CursorQuery'
+        - $ref: '#/components/parameters/LimitQuery'
+      responses:
+        '200':
+          description: Ordered page of incremental sync delta events
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/ContentTypeOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerSyncDeltaResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /partner/v1/dossiers:
+    get:
+      tags:
+        - Dossiers
+      operationId: listPartnerDossiers
+      summary: List tax-audit dossier and period archive readiness snapshots
+      description: |
+        Requires scope `finance:partner:dossier`. Lists period archive builds, tax-audit dossier
+        exports, and confirmed tax period snapshots ordered by `(generatedAt DESC, id DESC)`.
+      security:
+        - partnerOAuth2:
+            - finance:partner:dossier
+      parameters:
+        - name: fiscalYear
+          in: query
+          required: false
+          description: Filter dossiers by 4-digit fiscal year (2000 to 2100)
+          schema:
+            type: integer
+            minimum: 2000
+            maximum: 2100
+        - $ref: '#/components/parameters/CursorQuery'
+        - $ref: '#/components/parameters/LimitQuery'
+      responses:
+        '200':
+          description: Paginated list of tax-audit dossier summaries
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/ContentTypeOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerDossiersResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /partner/v1/document-requests:
+    get:
+      tags:
+        - Document Requests
+      operationId: listPartnerDocumentRequests
+      summary: List missing-document requests
+      description: |
+        Requires scope `finance:partner:doc-request`. Lists organization missing-document requests
+        ordered by `(createdAt DESC, id DESC)`, optionally filtered by status.
+      security:
+        - partnerOAuth2:
+            - finance:partner:doc-request
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Filter by document request lifecycle status
+          schema:
+            $ref: '#/components/schemas/DocumentRequestStatus'
+        - $ref: '#/components/parameters/CursorQuery'
+        - $ref: '#/components/parameters/LimitQuery'
+      responses:
+        '200':
+          description: Paginated list of missing-document requests
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/ContentTypeOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerDocumentRequestsListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+    post:
+      tags:
+        - Document Requests
+      operationId: createPartnerDocumentRequest
+      summary: Create a missing-document request for unmatched bank lines
+      description: |
+        Requires scope `finance:partner:doc-request`. Creates a draft Wave 6A missing-document
+        request (`status: draft`) covering 1 to 50 distinct bank lines belonging to the specified
+        legal entity. Executes through `Runtime.execute()` with mandatory body-level
+        `idempotencyKey` (scoped server-side per grant and endpoint; note that `/partner/v1/*`
+        POST routes read `idempotencyKey` from the JSON body rather than an HTTP header).
+        Request bodies are capped at 64 KiB (`65,536` bytes).
+      security:
+        - partnerOAuth2:
+            - finance:partner:doc-request
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PartnerDocumentRequestCreateInput'
+      responses:
+        '201':
+          description: Missing-document request created (or replayed for an identical idempotencyKey)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/ContentTypeOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerDocumentRequestCreateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /partner/v1/proposals/journal:
+    post:
+      tags:
+        - Proposals
+      operationId: createPartnerJournalProposal
+      summary: Submit a draft journal voucher proposal to the Approval Queue
+      description: |
+        Requires scope `finance:partner:propose`. Validates balanced debit/credit decimal lines,
+        organization chart accounts, book currency, and open accounting period, then inserts a
+        tainted draft proposal (`status: pending_approval`) into the organization's Approval Queue.
+        Never posts directly to the general ledger; an authorized human org member must approve it.
+        Requires body-level `idempotencyKey` and enforces the 64 KiB JSON body limit.
+      security:
+        - partnerOAuth2:
+            - finance:partner:propose
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PartnerJournalProposalCreateInput'
+      responses:
+        '201':
+          description: Journal proposal queued for human approval
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/ContentTypeOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerProposalCreateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /partner/v1/proposals/reconciliation:
+    post:
+      tags:
+        - Proposals
+      operationId: createPartnerReconciliationProposal
+      summary: Submit a draft bank reconciliation match proposal to the Approval Queue
+      description: |
+        Requires scope `finance:partner:propose`. Validates that the bank line and active cash/bank
+        voucher belong to the same legal entity, share the same bank account and direction, fall
+        within the allowed date window, and match `matchedAmount` exactly, then queues a tainted
+        proposal (`status: pending_approval`) for human approval. Never mutates reconciliation links
+        directly. Requires body-level `idempotencyKey` and enforces the 64 KiB JSON body limit.
+      security:
+        - partnerOAuth2:
+            - finance:partner:propose
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PartnerReconciliationProposalCreateInput'
+      responses:
+        '201':
+          description: Reconciliation proposal queued for human approval
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/ContentTypeOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerProposalCreateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /partner/v1/proposals:
+    get:
+      tags:
+        - Proposals
+      operationId: listPartnerProposals
+      summary: List proposals submitted by the calling partner client
+      description: |
+        Requires scope `finance:partner:propose`. Lists journal and reconciliation proposals
+        submitted by the authenticated partner `clientId` in the connected organization, ordered by
+        `(createdAt DESC, id DESC)`.
+      security:
+        - partnerOAuth2:
+            - finance:partner:propose
+      parameters:
+        - name: kind
+          in: query
+          required: false
+          description: Filter by proposal kind (`journal` or `reconciliation`)
+          schema:
+            $ref: '#/components/schemas/PartnerProposalKind'
+        - name: status
+          in: query
+          required: false
+          description: Filter by proposal status
+          schema:
+            $ref: '#/components/schemas/PartnerProposalStatus'
+        - $ref: '#/components/parameters/CursorQuery'
+        - $ref: '#/components/parameters/LimitQuery'
+      responses:
+        '200':
+          description: Paginated list of partner-submitted proposals
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/ContentTypeOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerProposalsListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  securitySchemes:
+    partnerOAuth2:
+      type: oauth2
+      description: |
+        OAuth 2.1 Authorization Code + PKCE (`S256` required, public clients only with
+        `token_endpoint_auth_method: none`) targeting RFC 8707 resource `{baseUrl}/partner/v1`.
+        Access tokens are ES256 RFC 9068 JWTs (`typ: at+jwt`, `aud: {baseUrl}/partner/v1`,
+        TTL 600s, claims `ludy_grant` and `ludy_org`). Refresh tokens rotate on every use with
+        30-day TTL and reuse detection. Discover live endpoints at
+        `{baseUrl}/.well-known/oauth-protected-resource/partner` and
+        `{baseUrl}/.well-known/oauth-authorization-server`.
+      flows:
+        authorizationCode:
+          authorizationUrl: /oauth/authorize
+          tokenUrl: /oauth/token
+          refreshUrl: /oauth/token
+          scopes:
+            finance:partner:read: Read organization profile, trial balance, vouchers, bank lines, tax snapshots, and incremental sync delta events
+            finance:partner:dossier: Read tax-audit dossier and period archive readiness snapshots
+            finance:partner:doc-request: List and create Wave 6A missing-document requests linked to bank lines
+            finance:partner:propose: Submit draft journal and bank reconciliation proposals to the Approval Queue and read their decision status
+
+  headers:
+    CacheControlNoStore:
+      description: Prevents caching of tenant financial responses
+      schema:
+        type: string
+        const: no-store
+    ContentTypeOptions:
+      description: Disables MIME sniffing
+      schema:
+        type: string
+        const: nosniff
+    ReferrerPolicy:
+      description: Suppresses Referer header leakage
+      schema:
+        type: string
+        const: no-referrer
+    RetryAfter:
+      description: Seconds to wait before retrying after a 429 rate-limit response
+      schema:
+        type: integer
+        minimum: 1
+    WwwAuthenticateUnauthorized:
+      description: RFC 9728 Bearer challenge pointing to partner Protected Resource Metadata
+      schema:
+        type: string
+        example: 'Bearer resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/partner", error="invalid_token"'
+    WwwAuthenticateInsufficientScope:
+      description: RFC 6750 Bearer challenge naming the missing required scope when returning 403 insufficient_scope
+      schema:
+        type: string
+        example: 'Bearer error="insufficient_scope", scope="finance:partner:propose"'
+
+  parameters:
+    LegalEntityIdQuery:
+      name: legalEntityId
+      in: query
+      required: false
+      description: Optional legal entity UUID within the connected organization
+      schema:
+        type: string
+        format: uuid
+    FromDateOptionalQuery:
+      name: fromDate
+      in: query
+      required: false
+      description: Optional inclusive start calendar date (`YYYY-MM-DD`)
+      schema:
+        $ref: '#/components/schemas/LocalDate'
+    ToDateOptionalQuery:
+      name: toDate
+      in: query
+      required: false
+      description: Optional inclusive end calendar date (`YYYY-MM-DD`, must be on or after `fromDate` when both are provided)
+      schema:
+        $ref: '#/components/schemas/LocalDate'
+    CursorQuery:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque base64url pagination cursor returned by a previous page (`nextCursor` or event `cursor`)
+      schema:
+        $ref: '#/components/schemas/PartnerCursor'
+    LimitQuery:
+      name: limit
+      in: query
+      required: false
+      description: Maximum records to return per page (1 to 100, default 50)
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 50
+
+  responses:
+    BadRequest:
+      description: Invalid query parameter, malformed JSON body, invalid request payload, or invalid cursor
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PartnerErrorResponse'
+    Unauthorized:
+      description: Missing, malformed, expired, wrong-audience, or revoked partner Bearer token
+      headers:
+        WWW-Authenticate:
+          $ref: '#/components/headers/WwwAuthenticateUnauthorized'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PartnerErrorResponse'
+    Forbidden:
+      description: Missing required partner scope (`insufficient_scope`), Finance app disabled/unentitled (`finance_app_disabled`), or legal entity access denied (`LEGAL_ENTITY_NOT_ALLOWED`)
+      headers:
+        WWW-Authenticate:
+          $ref: '#/components/headers/WwwAuthenticateInsufficientScope'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PartnerErrorResponse'
+    NotFound:
+      description: Requested organization, bank line, or voucher was not found in the connected tenant
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PartnerErrorResponse'
+    Conflict:
+      description: Conflict with an existing active document request, matched/proposed bank line, linked voucher, or concurrent write (`CONFLICT` / `RETRY`)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PartnerErrorResponse'
+    PayloadTooLarge:
+      description: Request JSON body exceeded the 64 KiB (65,536 bytes) limit
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PartnerErrorResponse'
+    UnprocessableEntity:
+      description: Domain validation failed (for example `IDEMPOTENCY_MISMATCH` on payload reuse, currency mismatch, locked accounting period, unbalanced journal lines, inactive account, or out-of-window reconciliation)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PartnerErrorResponse'
+    TooManyRequests:
+      description: Edge rate limit exceeded (120 req/min per IP or 60 req/min per partner grant)
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PartnerErrorResponse'
+    InternalError:
+      description: Internal error or fail-closed audit logging failure (`audit_failed`)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PartnerErrorResponse'
+    ServiceUnavailable:
+      description: Temporarily unable to verify live partner grant standing in Postgres (`temporarily_unavailable`)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PartnerErrorResponse'
+
+  schemas:
+    LocalDate:
+      type: string
+      format: date
+      pattern: '^\d{4}-\d{2}-\d{2}$'
+      description: Calendar date in `YYYY-MM-DD` format
+      example: '2026-03-31'
+
+    MoneyDecimalString:
+      type: string
+      pattern: '^-?\d{1,16}(\.\d{1,8})?$'
+      description: Signed canonical decimal money string (never a JSON number)
+      example: '15000000'
+
+    NonNegativeMoneyDecimalString:
+      type: string
+      pattern: '^\d{1,16}(\.\d{1,8})?$'
+      description: Non-negative decimal money string (never a JSON number)
+      example: '5500000'
+
+    AccountCode:
+      type: string
+      pattern: '^[0-9]{3,10}(\.[A-Z0-9]{1,20})?$'
+      description: Chart of accounts code (3 to 10 digits with optional uppercase dot-tag suffix such as `1121.VCB`)
+      example: '1121'
+
+    CurrencyCode:
+      type: string
+      pattern: '^[A-Z]{3}$'
+      description: ISO 4217 three-letter currency code
+      example: 'VND'
+
+    CountryCode:
+      type: string
+      pattern: '^[A-Z]{2}$'
+      description: ISO 3166-1 alpha-2 country code
+      example: 'VN'
+
+    LocalizationPack:
+      type: string
+      enum:
+        - vn
+        - global
+
+    AccountingRegime:
+      type: string
+      enum:
+        - tt133
+        - tt99
+        - us_gaap
+        - uk_gaap
+        - ifrs_sme
+
+    PartnerCursor:
+      type: string
+      minLength: 1
+      maxLength: 256
+      description: Opaque base64url pagination cursor
+
+    PartnerIdempotencyKey:
+      type: string
+      minLength: 1
+      maxLength: 128
+      description: Caller-supplied idempotency token sent inside the JSON request body for POST routes
+
+    PartnerPeriod:
+      type: string
+      pattern: '^\d{4}-(0[1-9]|1[0-2]|Q[1-4])$'
+      description: Tax reporting period in `YYYY-MM` or `YYYY-Qn` format
+      example: '2026-Q1'
+
+    PartnerServerUrl:
+      type: string
+      format: uri
+      minLength: 1
+      maxLength: 2048
+      description: Server-issued HTTP or HTTPS URL without embedded credentials (may point to localhost or a private LAN host on self-hosted Ludy deployments)
+
+    PartnerVoucherKind:
+      type: string
+      enum:
+        - journal_voucher
+        - sales_invoice
+        - purchase_bill
+        - cash_voucher
+
+    PartnerBankReconciliationStatus:
+      type: string
+      enum:
+        - unmatched
+        - matched
+        - partially_matched
+        - ignored
+
+    PartnerTaxType:
+      type: string
+      enum:
+        - vat
+        - cit
+
+    PartnerDeltaEntityType:
+      type: string
+      enum:
+        - voucher
+        - bank_line
+        - document_request
+        - proposal_decision
+
+    DocumentRequestStatus:
+      type: string
+      enum:
+        - draft
+        - sent
+        - partially_received
+        - completed
+        - cancelled
+
+    PartnerProposalKind:
+      type: string
+      enum:
+        - journal
+        - reconciliation
+
+    PartnerProposalStatus:
+      type: string
+      enum:
+        - pending_approval
+        - approved
+        - rejected
+        - applied
+
+    PartnerOrgProfileResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - orgId
+        - name
+        - taxCode
+        - countryCode
+        - localizationPack
+        - baseCurrency
+        - accountingStandard
+      properties:
+        orgId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+        taxCode:
+          type:
+            - string
+            - 'null'
+        countryCode:
+          $ref: '#/components/schemas/CountryCode'
+        localizationPack:
+          $ref: '#/components/schemas/LocalizationPack'
+        baseCurrency:
+          $ref: '#/components/schemas/CurrencyCode'
+        accountingStandard:
+          $ref: '#/components/schemas/AccountingRegime'
+
+    PartnerTrialBalanceLine:
+      type: object
+      additionalProperties: false
+      required:
+        - accountCode
+        - accountName
+        - openingDebit
+        - openingCredit
+        - movementDebit
+        - movementCredit
+        - closingDebit
+        - closingCredit
+      properties:
+        accountCode:
+          $ref: '#/components/schemas/AccountCode'
+        accountName:
+          type: string
+          minLength: 1
+        openingDebit:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        openingCredit:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        movementDebit:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        movementCredit:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        closingDebit:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        closingCredit:
+          $ref: '#/components/schemas/MoneyDecimalString'
+
+    PartnerTrialBalanceTotals:
+      type: object
+      additionalProperties: false
+      required:
+        - openingDebit
+        - openingCredit
+        - movementDebit
+        - movementCredit
+        - closingDebit
+        - closingCredit
+      properties:
+        openingDebit:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        openingCredit:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        movementDebit:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        movementCredit:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        closingDebit:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        closingCredit:
+          $ref: '#/components/schemas/MoneyDecimalString'
+
+    PartnerTrialBalanceResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - orgId
+        - legalEntityId
+        - fromDate
+        - toDate
+        - currency
+        - lines
+        - totals
+      properties:
+        orgId:
+          type: string
+          format: uuid
+        legalEntityId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        fromDate:
+          $ref: '#/components/schemas/LocalDate'
+        toDate:
+          $ref: '#/components/schemas/LocalDate'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartnerTrialBalanceLine'
+        totals:
+          $ref: '#/components/schemas/PartnerTrialBalanceTotals'
+
+    PartnerVoucherSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - kind
+        - voucherNumber
+        - voucherDate
+        - legalEntityId
+        - partyName
+        - partyTaxCode
+        - currency
+        - subtotal
+        - vatTotal
+        - total
+        - status
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/PartnerVoucherKind'
+        voucherNumber:
+          type: string
+          minLength: 1
+        voucherDate:
+          $ref: '#/components/schemas/LocalDate'
+        legalEntityId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        partyName:
+          type:
+            - string
+            - 'null'
+        partyTaxCode:
+          type:
+            - string
+            - 'null'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        subtotal:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        vatTotal:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        total:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        status:
+          type: string
+          enum:
+            - posted
+            - voided
+        updatedAt:
+          type: string
+          format: date-time
+
+    PartnerVouchersResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+        - hasMore
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartnerVoucherSummary'
+        nextCursor:
+          oneOf:
+            - $ref: '#/components/schemas/PartnerCursor'
+            - type: 'null'
+        hasMore:
+          type: boolean
+
+    PartnerBankLineItem:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - legalEntityId
+        - bankAccountRef
+        - transactionDate
+        - amount
+        - currency
+        - description
+        - counterpartyName
+        - reconciliationStatus
+        - matchedVoucherIds
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        legalEntityId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        bankAccountRef:
+          type: string
+          minLength: 1
+        transactionDate:
+          $ref: '#/components/schemas/LocalDate'
+        amount:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        description:
+          type: string
+        counterpartyName:
+          type:
+            - string
+            - 'null'
+        reconciliationStatus:
+          $ref: '#/components/schemas/PartnerBankReconciliationStatus'
+        matchedVoucherIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        updatedAt:
+          type: string
+          format: date-time
+
+    PartnerBankLinesResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+        - hasMore
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartnerBankLineItem'
+        nextCursor:
+          oneOf:
+            - $ref: '#/components/schemas/PartnerCursor'
+            - type: 'null'
+        hasMore:
+          type: boolean
+
+    PartnerTaxSnapshotItem:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - taxType
+        - period
+        - currency
+        - taxableBase
+        - outputTax
+        - inputTax
+        - netPayable
+        - calculatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        taxType:
+          $ref: '#/components/schemas/PartnerTaxType'
+        period:
+          $ref: '#/components/schemas/PartnerPeriod'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        taxableBase:
+          oneOf:
+            - $ref: '#/components/schemas/MoneyDecimalString'
+            - type: 'null'
+        outputTax:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        inputTax:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        netPayable:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        calculatedAt:
+          type: string
+          format: date-time
+
+    PartnerTaxSnapshotsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+        - hasMore
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartnerTaxSnapshotItem'
+        nextCursor:
+          oneOf:
+            - $ref: '#/components/schemas/PartnerCursor'
+            - type: 'null'
+        hasMore:
+          type: boolean
+
+    PartnerSyncDeltaEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - cursor
+        - entityType
+        - entityId
+        - changeType
+        - occurredAt
+      properties:
+        cursor:
+          $ref: '#/components/schemas/PartnerCursor'
+        entityType:
+          $ref: '#/components/schemas/PartnerDeltaEntityType'
+        entityId:
+          type: string
+          format: uuid
+        changeType:
+          type: string
+          enum:
+            - created
+            - updated
+            - voided
+        occurredAt:
+          type: string
+          format: date-time
+
+    PartnerSyncDeltaResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - events
+        - nextCursor
+        - hasMore
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartnerSyncDeltaEvent'
+        nextCursor:
+          oneOf:
+            - $ref: '#/components/schemas/PartnerCursor'
+            - type: 'null'
+        hasMore:
+          type: boolean
+
+    PartnerDossierSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - legalEntityId
+        - periodLabel
+        - fromDate
+        - toDate
+        - readinessStatus
+        - documentCount
+        - manifestUrl
+        - manifestExpiresAt
+        - generatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        legalEntityId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        periodLabel:
+          type: string
+          minLength: 1
+        fromDate:
+          $ref: '#/components/schemas/LocalDate'
+        toDate:
+          $ref: '#/components/schemas/LocalDate'
+        readinessStatus:
+          type: string
+          enum:
+            - draft
+            - ready
+            - exported
+        documentCount:
+          type: integer
+          minimum: 0
+        manifestUrl:
+          oneOf:
+            - $ref: '#/components/schemas/PartnerServerUrl'
+            - type: 'null'
+        manifestExpiresAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        generatedAt:
+          type: string
+          format: date-time
+
+    PartnerDossiersResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+        - hasMore
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartnerDossierSummary'
+        nextCursor:
+          oneOf:
+            - $ref: '#/components/schemas/PartnerCursor'
+            - type: 'null'
+        hasMore:
+          type: boolean
+
+    PartnerDocumentRequestCreateInput:
+      type: object
+      additionalProperties: false
+      required:
+        - idempotencyKey
+        - legalEntityId
+        - bankLineIds
+        - recipientName
+      properties:
+        idempotencyKey:
+          $ref: '#/components/schemas/PartnerIdempotencyKey'
+        legalEntityId:
+          type: string
+          format: uuid
+        bankLineIds:
+          type: array
+          minItems: 1
+          maxItems: 50
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+        recipientName:
+          type: string
+          minLength: 1
+          maxLength: 200
+        recipientEmail:
+          type: string
+          format: email
+          maxLength: 320
+        dueDate:
+          $ref: '#/components/schemas/LocalDate'
+        note:
+          type: string
+          maxLength: 2000
+
+    PartnerDocumentRequestEvidenceLink:
+      type: object
+      additionalProperties: false
+      required:
+        - fileId
+        - filename
+        - contentType
+        - downloadUrl
+        - expiresAt
+      properties:
+        fileId:
+          type: string
+          format: uuid
+        filename:
+          type: string
+          minLength: 1
+          maxLength: 255
+        contentType:
+          type: string
+          minLength: 1
+          maxLength: 120
+        downloadUrl:
+          $ref: '#/components/schemas/PartnerServerUrl'
+        expiresAt:
+          type: string
+          format: date-time
+
+    PartnerDocumentRequestSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - legalEntityId
+        - status
+        - recipientName
+        - dueDate
+        - note
+        - openItemCount
+        - receivedCount
+        - evidenceLinks
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        legalEntityId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/DocumentRequestStatus'
+        recipientName:
+          type: string
+        dueDate:
+          $ref: '#/components/schemas/LocalDate'
+        note:
+          type:
+            - string
+            - 'null'
+        openItemCount:
+          type: integer
+          minimum: 0
+        receivedCount:
+          type: integer
+          minimum: 0
+        evidenceLinks:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartnerDocumentRequestEvidenceLink'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    PartnerDocumentRequestCreateResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - request
+      properties:
+        request:
+          $ref: '#/components/schemas/PartnerDocumentRequestSummary'
+
+    PartnerDocumentRequestsListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+        - hasMore
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartnerDocumentRequestSummary'
+        nextCursor:
+          oneOf:
+            - $ref: '#/components/schemas/PartnerCursor'
+            - type: 'null'
+        hasMore:
+          type: boolean
+
+    PartnerJournalProposalLine:
+      type: object
+      additionalProperties: false
+      required:
+        - lineNo
+        - accountCode
+        - debit
+        - credit
+      properties:
+        lineNo:
+          type: integer
+          minimum: 1
+          description: Positive integer line number (must be distinct across all lines)
+        accountCode:
+          $ref: '#/components/schemas/AccountCode'
+        debit:
+          $ref: '#/components/schemas/NonNegativeMoneyDecimalString'
+        credit:
+          $ref: '#/components/schemas/NonNegativeMoneyDecimalString'
+        memo:
+          type: string
+          maxLength: 1000
+          default: ''
+
+    PartnerJournalProposalCreateInput:
+      type: object
+      additionalProperties: false
+      required:
+        - idempotencyKey
+        - entryDate
+        - currency
+        - description
+        - lines
+      properties:
+        idempotencyKey:
+          $ref: '#/components/schemas/PartnerIdempotencyKey'
+        legalEntityId:
+          type: string
+          format: uuid
+        entryDate:
+          $ref: '#/components/schemas/LocalDate'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        description:
+          type: string
+          minLength: 1
+          maxLength: 500
+        referenceCode:
+          type: string
+          maxLength: 100
+          description: Optional partner reference code (validated on input; not currently persisted on the stored proposal payload)
+        lines:
+          type: array
+          minItems: 2
+          maxItems: 200
+          description: Balanced journal lines (each line has either a positive debit or a positive credit, never both or neither; party-tracked receivable/payable accounts such as 131*/331* or 1100/2000 cannot be proposed here because partner lines do not carry a partyId)
+          items:
+            $ref: '#/components/schemas/PartnerJournalProposalLine'
+
+    PartnerReconciliationProposalCreateInput:
+      type: object
+      additionalProperties: false
+      required:
+        - idempotencyKey
+        - bankLineId
+        - voucherId
+        - matchedAmount
+        - currency
+      properties:
+        idempotencyKey:
+          $ref: '#/components/schemas/PartnerIdempotencyKey'
+        legalEntityId:
+          type: string
+          format: uuid
+        bankLineId:
+          type: string
+          format: uuid
+        voucherId:
+          type: string
+          format: uuid
+        matchedAmount:
+          allOf:
+            - $ref: '#/components/schemas/NonNegativeMoneyDecimalString'
+          description: Strictly positive decimal string (> 0) matching both the bank line amount and voucher amount
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        note:
+          type: string
+          maxLength: 1000
+
+    PartnerProposalSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - kind
+        - status
+        - legalEntityId
+        - summary
+        - currency
+        - totalAmount
+        - reviewerNote
+        - createdAt
+        - decidedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/PartnerProposalKind'
+        status:
+          $ref: '#/components/schemas/PartnerProposalStatus'
+        legalEntityId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        summary:
+          type: string
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        totalAmount:
+          $ref: '#/components/schemas/MoneyDecimalString'
+        reviewerNote:
+          type:
+            - string
+            - 'null'
+        createdAt:
+          type: string
+          format: date-time
+        decidedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+
+    PartnerProposalCreateResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - proposal
+      properties:
+        proposal:
+          $ref: '#/components/schemas/PartnerProposalSummary'
+
+    PartnerProposalsListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+        - hasMore
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartnerProposalSummary'
+        nextCursor:
+          oneOf:
+            - $ref: '#/components/schemas/PartnerCursor'
+            - type: 'null'
+        hasMore:
+          type: boolean
+
+    PartnerApiErrorCode:
+      type: string
+      description: Non-exhaustive catalog of common OAuth/edge error codes (lowercase snake_case) and domain error codes (UPPER_SNAKE_CASE)
+      enum:
+        - invalid_request
+        - invalid_token
+        - insufficient_scope
+        - finance_app_disabled
+        - payload_too_large
+        - too_many_requests
+        - audit_failed
+        - temporarily_unavailable
+        - INVALID_CURSOR
+        - PARTNER_GRANT_INVALID
+        - FORBIDDEN
+        - LEGAL_ENTITY_NOT_ALLOWED
+        - LEGAL_ENTITY_REQUIRED
+        - NOT_FOUND
+        - ORG_NOT_FOUND
+        - BANK_LINE_NOT_FOUND
+        - VOUCHER_NOT_FOUND
+        - DOCUMENT_REQUEST_BANK_LINE_INVALID
+        - DOCUMENT_REQUEST_CONFLICT
+        - BANK_LINE_MATCHED
+        - BANK_LINE_PROPOSED
+        - VOUCHER_ALREADY_LINKED
+        - CONFLICT
+        - RETRY
+        - CURRENCY_MISMATCH
+        - PERIOD_LOCKED
+        - JOURNAL_VOUCHER_INVALID
+        - ACCOUNT_INACTIVE
+        - AMOUNT_SCALE
+        - VALIDATION
+        - VAT_OFFSET_KEY_RESERVED
+        - FCT_KEY_RESERVED
+        - INVALID_AMOUNT
+        - VOUCHER_TYPE_MISMATCH
+        - BANK_ACCOUNT_MISMATCH
+        - VOUCHER_DATE_OUT_OF_WINDOW
+        - AMOUNT_MISMATCH
+        - IDEMPOTENCY_MISMATCH
+        - OVERLOADED
+        - INTERNAL
+
+    PartnerErrorResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - error
+        - error_description
+      properties:
+        error:
+          description: Machine-readable error code (known codes listed in PartnerApiErrorCode; clients must tolerate additional domain codes)
+          anyOf:
+            - $ref: '#/components/schemas/PartnerApiErrorCode'
+            - type: string
+              minLength: 1
+        error_description:
+          type: string

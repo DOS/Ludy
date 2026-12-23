@@ -14,6 +14,7 @@ import {
   STAGED_STATEMENTS_LIMIT,
   type BankImportPreview,
   type BankStatementParsePdfResult,
+  type FctPeriodReportContract,
   type FileStatus,
   type TaxFilingReceiptListOut,
   type TaxFilingReceiptParseOut,
@@ -29,7 +30,10 @@ const testState = vi.hoisted(() => ({
   gntRecordCalls: [] as Array<Record<string, unknown>>,
   nextPdfResult: null as BankStatementParsePdfResult | null,
   nextPreviewData: null as BankImportPreview | null,
+  nextFctReport: null as FctPeriodReportContract | null,
   nextGntResult: null as TaxFilingReceiptParseOut | null,
+  // When set, the GNT parse waits for it, so a test can act while the parse is in flight.
+  gntParseGate: null as Promise<void> | null,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -46,6 +50,12 @@ vi.mock('../src/lib/api.ts', async () => {
             queryFn: async () => {
               if (path.join('.') === 'bank.preview' && testState.nextPreviewData) {
                 return testState.nextPreviewData;
+              }
+              if (path.join('.') === 'org.get') {
+                return { role: 'owner' };
+              }
+              if (path.join('.') === 'financeTax.fctPeriod' && testState.nextFctReport) {
+                return testState.nextFctReport;
               }
               return Promise.reject(new Error(`unmocked query: ${path.join('.')}`));
             },
@@ -85,6 +95,7 @@ vi.mock('../src/lib/api.ts', async () => {
         taxFilingReceipts: {
           parse: async (input: Record<string, unknown>) => {
             testState.gntParseCalls.push(input);
+            if (testState.gntParseGate) await testState.gntParseGate;
             if (!testState.nextGntResult) throw new Error('missing mock GNT result');
             return testState.nextGntResult;
           },
@@ -154,12 +165,14 @@ await bootstrapDom.teardownScopedDom();
 
 const { StatementImport, StatementImportPreview } = await import('../src/routes/bank.tsx');
 const { StagedStatements } = await import('../src/components/staged-statements.tsx');
+const { FctPage } = await import('../src/routes/fct.tsx');
 const { TaxFilingReceiptsPanel } = await import('../src/routes/month-end-hub.tsx');
 const {
   GntReceiptAutoPrefill,
   buildGntPrefillPatch,
   collectMissingGntFields,
   isValidTaxFilingPeriodClient,
+  resetUnmodifiedGntField,
 } = await import('../src/components/tax-receipt-gnt-prefill.tsx');
 const {
   isPdfStatementFile,
@@ -181,6 +194,24 @@ function renderStatic(locale: 'vi' | 'en', node: ReactNode): string {
       <I18nProvider>{node}</I18nProvider>
     </QueryClientProvider>,
   );
+}
+
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+function setInputValue(node: FakeDomNode, nextValue: string): void {
+  // React 19's isTextInputElement rejects <input> when node.type is ''; HTML DOM defaults untyped inputs to 'text'.
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  valueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+function setSelectValue(node: FakeDomNode, nextValue: string): void {
+  // Update the matching <option>.selected instead of setting node._value so subsequent React controlled
+  // resets (which toggle option.selected without clearing FakeDomNode._value) are reflected by node.value.
+  const option = node.options.find((opt) => opt.value === nextValue);
+  if (!option) throw new Error(`Option not found: ${nextValue}`);
+  option.selected = true;
+  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
 async function flushAsync(): Promise<void> {
@@ -315,6 +346,25 @@ const EMPTY_RECEIPTS_DATA: TaxFilingReceiptListOut = {
   receipts: [],
 };
 
+const EMPTY_FCT_REPORT: FctPeriodReportContract = {
+  legalEntityId: ENTITY_UUID,
+  period: { period: '2026-10', kind: 'month', from: '2026-10-01', to: '2026-10-31' },
+  assessments: [],
+  totals: {
+    count: 0,
+    draftCount: 0,
+    postedCount: 0,
+    voidedCount: 0,
+    baseVnd: '0',
+    citAmountVnd: '0',
+    vatAmountVnd: '0',
+    totalTaxVnd: '0',
+  },
+  filingLifecycle: 'not_filed',
+  receipt: null,
+  candidates: [],
+};
+
 describe('Wave 7B-2B pure helpers (#10905)', () => {
   it('detects PDF bank statement files and resolves verified vs mismatch balance status', () => {
     expect(isPdfStatementFile({ name: 'sao-ke-vcb.PDF', type: '' })).toBe(true);
@@ -394,6 +444,10 @@ describe('Wave 7B-2B pure helpers (#10905)', () => {
       'taxPeriod',
     ]);
     expect(buildGntPrefillPatch(partialResult)).toEqual({});
+
+    expect(resetUnmodifiedGntField('GNT-A', 'GNT-A', '')).toBe('');
+    expect(resetUnmodifiedGntField('USER-EDIT', 'GNT-A', '')).toBe('USER-EDIT');
+    expect(resetUnmodifiedGntField('USER-EDIT', undefined, '')).toBe('USER-EDIT');
   });
 });
 
@@ -535,7 +589,9 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
     testState.gntRecordCalls = [];
     testState.nextPdfResult = null;
     testState.nextPreviewData = null;
+    testState.nextFctReport = null;
     testState.nextGntResult = null;
+    testState.gntParseGate = null;
     setActiveLocale('vi');
   });
 
@@ -734,6 +790,541 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
     });
     expect(container.querySelector('[data-testid="gnt-prefill-summary"]')).toBeNull();
     expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('');
+  });
+
+  it('drops an in-flight GNT parse when the user picks a newer file by hand (#10993)', async () => {
+    let releaseParse: () => void = () => undefined;
+    testState.gntParseGate = new Promise<void>((resolve) => {
+      releaseParse = resolve;
+    });
+    testState.nextGntResult = SAMPLE_GNT_RESULT({ receiptNumber: 'GNT-STALE-A', taxPeriod: '2026-Q3' });
+
+    root = createRoot(container as unknown as Element);
+    await act(async () => {
+      root?.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <TaxFilingReceiptsPanel
+              receiptsData={EMPTY_RECEIPTS_DATA}
+              month="2026-10"
+              legalEntityId={ENTITY_UUID}
+              slug="acme"
+              canFile={true}
+              today={new Date(2026, 9, 22)}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // File A goes to the auto-prefill control and its parse stays in flight.
+    const gntInput = container.querySelector('[data-testid="gnt-prefill-file-input"]');
+    (gntInput as unknown as { files: File[] }).files = [
+      new File(['%PDF-1.7 a'], 'gnt-a.pdf', { type: 'application/pdf' }),
+    ];
+    await act(async () => {
+      gntInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => testState.gntParseCalls.length === 1, 'GNT parse of file A to start');
+    expect(container.querySelector('[data-testid="gnt-prefill-loading"]')).not.toBeNull();
+
+    // File B is picked by hand: the parse of A is canceled at once.
+    const manualInput = container.querySelector('[data-testid="receipt-file-input"]');
+    (manualInput as unknown as { files: File[] }).files = [
+      new File(['<gnt>b</gnt>'], 'manual-b.xml', { type: 'application/xml' }),
+    ];
+    await act(async () => {
+      manualInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="gnt-prefill-loading"]')).toBeNull();
+
+    // The slower parse of A now completes and must change nothing.
+    await act(async () => {
+      releaseParse();
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="gnt-prefill-summary"]')).toBeNull();
+    expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('');
+    expect(container.querySelector('[data-testid="receipt-period-input"]')?.value).toBe('2026-10');
+
+    // Submitting records file B, not file A.
+    await waitUntil(
+      () => container.querySelector('[data-testid="receipt-sha256-preview"]') !== null,
+      'the hash of file B',
+    );
+    await act(async () => {
+      container
+        .querySelector('[data-testid="receipt-upload-form"]')
+        ?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => testState.gntRecordCalls.length === 1, 'the receipt to be recorded');
+    expect(testState.gntRecordCalls[0]).toMatchObject({
+      fileName: 'manual-b.xml',
+      contentType: 'application/xml',
+      period: '2026-10',
+      receiptNumber: null,
+    });
+  });
+
+  it('resets unmodified GNT-prefilled fields to defaults when picking file B by hand in month-end hub (#11972)', async () => {
+    testState.nextGntResult = SAMPLE_GNT_RESULT({
+      receiptNumber: 'GNT-CIT-A',
+      paymentDate: '2026-10-15',
+      suggestedReturnKind: 'cit_03_tndn',
+      taxPeriod: '2026-Q3',
+    });
+
+    root = createRoot(container as unknown as Element);
+    await act(async () => {
+      root?.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <TaxFilingReceiptsPanel
+              receiptsData={EMPTY_RECEIPTS_DATA}
+              month="2026-10"
+              legalEntityId={ENTITY_UUID}
+              slug="acme"
+              canFile={true}
+              today={new Date('2026-10-22T12:00:00Z')}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const gntInput = container.querySelector('[data-testid="gnt-prefill-file-input"]');
+    (gntInput as unknown as { files: File[] }).files = [
+      new File(['%PDF-1.7 a'], 'gnt-a.pdf', { type: 'application/pdf' }),
+    ];
+    await act(async () => {
+      gntInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="gnt-prefill-summary"]') !== null,
+      'GNT prefill of file A to complete',
+    );
+    expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('GNT-CIT-A');
+    expect(container.querySelector('[data-testid="receipt-submitted-on"]')?.value).toBe('15/10/2026');
+    expect(container.querySelector('[data-testid="receipt-return-kind"]')?.value).toBe('cit_03_tndn');
+    expect(container.querySelector('[data-testid="receipt-period-input"]')?.value).toBe('2026-Q3');
+
+    const manualInput = container.querySelector('[data-testid="receipt-file-input"]');
+    (manualInput as unknown as { files: File[] }).files = [
+      new File(['<gnt>b</gnt>'], 'manual-b.xml', { type: 'application/xml' }),
+    ];
+    await act(async () => {
+      manualInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+
+    expect(container.querySelector('[data-testid="gnt-prefill-summary"]')).toBeNull();
+    expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('');
+    expect(container.querySelector('[data-testid="receipt-submitted-on"]')?.value).toBe('22/10/2026');
+    expect(container.querySelector('[data-testid="receipt-return-kind"]')?.value).toBe('vat_01_gtgt');
+    expect(container.querySelector('[data-testid="receipt-period-input"]')?.value).toBe('2026-10');
+
+    await waitUntil(
+      () => container.querySelector('[data-testid="receipt-sha256-preview"]') !== null,
+      'the hash of manual file B',
+    );
+    await act(async () => {
+      container
+        .querySelector('[data-testid="receipt-upload-form"]')
+        ?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => testState.gntRecordCalls.length === 1, 'manual file B to be recorded');
+    expect(testState.gntRecordCalls[0]).toMatchObject({
+      fileName: 'manual-b.xml',
+      receiptNumber: null,
+      submittedOn: '2026-10-22',
+      returnKind: 'vat_01_gtgt',
+      period: '2026-10',
+    });
+  });
+
+  it('preserves user-edited fields while resetting untouched GNT-prefilled fields on manual pick in month-end hub (#11972)', async () => {
+    testState.nextGntResult = SAMPLE_GNT_RESULT({
+      receiptNumber: 'GNT-CIT-A',
+      paymentDate: '2026-10-15',
+      suggestedReturnKind: 'cit_03_tndn',
+      taxPeriod: '2026-Q3',
+    });
+
+    root = createRoot(container as unknown as Element);
+    await act(async () => {
+      root?.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <TaxFilingReceiptsPanel
+              receiptsData={EMPTY_RECEIPTS_DATA}
+              month="2026-10"
+              legalEntityId={ENTITY_UUID}
+              slug="acme"
+              canFile={true}
+              today={new Date('2026-10-22T12:00:00Z')}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // Pass 1: edit receiptNumber & submittedOn, leave returnKind & receiptPeriod untouched.
+    const gntInput = container.querySelector('[data-testid="gnt-prefill-file-input"]');
+    (gntInput as unknown as { files: File[] }).files = [
+      new File(['%PDF-1.7 a1'], 'gnt-a1.pdf', { type: 'application/pdf' }),
+    ];
+    await act(async () => {
+      gntInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="gnt-prefill-summary"]') !== null,
+      'first GNT prefill to complete',
+    );
+
+    await act(async () => {
+      setInputValue(container.querySelector('[data-testid="receipt-number-input"]')!, 'USER-EDIT-77');
+      setInputValue(container.querySelector('[data-testid="receipt-submitted-on"]')!, '25/10/2026');
+    });
+
+    const manualInput = container.querySelector('[data-testid="receipt-file-input"]');
+    (manualInput as unknown as { files: File[] }).files = [
+      new File(['<gnt>b1</gnt>'], 'manual-b1.xml', { type: 'application/xml' }),
+    ];
+    await act(async () => {
+      manualInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+
+    expect(container.querySelector('[data-testid="gnt-prefill-summary"]')).toBeNull();
+    expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('USER-EDIT-77');
+    expect(container.querySelector('[data-testid="receipt-submitted-on"]')?.value).toBe('25/10/2026');
+    expect(container.querySelector('[data-testid="receipt-return-kind"]')?.value).toBe('vat_01_gtgt');
+    expect(container.querySelector('[data-testid="receipt-period-input"]')?.value).toBe('2026-10');
+
+    // Pass 2: prefill again, edit returnKind & receiptPeriod, leave receiptNumber & submittedOn untouched.
+    const gntInput2 = container.querySelector('[data-testid="gnt-prefill-file-input"]');
+    (gntInput2 as unknown as { files: File[] }).files = [
+      new File(['%PDF-1.7 a2'], 'gnt-a2.pdf', { type: 'application/pdf' }),
+    ];
+    await act(async () => {
+      gntInput2?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="gnt-prefill-summary"]') !== null,
+      'second GNT prefill to complete',
+    );
+
+    await act(async () => {
+      setSelectValue(container.querySelector('[data-testid="receipt-return-kind"]')!, 'pit_05_kk');
+      setInputValue(container.querySelector('[data-testid="receipt-period-input"]')!, '2026-09');
+    });
+
+    const manualInput2 = container.querySelector('[data-testid="receipt-file-input"]');
+    (manualInput2 as unknown as { files: File[] }).files = [
+      new File(['<gnt>b2</gnt>'], 'manual-b2.xml', { type: 'application/xml' }),
+    ];
+    await act(async () => {
+      manualInput2?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+
+    expect(container.querySelector('[data-testid="gnt-prefill-summary"]')).toBeNull();
+    expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('');
+    expect(container.querySelector('[data-testid="receipt-submitted-on"]')?.value).toBe('22/10/2026');
+    expect(container.querySelector('[data-testid="receipt-return-kind"]')?.value).toBe('pit_05_kk');
+    expect(container.querySelector('[data-testid="receipt-period-input"]')?.value).toBe('2026-09');
+
+    await waitUntil(
+      () => container.querySelector('[data-testid="receipt-sha256-preview"]') !== null,
+      'the hash of manual file b2',
+    );
+    await act(async () => {
+      container
+        .querySelector('[data-testid="receipt-upload-form"]')
+        ?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => testState.gntRecordCalls.length === 1, 'manual file b2 to be recorded');
+    expect(testState.gntRecordCalls[0]).toMatchObject({
+      fileName: 'manual-b2.xml',
+      receiptNumber: null,
+      submittedOn: '2026-10-22',
+      returnKind: 'pit_05_kk',
+      period: '2026-09',
+    });
+  });
+
+  it('clears stale GNT values on clear-prefill, consecutive partial GNT prefill, and post-submit in month-end hub (#11972)', async () => {
+    testState.nextGntResult = SAMPLE_GNT_RESULT({
+      receiptNumber: 'GNT-CIT-A',
+      paymentDate: '2026-10-15',
+      suggestedReturnKind: 'cit_03_tndn',
+      taxPeriod: '2026-Q3',
+    });
+
+    root = createRoot(container as unknown as Element);
+    await act(async () => {
+      root?.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <TaxFilingReceiptsPanel
+              receiptsData={EMPTY_RECEIPTS_DATA}
+              month="2026-10"
+              legalEntityId={ENTITY_UUID}
+              slug="acme"
+              canFile={true}
+              today={new Date('2026-10-22T12:00:00Z')}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // 1. Prefill A -> edit period only -> Clear prefill keeps edited period and resets unmodified fields.
+    const gntInput = container.querySelector('[data-testid="gnt-prefill-file-input"]');
+    (gntInput as unknown as { files: File[] }).files = [
+      new File(['%PDF-1.7 a'], 'gnt-a.pdf', { type: 'application/pdf' }),
+    ];
+    await act(async () => {
+      gntInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="gnt-prefill-summary"]') !== null,
+      'GNT prefill A to complete before clear',
+    );
+    await act(async () => {
+      setInputValue(container.querySelector('[data-testid="receipt-period-input"]')!, '2026-08');
+    });
+    await act(async () => {
+      container
+        .querySelector('[data-testid="gnt-prefill-clear"]')
+        ?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="gnt-prefill-summary"]')).toBeNull();
+    expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('');
+    expect(container.querySelector('[data-testid="receipt-submitted-on"]')?.value).toBe('22/10/2026');
+    expect(container.querySelector('[data-testid="receipt-return-kind"]')?.value).toBe('vat_01_gtgt');
+    expect(container.querySelector('[data-testid="receipt-period-input"]')?.value).toBe('2026-08');
+
+    // 2. Prefill A -> consecutive partial prefill B (missing returnKind/period/receiptNumber) clears A's leftovers.
+    (gntInput as unknown as { files: File[] }).files = [
+      new File(['%PDF-1.7 a2'], 'gnt-a2.pdf', { type: 'application/pdf' }),
+    ];
+    await act(async () => {
+      gntInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="gnt-prefill-summary"]') !== null,
+      'GNT prefill A2 to complete',
+    );
+    testState.nextGntResult = SAMPLE_GNT_RESULT({
+      receiptNumber: null,
+      paymentDate: '2026-10-18',
+      suggestedReturnKind: null,
+      taxPeriod: null,
+    });
+    (gntInput as unknown as { files: File[] }).files = [
+      new File(['%PDF-1.7 b-partial'], 'gnt-b-partial.pdf', { type: 'application/pdf' }),
+    ];
+    await act(async () => {
+      gntInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="receipt-submitted-on"]')?.value === '18/10/2026',
+      'partial GNT prefill B to apply paymentDate',
+    );
+    expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('');
+    expect(container.querySelector('[data-testid="receipt-return-kind"]')?.value).toBe('vat_01_gtgt');
+    expect(container.querySelector('[data-testid="receipt-period-input"]')?.value).toBe('2026-10');
+
+    // 3. Submitting resets submittedOn and returnKind back to defaults so the next manual pick starts clean.
+    await act(async () => {
+      setSelectValue(container.querySelector('[data-testid="receipt-return-kind"]')!, 'cit_03_tndn');
+    });
+    expect(container.querySelector('[data-testid="receipt-return-kind"]')?.value).toBe('cit_03_tndn');
+    await act(async () => {
+      container
+        .querySelector('[data-testid="receipt-upload-form"]')
+        ?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => testState.gntRecordCalls.length === 1, 'partial GNT receipt B to be recorded');
+    await waitUntil(
+      () => container.querySelector('[data-testid="receipt-submitted-on"]')?.value === '22/10/2026',
+      'hub submittedOn to reset after record',
+    );
+    expect(container.querySelector('[data-testid="receipt-return-kind"]')?.value).toBe('vat_01_gtgt');
+    expect(container.querySelector('[data-testid="receipt-period-input"]')?.value).toBe('2026-10');
+  });
+
+  it('resets unmodified GNT fields and preserves user edits on manual pick in the mounted FCT receipt form (#11972)', async () => {
+    testState.nextFctReport = EMPTY_FCT_REPORT;
+
+    const hadLocation = 'location' in globalThis;
+    const prevLocation = (globalThis as Record<string, unknown>).location;
+    (globalThis as Record<string, unknown>).location = {
+      href: 'http://localhost/acme/accounting/fct?tab=filing',
+      pathname: '/acme/accounting/fct',
+      search: '?tab=filing',
+      hash: '',
+    };
+
+    try {
+      root = createRoot(container as unknown as Element);
+      await act(async () => {
+        root?.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <FctPage />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitUntil(
+        () => container.querySelector('[data-testid="fct-receipt-upload-form"]') !== null,
+        'FCT filing receipt form to render',
+      );
+      const defaultSubmittedOnText = container.querySelector('[data-testid="fct-receipt-submitted-on"]')?.value ?? '';
+      expect(defaultSubmittedOnText).not.toBe('');
+      expect(defaultSubmittedOnText).not.toBe('15/03/2025');
+
+      // Case 1: unmodified prefilled fields (including >120-char receiptNumber truncated on apply) return to defaults on manual pick.
+      const overlongReceiptNumber = `GNT-FCT-${'9'.repeat(130)}`;
+      testState.nextGntResult = SAMPLE_GNT_RESULT({
+        receiptNumber: overlongReceiptNumber,
+        paymentDate: '2025-03-15',
+        suggestedReturnKind: 'fct_01_ntnn',
+        taxPeriod: '2026-10',
+      });
+      const gntInput = container.querySelector('[data-testid="fct-gnt-prefill-file-input"]');
+      (gntInput as unknown as { files: File[] }).files = [
+        new File(['%PDF-1.7 fct-a'], 'fct-gnt-a.pdf', { type: 'application/pdf' }),
+      ];
+      await act(async () => {
+        gntInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="fct-gnt-prefill-summary"]') !== null,
+        'FCT GNT prefill of file A to complete',
+      );
+      expect(container.querySelector('[data-testid="fct-receipt-number"]')?.value).toBe(
+        overlongReceiptNumber.slice(0, 120),
+      );
+      expect(container.querySelector('[data-testid="fct-receipt-submitted-on"]')?.value).toBe('15/03/2025');
+
+      const manualInput = container.querySelector('[data-testid="fct-receipt-file-input"]');
+      (manualInput as unknown as { files: File[] }).files = [
+        new File(['<gnt>fct-b</gnt>'], 'fct-manual-b.xml', { type: 'application/xml' }),
+      ];
+      await act(async () => {
+        manualInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      });
+      expect(container.querySelector('[data-testid="fct-gnt-prefill-summary"]')).toBeNull();
+      expect(container.querySelector('[data-testid="fct-receipt-number"]')?.value).toBe('');
+      expect(container.querySelector('[data-testid="fct-receipt-submitted-on"]')?.value).toBe(defaultSubmittedOnText);
+
+      // Case 2: user-edited fields stay intact on manual pick and are what gets recorded.
+      const gntInput2 = container.querySelector('[data-testid="fct-gnt-prefill-file-input"]');
+      (gntInput2 as unknown as { files: File[] }).files = [
+        new File(['%PDF-1.7 fct-a2'], 'fct-gnt-a2.pdf', { type: 'application/pdf' }),
+      ];
+      await act(async () => {
+        gntInput2?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="fct-gnt-prefill-summary"]') !== null,
+        'second FCT GNT prefill to complete',
+      );
+
+      await act(async () => {
+        setInputValue(container.querySelector('[data-testid="fct-receipt-number"]')!, 'USER-FCT-99');
+        setInputValue(container.querySelector('[data-testid="fct-receipt-submitted-on"]')!, '18/03/2025');
+      });
+
+      const manualInput2 = container.querySelector('[data-testid="fct-receipt-file-input"]');
+      (manualInput2 as unknown as { files: File[] }).files = [
+        new File(['<gnt>fct-c</gnt>'], 'fct-manual-c.xml', { type: 'application/xml' }),
+      ];
+      await act(async () => {
+        manualInput2?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      });
+      expect(container.querySelector('[data-testid="fct-gnt-prefill-summary"]')).toBeNull();
+      expect(container.querySelector('[data-testid="fct-receipt-number"]')?.value).toBe('USER-FCT-99');
+      expect(container.querySelector('[data-testid="fct-receipt-submitted-on"]')?.value).toBe('18/03/2025');
+
+      await waitUntil(
+        () => container.querySelector('[data-testid="fct-receipt-submit"]')?.disabled === false,
+        'FCT submit button to enable after hashing manual file C',
+      );
+      await act(async () => {
+        container
+          .querySelector('[data-testid="fct-receipt-upload-form"]')
+          ?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      });
+      await waitUntil(() => testState.gntRecordCalls.length === 1, 'FCT manual file C to be recorded');
+      expect(testState.gntRecordCalls[0]).toMatchObject({
+        fileName: 'fct-manual-c.xml',
+        returnKind: 'fct_01_ntnn',
+        receiptNumber: 'USER-FCT-99',
+        submittedOn: '2025-03-18',
+      });
+      // After recording succeeds, submittedOn also returns to today's default for the next receipt.
+      await waitUntil(
+        () => container.querySelector('[data-testid="fct-receipt-submitted-on"]')?.value === defaultSubmittedOnText,
+        'FCT submittedOn to reset to default after submit',
+      );
+      expect(container.querySelector('[data-testid="fct-receipt-number"]')?.value).toBe('');
+    } finally {
+      if (hadLocation) (globalThis as Record<string, unknown>).location = prevLocation;
+      else delete (globalThis as Record<string, unknown>).location;
+    }
+  });
+
+  it('drops an in-flight GNT parse when the control unmounts, as on an FCT tab switch (#10993)', async () => {
+    let releaseParse: () => void = () => undefined;
+    testState.gntParseGate = new Promise<void>((resolve) => {
+      releaseParse = resolve;
+    });
+    testState.nextGntResult = SAMPLE_GNT_RESULT();
+    const onPrefilled = vi.fn();
+    const render = (shown: boolean) =>
+      act(async () => {
+        root?.render(
+          <I18nProvider>
+            {shown ? (
+              <GntReceiptAutoPrefill
+                canFile={true}
+                slug="acme"
+                legalEntityId={ENTITY_UUID}
+                parsedResult={null}
+                onPrefilled={onPrefilled}
+                onClear={() => undefined}
+              />
+            ) : null}
+          </I18nProvider>,
+        );
+      });
+
+    root = createRoot(container as unknown as Element);
+    await render(true);
+    const gntInput = container.querySelector('[data-testid="gnt-prefill-file-input"]');
+    (gntInput as unknown as { files: File[] }).files = [
+      new File(['%PDF-1.7 a'], 'gnt-a.pdf', { type: 'application/pdf' }),
+    ];
+    await act(async () => {
+      gntInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => testState.gntParseCalls.length === 1, 'GNT parse to start');
+
+    await render(false);
+    await act(async () => {
+      releaseParse();
+      await flushAsync();
+    });
+    expect(onPrefilled).not.toHaveBeenCalled();
+  });
+
+  it('gives the FCT receipt form the same manual-pick cancellation (#10993)', () => {
+    const fctSrc = readFileSync(join(import.meta.dirname, '..', 'src', 'routes', 'fct.tsx'), 'utf8');
+    const handler = fctSrc.slice(fctSrc.indexOf('const handleReceiptFileChange'));
+    expect(handler.slice(0, handler.indexOf('await '))).toContain('setManualPickCount((n) => n + 1)');
+    expect(fctSrc).toContain('resetKey={`${period}:${manualPickCount}`}');
   });
 
   it('enforces fail-closed RBAC by hiding GNT auto-prefill controls when canFile is false', () => {

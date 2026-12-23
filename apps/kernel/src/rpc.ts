@@ -8,8 +8,10 @@ import {
   type MessengerMessageSendResult,
   type MessengerOutgoingWebhookRecord,
   type PartnerAuditListItem,
+  type PartnerDocumentRequestFulfillResult,
   type PartnerGrantListItem,
   type PartnerGrantRevokedOutput,
+  type PartnerInboxResponse,
   type TaxAuditDossierExportOut,
   type TaxAuditDossierPreviewOut,
   type TbSupportingRollForwardOut,
@@ -62,7 +64,7 @@ import {
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -88,6 +90,11 @@ import { markableDetail, markableListed } from './conversation-sender-mark.ts';
 import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
 import { makeEmailWebhookSecret } from './email-hook.ts';
+import {
+  attachProviderGetWebhookUrl,
+  configureEmailProviderAccount,
+  testEmailProviderAccount,
+} from './email-provider-rpc.ts';
 import { makeMessengerOutgoingWebhookSecret } from './messenger-hook.ts';
 import {
   makeMessengerIncomingWebhookCredentials,
@@ -201,7 +208,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -501,6 +508,10 @@ import {
   projectBoqAdvisorAi,
 } from './project-boq-advisor-ai.ts';
 import {
+  prepareProjectWarrantyAdvisor,
+  projectWarrantyAdvisorAi,
+} from './project-warranty-advisor-ai.ts';
+import {
   prepareProjectImportAssist,
   projectImportAssistAi,
 } from './project-import-assist-ai.ts';
@@ -607,6 +618,7 @@ import {
   summarizeSignBulkAnomalies,
   compareSignPdfVersions,
   draftSignCommentReply,
+  summarizeSignChangeRequests,
   draftEnvelopePostSealSummary,
   checkSignIntake,
   suggestSignEnvelopeFolder,
@@ -1447,6 +1459,9 @@ export function createRpcHandler(
   // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
   const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
   const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
+  // Per-org and deployment-wide rate limits on live outbound BYO email provider health checks (#11940).
+  const emailProviderTestsPerOrg = new RateLimiter({ perMinute: 10, ...connectClock });
+  const emailProviderTestsAll = new RateLimiter({ perMinute: 60, maxKeys: 1, ...connectClock });
   // Per-org cap on manual channel avatar backfill requests (#9013).
   const avatarSyncsPerOrg = new RateLimiter({ perMinute: 6, ...connectClock });
   // Per-org cap on deterministic GNT XML/PDF tax receipt parse requests (#10904).
@@ -2321,6 +2336,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const projectWarrantyAdvisorCoworker = projectWarrantyAdvisorAi(
+    conversationReader?.projectWarrantyAdvisor
+      ? {
+          projectWarrantyAdvisor:
+            conversationReader.projectWarrantyAdvisor.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   const projectImportAssistCoworker = projectImportAssistAi(
     conversationReader?.projectImportAssist
       ? {
@@ -2723,6 +2747,14 @@ export function createRpcHandler(
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
       inCrm(context, (orgId, actor) => runtime.execute<O>(name, input, { actor, orgId }));
+  // CRM commands whose callers may send an optional caller-generated idempotencyKey for retry deduplication (#11937).
+  const crmOptionalKeyCommand =
+    (name: string) =>
+    <O, I extends { idempotencyKey?: string | undefined } = { idempotencyKey?: string | undefined }>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
+      inCrm(context, (orgId, actor) => {
+        const { idempotencyKey, ...rest } = input;
+        return runtime.execute<O>(name, rest, { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) });
+      });
 
   // The notes module (#1671): its procedures answer 404 when the deployment leaves it out, as CRM's do.
   const notes = runtime.installed('notes');
@@ -6133,7 +6165,11 @@ export function createRpcHandler(
     },
     crm: {
       pipeline: {
-        stages: os.crm.pipeline.stages.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.stage.list', {}, { actor, orgId }))),
+        list: os.crm.pipeline.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.pipeline.list', input, { actor, orgId }))),
+        create: os.crm.pipeline.create.handler(crmCommand('crm.pipeline.create')),
+        update: os.crm.pipeline.update.handler(crmCommand('crm.pipeline.update')),
+        archive: os.crm.pipeline.archive.handler(crmCommand('crm.pipeline.archive')),
+        stages: os.crm.pipeline.stages.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.stage.list', input, { actor, orgId }))),
         setup: os.crm.pipeline.setup.handler(crmCommand('crm.pipeline.setup')),
         addStage: os.crm.pipeline.addStage.handler(crmCommand('crm.stage.add')),
         renameStage: os.crm.pipeline.renameStage.handler(crmCommand('crm.stage.rename')),
@@ -6258,6 +6294,7 @@ export function createRpcHandler(
         get: os.crm.quotes.get.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.get', input, { actor, orgId }))),
         byDeal: os.crm.quotes.byDeal.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.quotes', input, { actor, orgId }))),
         defaults: os.crm.quotes.defaults.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.defaults', input, { actor, orgId }))),
+        stockCatalog: os.crm.quotes.stockCatalog.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.stock_catalog', input, { actor, orgId }))),
         report: os.crm.quotes.report.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.report', input, { actor, orgId }))),
         presets: {
           list: os.crm.quotes.presets.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote_preset.list', input, { actor, orgId }))),
@@ -6372,7 +6409,7 @@ export function createRpcHandler(
           ),
         ),
         cancel: os.crm.salesOrders.cancel.handler(crmCommand('crm.sales_order.cancel')),
-        deliver: os.crm.salesOrders.deliver.handler(crmCommand('crm.sales_order.deliver')),
+        deliver: os.crm.salesOrders.deliver.handler(crmOptionalKeyCommand('crm.sales_order.deliver')),
         undeliver: os.crm.salesOrders.undeliver.handler(crmCommand('crm.sales_order.undeliver')),
         ghnConfig: os.crm.salesOrders.ghnConfig.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.shipping.ghn_config', {}, { actor, orgId }))),
         connectGhn: os.crm.salesOrders.connectGhn.handler(({ context, input }) =>
@@ -8754,6 +8791,7 @@ export function createRpcHandler(
     },
     conversations: {
       list: os.conversations.list.handler(({ context, input }) => inOrg(context, async (orgId, actor) => markableListed((await runtime.query('kernel.conversation.list', input, { actor, orgId })) as ConversationListed, channels?.emailSenderCheck === true))),
+      avatars: os.conversations.avatars.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.avatars', input, { actor, orgId }))),
       counts: os.conversations.counts.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.counts', input, { actor, orgId }))),
       postCounts: os.conversations.postCounts.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.post_counts', input, { actor, orgId }))),
       get: os.conversations.get.handler(({ context, input }) => inOrg(context, async (orgId, actor) => markableDetail((await runtime.query('kernel.conversation.get', input, { actor, orgId })) as ConversationDetail, channels?.emailSenderCheck === true))),
@@ -9216,6 +9254,16 @@ export function createRpcHandler(
       partnerAuditList: os.financePartnerConnect.partnerAuditList.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) =>
           runtime.query<PartnerAuditListItem[]>('finance.partner.audit.list', input ?? {}, { actor, orgId }),
+        ),
+      ),
+      partnerInbox: os.financePartnerConnect.partnerInbox.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<PartnerInboxResponse>('finance.partner.inbox', input ?? {}, { actor, orgId }),
+        ),
+      ),
+      partnerDocumentRequestFulfill: os.financePartnerConnect.partnerDocumentRequestFulfill.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<PartnerDocumentRequestFulfillResult>('finance.partner.document_request.fulfill', input, { actor, orgId }),
         ),
       ),
     },
@@ -12077,6 +12125,56 @@ export function createRpcHandler(
       deliverabilityHealth: os.email.deliverabilityHealth.handler(({ context }) =>
         inEmail(context, (orgId, actor) => runtime.query('email.deliverability.health', {}, { actor, orgId })),
       ),
+      providerGet: os.email.providerGet.handler(({ context }) =>
+        inEmail(context, async (orgId, actor) => {
+          const result = await runtime.query<EmailProviderGetResult>('email.provider.get', {}, { actor, orgId });
+          return attachProviderGetWebhookUrl(result, channels?.apiUrl ?? channels?.publicUrl ?? '');
+        }),
+      ),
+      providerConfigure: os.email.providerConfigure.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) =>
+          configureEmailProviderAccount({
+            runtime,
+            broker: channels?.broker,
+            orgId,
+            actor,
+            input,
+            apiBaseUrl: channels?.apiUrl ?? channels?.publicUrl ?? '',
+          }),
+        ),
+      ),
+      providerTest: os.email.providerTest.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) =>
+          testEmailProviderAccount({
+            runtime,
+            broker: channels?.broker,
+            orgId,
+            actor,
+            idempotencyKey: input.idempotencyKey,
+            apiBaseUrl: channels?.apiUrl ?? channels?.publicUrl ?? '',
+            beforeOutbound: () => {
+              const orgLimit = emailProviderTestsPerOrg.take(orgId);
+              if (!orgLimit.allowed) {
+                throw new DomainError('RATE_LIMITED', 429, 'Bạn vừa kiểm tra kết nối quá nhiều lần, vui lòng thử lại sau một phút');
+              }
+              const globalLimit = emailProviderTestsAll.take('all');
+              if (!globalLimit.allowed) {
+                emailProviderTestsPerOrg.refund(orgId);
+                throw new DomainError('RATE_LIMITED', 429, 'Hệ thống đang bận kiểm tra kết nối nhà cung cấp email, vui lòng thử lại sau ít phút');
+              }
+            },
+          }),
+        ),
+      ),
+      providerDisconnect: os.email.providerDisconnect.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) =>
+          runtime.execute<EmailProviderDisconnectResult>(
+            'email.provider.disconnect',
+            {},
+            { actor, orgId, idempotencyKey: input.idempotencyKey },
+          ),
+        ),
+      ),
       resumeApiGuard: os.email.resumeApiGuard.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) =>
           runtime.execute('email.api_guard.resume', {}, { actor, orgId, idempotencyKey: input.idempotencyKey }),
@@ -12714,6 +12812,21 @@ export function createRpcHandler(
               clickedLinksCount = positive.length;
               topLinkClicks = positive.slice(0, 3).map((link) => link.totalClicks);
             }
+            let byoProvider:
+              | { provider: 'resend' | 'ses' | 'postmark'; status: 'active' | 'auth_error'; webhookConfigured: boolean }
+              | undefined;
+            if (role === 'owner' || role === 'admin') {
+              const providerState = await runtime
+                .query<EmailProviderGetResult>('email.provider.get', {}, { actor, orgId })
+                .catch(() => null);
+              if (providerState?.account) {
+                byoProvider = {
+                  provider: providerState.account.provider,
+                  status: providerState.account.status,
+                  webhookConfigured: providerState.account.webhookConfigured,
+                };
+              }
+            }
             summaryResult = await emailWriter.summarizeCampaign({
               campaignName: detail.campaign.name,
               status: detail.campaign.status,
@@ -12745,6 +12858,7 @@ export function createRpcHandler(
                     abVariantBClicks: detail.analytics.ab.variantB.clicked,
                   }
                 : { abEnabled: detail.campaign.abEnabled, abWinner: detail.campaign.abWinner }),
+              ...(byoProvider ? { byoProvider } : {}),
             });
           } catch (error: unknown) {
             refuseBudget(error);
@@ -16011,6 +16125,54 @@ export function createRpcHandler(
           }),
         ),
       },
+      snags: {
+        list: os.projects.snags.list.handler(projectsQuery('projects.snag.list')),
+        get: os.projects.snags.get.handler(projectsQuery('projects.snag.get')),
+        create: os.projects.snags.create.handler(projectsCommand('projects.snag.create')),
+        update: os.projects.snags.update.handler(projectsCommand('projects.snag.update')),
+        transition: os.projects.snags.transition.handler(projectsCommand('projects.snag.transition')),
+        delete: os.projects.snags.delete.handler(projectsCommand('projects.snag.delete')),
+        linkTask: os.projects.snags.linkTask.handler(projectsCommand('projects.snag.link_task')),
+        dispatchWorkOrder: os.projects.snags.dispatchWorkOrder.handler(
+          projectsCommand('projects.snag.dispatch_work_order'),
+        ),
+      },
+      warranties: {
+        list: os.projects.warranties.list.handler(projectsQuery('projects.warranty.list')),
+        summary: os.projects.warranties.summary.handler(projectsQuery('projects.warranty.summary')),
+        create: os.projects.warranties.create.handler(projectsCommand('projects.warranty.create')),
+        update: os.projects.warranties.update.handler(projectsCommand('projects.warranty.update')),
+        delete: os.projects.warranties.delete.handler(projectsCommand('projects.warranty.delete')),
+        requestRetentionRelease: os.projects.warranties.requestRetentionRelease.handler(
+          projectsCommand('projects.warranty.request_retention_release'),
+        ),
+        markRetentionStatus: os.projects.warranties.markRetentionStatus.handler(
+          projectsCommand('projects.warranty.mark_retention_status'),
+        ),
+        spawnMaintenanceTask: os.projects.warranties.spawnMaintenanceTask.handler(
+          projectsCommand('projects.warranty.spawn_maintenance_task'),
+        ),
+        advise: os.projects.warranties.advise.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectWarrantyAdvisorSource>(
+              'projects.warranty.advisor_source',
+              {
+                projectId: input.projectId,
+                snagId: input.snagId,
+                ...(input.locale ? { locale: input.locale } : {}),
+              },
+              { actor, orgId },
+            );
+            return prepareProjectWarrantyAdvisor(
+              projectWarrantyAdvisorCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
+      },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
@@ -17009,6 +17171,7 @@ export function createRpcHandler(
           }),
         ),
         create: os.sign.template.create.handler(signCommand('sign.template.create')),
+        create_from_envelope: os.sign.template.create_from_envelope.handler(signCommand('sign.template.create_from_envelope')),
         update: os.sign.template.update.handler(signCommand('sign.template.update')),
         shared_summary_set: os.sign.template.shared_summary_set.handler(signCommand('sign.template.shared_summary_set')),
         roles_set: os.sign.template.roles_set.handler(signCommand('sign.template.roles_set')),
@@ -17825,6 +17988,23 @@ export function createRpcHandler(
         draft_reply: os.sign.comment.draft_reply.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             draftSignCommentReply({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+      },
+      changeRequest: {
+        list: os.sign.changeRequest.list.handler(signQuery('sign.envelope.change_requests.list')),
+        resolve: os.sign.changeRequest.resolve.handler(signCommand('sign.envelope.change_request.resolve')),
+        summarize: os.sign.changeRequest.summarize.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            summarizeSignChangeRequests({
               ai: signCoworker,
               runtime,
               orgId,

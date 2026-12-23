@@ -72,10 +72,12 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_meta_field_value',
       'project_milestone',
       'project_saved_view',
+      'project_snag',
       'project_task',
       'project_task_field_value',
       'project_task_label',
       'project_triage_item',
+      'project_warranty',
       'project_work_order',
       'project_work_order_attachment',
       'project_work_order_submission',
@@ -268,7 +270,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_meta_field', table: 'project_meta_field', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_meta_field_value', table: 'project_meta_field_value', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_saved_view', table: 'project_saved_view', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_snag', table: 'project_snag', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_warranty', table: 'project_warranty', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_work_order', table: 'project_work_order', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_work_order_attachment', table: 'project_work_order_attachment', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_work_order_submission', table: 'project_work_order_submission', legalEntityScoped: false, audit: 'command' },
@@ -488,6 +492,12 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.saved_view.save',
       'projects.saved_view.set_shared',
       'projects.settings.goals_toggle',
+      'projects.snag.create',
+      'projects.snag.delete',
+      'projects.snag.dispatch_work_order',
+      'projects.snag.link_task',
+      'projects.snag.transition',
+      'projects.snag.update',
       'projects.sop_playbook.archive',
       'projects.sop_playbook.create',
       'projects.sop_playbook.run_now',
@@ -537,6 +547,12 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage.merge',
       'projects.triage.reopen',
       'projects.triage.snooze',
+      'projects.warranty.create',
+      'projects.warranty.delete',
+      'projects.warranty.mark_retention_status',
+      'projects.warranty.request_retention_release',
+      'projects.warranty.spawn_maintenance_task',
+      'projects.warranty.update',
       'projects.weekly_status.send_mail',
       'projects.weekly_status.share_note',
       'projects.work_order.accept',
@@ -690,6 +706,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.roadmap.signal.rollup',
       'projects.saved_view.list',
       'projects.settings.get',
+      'projects.snag.get',
+      'projects.snag.list',
       'projects.sop_playbook.advisor_inputs',
       'projects.sop_playbook.bottlenecks',
       'projects.sop_playbook.list',
@@ -722,6 +740,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage_assist_source',
       'projects.unassigned_tasks',
       'projects.voice_capture.context',
+      'projects.warranty.advisor_source',
+      'projects.warranty.list',
+      'projects.warranty.summary',
       'projects.weekly_status_source',
       'projects.work_order.attachment.download_meta',
       'projects.work_order.audit_submission_source',
@@ -818,7 +839,10 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.cash_advance.propose_finance_settlement' ||
         command.name === 'projects.cash_advance.reset_finance_link' ||
         command.name === 'projects.material.issue' ||
-        command.name === 'projects.material.return'
+        command.name === 'projects.material.return' ||
+        command.name === 'projects.snag.link_task' ||
+        command.name === 'projects.warranty.request_retention_release' ||
+        command.name === 'projects.warranty.spawn_maintenance_task'
       ) {
         expect(command.writes).toBeUndefined();
       } else {

@@ -28,6 +28,7 @@ import {
   type QuoteLineInput,
   type QuoteLinkCreated,
   type QuoteStatus,
+  type QuoteStockWarningKind,
   type QuoteSuggested,
   type QuoteSummary,
   type SalesOrderSummary,
@@ -54,11 +55,12 @@ import { QuoteMinutesCheck } from './quote-minutes-check.tsx';
 import { QuoteSignHandoff, QuoteSignedBanner, financeModuleInstalled, isCompletedSignQuoteBannerVisible, signEnvelopePollMs, useSignAppEnabled } from './quote-sign-handoff.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { QuotePresetPicker, QuotePresetsDialog } from './quote-presets-dialog.tsx';
+import { QuoteStockPicker, buildStockLineDraft, computeLineStockWarning, type StockPriceMismatch } from './quote-stock-picker.tsx';
 import type { QuoteKickoffSource } from './projects/quote-project-kickoff-dialog.tsx';
 import { Empty, ErrorText, Field, MoneyText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
+import { useFinanceAppEnabled, useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -183,6 +185,12 @@ interface LineDraft {
   discount: string;
   vatRate: string;
   stockItemId: string | null;
+  stockSku?: string | null;
+  stockUnit?: string | null;
+  stockOnHand?: string | null;
+  stockWarning?: QuoteStockWarningKind | null;
+  stockPriceCurrency?: string | null;
+  stockPriceMismatch?: StockPriceMismatch | null;
   optional: boolean;
   selected: boolean;
   // Taken from the sales coworker's suggestion in this editor and not saved yet: marked until the person saves.
@@ -192,6 +200,15 @@ interface LineDraft {
 let nextKey = 1;
 const blank = (kind: 'item' | 'text', vatRate: string): LineDraft => ({ key: nextKey++, kind, description: '', unit: '', quantity: '1', unitPrice: '', discount: '', vatRate, stockItemId: null, optional: false, selected: true });
 const decimal = (value: string): string => value.trim().replace(',', '.');
+
+const normalizeUnit = (value: string): string => value.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+
+const isStockUnitMismatch = (line: Pick<LineDraft, 'stockItemId' | 'stockUnit' | 'unit'>): boolean =>
+  line.stockItemId !== null &&
+  line.stockUnit != null &&
+  normalizeUnit(line.stockUnit) !== '' &&
+  normalizeUnit(line.unit) !== '' &&
+  normalizeUnit(line.unit) !== normalizeUnit(line.stockUnit);
 
 function fromQuote(quote: Quote): LineDraft[] {
   return quote.lines.map((l) => ({
@@ -204,6 +221,7 @@ function fromQuote(quote: Quote): LineDraft[] {
     discount: l.discountPercent === '0' ? '' : l.discountPercent,
     vatRate: l.vatRate ?? '10%',
     stockItemId: l.stockItemId,
+    stockUnit: l.stockItemId && l.unit?.trim() ? l.unit : null,
     optional: l.optional ?? false,
     selected: l.selected ?? true,
   }));
@@ -219,7 +237,7 @@ function toInput(line: LineDraft): QuoteLineInput {
     unitPrice: decimal(line.unitPrice),
     ...(line.discount.trim() ? { discountPercent: decimal(line.discount) } : {}),
     vatRate: line.vatRate,
-    stockItemId: line.stockItemId,
+    stockItemId: isStockUnitMismatch(line) ? null : line.stockItemId,
     ...(line.optional ? { optional: true, selected: line.selected } : {}),
   };
 }
@@ -234,12 +252,14 @@ type SuggestedLine = QuoteSuggested['lines'][number];
 // switch for AI on customers' words off or a refused answer, one line says so and the editor works as it does without AI.
 export function QuoteSuggestions({
   dealId,
+  quoteId,
   room,
   vat,
   currency = 'VND',
   onApply,
 }: {
   dealId: string;
+  quoteId?: string | undefined;
   room: number;
   vat: string;
   currency?: string | undefined;
@@ -273,12 +293,16 @@ export function QuoteSuggestions({
     setApplied(false);
     setError(null);
     setIsPending(false);
-  }, [dealId, currency]);
+  }, [dealId, quoteId, currency]);
 
   const ask = useMutation({
     mutationFn: async (vars: { seq: number; requestCurrency: string }) => {
       const parsed = zBaseCurrency.safeParse(vars.requestCurrency);
-      const result = await client.crm.quotes.suggest(parsed.success ? { dealId, currency: parsed.data } : { dealId });
+      const result = await client.crm.quotes.suggest({
+        dealId,
+        ...(quoteId ? { quoteId } : {}),
+        ...(parsed.success ? { currency: parsed.data } : {}),
+      });
       return { result, ...vars };
     },
     onMutate: () => {
@@ -311,7 +335,28 @@ export function QuoteSuggestions({
   const use = (lines: SuggestedLine[]) => {
     const take = lines.slice(0, Math.max(0, room));
     if (take.length === 0) return;
-    onApply(take.map((l) => ({ key: nextKey++, kind: 'item', description: l.description, unit: l.unit ?? '', quantity: l.quantity, unitPrice: l.unitPrice ?? '', discount: '', vatRate: l.vatRate ?? vat, stockItemId: null, optional: false, selected: true, suggested: true })));
+    onApply(
+      take.map((l) => ({
+        key: nextKey++,
+        kind: 'item',
+        description: l.description,
+        unit: l.unit ?? '',
+        quantity: l.quantity,
+        unitPrice: l.unitPrice ?? '',
+        discount: '',
+        vatRate: l.vatRate ?? vat,
+        stockItemId: l.stockItemId ?? null,
+        stockSku: l.stockSku ?? null,
+        stockUnit: l.stockItemId && l.unit?.trim() ? l.unit : null,
+        stockOnHand: l.stockOnHand ?? null,
+        stockWarning: l.stockWarning ?? null,
+        stockPriceCurrency: null,
+        stockPriceMismatch: null,
+        optional: false,
+        selected: true,
+        suggested: true,
+      })),
+    );
     setShown((current) => current.filter((l) => !take.includes(l)));
     setApplied(true);
   };
@@ -338,7 +383,29 @@ export function QuoteSuggestions({
                 <div className="min-w-0 space-y-0.5">
                   <p className="break-words font-medium">{l.description}</p>
                   <p className="text-xs text-muted-foreground tabular-nums">{l.unit ? t('line', { quantity: l.quantity, unit: l.unit, price: price(l) }) : t('lineNoUnit', { quantity: l.quantity, price: price(l) })}</p>
-                  <Badge variant="outline">{t('badge')}</Badge>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <Badge variant="outline">{t('badge')}</Badge>
+                    {l.stockItemId && l.stockSku && (
+                      <Badge variant="secondary" className="font-mono text-xs tabular-nums" data-testid="quote-suggest-stock-sku">
+                        {t('stockSku', { sku: l.stockSku })}
+                      </Badge>
+                    )}
+                    {l.stockItemId && l.stockOnHand != null && (
+                      <Badge variant="outline" className="tabular-nums" data-testid="quote-suggest-stock-onhand">
+                        {t('stockOnHandProvisional', { onHand: l.stockOnHand })}
+                      </Badge>
+                    )}
+                    {l.stockWarning === 'out_of_stock' && (
+                      <Badge variant="destructive" data-testid="quote-suggest-stock-warning">
+                        {t('stockOutOfStock')}
+                      </Badge>
+                    )}
+                    {l.stockWarning === 'low_stock' && (
+                      <Badge variant="warning" data-testid="quote-suggest-stock-warning">
+                        {t('stockLowStock')}
+                      </Badge>
+                    )}
+                  </div>
                 </div>
                 <div className="flex gap-1">
                   <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} disabled={room <= 0} onClick={() => use([l])} aria-label={t('applyLine', { n: String(i + 1) })}>
@@ -435,6 +502,7 @@ export function QuoteEditor({
     }),
   );
   const earlier = useQuery({ ...orpc.crm.quotes.list.queryOptions({ input: { partyId: quote.partyId, limit: 20 } }), enabled: !readOnly });
+  const financeEnabled = useFinanceAppEnabled(!readOnly);
   const resolvedOrgBaseCurrency = defaults.data?.baseCurrency ?? orgBaseCurrencyProp;
   const orgBaseCurrency = resolvedOrgBaseCurrency ?? fallbackCurrency ?? 'VND';
   const presetsMatchQuoteCurrency =
@@ -461,6 +529,36 @@ export function QuoteEditor({
     mutationFn: (quoteId: string) => queryClient.fetchQuery(orpc.crm.quotes.get.queryOptions({ input: { quoteId } })),
     onSuccess: (source) => setLines((current) => [...current, ...fromQuote(source)].slice(0, QUOTE_LINES_MAX)),
   });
+
+  const handleCurrencyChange = (nextCurrency: string) => {
+    const normalizedNext = nextCurrency.trim().toUpperCase();
+    setCurrency(nextCurrency);
+    setLines((current) =>
+      current.map((line) => {
+        if (line.stockPriceCurrency && line.stockPriceCurrency !== normalizedNext && line.unitPrice.trim() !== '') {
+          // Never carry an auto-filled stock last-sold price across currencies silently (#11934).
+          return {
+            ...line,
+            unitPrice: '',
+            stockPriceCurrency: null,
+            stockPriceMismatch: { price: line.unitPrice, currency: line.stockPriceCurrency },
+          };
+        }
+        if (line.stockPriceMismatch && line.stockPriceMismatch.currency === normalizedNext) {
+          if (line.unitPrice.trim() === '') {
+            return {
+              ...line,
+              unitPrice: line.stockPriceMismatch.price,
+              stockPriceCurrency: normalizedNext,
+              stockPriceMismatch: null,
+            };
+          }
+          return { ...line, stockPriceMismatch: null };
+        }
+        return line;
+      }),
+    );
+  };
 
   const patch = (key: number, change: Partial<LineDraft>) => setLines((current) => current.map((l) => (l.key === key ? { ...l, ...change } : l)));
   const move = (index: number, by: -1 | 1) =>
@@ -556,13 +654,68 @@ export function QuoteEditor({
                 )}
               </section>
             )}
+            {!isDraft && quote.customerResponseAction && (
+              <section
+                className="space-y-1 rounded-lg border border-border bg-muted/40 p-3 text-sm"
+                data-testid="quote-customer-response-record"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-medium text-foreground">
+                    {quote.customerResponseAction === 'decline'
+                      ? t('editor.customerResponseDeclinedTitle')
+                      : t('editor.customerResponseRevisionTitle')}
+                  </p>
+                  <Badge variant="outline">{t('editor.customerResponseUntrustedBadge')}</Badge>
+                </div>
+                {quote.customerResponseReasonCode && (
+                  <p className="text-muted-foreground">
+                    {t('editor.customerResponseReason', {
+                      reason: t(`editor.customerResponseReasons.${quote.customerResponseReasonCode}`),
+                    })}
+                  </p>
+                )}
+                {quote.customerResponseAt && (
+                  <p className="text-muted-foreground">
+                    {t('editor.customerResponseAt', {
+                      time: formatDate(vietnamToday(new Date(quote.customerResponseAt)), locale),
+                    })}
+                  </p>
+                )}
+                {quote.customerResponseNote && (
+                  <p className="break-words whitespace-pre-line text-muted-foreground">
+                    {t('editor.customerResponseNote', { note: quote.customerResponseNote })}
+                  </p>
+                )}
+              </section>
+            )}
 
             {!readOnly && (
               <div className="space-y-3">
-                {(presetsMatchQuoteCurrency || others.length > 0) && (
+                {(presetsMatchQuoteCurrency || financeEnabled || others.length > 0) && (
                   <div className="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5 sm:grid-cols-2">
+                    {financeEnabled && (
+                      <div className={presetsMatchQuoteCurrency || others.length > 0 ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
+                        <QuoteStockPicker
+                          quoteId={quote.id}
+                          partyId={quote.partyId}
+                          currency={quoteCurrency}
+                          room={QUOTE_LINES_MAX - lines.length}
+                          onInsert={(item) =>
+                            setLines((current) =>
+                              [
+                                ...current,
+                                {
+                                  key: nextKey++,
+                                  ...buildStockLineDraft(item, quoteCurrency, vat),
+                                },
+                              ].slice(0, QUOTE_LINES_MAX),
+                            )
+                          }
+                        />
+                      </div>
+                    )}
                     {presetsMatchQuoteCurrency && (
-                      <div className={others.length > 0 ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
+                      <div className={financeEnabled || others.length > 0 ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
                         <QuotePresetPicker
                           room={QUOTE_LINES_MAX - lines.length}
                           canEdit={canEdit}
@@ -592,7 +745,7 @@ export function QuoteEditor({
                       </div>
                     )}
                     {others.length > 0 && (
-                      <div className={presetsMatchQuoteCurrency ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
+                      <div className={presetsMatchQuoteCurrency !== financeEnabled ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
                         <Field label={t('editor.copyFrom')}>
                           {(c) => (
                             <NativeSelect
@@ -618,6 +771,7 @@ export function QuoteEditor({
                 <QuoteSuggestions
                   key={quoteCurrency}
                   dealId={quote.dealId}
+                  quoteId={quote.id}
                   room={QUOTE_LINES_MAX - lines.length}
                   vat={vat}
                   currency={quoteCurrency}
@@ -659,10 +813,42 @@ export function QuoteEditor({
                           {(c) => <Input {...c} inputMode="decimal" disabled={readOnly} value={line.quantity} onChange={(e) => patch(line.key, { quantity: e.target.value })} />}
                         </Field>
                         <Field label={t('editor.unit')} className="sm:col-span-1">
-                          {(c) => <Input {...c} maxLength={QUOTE_UNIT_MAX} disabled={readOnly} value={line.unit} onChange={(e) => patch(line.key, { unit: e.target.value })} />}
+                          {(c) => (
+                            <Input
+                              {...c}
+                              maxLength={QUOTE_UNIT_MAX}
+                              disabled={readOnly}
+                              value={line.unit}
+                              onChange={(e) => patch(line.key, { unit: e.target.value })}
+                              onBlur={() => {
+                                // Unlink on blur (and in toInput on submit) when the edited unit disagrees with the stock item's
+                                // unit so retyping the same unit mid-keystroke never destroys the stock link, while mismatched
+                                // units never reach Finance handoff at factor 1.
+                                if (isStockUnitMismatch(line)) {
+                                  patch(line.key, {
+                                    stockItemId: null,
+                                    stockSku: null,
+                                    stockUnit: null,
+                                    stockOnHand: null,
+                                    stockWarning: null,
+                                    stockPriceCurrency: null,
+                                    stockPriceMismatch: null,
+                                  });
+                                }
+                              }}
+                            />
+                          )}
                         </Field>
                         <Field label={t('editor.unitPrice')} className="sm:col-span-2">
-                          {(c) => <Input {...c} inputMode="decimal" disabled={readOnly} value={line.unitPrice} onChange={(e) => patch(line.key, { unitPrice: e.target.value })} />}
+                          {(c) => (
+                            <Input
+                              {...c}
+                              inputMode="decimal"
+                              disabled={readOnly}
+                              value={line.unitPrice}
+                              onChange={(e) => patch(line.key, { unitPrice: e.target.value, stockPriceCurrency: null, stockPriceMismatch: null })}
+                            />
+                          )}
                         </Field>
                         <Field label={t('editor.discount')} className="sm:col-span-1">
                           {(c) => <Input {...c} inputMode="decimal" disabled={readOnly} value={line.discount} onChange={(e) => patch(line.key, { discount: e.target.value })} />}
@@ -681,6 +867,72 @@ export function QuoteEditor({
                         </Field>
                       </>
                     )}
+                    {line.kind === 'item' && line.stockItemId && !isStockUnitMismatch(line) && (() => {
+                      const liveWarning =
+                        line.stockOnHand != null
+                          ? computeLineStockWarning(decimal(line.quantity), line.stockOnHand)
+                          : (line.stockWarning ?? null);
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:col-span-6" data-testid="quote-line-stock-meta">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="secondary" className="font-mono text-xs tabular-nums" data-testid="quote-line-stock-sku">
+                              {line.stockSku ? t('stockPicker.skuBadge', { sku: line.stockSku }) : t('stockPicker.linkedBadge')}
+                            </Badge>
+                            {line.stockOnHand != null && (
+                              <Badge variant="outline" className="tabular-nums" data-testid="quote-line-stock-onhand">
+                                {line.unit
+                                  ? t('stockPicker.onHandWithUnit', { onHand: line.stockOnHand, unit: line.unit })
+                                  : t('stockPicker.onHand', { onHand: line.stockOnHand })}
+                              </Badge>
+                            )}
+                            {liveWarning === 'out_of_stock' && (
+                              <Badge variant="destructive" data-testid="quote-line-stock-warning">
+                                {t('stockPicker.outOfStockProvisional')}
+                              </Badge>
+                            )}
+                            {liveWarning === 'low_stock' && (
+                              <Badge variant="warning" data-testid="quote-line-stock-warning">
+                                {t('stockPicker.lowStockProvisional')}
+                              </Badge>
+                            )}
+                            {line.stockPriceMismatch &&
+                              line.unitPrice === '' &&
+                              line.stockPriceMismatch.currency !== quoteCurrency && (
+                                <span className="text-muted-foreground" role="status" data-testid="quote-line-currency-mismatch">
+                                  {t('stockPicker.currencyMismatch', {
+                                    price: formatMoney(line.stockPriceMismatch.price, locale, line.stockPriceMismatch.currency),
+                                    itemCurrency: line.stockPriceMismatch.currency,
+                                    quoteCurrency,
+                                  })}
+                                </span>
+                              )}
+                          </div>
+                          {!readOnly && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="min-h-11 px-2 text-xs md:min-h-7"
+                              aria-label={t('stockPicker.unlinkAria')}
+                              onClick={() =>
+                                patch(line.key, {
+                                  stockItemId: null,
+                                  stockSku: null,
+                                  stockUnit: null,
+                                  stockOnHand: null,
+                                  stockWarning: null,
+                                  stockPriceCurrency: null,
+                                  stockPriceMismatch: null,
+                                })
+                              }
+                              data-testid="quote-line-stock-unlink"
+                            >
+                              {t('stockPicker.unlink')}
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    })()}
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 sm:col-span-6">
                       <div className="flex flex-wrap items-center gap-2">
                         {line.suggested && <Badge variant="outline">{t('suggest.badge')}</Badge>}
@@ -823,7 +1075,7 @@ export function QuoteEditor({
                     disabled={readOnly}
                     className="w-full"
                     value={quoteCurrency}
-                    onChange={(e) => setCurrency(e.target.value)}
+                    onChange={(e) => handleCurrencyChange(e.target.value)}
                     data-testid="quote-currency-select"
                   >
                     {currencyOptions.map((code) => (
@@ -919,6 +1171,7 @@ function QuoteRow({
   onCreateProject,
   confirmedOrder,
   heldLines,
+  hasActiveRevision = false,
   onAccepted,
   onOpen,
 }: {
@@ -937,6 +1190,7 @@ function QuoteRow({
   onCreateProject: () => void;
   confirmedOrder?: Pick<SalesOrderSummary, 'id' | 'number'> | null | undefined;
   heldLines?: ReadonlyMap<number, 'draft' | 'issued'> | null | undefined;
+  hasActiveRevision?: boolean | undefined;
   onAccepted: (decided: QuoteDecided) => void;
   onOpen: () => void;
 }) {
@@ -1101,7 +1355,7 @@ function QuoteRow({
                     {decisionWords('decline')}
                   </DropdownMenuItem>
                 )}
-                {canEdit && (quote.status === 'sent' || quote.status === 'declined') && paymentStatus === 'unpaid' && (
+                {canEdit && !hasActiveRevision && (quote.status === 'sent' || quote.status === 'declined') && paymentStatus === 'unpaid' && (
                   <DropdownMenuItem onClick={() => revise.mutate({ quoteId: quote.id })}>{t('row.revise')}</DropdownMenuItem>
                 )}
                 {canManagePayment && paymentStatus === 'unpaid' && withFinance && quote.paymentCode && (
@@ -1148,6 +1402,51 @@ function QuoteRow({
           </div>
         </div>
       </div>
+      {quote.customerResponseAction && (
+        <section
+          className="space-y-1.5 rounded-md border border-border bg-muted/30 p-3 text-xs"
+          data-testid="quote-row-customer-response"
+        >
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <p className="text-sm font-medium text-foreground">
+                  {quote.customerResponseAction === 'decline'
+                    ? t('editor.customerResponseDeclinedTitle')
+                    : t('editor.customerResponseRevisionTitle')}
+                </p>
+                <Badge variant="outline">{t('editor.customerResponseUntrustedBadge')}</Badge>
+              </div>
+              {quote.customerResponseReasonCode && (
+                <p className="text-muted-foreground">
+                  {t('editor.customerResponseReason', {
+                    reason: t(`editor.customerResponseReasons.${quote.customerResponseReasonCode}`),
+                  })}
+                </p>
+              )}
+              {quote.customerResponseNote && (
+                <p className="break-words whitespace-pre-line text-muted-foreground">
+                  {t('editor.customerResponseNote', { note: quote.customerResponseNote })}
+                </p>
+              )}
+            </div>
+            {canEdit && !hasActiveRevision && (quote.status === 'sent' || quote.status === 'declined') && paymentStatus === 'unpaid' && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                loading={revise.isPending}
+                disabled={revise.isPending}
+                onClick={() => revise.mutate({ quoteId: quote.id })}
+                data-testid="quote-row-customer-response-revise"
+              >
+                {t('editor.customerResponseReviseCta')}
+              </Button>
+            )}
+          </div>
+        </section>
+      )}
       {(quote.status === 'sent' || quote.status === 'accepted') && paymentStatus === 'proposed' && (
         <ProposalSurface proposed className="space-y-2 p-3" data-testid="quote-payment-proposal">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -1465,6 +1764,7 @@ export function DealQuotes({
                 onCreateProject={() => setKickoffQuote(q)}
                 confirmedOrder={confirmedOrder}
                 heldLines={heldLinesForOrder(confirmedOrder)}
+                hasActiveRevision={quotes.data?.some((other) => other.revisesId === q.id && other.status !== 'superseded') ?? false}
                 onAccepted={handleQuoteAccepted}
                 onOpen={() => setOpenId(q.id)}
               />

@@ -677,6 +677,12 @@ async function computeGuardMetrics(
   `.execute(ctx.trx);
   const apiDailySentToday = Number(apiTodayRows[0]?.cnt ?? 0);
   const evalResult = evaluateMarketingGuardRates({ sentCount, complaintCount, hardBounceCount });
+  const byoSettingRow = await ctx.trx
+    .selectFrom('ludy_email.marketing_setting')
+    .select(['byo_complaints_supported'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const byoComplaints = byoSettingRow?.byo_complaints_supported ?? null;
 
   return {
     metrics: {
@@ -691,7 +697,7 @@ async function computeGuardMetrics(
       sentThisMonth,
       effectiveMonthlyCap: setting.monthlySendCap ?? defaultMonthlySendCap(),
       apiDailySentToday,
-      complaintsSupported: complaintsSupported(),
+      complaintsSupported: byoComplaints !== null ? byoComplaints : complaintsSupported(),
     },
     breached: evalResult.breached,
     pauseReason: evalResult.reason,

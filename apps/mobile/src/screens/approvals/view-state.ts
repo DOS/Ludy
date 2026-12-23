@@ -261,6 +261,18 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: '{count} đánh giá hài lòng trên cổng khách hàng dưới 4 sao cần xử lý khắc phục',
     en: '{count} client portal CSAT rating(s) at 3 stars or below need recovery follow-up',
   },
+  'projects.retentionReleaseDueSoon': {
+    vi: '{count} khoản tiền giữ lại bảo hành dự án sắp đến hạn giải tỏa trong 14 ngày',
+    en: '{count} project retention holdback(s) due for release within 14 days',
+  },
+  'projects.warrantyExpiringSoon': {
+    vi: '{count} thẻ bảo hành dự án sắp hết hạn trong 30 ngày',
+    en: '{count} project warranty(s) expiring within 30 days',
+  },
+  'projects.warrantyDefectSlaBreach': {
+    vi: '{count} phiếu báo lỗi bảo hành đã quá hạn SLA xử lý',
+    en: '{count} warranty defect ticket(s) breached SLA response deadline',
+  },
   'projects.triageReadyToNotify': {
     vi: '{count} yêu cầu từ hội thoại khách hàng đã hoàn thành công việc, sẵn sàng báo khách',
     en: '{count} client conversation request(s) finished work and are ready to report back to the client',

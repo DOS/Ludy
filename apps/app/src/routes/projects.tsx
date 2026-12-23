@@ -99,6 +99,7 @@ import {
   ProjectsGoalsToggleControl,
 } from '../components/project-goals-panel.tsx';
 import { ProjectMeetingsCard } from '../components/project-meetings-card.tsx';
+import type { SourceTabKind } from '../components/project-tasks-from-source-dialog.tsx';
 import { ProjectMilestonesDialog, ProjectMilestonesStrip } from '../components/project-milestones-panel.tsx';
 import { ProjectBudgetPill } from '../components/projects/project-budget-card.tsx';
 import { VoiceMicIcon } from '../components/projects/voice-mic-icon.tsx';
@@ -207,6 +208,11 @@ const LazyProjectLabelsDialog = lazy(() =>
 const LazyProjectPortalPanel = lazy(() =>
   import('../components/project-portal-panel.tsx').then((m) => ({
     default: m.ProjectPortalPanel,
+  })),
+);
+const LazyProjectSnagsWarrantyPanel = lazy(() =>
+  import('../components/projects/project-snags-warranty-panel.tsx').then((m) => ({
+    default: m.ProjectSnagsWarrantyPanel,
   })),
 );
 const LazyProjectPortalDocReminderVyCard = lazy(() =>
@@ -1731,6 +1737,15 @@ export function ProjectDetailView({
   const [timeFilters, setTimeFilters] = useState<ProjectTimeFilterState>(EMPTY_PROJECT_TIME_FILTER);
   const [attachOpen, setAttachOpen] = useState(false);
   const [proposeSourceOpen, setProposeSourceOpen] = useState(false);
+  const [proposeSourceTarget, setProposeSourceTarget] = useState<{
+    tab: SourceTabKind;
+    sourceId?: string;
+    sourceTitle?: string;
+  } | null>(null);
+  const openProposeSource = (target: { tab: SourceTabKind; sourceId?: string; sourceTitle?: string } | null = null) => {
+    setProposeSourceTarget(target);
+    setProposeSourceOpen(true);
+  };
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [columnsOpen, setColumnsOpen] = useState(false);
@@ -1933,6 +1948,8 @@ export function ProjectDetailView({
     setSavedViewClearKey((n) => n + 1);
     setKernelViewClearKey((n) => n + 1);
     lastSelectedTaskIdRef.current = null;
+    setProposeSourceOpen(false);
+    setProposeSourceTarget(null);
   }, [slug, id]);
 
   useEffect(() => {
@@ -2029,7 +2046,7 @@ export function ProjectDetailView({
   });
   const timeTasksQuery = useQuery({
     ...orpc.projects.board.queryOptions({ input: { projectId: id } }),
-    enabled: view === 'time' || view === 'portal',
+    enabled: view === 'time' || view === 'portal' || view === 'snags_warranty',
     retry: false,
   });
   const projectTriageBadgeQuery = useQuery(
@@ -3257,11 +3274,13 @@ export function ProjectDetailView({
             ? t('detail.viewAnalytics')
             : view === 'portal'
               ? t('detail.viewPortal')
-              : view === 'notes'
-                ? t('detail.viewNotes')
-                : view === 'automations'
-                  ? t('detail.viewAutomations')
-                  : t('detail.workItemsTab');
+              : view === 'snags_warranty'
+                ? t('detail.viewSnagsWarranty')
+                : view === 'notes'
+                  ? t('detail.viewNotes')
+                  : view === 'automations'
+                    ? t('detail.viewAutomations')
+                    : t('detail.workItemsTab');
 
   const filterPositions = seats.map((seat) => ({
     id: seat.id,
@@ -3517,7 +3536,11 @@ export function ProjectDetailView({
   const activeCustomFields = (board.customFields ?? []).filter((f) => f.archivedAt === null);
   const activeRollups = (board.customFieldRollups ?? []).filter((r) => r.count > 0);
   const isMoreTabActive =
-    view === 'triage' || view === 'analytics' || view === 'portal' || view === 'automations';
+    view === 'triage' ||
+    view === 'analytics' ||
+    view === 'portal' ||
+    view === 'snags_warranty' ||
+    view === 'automations';
   const moreTabBadgeCount =
     projectTriagePendingCount + (automationsTabEnabled ? pendingAutomationProposalsCount : 0);
   const handleExportCsv = () => {
@@ -3817,6 +3840,18 @@ export function ProjectDetailView({
                     <span>{t('detail.viewPortal')}</span>
                     {view === 'portal' && <ProjectIcon name="check" className="size-3.5" />}
                   </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('snags_warranty')}
+                    data-testid="view-toggle-snags-warranty"
+                    aria-current={view === 'snags_warranty' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'snags_warranty' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewSnagsWarranty')}</span>
+                    {view === 'snags_warranty' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
                   {automationsTabEnabled && (
                     <DropdownMenuItem
                       onClick={() => handleViewChange('automations')}
@@ -4009,7 +4044,7 @@ export function ProjectDetailView({
                 )}
                 {project.canWrite && project.status !== 'archived' && (
                   <DropdownMenuItem
-                    onClick={() => setProposeSourceOpen(true)}
+                    onClick={() => openProposeSource(null)}
                     data-testid="propose-tasks-from-source-button"
                     className="max-md:min-h-11"
                   >
@@ -4254,7 +4289,7 @@ export function ProjectDetailView({
             canEdit={project.canWrite && project.status !== 'archived'}
             onOpenWeeklyStatus={() => setWeeklyStatusOpen((prev) => !prev)}
             onOpenProposeFromSource={
-              project.canWrite && project.status !== 'archived' ? () => setProposeSourceOpen(true) : undefined
+              project.canWrite && project.status !== 'archived' ? () => openProposeSource(null) : undefined
             }
             onToggleCalendarSchedule={
               view === 'calendar' ? () => setCalendarVyPanelOpen((prev) => !prev) : undefined
@@ -4897,6 +4932,7 @@ export function ProjectDetailView({
               slug={slug}
               isOrgAdmin={currentOrgRole === 'owner' || currentOrgRole === 'admin'}
               projectBillingMode={project.billingMode ?? null}
+              projectVisibility={project.visibility}
               tasks={resolveTimeTabTasks({
                 boardFiltered,
                 boardTasks: board.tasks,
@@ -4908,6 +4944,34 @@ export function ProjectDetailView({
             />
           </Suspense>
         </div>
+      ) : view === 'snags_warranty' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectSnagsWarrantyPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            projectCurrency={
+              project.budgetCurrency === 'USD' || project.budgetCurrency === 'EUR'
+                ? project.budgetCurrency
+                : 'VND'
+            }
+            canWrite={project.canWrite}
+            canManage={project.canManage}
+            currentUserId={currentUserId}
+            tasks={resolveTimeTabTasks({
+              boardFiltered,
+              boardTasks: board.tasks,
+              unfilteredTasks: timeTasksQuery.data?.tasks,
+            })}
+            members={members}
+            onOpenTask={(taskId) => {
+              handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
+            }}
+            onOpenPortalTab={() => handleViewChange('portal')}
+          />
+        </Suspense>
       ) : view === 'automations' ? (
         <div className="mx-auto w-full max-w-5xl py-1" data-testid="project-automations-tab-panel">
           <Suspense fallback={<ListSkeleton rows={4} />}>
@@ -5254,7 +5318,7 @@ export function ProjectDetailView({
               project.canWrite && project.status !== 'archived' ? () => setQuickAddOpen(true) : undefined
             }
             onOpenVyPropose={
-              project.canWrite && project.status !== 'archived' ? () => setProposeSourceOpen(true) : undefined
+              project.canWrite && project.status !== 'archived' ? () => openProposeSource(null) : undefined
             }
             onOpenFromTemplate={
               project.canWrite && project.status !== 'archived'
@@ -5563,7 +5627,23 @@ export function ProjectDetailView({
               </section>
             )}
 
-            <ProjectMeetingsCard projectId={project.id} />
+            <ProjectMeetingsCard
+              projectId={project.id}
+              projectName={project.name}
+              showEmptyActions={project.status !== 'archived'}
+              onExtractTasksFromMeeting={
+                project.canWrite && project.status !== 'archived'
+                  ? (meetingId, meetingTitle) => {
+                      setInfoDrawerOpen(false);
+                      openProposeSource({
+                        tab: 'meeting',
+                        sourceId: meetingId,
+                        ...(meetingTitle ? { sourceTitle: meetingTitle } : {}),
+                      });
+                    }
+                  : undefined
+              }
+            />
 
             {Boolean(project.crmQuoteId) && (
               <Suspense fallback={null}>
@@ -5778,11 +5858,17 @@ export function ProjectDetailView({
         <Suspense fallback={null}>
           <LazyProjectTasksFromSourceDialog
             open={proposeSourceOpen}
-            onOpenChange={setProposeSourceOpen}
+            onOpenChange={(next) => {
+              setProposeSourceOpen(next);
+              if (!next) setProposeSourceTarget(null);
+            }}
             slug={slug}
             projectId={project.id}
             projectName={project.name}
             disabled={!project.canWrite}
+            initialTab={proposeSourceTarget?.tab}
+            initialSourceId={proposeSourceTarget?.sourceId}
+            initialSourceTitle={proposeSourceTarget?.sourceTitle}
           />
         </Suspense>
       )}

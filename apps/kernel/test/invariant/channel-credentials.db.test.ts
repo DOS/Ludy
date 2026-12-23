@@ -40,6 +40,8 @@ const SEALED_STORES = [
   // #9548 (graduated from Step 0 #9557): CredentialBroker-sealed CRM BYO enrichment connector API keys (definer-only table; pinned in enrichment-connectors.db.test.ts).
   'ludy_crm.enrichment_connector_secret.envelope',
   'ludy_email.dkim_key.envelope',
+  // #11940 (graduated from Step 0 #11996): CredentialBroker-sealed per-org BYO email provider outbound & webhook secrets (definer-only MACHINERY table; pinned in email-provider-account.db.test.ts).
+  'ludy_email.provider_account_secret.envelope',
   'ludy_hr.chat_channel_target.envelope',
   'ludy_kernel.calendar_credential.envelope',
   'ludy_kernel.credential.envelope',

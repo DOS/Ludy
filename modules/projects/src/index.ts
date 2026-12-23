@@ -286,6 +286,54 @@ export {
   projectBudgetLineVarianceSummary,
 };
 import {
+  advanceMaintenanceDate,
+  loadProjectHandoverSnagsSnapshot,
+  projectSnagCommands,
+  projectSnagCreate,
+  projectSnagDelete,
+  projectSnagDispatchWorkOrder,
+  projectSnagGet,
+  projectSnagLinkTask,
+  projectSnagList,
+  projectSnagQueries,
+  projectSnagTransition,
+  projectSnagUpdate,
+  projectWarrantyCommands,
+  projectWarrantyCreate,
+  projectWarrantyDelete,
+  projectWarrantyList,
+  projectWarrantyMarkRetentionStatus,
+  projectWarrantyQueries,
+  projectWarrantyRequestRetentionRelease,
+  projectWarrantySpawnMaintenanceTask,
+  projectWarrantySummary,
+  projectWarrantyUpdate,
+} from './snags-warranty.ts';
+export {
+  advanceMaintenanceDate,
+  loadProjectHandoverSnagsSnapshot,
+  projectSnagCommands,
+  projectSnagCreate,
+  projectSnagDelete,
+  projectSnagDispatchWorkOrder,
+  projectSnagGet,
+  projectSnagLinkTask,
+  projectSnagList,
+  projectSnagQueries,
+  projectSnagTransition,
+  projectSnagUpdate,
+  projectWarrantyCommands,
+  projectWarrantyCreate,
+  projectWarrantyDelete,
+  projectWarrantyList,
+  projectWarrantyMarkRetentionStatus,
+  projectWarrantyQueries,
+  projectWarrantyRequestRetentionRelease,
+  projectWarrantySpawnMaintenanceTask,
+  projectWarrantySummary,
+  projectWarrantyUpdate,
+};
+import {
   projectBudgetLineAdvisorInputs,
   projectBudgetLineAdvisorQueries,
   stripBoqAdvisorPii,
@@ -296,6 +344,20 @@ export {
   projectBudgetLineAdvisorQueries,
   stripBoqAdvisorPii,
   type ProjectBoqAdvisorInputsSource,
+};
+import {
+  projectWarrantyAdvisorQueries,
+  projectWarrantyAdvisorSource,
+  splitWarrantyScopeClauses,
+  stripWarrantyAdvisorPii,
+  type ProjectWarrantyAdvisorSource,
+} from './warranty-advisor.ts';
+export {
+  projectWarrantyAdvisorQueries,
+  projectWarrantyAdvisorSource,
+  splitWarrantyScopeClauses,
+  stripWarrantyAdvisorPii,
+  type ProjectWarrantyAdvisorSource,
 };
 import {
   projectCostControlAuditQueries,
@@ -1350,6 +1412,8 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectCashAdvanceCommands,
   ...projectMaterialCommands,
   ...projectBudgetLineCommands,
+  ...projectSnagCommands,
+  ...projectWarrantyCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1439,6 +1503,9 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCashAdvanceQueries,
   ...projectMaterialQueries,
   ...projectBudgetLineQueries,
+  ...projectSnagQueries,
+  ...projectWarrantyQueries,
+  ...projectWarrantyAdvisorQueries,
   ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,
   ...projectImportAssistQueries,

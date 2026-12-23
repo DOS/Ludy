@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, type X509Certificate } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
@@ -35,6 +35,7 @@ import {
   PORTAL_SESSION_HEADER,
   PORTAL_TOKEN_HEADER,
   PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES,
+  PROJECT_SNAG_PHOTO_MAX_BYTES,
   PROJECT_PORTAL_TOKEN_PATTERN,
   NOTE_SHARE_PAGE_PREFIX,
   PROJECT_INTAKE_PAGE_PREFIX,
@@ -229,6 +230,13 @@ import { exportAad, exportSealer } from './export-seal.ts';
 import { streamedBody } from './owner-run-export.ts';
 import { MAX_EMAIL_BYTES, acceptInboundEmail, secretMatches } from './inbound.ts';
 import { MAX_MAIL_WEBHOOK_BYTES, acceptMailWebhook } from './mail-events.ts';
+import {
+  EMAIL_PROVIDER_WEBHOOKS_PER_MINUTE,
+  EMAIL_PROVIDER_WEBHOOK_PATH,
+  acceptEmailProviderWebhook,
+  isValidEmailProviderName,
+  isValidEmailProviderWebhookKey,
+} from './email-provider-webhook.ts';
 import { MAX_BANK_FEED_WEBHOOK_BYTES, acceptBankFeedWebhook } from './bank-feed-webhook.ts';
 import { BANK_FEED_HOOKS_PER_MINUTE, MAX_BANK_FEED_HOOK_BYTES, acceptBankFeedHook, bankFeedHookAckOf } from './bank-feed-hook.ts';
 import {
@@ -378,7 +386,7 @@ import {
   runKioskQr,
   runKioskStatus,
 } from './hr-kiosk-http.ts';
-import { QuoteAcceptError, quoteAcceptPublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
+import { QuoteAcceptError, quoteAcceptPublic, quoteDeclinePublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_DECLINES_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
@@ -464,6 +472,12 @@ import {
   PORTAL_PUBLIC_CHANGE_ORDER_TOKEN_DECIDES_PER_MINUTE,
   PORTAL_PUBLIC_CSAT_SUBMITS_PER_MINUTE,
   PORTAL_PUBLIC_CSAT_TOKEN_SUBMITS_PER_MINUTE,
+  PORTAL_PUBLIC_DEFECT_PHOTO_TOKEN_UPLOADS_PER_MINUTE,
+  PORTAL_PUBLIC_DEFECT_PHOTO_UPLOAD_MAX_CONCURRENT,
+  PORTAL_PUBLIC_DEFECT_PHOTO_UPLOAD_PER_IP_CONCURRENT,
+  PORTAL_PUBLIC_DEFECT_PHOTO_UPLOADS_PER_MINUTE,
+  PORTAL_PUBLIC_DEFECT_SUBMITS_PER_MINUTE,
+  PORTAL_PUBLIC_DEFECT_TOKEN_SUBMITS_PER_MINUTE,
   PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE,
   PORTAL_PUBLIC_DOC_REQUEST_TOKEN_UPLOADS_PER_MINUTE,
   PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT,
@@ -481,6 +495,8 @@ import {
   handleProjectPortalDocumentRequestDownload,
   portalChangeOrderDecide,
   portalCsatSubmit,
+  portalDefectPhotoUpload,
+  portalDefectSubmit,
   portalDeliverableDownload,
   portalDocumentRequestUpload,
   portalFeedbackSubmit,
@@ -547,6 +563,9 @@ import {
   SIGN_ATTACHMENTS_PER_MINUTE,
   SIGN_DELEGATES_PER_MINUTE,
   SIGN_COMMENTS_PER_MINUTE,
+  SIGN_CHANGE_REQUESTS_PER_MINUTE,
+  SIGN_TOKEN_CHANGE_REQUESTS_PER_MINUTE,
+  runSignChangeRequest,
   SIGN_ENGAGEMENT_PER_MINUTE,
   SIGN_TOKEN_ENGAGEMENT_PER_MINUTE,
   runSignPageEngagement,
@@ -782,6 +801,10 @@ export interface HttpDeps {
   unsubscribeKeyRing?: UnsubscribeKeyRing;
   // Refused requests per minute per client address on POST /webhooks/mail/:provider (counted on 400/401, peeked before bodyLimit).
   mailWebhookLimit?: RateLimiter;
+  // Refused requests per minute per client address + webhookKey on POST /webhooks/mail/org/:provider/:webhookKey (#11940, Wave C5b).
+  emailProviderWebhookLimit?: RateLimiter;
+  // Separate higher per-IP ceiling across webhook keys to cap key-guessing without letting one misconfigured org starve peers on shared ESP IPs.
+  emailProviderWebhookIpLimit?: RateLimiter;
   // The bank feed adapters that take signed notices, by provider id (ADR-0039): POST /api/bank-feed/<id>/webhook exists
   // for these alone, with finance installed.
   bankFeedWebhooks?: Readonly<Record<string, BankFeedProvider>>;
@@ -904,6 +927,8 @@ export interface HttpDeps {
   quoteLimit?: RateLimiter;
   quoteAcceptLimit?: RateLimiter;
   quoteAcceptTokenLimit?: RateLimiter;
+  quoteDeclineLimit?: RateLimiter;
+  quoteDeclineTokenLimit?: RateLimiter;
   // The public minutes page's budget per client (#4822), apart from the quote page's. Unset: MINUTES_VIEWS_PER_MINUTE.
   minutesLimit?: RateLimiter;
   // The public quote page's logo budget per client (#2814), apart from the page's. Unset: QUOTE_VIEWS_PER_MINUTE.
@@ -931,6 +956,8 @@ export interface HttpDeps {
     tokenComment: RateLimiter;
     engagement: RateLimiter;
     tokenEngagement: RateLimiter;
+    changeRequest: RateLimiter;
+    tokenChangeRequest: RateLimiter;
     attachment: RateLimiter;
     tokenAttachment: RateLimiter;
     attachmentUploads: ConcurrencyLimiter;
@@ -1001,6 +1028,11 @@ export interface HttpDeps {
     changeOrderTokenDecides: RateLimiter;
     csatSubmit: RateLimiter;
     csatTokenSubmit: RateLimiter;
+    defectSubmit: RateLimiter;
+    defectTokenSubmit: RateLimiter;
+    defectPhotoUploads: RateLimiter;
+    defectPhotoTokenUploads: RateLimiter;
+    defectPhotoUploadSlots: ConcurrencyLimiter;
     intakeViews: RateLimiter;
     intakeSubmits: RateLimiter;
     intakeFormSubmits: RateLimiter;
@@ -2143,8 +2175,9 @@ export function createHttpApp(deps: HttpDeps) {
     });
   }
 
-  // Delivery events from the mail provider (#539, #4960), when it has signed webhooks (Resend with RESEND_WEBHOOK_SECRET, Amazon SES with SES_SNS_TOPIC_ARN).
-  // Outside /api: the provider authenticates with its signature, not a session. Unknown providers and throttled probes are refused before bodyLimit;
+  // Delivery events from the mail provider (#539, #4960, #11939), when it has signed/authenticated webhooks
+  // (Resend with RESEND_WEBHOOK_SECRET, Amazon SES with SES_SNS_TOPIC_ARN, Postmark with POSTMARK_WEBHOOK_SECRET or Basic Auth).
+  // Outside /api: the provider authenticates with its signature/secret, not a session. Unknown providers and throttled probes are refused before bodyLimit;
   // reserve atomically with take() ahead of bodyLimit and refund on verified 200/202 deliveries or transient 503 capacity so concurrent invalid bursts cannot bypass peek().
   const mailer = deps.mailer;
   if (mailer?.parseWebhook) {
@@ -2152,6 +2185,7 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/webhooks/mail/:provider',
       async (c, next) => {
+        c.header('cache-control', 'no-store');
         if (c.req.param('provider') !== mailer.name) {
           c.header('connection', 'close');
           return c.json({ code: 'NOT_FOUND' }, 404);
@@ -2164,6 +2198,7 @@ export function createHttpApp(deps: HttpDeps) {
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         await next();
+        c.res.headers.set('cache-control', 'no-store');
       },
       bodyLimit({ maxSize: MAX_MAIL_WEBHOOK_BYTES }),
       async (c) => {
@@ -2189,6 +2224,146 @@ export function createHttpApp(deps: HttpDeps) {
         }
       },
     );
+  }
+
+  // Per-org BYO email provider signed webhooks (#11940, Wave C5b): Resend, Amazon SES (SNS), and Postmark.
+  // Outside /api: each org's provider authenticates with its sealed webhook secret / SNS topic ARN / Basic Auth.
+  // Unknown providers, malformed webhook keys, and throttled probes are refused before bodyLimit; reserve atomically
+  // with take() ahead of bodyLimit and refund on verified 200/202 deliveries or transient 503 capacity.
+  if (runtime.installed('email')) {
+    const emailProviderBroker = deps.channels?.broker ?? deps.broker;
+    if (emailProviderBroker && emailProviderBroker.id !== 'none') {
+      const emailProviderBilling = deps.billing ?? { entitlements: async () => ['full'] };
+      const emailProviderLimit = deps.emailProviderWebhookLimit ?? new RateLimiter({ perMinute: EMAIL_PROVIDER_WEBHOOKS_PER_MINUTE });
+      const emailProviderIpLimit =
+        deps.emailProviderWebhookIpLimit ?? new RateLimiter({ perMinute: EMAIL_PROVIDER_WEBHOOKS_PER_MINUTE * 5 });
+      // Bounded short-lived cache of cryptographically verified webhook keys (max 4096, 5m TTL).
+      // Only populated after a verified 200/202 delivery and evicted on 404, so unknown-key floods from a shared
+      // ESP IP hit emailProviderIpLimit without blocking verified tenants on that same IP.
+      const KNOWN_WEBHOOK_KEYS_MAX = 4096;
+      const KNOWN_WEBHOOK_KEY_TTL_MS = 5 * 60_000;
+      const knownWebhookKeys = new Map<string, number>();
+      const chargedIpBucket = new WeakMap<Request, boolean>();
+      const isKnownWebhookKey = (cacheKey: string, nowMs: number): boolean => {
+        const exp = knownWebhookKeys.get(cacheKey);
+        if (exp === undefined) return false;
+        if (exp <= nowMs) {
+          knownWebhookKeys.delete(cacheKey);
+          return false;
+        }
+        return true;
+      };
+      const rememberKnownWebhookKey = (cacheKey: string, nowMs: number): void => {
+        if (knownWebhookKeys.has(cacheKey)) knownWebhookKeys.delete(cacheKey);
+        else if (knownWebhookKeys.size >= KNOWN_WEBHOOK_KEYS_MAX) {
+          const oldest = knownWebhookKeys.keys().next().value;
+          if (oldest !== undefined) knownWebhookKeys.delete(oldest);
+        }
+        knownWebhookKeys.set(cacheKey, nowMs + KNOWN_WEBHOOK_KEY_TTL_MS);
+      };
+      const sesCertCache = new Map<string, X509Certificate>();
+      app.post(
+        EMAIL_PROVIDER_WEBHOOK_PATH,
+        async (c, next) => {
+          c.header('cache-control', 'no-store');
+          const providerParam = c.req.param('provider') ?? '';
+          const webhookKeyParam = c.req.param('webhookKey') ?? '';
+          if (
+            !isValidEmailProviderName(providerParam) ||
+            !isValidEmailProviderWebhookKey(webhookKeyParam)
+          ) {
+            c.header('connection', 'close');
+            return c.json({ code: 'NOT_FOUND' }, 404);
+          }
+          const ipBucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const keyBucket = `${ipBucket}:${webhookKeyParam}`;
+          const keyCacheKey = `${providerParam}:${webhookKeyParam}`;
+          const decision = emailProviderLimit.take(keyBucket);
+          if (!decision.allowed) {
+            warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+            c.header('retry-after', String(decision.retryAfterSeconds));
+            c.header('connection', 'close');
+            return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+          }
+          if (!isKnownWebhookKey(keyCacheKey, Date.now())) {
+            const ipDecision = emailProviderIpLimit.take(ipBucket);
+            if (!ipDecision.allowed) {
+              emailProviderLimit.refund(keyBucket);
+              warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+              c.header('retry-after', String(ipDecision.retryAfterSeconds));
+              c.header('connection', 'close');
+              return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: ipDecision.retryAfterSeconds }, 429);
+            }
+            chargedIpBucket.set(c.req.raw, true);
+          }
+          await next();
+          c.res.headers.set('cache-control', 'no-store');
+        },
+        bodyLimit({ maxSize: MAX_MAIL_WEBHOOK_BYTES }),
+        async (c) => {
+          const providerParam = c.req.param('provider') ?? '';
+          const webhookKeyParam = c.req.param('webhookKey') ?? '';
+          const ipBucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const keyBucket = `${ipBucket}:${webhookKeyParam}`;
+          const keyCacheKey = `${providerParam}:${webhookKeyParam}`;
+          const refundIpIfCharged = () => {
+            if (chargedIpBucket.get(c.req.raw)) {
+              chargedIpBucket.delete(c.req.raw);
+              emailProviderIpLimit.refund(ipBucket);
+            }
+          };
+          try {
+            const rawBytes = new Uint8Array(await c.req.arrayBuffer());
+            let rawBody: string;
+            try {
+              rawBody = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBytes);
+            } catch {
+              return c.json({ code: 'WEBHOOK_MALFORMED' }, 400);
+            }
+            const headers: Record<string, string | undefined> = {};
+            c.req.raw.headers.forEach((value, name) => {
+              headers[name.toLowerCase()] = value;
+            });
+            const outcome = await acceptEmailProviderWebhook(
+              runtime,
+              emailProviderBroker,
+              {
+                provider: providerParam,
+                webhookKey: webhookKeyParam,
+                headers,
+                rawBody,
+                bodyBytes: rawBytes.byteLength,
+              },
+              emailProviderBilling,
+              { sesCertCache },
+            );
+            if (outcome.status === 404) {
+              knownWebhookKeys.delete(keyCacheKey);
+              c.header('connection', 'close');
+              return c.json({ code: 'NOT_FOUND' }, 404);
+            }
+            if (outcome.status === 503) {
+              emailProviderLimit.refund(keyBucket);
+              refundIpIfCharged();
+              c.header('retry-after', String(outcome.retryAfterSeconds));
+              return c.json({ code: outcome.code }, 503);
+            }
+            if (outcome.status === 401 || outcome.status === 400) {
+              // The key resolved to a real account: per-key emailProviderLimit throttles that account's bad
+              // requests, so refund the shared IP bucket to prevent cross-tenant 429s on shared ESP egress IPs.
+              if (outcome.knownAccount) refundIpIfCharged();
+              return c.json({ code: outcome.code }, outcome.status);
+            }
+            rememberKnownWebhookKey(keyCacheKey, Date.now());
+            emailProviderLimit.refund(keyBucket);
+            refundIpIfCharged();
+            return c.json({ queued: outcome.queued }, outcome.status);
+          } catch (error) {
+            return problem(c, error);
+          }
+        },
+      );
+    }
   }
 
   // A bank feed provider's signed notice (ADR-0039, #2044): public like the mail provider's, checked by the adapter's
@@ -3435,6 +3610,49 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+    // Public quote customer decline and revision request (#11935): fragment token in POST JSON body only,
+    // strict per-IP and per-token-hash rate limits, 4 KB body cap, no-store/no-referrer/nosniff/noindex headers,
+    // uniform opaque 404 on invalid/expired/revoked/off-org/ineligible states, and zero-PII Dy wake via outbox.
+    const quoteDeclineLimit = deps.quoteDeclineLimit ?? new RateLimiter({ perMinute: QUOTE_DECLINES_PER_MINUTE });
+    const quoteDeclineTokenLimit = deps.quoteDeclineTokenLimit ?? new RateLimiter({ perMinute: QUOTE_DECLINES_PER_MINUTE });
+    app.post(
+      '/api/quote/decline',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = quoteDeclineLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json(
+            { code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds },
+            429,
+          );
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 4 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawKey = c.req.header('idempotency-key')?.trim();
+        const idempotencyKey = rawKey && IDEMPOTENCY_KEY_RE.test(rawKey) ? rawKey : undefined;
+        try {
+          const result = await quoteDeclinePublic(runtime, await c.req.json().catch(() => null), {
+            tokenLimit: quoteDeclineTokenLimit,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+          return result
+            ? c.json(result)
+            : c.json({ code: 'QUOTE_LINK_INVALID', message: 'Liên kết báo giá không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // The published minutes a link shares with a person outside the org (#4822, meetings module): the same edge as the quote page, with its own budget per client. The link's token is the only
@@ -3839,6 +4057,8 @@ export function createHttpApp(deps: HttpDeps) {
     const signTokenCommentLimit = deps.signLimits?.tokenComment ?? new RateLimiter({ perMinute: SIGN_TOKEN_COMMENTS_PER_MINUTE });
     const signEngagementLimit = deps.signLimits?.engagement ?? new RateLimiter({ perMinute: SIGN_ENGAGEMENT_PER_MINUTE });
     const signTokenEngagementLimit = deps.signLimits?.tokenEngagement ?? new RateLimiter({ perMinute: SIGN_TOKEN_ENGAGEMENT_PER_MINUTE });
+    const signChangeRequestLimit = deps.signLimits?.changeRequest ?? new RateLimiter({ perMinute: SIGN_CHANGE_REQUESTS_PER_MINUTE });
+    const signTokenChangeRequestLimit = deps.signLimits?.tokenChangeRequest ?? new RateLimiter({ perMinute: SIGN_TOKEN_CHANGE_REQUESTS_PER_MINUTE });
     const signAttachmentLimit = deps.signLimits?.attachment ?? new RateLimiter({ perMinute: SIGN_ATTACHMENTS_PER_MINUTE });
     const signTokenAttachmentLimit = deps.signLimits?.tokenAttachment ?? new RateLimiter({ perMinute: SIGN_TOKEN_ATTACHMENTS_PER_MINUTE });
     const signAttachmentUploads = deps.signLimits?.attachmentUploads ?? new ConcurrencyLimiter({ total: SIGN_ATTACHMENT_UPLOADS_MAX, perKey: SIGN_ATTACHMENT_UPLOADS_MAX });
@@ -4051,6 +4271,34 @@ export function createHttpApp(deps: HttpDeps) {
         if (res.status === 'not_found') return signOpaqueNotFound(c);
         if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
         return c.body(null, 204);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/public/sign/change-request', signEdgeGuard(signChangeRequestLimit), signBodyLimit(8 * 1024), async (c) => {
+      try {
+        const res = await runSignChangeRequest(
+          runtime,
+          signBilling,
+          await c.req.json().catch(() => null),
+          (hash) => signTokenChangeRequestLimit.take(hash),
+        );
+        if (res.status === 'not_found') return signOpaqueNotFound(c);
+        if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'limit_reached') {
+          return c.json(
+            {
+              code: 'SIGN_CHANGE_REQUEST_LIMIT_REACHED',
+              message: 'Maximum open change requests reached for this signer',
+            },
+            429,
+          );
+        }
+        if (res.status === 'validation_error') {
+          return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        }
+        return c.json(res.result, 201);
       } catch (error) {
         return problem(c, error);
       }
@@ -5313,6 +5561,24 @@ export function createHttpApp(deps: HttpDeps) {
     const portalCsatTokenSubmitLimit =
       deps.portalLimits?.csatTokenSubmit ??
       new RateLimiter({ perMinute: PORTAL_PUBLIC_CSAT_TOKEN_SUBMITS_PER_MINUTE });
+    const portalDefectSubmitLimit =
+      deps.portalLimits?.defectSubmit ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_DEFECT_SUBMITS_PER_MINUTE });
+    const portalDefectTokenSubmitLimit =
+      deps.portalLimits?.defectTokenSubmit ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_DEFECT_TOKEN_SUBMITS_PER_MINUTE });
+    const portalDefectPhotoUploadLimit =
+      deps.portalLimits?.defectPhotoUploads ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_DEFECT_PHOTO_UPLOADS_PER_MINUTE });
+    const portalDefectPhotoTokenUploadLimit =
+      deps.portalLimits?.defectPhotoTokenUploads ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_DEFECT_PHOTO_TOKEN_UPLOADS_PER_MINUTE });
+    const portalDefectPhotoUploadSlots =
+      deps.portalLimits?.defectPhotoUploadSlots ??
+      new ConcurrencyLimiter({
+        total: PORTAL_PUBLIC_DEFECT_PHOTO_UPLOAD_MAX_CONCURRENT,
+        perKey: PORTAL_PUBLIC_DEFECT_PHOTO_UPLOAD_PER_IP_CONCURRENT,
+      });
     const intakeViewLimit =
       deps.portalLimits?.intakeViews ?? new RateLimiter({ perMinute: PROJECT_INTAKE_VIEWS_PER_MINUTE });
     const intakeSubmitLimit =
@@ -5804,6 +6070,217 @@ export function createHttpApp(deps: HttpDeps) {
           if (res.status === 'forbidden') return c.json({ code: res.code, message: res.message }, 403);
           if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
           if (res.status === 'limit_reached') return c.json({ code: res.code, message: res.message }, 422);
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Public Client Portal post-handover warranty defect intake (#11829, Wave 37C Slice 1):
+    // 256-bit capability token strictly in x-portal-token header (never URL query), per-IP +
+    // per-token-hash rate limits BEFORE bodyLimit(8192), optional OTP session, tainted = true only.
+    const portalDefectPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (!PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+        return portalOpaqueInvalid(c);
+      }
+      const decision = portalDefectTokenSubmitLimit.take(sha256Hex(headerToken));
+      if (!decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+            retryAfterSeconds: decision.retryAfterSeconds,
+          },
+          429,
+        );
+      }
+      await next();
+    };
+
+    app.post(
+      '/api/projects/portal/defect',
+      portalEdgeGuard(portalDefectSubmitLimit),
+      portalDefectPreBodyTokenGuard,
+      portalBodyLimit(32768),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await portalDefectSubmit(
+            runtime,
+            headerToken,
+            rawBody,
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'forbidden') return c.json({ code: res.code, message: res.message }, 403);
+          if (res.status === 'warranty_not_found') return c.json({ code: res.code, message: res.message }, 404);
+          if (res.status === 'limit_reached') return c.json({ code: res.code, message: res.message }, 422);
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Public Client Portal warranty defect photo upload (#11829, Wave 37C Slice 1):
+    // token in x-portal-token header or multipart form field (never URL query), per-IP + per-token
+    // rate limits and concurrency cap BEFORE bodyLimit, 4-MIME image/PDF magic-byte allowlist, 10 MiB cap.
+    const portalDefectPhotoPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (headerToken.length > 0) {
+        if (!PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+          return portalOpaqueInvalid(c);
+        }
+        const decision = portalDefectPhotoTokenUploadLimit.take(sha256Hex(headerToken));
+        if (!decision.allowed) {
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json(
+            {
+              code: 'RATE_LIMITED',
+              message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+              retryAfterSeconds: decision.retryAfterSeconds,
+            },
+            429,
+          );
+        }
+      }
+      await next();
+    };
+
+    const portalDefectPhotoUploadConcurrencyGuard: MiddlewareHandler = async (c, next) => {
+      const slotKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const release = portalDefectPhotoUploadSlots.tryAcquire(slotKey);
+      if (!release) {
+        c.header('retry-after', '5');
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Hệ thống đang xử lý quá nhiều tệp tải lên cùng lúc, vui lòng thử lại sau',
+            retryAfterSeconds: 5,
+          },
+          429,
+        );
+      }
+      try {
+        await next();
+      } finally {
+        release();
+      }
+    };
+
+    const parsePortalDefectPhotoUploadBody = async (
+      c: Context,
+      headerToken: string,
+    ): Promise<
+      | { status: 'invalid' }
+      | {
+          status: 'ok';
+          token: string;
+          snagId: unknown;
+          filename: unknown;
+          declaredType: string | null;
+          bytes: Uint8Array | null;
+          oversize: boolean;
+          tooManyFiles: boolean;
+        }
+    > => {
+      const form = await c.req.parseBody({ all: true }).catch(() => null);
+      if (!form) return { status: 'invalid' };
+      let formToken = '';
+      if (form.token !== undefined) {
+        if (typeof form.token !== 'string') return { status: 'invalid' };
+        formToken = form.token.trim();
+      }
+      if (headerToken.length > 0 && formToken.length > 0 && headerToken !== formToken) {
+        return { status: 'invalid' };
+      }
+      const token = headerToken.length > 0 ? headerToken : formToken;
+      if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
+        return { status: 'invalid' };
+      }
+      if (Array.isArray(form.snagId)) {
+        return { status: 'invalid' };
+      }
+      const snagId = form.snagId;
+      const file = form.file;
+      const tooManyFiles = Array.isArray(file);
+      let filename: unknown = null;
+      let declaredType: string | null = null;
+      let bytes: Uint8Array | null = null;
+      let oversize = false;
+      if (!tooManyFiles && file instanceof File) {
+        filename = file.name;
+        declaredType = file.type || null;
+        if (file.size > PROJECT_SNAG_PHOTO_MAX_BYTES) {
+          oversize = true;
+        } else {
+          bytes = new Uint8Array(await file.arrayBuffer());
+        }
+      }
+      return {
+        status: 'ok',
+        token,
+        snagId,
+        filename,
+        declaredType,
+        bytes,
+        oversize,
+        tooManyFiles,
+      };
+    };
+
+    app.post(
+      '/api/projects/portal/defect/photo',
+      portalEdgeGuard(portalDefectPhotoUploadLimit),
+      portalDefectPhotoPreBodyTokenGuard,
+      portalDefectPhotoUploadConcurrencyGuard,
+      portalBodyLimit(PROJECT_SNAG_PHOTO_MAX_BYTES + 256 * 1024),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+          const headerTokenAlreadyCharged =
+            headerToken.length > 0 && PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken);
+          const parsed = await parsePortalDefectPhotoUploadBody(c, headerToken);
+          if (parsed.status === 'invalid') return portalOpaqueInvalid(c);
+          const res = await portalDefectPhotoUpload(
+            runtime,
+            store,
+            {
+              token: parsed.token,
+              snagId: parsed.snagId,
+              filename: parsed.filename,
+              declaredType: parsed.declaredType,
+              bytes: parsed.bytes,
+              oversize: parsed.oversize,
+              tooManyFiles: parsed.tooManyFiles,
+            },
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+            headerTokenAlreadyCharged
+              ? undefined
+              : (tokenHash) => portalDefectPhotoTokenUploadLimit.take(tokenHash),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'forbidden') return c.json({ code: res.code, message: res.message }, 403);
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
           if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
           return c.json(res.result, 201);
         } catch (error) {

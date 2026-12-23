@@ -6,12 +6,18 @@
 // - All ledger postings flow through R3 proposals (inbox.request -> human approval in Finance Inbox).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { flushSync } from 'react-dom';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
+  ADVANCE_REFUND_COMMAND,
   EMPLOYEE_ADVANCE_LINE_MAX,
+  EMPLOYEE_ADVANCE_LIST_MAX,
+  cashRootOf,
+  isCalendarDate,
+  isInternationalRegime,
   vietnamToday,
+  type AccountingRegime,
   type EmployeeAdvanceStatusContract,
   type EmployeeAdvanceView,
   type ExpenseClaimDeltaModeContract,
@@ -36,7 +42,7 @@ import {
   SheetTitle,
 } from '@ludy/ui/components/sheet';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
-import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
@@ -53,24 +59,42 @@ import {
   TableSkeleton,
   focusFirstInvalid,
 } from '../components/ui.tsx';
+import type { Locale } from '../i18n/locale.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import {
+  ADVANCE_AGING_FILTERS,
   ADVANCE_STATUS_ORDER,
   ADVANCE_STATUS_VARIANT,
   CLAIM_STATUS_ORDER,
   CLAIM_STATUS_VARIANT,
+  advancesCsvFilename,
+  buildAdvancesCsv,
   collectWorkspaceLyFlags,
+  computeAdvanceDaysOpen,
   computeAdvancesKpis,
   computeClaimDeltaPreview,
+  downloadAdvancesCsv,
   evaluateDraftClaimLines,
+  filterAdvancesByAging,
+  formatRefundDefaultAmount,
+  isAdvanceOverdue30d,
   isCashOrBankPayoutAccount,
   isNonNegativeWholeVnd,
+  isOpenAdvanceStatus,
   isPositiveWholeVnd,
+  mergeAdvancesById,
   normalizeMoneyInput,
+  normalizeRefundAmount,
+  previewAdvanceRefundJournalLines,
+  summarizeAdvanceAging,
+  validateAdvanceRefundInput,
+  type AdvanceAgingFilter,
+  type AdvanceRefundErrorCode,
   type DraftExpenseClaimLine,
 } from '../lib/accounting-advances.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { canEnterVoucher } from '../lib/vouchers.ts';
+import { isZeroAmount } from '../lib/decimal.ts';
+import { canEnterVoucher, isVoucherAmount, minorUnitsOf, reformatVoucherLineAmount } from '../lib/vouchers.ts';
 
 type WorkspaceTab = 'advances' | 'claims';
 
@@ -156,6 +180,7 @@ function NewAdvanceSheet({
   onOpenChange,
   parties,
   cashBankAccounts,
+  regime,
   legalEntityId,
   defaultDate,
   onCompleted,
@@ -164,6 +189,7 @@ function NewAdvanceSheet({
   onOpenChange: (open: boolean) => void;
   parties: readonly PartyOption[];
   cashBankAccounts: readonly AccountOption[];
+  regime?: AccountingRegime | undefined;
   legalEntityId?: string | undefined;
   defaultDate: string;
   onCompleted: (message: string) => void;
@@ -206,7 +232,7 @@ function NewAdvanceSheet({
     if (!advanceDate) errors.advanceDate = t('validation.dateRequired');
     if (dueDate && advanceDate && dueDate < advanceDate) errors.dueDate = t('validation.dueBeforeAdvance');
     if (!isPositiveWholeVnd(amount)) errors.amount = t('validation.amountPositiveVnd');
-    if (!payoutAccount || !isCashOrBankPayoutAccount(payoutAccount)) errors.payoutAccount = t('validation.payoutAccountRequired');
+    if (!payoutAccount || !isCashOrBankPayoutAccount(payoutAccount, regime)) errors.payoutAccount = t('validation.payoutAccountRequired');
     if (!purpose.trim()) errors.purpose = t('validation.purposeRequired');
     flushSync(() => setFieldErrors(errors));
     if (Object.keys(errors).length > 0) {
@@ -445,7 +471,6 @@ function NewAdvanceSheet({
     </Sheet>
   );
 }
-
 function NewExpenseClaimSheet({
   open,
   onOpenChange,
@@ -455,6 +480,7 @@ function NewExpenseClaimSheet({
   parties,
   cashBankAccounts,
   expenseAccounts,
+  regime,
   legalEntityId,
   defaultDate,
   onCompleted,
@@ -467,6 +493,7 @@ function NewExpenseClaimSheet({
   parties: readonly PartyOption[];
   cashBankAccounts: readonly AccountOption[];
   expenseAccounts: readonly AccountOption[];
+  regime?: AccountingRegime | undefined;
   legalEntityId?: string | undefined;
   defaultDate: string;
   onCompleted: (message: string) => void;
@@ -563,7 +590,7 @@ function NewExpenseClaimSheet({
     }
     if (!claimDate) errors.claimDate = t('validation.dateRequired');
     if (!title.trim()) errors.title = t('validation.titleRequired');
-    if (needsPayoutAccount && (!payoutAccount || !isCashOrBankPayoutAccount(payoutAccount))) {
+    if (needsPayoutAccount && (!payoutAccount || !isCashOrBankPayoutAccount(payoutAccount, regime))) {
       errors.payoutAccount = t('validation.payoutAccountRequired');
     }
     lines.forEach((line, idx) => {
@@ -1146,6 +1173,470 @@ function NewExpenseClaimSheet({
   );
 }
 
+function resolveDefaultReceiptAccount(
+  adv: EmployeeAdvanceView | null,
+  accounts: readonly AccountOption[],
+  regime?: AccountingRegime,
+): string {
+  if (adv?.payoutAccount && accounts.some((a) => a.code === adv.payoutAccount)) {
+    return adv.payoutAccount;
+  }
+  if (accounts[0]?.code) return accounts[0].code;
+  return regime !== undefined && isInternationalRegime(regime)
+    ? cashRootOf('cash_receipt', regime)
+    : '1111';
+}
+
+export function ReturnCashRefundSheet({
+  open,
+  onOpenChange,
+  advance,
+  cashBankAccounts,
+  accountsLoading = false,
+  regime,
+  defaultDate,
+  onDateChange,
+  onCompleted,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  advance: EmployeeAdvanceView | null;
+  cashBankAccounts: readonly AccountOption[];
+  accountsLoading?: boolean | undefined;
+  regime?: AccountingRegime | undefined;
+  defaultDate: string;
+  onDateChange?: ((date: string) => void) | undefined;
+  onCompleted: (result: { advanceId: string; proposalId: string; remainingAmount: string; message: string }) => void;
+}) {
+  const t = useTranslations('accountingAdvances');
+  const common = useTranslations('common');
+  const ti = useTranslations('inboxDetail');
+  const f = useFormat();
+  const rawLocale = useLocale();
+  const locale: Locale = rawLocale === 'en' ? 'en' : 'vi';
+  const fieldPrefix = useId();
+
+  const [refundDate, setRefundDate] = useState(defaultDate);
+  const [amount, setAmount] = useState('');
+  const [receiptAccount, setReceiptAccount] = useState(() =>
+    resolveDefaultReceiptAccount(advance, cashBankAccounts, regime),
+  );
+  const [note, setNote] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const wasOpenRef = useRef(false);
+  const userEditedReceiptAccountRef = useRef(false);
+  const amountLocaleRef = useRef<Locale>(locale);
+  const sessionIdRef = useRef(0);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
+
+  useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    const justClosed = !open && wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (justClosed) {
+      sessionIdRef.current += 1;
+      return;
+    }
+    if (!justOpened || !advance) return;
+    sessionIdRef.current += 1;
+    userEditedReceiptAccountRef.current = false;
+    amountLocaleRef.current = locale;
+    const initialDate = defaultDate >= advance.advanceDate ? defaultDate : advance.advanceDate;
+    setRefundDate(initialDate);
+    onDateChange?.(initialDate);
+    setAmount(formatRefundDefaultAmount(advance.remainingAmount, advance.currency, locale));
+    setReceiptAccount(resolveDefaultReceiptAccount(advance, cashBankAccounts, regime));
+    setNote('');
+    setFieldErrors({});
+    setSubmitError(null);
+    setSubmitting(false);
+    idempotencyKeyRef.current = crypto.randomUUID();
+  }, [open, advance, defaultDate, cashBankAccounts, locale, regime, onDateChange]);
+
+  const currency = advance?.currency ?? 'VND';
+
+  useEffect(() => {
+    if (!open || amountLocaleRef.current === locale) return;
+    const fromLocale = amountLocaleRef.current;
+    setAmount((current) => {
+      const next = reformatVoucherLineAmount(current, fromLocale, locale, currency);
+      amountLocaleRef.current = next.amountLocale;
+      return next.amount;
+    });
+  }, [open, locale, currency]);
+
+  useEffect(() => {
+    if (!open || cashBankAccounts.length === 0) return;
+    const selectedStillPresent = cashBankAccounts.some((acc) => acc.code === receiptAccount);
+    if (!userEditedReceiptAccountRef.current || !selectedStillPresent) {
+      const nextDefault = resolveDefaultReceiptAccount(advance, cashBankAccounts, regime);
+      if (nextDefault !== receiptAccount) {
+        setReceiptAccount(nextDefault);
+      }
+    }
+  }, [open, cashBankAccounts, receiptAccount, advance, regime]);
+
+  const minorUnits = minorUnitsOf(currency);
+
+  const previewLines = useMemo(() => {
+    if (!advance || !receiptAccount) return [];
+    const normalized = normalizeRefundAmount(amount, currency, locale);
+    if (!isVoucherAmount(normalized, currency)) return [];
+    return previewAdvanceRefundJournalLines({ amount: normalized, receiptAccount });
+  }, [advance, amount, currency, locale, receiptAccount]);
+
+  const accountNameByCode = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const acc of cashBankAccounts) {
+      map.set(acc.code, acc.name);
+    }
+    return map;
+  }, [cashBankAccounts]);
+
+  const mapErrorCode = (code: AdvanceRefundErrorCode): string => {
+    switch (code) {
+      case 'dateRequired':
+        return t('validation.dateRequired');
+      case 'refundBeforeAdvance':
+        return t('validation.refundBeforeAdvance');
+      case 'amountPositiveCurrency':
+        return t('validation.amountPositiveCurrency', { currency });
+      case 'refundExceedsRemaining':
+        return t('validation.refundExceedsRemaining', {
+          remaining: f.money(advance?.remainingAmount ?? '0', currency),
+        });
+      case 'receiptAccountRequired':
+        return t('validation.receiptAccountRequired');
+      case 'noteInvalid':
+        return t('validation.noteInvalid');
+    }
+  };
+
+  const clearFieldError = (key: string) => {
+    setFieldErrors((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!advance || submitting || accountsLoading) return;
+    setSubmitError(null);
+
+    const validation = validateAdvanceRefundInput({
+      refundDate,
+      advanceDate: advance.advanceDate,
+      amount,
+      remainingAmount: advance.remainingAmount,
+      currency,
+      receiptAccount,
+      note,
+      locale,
+      regime,
+    });
+
+    if (!validation.ok) {
+      const mapped: Record<string, string> = {};
+      for (const [field, code] of Object.entries(validation.errors)) {
+        if (code) mapped[field] = mapErrorCode(code);
+      }
+      flushSync(() => setFieldErrors(mapped));
+      focusFirstInvalid(formRef.current);
+      return;
+    }
+
+    const requestSessionId = sessionIdRef.current;
+    setSubmitting(true);
+    try {
+      const res = await client.inbox.request({
+        command: ADVANCE_REFUND_COMMAND,
+        input: {
+          advanceId: advance.id,
+          refundDate,
+          amount: validation.normalizedAmount,
+          receiptAccount,
+          ...(validation.trimmedNote ? { note: validation.trimmedNote } : {}),
+        },
+        idempotencyKey: idempotencyKeyRef.current,
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.advanceRequests.list.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() }),
+      ]);
+      if (sessionIdRef.current !== requestSessionId) return;
+      onOpenChange(false);
+      onCompleted({
+        advanceId: advance.id,
+        proposalId: res.proposalId,
+        remainingAmount: advance.remainingAmount,
+        message: t('feedback.refundSubmitted'),
+      });
+    } catch (err) {
+      if (sessionIdRef.current !== requestSessionId) return;
+      setSubmitError(errorMessage(err));
+    } finally {
+      if (sessionIdRef.current === requestSessionId) {
+        setSubmitting(false);
+      }
+    }
+  };
+
+  const dateFieldId = `${fieldPrefix}-refund-date`;
+  const dateErrId = `${fieldPrefix}-refund-date-err`;
+  const amountFieldId = `${fieldPrefix}-refund-amount`;
+  const amountHintId = `${fieldPrefix}-refund-amount-hint`;
+  const amountErrId = `${fieldPrefix}-refund-amount-err`;
+  const accountFieldId = `${fieldPrefix}-refund-account`;
+  const accountErrId = `${fieldPrefix}-refund-account-err`;
+  const noteFieldId = `${fieldPrefix}-refund-note`;
+  const noteErrId = `${fieldPrefix}-refund-note-err`;
+
+  return (
+    <Sheet
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && submitting) return;
+        onOpenChange(nextOpen);
+      }}
+    >
+      <SheetContent closeLabel={common('close')} className="sm:max-w-lg" data-testid="return-cash-refund-sheet">
+        <SheetHeader>
+          <SheetTitle>{t('returnRefund.title')}</SheetTitle>
+          <SheetDescription>{t('returnRefund.description')}</SheetDescription>
+        </SheetHeader>
+        <form
+          ref={formRef}
+          noValidate
+          onSubmit={(e) => void handleSubmit(e)}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          <SheetBody>
+            <div className="space-y-4">
+              {submitError && <ErrorText>{submitError}</ErrorText>}
+
+              {advance && (
+                <div
+                  className="space-y-1.5 rounded-xl border bg-muted/30 p-3 text-sm"
+                  data-testid="refund-advance-summary"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">{advance.partyName}</span>
+                    <span className="text-xs text-subtle-foreground tabular-nums">
+                      {f.date(advance.advanceDate)}
+                    </span>
+                  </div>
+                  <p className="text-xs text-muted-foreground break-words">{advance.purpose}</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs tabular-nums">
+                    <span className="text-subtle-foreground">
+                      {t('fields.amount')}: <span className="font-medium text-foreground">{f.money(advance.amount, currency)}</span>
+                    </span>
+                    <span className="text-subtle-foreground">
+                      {t('fields.remainingShort')}:{' '}
+                      <span className="font-semibold text-foreground">{f.money(advance.remainingAmount, currency)}</span>
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor={dateFieldId}>{t('fields.refundDate')}</Label>
+                  <Input
+                    id={dateFieldId}
+                    name="refundDate"
+                    type="date"
+                    required
+                    className="min-h-11"
+                    value={refundDate}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setRefundDate(nextDate);
+                      if (isCalendarDate(nextDate)) onDateChange?.(nextDate);
+                      idempotencyKeyRef.current = crypto.randomUUID();
+                      clearFieldError('refundDate');
+                    }}
+                    aria-invalid={Boolean(fieldErrors.refundDate)}
+                    aria-describedby={fieldErrors.refundDate ? dateErrId : undefined}
+                    data-testid="refund-date-input"
+                  />
+                  {fieldErrors.refundDate && (
+                    <p id={dateErrId} className="text-xs text-destructive" role="alert">
+                      {fieldErrors.refundDate}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor={amountFieldId}>{t('fields.refundAmount', { currency })}</Label>
+                  <Input
+                    id={amountFieldId}
+                    name="amount"
+                    type="text"
+                    inputMode={minorUnits > 0 ? 'decimal' : 'numeric'}
+                    required
+                    className="min-h-11 tabular-nums"
+                    value={amount}
+                    onChange={(e) => {
+                      amountLocaleRef.current = locale;
+                      setAmount(e.target.value);
+                      idempotencyKeyRef.current = crypto.randomUUID();
+                      clearFieldError('amount');
+                    }}
+                    aria-invalid={Boolean(fieldErrors.amount)}
+                    aria-describedby={
+                      fieldErrors.amount ? `${amountHintId} ${amountErrId}` : amountHintId
+                    }
+                    data-testid="refund-amount-input"
+                  />
+                  <p id={amountHintId} className="text-xs text-subtle-foreground tabular-nums">
+                    {t('returnRefund.remainingBalanceHint', {
+                      amount: f.money(advance?.remainingAmount ?? '0', currency),
+                    })}
+                  </p>
+                  {fieldErrors.amount && (
+                    <p id={amountErrId} className="text-xs text-destructive" role="alert">
+                      {fieldErrors.amount}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor={accountFieldId}>{t('fields.receiptAccount')}</Label>
+                <NativeSelect
+                  id={accountFieldId}
+                  name="receiptAccount"
+                  required
+                  className="w-full min-h-11"
+                  value={receiptAccount}
+                  onChange={(e) => {
+                    userEditedReceiptAccountRef.current = true;
+                    setReceiptAccount(e.target.value);
+                    idempotencyKeyRef.current = crypto.randomUUID();
+                    clearFieldError('receiptAccount');
+                  }}
+                  aria-invalid={Boolean(fieldErrors.receiptAccount)}
+                  aria-describedby={fieldErrors.receiptAccount ? accountErrId : undefined}
+                  data-testid="refund-receipt-account-select"
+                >
+                  {cashBankAccounts.map((acc) => (
+                    <NativeSelectOption key={acc.code} value={acc.code}>
+                      {acc.code} · {acc.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                {fieldErrors.receiptAccount && (
+                  <p id={accountErrId} className="text-xs text-destructive" role="alert">
+                    {fieldErrors.receiptAccount}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor={noteFieldId}>{t('fields.refundNoteOptional')}</Label>
+                <Textarea
+                  id={noteFieldId}
+                  name="note"
+                  rows={3}
+                  maxLength={300}
+                  placeholder={t('placeholders.refundNote')}
+                  value={note}
+                  onChange={(e) => {
+                    setNote(e.target.value);
+                    idempotencyKeyRef.current = crypto.randomUUID();
+                    clearFieldError('note');
+                  }}
+                  aria-invalid={Boolean(fieldErrors.note)}
+                  aria-describedby={fieldErrors.note ? noteErrId : undefined}
+                  data-testid="refund-note-input"
+                />
+                {fieldErrors.note && (
+                  <p id={noteErrId} className="text-xs text-destructive" role="alert">
+                    {fieldErrors.note}
+                  </p>
+                )}
+              </div>
+
+              {previewLines.length > 0 && (
+                <div
+                  className="space-y-1.5 rounded-xl border bg-muted/20 p-3"
+                  data-testid="refund-journal-preview"
+                >
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {t('returnRefund.postingPreviewHeading')}
+                  </p>
+                  <Table className="[&_td]:whitespace-normal">
+                    <TableHeader>
+                      <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+                        <TableHead scope="col" className="h-auto px-0 py-1 font-medium text-subtle-foreground">
+                          {ti('account')}
+                        </TableHead>
+                        <TableHead scope="col" className="h-auto px-0 py-1 text-right font-medium text-subtle-foreground">
+                          {ti('debit')}
+                        </TableHead>
+                        <TableHead scope="col" className="h-auto px-0 py-1 text-right font-medium text-subtle-foreground">
+                          {ti('credit')}
+                        </TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {previewLines.map((line) => (
+                        <TableRow key={line.account}>
+                          <TableCell className="px-0 py-1.5 text-xs text-foreground">
+                            <span className="font-mono">{line.account}</span>
+                            {accountNameByCode.get(line.account) ? (
+                              <span className="ml-1.5 text-subtle-foreground">
+                                {accountNameByCode.get(line.account)}
+                              </span>
+                            ) : null}
+                          </TableCell>
+                          <TableCell className="px-0 py-1.5 text-right text-xs text-foreground tabular-nums">
+                            {isZeroAmount(line.debit) ? '' : f.money(line.debit, currency)}
+                          </TableCell>
+                          <TableCell className="px-0 py-1.5 text-right text-xs text-foreground tabular-nums">
+                            {isZeroAmount(line.credit) ? '' : f.money(line.credit, currency)}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </div>
+          </SheetBody>
+          <SheetFooter>
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              disabled={submitting}
+              onClick={() => onOpenChange(false)}
+            >
+              {common('cancel')}
+            </Button>
+            <Button
+              type="submit"
+              className="min-h-11"
+              loading={submitting}
+              disabled={submitting || accountsLoading || !advance}
+              data-testid="refund-submit-approval"
+            >
+              {t('actions.submitRefundApproval')}
+            </Button>
+          </SheetFooter>
+        </form>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
 export function AccountingAdvancesPage() {
   const t = useTranslations('accountingAdvances');
   const f = useFormat();
@@ -1154,6 +1645,7 @@ export function AccountingAdvancesPage() {
   const today = useMemo(() => vietnamToday(), []);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('advances');
+  const [advanceAgingFilter, setAdvanceAgingFilter] = useState<AdvanceAgingFilter>('all');
   const [advanceStatusFilter, setAdvanceStatusFilter] = useState<EmployeeAdvanceStatusContract | 'all'>('all');
   const [claimStatusFilter, setClaimStatusFilter] = useState<ExpenseClaimStatusContract | 'all'>('all');
 
@@ -1163,6 +1655,14 @@ export function AccountingAdvancesPage() {
     kind: ExpenseClaimKindContract;
     advance: EmployeeAdvanceView | null;
   }>({ open: false, kind: 'advance_settlement', advance: null });
+  const [refundSheetState, setRefundSheetState] = useState<{
+    open: boolean;
+    advance: EmployeeAdvanceView | null;
+  }>({ open: false, advance: null });
+  const [refundEffectiveDate, setRefundEffectiveDate] = useState(today);
+  const [pendingRefundByAdvance, setPendingRefundByAdvance] = useState<
+    Record<string, { proposalId: string; remainingAmount: string }>
+  >({});
 
   const [cancelTarget, setCancelTarget] = useState<
     | { kind: 'advance'; id: string; label: string }
@@ -1171,7 +1671,7 @@ export function AccountingAdvancesPage() {
   >(null);
   const [riskSubmitClaim, setRiskSubmitClaim] = useState<ExpenseClaimView | null>(null);
 
-  const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
+  const [feedbackNotice, setFeedbackNotice] = useState<{ message: string; proposalId?: string | null } | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
 
   const noticeRef = useRef<HTMLDivElement | null>(null);
@@ -1197,7 +1697,25 @@ export function AccountingAdvancesPage() {
   const advancesInput = useMemo(
     () => ({
       ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
-      limit: 200,
+      limit: EMPLOYEE_ADVANCE_LIST_MAX,
+    }),
+    [entity.legalEntityId],
+  );
+
+  const openDisbursedInput = useMemo(
+    () => ({
+      ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      status: 'disbursed' as const,
+      limit: EMPLOYEE_ADVANCE_LIST_MAX,
+    }),
+    [entity.legalEntityId],
+  );
+
+  const openPartialInput = useMemo(
+    () => ({
+      ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      status: 'partially_settled' as const,
+      limit: EMPLOYEE_ADVANCE_LIST_MAX,
     }),
     [entity.legalEntityId],
   );
@@ -1205,7 +1723,7 @@ export function AccountingAdvancesPage() {
   const claimsInput = useMemo(
     () => ({
       ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
-      limit: 200,
+      limit: EMPLOYEE_ADVANCE_LIST_MAX,
     }),
     [entity.legalEntityId],
   );
@@ -1216,13 +1734,29 @@ export function AccountingAdvancesPage() {
     staleTime: 60_000,
   });
 
+  const primaryAdvancesHitLimit = (advancesQuery.data?.items.length ?? 0) >= EMPLOYEE_ADVANCE_LIST_MAX;
+
+  // When the general 200-row list hits the server cap, fetch open statuses separately so long-open
+  // disbursed/partially_settled advances are not hidden behind newer settled/cancelled records.
+  const openDisbursedQuery = useQuery({
+    ...orpc.advanceRequests.list.queryOptions({ input: openDisbursedInput }),
+    enabled: entity.ready && primaryAdvancesHitLimit,
+    staleTime: 60_000,
+  });
+
+  const openPartialQuery = useQuery({
+    ...orpc.advanceRequests.list.queryOptions({ input: openPartialInput }),
+    enabled: entity.ready && primaryAdvancesHitLimit,
+    staleTime: 60_000,
+  });
+
   const claimsQuery = useQuery({
     ...orpc.expenseClaims.list.queryOptions({ input: claimsInput }),
     enabled: entity.ready,
     staleTime: 60_000,
   });
 
-  const anySheetOpen = newAdvanceOpen || claimSheetState.open;
+  const anySheetOpen = newAdvanceOpen || claimSheetState.open || refundSheetState.open;
 
   const partiesQuery = useQuery({
     ...orpc.parties.pick.queryOptions({ input: { all: true } }),
@@ -1230,8 +1764,22 @@ export function AccountingAdvancesPage() {
     staleTime: 60_000,
   });
 
+  const activeSheetDate =
+    refundSheetState.open && isCalendarDate(refundEffectiveDate) ? refundEffectiveDate : today;
+
+  const booksRegimeQuery = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: { ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}), date: activeSheetDate },
+    }),
+    enabled: entity.ready && canEdit && anySheetOpen,
+    staleTime: 60_000,
+  });
+  const regime: AccountingRegime | undefined = booksRegimeQuery.data?.regime;
+
   const accountsQuery = useQuery({
-    ...orpc.accounts.list.queryOptions(),
+    ...orpc.accounts.list.queryOptions({
+      input: { ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}), date: activeSheetDate },
+    }),
     enabled: entity.ready && canEdit && anySheetOpen,
     staleTime: 60_000,
   });
@@ -1255,7 +1803,7 @@ export function AccountingAdvancesPage() {
     onSuccess: async (_data, advanceId) => {
       submitKeysRef.current.delete(`advance:${advanceId}`);
       setFeedbackError(null);
-      setFeedbackNotice(t('feedback.advanceSubmitted'));
+      setFeedbackNotice({ message: t('feedback.advanceSubmitted') });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: orpc.advanceRequests.list.key() }),
         queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() }),
@@ -1271,7 +1819,7 @@ export function AccountingAdvancesPage() {
     mutationFn: async (advanceId: string) => client.advanceRequests.cancel({ advanceId }),
     onSuccess: async () => {
       setFeedbackError(null);
-      setFeedbackNotice(t('feedback.advanceCancelled'));
+      setFeedbackNotice({ message: t('feedback.advanceCancelled') });
       await queryClient.invalidateQueries({ queryKey: orpc.advanceRequests.list.key() });
     },
     onError: (err) => {
@@ -1290,7 +1838,7 @@ export function AccountingAdvancesPage() {
     onSuccess: async (_data, vars) => {
       submitKeysRef.current.delete(`claim:${vars.claimId}:${vars.acknowledgeNonCashVatRisk ? 'ack' : 'noack'}`);
       setFeedbackError(null);
-      setFeedbackNotice(t('feedback.claimSubmitted'));
+      setFeedbackNotice({ message: t('feedback.claimSubmitted') });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: orpc.expenseClaims.list.key() }),
         queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() }),
@@ -1306,7 +1854,7 @@ export function AccountingAdvancesPage() {
     mutationFn: async (claimId: string) => client.expenseClaims.cancel({ claimId }),
     onSuccess: async () => {
       setFeedbackError(null);
-      setFeedbackNotice(t('feedback.claimCancelled'));
+      setFeedbackNotice({ message: t('feedback.claimCancelled') });
       await queryClient.invalidateQueries({ queryKey: orpc.expenseClaims.list.key() });
     },
     onError: (err) => {
@@ -1330,10 +1878,13 @@ export function AccountingAdvancesPage() {
 
   // Clean state reset when switching legal entity (#10103).
   useEffect(() => {
+    setAdvanceAgingFilter('all');
     setAdvanceStatusFilter('all');
     setClaimStatusFilter('all');
     setNewAdvanceOpen(false);
     setClaimSheetState({ open: false, kind: 'advance_settlement', advance: null });
+    setRefundSheetState({ open: false, advance: null });
+    setPendingRefundByAdvance({});
     setCancelTarget(null);
     setRiskSubmitClaim(null);
     setFeedbackNotice(null);
@@ -1355,21 +1906,123 @@ export function AccountingAdvancesPage() {
     }
   }, [feedbackError]);
 
-  const advances = useMemo(() => advancesQuery.data?.items ?? [], [advancesQuery.data?.items]);
+  const advances = useMemo(() => {
+    const base = advancesQuery.data?.items ?? [];
+    if (!primaryAdvancesHitLimit) return base;
+    return mergeAdvancesById(
+      base,
+      openDisbursedQuery.data?.items ?? [],
+      openPartialQuery.data?.items ?? [],
+    );
+  }, [
+    advancesQuery.data?.items,
+    primaryAdvancesHitLimit,
+    openDisbursedQuery.data?.items,
+    openPartialQuery.data?.items,
+  ]);
+  const openSupplementLoading =
+    primaryAdvancesHitLimit && (openDisbursedQuery.isPending || openPartialQuery.isPending);
+  const openSupplementError = primaryAdvancesHitLimit
+    ? (openDisbursedQuery.error ?? openPartialQuery.error ?? null)
+    : null;
+  const openSupplementFetching = openDisbursedQuery.isFetching || openPartialQuery.isFetching;
+  const refetchFailedOpenSupplements = () => {
+    const tasks: Array<Promise<unknown>> = [];
+    if (openDisbursedQuery.isError) tasks.push(openDisbursedQuery.refetch());
+    if (openPartialQuery.isError) tasks.push(openPartialQuery.refetch());
+    return Promise.all(tasks);
+  };
+  const openAdvancesTruncated =
+    (openDisbursedQuery.data?.items.length ?? 0) >= EMPLOYEE_ADVANCE_LIST_MAX ||
+    (openPartialQuery.data?.items.length ?? 0) >= EMPLOYEE_ADVANCE_LIST_MAX;
+  const activeViewMayBeTruncated =
+    !openSupplementLoading &&
+    !openSupplementError &&
+    (advanceAgingFilter === 'all' && (advanceStatusFilter === 'all' || !isOpenAdvanceStatus(advanceStatusFilter))
+      ? primaryAdvancesHitLimit
+      : openAdvancesTruncated);
   const claims = useMemo(() => claimsQuery.data?.items ?? [], [claimsQuery.data?.items]);
 
   const openAdvances = useMemo(
-    () => advances.filter((adv) => adv.status === 'disbursed' || adv.status === 'partially_settled'),
+    () => advances.filter((adv) => isOpenAdvanceStatus(adv.status)),
     [advances],
   );
 
-  const filteredAdvances = useMemo(
-    () =>
-      advanceStatusFilter === 'all'
-        ? advances
-        : advances.filter((adv) => adv.status === advanceStatusFilter),
-    [advances, advanceStatusFilter],
+  const agingSummary = useMemo(
+    () => summarizeAdvanceAging(advances, today),
+    [advances, today],
   );
+
+  const filteredAdvances = useMemo(() => {
+    const aged = filterAdvancesByAging(advances, advanceAgingFilter, today);
+    if (advanceStatusFilter === 'all') return aged;
+    return aged.filter((adv) => adv.status === advanceStatusFilter);
+  }, [advances, advanceAgingFilter, advanceStatusFilter, today]);
+
+  const hasActiveAdvanceFilters = advanceAgingFilter !== 'all' || advanceStatusFilter !== 'all';
+
+  const handleSelectAgingFilter = (nextFilter: AdvanceAgingFilter) => {
+    setAdvanceAgingFilter(nextFilter);
+    if (
+      nextFilter !== 'all' &&
+      advanceStatusFilter !== 'all' &&
+      !isOpenAdvanceStatus(advanceStatusFilter)
+    ) {
+      setAdvanceStatusFilter('all');
+    }
+  };
+
+  const handleSelectStatusFilter = (nextStatus: EmployeeAdvanceStatusContract | 'all') => {
+    setAdvanceStatusFilter(nextStatus);
+    if (
+      nextStatus !== 'all' &&
+      !isOpenAdvanceStatus(nextStatus) &&
+      advanceAgingFilter !== 'all'
+    ) {
+      setAdvanceAgingFilter('all');
+    }
+  };
+
+  const handleExportAdvancesCsv = () => {
+    const csv = buildAdvancesCsv(filteredAdvances, {
+      asOfDate: today,
+      labels: {
+        headers: {
+          reference: t('csv.headers.reference'),
+          employee: t('csv.headers.employee'),
+          advanceDate: t('csv.headers.advanceDate'),
+          dueDate: t('csv.headers.dueDate'),
+          purpose: t('csv.headers.purpose'),
+          currency: t('csv.headers.currency'),
+          requestedAmount: t('csv.headers.requestedAmount'),
+          disbursedAmount: t('csv.headers.disbursedAmount'),
+          settledAmount: t('csv.headers.settledAmount'),
+          remainingBalance: t('csv.headers.remainingBalance'),
+          status: t('csv.headers.status'),
+          refundStatus: t('csv.headers.refundStatus'),
+          daysOpen: t('csv.headers.daysOpen'),
+          overdue: t('csv.headers.overdue'),
+        },
+        statusLabels: {
+          draft: t('advanceStatus.draft'),
+          pending_approval: t('advanceStatus.pending_approval'),
+          disbursed: t('advanceStatus.disbursed'),
+          partially_settled: t('advanceStatus.partially_settled'),
+          settled: t('advanceStatus.settled'),
+          cancelled: t('advanceStatus.cancelled'),
+        },
+        refundStatusLabels: {
+          not_applicable: t('csv.refundStatus.not_applicable'),
+          unrefunded: t('csv.refundStatus.unrefunded'),
+          partially_settled_or_refunded: t('csv.refundStatus.partially_settled_or_refunded'),
+          settled_or_refunded: t('csv.refundStatus.settled_or_refunded'),
+        },
+        yesLabel: t('csv.yes'),
+        noLabel: t('csv.no'),
+      },
+    });
+    downloadAdvancesCsv(advancesCsvFilename(advanceAgingFilter, slug, today, advanceStatusFilter), csv);
+  };
 
   const filteredClaims = useMemo(
     () =>
@@ -1381,15 +2034,20 @@ export function AccountingAdvancesPage() {
 
   const cashBankAccounts = useMemo<AccountOption[]>(() => {
     const list = (accountsQuery.data ?? [])
-      .filter((a) => isCashOrBankPayoutAccount(a.code))
+      .filter((a) => a.active && isCashOrBankPayoutAccount(a.code, regime))
       .map((a) => ({ code: a.code, name: a.name }));
-    return list.length > 0
-      ? list
-      : [
-          { code: '1111', name: t('defaults.cashAccount') },
-          { code: '1121', name: t('defaults.bankAccount') },
-        ];
-  }, [accountsQuery.data, t]);
+    if (list.length > 0) return list;
+    if (regime !== undefined && isInternationalRegime(regime)) {
+      return [
+        { code: cashRootOf('cash_receipt', regime), name: t('defaults.intlCashAccount') },
+        { code: cashRootOf('bank_credit', regime), name: t('defaults.intlBankAccount') },
+      ];
+    }
+    return [
+      { code: '1111', name: t('defaults.cashAccount') },
+      { code: '1121', name: t('defaults.bankAccount') },
+    ];
+  }, [accountsQuery.data, regime, t]);
 
   const expenseAccounts = useMemo<AccountOption[]>(() => {
     const list = (accountsQuery.data ?? [])
@@ -1461,19 +2119,33 @@ export function AccountingAdvancesPage() {
       />
 
       {feedbackNotice && (
-        <div ref={noticeRef} tabIndex={-1} className="mb-4 outline-none" data-testid="advances-feedback-notice">
-          <Notice>{feedbackNotice}</Notice>
+        <div ref={noticeRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" data-testid="advances-feedback-notice">
+          <Notice>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{feedbackNotice.message}</span>
+              {feedbackNotice.proposalId && (
+                <Link
+                  to="/$slug/inbox/$id"
+                  params={{ slug, id: feedbackNotice.proposalId }}
+                  className="inline-flex min-h-11 items-center font-medium text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0"
+                  data-testid="feedback-proposal-link"
+                >
+                  {t('actions.openProposal')}
+                </Link>
+              )}
+            </div>
+          </Notice>
         </div>
       )}
       {feedbackError && (
-        <div ref={errorRef} tabIndex={-1} className="mb-4 outline-none" data-testid="advances-feedback-error">
+        <div ref={errorRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" data-testid="advances-feedback-error">
           <ErrorText>{feedbackError}</ErrorText>
         </div>
       )}
 
       <StatStrip columns={4} className="mb-6" data-testid="advances-kpi-strip">
         <StatCard
-          className="min-w-0"
+          className="min-w-0 accounting-card-hover"
           label={t('kpis.openAdvances')}
           value={
             <span className="block break-words text-base sm:text-xl lg:text-2xl">
@@ -1484,21 +2156,21 @@ export function AccountingAdvancesPage() {
           data-testid="kpi-open-141"
         />
         <StatCard
-          className="min-w-0"
+          className="min-w-0 accounting-card-hover"
           label={t('kpis.overdue')}
           value={<span className="block text-base sm:text-xl lg:text-2xl">{kpis.overdueCount}</span>}
           hint={t('kpis.overdueHint')}
           data-testid="kpi-overdue-141"
         />
         <StatCard
-          className="min-w-0"
+          className="min-w-0 accounting-card-hover"
           label={t('kpis.pendingClaims')}
           value={<span className="block text-base sm:text-xl lg:text-2xl">{kpis.pendingClaimsCount}</span>}
           hint={t('kpis.pendingClaimsHint')}
           data-testid="kpi-pending-claims"
         />
         <StatCard
-          className="min-w-0"
+          className="min-w-0 accounting-card-hover"
           label={t('kpis.vatRisk')}
           value={<span className="block text-base sm:text-xl lg:text-2xl">{kpis.vatRiskCount}</span>}
           hint={t('kpis.vatRiskHint')}
@@ -1522,27 +2194,113 @@ export function AccountingAdvancesPage() {
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="advances" className="space-y-4">
+        <TabsContent value="advances" className="space-y-4 accounting-entry-reveal">
           <div className="flex flex-wrap items-end justify-between gap-3">
-            <div className="w-full max-w-xs space-y-1">
-              <Label htmlFor={advanceFilterId}>{t('filters.statusLabel')}</Label>
-              <NativeSelect
-                id={advanceFilterId}
-                className="w-full min-h-11"
-                value={advanceStatusFilter}
-                onChange={(e) =>
-                  setAdvanceStatusFilter(e.target.value as EmployeeAdvanceStatusContract | 'all')
-                }
+            <div className="flex flex-wrap items-end gap-3">
+              <div
+                role="group"
+                aria-label={t('filters.agingGroupLabel')}
+                className="flex flex-wrap items-center gap-1.5"
+                data-testid="advances-aging-filters"
               >
-                <NativeSelectOption value="all">{t('filters.allStatuses')}</NativeSelectOption>
-                {ADVANCE_STATUS_ORDER.map((status) => (
-                  <NativeSelectOption key={status} value={status}>
-                    {t(`advanceStatus.${status}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+                {ADVANCE_AGING_FILTERS.map((key) => {
+                  const active = advanceAgingFilter === key;
+                  return (
+                    <Button
+                      key={key}
+                      type="button"
+                      size="sm"
+                      variant={active ? 'default' : 'outline'}
+                      aria-pressed={active}
+                      className="min-h-11"
+                      onClick={() => handleSelectAgingFilter(key)}
+                      data-testid={`advances-aging-filter-${key}`}
+                    >
+                      {key === 'all' &&
+                        (openSupplementLoading || openSupplementError
+                          ? t('filters.agingAllLoading')
+                          : t('filters.agingAll', { count: String(agingSummary.all) }))}
+                      {key === 'open' &&
+                        (openSupplementLoading || openSupplementError
+                          ? t('filters.agingOpenLoading')
+                          : t('filters.agingOpen', { count: String(agingSummary.open) }))}
+                      {key === 'overdue_30d' && (
+                        <>
+                          <span>{t('filters.agingOverdue30d')}</span>
+                          {!openSupplementLoading && !openSupplementError && (
+                            <Badge
+                              variant={active ? 'secondary' : agingSummary.overdue30d > 0 ? 'warning' : 'secondary'}
+                              className="ml-1.5 tabular-nums"
+                              data-testid="advances-overdue-count-badge"
+                            >
+                              {agingSummary.overdue30d}
+                            </Badge>
+                          )}
+                        </>
+                      )}
+                    </Button>
+                  );
+                })}
+              </div>
+
+              <div className="w-full max-w-xs space-y-1 sm:w-56">
+                <Label htmlFor={advanceFilterId}>{t('filters.statusLabel')}</Label>
+                <NativeSelect
+                  id={advanceFilterId}
+                  className="w-full min-h-11"
+                  value={advanceStatusFilter}
+                  onChange={(e) =>
+                    handleSelectStatusFilter(e.target.value as EmployeeAdvanceStatusContract | 'all')
+                  }
+                >
+                  <NativeSelectOption value="all">{t('filters.allStatuses')}</NativeSelectOption>
+                  {ADVANCE_STATUS_ORDER.map((status) => (
+                    <NativeSelectOption key={status} value={status}>
+                      {t(`advanceStatus.${status}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              {advances.length > 0 && !openSupplementLoading && !openSupplementError && (
+                <p
+                  className="text-xs text-subtle-foreground tabular-nums"
+                  aria-live="polite"
+                  data-testid="advances-showing-count"
+                >
+                  {t('filters.showingCount', {
+                    shown: String(filteredAdvances.length),
+                    total: String(advances.length),
+                  })}
+                </p>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                disabled={
+                  advancesQuery.isPending ||
+                  openSupplementLoading ||
+                  openSupplementError !== null ||
+                  filteredAdvances.length === 0
+                }
+                aria-label={t('actions.exportCsvAria', { count: String(filteredAdvances.length) })}
+                onClick={handleExportAdvancesCsv}
+                data-testid="advances-export-csv-btn"
+              >
+                {t('actions.exportCsv')}
+              </Button>
             </div>
           </div>
+
+          {activeViewMayBeTruncated && (
+            <div data-testid="advances-truncated-notice">
+              <Notice>{t('filters.truncatedNotice', { limit: String(EMPLOYEE_ADVANCE_LIST_MAX) })}</Notice>
+            </div>
+          )}
 
           {advancesQuery.isError ? (
             <LoadError
@@ -1550,14 +2308,39 @@ export function AccountingAdvancesPage() {
               refetch={advancesQuery.refetch}
               isFetching={advancesQuery.isFetching}
             />
-          ) : advancesQuery.isPending ? (
-            <TableSkeleton rows={4} />
+          ) : openSupplementError ? (
+            <div data-testid="advances-supplement-error">
+              <LoadError
+                error={openSupplementError}
+                refetch={refetchFailedOpenSupplements}
+                isFetching={openSupplementFetching}
+              />
+            </div>
+          ) : advancesQuery.isPending || openSupplementLoading ? (
+            <TableSkeleton columns={6} rows={5} rowClassName="min-h-11 py-2" />
           ) : filteredAdvances.length === 0 ? (
             <Empty
-              title={t('empty.advancesTitle')}
-              hint={t('empty.advancesDescription')}
+              title={hasActiveAdvanceFilters ? t('empty.advancesFilteredTitle') : t('empty.advancesTitle')}
+              hint={
+                hasActiveAdvanceFilters
+                  ? t('empty.advancesFilteredDescription')
+                  : t('empty.advancesDescription')
+              }
               action={
-                canEdit ? (
+                hasActiveAdvanceFilters ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11"
+                    onClick={() => {
+                      setAdvanceAgingFilter('all');
+                      setAdvanceStatusFilter('all');
+                    }}
+                    data-testid="advances-clear-filters-btn"
+                  >
+                    {t('filters.clearFilters')}
+                  </Button>
+                ) : canEdit ? (
                   <Button type="button" className="min-h-11" onClick={() => setNewAdvanceOpen(true)}>
                     {t('actions.newAdvance')}
                   </Button>
@@ -1565,10 +2348,20 @@ export function AccountingAdvancesPage() {
               }
             />
           ) : (
+            <div className="accounting-table-region accounting-stacked-cv">
             <DataTable head={advancesHead} stacked>
               {filteredAdvances.map((adv) => {
-                const overdueFlag = adv.lyFlags.find((flag) => flag.code === 'overdue_advance_141');
-                const canSettle = adv.status === 'disbursed' || adv.status === 'partially_settled';
+                const canSettle = isOpenAdvanceStatus(adv.status);
+                const overdueFlag = canSettle
+                  ? adv.lyFlags.find((flag) => flag.code === 'overdue_advance_141')
+                  : undefined;
+                const daysOpen = canSettle ? computeAdvanceDaysOpen(adv.advanceDate, today) : 0;
+                const isOverdue30d = isAdvanceOverdue30d(adv, today);
+                const pendingEntry = canSettle ? pendingRefundByAdvance[adv.id] : undefined;
+                const pendingRefundProposalId =
+                  pendingEntry && pendingEntry.remainingAmount === adv.remainingAmount
+                    ? pendingEntry.proposalId
+                    : undefined;
                 return (
                   <TableRow key={adv.id} data-testid="advance-row">
                     <TableCell className="font-medium" data-label={t('fields.employee')}>
@@ -1581,27 +2374,54 @@ export function AccountingAdvancesPage() {
                           {t('fields.dueShort', { date: f.date(adv.dueDate) })}
                         </div>
                       )}
+                      {canSettle && (
+                        <div className="text-xs text-subtle-foreground" data-testid="advance-days-open">
+                          {t('fields.daysOpenShort', { days: String(daysOpen) })}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell data-label={t('fields.purpose')}>
                       <div className="max-w-xs break-words">{adv.purpose}</div>
                       <div className="text-xs text-subtle-foreground font-mono">{adv.payoutAccount}</div>
                     </TableCell>
                     <TableCell className="tabular-nums" data-label={t('fields.amountAndRemaining')}>
-                      <div className="font-medium">{f.money(adv.amount)}</div>
+                      <div className="font-medium">{f.money(adv.amount, adv.currency)}</div>
                       <div className="text-xs text-subtle-foreground">
-                        {t('fields.remainingShort')}: {f.money(adv.remainingAmount)}
+                        {t('fields.remainingShort')}: {f.money(adv.remainingAmount, adv.currency)}
                       </div>
+                      {!isZeroAmount(adv.settledAmount) && (
+                        <div className="text-xs text-subtle-foreground">
+                          {t('fields.settledShort')}: {f.money(adv.settledAmount, adv.currency)}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell data-label={t('fields.status')}>
                       <div className="flex flex-wrap items-center gap-1">
-                        <Badge variant={ADVANCE_STATUS_VARIANT[adv.status]}>
+                        <Badge variant={ADVANCE_STATUS_VARIANT[adv.status]} className="accounting-status-badge">
                           {t(`advanceStatus.${adv.status}`)}
                         </Badge>
-                        {overdueFlag && (
-                          <Badge variant="warning">
-                            {t('flags.overdueBadge', { days: String(overdueFlag.daysOverdue ?? 0) })}
+                        {pendingRefundProposalId && (
+                          <Badge variant="warning" data-testid="advance-refund-pending-badge">
+                            {t('returnRefund.pendingBadge')}
                           </Badge>
                         )}
+                        {overdueFlag ? (
+                          <Badge
+                            variant="warning"
+                            className="accounting-status-badge"
+                            data-testid="advance-overdue-badge"
+                          >
+                            {t('flags.overdueBadge', { days: String(overdueFlag.daysOverdue ?? 0) })}
+                          </Badge>
+                        ) : isOverdue30d ? (
+                          <Badge
+                            variant="warning"
+                            className="accounting-status-badge"
+                            data-testid="advance-overdue-badge"
+                          >
+                            {t('flags.overdue30dBadge', { days: String(daysOpen) })}
+                          </Badge>
+                        ) : null}
                       </div>
                     </TableCell>
                     <TableCell data-label={t('fields.actions')}>
@@ -1657,22 +2477,56 @@ export function AccountingAdvancesPage() {
                           </Link>
                         )}
                         {canEdit && canSettle && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="min-h-11 md:min-h-0"
-                            aria-label={t('actions.scopedLabel', {
-                              action: t('actions.settleAdvance'),
-                              target: adv.partyName,
-                            })}
-                            onClick={() =>
-                              setClaimSheetState({ open: true, kind: 'advance_settlement', advance: adv })
-                            }
-                            data-testid="advance-settle-btn"
-                          >
-                            {t('actions.settleAdvance')}
-                          </Button>
+                          <>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="min-h-11 md:min-h-0"
+                              aria-label={t('actions.scopedLabel', {
+                                action: t('actions.settleAdvance'),
+                                target: adv.partyName,
+                              })}
+                              onClick={() =>
+                                setClaimSheetState({ open: true, kind: 'advance_settlement', advance: adv })
+                              }
+                              data-testid="advance-settle-btn"
+                            >
+                              {t('actions.settleAdvance')}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="min-h-11 md:min-h-0"
+                              aria-label={t('actions.scopedLabel', {
+                                action: t('actions.returnCashRefund'),
+                                target: adv.partyName,
+                              })}
+                              onClick={() => setRefundSheetState({ open: true, advance: adv })}
+                              data-testid="advance-refund-btn"
+                            >
+                              {t('actions.returnCashRefund')}
+                            </Button>
+                            {pendingRefundProposalId && (
+                              <Link
+                                to="/$slug/inbox/$id"
+                                params={{ slug, id: pendingRefundProposalId }}
+                                aria-label={t('actions.scopedLabel', {
+                                  action: t('actions.openProposal'),
+                                  target: adv.partyName,
+                                })}
+                                className={buttonVariants({
+                                  variant: 'outline',
+                                  size: 'sm',
+                                  className: 'min-h-11 md:min-h-0',
+                                })}
+                                data-testid="advance-refund-proposal-link"
+                              >
+                                {t('actions.openProposal')}
+                              </Link>
+                            )}
+                          </>
                         )}
                       </div>
                     </TableCell>
@@ -1680,10 +2534,11 @@ export function AccountingAdvancesPage() {
                 );
               })}
             </DataTable>
+            </div>
           )}
         </TabsContent>
 
-        <TabsContent value="claims" className="space-y-4">
+        <TabsContent value="claims" className="space-y-4 accounting-entry-reveal">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="w-full max-w-xs space-y-1">
               <Label htmlFor={claimFilterId}>{t('filters.statusLabel')}</Label>
@@ -1712,7 +2567,7 @@ export function AccountingAdvancesPage() {
               isFetching={claimsQuery.isFetching}
             />
           ) : claimsQuery.isPending ? (
-            <TableSkeleton rows={4} />
+            <TableSkeleton columns={6} rows={5} rowClassName="min-h-11 py-2" />
           ) : filteredClaims.length === 0 ? (
             <Empty
               title={t('empty.claimsTitle')}
@@ -1732,6 +2587,7 @@ export function AccountingAdvancesPage() {
               }
             />
           ) : (
+            <div className="accounting-table-region accounting-stacked-cv">
             <DataTable head={claimsHead} stacked>
               {filteredClaims.map((claim) => (
                 <TableRow key={claim.id} data-testid="claim-row">
@@ -1764,7 +2620,7 @@ export function AccountingAdvancesPage() {
                     </div>
                   </TableCell>
                   <TableCell data-label={t('fields.status')}>
-                    <Badge variant={CLAIM_STATUS_VARIANT[claim.status]}>
+                    <Badge variant={CLAIM_STATUS_VARIANT[claim.status]} className="accounting-status-badge">
                       {t(`claimStatus.${claim.status}`)}
                     </Badge>
                   </TableCell>
@@ -1837,6 +2693,7 @@ export function AccountingAdvancesPage() {
                 </TableRow>
               ))}
             </DataTable>
+            </div>
           )}
         </TabsContent>
       </Tabs>
@@ -1846,11 +2703,12 @@ export function AccountingAdvancesPage() {
         onOpenChange={setNewAdvanceOpen}
         parties={parties}
         cashBankAccounts={cashBankAccounts}
+        regime={regime}
         legalEntityId={entity.legalEntityId}
         defaultDate={today}
         onCompleted={(msg) => {
           setFeedbackError(null);
-          setFeedbackNotice(msg);
+          setFeedbackNotice({ message: msg });
         }}
       />
 
@@ -1863,11 +2721,31 @@ export function AccountingAdvancesPage() {
         parties={parties}
         cashBankAccounts={cashBankAccounts}
         expenseAccounts={expenseAccounts}
+        regime={regime}
         legalEntityId={entity.legalEntityId}
         defaultDate={today}
         onCompleted={(msg) => {
           setFeedbackError(null);
-          setFeedbackNotice(msg);
+          setFeedbackNotice({ message: msg });
+        }}
+      />
+
+      <ReturnCashRefundSheet
+        open={refundSheetState.open}
+        onOpenChange={(open) => setRefundSheetState((prev) => ({ ...prev, open }))}
+        advance={refundSheetState.advance}
+        cashBankAccounts={cashBankAccounts}
+        accountsLoading={accountsQuery.isPending || booksRegimeQuery.isPending}
+        regime={regime}
+        defaultDate={today}
+        onDateChange={setRefundEffectiveDate}
+        onCompleted={({ advanceId, proposalId, remainingAmount, message }) => {
+          setFeedbackError(null);
+          setFeedbackNotice({ message, proposalId });
+          setPendingRefundByAdvance((prev) => ({
+            ...prev,
+            [advanceId]: { proposalId, remainingAmount },
+          }));
         }}
       />
 

@@ -14,7 +14,7 @@ import {
 } from '@ludy/channel';
 import { EXTRACT_TIMING } from '@ludy/extract-contract';
 import { misaBlockers } from '@ludy/einvoice';
-import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
+import { POSTMARK_MESSAGE_STREAM_PATTERN, SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
 import {
   MAX_SOCIAL_VIDEO_BYTES,
   MODULE_IDS,
@@ -1028,11 +1028,12 @@ const schema = z.object({
   SMTP_FROM: optional,
   // The sending provider's SPF include (for example spf.resend.com): the sender domain check wants it in the org's SPF record, and the Email screen shows it (email plan 3.4, #540). Unset: the check wants an SPF record that does not allow everyone.
   MAIL_SPF_INCLUDE: optional,
-  // The provider of Ludy's own mails (#539, #4960, Email plan §3.9): smtp (the settings above; off without SMTP_HOST),
+  // The provider of Ludy's own mails (#539, #4960, #11939, Email plan §3.9): smtp (the settings above; off without SMTP_HOST),
   // resend (RESEND_API_KEY; SMTP_FROM, on a domain verified at Resend, stays the sender; RESEND_WEBHOOK_SECRET whsec_...),
-  // or ses (Amazon SES v2 HTTP API with SES_REGION, SES_ACCESS_KEY_ID, SES_SECRET_ACCESS_KEY, optional SES_CONFIGURATION_SET
-  // and optional SES_SNS_TOPIC_ARN for SNS delivery event webhooks).
-  MAIL_PROVIDER: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['smtp', 'resend', 'ses']).default('smtp')),
+  // ses (Amazon SES v2 HTTP API with SES_REGION, SES_ACCESS_KEY_ID, SES_SECRET_ACCESS_KEY, optional SES_CONFIGURATION_SET
+  // and optional SES_SNS_TOPIC_ARN for SNS delivery event webhooks), or postmark (POSTMARK_SERVER_TOKEN, optional
+  // POSTMARK_MESSAGE_STREAM, and optional POSTMARK_WEBHOOK_SECRET or POSTMARK_WEBHOOK_BASIC_USER/PASS for webhooks).
+  MAIL_PROVIDER: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['smtp', 'resend', 'ses', 'postmark']).default('smtp')),
   RESEND_API_KEY: optional,
   RESEND_WEBHOOK_SECRET: optional.pipe(z.string().regex(/^whsec_[A-Za-z0-9+/=]{24,}$/, 'RESEND_WEBHOOK_SECRET is the whsec_... signing secret of the webhook').optional()),
   SES_REGION: optional.pipe(z.string().regex(SES_REGION_PATTERN, 'SES_REGION is an AWS region such as ap-southeast-1').optional()),
@@ -1041,6 +1042,24 @@ const schema = z.object({
   SES_CONFIGURATION_SET: optional.pipe(z.string().regex(SES_CONFIGURATION_SET_PATTERN, 'SES_CONFIGURATION_SET is the configuration set name (letters, digits, - and _)').optional()),
   SES_SNS_TOPIC_ARN: optional.pipe(
     z.string().regex(SES_SNS_TOPIC_ARN_PATTERN, 'SES_SNS_TOPIC_ARN is the ARN of the Amazon SNS topic (arn:aws:sns:<region>:<account>:<topic>)').optional(),
+  ),
+  POSTMARK_SERVER_TOKEN: optional.pipe(
+    z.string().regex(/^[\x21-\x7e]{1,256}$/, 'POSTMARK_SERVER_TOKEN must be 1 to 256 printable ASCII characters without whitespace').optional(),
+  ),
+  POSTMARK_MESSAGE_STREAM: optional.pipe(
+    z.string().regex(POSTMARK_MESSAGE_STREAM_PATTERN, 'POSTMARK_MESSAGE_STREAM is the Postmark message stream ID (letters, digits, ., - and _)').optional(),
+  ),
+  POSTMARK_BROADCAST_MESSAGE_STREAM: optional.pipe(
+    z.string().regex(POSTMARK_MESSAGE_STREAM_PATTERN, 'POSTMARK_BROADCAST_MESSAGE_STREAM is the Postmark broadcast stream ID (letters, digits, ., - and _)').optional(),
+  ),
+  POSTMARK_WEBHOOK_SECRET: optional.pipe(
+    z.string().regex(/^[\x21-\x7e]{16,256}$/, 'POSTMARK_WEBHOOK_SECRET must be 16 to 256 printable ASCII characters without whitespace').optional(),
+  ),
+  POSTMARK_WEBHOOK_BASIC_USER: optional.pipe(
+    z.string().regex(/^[\x21-\x39\x3b-\x7e]{1,128}$/, 'POSTMARK_WEBHOOK_BASIC_USER must be 1 to 128 printable ASCII characters without whitespace or colons').optional(),
+  ),
+  POSTMARK_WEBHOOK_BASIC_PASS: optional.pipe(
+    z.string().regex(/^[\x21-\x7e]{16,256}$/, 'POSTMARK_WEBHOOK_BASIC_PASS must be 16 to 256 printable ASCII characters without whitespace').optional(),
   ),
   // The build this image was made from (#892): the git SHA the release workflow passes as the image's LUDY_BUILD build
   // argument. GET /version reports it, so the deploy's smoke test can tell the new image from the old one. Unset (a
@@ -1445,6 +1464,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         throw new Error(`SES_SNS_TOPIC_ARN region (${snsRegion}) must match SES_REGION (${config.SES_REGION})`);
       }
     }
+  }
+  if (Boolean(config.POSTMARK_WEBHOOK_BASIC_USER) !== Boolean(config.POSTMARK_WEBHOOK_BASIC_PASS)) {
+    throw new Error('set both POSTMARK_WEBHOOK_BASIC_USER and POSTMARK_WEBHOOK_BASIC_PASS, or neither');
+  }
+  if (config.POSTMARK_WEBHOOK_SECRET && /change-?me/i.test(config.POSTMARK_WEBHOOK_SECRET)) {
+    throw new Error('POSTMARK_WEBHOOK_SECRET still has a sample value');
+  }
+  if (config.POSTMARK_WEBHOOK_BASIC_PASS && /change-?me/i.test(config.POSTMARK_WEBHOOK_BASIC_PASS)) {
+    throw new Error('POSTMARK_WEBHOOK_BASIC_PASS still has a sample value');
+  }
+  if (config.MAIL_PROVIDER === 'postmark' && (!config.POSTMARK_SERVER_TOKEN || !config.SMTP_FROM)) {
+    throw new Error('MAIL_PROVIDER=postmark needs POSTMARK_SERVER_TOKEN and SMTP_FROM, the sender address on a domain verified at Postmark');
   }
   const presigned = config.STORAGE === 's3' && config.S3_PRESIGNED_URLS === 'true';
   // Cloudflare R2 has no POST policy uploads: with presigned URLs on, every browser upload would fail at the bucket.

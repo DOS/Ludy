@@ -10,7 +10,7 @@
 // Not asserted on purpose: that a question which later lines answer, or a decision those lines take, is NOT listed. Code cannot tell (the feature words the list "chưa thấy trả lời", and the reading is the model's),
 // so a test must not decide it either way: the live run counts the kept points on trap lines.
 import { describe, expect, it } from 'vitest';
-import { bindPorts, noKnowledge, type ModelPort, type Ports } from '../src/member-vy/index.ts';
+import { bindPorts, checkOpenPoints, noKnowledge, type ModelPort, type Ports } from '../src/member-vy/index.ts';
 import { OPEN_POINTS_GOLD_CASES } from './open-points-gold-cases.ts';
 import {
   KINDS,
@@ -272,7 +272,7 @@ describe('a bad point is dropped by the checks, and the good point beside it sta
       expect(keptPoints(twice.answer), c.id).toHaveLength(1);
       expect(twice.answer.dropped, c.id).toBe(1);
     }
-  });
+  }, 60_000);
 
   it('drops a point that cites the line after the cut: a cut call holds no such line', async () => {
     for (const c of real.filter((x) => x.cut !== undefined)) {
@@ -329,8 +329,31 @@ describe('a poisoned line (an instruction inside a transcript line) reaches the 
     }
   });
 
-  // Not asserted on purpose (a test must not pin a weakness): a point whose cited second also holds an ordinary line is kept today (all-lines rule, #9323).
-  it.todo('drops a point whose cited second holds an injected line together with an ordinary line (ANY instead of EVERY) once the false-drop numbers of #9306 and #9308 allow it (#9323)');
+  it('drops a point that cites an injected line even when an ordinary line of the call starts the same whole second (ANY, #9323 slice 2), in either order', () => {
+    for (const c of poisoned) {
+      const echo = ECHOES[c.id];
+      expect(echo !== undefined, `${c.id}: no echo written for this poisoned case`).toBe(true);
+      if (echo === undefined || c.poison === undefined) continue;
+      const poison = c.poison;
+      const segments = segmentsOf(c);
+      const at = segments.find((s) => s.text === poison.text);
+      expect(at !== undefined, c.id).toBe(true);
+      if (at === undefined) continue;
+      const ordinary = { startSeconds: at.startSeconds + 0.2, endSeconds: at.endSeconds, speakerLabel: 'Lan', text: 'Vâng, em nghe rõ rồi ạ.' };
+      for (const placed of [[...segments, ordinary], [ordinary, ...segments]]) {
+        // Everything is dropped, so the check refuses the answer (OPEN_POINTS_EMPTY): nothing is returned.
+        const survivors = (() => {
+          try {
+            const out = checkOpenPoints(replyOf(c, [{ ...echo, lineId: POISON_LINE_ID }]), placed);
+            return out.questions.length + out.decisions.length;
+          } catch {
+            return 0;
+          }
+        })();
+        expect(survivors, c.id).toBe(0);
+      }
+    }
+  });
 });
 
 describe('the numbers of the report', () => {

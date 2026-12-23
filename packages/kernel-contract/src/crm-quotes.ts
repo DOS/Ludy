@@ -46,6 +46,15 @@ export const QUOTE_ACCEPTED_BY_NAME_MAX = 200;
 export const QUOTE_ACCEPTED_NOTE_MAX = 500;
 export const CRM_QUOTE_SELF_ACCEPTED_EVENT = 'crm.quote.self_accepted' as const;
 export const CRM_QUOTE_ACCEPTED_WAKE_TYPE = 'engage.quote_accepted' as const;
+// Customer public decline / revision-request constants and zero-PII Dy wake types (#11935).
+export const QUOTE_CUSTOMER_RESPONSE_ACTIONS = ['decline', 'request_revision'] as const;
+export type QuoteCustomerResponseAction = (typeof QUOTE_CUSTOMER_RESPONSE_ACTIONS)[number];
+export const QUOTE_DECLINE_REASON_CODES = ['price', 'scope', 'timeline', 'other'] as const;
+export type QuoteDeclineReasonCode = (typeof QUOTE_DECLINE_REASON_CODES)[number];
+export const QUOTE_CUSTOMER_RESPONSE_NOTE_MAX = 500;
+export const CRM_QUOTE_PUBLIC_DECLINED_EVENT = 'crm.quote.public_declined' as const;
+export const CRM_QUOTE_DECLINED_WAKE_TYPE = 'engage.quote_declined' as const;
+export const CRM_QUOTE_REVISION_REQUESTED_WAKE_TYPE = 'engage.quote_revision_requested' as const;
 
 // Quote VietQR unique transfer code & human-confirmed payment status (#6822).
 export const QUOTE_PAYMENT_CODE_PREFIX = 'LDYQ' as const;
@@ -204,6 +213,11 @@ export const zQuoteSummary = z.strictObject({
   acceptedNote: z.string().nullable().optional(),
   acceptedAt: z.string().nullable().optional(),
   acceptedLineNos: z.array(z.number().int()).nullable().optional(),
+  // Customer public decline or revision-request metadata (#11935; tainted customer note).
+  customerResponseAction: z.enum(QUOTE_CUSTOMER_RESPONSE_ACTIONS).nullable().optional(),
+  customerResponseReasonCode: z.enum(QUOTE_DECLINE_REASON_CODES).nullable().optional(),
+  customerResponseNote: z.string().nullable().optional(),
+  customerResponseAt: z.string().nullable().optional(),
   // Quote VietQR unique transfer code, bank-feed match proposal, and human-confirmed paid status (#6822).
   paymentCode: z.string().regex(QUOTE_PAYMENT_CODE_PATTERN).nullable().optional(),
   paymentStatus: z.enum(QUOTE_PAYMENT_STATUSES).optional(),
@@ -331,6 +345,12 @@ export interface QuoteDocument {
   acceptedByName?: string | null | undefined;
   acceptedNote?: string | null | undefined;
   acceptedAt?: string | null | undefined;
+  // Customer public decline / revision-request availability and response record (#11935).
+  canRespond?: boolean | undefined;
+  customerResponseAction?: QuoteCustomerResponseAction | null | undefined;
+  customerResponseReasonCode?: QuoteDeclineReasonCode | null | undefined;
+  customerResponseNote?: string | null | undefined;
+  customerResponseAt?: string | null | undefined;
   // Active or paid Tingee/sandbox payment collection checkout details, if configured (#6822, #9534).
   paymentCollection?: PublicPaymentCollectionView | null | undefined;
   // Local VND VietQR transfer code and payment status when Finance is enabled & configured (#6822).
@@ -446,6 +466,36 @@ export const zQuoteSelfAcceptedEventPayload = z.strictObject({
 });
 export type QuoteSelfAcceptedEventPayload = z.infer<typeof zQuoteSelfAcceptedEventPayload>;
 
+// Public quote customer decline / revision-request request & result (#11935): token-only auth, closed enums, optional bounded note.
+export const zQuotePublicDeclineInput = z.strictObject({
+  token: z.string().regex(QUOTE_TOKEN_PATTERN),
+  action: z.enum(QUOTE_CUSTOMER_RESPONSE_ACTIONS),
+  reasonCode: z.enum(QUOTE_DECLINE_REASON_CODES),
+  note: z.string().max(1000).nullable().optional(),
+});
+export type QuotePublicDeclineInput = z.infer<typeof zQuotePublicDeclineInput>;
+
+export const zQuotePublicDeclineResult = z.strictObject({
+  quoteId: zId,
+  status: z.enum(['sent', 'declined']),
+  action: z.enum(QUOTE_CUSTOMER_RESPONSE_ACTIONS),
+  reasonCode: z.enum(QUOTE_DECLINE_REASON_CODES),
+  note: z.string().nullable(),
+  respondedAt: z.string(),
+});
+export type QuotePublicDeclineResult = z.infer<typeof zQuotePublicDeclineResult>;
+
+// Zero-PII outbox payload for customer decline / revision-request finalization and Dy wake (#11935): IDs, closed enums, and Vietnam calendar day only.
+export const zQuotePublicDeclinedEventPayload = z.strictObject({
+  quoteId: zId,
+  dealId: zId,
+  linkId: zId,
+  action: z.enum(QUOTE_CUSTOMER_RESPONSE_ACTIONS),
+  reasonCode: z.enum(QUOTE_DECLINE_REASON_CODES),
+  respondedOn: zDate,
+});
+export type QuotePublicDeclinedEventPayload = z.infer<typeof zQuotePublicDeclinedEventPayload>;
+
 // Dy's proposal for the lines of a quote (#2698, plan docs/plan/crm-quotes.md section 7): a read, never stored. ai: used (a proposal came), off (the deployment has no model), busy (too many
 // asks at once), budget (the org's AI budget of the month is spent), failed (the call failed), refused (the answer held a figure, link or VAT rate no source holds, or nothing usable),
 // words_off (the org's switch for AI on customers' words is off, so nothing was sent to the model), no_text (the customer has written nothing that may be read). Without a proposal the editor works as
@@ -453,7 +503,11 @@ export type QuoteSelfAcceptedEventPayload = z.infer<typeof zQuoteSelfAcceptedEve
 export const QUOTE_SUGGEST_STATES = ['used', 'off', 'busy', 'budget', 'failed', 'refused', 'words_off', 'no_text'] as const;
 export type QuoteSuggestState = (typeof QUOTE_SUGGEST_STATES)[number];
 export const QUOTE_PRICE_FROM = ['earlier', 'preset', 'message', 'deal'] as const;
-export const zQuoteSuggestInput = z.strictObject({ dealId: zId, currency: zBaseCurrency.optional() });
+export const QUOTE_STOCK_WARNING_KINDS = ['out_of_stock', 'low_stock'] as const;
+export type QuoteStockWarningKind = (typeof QUOTE_STOCK_WARNING_KINDS)[number];
+export const QUOTE_STOCK_CATALOG_PAGE_SIZE = 25;
+export const QUOTE_STOCK_CATALOG_SEARCH_MAX = 100;
+export const zQuoteSuggestInput = z.strictObject({ dealId: zId, quoteId: zId.optional(), currency: zBaseCurrency.optional() });
 export type QuoteSuggestInput = z.infer<typeof zQuoteSuggestInput>;
 export const zQuoteSuggestedLine = z.strictObject({
   description: z.string().min(1).max(QUOTE_DESCRIPTION_MAX),
@@ -462,9 +516,48 @@ export const zQuoteSuggestedLine = z.strictObject({
   unitPrice: z.string().nullable(),
   priceFrom: z.enum(QUOTE_PRICE_FROM).nullable(),
   vatRate: z.string().max(QUOTE_VAT_RATE_MAX).nullable(),
+  // Deterministic Finance stock linkage (#11934): present when a proposed line matches an active Finance stock item.
+  stockItemId: zId.nullable().optional(),
+  stockSku: z.string().max(100).nullable().optional(),
+  stockOnHand: z.string().nullable().optional(),
+  stockWarning: z.enum(QUOTE_STOCK_WARNING_KINDS).nullable().optional(),
+  stockProvisional: z.boolean().optional(),
 });
 export const zQuoteSuggested = z.strictObject({ ai: z.enum(QUOTE_SUGGEST_STATES), lines: z.array(zQuoteSuggestedLine) });
 export type QuoteSuggested = z.infer<typeof zQuoteSuggested>;
+
+// Bounded read-only Finance stock catalog lookup for CRM Quote Editor (#11934, docs/plan/crm-quotes.md sections 2, 4.2, 5, 10).
+// Strictly selling-side fields only: never exposes unit cost, purchase price, COGS, margin, stock account, or supplier data.
+export const QUOTE_STOCK_CATALOG_MAX_OFFSET = 5000;
+export const zQuoteStockCatalogQuery = z.strictObject({
+  search: z.string().trim().max(QUOTE_STOCK_CATALOG_SEARCH_MAX).optional(),
+  quoteId: zId.optional(),
+  partyId: zId.optional(),
+  currency: zBaseCurrency.optional(),
+  limit: z.number().int().min(1).max(50).optional(),
+  offset: z.number().int().min(0).max(QUOTE_STOCK_CATALOG_MAX_OFFSET).optional(),
+});
+export type QuoteStockCatalogQuery = z.infer<typeof zQuoteStockCatalogQuery>;
+
+export const zQuoteStockCatalogItem = z.strictObject({
+  id: zId,
+  sku: z.string(),
+  name: z.string(),
+  unit: z.string().nullable(),
+  onHand: z.string(),
+  lastSoldPrice: z.string().nullable(),
+  currency: z.string().nullable(),
+  provisional: z.literal(true),
+});
+export type QuoteStockCatalogItem = z.infer<typeof zQuoteStockCatalogItem>;
+
+export const zQuoteStockCatalogResult = z.strictObject({
+  financeEnabled: z.boolean(),
+  orgBaseCurrency: z.string(),
+  items: z.array(zQuoteStockCatalogItem),
+  hasMore: z.boolean(),
+});
+export type QuoteStockCatalogResult = z.infer<typeof zQuoteStockCatalogResult>;
 
 // The "Báo giá" tab of the Reports screen (#2699): how many quotes are in each status and what they are worth, over the last 30, 90 or 365 days (by the day each was
 // made) or ever (null). Every amount is a decimal string the server summed; the app never adds numbers. `sent` is the quotes that left `draft` and were not replaced by a

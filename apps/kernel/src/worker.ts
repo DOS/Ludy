@@ -4,7 +4,7 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
@@ -77,7 +77,7 @@ import {
 } from './projects-github-worker.ts';
 import type { BitbucketClient, GithubClient, GitlabClient } from '@ludy/github';
 import { processInboundEmail, type InboundJob } from './inbound.ts';
-import { mailEventJob, processMailEvent, type MailEventJob, type MailEventRow } from './mail-events.ts';
+import { mailEventJob, processMailEvent, type MailEventJob, type MailEventRow, type OrgMailEventRow } from './mail-events.ts';
 import { EMAIL_CAMPAIGN_SWEEP_MS, sweepEmailCampaigns } from './email-campaigns.ts';
 import { runEmailCampaignReplyAi, runEmailCampaignReplyEval, type EmailCampaignReplyAiJob, type EmailCampaignReplyEvalJob } from './email-reply-worker.ts';
 import { EMAIL_SEQUENCE_SWEEP_MS, sweepEmailSequences } from './email-sequences.ts';
@@ -115,7 +115,7 @@ import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS,
 import { WAKE_JOB_EXPIRE_SECONDS, WAKE_RETRY_DELAY_SECONDS, WAKE_RETRY_LIMIT, runWakeDelivery, type WakeJob } from './mcp-wake.ts';
 import { wakeMinutesPublished } from './mcp-wake-minutes.ts';
 import { wakeDossierRequested } from './mcp-wake-dossier.ts';
-import { finalizeQuoteSelfAcceptAndWake } from './mcp-wake-quote.ts';
+import { finalizeQuotePublicDeclineAndWake, finalizeQuoteSelfAcceptAndWake } from './mcp-wake-quote.ts';
 import { wakeProposalDecided } from './mcp-wake-proposal.ts';
 import { MCP_WAKE_SWEEP_CRON, MCP_WAKE_SWEEP_EXPIRE_SECONDS, runWakeSweep } from './mcp-wake-sweep.ts';
 import { engageWakeFeed } from './mcp-wake-engage.ts';
@@ -1674,7 +1674,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (mailSweeping || !mail) return;
     mailSweeping = true;
     try {
-      await sweepMail(boss, deps.workerDb, deps.runtime, mail.mailer);
+      await sweepMail(boss, deps.workerDb, deps.runtime, mail.mailer, deps.channels?.broker ?? mail.broker ?? null);
     } catch (error) {
       console.error(`[mail] sweep: ${mailErrorCode(error)}`);
     } finally {
@@ -4269,6 +4269,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       }
       return;
     }
+    // Public quote customer decline / revision-request finalization and zero-PII Dy wake (#11935):
+    // Always records party activity & audit inside Runtime.execute() even when wake/AI is off.
+    if (job.data.type === CRM_QUOTE_PUBLIC_DECLINED_EVENT) {
+      if (!deps.runtime.installed('crm')) return;
+      const done = await finalizeQuotePublicDeclineAndWake(
+        { runtime: deps.runtime, send: wakeBroker && wakeBroker.id !== 'none' ? sendWake : null },
+        { orgId: job.data.orgId, eventId: job.data.eventId },
+      );
+      if (done.recordedActivity || done.stored > 0 || done.dropped) {
+        console.log(
+          `[mcp-wake-quote] ${job.data.eventId.slice(0, 8)} action=${done.action ?? 'none'} reason=${done.reasonCode ?? 'none'} activity=${done.recordedActivity} stored=${done.stored} handedOver=${done.handedOver}${done.dropped ? ' (wake dropped >24h)' : ''}`,
+        );
+      }
+      return;
+    }
     if (job.data.type === PROJECT_AUTOMATION_WAKE_EVENT) {
       if (!deps.runtime.installed('projects') || !wakeBroker || wakeBroker.id === 'none') return;
       const done = await wakeProjectsAutomation({ runtime: deps.runtime, send: sendWake }, { orgId: job.data.orgId, eventId: job.data.eventId });
@@ -5364,6 +5379,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       })
       .catch((error: unknown) => console.error(`[social-chat-alert] event ${row.event_id.slice(0, 8)}: not queued (${error instanceof Error ? error.name : typeof error})`));
 
+  const CONVERSATION_SYNC_SWEEP_INTERVAL_MS = 15_000;
+  let lastConversationSyncAt = 0;
   let running = false;
   const relay = async () => {
     if (running || stopped) return;
@@ -6072,25 +6089,48 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               // with the connection's credential and records the answer. A reply is never repeated by a job after an unclear
               // answer, and a retry only covers a failure before the call began; a hide is idempotent.
               if (row.type === 'kernel.conversation.sync_queued' && deps.channels?.publishers && deps.channels.broker) {
-                // A read of an account's history or a customer's name (CV5b): ids only in the job.
+                // A read of an account's history or a customer's profile/avatar (CV5b, #11991): ids only in the job.
+                // Profile sync uses a 10-minute per-identity singleton window (matching the standard-policy queue's cooldown)
+                // and lowest priority so backfills never starve live replies/hides or pile up duplicates; history stays keyed
+                // per event_id so continuation polls are never throttled.
                 const action = row.payload.action === 'profile' ? 'profile' : 'history';
                 const syncJob: ConversationSyncJob =
                   action === 'profile'
                     ? { orgId: row.org_id, connectionId: String(row.payload.connectionId), action, identityId: String(row.payload.identityId) }
                     : { orgId: row.org_id, connectionId: String(row.payload.connectionId), action };
-                await boss.send(QUEUES.conversationsReply, syncJob, { singletonKey: jobKey(row.org_id, QUEUES.conversationsReply, `${action}:${row.event_id}`), retryLimit: 2, retryDelay: 60, retryBackoff: true });
+                await boss.send(QUEUES.conversationsReply, syncJob, {
+                  singletonKey:
+                    syncJob.action === 'profile'
+                      ? jobKey(row.org_id, QUEUES.conversationsReply, `profile:${syncJob.identityId}`)
+                      : jobKey(row.org_id, QUEUES.conversationsReply, `history:${row.event_id}`),
+                  ...(syncJob.action === 'profile' ? { singletonSeconds: 600 } : {}),
+                  priority: syncJob.action === 'profile' ? 1 : 20,
+                  retryLimit: 2,
+                  retryDelay: 60,
+                  retryBackoff: true,
+                });
               }
               // A customer's image to fetch (CV5c, #2357): ids only in the job, never the platform's address.
               if (row.type === 'kernel.conversation.attachment_queued' && deps.channels?.publishers && deps.channels.broker) {
                 const attachmentJob: ConversationAttachmentJob = { orgId: row.org_id, connectionId: String(row.payload.connectionId), action: 'attachment', attachmentId: String(row.payload.attachmentId) };
-                await boss.send(QUEUES.conversationsReply, attachmentJob, { singletonKey: jobKey(row.org_id, QUEUES.conversationsReply, `attachment:${attachmentJob.attachmentId}:${row.event_id}`), retryLimit: 2, retryDelay: 60, retryBackoff: true });
+                await boss.send(QUEUES.conversationsReply, attachmentJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.conversationsReply, `attachment:${attachmentJob.attachmentId}:${row.event_id}`),
+                  priority: 50,
+                  retryLimit: 2,
+                  retryDelay: 60,
+                  retryBackoff: true,
+                });
               }
               // Telegram bot chats switched on or off (#3132): the job sets or deletes the webhook; ids only (never the hook), and no retry: a failure is
               // recorded for the screen and a person turns it on again. With no channel here the attempt is recorded as failed at once.
               if (row.type === 'kernel.channel.chat_queued') {
                 const chatJob: ConversationChatJob = { orgId: row.org_id, connectionId: String(row.payload.connectionId), action: 'chat', on: row.payload.action !== 'disable' };
                 if (deps.channels?.publishers && deps.channels.broker) {
-                  await boss.send(QUEUES.conversationsReply, chatJob, { singletonKey: jobKey(row.org_id, QUEUES.conversationsReply, `chat:${chatJob.on ? 'on' : 'off'}:${row.event_id}`), retryLimit: 0 });
+                  await boss.send(QUEUES.conversationsReply, chatJob, {
+                    singletonKey: jobKey(row.org_id, QUEUES.conversationsReply, `chat:${chatJob.on ? 'on' : 'off'}:${row.event_id}`),
+                    priority: 80,
+                    retryLimit: 0,
+                  });
                 } else {
                   await failChatHook(deps.runtime, chatJob);
                 }
@@ -6153,6 +6193,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 if (deps.channels?.publishers && deps.channels.broker) {
                   await boss.send(QUEUES.conversationsReply, job, {
                     singletonKey: jobKey(row.org_id, QUEUES.conversationsReply, `${action}:${messageId}:${row.event_id}`),
+                    priority: 100,
                     retryLimit: action === 'hide' ? 3 : 2,
                     retryDelay: 5,
                     retryBackoff: true,
@@ -6459,6 +6500,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               }
               // Public quote customer self-accept order finalization & Dy wake (#9750): runs even when wake/AI is off.
               if (row.type === CRM_QUOTE_SELF_ACCEPTED_EVENT && deps.runtime.installed('crm')) {
+                await boss.send(QUEUES.notify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {
+                  singletonKey: jobKey(row.org_id, QUEUES.notify, row.event_id),
+                  retryLimit: NOTIFY_RETRY_LIMIT,
+                  retryDelay: 20,
+                  retryBackoff: true,
+                });
+              }
+              // Public quote customer decline / revision-request finalization & Dy wake (#11935): runs even when wake/AI is off.
+              if (row.type === CRM_QUOTE_PUBLIC_DECLINED_EVENT && deps.runtime.installed('crm')) {
                 await boss.send(QUEUES.notify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {
                   singletonKey: jobKey(row.org_id, QUEUES.notify, row.event_id),
                   retryLimit: NOTIFY_RETRY_LIMIT,
@@ -6963,6 +7013,23 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         });
         if (sent < 100) break;
       }
+      if (deps.runtime.installed('email')) {
+        for (;;) {
+          const sent = await relayBatch(deps.workerDb, boss, async (trx) => {
+            const { rows } = await sql<OrgMailEventRow>`SELECT * FROM ludy_email.provider_event_claim(100)`.execute(trx);
+            return rows.map(
+              (row) => (boss: JobSender) =>
+                boss.send(QUEUES.mailEvent, mailEventJob(row, row.org_id) satisfies MailEventJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.mailEvent, `${row.provider}:${row.provider_event_id}`),
+                  retryLimit: MAIL_EVENT_RETRY_LIMIT,
+                  retryDelay: 20,
+                  retryBackoff: true,
+                }),
+            );
+          });
+          if (sent < 100) break;
+        }
+      }
       // A bank feed provider's signed notice (ADR-0039, #2044): the connections that list an account it names get a sync.
       // Only where an adapter is on; without one the route does not exist and nothing is waiting.
       if (finance && deps.channels?.broker && deps.channels.bankFeeds && Object.keys(deps.channels.bankFeeds).length > 0) {
@@ -7106,8 +7173,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           }
           return [...matched];
         };
-        const due = await dueConversationSync(deps.workerDb, { history: withMethod('history'), profile: withMethod('profile') });
-        await requestConversationSync(deps.runtime, due);
+        if (Date.now() - lastConversationSyncAt >= CONVERSATION_SYNC_SWEEP_INTERVAL_MS) {
+          lastConversationSyncAt = Date.now();
+          try {
+            const due = await dueConversationSync(deps.workerDb, { history: withMethod('history'), profile: withMethod('profile') }, 20);
+            await requestConversationSync(deps.runtime, due);
+          } catch (error) {
+            console.error('[relay] conversation sync sweep failed', error);
+          }
+        }
         // The images customers sent that wait to be fetched (CV5c, #2357); images that will never be fetched are dropped in the same call.
         await requestConversationAttachments(deps.runtime, await dueConversationAttachments(deps.workerDb));
       }

@@ -199,6 +199,8 @@ import {
   zSignStarterCatalogResult,
   zSignTemplateArchiveInput,
   zSignTemplateArchiveResult,
+  zSignTemplateCreateFromEnvelopeInput,
+  zSignTemplateCreateFromEnvelopeResult,
   zSignTemplateCreateInput,
   zSignTemplateCreateResult,
   zSignTemplateDetail,
@@ -327,6 +329,12 @@ import {
   zSignCounterpartyLineageResult,
   zSignEnvelopeEngagementInput,
   zSignEnvelopeEngagementResult,
+  zSignEnvelopeChangeRequestsListInput,
+  zSignEnvelopeChangeRequestsListResult,
+  zSignEnvelopeChangeRequestResolveInput,
+  zSignEnvelopeChangeRequestResolveResult,
+  zSignEnvelopeChangeRequestsSummarizeInput,
+  zSignEnvelopeChangeRequestsSummarizeResult,
 } from './sign.ts';
 import {
   zSignBulkAnomalySummaryInput,
@@ -464,6 +472,7 @@ export const signContract = {
     list: oc.input(zSignTemplateListInput).output(zSignTemplateListResult),
     get: oc.input(z.strictObject({ templateId: zId })).output(zSignTemplateDetail),
     create: oc.input(zSignTemplateCreateInput).output(zSignTemplateCreateResult),
+    create_from_envelope: oc.input(zSignTemplateCreateFromEnvelopeInput).output(zSignTemplateCreateFromEnvelopeResult),
     update: oc.input(zSignTemplateUpdateInput).output(zSignTemplateUpdateResult),
     shared_summary_set: oc.input(zSignTemplateSharedSummarySetInput).output(zSignTemplateSharedSummarySetResult),
     roles_set: oc.input(zSignTemplateRolesSetInput).output(zSignTemplateRolesSetResult),
@@ -597,6 +606,11 @@ export const signContract = {
     reply: oc.input(zSignCommentReplyInput).output(zSignCommentReplyResult),
     resolve: oc.input(zSignCommentResolveInput).output(zSignCommentResolveResult),
     draft_reply: oc.input(zSignCommentDraftReplyInput).output(zSignCommentDraftReplyResult),
+  },
+  changeRequest: {
+    list: oc.input(zSignEnvelopeChangeRequestsListInput).output(zSignEnvelopeChangeRequestsListResult),
+    resolve: oc.input(zSignEnvelopeChangeRequestResolveInput).output(zSignEnvelopeChangeRequestResolveResult),
+    summarize: oc.input(zSignEnvelopeChangeRequestsSummarizeInput).output(zSignEnvelopeChangeRequestsSummarizeResult),
   },
   bulk: {
     create: oc.input(zSignBulkCreateInput).output(zSignBulkCreateResult),

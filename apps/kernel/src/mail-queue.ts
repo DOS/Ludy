@@ -7,8 +7,24 @@
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import type { QueuedMailBegin } from '@ludy/kernel';
-import { memberBriefingRuntime, DomainError, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import type { DnsTxtReader, MailAttachment, MailErrorKind, MailProvider, OutboundMail, SendResult } from '@ludy/mail';
+import {
+  emailProviderSecretBinding,
+  zEmailProviderOutboundSecretPayload,
+  type EmailByoProvider,
+  type EmailProviderOutboundSecretPayload,
+} from '@ludy/kernel-contract';
+import { CredentialError, memberBriefingRuntime, DomainError, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import {
+  createPostmarkProvider,
+  createResendProvider,
+  createSesProvider,
+  type DnsTxtReader,
+  type MailAttachment,
+  type MailErrorKind,
+  type MailProvider,
+  type OutboundMail,
+  type SendResult,
+} from '@ludy/mail';
 import { EMAIL_DKIM_PROVIDER } from '@ludy/mod-email';
 import { bounceAddress } from './invite-mail.ts';
 import { DEFAULT_BRAND_NAME } from './config.ts';
@@ -119,6 +135,8 @@ export interface MailQueueDeps {
   // TXT lookups for the sender domain check (email plan 3.4, #540): resolver queries only. Unset: no domain is checked.
   dns?: DnsTxtReader;
   store?: BlobStore;
+  // Optional fetch override used in unit/invariant tests for per-org BYO email provider adapters (#11940).
+  byoFetch?: typeof fetch;
 }
 
 interface Sender {
@@ -131,13 +149,52 @@ export async function mailHeld(db: Db): Promise<boolean> {
   return rows[0]?.on === true;
 }
 
+function openableKeyIdsOf(broker: CredentialBroker | null | undefined): string[] | null {
+  if (!broker || broker.id === 'none') return null;
+  const ids = (broker as { keyIds?: unknown }).keyIds;
+  return Array.isArray(ids) && ids.every((id) => typeof id === 'string') ? (ids as string[]) : null;
+}
+
 // One pass: queues the mail that is due and records the sends that lost their worker. Returns how many it queued.
-export async function sweepMail(boss: Sender, workerDb: Db, runtime: Runtime, mailer: MailProvider): Promise<number> {
+export async function sweepMail(
+  boss: Sender,
+  workerDb: Db,
+  runtime: Runtime,
+  mailer: MailProvider,
+  broker?: CredentialBroker | null,
+): Promise<number> {
   // The operator's mail switch (#886): nothing is queued while it is on; the mail stays queued and goes out after.
   if (await mailHeld(workerDb)) return 0;
   const repeatable = mailer.enabled && (mailer.sendRetrySafety === 'idempotent' || mailer.sendRetrySafety === 'safe');
-  const { rows } = await sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
-    SELECT org_id, message_id, stream, state, attempts FROM ludy_kernel.mail_queued_due(${SWEEP_LIMIT}::int, ${MAIL_STALE_SECONDS}::int, ${repeatable}::boolean)`.execute(workerDb);
+  const byoBrokerReady = broker === undefined ? true : Boolean(broker && broker.id !== 'none');
+  const openableKeyIds = byoBrokerReady ? openableKeyIdsOf(broker) : null;
+  if (!byoBrokerReady && runtime.installed('email')) {
+    const { rows: activeKeys } = await sql<{ active: string }>`
+      SELECT active::text FROM ludy_email.provider_account_secret_key_counts() WHERE active > 0 LIMIT 1`.execute(workerDb);
+    if (activeKeys.length > 0) {
+      opsAlert('[mail] ALERT BYO email provider credential broker unavailable; skipping BYO email.* rows in sweep');
+    }
+  }
+  // Pass statement-local GUCs via a MATERIALIZED CTE + LATERAL dependency so PostgreSQL evaluates
+  // set_config(..., true) inside this single statement's implicit transaction without opening a
+  // client transaction handle outside the runtime (write-path invariant #680) or leaking pool state.
+  const { rows } =
+    !byoBrokerReady || openableKeyIds !== null
+      ? await sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
+          WITH _cfg AS MATERIALIZED (
+            SELECT
+              pg_catalog.set_config('ludy.byo_broker_ready', ${byoBrokerReady ? 'true' : 'false'}, true) AS broker_ready,
+              pg_catalog.set_config('ludy.byo_openable_keys', ${openableKeyIds !== null ? JSON.stringify(openableKeyIds) : ''}, true) AS openable_keys
+          )
+          SELECT m.org_id, m.message_id, m.stream, m.state, m.attempts
+          FROM _cfg
+          CROSS JOIN LATERAL ludy_kernel.mail_queued_due(
+            CASE WHEN _cfg.broker_ready IS NOT NULL AND _cfg.openable_keys IS NOT NULL THEN ${SWEEP_LIMIT}::int ELSE ${SWEEP_LIMIT}::int END,
+            ${MAIL_STALE_SECONDS}::int,
+            ${repeatable}::boolean
+          ) AS m`.execute(workerDb)
+      : await sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
+          SELECT org_id, message_id, stream, state, attempts FROM ludy_kernel.mail_queued_due(${SWEEP_LIMIT}::int, ${MAIL_STALE_SECONDS}::int, ${repeatable}::boolean)`.execute(workerDb);
   let queued = 0;
   for (const row of rows) {
     if (row.state === 'stale') {
@@ -165,96 +222,315 @@ export async function sweepMail(boss: Sender, workerDb: Db, runtime: Runtime, ma
 
 export type MailJobOutcome = { action: 'none'; reason: string } | { action: 'suppressed' } | { action: 'recorded'; outcome: 'sent' | 'failed' | 'ambiguous'; code: string | null };
 
-type Sent = { outcome: 'sent'; providerMessageId?: string } | { outcome: 'failed'; code: string; kind?: MailErrorKind } | { outcome: 'ambiguous'; code: string };
+type Sent =
+  | { outcome: 'sent'; providerMessageId?: string }
+  | { outcome: 'failed'; code: string; kind?: MailErrorKind; suppressionScope?: 'all' | 'marketing' }
+  | { outcome: 'ambiguous'; code: string };
+
+interface OrgByoProviderRow {
+  account_id: string;
+  provider: EmailByoProvider;
+  status: string;
+  ses_region: string | null;
+  ses_configuration_set: string | null;
+  ses_sns_topic_arn: string | null;
+  postmark_message_stream: string | null;
+  postmark_broadcast_stream: string | null;
+  key_id: string | null;
+  envelope: Buffer | null;
+  credential_generation: number;
+  account_updated_at: Date;
+  default_sender_domain: string | null;
+}
+
+type ResolvedOrgMailer =
+  | { kind: 'platform'; mailer: MailProvider }
+  | { kind: 'byo_paused'; reason: string }
+  | { kind: 'byo_unentitled'; accountId: string; credentialGeneration: number; provider: EmailByoProvider }
+  | { kind: 'byo_ok'; accountId: string; credentialGeneration: number; mailer: MailProvider; clearSecrets: () => void }
+  | { kind: 'byo_failed'; accountId: string; credentialGeneration: number; provider: EmailByoProvider; code: string };
+
+function byoFallbackFrom(defaultSenderDomain: string): string {
+  return `no-reply@${defaultSenderDomain.toLowerCase()}`;
+}
+
+async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: string): Promise<ResolvedOrgMailer> {
+  if (!deps.workerDb || !deps.runtime.installed('email')) {
+    return { kind: 'platform', mailer: deps.mailer };
+  }
+  const { rows } = await sql<OrgByoProviderRow>`
+    SELECT account_id, provider, status, ses_region, ses_configuration_set, ses_sns_topic_arn,
+           postmark_message_stream, postmark_broadcast_stream, key_id, envelope,
+           credential_generation, account_updated_at, default_sender_domain
+    FROM ludy_email.provider_account_worker_for_mail(${orgId}::uuid, ${messageId}::uuid)`.execute(deps.workerDb);
+  const row = rows[0];
+  if (!row) {
+    return { kind: 'platform', mailer: deps.mailer };
+  }
+  const credentialGeneration = Number(row.credential_generation) || 1;
+  // Enforce ADR-0053 billing entitlement before touching BYO secrets; fail the mail explicitly so lapsed orgs
+  // neither fall back to platform credentials nor leave queued rows starving mail_queued_due for other tenants.
+  if (!(await deps.runtime.appEntitled(orgId, 'email'))) {
+    return { kind: 'byo_unentitled', accountId: row.account_id, credentialGeneration, provider: row.provider };
+  }
+  // Once a BYO account is in auth_error, pause queued email.* messages instead of hammering the vendor API or falling back.
+  if (row.status === 'auth_error') {
+    return { kind: 'byo_paused', reason: 'BYO_AUTH_PAUSED' };
+  }
+  // Never substitute the platform From address on a tenant's BYO account; if all verified sender domains were
+  // removed or lapsed after connecting BYO, pause outbound BYO dispatch until a verified domain is restored.
+  if (!row.default_sender_domain) {
+    return { kind: 'byo_paused', reason: 'BYO_SENDER_DOMAIN_REQUIRED' };
+  }
+  // A missing worker credential broker is a server-side fault, not bad tenant credentials: pause without failing
+  // the mail or corrupting provider_account.status to auth_error, and alert ops.
+  if (!deps.broker || deps.broker.id === 'none') {
+    opsAlert('[mail] ALERT BYO email provider credential broker unavailable; pausing BYO outbound dispatch');
+    return { kind: 'byo_paused', reason: 'BYO_BROKER_UNAVAILABLE' };
+  }
+  if (!row.key_id || !row.envelope) {
+    return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, provider: row.provider, code: 'BYO_SECRET_MISSING' };
+  }
+  const envelopeCopy = Buffer.from(row.envelope);
+  let rawSecretJson: string | null = null;
+  let secretPayload: EmailProviderOutboundSecretPayload | null = null;
+  try {
+    rawSecretJson = deps.broker.open(
+      { keyId: row.key_id, envelope: envelopeCopy },
+      emailProviderSecretBinding(orgId, row.provider, row.account_id, 'outbound'),
+    );
+    const parsed = zEmailProviderOutboundSecretPayload.safeParse(JSON.parse(rawSecretJson));
+    if (!parsed.success || parsed.data.provider !== row.provider) {
+      return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
+    }
+    secretPayload = parsed.data;
+  } catch (error) {
+    // Key-rotation skew (worker does not yet hold the sealing key) is a server-side fault, not bad tenant credentials:
+    // pause without failing the mail or flipping provider_account.status to auth_error.
+    if (error instanceof CredentialError && /unknown key/i.test(error.message)) {
+      opsAlert(`[mail] ALERT BYO email provider sealing key ${row.key_id} unknown on worker; pausing BYO dispatch`);
+      return { kind: 'byo_paused', reason: 'BYO_KEY_UNKNOWN' };
+    }
+    return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
+  } finally {
+    envelopeCopy.fill(0);
+    rawSecretJson = null;
+  }
+
+  const clearSecrets = () => {
+    if (!secretPayload) return;
+    if (secretPayload.provider === 'resend') {
+      secretPayload.apiKey = '';
+    } else if (secretPayload.provider === 'ses') {
+      secretPayload.accessKeyId = '';
+      secretPayload.secretAccessKey = '';
+    } else {
+      secretPayload.serverToken = '';
+    }
+    secretPayload = null;
+  };
+
+  try {
+    const from = byoFallbackFrom(row.default_sender_domain);
+    const senderName = deps.brand ?? DEFAULT_BRAND_NAME;
+    const fetchOpt = deps.byoFetch ? { fetch: deps.byoFetch } : {};
+    let mailer: MailProvider;
+    if (secretPayload.provider === 'resend') {
+      mailer = createResendProvider({
+        apiKey: secretPayload.apiKey,
+        from,
+        ...fetchOpt,
+      });
+    } else if (secretPayload.provider === 'ses') {
+      if (!row.ses_region) {
+        clearSecrets();
+        return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, provider: row.provider, code: 'BYO_CONFIG_INVALID' };
+      }
+      mailer = createSesProvider({
+        region: row.ses_region,
+        accessKeyId: secretPayload.accessKeyId,
+        secretAccessKey: secretPayload.secretAccessKey,
+        from,
+        senderName,
+        ...(row.ses_configuration_set ? { configurationSet: row.ses_configuration_set } : {}),
+        ...(row.ses_sns_topic_arn ? { snsTopicArn: row.ses_sns_topic_arn } : {}),
+        ...fetchOpt,
+      });
+    } else {
+      mailer = createPostmarkProvider({
+        serverToken: secretPayload.serverToken,
+        from,
+        senderName,
+        ...(row.postmark_message_stream ? { messageStream: row.postmark_message_stream } : {}),
+        broadcastMessageStream: row.postmark_broadcast_stream || 'broadcast',
+        ...fetchOpt,
+      });
+    }
+    return { kind: 'byo_ok', accountId: row.account_id, credentialGeneration, mailer, clearSecrets };
+  } catch {
+    clearSecrets();
+    return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, provider: row.provider, code: 'BYO_CONFIG_INVALID' };
+  }
+}
 
 // One mail: begin, render, send once (a refusal the provider may lift is asked again a few times), record.
 export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<MailJobOutcome> {
   const ctx = { actor: ACTOR, orgId: job.orgId };
   // A job queued before the switch went on leaves its mail queued, untouched; the sweep queues it again once released.
   if (deps.workerDb && (await mailHeld(deps.workerDb))) return { action: 'none', reason: 'held' };
-  const begun = await deps.runtime.execute<QueuedMailBegin>('kernel.mail.queue.begin', { messageId: job.messageId, provider: deps.mailer.name, safety: deps.mailer.sendRetrySafety }, ctx);
-  if (begun.action !== 'send') {
-    if (deps.runtime.installed('email')) {
-      if (begun.action === 'suppressed') {
+  const resolved = await resolveOrgMailer(deps, job.orgId, job.messageId);
+  // Intentional pause-and-resume (mirroring mailHeld and api_guard_paused_at): leave email.* rows queued
+  // while BYO is in auth_error, missing a verified domain, or facing broker/key skew rather than falling back
+  // to platform credentials or burning recipients; configure/disconnect immediately resumes mail_queued_due.
+  // Non-email.* templates (e.g. hr.payslip_email) always resolve to 'platform' and are never paused here.
+  if (resolved.kind === 'byo_paused') {
+    return { action: 'none', reason: resolved.reason };
+  }
+  const beginProvider = resolved.kind === 'byo_failed' || resolved.kind === 'byo_unentitled' ? resolved.provider : resolved.mailer.name;
+  const beginSafety =
+    resolved.kind === 'byo_failed' || resolved.kind === 'byo_unentitled'
+      ? resolved.provider === 'resend'
+        ? 'idempotent'
+        : 'never'
+      : resolved.mailer.sendRetrySafety;
+  const beginAccountId = resolved.kind === 'platform' ? null : resolved.accountId;
+  const beginCredentialGeneration = resolved.kind === 'platform' ? null : resolved.credentialGeneration;
+  try {
+    const begun = await deps.runtime.execute<QueuedMailBegin>(
+      'kernel.mail.queue.begin',
+      {
+        messageId: job.messageId,
+        provider: beginProvider,
+        safety: beginSafety,
+        providerAccountId: beginAccountId,
+        providerCredentialGeneration: beginCredentialGeneration,
+      },
+      ctx,
+    );
+    if (begun.action !== 'send') {
+      if (deps.runtime.installed('email')) {
+        if (begun.action === 'suppressed') {
+          await deps.runtime
+            .execute('email.campaign.mail_settled', { mailMessageId: job.messageId, outcome: 'suppressed' }, ctx)
+            .catch((error: unknown) => console.error(`[mail] campaign suppressed ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+        } else if (begun.reason === 'NO_ADDRESS') {
+          await deps.runtime
+            .execute('email.campaign.mail_settled', { mailMessageId: job.messageId, outcome: 'failed' }, ctx)
+            .catch((error: unknown) => console.error(`[mail] campaign no_address ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+        }
+      }
+      if (deps.runtime.installed('hr') && begun.action === 'suppressed') {
         await deps.runtime
-          .execute('email.campaign.mail_settled', { mailMessageId: job.messageId, outcome: 'suppressed' }, ctx)
-          .catch((error: unknown) => console.error(`[mail] campaign suppressed ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
-      } else if (begun.reason === 'NO_ADDRESS') {
+          .execute('hr.payslip.email_settle', { mailId: job.messageId, outcome: 'suppressed', errorCode: 'MAIL_SUPPRESSED' }, ctx)
+          .catch((error: unknown) => console.error(`[mail] hr payslip suppressed ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
         await deps.runtime
-          .execute('email.campaign.mail_settled', { mailMessageId: job.messageId, outcome: 'failed' }, ctx)
-          .catch((error: unknown) => console.error(`[mail] campaign no_address ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+          .execute('hr.recruiting.email_settle', { mailId: job.messageId, outcome: 'suppressed', failureReason: 'MAIL_SUPPRESSED' }, ctx)
+          .catch((error: unknown) => console.error(`[mail] hr candidate email suppressed ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+      }
+      return begun;
+    }
+
+    let result: Sent;
+    if (resolved.kind === 'byo_unentitled') {
+      result = { outcome: 'failed', code: 'EMAIL_UNENTITLED' };
+    } else if (resolved.kind === 'byo_failed') {
+      result = { outcome: 'failed', code: resolved.code, kind: 'auth' };
+      await deps.runtime
+        .execute(
+          'email.provider.record_auth_failure',
+          { accountId: resolved.accountId, code: resolved.code, expectedCredentialGeneration: resolved.credentialGeneration },
+          ctx,
+        )
+        .catch((error: unknown) => console.error(`[mail] byo auth failure ${job.messageId.slice(0, 8)} not recorded: ${mailErrorCode(error)}`));
+    } else {
+      result = await sendOne(deps, job, begun, resolved.mailer);
+      // Pause the org's BYO account only on account-wide credential/auth failures so remaining queued messages
+      // are held back without silently falling back to platform credentials. Per-sender domain rejections
+      // (`unverified_sender`) fail only that message instead of disabling the org's whole BYO provider,
+      // preventing a low-privilege `email:send` key from pausing verified domains via an unverified `fromDomain`.
+      // Note: mail_message_guard forbids sending -> queued (tested by mail.db.test.ts), so the single triggering
+      // row is recorded honestly as failed while remaining queued rows stay paused on auth failures.
+      if (resolved.kind === 'byo_ok' && result.outcome === 'failed' && result.kind === 'auth') {
+        await deps.runtime
+          .execute(
+            'email.provider.record_auth_failure',
+            { accountId: resolved.accountId, code: result.code, expectedCredentialGeneration: resolved.credentialGeneration },
+            ctx,
+          )
+          .catch((error: unknown) => console.error(`[mail] byo auth failure ${job.messageId.slice(0, 8)} not recorded: ${mailErrorCode(error)}`));
       }
     }
-    if (deps.runtime.installed('hr') && begun.action === 'suppressed') {
+
+    await deps.runtime.execute(
+      'kernel.mail.queue.record',
+      {
+        messageId: job.messageId,
+        attempt: begun.attempt,
+        outcome: result.outcome,
+        ...(result.outcome === 'sent' ? (result.providerMessageId ? { providerMessageId: result.providerMessageId } : {}) : { errorCode: result.code }),
+        ...(result.outcome === 'failed' && result.kind ? { errorKind: result.kind } : {}),
+        ...(result.outcome === 'failed' && result.suppressionScope ? { suppressionScope: result.suppressionScope } : {}),
+      },
+      ctx,
+    );
+    if (result.outcome === 'sent' && begun.source === 'finance.einvoice.notice_send' && deps.runtime.installed('finance')) {
       await deps.runtime
-        .execute('hr.payslip.email_settle', { mailId: job.messageId, outcome: 'suppressed', errorCode: 'MAIL_SUPPRESSED' }, ctx)
-        .catch((error: unknown) => console.error(`[mail] hr payslip suppressed ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
-      await deps.runtime
-        .execute('hr.recruiting.email_settle', { mailId: job.messageId, outcome: 'suppressed', failureReason: 'MAIL_SUPPRESSED' }, ctx)
-        .catch((error: unknown) => console.error(`[mail] hr candidate email suppressed ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+        .execute('finance.einvoice.notice_mail_settle', { mailId: job.messageId }, ctx)
+        .catch((error: unknown) => console.error(`[mail] einvoice notice ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
     }
-    return begun;
+    if (begun.source === 'email.campaign' && deps.runtime.installed('email')) {
+      await deps.runtime
+        .execute('email.campaign.mail_settled', { mailMessageId: job.messageId, outcome: result.outcome }, ctx)
+        .catch((error: unknown) => console.error(`[mail] campaign ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+    }
+    if (begun.source === 'hr.payslip_email' && deps.runtime.installed('hr')) {
+      await deps.runtime
+        .execute(
+          'hr.payslip.email_settle',
+          {
+            mailId: job.messageId,
+            outcome: result.outcome,
+            ...(result.outcome === 'sent'
+              ? result.providerMessageId
+                ? { providerMessageId: result.providerMessageId }
+                : {}
+              : { errorCode: result.code }),
+          },
+          ctx,
+        )
+        .catch((error: unknown) => console.error(`[mail] hr payslip ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+    }
+    if (begun.source === 'hr.candidate_email' && deps.runtime.installed('hr')) {
+      await deps.runtime
+        .execute(
+          'hr.recruiting.email_settle',
+          {
+            mailId: job.messageId,
+            outcome: result.outcome,
+            ...(result.outcome === 'sent'
+              ? result.providerMessageId
+                ? { providerMessageId: result.providerMessageId }
+                : {}
+              : { failureReason: result.code }),
+          },
+          ctx,
+        )
+        .catch((error: unknown) => console.error(`[mail] hr candidate email ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+    }
+    return { action: 'recorded', outcome: result.outcome, code: result.outcome === 'sent' ? null : result.code };
+  } finally {
+    if (resolved.kind === 'byo_ok') {
+      resolved.clearSecrets();
+    }
   }
-  const result = await sendOne(deps, job, begun);
-  await deps.runtime.execute(
-    'kernel.mail.queue.record',
-    {
-      messageId: job.messageId,
-      attempt: begun.attempt,
-      outcome: result.outcome,
-      ...(result.outcome === 'sent' ? (result.providerMessageId ? { providerMessageId: result.providerMessageId } : {}) : { errorCode: result.code }),
-      ...(result.outcome === 'failed' && result.kind ? { errorKind: result.kind } : {}),
-    },
-    ctx,
-  );
-  if (result.outcome === 'sent' && begun.source === 'finance.einvoice.notice_send' && deps.runtime.installed('finance')) {
-    await deps.runtime
-      .execute('finance.einvoice.notice_mail_settle', { mailId: job.messageId }, ctx)
-      .catch((error: unknown) => console.error(`[mail] einvoice notice ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
-  }
-  if (begun.source === 'email.campaign' && deps.runtime.installed('email')) {
-    await deps.runtime
-      .execute('email.campaign.mail_settled', { mailMessageId: job.messageId, outcome: result.outcome }, ctx)
-      .catch((error: unknown) => console.error(`[mail] campaign ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
-  }
-  if (begun.source === 'hr.payslip_email' && deps.runtime.installed('hr')) {
-    await deps.runtime
-      .execute(
-        'hr.payslip.email_settle',
-        {
-          mailId: job.messageId,
-          outcome: result.outcome,
-          ...(result.outcome === 'sent'
-            ? result.providerMessageId
-              ? { providerMessageId: result.providerMessageId }
-              : {}
-            : { errorCode: result.code }),
-        },
-        ctx,
-      )
-      .catch((error: unknown) => console.error(`[mail] hr payslip ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
-  }
-  if (begun.source === 'hr.candidate_email' && deps.runtime.installed('hr')) {
-    await deps.runtime
-      .execute(
-        'hr.recruiting.email_settle',
-        {
-          mailId: job.messageId,
-          outcome: result.outcome,
-          ...(result.outcome === 'sent'
-            ? result.providerMessageId
-              ? { providerMessageId: result.providerMessageId }
-              : {}
-            : { failureReason: result.code }),
-        },
-        ctx,
-      )
-      .catch((error: unknown) => console.error(`[mail] hr candidate email ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
-  }
-  return { action: 'recorded', outcome: result.outcome, code: result.outcome === 'sent' ? null : result.code };
 }
 
-async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMailBegin, { action: 'send' }>): Promise<Sent> {
+async function sendOne(
+  deps: MailQueueDeps,
+  job: MailJob,
+  mail: Extract<QueuedMailBegin, { action: 'send' }>,
+  effectiveMailer: MailProvider,
+): Promise<Sent> {
   const template = Object.hasOwn(deps.templates, mail.templateKey) ? deps.templates[mail.templateKey] : undefined;
   if (!template) return { outcome: 'failed', code: 'TEMPLATE_UNKNOWN' };
   const briefingUserId =
@@ -355,7 +631,7 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
   const listUnsubscribe = payloadUnsub.list;
   const returnPath = mail.bounceToken ? bounceAddress(mail.bounceToken, deps.bounceDomain) : undefined;
   let dkim: OutboundMail['dkim'];
-  if (deps.mailer.name === 'smtp' && content.senderDomainId && content.dkimSelector && deps.workerDb && deps.broker && deps.broker.id !== 'none') {
+  if (effectiveMailer.name === 'smtp' && content.senderDomainId && content.dkimSelector && deps.workerDb && deps.broker && deps.broker.id !== 'none') {
     let sealed: { domain: string; key_id: string; envelope: Buffer } | undefined;
     try {
       const { rows } = await sql<{ domain: string; key_id: string; envelope: Buffer }>`
@@ -386,6 +662,7 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
     text: content.text,
     html: content.html,
     messageId: mail.messageIdHeader,
+    stream: mail.stream,
     ...(returnPath ? { returnPath } : {}),
     ...(content.replyTo ? { replyTo: content.replyTo } : {}),
     ...(content.inReplyTo ? { inReplyTo: content.inReplyTo } : {}),
@@ -400,11 +677,11 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
   };
   try {
     const isSensitiveBriefingMail = mail.templateKey === 'meetings.morning' && !('count' in mail.payload);
-    if (!deps.mailer.enabled) {
+    if (!effectiveMailer.enabled) {
       // The log provider shows the mail in the logs; nothing leaves the deployment. A reply to a customer or a full morning briefing is not shown: its contents are sensitive.
       if (mail.templateKey !== 'kernel.conversation_reply' && !isSensitiveBriefingMail) {
         await Promise.resolve()
-          .then(() => deps.mailer.send(outbound))
+          .then(() => effectiveMailer.send(outbound))
           .catch(() => undefined);
       }
       return { outcome: 'failed', code: 'MAIL_OFF' };
@@ -413,7 +690,7 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
     for (let attempt = 0; ; attempt++) {
       let result: SendResult;
       try {
-        result = await withTimeout(deps.mailer, outbound, deps.sendTimeoutMs ?? SEND_TIMEOUT_MS);
+        result = await withTimeout(effectiveMailer, outbound, deps.sendTimeoutMs ?? SEND_TIMEOUT_MS);
       } catch {
         // A timeout, or a provider that threw: it may have taken the mail.
         return { outcome: 'ambiguous', code: 'SEND_TIMEOUT' };
@@ -425,7 +702,12 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
         await sleep(Math.max(delay, Math.min(result.retryAfterMs ?? 0, 30_000)));
         continue;
       }
-      return { outcome: 'failed', code: codeOf(result.code), kind: result.error };
+      return {
+        outcome: 'failed',
+        code: codeOf(result.code),
+        kind: result.error,
+        ...(result.suppressionScope ? { suppressionScope: result.suppressionScope } : {}),
+      };
     }
   } finally {
     if (dkim) {

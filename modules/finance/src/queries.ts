@@ -694,9 +694,9 @@ export const journalGet = defineQuery({
   },
 });
 
-// Of the given proposals, those whose recorded purchase document was voided by reversing its journal entry (#165).
-// The kernel asks this through ctx.query (#204), so it does not read the finance schema itself: such a proposal's file
-// may be read again into a new proposal.
+// Of the given proposals, those whose recorded purchase document or journal voucher was voided/reversed
+// by reversing its journal entry (#165, #11829). The kernel and other modules ask this through ctx.query
+// (#204), so they do not read the finance schema directly.
 export const VOIDED_PROPOSALS_QUERY = 'finance.documents.voided_proposals';
 export const voidedProposals = defineQuery({
   name: VOIDED_PROPOSALS_QUERY,
@@ -704,15 +704,42 @@ export const voidedProposals = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<string[]> => {
     if (input.proposalIds.length === 0) return [];
-    const rows = await ctx.trx
-      .selectFrom('ludy_finance.purchase_document as d')
-      .innerJoin('ludy_finance.purchase_document_void as v', (join) => join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'))
-      .select('d.proposal_id')
-      .distinct()
-      .where('d.org_id', '=', ctx.orgId)
-      .where('d.proposal_id', 'in', input.proposalIds)
-      .execute();
-    return rows.flatMap((r) => (r.proposal_id ? [r.proposal_id] : []));
+    const [docRows, jvRows] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_finance.purchase_document as d')
+        .innerJoin('ludy_finance.purchase_document_void as v', (join) =>
+          join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'),
+        )
+        .select('d.proposal_id')
+        .distinct()
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.proposal_id', 'in', input.proposalIds)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_finance.journal_voucher as jv')
+        .innerJoin('ludy_finance.journal_entry as je', (join) =>
+          join
+            .onRef('je.org_id', '=', 'jv.org_id')
+            .on('je.source_type', '=', 'finance.journal_voucher')
+            .onRef('je.source_id', '=', 'jv.id'),
+        )
+        .innerJoin('ludy_finance.journal_entry as rev', (join) =>
+          join.onRef('rev.org_id', '=', 'je.org_id').onRef('rev.reverses_entry_id', '=', 'je.id'),
+        )
+        .select('jv.proposal_id')
+        .distinct()
+        .where('jv.org_id', '=', ctx.orgId)
+        .where('jv.proposal_id', 'in', input.proposalIds)
+        .execute(),
+    ]);
+    const ids = new Set<string>();
+    for (const r of docRows) {
+      if (r.proposal_id) ids.add(r.proposal_id);
+    }
+    for (const r of jvRows) {
+      if (r.proposal_id) ids.add(r.proposal_id);
+    }
+    return [...ids];
   },
 });
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { MEETING_TITLE_MAX, cleanTemplateText, type MeetingDetail, type TranscriptRedacted } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -18,10 +18,27 @@ import { EntityHeaderBar } from '../components/entity-header-bar.tsx';
 import { AgendaAttach } from '../components/meeting-agenda.tsx';
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLinks } from '../components/meeting-links.tsx';
+import { MeetingEcosystemHub } from '../components/meeting-ecosystem-hub.tsx';
 import { SendToTriageDialog } from '../components/send-to-triage-dialog.tsx';
 import { canCreateMeetingMinutesEnvelope } from '../components/meeting-minutes-sign-handoff.tsx';
-import { MeetingResults, isMeetingResultsAccessRevokedError, memberLabel } from '../components/meeting-results.tsx';
-import { MeetingQuickShareTrigger } from '../components/meeting-quick-share.tsx';
+import { PostMeetingHubTrigger } from '../components/meeting-post-hub.tsx';
+import {
+  MeetingResults,
+  isMeetingResultsAccessRevokedError,
+  isZaloActionTarget,
+  markPostHubZaloHandled,
+  memberLabel,
+  usePostMeetingHubBatchCallbacks,
+  usePostMeetingHubData,
+  type MeetingResultsJumpRequest,
+} from '../components/meeting-results.tsx';
+import {
+  MeetingQuickShareSheet,
+  MeetingQuickShareTrigger,
+  canQuickShareMinutes,
+  type QuickShareTab,
+} from '../components/meeting-quick-share.tsx';
+import { useMinutesEsign } from '../components/minutes-esign.tsx';
 import { MeetingBotCard } from '../components/meeting-bot.tsx';
 import { MeetingLive } from '../components/meeting-live.tsx';
 import { MeetingAdherence } from '../components/meeting-adherence.tsx';
@@ -70,7 +87,22 @@ import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, fetchVideoTicket, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { isImeComposing } from '../lib/ime.ts';
-import { isMeetingDetailTab, parseMeetingDetailTab, syncMeetingDetailTabUrl, type MeetingDetailTab } from '../lib/meeting-detail-tab.ts';
+import {
+  clearMeetingDetailClipUrl,
+  isMeetingDetailTab,
+  parseMeetingDetailTab,
+  syncMeetingDetailTabUrl,
+  type MeetingDetailTab,
+} from '../lib/meeting-detail-tab.ts';
+import {
+  findClipCaptionLine,
+  formatClipTimestamp,
+  parseClipParam,
+  parseHighlightIdParam,
+  type ActiveMeetingClip,
+  type ClipSegmentLike,
+} from '../lib/meeting-clips.ts';
+import { buildPostMeetingHubModel, type PostMeetingHubAnchor } from '../lib/meeting-post-hub.ts';
 import { useMediaQuery } from '../lib/media.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { applyRate, readStoredRate, seekPlayers, storeRate, type PlaybackRate } from '../lib/playback.ts';
@@ -660,6 +692,13 @@ interface MeetingSyncedMediaColumnProps {
   showDone: boolean;
   doneRef: RefObject<HTMLDivElement | null>;
   redactedEpoch: number;
+  activeClip: ActiveMeetingClip | null;
+  transcriptSegments: readonly ClipSegmentLike[];
+  onClearClip: () => void;
+  onToggleClipLoop: () => void;
+  onPlayClip: (clip: ActiveMeetingClip) => void;
+  onClipPlaybackStarted: () => void;
+  onMediaPlayKind: (kind: 'audio' | 'video') => void;
 }
 
 // Localizes 4Hz playback state updates inside the synced media column so primary summary/follow-up tabs do not re-render on timeupdate ticks (#9221).
@@ -692,6 +731,13 @@ function MeetingSyncedMediaColumn({
   showDone,
   doneRef,
   redactedEpoch,
+  activeClip,
+  transcriptSegments,
+  onClearClip,
+  onToggleClipLoop,
+  onPlayClip,
+  onClipPlaybackStarted,
+  onMediaPlayKind,
 }: MeetingSyncedMediaColumnProps) {
   const t = useTranslations('meetings');
   const [currentTimeSeconds, setCurrentTimeSeconds] = useState<number | null>(null);
@@ -715,6 +761,21 @@ function MeetingSyncedMediaColumn({
 
   const isMediaLoading = audioLoading || videoLoading;
   const hasMiniPlayerVisible = Boolean(audioUrl || videoUrl || isMediaLoading);
+  const activeClipCaption = useMemo(
+    () => (activeClip ? findClipCaptionLine(transcriptSegments, currentTimeSeconds, activeClip) : null),
+    [activeClip, transcriptSegments, currentTimeSeconds],
+  );
+  const handlePlayingChange = useCallback(
+    (playing: boolean) => {
+      setIsMediaPlaying(playing);
+      if (playing) {
+        onClipPlaybackStarted();
+      }
+    },
+    [onClipPlaybackStarted],
+  );
+
+  const hasActiveClip = Boolean(activeClip);
 
   useLayoutEffect(() => {
     const sidePane = sidePaneRef.current;
@@ -747,7 +808,7 @@ function MeetingSyncedMediaColumn({
       sidePane.style.removeProperty('scroll-padding-top');
       sidePane.style.removeProperty('--meetings-mini-player-scroll-margin');
     };
-  }, [hasMiniPlayerVisible, usesSplitScrollContainer, showMediaAndTranscript, audioUrl, videoUrl, audioLoading, videoLoading]);
+  }, [hasMiniPlayerVisible, usesSplitScrollContainer, showMediaAndTranscript, audioUrl, videoUrl, audioLoading, videoLoading, hasActiveClip]);
 
   const seekFromMiniPlayer = (second: number) => {
     if (seekPlayers([audioRef.current, videoRef.current], second)) {
@@ -758,8 +819,9 @@ function MeetingSyncedMediaColumn({
   return (
     <div
       ref={sidePaneRef}
+      tabIndex={-1}
       className={cn(
-        'meetings-detail-side-pane min-w-0 space-y-6',
+        'meetings-detail-side-pane min-w-0 space-y-6 focus:outline-none',
         isTwoColumnDesktop && 'lg:sticky lg:top-16 lg:max-h-[calc(100dvh-5rem)] lg:overflow-y-auto lg:pr-1',
       )}
       data-has-mini-player={hasMiniPlayerVisible ? 'true' : undefined}
@@ -783,11 +845,54 @@ function MeetingSyncedMediaColumn({
         rate={rate}
         {...(isTwoColumnDesktop ? { stickyClassName: 'lg:top-0' } : {})}
         onTimeChange={setCurrentTimeSeconds}
-        onPlayingChange={setIsMediaPlaying}
+        onPlayingChange={handlePlayingChange}
         onSeekSeconds={seekFromMiniPlayer}
         onAutoFollowChange={setAutoFollowEnabled}
         onRateChange={onRateChange}
+        activeClip={activeClip}
+        activeClipCaption={activeClipCaption}
+        onClearClip={onClearClip}
+        onToggleClipLoop={onToggleClipLoop}
+        onPlayClip={onPlayClip}
       />
+
+      {activeClip && !audioUrl && !videoUrl && (
+        <div
+          className="meetings-mini-player-clip-bar"
+          data-testid="meeting-clip-no-media-banner"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center rounded-full bg-primary/15 px-2 py-0.5 text-xs font-semibold text-primary">
+                {t('detail.miniPlayer.clipBadge')}
+              </span>
+              <span className="font-mono text-xs font-medium text-foreground tabular-nums">
+                {`${formatClipTimestamp(activeClip.startSeconds)} - ${formatClipTimestamp(activeClip.endSeconds)}`}
+              </span>
+              <span role="status" className="text-xs text-muted-foreground">
+                {!meeting.hasAudio && !meeting.hasVideo
+                  ? t('detail.miniPlayer.clipNoMedia')
+                  : audioError || videoError
+                    ? (audioError ?? videoError)
+                    : t('detail.miniPlayer.clipLoadingMedia')}
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs max-md:min-h-11"
+              onClick={() => {
+                sidePaneRef.current?.focus({ preventScroll: true });
+                onClearClip();
+              }}
+              data-testid="meeting-clip-no-media-exit"
+            >
+              {t('detail.miniPlayer.clipExit')}
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Persistent media player: stays mounted across tabs so playback position and seekPlayers() never reset */}
       {(meeting.hasAudio || meeting.hasVideo) && (
@@ -808,7 +913,20 @@ function MeetingSyncedMediaColumn({
                   {audioLoading && <div role="status" className="text-xs text-muted-foreground">{t('detail.loadingMedia')}</div>}
                   {audioError && <ErrorText>{audioError}</ErrorText>}
                   {audioUrl && (
-                    <audio ref={audioRef} controls aria-label={t('detail.audioPlayerTitle')} className="w-full" src={audioUrl} onLoadedMetadata={() => applyRate(rate, [audioRef.current])} />
+                    <audio
+                      ref={audioRef}
+                      controls
+                      aria-label={t('detail.audioPlayerTitle')}
+                      className="w-full"
+                      src={audioUrl}
+                      onLoadedMetadata={() => {
+                        applyRate(rate, [audioRef.current]);
+                        if (activeClip?.primedFromDeepLink && audioRef.current) {
+                          seekPlayers([audioRef.current], activeClip.startSeconds);
+                        }
+                      }}
+                      onPlay={() => onMediaPlayKind('audio')}
+                    />
                   )}
                 </CardContent>
               </Card>
@@ -832,9 +950,13 @@ function MeetingSyncedMediaColumn({
                       src={videoUrl}
                       onLoadedMetadata={() => {
                         applyRate(rate, [videoRef.current]);
+                        if (activeClip?.primedFromDeepLink && videoRef.current) {
+                          seekPlayers([videoRef.current], activeClip.startSeconds);
+                        }
                         videoPlayer.current?.mediaLoaded();
                         onVideoLoaded();
                       }}
+                      onPlay={() => onMediaPlayKind('video')}
                       onError={() => videoPlayer.current?.mediaError()}
                     />
                   )}
@@ -880,6 +1002,32 @@ export function MeetingDetailPage() {
   const { slug, id } = useParams({ strict: false }) as { slug: string; id: string };
   // A search hit names the transcript line to open at (L2, #2589).
   const { seg } = useSearch({ strict: false }) as { seg?: string };
+  const { clip: routeClip, hl: routeHl } = useSearch({ strict: false }) as { clip?: string; hl?: string };
+  const readDeepLinkClip = useCallback(
+    (searchClip?: string, searchHl?: string): ActiveMeetingClip | null => {
+      let rawClip: string | null = typeof searchClip === 'string' ? searchClip : null;
+      let rawHl: string | null = typeof searchHl === 'string' ? searchHl : null;
+      if (typeof window !== 'undefined' && window.location && typeof window.location.search === 'string') {
+        try {
+          const params = new URLSearchParams(window.location.search);
+          if (!rawClip) rawClip = params.get('clip');
+          if (!rawHl) rawHl = params.get('hl');
+        } catch {
+          // Ignore location search restrictions in sandboxed environments.
+        }
+      }
+      const parsedRange = parseClipParam(rawClip);
+      if (!parsedRange) return null;
+      const parsedHl = parseHighlightIdParam(rawHl);
+      return {
+        startSeconds: parsedRange.startSeconds,
+        endSeconds: parsedRange.endSeconds,
+        ...(parsedHl ? { highlightId: parsedHl } : {}),
+        primedFromDeepLink: true,
+      };
+    },
+    [],
+  );
   const scopeKey = `${slug}:${id}`;
   const mountedRef = useRef(true);
   const activeScopeRef = useRef(scopeKey);
@@ -893,6 +1041,8 @@ export function MeetingDetailPage() {
   const removeReaderSeqRef = useRef(0);
   const readerSelectId = useId();
   const readerNameIdPrefix = useId();
+  const followupAnalysisHeadingId = useId();
+  const followupHistoryHeadingId = useId();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -907,11 +1057,17 @@ export function MeetingDetailPage() {
 
   const [activeTab, setActiveTab] = useState<MeetingDetailTab>(() => {
     try {
-      return parseMeetingDetailTab(typeof window !== 'undefined' ? window.location.search : '', seg);
+      return parseMeetingDetailTab(
+        typeof window !== 'undefined' && window.location ? window.location.search : '',
+        seg,
+        routeClip,
+      );
     } catch {
-      return seg ? 'transcript' : 'summary';
+      return seg || (routeClip && parseClipParam(routeClip) !== null) ? 'transcript' : 'summary';
     }
   });
+  const [activeClip, setActiveClip] = useState<ActiveMeetingClip | null>(() => readDeepLinkClip(routeClip, routeHl));
+  const primedClipKeyRef = useRef<string | null>(null);
   const selectTab = (next: string) => {
     if (!isMeetingDetailTab(next)) return;
     syncMeetingDetailTabUrl(next);
@@ -923,11 +1079,19 @@ export function MeetingDetailPage() {
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     const onPopState = () => {
-      setActiveTab(parseMeetingDetailTab(window.location.search));
+      const search = window.location ? window.location.search : '';
+      setActiveTab(parseMeetingDetailTab(search));
+      const deepClip = readDeepLinkClip();
+      primedClipKeyRef.current = null;
+      setActiveClip(deepClip);
+      if (deepClip) {
+        setJump((j) => ({ second: deepClip.startSeconds, token: (j?.token ?? 0) + 1 }));
+        setExternalSeek((s) => ({ second: deepClip.startSeconds, token: (s?.token ?? 0) + 1 }));
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [readDeepLinkClip]);
 
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [redactionOpen, setRedactionOpen] = useState(false);
@@ -954,15 +1118,70 @@ export function MeetingDetailPage() {
   const [jump, setJump] = useState<TranscriptFocus | undefined>(undefined);
   const [externalSeek, setExternalSeek] = useState<{ second: number; token: number } | undefined>(undefined);
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
+  const [followupGroup, setFollowupGroup] = useState<'all' | 'analysis' | 'history'>('all');
+  const hubJumpTokenRef = useRef(0);
+  const [hubJumpRequest, setHubJumpRequest] = useState<MeetingResultsJumpRequest | undefined>(undefined);
+  const [quickShareOpenTab, setQuickShareOpenTab] = useState<QuickShareTab | null>(null);
+  const [quickShareOpenSeq, setQuickShareOpenSeq] = useState(0);
+  const handleOpenQuickShare = useCallback((tab: QuickShareTab) => {
+    setQuickShareOpenSeq((seq) => seq + 1);
+    setQuickShareOpenTab(tab);
+  }, []);
+  const [hasActiveItemEdit, setHasActiveItemEdit] = useState(false);
+  const [hasUnsavedDraftForNote, setHasUnsavedDraftForNote] = useState(false);
+  const [selectedNotebookId, setSelectedNotebookId] = useState('');
   const tRoadmap = useTranslations('projects.roadmap.admin');
-  // The page links to another meeting in place: a jump to a line of one meeting never carries over to the next.
+  // The page links to another meeting in place: reset meeting-scoped state only when slug or id changes,
+  // preserving mounted child form/draft flags when only the transcript segment (?seg=) changes.
+  const lastMediaKindRef = useRef<'audio' | 'video' | null>(null);
+  const clipClearedRef = useRef(false);
+  const suppressClipClearRef = useRef(false);
+  const lastTabSyncScopeRef = useRef({ slug, id, seg });
+  const handleMediaPlayKind = useCallback((kind: 'audio' | 'video') => {
+    lastMediaKindRef.current = kind;
+  }, []);
   useEffect(() => {
+    lastMediaKindRef.current = null;
+    clipClearedRef.current = false;
     setJump(undefined);
     setExternalSeek(undefined);
     setRoadmapSignalOpen(false);
-    const search = typeof window !== 'undefined' ? window.location.search : '';
-    setActiveTab(parseMeetingDetailTab(search, seg));
-  }, [slug, id, seg]);
+    setFollowupGroup('all');
+    setHubJumpRequest(undefined);
+    setQuickShareOpenTab(null);
+    setHasActiveItemEdit(false);
+    setHasUnsavedDraftForNote(false);
+    setSelectedNotebookId('');
+  }, [slug, id]);
+  useEffect(() => {
+    const prevScope = lastTabSyncScopeRef.current;
+    const sameNavScope = prevScope.slug === slug && prevScope.id === id && prevScope.seg === seg;
+    lastTabSyncScopeRef.current = { slug, id, seg };
+    // Keep the user on their current tab when exiting Clip Mode removes ?clip= via history.replaceState.
+    if (clipClearedRef.current && sameNavScope) return;
+    const search = typeof window !== 'undefined' && window.location ? window.location.search : '';
+    setActiveTab(parseMeetingDetailTab(search, seg, routeClip));
+  }, [slug, id, seg, routeClip]);
+  useEffect(() => {
+    clipClearedRef.current = false;
+    const deepClip = readDeepLinkClip(routeClip, routeHl);
+    primedClipKeyRef.current = null;
+    setActiveClip(deepClip);
+    if (deepClip) {
+      setJump((j) => ({ second: deepClip.startSeconds, token: (j?.token ?? 0) + 1 }));
+      setExternalSeek((s) => ({ second: deepClip.startSeconds, token: (s?.token ?? 0) + 1 }));
+    }
+  }, [slug, id, routeClip, routeHl, readDeepLinkClip]);
+  useEffect(() => {
+    if (!activeClip?.primedFromDeepLink) return;
+    if (!audioUrl && !videoUrl) return;
+    const primeKey = `${slug}:${id}:${activeClip.startSeconds}-${activeClip.endSeconds}:${audioUrl ?? ''}:${videoUrl ?? ''}`;
+    if (primedClipKeyRef.current === primeKey) return;
+    primedClipKeyRef.current = primeKey;
+    if (seekPlayers([audioRef.current, videoRef.current], activeClip.startSeconds)) {
+      setExternalSeek((s) => ({ second: activeClip.startSeconds, token: (s?.token ?? 0) + 1 }));
+    }
+  }, [slug, id, activeClip, audioUrl, videoUrl]);
   // The speed of the recording player (#4816), remembered in this browser; a browser resets it when a source loads, so it is applied again then.
   const [rate, setRate] = useState<PlaybackRate>(() => readStoredRate());
   const pickRate = (next: PlaybackRate) => {
@@ -972,7 +1191,69 @@ export function MeetingDetailPage() {
   useEffect(() => {
     applyRate(rate, [audioRef.current, videoRef.current]);
   }, [rate, audioUrl, videoUrl]);
+  const handleClearClip = useCallback(() => {
+    if (suppressClipClearRef.current) return;
+    clipClearedRef.current = true;
+    primedClipKeyRef.current = null;
+    setActiveClip(null);
+    clearMeetingDetailClipUrl();
+  }, []);
+  const handleToggleClipLoop = useCallback(() => {
+    setActiveClip((prev) => (prev ? { ...prev, loop: !prev.loop } : null));
+  }, []);
+  const handleClipPlaybackStarted = useCallback(() => {
+    setActiveClip((prev) => (prev?.primedFromDeepLink ? { ...prev, primedFromDeepLink: false } : prev));
+  }, []);
+  const handlePlayClip = useCallback(
+    (clip: ActiveMeetingClip) => {
+      clipClearedRef.current = false;
+      const activeVideo =
+        videoRef.current && videoRef.current.paused === false && videoRef.current.ended !== true
+          ? videoRef.current
+          : null;
+      const preferred =
+        activeVideo ??
+        (lastMediaKindRef.current === 'video' ? videoRef.current : null) ??
+        audioRef.current ??
+        videoRef.current;
+      // Pause playing elements before seeking to clip.startSeconds so no synchronous timeupdate
+      // evaluates against a previous clip's bounds while switching clips.
+      for (const el of [audioRef.current, videoRef.current]) {
+        if (el && el.paused === false) {
+          el.pause();
+        }
+      }
+      setActiveClip((prev) => {
+        const sameClip =
+          prev !== null &&
+          prev.startSeconds === clip.startSeconds &&
+          prev.endSeconds === clip.endSeconds &&
+          prev.highlightId === clip.highlightId;
+        return {
+          ...clip,
+          loop: sameClip ? prev.loop : Boolean(clip.loop),
+          primedFromDeepLink: false,
+        };
+      });
+      setJump((j) => ({ second: clip.startSeconds, token: (j?.token ?? 0) + 1 }));
+      suppressClipClearRef.current = true;
+      try {
+        if (seekPlayers([audioRef.current, videoRef.current], clip.startSeconds)) {
+          setExternalSeek((s) => ({ second: clip.startSeconds, token: (s?.token ?? 0) + 1 }));
+        }
+      } finally {
+        suppressClipClearRef.current = false;
+      }
+      if (preferred) {
+        void Promise.resolve(preferred.play?.()).catch(() => undefined);
+      }
+    },
+    [],
+  );
   const jumpTo = (second: number, speaker?: string) => {
+    if (activeClip && (second < activeClip.startSeconds || second >= activeClip.endSeconds)) {
+      handleClearClip();
+    }
     selectTab('transcript');
     setJump((j) => ({ second, speaker, token: (j?.token ?? 0) + 1 }));
     if (seekPlayers([audioRef.current, videoRef.current], second)) {
@@ -982,6 +1263,9 @@ export function MeetingDetailPage() {
   // A click on the time of a transcript line (#4816): the players that are loaded go to its start; nothing is marked or started.
   // The players sit above the transcript, so a short notice says that the click did something.
   const seekTo = (second: number) => {
+    if (activeClip && (second < activeClip.startSeconds || second >= activeClip.endSeconds)) {
+      handleClearClip();
+    }
     if (seekPlayers([audioRef.current, videoRef.current], second)) {
       setExternalSeek((s) => ({ second, token: (s?.token ?? 0) + 1 }));
       toast(t('detail.seekedTo', { time: clock(second) }), 'success');
@@ -1002,6 +1286,13 @@ export function MeetingDetailPage() {
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const isOwner = orgQuery.data?.role === 'owner';
   const orgMembers = orgQuery.data?.members ?? [];
+  const meQuery = useQuery({ ...orpc.me.get.queryOptions(), enabled: false });
+  const notesOn = notesInstalled();
+  const minutesEsignOn = useMinutesEsign();
+  const handoffQuery = useQuery({
+    ...orpc.notes.meetingHandoffState.queryOptions({ input: { meetingId: id } }),
+    enabled: false,
+  });
 
   const meeting = meetingQuery.data;
 
@@ -1025,8 +1316,74 @@ export function MeetingDetailPage() {
   const labelsQuery = useQuery({ ...orpc.meetings.label.list.queryOptions({ input: { meetingId: id } }), enabled: isRecorder });
   const ownNotesQuery = useQuery({ ...orpc.meetings.results.notesGet.queryOptions({ input: { meetingId: id } }), staleTime: 5 * 60_000, refetchOnWindowFocus: false, enabled: isRecorder });
   const transcriptData = transcriptQuery.data;
+  const visibleTranscriptSegments = useMemo<readonly ClipSegmentLike[]>(() => {
+    if (transcriptQuery.error || !transcriptData) return [];
+    if (typeof transcriptData.meetingId === 'string' && transcriptData.meetingId !== id) return [];
+    return Array.isArray(transcriptData.segments) ? transcriptData.segments : [];
+  }, [transcriptQuery.error, transcriptData, id]);
+  const clipBaseUrl = useMemo(() => {
+    const meetingPath = `/${encodeURIComponent(slug)}/meetings/${encodeURIComponent(id)}`;
+    if (typeof window !== 'undefined' && window.location) {
+      try {
+        const origin = window.location.origin;
+        if (typeof origin === 'string' && /^https?:\/\//i.test(origin)) {
+          return `${origin}${meetingPath}`;
+        }
+      } catch {
+        // Fall back to relative authenticated path when window.location.origin is restricted.
+      }
+    }
+    return meetingPath;
+  }, [slug, id]);
   const resultsData =
     resultsQuery.error && isMeetingResultsAccessRevokedError(resultsQuery.error) ? undefined : resultsQuery.data;
+  const { input: postHubInput, unsavedEligibleTodoItems } = usePostMeetingHubData({
+    meetingId: id,
+    title: meeting?.title ?? '',
+    visibility: meeting?.visibility,
+    results: resultsData,
+    currentUserId: meQuery.data?.userId ?? null,
+    orgRole: orgQuery.data?.role,
+    notesOn,
+    minutesEsignOn,
+    hasSignInfo: Boolean(orgQuery.data),
+    canEditEsign: canCreateMeetingMinutesEnvelope(orgQuery.data?.role, isRecorder),
+    savedSummaryNoteId: handoffQuery.data?.summaryNoteId ?? null,
+    actionItemTodos: handoffQuery.data?.actionItemTodos,
+  });
+  const postHubModel = useMemo(() => buildPostMeetingHubModel(postHubInput), [postHubInput]);
+  const {
+    handleAcceptCleanTasks: handleHubAcceptCleanTasks,
+    handleSaveMinutesNote: handleHubSaveMinutesNote,
+    handleSavePersonalTodos: handleHubSavePersonalTodos,
+  } = usePostMeetingHubBatchCallbacks({
+    meetingId: id,
+    notesOn,
+    notebookId: selectedNotebookId,
+    unsavedEligibleTodoItems,
+    hasActiveItemEdit,
+    hasUnsavedDraftForNote,
+    editGuardMessage: t('results.editPendingBulkGuard'),
+    unsavedDraftMessage: t('results.saveAsNoteUnsavedDraft'),
+  });
+  const handleHubJumpToAnchor = (anchorId: PostMeetingHubAnchor) => {
+    if (activeTab !== 'summary') {
+      selectTab('summary');
+    }
+    hubJumpTokenRef.current += 1;
+    setHubJumpRequest({ meetingId: id, anchorId, token: hubJumpTokenRef.current });
+  };
+  const canQuickShare = Boolean(
+    meeting &&
+      resultsData &&
+      canQuickShareMinutes({
+        isRecorder: meeting.isRecorder,
+        published: resultsData.published,
+        draft: resultsData.draft,
+        items: resultsData.items,
+        transcriptUnread: resultsData.transcriptUnread,
+      }),
+  );
   const chaptersData = chaptersQuery.data;
   const visibleChaptersData = chaptersQuery.error ? undefined : chaptersData;
   const miniPlayerChapters = useMemo(
@@ -1417,15 +1774,50 @@ export function MeetingDetailPage() {
           }
           actions={
             <>
-              <MeetingQuickShareTrigger
-                meetingId={id}
-                slug={slug}
-                title={meeting.title}
-                language={meeting.language}
-                isRecorder={meeting.isRecorder}
-                results={resultsData}
-                className="max-md:min-h-11"
-              />
+              {resultsData && !postHubModel.isEmpty && (
+                <PostMeetingHubTrigger
+                  key={`${slug}:${id}`}
+                  input={postHubInput}
+                  model={postHubModel}
+                  onAcceptCleanTasks={handleHubAcceptCleanTasks}
+                  onSaveMinutesNote={notesOn ? handleHubSaveMinutesNote : undefined}
+                  onSavePersonalTodos={notesOn ? handleHubSavePersonalTodos : undefined}
+                  onJumpToAnchor={handleHubJumpToAnchor}
+                  {...(canQuickShare ? { onOpenQuickShare: handleOpenQuickShare } : {})}
+                  triggerClassName="max-md:min-h-11"
+                />
+              )}
+              <div
+                className="contents"
+                onClick={(e) => {
+                  if (isZaloActionTarget(e.target)) markPostHubZaloHandled(id);
+                }}
+              >
+                <MeetingQuickShareTrigger
+                  meetingId={id}
+                  slug={slug}
+                  title={meeting.title}
+                  language={meeting.language}
+                  isRecorder={meeting.isRecorder}
+                  results={resultsData}
+                  className="max-md:min-h-11"
+                />
+                {canQuickShare && resultsData && (
+                  <MeetingQuickShareSheet
+                    key={`${id}:${quickShareOpenSeq}`}
+                    open={quickShareOpenTab !== null}
+                    onOpenChange={(next) => {
+                      if (!next) setQuickShareOpenTab(null);
+                    }}
+                    meetingId={id}
+                    slug={slug}
+                    title={meeting.title}
+                    language={meeting.language}
+                    results={resultsData}
+                    initialTab={quickShareOpenTab ?? 'email'}
+                  />
+                )}
+              </div>
               {orgQuery.data?.role && orgQuery.data.role !== 'viewer' && installedModules().includes('projects') && (
                 <Button
                   type="button"
@@ -1599,6 +1991,12 @@ export function MeetingDetailPage() {
                 redactedEpoch,
               }}
               onJump={jumpTo}
+              {...(canQuickShare ? { onOpenQuickShare: handleOpenQuickShare } : {})}
+              jumpRequest={hubJumpRequest}
+              isSummaryTabActive={activeTab === 'summary'}
+              onActiveItemEditChange={setHasActiveItemEdit}
+              onUnsavedDraftForNoteChange={setHasUnsavedDraftForNote}
+              onSelectedNotebookChange={setSelectedNotebookId}
             />
             {meeting.isRecorder && (
               <MeetingNotes
@@ -1623,58 +2021,128 @@ export function MeetingDetailPage() {
             )}
             {/* The tracked words that came up in this meeting (#4818): counted by code from the lines above the reader may read, each time opens the transcript and the player there; no AI */}
             <MeetingTrackerHits key={`trackers-${id}`} meetingId={id} onJump={jumpTo} redactedEpoch={redactedEpoch} />
-            {/* The highlights readers marked on the transcript (#4819): each opens the transcript and the player at its time; no AI */}
-            <MeetingHighlights key={`highlights-${id}`} meetingId={id} isRecorder={meeting.isRecorder} onJump={jumpTo} />
+            {/* The highlights readers marked on the transcript (#4819, clips in #12057): each opens the transcript and the player at its time or plays a bounded clip; no AI */}
+            <MeetingHighlights
+              key={`highlights-${id}`}
+              meetingId={id}
+              isRecorder={meeting.isRecorder}
+              onJump={jumpTo}
+              {...(audioUrl || videoUrl ? { onPlayClip: handlePlayClip } : {})}
+              mediaDurationSeconds={meeting.lengthSeconds ?? null}
+              baseUrl={clipBaseUrl}
+              activeHighlightId={activeClip?.highlightId ?? null}
+            />
             {/* How each speaker spoke (#4919): pace, filler words and longest stretch without a pause, counted by code on the server from the lines the caller reads, no AI */}
             <MeetingSpeakingStyle key={`speaking-style-${id}`} meetingId={id} />
           </TabsContent>
 
           {/* Action Items & Follow-up tab */}
           <TabsContent value="followup" keepMounted className="min-w-0 space-y-6" data-testid="meeting-detail-panel-followup">
-            {/* The recorder's own calendar (B1, #3165): link this recording to the one event it overlaps, after a click */}
-            {meeting.isRecorder && <AgendaAttach meetingId={id} />}
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <SendToTriageDialog
-                slug={slug}
-                sourceType="meetings.meeting"
-                sourceId={id}
-                defaultTitle={meeting.title}
-                canWrite={Boolean(orgQuery.data && orgQuery.data.role !== 'viewer')}
-                buttonTestId="meeting-send-to-triage-btn"
-              />
-            </div>
-            {/* What each speaker said they would do or decided (#3954): the recorder's own Vy on a click, each line opens the transcript where it was said, nothing is saved */}
-            <MeetingCommitments key={`commitments-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
-            {/* What the meeting left open (#4768): the recorder's own Vy on a click, questions not heard answered and decisions raised and not taken, each opens the transcript where it was said; kept in state only, so a redaction (the epoch) clears it */}
-            <MeetingOpenPoints key={`open-points-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
-            {/* A written procedure from the transcript (#5888): the recorder's own Vy on a click, shown first as Vy's proposal with the times of the lines each step rests on; only the recorder's save (which names the run) makes a private note; a redaction (the epoch) clears the card and drops the run's stored proposal */}
-            <MeetingProcedure key={`procedure-${id}-${redactedEpoch}`} slug={slug} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
-            {/* Did the meeting cover its agenda (#3959): the recorder's own click, Vy compares the agenda with the transcript above and cites the lines */}
-            <MeetingAdherence key={`adherence-${id}`} meetingId={id} isRecorder={meeting.isRecorder} onJump={jumpTo} redactedEpoch={redactedEpoch} />
-            {/* Sales call insights for a meeting linked to an open deal (#4920, L26): recorder-only, ephemeral and clears on redaction */}
-            <MeetingSalesInsight key={`sales-insight-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
-            <ContactMeetingFacts
-              key={`brief-facts-${id}`}
+            <MeetingEcosystemHub
+              key={`ecosystem-hub-${id}-${redactedEpoch}`}
               slug={slug}
-              targetKind="meeting"
-              targetId={id}
-              linkedMeetingId={id}
+              meetingId={id}
+              meetingTitle={meeting.title}
+              meetingOccurredAt={meeting.startedAt ?? meeting.createdAt}
               isRecorder={meeting.isRecorder}
-              canRead={Boolean(orgQuery.data && orgQuery.data.role !== 'viewer')}
+              orgRole={orgQuery.data?.role}
+              orgName={orgQuery.data?.name}
+              results={resultsData}
+              onOpenActionItems={() => selectTab('summary')}
             />
-            {/* The open items of the previous meeting of its series (#3542), and the recorder's way to put a meeting in a series */}
-            <MeetingSeries meetingId={id} isRecorder={meeting.isRecorder} startedAt={meeting.startedAt} />
-            {/* Prior published decisions and still-open action items from earlier readable meetings sharing a project, customer or deal link (#8698) */}
-            <MeetingContextHistory key={`context-history-${id}`} slug={slug} meetingId={id} isRecorder={meeting.isRecorder} />
-            {notesInstalled() && (
-              <RecordNotesPanel
+            <div
+              role="group"
+              aria-label={t('detail.tabs.followup')}
+              className="meetings-handoff-filter-strip flex flex-wrap items-center gap-1.5"
+              data-testid="meeting-followup-group-filters"
+            >
+              {(['all', 'analysis', 'history'] as const).map((group) => (
+                <Button
+                  key={group}
+                  type="button"
+                  size="sm"
+                  variant={followupGroup === group ? 'default' : 'outline'}
+                  aria-pressed={followupGroup === group}
+                  className="max-md:min-h-11"
+                  onClick={() => setFollowupGroup(group)}
+                  data-testid={`meeting-followup-filter-${group}`}
+                >
+                  {group === 'all'
+                    ? t('results.groups.all')
+                    : group === 'analysis'
+                      ? t('followup.groups.aiAnalysis')
+                      : t('followup.groups.historySeries')}
+                </Button>
+              ))}
+            </div>
+
+            <section
+              aria-labelledby={followupAnalysisHeadingId}
+              hidden={followupGroup !== 'all' && followupGroup !== 'analysis'}
+              data-has-visible="true"
+              className="meetings-handoff-group space-y-6"
+              data-testid="meeting-followup-group-analysis"
+            >
+              <h2 id={followupAnalysisHeadingId} className="text-xs font-medium text-muted-foreground">
+                {t('followup.groups.aiAnalysis')}
+              </h2>
+              {/* The recorder's own calendar (B1, #3165): link this recording to the one event it overlaps, after a click */}
+              {meeting.isRecorder && <AgendaAttach meetingId={id} />}
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <SendToTriageDialog
+                  slug={slug}
+                  sourceType="meetings.meeting"
+                  sourceId={id}
+                  defaultTitle={meeting.title}
+                  canWrite={Boolean(orgQuery.data && orgQuery.data.role !== 'viewer')}
+                  buttonTestId="meeting-send-to-triage-btn"
+                />
+              </div>
+              {/* What each speaker said they would do or decided (#3954): the recorder's own Vy on a click, each line opens the transcript where it was said, nothing is saved */}
+              <MeetingCommitments key={`commitments-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
+              {/* What the meeting left open (#4768): the recorder's own Vy on a click, questions not heard answered and decisions raised and not taken, each opens the transcript where it was said; kept in state only, so a redaction (the epoch) clears it */}
+              <MeetingOpenPoints key={`open-points-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
+              {/* A written procedure from the transcript (#5888): the recorder's own Vy on a click, shown first as Vy's proposal with the times of the lines each step rests on; only the recorder's save (which names the run) makes a private note; a redaction (the epoch) clears the card and drops the run's stored proposal */}
+              <MeetingProcedure key={`procedure-${id}-${redactedEpoch}`} slug={slug} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
+              {/* Did the meeting cover its agenda (#3959): the recorder's own click, Vy compares the agenda with the transcript above and cites the lines */}
+              <MeetingAdherence key={`adherence-${id}`} meetingId={id} isRecorder={meeting.isRecorder} onJump={jumpTo} redactedEpoch={redactedEpoch} />
+              {/* Sales call insights for a meeting linked to an open deal (#4920, L26): recorder-only, ephemeral and clears on redaction */}
+              <MeetingSalesInsight key={`sales-insight-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
+            </section>
+
+            <section
+              aria-labelledby={followupHistoryHeadingId}
+              hidden={followupGroup !== 'all' && followupGroup !== 'history'}
+              data-has-visible="true"
+              className="meetings-handoff-group space-y-6"
+              data-testid="meeting-followup-group-history"
+            >
+              <h2 id={followupHistoryHeadingId} className="text-xs font-medium text-muted-foreground">
+                {t('followup.groups.historySeries')}
+              </h2>
+              <ContactMeetingFacts
+                key={`brief-facts-${id}`}
                 slug={slug}
-                target={{ targetType: 'meetings.meeting', targetId: meeting.id }}
-                headingId={`notes-meeting-${meeting.id}`}
-                label={tn('panel.toggleOf', { name: meeting.title })}
-                empty={tn('panel.emptyRecord')}
+                targetKind="meeting"
+                targetId={id}
+                linkedMeetingId={id}
+                isRecorder={meeting.isRecorder}
+                canRead={Boolean(orgQuery.data && orgQuery.data.role !== 'viewer')}
               />
-            )}
+              {/* The open items of the previous meeting of its series (#3542), and the recorder's way to put a meeting in a series */}
+              <MeetingSeries meetingId={id} isRecorder={meeting.isRecorder} startedAt={meeting.startedAt} />
+              {/* Prior published decisions and still-open action items from earlier readable meetings sharing a project, customer or deal link (#8698) */}
+              <MeetingContextHistory key={`context-history-${id}`} slug={slug} meetingId={id} isRecorder={meeting.isRecorder} />
+              {notesInstalled() && (
+                <RecordNotesPanel
+                  slug={slug}
+                  target={{ targetType: 'meetings.meeting', targetId: meeting.id }}
+                  headingId={`notes-meeting-${meeting.id}`}
+                  label={tn('panel.toggleOf', { name: meeting.title })}
+                  empty={tn('panel.emptyRecord')}
+                />
+              )}
+            </section>
           </TabsContent>
 
           {/* Sharing & Settings tab */}
@@ -1833,6 +2301,13 @@ export function MeetingDetailPage() {
             showDone={doneOrigin === 'transcript'}
             doneRef={doneRef}
             redactedEpoch={redactedEpoch}
+            activeClip={activeClip}
+            transcriptSegments={visibleTranscriptSegments}
+            onClearClip={handleClearClip}
+            onToggleClipLoop={handleToggleClipLoop}
+            onPlayClip={handlePlayClip}
+            onClipPlaybackStarted={handleClipPlaybackStarted}
+            onMediaPlayKind={handleMediaPlayKind}
           />
           </div>
 
@@ -1857,6 +2332,17 @@ export function MeetingDetailPage() {
                 setLastRedacted(result);
                 setDoneOrigin(nudgeOrigin);
                 setRedactedEpoch((n) => n + 1);
+                setActiveClip((prev) =>
+                  prev
+                    ? {
+                        startSeconds: prev.startSeconds,
+                        endSeconds: prev.endSeconds,
+                        ...(prev.highlightId ? { highlightId: prev.highlightId } : {}),
+                        ...(prev.loop !== undefined ? { loop: prev.loop } : {}),
+                        ...(prev.primedFromDeepLink !== undefined ? { primedFromDeepLink: prev.primedFromDeepLink } : {}),
+                      }
+                    : null,
+                );
                 toast(t('redaction.doneSummary', { count: result.redactedCount }), 'success');
               }}
             />

@@ -77,6 +77,8 @@ import {
   SIGN_VERIFY_PAGE_PATH,
 } from './lib/sign-hash.ts';
 import { enforceSessionGuard, ensureSignedOutListener } from './lib/ceremony-boot.ts';
+import { parseClipParam, parseHighlightIdParam } from './lib/meeting-clips.ts';
+import { isMeetingDetailTab } from './lib/meeting-detail-tab.ts';
 
 // Route components are lazy-loaded so each screen only downloads its own code (#8173).
 const PublishHoldBanner = lazyRouteComponent(() => import('./components/social-publish-hold.tsx'), 'PublishHoldBanner');
@@ -982,15 +984,11 @@ const accountingOverviewRoute = createRoute({
   },
   component: AccountingOverviewPage,
 });
-// Unified Month-End Close Hub (Wave 64c, Refs #7891).
+// Unified Month-End Close Hub (Wave 64c, Refs #7891; International period-close parity Refs #12017).
 const monthEndHubRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting/month-end',
-  component: () => (
-    <VnOnlyRouteGuard section="finance">
-      <MonthEndHubPage />
-    </VnOnlyRouteGuard>
-  ),
+  component: MonthEndHubPage,
 });
 // Unified SME Accounting Reports Hub (Wave 69c, Refs #8104).
 const financeReportsRoute = createRoute({
@@ -1028,15 +1026,11 @@ const fctRoute = createRoute({
     </VnOnlyRouteGuard>
   ),
 });
-// Unified Tax Compliance Calendar & Filing Readiness Hub (Wave 5A-2, Refs #9887).
+// Unified Tax Compliance Calendar & Filing Readiness Hub (Wave 5A-2, Refs #9887; International guidance Refs #11956).
 const taxCalendarRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting/tax-calendar',
-  component: () => (
-    <VnOnlyRouteGuard section="finance">
-      <TaxCalendarPage />
-    </VnOnlyRouteGuard>
-  ),
+  component: TaxCalendarPage,
 });
 // Standalone TK 141 Employee Advances & Expense Claims Workspace (Wave 5C-B2, Refs #10103).
 const accountingAdvancesRoute = createRoute({
@@ -1699,8 +1693,9 @@ const meetingDetailRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'meetings/$id',
   component: lazyRouteComponent(() => import('./routes/meeting-detail.tsx'), 'MeetingDetailPage'),
-  // A search hit opens the transcript at its line (L2, #2589): ?seg= the transcript line to scroll to and mark. Only the shape is checked here; the transcript shows the line only to a reader.
-  validateSearch: (search: Record<string, unknown>): { seg?: string } => (typeof search.seg === 'string' && /^[0-9a-f-]{36}$/i.test(search.seg) ? { seg: search.seg.toLowerCase() } : {}),
+  // A search hit opens the transcript at its line (L2, #2589): ?seg= the transcript line to scroll to and mark.
+  // Clip deep-links (#12057) add strict ?clip=start-end, optional UUID ?hl=, and ?tab=; only shape is validated here while access stays enforced by auth + RLS.
+  validateSearch: (search: Record<string, unknown>): { seg?: string; clip?: string; hl?: string; tab?: string } => ({ ...(typeof search.seg === 'string' && /^[0-9a-f-]{36}$/i.test(search.seg) ? { seg: search.seg.toLowerCase() } : {}), ...(typeof search.clip === 'string' && parseClipParam(search.clip) !== null ? { clip: search.clip } : {}), ...(typeof search.hl === 'string' && parseHighlightIdParam(search.hl) !== null ? { hl: search.hl.toLowerCase() } : {}), ...(typeof search.tab === 'string' && isMeetingDetailTab(search.tab) ? { tab: search.tab } : {}) }),
 });
 // The printable minutes of a meeting, "Xem biên bản" (Meetings A4, #3162), outside the org's frame so only the sheet reaches the paper: only what the recorder published, read by the meeting's readers.
 const meetingMinutesRoute = createRoute({

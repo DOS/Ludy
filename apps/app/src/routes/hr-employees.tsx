@@ -10,18 +10,24 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_DEPARTMENT_CODE_MAX,
   HR_DEPARTMENT_NAME_MAX,
+  HR_EMPLOYEE_MISSING_FILTERS,
+  HR_EMPLOYEE_ONBOARDING_FILTERS,
   HR_JOB_TITLE_MAX,
   HR_LEAVE_REQUEST_STATUSES,
   HR_PAY_FUNCTIONS,
   vietnamToday,
   type HrContractRenewalMode,
   type HrDepartmentView,
+  type HrEmployeeMissingFilter,
+  type HrEmployeeOnboardingFilter,
   type HrEmployeeSummary,
   type HrLeaveRequestStatus,
   type HrLeaveRequestView,
   type HrPayFunction,
+  type HrPreboardingInviteCreated,
   type LegalEntity,
 } from '@ludy/kernel-contract';
+import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -93,6 +99,8 @@ import {
   filterDepartmentsForEntity,
   formatDepartmentFilterOptionLabel,
   formatPaySummary,
+  globalBankCodeOk,
+  globalTaxCodeOk,
   hasEditEmployeeChanges,
   idNumberOk,
   memberOptionLabel,
@@ -132,6 +140,7 @@ export {
   decodeBase64Bytes,
   filterDepartmentsForEntity,
   formatDepartmentFilterOptionLabel,
+  globalTaxCodeOk,
   hasEditEmployeeChanges,
   idNumberOk,
   previewContractCheck,
@@ -596,6 +605,8 @@ export function AddForm({
   initialMember = null,
   inSheet = false,
   nameInputRef,
+  isGlobalOrg = false,
+  orgSlug = '',
 }: {
   onClose: () => void;
   onSaved?: (() => void) | undefined;
@@ -607,6 +618,8 @@ export function AddForm({
   initialMember?: OrgMemberOption | null | undefined;
   inSheet?: boolean | undefined;
   nameInputRef?: Ref<HTMLInputElement> | undefined;
+  isGlobalOrg?: boolean | undefined;
+  orgSlug?: string | undefined;
 }) {
   const t = useTranslations('hrEmployees');
   const deptQuery = useQuery({
@@ -659,10 +672,53 @@ export function AddForm({
   const addFormLocale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
   const [moreOpen, setMoreOpen] = useState(false);
   const moreDetailsRef = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const [createdEmployee, setCreatedEmployee] = useState<{ id: string; name: string } | null>(null);
+  const [createdInvite, setCreatedInvite] = useState<HrPreboardingInviteCreated | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const mountedRef = useRef(true);
+  const orgSlugRef = useRef(orgSlug);
+  orgSlugRef.current = orgSlug;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const captureAddScope = () => ({
+    orgSlug: orgSlugRef.current,
+    currentOrg: getCurrentOrg(),
+  });
+  const isSameAddOrg = (scope: { orgSlug: string; currentOrg: string | null } | undefined) =>
+    scope !== undefined && orgSlugRef.current === scope.orgSlug && getCurrentOrg() === scope.currentOrg;
+  const isSameAddScope = (scope: { orgSlug: string; currentOrg: string | null } | undefined) =>
+    mountedRef.current && isSameAddOrg(scope);
+
+  // Never persist raw self-onboarding tokens to storage; clear in-memory state on org switch or unmount.
+  useEffect(() => {
+    setCreatedEmployee(null);
+    setCreatedInvite(null);
+    setCopiedLink(false);
+    return () => {
+      setCreatedEmployee(null);
+      setCreatedInvite(null);
+      setCopiedLink(false);
+    };
+  }, [orgSlug]);
+
   const contractErrors = previewContractCheck(terms, addFormCurrency, addFormLocale).filter((item) => item.severity === 'error');
-  const fields = useFieldErrors<'taxCode' | 'insuranceNumber' | 'workPermitNumber'>((field) => {
-    if (field === 'taxCode') return idNumberOk(tax) ? null : t('taxCodeInvalid');
-    if (field === 'insuranceNumber') return idNumberOk(insurance) ? null : t('insuranceNumberInvalid');
+  const fields = useFieldErrors<'taxCode' | 'bankCode' | 'insuranceNumber' | 'workPermitNumber'>((field) => {
+    if (field === 'taxCode') {
+      return (isGlobalOrg ? globalTaxCodeOk(tax) : idNumberOk(tax))
+        ? null
+        : isGlobalOrg
+          ? t('taxCodeGlobalInvalid')
+          : t('taxCodeInvalid');
+    }
+    if (field === 'bankCode') return !isGlobalOrg || globalBankCodeOk(bank) ? null : t('bankCodeGlobalInvalid');
+    if (field === 'insuranceNumber') return isGlobalOrg || idNumberOk(insurance) ? null : t('insuranceNumberInvalid');
     return !isForeign || workPermitExempt || workPermitNumberOk(workPermitNumber) ? null : t('workPermitNumberInvalid');
   });
   const handleLinkedMemberChange = (nextUserId: string) => {
@@ -675,8 +731,29 @@ export function AddForm({
     }
     setAutoFilledMemberName(nextAutoName);
   };
+  const createLink = useMutation({
+    onMutate: () => captureAddScope(),
+    mutationFn: (employeeId: string) =>
+      client.hr.preboarding.create({
+        employeeId,
+        inviteKind: 'employee_self_onboarding',
+      }),
+    onSuccess: async (created, _vars, scope) => {
+      if (!isSameAddScope(scope)) return;
+      setCreatedInvite(created);
+      setCopiedLink(false);
+      await refresh();
+      if (!isSameAddScope(scope)) return;
+      toast(t('quickAdd.linkCreatedToast', { name: createdEmployee?.name ?? name.trim() }));
+    },
+    onError: (err, _vars, scope) => {
+      if (!isSameAddScope(scope)) return;
+      toast(errorMessage(err), 'error');
+    },
+  });
   const save = useMutation({
-    mutationFn: () =>
+    onMutate: () => captureAddScope(),
+    mutationFn: (_mode?: 'save' | 'save_and_link') =>
       client.hr.payroll.employees.add({
         displayName: name.trim(),
         ...(effectiveLinkedUserId ? { userId: effectiveLinkedUserId } : {}),
@@ -686,25 +763,37 @@ export function AddForm({
         ...(address.trim() ? { address: address.trim() } : {}),
         ...(identity.trim() ? { identityNumber: identity.trim() } : {}),
         ...(account.trim() ? { accountNumber: account.trim() } : {}),
-        ...(bank ? { bankCode: bank } : {}),
+        ...(bank.trim() ? { bankCode: bank.trim().toUpperCase() } : {}),
         ...(birth ? { birthDate: birth } : {}),
         ...(tax.trim() ? { taxCode: tax.trim() } : {}),
-        ...(insurance.trim() ? { insuranceNumber: insurance.trim() } : {}),
+        ...(!isGlobalOrg && insurance.trim() ? { insuranceNumber: insurance.trim() } : {}),
         isForeign,
         workPermitExempt: isForeign ? workPermitExempt : false,
         ...(isForeign && !workPermitExempt && workPermitNumber.trim() ? { workPermitNumber: workPermitNumber.trim() } : {}),
         ...(isForeign && !workPermitExempt && workPermitExpiresOn ? { workPermitExpiresOn } : {}),
         employment: buildEmploymentPayload(terms, addFormCurrency, addFormLocale),
       }),
-    onSuccess: async () => {
+    onSuccess: async (written, mode, scope) => {
       const createdName = name.trim();
       await refresh();
+      if (!isSameAddOrg(scope)) return;
+      if (!mountedRef.current) {
+        toast(t('createdToast', { name: createdName }));
+        return;
+      }
+      if (mode === 'save_and_link' && written?.employeeId) {
+        setCreatedEmployee({ id: written.employeeId, name: createdName });
+        createLink.mutate(written.employeeId);
+        return;
+      }
       toast(t('createdToast', { name: createdName }));
       if (onSaved) onSaved();
       else onClose();
     },
-    onError: (err) => {
+    onError: (err, _vars, scope) => {
+      if (!isSameAddOrg(scope)) return;
       toast(errorMessage(err), 'error');
+      if (!mountedRef.current) return;
       if (effectiveLinkedUserId) {
         const errObj = err as { code?: unknown; data?: { code?: unknown } } | null;
         const code = typeof errObj?.code === 'string' ? errObj.code : typeof errObj?.data?.code === 'string' ? errObj.data.code : null;
@@ -720,28 +809,83 @@ export function AddForm({
     },
   });
   const id = 'hr-add';
+  const focusInvalidInForm = (form: HTMLFormElement, tier2FieldsOk: boolean) => {
+    const needsTier2Open =
+      !tier2FieldsOk || Boolean(moreDetailsRef.current && hasInvalidDate(moreDetailsRef.current));
+    if (needsTier2Open) {
+      setMoreOpen(true);
+    }
+    const focusedNow = focusFirstInvalid(form);
+    if ((!focusedNow || (needsTier2Open && !moreOpen)) && typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        focusFirstInvalid(form);
+      });
+    }
+  };
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (name.trim() === '' || !termsValid(terms, addFormCurrency, addFormLocale) || contractErrors.length > 0 || save.isPending) return;
-    const tier2FieldsOk = fields.checkAll(['taxCode', 'insuranceNumber', 'workPermitNumber']);
+    if (createdEmployee !== null) return;
+    if (name.trim() === '' || !termsValid(terms, addFormCurrency, addFormLocale) || contractErrors.length > 0 || save.isPending || createLink.isPending) return;
+    const tier2FieldsOk = fields.checkAll(['taxCode', 'bankCode', 'insuranceNumber', 'workPermitNumber']);
     if (!tier2FieldsOk || hasInvalidDate(event.currentTarget)) {
-      const needsTier2Open =
-        !tier2FieldsOk || Boolean(moreDetailsRef.current && hasInvalidDate(moreDetailsRef.current));
-      if (needsTier2Open) {
-        setMoreOpen(true);
-      }
-      const form = event.currentTarget;
-      const focusedNow = focusFirstInvalid(form);
-      if ((!focusedNow || (needsTier2Open && !moreOpen)) && typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(() => {
-          focusFirstInvalid(form);
-        });
-      }
+      focusInvalidInForm(event.currentTarget, tier2FieldsOk);
       return;
     }
-    save.mutate();
+    save.mutate('save');
+  };
+  const handleSaveAndLink = () => {
+    if (save.isPending || createLink.isPending) return;
+    if (createdEmployee !== null) {
+      createLink.mutate(createdEmployee.id);
+      return;
+    }
+    if (name.trim() === '' || !termsValid(terms, addFormCurrency, addFormLocale) || contractErrors.length > 0) return;
+    const tier2FieldsOk = fields.checkAll(['taxCode', 'bankCode', 'insuranceNumber', 'workPermitNumber']);
+    const formEl = formRef.current;
+    if (!tier2FieldsOk || (formEl !== null && hasInvalidDate(formEl))) {
+      if (formEl) focusInvalidInForm(formEl, tier2FieldsOk);
+      return;
+    }
+    save.mutate('save_and_link');
+  };
+  const finishWithLinkCleanup = () => {
+    setCreatedInvite(null);
+    setCreatedEmployee(null);
+    setCopiedLink(false);
+    if (onSaved) onSaved();
+    else onClose();
+  };
+  const formatExpiry = (iso: string): string => {
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return iso;
+    try {
+      return new Intl.DateTimeFormat(addFormLocale === 'vi' ? 'vi-VN' : 'en-US', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      }).format(new Date(ms));
+    } catch {
+      return iso;
+    }
+  };
+  const createdFullUrl =
+    createdInvite && typeof window !== 'undefined'
+      ? `${window.location?.origin ?? ''}${createdInvite.path}`
+      : createdInvite?.path ?? '';
+  const handleCopyCreatedLink = async () => {
+    if (!createdFullUrl) return;
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      setCopiedLink(false);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(createdFullUrl);
+      setCopiedLink(true);
+    } catch {
+      setCopiedLink(false);
+    }
   };
   const saveDisabled = name.trim() === '' || !termsValid(terms, addFormCurrency, addFormLocale) || contractErrors.length > 0;
+  const actionBusy = save.isPending || createLink.isPending;
   const moreFilledCount = [
     address.trim(),
     identity.trim(),
@@ -749,7 +893,7 @@ export function AddForm({
     bank,
     birth,
     tax.trim(),
-    insurance.trim(),
+    isGlobalOrg ? '' : insurance.trim(),
     isForeign ? '1' : '',
   ].filter(Boolean).length;
   const entitiesLoadError =
@@ -758,22 +902,24 @@ export function AddForm({
     ) : null;
   const formFields = (
     <>
-      <div className={inSheet ? undefined : 'mt-3'}>
-        <HrIdOcrAutofill
-          mode="admin"
-          compact
-          onApplyDraft={(draft) => {
-            if (draft.displayName) setName(draft.displayName);
-            if (draft.address) setAddress(draft.address);
-            if (draft.idNumber) setIdentity(draft.idNumber);
-            if (draft.birthDate) setBirth(draft.birthDate);
-            if (draft.socialInsuranceNo) setInsurance(draft.socialInsuranceNo);
-            if (draft.address || draft.idNumber || draft.birthDate || draft.socialInsuranceNo) {
-              setMoreOpen(true);
-            }
-          }}
-        />
-      </div>
+      {!isGlobalOrg && (
+        <div className={inSheet ? undefined : 'mt-3'}>
+          <HrIdOcrAutofill
+            mode="admin"
+            compact
+            onApplyDraft={(draft) => {
+              if (draft.displayName) setName(draft.displayName);
+              if (draft.address) setAddress(draft.address);
+              if (draft.idNumber) setIdentity(draft.idNumber);
+              if (draft.birthDate) setBirth(draft.birthDate);
+              if (draft.socialInsuranceNo) setInsurance(draft.socialInsuranceNo);
+              if (draft.address || draft.idNumber || draft.birthDate || draft.socialInsuranceNo) {
+                setMoreOpen(true);
+              }
+            }}
+          />
+        </div>
+      )}
       <div className={inSheet ? 'grid gap-3 sm:grid-cols-2' : 'mt-3 grid gap-3 sm:grid-cols-2'}>
         {memberOptions.length > 0 && (
           <div className="space-y-1 sm:col-span-2">
@@ -862,6 +1008,7 @@ export function AddForm({
         <TermsFields
           id={id}
           progressive
+          isGlobalOrg={isGlobalOrg}
           value={terms}
           onChange={(patch) => {
             if (patch.payFunction !== undefined) setPayFunctionManual(true);
@@ -871,8 +1018,8 @@ export function AddForm({
       </div>
       <div ref={moreDetailsRef} className={!inSheet ? 'mt-3' : undefined}>
         <DisclosureCard
-          title={t('addMoreDetailsTitle')}
-          summary={t('addMoreDetailsHint')}
+          title={isGlobalOrg ? t('addMoreDetailsGlobalTitle') : t('addMoreDetailsTitle')}
+          summary={isGlobalOrg ? t('addMoreDetailsGlobalHint') : t('addMoreDetailsHint')}
           badge={
             moreFilledCount > 0 ? (
               <Badge variant="secondary" data-testid="hr-add-more-count">
@@ -891,7 +1038,7 @@ export function AddForm({
             <Input id={`${id}-address`} value={address} maxLength={500} onChange={(e) => setAddress(e.target.value)} />
           </div>
           <div className="space-y-1">
-            <Label htmlFor={`${id}-identity`}>{t('identityNumber')}</Label>
+            <Label htmlFor={`${id}-identity`}>{isGlobalOrg ? t('globalIdentityNumber') : t('identityNumber')}</Label>
             <Input id={`${id}-identity`} value={identity} maxLength={30} autoComplete="off" onChange={(e) => setIdentity(e.target.value)} />
           </div>
           <div className="space-y-1">
@@ -899,20 +1046,38 @@ export function AddForm({
             <Input id={`${id}-account`} value={account} maxLength={34} autoComplete="off" onChange={(e) => setAccount(e.target.value)} />
           </div>
           <div className="space-y-1">
-            <Label htmlFor={`${id}-bank`}>{t('bankName')}</Label>
-            <BankSelect id={`${id}-bank`} variant="combobox" value={bank} onChange={setBank} />
+            <Label htmlFor={`${id}-bank`}>{isGlobalOrg ? t('globalBankCode') : t('bankName')}</Label>
+            {isGlobalOrg ? (
+              <>
+                <Input
+                  {...fieldControl(`${id}-bank`, { error: Boolean(fields.of('bankCode')) })}
+                  value={bank}
+                  maxLength={12}
+                  autoComplete="off"
+                  onChange={(e) => {
+                    setBank(e.target.value);
+                    fields.edit('bankCode');
+                  }}
+                  onBlur={(e) => fields.blur('bankCode', e.target.value)}
+                  data-testid="hr-add-global-bank-code"
+                />
+                <FieldError id={`${id}-bank`}>{fields.of('bankCode')}</FieldError>
+              </>
+            ) : (
+              <BankSelect id={`${id}-bank`} variant="combobox" value={bank} onChange={setBank} />
+            )}
           </div>
           <div className="space-y-1">
             <Label htmlFor={`${id}-birth`}>{t('birthDate')}</Label>
             <DateInput id={`${id}-birth`} min="1900-01-01" max={vietnamToday()} value={birth} onChange={(v) => setBirth(v)} />
           </div>
           <div className="space-y-1">
-            <Label htmlFor={`${id}-tax`}>{t('taxCode')}</Label>
+            <Label htmlFor={`${id}-tax`}>{isGlobalOrg ? t('globalTaxCode') : t('taxCode')}</Label>
             <Input
               {...fieldControl(`${id}-tax`, { error: Boolean(fields.of('taxCode')) })}
               value={tax}
-              inputMode="numeric"
-              maxLength={20}
+              inputMode={isGlobalOrg ? undefined : 'numeric'}
+              maxLength={isGlobalOrg ? 30 : 20}
               autoComplete="off"
               onChange={(e) => {
                 setTax(e.target.value);
@@ -922,22 +1087,24 @@ export function AddForm({
             />
             <FieldError id={`${id}-tax`}>{fields.of('taxCode')}</FieldError>
           </div>
-          <div className="space-y-1">
-            <Label htmlFor={`${id}-insurance`}>{t('insuranceNumber')}</Label>
-            <Input
-              {...fieldControl(`${id}-insurance`, { error: Boolean(fields.of('insuranceNumber')) })}
-              value={insurance}
-              inputMode="numeric"
-              maxLength={20}
-              autoComplete="off"
-              onChange={(e) => {
-                setInsurance(e.target.value);
-                fields.edit('insuranceNumber');
-              }}
-              onBlur={(e) => fields.blur('insuranceNumber', e.target.value)}
-            />
-            <FieldError id={`${id}-insurance`}>{fields.of('insuranceNumber')}</FieldError>
-          </div>
+          {!isGlobalOrg && (
+            <div className="space-y-1">
+              <Label htmlFor={`${id}-insurance`}>{t('insuranceNumber')}</Label>
+              <Input
+                {...fieldControl(`${id}-insurance`, { error: Boolean(fields.of('insuranceNumber')) })}
+                value={insurance}
+                inputMode="numeric"
+                maxLength={20}
+                autoComplete="off"
+                onChange={(e) => {
+                  setInsurance(e.target.value);
+                  fields.edit('insuranceNumber');
+                }}
+                onBlur={(e) => fields.blur('insuranceNumber', e.target.value)}
+              />
+              <FieldError id={`${id}-insurance`}>{fields.of('insuranceNumber')}</FieldError>
+            </div>
+          )}
           <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:col-span-2">
             <Checkbox
               checked={isForeign}
@@ -1002,26 +1169,133 @@ export function AddForm({
     </>
   );
 
+  const linkResultCard = createdInvite ? (
+    <Alert data-testid="hr-quick-add-link-card">
+      <AlertTitle>{t('quickAdd.linkCreatedTitle')}</AlertTitle>
+      <AlertDescription className="mt-1 space-y-3">
+        <p className="text-xs text-muted-foreground">
+          {t('quickAdd.linkCreatedHint', { name: createdEmployee?.name ?? name.trim() })}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <code
+            className="min-w-0 flex-1 break-all rounded border border-border bg-muted/40 px-2.5 py-2 text-xs text-foreground"
+            data-testid="hr-quick-add-link-url"
+          >
+            {createdFullUrl}
+          </code>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className={PHONE_TARGET}
+            onClick={() => void handleCopyCreatedLink()}
+            data-testid="hr-quick-add-link-copy"
+          >
+            {copiedLink ? t('quickAdd.copied') : t('quickAdd.copyLink')}
+          </Button>
+        </div>
+        <p className="text-xs text-muted-foreground tabular-nums" data-testid="hr-quick-add-link-expiry">
+          {t('quickAdd.expiresAt', { at: formatExpiry(createdInvite.expiresAt) })}
+        </p>
+      </AlertDescription>
+    </Alert>
+  ) : createdEmployee !== null && createLink.error ? (
+    <Alert variant="destructive" data-testid="hr-quick-add-link-retry-card">
+      <AlertTitle>{t('quickAdd.linkFailedTitle')}</AlertTitle>
+      <AlertDescription className="mt-1 space-y-2">
+        <p className="text-xs">{t('quickAdd.linkFailedHint')}</p>
+        <ErrorText>{errorMessage(createLink.error)}</ErrorText>
+        <div className="flex flex-wrap gap-2 pt-1">
+          <Button
+            type="button"
+            size="sm"
+            className={PHONE_TARGET}
+            loading={createLink.isPending}
+            onClick={() => createLink.mutate(createdEmployee.id)}
+            data-testid="hr-quick-add-link-retry"
+          >
+            {t('quickAdd.retryLink')}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={PHONE_TARGET}
+            onClick={finishWithLinkCleanup}
+            data-testid="hr-quick-add-link-retry-close"
+          >
+            {t('quickAdd.done')}
+          </Button>
+        </div>
+      </AlertDescription>
+    </Alert>
+  ) : createdEmployee !== null && createLink.isPending ? (
+    <Alert data-testid="hr-quick-add-link-pending">
+      <AlertTitle>{t('quickAdd.generatingLink')}</AlertTitle>
+      <AlertDescription className="text-xs text-muted-foreground">{createdEmployee.name}</AlertDescription>
+    </Alert>
+  ) : null;
+
   if (inSheet) {
     return (
       <>
         <SheetHeader>
           <SheetTitle>{t('newTitle')}</SheetTitle>
         </SheetHeader>
-        <form id="hr-add-employee-form" noValidate onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
-          <SheetBody className="space-y-4">
-            {entitiesLoadError}
-            {formFields}
-          </SheetBody>
-          <SheetFooter>
-            <Button type="button" variant="ghost" onClick={onClose} data-testid="hr-employee-cancel">
-              {t('cancel')}
-            </Button>
-            <Button type="submit" loading={save.isPending} disabled={saveDisabled} data-testid="hr-employee-save">
-              {t('save')}
-            </Button>
-          </SheetFooter>
-        </form>
+        {createdInvite ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <SheetBody className="space-y-4">{linkResultCard}</SheetBody>
+            <SheetFooter>
+              <Button
+                type="button"
+                className={PHONE_TARGET}
+                onClick={finishWithLinkCleanup}
+                data-testid="hr-quick-add-link-done"
+              >
+                {t('quickAdd.done')}
+              </Button>
+            </SheetFooter>
+          </div>
+        ) : (
+          <form ref={formRef} id="hr-add-employee-form" noValidate onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
+            <SheetBody className="space-y-4">
+              {entitiesLoadError}
+              {linkResultCard}
+              {createdEmployee === null && formFields}
+            </SheetBody>
+            <SheetFooter>
+              <Button type="button" variant="ghost" className={PHONE_TARGET} onClick={createdEmployee !== null ? finishWithLinkCleanup : onClose} data-testid="hr-employee-cancel">
+                {t('cancel')}
+              </Button>
+              {createdEmployee === null && (
+                <Button
+                  type="submit"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  loading={save.isPending && save.variables === 'save'}
+                  disabled={saveDisabled || actionBusy}
+                  data-testid="hr-employee-save"
+                >
+                  {t('save')}
+                </Button>
+              )}
+              <Button
+                type="button"
+                className={PHONE_TARGET}
+                loading={(save.isPending && save.variables === 'save_and_link') || createLink.isPending}
+                disabled={(createdEmployee === null && saveDisabled) || actionBusy}
+                onClick={handleSaveAndLink}
+                data-testid="hr-employee-save-and-link"
+              >
+                {createLink.isPending
+                  ? t('quickAdd.generatingLink')
+                  : createdEmployee !== null
+                    ? t('quickAdd.retryLink')
+                    : t('quickAdd.saveAndGenerateLink')}
+              </Button>
+            </SheetFooter>
+          </form>
+        )}
       </>
     );
   }
@@ -1030,17 +1304,55 @@ export function AddForm({
     <Card className="mb-6 block p-4" aria-label={t('newTitle')} data-testid="hr-employee-form">
       <h2 className="text-base font-medium text-foreground">{t('newTitle')}</h2>
       {entitiesLoadError}
-      <form noValidate onSubmit={submit}>
-        {formFields}
-        <div className="mt-4 flex flex-wrap gap-2">
-          <Button type="submit" loading={save.isPending} disabled={saveDisabled} data-testid="hr-employee-save">
-            {t('save')}
-          </Button>
-          <Button type="button" variant="ghost" onClick={onClose} data-testid="hr-employee-cancel">
-            {t('cancel')}
+      {createdInvite ? (
+        <div className="mt-3 space-y-3">
+          {linkResultCard}
+          <Button
+            type="button"
+            className={PHONE_TARGET}
+            onClick={finishWithLinkCleanup}
+            data-testid="hr-quick-add-link-done"
+          >
+            {t('quickAdd.done')}
           </Button>
         </div>
-      </form>
+      ) : (
+        <form ref={formRef} noValidate onSubmit={submit}>
+          {linkResultCard && <div className="mt-3">{linkResultCard}</div>}
+          {createdEmployee === null && formFields}
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button
+              type="button"
+              className={PHONE_TARGET}
+              loading={(save.isPending && save.variables === 'save_and_link') || createLink.isPending}
+              disabled={(createdEmployee === null && saveDisabled) || actionBusy}
+              onClick={handleSaveAndLink}
+              data-testid="hr-employee-save-and-link"
+            >
+              {createLink.isPending
+                ? t('quickAdd.generatingLink')
+                : createdEmployee !== null
+                  ? t('quickAdd.retryLink')
+                  : t('quickAdd.saveAndGenerateLink')}
+            </Button>
+            {createdEmployee === null && (
+              <Button
+                type="submit"
+                variant="outline"
+                className={PHONE_TARGET}
+                loading={save.isPending && save.variables === 'save'}
+                disabled={saveDisabled || actionBusy}
+                data-testid="hr-employee-save"
+              >
+                {t('save')}
+              </Button>
+            )}
+            <Button type="button" variant="ghost" className={PHONE_TARGET} onClick={createdEmployee !== null ? finishWithLinkCleanup : onClose} data-testid="hr-employee-cancel">
+              {t('cancel')}
+            </Button>
+          </div>
+        </form>
+      )}
     </Card>
   );
 }
@@ -1489,6 +1801,32 @@ function readInitialFocus(): HrEmployeesFocus {
   return focus === 'probation' || focus === 'expiring' ? focus : '';
 }
 
+export function readInitialMissingFilter(search?: string): '' | HrEmployeeMissingFilter {
+  const raw =
+    search !== undefined
+      ? search
+      : typeof window !== 'undefined' && typeof window.location?.search === 'string'
+        ? window.location.search
+        : '';
+  const missing = new URLSearchParams(raw).get('missing');
+  return missing && (HR_EMPLOYEE_MISSING_FILTERS as readonly string[]).includes(missing)
+    ? (missing as HrEmployeeMissingFilter)
+    : '';
+}
+
+export function readInitialOnboardingFilter(search?: string): '' | HrEmployeeOnboardingFilter {
+  const raw =
+    search !== undefined
+      ? search
+      : typeof window !== 'undefined' && typeof window.location?.search === 'string'
+        ? window.location.search
+        : '';
+  const onboarding = new URLSearchParams(raw).get('onboarding');
+  return onboarding && (HR_EMPLOYEE_ONBOARDING_FILTERS as readonly string[]).includes(onboarding)
+    ? (onboarding as HrEmployeeOnboardingFilter)
+    : '';
+}
+
 interface EmployeesSearchTarget {
   actionNew: boolean;
   employeeId: string | null;
@@ -1628,6 +1966,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
       : false,
   );
   const org = useQuery(orpc.org.get.queryOptions());
+  const isGlobalOrg = org.data?.localizationPack === 'global';
   const owner = org.data?.role === 'owner';
   const manager = owner || org.data?.role === 'admin';
   const meQ = useQuery({ ...orpc.me.get.queryOptions(), ...ONCE, enabled: manager });
@@ -1637,6 +1976,10 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
   const [showArchivedDepartments, setShowArchivedDepartments] = useState(false);
   const [departmentFilter, setDepartmentFilter] = useState('');
   const [focusFilter, setFocusFilter] = useState<HrEmployeesFocus>(readInitialFocus);
+  const [missingFilter, setMissingFilter] = useState<'' | HrEmployeeMissingFilter>(() => readInitialMissingFilter());
+  const [onboardingFilter, setOnboardingFilter] = useState<'' | HrEmployeeOnboardingFilter>(() =>
+    readInitialOnboardingFilter(),
+  );
   const [renewalTarget, setRenewalTarget] = useState<{ employeeId: string; mode?: HrContractRenewalMode } | null>(null);
   const deptList = useQuery({
     ...orpc.hr.departments.list.queryOptions({ input: { includeArchived: showArchivedDepartments } }),
@@ -1650,9 +1993,11 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
   const list = useQuery({
     ...orpc.hr.payroll.employees.list.queryOptions({
       input: {
-        status: focusFilter ? 'active' : showEnded ? 'all' : 'active',
+        status: focusFilter || missingFilter || onboardingFilter ? 'active' : showEnded ? 'all' : 'active',
         ...(visibleDepartmentFilter ? { departmentId: visibleDepartmentFilter } : {}),
         ...(focusFilter ? { focus: focusFilter } : {}),
+        ...(missingFilter ? { missing: missingFilter } : {}),
+        ...(onboardingFilter ? { onboarding: onboardingFilter } : {}),
         limit: 200,
       },
     }),
@@ -1665,13 +2010,13 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     ...ONCE,
     enabled: manager,
   });
-  // Unfiltered active employee roster for Approvals tab workbenches so Directory tab filters
-  // never hide employees from commission manual entry or employee-scoped commission plans.
+  // Unfiltered active employee roster for Approvals & Records tab workbenches so Directory tab filters
+  // never hide employees from commission plans, documents, certificates, or recognition workspaces.
   const commissionEmployeesQuery = useQuery({
     ...orpc.hr.payroll.employees.list.queryOptions({
       input: { status: 'active', limit: 200 },
     }),
-    enabled: manager && activeTab === 'approvals',
+    enabled: manager && (activeTab === 'approvals' || activeTab === 'records'),
     ...ONCE,
   });
   const router = useRouter({ warn: false }) as
@@ -1759,13 +2104,14 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
       }
       if (!changed || typeof window.location.pathname !== 'string') return;
       const nextQuery = params.toString();
-      const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash ?? ''}`;
+      const nextSearch = nextQuery ? `?${nextQuery}` : '';
+      const nextUrl = `${window.location.pathname}${nextSearch}${window.location.hash ?? ''}`;
+      lastAppliedSearchRef.current = nextSearch;
       if (typeof router?.history?.replace === 'function') {
         router.history.replace(nextUrl);
       } else if (typeof window.history?.replaceState === 'function') {
         window.history.replaceState(window.history.state ?? null, '', nextUrl);
       }
-      lastAppliedSearchRef.current = typeof window.location?.search === 'string' ? window.location.search : '';
     },
     [router],
   );
@@ -1809,13 +2155,13 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
 
   const handleEmployeeEnded = useCallback(
     (endedId: string) => {
-      if (!showEnded || focusFilter !== '') {
+      if (!showEnded || focusFilter !== '' || missingFilter !== '' || onboardingFilter !== '') {
         skipAutoPromoteIdRef.current = endedId;
         setPinnedEmployeeId(endedId);
         setPeekResetSeq((n) => n + 1);
       }
     },
-    [showEnded, focusFilter],
+    [showEnded, focusFilter, missingFilter, onboardingFilter],
   );
 
   const closeEmployeePeek = useCallback(() => {
@@ -1858,6 +2204,8 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     setPinnedEmployeeId(null);
     setScrollToStaffExpenses(false);
     setScrollToCommissions(false);
+    setMissingFilter('');
+    setOnboardingFilter('');
     setActiveTab(initialTab);
   }, [orgResetEpoch.epoch, initialTab]);
 
@@ -1910,6 +2258,13 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
           bumpFocus: true,
         });
       } else {
+        const nextMissing = readInitialMissingFilter(currentSearch);
+        const nextOnboarding = readInitialOnboardingFilter(currentSearch);
+        setMissingFilter(nextMissing);
+        setOnboardingFilter(nextOnboarding);
+        if (nextMissing !== '' || nextOnboarding !== '') {
+          setFocusFilter(readInitialFocus());
+        }
         const nextTab = resolveEmployeesTabParam(currentSearch, initialTab);
         setActiveTab(nextTab);
         if (readsStaffExpensesSection(currentSearch)) {
@@ -1973,7 +2328,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
   }, [scrollToCommissions, manager, effectiveTab]);
   const currentEmployeeId =
     currentUserId !== null
-      ? (allRows.find((r) => r.linkedUserId === currentUserId)?.id ?? null)
+      ? ((commissionEmployeesQuery.data ?? allRows).find((r) => r.linkedUserId === currentUserId)?.id ?? null)
       : null;
   const isSoleOwnerOpc =
     owner &&
@@ -2000,6 +2355,8 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     allRows.length === 0 &&
     visibleDepartmentFilter === '' &&
     focusFilter === '' &&
+    missingFilter === '' &&
+    onboardingFilter === '' &&
     !showEnded &&
     pinnedEmployeeId === null &&
     (!manager || (linkSummary !== null && linkSummary.totalCount === 0));
@@ -2103,12 +2460,21 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
             density="compact"
             label={t('tabs.directory')}
             value={f.number(rows.length)}
-            active={activeTab === 'directory' && focusFilter === '' && visibleDepartmentFilter === ''}
+            active={
+              activeTab === 'directory' &&
+              focusFilter === '' &&
+              visibleDepartmentFilter === '' &&
+              missingFilter === '' &&
+              onboardingFilter === ''
+            }
             onClick={() => {
+              stripSearchParams(['missing', 'onboarding']);
               startTransition(() => {
                 setActiveTab('directory');
                 setFocusFilter('');
                 setDepartmentFilter('');
+                setMissingFilter('');
+                setOnboardingFilter('');
               });
             }}
           />
@@ -2227,14 +2593,115 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                     />
                     {t('showEnded')}
                   </label>
+                  <div
+                    className="flex flex-wrap items-center gap-1.5"
+                    role="group"
+                    aria-label={t('completeness.filterAria')}
+                    data-testid="hr-employees-completeness-filters"
+                  >
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={missingFilter === '' && onboardingFilter === '' ? 'default' : 'outline'}
+                      className={PHONE_TARGET}
+                      aria-pressed={missingFilter === '' && onboardingFilter === ''}
+                      onClick={() => {
+                        stripSearchParams(['missing', 'onboarding']);
+                        startTransition(() => {
+                          setMissingFilter('');
+                          setOnboardingFilter('');
+                        });
+                      }}
+                      data-testid="hr-filter-chip-all"
+                    >
+                      {t('completeness.filters.all')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={missingFilter === 'payroll_blocking' ? 'default' : 'outline'}
+                      className={PHONE_TARGET}
+                      aria-pressed={missingFilter === 'payroll_blocking'}
+                      onClick={() => {
+                        stripSearchParams(['missing', 'onboarding']);
+                        startTransition(() => {
+                          setOnboardingFilter('');
+                          setMissingFilter((cur) => (cur === 'payroll_blocking' ? '' : 'payroll_blocking'));
+                        });
+                      }}
+                      data-testid="hr-filter-chip-payroll-blocking"
+                    >
+                      {t('completeness.filters.payroll_blocking')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={missingFilter === 'docs' ? 'default' : 'outline'}
+                      className={PHONE_TARGET}
+                      aria-pressed={missingFilter === 'docs'}
+                      onClick={() => {
+                        stripSearchParams(['missing', 'onboarding']);
+                        startTransition(() => {
+                          setOnboardingFilter('');
+                          setMissingFilter((cur) => (cur === 'docs' ? '' : 'docs'));
+                        });
+                      }}
+                      data-testid="hr-filter-chip-docs"
+                    >
+                      {t('completeness.filters.docs')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={onboardingFilter === 'submitted' ? 'default' : 'outline'}
+                      className={PHONE_TARGET}
+                      aria-pressed={onboardingFilter === 'submitted'}
+                      onClick={() => {
+                        stripSearchParams(['missing', 'onboarding']);
+                        startTransition(() => {
+                          setMissingFilter('');
+                          setOnboardingFilter((cur) => (cur === 'submitted' ? '' : 'submitted'));
+                        });
+                      }}
+                      data-testid="hr-filter-chip-submitted"
+                    >
+                      {t('completeness.filters.submitted')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={missingFilter === 'complete' ? 'default' : 'outline'}
+                      className={PHONE_TARGET}
+                      aria-pressed={missingFilter === 'complete'}
+                      onClick={() => {
+                        stripSearchParams(['missing', 'onboarding']);
+                        startTransition(() => {
+                          setOnboardingFilter('');
+                          setMissingFilter((cur) => (cur === 'complete' ? '' : 'complete'));
+                        });
+                      }}
+                      data-testid="hr-filter-chip-complete"
+                    >
+                      {t('completeness.filters.complete')}
+                    </Button>
+                  </div>
                 </>
               }
-              hasActiveFilters={visibleDepartmentFilter !== '' || focusFilter !== '' || showEnded}
+              hasActiveFilters={
+                visibleDepartmentFilter !== '' ||
+                focusFilter !== '' ||
+                missingFilter !== '' ||
+                onboardingFilter !== '' ||
+                showEnded
+              }
               onClearAll={() => {
                 setShowEnded(false);
+                stripSearchParams(['missing', 'onboarding']);
                 startTransition(() => {
                   setDepartmentFilter('');
                   setFocusFilter('');
+                  setMissingFilter('');
+                  setOnboardingFilter('');
                 });
               }}
               clearLabel={t('renewal.filterClearBtn')}
@@ -2282,7 +2749,15 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               )
             ) : (
               <div ref={directoryListRef} className="[&>div]:rounded-none [&>div]:border-0">
-                <DataTable stacked head={[t('name'), t('departmentAndTitle'), t('contractType'), t('region'), t('baseWage', { currency: pageCurrency }), '']} numeric={[4]}>
+                <DataTable
+                  stacked
+                  head={
+                    isGlobalOrg
+                      ? [t('name'), t('departmentAndTitle'), t('contractType'), t('baseWage', { currency: pageCurrency }), '']
+                      : [t('name'), t('departmentAndTitle'), t('contractType'), t('region'), t('baseWage', { currency: pageCurrency }), '']
+                  }
+                  numeric={isGlobalOrg ? [3] : [4]}
+                >
                   {rows.map((r) => {
                     const deptLabel = [r.departmentName, r.jobTitle].filter(Boolean).join(' - ');
                     const showQuickRenew = hasRenewalAlert(r);
@@ -2328,12 +2803,49 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                             </Badge>
                           )}
                           <ContractAlertBadges alerts={r.contractAlerts} />
+                          {(r.completenessTotal !== undefined && r.completenessTotal > 0) ||
+                          (r.payrollBlockingMissing && r.payrollBlockingMissing.length > 0) ||
+                          r.latestSelfOnboardingStatus === 'submitted' ? (
+                            <div className="mt-1 flex flex-wrap items-center gap-1" data-testid="hr-employee-completeness-badges">
+                              {r.completenessTotal !== undefined && r.completenessTotal > 0 && (
+                                <Badge
+                                  variant={(r.completenessDone ?? 0) >= r.completenessTotal ? 'secondary' : 'outline'}
+                                  className="tabular-nums"
+                                  aria-label={t('completeness.badgeAria', {
+                                    done: String(r.completenessDone ?? 0),
+                                    total: String(r.completenessTotal),
+                                  })}
+                                  data-testid="hr-employee-completeness-badge"
+                                >
+                                  {r.completenessDone ?? 0}/{r.completenessTotal}
+                                </Badge>
+                              )}
+                              {r.payrollBlockingMissing && r.payrollBlockingMissing.length > 0 && (
+                                <Badge
+                                  variant="destructive"
+                                  aria-label={t('completeness.payrollBlockerDetail', {
+                                    fields: r.payrollBlockingMissing.map((k) => t(`completeness.fields.${k}`)).join(', '),
+                                  })}
+                                  data-testid="hr-employee-payroll-blocker-badge"
+                                >
+                                  {t('completeness.payrollBlocker')}
+                                </Badge>
+                              )}
+                              {r.latestSelfOnboardingStatus === 'submitted' && (
+                                <Badge variant="warning" data-testid="hr-employee-pending-review-badge">
+                                  {t('completeness.pendingReview')}
+                                </Badge>
+                              )}
+                            </div>
+                          ) : null}
                         </TableCell>
                         <TableCell data-label={t('departmentAndTitle')} data-testid="hr-employee-dept-cell">
                           {deptLabel || '-'}
                         </TableCell>
                         <TableCell data-label={t('contractType')}>{r.current ? t(`contracts.${r.current.contractType}`) : '-'}</TableCell>
-                        <TableCell data-label={t('region')}>{r.current ? t('regionOption', { region: r.current.region }) : '-'}</TableCell>
+                        {!isGlobalOrg && (
+                          <TableCell data-label={t('region')}>{r.current ? t('regionOption', { region: r.current.region }) : '-'}</TableCell>
+                        )}
                         <TableCell data-label={t('baseWage', { currency: pageCurrency })} className={NUM}>
                           {r.current ? <MoneyText>{formatPaySummary(t, f, r.current)}</MoneyText> : '-'}
                         </TableCell>
@@ -2378,6 +2890,14 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               <HrActionFeedPanel
                 entities={entities}
                 onFocusSelect={(focus) => startTransition(() => setFocusFilter(focus))}
+                onDirectoryFilterSelect={(filter) =>
+                  startTransition(() => {
+                    setActiveTab('directory');
+                    setFocusFilter('');
+                    setMissingFilter(filter.missing ?? '');
+                    setOnboardingFilter(filter.onboarding ?? '');
+                  })
+                }
               />
             </BelowFoldSection>
           )}
@@ -2439,15 +2959,15 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
 
         {manager && (
           <TabsContent value="records" className="space-y-6">
-            <HrEmployeeDocumentsWorkspace employees={allRows} entities={entities} />
-            <HrCertificatesWorkspace employees={allRows} entities={entities} />
+            <HrEmployeeDocumentsWorkspace employees={commissionEmployeesQuery.data ?? allRows} entities={entities} />
+            <HrCertificatesWorkspace employees={commissionEmployeesQuery.data ?? allRows} entities={entities} />
             <HrAssetsLedgerPanel
               onOpenEmployee={(id) => {
                 openEmployeeDetail(id, { bumpFocus: true });
                 setActiveTab('directory');
               }}
             />
-            <HrRecognitionDisciplineWorkspace employees={allRows} entities={entities} />
+            <HrRecognitionDisciplineWorkspace employees={commissionEmployeesQuery.data ?? allRows} entities={entities} />
             <HrAppraisalCyclesPanel entities={entities} />
             <HrOkrPanel mode="manager" slug={org.data?.slug ?? observedSlug} />
             <HrOneOnOnePanel mode="manager" />
@@ -2510,6 +3030,8 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         orgName={org.data?.name ?? null}
         orgTaxCode={org.data?.taxCode ?? null}
         orgAddress={org.data?.address ?? null}
+        orgSlug={observedSlug}
+        isGlobalOrg={isGlobalOrg}
         quickTab={peekQuickTab}
         onQuickTabChange={setPeekQuickTab}
         onOpenRenewal={openRenewal}
@@ -2547,6 +3069,8 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               linkedUserIds={linkedUserIds}
               memberLinksLoaded={linkedUserIdsReady}
               initialMember={addInitialMember}
+              isGlobalOrg={isGlobalOrg}
+              orgSlug={observedSlug}
               onClose={closeAddSheet}
               onSaved={() => {
                 closeAddSheet();

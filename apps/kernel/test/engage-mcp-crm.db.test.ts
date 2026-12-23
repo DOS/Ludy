@@ -34,9 +34,9 @@ const dec = (value: unknown): string => String(value).replace(/(\.\d*?)0+$/, '$1
 // Every deal, quote and booking says `tainted: true`: its text is typed by people or visitors and reaches the client as data.
 // The page cursor of deals and quotes carries created_at to the microsecond (#5188).
 const MICRO_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
-const DEAL_KEYS = ['amount', 'closedAt', 'createdAt', 'currency', 'expectedClose', 'followUp', 'id', 'lostReason', 'ownerUserId', 'partyId', 'partyName', 'referredByOrigin', 'referredByPartyId', 'stageId', 'stageKind', 'tainted', 'title', 'updatedAt', 'version'].sort();
+const DEAL_KEYS = ['amount', 'closedAt', 'createdAt', 'currency', 'expectedClose', 'followUp', 'id', 'lostReason', 'ownerUserId', 'partyId', 'partyName', 'pipelineId', 'referredByOrigin', 'referredByPartyId', 'stageId', 'stageKind', 'tainted', 'title', 'updatedAt', 'version'].sort();
 const QUOTE_KEYS = ['createdAt', 'currency', 'dealId', 'dealTitle', 'expired', 'firstViewedAt', 'id', 'lineCount', 'number', 'partyId', 'partyName', 'paymentPaidAt', 'paymentProposedAt', 'paymentStatus', 'revision', 'sentAt', 'sentVia', 'status', 'subtotal', 'tainted', 'total', 'updatedAt', 'validUntil', 'vatAmount', 'version'].sort();
-const QUOTE_FULL_KEYS = [...QUOTE_KEYS, 'acceptedAt', 'acceptedByName', 'acceptedNote', 'buyer', 'lines', 'notes', 'terms'].sort();
+const QUOTE_FULL_KEYS = [...QUOTE_KEYS, 'acceptedAt', 'acceptedByName', 'acceptedNote', 'buyer', 'customerResponseAction', 'customerResponseAt', 'customerResponseNote', 'customerResponseReasonCode', 'lines', 'notes', 'terms'].sort();
 const LINE_KEYS = ['amount', 'description', 'discountPercent', 'kind', 'lineNo', 'optional', 'quantity', 'selected', 'unit', 'unitPrice', 'vatAmount', 'vatRate'];
 const BOOKING_KEYS = ['consentProven', 'contactVerified', 'deal', 'endsAt', 'eventType', 'guest', 'id', 'meetingState', 'noShowAt', 'partyId', 'rebookInvitedAt', 'sourceTrust', 'startsAt', 'status', 'tainted', 'timeZone', 'znsSends'].sort();
 
@@ -48,6 +48,7 @@ interface McpDeal {
   amount: string;
   currency: string;
   stageKind: string;
+  pipelineId: string;
   stageId: string;
   lostReason: string | null;
   tainted: boolean;
@@ -338,11 +339,14 @@ suite('the CRM MCP reads (#3860)', () => {
     it('says what a write tool needs to name: the version of a deal, the pipeline\'s stages with the closing ones, and the id of the open next step (#3861)', async () => {
       const listed = await deals('owner', 'company');
       for (const d of listed.deals) expect(Number.isInteger((d as unknown as { version: number }).version), d.id).toBe(true);
-      const stages = (listed as unknown as { stages: Array<{ id: string; name: string; kind: string; position: number }> }).stages;
+      const stages = (listed as unknown as { stages: Array<{ id: string; pipelineId: string; name: string; kind: string; position: number }> }).stages;
       expect(stages.map((st) => st.id)).toEqual(expect.arrayContaining([stage.open, stage.won, stage.lost]));
       expect(stages.find((st) => st.id === stage.won)).toMatchObject({ kind: 'won' });
       expect(stages.find((st) => st.id === stage.lost)).toMatchObject({ kind: 'lost' });
-      for (const st of stages) expect(Object.keys(st).sort(), st.id).toEqual(['id', 'kind', 'name', 'position']);
+      for (const st of stages) expect(Object.keys(st).sort(), st.id).toEqual(['id', 'kind', 'name', 'pipelineId', 'position']);
+      const pipelines = (listed as unknown as { pipelines: Array<{ id: string; name: string; isDefault: boolean; position: number; archivedAt: string | null }> }).pipelines;
+      expect(pipelines.length).toBeGreaterThanOrEqual(1);
+      for (const pl of pipelines) expect(Object.keys(pl).sort(), pl.id).toEqual(['archivedAt', 'id', 'isDefault', 'name', 'position']);
     });
 
     it('returns exactly the keys of a deal and none of the app\'s internals; the amount is a decimal string in VND', async () => {
@@ -584,9 +588,9 @@ suite('the CRM MCP reads (#3860)', () => {
       const full = await oneQuote('owner', 'company', { quoteId: quote.q1 });
       expect(Object.keys(full).sort()).toEqual(QUOTE_FULL_KEYS);
       expect(full.tainted).toBe(true);
-      const { acceptedAt, acceptedByName, acceptedNote, buyer, lines, notes, terms, ...summary } = full;
+      const { acceptedAt, acceptedByName, acceptedNote, buyer, customerResponseAction, customerResponseAt, customerResponseNote, customerResponseReasonCode, lines, notes, terms, ...summary } = full;
       expect(summary).toEqual((await quotes('owner', 'company')).quotes.find((q) => q.id === quote.q1));
-      expect([acceptedAt, acceptedByName, acceptedNote]).toEqual([null, null, null]);
+      expect([acceptedAt, acceptedByName, acceptedNote, customerResponseAction, customerResponseAt, customerResponseNote, customerResponseReasonCode]).toEqual([null, null, null, null, null, null, null]);
       expect(notes).toBe('Ghi chú hai dòng');
       expect(terms).toBe('Thanh toán 7 ngày');
       noHidden(notes, terms);

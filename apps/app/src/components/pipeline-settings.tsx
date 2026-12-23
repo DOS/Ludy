@@ -7,28 +7,35 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  PIPELINE_MAX_ACTIVE,
+  PIPELINE_NAME_MAX,
   PIPELINE_STAGE_MAX,
   PIPELINE_STAGE_NAME_MAX,
   STAGE_WIN_PROBABILITY_MAX,
   type PipelineStage,
+  type SalesPipeline,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
+import { NativeSelect } from '@ludy/ui/components/native-select';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { ErrorText, Field } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { stageVisualStyle } from '../lib/deal-stage-style.ts';
+import { activePipelinesOf, defaultPipelineOf, normalizePipelines } from '../lib/pipelines.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { refreshDeals } from './deal-form.tsx';
 
-const stagesKey = () => orpc.crm.pipeline.stages.queryKey({ input: {} });
+const stagesKey = (pipelineId?: string) =>
+  orpc.crm.pipeline.stages.queryKey({ input: pipelineId ? { pipelineId } : {} });
 
 export interface PipelineSettingsProps {
   dealCountsByStage?: ReadonlyMap<string, number> | undefined;
   showHeader?: boolean | undefined;
+  initialPipelineId?: string | null | undefined;
 }
 
 // Reorders open stage IDs when dragging `draggedId` onto `targetId`; returns null for no-op drops.
@@ -54,6 +61,7 @@ function StageRow({
   open,
   dealCount,
   busy,
+  readOnly = false,
   isDragging,
   isDragOver,
   onReorder,
@@ -70,6 +78,7 @@ function StageRow({
   open: readonly PipelineStage[];
   dealCount?: number | undefined;
   busy: boolean;
+  readOnly?: boolean | undefined;
   isDragging: boolean;
   isDragOver: boolean;
   onReorder: (stageIds: string[]) => void;
@@ -103,7 +112,7 @@ function StageRow({
   const probabilityChanged = isOpen && probabilityValid && wanted !== stage.winProbability;
   const hasDraftChanges = trimmedName !== stage.name || (isOpen && probability.trim() !== String(stage.winProbability));
   const saving = rename.isPending || setStageProbability.isPending;
-  const canSave = (nameChanged || probabilityChanged) && trimmedName !== '' && probabilityValid && !saving && !busy;
+  const canSave = !readOnly && (nameChanged || probabilityChanged) && trimmedName !== '' && probabilityValid && !saving && !busy;
 
   const at = open.findIndex((s) => s.id === stage.id);
   const hasDeals = dealCount !== undefined && dealCount > 0;
@@ -155,7 +164,7 @@ function StageRow({
       )}
     >
       <div className="flex flex-wrap items-center gap-2">
-        {isOpen && (
+        {isOpen && !readOnly && (
           <span
             draggable={!busy}
             onDragStart={(e) => {
@@ -183,6 +192,7 @@ function StageRow({
             aria-label={nameAriaLabel}
             aria-invalid={trimmedName === '' || undefined}
             maxLength={PIPELINE_STAGE_NAME_MAX}
+            disabled={readOnly}
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
@@ -192,6 +202,7 @@ function StageRow({
                 className="h-8 w-16 pr-5 text-right tabular-nums"
                 inputMode="numeric"
                 maxLength={3}
+                disabled={readOnly}
                 aria-label={t('probabilityFor', { name: stage.name })}
                 aria-invalid={!probabilityValid || undefined}
                 value={probability}
@@ -215,7 +226,7 @@ function StageRow({
               {t('dealCount', { count: dealCount })}
             </Badge>
           )}
-          {hasDraftChanges && (
+          {!readOnly && hasDraftChanges && (
             <Button
               type="submit"
               size="sm"
@@ -228,7 +239,7 @@ function StageRow({
             </Button>
           )}
         </form>
-        {isOpen && (
+        {isOpen && !readOnly && (
           <div className="flex shrink-0 items-center gap-0.5">
             <Button
               type="button"
@@ -299,9 +310,34 @@ function StageRow({
   );
 }
 
-export function PipelineSettings({ dealCountsByStage, showHeader = true }: PipelineSettingsProps = {}) {
+export function PipelineSettings({ dealCountsByStage, showHeader = true, initialPipelineId = null }: PipelineSettingsProps = {}) {
   const t = useTranslations('deals.pipeline');
-  const stages = useQuery(orpc.crm.pipeline.stages.queryOptions({ input: {} }));
+  const common = useTranslations('common');
+  const pipelinesQuery = useQuery(orpc.crm.pipeline.list.queryOptions({ input: { includeArchived: true } }));
+  const pipelines: SalesPipeline[] = normalizePipelines(pipelinesQuery.data);
+  const activePipelines = activePipelinesOf(pipelines);
+  const defaultPipeline = defaultPipelineOf(pipelines);
+
+  const [pickedPipelineId, setPickedPipelineId] = useState<string | null>(initialPipelineId);
+  const selectedPipeline: SalesPipeline | null =
+    (pickedPipelineId ? pipelines.find((p) => p.id === pickedPipelineId) : null) ??
+    defaultPipeline ??
+    pipelines[0] ??
+    null;
+  const selectedPipelineId = selectedPipeline?.id;
+  const isArchivedPipeline = selectedPipeline?.archivedAt !== null && selectedPipeline?.archivedAt !== undefined;
+  const atPipelineLimit = activePipelines.length >= PIPELINE_MAX_ACTIVE;
+
+  const [creatingPipeline, setCreatingPipeline] = useState(false);
+  const [newPipelineName, setNewPipelineName] = useState('');
+  const [copyFromPipelineId, setCopyFromPipelineId] = useState('');
+  const [pipelineNameDraft, setPipelineNameDraft] = useState('');
+  useEffect(() => {
+    setPipelineNameDraft(selectedPipeline?.name ?? '');
+  }, [selectedPipeline?.id, selectedPipeline?.name]);
+
+  const stageQueryInput = selectedPipelineId ? { pipelineId: selectedPipelineId } : {};
+  const stages = useQuery(orpc.crm.pipeline.stages.queryOptions({ input: stageQueryInput }));
   const [name, setName] = useState('');
   const [failure, setFailure] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -310,9 +346,44 @@ export function PipelineSettings({ dealCountsByStage, showHeader = true }: Pipel
 
   const changed = (next: PipelineStage[]) => {
     setFailure(null);
-    queryClient.setQueryData(stagesKey(), next);
+    queryClient.setQueryData(stagesKey(selectedPipelineId), next);
     refreshDeals();
   };
+
+  const createPipeline = useMutation(
+    orpc.crm.pipeline.create.mutationOptions({
+      onSuccess: (created) => {
+        setFailure(null);
+        setCreatingPipeline(false);
+        setNewPipelineName('');
+        setCopyFromPipelineId('');
+        setPickedPipelineId(created.id);
+        refreshDeals();
+      },
+      onError: setFailure,
+    }),
+  );
+
+  const renamePipeline = useMutation(
+    orpc.crm.pipeline.update.mutationOptions({
+      onSuccess: () => {
+        setFailure(null);
+        refreshDeals();
+      },
+      onError: setFailure,
+    }),
+  );
+
+  const archivePipeline = useMutation(
+    orpc.crm.pipeline.archive.mutationOptions({
+      onSuccess: () => {
+        setFailure(null);
+        setPickedPipelineId(defaultPipeline?.id ?? null);
+        refreshDeals();
+      },
+      onError: setFailure,
+    }),
+  );
 
   const reorder = useMutation(
     orpc.crm.pipeline.reorderStages.mutationOptions({
@@ -337,19 +408,22 @@ export function PipelineSettings({ dealCountsByStage, showHeader = true }: Pipel
   const open = list.filter((s) => s.kind === 'open');
   const closed = list.filter((s) => s.kind !== 'open');
   const atCapacity = list.length >= PIPELINE_STAGE_MAX;
+  const trimmedPipelineName = pipelineNameDraft.trim();
+  const pipelineNameChanged =
+    selectedPipeline !== null && !isArchivedPipeline && trimmedPipelineName !== '' && trimmedPipelineName !== selectedPipeline.name;
 
   const handleDropOn = (targetId: string, e: DragEvent<HTMLLIElement>) => {
     const fallbackId = e.dataTransfer?.getData('text/plain') || null;
     const sourceId = draggedId ?? fallbackId;
     setDraggedId(null);
     setDragOverId(null);
-    if (!sourceId || busy) return;
+    if (!sourceId || busy || isArchivedPipeline) return;
     const nextIds = reorderStageIds(
       open.map((s) => s.id),
       sourceId,
       targetId,
     );
-    if (nextIds) reorder.mutate({ stageIds: nextIds });
+    if (nextIds) reorder.mutate({ stageIds: nextIds, ...(selectedPipelineId ? { pipelineId: selectedPipelineId } : {}) });
   };
 
   return (
@@ -358,6 +432,204 @@ export function PipelineSettings({ dealCountsByStage, showHeader = true }: Pipel
         <div>
           <p className="text-sm font-semibold text-foreground">{t('title')}</p>
           <p className="text-xs text-muted-foreground">{t('hint', { max: String(PIPELINE_STAGE_MAX) })}</p>
+        </div>
+      )}
+
+      {pipelines.length > 0 && selectedPipeline && (
+        <div className="space-y-3 rounded-lg border border-border/80 bg-muted/25 p-3" data-testid="pipeline-manager-bar">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <Field label={t('selectPipelineLabel')} className="min-w-44 flex-1">
+              {(c) => (
+                <NativeSelect
+                  {...c}
+                  size="sm"
+                  className={`w-full ${PHONE_TARGET}`}
+                  data-testid="pipeline-settings-select"
+                  value={selectedPipeline.id}
+                  onChange={(e) => {
+                    setFailure(null);
+                    setPickedPipelineId(e.target.value);
+                  }}
+                >
+                  {pipelines.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                      {p.isDefault ? ` (${t('defaultBadge')})` : p.archivedAt ? ` (${t('archivedBadge')})` : ''}
+                    </option>
+                  ))}
+                </NativeSelect>
+              )}
+            </Field>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-muted-foreground tabular-nums" data-testid="pipelines-capacity">
+                {t('pipelinesCapacity', { count: String(activePipelines.length), max: String(PIPELINE_MAX_ACTIVE) })}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                data-testid="pipeline-add-toggle"
+                disabled={atPipelineLimit || createPipeline.isPending}
+                onClick={() => {
+                  setFailure(null);
+                  setCreatingPipeline((prev) => !prev);
+                }}
+              >
+                <ProjectIcon name="plus" className="size-3.5" />
+                {t('addPipeline')}
+              </Button>
+            </div>
+          </div>
+
+          {atPipelineLimit && !creatingPipeline && (
+            <p className="text-xs text-muted-foreground" data-testid="pipeline-limit-hint">
+              {t('pipelineLimitReached', { max: String(PIPELINE_MAX_ACTIVE) })}
+            </p>
+          )}
+
+          {creatingPipeline && (
+            <form
+              data-testid="pipeline-create-form"
+              className="space-y-2.5 rounded-md border border-border bg-card p-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!newPipelineName.trim() || atPipelineLimit) return;
+                createPipeline.mutate({
+                  name: newPipelineName.trim(),
+                  ...(copyFromPipelineId ? { copyFromPipelineId } : {}),
+                });
+              }}
+            >
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <Field label={t('newPipelineName')}>
+                  {(c) => (
+                    <Input
+                      {...c}
+                      data-testid="pipeline-create-name"
+                      maxLength={PIPELINE_NAME_MAX}
+                      placeholder={t('newPipelinePlaceholder')}
+                      value={newPipelineName}
+                      onChange={(e) => setNewPipelineName(e.target.value)}
+                    />
+                  )}
+                </Field>
+                <Field label={t('copyStagesFrom')}>
+                  {(c) => (
+                    <NativeSelect
+                      {...c}
+                      size="sm"
+                      className={`w-full ${PHONE_TARGET}`}
+                      data-testid="pipeline-create-copy-from"
+                      value={copyFromPipelineId}
+                      onChange={(e) => setCopyFromPipelineId(e.target.value)}
+                    >
+                      <option value="">{t('defaultStagesOption')}</option>
+                      {pipelines.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </Field>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="submit"
+                  size="sm"
+                  className={PHONE_TARGET}
+                  data-testid="pipeline-create-submit"
+                  loading={createPipeline.isPending}
+                  disabled={!newPipelineName.trim() || atPipelineLimit}
+                >
+                  {t('createPipeline')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className={PHONE_TARGET}
+                  disabled={createPipeline.isPending}
+                  onClick={() => {
+                    setCreatingPipeline(false);
+                    setNewPipelineName('');
+                    setCopyFromPipelineId('');
+                  }}
+                >
+                  {common('cancel')}
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {isArchivedPipeline ? (
+            <div className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="pipeline-archived-notice">
+              <Badge variant="outline">{t('archivedBadge')}</Badge>
+              <span>{t('archivedReadOnly')}</span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-end justify-between gap-2 border-t border-border/60 pt-2.5">
+              <form
+                className="flex min-w-48 flex-1 flex-wrap items-end gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!pipelineNameChanged) return;
+                  renamePipeline.mutate({ pipelineId: selectedPipeline.id, name: trimmedPipelineName });
+                }}
+              >
+                <Field label={t('renamePipeline')} className="min-w-40 flex-1">
+                  {(c) => (
+                    <Input
+                      {...c}
+                      className="h-8"
+                      data-testid="pipeline-rename-input"
+                      maxLength={PIPELINE_NAME_MAX}
+                      value={pipelineNameDraft}
+                      onChange={(e) => setPipelineNameDraft(e.target.value)}
+                    />
+                  )}
+                </Field>
+                {pipelineNameChanged && (
+                  <Button
+                    type="submit"
+                    size="sm"
+                    className={PHONE_TARGET}
+                    data-testid="pipeline-rename-save"
+                    loading={renamePipeline.isPending}
+                  >
+                    {t('savePipelineName')}
+                  </Button>
+                )}
+              </form>
+              {selectedPipeline.isDefault ? (
+                <Badge variant="secondary" data-testid="pipeline-default-badge">
+                  {t('defaultBadge')}
+                </Badge>
+              ) : (
+                <ConfirmDialog
+                  disabled={activePipelines.length <= 1 || archivePipeline.isPending}
+                  render={
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={`${PHONE_TARGET} text-destructive hover:text-destructive`}
+                      disabled={activePipelines.length <= 1 || archivePipeline.isPending}
+                      data-testid="pipeline-archive-btn"
+                    />
+                  }
+                  title={t('archivePipelineTitle')}
+                  description={t('archivePipelineDescription', { name: selectedPipeline.name })}
+                  confirm={t('archivePipelineYes')}
+                  destructive
+                  onConfirm={() => archivePipeline.mutate({ pipelineId: selectedPipeline.id })}
+                >
+                  {t('archivePipeline')}
+                </ConfirmDialog>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -377,12 +649,15 @@ export function PipelineSettings({ dealCountsByStage, showHeader = true }: Pipel
               open={open}
               dealCount={dealCountsByStage?.get(s.id)}
               busy={busy}
+              readOnly={isArchivedPipeline}
               isDragging={draggedId === s.id}
               isDragOver={dragOverId === s.id && draggedId !== null && draggedId !== s.id}
-              onReorder={(stageIds) => reorder.mutate({ stageIds })}
+              onReorder={(stageIds) =>
+                reorder.mutate({ stageIds, ...(selectedPipelineId ? { pipelineId: selectedPipelineId } : {}) })
+              }
               onDragStart={() => setDraggedId(s.id)}
               onDragOver={(e) => {
-                if (!draggedId || draggedId === s.id) return;
+                if (!draggedId || draggedId === s.id || isArchivedPipeline) return;
                 e.preventDefault();
                 if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
                 setDragOverId(s.id);
@@ -407,30 +682,36 @@ export function PipelineSettings({ dealCountsByStage, showHeader = true }: Pipel
         </ul>
       </div>
 
-      <form
-        className="flex flex-wrap items-end gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (name.trim() && !atCapacity) add.mutate({ name: name.trim() });
-        }}
-      >
-        <Field label={t('addLabel')} className="min-w-48 flex-1">
-          {(c) => (
-            <Input
-              {...c}
-              maxLength={PIPELINE_STAGE_NAME_MAX}
-              disabled={atCapacity || add.isPending}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          )}
-        </Field>
-        <Button type="submit" size="sm" className={PHONE_TARGET} loading={add.isPending} disabled={!name.trim() || atCapacity}>
-          <ProjectIcon name="plus" className="size-3.5" />
-          {t('add')}
-        </Button>
-      </form>
-      {atCapacity && <p className="text-xs text-muted-foreground">{t('atCapacity', { max: String(PIPELINE_STAGE_MAX) })}</p>}
+      {!isArchivedPipeline && (
+        <>
+          <form
+            className="flex flex-wrap items-end gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (name.trim() && !atCapacity) {
+                add.mutate({ name: name.trim(), ...(selectedPipelineId ? { pipelineId: selectedPipelineId } : {}) });
+              }
+            }}
+          >
+            <Field label={t('addLabel')} className="min-w-48 flex-1">
+              {(c) => (
+                <Input
+                  {...c}
+                  maxLength={PIPELINE_STAGE_NAME_MAX}
+                  disabled={atCapacity || add.isPending}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                />
+              )}
+            </Field>
+            <Button type="submit" size="sm" className={PHONE_TARGET} loading={add.isPending} disabled={!name.trim() || atCapacity}>
+              <ProjectIcon name="plus" className="size-3.5" />
+              {t('add')}
+            </Button>
+          </form>
+          {atCapacity && <p className="text-xs text-muted-foreground">{t('atCapacity', { max: String(PIPELINE_STAGE_MAX) })}</p>}
+        </>
+      )}
 
       {closed.length > 0 && (
         <div className="space-y-2 border-t border-border/60 pt-3" data-testid="pipeline-closed-stages">
@@ -447,6 +728,7 @@ export function PipelineSettings({ dealCountsByStage, showHeader = true }: Pipel
                 open={open}
                 dealCount={dealCountsByStage?.get(s.id)}
                 busy={busy}
+                readOnly={isArchivedPipeline}
                 isDragging={false}
                 isDragOver={false}
                 onReorder={() => undefined}

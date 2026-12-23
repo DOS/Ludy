@@ -411,7 +411,7 @@ export function ShellNav({
   const accordionTabs: ReadonlyArray<{
     key: ProjectViewMode;
     label: string;
-    icon: 'board' | 'comms' | 'filters' | 'file' | 'clock' | 'trendingUp' | 'link' | 'repeat';
+    icon: 'board' | 'comms' | 'filters' | 'file' | 'clock' | 'trendingUp' | 'link' | 'wrench' | 'repeat';
     isActive: (v: string | null) => boolean;
   }> = [
     { key: 'board', label: t('projectTabs.workItems'), icon: 'board', isActive: isProjectWorkItemsView },
@@ -421,6 +421,12 @@ export function ShellNav({
     { key: 'time', label: t('projectTabs.time'), icon: 'clock', isActive: (v) => v === 'time' },
     { key: 'analytics', label: t('projectTabs.analytics'), icon: 'trendingUp', isActive: (v) => v === 'analytics' },
     { key: 'portal', label: t('projectTabs.portal'), icon: 'link', isActive: (v) => v === 'portal' },
+    {
+      key: 'snags_warranty',
+      label: t('projectTabs.snagsWarranty'),
+      icon: 'wrench',
+      isActive: (v) => v === 'snags_warranty',
+    },
     ...(automationsTabEnabled
       ? [
           {
@@ -812,9 +818,9 @@ export function ShellNav({
             { key: 'ledger', to: '/$slug/ledger', label: t('financeSidebar.booksLedger'), icon: 'ledger', testId: 'sidebar-finance-books-ledger', active: activeFinanceBooks === 'ledger' },
             { key: 'fixedAssets', to: '/$slug/fixed-assets', label: t('financeSidebar.booksFixedAssets'), icon: 'fixedAssets', testId: 'sidebar-finance-books-fixed-assets', active: activeFinanceBooks === 'fixedAssets' },
             { key: 'budgets', to: '/$slug/budgets', label: t('financeSidebar.booksBudgets'), icon: 'reports', testId: 'sidebar-finance-books-budgets', active: activeFinanceBooks === 'budgets' },
+            { key: 'monthEnd', to: '/$slug/accounting/month-end', label: t('financeSidebar.booksMonthEnd'), icon: 'monthEndHub', testId: 'sidebar-finance-books-month-end', active: activeFinanceBooks === 'monthEnd' },
             ...(!isGlobalPack
               ? [
-                  { key: 'monthEnd', to: '/$slug/accounting/month-end' as const, label: t('financeSidebar.booksMonthEnd'), icon: 'monthEndHub' as const, testId: 'sidebar-finance-books-month-end', active: activeFinanceBooks === 'monthEnd' },
                   { key: 'riskControl', to: '/$slug/accounting/risk-control' as const, label: t('financeSidebar.booksRiskControl'), icon: 'monthEndHub' as const, testId: 'sidebar-finance-books-risk-control', active: activeFinanceBooks === 'riskControl' },
                 ]
               : []),

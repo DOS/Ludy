@@ -24,7 +24,7 @@ The deploy stage refuses an archive with a path or symlink leaving `.vercel/`, a
 | `main` | Production | not built | `VERCEL_PREBUILT_PROD_ENABLED=true` |
 | `release` | not built | Production | `VERCEL_PREBUILT_PROD_ENABLED=true` |
 
-`release` is moved by `release-branch.yml` to a `v*` tag, so the app still reaches Production only with a release. A push made with the default `GITHUB_TOKEN` starts no workflow: a `release` move pushed that way needs a manual run of this workflow on `release` (or the GitHub App token that `release-branch.yml` already supports).
+`release` is moved by `release-branch.yml` to a `v*` tag, so the app still reaches Production only with a release. A push made with the default `GITHUB_TOKEN` starts no `on: push` workflow, so when `VERCEL_PREBUILT_PROD_ENABLED=true` and `release-branch.yml` falls back to `GITHUB_TOKEN` (no GitHub App token configured), `release-branch.yml` explicitly dispatches `deploy-vercel-prebuilt.yml` on `release` (`apps=app`, `build_only=false`, `force=true`), waits for it to finish, links the run in its summary, and fails if the deploy fails or times out. When the GitHub App token is configured, its push already triggers `deploy-vercel-prebuilt.yml` via `on: push`, so the explicit dispatch is skipped to avoid a double deploy. This applies to both normal `v*` releases and manual rollbacks through `release-branch.yml`.
 
 A manual run defaults to `build_only` (a dry run on any branch). It deploys only on a branch from the table with that branch's switch on.
 
@@ -44,7 +44,7 @@ These are production and credential steps: a worker never runs them ([contributi
 4. GitHub environments `vercel-beta` (branch `dev`) and `vercel-production` (branches `main` and `release`, with required reviewers), each with the secret `VERCEL_TOKEN`. The `release` branch must be protected against direct pushes. The team and project ids in `VERCEL_PREBUILT_PROJECTS_JSON` show in the public run logs; they are not secrets.
 5. Dry run: run the workflow by hand on `dev` with `build_only` on and both apps; both builds must pass.
 6. Beta: set `VERCEL_PREBUILT_BETA_ENABLED=true`, push to `dev`, check the deploy summary and the preview.
-7. Production (owner's approval in the coordinator's chat): set `VERCEL_PREBUILT_PROD_ENABLED=true`, check the landing page after the next push to `main` and the app (its `/version` reload check included) after the next release.
+7. Production (owner's approval in the coordinator's chat): set `VERCEL_PREBUILT_PROD_ENABLED=true`, and set `DEPLOY_APP_URL` (for example `https://app.<domain>`) on the `pilot` GitHub environment so `deploy.yml` verifies the served bundle's `VITE_BUILD` against `/version` after `release-branch.yml` finishes instead of skipping that check. Check the landing page after the next push to `main` and the app (its `/version` reload check included) after the next release.
 8. Only after 6 and 7 pass: turn off Vercel's Git builds (`git.deploymentEnabled` in `apps/web/vercel.json` and `apps/app/vercel.json`) in a separate PR, so a push is not built twice.
 
 ## Roll back

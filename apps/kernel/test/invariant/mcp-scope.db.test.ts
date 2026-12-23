@@ -54,6 +54,8 @@ const REACHABLE = [
   'finance.mcp.month_close:ludy.read',
   // Linked marketplace order read for Dy (#8186, graduated from FINANCE_READS in Step 1): read-only status and item lines of one order from `ludy_finance.channel_order` / `channel_order_line` (decimal strings, `tainted: true`, zero buyer PII or internal columns), for a company grant of an owner or admin only. Pinned in test/invariant/mcp-marketplace-order.db.test.ts.
   'finance.mcp.marketplace_order:ludy.read',
+  // Narrow Finance stock read port backing CRM `ludy_items_list` (#6821, graduated from FINANCE_READS in Step 1, step 0 was #11835): owner/admin company grants holding `ludy.engage.write` only; projects strictly `{ id, sku, name, unit, onHand, tainted: true }` with zero cost/margin/accounts. Pinned in test/invariant/mcp-crm-items.db.test.ts.
+  'finance.mcp.stock_items:ludy.read',
   // The two Social reads (#3227, plan section 3.8: `ludy_social_posts_list` and `ludy_social_review_queue`). Their privacy review is the comment at the top of modules/social/src/mcp.ts; neither is
   // sensitive, and the checks below apply to them as to every query.
   'social.mcp.posts:ludy.read',
@@ -146,6 +148,8 @@ const REACHABLE = [
   'crm.mcp.quote_presets:ludy.read',
   // Lightweight non-PII per-rep writing style memory read for Dy drafts (#9314; graduated from CRM_READS in Step 1, step 0 was #9697): salutation, lengthPref, scrubbed defaultSignOff <= 120 chars, closed-vocabulary styleHints, tainted: true; gated to company grants of owner/admin holding `ludy.engage.write`.
   'crm.mcp.rep_style_get:ludy.read',
+  // Customer-facing item price and provisional on-hand stock read for Dy (`ludy_items_list`, #6821; graduated from CRM_READS in Step 1, step 0 was #11835): owner/admin company grants holding `ludy.engage.write` only; delegates stock reads to `finance.mcp.stock_items` when Finance is enabled, enriches with CRM `lastSoldPrice`, zero cost/margin, `stockStatusNote: 'on_hand_now'`, `tainted: true`. Pinned in test/invariant/mcp-crm-items.db.test.ts.
+  'crm.mcp.items_list:ludy.read',
   // The Hộp thư conversations, read inside the sealed grant contexts of #3858 slice b (a company grant the whole org, a member-bound grant what its member may read), as paged allowlist projections. They are
   // named `kernel.mcp.*` on purpose: the check below keeps every `kernel.conversation.*` and `kernel.inbox*` name, the screens' own queries, out of a grant's reach. Pinned in
   // test/invariant/mcp-conversation-reads.db.test.ts.
@@ -253,11 +257,8 @@ const SIGNALS = [
 // reminder draft. They may join the set one at a time, each when its line and the PO's security review have read what it returns (step 1 of the landing, like the signals above: this list lets a name in, it
 // does not require it). A name outside this list still fails, and so do the checks below on every query that carries `mcp`: never sensitive, streamed, role-less or open to member mode or an extension token.
 // Must never be returned by any of them (each tool PR pins it under test/invariant/): a customer's email or phone, the org's bank account numbers or holders (the reminder read leaves out `payTo`), the lines of an invoice, anything from a query that is `sensitive`.
-// Graduated into REACHABLE in #8186 Step 1 (`finance.mcp.marketplace_order:ludy.read`, step 0 was #8315).
-// #6821 (Step 0): narrow read-only Finance stock read port (`finance.mcp.stock_items:ludy.read`) backing CRM `ludy_items_list`; owner/admin company grants holding `ludy.engage.write` only; projects strictly `{ id, sku, name, unit, onHand, tainted: true }` (decimal string `onHand`, zero cost price, purchase price, COGS, or margin). Graduates into REACHABLE in Step 1.
-const FINANCE_READS: readonly string[] = [
-  'finance.mcp.stock_items:ludy.read',
-];
+// Graduated into REACHABLE in #8186 Step 1 (`finance.mcp.marketplace_order:ludy.read`, step 0 was #8315) and #6821 Step 1 (`finance.mcp.stock_items:ludy.read`, step 0 was #11835); the list stays, empty, as the other graduated lists do.
+const FINANCE_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #4441 (Slice 5c).
 const SIGN_READS: readonly string[] = [];
@@ -301,12 +302,11 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.mcp.deal_context:ludy.read` (#9313): graduated into REACHABLE in Step 1.
 // `crm.mcp.rep_style_get:ludy.read` (#9314, step 0 #9697): graduated into REACHABLE in Step 1.
 // `crm.mcp.whatsapp_template_status:ludy.read` (#9795, step 0 #9801): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-whatsapp-template-status.db.test.ts.
+// `crm.mcp.items_list:ludy.read` (#6821, step 0 #11835): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-crm-items.db.test.ts.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
   // #9552 (Step 0): partner pitch deck company dossier summary read (identifiers, deck claim topics, unverified gaps, tainted: true; zero personal PII) gated to company grants holding `ludy.engage.write`.
   'crm.mcp.dossier_get:ludy.read',
-  // #6821 (Step 0): customer-facing item price and provisional on-hand stock read (`ludy_items_list`) gated to owner/admin company grants holding `ludy.engage.write`; delegates stock reads to `finance.mcp.stock_items` when Finance is enabled, enriches with CRM `lastSoldPrice`, zero cost/margin, `tainted: true`. Graduates into REACHABLE in Step 1.
-  'crm.mcp.items_list:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
@@ -463,6 +463,8 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'email.sequence.create_approved': 'ludy.engage.write',
     'email.sequence.pause_approved': 'ludy.engage.write',
     'email.campaign.pause_approved': 'ludy.engage.write',
+    // #12121 (Step 0): proposal-only twin for Dy to propose creating a direct Sales Order from an Inbox conversation (without a quote); runs only from an approved proposal, as the approver.
+    'crm.sales_order.create_direct_approved': 'ludy.engage.write',
   };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
