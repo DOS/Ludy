@@ -228,6 +228,26 @@ suite('kernel.conversation.inbox_facets (#12162)', () => {
     expect(filteredKind.byStatus).toEqual({ new: 2, pending: 0, resolved: 0 });
     expect(filteredKind.byChannel).toHaveLength(3);
 
+    // Status-scoped byAssignee matches conversation.list row counts for the same status + assignee filters.
+    const deskNewFacets = await rt.query<ConversationInboxFacets>(
+      'kernel.conversation.inbox_facets',
+      { status: 'new' },
+      { actor: asUser(desk), orgId },
+    );
+    const deskNewAll = await rt.query<{ conversations: unknown[] }>('kernel.conversation.list', { status: 'new' }, { actor: asUser(desk), orgId });
+    const deskNewMe = await rt.query<{ conversations: unknown[] }>('kernel.conversation.list', { status: 'new', assignee: 'me' }, { actor: asUser(desk), orgId });
+    const deskNewNone = await rt.query<{ conversations: unknown[] }>('kernel.conversation.list', { status: 'new', assignee: 'none' }, { actor: asUser(desk), orgId });
+    expect(deskNewFacets.byStatus.new).toBe(deskNewAll.conversations.length);
+    expect(deskNewFacets.byAssignee.me).toBe(deskNewMe.conversations.length);
+    expect(deskNewFacets.byAssignee.unassigned).toBe(deskNewNone.conversations.length);
+
+    const deskResolvedFacets = await rt.query<ConversationInboxFacets>(
+      'kernel.conversation.inbox_facets',
+      { status: 'resolved' },
+      { actor: asUser(desk), orgId },
+    );
+    expect(deskResolvedFacets.byAssignee).toEqual({ me: 0, unassigned: 1 });
+
     // 5. Org B owner sees strictly Org B's data.
     const orgBFacets = await rt.query<ConversationInboxFacets>('kernel.conversation.inbox_facets', {}, { actor: asUser(otherOwner), orgId: orgB });
     expect(orgBFacets.byStatus).toEqual({ new: 1, pending: 0, resolved: 0 });

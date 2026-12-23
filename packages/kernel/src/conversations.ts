@@ -3630,6 +3630,7 @@ export const conversationInboxFacets = defineQuery({
     const summaryFilters = [sql`true`];
     if (input.kind) summaryFilters.push(sql`kind = ${input.kind}`);
     if (input.connectionId) summaryFilters.push(sql`channel_connection_id = ${input.connectionId}::uuid`);
+    const assigneeScope = input.status ? sql`status = ${input.status}` : sql`is_open`;
     const { rows } = await sql<{
       assignee_me: number;
       assignee_unassigned: number;
@@ -3674,8 +3675,8 @@ export const conversationInboxFacets = defineQuery({
       ),
       summary AS (
         SELECT
-          count(*) FILTER (WHERE is_open AND assignee_user_id = ${me}::uuid)::int AS assignee_me,
-          count(*) FILTER (WHERE is_open AND assignee_user_id IS NULL)::int AS assignee_unassigned,
+          count(*) FILTER (WHERE ${assigneeScope} AND assignee_user_id = ${me}::uuid)::int AS assignee_me,
+          count(*) FILTER (WHERE ${assigneeScope} AND assignee_user_id IS NULL)::int AS assignee_unassigned,
           count(*) FILTER (WHERE status = 'new')::int AS status_new,
           count(*) FILTER (WHERE status = 'pending')::int AS status_pending,
           count(*) FILTER (WHERE status = 'resolved')::int AS status_resolved,

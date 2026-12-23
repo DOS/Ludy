@@ -50,20 +50,19 @@ export async function openMenu(page: Page, name: string): Promise<void> {
 // If the current app has no "Thêm" fold (e.g. Engage grouped sections), opens the link directly.
 export async function openMoreItem(page: Page, name: string): Promise<void> {
   const nav = page.getByRole('navigation', { name: 'Menu chính' });
-  const facets = page.getByTestId('inbox-facets');
-  await expect(nav.or(facets).first()).toBeVisible();
-  if ((await nav.count()) === 0) {
-    const facetLink = facets.getByRole('link', { name, exact: true });
-    await expect(facetLink).toBeVisible();
+  const navLink = nav.getByRole('link', { name, exact: true });
+  const toggle = nav.getByRole('button', { name: 'Thêm', exact: true });
+  const facetLink = page.getByTestId('inbox-facets').getByRole('link', { name, exact: true });
+  await expect(navLink.or(toggle).or(facetLink).first()).toBeVisible();
+  if ((await facetLink.count()) > 0 && (await facetLink.isVisible())) {
     await facetLink.click();
     return;
   }
-  const toggle = nav.getByRole('button', { name: 'Thêm', exact: true });
-  if ((await toggle.count()) > 0) {
+  if ((await toggle.count()) > 0 && (await toggle.isVisible())) {
     if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   }
-  await nav.getByRole('link', { name, exact: true }).click();
+  await navLink.click();
 }
 
 // A 2-level submenu item inside the left sidebar (formerly horizontal <ScreenTabs>, #7972).

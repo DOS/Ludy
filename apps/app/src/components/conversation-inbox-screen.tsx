@@ -567,10 +567,7 @@ function InboxFacetRail({
   const statusListRef = useRef<HTMLDivElement>(null);
   const byAssignee = facets?.byAssignee;
   const byStatus = facets?.byStatus;
-  const openTotal =
-    byStatus && typeof byStatus.new === 'number' && typeof byStatus.pending === 'number'
-      ? byStatus.new + byStatus.pending
-      : undefined;
+  const viewAllTotal = typeof byStatus?.[status] === 'number' ? byStatus[status] : undefined;
   const channels: readonly ConversationChannelFacet[] = Array.isArray(facets?.byChannel) ? facets.byChannel : [];
 
   const rowClass = (active: boolean) =>
@@ -612,7 +609,7 @@ function InboxFacetRail({
               onClick={() => onChange({ assignee: undefined })}
             >
               <span className="truncate">{ti('facets.viewAll')}</span>
-              {countPill(openTotal, 'inbox-facet-view-all-count')}
+              {countPill(viewAllTotal, 'inbox-facet-view-all-count')}
             </button>
             <button
               type="button"
@@ -862,7 +859,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     undefined,
     counts.data !== undefined,
   );
-  const facetsOptions = orpc.conversations.inboxFacets.queryOptions({ input: inboxCountsInput(search) });
+  const facetsOptions = orpc.conversations.inboxFacets.queryOptions({ input: { ...inboxCountsInput(search), status } });
   const facets = useQuery({
     ...facetsOptions,
     enabled: facetsActive,
@@ -1835,7 +1832,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                 <ConversationThread
                   key={openId}
                   conversationId={openId}
-                  headerActions={crmToggleButton}
+                  headerActions={split ? crmToggleButton : undefined}
                   paused={covered || !readingVisible}
                   verifyOnMount={deferredInitialOpen}
                   onGone={leave}
@@ -1843,7 +1840,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                   onOpenConversation={(id) => onSearch({ ...search, c: id })}
                 />
               </div>
-              {crmDrawerOpen && (
+              {(!split || crmDrawerOpen) && (
                 <aside
                   id={crmDrawerId}
                   aria-label={ti('crmDrawer.label')}

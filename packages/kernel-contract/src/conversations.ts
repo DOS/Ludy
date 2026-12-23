@@ -1005,6 +1005,7 @@ export type ConversationCounted = z.infer<typeof zConversationCounted>;
 // status counts, kind counts, and per-channel open/unread counts scoped strictly to channels and
 // conversations visible to the caller under tenant RLS and conversation_access RBAC.
 export const zConversationInboxFacetsInput = z.strictObject({
+  status: zConversationStatus.optional(),
   kind: zConversationKind.optional(),
   connectionId: zId.optional(),
 });

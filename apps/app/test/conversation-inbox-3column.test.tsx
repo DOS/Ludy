@@ -264,9 +264,9 @@ describe('3-column InboxScreen + toggleable CRM drawer (#12162)', () => {
       <InboxScreen search={{ c: sampleConversation.id }} onSearch={(next) => changes.push(next)} />,
     );
 
-    // Col 1 facets present with live counts
+    // Col 1 facets present with live counts (All matches active status 'new' = 5)
     expect(container.querySelector('[data-testid="inbox-facets"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')?.textContent).toBe('7');
+    expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')?.textContent).toBe('5');
     expect(container.querySelector('[data-testid="inbox-facet-view-me-count"]')?.textContent).toBe('3');
     expect(container.querySelector('[data-testid="inbox-facet-view-unassigned-count"]')?.textContent).toBe('4');
     expect(container.querySelector('[data-testid="inbox-facet-status-new-count"]')?.textContent).toBe('5');
