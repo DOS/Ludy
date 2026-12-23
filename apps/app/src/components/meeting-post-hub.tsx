@@ -389,7 +389,7 @@ export function PostMeetingCommandHub({
               <div className="space-y-3">
                 {groupedReviewItems.map(({ group, items }) => (
                   <div key={group} className="space-y-1.5" data-testid={`post-hub-group-${group}`}>
-                    <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                    <p className="text-xs font-medium text-muted-foreground">
                       {tGroups(group)}
                     </p>
                     <ul className="divide-y divide-border rounded-lg border border-border bg-background" role="list">
