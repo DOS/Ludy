@@ -65,27 +65,21 @@ suite('invariant: internal note @mention authorization, channel isolation & immu
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
-    await migrate(adminUrl, MIGRATIONS);
-    await setRolePasswords(adminUrl, { app: 'app_pw', worker: 'worker_pw' });
-    pool = createPool(urlFor('ludy_app', 'app_pw'));
-    workerPool = createPool(urlFor('ludy_worker', 'worker_pw'));
-    db = createDb(adminUrl);
-    rt = new Runtime(pool, { manifests: TEST_MANIFESTS });
-    rt.registerAll(kernelCommands, kernelQueries);
-    worker = new Runtime(workerPool, { manifests: TEST_MANIFESTS });
-    worker.registerAll(kernelCommands, kernelQueries);
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    pool = createPool({ connectionString: urlFor('ludy_app', 'test-app-pw'), max: 4 });
+    workerPool = createPool({ connectionString: urlFor('ludy_worker', 'test-worker-pw'), max: 2 });
+    db = createDb(pool);
+    const registered = { commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: null })] };
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register(registered);
+    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registered);
   }, 60_000);
 
   afterAll(async () => {
     await pool?.end();
     await workerPool?.end();
-    await db?.destroy();
-    if (ADMIN) {
-      await withClient(ADMIN, async (c) => {
-        await c.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, [dbName]);
-        await c.query(`DROP DATABASE IF EXISTS ${dbName}`);
-      });
-    }
+    if (!ADMIN) return;
+    await withClient(ADMIN, async (c) => void (await c.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`)));
   });
 
   it('enforces channel_access, direct.read, cross-org isolation, dispatch-time revocation, immutability, and CHECK bounds', async () => {
@@ -95,45 +89,41 @@ suite('invariant: internal note @mention authorization, channel isolation & immu
     const plainNoDirect = await person('inv-plain');
     const orgBOwner = await person('inv-orgb-owner');
 
-    const { orgId } = await createOrg(db, { name: 'Inv Org A', slug: 'inv-note-a', ownerUserId: owner, modules: ['kernel', 'social'] });
-    const { orgId: orgB } = await createOrg(db, { name: 'Inv Org B', slug: 'inv-note-b', ownerUserId: orgBOwner, modules: ['kernel', 'social'] });
-
-    for (const userId of [deskAllowed, deskOther, plainNoDirect]) {
-      await rows('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, userId, 'member']);
-    }
-    for (const userId of [deskAllowed, deskOther]) {
-      await rows(
-        'INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, created_by) VALUES ($1, $2, $3, $4)',
-        [orgId, userId, 'desk.agent', owner],
-      );
-    }
-
-    const chVip = (
-      await rows<{ id: string }>(
-        `INSERT INTO ludy_kernel.channel_connection (org_id, provider, external_account_id, display_name, status, scopes, created_by)
-         VALUES ($1, 'facebook_page', 'fb-inv-vip', 'Kenh VIP', 'active', ARRAY['messages'], $2) RETURNING id`,
-        [orgId, owner],
-      )
-    )[0]!.id;
-    const chOther = (
-      await rows<{ id: string }>(
-        `INSERT INTO ludy_kernel.channel_connection (org_id, provider, external_account_id, display_name, status, scopes, created_by)
-         VALUES ($1, 'facebook_page', 'fb-inv-other', 'Kenh Khac', 'active', ARRAY['messages'], $2) RETURNING id`,
-        [orgId, owner],
-      )
-    )[0]!.id;
+    const { orgId } = await createOrg(rt, asUser(owner), `InvOrgA ${randomUUID().slice(0, 6)}`);
+    const { orgId: orgB } = await createOrg(rt, asUser(orgBOwner), `InvOrgB ${randomUUID().slice(0, 6)}`);
 
     await rows(
-      'INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id, created_by) VALUES ($1, $2, $3, $4), ($1, $5, $6, $4)',
-      [orgId, deskAllowed, chVip, owner, deskOther, chOther],
+      "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member')",
+      [orgId, deskAllowed, deskOther, plainNoDirect],
+    );
+    await rows(
+      "INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'desk.agent', $4), ($1, $3, 'desk.agent', $4)",
+      [orgId, deskAllowed, deskOther, owner],
     );
 
-    const { conversationIds } = await worker.execute<{ conversationIds: string[] }>(
+    const chVip = randomUUID();
+    const chOther = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
+       VALUES
+         ($1, $2, 'facebook_page', $3, 'VIP Page', 'active', $4),
+         ($1, $5, 'facebook_page', $6, 'Other Page', 'active', $4)`,
+      [orgId, chVip, `vip-${randomUUID().slice(0, 6)}`, owner, chOther, `oth-${randomUUID().slice(0, 6)}`],
+    );
+
+    await rows(
+      'INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id, created_by) VALUES ($1, $2, $3, $5), ($1, $4, $6, $5)',
+      [orgId, deskAllowed, chVip, deskOther, owner, chOther],
+    );
+
+    await worker.execute(
       'kernel.conversation.ingest',
       { connectionId: chVip, events: [ev('dm-inv-1', 'Tin nhan rieng')] },
       { actor: SYSTEM, orgId },
     );
-    const convId = conversationIds[0]!;
+    const convId = (
+      await rows<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2', [orgId, chVip])
+    )[0]!.id;
 
     // 1. Owner branch: unauthorized channel, missing direct.read, and foreign org are dropped.
     const { noteId } = await rt.execute<{ noteId: string }>(

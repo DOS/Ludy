@@ -1277,8 +1277,8 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
         row?.scrollIntoView?.({ block: 'nearest' });
         return;
       }
-      if (action.type === 'composer' && openId) {
-        setComposerSignal((prev) => ({ conversationId: openId, mode: action.mode, seq: (prev?.seq ?? 0) + 1 }));
+      if (action.type === 'composer') {
+        if (openId) setComposerSignal((prev) => ({ conversationId: openId, mode: action.mode, seq: (prev?.seq ?? 0) + 1 }));
         return;
       }
       if (!bulkBusy && !shortcutResolve.isPending) {
