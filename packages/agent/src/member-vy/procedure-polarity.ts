@@ -5,7 +5,7 @@
 //
 // Each clause is read for one polarity: REQUIRE (a negated skip, "đừng bỏ qua", "không được thiếu", "never skip", or "phải", "bắt buộc", "must", "always") or WAIVE ("không cần", "khỏi cần", "không bắt buộc", "miễn", "no need",
 // "optional", or a bare skip, "bỏ qua", "skip"). A clause with markers of both kinds, or of none, has no polarity. A step clause is flagged only when it has a polarity, at least one clause of the cited text says what it says
-// (at least two content words in common and 60% of its own), and EVERY such clause has the OPPOSITE polarity: a cited text that also supports the step's polarity, or that has no polarity, never flags it. It says "not
+// (at least two content words in common and 60% of its own), and EVERY such clause has the OPPOSITE polarity, and NO clause of the cited text, matching or not, has the step's own polarity: a cited text that also supports the step's polarity anywhere (a conditional rule says both), or that has no polarity, never flags it. It says "not
 // inverted" whenever it cannot tell. Linear in the two texts: no pattern backtracks, clauses are split by a scan.
 import { safeNormalize } from '../mark-run-cap.ts';
 
@@ -23,6 +23,14 @@ const NEGATED_SKIP = wordsRe(
     'never\\s+(?:to\\s+)?(?:skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
   ].join('|'),
 );
+// A negated waiver is the requirement: "không phải là không cần kiểm tra" (it is not that no check is needed), "không thể không", "not optional", "not unnecessary". Read first, so the copula and the waiver inside it are not read again.
+const DOUBLE_NEGATION = wordsRe(
+  [
+    '(?:không|chẳng)\\s+phải\\s+(?:là\\s+)?(?:không|chẳng)\\s+(?:cần|nhất\\s+thiết|bắt\\s+buộc)',
+    'không\\s+thể\\s+không',
+    '(?:is\\s+|are\\s+|was\\s+|were\\s+)?(?:not|never)\\s+(?:optional|unnecessary)',
+  ].join('|'),
+);
 // "không phải", "chưa phải", "đâu phải": the negated copula ("chưa phải hợp đồng lao động"), no obligation either way. Blanked before the requirement "phải" is read.
 const COPULA_NEGATION = wordsRe('(?:không|chưa|chẳng|đâu)\\s+phải');
 // A waiver said with a negation or a plain word: "không cần", "khỏi cần", "không bắt buộc", "no need", "not required", "optional".
@@ -32,11 +40,12 @@ const WAIVER = wordsRe(
     'khỏi\\s+(?:cần|phải)',
     'miễn(?!\\s+là)(?!\\s+phí)(?!\\s+nhiệm)',
     'tùy\\s+chọn|tuỳ\\s+chọn|không\\s+bắt\\s+buộc',
-    'no\\s+(?:need|requirement)|not\\s+(?:needed|required|necessary|mandatory|obligatory)|need\\s+not|needn\'t|don\'t\\s+(?:need|have)\\s+to|do\\s+not\\s+(?:need|have)\\s+to|optional|no\\s+longer\\s+(?:need|required)|unnecessary',
+    'không\\s+còn\\s+(?:áp\\s+dụng|cần|bắt\\s+buộc)|chỉ\\s+(?:là|mang\\s+tính)\\s+khuyến\\s+nghị|chỉ\\s+khuyến\\s+nghị|khong\\s+can|khoi\\s+can',
+    'no\\s+(?:need|requirement)|not\\s+(?:needed|required|necessary|mandatory|obligatory)|need\\s+not|needn\'t|don\'t\\s+(?:need|have)\\s+to|do\\s+not\\s+(?:need|have)\\s+to|optional|no\\s+longer\\s+(?:need|needed|required|necessary|applies|apply)|unnecessary|(?:only|just)\\s+(?:a\\s+)?recommend(?:ed|ation)|recommended\\s+only',
   ].join('|'),
 );
 // A bare verb of leaving something out, when no negation takes it back: "bỏ qua hai người ký", "skip the signature", "có thể bỏ qua".
-const BARE_SKIP = wordsRe('bỏ\\s+qua|bỏ\\s+bước|bỏ\\s+luôn|lược\\s+bỏ|skip(?:ped|ping|s)?|omit(?:ted|ting|s)?|waive[ds]?|waiving');
+const BARE_SKIP = wordsRe('bỏ\\s+qua|bỏ\\s+bước|bỏ\\s+luôn|lược\\s+bỏ|skip(?:ped|ping|s)?(?!\\s+(?:ahead|to|forward|back|down|over\\s+to|through))|omit(?:ted|ting|s)?|waive[ds]?|waiving|ignor(?:e|es|ed|ing)');
 // A plain requirement: "phải", "bắt buộc", "must", "always".
 const REQUIREMENT = wordsRe('phải|bắt\\s+buộc|nhất\\s+thiết|luôn\\s+luôn|must|have\\s+to|has\\s+to|needs?\\s+to|always|required|mandatory|compulsory');
 
@@ -55,6 +64,7 @@ export function polarityOf(clause: string): Polarity | null {
       rest = rest.replace(pattern, ' ');
     }
   };
+  take(DOUBLE_NEGATION, 'require');
   rest = rest.replace(COPULA_NEGATION, ' ');
   take(NEGATED_SKIP, 'require');
   take(WAIVER, 'waive');
@@ -66,8 +76,8 @@ export function polarityOf(clause: string): Polarity | null {
 
 // The words a clause says what it is about: letters and digits, at least two characters, without the marker words and the small words of any sentence.
 const MARKER_WORDS = new Set([
-  'đừng', 'chớ', 'không', 'chẳng', 'chưa', 'khỏi', 'cần', 'phải', 'được', 'nên', 'thể', 'bỏ', 'qua', 'sót', 'quên', 'thiếu', 'bước', 'luôn', 'lược', 'miễn', 'bắt', 'buộc', 'nhất', 'thiết', 'yêu', 'cầu', 'đòi', 'hỏi',
-  'never', 'not', 'dont', 'don', 'no', 'need', 'needs', 'must', 'should', 'have', 'has', 'skip', 'omit', 'miss', 'forget', 'always', 'required', 'optional', 'mandatory', 'necessary', 'leave', 'out', 'the', 'to', 'do', 'can', 'cannot',
+  'đừng', 'chớ', 'không', 'còn', 'áp', 'dụng', 'khuyến', 'nghị', 'chỉ', 'chẳng', 'chưa', 'khỏi', 'cần', 'phải', 'được', 'nên', 'thể', 'bỏ', 'qua', 'sót', 'quên', 'thiếu', 'bước', 'luôn', 'lược', 'miễn', 'bắt', 'buộc', 'nhất', 'thiết', 'yêu', 'cầu', 'đòi', 'hỏi',
+  'never', 'not', 'longer', 'needed', 'recommended', 'recommendation', 'only', 'just', 'apply', 'applies', 'ignore', 'ignoring', 'ignored', 'dont', 'don', 'no', 'need', 'needs', 'must', 'should', 'have', 'has', 'skip', 'omit', 'miss', 'forget', 'always', 'required', 'optional', 'mandatory', 'necessary', 'leave', 'out', 'the', 'to', 'do', 'can', 'cannot',
 ]);
 const SMALL_WORDS = new Set([
   'và', 'với', 'của', 'cho', 'thì', 'là', 'về', 'các', 'những', 'một', 'mà', 'nhưng', 'này', 'đó', 'ấy', 'khi', 'cũng', 'đã', 'sẽ', 'đang', 'rồi', 'em', 'anh', 'chị', 'mình', 'tôi', 'ta', 'có', 'ở', 'tại', 'để', 'bằng', 'theo', 'quy', 'tắc',
@@ -111,6 +121,8 @@ export function obligationInverted(citedText: string, stepText: string): boolean
   for (const part of clausesOf(stepText).slice(0, MAX_CLAUSES)) {
     const polarity = polarityOf(part);
     if (polarity === null) continue;
+    // A cited text with a clause of the step's own polarity anywhere backs the step, whatever the word share ("Trên 50 triệu phải hai người ký, dưới 5 triệu thì không cần." backs "Không cần hai người ký nếu dưới 5 triệu."): silent.
+    if (cited.some((clause) => clause.polarity === polarity)) continue;
     const said = contentWords(part);
     if (said.size < MIN_SHARED) continue;
     const matching = cited.filter((clause) => {

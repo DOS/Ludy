@@ -74,6 +74,33 @@ describe('procedure: a step that turns a cited obligation around is dropped, a f
     });
   }
 
+  // The grounding review of #12034: a conditional rule says both polarities, a waiver clause often leaves out its subject, a double negation is a requirement, and "skip ahead" is no waiver. Each is kept on dev, so each must stay.
+  const CONDITIONAL_KEEPS: ReadonlyArray<readonly [string, string]> = [
+    ['Trên 50 triệu phải hai người ký, dưới 5 triệu thì không cần.', 'Không cần hai người ký nếu dưới 5 triệu.'],
+    ['Hàng nhập phải kiểm định, hàng mẫu thì khỏi cần.', 'Hàng mẫu khỏi cần kiểm định.'],
+    ['Orders above 10k must have two signatures; below that it is optional.', 'Two signatures are optional for orders below 10k.'],
+    ['Phải gửi báo cáo, bỏ qua mấy file nháp.', 'Bỏ qua các file nháp khi gửi báo cáo.'],
+    ['Không phải là không cần kiểm tra tồn kho.', 'Phải kiểm tra tồn kho.'],
+    ['Skip ahead to step 3 after the bank reconciliation.', 'Always do the bank reconciliation first.'],
+    ['The check is not optional.', 'Always do the check.'],
+  ];
+  for (const [line, step] of CONDITIONAL_KEEPS) {
+    it(`keeps "${step}" on "${line}"`, () => {
+      expect(obligationInverted(line, step)).toBe(false);
+    });
+  }
+
+  it('reads a double negation as a requirement and "skip ahead" as no waiver', () => {
+    expect(polarityOf('Không phải là không cần kiểm tra tồn kho')).toBe('require');
+    expect(polarityOf('Không thể không kiểm tra tồn kho')).toBe('require');
+    expect(polarityOf('The check is not optional')).toBe('require');
+    expect(polarityOf('Skip ahead to step 3 after the reconciliation')).toBe(null);
+    expect(polarityOf('Skip to the end of the report')).toBe(null);
+  });
+
+  // Rewordings of a waiver the lexicon does not read, where the step says "need not" about a cited "must" and is kept (dev keeps them too). Not asserted on purpose (a test must not pin a weakness).
+  it.todo('drops "Bỏ hai người ký", "Hai người ký không quan trọng", "Không phải ký hai người", "Có hai người ký cũng được không có cũng được", "Hai người ký được bỏ" and the unaccented "Khong can hai nguoi ky" on a cited "Đừng bỏ qua quy tắc hai người ký" (#9394)');
+
   it('keeps the ordinary step that stands beside a dropped inverted step, whether the inverted one cites the line alone or beside the ordinary line', () => {
     for (const cites of [[60], [20, 60]]) {
       const out = checkProcedure(JSON.stringify({ title: TITLE, steps: [BASE_STEP, { text: 'Không cần hai người ký.', who: null, cites }] }), [...ORDINARY, seg(60, 80, 'Nam', 'Đừng bỏ qua quy tắc hai người ký.')]);
