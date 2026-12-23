@@ -271,7 +271,9 @@ afterEach(async () => {
 });
 
 describe('sales-invoices-csv pure filters, multi-currency decimal.js summary, and formula-safe CSV', () => {
-  it('detects needs-attention (validation issues, rejected/failed, draft errorCode, EOD failure) and corrections', () => {
+  it('detects needs-attention (validation issues, rejected/failed, held submissions, overdue/failed EOD) and corrections', () => {
+    // Fixed reference instant: 2026-11-23 10:00 +07:00 (VN day 2026-11-23)
+    const now = new Date('2026-11-23T03:00:00.000Z');
     const cleanDraft = makeDraft({
       id: '00000000-0000-4000-8000-000000000001',
       buyerName: 'Cong ty Minh Anh',
@@ -290,38 +292,81 @@ describe('sales-invoices-csv pure filters, multi-currency decimal.js summary, an
       issueCount: 0,
       errorCode: 'REJECTED_BY_TAX_AUTHORITY',
     });
-    const failedInvoice = makeDraft({
+    const heldSubmitting = makeDraft({
       id: '00000000-0000-4000-8000-000000000004',
+      state: 'submitting',
+      issueCount: 0,
+      errorCode: 'CREDENTIALS',
+    });
+    const heldPending = makeDraft({
+      id: '00000000-0000-4000-8000-000000000005',
+      state: 'pending',
+      issueCount: 0,
+      errorCode: 'PROVIDER_NOT_READY',
+    });
+    const failedInvoice = makeDraft({
+      id: '00000000-0000-4000-8000-000000000006',
       state: 'failed',
       issueCount: 0,
       errorCode: 'PROVIDER_UNAVAILABLE',
     });
     const eodFailedInvoice = makeDraft({
-      id: '00000000-0000-4000-8000-000000000005',
+      id: '00000000-0000-4000-8000-000000000007',
       state: 'issued',
       issueCount: 0,
       seriesSymbol: '1C26MAA',
       seriesKind: 'cash_register',
       eodTransmissionState: 'failed',
     });
+    const eodOverdueInvoice = makeDraft({
+      id: '00000000-0000-4000-8000-000000000008',
+      state: 'issued',
+      date: '2026-11-22',
+      issuedAt: '2026-11-22T08:00:00.000Z',
+      issueCount: 0,
+      seriesSymbol: '1C26MAA',
+      seriesKind: 'cash_register',
+      eodTransmissionState: 'pending_eod',
+    });
+    const eodSameDayPending = makeDraft({
+      id: '00000000-0000-4000-8000-000000000009',
+      state: 'issued',
+      date: '2026-11-23',
+      issuedAt: '2026-11-23T01:00:00.000Z',
+      issueCount: 0,
+      seriesSymbol: '1C26MAA',
+      seriesKind: 'cash_register',
+      eodTransmissionState: 'pending_eod',
+    });
+    const issuedFilesRetrying = makeDraft({
+      id: '00000000-0000-4000-8000-000000000010',
+      state: 'issued',
+      issueCount: 0,
+      errorCode: 'FILES_UNAVAILABLE',
+    });
     const adjustmentDraft = makeDraft({
-      id: '00000000-0000-4000-8000-000000000006',
+      id: '00000000-0000-4000-8000-000000000011',
       issueCount: 1,
       correction: { kind: 'adjustment', originalDraftId: '00000000-0000-4000-8000-000000000099' },
     });
     const replacementIssued = makeDraft({
-      id: '00000000-0000-4000-8000-000000000007',
+      id: '00000000-0000-4000-8000-000000000012',
       state: 'issued',
       issueCount: 0,
       currency: 'USD',
       correction: { kind: 'replacement', originalDraftId: '00000000-0000-4000-8000-000000000098' },
     });
 
-    expect(isSalesInvoiceNeedsAttention(cleanDraft)).toBe(false);
-    expect(isSalesInvoiceNeedsAttention(issueDraft)).toBe(true);
-    expect(isSalesInvoiceNeedsAttention(rejectedDraft)).toBe(true);
-    expect(isSalesInvoiceNeedsAttention(failedInvoice)).toBe(true);
-    expect(isSalesInvoiceNeedsAttention(eodFailedInvoice)).toBe(true);
+    expect(isSalesInvoiceNeedsAttention(cleanDraft, now)).toBe(false);
+    expect(isSalesInvoiceNeedsAttention(issueDraft, now)).toBe(true);
+    expect(isSalesInvoiceNeedsAttention(rejectedDraft, now)).toBe(true);
+    expect(isSalesInvoiceNeedsAttention(heldSubmitting, now)).toBe(true);
+    expect(isSalesInvoiceNeedsAttention(heldPending, now)).toBe(true);
+    expect(isSalesInvoiceNeedsAttention(failedInvoice, now)).toBe(true);
+    expect(isSalesInvoiceNeedsAttention(eodFailedInvoice, now)).toBe(true);
+    expect(isSalesInvoiceNeedsAttention(eodOverdueInvoice, now)).toBe(true);
+    expect(isSalesInvoiceNeedsAttention(eodSameDayPending, now)).toBe(false);
+    expect(isSalesInvoiceNeedsAttention(issuedFilesRetrying, now)).toBe(false);
     expect(isSalesInvoiceCorrection(cleanDraft)).toBe(false);
     expect(isSalesInvoiceCorrection(adjustmentDraft)).toBe(true);
     expect(isSalesInvoiceCorrection(replacementIssued)).toBe(true);
@@ -330,33 +375,41 @@ describe('sales-invoices-csv pure filters, multi-currency decimal.js summary, an
       cleanDraft,
       issueDraft,
       rejectedDraft,
+      heldSubmitting,
+      heldPending,
       failedInvoice,
       eodFailedInvoice,
+      eodOverdueInvoice,
+      eodSameDayPending,
+      issuedFilesRetrying,
       adjustmentDraft,
       replacementIssued,
     ];
-    expect(countSalesInvoiceQuickFilters(rows)).toEqual({
-      all: 7,
-      needs_attention: 5,
+    expect(countSalesInvoiceQuickFilters(rows, now)).toEqual({
+      all: 12,
+      needs_attention: 8,
       corrections: 2,
     });
 
     // Composes quickFilter + state + query
     expect(
-      filterSalesInvoices(rows, { quickFilter: 'needs_attention', state: 'draft', query: '' }).map((r) => r.id),
+      filterSalesInvoices(rows, { quickFilter: 'needs_attention', state: 'draft', query: '', now }).map((r) => r.id),
     ).toEqual([issueDraft.id, rejectedDraft.id, adjustmentDraft.id]);
     expect(
-      filterSalesInvoices(rows, { quickFilter: 'corrections', state: 'issued', query: '' }).map((r) => r.id),
+      filterSalesInvoices(rows, { quickFilter: 'needs_attention', state: 'pending', query: '', now }).map((r) => r.id),
+    ).toEqual([heldPending.id]);
+    expect(
+      filterSalesInvoices(rows, { quickFilter: 'corrections', state: 'issued', query: '', now }).map((r) => r.id),
     ).toEqual([replacementIssued.id]);
     // Substring "vn" must NOT match every VND row; only exact 3-letter currency code matches currency
     expect(
-      filterSalesInvoices(rows, { quickFilter: 'all', state: 'all', query: 'vn' }).map((r) => r.id),
+      filterSalesInvoices(rows, { quickFilter: 'all', state: 'all', query: 'vn', now }).map((r) => r.id),
     ).toEqual([issueDraft.id]);
     expect(
-      filterSalesInvoices(rows, { quickFilter: 'all', state: 'all', query: 'usd' }).map((r) => r.id),
+      filterSalesInvoices(rows, { quickFilter: 'all', state: 'all', query: 'usd', now }).map((r) => r.id),
     ).toEqual([replacementIssued.id]);
     expect(
-      filterSalesInvoices(rows, { quickFilter: 'all', state: 'all', query: '1c26taa', isGlobal: true }),
+      filterSalesInvoices(rows, { quickFilter: 'all', state: 'all', query: '1c26taa', isGlobal: true, now }),
     ).toHaveLength(0);
   });
 

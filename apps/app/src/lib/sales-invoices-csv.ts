@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure quick-filter, multi-currency decimal.js summary, and formula-safe UTF-8 BOM RFC-4180 CRLF
 // CSV export helpers for the Sales Invoices register (/$slug/sales-invoices).
-import type { EInvoiceDraftSummary } from '@ludy/kernel-contract';
+import { isEInvoiceEodOverdue, type EInvoiceDraftSummary } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import { sanitizeDownloadFilename } from './save-file.ts';
 
@@ -130,17 +130,36 @@ export function resolveSalesInvoiceCurrency(
 
 /**
  * True when an invoice requires human action before or after issuance:
- * validation issues on a draft (`issueCount > 0`), provider/tax-authority rejection
- * or failure (`state` is `failed`/`rejected`, or returned to `draft` with `errorCode`),
- * or a failed cash-register end-of-day tax transmission.
+ * - validation issues on a draft (`issueCount > 0`),
+ * - provider/tax-authority failure or rejection (`state` is `failed`/`rejected`),
+ * - held or returned submission (`errorCode !== null` while `draft`, `submitting`, or `pending`;
+ *   excludes `issued` + `FILES_UNAVAILABLE` which retries automatically),
+ * - failed or overdue end-of-day tax transmission on an issued cash-register invoice.
  */
 export function isSalesInvoiceNeedsAttention(
-  row: Pick<EInvoiceDraftSummary, 'state' | 'issueCount' | 'errorCode' | 'eodTransmissionState'>,
+  row: Pick<
+    EInvoiceDraftSummary,
+    | 'state'
+    | 'issueCount'
+    | 'errorCode'
+    | 'eodTransmissionState'
+    | 'seriesKind'
+    | 'seriesSymbol'
+    | 'issuedAt'
+    | 'date'
+  >,
+  now?: Date,
 ): boolean {
   if (row.issueCount > 0) return true;
   if (row.state === 'failed' || row.state === 'rejected') return true;
-  if (row.state === 'draft' && row.errorCode !== null) return true;
+  if (
+    row.errorCode !== null &&
+    (row.state === 'draft' || row.state === 'submitting' || row.state === 'pending')
+  ) {
+    return true;
+  }
   if (row.state === 'issued' && row.eodTransmissionState === 'failed') return true;
+  if (isEInvoiceEodOverdue(row, now)) return true;
   return false;
 }
 
@@ -153,13 +172,22 @@ export function isSalesInvoiceCorrection(
 export function countSalesInvoiceQuickFilters(
   rows: readonly Pick<
     EInvoiceDraftSummary,
-    'state' | 'issueCount' | 'errorCode' | 'eodTransmissionState' | 'correction'
+    | 'state'
+    | 'issueCount'
+    | 'errorCode'
+    | 'eodTransmissionState'
+    | 'seriesKind'
+    | 'seriesSymbol'
+    | 'issuedAt'
+    | 'date'
+    | 'correction'
   >[],
+  now?: Date,
 ): SalesInvoiceQuickFilterCounts {
   let needsAttention = 0;
   let corrections = 0;
   for (const row of rows) {
-    if (isSalesInvoiceNeedsAttention(row)) needsAttention += 1;
+    if (isSalesInvoiceNeedsAttention(row, now)) needsAttention += 1;
     if (isSalesInvoiceCorrection(row)) corrections += 1;
   }
   return {
@@ -176,7 +204,9 @@ export function filterSalesInvoices<
     | 'date'
     | 'buyerName'
     | 'seriesSymbol'
+    | 'seriesKind'
     | 'issuedNumber'
+    | 'issuedAt'
     | 'currency'
     | 'issueCount'
     | 'errorCode'
@@ -190,6 +220,7 @@ export function filterSalesInvoices<
     state: string;
     query: string;
     isGlobal?: boolean | undefined;
+    now?: Date | undefined;
   },
 ): T[] {
   const term = filters.query.trim().toLowerCase();
@@ -197,7 +228,7 @@ export function filterSalesInvoices<
     return [...rows];
   }
   return rows.filter((row) => {
-    if (filters.quickFilter === 'needs_attention' && !isSalesInvoiceNeedsAttention(row)) return false;
+    if (filters.quickFilter === 'needs_attention' && !isSalesInvoiceNeedsAttention(row, filters.now)) return false;
     if (filters.quickFilter === 'corrections' && !isSalesInvoiceCorrection(row)) return false;
     if (filters.state !== 'all' && row.state !== filters.state) return false;
     if (term === '') return true;
@@ -224,9 +255,25 @@ export function filterSalesInvoices<
 export function summarizeSalesInvoices(
   rows: readonly Pick<
     EInvoiceDraftSummary,
-    'id' | 'state' | 'total' | 'currency' | 'issueCount' | 'errorCode' | 'eodTransmissionState' | 'correction' | 'replaced'
+    | 'id'
+    | 'state'
+    | 'total'
+    | 'currency'
+    | 'issueCount'
+    | 'errorCode'
+    | 'eodTransmissionState'
+    | 'seriesKind'
+    | 'seriesSymbol'
+    | 'issuedAt'
+    | 'date'
+    | 'correction'
+    | 'replaced'
   >[],
-  options: { defaultCurrency?: string | undefined; includeReplaced?: boolean | undefined } = {},
+  options: {
+    defaultCurrency?: string | undefined;
+    includeReplaced?: boolean | undefined;
+    now?: Date | undefined;
+  } = {},
 ): SalesInvoicesSummary {
   const defaultCurrency = resolveSalesInvoiceCurrency(options.defaultCurrency, 'VND');
   const includeReplaced = options.includeReplaced === true;
@@ -287,7 +334,7 @@ export function summarizeSalesInvoices(
       bucket.issuedCount += 1;
       totalIssuedCount += 1;
     }
-    if (isSalesInvoiceNeedsAttention(row)) {
+    if (isSalesInvoiceNeedsAttention(row, options.now)) {
       bucket.needsAttentionCount += 1;
       totalNeedsAttention += 1;
     }
