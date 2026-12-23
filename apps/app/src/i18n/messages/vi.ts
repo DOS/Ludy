@@ -21095,8 +21095,9 @@ export const vi = {
         confirmSubmit: 'Xác nhận đã giao',
         confirmCancel: 'Hủy',
         stockWaitFull: 'Xuất kho sẽ được ghi khi giao đủ số lượng của dòng hàng.',
-        stockPartialUndoManual: 'Đã hoàn một lần giao nhưng vẫn còn hàng đã giao. Kiểm tra Kho để điều chỉnh một phần, hoặc hoàn hết các lần giao.',
+        stockPartialUndoManual: 'Đã hoàn một lần giao nhưng vẫn còn hàng đã giao. Nếu Kho đang có xuất kho cho dòng này, hãy điều chỉnh thủ công hoặc hoàn hết.',
         stockAlreadyMovedCheck: 'Xuất kho cả dòng đã được ghi trước đó. Hãy kiểm tra Kho nếu bạn đã điều chỉnh thủ công.',
+        stockAlreadyReturnedManual: 'Hoàn kho tự động đã được ghi trước đó. Hãy kiểm tra Kho để hoàn lại phiếu xuất kho thủ công của lần giao lại này.',
         stockPending: 'Chưa ghi kho',
         stockWriting: 'Đang ghi kho...',
         stockDone: 'Đã ghi xuất kho',
@@ -30452,6 +30453,7 @@ export const vi = {
     engageOpenEmail: 'Mở màn hình Email',
     engageEmailSends: 'Khi bạn duyệt, chiến dịch được gửi tới những người trong tệp khách hàng đã đồng ý nhận chủ đề này, và thư đã gửi đi thì không thu lại được. Mỗi thư vẫn bị giữ lại với người đã hủy đăng ký, người đã nhận đủ 3 thư trong 24 giờ qua, hoặc khi đã chạm giới hạn mỗi ngày.',
     engageEmailNow: 'AI không nêu thời điểm, nên chiến dịch được gửi ngay khi bạn duyệt.',
+    engageDeliverFullRemaining: 'Không chỉ định số lượng một phần; khi duyệt sẽ ghi nhận giao toàn bộ số lượng còn lại của dòng này.',
     engageKinds: {
       kernel_conversation_reply: 'Gửi câu trả lời này cho khách',
       kernel_conversation_reply_privately: 'Gửi tin nhắn riêng này cho khách đã bình luận',

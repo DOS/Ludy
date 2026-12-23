@@ -474,6 +474,11 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
           {!engage.fields.some((f) => f.key === 'sendAt') && <p data-testid="engage-email-now">{t('engageEmailNow')}</p>}
         </div>
       )}
+      {kindKey === 'crm_sales_order_deliver' && !engage.fields.some((f) => f.key === 'quantity') && (
+        <p className="text-sm text-muted-foreground" data-testid="engage-deliver-full-remaining">
+          {t('engageDeliverFullRemaining')}
+        </p>
+      )}
       {client && !coworker && <p className="text-sm text-muted-foreground">{t('engageWhoAsked', { client: client.client, host: client.host })}</p>}
       {/* What is true now: nothing yet while it waits; once decided, what was decided. */}
       <p role="note" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground">

@@ -408,6 +408,17 @@ describe('the Email campaign send card (#6441)', () => {
     expect(enDeliver).toContain('Order line number');
     expect(enDeliver).toContain('Quantity');
     expect(enDeliver).toContain('Delivery date');
+    expect(enDeliver).not.toContain('engage-deliver-full-remaining');
+    const deliverFullRemainingAsk: EngageProposalView = {
+      ...deliverAsk,
+      fields: deliverAsk.fields.filter((f) => f.key !== 'quantity'),
+    };
+    const enFullRemaining = render('en', 'pending', deliverFullRemainingAsk, 'crm.sales_order_deliver');
+    expect(enFullRemaining).toContain('engage-deliver-full-remaining');
+    expect(enFullRemaining).toContain('full remaining quantity');
+    const viFullRemaining = render('vi', 'pending', deliverFullRemainingAsk, 'crm.sales_order_deliver');
+    expect(viFullRemaining).toContain('engage-deliver-full-remaining');
+    expect(viFullRemaining).toContain('toàn bộ số lượng còn lại');
     const viCancel = render('vi', 'pending', cancelAsk, 'crm.sales_order_cancel');
     expect(viCancel).toContain('Hủy đơn hàng đã xác nhận');
     expect(viCancel).toContain('Lý do hủy');

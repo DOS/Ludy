@@ -21074,8 +21074,9 @@ export const en = {
         confirmSubmit: 'Confirm delivery',
         confirmCancel: 'Cancel',
         stockWaitFull: 'Stock-out will be recorded once the full line quantity is delivered.',
-        stockPartialUndoManual: 'A batch was taken back while other deliveries remain active. Check Inventory for partial stock return, or reverse all batches.',
+        stockPartialUndoManual: 'A batch was taken back while deliveries remain active. Only if a stock-out is active in Inventory, adjust stock manually or reverse all.',
         stockAlreadyMovedCheck: 'Full-line stock-out was recorded earlier. Check Inventory if you made a manual adjustment.',
+        stockAlreadyReturnedManual: 'Automatic stock return was already recorded earlier. Check Inventory to reverse any manual stock-out for this re-delivery.',
         stockPending: 'Stock not recorded',
         stockWriting: 'Recording stock...',
         stockDone: 'Stock-out recorded',
@@ -30433,6 +30434,7 @@ export const en = {
     engageOpenEmail: 'Open the Email screen',
     engageEmailSends: 'Approving sends this campaign to the people of the audience who agreed to its topic, and a mail that has gone out cannot be taken back. Each mail is still held back for a person who unsubscribed, who already had 3 mails in the last 24 hours, or once the daily cap is reached.',
     engageEmailNow: 'The AI named no time, so it goes out as soon as you approve.',
+    engageDeliverFullRemaining: 'No partial quantity was specified; approving delivers the full remaining quantity of this line.',
     engageKinds: {
       kernel_conversation_reply: 'Send this reply to the customer',
       kernel_conversation_reply_privately: 'Send this private reply to the customer who commented',

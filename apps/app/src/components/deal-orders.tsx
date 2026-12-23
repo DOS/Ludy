@@ -346,6 +346,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const stockOk = stock.isSuccess && stockCurrent;
   const stockReturnedAlready = stock.isError && stockCurrent && errorCode(stock.error) === 'ORDER_LINE_RETURNED';
   const stockAlreadyMovedWithReversal = stockOk && step?.action === 'deliver' && stock.data.status === 'already_moved' && hasReversed;
+  const stockAlreadyReturnedManual = stockOk && step?.action === 'return' && stock.data.status === 'already_returned' && reversedQty.greaterThan(orderedQty);
   const stockShown = withStock && canEdit && step !== null && !(stockOk && stock.data.status === 'service');
   const confirmOpen = canDeliverMore && confirming;
   const rowError = (!confirmOpen ? deliver.error : null) ?? undeliver.error;
@@ -574,6 +575,8 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
             <span>{t('stockWriting')}</span>
           ) : stockAlreadyMovedWithReversal ? (
             <span data-testid="order-delivery-stock-already-moved">{t('stockAlreadyMovedCheck')}</span>
+          ) : stockAlreadyReturnedManual ? (
+            <span data-testid="order-delivery-stock-already-returned">{t('stockAlreadyReturnedManual')}</span>
           ) : stockOk ? (
             <span>{stock.variables.action === 'return' ? t('stockReturned') : t('stockDone')}</span>
           ) : stockReturnedAlready ? (
@@ -586,7 +589,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
               {stock.isError && stockCurrent ? t('stockRetry') : step.action === 'return' ? t('stockRecordReturn') : t('stockRecord')}
             </Button>
           )}
-          {(stockReturnedAlready || stockAlreadyMovedWithReversal) && (
+          {(stockReturnedAlready || stockAlreadyMovedWithReversal || stockAlreadyReturnedManual) && (
             <Link to="/$slug/stock" params={{ slug }} className="inline-flex min-h-11 items-center text-link hover:underline" data-testid="order-delivery-stock-open">
               {t('openStock')}
             </Link>

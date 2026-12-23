@@ -583,6 +583,17 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
     await waitUntil(() => returnedContainer.querySelector('[data-testid="order-delivery-stock-returned-manual"]') !== null, 'manual stock guidance shown');
     expect(returnedContainer.querySelector('[data-testid="order-delivery-stock-returned-manual"]')?.textContent).toContain(en.quotes.orders.delivery.stockReturnedManual);
     expect(returnedContainer.querySelector('[data-testid="order-delivery-stock-retry"]')).toBeNull();
+
+    // Undoing that re-delivery receives already_returned from Finance (nothing new written): warn user to reverse any manual stock-out in Inventory.
+    testState.stockError = null;
+    testState.stockStatus = 'already_returned';
+    await act(async () => {
+      clickNode(returnedContainer.querySelector('[data-testid="order-delivery-undo"]')!);
+      await flushAsync();
+    });
+    await waitUntil(() => returnedContainer.querySelector('[data-testid="order-delivery-stock-already-returned"]') !== null, 'already_returned manual warning shown');
+    expect(returnedContainer.querySelector('[data-testid="order-delivery-stock-already-returned"]')?.textContent).toContain(en.quotes.orders.delivery.stockAlreadyReturnedManual);
+    expect(returnedContainer.querySelector('[data-testid="order-delivery-stock-open"]')).not.toBeNull();
   });
 
   async function startPendingStockDelivery(includeExternalSibling = false) {
