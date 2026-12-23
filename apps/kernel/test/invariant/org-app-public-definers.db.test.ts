@@ -65,6 +65,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #11285 (eSign Wave 37C Slice 105): ludy_sign.public_record_page_engagement(text,integer,integer) graduated to CHECKED below.
   // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): ludy_messenger.incoming_webhook_{resolve,post} graduated to CHECKED below.
   // #11819 (External Email API v1.3, graduated from Step 0 #11821): 5 ludy_email.api_v1_* definers graduated to CHECKED below.
+  // #11935 (CRM public quote decline and revision request, graduated from Step 0 #11943): ludy_crm.quote_link_decline graduated to CHECKED below.
   // #11871 (eSign Wave 38B Slice 108 Step 0): counterparty clause change-request submission RPC before signing.
   {
     fn: 'ludy_sign.public_submit_change_request(text,integer,text,text)',
@@ -76,18 +77,6 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     appExecutable: true,
     reason: '#11871 (eSign Wave 38B Slice 108 Step 0: counterparty clause change-request submission RPC enforcing org_app_on(org_id, sign), signing token/passcode/OTP verification, and resolvePublicToken entitlement gate in sign-link.ts)',
     expires: '2027-02-28',
-  },
-  // #11935 (CRM public quote decline and revision request, Step 0): orgless ludy_app definer enforcing ludy_kernel.org_app_on(..., 'crm') + publicPageAllowed in quote-link.ts.
-  {
-    fn: 'ludy_crm.quote_link_decline(text,text,text,text,text)',
-    app: 'crm',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'quote-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11935 (Step 0: public quote customer decline and revision-request definer enforcing org_app_on(org_id, crm), active tenant, atomic FOR UPDATE transition guard, and publicPageAllowed entitlement gate in quote-link.ts)',
-    expires: '2027-07-31',
   },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
@@ -191,6 +180,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_crm.quote_link_view(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.quote_link_logo(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.quote_link_accept(text,smallint[],text,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.quote_link_decline(text,text,text,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.public_page_org(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_page(text,text,timestamp with time zone,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_request(text,text,timestamp with time zone,text,text,text,text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },

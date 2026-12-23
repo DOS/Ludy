@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  CRM_QUOTE_PUBLIC_DECLINED_EVENT,
   CRM_QUOTE_SELF_ACCEPTED_EVENT,
   CRM_SALES_ORDER_COMMISSION_FACTS_MAX,
   CURRENCY_MINOR_UNITS,
@@ -18,6 +19,7 @@ import {
   zId,
   zQuoteAccept,
   zQuoteDecline,
+  zQuotePublicDeclinedEventPayload,
   zQuoteSelfAcceptedEventPayload,
   zSalesOrderCancel,
   zSalesOrderCommissionFactsQuery,
@@ -27,7 +29,9 @@ import {
   zSalesOrderUndeliver,
   type OrderLineInvoiceStates,
   type QuoteAcceptedVia,
+  type QuoteCustomerResponseAction,
   type QuoteDecided,
+  type QuoteDeclineReasonCode,
   type SalesOrder,
   type SalesOrderBuyer,
   type SalesOrderCommissionFact,
@@ -613,6 +617,129 @@ export const quotePublicAcceptFinalize = defineCommand({
       orderNumber: ensured.orderNumber,
       acceptedOn: payload.acceptedOn,
       createdOrder: ensured.createdOrder,
+      grants,
+      dropped: stale,
+    };
+  },
+});
+
+export interface CrmQuotePublicDeclineFinalizeResult {
+  quoteId: string;
+  dealId: string;
+  action: QuoteCustomerResponseAction;
+  reasonCode: QuoteDeclineReasonCode;
+  respondedOn: string;
+  recordedActivity: boolean;
+  grants: string[];
+  dropped: boolean;
+}
+
+/**
+ * Worker-side system command (#11935) that runs after `ludy_crm.quote_link_decline(...)` emits
+ * `crm.quote.public_declined`: records zero-PII party activity and audit inside Runtime.execute()
+ * (idempotent on retry; always succeeds with AI/wake off) and resolves active company grants for
+ * zero-PII `engage.quote_declined` / `engage.quote_revision_requested` Dy wake.
+ */
+export const quotePublicDeclineFinalize = defineCommand({
+  name: 'crm.quote.public_decline_finalize',
+  input: zQuotePublicAcceptFinalizeInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<CrmQuotePublicDeclineFinalizeResult | null> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới hoàn tất phản hồi báo giá công khai');
+    }
+    const event = await ctx.trx
+      .selectFrom('ludy_kernel.outbox_event')
+      .select(['type', 'payload', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.eventId)
+      .executeTakeFirst();
+    if (!event || event.type !== CRM_QUOTE_PUBLIC_DECLINED_EVENT) return null;
+    const payload = zQuotePublicDeclinedEventPayload.parse(event.payload);
+
+    const quote = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select([
+        'id',
+        'deal_id',
+        'party_id',
+        'status',
+        'customer_response_action',
+        'customer_response_reason_code',
+        'customer_response_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', payload.quoteId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (
+      !quote ||
+      quote.customer_response_action !== payload.action ||
+      quote.customer_response_reason_code !== payload.reasonCode ||
+      !quote.customer_response_at
+    ) {
+      return null;
+    }
+
+    const activityKind = payload.action === 'decline' ? 'quote.public_declined' : 'quote.revision_requested';
+    // Deduplicate strictly per quote/event using prior ok audit rows bounded by event.created_at
+    // (hits audit_event_time_idx (org_id, occurred_at DESC)) so rapid responses on two different quotes
+    // for the same customer each record their own party activity without scanning old audit history.
+    const { rows: priorRows } = await sql<{ id: string }>`
+      SELECT id FROM ludy_kernel.audit_event
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND occurred_at >= ${event.created_at}::timestamptz
+        AND command = 'crm.quote.public_decline_finalize'
+        AND outcome = 'ok'
+        AND detail->>'quoteId' = ${quote.id}
+        AND (detail->>'recordedActivity')::boolean = true
+      LIMIT 1`.execute(ctx.trx);
+
+    let recordedActivity = false;
+    if (priorRows.length === 0) {
+      await ctx.activity(
+        'kernel.party',
+        quote.party_id,
+        activityKind,
+        payload.action === 'decline'
+          ? 'Khách hàng từ chối báo giá qua liên kết công khai'
+          : 'Khách hàng yêu cầu sửa đổi báo giá qua liên kết công khai',
+      );
+      recordedActivity = true;
+    }
+
+    const stale = Date.parse(input.now) - event.created_at.getTime() > QUOTE_SELF_ACCEPT_WAKE_MAX_AGE_MS;
+    const grants = stale
+      ? []
+      : (
+          await sql<{ grant_id: string }>`
+            SELECT grant_id FROM ludy_kernel.mcp_wake_company_targets(${ctx.orgId}::uuid, ${QUOTE_SELF_ACCEPT_WAKE_GRANTS_MAX}::int)
+          `.execute(ctx.trx)
+        ).rows.map((r) => r.grant_id);
+
+    // Zero-PII audit row: IDs and closed reason code only, never customer note or name.
+    ctx.audit({
+      eventId: input.eventId,
+      quoteId: quote.id,
+      dealId: quote.deal_id,
+      partyId: quote.party_id,
+      linkId: payload.linkId,
+      action: payload.action,
+      reasonCode: payload.reasonCode,
+      recordedActivity,
+      dropped: stale,
+      grants: grants.length,
+    });
+
+    return {
+      quoteId: quote.id,
+      dealId: quote.deal_id,
+      action: payload.action,
+      reasonCode: payload.reasonCode,
+      respondedOn: payload.respondedOn,
+      recordedActivity,
       grants,
       dropped: stale,
     };
@@ -1215,5 +1342,5 @@ export const salesOrderCommissionFacts = defineQuery({
   },
 });
 
-export const salesOrderCommands = [quoteAccept, quoteDecline, quotePublicAcceptFinalize, quotePublicAcceptRecover, salesOrderCancel, salesOrderDeliver, salesOrderUndeliver];
+export const salesOrderCommands = [quoteAccept, quoteDecline, quotePublicAcceptFinalize, quotePublicAcceptRecover, quotePublicDeclineFinalize, salesOrderCancel, salesOrderDeliver, salesOrderUndeliver];
 export const salesOrderQueries = [salesOrderGet, salesOrderList, dealSalesOrders, salesOrderHandoff, salesOrderCommissionFacts];

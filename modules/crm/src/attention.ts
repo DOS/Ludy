@@ -195,6 +195,7 @@ async function loadQuoteSteps(
             AND q.deal_id = d.id
             AND q.party_id = d.party_id
             AND q.status = 'sent'
+            AND q.customer_response_at IS NULL
             AND q.number IS NOT NULL
             AND q.valid_until >= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
           ORDER BY CASE WHEN n.reason = 'quote_expiring' THEN q.valid_until END ASC,
@@ -221,6 +222,7 @@ async function loadQuoteSteps(
             AND q.deal_id = d.id
             AND q.party_id = d.party_id
             AND q.status = 'sent'
+            AND q.customer_response_at IS NULL
             AND q.number IS NOT NULL
             AND q.valid_until >= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
         )

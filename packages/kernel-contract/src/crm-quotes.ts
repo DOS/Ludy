@@ -46,6 +46,15 @@ export const QUOTE_ACCEPTED_BY_NAME_MAX = 200;
 export const QUOTE_ACCEPTED_NOTE_MAX = 500;
 export const CRM_QUOTE_SELF_ACCEPTED_EVENT = 'crm.quote.self_accepted' as const;
 export const CRM_QUOTE_ACCEPTED_WAKE_TYPE = 'engage.quote_accepted' as const;
+// Customer public decline / revision-request constants and zero-PII Dy wake types (#11935).
+export const QUOTE_CUSTOMER_RESPONSE_ACTIONS = ['decline', 'request_revision'] as const;
+export type QuoteCustomerResponseAction = (typeof QUOTE_CUSTOMER_RESPONSE_ACTIONS)[number];
+export const QUOTE_DECLINE_REASON_CODES = ['price', 'scope', 'timeline', 'other'] as const;
+export type QuoteDeclineReasonCode = (typeof QUOTE_DECLINE_REASON_CODES)[number];
+export const QUOTE_CUSTOMER_RESPONSE_NOTE_MAX = 500;
+export const CRM_QUOTE_PUBLIC_DECLINED_EVENT = 'crm.quote.public_declined' as const;
+export const CRM_QUOTE_DECLINED_WAKE_TYPE = 'engage.quote_declined' as const;
+export const CRM_QUOTE_REVISION_REQUESTED_WAKE_TYPE = 'engage.quote_revision_requested' as const;
 
 // Quote VietQR unique transfer code & human-confirmed payment status (#6822).
 export const QUOTE_PAYMENT_CODE_PREFIX = 'LDYQ' as const;
@@ -193,6 +202,11 @@ export const zQuoteSummary = z.strictObject({
   acceptedNote: z.string().nullable().optional(),
   acceptedAt: z.string().nullable().optional(),
   acceptedLineNos: z.array(z.number().int()).nullable().optional(),
+  // Customer public decline or revision-request metadata (#11935; tainted customer note).
+  customerResponseAction: z.enum(QUOTE_CUSTOMER_RESPONSE_ACTIONS).nullable().optional(),
+  customerResponseReasonCode: z.enum(QUOTE_DECLINE_REASON_CODES).nullable().optional(),
+  customerResponseNote: z.string().nullable().optional(),
+  customerResponseAt: z.string().nullable().optional(),
   // Quote VietQR unique transfer code, bank-feed match proposal, and human-confirmed paid status (#6822).
   paymentCode: z.string().regex(QUOTE_PAYMENT_CODE_PATTERN).nullable().optional(),
   paymentStatus: z.enum(QUOTE_PAYMENT_STATUSES).optional(),
@@ -316,6 +330,12 @@ export interface QuoteDocument {
   acceptedByName?: string | null | undefined;
   acceptedNote?: string | null | undefined;
   acceptedAt?: string | null | undefined;
+  // Customer public decline / revision-request availability and response record (#11935).
+  canRespond?: boolean | undefined;
+  customerResponseAction?: QuoteCustomerResponseAction | null | undefined;
+  customerResponseReasonCode?: QuoteDeclineReasonCode | null | undefined;
+  customerResponseNote?: string | null | undefined;
+  customerResponseAt?: string | null | undefined;
   // Active or paid Tingee/sandbox payment collection checkout details, if configured (#6822, #9534).
   paymentCollection?: PublicPaymentCollectionView | null | undefined;
   // Local VND VietQR transfer code and payment status when Finance is enabled & configured (#6822).
@@ -430,6 +450,36 @@ export const zQuoteSelfAcceptedEventPayload = z.strictObject({
   acceptedOn: zDate,
 });
 export type QuoteSelfAcceptedEventPayload = z.infer<typeof zQuoteSelfAcceptedEventPayload>;
+
+// Public quote customer decline / revision-request request & result (#11935): token-only auth, closed enums, optional bounded note.
+export const zQuotePublicDeclineInput = z.strictObject({
+  token: z.string().regex(QUOTE_TOKEN_PATTERN),
+  action: z.enum(QUOTE_CUSTOMER_RESPONSE_ACTIONS),
+  reasonCode: z.enum(QUOTE_DECLINE_REASON_CODES),
+  note: z.string().max(1000).nullable().optional(),
+});
+export type QuotePublicDeclineInput = z.infer<typeof zQuotePublicDeclineInput>;
+
+export const zQuotePublicDeclineResult = z.strictObject({
+  quoteId: zId,
+  status: z.enum(['sent', 'declined']),
+  action: z.enum(QUOTE_CUSTOMER_RESPONSE_ACTIONS),
+  reasonCode: z.enum(QUOTE_DECLINE_REASON_CODES),
+  note: z.string().nullable(),
+  respondedAt: z.string(),
+});
+export type QuotePublicDeclineResult = z.infer<typeof zQuotePublicDeclineResult>;
+
+// Zero-PII outbox payload for customer decline / revision-request finalization and Dy wake (#11935): IDs, closed enums, and Vietnam calendar day only.
+export const zQuotePublicDeclinedEventPayload = z.strictObject({
+  quoteId: zId,
+  dealId: zId,
+  linkId: zId,
+  action: z.enum(QUOTE_CUSTOMER_RESPONSE_ACTIONS),
+  reasonCode: z.enum(QUOTE_DECLINE_REASON_CODES),
+  respondedOn: zDate,
+});
+export type QuotePublicDeclinedEventPayload = z.infer<typeof zQuotePublicDeclinedEventPayload>;
 
 // Dy's proposal for the lines of a quote (#2698, plan docs/plan/crm-quotes.md section 7): a read, never stored. ai: used (a proposal came), off (the deployment has no model), busy (too many
 // asks at once), budget (the org's AI budget of the month is spent), failed (the call failed), refused (the answer held a figure, link or VAT rate no source holds, or nothing usable),

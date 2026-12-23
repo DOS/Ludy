@@ -124,6 +124,7 @@ export const crmWakeFacts = defineQuery({
         AND q.payment_status = 'unpaid'
         AND q.valid_until < ${todayVn}::date
         AND q.valid_until >= ${overdueSince}::date
+        AND NOT (q.status = 'sent' AND q.customer_response_at IS NOT NULL)
         AND (d.closed_at IS NULL OR q.status = 'accepted')
         AND NOT (
           q.status = 'accepted'
