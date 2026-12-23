@@ -6828,6 +6828,7 @@ export function createRpcHandler(
       },
       contactImport: {
         stage: os.crm.contactImport.stage.handler(crmCommand('crm.import.stage')),
+        stageCustomFields: os.crm.contactImport.stageCustomFields.handler(crmCommand('crm.import.stage_custom_fields')),
         preview: os.crm.contactImport.preview.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.import.preview', input, { actor, orgId }))),
         taxLookup: os.crm.contactImport.taxLookup.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>

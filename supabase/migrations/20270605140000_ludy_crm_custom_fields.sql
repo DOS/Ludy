@@ -185,6 +185,12 @@ CREATE INDEX IF NOT EXISTS custom_field_value_field_option_idx
   ON ludy_crm.custom_field_value (org_id, field_id, option_key)
   WHERE option_key IS NOT NULL;
 
+-- Staged custom field cells on contact/company CSV import rows (#12122): chunked during staging so 2000-row x 25-field
+-- imports never exceed the 1 MiB /api/rpc body cap on commit; deleted on commit, cancel, expiry, and PDPL erasure.
+ALTER TABLE ludy_crm.import_row
+  ADD COLUMN IF NOT EXISTS custom_fields jsonb NOT NULL DEFAULT '{}'::jsonb
+    CHECK (pg_catalog.jsonb_typeof(custom_fields) = 'object');
+
 CREATE INDEX IF NOT EXISTS custom_field_value_field_num_idx
   ON ludy_crm.custom_field_value (org_id, field_id, numeric_value)
   WHERE numeric_value IS NOT NULL;

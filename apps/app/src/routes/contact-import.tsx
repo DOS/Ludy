@@ -17,6 +17,7 @@ import {
   type ImportOutcome,
   type ImportPreview,
   type ImportReason,
+  type ImportRowInput,
   type ImportTaxLookupItem,
   type ImportTaxLookupResult,
 } from '@ludy/kernel-contract';
@@ -533,7 +534,7 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
           warnings.push({ rowNo: rowIdx + 1, fieldId: cfId, code: 'unknown_or_mismatched_field' });
           return;
         }
-        const parsed = parseCustomFieldCsvCell(def, val.slice(0, 500));
+        const parsed = parseCustomFieldCsvCell(def, val);
         if (!parsed.ok) warnings.push({ rowNo: rowIdx + 1, fieldId: cfId, code: parsed.code });
       });
     });
@@ -573,22 +574,49 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
     },
   });
 
-  const stage = useMutation(
-    orpc.crm.contactImport.stage.mutationOptions({
-      onSuccess: (preview) => {
-        setStaged(preview);
-        setMore([]);
-        setMoreHas(null);
-        setOutcome('all');
-        setCreateCompanies(false);
-        setAcceptedRowNos(new Set());
-        setFillPendingRowNo(null);
-        taxLookup.reset();
-        setStep('preview');
-        if (deploymentTaxLookup) taxLookup.mutate(preview.batch.id);
-      },
-    }),
-  );
+  const stage = useMutation({
+    mutationFn: async (vars: {
+      filename: string;
+      rows: ImportRowInput[];
+      cfPayload: { fieldIds: string[]; rows: Array<{ rowNo: number; values: (string | null)[] }> } | null;
+    }) => {
+      const preview = await client.crm.contactImport.stage({ filename: vars.filename, rows: vars.rows });
+      if (vars.cfPayload && vars.cfPayload.rows.length > 0) {
+        const { fieldIds, rows: cfRows } = vars.cfPayload;
+        const CHUNK_BYTE_BUDGET = 400_000;
+        const encoder = new TextEncoder();
+        const headerBytes = encoder.encode(JSON.stringify({ batchId: preview.batch.id, fieldIds, rows: [] })).byteLength;
+        let chunk: Array<{ rowNo: number; values: (string | null)[] }> = [];
+        let chunkBytes = headerBytes;
+        for (const row of cfRows) {
+          const rowBytes = encoder.encode(JSON.stringify(row)).byteLength + 1;
+          if (chunk.length > 0 && chunkBytes + rowBytes > CHUNK_BYTE_BUDGET) {
+            await client.crm.contactImport.stageCustomFields({ batchId: preview.batch.id, fieldIds, rows: chunk });
+            chunk = [];
+            chunkBytes = headerBytes;
+          }
+          chunk.push(row);
+          chunkBytes += rowBytes;
+        }
+        if (chunk.length > 0) {
+          await client.crm.contactImport.stageCustomFields({ batchId: preview.batch.id, fieldIds, rows: chunk });
+        }
+      }
+      return preview;
+    },
+    onSuccess: (preview) => {
+      setStaged(preview);
+      setMore([]);
+      setMoreHas(null);
+      setOutcome('all');
+      setCreateCompanies(false);
+      setAcceptedRowNos(new Set());
+      setFillPendingRowNo(null);
+      taxLookup.reset();
+      setStep('preview');
+      if (deploymentTaxLookup) taxLookup.mutate(preview.batch.id);
+    },
+  });
 
   const fillSuggestions = useMutation({
     mutationFn: async (vars: { batchId: string; rows: FillSuggestionRowInput[]; scope: number | 'batch' }) =>
@@ -914,12 +942,48 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
               className="max-md:min-h-11"
               disabled={!nameMapped}
               loading={stage.isPending}
-              onClick={() =>
+              onClick={() => {
+                const stagedRows = mappedRows(csv.rows, mapping, csv.numeric, isCompanies ? { defaultKind: 'organization' } : undefined);
+                let cfPayload: { fieldIds: string[]; rows: Array<{ rowNo: number; values: (string | null)[] }> } | null = null;
+                if (customFieldMapping.some(Boolean)) {
+                  const defById = new Map(customFields.map((d) => [d.id, d]));
+                  const expectedKind = isCompanies ? 'organization' : 'person';
+                  const mappedCols: Array<{ colIdx: number; fieldId: string }> = [];
+                  const seenFieldIds = new Set<string>();
+                  customFieldMapping.forEach((cfId, colIdx) => {
+                    if (!cfId || seenFieldIds.has(cfId) || !defById.has(cfId)) return;
+                    seenFieldIds.add(cfId);
+                    mappedCols.push({ colIdx, fieldId: cfId });
+                  });
+                  if (mappedCols.length > 0) {
+                    const fieldIds = mappedCols.map((m) => m.fieldId);
+                    const cfRows: Array<{ rowNo: number; values: (string | null)[] }> = [];
+                    csv.rows.forEach((rowCells, rowIdx) => {
+                      const rowKind = stagedRows[rowIdx]?.kind ?? expectedKind;
+                      if (rowKind !== expectedKind) return;
+                      let hasAny = false;
+                      const values = mappedCols.map(({ colIdx, fieldId }) => {
+                        const rawVal = (rowCells[colIdx] ?? '').trim();
+                        if (!rawVal) return null;
+                        const def = defById.get(fieldId);
+                        if (!def) return null;
+                        // Validate full cell (never silently truncate > 500 chars); invalid cells are warned in preview and omitted.
+                        const parsed = parseCustomFieldCsvCell(def, rawVal);
+                        if (!parsed.ok || parsed.value === null) return null;
+                        hasAny = true;
+                        return rawVal;
+                      });
+                      if (hasAny) cfRows.push({ rowNo: rowIdx + 1, values });
+                    });
+                    if (cfRows.length > 0) cfPayload = { fieldIds, rows: cfRows };
+                  }
+                }
                 stage.mutate({
                   filename,
-                  rows: mappedRows(csv.rows, mapping, csv.numeric, isCompanies ? { defaultKind: 'organization' } : undefined),
-                })
-              }
+                  rows: stagedRows,
+                  cfPayload,
+                });
+              }}
             >
               {t('map.next')}
             </Button>
@@ -950,25 +1014,10 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
           onCreateCompaniesChange={setCreateCompanies}
           newCompanyNames={newCompanyNames}
           onCommit={() => {
-            let cfRows: Array<{ rowNo: number; values: Record<string, string> }> | undefined;
-            if (csv && customFieldMapping.some(Boolean)) {
-              const out: Array<{ rowNo: number; values: Record<string, string> }> = [];
-              csv.rows.forEach((rowCells, rowIdx) => {
-                const cells: Record<string, string> = {};
-                customFieldMapping.forEach((cfId, colIdx) => {
-                  if (!cfId) return;
-                  const val = (rowCells[colIdx] ?? '').trim();
-                  if (val !== '') cells[cfId] = val.slice(0, 500);
-                });
-                if (Object.keys(cells).length > 0) out.push({ rowNo: rowIdx + 1, values: cells });
-              });
-              if (out.length > 0) cfRows = out;
-            }
             commit.mutate({
               batchId: counts.id,
               onDuplicate,
               createCompanies,
-              ...(cfRows ? { customFields: cfRows } : {}),
             });
           }}
           commitPending={commit.isPending}

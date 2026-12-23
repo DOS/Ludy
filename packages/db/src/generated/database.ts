@@ -1487,6 +1487,7 @@ export interface CrmImportRowTable {
   company_name: ColumnType<string | null, string | null, NotGranted>;
   company_state: ColumnType<string, string | undefined, NotGranted>;
   company_party_id: ColumnType<string | null, string | null, NotGranted>;
+  custom_fields: ColumnType<unknown, string | undefined, NotGranted>;
 }
 
 /** ludy_crm.order_zns_template */

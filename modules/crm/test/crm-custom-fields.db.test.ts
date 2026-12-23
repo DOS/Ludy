@@ -767,4 +767,82 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
     );
     expect(kindRows.rows[0]?.c).toBe('0');
   });
+
+  it('stages and commits 2000 contacts x 25 custom fields in sub-1MiB chunks', async () => {
+    const o = await createTestOrg();
+    const fieldIds: string[] = [];
+    for (let i = 1; i <= 25; i++) {
+      const def = await exec<CrmCustomFieldDefinition>(o, 'crm.custom_field.create', {
+        entityType: 'contact',
+        name: `Trường nhập ${i}`,
+        fieldType: 'text',
+      });
+      fieldIds.push(def.id);
+    }
+
+    const ROW_COUNT = 2000;
+    const rows = Array.from({ length: ROW_COUNT }, (_, idx) => ({
+      kind: 'person',
+      name: `Khách Nhập ${idx + 1}`,
+      taxCode: null,
+      email: `bulk-${idx + 1}@example.test`,
+      phone: null,
+      address: null,
+    }));
+    const staged = await exec<ImportPreview>(o, 'crm.import.stage', {
+      filename: 'bulk-2000x25.csv',
+      rows,
+    });
+
+    const CHUNK_BYTE_BUDGET = 400_000;
+    const encoder = new TextEncoder();
+    const headerBytes = encoder.encode(JSON.stringify({ batchId: staged.batch.id, fieldIds, rows: [] })).byteLength;
+    let chunk: Array<{ rowNo: number; values: string[] }> = [];
+    let chunkBytes = headerBytes;
+    let chunkCount = 0;
+
+    const flushChunk = async () => {
+      if (chunk.length === 0) return;
+      const payload = { batchId: staged.batch.id, fieldIds, rows: chunk };
+      expect(encoder.encode(JSON.stringify(payload)).byteLength).toBeLessThan(1024 * 1024);
+      const res = await exec<{ batchId: string; stagedRows: number }>(o, 'crm.import.stage_custom_fields', payload);
+      expect(res.stagedRows).toBe(chunk.length);
+      chunkCount++;
+      chunk = [];
+      chunkBytes = headerBytes;
+    };
+
+    for (let rowNo = 1; rowNo <= ROW_COUNT; rowNo++) {
+      const values = fieldIds.map((_, fIdx) => `v_${rowNo}_${fIdx + 1}`);
+      const entry = { rowNo, values };
+      const entryBytes = encoder.encode(JSON.stringify(entry)).byteLength + 1;
+      if (chunk.length > 0 && chunkBytes + entryBytes > CHUNK_BYTE_BUDGET) {
+        await flushChunk();
+      }
+      chunk.push(entry);
+      chunkBytes += entryBytes;
+    }
+    await flushChunk();
+    expect(chunkCount).toBeGreaterThanOrEqual(2);
+
+    const committed = await exec<ImportCommitted>(o, 'crm.import.commit', {
+      batchId: staged.batch.id,
+      onDuplicate: 'skip',
+      createCompanies: false,
+    });
+    expect(committed.batch.createdRows).toBe(ROW_COUNT);
+    expect(committed.customFieldRejects ?? []).toEqual([]);
+
+    const valueCount = await adminPool.query<{ c: string }>(
+      'SELECT count(*)::text AS c FROM ludy_crm.custom_field_value WHERE org_id = $1',
+      [o.orgId],
+    );
+    expect(valueCount.rows[0]?.c).toBe(String(ROW_COUNT * 25));
+
+    const stagedLeft = await adminPool.query<{ c: string }>(
+      'SELECT count(*)::text AS c FROM ludy_crm.import_row WHERE org_id = $1 AND batch_id = $2',
+      [o.orgId, staged.batch.id],
+    );
+    expect(stagedLeft.rows[0]?.c).toBe('0');
+  }, 60_000);
 });

@@ -5,7 +5,12 @@
 // - Verbatim citation grounding against source snippets and prompt-injection/directive rejection.
 // - Deterministic AI-off, budget-exhausted, and provider-unavailable fallbacks (always tainted: true).
 import { describe, expect, it, vi } from 'vitest';
-import { parseCustomFieldCsvCell, zCrmCustomFieldFillProposal } from '@ludy/kernel-contract';
+import {
+  parseCustomFieldCsvCell,
+  validateCustomFieldValue,
+  zCrmCustomFieldFillProposal,
+  zCrmCustomFieldValueItem,
+} from '@ludy/kernel-contract';
 import {
   AiBudgetExhaustedError,
   buildDeterministicCrmCustomFieldSuggestions,
@@ -213,5 +218,25 @@ describe('CRM custom fields Dy auto-fill suggestions (#12122)', () => {
       values: [{ fieldId: ID_DECIMAL, value: '   ', citation: 'Trích dẫn' }],
     });
     expect(blankProposal.success).toBe(false);
+
+    // NUL characters must be rejected at schema and validator layers so PostgreSQL text/jsonb writes never 500.
+    expect(zCrmCustomFieldValueItem.safeParse({ fieldId: ID_TEXT, value: 'abc\u0000def' }).success).toBe(false);
+    expect(
+      zCrmCustomFieldFillProposal.safeParse({
+        entityType: 'contact',
+        entityId: ID_TEXT,
+        values: [{ fieldId: ID_TEXT, value: 'abc\u0000def', citation: 'Trích dẫn' }],
+      }).success,
+    ).toBe(false);
+    expect(validateCustomFieldValue({ fieldType: 'text', options: null }, 'abc\u0000def')).toEqual({
+      ok: false,
+      code: 'invalid_nul_character',
+    });
+
+    // Over-500-char CSV cells must trigger text_too_long instead of silently truncating.
+    expect(parseCustomFieldCsvCell({ fieldType: 'text', options: null }, 'a'.repeat(501))).toEqual({
+      ok: false,
+      code: 'text_too_long',
+    });
   });
 });

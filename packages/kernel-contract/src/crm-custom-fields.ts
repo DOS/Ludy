@@ -129,7 +129,11 @@ export type CrmCustomFieldScalarValue = string | boolean | null;
 
 export const zCrmCustomFieldValueItem = z.strictObject({
   fieldId: zId,
-  value: z.union([z.string().max(CRM_CUSTOM_FIELD_TEXT_MAX), z.boolean(), z.null()]),
+  value: z.union([
+    z.string().max(CRM_CUSTOM_FIELD_TEXT_MAX).refine((v) => !v.includes('\u0000'), 'NUL character'),
+    z.boolean(),
+    z.null(),
+  ]),
 });
 export type CrmCustomFieldValueItem = z.infer<typeof zCrmCustomFieldValueItem>;
 
@@ -199,7 +203,11 @@ export const zCrmCustomFieldSuggestSourceKind = z.enum(CRM_CUSTOM_FIELD_SUGGEST_
 export const zCrmCustomFieldFillProposalEntry = z.strictObject({
   fieldId: zId,
   value: z.union([
-    z.string().max(CRM_CUSTOM_FIELD_TEXT_MAX).refine((v) => v.trim().length > 0, 'non_empty_value'),
+    z
+      .string()
+      .max(CRM_CUSTOM_FIELD_TEXT_MAX)
+      .refine((v) => !v.includes('\u0000'), 'NUL character')
+      .refine((v) => v.trim().length > 0, 'non_empty_value'),
     z.boolean(),
   ]),
   citation: z.string().trim().min(1).max(240),
@@ -312,6 +320,7 @@ export function validateCustomFieldValue(
   switch (def.fieldType) {
     case 'text': {
       if (typeof raw !== 'string') return { ok: false, code: 'expected_text' };
+      if (raw.includes('\u0000')) return { ok: false, code: 'invalid_nul_character' };
       const trimmed = raw.normalize('NFC').trim();
       if (trimmed.length === 0) return { ok: true, value: empty, normalized: null };
       if (trimmed.length > CRM_CUSTOM_FIELD_TEXT_MAX) return { ok: false, code: 'text_too_long' };

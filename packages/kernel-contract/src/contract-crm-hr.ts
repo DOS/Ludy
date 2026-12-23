@@ -353,6 +353,8 @@ import {
   zImportPreviewQuery,
   zImportRef,
   zImportStage,
+  zImportStageCustomFields,
+  zImportStageCustomFieldsResult,
   zImportTaxLookupResult,
 } from './contact-import.ts';
 import {
@@ -1481,6 +1483,7 @@ export const crmContract = {
   // role may read a preview.
   contactImport: {
     stage: oc.input(zImportStage).output(zImportPreview),
+    stageCustomFields: oc.input(zImportStageCustomFields).output(zImportStageCustomFieldsResult),
     preview: oc.input(zImportPreviewQuery).output(zImportPreview),
     taxLookup: oc.input(zImportRef).output(zImportTaxLookupResult),
     fillTaxSuggestions: oc.input(zImportFillTaxSuggestions).output(zImportFillTaxSuggestionsResult),

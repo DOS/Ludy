@@ -454,14 +454,18 @@ export function previewDealCsvRows(
         if (!cfKey) continue;
         const cellVal = (cells[colIdx] ?? '').trim();
         if (cellVal !== '') {
-          const sliced = cellVal.slice(0, 500);
-          customFields[cfKey] = sliced;
           const def = defById.get(cfKey);
           if (def) {
-            const parsedCf = parseCustomFieldCsvCell(def, sliced);
+            // Validate the full cell without truncating: invalid cells (including text_too_long > 500 chars) are
+            // surfaced in the preview warning and omitted from the payload instead of being silently clipped.
+            const parsedCf = parseCustomFieldCsvCell(def, cellVal);
             if (!parsedCf.ok) {
               customFieldWarnings.push({ rowNo, fieldId: cfKey, fieldName: def.name, code: parsedCf.code });
+            } else if (parsedCf.value !== null) {
+              customFields[cfKey] = cellVal;
             }
+          } else if (cellVal.length <= 500 && !cellVal.includes('\u0000')) {
+            customFields[cfKey] = cellVal;
           }
         }
       }

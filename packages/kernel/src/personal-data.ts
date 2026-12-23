@@ -395,6 +395,7 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_crm.import_row.phone': { kind: 'phone', handling: 'erase', reason: 'The number as read from a contact file waiting to be imported; the row is deleted on commit, on cancel and once the batch is 7 days old (on the next import command of the org, or by the daily sweep)' },
   'ludy_crm.import_row.tax_code': { kind: 'tax_code', handling: 'erase', reason: 'The tax code as read from a contact file waiting to be imported; the row is deleted on commit, on cancel and once the batch is 7 days old (on the next import command of the org, or by the daily sweep)' },
   'ludy_crm.import_row.address': { kind: 'address', handling: 'erase', reason: 'The address as read from a contact file waiting to be imported; the row is deleted on commit, on cancel and once the batch is 7 days old (on the next import command of the org, or by the daily sweep)' },
+  'ludy_crm.import_row.custom_fields': { kind: 'free_text', handling: 'erase', reason: 'Staged custom field values as read from a contact file waiting to be imported; the row is deleted on commit, on cancel, once the batch is 7 days old, and on matching erasure' },
   'ludy_crm.enrichment_external_proposal.proposed_value': {
     kind: 'free_text',
     handling: 'erase',
@@ -6947,12 +6948,12 @@ export const personalDataErase = defineCommand({
          AND b.status = 'staged'
        ORDER BY b.id
        FOR UPDATE`.execute(ctx.trx);
-    const importMatch = sql<boolean>`(${match('email', 'r.email') ?? never} OR ${match('phone', 'r.phone') ?? never} OR ${match('tax_code', 'r.tax_code') ?? never})`;
-    const { rows: staged } = await sql<{ batch_id: string; email: boolean; phone: boolean; tax_code: boolean; address: boolean }>`
+    const importMatch = sql<boolean>`(${match('email', 'r.email') ?? never} OR ${match('phone', 'r.phone') ?? never} OR ${match('tax_code', 'r.tax_code') ?? never} OR (r.custom_fields <> '{}'::jsonb AND ${freeTextMatch(probe, sql`r.custom_fields::text`)}))`;
+    const { rows: staged } = await sql<{ batch_id: string; email: boolean; phone: boolean; tax_code: boolean; address: boolean; has_custom_fields: boolean }>`
       DELETE FROM ludy_crm.import_row r
        WHERE r.org_id = ${ctx.orgId}::uuid AND ${importMatch}
        RETURNING r.batch_id, r.email IS NOT NULL AS email, r.phone IS NOT NULL AS phone, r.tax_code IS NOT NULL AS tax_code,
-                 r.address IS NOT NULL AS address`.execute(ctx.trx);
+                 r.address IS NOT NULL AS address, r.custom_fields <> '{}'::jsonb AS has_custom_fields`.execute(ctx.trx);
     // The staged batches that lost rows count what is left, so the preview and the Import button do not promise rows that are gone.
     const touched = [...new Set(staged.map((r) => r.batch_id))];
     if (touched.length > 0) {
@@ -6972,6 +6973,7 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.import_row.phone', Number(r.phone));
       add('ludy_crm.import_row.tax_code', Number(r.tax_code));
       add('ludy_crm.import_row.address', Number(r.address));
+      add('ludy_crm.import_row.custom_fields', Number(r.has_custom_fields));
     }
     // Staged contact import batch filenames (#2256): decided batches always have filename = NULL (enforced by
     // import_batch_decided_filename_null_ck), so filtering on status = 'staged' uses import_batch_status_idx.
