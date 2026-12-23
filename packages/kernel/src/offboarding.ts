@@ -79,7 +79,8 @@ export const EXPORT_TABLES = {
   // identities they wrote under, the org's internal notes on them and its retention. Read marks are per-member state and stay out.
   'kernel.channel_access': { from: 'ludy_kernel.channel_access', omit: [] },
   'kernel.conversation_setting': { from: 'ludy_kernel.conversation_setting', omit: [] },
-  'kernel.conversation_identity': { from: 'ludy_kernel.conversation_identity', omit: [] },
+  // Cached platform avatar thumbnails (avatar_data_url, #11991) are omitted from org offboarding exports.
+  'kernel.conversation_identity': { from: 'ludy_kernel.conversation_identity', omit: ['avatar_data_url'] },
   'kernel.conversation': { from: 'ludy_kernel.conversation', omit: [] },
   'kernel.conversation_message': { from: 'ludy_kernel.conversation_message', omit: [] },
   // A customer's image: its metadata only (the bytes stay in the store under conversation/<org_id>/, which an export never copies, and the

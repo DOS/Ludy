@@ -422,6 +422,12 @@ export const PERSONAL_DATA_COLUMNS = {
     reason:
       "For an email conversation the customer's address (#2439), found by a search of that address: erased with its threads by kernel.conversation.erase_contact, the retention purge and the offboarding of the org, as the display name is, so the generic erase leaves it alone",
   },
+  'ludy_kernel.conversation_identity.avatar_data_url': {
+    kind: 'other',
+    handling: 'erase',
+    reason:
+      'Verified raster customer avatar cached from the messaging platform (#11991): cleared to NULL by kernel.conversation.erase_contact, cleared inline under owner RLS by kernel.personal_data.erase on linked-person erasure, and omitted from org offboarding exports',
+  },
   'ludy_kernel.conversation_message.email_refs': {
     kind: 'other',
     handling: 'not_personal',
@@ -5039,6 +5045,33 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  const convAvatarEntry = PERSONAL_DATA_COLUMNS['ludy_kernel.conversation_identity.avatar_data_url'];
+  const linkedConvAvatars = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT DISTINCT ON (i.created_at, i.id)
+           i.id,
+           pg_catalog.to_jsonb(i) - 'avatar_data_url' AS row
+      FROM ludy_kernel.conversation_identity i
+      LEFT JOIN ludy_kernel.conversation c ON c.org_id = i.org_id AND c.identity_id = i.id
+      JOIN ludy_kernel.party p
+        ON p.org_id = i.org_id
+       AND p.kind = 'person'
+       AND (p.id = i.party_id OR p.id = c.party_id)
+     WHERE i.org_id = ${orgId}::uuid
+       AND i.avatar_data_url IS NOT NULL
+       AND i.erased_at IS NULL
+       AND ${partySignalFilter}
+     ORDER BY i.created_at DESC, i.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (linkedConvAvatars.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of linkedConvAvatars.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    matches.push({
+      column: 'ludy_kernel.conversation_identity.avatar_data_url',
+      handling: convAvatarEntry.handling,
+      reason: 'A cached customer avatar on a conversation identity linked to a person the value matches: cleared to NULL with the person, by the link',
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   const seenBriefIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.pre_meeting_brief.') && m.rowId !== null).map((m) => m.rowId!));
   const briefEntry = PERSONAL_DATA_COLUMNS['ludy_crm.pre_meeting_brief.summary'];
   const erasedBriefPointsJsonFind = JSON.stringify([ERASED_TEXT_MARK]);
@@ -6297,6 +6330,44 @@ export const personalDataErase = defineCommand({
       const { rows: erasedLinkedConvAttachments } = await sql<{ rows: number }>`
         SELECT ludy_kernel.personal_data_erase_conversation_attachments(${linkedPartyIds}::uuid[], NULL, NULL) AS rows`.execute(ctx.trx);
       add('ludy_kernel.conversation_attachment.file_name', Number(erasedLinkedConvAttachments[0]?.rows ?? 0));
+
+      // Cached customer avatars on conversation identities linked to an erased person party (#11991):
+      // cleared to NULL and stamped synced inline under owner RLS (ludy_tenant has column UPDATE on the avatar fields
+      // and owner satisfies conversation_identity_scope and conversation_access for every org thread) so background backfill never re-downloads them.
+      const { rows: erasedLinkedConvAvatars } = await sql<{ had_avatar: boolean }>`
+        UPDATE ludy_kernel.conversation_identity i
+           SET avatar_data_url = NULL,
+               avatar_synced_at = COALESCE(i.avatar_synced_at, ${ctx.now}),
+               updated_at = ${ctx.now}
+          FROM ludy_kernel.conversation_identity o
+         WHERE o.org_id = i.org_id
+           AND o.id = i.id
+           AND i.org_id = ${ctx.orgId}::uuid
+           AND i.erased_at IS NULL
+           AND i.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
+           AND (i.avatar_data_url IS NOT NULL OR i.avatar_synced_at IS NULL)
+           AND (
+             i.party_id IN (
+               SELECT lp.id
+                 FROM ludy_kernel.party lp
+                WHERE lp.org_id = i.org_id
+                  AND lp.id = ANY(${linkedPartyIds}::uuid[])
+                  AND lp.kind = 'person'
+             )
+             OR EXISTS (
+               SELECT 1
+                 FROM ludy_kernel.conversation c
+                 JOIN ludy_kernel.party lp
+                   ON lp.org_id = c.org_id
+                  AND lp.id = c.party_id
+                WHERE c.org_id = i.org_id
+                  AND c.identity_id = i.id
+                  AND lp.id = ANY(${linkedPartyIds}::uuid[])
+                  AND lp.kind = 'person'
+             )
+           )
+         RETURNING (o.avatar_data_url IS NOT NULL) AS had_avatar`.execute(ctx.trx);
+      add('ludy_kernel.conversation_identity.avatar_data_url', erasedLinkedConvAvatars.filter((r) => r.had_avatar).length);
 
       // Wake-driven Dy pre-meeting brief drafts for erased person parties (#9751): scrub text/facts and dismiss pending rows cleanly.
       const erasedBriefPointsJson = JSON.stringify([ERASED_TEXT_MARK]);
