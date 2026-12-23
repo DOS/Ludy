@@ -333,8 +333,17 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
       { actor: asUser(ownerA), orgId: orgA },
     );
 
-    // Send and mark completed with filled values, drawn signature PNG, and a distinct sealed PDF.
+    // Send and mark completed with filled values, drawn signature PNG, delegated_from metadata, and a distinct sealed PDF.
     await runtime.execute('sign.envelope.send', { envelopeId: env.envelopeId }, { actor: asUser(ownerA), orgId: orgA });
+    await adminPool!.query(
+      `UPDATE ludy_sign.signer
+         SET delegated_from_name = 'Tran Thi Secret',
+             delegated_from_email = 'tran.secret@example.com',
+             name = 'Pham Van Delegate',
+             email = 'delegate@example.com'
+       WHERE org_id = $1::uuid AND id = $2::uuid`,
+      [orgA, signer1.signerId],
+    );
     await adminPool!.query(
       `UPDATE ludy_sign.field
          SET value_text = '0988777666',

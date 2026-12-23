@@ -6515,6 +6515,8 @@ export const templateCreateFromEnvelope = defineCommand({
         'name',
         'email',
         'phone',
+        'delegated_from_name',
+        'delegated_from_email',
         'created_at',
       ])
       .where('org_id', '=', ctx.orgId)
@@ -6528,16 +6530,22 @@ export const templateCreateFromEnvelope = defineCommand({
 
     const piiTokens: string[] = [];
     const piiDigitTokens: string[] = [];
+    const addPiiText = (value: string | null | undefined) => {
+      const normalized = value?.trim().normalize('NFC').toLowerCase();
+      if (normalized && normalized.length >= 3) piiTokens.push(normalized);
+    };
     for (const s of envSigners) {
-      const name = s.name?.trim().normalize('NFC').toLowerCase();
-      if (name && name.length >= 3) piiTokens.push(name);
-      const email = s.email?.trim().normalize('NFC').toLowerCase();
-      if (email && email.length >= 3) piiTokens.push(email);
+      addPiiText(s.name);
+      addPiiText(s.email);
+      addPiiText(s.delegated_from_name);
+      addPiiText(s.delegated_from_email);
       const phoneDigits = s.phone?.replace(/\D+/g, '') ?? '';
       if (phoneDigits.length >= 7) {
         piiDigitTokens.push(phoneDigits);
         if (phoneDigits.startsWith('84') && phoneDigits.length >= 9) {
           piiDigitTokens.push(`0${phoneDigits.slice(2)}`);
+        } else if (phoneDigits.startsWith('0') && phoneDigits.length >= 8) {
+          piiDigitTokens.push(`84${phoneDigits.slice(1)}`);
         }
       }
     }
