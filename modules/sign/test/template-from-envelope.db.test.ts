@@ -290,7 +290,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
           {
             signerId: signer1.signerId,
             fieldType: 'signature',
-            fieldKey: 'party_a_sig',
+            fieldKey: 'chu_ky_tran_thi_secret',
             label: 'Chu ky Tran Thi Secret',
             pageNumber: 2,
             xNorm: 0.12,
@@ -468,6 +468,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
 
     const serialized = JSON.stringify(detail);
     expect(serialized).not.toContain('Tran Thi Secret');
+    expect(serialized).not.toContain('tran_thi_secret');
     expect(serialized).not.toContain('tran.secret@example.com');
     expect(serialized).not.toContain('Le Van Private');
     expect(serialized).not.toContain('le.private@example.com');
@@ -683,40 +684,100 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
     ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
 
     // Sales order and project acceptance envelopes (direct and duplicated) are also refused with 409.
-    for (const kind of ['crm_order', 'project_acceptance'] as const) {
-      const kindPdf = await ingestPdf(ownerA, orgA, `${kind}-pdf`);
-      const kindEnv = await runtime.execute<{ envelopeId: string }>(
-        'sign.envelope.create',
-        {
-          title: `Generated ${kind}`,
-          sourceKind: kind,
-          sourceId: randomUUID(),
-          sourceFileId: kindPdf.fileId,
-          routingMode: 'parallel',
-        },
+    const orderPdf = await ingestPdf(ownerA, orgA, 'crm-order-pdf');
+    const orderEnv = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      {
+        title: 'Generated crm_order',
+        sourceKind: 'crm_order',
+        sourceId: randomUUID(),
+        sourceFileId: orderPdf.fileId,
+        routingMode: 'parallel',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await expect(
+      runtime.execute(
+        'sign.template.create_from_envelope',
+        { envelopeId: orderEnv.envelopeId },
         { actor: asUser(ownerA), orgId: orgA },
-      );
-      await expect(
-        runtime.execute(
-          'sign.template.create_from_envelope',
-          { envelopeId: kindEnv.envelopeId },
-          { actor: asUser(ownerA), orgId: orgA },
-        ),
-      ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
 
-      const dupKindEnv = await runtime.execute<{ envelopeId: string }>(
-        'sign.envelope.create',
-        { title: `Copied ${kind}`, sourceKind: 'standalone', sourceFileId: kindPdf.fileId, routingMode: 'parallel' },
+    const dupOrderEnv = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      { title: 'Copied crm_order', sourceKind: 'standalone', sourceFileId: orderPdf.fileId, routingMode: 'parallel' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await expect(
+      runtime.execute(
+        'sign.template.create_from_envelope',
+        { envelopeId: dupOrderEnv.envelopeId },
         { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
+
+    const acceptancePdf = await ingestPdf(ownerA, orgA, 'project-acceptance-pdf');
+    let acceptanceEnvId = '';
+    const acceptanceClient = await adminPool!.connect();
+    try {
+      await acceptanceClient.query('BEGIN');
+      await acceptanceClient.query("SET LOCAL session_replication_role = 'replica'");
+      const acceptanceRes = await acceptanceClient.query<{ id: string }>(
+        `INSERT INTO ludy_sign.envelope (
+           org_id, title, status, routing_mode, source_kind, source_id,
+           source_file_id, source_storage_key, source_generation, source_sha256,
+           inspect_status, created_by
+         )
+         VALUES (
+           $1::uuid, 'Project Acceptance', 'completed', 'parallel', 'project_acceptance', $2::uuid,
+           $3::uuid, $4, $5, $6,
+           'passed', $7::uuid
+         )
+         RETURNING id`,
+        [
+          orgA,
+          randomUUID(),
+          acceptancePdf.fileId,
+          acceptancePdf.storageKey,
+          acceptancePdf.generation,
+          acceptancePdf.sha256,
+          ownerA,
+        ],
       );
-      await expect(
-        runtime.execute(
-          'sign.template.create_from_envelope',
-          { envelopeId: dupKindEnv.envelopeId },
-          { actor: asUser(ownerA), orgId: orgA },
-        ),
-      ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
+      acceptanceEnvId = acceptanceRes.rows[0]!.id;
+      await acceptanceClient.query('COMMIT');
+    } catch (err) {
+      await acceptanceClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      acceptanceClient.release();
     }
+    await expect(
+      runtime.execute(
+        'sign.template.create_from_envelope',
+        { envelopeId: acceptanceEnvId },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
+
+    const dupAcceptanceEnv = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      {
+        title: 'Copied project_acceptance',
+        sourceKind: 'standalone',
+        sourceFileId: acceptancePdf.fileId,
+        routingMode: 'parallel',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await expect(
+      runtime.execute(
+        'sign.template.create_from_envelope',
+        { envelopeId: dupAcceptanceEnv.envelopeId },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
 
     // Externally archived signed contracts (direct and duplicated sharing the file) are refused with 409.
     const extPdf = await ingestPdf(ownerA, orgA, 'external-signed-contract');
@@ -791,21 +852,33 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
 
     // Seed a completed meeting_minutes envelope readable ONLY by ownerA (retained_reader_ids = [ownerA]).
     const mtgPdf = await ingestPdf(ownerA, orgA, 'meeting-minutes-confidential');
-    const mtgRes = await adminPool!.query<{ id: string }>(
-      `INSERT INTO ludy_sign.envelope (
-         org_id, title, status, routing_mode, source_kind,
-         source_file_id, source_storage_key, source_generation, source_sha256,
-         inspect_status, retained_org_visible, retained_reader_ids, created_by
-       )
-       VALUES (
-         $1::uuid, 'Bien ban hop HDQT', 'completed', 'parallel', 'meeting_minutes',
-         $2::uuid, $3, $4, $5,
-         'passed', false, ARRAY[$6::uuid], $6::uuid
-       )
-       RETURNING id`,
-      [orgA, mtgPdf.fileId, mtgPdf.storageKey, mtgPdf.generation, mtgPdf.sha256, ownerA],
-    );
-    const mtgEnvId = mtgRes.rows[0]!.id;
+    let mtgEnvId = '';
+    const mtgClient = await adminPool!.connect();
+    try {
+      await mtgClient.query('BEGIN');
+      await mtgClient.query("SET LOCAL session_replication_role = 'replica'");
+      const mtgRes = await mtgClient.query<{ id: string }>(
+        `INSERT INTO ludy_sign.envelope (
+           org_id, title, status, routing_mode, source_kind, source_id, source_revision,
+           source_file_id, source_storage_key, source_generation, source_sha256,
+           inspect_status, retained_org_visible, retained_reader_ids, created_by
+         )
+         VALUES (
+           $1::uuid, 'Bien ban hop HDQT', 'completed', 'parallel', 'meeting_minutes', $2::uuid, 'legacy',
+           $3::uuid, $4, $5, $6,
+           'passed', false, ARRAY[$7::uuid], $7::uuid
+         )
+         RETURNING id`,
+        [orgA, randomUUID(), mtgPdf.fileId, mtgPdf.storageKey, mtgPdf.generation, mtgPdf.sha256, ownerA],
+      );
+      mtgEnvId = mtgRes.rows[0]!.id;
+      await mtgClient.query('COMMIT');
+    } catch (err) {
+      await mtgClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      mtgClient.release();
+    }
 
     // Non-reader member gets 404 (no existence oracle).
     await expect(

@@ -6528,11 +6528,23 @@ export const templateCreateFromEnvelope = defineCommand({
       .forShare()
       .execute();
 
+    const slugifyPii = (value: string): string =>
+      value
+        .replace(/[đĐ]/g, 'd')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+
     const piiTokens: string[] = [];
+    const piiSlugTokens: string[] = [];
     const piiDigitTokens: string[] = [];
     const addPiiText = (value: string | null | undefined) => {
       const normalized = value?.trim().normalize('NFC').toLowerCase();
       if (normalized && normalized.length >= 3) piiTokens.push(normalized);
+      const slug = value ? slugifyPii(value) : '';
+      if (slug && slug.length >= 3) piiSlugTokens.push(slug);
     };
     for (const s of envSigners) {
       addPiiText(s.name);
@@ -6664,6 +6676,35 @@ export const templateCreateFromEnvelope = defineCommand({
         .forShare()
         .execute();
 
+      const fieldKeyContainsPii = (key: string): boolean => {
+        const slug = slugifyPii(key);
+        if (piiSlugTokens.some((tok) => slug.includes(tok))) return true;
+        const digits = key.replace(/\D+/g, '');
+        return digits.length >= 7 && piiDigitTokens.some((tok) => digits.includes(tok));
+      };
+      const existingSafeKeys = new Set<string>(
+        envFields.flatMap((f) => (f.field_key && !fieldKeyContainsPii(f.field_key) ? [f.field_key] : [])),
+      );
+      const fieldKeyRemap = new Map<string, string>();
+      const fieldTypeCounters = new Map<string, number>();
+      const allocateNeutralKey = (fieldType: string): string => {
+        let counter = (fieldTypeCounters.get(fieldType) ?? 0) + 1;
+        while (existingSafeKeys.has(`${fieldType}_${counter}`)) {
+          counter += 1;
+        }
+        fieldTypeCounters.set(fieldType, counter);
+        const key = `${fieldType}_${counter}`;
+        existingSafeKeys.add(key);
+        return key;
+      };
+      for (const f of envFields) {
+        if (f.field_key && fieldKeyContainsPii(f.field_key) && !fieldKeyRemap.has(f.field_key)) {
+          fieldKeyRemap.set(f.field_key, allocateNeutralKey(f.field_type));
+        }
+      }
+      const remapFieldKey = (key: string | null): string | null =>
+        key ? (fieldKeyRemap.get(key) ?? key) : null;
+
       const clonedFields = envFields.flatMap((f) => {
         const targetDocIndex =
           f.document_id !== null && envDocIdToDocIndex.size > 0
@@ -6672,9 +6713,30 @@ export const templateCreateFromEnvelope = defineCommand({
         if (!targetDocIndex) return [];
         const mappedRole = signerToTemplateRole.get(f.signer_id);
         if (!mappedRole || mappedRole.signerRole === 'cc') return [];
+        const effectiveFieldKey = remapFieldKey(f.field_key ?? null);
         const clonedOptions = parseFieldOptions(f.options_json);
-        const clonedCondition = parseFieldCondition(f.condition_json);
-        const clonedFormula = parseFieldFormula(f.formula_json);
+        const rawCondition = parseFieldCondition(f.condition_json);
+        const clonedCondition =
+          rawCondition && fieldKeyRemap.size > 0
+            ? {
+                ...rawCondition,
+                rules: rawCondition.rules.map((rule) => ({
+                  ...rule,
+                  fieldKey: fieldKeyRemap.get(rule.fieldKey) ?? rule.fieldKey,
+                })),
+              }
+            : rawCondition;
+        const rawFormula = parseFieldFormula(f.formula_json);
+        const clonedFormula =
+          rawFormula && fieldKeyRemap.size > 0
+            ? {
+                ...rawFormula,
+                expression: rawFormula.expression.replace(
+                  /\b[a-zA-Z_][a-zA-Z0-9_]*\b/g,
+                  (ident) => fieldKeyRemap.get(ident) ?? ident,
+                ),
+              }
+            : rawFormula;
         const clonedValidationRaw = parseFieldValidation(f.validation_json);
         const clonedValidation =
           clonedValidationRaw && clonedValidationRaw.hint
@@ -6692,7 +6754,7 @@ export const templateCreateFromEnvelope = defineCommand({
               template_id: tpl.id,
               template_role_id: mappedRole.id,
               doc_index: targetDocIndex,
-              field_key: f.field_key ?? null,
+              field_key: effectiveFieldKey,
               field_type: f.field_type,
               page_number: f.page_number,
               x_norm: String(f.x_norm),
@@ -6710,7 +6772,7 @@ export const templateCreateFromEnvelope = defineCommand({
               updated_at: ctx.now,
             },
             logicNode: {
-              fieldKey: f.field_key ?? null,
+              fieldKey: effectiveFieldKey,
               fieldType: f.field_type,
               ownerId: mappedRole.id,
               routingOrder: mappedRole.routingOrder,
