@@ -70,17 +70,32 @@ vi.mock('../src/lib/api.ts', async () => {
   }) as QueryClient['invalidateQueries'];
   state.client = qc;
 
+  const buildOpKey = (
+    path: string[],
+    opts?: { input?: unknown; type?: string },
+    defaultType?: string,
+  ): readonly unknown[] => {
+    const meta: Record<string, unknown> = {};
+    if (opts && 'input' in opts && opts.input !== undefined) meta.input = opts.input;
+    const effectiveType = opts?.type ?? defaultType;
+    if (effectiveType !== undefined) meta.type = effectiveType;
+    return [path, meta];
+  };
+
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') {
-          return (opts?: { input?: Record<string, unknown> }) => ({
-            queryKey: opts?.input !== undefined && Object.keys(opts.input).length > 0 ? [...path, opts.input] : path,
+          return (opts?: { input?: Record<string, unknown>; type?: string }) => ({
+            queryKey: buildOpKey(path, opts, 'query'),
             queryFn: async () => new Promise(() => undefined),
           });
         }
-        if (prop === 'key' || prop === 'queryKey') {
-          return (opts?: { input?: unknown }) => (opts?.input !== undefined ? [...path, opts.input] : path);
+        if (prop === 'queryKey') {
+          return (opts?: { input?: unknown; type?: string }) => buildOpKey(path, opts, 'query');
+        }
+        if (prop === 'key') {
+          return (opts?: { input?: unknown; type?: string }) => buildOpKey(path, opts);
         }
         if (prop === 'call') {
           return async (input?: Record<string, unknown>) => {
@@ -419,23 +434,27 @@ function makeMeetingDetail(over: Partial<MeetingDetail> = {}): MeetingDetail {
   };
 }
 
+function qk(path: readonly string[], input?: Record<string, unknown>): readonly unknown[] {
+  return input !== undefined ? [path, { input, type: 'query' }] : [path, { type: 'query' }];
+}
+
 function seedRichPublishedCache(options: { includeSecondaryHandoffs?: boolean } = {}): void {
   const includeSecondary = options.includeSecondaryHandoffs ?? true;
-  state.client.setQueryData(['me', 'get'], { userId: RECORDER_ID, email: 'lan@acme.vn' });
-  state.client.setQueryData(['org', 'get'], {
+  state.client.setQueryData(qk(['me', 'get']), { userId: RECORDER_ID, email: 'lan@acme.vn' });
+  state.client.setQueryData(qk(['org', 'get']), {
     orgId: 'org-1',
     slug: 'acme',
     name: 'Acme VN',
     role: 'owner',
     members: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@acme.vn', role: 'owner' }],
   });
-  state.client.setQueryData(['meetings', 'get', { meetingId: MEETING_ID }], makeMeetingDetail());
-  state.client.setQueryData(['meetings', 'results', 'get', { meetingId: MEETING_ID }], makePublishedResults());
-  state.client.setQueryData(['meetings', 'results', 'summaryStatus', { meetingId: MEETING_ID }], {
+  state.client.setQueryData(qk(['meetings', 'get'], { meetingId: MEETING_ID }), makeMeetingDetail());
+  state.client.setQueryData(qk(['meetings', 'results', 'get'], { meetingId: MEETING_ID }), makePublishedResults());
+  state.client.setQueryData(qk(['meetings', 'results', 'summaryStatus'], { meetingId: MEETING_ID }), {
     meetingId: MEETING_ID,
     enabled: state.aiEnabled,
   });
-  state.client.setQueryData(['meetings', 'transcript', 'get', { meetingId: MEETING_ID }], {
+  state.client.setQueryData(qk(['meetings', 'transcript', 'get'], { meetingId: MEETING_ID }), {
     meetingId: MEETING_ID,
     isRecorder: true,
     stage: 'published',
@@ -452,7 +471,7 @@ function seedRichPublishedCache(options: { includeSecondaryHandoffs?: boolean } 
       },
     ],
   });
-  state.client.setQueryData(['notes', 'meetingHandoffState', { meetingId: MEETING_ID }], {
+  state.client.setQueryData(qk(['notes', 'meetingHandoffState'], { meetingId: MEETING_ID }), {
     summaryNoteId: null,
     summaryNoteRevision: null,
     summaryNoteDocKind: null,
@@ -460,19 +479,19 @@ function seedRichPublishedCache(options: { includeSecondaryHandoffs?: boolean } 
     summaryNoteReviewDueOn: null,
     actionItemTodos: [],
   });
-  state.client.setQueryData(['notes', 'notebooks', 'list'], {
+  state.client.setQueryData(qk(['notes', 'notebooks', 'list'], {}), {
     notebooks: [],
     allCount: 0,
     unfiledCount: 0,
   });
-  state.client.setQueryData(['meetings', 'minutesLink', 'list', { meetingId: MEETING_ID }], {
+  state.client.setQueryData(qk(['meetings', 'minutesLink', 'list'], { meetingId: MEETING_ID }), {
     enabled: true,
     items: [],
   });
 
   if (includeSecondary) {
-    state.client.setQueryData(['meetings', 'minutesEsign', 'get'], { enabled: true });
-    state.client.setQueryData(['meetings', 'dealUpdate', 'status', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'minutesEsign', 'get'], {}), { enabled: true });
+    state.client.setQueryData(qk(['meetings', 'dealUpdate', 'status'], { meetingId: MEETING_ID }), {
       meetingId: MEETING_ID,
       available: true,
       enabled: false,
@@ -481,7 +500,7 @@ function seedRichPublishedCache(options: { includeSecondaryHandoffs?: boolean } 
       minutesKey: 'mk-1',
       orgVisible: false,
     });
-    state.client.setQueryData(['meetings', 'portalUpdate', 'source', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'portalUpdate', 'source'], { meetingId: MEETING_ID }), {
       meetingId: MEETING_ID,
       hasPublishedMinutes: true,
       defaultDraft: { title: 'Cập nhật tiến độ tuần 1', bodyMd: 'Đã hoàn thành khảo sát.' },
@@ -495,7 +514,7 @@ function seedRichPublishedCache(options: { includeSecondaryHandoffs?: boolean } 
       ai: { enabled: false, reason: 'off', estimate: null },
       minutes: null,
     });
-    state.client.setQueryData(['meetings', 'next', 'status', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'next', 'status'], { meetingId: MEETING_ID }), {
       meetingId: MEETING_ID,
       title: 'Họp rà soát tiếp theo',
       startMinute: 540,
@@ -504,7 +523,7 @@ function seedRichPublishedCache(options: { includeSecondaryHandoffs?: boolean } 
       candidates: [{ day: '2026-12-28', added: false, itemTitle: 'Xác nhận lịch đào tạo' }],
       suggestions: [],
     });
-    state.client.setQueryData(['meetings', 'payPromise', 'check', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'payPromise', 'check'], { meetingId: MEETING_ID }), {
       meetingId: MEETING_ID,
       parties: [{ partyId: PARTY_ID, name: 'Công ty Minh Anh', pausedUntil: null }],
       proposal: {
@@ -515,10 +534,10 @@ function seedRichPublishedCache(options: { includeSecondaryHandoffs?: boolean } 
         itemId: null,
       },
     });
-    state.client.setQueryData(['meetings', 'links', 'list', { meetingId: MEETING_ID }], [
+    state.client.setQueryData(qk(['meetings', 'links', 'list'], { meetingId: MEETING_ID }), [
       { id: 'lnk-1', kind: 'party', targetId: PARTY_ID, label: 'Công ty Minh Anh' },
     ]);
-    state.client.setQueryData(['crm', 'contacts', 'conversations', { partyId: PARTY_ID }], [
+    state.client.setQueryData(qk(['crm', 'contacts', 'conversations'], { partyId: PARTY_ID }), [
       {
         id: 'conv-zalo-1',
         kind: 'direct',
@@ -526,13 +545,13 @@ function seedRichPublishedCache(options: { includeSecondaryHandoffs?: boolean } 
         lastMessageAt: '2026-12-20T03:00:00.000Z',
       },
     ]);
-    state.client.setQueryData(['meetings', 'minutesHr', 'list', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'minutesHr', 'list'], { meetingId: MEETING_ID }), {
       enabled: true,
       legalSignOffReady: true,
       items: [],
     });
     state.client.setQueryData(
-      ['sign', 'envelope', 'by_source', { sourceKind: 'meeting_minutes', sourceIds: [MEETING_ID] }],
+      qk(['sign', 'envelope', 'by_source'], { sourceKind: 'meeting_minutes', sourceIds: [MEETING_ID] }),
       { items: [] },
     );
   }
@@ -639,7 +658,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
   it('hides actionable eSign hub item and orphan Governance heading for a viewer reader without existing envelopes', () => {
     state.modules = ['kernel', 'meetings', 'notes', 'sign'];
     seedRichPublishedCache({ includeSecondaryHandoffs: false });
-    state.client.setQueryData(['org', 'get'], {
+    state.client.setQueryData(qk(['org', 'get']), {
       orgId: 'org-1',
       slug: 'acme',
       name: 'Acme VN',
@@ -647,12 +666,12 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
       members: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@acme.vn', role: 'viewer' }],
     });
     state.client.setQueryData(
-      ['meetings', 'results', 'get', { meetingId: MEETING_ID }],
+      qk(['meetings', 'results', 'get'], { meetingId: MEETING_ID }),
       makePublishedResults({ isRecorder: false }),
     );
-    state.client.setQueryData(['meetings', 'minutesEsign', 'get'], { enabled: true });
+    state.client.setQueryData(qk(['meetings', 'minutesEsign', 'get'], {}), { enabled: true });
     state.client.setQueryData(
-      ['sign', 'envelope', 'by_source', { sourceKind: 'meeting_minutes', sourceIds: [MEETING_ID] }],
+      qk(['sign', 'envelope', 'by_source'], { sourceKind: 'meeting_minutes', sourceIds: [MEETING_ID] }),
       { items: [] },
     );
 
@@ -792,7 +811,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
   it('blocks header hub acceptClean when an action item is being edited and forwards selected notebook to header save_minutes_note', async () => {
     seedRichPublishedCache({ includeSecondaryHandoffs: false });
     state.client.setQueryData(
-      ['meetings', 'results', 'get', { meetingId: MEETING_ID }],
+      qk(['meetings', 'results', 'get'], { meetingId: MEETING_ID }),
       makePublishedResults({
         items: [
           makeActionItem(CLEAN_ITEM_ID, { stage: 'draft', title: 'Gửi hợp đồng bản mềm', clean: true }),
@@ -800,7 +819,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
         ],
       }),
     );
-    state.client.setQueryData(['notes', 'notebooks', 'list'], {
+    state.client.setQueryData(qk(['notes', 'notebooks', 'list'], {}), {
       notebooks: [{ id: 'nb-sales', name: 'Kinh doanh', visibility: 'private', mine: true, stackName: null }],
       allCount: 1,
       unfiledCount: 0,
@@ -863,12 +882,12 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
     state.modules = ['kernel', 'meetings', 'notes', 'finance'];
     seedRichPublishedCache({ includeSecondaryHandoffs: false });
     state.client.setQueryData(
-      ['meetings', 'results', 'get', { meetingId: MEETING_ID }],
+      qk(['meetings', 'results', 'get'], { meetingId: MEETING_ID }),
       makePublishedResults({
         items: [makeActionItem(CLEAN_ITEM_ID, { status: 'accepted', clean: false })],
       }),
     );
-    state.client.setQueryData(['notes', 'meetingHandoffState', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['notes', 'meetingHandoffState'], { meetingId: MEETING_ID }), {
       summaryNoteId: 'note-saved-1',
       summaryNoteRevision: 1,
       summaryNoteDocKind: 'note',
@@ -876,14 +895,14 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
       summaryNoteReviewDueOn: null,
       actionItemTodos: [],
     });
-    state.client.setQueryData(['meetings', 'followup', 'replies', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'followup', 'replies'], { meetingId: MEETING_ID }), {
       recipients: [{ email: 'client@acme.vn', repliedAt: '2026-12-21T02:00:00.000Z' }],
     });
-    state.client.setQueryData(['meetings', 'minutesLink', 'list', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'minutesLink', 'list'], { meetingId: MEETING_ID }), {
       enabled: true,
       items: [{ id: 'ml-1', state: 'live' }],
     });
-    state.client.setQueryData(['meetings', 'payPromise', 'check', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'payPromise', 'check'], { meetingId: MEETING_ID }), {
       meetingId: MEETING_ID,
       parties: [{ partyId: PARTY_ID, name: 'Công ty Minh Anh', pausedUntil: '2026-12-30' }],
       proposal: {
@@ -916,7 +935,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
   it('tracks chat_post via QueryCache without fetching sensitive chat.preview and keeps queued->failed pending until sent', async () => {
     state.modules = ['kernel', 'meetings', 'notes'];
     seedRichPublishedCache({ includeSecondaryHandoffs: false });
-    state.client.setQueryData(['org', 'get'], {
+    state.client.setQueryData(qk(['org', 'get']), {
       orgId: 'org-1',
       slug: 'acme',
       name: 'Acme VN',
@@ -924,12 +943,12 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
       members: [{ userId: RECORDER_ID, displayName: 'Chị Lan', email: 'lan@acme.vn', role: 'member' }],
     });
     state.client.setQueryData(
-      ['meetings', 'results', 'get', { meetingId: MEETING_ID }],
+      qk(['meetings', 'results', 'get'], { meetingId: MEETING_ID }),
       makePublishedResults({
         items: [makeActionItem(CLEAN_ITEM_ID, { status: 'accepted', clean: false })],
       }),
     );
-    state.client.setQueryData(['notes', 'meetingHandoffState', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['notes', 'meetingHandoffState'], { meetingId: MEETING_ID }), {
       summaryNoteId: 'note-saved-1',
       summaryNoteRevision: 1,
       summaryNoteDocKind: 'note',
@@ -937,25 +956,14 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
       summaryNoteReviewDueOn: null,
       actionItemTodos: [],
     });
-    state.client.setQueryData(['meetings', 'followup', 'replies', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'followup', 'replies'], { meetingId: MEETING_ID }), {
       recipients: [{ email: 'client@acme.vn', repliedAt: '2026-12-21T02:00:00.000Z' }],
     });
-    state.client.setQueryData(['meetings', 'minutesLink', 'list', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'minutesLink', 'list'], { meetingId: MEETING_ID }), {
       enabled: true,
       items: [{ id: 'ml-1', state: 'live' }],
     });
     const channelId = '11111111-1111-4111-8111-111111111119';
-    state.client.setQueryData(['meetings', 'chat', 'channels'], {
-      channels: [
-        {
-          id: channelId,
-          kind: 'slack',
-          label: '#sales',
-          host: 'hooks.slack.com',
-          createdAt: '2026-12-01T00:00:00.000Z',
-        },
-      ],
-    });
 
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
@@ -984,15 +992,38 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
     expect(
       state.client
         .getQueryCache()
-        .findAll({ queryKey: ['meetings', 'chat', 'preview'] })
+        .findAll({ queryKey: [['meetings', 'chat', 'preview'], {}] })
         .every((q) => q.getObserversCount() === 0),
     ).toBe(true);
+
+    // When a member recorder opens the chat dialog, chat.preview populates the cache with channels;
+    // closing the dialog (removing chat.preview via gcTime: 0) must keep chat_post sticky in the hub.
+    await act(async () => {
+      state.client.setQueryData(qk(['meetings', 'chat', 'preview'], { meetingId: MEETING_ID }), {
+        channels: [
+          {
+            id: channelId,
+            kind: 'slack',
+            label: '#sales',
+            last: 'none',
+          },
+        ],
+      });
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="post-hub-review-chat_post"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="post-hub-all-done"]')).toBeNull();
+
+    await act(async () => {
+      state.client.removeQueries({ queryKey: [['meetings', 'chat', 'preview'], { input: { meetingId: MEETING_ID } }] });
+      await Promise.resolve();
+    });
     expect(container.querySelector('[data-testid="post-hub-review-chat_post"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="post-hub-all-done"]')).toBeNull();
 
     // A queued post that fails must stay pending (never falsely mark chat_post or allDone).
     await act(async () => {
-      state.client.setQueryData(['meetings', 'chat', 'status', { meetingId: MEETING_ID, channelId }], {
+      state.client.setQueryData(qk(['meetings', 'chat', 'status'], { meetingId: MEETING_ID, channelId }), {
         state: 'queued',
         code: null,
       });
@@ -1001,7 +1032,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
     expect(container.querySelector('[data-testid="post-hub-all-done"]')).toBeNull();
 
     await act(async () => {
-      state.client.setQueryData(['meetings', 'chat', 'status', { meetingId: MEETING_ID, channelId }], {
+      state.client.setQueryData(qk(['meetings', 'chat', 'status'], { meetingId: MEETING_ID, channelId }), {
         state: 'failed',
         code: 'CHANNEL_SERVER_ERROR',
       });
@@ -1011,7 +1042,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
 
     // Once PostOutcome polls meetings.chat.status and observes 'sent', chat_post transitions to done.
     await act(async () => {
-      state.client.setQueryData(['meetings', 'chat', 'status', { meetingId: MEETING_ID, channelId }], {
+      state.client.setQueryData(qk(['meetings', 'chat', 'status'], { meetingId: MEETING_ID, channelId }), {
         state: 'sent',
         code: null,
       });
@@ -1025,12 +1056,12 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
     state.modules = ['kernel', 'meetings', 'notes', 'crm', 'projects'];
     seedRichPublishedCache({ includeSecondaryHandoffs: true });
     state.client.setQueryData(
-      ['meetings', 'results', 'get', { meetingId: MEETING_ID }],
+      qk(['meetings', 'results', 'get'], { meetingId: MEETING_ID }),
       makePublishedResults({
         items: [makeActionItem(CLEAN_ITEM_ID, { status: 'accepted', clean: false })],
       }),
     );
-    state.client.setQueryData(['notes', 'meetingHandoffState', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['notes', 'meetingHandoffState'], { meetingId: MEETING_ID }), {
       summaryNoteId: 'note-saved-1',
       summaryNoteRevision: 1,
       summaryNoteDocKind: 'note',
@@ -1038,7 +1069,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
       summaryNoteReviewDueOn: null,
       actionItemTodos: [],
     });
-    state.client.setQueryData(['meetings', 'next', 'status', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'next', 'status'], { meetingId: MEETING_ID }), {
       meetingId: MEETING_ID,
       title: 'Họp rà soát',
       startMinute: 540,
@@ -1047,13 +1078,13 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
       candidates: [],
       suggestions: [],
     });
-    state.client.setQueryData(['meetings', 'payPromise', 'check', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'payPromise', 'check'], { meetingId: MEETING_ID }), {
       meetingId: MEETING_ID,
       parties: [],
       proposal: null,
     });
-    state.client.setQueryData(['meetings', 'links', 'list', { meetingId: MEETING_ID }], []);
-    state.client.setQueryData(['meetings', 'minutesLink', 'list', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'links', 'list'], { meetingId: MEETING_ID }), []);
+    state.client.setQueryData(qk(['meetings', 'minutesLink', 'list'], { meetingId: MEETING_ID }), {
       enabled: true,
       items: [{ id: 'ml-1', state: 'live' }],
     });
@@ -1139,12 +1170,12 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
       state.client.clear();
       seedRichPublishedCache({ includeSecondaryHandoffs: false });
       state.client.setQueryData(
-        ['meetings', 'results', 'get', { meetingId: MEETING_ID }],
+        qk(['meetings', 'results', 'get'], { meetingId: MEETING_ID }),
         makePublishedResults({
           items: [makeActionItem(CLEAN_ITEM_ID, { status: 'accepted', clean: false })],
         }),
       );
-      state.client.setQueryData(['notes', 'meetingHandoffState', { meetingId: MEETING_ID }], {
+      state.client.setQueryData(qk(['notes', 'meetingHandoffState'], { meetingId: MEETING_ID }), {
         summaryNoteId: 'note-saved-1',
         summaryNoteRevision: 1,
         summaryNoteDocKind: 'note',
@@ -1152,16 +1183,16 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
         summaryNoteReviewDueOn: null,
         actionItemTodos: [],
       });
-      state.client.setQueryData(['meetings', 'followup', 'replies', { meetingId: MEETING_ID }], {
+      state.client.setQueryData(qk(['meetings', 'followup', 'replies'], { meetingId: MEETING_ID }), {
         recipients: [{ email: 'client@acme.vn', repliedAt: '2026-12-21T02:00:00.000Z' }],
       });
-      state.client.setQueryData(['meetings', 'minutesLink', 'list', { meetingId: MEETING_ID }], {
+      state.client.setQueryData(qk(['meetings', 'minutesLink', 'list'], { meetingId: MEETING_ID }), {
         enabled: true,
         items: [{ id: 'ml-1', state: 'live' }],
       });
-      state.client.setQueryData(['meetings', 'minutesEsign', 'get'], { enabled: true });
+      state.client.setQueryData(qk(['meetings', 'minutesEsign', 'get'], {}), { enabled: true });
       state.client.setQueryData(
-        ['sign', 'envelope', 'by_source', { sourceKind: 'meeting_minutes', sourceIds: [MEETING_ID] }],
+        qk(['sign', 'envelope', 'by_source'], { sourceKind: 'meeting_minutes', sourceIds: [MEETING_ID] }),
         {
           items: [
             {
@@ -1215,12 +1246,12 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
     state.modules = ['kernel', 'meetings', 'notes', 'crm', 'social', 'finance'];
     seedRichPublishedCache({ includeSecondaryHandoffs: false });
     state.client.setQueryData(
-      ['meetings', 'results', 'get', { meetingId: MEETING_ID }],
+      qk(['meetings', 'results', 'get'], { meetingId: MEETING_ID }),
       makePublishedResults({
         items: [makeActionItem(CLEAN_ITEM_ID, { status: 'accepted', clean: false })],
       }),
     );
-    state.client.setQueryData(['notes', 'meetingHandoffState', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['notes', 'meetingHandoffState'], { meetingId: MEETING_ID }), {
       summaryNoteId: 'note-saved-1',
       summaryNoteRevision: 1,
       summaryNoteDocKind: 'note',
@@ -1228,20 +1259,20 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
       summaryNoteReviewDueOn: null,
       actionItemTodos: [],
     });
-    state.client.setQueryData(['meetings', 'followup', 'replies', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'followup', 'replies'], { meetingId: MEETING_ID }), {
       recipients: [{ email: 'client@acme.vn', repliedAt: '2026-12-21T02:00:00.000Z' }],
     });
-    state.client.setQueryData(['meetings', 'minutesLink', 'list', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'minutesLink', 'list'], { meetingId: MEETING_ID }), {
       enabled: true,
       items: [{ id: 'ml-1', state: 'live' }],
     });
     // Linked party exists, but has NO direct zalo_oa conversations.
-    state.client.setQueryData(['meetings', 'links', 'list', { meetingId: MEETING_ID }], [
+    state.client.setQueryData(qk(['meetings', 'links', 'list'], { meetingId: MEETING_ID }), [
       { id: 'lnk-1', kind: 'party', targetId: PARTY_ID, label: 'Công ty Minh Anh' },
     ]);
-    state.client.setQueryData(['crm', 'contacts', 'conversations', { partyId: PARTY_ID }], []);
+    state.client.setQueryData(qk(['crm', 'contacts', 'conversations'], { partyId: PARTY_ID }), []);
     // Two overdue parties linked, and recorder paused one of them through promisedOn.
-    state.client.setQueryData(['meetings', 'payPromise', 'check', { meetingId: MEETING_ID }], {
+    state.client.setQueryData(qk(['meetings', 'payPromise', 'check'], { meetingId: MEETING_ID }), {
       meetingId: MEETING_ID,
       parties: [
         { partyId: PARTY_ID, name: 'Công ty Minh Anh', pausedUntil: '2026-12-30' },
@@ -1278,11 +1309,11 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
     state.modules = ['kernel', 'meetings'];
     seedRichPublishedCache({ includeSecondaryHandoffs: false });
     state.client.setQueryData(
-      ['meetings', 'get', { meetingId: MEETING_ID }],
+      qk(['meetings', 'get'], { meetingId: MEETING_ID }),
       makeMeetingDetail({ isRecorder: false }),
     );
     state.client.setQueryData(
-      ['meetings', 'results', 'get', { meetingId: MEETING_ID }],
+      qk(['meetings', 'results', 'get'], { meetingId: MEETING_ID }),
       makePublishedResults({ isRecorder: false, items: [] }),
     );
 

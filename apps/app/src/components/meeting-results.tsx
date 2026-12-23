@@ -2,7 +2,7 @@
 // The summary, the decisions and the action items of a meeting on its page (#2580, M6 part A). The recorder types a summary and items as a draft only they
 // see, and one click shares them with the meeting's readers; a reader sees what was shared and makes a team task from an item: they confirm the title, pick the
 // date and the seat. Nothing here needs AI; the work Vy does for this screen arrives in a later step and lands in these same drafts.
-import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
+import { partialMatchKey, useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -1940,6 +1940,8 @@ interface PostHubCompletedFlags {
   portalUpdated: boolean;
   followupSent: boolean;
   payPromisePausedUntil: string | null;
+  chatPreviewHasChannels: boolean;
+  chatSent: boolean;
 }
 
 const EMPTY_POST_HUB_COMPLETED: PostHubCompletedFlags = {
@@ -1947,6 +1949,8 @@ const EMPTY_POST_HUB_COMPLETED: PostHubCompletedFlags = {
   portalUpdated: false,
   followupSent: false,
   payPromisePausedUntil: null,
+  chatPreviewHasChannels: false,
+  chatSent: false,
 };
 
 const ESIGN_NON_SENT_STATUSES = new Set<string>(['draft', 'voided', 'expired', 'declined']);
@@ -2031,72 +2035,8 @@ export function usePostMeetingHubData({
     queryFn: () => false,
     enabled: false,
   });
-  // Read chat.preview and chat.status strictly through QueryCache notifications (never mounting a
-  // useQuery observer on sensitive chat.preview, so no phantom audit rows are written on page load
-  // and ChatBody's gcTime: 0 fresh-preview behavior stays intact).
-  const [chatCacheState, setChatCacheState] = useState<{ hasPreviewChannels: boolean; hasSent: boolean }>({
-    hasPreviewChannels: false,
-    hasSent: false,
-  });
-  useEffect(() => {
-    setChatCacheState({ hasPreviewChannels: false, hasSent: false });
-    if (!isRecorder || !hasPublishedAny || typeof queryClient.getQueryCache !== 'function') return;
-    const cache = queryClient.getQueryCache();
-    const statusBaseKey = orpc.meetings.chat.status.key();
-    const previewBaseKey = orpc.meetings.chat.preview.key();
-    const keyPartMatches = (expected: unknown, actual: unknown): boolean => {
-      if (expected === actual) return true;
-      if (Array.isArray(expected) && Array.isArray(actual) && expected.length === actual.length) {
-        return expected.every((item, idx) => item === actual[idx]);
-      }
-      return false;
-    };
-    const matchesBaseForMeeting = (baseKey: unknown, queryKey: readonly unknown[]): boolean => {
-      if (!Array.isArray(baseKey) || queryKey.length <= baseKey.length) return false;
-      for (let i = 0; i < baseKey.length; i += 1) {
-        if (!keyPartMatches(baseKey[i], queryKey[i])) return false;
-      }
-      const tail = queryKey[baseKey.length] as
-        | { meetingId?: unknown; input?: { meetingId?: unknown } | undefined }
-        | undefined;
-      return (tail?.meetingId ?? tail?.input?.meetingId) === meetingId;
-    };
-    const recomputeChatState = () => {
-      let hasPreviewChannels = false;
-      let hasSent = false;
-      for (const entry of cache.findAll({ queryKey: previewBaseKey })) {
-        if (!matchesBaseForMeeting(previewBaseKey, entry.queryKey)) continue;
-        const channels = (entry.state.data as { channels?: ReadonlyArray<{ last?: unknown }> } | undefined)?.channels;
-        if (Array.isArray(channels) && channels.length > 0) {
-          hasPreviewChannels = true;
-          if (channels.some((ch) => ch.last === 'sent')) hasSent = true;
-        }
-      }
-      for (const entry of cache.findAll({ queryKey: statusBaseKey })) {
-        if (!matchesBaseForMeeting(statusBaseKey, entry.queryKey)) continue;
-        const status = (entry.state.data as { state?: unknown } | undefined)?.state;
-        if (status === 'sent') hasSent = true;
-      }
-      setChatCacheState((prev) =>
-        prev.hasPreviewChannels === hasPreviewChannels && prev.hasSent === hasSent
-          ? prev
-          : { hasPreviewChannels, hasSent },
-      );
-    };
-    recomputeChatState();
-    return cache.subscribe((event) => {
-      if (event.type !== 'updated' && event.type !== 'removed') return;
-      const qk = event.query.queryKey;
-      if (matchesBaseForMeeting(statusBaseKey, qk) || matchesBaseForMeeting(previewBaseKey, qk)) {
-        recomputeChatState();
-      }
-    });
-  }, [isRecorder, hasPublishedAny, meetingId]);
-
-  // Track in-session completion of Tier 2 handoff mutations (deal confirm, portal draft save,
-  // follow-up email send, payment reminder pause) via TanStack Query's shared MutationCache and
-  // persist per-meeting flags in queryClient cache so completion stays sticky across MutationCache GC,
-  // tab switches, and both inline and header hubs without altering child card APIs.
+  // Persist per-meeting sticky completion & chat-preview flags in queryClient cache so state stays
+  // synchronized across inline/header hubs, tab switches, MutationCache GC, and chat.preview gcTime: 0.
   const completedKey = useMemo(() => postHubCompletedKey(meetingId), [meetingId]);
   const completedQuery = useQuery<PostHubCompletedFlags>({
     queryKey: completedKey,
@@ -2106,6 +2046,61 @@ export function usePostMeetingHubData({
     staleTime: Infinity,
   });
   const completedMutations = completedQuery.data ?? EMPTY_POST_HUB_COMPLETED;
+
+  // Read chat.preview and chat.status strictly through QueryCache notifications using real
+  // @orpc/tanstack-query partial keys (never mounting a useQuery observer on sensitive chat.preview,
+  // so no phantom audit rows are written on page load and ChatBody's gcTime: 0 fresh-preview
+  // behavior stays intact).
+  useEffect(() => {
+    if (!isRecorder || !hasPublishedAny || typeof queryClient.getQueryCache !== 'function') return;
+    const cache = queryClient.getQueryCache();
+    const statusKey = orpc.meetings.chat.status.key({ input: { meetingId } });
+    const previewKey = orpc.meetings.chat.preview.key({ input: { meetingId } });
+    const scanChatCache = () => {
+      let hasPreviewChannels = false;
+      let hasSent = false;
+      for (const entry of cache.findAll({ queryKey: previewKey })) {
+        const channels = (entry.state.data as { channels?: ReadonlyArray<{ last?: unknown }> } | undefined)?.channels;
+        if (Array.isArray(channels) && channels.length > 0) {
+          hasPreviewChannels = true;
+          if (channels.some((ch) => ch.last === 'sent')) hasSent = true;
+        }
+      }
+      for (const entry of cache.findAll({ queryKey: statusKey })) {
+        const status = (entry.state.data as { state?: unknown } | undefined)?.state;
+        if (status === 'sent') hasSent = true;
+      }
+      if (hasPreviewChannels || hasSent) {
+        queryClient.setQueryData<PostHubCompletedFlags>(completedKey, (prev) => {
+          const base = prev ?? EMPTY_POST_HUB_COMPLETED;
+          const next: PostHubCompletedFlags = {
+            ...base,
+            chatPreviewHasChannels: base.chatPreviewHasChannels || hasPreviewChannels,
+            chatSent: base.chatSent || hasSent,
+          };
+          if (
+            prev !== undefined &&
+            next.chatPreviewHasChannels === base.chatPreviewHasChannels &&
+            next.chatSent === base.chatSent
+          ) {
+            return prev;
+          }
+          return next;
+        });
+      }
+    };
+    scanChatCache();
+    return cache.subscribe((event) => {
+      if (event.type !== 'updated') return;
+      const qk = event.query.queryKey;
+      if (partialMatchKey(qk, statusKey) || partialMatchKey(qk, previewKey)) {
+        scanChatCache();
+      }
+    });
+  }, [isRecorder, hasPublishedAny, meetingId, completedKey]);
+
+  // Track in-session completion of Tier 2 handoff mutations (deal confirm, portal draft save,
+  // follow-up email send, payment reminder pause) via TanStack Query's shared MutationCache.
   const payPromisePartyIdsKey = (payPromiseQuery.data?.parties ?? []).map((party) => party.partyId).join(',');
   useEffect(() => {
     if (typeof queryClient.getMutationCache !== 'function') return;
@@ -2178,6 +2173,7 @@ export function usePostMeetingHubData({
               ? payPromisePausedUntil
               : base.payPromisePausedUntil;
           const next: PostHubCompletedFlags = {
+            ...base,
             dealUpdated: base.dealUpdated || dealUpdated,
             portalUpdated: base.portalUpdated || portalUpdated,
             followupSent: base.followupSent || followupSent,
@@ -2331,11 +2327,11 @@ export function usePostMeetingHubData({
       zaloThreads.length > 0,
   );
 
-  const chatPosted = chatCacheState.hasSent;
+  const chatPosted = completedMutations.chatSent;
   const hasChatWebhook = Boolean(
     isRecorder &&
       hasPublishedAny &&
-      ((chatChannelsQuery.data?.channels.length ?? 0) > 0 || chatCacheState.hasPreviewChannels),
+      ((chatChannelsQuery.data?.channels.length ?? 0) > 0 || completedMutations.chatPreviewHasChannels),
   );
 
   const minutesLinkData = minutesLinkQuery.data;
