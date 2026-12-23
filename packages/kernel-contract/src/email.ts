@@ -3296,6 +3296,7 @@ export type EmailProviderRecordHealthInput = z.infer<typeof zEmailProviderRecord
 export const zEmailProviderRecordAuthFailureInput = z.strictObject({
   accountId: zId,
   code: z.string().trim().min(1).max(64),
+  expectedCredentialGeneration: z.number().int().min(1).nullable().optional(),
   expectedAccountUpdatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
 });
 export type EmailProviderRecordAuthFailureInput = z.infer<typeof zEmailProviderRecordAuthFailureInput>;

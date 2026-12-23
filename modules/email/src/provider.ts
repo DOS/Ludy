@@ -298,13 +298,19 @@ export const emailProviderConfigure = defineCommand({
       throw new DomainError('EMAIL_PROVIDER_INVALID', 422, 'Thiếu khóa webhook đã niêm phong');
     }
     if (isSameAccountUpdate) {
+      const outboundDeliveryChanged =
+        Boolean(input.credential) ||
+        sesRegion !== existing.ses_region ||
+        sesConfigurationSet !== existing.ses_configuration_set ||
+        postmarkMessageStream !== existing.postmark_message_stream ||
+        postmarkBroadcastStream !== existing.postmark_broadcast_stream;
       saved = (await ctx.trx
         .updateTable('ludy_email.provider_account')
         .set({
           status: 'active',
           webhook_configured: input.webhookConfigured,
           masked_key_hint: input.maskedKeyHint,
-          credential_generation: input.credential ? existing.credential_generation + 1 : existing.credential_generation,
+          credential_generation: outboundDeliveryChanged ? existing.credential_generation + 1 : existing.credential_generation,
           ses_region: sesRegion,
           ses_configuration_set: sesConfigurationSet,
           ses_sns_topic_arn: sesSnsTopicArn,
@@ -448,7 +454,9 @@ export const emailProviderRecordHealth = defineCommand({
     const isUnverifiedSenderPause =
       existing.last_error_code === 'RESEND_DOMAIN_NOT_VERIFIED' ||
       existing.last_error_code === 'SES_DOMAIN_NOT_VERIFIED' ||
-      existing.last_error_code === 'BYO_SENDER_DOMAIN_REQUIRED';
+      existing.last_error_code === 'BYO_SENDER_DOMAIN_REQUIRED' ||
+      (existing.last_error_code !== null &&
+        /^SES_\d+_(?:MessageRejected|MailFromDomainNotVerifiedException)$/.test(existing.last_error_code));
     const keepAuthPause =
       existing.status === 'auth_error' &&
       input.status === 'ok' &&
@@ -551,20 +559,22 @@ export const emailProviderRecordAuthFailure = defineCommand({
   handler: async (ctx, input): Promise<{ recorded: boolean }> => {
     const existing = await ctx.trx
       .selectFrom('ludy_email.provider_account')
-      .select(['id', 'provider', 'updated_at'])
+      .select(['id', 'provider', 'credential_generation'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.accountId)
       .where('is_active', '=', true)
       .forUpdate()
       .executeTakeFirst();
     if (!existing) return { recorded: false };
-    // Ignore stale in-flight auth failures if the owner has already updated credentials or health since this send started.
-    if (input.expectedAccountUpdatedAt) {
-      const expectedMs = Date.parse(input.expectedAccountUpdatedAt);
-      const currentMs = Math.floor(new Date(existing.updated_at).getTime());
-      if (Number.isFinite(expectedMs) && currentMs !== expectedMs) {
-        return { recorded: false };
-      }
+    // Ignore stale in-flight auth failures only if the owner rotated credentials or changed outbound delivery
+    // settings (credential_generation bumped). Never reject on updated_at alone, because concurrent health checks
+    // or sibling auth failures bump updated_at without repairing credentials.
+    if (
+      input.expectedCredentialGeneration !== undefined &&
+      input.expectedCredentialGeneration !== null &&
+      existing.credential_generation !== input.expectedCredentialGeneration
+    ) {
+      return { recorded: false };
     }
     await ctx.trx
       .updateTable('ludy_email.provider_account')

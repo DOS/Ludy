@@ -182,7 +182,6 @@ export async function configureEmailProviderAccount(args: {
   const sameProvider = existing !== null && existing.account.provider === args.input.provider;
   const accountId = sameProvider ? existing.account.id : randomUUID();
   const webhookKey = sameProvider ? existing.webhookKey : randomBytes(16).toString('hex');
-  let existingOutbound: EmailProviderOutboundSecretPayload | null = null;
   let existingWebhook: EmailProviderWebhookSecretPayload | null = null;
   let nextOutbound: EmailProviderOutboundSecretPayload | null = null;
   let nextWebhook: EmailProviderWebhookSecretPayload | null = null;
@@ -240,6 +239,13 @@ export async function configureEmailProviderAccount(args: {
     } else if (args.input.provider === 'ses') {
       const incomingAccessKey = args.input.accessKeyId?.trim() ?? '';
       const incomingSecretKey = args.input.secretAccessKey?.trim() ?? '';
+      if (Boolean(incomingAccessKey) !== Boolean(incomingSecretKey)) {
+        throw new DomainError(
+          'EMAIL_PROVIDER_INVALID',
+          422,
+          'Khi thay đổi khóa Amazon SES, vui lòng nhập đồng thời cả AWS Access Key ID và Secret Access Key',
+        );
+      }
       if (!incomingAccessKey && !incomingSecretKey) {
         if (sameProvider && existing.outboundCredential) {
           nextOutbound = null;
@@ -252,39 +258,15 @@ export async function configureEmailProviderAccount(args: {
           );
         }
       } else {
-        let accessKeyId = incomingAccessKey;
-        let secretAccessKey = incomingSecretKey;
-        if ((!accessKeyId || !secretAccessKey) && sameProvider) {
-          const openedOut = openExistingOutboundPayload(broker, args.orgId, existing);
-          if (openedOut.state === 'key_unknown') {
-            throw new DomainError(
-              'SERVICE_UNAVAILABLE',
-              503,
-              'Máy chủ tạm thời chưa có khóa giải mã thông tin kết nối email; vui lòng thử lại sau khi hoàn tất luân chuyển khóa',
-            );
-          }
-          if (openedOut.state === 'unopenable') {
-            throw new DomainError(
-              'EMAIL_PROVIDER_SECRET_UNREADABLE',
-              409,
-              'Không thể đọc khóa Amazon SES đã lưu để cập nhật một phần; vui lòng nhập lại cả Access Key ID và Secret Access Key',
-            );
-          }
-          if (openedOut.state === 'ok' && openedOut.payload.provider === 'ses') {
-            existingOutbound = openedOut.payload;
-            accessKeyId = accessKeyId || openedOut.payload.accessKeyId;
-            secretAccessKey = secretAccessKey || openedOut.payload.secretAccessKey;
-          }
-        }
-        if (!accessKeyId || !secretAccessKey || !isPrintableAsciiToken(accessKeyId) || !isPrintableAsciiToken(secretAccessKey)) {
+        if (!isPrintableAsciiToken(incomingAccessKey) || !isPrintableAsciiToken(incomingSecretKey)) {
           throw new DomainError(
             'EMAIL_PROVIDER_INVALID',
             422,
             'Vui lòng nhập đầy đủ AWS Access Key ID và Secret Access Key hợp lệ cho Amazon SES',
           );
         }
-        nextOutbound = { provider: 'ses', accessKeyId, secretAccessKey };
-        maskedKeyHint = maskProviderKey(accessKeyId);
+        nextOutbound = { provider: 'ses', accessKeyId: incomingAccessKey, secretAccessKey: incomingSecretKey };
+        maskedKeyHint = maskProviderKey(incomingAccessKey);
       }
 
       sesRegion = args.input.sesRegion;
@@ -345,6 +327,13 @@ export async function configureEmailProviderAccount(args: {
       const incomingWhSecret = args.input.webhookSecret?.trim() ?? '';
       const incomingWhUser = args.input.webhookUsername?.trim() ?? '';
       const incomingWhPass = args.input.webhookPassword?.trim() ?? '';
+      if (!args.input.clearWebhookBasicAuth && Boolean(incomingWhUser) !== Boolean(incomingWhPass)) {
+        throw new DomainError(
+          'EMAIL_PROVIDER_INVALID',
+          422,
+          'Khi cập nhật Postmark webhook Basic Auth, vui lòng nhập đồng thời cả tên đăng nhập và mật khẩu',
+        );
+      }
       const touchWebhook =
         Boolean(incomingWhSecret) ||
         Boolean(incomingWhUser) ||
@@ -473,8 +462,6 @@ export async function configureEmailProviderAccount(args: {
 
     return attachProviderWebhookUrl(saved, args.apiBaseUrl);
   } finally {
-    clearOutboundPayload(existingOutbound);
-    existingOutbound = null;
     clearWebhookPayload(existingWebhook);
     existingWebhook = null;
     clearOutboundPayload(nextOutbound);

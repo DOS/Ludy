@@ -1117,6 +1117,58 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     expect(sendOnlyWhilePaused.account.status).toBe('auth_error');
     expect(sendOnlyWhilePaused.account.lastErrorCode).toBe('SES_403');
 
+    // Reject partial SES credential updates (only accessKeyId without secretAccessKey) instead of pairing new+old.
+    await expect(
+      configureEmailProviderAccount({
+        runtime: api,
+        broker: vault1,
+        orgId: sesOrg.orgId,
+        actor: asFreshOwner(sesOrg.owner),
+        input: {
+          provider: 'ses',
+          sesRegion: 'ap-southeast-1',
+          accessKeyId: 'AKIAIOSFODNN7NEWKEY1',
+          idempotencyKey: randomUUID(),
+        },
+        apiBaseUrl: 'https://api.ludy.test',
+      }),
+    ).rejects.toMatchObject({ code: 'EMAIL_PROVIDER_INVALID', status: 422 });
+
+    // Verify SES unverified-sender code (SES_400_MessageRejected) stays paused even when GetAccount returns SES_OK,
+    // and record_auth_failure still persists after a concurrent health check bumps updated_at.
+    await worker.execute(
+      'email.provider.record_auth_failure',
+      { accountId: sesAccRow.account!.id, code: 'SES_400_MessageRejected', expectedCredentialGeneration: 1 },
+      { actor: { type: 'system', component: 'test.mail' }, orgId: sesOrg.orgId },
+    );
+    const sesUnverifiedWhilePaused = await testEmailProviderAccount({
+      runtime: api,
+      broker: vault1,
+      orgId: sesOrg.orgId,
+      actor: asFreshOwner(sesOrg.owner),
+      idempotencyKey: randomUUID(),
+      apiBaseUrl: 'https://api.ludy.test',
+      fetch: async () => new Response(JSON.stringify({ ProductionAccessEnabled: true, SendingEnabled: true }), { status: 200 }),
+    });
+    expect(sesUnverifiedWhilePaused.ok).toBe(false);
+    expect(sesUnverifiedWhilePaused.status).toBe('auth_error');
+    expect(sesUnverifiedWhilePaused.code).toBe('UNVERIFIED_SENDER_RESAVE_REQUIRED');
+    expect(sesUnverifiedWhilePaused.account.lastErrorCode).toBe('SES_400_MessageRejected');
+
+    // Concurrent updated_at bump from record_health must NOT block record_auth_failure for the same credential generation.
+    const sameGenFail = await worker.execute<{ recorded: boolean }>(
+      'email.provider.record_auth_failure',
+      { accountId: sesAccRow.account!.id, code: 'SES_403', expectedCredentialGeneration: 1 },
+      { actor: { type: 'system', component: 'test.mail' }, orgId: sesOrg.orgId },
+    );
+    expect(sameGenFail.recorded).toBe(true);
+    const staleGenFail = await worker.execute<{ recorded: boolean }>(
+      'email.provider.record_auth_failure',
+      { accountId: sesAccRow.account!.id, code: 'SES_401_STALE', expectedCredentialGeneration: 99 },
+      { actor: { type: 'system', component: 'test.mail' }, orgId: sesOrg.orgId },
+    );
+    expect(staleGenFail.recorded).toBe(false);
+
     // Verify send-only Resend test while paused in auth_error also preserves status + original lastErrorCode.
     const resendPausedOrg = await makeOrg();
     const resendPausedCfg = await configureEmailProviderAccount({
@@ -1129,7 +1181,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     });
     await worker.execute(
       'email.provider.record_auth_failure',
-      { accountId: resendPausedCfg.account.id, code: 'RESEND_403' },
+      { accountId: resendPausedCfg.id, code: 'RESEND_403' },
       { actor: { type: 'system', component: 'test.mail' }, orgId: resendPausedOrg.orgId },
     );
     const resendSendOnlyWhilePaused = await testEmailProviderAccount({
@@ -1149,6 +1201,23 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     expect(resendSendOnlyWhilePaused.code).toBe('RESEND_SEND_ONLY_RESAVE_REQUIRED');
     expect(resendSendOnlyWhilePaused.account.status).toBe('auth_error');
     expect(resendSendOnlyWhilePaused.account.lastErrorCode).toBe('RESEND_403');
+
+    // Reject partial Postmark Basic Auth updates (username without password) instead of pairing new+old.
+    await expect(
+      configureEmailProviderAccount({
+        runtime: api,
+        broker: vault1,
+        orgId: resendPausedOrg.orgId,
+        actor: asFreshOwner(resendPausedOrg.owner),
+        input: {
+          provider: 'postmark',
+          serverToken: `pm_partial_${randomBytes(8).toString('hex')}`,
+          webhookUsername: 'only-user',
+          idempotencyKey: randomUUID(),
+        },
+        apiBaseUrl: 'https://api.ludy.test',
+      }),
+    ).rejects.toMatchObject({ code: 'EMAIL_PROVIDER_INVALID', status: 422 });
 
     // 5d. Rotating a Resend API key on the same account increments credential_generation so an ambiguous
     //     Resend send from generation 1 is never double-sent under the new key/team (ACCOUNT_CHANGED).

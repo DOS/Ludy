@@ -247,8 +247,8 @@ type ResolvedOrgMailer =
   | { kind: 'platform'; mailer: MailProvider }
   | { kind: 'byo_paused'; reason: string }
   | { kind: 'byo_unentitled'; accountId: string; credentialGeneration: number; provider: EmailByoProvider }
-  | { kind: 'byo_ok'; accountId: string; credentialGeneration: number; accountUpdatedAt: string; mailer: MailProvider; clearSecrets: () => void }
-  | { kind: 'byo_failed'; accountId: string; credentialGeneration: number; accountUpdatedAt: string; provider: EmailByoProvider; code: string };
+  | { kind: 'byo_ok'; accountId: string; credentialGeneration: number; mailer: MailProvider; clearSecrets: () => void }
+  | { kind: 'byo_failed'; accountId: string; credentialGeneration: number; provider: EmailByoProvider; code: string };
 
 function byoFallbackFrom(defaultSenderDomain: string): string {
   return `no-reply@${defaultSenderDomain.toLowerCase()}`;
@@ -282,7 +282,6 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: s
   if (!row.default_sender_domain) {
     return { kind: 'byo_paused', reason: 'BYO_SENDER_DOMAIN_REQUIRED' };
   }
-  const accountUpdatedAt = new Date(row.account_updated_at).toISOString();
   // A missing worker credential broker is a server-side fault, not bad tenant credentials: pause without failing
   // the mail or corrupting provider_account.status to auth_error, and alert ops.
   if (!deps.broker || deps.broker.id === 'none') {
@@ -290,7 +289,7 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: s
     return { kind: 'byo_paused', reason: 'BYO_BROKER_UNAVAILABLE' };
   }
   if (!row.key_id || !row.envelope) {
-    return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, accountUpdatedAt, provider: row.provider, code: 'BYO_SECRET_MISSING' };
+    return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, provider: row.provider, code: 'BYO_SECRET_MISSING' };
   }
   const envelopeCopy = Buffer.from(row.envelope);
   let rawSecretJson: string | null = null;
@@ -302,7 +301,7 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: s
     );
     const parsed = zEmailProviderOutboundSecretPayload.safeParse(JSON.parse(rawSecretJson));
     if (!parsed.success || parsed.data.provider !== row.provider) {
-      return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, accountUpdatedAt, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
+      return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
     }
     secretPayload = parsed.data;
   } catch (error) {
@@ -312,7 +311,7 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: s
       opsAlert(`[mail] ALERT BYO email provider sealing key ${row.key_id} unknown on worker; pausing BYO dispatch`);
       return { kind: 'byo_paused', reason: 'BYO_KEY_UNKNOWN' };
     }
-    return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, accountUpdatedAt, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
+    return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
   } finally {
     envelopeCopy.fill(0);
     rawSecretJson = null;
@@ -345,7 +344,7 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: s
     } else if (secretPayload.provider === 'ses') {
       if (!row.ses_region) {
         clearSecrets();
-        return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, accountUpdatedAt, provider: row.provider, code: 'BYO_CONFIG_INVALID' };
+        return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, provider: row.provider, code: 'BYO_CONFIG_INVALID' };
       }
       mailer = createSesProvider({
         region: row.ses_region,
@@ -367,10 +366,10 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: s
         ...fetchOpt,
       });
     }
-    return { kind: 'byo_ok', accountId: row.account_id, credentialGeneration, accountUpdatedAt, mailer, clearSecrets };
+    return { kind: 'byo_ok', accountId: row.account_id, credentialGeneration, mailer, clearSecrets };
   } catch {
     clearSecrets();
-    return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, accountUpdatedAt, provider: row.provider, code: 'BYO_CONFIG_INVALID' };
+    return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, provider: row.provider, code: 'BYO_CONFIG_INVALID' };
   }
 }
 
@@ -435,7 +434,7 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
       await deps.runtime
         .execute(
           'email.provider.record_auth_failure',
-          { accountId: resolved.accountId, code: resolved.code, expectedAccountUpdatedAt: resolved.accountUpdatedAt },
+          { accountId: resolved.accountId, code: resolved.code, expectedCredentialGeneration: resolved.credentialGeneration },
           ctx,
         )
         .catch((error: unknown) => console.error(`[mail] byo auth failure ${job.messageId.slice(0, 8)} not recorded: ${mailErrorCode(error)}`));
@@ -453,7 +452,7 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
         await deps.runtime
           .execute(
             'email.provider.record_auth_failure',
-            { accountId: resolved.accountId, code: result.code, expectedAccountUpdatedAt: resolved.accountUpdatedAt },
+            { accountId: resolved.accountId, code: result.code, expectedCredentialGeneration: resolved.credentialGeneration },
             ctx,
           )
           .catch((error: unknown) => console.error(`[mail] byo auth failure ${job.messageId.slice(0, 8)} not recorded: ${mailErrorCode(error)}`));
