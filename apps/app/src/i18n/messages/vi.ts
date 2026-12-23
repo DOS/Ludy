@@ -26969,7 +26969,7 @@ export const vi = {
   memberRoles: {
     roles: {
       finance: {
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' }, chief_accountant: 'Kế toán trưởng', accountant: 'Kế toán viên', viewer: 'Xem số liệu kế toán', entity_chief_accountant: 'Kế toán trưởng của pháp nhân' },
+        chief_accountant: 'Kế toán trưởng', accountant: 'Kế toán viên', viewer: 'Xem số liệu kế toán', entity_chief_accountant: 'Kế toán trưởng của pháp nhân' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Nhân viên kinh doanh' },
       desk: { agent: 'Chăm sóc khách hàng' },
@@ -26978,7 +26978,7 @@ export const vi = {
     },
     hints: {
       finance: {
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
+
         chief_accountant: 'Duyệt các đề xuất ghi sổ, mở khóa tháng đã khóa sổ và đánh dấu đã nộp tờ khai GTGT, như chủ sở hữu.',
         accountant: 'Cho biết thành viên làm kế toán. Chưa thêm quyền nào ngoài quyền của vai trò cơ bản, trừ quyền làm việc với Vy nếu chủ sở hữu không từ chối.',
         viewer: 'Cho biết thành viên chỉ theo dõi số liệu kế toán. Chưa thêm quyền nào ngoài quyền của vai trò cơ bản.',
@@ -30923,7 +30923,7 @@ export const vi = {
         session: { revoke: 'Đã đăng xuất một phiên đăng nhập' },
       },
       finance: {
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
+
         journal: { reverse: 'Đã đảo một bút toán' },
         journal_voucher: {
         record: 'Đã ghi sổ một phiếu kế toán' },
@@ -30977,7 +30977,7 @@ export const vi = {
         calendar_connection: 'Kết nối lịch',
       },
       finance: {
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
+
         document: 'Chứng từ',
         purchase_document: 'Hóa đơn mua vào',
         journal_entry: 'Bút toán',
@@ -48887,7 +48887,7 @@ export const vi = {
       ad_invoice: {
         posting_status: 'Xem trạng thái hạch toán của các hóa đơn quảng cáo',
       },
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
+
       sales_order: {
         period_activity: 'Đọc danh sách đơn hàng bán phát sinh hóa đơn hoặc thu tiền công nợ 131 trong kỳ',
         settlement: 'Xem chi tiết đơn hàng bán, các chứng từ thanh toán và số tiền còn thiếu',

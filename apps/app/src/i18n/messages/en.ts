@@ -26950,7 +26950,7 @@ export const en = {
   memberRoles: {
     roles: {
       finance: {
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' }, chief_accountant: 'Chief accountant', accountant: 'Accountant', viewer: 'Accounting viewer', entity_chief_accountant: 'Entity chief accountant' },
+        chief_accountant: 'Chief accountant', accountant: 'Accountant', viewer: 'Accounting viewer', entity_chief_accountant: 'Entity chief accountant' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Sales' },
       desk: { agent: 'Customer support' },
@@ -26959,7 +26959,7 @@ export const en = {
     },
     hints: {
       finance: {
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
+
         chief_accountant: 'Approves posting proposals, unlocks locked months and marks VAT returns filed, as an owner does.',
         accountant: 'Says the member keeps the books. Adds no permission beyond the base role yet, except working with Vy, unless an owner denies it.',
         viewer: 'Says the member only follows the accounting figures. Adds no permission beyond the base role yet.',
@@ -30903,7 +30903,7 @@ export const en = {
         session: { revoke: 'Signed out a session' },
       },
       finance: {
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
+
         journal: { reverse: 'Reversed a journal entry' },
         journal_voucher: {
         record: 'Posted an accounting voucher' },
@@ -30957,7 +30957,7 @@ export const en = {
         calendar_connection: 'Calendar connection',
       },
       finance: {
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
+
         document: 'Document',
         purchase_document: 'Purchase invoice',
         journal_entry: 'Journal entry',
@@ -48862,7 +48862,7 @@ export const en = {
       ad_invoice: {
         posting_status: 'Read the posting status of ad invoices',
       },
-      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
+
       sales_order: {
         period_activity: 'Read sales orders with sales invoice or AR 131 receipt activity in a period',
         settlement: 'Read sales order details, payment documents, and remaining amount',
