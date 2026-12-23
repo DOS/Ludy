@@ -118,6 +118,7 @@ describe('createPostmarkProvider outbound send (#11939)', () => {
 
     expect(call.body.Headers).toEqual([
       { Name: 'Message-ID', Value: '<msg-001@mail.example.com>' },
+      { Name: 'X-PM-KeepID', Value: 'true' },
       { Name: 'In-Reply-To', Value: '<parent-001@mail.example.com>' },
       { Name: 'References', Value: '<root@mail.example.com> <parent-001@mail.example.com>' },
       { Name: 'List-Unsubscribe', Value: '<https://app.example.com/u/tok123>, <mailto:unsubscribe@mail.example.com>' },

@@ -613,6 +613,11 @@ describe('pilot-check settings', () => {
     expect(checkEnv(postmarkWithSecret).find((r) => r.item === 'Outbound mail' && r.status === 'pass')?.message).toContain(
       'with authenticated webhooks',
     );
+    expect(
+      checkEnv({ ...postmarkWithSecret, POSTMARK_BROADCAST_MESSAGE_STREAM: undefined }).some(
+        (r) => r.item === 'Outbound mail' && r.status === 'manual' && r.message.includes('POSTMARK_BROADCAST_MESSAGE_STREAM'),
+      ),
+    ).toBe(true);
 
     const postmarkWithBasic: Env = {
       ...postmarkBase,

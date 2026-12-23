@@ -1213,6 +1213,16 @@ export function checkEnv(env: Env, now: number = Date.now()): CheckResult[] {
           },
         ]
       : []),
+    ...(mailProvider === 'postmark' && !value(env, 'POSTMARK_BROADCAST_MESSAGE_STREAM')
+      ? [
+          {
+            item: 'Outbound mail',
+            status: 'manual' as const,
+            message:
+              'POSTMARK_BROADCAST_MESSAGE_STREAM is unset: marketing campaigns will share the transactional Postmark stream; set a dedicated Broadcast Message Stream ID before running marketing sends',
+          },
+        ]
+      : []),
     ...checkIntegrations(env),
     { item: 'Owner sign-off', status: 'manual', message: 'the owner records the sign-off in issue #308' },
   );

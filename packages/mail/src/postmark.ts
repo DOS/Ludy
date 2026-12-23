@@ -217,7 +217,12 @@ function buildPostmarkPayload(
   const headersList: Array<{ Name: string; Value: string }> = [];
   if (mail.messageId) {
     const cleaned = stripControl(mail.messageId);
-    if (cleaned.length > 0) headersList.push({ Name: 'Message-ID', Value: cleaned });
+    if (cleaned.length > 0) {
+      headersList.push({ Name: 'Message-ID', Value: cleaned });
+      // Postmark rewrites custom Message-ID headers to <id>@mtasv.net unless X-PM-KeepID is set,
+      // which would break Ludy reply threading and campaign/follow-up attribution.
+      headersList.push({ Name: 'X-PM-KeepID', Value: 'true' });
+    }
   }
   if (mail.inReplyTo) {
     const cleaned = stripControl(mail.inReplyTo);
