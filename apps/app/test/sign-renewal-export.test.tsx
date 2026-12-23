@@ -183,7 +183,7 @@ describe('SignRenewalCalendar CSV & .ics 1-click export (#12007)', () => {
     expect(csv).toContain(`"'=CMD(""calc"")"`);
     expect(csv).toContain('"Công ty A, ""Miền Nam"""');
     expect(csv).toContain(',24000000,VND,');
-    expect(csv).toContain("'  +SUM(A1:A2)");
+    expect(csv).toContain("'+SUM(A1:A2)");
     expect(csv).toContain(',1250.50,USD,');
   });
 
