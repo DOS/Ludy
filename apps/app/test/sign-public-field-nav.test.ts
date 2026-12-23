@@ -15,6 +15,7 @@ import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
 
 const EMPTY_LOGIC_EVAL: EvaluateSignFieldLogicResult = {
   visibleByFieldId: {},
+  hiddenFieldIds: [],
   computedFormulas: {},
   formulaErrors: {},
   computedPricingTables: {},
@@ -95,7 +96,7 @@ describe('Wave 39A: public-sign-field-nav deterministic ordering and progress (#
       'f-att': {
         attachment: {
           fileId: 'file-1',
-          fileName: 'cccd.pdf',
+          filename: 'cccd.pdf',
           mimeType: 'application/pdf',
           sizeBytes: 12000,
           sha256: 'abc',

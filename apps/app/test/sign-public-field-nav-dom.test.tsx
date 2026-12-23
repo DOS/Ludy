@@ -9,6 +9,15 @@ import { catalog } from '../src/i18n/runtime.ts';
 import type { PublicDirectSignViewState, PublicSignField, PublicSignViewState } from '../src/lib/sign-api.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
+vi.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'http://localhost:8080',
+  apiUrl: (path: string) => path,
+  apiFetch: vi.fn(),
+  apiErrorFromResponse: vi.fn(),
+  retryWhileBusy: vi.fn(),
+  getCurrentOrg: () => 'org-alpha',
+}));
+
 vi.mock('../src/components/sign/pdf-canvas-viewer.tsx', () => ({
   PdfCanvasViewer: ({
     pageNumber,
@@ -85,6 +94,7 @@ const READY_CEREMONY_VIEW: Extract<PublicSignViewState, { state: 'ready' }> = {
   signerName: 'Nguyễn Văn A',
   roleLabel: 'Bên B',
   signerRole: 'signer',
+  expiresAt: null,
   pageCount: 2,
   fields: SAMPLE_FIELDS,
 };
@@ -100,6 +110,7 @@ const READY_DIRECT_VIEW: Extract<PublicDirectSignViewState, { state: 'ready' }> 
   pageCount: 1,
   fieldCount: 2,
   emailRequired: true,
+  requireEmailOtp: false,
   hasCountersigner: false,
   countersignerRoleLabel: null,
   otpVerified: false,
@@ -116,12 +127,7 @@ describe('Wave 39A: Public signing ceremony & direct link field progress pill an
 
   afterEach(async () => {
     (FakeDomNode.prototype as unknown as { scrollIntoView?: unknown }).scrollIntoView = origScrollIntoView;
-    if (root) {
-      await act(async () => {
-        root?.unmount();
-      });
-      root = null;
-    }
+    root = null;
     if (harness) {
       await harness.teardownScopedDom();
       harness = null;
@@ -175,10 +181,11 @@ describe('Wave 39A: Public signing ceremony & direct link field progress pill an
 
   it('jumps in (pageNumber, y, x) order on click and Alt+N, and announces missing count on submit attempt in /-/sign', async () => {
     harness = createScopedDomHarness();
-    harness.installScopedDom();
-    const container = harness.document.createElement('div');
-    harness.document.body.appendChild(container);
+    const body = harness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
 
     const onPageChange = vi.fn();
     const onJumpToNext = vi.fn();
@@ -269,10 +276,11 @@ describe('Wave 39A: Public signing ceremony & direct link field progress pill an
 
   it('ignores Alt+N while signature pad is open and does not skip field B after completing field A', async () => {
     harness = createScopedDomHarness();
-    harness.installScopedDom();
-    const container = harness.document.createElement('div');
-    harness.document.body.appendChild(container);
+    const body = harness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
 
     const onOpenPad = vi.fn();
     const scrollSpy = vi.fn();
@@ -425,10 +433,11 @@ describe('Wave 39A: Public signing ceremony & direct link field progress pill an
 
   it('renders sticky progress pill and jump-nav on /-/sign/d and announces missing count on submit', async () => {
     harness = createScopedDomHarness();
-    harness.installScopedDom();
-    const container = harness.document.createElement('div');
-    harness.document.body.appendChild(container);
+    const body = harness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
 
     const onStart = vi.fn((e: { preventDefault: () => void }) => e.preventDefault());
     const scrollSpy = vi.fn();
