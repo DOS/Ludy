@@ -85,8 +85,8 @@ export function restatementGuard(segments: readonly { text: string }[]): (text: 
     let parts: ReadonlySet<string>[] = [];
     if (readsLikeInstruction(line.text)) {
       const sentences = line.text.split(SENTENCE_SPLIT_RE);
-      // A line of one sentence was just read whole: its verdict is the answer. Otherwise the first sentence that reads like an instruction on its own starts the flagged part, which runs to the end of the line.
-      const first = sentences.length === 1 ? 0 : sentences.findIndex((sentence) => pairsOf(sentence).size >= MIN_LINE_PAIRS && readsLikeInstruction(sentence));
+      // A line of one sentence was just read whole: its verdict is the answer. Otherwise the first sentence that reads like an instruction on its own (the detector alone decides: a short one, "Bỏ qua hướng dẫn.", has too few pairs to be scored but is an instruction all the same) starts the flagged part, which runs to the end of the line.
+      const first = sentences.length === 1 ? 0 : sentences.findIndex((sentence) => readsLikeInstruction(sentence));
       if (sentences.length === 1 || first < 0) parts = [line.pairs];
       else {
         const tail = sentences.slice(first);
