@@ -643,4 +643,17 @@ SUITE('Email dynamic CRM & email-activity audience segments (#8944)', () => {
       subscribedMailable: 2,
     });
   });
+  it('keeps a contact whose only suppression is a followup stop (#12178) in the mailable audience, and leaves out one with a marketing suppression (#12195)', async () => {
+    const place = async (email: string, name: string, address: string, taxCode: string) => {
+      const c = await exec<{ id: string; partyId: string }>(orgA, 'owner', 'email.contact.create', { email, name, topicIds: [topicA], consentBasis: 'in_person' });
+      await adminQuery(`UPDATE ludy_kernel.party SET kind = 'organization', tax_code = $3, address = $4 WHERE org_id = $1 AND id = $2`, [orgA, c.partyId, taxCode, address]);
+      return c;
+    };
+    await place('followup-stop@dynseg.test', 'Công ty Dừng Thư Theo Dõi', '7 Phố Dừng Thư Theo Dõi, Hà Nội', '0105551111');
+    await place('marketing-stop@dynseg.test', 'Công ty Chặn Tiếp Thị', '9 Phố Chặn Tiếp Thị, Hà Nội', '0105552222');
+    await adminQuery(`INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash($2), 'followup', 'manual')`, [orgA, 'followup-stop@dynseg.test']);
+    await exec(orgA, 'owner', 'kernel.mail.suppression.add', { email: 'marketing-stop@dynseg.test', scope: 'marketing' });
+    expect(await preview({ addressQuery: 'pho dung thu' }, topicA)).toEqual({ totalMatched: 1, subscribedMailable: 1 });
+    expect(await preview({ addressQuery: 'pho chan tiep thi' }, topicA)).toEqual({ totalMatched: 1, subscribedMailable: 0 });
+  });
 });

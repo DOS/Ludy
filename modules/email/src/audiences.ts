@@ -194,6 +194,8 @@ async function countUnsuppressedEmails(
       .select('to_hash')
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', 'in', chunk)
+      // A follow-up email stop (scope `followup`, #12178) is no bar to a campaign (#12195): only `all`, `marketing` and a scope not known here block.
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .execute();
     for (const s of sups) suppressedHashes.add(s.to_hash);
@@ -659,6 +661,7 @@ export const emailAudienceGet = defineQuery({
         .select('to_hash')
         .where('org_id', '=', ctx.orgId)
         .where('to_hash', 'in', hashes)
+        .where('scope', '<>', 'followup')
         .where('lifted_at', 'is', null)
         .execute();
       for (const s of sups) suppressedHashes.add(s.to_hash);
