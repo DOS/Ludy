@@ -312,6 +312,7 @@ export type HrCommissionStatementActionResult = z.infer<typeof zHrCommissionStat
 export const zHrSelfCommissionStatementList = z.strictObject({
   periodMonth: zHrMonth.optional(),
   status: z.enum(HR_COMMISSION_LINE_STATUS_VALUES).optional(),
+  cursor: zId.optional(),
   limit: z.number().int().min(1).max(200).default(100),
 });
 export type HrSelfCommissionStatementList = z.input<typeof zHrSelfCommissionStatementList>;
@@ -322,6 +323,8 @@ export const zHrSelfCommissionStatementListResult = z.object({
   activePlan: zHrCommissionPlanView.nullable(),
   summary: zHrCommissionStatementSummary,
   items: z.array(zHrCommissionStatementLineView),
+  hasMore: z.boolean().optional(),
+  nextCursor: zId.nullable().optional(),
 });
 export type HrSelfCommissionStatementListResult = z.infer<
   typeof zHrSelfCommissionStatementListResult
@@ -364,7 +367,7 @@ export type HrCommissionStatementPreview = z.input<typeof zHrCommissionStatement
 export const zHrCommissionPreviewLine = z.object({
   sourceOrderId: zId,
   sourceOrderNumber: z.string(),
-  sourceDealId: zId,
+  sourceDealId: zId.nullable(),
   orderDate: z.string(),
   employeeId: zId.nullable(),
   employeeName: z.string().nullable(),

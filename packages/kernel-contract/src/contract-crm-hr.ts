@@ -378,6 +378,8 @@ import {
   zSalesTargetUpsertInput,
 } from './crm-targets.ts';
 import {
+  zChatOrderSuggested,
+  zChatOrderSuggestInput,
   zQuoteAccept,
   zQuoteDecided,
   zQuoteDecline,
@@ -385,6 +387,7 @@ import {
   zSalesOrderCancel,
   zSalesOrderCommissionFactsQuery,
   zSalesOrderCommissionFactsResult,
+  zSalesOrderCreateDirectRpc,
   zSalesOrderDeliver,
   zSalesOrderDeliveryChanged,
   zSalesOrderHandoff,
@@ -1650,6 +1653,8 @@ export const crmContract = {
     list: oc.input(zSalesOrderListQuery).output(zSalesOrderPage),
     get: oc.input(zSalesOrderRef).output(zSalesOrder),
     byDeal: oc.input(z.strictObject({ dealId: z.uuid() })).output(z.array(zSalesOrderSummary)),
+    createDirect: oc.input(zSalesOrderCreateDirectRpc).output(zSalesOrder),
+    chatSuggest: oc.input(zChatOrderSuggestInput).output(zChatOrderSuggested),
     handoff: oc.input(zSalesOrderRef).output(zSalesOrderHandoff),
     commissionFacts: oc
       .input(zSalesOrderCommissionFactsQuery)

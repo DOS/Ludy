@@ -610,6 +610,11 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
       expect(r.rows[0]?.outcome).toBe('ok');
       expect(r.rows[0]?.counts.deleted['ludy_crm.custom_field_definition']).toBe(2);
       expect(r.rows[0]?.counts.deleted['ludy_crm.custom_field_value']).toBe(1);
+      await wc.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, command, command_id, outcome, occurred_at, input_sha256, detail)
+         VALUES ($1, 'system', 'kernel.org.purge', $2, 'ok', now(), repeat('0', 64), '{}'::jsonb)`,
+        [o.orgId, randomUUID()],
+      );
       await wc.query('COMMIT');
     } finally {
       wc.release();

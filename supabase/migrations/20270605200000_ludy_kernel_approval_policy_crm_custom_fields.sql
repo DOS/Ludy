@@ -1,10 +1,10 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Approval policy and MCP proposal catalog registration for CRM custom field auto-fill proposals (#12122, Wave D2):
---   1. Restates `ludy_kernel.approval_command_policy` whole from 20270605020000_ludy_finance_advance_cash_refund.sql
---      and `ludy_kernel.approval_command_live` whole from 20270604220000_ludy_kernel_partner_reconciliation_approval_policy.sql,
+--   1. Restates `ludy_kernel.approval_command_policy` and `ludy_kernel.approval_command_live` whole from
+--      `20270605200000_ludy_kernel_approval_policy_direct_sales_order.sql`,
 --      adding `'crm.custom_field.fill_approved'` as an Engage twin (owner or admin, four-eyes with one-person path P10,
 --      fresh second factor P11, live: runs `crm.custom_field.set_values` as the approver). Kept equal to
---      `packages/kernel/src/approval.ts` (`APPROVAL_POLICY_VERSION = 41`) by `proposal-approve-gate.db.test.ts`.
+--      `packages/kernel/src/approval.ts` (`APPROVAL_POLICY_VERSION = 42`) by `proposal-approve-gate.db.test.ts`.
 --   2. Registers `'crm.custom_field.fill_approved'` in `ludy_kernel.mcp_proposal_command` (`ludy.engage.write`, `ADR-0051`).
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
@@ -23,7 +23,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
            p_command IN ('finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.partner_reconciliation.apply') AS is_einvoice,
            p_command IN ('kernel.conversation.reply_approved', 'kernel.conversation.reply_privately_approved', 'kernel.conversation.hide_approved',
                          'kernel.conversation.follow_up_approved', 'kernel.conversation.request_info_approved', 'kernel.party.fill_contact_approved', 'kernel.zalo.broadcast_send_approved',
-                         'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.event_type.create_approved',
+                         'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.sales_order.create_direct_approved', 'crm.event_type.create_approved',
                          'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
                          'crm.booking.rebook_invite_approved', 'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.whatsapp.template_send_approved', 'crm.order.shipment_create_approved',
                          'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved', 'crm.custom_field.fill_approved',
@@ -47,7 +47,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
                        'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.partner_reconciliation.apply',
                        'kernel.conversation.reply_approved', 'kernel.conversation.reply_privately_approved', 'kernel.conversation.hide_approved',
                        'kernel.conversation.follow_up_approved', 'kernel.conversation.request_info_approved', 'kernel.party.fill_contact_approved', 'kernel.zalo.broadcast_send_approved',
-                       'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.event_type.create_approved',
+                       'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.sales_order.create_direct_approved', 'crm.event_type.create_approved',
                        'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
                        'crm.booking.rebook_invite_approved', 'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.whatsapp.template_send_approved', 'crm.order.shipment_create_approved',
                        'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved', 'crm.custom_field.fill_approved',
@@ -63,9 +63,9 @@ INSERT INTO ludy_kernel.mcp_proposal_command (command, scope, kind, adr) VALUES
   ('crm.custom_field.fill_approved', 'ludy.engage.write', 'crm.custom_field_fill', 'ADR-0051')
 ON CONFLICT (command) DO UPDATE SET scope = EXCLUDED.scope, kind = EXCLUDED.kind, adr = EXCLUDED.adr;
 
--- Restate ludy_kernel.engage_proposal_erase_gone() whole from 20270601220000_ludy_kernel_campaign_replies.sql,
--- adding 'crm.custom_field.fill_approved' so PDPL party erasure blanks payloads and rejects pending
--- custom-field auto-fill proposals targeting an erased contact, company, or deal linked to an erased party.
+-- Restate ludy_kernel.engage_proposal_erase_gone() whole from 20270605200000_ludy_kernel_approval_policy_direct_sales_order.sql,
+-- keeping 'crm.sales_order.create_direct_approved' and adding 'crm.custom_field.fill_approved' so PDPL party erasure
+-- blanks payloads and rejects pending custom-field auto-fill proposals targeting an erased contact, company, or deal linked to an erased party.
 CREATE OR REPLACE FUNCTION ludy_kernel.engage_proposal_erase_gone() RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -84,9 +84,10 @@ BEGIN
   END IF;
   WITH orphan AS (
     SELECT p.id, p.status AS was, p.command,
-           (CASE WHEN p.command IN ('crm.booking.create_approved', 'email.contact.invite_approved', 'kernel.party.fill_contact_approved')
+           (CASE WHEN p.command IN ('crm.booking.create_approved', 'email.contact.invite_approved', 'kernel.party.fill_contact_approved', 'crm.sales_order.create_direct_approved')
                       AND pg_catalog.lower(p.payload ->> 'partyId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-                 THEN NOT EXISTS (SELECT 1 FROM ludy_kernel.party pt WHERE pt.org_id = v_org AND pt.id = (pg_catalog.lower(p.payload ->> 'partyId'))::uuid AND pt.erased_at IS NULL)
+                      AND NOT EXISTS (SELECT 1 FROM ludy_kernel.party pt WHERE pt.org_id = v_org AND pt.id = (pg_catalog.lower(p.payload ->> 'partyId'))::uuid AND pt.erased_at IS NULL)
+                 THEN true
                  WHEN p.command = 'crm.custom_field.fill_approved'
                       AND pg_catalog.lower(p.payload ->> 'entityId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                  THEN CASE
@@ -106,7 +107,7 @@ BEGIN
                      )
                    ELSE false
                  END
-                 WHEN p.command = 'email.reply.suppress_approved'
+                 WHEN p.command IN ('email.reply.suppress_approved', 'crm.sales_order.create_direct_approved')
                       AND pg_catalog.lower(p.payload ->> 'conversationId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                  THEN EXISTS (
                    SELECT 1
@@ -129,6 +130,7 @@ BEGIN
         'kernel.conversation.request_info_approved',
         'kernel.party.fill_contact_approved',
         'crm.quote.accept_approved',
+        'crm.sales_order.create_direct_approved',
         'crm.booking.create_approved',
         'crm.booking.rebook_invite_approved',
         'crm.whatsapp.template_send_approved',
@@ -143,7 +145,7 @@ BEGIN
         OR CASE WHEN pg_catalog.lower(p.payload ->> 'messageId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                 THEN NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = v_org AND m.id = (pg_catalog.lower(p.payload ->> 'messageId'))::uuid)
                 ELSE false END
-        OR CASE WHEN p.command IN ('crm.booking.create_approved', 'email.contact.invite_approved', 'kernel.party.fill_contact_approved')
+        OR CASE WHEN p.command IN ('crm.booking.create_approved', 'email.contact.invite_approved', 'kernel.party.fill_contact_approved', 'crm.sales_order.create_direct_approved')
                      AND pg_catalog.lower(p.payload ->> 'partyId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                 THEN NOT EXISTS (SELECT 1 FROM ludy_kernel.party pt WHERE pt.org_id = v_org AND pt.id = (pg_catalog.lower(p.payload ->> 'partyId'))::uuid AND pt.erased_at IS NULL)
                 ELSE false END
@@ -245,7 +247,7 @@ BEGIN
                     AND pt.erased_at IS NULL
                 )
                 ELSE false END
-        OR CASE WHEN p.command = 'email.reply.suppress_approved'
+        OR CASE WHEN p.command IN ('email.reply.suppress_approved', 'crm.sales_order.create_direct_approved')
                      AND pg_catalog.lower(p.payload ->> 'conversationId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                 THEN EXISTS (
                   SELECT 1
@@ -272,7 +274,7 @@ BEGIN
             WHEN o.command = 'kernel.party.fill_contact_approved' THEN CASE WHEN o.party_gone THEN 'party erased' ELSE 'conversation erased' END
             WHEN o.command = 'crm.booking.rebook_invite_approved' THEN 'booking erased'
             WHEN o.command = 'crm.whatsapp.template_send_approved' THEN 'party erased'
-            WHEN o.command = 'email.reply.suppress_approved' THEN CASE WHEN o.party_gone THEN 'party erased' ELSE 'conversation erased' END
+            WHEN o.command IN ('email.reply.suppress_approved', 'crm.sales_order.create_direct_approved') THEN CASE WHEN o.party_gone THEN 'party erased' ELSE 'conversation erased' END
             ELSE 'conversation erased'
           END
           WHEN p.decision_note IS NOT NULL THEN 'erased'

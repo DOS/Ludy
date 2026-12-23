@@ -1695,12 +1695,30 @@ export type CrmQuoteTable = Refine<
   }
 >;
 export type CrmQuoteLineTable = Refine<G.CrmQuoteLineTable, { kind: (typeof QUOTE_LINE_KINDS)[number]; actor_origin: Generated<ActorOrigin> }>;
-// The sales order of an accepted quote (#2696, ADR-0050): confirmed until a person cancels it; a person records how the customer's yes arrived.
+// The sales order of an accepted quote or direct chat-commerce order (#2696, #12121, ADR-0050): confirmed until a person cancels it; a person records how the customer's yes arrived and optional source channel.
 export const SALES_ORDER_STATUSES = ['confirmed', 'cancelled'] as const;
 export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign', 'public_link'] as const;
+export const SALES_ORDER_SOURCE_CHANNELS = [
+  'zalo_oa',
+  'facebook_page',
+  'instagram',
+  'whatsapp',
+  'telegram',
+  'threads',
+  'youtube',
+  'google_business',
+  'tiktok_shop',
+  'email',
+  'bio_inquiry',
+  'sandbox',
+] as const;
 export type CrmSalesOrderTable = Refine<
   G.CrmSalesOrderTable,
-  { status: Generated<(typeof SALES_ORDER_STATUSES)[number]>; accepted_via: (typeof QUOTE_ACCEPTED_VIA)[number] | null }
+  {
+    status: Generated<(typeof SALES_ORDER_STATUSES)[number]>;
+    accepted_via: (typeof QUOTE_ACCEPTED_VIA)[number] | null;
+    source_channel: ColumnType<(typeof SALES_ORDER_SOURCE_CHANNELS)[number] | null, (typeof SALES_ORDER_SOURCE_CHANNELS)[number] | null | undefined, never>;
+  }
 >;
 // The delivery of a sales order line (Q4b, #2697): a delivery or the reversal of one (the same set as the CHECK constraint, compared by check-unions.db.test.ts).
 export const SALES_ORDER_DELIVERY_KINDS = ['delivery', 'reversal'] as const;

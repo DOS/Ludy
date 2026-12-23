@@ -37,6 +37,7 @@ const TOOLS: Record<string, string> = {
   ludy_order_zns_notify: 'crm.order.zns_notify_approved',
   ludy_whatsapp_template_send: 'crm.whatsapp.template_send_approved',
   ludy_order_shipment_create: 'crm.order.shipment_create_approved',
+  ludy_sales_order_create_direct: 'crm.sales_order.create_direct_approved',
   ludy_sales_order_deliver: 'crm.sales_order.deliver_approved',
   ludy_sales_order_cancel: 'crm.sales_order.cancel_approved',
   ludy_crm_custom_field_fill_propose: 'crm.custom_field.fill_approved',
@@ -97,6 +98,7 @@ describe('the Engage proposal tools (#3863)', () => {
     expect(module('ludy_booking_rebook_invite')).toBe('crm');
     expect(module('ludy_quote_send')).toBe('crm');
     expect(module('ludy_quote_accept')).toBe('crm');
+    expect(module('ludy_sales_order_create_direct')).toBe('crm');
     expect(module('ludy_sales_order_deliver')).toBe('crm');
     expect(module('ludy_sales_order_cancel')).toBe('crm');
     expect(module('ludy_order_zns_notify')).toBe('crm');
@@ -366,6 +368,43 @@ describe('the Email sequence draft-proposal and safety-pause tools (#10763)', ()
     }
     for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
       expect(listed(actor).some((t) => t.name === 'ludy_email_sequence_draft_propose')).toBe(false);
+    }
+  });
+});
+
+describe('the Chat Commerce direct sales order proposal tool (#12121)', () => {
+  const convId = '00000000-0000-4000-8000-000000000021';
+  const msgId = '00000000-0000-4000-8000-000000000022';
+  const validArgs = {
+    conversationId: convId,
+    messageId: msgId,
+    buyerName: 'Chị Lan',
+    buyerPhone: '0912345678',
+    buyerAddress: '12 Lê Lợi, Q1',
+    lines: [{ kind: 'item' as const, description: 'Áo thun trắng size M', unit: 'cái', quantity: '2', unitPrice: '250000', vatRate: '10%' }],
+  };
+  const tool = () => listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_sales_order_create_direct');
+
+  it('requires conversationId, messageId, and strict lines; refuses unknown keys and hands crm.sales_order.create_direct_approved the payload', async () => {
+    expect(tool()).toBeDefined();
+    expect(tool()?.argsSchema.safeParse(validArgs).success).toBe(true);
+    for (const bad of [
+      { ...validArgs, messageId: undefined },
+      { ...validArgs, lines: [] },
+      { ...validArgs, idempotencyKey: convId },
+      { ...validArgs, partyId: 'not-a-uuid' },
+      { ...validArgs, sourceChannel: 'zalo_oa' },
+    ]) {
+      expect(tool()?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    calls.length = 0;
+    expect(await tool()?.read(validArgs)).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+    expect(calls).toEqual([{ name: 'crm.sales_order.create_direct_approved', input: { payload: validArgs } }]);
+  });
+
+  it('is offered only to company grants with ludy.engage.write', () => {
+    for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
+      expect(listed(actor).some((t) => t.name === 'ludy_sales_order_create_direct')).toBe(false);
     }
   });
 });

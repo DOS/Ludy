@@ -7,10 +7,10 @@
 import { z } from 'zod';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { conversationProposalCommands } from '@ludy/kernel';
-import type { EmailSequenceStepInput, EmailSequenceTriggerConfig, EmailSequenceTriggerKind, McpWhatsAppTemplateStatus, McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType, WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
+import type { DirectOrderLineInput, EmailSequenceStepInput, EmailSequenceTriggerConfig, EmailSequenceTriggerKind, McpWhatsAppTemplateStatus, McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType, WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { adsEngageProposalCommands } from '@ludy/mod-ads';
-import { crmEngageProposalCommands } from '@ludy/mod-crm';
+import { assertDirectOrderProposalLinesValid, crmEngageProposalCommands } from '@ludy/mod-crm';
 import { assertEmailSequenceProposalStepsValid, assertEmailSequenceProposalTriggerValid, emailEngageProposalCommands } from '@ludy/mod-email';
 import { occasionPackApplyApproved, postSubmitApproved, variantScheduleApproved } from '@ludy/mod-social';
 import type { ToolDescriptor } from './mcp-protocol.ts';
@@ -105,6 +105,15 @@ const SPECS: readonly ToolSpec[] = [
     title: 'Propose recording that a customer accepted a quote',
     description:
       'Proposes recording that the customer accepted a SENT quote, which creates the sales order when a person approves (quoteId and `version` from ludy_quote: the version you read; messageId: the id of the customer\'s own message (from ludy_conversation) in which they say yes, which a person reads beside the quote. It must be an incoming message in a thread a person linked to the quote\'s customer, written after the quote was last sent; otherwise it is refused then. acceptedOn: the day the customer said yes, optional, never after today; acceptedVia: chat, email, phone, in_person or other, optional). A quote that expired, was edited, replaced or already decided is refused then. Never propose it for a message that only asks a question or negotiates.' + HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.sales_order.create_direct_approved',
+    tool: 'ludy_sales_order_create_direct',
+    title: 'Propose creating a direct sales order from a chat conversation',
+    description:
+      'Proposes creating a confirmed sales order directly from an Inbox conversation without a prior quote or deal (conversationId and messageId from ludy_conversation: messageId MUST cite the customer\'s own incoming, non-removed message asking to place the order; lines: 1 to 20 lines and <= 7500 serialized JSON chars with at least one priced item line having kind "item", description, quantity and unitPrice as decimal strings, optional unit, discountPercent, vatRate, and stockItemId; optional partyId, dealId, buyerName, buyerPhone, buyerAddress, buyerEmail, orderDate, currency, acceptedVia). When a person approves, the server verifies the cited message, auto-creates and links a person contact if the thread is unlinked, allocates the DH-YYYY-NNNN order number, and computes all totals deterministically via decimal.js. Never propose it for a message that only asks a price or has not confirmed items.' +
+      HOW,
     module: 'crm',
   },
   {
@@ -485,6 +494,9 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
             args.triggerConfig as EmailSequenceTriggerConfig | null | undefined,
           );
           assertEmailSequenceProposalStepsValid(args.steps as readonly EmailSequenceStepInput[]);
+        }
+        if (spec.command === 'crm.sales_order.create_direct_approved') {
+          assertDirectOrderProposalLinesValid(args.lines as readonly DirectOrderLineInput[]);
         }
         return await runtime.execute<Record<string, unknown>>(spec.command, { payload: args }, { actor, orgId });
       },

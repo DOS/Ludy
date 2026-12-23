@@ -3,7 +3,18 @@
 // `ludy.engage.write` calls `crm.quote.send_approved` and the like; the call never runs, it leaves a pending proposal (tainted) that a person approves in Ludy, and the approval runs the
 // original command as the approver, so every check the original has runs then, on what stands then (a quote that was edited since is refused as stale, a booking that already started is not
 // changeable). The payload is the original's own strict input.
-import { resolveBookingTypeCreateInput, vietnamDate, zApprovedCall, zBookingTypeCreateProposal, zCrmCustomFieldFillProposal, zQuoteAcceptProposal } from '@ludy/kernel-contract';
+import {
+  findDirectOrderProposalLinesIssue,
+  resolveBookingTypeCreateInput,
+  vietnamDate,
+  zApprovedCall,
+  zBookingTypeCreateProposal,
+  zCrmCustomFieldFillProposal,
+  zQuoteAcceptProposal,
+  zSalesOrderCreateDirectProposal,
+  type DirectOrderLineInput,
+  type StockItem,
+} from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { requireApprover } from '@ludy/kernel';
 import { sql } from 'kysely';
@@ -13,6 +24,7 @@ import { orderZnsNotify } from './order-zns.ts';
 import { whatsappTemplateSend } from './whatsapp-templates.ts';
 import { orderShipmentCreate } from './shipping.ts';
 import { quoteSend } from './quotes.ts';
+import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
 import { salesOrderCancel, salesOrderDeliver } from './sales-orders.ts';
 
 export const quoteSendApproved = defineCommand({
@@ -86,6 +98,187 @@ export const quoteAcceptApproved = defineCommand({
     const decided = await ctx.run<Record<string, unknown>>('crm.quote.accept', accept);
     ctx.audit({ approved_command: 'crm.quote.accept', cited_message_id: messageId });
     return decided;
+  },
+});
+
+export function assertDirectOrderProposalLinesValid(lines: readonly DirectOrderLineInput[]): void {
+  const issue = findDirectOrderProposalLinesIssue(lines);
+  if (issue) {
+    throw new DomainError('ORDER_LINE_INVALID', 422, issue);
+  }
+}
+
+const isFinanceOffError = (error: unknown): boolean =>
+  error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED');
+
+const normalizeStockUnit = (value: string): string => value.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+
+// Verify every linked stockItemId on a direct-order proposal through Finance's read query (zero cross-module SQL):
+// rejects missing, inactive, cross-org, wrong-legal-entity, or unit-mismatched links (matching order-handoff.ts)
+// as well as any stockItemId proposed while Finance is unavailable.
+async function assertDirectOrderProposalStockItemsValid(
+  ctx: CommandContext,
+  lines: readonly DirectOrderLineInput[],
+): Promise<void> {
+  const linkedLines = lines
+    .map((line, index) => ({ line, lineNo: index + 1 }))
+    .filter(
+      (entry): entry is { line: Extract<DirectOrderLineInput, { kind: 'item' }>; lineNo: number } =>
+        entry.line.kind === 'item' && typeof entry.line.stockItemId === 'string' && entry.line.stockItemId.trim() !== '',
+    );
+  if (linkedLines.length === 0) return;
+  if (!(await isFinanceActive(ctx))) {
+    throw new DomainError(
+      'ORDER_STOCK_ITEM_INVALID',
+      422,
+      'Không thể xác thực mặt hàng kho liên kết vì mô-đun Kế toán đang tắt hoặc chưa cài đặt',
+      { lineNo: linkedLines[0]?.lineNo ?? 1 },
+    );
+  }
+  const issuerEntityId = await resolveQuoteIssuerEntityId(ctx);
+  if (!issuerEntityId) {
+    throw new DomainError('ISSUER_ENTITY_MISSING', 422, 'Doanh nghiệp chưa có pháp nhân phát hành; hãy thiết lập trong Cài đặt');
+  }
+  const ids = [...new Set(linkedLines.map((entry) => (entry.line.stockItemId as string).toLowerCase()))];
+  let lookup: Awaited<ReturnType<CommandContext['query']>>;
+  try {
+    lookup = await ctx.query<StockItem[]>('finance.stock_item.list', {
+      legalEntityId: issuerEntityId,
+      includeInactive: false,
+      ids,
+    });
+  } catch (error) {
+    if (isFinanceOffError(error)) {
+      throw new DomainError(
+        'ORDER_STOCK_ITEM_INVALID',
+        422,
+        'Không thể xác thực mặt hàng kho liên kết vì mô-đun Kế toán đang tắt hoặc chưa cài đặt',
+        { lineNo: linkedLines[0]?.lineNo ?? 1 },
+      );
+    }
+    throw error;
+  }
+  if (lookup.status !== 'ok') {
+    throw new DomainError(
+      'ORDER_STOCK_ITEM_INVALID',
+      422,
+      'Không thể xác thực mặt hàng kho liên kết vì mô-đun Kế toán đang tắt hoặc chưa cài đặt',
+      { lineNo: linkedLines[0]?.lineNo ?? 1 },
+    );
+  }
+  const byId = new Map((lookup.value as StockItem[]).map((item) => [item.id.toLowerCase(), item]));
+  for (const { line, lineNo } of linkedLines) {
+    const item = byId.get((line.stockItemId as string).toLowerCase());
+    if (!item || !item.active || item.legalEntityId.toLowerCase() !== issuerEntityId.toLowerCase()) {
+      throw new DomainError(
+        'ORDER_STOCK_ITEM_INVALID',
+        422,
+        'Mặt hàng kho liên kết trên dòng đơn hàng không tồn tại, đã ngừng hoạt động hoặc thuộc pháp nhân khác',
+        { lineNo },
+      );
+    }
+    if (line.unit && line.unit.trim() !== '' && normalizeStockUnit(line.unit) !== normalizeStockUnit(item.unit)) {
+      throw new DomainError(
+        'ORDER_STOCK_ITEM_INVALID',
+        422,
+        'Đơn vị tính trên dòng đơn hàng không khớp đơn vị của mặt hàng kho đã liên kết',
+        { lineNo },
+      );
+    }
+  }
+}
+
+// Proposal-only twin for creating a direct sales order from an Inbox conversation (#12121, ADR-0051):
+// Dy cites the customer's inbound message asking to order; at approval time the twin verifies the cited message
+// belongs to the conversation, is incoming, non-removed, authored by the thread's verified customer, and respects
+// person-confirmed contact links (#8188), then strips messageId and delegates to crm.sales_order.create_direct
+// as the approving human.
+export const salesOrderCreateDirectApproved = defineCommand({
+  name: 'crm.sales_order.create_direct_approved',
+  input: zApprovedCall(zSalesOrderCreateDirectProposal),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'crm.sales_order_create_direct',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'kernel.conversation', id: input.payload.conversationId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    assertDirectOrderProposalLinesValid(input.payload.lines);
+    const { messageId, ...createDirect } = input.payload;
+    const { rows } = await sql<{
+      conv_id: string | null;
+      conv_party_id: string | null;
+      conv_linked_by: string | null;
+      msg_id: string | null;
+      msg_conv_id: string | null;
+      direction: string | null;
+      sent_msg_at: Date | string | null;
+      received_msg_at: Date | string | null;
+      removed: boolean | null;
+      by_customer: boolean | null;
+    }>`
+      SELECT c.id AS conv_id,
+             c.party_id AS conv_party_id,
+             c.party_linked_by AS conv_linked_by,
+             m.id AS msg_id,
+             m.conversation_id AS msg_conv_id,
+             m.direction AS direction,
+             m.sent_at AS sent_msg_at,
+             m.received_at AS received_msg_at,
+             (m.platform_removed_at IS NOT NULL) AS removed,
+             (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer
+      FROM ludy_kernel.conversation c
+      LEFT JOIN ludy_kernel.conversation_message m
+        ON m.org_id = c.org_id AND m.id = ${messageId}::uuid
+      WHERE c.org_id = ${ctx.orgId}::uuid AND c.id = ${createDirect.conversationId}::uuid
+      LIMIT 1`.execute(ctx.trx);
+    const row = rows[0];
+    if (!row?.conv_id) {
+      throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện mà đề xuất dẫn ra');
+    }
+    if (!row.msg_id || row.msg_conv_id !== createDirect.conversationId) {
+      throw new DomainError('ORDER_MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin nhắn của khách trong cuộc trò chuyện mà đề xuất dẫn ra');
+    }
+    if (row.direction !== 'in' || row.removed || !row.by_customer) {
+      throw new DomainError(
+        'ORDER_MESSAGE_NOT_CUSTOMER',
+        422,
+        'Tin nhắn dẫn ra không phải do chính khách viết trong cuộc trò chuyện này, hoặc đã bị gỡ trên kênh',
+      );
+    }
+    if (row.conv_party_id && row.conv_linked_by !== 'person') {
+      throw new DomainError(
+        'ORDER_MESSAGE_NOT_CUSTOMER',
+        422,
+        'Cuộc trò chuyện này do ứng dụng AI liên kết với khách, chưa có người xác nhận: hãy xác nhận liên kết trong Hộp thư rồi mới duyệt đơn từ tin nhắn này',
+      );
+    }
+    if (createDirect.partyId && (!row.conv_party_id || createDirect.partyId !== row.conv_party_id)) {
+      throw new DomainError(
+        'CONVERSATION_PARTY_MISMATCH',
+        422,
+        row.conv_party_id
+          ? 'Cuộc trò chuyện này đã được gắn với một khách hàng khác'
+          : 'Cuộc trò chuyện chưa gắn khách hàng nào; hãy liên kết trong Hộp thư hoặc bỏ partyId để tự tạo liên hệ mới',
+      );
+    }
+    if (createDirect.orderDate) {
+      if (
+        (row.sent_msg_at && createDirect.orderDate < vietnamDate(row.sent_msg_at)) ||
+        (row.received_msg_at && createDirect.orderDate < vietnamDate(row.received_msg_at))
+      ) {
+        throw new DomainError('ORDER_DATE_INVALID', 422, 'Ngày đặt hàng không được trước ngày tin nhắn dẫn ra');
+      }
+    }
+    await assertDirectOrderProposalStockItemsValid(ctx, createDirect.lines);
+    const created = await ctx.run<Record<string, unknown>>('crm.sales_order.create_direct', createDirect);
+    ctx.audit({
+      approved_command: 'crm.sales_order.create_direct',
+      cited_message_id: messageId,
+      conversation_id: createDirect.conversationId,
+    });
+    return created;
   },
 });
 
@@ -379,6 +572,7 @@ export const customFieldFillApproved = defineCommand({
 export const crmEngageProposalCommands = [
   quoteSendApproved,
   quoteAcceptApproved,
+  salesOrderCreateDirectApproved,
   eventTypeCreateApproved,
   bookingCreateApproved,
   bookingMoveApproved,

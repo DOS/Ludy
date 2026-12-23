@@ -59,6 +59,7 @@ export const COMMISSION_CACHE_PURGE_TRIGGERS = [
 export type CommissionCachePurgeTrigger = (typeof COMMISSION_CACHE_PURGE_TRIGGERS)[number];
 
 export const HR_COMMISSION_DECISION_NOTE_MAX = 1000;
+export const HR_SELF_COMMISSION_PAGE_SIZE = 100;
 
 const SIGNED_MONEY_RE = /^(-)?(\d{1,16})(?:\.(\d{1,2}))?$/;
 const PCT_MILLI_RE = /^(-)?(\d{1,5})(?:\.(\d{1,3}))?$/;
@@ -435,21 +436,114 @@ function cleanOptionalNote(raw: string | null | undefined): string | undefined {
 export function buildSelfCommissionListInput(params?: {
   periodMonth?: string | null;
   status?: HrCommissionLineStatus;
+  cursor?: string | null;
   limit?: number;
 }): Parameters<LudyClient['hr']['self']['commission']['statement']['list']>[0] {
   const periodMonth =
     params?.periodMonth && isValidYearMonth(params.periodMonth)
       ? params.periodMonth.trim()
       : undefined;
+  const cursor = cleanOptionalId(params?.cursor);
   const limit =
     typeof params?.limit === 'number' && Number.isFinite(params.limit)
       ? Math.max(1, Math.min(200, Math.trunc(params.limit)))
-      : 100;
+      : HR_SELF_COMMISSION_PAGE_SIZE;
   return {
     ...(periodMonth ? { periodMonth } : {}),
     ...(params?.status ? { status: params.status } : {}),
+    ...(cursor ? { cursor } : {}),
     limit,
   };
+}
+
+/**
+ * Resolves the next keyset cursor for `useInfiniteQuery` over `hr.self.commission.statement.list`.
+ */
+export function nextSelfCommissionPageCursor(
+  lastPage:
+    | Pick<HrSelfCommissionStatementListResult, 'items' | 'hasMore' | 'nextCursor'>
+    | null
+    | undefined,
+): string | undefined {
+  if (!lastPage || !lastPage.hasMore || lastPage.items.length === 0) {
+    return undefined;
+  }
+  const cursor = cleanOptionalId(lastPage.nextCursor);
+  return cursor;
+}
+
+/**
+ * Flattens paginated self-commission pages and deduplicates lines by id while preserving order.
+ */
+export function flattenSelfCommissionPages(
+  pages: readonly (HrSelfCommissionStatementListResult | null | undefined)[] | undefined,
+): HrCommissionStatementLineView[] {
+  if (!pages || pages.length === 0) return [];
+  const seen = new Set<string>();
+  const merged: HrCommissionStatementLineView[] = [];
+  for (const page of pages) {
+    if (!page) continue;
+    for (const item of page.items) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Computes total matching line count across all statuses from a statement summary.
+ */
+export function countSelfCommissionTotalLines(
+  summary: HrCommissionStatementSummary | null | undefined,
+): number {
+  if (!summary) return 0;
+  return (
+    summary.draftCount + summary.approvedCount + summary.rejectedCount + summary.cancelledCount
+  );
+}
+
+/**
+ * Determines whether the main list error banner should replace loaded self-commission pages.
+ * Pagination ("Load more") failures are surfaced inline in the pagination footer instead so
+ * previously loaded rows remain visible while the rep retries.
+ */
+export function shouldShowSelfCommissionListErrorBanner(params: {
+  queryErrorReason: CommissionFailureReason | null;
+  isFetchNextPageError: boolean;
+}): boolean {
+  return (
+    params.queryErrorReason !== null &&
+    params.queryErrorReason !== 'kernel-step-up' &&
+    !params.isFetchNextPageError
+  );
+}
+
+/**
+ * Clears cached approval list data whenever the query transitions into an error state (for
+ * example, a mid-session 403 revocation on refetch) so prior summary bars do not linger above
+ * the access-denied banner.
+ */
+export function resolveCommissionApprovalVisibleData(query: {
+  isError: boolean;
+  data: HrCommissionStatementListResult | null | undefined;
+}): HrCommissionStatementListResult | null {
+  return query.isError ? null : (query.data ?? null);
+}
+
+/**
+ * Classifies how `handleRequestLyBrief` should respond to an RPC failure.
+ * Access-denied responses (`forbidden` / `department-forbidden`) must surface directly as an
+ * authorization error rather than falling back to a local deterministic brief.
+ */
+export function resolveCommissionBriefFailureAction(
+  reason: CommissionFailureReason,
+): 'mfa-step-up' | 'revoke-scope' | 'access-denied' | 'deterministic-fallback' {
+  if (reason === 'kernel-step-up') return 'mfa-step-up';
+  if (reason === 'module-disabled' || reason === 'auth') return 'revoke-scope';
+  if (reason === 'forbidden' || reason === 'department-forbidden') return 'access-denied';
+  return 'deterministic-fallback';
 }
 
 export function buildCommissionApprovalListInput(params?: {

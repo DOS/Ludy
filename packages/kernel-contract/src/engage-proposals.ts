@@ -44,6 +44,7 @@ export const ENGAGE_PROPOSALS: readonly EngageProposalSpec[] = Object.freeze([
   { command: 'kernel.zalo.broadcast_send_approved', wraps: 'kernel.zalo.broadcast_send', kind: 'kernel.zalo_broadcast_send', scope: 'ludy.engage.write' },
   { command: 'crm.quote.send_approved', wraps: 'crm.quote.send', kind: 'crm.quote_send', scope: 'ludy.engage.write' },
   { command: 'crm.quote.accept_approved', wraps: 'crm.quote.accept', kind: 'crm.quote_accept', scope: 'ludy.engage.write' },
+  { command: 'crm.sales_order.create_direct_approved', wraps: 'crm.sales_order.create_direct', kind: 'crm.sales_order_create_direct', scope: 'ludy.engage.write' },
   { command: 'crm.event_type.create_approved', wraps: 'crm.event_type.create', kind: 'crm.event_type_create', scope: 'ludy.engage.write' },
   { command: 'crm.booking.create_approved', wraps: 'crm.booking.create', kind: 'crm.booking_create', scope: 'ludy.engage.write' },
   { command: 'crm.booking.move_approved', wraps: 'crm.booking.move', kind: 'crm.booking_move', scope: 'ludy.engage.write' },
