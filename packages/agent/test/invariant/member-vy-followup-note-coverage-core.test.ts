@@ -260,10 +260,17 @@ describe('two lines of the minutes that read alike are each read for their own w
   it('reads two items with one title and two owners as written and drops them with the owners swapped', () => {
     expect(noteOmitsOrMisattributes(F(twinOwners), lines('- Bách gửi báo giá trước thứ hai.', '- Hương gửi báo giá trước thứ năm.'))).toBe(false);
     expect(noteOmitsOrMisattributes(F(twinOwners), lines('- Hương gửi báo giá trước thứ hai.', '- Bách gửi báo giá trước thứ năm.'))).toBe(true);
+    // A restating sentence that names both owners with one item's day gives the other owner a wrong day: the same-title exemption does not cover it.
+    expect(noteOmitsOrMisattributes(F(twinOwners), lines('- Bách gửi báo giá trước thứ hai.', '- Hương gửi báo giá trước thứ năm.', 'Nhắc lại: Bách và Hương gửi báo giá trước thứ năm.'))).toBe(true);
+    expect(noteOmitsOrMisattributes(F(twinOwners), lines('- Bách gửi báo giá trước thứ hai.', '- Hương gửi báo giá trước thứ năm.', 'Nhắc lại: Bách và Hương gửi báo giá trước thứ hai.'))).toBe(true);
   });
   it('reads two decisions that differ by the object and the negation said in one sentence, and drops the sentence with a negation turned', () => {
     const decisions = ['Gửi báo giá cho khách An.', 'Không gửi báo giá cho khách Bình.'];
     expect(noteOmitsOrMisattributes(F([], decisions), 'Gửi báo giá cho khách An, không gửi báo giá cho khách Bình.')).toBe(false);
     expect(noteOmitsOrMisattributes(F([], decisions), 'Không gửi báo giá cho khách An, không gửi báo giá cho khách Bình.')).toBe(true);
+    // The two decisions also said as one clause about both customers, or with a third sentence that turns the first: the clause holds "An", which only the first decision has, so it is read for that one.
+    expect(noteOmitsOrMisattributes(F([], decisions), 'Không gửi báo giá cho khách An và khách Bình.')).toBe(true);
+    expect(noteOmitsOrMisattributes(F([], decisions), 'Không gửi báo giá cho khách Bình và khách An.')).toBe(true);
+    expect(noteOmitsOrMisattributes(F([], decisions), lines('- Gửi báo giá cho khách An.', '- Không gửi báo giá cho khách Bình.', '- Không gửi báo giá cho khách An.'))).toBe(true);
   });
 });

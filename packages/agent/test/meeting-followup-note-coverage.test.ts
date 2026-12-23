@@ -102,6 +102,13 @@ describe('the honest losses of the guard', () => {
     expect(noteOmitsOrMisattributes({ summary: '', decisions: [], items }, body)).toBe(true);
     expect(Date.now() - started < 2_000).toBe(true);
   });
+  it('reads 200 near-identical decisions against two sentences that all of them match in well under a second (the rivals of a flip check are parsed once, not once per sentence)', () => {
+    const name = (i: number): string => String.fromCharCode(97 + (i % 26)) + String.fromCharCode(97 + (Math.floor(i / 26) % 26)) + 'x';
+    const decisions = Array.from({ length: 200 }, (_, i) => `Gửi báo giá cho khách hàng thân thiết loại ${name(i)}.`);
+    const started = Date.now();
+    expect(noteOmitsOrMisattributes({ summary: '', decisions, items: [] }, '- Gửi báo giá cho khách hàng thân thiết loại.\n- Không gửi báo giá cho khách hàng thân thiết loại.')).toBe(true);
+    expect(Date.now() - started < 1_000).toBe(true);
+  });
   it('refuses a title that holds "TP. HCM" (the full stop splits the sentence)', () => {
     const facts: FollowupNoteFacts = { summary: '', decisions: [], items: [{ title: 'Gửi báo giá cho khách ở TP. HCM', who: 'Bách', when: 'trước thứ hai' }] };
     expect(noteOmitsOrMisattributes(facts, '- Bách: Gửi báo giá cho khách ở TP. HCM trước thứ hai.')).toBe(true);
@@ -118,7 +125,10 @@ describe('known gaps (#12192)', () => {
   it.todo('refuses "Hương hủy việc kiểm kê kho bột trước thứ năm" for "Hương kiểm kê kho bột trước thứ năm" (#12192)');
   it.todo('refuses "Hủy đề xuất giá mới" for "Duyệt đề xuất giá mới" (#12192)');
   it.todo('refuses "Không giữ giá bơ đến hết tháng năm." for the decision "Giữ giá bơ đến hết tháng năm." (the negation check misses it; #12192)');
-  it.todo('refuses "Gửi báo giá cho khách An, gửi báo giá cho khách Bình." for the decisions "Gửi báo giá cho khách An." and "Không gửi báo giá cho khách Bình." (a negation dropped in the second clause of one sentence is missed; #12192)');
+  it('refuses "Gửi báo giá cho khách An, gửi báo giá cho khách Bình." for the decisions "Gửi báo giá cho khách An." and "Không gửi báo giá cho khách Bình." (the negated decision is not said: counted as left out)', () => {
+    const facts: FollowupNoteFacts = { summary: '', decisions: ['Gửi báo giá cho khách An.', 'Không gửi báo giá cho khách Bình.'], items: [] };
+    expect(noteOmitsOrMisattributes(facts, 'Gửi báo giá cho khách An, gửi báo giá cho khách Bình.')).toBe(true);
+  });
   it('is silent on them today (pinned only so a change is seen)', () => {
     expect(noteOmitsOrMisattributes(facts, '- Duyệt đề xuất giá mới.\n- Hương hủy việc kiểm kê kho bột trước thứ năm.')).toBe(false);
   });

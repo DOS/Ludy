@@ -4,7 +4,7 @@
 // "Khách không đồng ý giảm giá", has no figure, date or link for the older checks (meeting-followup-note.ts assertGroundedPlainText) to see. Both checks are code on the model's text, linear in it,
 // and say "no" only when they can see the change; a refusal is FOLLOWUP_NOTE_REFUSED and the recorder writes the note by hand (the same ending as every other refusal of the note).
 import { addsName } from '../added-names.ts';
-import { negationFlippedAgainst } from '../translation-negation.ts';
+import { negationFlippedAgainst, rivalClausesOf, type RivalClauses } from '../translation-negation.ts';
 
 // The words a warm note capitalises without naming anyone ("Chào bạn", "Thân ái", "Best regards", "Thank you"): a source of words for the name check, never of names.
 const POLITE_WORDS = 'Chào Xin Kính Gửi Cảm Thân Trân Mến Quý Khách Best Thanks Thank Regards Hello Hi Dear Sincerely Warm Kind The Team';
@@ -23,10 +23,13 @@ export function followupNoteAddsName(source: string, body: string, names: readon
   return addsName(body, [source, ...names, POLITE_WORDS], { prose: true, foldMarks: true, gatedKnown: true });
 }
 
+/** A line of the minutes as a rival of another, parsed once (the coverage guard checks every line against every line that competes with it). */
+export const followupNoteRival = (text: string): RivalClauses => rivalClausesOf(sentencesOf(text).join('\n'));
+
 /**
  * Whether the note turns around a negation of the minutes (one dropped or one added): each clause of the note against the clause of the minutes it shares the most words with. Silent when it cannot tell.
  * The minutes are not compared line by line against the note: a neutral line ("Họp với khách về báo giá") shares words with a faithful negated clause of the note and would read as a flip.
  */
-export function followupNoteFlipsNegation(source: string, body: string, rivals: readonly string[] = []): boolean {
-  return negationFlippedAgainst(sentencesOf(source).join('\n'), body, rivals.map((rival) => sentencesOf(rival).join('\n')));
+export function followupNoteFlipsNegation(source: string, body: string, rivals: readonly RivalClauses[] = []): boolean {
+  return negationFlippedAgainst(sentencesOf(source).join('\n'), body, rivals);
 }

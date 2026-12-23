@@ -14,7 +14,7 @@ import {
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { figuresIn, hasBareLink, quotedPhrases, sameFigure, squashSpaces, type Figure } from './meeting-ask.ts';
-import { followupNoteAddsName, followupNoteFlipsNegation } from './meeting-followup-note-checks.ts';
+import { followupNoteAddsName, followupNoteFlipsNegation, followupNoteRival } from './meeting-followup-note-checks.ts';
 import { claimsGrounded } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { numbersIn } from './meeting-summary.ts';
@@ -692,6 +692,16 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
     }
     return known;
   };
+  // The rivals of a flip check are parsed once per line, not once per sentence that holds them.
+  const decisionRivalClauses = new Map<number, ReturnType<typeof followupNoteRival>>();
+  const decisionRival = (e: number): ReturnType<typeof followupNoteRival> => {
+    let known = decisionRivalClauses.get(e);
+    if (known === undefined) {
+      known = followupNoteRival((decisions[e] as MinutesLine).text);
+      decisionRivalClauses.set(e, known);
+    }
+    return known;
+  };
   decisions.forEach((decision, d) => {
     const saying = units.flatMap((u, at) => ((decisionShares[at] as Array<number | null>)[d] !== null ? [at] : []));
     // The sentences that are about this decision and not about a closer one ("Gửi báo giá cho khách An" and "Không gửi báo giá cho khách Bình" are two decisions): a decision none of them says is missing, and its
@@ -710,10 +720,20 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
       followupNoteFlipsNegation(
         decision.text,
         (units[at] as NoteUnit).text,
-        (decisionCandidates[at] as number[]).filter((e) => e !== d && decisionsCompete(d, e)).map((e) => (decisions[e] as MinutesLine).text),
+        (decisionCandidates[at] as number[]).filter((e) => e !== d && decisionsCompete(d, e)).map(decisionRival),
       );
     if (about.some(flips)) flippedLines.add(`d:${d}`);
   });
+  const itemText = (m: number): string => [(items[m] as (typeof items)[number]).who, (items[m] as (typeof items)[number]).title, (items[m] as (typeof items)[number]).when].join(' ');
+  const itemRivalClauses = new Map<number, ReturnType<typeof followupNoteRival>>();
+  const itemRival = (m: number): ReturnType<typeof followupNoteRival> => {
+    let known = itemRivalClauses.get(m);
+    if (known === undefined) {
+      known = followupNoteRival(itemText(m));
+      itemRivalClauses.set(m, known);
+    }
+    return known;
+  };
   items.forEach((item, n) => {
     const me = said[n] as SaidItem;
     const saying = saidBy[n] as number[];
@@ -721,12 +741,11 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
       gaps.itemsMissing += 1;
       return;
     }
-    const itemText = (m: number): string => [(items[m] as (typeof items)[number]).who, (items[m] as (typeof items)[number]).title, (items[m] as (typeof items)[number]).when].join(' ');
     const itemFlips = (at: number): boolean =>
       followupNoteFlipsNegation(
         itemText(n),
         (units[at] as NoteUnit).text,
-        (candidates[at] as number[]).filter((m) => m !== n && compete(n, m)).map(itemText),
+        (candidates[at] as number[]).filter((m) => m !== n && compete(n, m)).map(itemRival),
       );
     if (saying.some(itemFlips)) flippedLines.add(`i:${n}`);
     const placed = saying.filter((at) => unitHasOwner(units[at] as NoteUnit, me) && unitHasWhen(units[at] as NoteUnit, me));
@@ -741,7 +760,8 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
     const twins = said.flatMap((other, m) => (m !== n && other.title.size === me.title.size && [...other.title].every((w) => me.title.has(w)) ? [m] : []));
     const wrongBeside = saying.some((at) => {
       const u = units[at] as NoteUnit;
-      if (twins.some((m) => (saidBy[m] as number[]).includes(at) && unitHasOwner(u, said[m] as SaidItem) && unitHasWhen(u, said[m] as SaidItem))) return false;
+      // ... unless the sentence also names this item's own owner (a restating sentence "Bách và Hương gửi báo giá trước thứ năm" gives Bách the day of Hương's item).
+      if (twins.some((m) => (saidBy[m] as number[]).includes(at) && unitHasOwner(u, said[m] as SaidItem) && unitHasWhen(u, said[m] as SaidItem) && !me.distinguishing.some((w) => !(said[m] as SaidItem).distinguishing.includes(w) && u.words.has(w)))) return false;
       const foreignDay =
         u.days.some((d) => allDayKeys.has(`${d.m}-${d.d}`) && !me.dates.some((k) => sameDay(d, k))) || [...allDayWords].some((w) => !me.dayWords.includes(w) && dayPlaces(u.unified, w).length > 0);
       if (foreignDay && !unitHasWhen(u, me)) return true;

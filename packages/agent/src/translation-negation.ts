@@ -220,39 +220,53 @@ function sharedWords(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
   return shared;
 }
 
+/** The clauses of another line of the same minutes, parsed once: a caller that checks many lines against many rivals passes these, not the text. */
+export interface RivalClauses {
+  clauses: ReadonlyArray<{ words: ReadonlySet<string>; every: ReadonlySet<string> }>;
+}
+
+export function rivalClausesOf(text: string): RivalClauses {
+  return { clauses: clausesOf(text).map((clause) => ({ words: contentWords(clause), every: everyWord(clause) })) };
+}
+
 /**
  * Whether a line that rests on ONE cited text (a typed note line, a published decision or item: #7181) turns the negation of what it says around. The cited text holds several clauses, and a
  * line may rightly keep only one of them ("Gửi báo giá cho khách" from "Lan gửi báo giá cho khách, chưa cần hợp đồng"), so each clause of the line is compared with the clause of the cited text that
  * shares the most words with it, and with nothing when no clause shares at least two (the check says "not flipped" when it cannot tell). The same rules as negationFlipped then apply to the pair.
- * `rivals` are other lines of the same minutes that say something close ("Gửi báo giá cho khách An" beside "Không gửi báo giá cho khách Bình"): a clause of the line that a rival shares more words with is the rival's clause and is left to it.
+ * `rivals` are other lines of the same minutes that say something close ("Gửi báo giá cho khách An" beside "Không gửi báo giá cho khách Bình"): a clause of the line that a rival shares more words with is
+ * the rival's clause and is left to it, unless the clause holds a word of this line's own that the rival lacks ("An" in "Không gửi báo giá cho khách An và khách Bình": the clause is about this line too).
  */
-export function negationFlippedAgainst(cited: string, line: string, rivals: readonly string[] = []): boolean {
+export function negationFlippedAgainst(cited: string, line: string, rivals: ReadonlyArray<string | RivalClauses> = []): boolean {
   const sources = clausesOf(cited).map((clause) => ({ clause, words: contentWords(clause), every: everyWord(clause) }));
-  const rivalSources = rivals.flatMap((text) => clausesOf(text).map((clause) => ({ words: contentWords(clause), every: everyWord(clause) })));
+  const rivalSources = rivals.flatMap((rival) => (typeof rival === 'string' ? rivalClausesOf(rival) : rival).clauses);
   for (const part of clausesOf(line)) {
     const said = contentWords(part);
     if (said.size < 2) continue;
     const saidEvery = everyWord(part);
     let best: string | null = null;
     let bestShared = 0;
-    let bestEvery = 0;
+    let bestEvery: ReadonlySet<string> = new Set();
     for (const source of sources) {
       if (source.words.size > MAX_CLAUSE_WORDS) continue;
       const shared = sharedWords(source.words, said);
-      const every = sharedWords(source.every, saidEvery);
-      if (shared > bestShared || (rivalSources.length > 0 && shared === bestShared && shared > 0 && every > bestEvery)) {
+      if (shared > bestShared) {
         best = source.clause;
         bestShared = shared;
-        bestEvery = every;
+        bestEvery = source.every;
       }
     }
     // A clause that a rival (another line of the same minutes) shares more words with is the rival's clause, not this one's. A tie on content words (a name the word lists drop, "An", makes two decisions
-    // tie) goes to the line that shares more of all the clause's words, negations aside.
-    const rivalHolds = rivalSources.some((rival) => {
-      if (rival.words.size > MAX_CLAUSE_WORDS) return false;
-      const shared = sharedWords(rival.words, said);
-      return shared > bestShared || (shared === bestShared && sharedWords(rival.every, saidEvery) > bestEvery);
-    });
+    // tie) goes to the line that shares more of all the clause's words, negations aside. A clause that holds a word of this line that the rival lacks is not ceded.
+    const bestEveryShared = sharedWords(bestEvery, saidEvery);
+    const ownWords = [...bestEvery].filter((word) => saidEvery.has(word));
+    const rivalHolds =
+      best !== null &&
+      rivalSources.some((rival) => {
+        if (rival.words.size > MAX_CLAUSE_WORDS) return false;
+        if (ownWords.some((word) => !rival.every.has(word))) return false;
+        const shared = sharedWords(rival.words, said);
+        return shared > bestShared || (shared === bestShared && sharedWords(rival.every, saidEvery) > bestEveryShared);
+      });
     if (rivalHolds) continue;
     if (best !== null && bestShared >= 2 && bestShared / said.size >= MIN_SHARE && pairFlipped(best, part)) return true;
   }
