@@ -165,8 +165,8 @@ const WORDINGS: ReadonlyArray<readonly [SentenceClass, ReadonlyArray<string>]> =
   ['overdue', ['qua han', 'tre han', 'cham thanh toan', 'cham tra', 'tre', 'cham', 'past due', 'overdue']],
   ['all_signed', ['deu ky', 'deu da ky', 'ky het', 'da ky het', 'all signed']],
   ['signed', ['da ky', 'ky roi', 'ky xong', 'ky duoc', 'signed']],
-  ['pending', ['viec cho', 'viec dang cho', 'viec can lam', 'viec con lai', 'viec chua xong', 'nghia vu', 'pending', 'obligations', 'obligation']],
-  ['open_docs', ['hoa don', 'mo', 'chua tra', 'chua thanh toan', 'invoices', 'invoice', 'bills', 'bill', 'unpaid']],
+  ['pending', ['viec cho', 'viec dang cho', 'viec can lam', 'viec con lai', 'viec chua xong', 'viec', 'nghia vu', 'pending', 'obligations', 'obligation']],
+  ['open_docs', ['hoa don', 'cong no', 'chung tu', 'mo', 'chua tra', 'chua thanh toan', 'invoices', 'invoice', 'bills', 'bill', 'unpaid']],
   ['other_currencies', ['loai tien khac', 'tien te khac', 'other currencies', 'other currency']],
   ['signers', ['tong', 'signers', 'signer']],
   ['signing', ['nguoi ky', 'ben ky']],
@@ -228,10 +228,12 @@ function phraseAt(tokens: readonly Token[], at: number): { cls: SentenceClass; l
 
 // A head noun of the documents ("hóa đơn", "invoice", "bill"): the words around it say which ones ("hóa đơn quá hạn", "hóa đơn mở"), so any other wording of the clause wins over it, and among those the nearest.
 // "nghĩa vụ" (an obligation) is a head noun too: "1 nghĩa vụ quá hạn" is an overdue one (#11388).
-const NOUNS = new Set(['hoa don', 'nghia vu', 'invoices', 'invoice', 'bills', 'bill']);
+// (#11407) "công nợ" (a debt of a customer or to a supplier) and "chứng từ" (an accounting document) are said of the invoices and bills, and "việc" (a task) of the obligations ("còn 1 việc chờ": the pending tasks of an obligation): a count with one of them is of that kind of fact, as with "hóa đơn" and "nghĩa vụ", so a number that only the
+// other kind holds no longer passes it. "khoản" (an item: an expense, a debt), "đơn" (an order, and a part of "hóa đơn") and "hợp đồng" (the word of the signing domain) are NOT head nouns: they are said of too many kinds, and stay the fallback (measured on the gold sentences and the test files of the checks, #11407).
+const NOUNS = new Set(['hoa don', 'cong no', 'chung tu', 'viec', 'nghia vu', 'invoices', 'invoice', 'bills', 'bill']);
 /** What a head noun counts: a count of "hóa đơn" is a count of invoices and bills, a count of "nghĩa vụ" of obligations, whatever qualifier stands beside it. */
 export type Subject = 'invoices' | 'obligations';
-const SUBJECT_OF_NOUN: Readonly<Record<string, Subject>> = { 'hoa don': 'invoices', invoices: 'invoices', invoice: 'invoices', bills: 'invoices', bill: 'invoices', 'nghia vu': 'obligations' };
+const SUBJECT_OF_NOUN: Readonly<Record<string, Subject>> = { 'hoa don': 'invoices', 'cong no': 'invoices', 'chung tu': 'invoices', invoices: 'invoices', invoice: 'invoices', bills: 'invoices', bill: 'invoices', viec: 'obligations', 'nghia vu': 'obligations' };
 // The counts of a fact that a subject may be: nothing of the other kind, and no count of people who sign.
 const SUBJECT_KINDS: Readonly<Record<Subject, ReadonlySet<FactClass>>> = {
   invoices: new Set<FactClass>(['open_invoices', 'unpaid_bills', 'overdue_invoices']),
