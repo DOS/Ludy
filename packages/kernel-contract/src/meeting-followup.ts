@@ -22,6 +22,8 @@ export const FOLLOWUP_HINT_MAX = 200;
 export const FOLLOWUP_NOTE_MAX = 4000;
 // The mail's source (mail_message.source): the follow-up of a meeting, source_id the meeting.
 export const FOLLOWUP_MAIL_SOURCE = 'meetings.followup';
+/** The notification to the sender of a follow-up mail when a reply asked to stop it (#12178): `detail.outcome` is `applied` (the address is stopped) or `unverified` (a stop was read but could not be applied; add the address by hand). It opens the Inbox thread of the reply. */
+export const FOLLOWUP_STOP_KIND = 'meetings.followup_stop';
 export const FOLLOWUP_MAIL_TEMPLATE = 'meetings.followup';
 
 export const FOLLOWUP_STYLES = ['structured', 'personal_note'] as const;

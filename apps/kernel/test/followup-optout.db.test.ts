@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The opt-out of the follow-up email by reply on PostgreSQL 17 (#12178): `kernel.mail.reply_stop` puts a sender on the org's suppression list with the narrow scope `followup` only for a reply whose text is a stop word, that the
 // receiving server vouched for, that is no auto-reply, and whose In-Reply-To (the direct parent) is a follow-up mail of THIS org that went out to that very address. Everything else suppresses nothing, a second reply adds
-// nothing, a stop a person lifted is not made again by the same mail, only the follow-up email is stopped (an invoice still goes), the thread carries an automatic note, and only the system may run it. The second half drives
+// nothing, a stop a person lifted is not made again by the same mail, only the follow-up email is stopped (an invoice still goes), the sender of the follow-up mail is told by a notification that opens the thread, and only the system may run it. The second half drives
 // real MIME messages through the inbound worker (processInboundEmail) and the Authentication-Results it reads.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
@@ -99,7 +99,12 @@ suite('the opt-out of the follow-up email by reply (#12178)', () => {
       'SELECT scope, reason, source_message_id, lifted_at FROM ludy_kernel.mail_suppression WHERE org_id = $1 AND to_hash = ludy_kernel.mail_address_hash($2) ORDER BY created_at',
       [org, address],
     ).then((r) => r.rows);
-  const notesOf = (org = orgId) => sqlAdmin<{ body: string; author_user_id: string }>('SELECT body, author_user_id FROM ludy_kernel.conversation_note WHERE org_id = $1 ORDER BY created_at', [org]).then((r) => r.rows);
+  // The notifications the stop leaves for the sender of the follow-up mail: the outcome and the thread to open, never an address or a word of the reply.
+  const toldOf = (org = orgId) =>
+    sqlAdmin<{ user_id: string; subject_type: string | null; subject_id: string | null; detail: Record<string, string> }>(
+      "SELECT user_id, subject_type, subject_id, detail FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'meetings.followup_stop' ORDER BY created_at, id",
+      [org],
+    ).then((r) => r.rows);
 
   // A raw message as a customer's mail server would deliver it.
   function raw(parts: { from: string; messageId: string; inReplyTo?: string; references?: string; body: string; auth?: 'pass' | 'none'; headers?: Record<string, string> }): Uint8Array {
@@ -300,28 +305,32 @@ suite('the opt-out of the follow-up email by reply (#12178)', () => {
   });
 
   describe('through the inbound worker, with real mail', () => {
-    it('applies a verified stop to the direct parent, leaves a visible automatic note in the thread, and counts a redelivery as a duplicate that changes nothing', async () => {
+    it('applies a verified stop to the direct parent, tells the sender of the follow-up mail with a notification that opens the thread, and counts a redelivery as a duplicate that changes nothing', async () => {
       const mail = await seedMail(orgId, 'khach@mau.test');
       const messageId = `<e2e-${randomUUID()}@mau.test>`;
       const message = raw({ from: 'Khách Mẫu <khach@mau.test>', messageId, inReplyTo: mail.header, body: 'Dừng' });
       expect(await deliver(message)).toMatchObject({ conversation: 'stored', followupStop: 'applied' });
       expect(await suppressions('khach@mau.test')).toEqual([{ scope: 'followup', reason: 'manual', source_message_id: mail.id, lifted_at: null }]);
-      const notes = await notesOf();
-      expect(notes.filter((n) => n.body.startsWith('[Tự động] Người nhận đã trả lời xin dừng'))).toHaveLength(1);
-      expect(notes[0]?.author_user_id).toBe(users.owner);
-      // The same message delivered again is a duplicate: the stop is idempotent, and the thread gets no second note.
+      const told = await toldOf();
+      expect(told).toHaveLength(1);
+      expect(told[0]).toMatchObject({ user_id: users.owner, subject_type: 'kernel.conversation', detail: { outcome: 'applied' } });
+      const thread = await sqlAdmin<{ conversation_id: string }>('SELECT conversation_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [orgId, messageId]);
+      expect(told[0]?.subject_id).toBe(thread.rows[0]?.conversation_id);
+      expect(JSON.stringify(told)).not.toContain('mau.test');
+      expect(JSON.stringify(told)).not.toContain('Dừng');
+      // The same message delivered again is a duplicate: the stop is idempotent, and the sender is told once.
       expect(await deliver(message)).toMatchObject({ conversation: 'duplicate', followupStop: 'already' });
-      expect((await notesOf()).filter((n) => n.body.startsWith('[Tự động] Người nhận đã trả lời xin dừng'))).toHaveLength(1);
+      expect(await toldOf()).toHaveLength(1);
     });
 
-    it('applies nothing for a reply whose Authentication-Results the deployment cannot confirm, and says so in the thread', async () => {
+    it('applies nothing for a reply whose Authentication-Results the deployment cannot confirm, and tells the sender of the follow-up mail so', async () => {
       const mail = await seedMail(orgId, 'chua-xac-minh@mau.test');
-      const before = (await notesOf()).length;
+      const before = (await toldOf()).length;
       expect(await deliver(raw({ from: 'Ai Đó <chua-xac-minh@mau.test>', messageId: `<e2e-${randomUUID()}@mau.test>`, inReplyTo: mail.header, body: 'STOP', auth: 'none' }))).toMatchObject({ conversation: 'stored', followupStop: 'unverified' });
       expect(await suppressions('chua-xac-minh@mau.test')).toEqual([]);
-      const notes = await notesOf();
-      expect(notes.length).toBe(before + 1);
-      expect(notes.at(-1)?.body).toContain('chưa xác minh được người gửi');
+      const told = await toldOf();
+      expect(told.length).toBe(before + 1);
+      expect(told.at(-1)).toMatchObject({ user_id: users.owner, subject_type: 'kernel.conversation', detail: { outcome: 'unverified' } });
       // Another server's pass is no pass either.
       expect(await deliver(raw({ from: 'Ai Đó <chua-xac-minh@mau.test>', messageId: `<e2e-${randomUUID()}@mau.test>`, inReplyTo: mail.header, body: 'STOP', headers: { 'Authentication-Results': 'mx.evil.test; dkim=pass header.d=mau.test' }, auth: 'none' }))).toMatchObject({ followupStop: 'unverified' });
       expect(await suppressions('chua-xac-minh@mau.test')).toEqual([]);

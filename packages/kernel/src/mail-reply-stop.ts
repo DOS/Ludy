@@ -7,14 +7,15 @@
 //   - the receiving server vouched for the sender (`verified`), as for the campaign replies of #9834: a sender it did not vouch for may be anyone writing as the customer.
 // Then the address is put on the org's suppression list with the narrow scope `followup` (it stops the follow-up email alone: an invoice or a quote still goes), pointing at the mail it answers; every later follow-up to it
 // is recorded as suppressed and never queued. Nothing else changes: an address that is not on the list is not touched, a second reply adds nothing (the live row is unique) and a stop that a person lifted is not made
-// again by the same mail. The Inbox thread of the reply carries an automatic note, so the recorder sees that a stop was applied, or that one was read and could not be applied (the sender is not verified) and the address
-// can be added by hand. The audit row holds ids only.
+// again by the same mail. The sender of the follow-up mail (the recorder) is told by a notification that opens the Inbox thread of the reply: a stop was applied, or one was read and could not be applied (the sender is not verified), so
+// the address can be added by hand. The notification holds ids and the outcome only, once per reply. The audit row holds ids only.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { FOLLOWUP_MAIL_SOURCE, CONVERSATION_BODY_MAX, isFollowupStopReply } from '@ludy/kernel-contract';
-import { defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { FOLLOWUP_MAIL_SOURCE, FOLLOWUP_STOP_KIND, CONVERSATION_BODY_MAX, isFollowupStopReply } from '@ludy/kernel-contract';
+import { defineCommand, sha256Hex, type CommandContext } from '@ludy/kernel-runtime';
 import { sesProviderIdsFromRefs } from './conversations.ts';
 import { mailAddressHash } from './mail.ts';
+import { notifyMembers } from './notifications.ts';
 
 // The mails a stop reply may answer: the sources of follow-up mail that carries the line "reply to stop". A mail source is added here only when its mail says so.
 export const REPLY_STOP_SOURCES: readonly string[] = [FOLLOWUP_MAIL_SOURCE];
@@ -22,12 +23,6 @@ export const REPLY_STOP_SOURCES: readonly string[] = [FOLLOWUP_MAIL_SOURCE];
 const WENT_OUT = ['sent', 'delivered', 'ambiguous'];
 
 export type ReplyStopOutcome = 'applied' | 'already' | 'not_stop' | 'unverified' | 'auto_reply' | 'no_mail';
-
-// The automatic note a stop leaves in the thread (a reader sees it is not a person's): what happened, in both languages. It names the follow-up mail's sender as its author because a note has a person for author; the
-// text says it is automatic.
-export const REPLY_STOP_NOTE_APPLIED = '[Tự động] Người nhận đã trả lời xin dừng thư theo dõi; thư theo dõi tới địa chỉ này đã dừng. / [Automatic] The recipient replied to stop follow-up emails; they are stopped for this address.';
-export const REPLY_STOP_NOTE_UNVERIFIED =
-  '[Tự động] Thư trả lời này có vẻ xin dừng thư theo dõi nhưng chưa xác minh được người gửi nên chưa áp dụng. Nếu đúng, hãy tự thêm địa chỉ vào danh sách chặn. / [Automatic] This reply looks like a request to stop follow-up emails, but the sender could not be verified, so nothing was applied. If it is genuine, add the address to the suppression list by hand.';
 
 export const replyStopMail = defineCommand({
   name: 'kernel.mail.reply_stop',
@@ -73,8 +68,8 @@ export const replyStopMail = defineCommand({
     if (!mail) return { outcome: 'no_mail' };
     // A stop the receiving server did not vouch for is not applied, and the thread says so: the recorder may add the address by hand.
     if (!input.verified) {
-      const noteId = await leaveNote(ctx, mail.created_by, input.replyMessageId, REPLY_STOP_NOTE_UNVERIFIED);
-      ctx.audit({ message_id: mail.id, ...(noteId ? { note_id: noteId } : {}), outcome: 'unverified' });
+      const told = await tellSender(ctx, mail.created_by, input.replyMessageId, 'unverified');
+      ctx.audit({ message_id: mail.id, outcome: 'unverified', told });
       return { outcome: 'unverified' };
     }
     // The 32-bucket suppression lock first, as `kernel.mail.event.record` and the personal-data erase take it (the same order: bucket, then mail): an erase of this address cannot interleave with the row below.
@@ -115,18 +110,17 @@ export const replyStopMail = defineCommand({
       .onConflict((oc) => oc.columns(['org_id', 'to_hash', 'scope']).where('lifted_at', 'is', null).doNothing())
       .returning('id')
       .executeTakeFirst();
-    const noteId = added ? await leaveNote(ctx, mail.created_by, input.replyMessageId, REPLY_STOP_NOTE_APPLIED) : null;
-    ctx.audit({ message_id: mail.id, ...(added ? { suppression_id: added.id } : {}), ...(noteId ? { note_id: noteId } : {}), outcome: added ? 'applied' : 'already' });
+    const told = added ? await tellSender(ctx, mail.created_by, input.replyMessageId, 'applied') : 0;
+    ctx.audit({ message_id: mail.id, ...(added ? { suppression_id: added.id } : {}), outcome: added ? 'applied' : 'already', told });
     return { outcome: added ? 'applied' : 'already' };
   },
 });
 
-// The automatic note in the thread of the reply, once per text (a redelivery of the reply does not add it again). No thread, or a mail with no sender on record, leaves no note: the suppression stands without it.
-async function leaveNote(ctx: CommandContext, author: string | null, replyMessageId: string, body: string): Promise<string | null> {
-  if (author === null) return null;
-  // The author must still be a member (a person who left leaves no note: the suppression stands without it).
-  const member = await ctx.trx.selectFrom('ludy_kernel.tenant_member').select('user_id').where('org_id', '=', ctx.orgId).where('user_id', '=', author).limit(1).executeTakeFirst();
-  if (!member) return null;
+// Tells the sender of the follow-up mail (once per reply and outcome: the key is a hash of the reply's Message-ID) with a notification that opens the thread of the reply. The text is fixed in the app and holds no address, no
+// word of the reply and no title; the detail is the outcome. Not told: a sender no longer a member, a reply with no thread (the notification then has nothing to open). `unverified` is sent even to a member who turned the kind off, because
+// the address waits on them. Returns how many were told.
+async function tellSender(ctx: CommandContext, sender: string | null, replyMessageId: string, outcome: 'applied' | 'unverified'): Promise<number> {
+  if (sender === null) return 0;
   const message = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
     .select('conversation_id')
@@ -135,22 +129,15 @@ async function leaveNote(ctx: CommandContext, author: string | null, replyMessag
     .where('direction', '=', 'in')
     .limit(1)
     .executeTakeFirst();
-  if (!message) return null;
-  const present = await ctx.trx
-    .selectFrom('ludy_kernel.conversation_note')
-    .select('id')
-    .where('org_id', '=', ctx.orgId)
-    .where('conversation_id', '=', message.conversation_id)
-    .where('body', '=', body)
-    .limit(1)
-    .executeTakeFirst();
-  if (present) return null;
-  const note = await ctx.trx
-    .insertInto('ludy_kernel.conversation_note')
-    .values({ org_id: ctx.orgId, conversation_id: message.conversation_id, author_user_id: author, body, created_at: ctx.now })
-    .returning('id')
-    .executeTakeFirstOrThrow();
-  return note.id;
+  if (!message) return 0;
+  return notifyMembers(ctx, {
+    kind: FOLLOWUP_STOP_KIND,
+    users: [sender],
+    key: `followup_stop:${sha256Hex(replyMessageId).slice(0, 32)}:${outcome}`,
+    subject: { type: 'kernel.conversation', id: message.conversation_id },
+    detail: { outcome },
+    required: outcome === 'unverified',
+  });
 }
 
 export const mailReplyStopCommands = [replyStopMail];
