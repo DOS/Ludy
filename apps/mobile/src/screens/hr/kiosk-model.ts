@@ -532,13 +532,15 @@ export function flattenOfflinePunchPages(
 
 /**
  * Resolves branch filter options using server-side `pendingBranches` when present (so branches
- * beyond page 1 and unselected branches remain visible), falling back to merged discovered
- * branches for older servers that omit `pendingBranches`.
+ * beyond page 1 and unselected branches remain visible). For older servers that omit
+ * `pendingBranches`, only retains cached `knownBranches` while a branch filter is active;
+ * unfiltered refetches rebuild directly from loaded items so cleared branches never go stale.
  */
 export function mergeOfflinePunchBranches(
   pages: readonly (HrKioskOfflinePunchListResult | null | undefined)[] | undefined,
   fallbackItems: readonly HrKioskOfflinePunchItem[],
   knownBranches: readonly OfflinePunchBranchOption[] = [],
+  options?: { isBranchFiltered?: boolean },
 ): OfflinePunchBranchOption[] {
   if (pages) {
     for (let i = pages.length - 1; i >= 0; i -= 1) {
@@ -565,7 +567,9 @@ export function mergeOfflinePunchBranches(
   }
 
   const fromItems = extractOfflinePunchBranches(fallbackItems);
-  if (knownBranches.length === 0) return fromItems;
+  if (!options?.isBranchFiltered || knownBranches.length === 0) {
+    return fromItems;
+  }
   const map = new Map<string, OfflinePunchBranchOption>();
   for (const prev of knownBranches) {
     map.set(prev.workLocationId, { ...prev });
@@ -587,6 +591,7 @@ export function resolveOfflineQueueTotalPending(
   pages: readonly (HrKioskOfflinePunchListResult | null | undefined)[] | undefined,
   branches: readonly OfflinePunchBranchOption[],
   fallbackLoadedCount: number,
+  options?: { isBranchFiltered?: boolean },
 ): number {
   if (pages) {
     for (let i = pages.length - 1; i >= 0; i -= 1) {
@@ -596,11 +601,46 @@ export function resolveOfflineQueueTotalPending(
         return Math.max(0, Math.trunc(page.totalPendingCount));
       }
       if (typeof page.pendingCount === 'number' && Number.isFinite(page.pendingCount)) {
+        const pagePending = Math.max(0, Math.trunc(page.pendingCount));
+        if (!options?.isBranchFiltered) {
+          return Math.max(pagePending, fallbackLoadedCount);
+        }
         const branchSum = branches.reduce((sum, b) => sum + b.count, 0);
-        return Math.max(Math.trunc(page.pendingCount), branchSum, fallbackLoadedCount);
+        return Math.max(pagePending, branchSum, fallbackLoadedCount);
       }
     }
   }
   const branchSum = branches.reduce((sum, b) => sum + b.count, 0);
   return Math.max(branchSum, fallbackLoadedCount);
+}
+
+/**
+ * Returns true when an infinite-query error should render the top-level list error/MFA/retry
+ * banner (including failed pull-to-refresh or post-decision refetches while cached pages exist),
+ * excluding `fetchNextPage` errors which render in the pagination footer.
+ */
+export function shouldShowOfflineQueueListErrorBanner(state: {
+  listErrorReason: OfflinePunchFailureReason | null;
+  isFetchNextPageError: boolean;
+}): boolean {
+  return state.listErrorReason !== null && !state.isFetchNextPageError;
+}
+
+/**
+ * Detects whether another manager decided earlier pending punches between page fetches so the
+ * client can refetch loaded pages and avoid skipping shifted pending items under offset pagination.
+ */
+export function didOfflineQueueShrinkBetweenPages(
+  prevPendingCount: number | null | undefined,
+  nextPendingCount: number | null | undefined,
+): boolean {
+  if (
+    typeof prevPendingCount !== 'number' ||
+    !Number.isFinite(prevPendingCount) ||
+    typeof nextPendingCount !== 'number' ||
+    !Number.isFinite(nextPendingCount)
+  ) {
+    return false;
+  }
+  return nextPendingCount < prevPendingCount;
 }

@@ -28,6 +28,7 @@ import {
   classifyKioskPinError,
   classifyOfflinePunchError,
   countHighClockSkewPunches,
+  didOfflineQueueShrinkBetweenPages,
   extractOfflinePunchBranches,
   filterOfflinePunches,
   flattenOfflinePunchPages,
@@ -43,6 +44,7 @@ import {
   resolveAttendanceQrErrorMessageKey,
   resolveOfflineQueueTotalPending,
   shouldEscalateKioskPinScopeFailure,
+  shouldShowOfflineQueueListErrorBanner,
   toggleCheckOutQrPanelState,
   type HrKioskOfflinePunchItem,
   type HrKioskOfflinePunchListResult,
@@ -1028,22 +1030,70 @@ describe('Stage 38B-4 follow-ups: server pagination, double-tap lock, checkout Q
     ]);
 
     expect(resolveOfflineQueueTotalPending([page1], mergedBranches, 1)).toBe(5);
+    // Older server omitting pendingBranches + totalPendingCount:
+    // - While branch-filtered, preserves knownBranches and uses branchSum for "All branches" badge.
     expect(
       resolveOfflineQueueTotalPending(
         [{ legalEntityId: ENTITY_ID, items: [p1], hasMore: false, pendingCount: 1 }],
         [{ workLocationId: LOC_ID_2, code: 'HCM-07', name: 'Chi nhánh Quận 7', count: 4 }],
         1,
+        { isBranchFiltered: true },
       ),
     ).toBe(4);
-
-    // Fallback to cached knownBranches when an older kernel omits pendingBranches.
+    // - When unfiltered and queue empties on an older server, drops stale knownBranches and returns 0.
     expect(
       mergeOfflinePunchBranches(
         [{ legalEntityId: ENTITY_ID, items: [], hasMore: false, pendingCount: 0 }],
         [],
         [{ workLocationId: LOC_ID_2, code: 'HCM-07', name: 'Chi nhánh Quận 7', count: 2 }],
+        { isBranchFiltered: false },
+      ),
+    ).toEqual([]);
+    expect(
+      resolveOfflineQueueTotalPending(
+        [{ legalEntityId: ENTITY_ID, items: [], hasMore: false, pendingCount: 0 }],
+        [{ workLocationId: LOC_ID_2, code: 'HCM-07', name: 'Chi nhánh Quận 7', count: 2 }],
+        0,
+        { isBranchFiltered: false },
+      ),
+    ).toBe(0);
+
+    // Fallback to cached knownBranches when an older kernel omits pendingBranches and a branch filter is active.
+    expect(
+      mergeOfflinePunchBranches(
+        [{ legalEntityId: ENTITY_ID, items: [], hasMore: false, pendingCount: 0 }],
+        [],
+        [{ workLocationId: LOC_ID_2, code: 'HCM-07', name: 'Chi nhánh Quận 7', count: 2 }],
+        { isBranchFiltered: true },
       ),
     ).toEqual([{ workLocationId: LOC_ID_2, code: 'HCM-07', name: 'Chi nhánh Quận 7', count: 2 }]);
+
+    // Failed refetch with cached pages still shows the top-level error/MFA/retry banner,
+    // whereas fetchNextPage errors stay localized in the pagination footer.
+    expect(
+      shouldShowOfflineQueueListErrorBanner({
+        listErrorReason: 'kernel-step-up',
+        isFetchNextPageError: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowOfflineQueueListErrorBanner({
+        listErrorReason: 'refused',
+        isFetchNextPageError: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowOfflineQueueListErrorBanner({
+        listErrorReason: null,
+        isFetchNextPageError: false,
+      }),
+    ).toBe(false);
+
+    // Detects concurrent queue shrinkage between page fetches so loaded pages can be refreshed.
+    expect(didOfflineQueueShrinkBetweenPages(120, 110)).toBe(true);
+    expect(didOfflineQueueShrinkBetweenPages(120, 120)).toBe(false);
+    expect(didOfflineQueueShrinkBetweenPages(120, 125)).toBe(false);
+    expect(didOfflineQueueShrinkBetweenPages(null, 110)).toBe(false);
 
     // loadHrKioskOfflinePunches forwards server-side workLocationId and offset.
     const listSpy = vi.fn(async () => page1);
@@ -1081,6 +1131,8 @@ describe('Stage 38B-4 follow-ups: server pagination, double-tap lock, checkout Q
     expect(offlineQueueSrc).toContain('workLocationId: selectedBranchId');
     expect(offlineQueueSrc).toContain('hr.kiosk.offline.loadMoreBtn');
     expect(offlineQueueSrc).toContain('hr.kiosk.offline.showingCount');
+    expect(offlineQueueSrc).toContain('shouldShowOfflineQueueListErrorBanner');
+    expect(offlineQueueSrc).toContain('didOfflineQueueShrinkBetweenPages');
 
     const attendanceSrc = readFileSync(join(ROOT, 'src/screens/hr/HrAttendanceView.tsx'), 'utf8');
     expect(attendanceSrc).toContain('toggleCheckOutQrPanelState');
