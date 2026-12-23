@@ -68,7 +68,8 @@ function useAt(text: string, at: number, length: number): Use {
   let focus = false;
   for (; back < before.length && back < WINDOW_WORDS; back += 1) {
     const w = before[before.length - 1 - back] as string;
-    if (isNegation(w) || GOVERNORS.has(w)) negations += 1;
+    // "have yet to cancel" is "have not yet cancelled": a "yet" right before "to" is a negation (a "yet" after "not" is a lead-in).
+    if (isNegation(w) || GOVERNORS.has(w) || (w === 'yet' && back > 0 && before[before.length - back] === 'to')) negations += 1;
     else if (!LEAD_IN.has(w)) break;
     else if (FOCUS.has(w)) focus = true;
     else if (SUBJECTS.has(w) || AUXILIARIES.has(w)) modal = true;
