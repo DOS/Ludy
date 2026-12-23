@@ -3,7 +3,7 @@
 // displays active and ended OAuth 2.1 partner grants with 1-click instant revoke,
 // an immutable access audit log viewer filterable by grant, and configured directory
 // partner cards when ACCOUNTING_PARTNER_DIRECTORY_JSON is set (strictly neutral when unset).
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { type QueryClient, useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -77,6 +77,7 @@ export const PARTNER_AUDIT_CSV_HEADERS = [
 ] as const;
 
 export interface PartnerAuditExportResult {
+  grantId: string;
   exportedCount: number;
   truncatedAtLimit: boolean;
   filename: string;
@@ -172,6 +173,16 @@ export function downloadPartnerAuditCsv(rows: readonly PartnerAuditListItem[], f
   }
 }
 
+export function fetchPartnerAuditForExport(
+  qc: QueryClient,
+  input: { grantId?: string; limit: number },
+): Promise<PartnerAuditListItem[]> {
+  return qc.fetchQuery({
+    ...orpc.financePartnerConnect.partnerAuditList.queryOptions({ input }),
+    staleTime: 0,
+  });
+}
+
 export async function exportPartnerAuditCsvRows(opts: {
   grantId: string;
   fetchAudit: (input: { grantId?: string; limit: number }) => Promise<readonly PartnerAuditListItem[]>;
@@ -188,6 +199,7 @@ export async function exportPartnerAuditCsvRows(opts: {
     (opts.download ?? downloadPartnerAuditCsv)(rows, filename);
   }
   return {
+    grantId: opts.grantId,
     exportedCount: rows.length,
     truncatedAtLimit: rows.length >= PARTNER_AUDIT_EXPORT_LIMIT,
     filename,
@@ -219,7 +231,6 @@ export function AccountingPartnerSettingsCard({
   const [auditOpen, setAuditOpen] = useState(defaultAuditOpen);
   const [auditGrantId, setAuditGrantId] = useState<string>('');
   const [auditLimit, setAuditLimit] = useState<number>(50);
-  const [exportNotice, setExportNotice] = useState<PartnerAuditExportResult | null>(null);
 
   const directory = useQuery(orpc.financePartnerConnect.partnerDirectory.queryOptions({ input: {} }));
   const grants = useQuery({
@@ -252,17 +263,8 @@ export function AccountingPartnerSettingsCard({
     mutationFn: (grantId: string) =>
       exportPartnerAuditCsvRows({
         grantId,
-        fetchAudit: (input) =>
-          queryClient.fetchQuery(
-            orpc.financePartnerConnect.partnerAuditList.queryOptions({ input }),
-          ),
+        fetchAudit: (input) => fetchPartnerAuditForExport(queryClient, input),
       }),
-    onSuccess: (result) => {
-      setExportNotice(result);
-    },
-    onError: () => {
-      setExportNotice(null);
-    },
   });
 
   const memberNameById = useMemo(() => {
@@ -490,7 +492,6 @@ export function AccountingPartnerSettingsCard({
                   onChange={(e) => {
                     setAuditGrantId(e.target.value);
                     setAuditLimit(50);
-                    setExportNotice(null);
                     exportAudit.reset();
                   }}
                 >
@@ -529,7 +530,7 @@ export function AccountingPartnerSettingsCard({
               </div>
             </div>
             {exportAudit.error && <ErrorText>{errorMessage(exportAudit.error)}</ErrorText>}
-            {exportNotice?.truncatedAtLimit && (
+            {exportAudit.data?.truncatedAtLimit && exportAudit.data.grantId === auditGrantId && (
               <p
                 role="status"
                 className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"

@@ -13,6 +13,10 @@ import { catalog } from '../src/i18n/runtime.ts';
 
 const qcHolder = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
 const configHolder = vi.hoisted(() => ({ mcpEnabled: true }));
+const auditFetchHolder = vi.hoisted(() => ({
+  calls: [] as Array<{ grantId?: string; limit?: number } | undefined>,
+  rows: [] as PartnerAuditListItem[],
+}));
 
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ mcpEnabled: configHolder.mcpEnabled }),
@@ -20,11 +24,26 @@ vi.mock('../src/lib/auth.ts', () => ({
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  qcHolder.current = new QC();
+  qcHolder.current = new QC({
+    defaultOptions: {
+      queries: { staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
-        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'queryOptions') {
+          return (arg?: { input?: { grantId?: string; limit?: number } }) => ({
+            queryKey: path[1] === 'partnerAuditList' && arg?.input !== undefined ? [...path, arg.input] : path,
+            queryFn: () => {
+              if (path[1] === 'partnerAuditList') {
+                auditFetchHolder.calls.push(arg?.input);
+                return Promise.resolve(auditFetchHolder.rows);
+              }
+              return Promise.reject(new Error('not fetched'));
+            },
+          });
+        }
         if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve(undefined) });
         if (prop === 'key') return () => path;
         return node([...path, prop]);
@@ -46,6 +65,7 @@ const {
   downloadPartnerAuditCsv,
   escapePartnerAuditCsvCell,
   exportPartnerAuditCsvRows,
+  fetchPartnerAuditForExport,
   isPartnerGrantActive,
   isPartnerGrantExpiringSoon,
   partnerAuditCsvFilename,
@@ -69,7 +89,7 @@ function renderCard(opts: {
     qc.setQueryData(['financePartnerConnect', 'partnerGrantList'], opts.grants);
   }
   if (opts.audit) {
-    qc.setQueryData(['financePartnerConnect', 'partnerAuditList'], opts.audit);
+    qc.setQueryData(['financePartnerConnect', 'partnerAuditList', { limit: 50 }], opts.audit);
   }
   const locale = opts.locale ?? 'vi';
   return renderToStaticMarkup(
@@ -415,6 +435,7 @@ describe('AccountingPartnerSettingsCard (#11761)', () => {
         { grantId: '00000000-0000-4000-8000-000000000101', limit: PARTNER_AUDIT_EXPORT_LIMIT },
       ]);
       expect(partialResult).toEqual({
+        grantId: '00000000-0000-4000-8000-000000000101',
         exportedCount: 75,
         truncatedAtLimit: false,
         filename: 'accounting-partner-audit-00000000-2026-12-23.csv',
@@ -445,9 +466,32 @@ describe('AccountingPartnerSettingsCard (#11761)', () => {
         now: new Date('2026-12-23T08:00:00Z'),
       });
       expect(requestedInputs[1]).toEqual({ limit: PARTNER_AUDIT_EXPORT_LIMIT });
+      expect(cappedResult.grantId).toBe('');
       expect(cappedResult.exportedCount).toBe(PARTNER_AUDIT_EXPORT_LIMIT);
       expect(cappedResult.truncatedAtLimit).toBe(true);
       expect(cappedResult.filename).toBe('accounting-partner-audit-2026-12-23.csv');
+
+      // Exporting twice within the global 30s staleTime window must bypass the cache (staleTime: 0).
+      const staleAwareClient = new QueryClient({
+        defaultOptions: { queries: { staleTime: 30_000 } },
+      });
+      auditFetchHolder.calls = [];
+      auditFetchHolder.rows = [makeRow(0)];
+      const firstRows = await fetchPartnerAuditForExport(staleAwareClient, {
+        grantId: '00000000-0000-4000-8000-000000000101',
+        limit: PARTNER_AUDIT_EXPORT_LIMIT,
+      });
+      auditFetchHolder.rows = [makeRow(0), makeRow(1)];
+      const secondRows = await fetchPartnerAuditForExport(staleAwareClient, {
+        grantId: '00000000-0000-4000-8000-000000000101',
+        limit: PARTNER_AUDIT_EXPORT_LIMIT,
+      });
+      expect(auditFetchHolder.calls).toEqual([
+        { grantId: '00000000-0000-4000-8000-000000000101', limit: PARTNER_AUDIT_EXPORT_LIMIT },
+        { grantId: '00000000-0000-4000-8000-000000000101', limit: PARTNER_AUDIT_EXPORT_LIMIT },
+      ]);
+      expect(firstRows).toHaveLength(1);
+      expect(secondRows).toHaveLength(2);
     } finally {
       vi.useRealTimers();
       URL.createObjectURL = origCreateObjectUrl;
@@ -621,7 +665,7 @@ describe('AccountingPartnerSettingsCard (#11761)', () => {
     expect(populatedExportButton).not.toBe('');
     expect(populatedExportButton).toContain('aria-label="Export CSV of partner access audit log"');
     expect(populatedExportButton).toContain('max-md:min-h-11');
-    expect(populatedExportButton).not.toContain('disabled');
+    expect(populatedExportButton).not.toContain('disabled=""');
     expect(populatedHtml).toContain('Export CSV');
 
     const emptyHtml = renderCard({
@@ -635,7 +679,7 @@ describe('AccountingPartnerSettingsCard (#11761)', () => {
     const emptyExportButton =
       emptyHtml.match(/<button[^>]*data-testid="accounting-partner-audit-export-csv"[^>]*>/)?.[0] ?? '';
     expect(emptyExportButton).not.toBe('');
-    expect(emptyExportButton).toContain('disabled');
+    expect(emptyExportButton).toContain('disabled=""');
     expect(emptyHtml).toContain('Xuất CSV');
     expect(emptyHtml).not.toContain('Hỏi Ly');
     expect(emptyHtml.toLowerCase()).not.toContain('an nhan');
