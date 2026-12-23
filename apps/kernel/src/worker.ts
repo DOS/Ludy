@@ -77,7 +77,7 @@ import {
 } from './projects-github-worker.ts';
 import type { BitbucketClient, GithubClient, GitlabClient } from '@ludy/github';
 import { processInboundEmail, type InboundJob } from './inbound.ts';
-import { mailEventJob, processMailEvent, type MailEventJob, type MailEventRow } from './mail-events.ts';
+import { mailEventJob, processMailEvent, type MailEventJob, type MailEventRow, type OrgMailEventRow } from './mail-events.ts';
 import { EMAIL_CAMPAIGN_SWEEP_MS, sweepEmailCampaigns } from './email-campaigns.ts';
 import { runEmailCampaignReplyAi, runEmailCampaignReplyEval, type EmailCampaignReplyAiJob, type EmailCampaignReplyEvalJob } from './email-reply-worker.ts';
 import { EMAIL_SEQUENCE_SWEEP_MS, sweepEmailSequences } from './email-sequences.ts';
@@ -1674,7 +1674,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (mailSweeping || !mail) return;
     mailSweeping = true;
     try {
-      await sweepMail(boss, deps.workerDb, deps.runtime, mail.mailer);
+      await sweepMail(boss, deps.workerDb, deps.runtime, mail.mailer, deps.channels?.broker ?? mail.broker ?? null);
     } catch (error) {
       console.error(`[mail] sweep: ${mailErrorCode(error)}`);
     } finally {
@@ -7012,6 +7012,23 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           );
         });
         if (sent < 100) break;
+      }
+      if (deps.runtime.installed('email')) {
+        for (;;) {
+          const sent = await relayBatch(deps.workerDb, boss, async (trx) => {
+            const { rows } = await sql<OrgMailEventRow>`SELECT * FROM ludy_email.provider_event_claim(100)`.execute(trx);
+            return rows.map(
+              (row) => (boss: JobSender) =>
+                boss.send(QUEUES.mailEvent, mailEventJob(row, row.org_id) satisfies MailEventJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.mailEvent, `${row.provider}:${row.provider_event_id}`),
+                  retryLimit: MAIL_EVENT_RETRY_LIMIT,
+                  retryDelay: 20,
+                  retryBackoff: true,
+                }),
+            );
+          });
+          if (sent < 100) break;
+        }
       }
       // A bank feed provider's signed notice (ADR-0039, #2044): the connections that list an account it names get a sync.
       // Only where an adapter is on; without one the route does not exist and nothing is waiting.

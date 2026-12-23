@@ -135,6 +135,7 @@ import {
   canUndoFieldHistory,
   commitDraggedFieldHistory,
   createFieldHistory,
+  cloneFieldPlacement,
   hasStudioQueryParam,
   pushFieldHistory,
   redoFieldHistory,
@@ -4984,6 +4985,44 @@ export function SignTemplatesPage() {
             )
           }
           onCommitFieldBox={handleCommitFieldBox}
+          onDuplicateField={(sourceLocalId, nextBox) => {
+            if (!fieldsDraft.some((f) => f.localId === sourceLocalId)) return;
+            const newLocalId = `dup-${globalThis.crypto.randomUUID()}`;
+            updateFieldsDraft((prev) => {
+              const source = prev.find((f) => f.localId === sourceLocalId);
+              if (!source) return [...prev];
+              const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+              const fieldKey = autoFieldKeyFromLabel(source.label, source.fieldType, existingKeys);
+              const clone = cloneFieldPlacement(source);
+              return [
+                ...prev,
+                {
+                  ...clone,
+                  ...clampFieldBox(nextBox),
+                  localId: newLocalId,
+                  fieldKey,
+                  proposedByAi: false,
+                },
+              ];
+            });
+            setSelectedFieldId(newLocalId);
+          }}
+          onBatchUpdateFieldBoxes={(updates) => {
+            if (updates.length === 0) return;
+            const byId = new Map<string, NormalizedBox>(updates.map((u) => [u.fieldId, clampFieldBox(u.box)]));
+            updateFieldsDraft((prev) =>
+              prev.map((f) => {
+                const nextBox = byId.get(f.localId);
+                return nextBox ? { ...f, ...nextBox } : f;
+              }),
+            );
+          }}
+          onBatchDeleteFields={(fieldIds) => {
+            if (fieldIds.length === 0) return;
+            const idSet = new Set(fieldIds);
+            updateFieldsDraft((prev) => prev.filter((f) => !idSet.has(f.localId)));
+            if (selectedFieldId && idSet.has(selectedFieldId)) setSelectedFieldId(null);
+          }}
           onDeleteField={(fieldId) => {
             updateFieldsDraft((prev) => prev.filter((f) => f.localId !== fieldId));
             if (selectedFieldId === fieldId) setSelectedFieldId(null);
