@@ -3213,8 +3213,9 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
       ),
     ).toEqual({ kind: 'none', code: 'FIGURES' });
 
-    // English total and payment phrases are never treated as unit prices.
+    // English total and payment phrases (including bare "for $1,200" when qty > 1) are never treated as unit prices, while "for $120 each" is accepted.
     for (const [text, price] of [
+      ['10 units of Consulting for $1,200', '1200'],
       ['10 units of Consulting for $1,200 total', '1200'],
       ['10 units of Consulting for a total of $1,200', '1200'],
       ['10 units of Consulting totaling $1,200', '1200'],
@@ -3230,6 +3231,30 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
         text,
       ).toEqual({ kind: 'none', code: 'FIGURES' });
     }
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting for $120 each', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null }],
+      buyerIndex: null,
+    });
+
+    // Bare grouped tax amounts ("VAT 5.000" in VN, "tax 1,250" in international) are never misread as 5% or 1.25% rates.
+    expect(
+      checkEInvoiceDraft(
+        req('2 hộp sữa giá 50.000, VAT 5.000'),
+        answer([line({ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50000', vatRate: '5%' })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, tax 1,250', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '1.25%' })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
   });
 
   it('recognizes international tax labels (GST, HST, tax), refuses omitted stated taxes, and blocks tax-inclusive gross prices', () => {
@@ -3294,6 +3319,8 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
       ['10 units of Consulting at $110 each, includes 10% GST', '10%'],
       ['10 units of Consulting at $110 each (GST-inclusive)', null],
       ['10 units of Consulting at $110 each, GST-inclusive', null],
+      ['10 units of Consulting at $110 per unit including GST', null],
+      ['10 units of Consulting at $110 each with GST included', null],
     ] as const) {
       expect(
         checkEInvoiceDraft(

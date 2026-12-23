@@ -127,8 +127,8 @@ const canon = (n: string, opts: DraftParseOptions = DEFAULT_PARSE_OPTIONS): stri
   if (opts.international && agentCurrencyMinorUnits(opts.currency) >= 3 && LONE_DOT_THREE_DIGITS.test(n)) return n;
   return /^[1-9]\d{0,2}(?:[.,]\d{3})+$/u.test(n) ? n.replace(/[.,]/gu, '') : n.replace(',', '.');
 };
-// Tax percentages never use thousands grouping ("8.875%" is 8.875%, never 8875%).
-const canonRate = (n: string): string => n.replace(',', '.');
+// Tax percentages with an explicit "%" never use thousands grouping ("8.875%" is 8.875%); bare numbers after a tax label ("VAT 5.000", "tax 1,250") keep thousands grouping so money amounts are rejected.
+const canonRate = (n: string, hasPercent: boolean): string => (hasPercent ? n.replace(',', '.') : canon(n));
 const MULTIPLIER: Record<string, number> = { k: 1e3, nghìn: 1e3, nghin: 1e3, ngàn: 1e3, ngan: 1e3, tr: 1e6, triệu: 1e6, trieu: 1e6, tỷ: 1e9, ty: 1e9 };
 // A number with its magnitude word: "150k", "1tr2" (1.2 million), "2 triệu", "2,5tr". The word must end there ("5 kg" is not 5k).
 const FIGURE = /(\d+(?:[.,]\d+)*)(?:\s*(tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan)(?![\p{L}])(\d+)?)?/gu;
@@ -201,7 +201,7 @@ function ratesInBody(rawBody: string, international = false): Set<string> {
     while (alt !== null) {
       const altStart = spanEnd;
       spanEnd += alt[0].length;
-      const altWritten = writtenVatRate(canonRate(alt[1] ?? ''));
+      const altWritten = writtenVatRate(canonRate(alt[1] ?? '', alt[2] !== undefined));
       if (rateAccepted(altWritten)) {
         rates.add(altWritten);
         boundTaxWordSpans.push([altStart, spanEnd]);
@@ -222,7 +222,7 @@ function ratesInBody(rawBody: string, international = false): Set<string> {
     if (pct !== null) spanEnd += pct[0].length;
     // In international mode, a number after "tax"/"GST"/"HST" followed by a currency code or symbol ("tax 20 USD", "tax 20 dollars") is a tax amount, not a percentage rate.
     if (international && pct === null && INTL_CURRENCY_SUFFIX_START.test(body.slice(spanEnd))) continue;
-    const written = writtenVatRate(canonRate(match[1] ?? ''));
+    const written = writtenVatRate(canonRate(match[1] ?? '', pct !== null));
     if (rateAccepted(written)) {
       rates.add(written);
       boundTaxWordSpans.push([start, spanEnd]);
@@ -235,7 +235,7 @@ function ratesInBody(rawBody: string, international = false): Set<string> {
     collectAltNums(exMatch.index + exMatch[0].length);
   }
   for (const match of body.matchAll(RATE_BEFORE_SIGN)) {
-    const written = writtenVatRate(canonRate(match[1] ?? ''));
+    const written = writtenVatRate(canonRate(match[1] ?? '', true));
     if (!rateAccepted(written)) continue;
     const start = match.index ?? 0;
     const end = start + match[0].length;
@@ -501,6 +501,7 @@ const QTY_PREFIX = /(?<![\p{L}])(?:số\s+lượng|so\s+luong|sl(?![\p{L}])|qty(
 const BARE_UNACCENTED_PRICE_PREFIX = /(?<![\p{L}])gia\s*(?:[:=]\s*)?$/iu;
 const COMPOUND_GIA_BEFORE = /(?<![\p{L}])(?:chuyên|chuyen|quốc|quoc|hoàng|hoang|tham|thương|thuong)\s+gia\s*$/iu;
 const DEAL_VALUE_PREFIX = /(?<![\p{L}])(?:giá\s+trị|gia\s+tri)(?:\s+(?:là|la|is)(?![\p{L}]))?\s*(?:[:=]\s*)?$/iu;
+const FOR_AMOUNT_PREFIX = /(?<![\p{L}])for\s*(?:[:=]\s*)?$/iu;
 const PRICE_PREFIX = /(?:(?<![\p{L}])(?:đơn\s+giá|don\s+gia|giá\s+bán|gia\s+ban|giá\s+trị|gia\s+tri|giá|unit\s+price|price)(?:\s+(?:bán|lẻ|sỉ|mới|cũ))?(?:\s+(?:(?:(?:chưa|chua|không|khong|đã|da|trước|truoc|sau)\s+)?(?:(?:bao\s+)?(?:gồm|gom|tính|tinh|có|co)\s+)?(?:thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|vat|gtgt|tax)|trước\s+thuế|truoc\s+thue|sau\s+thuế|sau\s+thue|dự\s+kiến|khoảng|tầm))?(?:\s+(?:là|la|is)(?![\p{L}]))?|@)\s*(?:[:=]\s*)?$/iu;
 const TAX_INCLUSIVE_BEFORE = /(?:^|[\s(])((?:chưa|không|chua|khong|trước|truoc|not\s+including|excl(?:uding)?\.?)(?:\s+(?:tính|tinh))?\s+)?(?:(?:đã|da)\s+(?:bao\s+)?(?:gồm|gom|có|co)|gồm|gom|bao\s+gồm|bao\s+gom|có\s+cả|co\s+ca|sau|incl(?:uding|usive(?:\s+of)?|udes)?\.?|inc\.?|includes)\s+(?:\d{1,3}(?:[.,]\d+)?\s*%\s*)?(?:vat|gtgt|thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|sales\s+tax|tax|gst|hst)(?:\s+\d{1,3}(?:[.,]\d+)?\s*%)?(?:\s+(?:là|la|is)(?![\p{L}]))?\s*\)?\s*(?:[:=]\s*)?$/iu;
 const PRICE_SUBJECT_OPT = String.raw`(?:(?:(?:đơn\s+)?giá|don\s+gia|gia|unit\s+price|price)(?:\s+(?:bán|lẻ|sỉ|trên|này|đó|ban|le|si|tren|nay|do|nêu\s+trên|neu\s+tren))?\s+)?`;
@@ -512,7 +513,7 @@ const TAX_SUBJECT_INCLUSIVE = new RegExp(
 );
 const TAX_SUBJECT_INCLUSIVE_BEFORE = new RegExp(String.raw`${TAX_SUBJECT_INCLUSIVE.source}(?:\s*\)?\s*(?:[:=]\s*)?)$`, 'iu');
 const TAX_INCLUSIVE_AFTER = new RegExp(
-  String.raw`^\s*(?:đồng|dong|vnđ|vnd|đ|₫)?(?:\s*(?:\/\s*(?:1\s+)?[\p{L}][\p{L}\p{N}]*|each|ea\.?))?\s*(?:[,(-]\s*)?(?:${PRICE_SUBJECT_OPT}${TAX_INCLUSIVE_VERB}\s+(?:(?:\d{1,3}(?:[.,]\d+)?\s*%\s*)?${TAX_INCLUSIVE_NOUN}(?:\s+\d{1,3}(?:[.,]\d+)?\s*%)?)|${TAX_SUBJECT_INCLUSIVE.source})`,
+  String.raw`^\s*(?:đồng|dong|vnđ|vnd|đ|₫)?(?:\s*(?:\/\s*(?:1\s+)?[\p{L}][\p{L}\p{N}]*|(?:per|mỗi|moi)\s+[\p{L}][\p{L}\p{N}]*|each|ea\.?))?\s*(?:[,(-]\s*)?(?:with\s+)?(?:${PRICE_SUBJECT_OPT}${TAX_INCLUSIVE_VERB}\s+(?:(?:\d{1,3}(?:[.,]\d+)?\s*%\s*)?${TAX_INCLUSIVE_NOUN}(?:\s+\d{1,3}(?:[.,]\d+)?\s*%)?)|${TAX_SUBJECT_INCLUSIVE.source})`,
   'iu',
 );
 const TAX_INCLUSIVE_PIECE = new RegExp(
@@ -700,7 +701,7 @@ function unitsAccentCompatible(rawA: string, rawB: string): boolean {
 
 const ALLOWED_VN_VAT_TEXT = new Set(['0%', '5%', '8%', '10%', 'KCT', 'KKKNT']);
 
-const ALT_VAT_BEFORE = /(\d{1,3}(?:[.,]\d+)?)(?![\d.,])(?:\s*%)?\s*(?:hoặc|hoac|hay|or|\/)\s*$/iu;
+const ALT_VAT_BEFORE = /(\d{1,3}(?:[.,]\d+)?)(?![\d.,])(\s*%)?\s*(?:hoặc|hoac|hay|or|\/)\s*$/iu;
 
 const hasUnsupportedVatText = (rawText: string, international = false): boolean => {
   const text = stripTaxAmountNotes(rawText);
@@ -709,7 +710,7 @@ const hasUnsupportedVatText = (rawText: string, international = false): boolean 
     let cursor = startPos;
     let alt = ALT_VAT_NUM.exec(text.slice(cursor));
     while (alt !== null) {
-      const altRate = writtenVatRate(canonRate(alt[1] ?? ''));
+      const altRate = writtenVatRate(canonRate(alt[1] ?? '', alt[2] !== undefined));
       if (rateUnsupported(altRate)) return true;
       cursor += alt[0].length;
       alt = ALT_VAT_NUM.exec(text.slice(cursor));
@@ -720,7 +721,7 @@ const hasUnsupportedVatText = (rawText: string, international = false): boolean 
     let backEnd = startPos;
     let prevAlt = ALT_VAT_BEFORE.exec(text.slice(0, backEnd));
     while (prevAlt !== null) {
-      const prevRate = writtenVatRate(canonRate(prevAlt[1] ?? ''));
+      const prevRate = writtenVatRate(canonRate(prevAlt[1] ?? '', prevAlt[2] !== undefined));
       if (rateUnsupported(prevRate)) return true;
       backEnd -= prevAlt[0].length;
       prevAlt = ALT_VAT_BEFORE.exec(text.slice(0, backEnd));
@@ -733,11 +734,12 @@ const hasUnsupportedVatText = (rawText: string, international = false): boolean 
   for (const m of text.matchAll(unsupportedRe)) {
     const rawRate = m[1] ?? m[2] ?? m[3];
     if (rawRate === undefined) continue;
+    const hasPct = m[1] !== undefined || m[3] !== undefined;
     if (international && m[2] !== undefined && m.index !== undefined) {
       const afterEnd = m.index + m[0].length;
       if (!/^\s*%/.test(text.slice(afterEnd)) && INTL_CURRENCY_SUFFIX_START.test(text.slice(afterEnd))) continue;
     }
-    const rate = writtenVatRate(canonRate(rawRate));
+    const rate = writtenVatRate(canonRate(rawRate, hasPct));
     if (rateUnsupported(rate)) return true;
     if (m[3] === undefined && m.index !== undefined) {
       let cursor = m.index + m[0].length;
@@ -775,9 +777,11 @@ function excludedSpans(body: string, international = false): Span[] {
   }
   const rateAfterWord = international ? INTL_RATE_AFTER_WORD : RATE_AFTER_WORD;
   for (const m of body.matchAll(rateAfterWord)) {
-    if (m.index !== undefined && writtenVatRate(canonRate(m[1] ?? '')) !== null) {
+    if (m.index !== undefined) {
       const spanEnd = m.index + m[0].length;
-      if (international && !/^\s*%/.test(body.slice(spanEnd)) && INTL_CURRENCY_SUFFIX_START.test(body.slice(spanEnd))) continue;
+      const hasPct = /^\s*%/.test(body.slice(spanEnd));
+      if (writtenVatRate(canonRate(m[1] ?? '', hasPct)) === null) continue;
+      if (international && !hasPct && INTL_CURRENCY_SUFFIX_START.test(body.slice(spanEnd))) continue;
       spans.push([m.index, spanEnd]);
     }
   }
@@ -993,11 +997,13 @@ function extractFigureTokens(body: string, opts: DraftParseOptions = DEFAULT_PAR
       }
     }
     const labeledPrice = role === 'price' && hasPricePrefix;
+    const forDealValue = opts.international && role === 'price' && !hasPerUnitLabel && !hasPricePrefix && FOR_AMOUNT_PREFIX.test(beforeCue);
     const dealValueOnly =
-      labeledPrice &&
-      DEAL_VALUE_PREFIX.test(beforeCue) &&
-      !hasPerUnitLabel &&
-      !/(?<![\p{L}])(?:đơn\s+giá|don\s+gia|unit\s+price)(?![\p{L}])/iu.test(beforeCue);
+      forDealValue ||
+      (labeledPrice &&
+        DEAL_VALUE_PREFIX.test(beforeCue) &&
+        !hasPerUnitLabel &&
+        !/(?<![\p{L}])(?:đơn\s+giá|don\s+gia|unit\s+price)(?![\p{L}])/iu.test(beforeCue));
     const countUnit = afterUnit ? /^\s*([\p{L}][\p{L}\p{N}]*)/u.exec(afterCue)?.[1] : undefined;
     const afterWordRaw = /^\s*([\p{L}][\p{L}\p{N}]*)/u.exec(afterCue)?.[1];
     const afterWordPlain = afterWordRaw === undefined ? undefined : readPlain(afterWordRaw);
