@@ -10,11 +10,15 @@ import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  ACCOUNTING_STANDARD_META,
   INVENTORY_PROVISION_LEGAL_CITATION_ID,
   JOURNAL_VOUCHER_COMMAND,
+  isGlobalPack,
+  isInternationalRegime,
   vietnamToday,
   type FinanceInventoryHealthCommentaryOut,
   type FinanceInventoryHealthOut,
+  type InternationalAccountingRegime,
   type InventoryAgingBucketKey,
   type InventorySlowDeadBucketKey,
   type InventorySlowDeadSkuRowOut,
@@ -31,6 +35,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import {
   Table,
@@ -43,13 +48,20 @@ import {
 } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import type { Locale } from '../../i18n/locale.ts';
-import { useOrgCurrency } from '../../i18n/provider.tsx';
+import { normalizeOrgCurrency, useOrgCurrency } from '../../i18n/provider.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { readDecimal, showDecimal } from '../../lib/decimal-input.ts';
 import { formatDate, formatDecimal, formatMoney } from '../../lib/format.ts';
+import {
+  buildInventorySlowDeadCsv,
+  downloadInventoryHealthCsv,
+  inventorySlowDeadCsvFilename,
+  type InventorySlowDeadCsvLabels,
+} from '../../lib/inventory-health-csv.ts';
 import { scrollBehavior } from '../../lib/media.ts';
 import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../../lib/stream-hook.ts';
-import { canEnterVoucher } from '../../lib/vouchers.ts';
+import { canEnterVoucher, minorUnitsOf } from '../../lib/vouchers.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { Empty, ErrorText, LoadError, MoneyText, PeekSheet } from '../ui.tsx';
 import { LegalArticleDrawer, LegalCitationBadge } from './legal-article-drawer.tsx';
@@ -98,6 +110,9 @@ const POSITIVE_WHOLE_VND_RE = /^[1-9]\d{0,14}$/;
 const SPACE_GROUPED_VND_RE = /^\d{1,3}(?: \d{3})+$/;
 const DOT_GROUPED_VND_RE = /^\d{1,3}(?:\.\d{3})+$/;
 const COMMA_GROUPED_VND_RE = /^\d{1,3}(?:,\d{3})+$/;
+const DECIMAL_SPACE_GROUPED_EN_RE = /^\d{1,3}(?: \d{3})+(?:\.\d+)?$/;
+const DECIMAL_SPACE_GROUPED_VI_RE = /^\d{1,3}(?: \d{3})+(?:,\d+)?$/;
+const VN_STOCK_ACCOUNT_CODES = new Set(['152', '153', '155', '156']);
 const MAX_PROVISION_DESCRIPTION_LEN = 300;
 const MAX_PROVISION_NOTE_LEN = 160;
 
@@ -225,12 +240,80 @@ export function normalizeWholeVndTarget(text: string, locale: Locale = 'vi'): st
   return WHOLE_VND_TARGET_RE.test(digits) ? digits : null;
 }
 
+/** Currency decimal scale supported by journal voucher lines (0 for VND/JPY/KRW, 2 for USD/EUR, up to 4). */
+export function provisionCurrencyScale(bookCurrency: string = 'VND'): number {
+  return Math.min(Math.max(minorUnitsOf(bookCurrency), 0), 4);
+}
+
+/**
+ * Currency- and locale-aware strict parser for non-negative inventory provision targets:
+ * - Zero-decimal currencies (VND, JPY, KRW): delegates to `normalizeWholeVndTarget`.
+ * - Decimal book currencies (USD, EUR, GBP, KWD, etc.): accepts locale-formatted decimals and
+ *   optional thousand separators up to the currency's minor units, rejecting negatives and excess
+ *   precision so amounts match `zJournalAmount`.
+ */
+export function normalizeProvisionTarget(
+  text: string,
+  locale: Locale = 'vi',
+  bookCurrency: string = 'VND',
+): string | null {
+  const minor = provisionCurrencyScale(bookCurrency);
+  if (minor === 0) {
+    return normalizeWholeVndTarget(text, locale);
+  }
+  const value = text.trim().replace(/\s+/g, ' ');
+  if (value === '') return null;
+
+  let plain: string;
+  const read = readDecimal(value, locale);
+  if (read.kind === 'ok') {
+    plain = read.value;
+  } else if (locale === 'vi' && DECIMAL_SPACE_GROUPED_VI_RE.test(value)) {
+    plain = value.replace(/ /g, '').replace(',', '.');
+  } else if (locale === 'en' && DECIMAL_SPACE_GROUPED_EN_RE.test(value)) {
+    plain = value.replace(/ /g, '');
+  } else {
+    return null;
+  }
+
+  const [whole = '', fraction] = plain.split('.');
+  const cleanWhole = whole.replace(/^0+(?=\d)/, '');
+  if (!WHOLE_VND_TARGET_RE.test(cleanWhole)) return null;
+  if (fraction === undefined) return cleanWhole;
+  if (fraction.length > minor) return null;
+  const cleanFraction = fraction.replace(/0+$/, '');
+  return cleanFraction ? `${cleanWhole}.${cleanFraction}` : cleanWhole;
+}
+
+function canonicalProvisionDecimal(value: InstanceType<typeof Decimal>, minor: number): string {
+  const fixed = value.toFixed(minor);
+  if (minor === 0 || !fixed.includes('.')) return fixed;
+  return fixed.replace(/\.?0+$/, '');
+}
+
+function isValidNonNegativeJournalAmount(value: string, minor: number): boolean {
+  if (minor === 0) return WHOLE_VND_TARGET_RE.test(value);
+  const pattern = new RegExp(`^\\d{1,15}(?:\\.\\d{1,${minor}})?$`);
+  return pattern.test(value);
+}
+
+function isValidPositiveJournalAmount(value: string, minor: number): boolean {
+  if (minor === 0) return POSITIVE_WHOLE_VND_RE.test(value);
+  if (!isValidNonNegativeJournalAmount(value, minor)) return false;
+  try {
+    return money(value).greaterThan(0);
+  } catch {
+    return false;
+  }
+}
+
 export interface InventoryProvisionDraftSuccess {
   readonly ok: true;
   readonly direction: 'top_up' | 'reversal';
   readonly targetVnd: string;
   readonly existingVnd: string;
   readonly amount: string;
+  readonly currency?: string | undefined;
   readonly roundedToWholeVnd: boolean;
   readonly description: string;
   readonly lines: readonly [JournalVoucherLineRequest, JournalVoucherLineRequest];
@@ -256,15 +339,18 @@ export interface BuildInventoryProvisionDraftInput {
   readonly negative2294Anomaly: boolean;
   readonly targetProvisionText: string;
   readonly note?: string | undefined;
-  readonly accounts: { readonly expense: '632'; readonly provision: '2294' };
+  readonly accounts: { readonly expense: string; readonly provision: string };
   readonly locale: Locale;
+  readonly bookCurrency?: string | undefined;
+  readonly isGlobalPack?: boolean | undefined;
 }
 
 /**
- * Pure decimal.js builder for TT 48/2019 Art. 4 TK 2294 draft journal voucher proposals:
- * - top-up (target > existing): Dr 632 / Cr 2294
- * - reversal (target < existing): Dr 2294 / Cr 632
+ * Pure decimal.js builder for balanced inventory provision draft journal voucher proposals:
+ * - top-up (target > existing): Dr expense / Cr provision
+ * - reversal (target < existing): Dr provision / Cr expense
  * Always preserves `[DPHTK:<asOf>]` at the start of the voucher description for pending-proposal dedup.
+ * Honors book currency precision (whole VND in VN mode; currency minor units on decimal currencies).
  */
 export function buildInventoryProvisionDraft(
   params: BuildInventoryProvisionDraftInput,
@@ -275,7 +361,13 @@ export function buildInventoryProvisionDraft(
   if (params.targetProvisionText.trim() === '') {
     return { ok: false, reason: 'empty' };
   }
-  const normalizedTarget = normalizeWholeVndTarget(params.targetProvisionText, params.locale);
+  const currency = normalizeOrgCurrency(params.bookCurrency);
+  const minor = provisionCurrencyScale(currency);
+  const normalizedTarget = normalizeProvisionTarget(
+    params.targetProvisionText,
+    params.locale,
+    currency,
+  );
   if (normalizedTarget === null) {
     return { ok: false, reason: 'invalid_amount' };
   }
@@ -287,28 +379,36 @@ export function buildInventoryProvisionDraft(
     }
     const targetDec = money(normalizedTarget);
     const rawDelta = targetDec.minus(existingDec);
-    const roundedDelta = rawDelta.toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+    const roundedDelta = rawDelta.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
     if (roundedDelta.isZero()) {
       return { ok: false, reason: 'no_change' };
     }
 
     const direction: 'top_up' | 'reversal' = roundedDelta.greaterThan(0) ? 'top_up' : 'reversal';
-    const amount = roundedDelta.abs().toFixed(0);
-    if (!POSITIVE_WHOLE_VND_RE.test(amount)) {
+    const amount = canonicalProvisionDecimal(roundedDelta.abs(), minor);
+    if (!isValidPositiveJournalAmount(amount, minor)) {
       return { ok: false, reason: 'amount_too_large' };
     }
 
     const roundedToWholeVnd = !rawDelta.equals(roundedDelta);
     const tag = params.proposalTag.trim();
     const cleanedNote = (params.note ?? '').trim().replace(/\s+/g, ' ').slice(0, MAX_PROVISION_NOTE_LEN);
-    const baseText =
-      direction === 'top_up'
+    const isGlobal = params.isGlobalPack === true;
+    const baseText = isGlobal
+      ? direction === 'top_up'
         ? params.locale === 'en'
-          ? `Inventory devaluation provision top-up under Circular 48/2019 Art. 4 (NRV target ${normalizedTarget} VND)`
-          : `Trích lập bổ sung dự phòng giảm giá HTK theo TT 48/2019 Điều 4 (mục tiêu NRV ${normalizedTarget} VND)`
+          ? `Inventory write-down provision top-up (NRV target ${normalizedTarget} ${currency})`
+          : `Trích lập bổ sung dự phòng giảm giá hàng tồn kho (mục tiêu NRV ${normalizedTarget} ${currency})`
         : params.locale === 'en'
-          ? `Inventory devaluation provision reversal under Circular 48/2019 Art. 4 (NRV target ${normalizedTarget} VND)`
-          : `Hoàn nhập dự phòng giảm giá HTK theo TT 48/2019 Điều 4 (mục tiêu NRV ${normalizedTarget} VND)`;
+          ? `Inventory write-down provision reversal (NRV target ${normalizedTarget} ${currency})`
+          : `Hoàn nhập dự phòng giảm giá hàng tồn kho (mục tiêu NRV ${normalizedTarget} ${currency})`
+      : direction === 'top_up'
+        ? params.locale === 'en'
+          ? `Inventory devaluation provision top-up under Circular 48/2019 Art. 4 (NRV target ${normalizedTarget} ${currency})`
+          : `Trích lập bổ sung dự phòng giảm giá HTK theo TT 48/2019 Điều 4 (mục tiêu NRV ${normalizedTarget} ${currency})`
+        : params.locale === 'en'
+          ? `Inventory devaluation provision reversal under Circular 48/2019 Art. 4 (NRV target ${normalizedTarget} ${currency})`
+          : `Hoàn nhập dự phòng giảm giá HTK theo TT 48/2019 Điều 4 (mục tiêu NRV ${normalizedTarget} ${currency})`;
 
     const rawDesc = cleanedNote ? `${tag} ${baseText} - ${cleanedNote}` : `${tag} ${baseText}`;
     const description = rawDesc.slice(0, MAX_PROVISION_DESCRIPTION_LEN);
@@ -319,23 +419,39 @@ export function buildInventoryProvisionDraft(
       direction === 'top_up' ? params.accounts.provision : params.accounts.expense;
 
     const debitMemo = (
-      direction === 'top_up'
-        ? params.locale === 'en'
-          ? `Recognize inventory provision expense to TK 632 ${tag}`
-          : `Ghi nhận chi phí trích lập dự phòng giảm giá HTK vào TK 632 ${tag}`
-        : params.locale === 'en'
-          ? `Reverse inventory devaluation provision on TK 2294 ${tag}`
-          : `Hoàn nhập dự phòng giảm giá HTK trên TK 2294 ${tag}`
+      isGlobal
+        ? direction === 'top_up'
+          ? params.locale === 'en'
+            ? `Recognize inventory write-down provision expense ${tag}`
+            : `Ghi nhận chi phí dự phòng giảm giá hàng tồn kho ${tag}`
+          : params.locale === 'en'
+            ? `Reverse inventory write-down provision ${tag}`
+            : `Hoàn nhập dự phòng giảm giá hàng tồn kho ${tag}`
+        : direction === 'top_up'
+          ? params.locale === 'en'
+            ? `Recognize inventory provision expense to TK 632 ${tag}`
+            : `Ghi nhận chi phí trích lập dự phòng giảm giá HTK vào TK 632 ${tag}`
+          : params.locale === 'en'
+            ? `Reverse inventory devaluation provision on TK 2294 ${tag}`
+            : `Hoàn nhập dự phòng giảm giá HTK trên TK 2294 ${tag}`
     ).slice(0, MAX_PROVISION_DESCRIPTION_LEN);
 
     const creditMemo = (
-      direction === 'top_up'
-        ? params.locale === 'en'
-          ? `Increase inventory devaluation provision on TK 2294 ${tag}`
-          : `Tăng dự phòng giảm giá HTK trên TK 2294 ${tag}`
-        : params.locale === 'en'
-          ? `Reduce cost of goods sold on TK 632 from TK 2294 reversal ${tag}`
-          : `Ghi giảm giá vốn hàng bán TK 632 do hoàn nhập TK 2294 ${tag}`
+      isGlobal
+        ? direction === 'top_up'
+          ? params.locale === 'en'
+            ? `Increase inventory write-down provision ${tag}`
+            : `Tăng dự phòng giảm giá hàng tồn kho ${tag}`
+          : params.locale === 'en'
+            ? `Reduce cost of goods sold from inventory write-down reversal ${tag}`
+            : `Ghi giảm giá vốn hàng bán do hoàn nhập dự phòng giảm giá HTK ${tag}`
+        : direction === 'top_up'
+          ? params.locale === 'en'
+            ? `Increase inventory devaluation provision on TK 2294 ${tag}`
+            : `Tăng dự phòng giảm giá HTK trên TK 2294 ${tag}`
+          : params.locale === 'en'
+            ? `Reduce cost of goods sold on TK 632 from TK 2294 reversal ${tag}`
+            : `Ghi giảm giá vốn hàng bán TK 632 do hoàn nhập TK 2294 ${tag}`
     ).slice(0, MAX_PROVISION_DESCRIPTION_LEN);
 
     const lines: readonly [JournalVoucherLineRequest, JournalVoucherLineRequest] = [
@@ -355,8 +471,8 @@ export function buildInventoryProvisionDraft(
       },
     ];
 
-    const totalDebit = sum(lines.map((l) => l.debit)).toFixed(0);
-    const totalCredit = sum(lines.map((l) => l.credit)).toFixed(0);
+    const totalDebit = canonicalProvisionDecimal(sum(lines.map((l) => l.debit)), minor);
+    const totalCredit = canonicalProvisionDecimal(sum(lines.map((l) => l.credit)), minor);
 
     const request: JournalVoucherRequest = {
       date: params.asOf,
@@ -371,6 +487,7 @@ export function buildInventoryProvisionDraft(
       targetVnd: normalizedTarget,
       existingVnd: existingDec.toFixed(),
       amount,
+      currency,
       roundedToWholeVnd,
       description,
       lines,
@@ -404,13 +521,15 @@ export function isInventoryProvisionConflictError(error: unknown): boolean {
   return false;
 }
 
-/** Pure decimal.js verifier confirming a TK 2294 draft is balanced (debit === credit === amount > 0) and tagged. */
+/** Pure decimal.js verifier confirming a provision draft is balanced (debit === credit === amount > 0) and tagged. */
 export function isBalancedProvisionDraft(
   draft: InventoryProvisionDraftSuccess,
   proposalTag: string,
+  bookCurrency?: string,
 ): boolean {
   if (draft.lines.length !== 2) return false;
-  if (!POSITIVE_WHOLE_VND_RE.test(draft.amount)) return false;
+  const minor = provisionCurrencyScale(bookCurrency ?? draft.currency ?? 'VND');
+  if (!isValidPositiveJournalAmount(draft.amount, minor)) return false;
   if (!draft.description.includes(proposalTag)) return false;
 
   try {
@@ -418,7 +537,10 @@ export function isBalancedProvisionDraft(
     if (!expected.greaterThan(0)) return false;
 
     for (const line of draft.lines) {
-      if (!WHOLE_VND_TARGET_RE.test(line.debit) || !WHOLE_VND_TARGET_RE.test(line.credit)) {
+      if (
+        !isValidNonNegativeJournalAmount(line.debit, minor) ||
+        !isValidNonNegativeJournalAmount(line.credit, minor)
+      ) {
         return false;
       }
       const debit = money(line.debit);
@@ -459,9 +581,53 @@ export function buildInventoryHealthFallbackCommentary(
   locale: Locale,
   t: InventoryHealthTranslator,
   bookCurrency: string = 'VND',
+  isGlobal: boolean = false,
+  intlStandardLabel: string = '',
 ): string {
+  if (intlStandardLabel) {
+    const intlParts: string[] = [
+      t('intl.commentary.fallbackIntlSubledgerLead', {
+        asOf: formatDate(data.asOf, locale),
+        stock: formatMoney(data.aging.positiveStockValue, locale, bookCurrency),
+        skus: String(data.aging.positiveSkuCount),
+      }),
+    ];
+    if (!isZeroMoney(data.aging.slowDeadTotalValue)) {
+      intlParts.push(
+        t('commentary.fallbackSlowDead', {
+          slowTotal: formatMoney(data.aging.slowDeadTotalValue, locale, bookCurrency),
+          deadTotal: formatMoney(data.aging.dead180PlusValue, locale, bookCurrency),
+          count: String(data.aging.slowDeadTotalCount),
+        }),
+      );
+    }
+    if (data.cogsHealth.negativeStockCount > 0) {
+      intlParts.push(
+        t('intl.commentary.fallbackNegativeStock', {
+          count: String(data.cogsHealth.negativeStockCount),
+          understated: formatMoney(
+            data.cogsHealth.totalEstimatedUnderstatedCogsVnd,
+            locale,
+            bookCurrency,
+          ),
+        }),
+      );
+    }
+    if (data.cogsHealth.unpricedCount > 0) {
+      intlParts.push(
+        t('cogs.unpricedTitle', {
+          count: String(data.cogsHealth.unpricedCount),
+        }),
+      );
+    }
+    intlParts.push(
+      t('intl.commentary.fallbackIntlGlNotice', { standard: intlStandardLabel }),
+    );
+    return intlParts.join(' ');
+  }
+
   const parts: string[] = [
-    t('commentary.fallbackLead', {
+    t(isGlobal ? 'intl.commentary.fallbackLead' : 'commentary.fallbackLead', {
       asOf: formatDate(data.asOf, locale),
       gross: formatMoney(data.gl.glInventoryGross, locale, bookCurrency),
       net: formatMoney(data.gl.glInventoryNet, locale, bookCurrency),
@@ -488,7 +654,7 @@ export function buildInventoryHealthFallbackCommentary(
 
   if (data.cogsHealth.negativeStockCount > 0) {
     parts.push(
-      t('commentary.fallbackNegativeStock', {
+      t(isGlobal ? 'intl.commentary.fallbackNegativeStock' : 'commentary.fallbackNegativeStock', {
         count: String(data.cogsHealth.negativeStockCount),
         understated: formatMoney(data.cogsHealth.totalEstimatedUnderstatedCogsVnd, locale, bookCurrency),
       }),
@@ -506,22 +672,64 @@ export function buildInventoryHealthFallbackCommentary(
 
   if (data.gl.glSubledgerMismatch) {
     parts.push(
-      t('commentary.fallbackGlGap', {
+      t(isGlobal ? 'intl.commentary.fallbackGlGap' : 'commentary.fallbackGlGap', {
         gap: formatMoney(data.gl.reconciliationGap156, locale, bookCurrency),
       }),
     );
   }
 
   if (data.gl.negative2294Anomaly) {
-    parts.push(t('commentary.fallbackNegative2294'));
+    parts.push(t(isGlobal ? 'intl.commentary.fallbackNegativeProvision' : 'commentary.fallbackNegative2294'));
   } else if (
     data.cogsHealth.status === 'healthy' &&
     isZeroMoney(data.aging.slowDeadTotalValue)
   ) {
-    parts.push(t('commentary.fallbackHealthy'));
+    parts.push(t(isGlobal ? 'intl.commentary.fallbackHealthy' : 'commentary.fallbackHealthy'));
   }
 
   return parts.join(' ');
+}
+
+function buildInventorySlowDeadCsvLabels(
+  t: InventoryHealthTranslator,
+  data: FinanceInventoryHealthOut,
+): InventorySlowDeadCsvLabels {
+  return {
+    headers: {
+      period: t('export.csv.colPeriod'),
+      asOf: t('export.csv.colAsOf'),
+      skuCode: t('export.csv.colSkuCode'),
+      skuName: t('export.csv.colSkuName'),
+      stockAccount: t('export.csv.colStockAccount'),
+      bucket: t('export.csv.colBucket'),
+      daysIdle: t('export.csv.colDaysIdle'),
+      closingQuantity: t('export.csv.colClosingQty'),
+      unit: t('export.csv.colUnit'),
+      unitCost: t('export.csv.colUnitCost'),
+      closingValue: t('export.csv.colClosingValue'),
+      currency: t('export.csv.colCurrency'),
+      lastOutDate: t('export.csv.colLastOutDate'),
+      lastInDate: t('export.csv.colLastInDate'),
+      neverSold: t('export.csv.colNeverSold'),
+      notes: t('export.csv.colNotes'),
+    },
+    buckets: {
+      slow_60_89: t('aging.buckets.slow_60_89'),
+      stagnant_90_179: t('aging.buckets.stagnant_90_179'),
+      dead_180_plus: t('aging.buckets.dead_180_plus'),
+    },
+    yes: t('export.csv.yes'),
+    no: t('export.csv.no'),
+    itemsTruncatedRowLabel: t('export.csv.rowItemsTruncated'),
+    itemsTruncatedNotice: t('export.csv.itemsTruncatedBody', {
+      count: String(data.itemsScanned),
+    }),
+    slowDeadTruncatedRowLabel: t('export.csv.rowSlowDeadTruncated'),
+    slowDeadTruncatedNotice: t('export.csv.slowDeadTruncatedBody', {
+      returned: String(data.aging.slowDeadReturnedCount),
+      total: String(data.aging.slowDeadTotalCount),
+    }),
+  };
 }
 
 function cogsStatusVariant(
@@ -548,6 +756,8 @@ export interface InventoryHealthWorkbenchProps {
   orgLoaded: boolean;
   initialPeriod?: string | undefined;
   onNavigateTab?: ((tab: InventoryStockTab) => void) | undefined;
+  isGlobalPack?: boolean | undefined;
+  activeRegime?: InternationalAccountingRegime | null | undefined;
 }
 
 export function InventoryHealthWorkbench({
@@ -558,11 +768,49 @@ export function InventoryHealthWorkbench({
   orgLoaded,
   initialPeriod = '',
   onNavigateTab,
+  isGlobalPack: isGlobalPackProp,
+  activeRegime: activeRegimeProp,
 }: InventoryHealthWorkbenchProps) {
   const t = useTranslations('stock.health');
   const root = useTranslations();
   const locale: Locale = useLocale() === 'en' ? 'en' : 'vi';
-  const bookCurrency = useOrgCurrency();
+  const contextCurrency = useOrgCurrency();
+
+  const org = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: isGlobalPackProp === undefined,
+  });
+  // Guard against stale cached org pack/currency during an org switch; honor explicit caller prop when supplied.
+  const orgMatchesSlug = org.data?.slug === slug;
+  const isGlobal = isGlobalPackProp ?? (orgMatchesSlug && isGlobalPack(org.data));
+  const bookCurrency =
+    orgMatchesSlug && org.data?.baseCurrency
+      ? normalizeOrgCurrency(org.data.baseCurrency)
+      : contextCurrency;
+  const provisionMinorUnits = provisionCurrencyScale(bookCurrency);
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: legalEntityId ? { legalEntityId } : {},
+    }),
+    enabled: isGlobal && ready && activeRegimeProp === undefined,
+  });
+  const activeIntlRegime: InternationalAccountingRegime | null =
+    activeRegimeProp && isInternationalRegime(activeRegimeProp)
+      ? activeRegimeProp
+      : isGlobal && booksEffective.data && isInternationalRegime(booksEffective.data.regime)
+        ? booksEffective.data.regime
+        : null;
+  const isIntlChart = activeIntlRegime !== null;
+  const intlStandardLabel = activeIntlRegime
+    ? ACCOUNTING_STANDARD_META[activeIntlRegime].shortLabel
+    : '';
+  const booksRegimeResolved =
+    !isGlobal || activeRegimeProp !== undefined || booksEffective.isSuccess;
+  const booksRegimePending =
+    isGlobal && ready && activeRegimeProp === undefined && booksEffective.isPending;
+  const booksRegimeError =
+    isGlobal && ready && activeRegimeProp === undefined && booksEffective.isError;
+  const showSubledgerCapital = isIntlChart || booksRegimePending || booksRegimeError;
 
   const periodSelectId = useId();
   const agingTableHeadingId = useId();
@@ -583,6 +831,9 @@ export function InventoryHealthWorkbench({
   const [legalDrawerOpen, setLegalDrawerOpen] = useState(false);
   const [provisionSheetOpen, setProvisionSheetOpen] = useState(false);
   const [targetProvisionInput, setTargetProvisionInput] = useState('');
+  const [targetInputLocale, setTargetInputLocale] = useState<Locale>(locale);
+  const localeRef = useRef<Locale>(locale);
+  localeRef.current = locale;
   const [provisionNote, setProvisionNote] = useState('');
   const [submitIdempotencyKey, setSubmitIdempotencyKey] = useState(() => crypto.randomUUID());
   const [sheetCreatedProposalId, setSheetCreatedProposalId] = useState<string | null>(null);
@@ -591,8 +842,9 @@ export function InventoryHealthWorkbench({
     baselineUpdatedAt: number;
   } | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
 
-  const activeScope = `${legalEntityId ?? ''}|${selectedPeriod}`;
+  const activeScope = `${slug}|${legalEntityId ?? ''}|${selectedPeriod}`;
   const activeScopeRef = useRef(activeScope);
   activeScopeRef.current = activeScope;
 
@@ -623,7 +875,9 @@ export function InventoryHealthWorkbench({
     (!legalEntityId || data.legalEntityId === legalEntityId) &&
     (!selectedPeriod || data.period === selectedPeriod);
 
+  // Global orgs stay on the pack-aware deterministic fallback until the backend commentary prompt is pack-aware.
   const shouldFetchCommentary =
+    !isGlobal &&
     ready &&
     ai.status === 'ready' &&
     data !== undefined &&
@@ -654,8 +908,18 @@ export function InventoryHealthWorkbench({
   const aiUsed = liveCommentary?.ai === 'used' && Boolean(liveCommentary.summary.trim());
 
   const fallbackCommentary = useMemo(
-    () => (data && !isEmpty ? buildInventoryHealthFallbackCommentary(data, locale, t, bookCurrency) : ''),
-    [data, isEmpty, locale, t, bookCurrency],
+    () =>
+      data && !isEmpty
+        ? buildInventoryHealthFallbackCommentary(
+            data,
+            locale,
+            t,
+            bookCurrency,
+            isGlobal,
+            intlStandardLabel,
+          )
+        : '',
+    [data, isEmpty, locale, t, bookCurrency, isGlobal, intlStandardLabel],
   );
   const commentaryText = aiUsed
     ? (liveCommentary?.summary.trim() ?? fallbackCommentary)
@@ -677,24 +941,40 @@ export function InventoryHealthWorkbench({
   const requestResetRef = useRef(requestMutation.reset);
   requestResetRef.current = requestMutation.reset;
 
-  // Reset transient filters, drawers, draft inputs, and mutation state whenever entity or period changes.
+  // Reset transient filters, drawers, draft inputs, and mutation state whenever org, entity, or period changes.
   useEffect(() => {
     setAgingFilter('all');
     setLegalDrawerOpen(false);
     setProvisionSheetOpen(false);
     setTargetProvisionInput('');
+    setTargetInputLocale(localeRef.current);
     setProvisionNote('');
     setSubmitIdempotencyKey(crypto.randomUUID());
     setSheetCreatedProposalId(null);
     setOptimisticPendingProposal(null);
     setSubmitError(null);
+    setExportFeedback(null);
     requestResetRef.current();
-  }, [legalEntityId, selectedPeriod]);
+  }, [slug, legalEntityId, selectedPeriod]);
 
-  // Renew the per-draft idempotency key when locale changes (description/memo text changes with locale).
+  // Reformat the typed target under the new locale so switching vi <-> en mid-edit never shifts separators by 1000x.
+  useEffect(() => {
+    if (targetInputLocale === locale) return;
+    if (targetProvisionInput.trim() === '') {
+      setTargetInputLocale(locale);
+      return;
+    }
+    const normalized = normalizeProvisionTarget(targetProvisionInput, targetInputLocale, bookCurrency);
+    if (normalized !== null) {
+      setTargetProvisionInput(showDecimal(normalized, locale));
+      setTargetInputLocale(locale);
+    }
+  }, [locale, targetInputLocale, targetProvisionInput, bookCurrency]);
+
+  // Renew the per-draft idempotency key when locale, pack, or currency changes (description/memo text changes).
   useEffect(() => {
     setSubmitIdempotencyKey(crypto.randomUUID());
-  }, [locale]);
+  }, [locale, isGlobal, bookCurrency]);
 
   const canCreateProvision = isAuthorizedForInventoryProvision(role, orgLoaded);
   const optimisticPendingId =
@@ -711,6 +991,8 @@ export function InventoryHealthWorkbench({
   const canOpenProvisionSheet =
     Boolean(data) &&
     scopeMatches &&
+    booksRegimeResolved &&
+    !isIntlChart &&
     canCreateProvision &&
     !requestMutation.isPending &&
     blockingReasons.length === 0 &&
@@ -727,12 +1009,16 @@ export function InventoryHealthWorkbench({
       targetProvisionText: targetProvisionInput,
       note: provisionNote,
       accounts: data.provisionHint.accounts,
-      locale,
+      locale: targetInputLocale,
+      bookCurrency,
+      isGlobalPack: isGlobal,
     });
-  }, [data, targetProvisionInput, provisionNote, locale]);
+  }, [data, targetProvisionInput, targetInputLocale, provisionNote, bookCurrency, isGlobal]);
 
   const validBalancedDraft =
-    data && draftResult?.ok && isBalancedProvisionDraft(draftResult, data.provisionHint.proposalTag)
+    data &&
+    draftResult?.ok &&
+    isBalancedProvisionDraft(draftResult, data.provisionHint.proposalTag, bookCurrency)
       ? draftResult
       : null;
 
@@ -765,6 +1051,29 @@ export function InventoryHealthWorkbench({
     () => (data ? filterSlowDeadSkus(data.slowDeadSkus, agingFilter) : []),
     [data, agingFilter],
   );
+  const canExportSlowDeadCsv = Boolean(
+    data && scopeMatches && !isEmpty && visibleSlowDeadSkus.length > 0,
+  );
+
+  const handleExportSlowDeadCsv = () => {
+    if (!data || !scopeMatches || isEmpty || visibleSlowDeadSkus.length === 0) return;
+    const csv = buildInventorySlowDeadCsv({
+      data,
+      rows: visibleSlowDeadSkus,
+      bookCurrency,
+      labels: buildInventorySlowDeadCsvLabels(t, data),
+      isGlobalPack: isGlobal,
+    });
+    const filename = inventorySlowDeadCsvFilename(data.period, data.asOf, agingFilter, slug);
+    const downloaded = downloadInventoryHealthCsv(filename, csv);
+    if (!downloaded) return;
+    const isTruncated = data.itemsTruncated || data.aging.slowDeadTruncated;
+    setExportFeedback(
+      t(isTruncated ? 'export.exportedTruncatedStatus' : 'export.exportedStatus', {
+        count: String(visibleSlowDeadSkus.length),
+      }),
+    );
+  };
 
   const handleCloseProvisionSheet = () => {
     if (requestMutation.isPending) return;
@@ -788,6 +1097,8 @@ export function InventoryHealthWorkbench({
     if (
       !data ||
       !scopeMatches ||
+      !booksRegimeResolved ||
+      isIntlChart ||
       !canCreateProvision ||
       !ready ||
       requestMutation.isPending ||
@@ -829,6 +1140,7 @@ export function InventoryHealthWorkbench({
 
   const handleSelectSlowDeadFilter = (next: InventorySlowDeadFilter, shouldScroll = false) => {
     setAgingFilter(next);
+    setExportFeedback(null);
     if (shouldScroll && typeof slowDeadSectionRef.current?.scrollIntoView === 'function') {
       slowDeadSectionRef.current.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
     }
@@ -865,6 +1177,11 @@ export function InventoryHealthWorkbench({
   };
 
   const isPending = !workbenchQuery.isError && (!ready || workbenchQuery.isPending);
+  const regimeBadgeLabel = activeIntlRegime
+    ? ACCOUNTING_STANDARD_META[activeIntlRegime].shortLabel
+    : !isGlobal && data
+      ? t(`regimeLabel.${data.regime}`)
+      : null;
 
   return (
     <section className="space-y-6" data-testid="inventory-health-workbench">
@@ -872,19 +1189,29 @@ export function InventoryHealthWorkbench({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold text-foreground">{t('title')}</h2>
+            <h2 className="text-base font-semibold text-foreground">
+              {t(isGlobal ? 'intl.title' : 'title')}
+            </h2>
             {data ? (
               <>
-                <Badge variant="outline" className={cn(WRAP_BADGE_CLASS, 'font-mono text-xs')}>
-                  {t(`regimeLabel.${data.regime}`)}
-                </Badge>
+                {regimeBadgeLabel ? (
+                  <Badge
+                    variant="outline"
+                    className={cn(WRAP_BADGE_CLASS, 'font-mono text-xs')}
+                    data-testid="inventory-health-regime-badge"
+                  >
+                    {regimeBadgeLabel}
+                  </Badge>
+                ) : null}
                 <Badge variant="secondary" className={WRAP_BADGE_CLASS}>
                   {t(`costingMethod.${data.costingMethod}`)}
                 </Badge>
               </>
             ) : null}
           </div>
-          <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
+          <p className="text-sm text-muted-foreground">
+            {t(isGlobal ? 'intl.subtitle' : 'subtitle')}
+          </p>
           {data ? (
             <p className="text-xs text-subtle-foreground" data-testid="inventory-health-period-meta">
               {t('asOfMeta', {
@@ -937,8 +1264,8 @@ export function InventoryHealthWorkbench({
       ) : !data || isEmpty ? (
         <div data-testid="inventory-health-empty">
           <Empty
-            title={t('emptyTitle')}
-            hint={t('emptyHint')}
+            title={t(isGlobal ? 'intl.emptyTitle' : 'emptyTitle')}
+            hint={t(isGlobal ? 'intl.emptyHint' : 'emptyHint')}
             action={
               <div className="flex flex-wrap justify-center gap-2">
                 {onNavigateTab ? (
@@ -986,7 +1313,9 @@ export function InventoryHealthWorkbench({
             >
               <AlertTitle>{t('itemsTruncatedTitle')}</AlertTitle>
               <AlertDescription className="text-foreground">
-                {t('itemsTruncatedBody', { count: String(data.itemsScanned) })}
+                {t(isGlobal ? 'intl.itemsTruncatedBody' : 'itemsTruncatedBody', {
+                  count: String(data.itemsScanned),
+                })}
               </AlertDescription>
             </Alert>
           )}
@@ -999,19 +1328,42 @@ export function InventoryHealthWorkbench({
             {/* Tổng vốn HTK (152-156) */}
             <Card className="flex flex-col justify-between gap-2 p-4" data-testid="inventory-health-kpi-capital">
               <div className="flex items-start justify-between gap-1">
-                <span className="text-xs font-medium text-muted-foreground">{t('kpi.totalCapital')}</span>
-                <InfoPopover label={t('kpi.totalCapital')} title={t('kpi.totalCapital')}>
-                  <p>{t('kpi.totalCapitalInfo')}</p>
+                <span className="text-xs font-medium text-muted-foreground">
+                  {t(isGlobal ? 'intl.kpi.totalCapital' : 'kpi.totalCapital')}
+                </span>
+                <InfoPopover
+                  label={t(isGlobal ? 'intl.kpi.totalCapital' : 'kpi.totalCapital')}
+                  title={t(isGlobal ? 'intl.kpi.totalCapital' : 'kpi.totalCapital')}
+                >
+                  <p>
+                    {t(
+                      showSubledgerCapital
+                        ? 'intl.kpi.subledgerCapitalInfo'
+                        : isGlobal
+                          ? 'intl.kpi.totalCapitalInfo'
+                          : 'kpi.totalCapitalInfo',
+                    )}
+                  </p>
                 </InfoPopover>
               </div>
               <p className="text-xl font-semibold text-foreground">
-                <MoneyText>{formatMoney(data.gl.glInventoryGross, locale, bookCurrency)}</MoneyText>
+                <MoneyText>
+                  {formatMoney(
+                    showSubledgerCapital ? data.aging.positiveStockValue : data.gl.glInventoryGross,
+                    locale,
+                    bookCurrency,
+                  )}
+                </MoneyText>
               </p>
               <p className="text-xs text-subtle-foreground">
-                {t('kpi.netCarryingSub', {
-                  net: formatMoney(data.gl.glInventoryNet, locale, bookCurrency),
-                  skus: String(data.aging.positiveSkuCount),
-                })}
+                {showSubledgerCapital
+                  ? t('intl.kpi.subledgerCapitalSub', {
+                      skus: String(data.aging.positiveSkuCount),
+                    })
+                  : t('kpi.netCarryingSub', {
+                      net: formatMoney(data.gl.glInventoryNet, locale, bookCurrency),
+                      skus: String(data.aging.positiveSkuCount),
+                    })}
               </p>
             </Card>
 
@@ -1048,82 +1400,150 @@ export function InventoryHealthWorkbench({
               <div className="flex items-start justify-between gap-1">
                 <span className="text-xs font-medium text-muted-foreground">{t('kpi.dio')}</span>
                 <InfoPopover label={t('kpi.dio')} title={t('kpi.dio')}>
-                  <p>{t('kpi.dioInfo')}</p>
+                  <p>{t(isGlobal ? 'intl.kpi.dioInfo' : 'kpi.dioInfo')}</p>
                 </InfoPopover>
               </div>
-              <p className="text-xl font-semibold tabular-nums text-foreground">
-                {data.gl.dioDays !== null
-                  ? t('kpi.daysValue', { days: formatDecimal(data.gl.dioDays, locale, 1) })
-                  : t('kpi.noData')}
-              </p>
-              <p className="text-xs text-subtle-foreground">
-                {data.gl.dioDays !== null
-                  ? t('kpi.dioBasis', {
-                      cogs: formatMoney(data.gl.periodCogs, locale, bookCurrency),
-                      days: String(data.gl.periodDays),
-                    })
-                  : t('kpi.dioNoDataHint')}
-              </p>
+              {booksRegimePending ? (
+                <div className="space-y-2" aria-busy="true">
+                  <Skeleton className="h-7 w-28 rounded-md" />
+                  <p className="text-xs text-subtle-foreground">{t('intl.kpi.regimePendingHint')}</p>
+                </div>
+              ) : booksRegimeError ? (
+                <>
+                  <p className="text-xl font-semibold tabular-nums text-muted-foreground">
+                    {t('kpi.noData')}
+                  </p>
+                  <p className="text-xs text-subtle-foreground">{t('intl.kpi.regimeErrorHint')}</p>
+                </>
+              ) : (
+                <>
+                  <p className="text-xl font-semibold tabular-nums text-foreground">
+                    {isIntlChart
+                      ? t('intl.unsupportedShort', { standard: intlStandardLabel })
+                      : data.gl.dioDays !== null
+                        ? t('kpi.daysValue', { days: formatDecimal(data.gl.dioDays, locale, 1) })
+                        : t('kpi.noData')}
+                  </p>
+                  <p className="text-xs text-subtle-foreground">
+                    {isIntlChart
+                      ? t('intl.kpi.dioUnsupportedHint', { standard: intlStandardLabel })
+                      : data.gl.dioDays !== null
+                        ? t(isGlobal ? 'intl.kpi.dioBasis' : 'kpi.dioBasis', {
+                            cogs: formatMoney(data.gl.periodCogs, locale, bookCurrency),
+                            days: String(data.gl.periodDays),
+                          })
+                        : t(isGlobal ? 'intl.kpi.dioNoDataHint' : 'kpi.dioNoDataHint')}
+                  </p>
+                </>
+              )}
             </Card>
 
             {/* Trạng thái giá vốn TK 632 & Dự phòng TK 2294 */}
             <Card className="flex flex-col justify-between gap-2 p-4" data-testid="inventory-health-kpi-cogs-provision">
               <div className="flex items-start justify-between gap-1">
-                <span className="text-xs font-medium text-muted-foreground">{t('kpi.cogsAndProvision')}</span>
-                <InfoPopover label={t('kpi.cogsAndProvision')} title={t('kpi.cogsAndProvision')}>
-                  <p>{t('kpi.cogsAndProvisionInfo')}</p>
+                <span className="text-xs font-medium text-muted-foreground">
+                  {t(isGlobal ? 'intl.kpi.cogsAndProvision' : 'kpi.cogsAndProvision')}
+                </span>
+                <InfoPopover
+                  label={t(isGlobal ? 'intl.kpi.cogsAndProvision' : 'kpi.cogsAndProvision')}
+                  title={t(isGlobal ? 'intl.kpi.cogsAndProvision' : 'kpi.cogsAndProvision')}
+                >
+                  <p>{t(isGlobal ? 'intl.kpi.cogsAndProvisionInfo' : 'kpi.cogsAndProvisionInfo')}</p>
                 </InfoPopover>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge
-                  variant={cogsStatusVariant(data.cogsHealth.status)}
-                  className={WRAP_BADGE_CLASS}
-                  data-testid="inventory-health-cogs-status-badge"
-                >
-                  {t(`cogsStatus.${data.cogsHealth.status}`)}
-                </Badge>
-                {data.gl.negative2294Anomaly && (
-                  <Badge variant="destructive" className={WRAP_BADGE_CLASS}>
-                    {t('kpi.negative2294Badge')}
+              {booksRegimePending ? (
+                <div className="space-y-2" aria-busy="true">
+                  <Skeleton className="h-6 w-28 rounded-md" />
+                  <p className="text-xs text-subtle-foreground">{t('intl.kpi.regimePendingHint')}</p>
+                </div>
+              ) : booksRegimeError ? (
+                <>
+                  <Badge variant="outline" className={WRAP_BADGE_CLASS}>
+                    {t('kpi.noData')}
                   </Badge>
-                )}
-              </div>
-              <p className="text-xs text-subtle-foreground">
-                {t('kpi.provisionBalanceSub', {
-                  amount: formatMoney(data.gl.existingProvision2294, locale, bookCurrency),
-                })}
-                {' · '}
-                {data.cogsHealth.lastClosedMonth
-                  ? t('kpi.lastClosedSub', { month: data.cogsHealth.lastClosedMonth })
-                  : t('kpi.neverClosedSub')}
-              </p>
+                  <p className="text-xs text-subtle-foreground">{t('intl.kpi.regimeErrorHint')}</p>
+                </>
+              ) : isIntlChart ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge
+                      variant="outline"
+                      className={WRAP_BADGE_CLASS}
+                      data-testid="inventory-health-cogs-status-badge"
+                    >
+                      {t('intl.unsupportedBadge', { standard: intlStandardLabel })}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-subtle-foreground">
+                    {t('intl.kpi.cogsUnsupportedSub', { standard: intlStandardLabel })}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge
+                      variant={cogsStatusVariant(data.cogsHealth.status)}
+                      className={WRAP_BADGE_CLASS}
+                      data-testid="inventory-health-cogs-status-badge"
+                    >
+                      {t(`cogsStatus.${data.cogsHealth.status}`)}
+                    </Badge>
+                    {data.gl.negative2294Anomaly && (
+                      <Badge variant="destructive" className={WRAP_BADGE_CLASS}>
+                        {t(isGlobal ? 'intl.kpi.negativeProvisionBadge' : 'kpi.negative2294Badge')}
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="text-xs text-subtle-foreground">
+                    {t(isGlobal ? 'intl.kpi.provisionBalanceSub' : 'kpi.provisionBalanceSub', {
+                      amount: formatMoney(data.gl.existingProvision2294, locale, bookCurrency),
+                    })}
+                    {' · '}
+                    {data.cogsHealth.lastClosedMonth
+                      ? t('kpi.lastClosedSub', { month: data.cogsHealth.lastClosedMonth })
+                      : t('kpi.neverClosedSub')}
+                  </p>
+                </>
+              )}
             </Card>
           </div>
 
           {/* 2. Autonomous Ly PII-free Commentary Card (DESIGN.md 1.1 / #1210: zero "Hỏi Ly" chat controls) */}
-          <ProposalSurface
-            as="section"
-            proposed={aiUsed}
-            aria-live="polite"
-            data-testid="inventory-health-ly-commentary"
-            data-ai-mode={aiUsed ? 'ai' : 'fallback'}
-          >
-            <CoworkerAttribution
-              coworker="finance"
-              title={t('commentary.title')}
-              titleAs="h3"
-              badgeLabel={aiUsed ? t('commentary.aiBadge') : t('commentary.fallbackBadge')}
-              badgeVariant={aiUsed ? 'proposal' : 'secondary'}
-              source={aiUsed ? t('commentary.aiSource') : t('commentary.fallbackSource')}
-              tag={aiUsed ? 'ai' : 'rule'}
+          {booksRegimePending ? (
+            <Skeleton
+              className="h-24 w-full rounded-xl"
+              aria-busy="true"
+              data-testid="inventory-health-commentary-loading"
             />
-            <p
-              className="mt-2 text-sm leading-relaxed text-foreground"
-              data-testid="inventory-health-ly-commentary-text"
+          ) : booksRegimeError ? null : (
+            <ProposalSurface
+              as="section"
+              proposed={aiUsed}
+              aria-live="polite"
+              data-testid="inventory-health-ly-commentary"
+              data-ai-mode={aiUsed ? 'ai' : 'fallback'}
             >
-              {commentaryText}
-            </p>
-          </ProposalSurface>
+              <CoworkerAttribution
+                coworker="finance"
+                title={t('commentary.title')}
+                titleAs="h3"
+                badgeLabel={aiUsed ? t('commentary.aiBadge') : t('commentary.fallbackBadge')}
+                badgeVariant={aiUsed ? 'proposal' : 'secondary'}
+                source={
+                  aiUsed
+                    ? t(isGlobal ? 'intl.commentary.aiSource' : 'commentary.aiSource')
+                    : t('commentary.fallbackSource')
+                }
+                tag={aiUsed ? 'ai' : 'rule'}
+              />
+              <p
+                className="mt-2 text-sm leading-relaxed text-foreground"
+                data-testid="inventory-health-ly-commentary-text"
+              >
+                {commentaryText}
+              </p>
+            </ProposalSurface>
+          )}
 
           {/* 3. 4-Bucket Aging CSS Bar + Summary */}
           <Card className="p-4 space-y-4" data-testid="inventory-health-aging-card">
@@ -1286,62 +1706,86 @@ export function InventoryHealthWorkbench({
                 </h3>
                 <p className="text-xs text-muted-foreground">{t('slowDeadTable.sectionSubtitle')}</p>
               </div>
-              <div
-                className="flex flex-wrap items-center gap-2"
-                role="group"
-                aria-label={t('slowDeadTable.filterLabel')}
-                data-testid="inventory-health-aging-filter"
-              >
-                {(
-                  [
-                    {
-                      key: 'all' as const,
-                      count: data.slowDeadSkus.length,
-                      label: t('slowDeadTable.filters.all', {
-                        count: String(data.slowDeadSkus.length),
-                      }),
-                    },
-                    {
-                      key: 'slow_60_89' as const,
-                      count: slowDeadBucketCounts.slow_60_89,
-                      label: t('slowDeadTable.filters.slow_60_89', {
-                        count: String(slowDeadBucketCounts.slow_60_89),
-                      }),
-                    },
-                    {
-                      key: 'stagnant_90_179' as const,
-                      count: slowDeadBucketCounts.stagnant_90_179,
-                      label: t('slowDeadTable.filters.stagnant_90_179', {
-                        count: String(slowDeadBucketCounts.stagnant_90_179),
-                      }),
-                    },
-                    {
-                      key: 'dead_180_plus' as const,
-                      count: slowDeadBucketCounts.dead_180_plus,
-                      label: t('slowDeadTable.filters.dead_180_plus', {
-                        count: String(slowDeadBucketCounts.dead_180_plus),
-                      }),
-                    },
-                  ] as const
-                ).map((item) => {
-                  const active = agingFilter === item.key;
-                  return (
-                    <Button
-                      key={item.key}
-                      type="button"
-                      size="sm"
-                      variant={active ? 'default' : 'outline'}
-                      aria-pressed={active}
-                      disabled={!active && item.count === 0}
-                      className={WRAP_BUTTON_CLASS}
-                      onClick={() => setAgingFilter(item.key)}
-                      data-testid={`inventory-health-filter-${item.key}`}
-                    >
-                      {item.label}
-                    </Button>
-                  );
-                })}
+              <div className="flex max-w-full flex-wrap items-center gap-2">
+                <div
+                  className="flex flex-wrap items-center gap-2"
+                  role="group"
+                  aria-label={t('slowDeadTable.filterLabel')}
+                  data-testid="inventory-health-aging-filter"
+                >
+                  {(
+                    [
+                      {
+                        key: 'all' as const,
+                        count: data.slowDeadSkus.length,
+                        label: t('slowDeadTable.filters.all', {
+                          count: String(data.slowDeadSkus.length),
+                        }),
+                      },
+                      {
+                        key: 'slow_60_89' as const,
+                        count: slowDeadBucketCounts.slow_60_89,
+                        label: t('slowDeadTable.filters.slow_60_89', {
+                          count: String(slowDeadBucketCounts.slow_60_89),
+                        }),
+                      },
+                      {
+                        key: 'stagnant_90_179' as const,
+                        count: slowDeadBucketCounts.stagnant_90_179,
+                        label: t('slowDeadTable.filters.stagnant_90_179', {
+                          count: String(slowDeadBucketCounts.stagnant_90_179),
+                        }),
+                      },
+                      {
+                        key: 'dead_180_plus' as const,
+                        count: slowDeadBucketCounts.dead_180_plus,
+                        label: t('slowDeadTable.filters.dead_180_plus', {
+                          count: String(slowDeadBucketCounts.dead_180_plus),
+                        }),
+                      },
+                    ] as const
+                  ).map((item) => {
+                    const active = agingFilter === item.key;
+                    return (
+                      <Button
+                        key={item.key}
+                        type="button"
+                        size="sm"
+                        variant={active ? 'default' : 'outline'}
+                        aria-pressed={active}
+                        disabled={!active && item.count === 0}
+                        className={WRAP_BUTTON_CLASS}
+                        onClick={() => handleSelectSlowDeadFilter(item.key)}
+                        data-testid={`inventory-health-filter-${item.key}`}
+                      >
+                        {item.label}
+                      </Button>
+                    );
+                  })}
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={cn(WRAP_BUTTON_CLASS, 'gap-1.5 px-3 text-xs')}
+                  disabled={!canExportSlowDeadCsv}
+                  onClick={handleExportSlowDeadCsv}
+                  data-testid="inventory-health-export-csv"
+                >
+                  <ProjectIcon name="download" className="size-3.5 shrink-0" />
+                  <span>{t('export.slowDeadButton')}</span>
+                </Button>
               </div>
+            </div>
+
+            <div
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              className={exportFeedback ? 'text-xs text-muted-foreground' : 'sr-only'}
+              data-testid="inventory-health-export-status"
+            >
+              {exportFeedback ?? ''}
             </div>
 
             {data.aging.slowDeadTruncated && (
@@ -1412,9 +1856,11 @@ export function InventoryHealthWorkbench({
                                 <span className="font-mono text-xs font-semibold text-foreground">
                                   {sku.code}
                                 </span>
-                                <Badge variant="outline" className="font-mono text-xs">
-                                  TK {sku.stockAccount}
-                                </Badge>
+                                {(!isGlobal || !VN_STOCK_ACCOUNT_CODES.has(sku.stockAccount)) && (
+                                  <Badge variant="outline" className="font-mono text-xs">
+                                    {isGlobal ? sku.stockAccount : `TK ${sku.stockAccount}`}
+                                  </Badge>
+                                )}
                                 {sku.neverSold && (
                                   <Badge variant="secondary" className={WRAP_BADGE_CLASS}>
                                     {t('slowDeadTable.neverSoldBadge')}
@@ -1470,17 +1916,189 @@ export function InventoryHealthWorkbench({
             )}
           </section>
 
-          {/* 5. COGS Valuation Health & GL 152-156 Reconciliation */}
-          <section
-            className="grid grid-cols-1 gap-4 xl:grid-cols-2"
-            data-testid="inventory-health-cogs-gl-section"
-          >
+          {/* 5. COGS Valuation Health & GL Reconciliation (gated while regime resolves, on error, or on international COA) */}
+          {booksRegimePending ? (
+            <div
+              className="space-y-4"
+              aria-busy="true"
+              data-testid="inventory-health-regime-loading"
+            >
+              <Skeleton className="h-44 w-full rounded-xl" />
+              <Skeleton className="h-32 w-full rounded-xl" />
+            </div>
+          ) : booksRegimeError ? (
+            <div data-testid="inventory-health-regime-error">
+              <LoadError
+                error={booksEffective.error}
+                refetch={booksEffective.refetch}
+                isFetching={booksEffective.isFetching}
+              />
+            </div>
+          ) : isIntlChart ? (
+            <div className="space-y-4">
+              {(data.cogsHealth.negativeStockCount > 0 || data.cogsHealth.unpricedCount > 0) && (
+                <Card className="p-4 space-y-3" data-testid="inventory-health-intl-stock-blockers">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <h3 className="text-sm font-semibold text-foreground">
+                        {t('intl.cogs.sectionTitle')}
+                      </h3>
+                      <p className="text-xs text-muted-foreground">
+                        {t('intl.cogs.sectionSubtitle')}
+                      </p>
+                    </div>
+                    <Badge variant="destructive" className={WRAP_BADGE_CLASS}>
+                      {t('cogsStatus.critical')}
+                    </Badge>
+                  </div>
+                  {data.cogsHealth.negativeStockCount > 0 && (
+                    <Alert
+                      className="border-destructive/40 bg-destructive/10 text-foreground"
+                      data-testid="inventory-health-negative-stock-alert"
+                    >
+                      <AlertTitle>
+                        {t('cogs.negativeTitle', {
+                          count: String(data.cogsHealth.negativeStockCount),
+                        })}
+                      </AlertTitle>
+                      <AlertDescription className="mt-1.5 space-y-2 text-xs text-foreground">
+                        <p>
+                          {t('intl.cogs.negativeBody', {
+                            understated: formatMoney(
+                              data.cogsHealth.totalEstimatedUnderstatedCogsVnd,
+                              locale,
+                              bookCurrency,
+                            ),
+                          })}
+                        </p>
+                        {data.negativeStockSkus.length > 0 && (
+                          <ul className="space-y-1.5">
+                            {data.negativeStockSkus.map((sku) => (
+                              <li
+                                key={sku.itemId}
+                                className="flex flex-wrap items-baseline justify-between gap-2 rounded-md border border-destructive/20 bg-background/80 px-2.5 py-1.5"
+                                data-testid={`inventory-health-negative-sku-${sku.code}`}
+                              >
+                                <span className="min-w-0 break-words font-medium">
+                                  <span className="font-mono">{sku.code}</span> · {sku.name} (
+                                  {formatDecimal(sku.closingQuantity, locale, 4)} {sku.unit})
+                                </span>
+                                <span className="shrink-0 text-destructive">
+                                  <MoneyText>
+                                    {formatMoney(
+                                      sku.estimatedUnderstatedCogsVnd,
+                                      locale,
+                                      bookCurrency,
+                                    )}
+                                  </MoneyText>
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          <Link
+                            to="/$slug/documents"
+                            params={{ slug }}
+                            className={ACTION_LINK_CLASS}
+                            data-testid="inventory-health-fix-negative-purchase"
+                          >
+                            <NavIcon name="documents" className="size-3.5" />
+                            <span>{t('cogs.actions.recordPurchase')}</span>
+                          </Link>
+                          {renderStockTabAction(
+                            'inventory',
+                            t('cogs.actions.stockCountOrItems'),
+                            'inventory-health-fix-negative-stock',
+                          )}
+                        </div>
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                  {data.cogsHealth.unpricedCount > 0 && (
+                    <Alert
+                      className="border-destructive/40 bg-destructive/10 text-foreground"
+                      data-testid="inventory-health-unpriced-alert"
+                    >
+                      <AlertTitle>
+                        {t('cogs.unpricedTitle', {
+                          count: String(data.cogsHealth.unpricedCount),
+                        })}
+                      </AlertTitle>
+                      <AlertDescription className="mt-1.5 space-y-2 text-xs text-foreground">
+                        <p>{t('cogs.unpricedBody')}</p>
+                        {data.unpricedSkus.length > 0 && (
+                          <ul className="space-y-1.5">
+                            {data.unpricedSkus.map((sku) => (
+                              <li
+                                key={sku.itemId}
+                                className="flex flex-wrap items-baseline justify-between gap-2 rounded-md border border-destructive/20 bg-background/80 px-2.5 py-1.5"
+                                data-testid={`inventory-health-unpriced-sku-${sku.code}`}
+                              >
+                                <span className="min-w-0 break-words font-medium">
+                                  <span className="font-mono">{sku.code}</span> · {sku.name}
+                                </span>
+                                <span className="shrink-0 tabular-nums text-muted-foreground">
+                                  {t('cogs.unpricedOutQty', {
+                                    qty: formatDecimal(sku.outQuantity, locale, 4),
+                                    unit: sku.unit,
+                                  })}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          <Link
+                            to="/$slug/documents"
+                            params={{ slug }}
+                            className={ACTION_LINK_CLASS}
+                          >
+                            <NavIcon name="documents" className="size-3.5" />
+                            <span>{t('cogs.actions.recordPurchase')}</span>
+                          </Link>
+                          {renderStockTabAction(
+                            'movements',
+                            t('cogs.actions.openingStock'),
+                            'inventory-health-fix-unpriced-opening',
+                          )}
+                        </div>
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                </Card>
+              )}
+              <Card className="p-4 space-y-3" data-testid="inventory-health-intl-gl-unsupported">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <h3 className="text-sm font-semibold text-foreground">
+                      {t('intl.glUnsupportedTitle', { standard: intlStandardLabel })}
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      {t('intl.glUnsupportedBody', { standard: intlStandardLabel })}
+                    </p>
+                  </div>
+                  <Badge variant="outline" className={WRAP_BADGE_CLASS}>
+                    {t('intl.unsupportedBadge', { standard: intlStandardLabel })}
+                  </Badge>
+                </div>
+              </Card>
+            </div>
+          ) : (
+            <section
+              className="grid grid-cols-1 gap-4 xl:grid-cols-2"
+              data-testid="inventory-health-cogs-gl-section"
+            >
             {/* COGS Valuation Health Card */}
             <Card className="p-4 space-y-4" data-testid="inventory-health-cogs-card">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  <h3 className="text-sm font-semibold text-foreground">{t('cogs.sectionTitle')}</h3>
-                  <p className="text-xs text-muted-foreground">{t('cogs.sectionSubtitle')}</p>
+                  <h3 className="text-sm font-semibold text-foreground">
+                    {t(isGlobal ? 'intl.cogs.sectionTitle' : 'cogs.sectionTitle')}
+                  </h3>
+                  <p className="text-xs text-muted-foreground">
+                    {t(isGlobal ? 'intl.cogs.sectionSubtitle' : 'cogs.sectionSubtitle')}
+                  </p>
                 </div>
                 <Badge
                   variant={cogsStatusVariant(data.cogsHealth.status)}
@@ -1496,7 +2114,9 @@ export function InventoryHealthWorkbench({
                   className="rounded-lg border border-success/30 bg-success/10 p-3 text-xs text-foreground"
                   data-testid="inventory-health-cogs-healthy"
                 >
-                  <p className="font-medium text-success">{t('cogs.healthyTitle')}</p>
+                  <p className="font-medium text-success">
+                    {t(isGlobal ? 'intl.cogs.healthyTitle' : 'cogs.healthyTitle')}
+                  </p>
                   <p className="mt-1 text-muted-foreground">{t('cogs.healthyHint')}</p>
                 </div>
               ) : (
@@ -1514,7 +2134,7 @@ export function InventoryHealthWorkbench({
                       </AlertTitle>
                       <AlertDescription className="mt-1.5 space-y-2 text-xs text-foreground">
                         <p>
-                          {t('cogs.negativeBody', {
+                          {t(isGlobal ? 'intl.cogs.negativeBody' : 'cogs.negativeBody', {
                             understated: formatMoney(
                               data.cogsHealth.totalEstimatedUnderstatedCogsVnd,
                               locale,
@@ -1645,7 +2265,7 @@ export function InventoryHealthWorkbench({
                       </AlertTitle>
                       <AlertDescription className="mt-1.5 space-y-2 text-xs text-foreground">
                         <p>
-                          {t('cogs.unclosedBody', {
+                          {t(isGlobal ? 'intl.cogs.unclosedBody' : 'cogs.unclosedBody', {
                             months: data.cogsHealth.unclosedMonths.join(', '),
                             amount: formatMoney(
                               data.cogsHealth.unpostedProvisionalCogsVnd,
@@ -1671,10 +2291,12 @@ export function InventoryHealthWorkbench({
                       className="border-warning/40 bg-warning/10 text-foreground"
                       data-testid="inventory-health-shortage-1381-alert"
                     >
-                      <AlertTitle>{t('cogs.shortage1381Title')}</AlertTitle>
+                      <AlertTitle>
+                        {t(isGlobal ? 'intl.cogs.shortageTitle' : 'cogs.shortage1381Title')}
+                      </AlertTitle>
                       <AlertDescription className="mt-1.5 space-y-2 text-xs text-foreground">
                         <p>
-                          {t('cogs.shortage1381Body', {
+                          {t(isGlobal ? 'intl.cogs.shortageBody' : 'cogs.shortage1381Body', {
                             amount: formatMoney(data.gl.waitingShortage1381, locale, bookCurrency),
                           })}
                         </p>
@@ -1703,10 +2325,12 @@ export function InventoryHealthWorkbench({
                       className="border-warning/40 bg-warning/10 text-foreground"
                       data-testid="inventory-health-cogs-gl-gap-alert"
                     >
-                      <AlertTitle>{t('cogs.glGapTitle')}</AlertTitle>
+                      <AlertTitle>
+                        {t(isGlobal ? 'intl.cogs.glGapTitle' : 'cogs.glGapTitle')}
+                      </AlertTitle>
                       <AlertDescription className="mt-1.5 space-y-2 text-xs text-foreground">
                         <p>
-                          {t('cogs.glGapBody', {
+                          {t(isGlobal ? 'intl.cogs.glGapBody' : 'cogs.glGapBody', {
                             gap: formatMoney(data.gl.reconciliationGap156, locale, bookCurrency),
                           })}
                         </p>
@@ -1714,12 +2338,16 @@ export function InventoryHealthWorkbench({
                           <Link
                             to="/$slug/ledger"
                             params={{ slug }}
-                            search={{ report: 'generalLedger', account: '156', period: data.period }}
+                            search={
+                              isGlobal
+                                ? { report: 'generalLedger', period: data.period }
+                                : { report: 'generalLedger', account: '156', period: data.period }
+                            }
                             className={ACTION_LINK_CLASS}
                             data-testid="inventory-health-cogs-open-ledger-156"
                           >
                             <NavIcon name="ledger" className="size-3.5" />
-                            <span>{t('gl.actions.openLedger')}</span>
+                            <span>{t(isGlobal ? 'intl.gl.actions.openLedger' : 'gl.actions.openLedger')}</span>
                           </Link>
                           {renderStockTabAction(
                             'inventory',
@@ -1739,7 +2367,7 @@ export function InventoryHealthWorkbench({
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <h3 id={glHeadingId} className="text-sm font-semibold text-foreground">
-                    {t('gl.sectionTitle')}
+                    {t(isGlobal ? 'intl.gl.sectionTitle' : 'gl.sectionTitle')}
                   </h3>
                   <p className="text-xs text-muted-foreground">{t('gl.sectionSubtitle')}</p>
                 </div>
@@ -1748,7 +2376,9 @@ export function InventoryHealthWorkbench({
                   className={WRAP_BADGE_CLASS}
                   data-testid="inventory-health-gl-tieout-badge"
                 >
-                  {data.gl.glSubledgerMismatch ? t('gl.mismatchBadge') : t('gl.matchedBadge')}
+                  {data.gl.glSubledgerMismatch
+                    ? t(isGlobal ? 'intl.gl.mismatchBadge' : 'gl.mismatchBadge')
+                    : t(isGlobal ? 'intl.gl.matchedBadge' : 'gl.matchedBadge')}
                 </Badge>
               </div>
 
@@ -1759,7 +2389,9 @@ export function InventoryHealthWorkbench({
                 className="max-w-full overflow-x-auto rounded-lg border border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <Table container={{ className: 'overflow-visible' }}>
-                  <caption className="sr-only">{t('gl.caption')}</caption>
+                  <caption className="sr-only">
+                    {t(isGlobal ? 'intl.gl.caption' : 'gl.caption')}
+                  </caption>
                   <TableHeader>
                     <TableRow>
                       <TableHead scope="col">{t('gl.colAccount')}</TableHead>
@@ -1779,7 +2411,13 @@ export function InventoryHealthWorkbench({
                     ).map((row) => (
                       <TableRow key={row.code}>
                         <TableCell className="text-xs font-medium text-foreground">
-                          <span className="font-mono">TK {row.code}</span> · {row.label}
+                          {isGlobal ? (
+                            row.label
+                          ) : (
+                            <>
+                              <span className="font-mono">TK {row.code}</span> · {row.label}
+                            </>
+                          )}
                         </TableCell>
                         <TableCell className="text-right text-xs">
                           <MoneyText>{formatMoney(row.value, locale, bookCurrency)}</MoneyText>
@@ -1788,7 +2426,7 @@ export function InventoryHealthWorkbench({
                     ))}
                     <TableRow className="bg-muted/25 font-medium">
                       <TableCell className="text-xs text-foreground">
-                        {t('gl.accounts.gross')}
+                        {t(isGlobal ? 'intl.gl.accounts.gross' : 'gl.accounts.gross')}
                       </TableCell>
                       <TableCell className="text-right text-xs font-semibold">
                         <MoneyText>{formatMoney(data.gl.glInventoryGross, locale, bookCurrency)}</MoneyText>
@@ -1796,7 +2434,13 @@ export function InventoryHealthWorkbench({
                     </TableRow>
                     <TableRow>
                       <TableCell className="text-xs text-foreground">
-                        <span className="font-mono">TK 2294</span> · {t('gl.accounts.2294')}
+                        {isGlobal ? (
+                          t('intl.gl.accounts.provision')
+                        ) : (
+                          <>
+                            <span className="font-mono">TK 2294</span> · {t('gl.accounts.2294')}
+                          </>
+                        )}
                       </TableCell>
                       <TableCell
                         className={cn(
@@ -1831,13 +2475,17 @@ export function InventoryHealthWorkbench({
                 data-testid="inventory-health-gl-156-gap-box"
               >
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="text-muted-foreground">{t('gl.subledger156Label')}</span>
+                  <span className="text-muted-foreground">
+                    {t(isGlobal ? 'intl.gl.subledgerLabel' : 'gl.subledger156Label')}
+                  </span>
                   <span className="font-medium text-foreground">
                     <MoneyText>{formatMoney(data.gl.subledger156Value, locale, bookCurrency)}</MoneyText>
                   </span>
                 </div>
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="text-muted-foreground">{t('gl.gap156Label')}</span>
+                  <span className="text-muted-foreground">
+                    {t(isGlobal ? 'intl.gl.gapLabel' : 'gl.gap156Label')}
+                  </span>
                   <span
                     className={cn(
                       'font-semibold',
@@ -1849,17 +2497,23 @@ export function InventoryHealthWorkbench({
                 </div>
                 {data.gl.glSubledgerMismatch && (
                   <>
-                    <p className="text-foreground">{t('gl.mismatchHint')}</p>
+                    <p className="text-foreground">
+                      {t(isGlobal ? 'intl.gl.mismatchHint' : 'gl.mismatchHint')}
+                    </p>
                     <div className="flex flex-wrap gap-2 pt-1">
                       <Link
                         to="/$slug/ledger"
                         params={{ slug }}
-                        search={{ report: 'generalLedger', account: '156', period: data.period }}
+                        search={
+                          isGlobal
+                            ? { report: 'generalLedger', period: data.period }
+                            : { report: 'generalLedger', account: '156', period: data.period }
+                        }
                         className={ACTION_LINK_CLASS}
                         data-testid="inventory-health-open-ledger-156"
                       >
                         <NavIcon name="ledger" className="size-3.5" />
-                        <span>{t('gl.actions.openLedger')}</span>
+                        <span>{t(isGlobal ? 'intl.gl.actions.openLedger' : 'gl.actions.openLedger')}</span>
                       </Link>
                       {renderStockTabAction(
                         'inventory',
@@ -1872,31 +2526,80 @@ export function InventoryHealthWorkbench({
               </div>
             </Card>
           </section>
+          )}
 
-          {/* 6. TT 48/2019/TT-BTC Art. 4 Provision Panel & Draft TK 2294 Trigger */}
-          <Card className="p-4 space-y-4" data-testid="inventory-health-provision-section">
+          {/* 6. Provision Panel & Draft Provision Trigger (TT 48/2019 Art. 4 in VN; neutral NRV in Global; gated on intl COA or unresolved regime) */}
+          {booksRegimePending || booksRegimeError ? null : isIntlChart ? (
+            <Card className="p-4 space-y-3" data-testid="inventory-health-intl-provision-unsupported">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <h3 className="text-sm font-semibold text-foreground">
+                    {t('intl.provision.unsupportedTitle', { standard: intlStandardLabel })}
+                  </h3>
+                  <p className="text-xs text-muted-foreground">
+                    {t('intl.provision.unsupportedBody', { standard: intlStandardLabel })}
+                  </p>
+                </div>
+                <Badge
+                  variant="outline"
+                  className={WRAP_BADGE_CLASS}
+                  data-testid="inventory-health-intl-nrv-badge"
+                >
+                  {t('intl.provision.standardBadge')}
+                </Badge>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Link
+                  to="/$slug/journal"
+                  params={{ slug }}
+                  className={ACTION_LINK_CLASS}
+                  data-testid="inventory-health-intl-open-journal"
+                >
+                  <NavIcon name="journal" className="size-3.5" />
+                  <span>{t('cogs.actions.openJournal')}</span>
+                </Link>
+              </div>
+            </Card>
+          ) : (
+            <Card className="p-4 space-y-4" data-testid="inventory-health-provision-section">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 flex-1 space-y-1">
-                <h3 className="text-sm font-semibold text-foreground">{t('provision.sectionTitle')}</h3>
-                <p className="text-xs text-muted-foreground">{t('provision.sectionSubtitle')}</p>
+                <h3 className="text-sm font-semibold text-foreground">
+                  {t(isGlobal ? 'intl.provision.sectionTitle' : 'provision.sectionTitle')}
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  {t(isGlobal ? 'intl.provision.sectionSubtitle' : 'provision.sectionSubtitle')}
+                </p>
               </div>
-              <LegalCitationBadge
-                legalRefId={data.provisionHint.legalCitationId ?? INVENTORY_PROVISION_LEGAL_CITATION_ID}
-                asOfDate={data.asOf}
-                isOpen={legalDrawerOpen}
-                drawerId={legalSheetId}
-                onOpen={(_resolved, triggerEl) => {
-                  setProvisionSheetOpen(false);
-                  legalTriggerRef.current = triggerEl;
-                  setLegalDrawerOpen(true);
-                }}
-                data-testid="inventory-health-legal-citation-btn"
-              />
+              {isGlobal ? (
+                <Badge
+                  variant="outline"
+                  className={WRAP_BADGE_CLASS}
+                  data-testid="inventory-health-intl-nrv-badge"
+                >
+                  {t('intl.provision.standardBadge')}
+                </Badge>
+              ) : (
+                <LegalCitationBadge
+                  legalRefId={data.provisionHint.legalCitationId ?? INVENTORY_PROVISION_LEGAL_CITATION_ID}
+                  asOfDate={data.asOf}
+                  isOpen={legalDrawerOpen}
+                  drawerId={legalSheetId}
+                  onOpen={(_resolved, triggerEl) => {
+                    setProvisionSheetOpen(false);
+                    legalTriggerRef.current = triggerEl;
+                    setLegalDrawerOpen(true);
+                  }}
+                  data-testid="inventory-health-legal-citation-btn"
+                />
+              )}
             </div>
 
             <dl className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-muted/25 p-3 text-xs sm:grid-cols-3">
               <div>
-                <dt className="text-muted-foreground">{t('provision.current2294Label')}</dt>
+                <dt className="text-muted-foreground">
+                  {t(isGlobal ? 'intl.provision.currentBalanceLabel' : 'provision.current2294Label')}
+                </dt>
                 <dd className="mt-0.5 text-sm font-semibold text-foreground">
                   <MoneyText>
                     {formatMoney(data.provisionHint.existing2294Balance, locale, bookCurrency)}
@@ -1921,14 +2624,18 @@ export function InventoryHealthWorkbench({
               </div>
             </dl>
 
-            <p className="text-xs text-muted-foreground">{t('provision.nrvPolicyNote')}</p>
+            <p className="text-xs text-muted-foreground">
+              {t(isGlobal ? 'intl.provision.nrvPolicyNote' : 'provision.nrvPolicyNote')}
+            </p>
 
             {blockingReasons.length > 0 && (
               <Alert
                 className="border-warning/40 bg-warning/10 text-foreground"
                 data-testid="inventory-health-provision-blocked"
               >
-                <AlertTitle>{t('provision.blockedTitle')}</AlertTitle>
+                <AlertTitle>
+                  {t(isGlobal ? 'intl.provision.blockedTitle' : 'provision.blockedTitle')}
+                </AlertTitle>
                 <AlertDescription className="mt-1.5 space-y-2 text-xs text-foreground">
                   <ul className="list-disc space-y-1 pl-4">
                     {blockingReasons.map((reason) => (
@@ -1938,14 +2645,31 @@ export function InventoryHealthWorkbench({
                               months: data.cogsHealth.unclosedMonths.join(', '),
                             })
                           : reason === 'waiting_shortage_1381'
-                            ? t('provision.blocks.waiting_shortage_1381', {
-                                amount: formatMoney(
-                                  data.provisionHint.prerequisites.waitingShortage1381,
-                                  locale,
-                                  bookCurrency,
-                                ),
-                              })
-                            : t(`provision.blocks.${reason}`)}
+                            ? t(
+                                isGlobal
+                                  ? 'intl.provision.blocks.waiting_shortage_1381'
+                                  : 'provision.blocks.waiting_shortage_1381',
+                                {
+                                  amount: formatMoney(
+                                    data.provisionHint.prerequisites.waitingShortage1381,
+                                    locale,
+                                    bookCurrency,
+                                  ),
+                                },
+                              )
+                            : reason === 'pending_proposal'
+                              ? t(
+                                  isGlobal
+                                    ? 'intl.provision.blocks.pending_proposal'
+                                    : 'provision.blocks.pending_proposal',
+                                )
+                              : reason === 'negative_2294_anomaly'
+                                ? t(
+                                    isGlobal
+                                      ? 'intl.provision.blocks.negative_2294_anomaly'
+                                      : 'provision.blocks.negative_2294_anomaly',
+                                  )
+                                : t(`provision.blocks.${reason}`)}
                       </li>
                     ))}
                   </ul>
@@ -1971,7 +2695,7 @@ export function InventoryHealthWorkbench({
                 className="text-xs text-muted-foreground"
                 data-testid="inventory-health-provision-readonly-notice"
               >
-                {t('provision.readOnlyNotice')}
+                {t(isGlobal ? 'intl.provision.readOnlyNotice' : 'provision.readOnlyNotice')}
               </p>
             )}
 
@@ -1990,31 +2714,38 @@ export function InventoryHealthWorkbench({
                 onClick={(event) => handleOpenProvisionSheet(event.currentTarget)}
                 data-testid="inventory-health-open-provision-btn"
               >
-                {t('provision.openSheetButton')}
+                {t(isGlobal ? 'intl.provision.openSheetButton' : 'provision.openSheetButton')}
               </Button>
             </div>
           </Card>
+          )}
 
-          {/* Shared Offline Bitemporal Legal Citation Drawer (TT 48/2019/TT-BTC Art. 4) */}
-          <LegalArticleDrawer
-            open={legalDrawerOpen}
-            onClose={() => setLegalDrawerOpen(false)}
-            legalRefId={data.provisionHint.legalCitationId ?? INVENTORY_PROVISION_LEGAL_CITATION_ID}
-            asOfDate={data.asOf}
-            drawerId={legalSheetId}
-            finalFocus={() =>
-              legalTriggerRef.current?.isConnected ? legalTriggerRef.current : true
-            }
-            data-testid="inventory-health-legal-drawer"
-          />
+          {/* Shared Offline Bitemporal Legal Citation Drawer (VN pack only: TT 48/2019/TT-BTC Art. 4) */}
+          {!isGlobal && (
+            <LegalArticleDrawer
+              open={legalDrawerOpen}
+              onClose={() => setLegalDrawerOpen(false)}
+              legalRefId={data.provisionHint.legalCitationId ?? INVENTORY_PROVISION_LEGAL_CITATION_ID}
+              asOfDate={data.asOf}
+              drawerId={legalSheetId}
+              finalFocus={() =>
+                legalTriggerRef.current?.isConnected ? legalTriggerRef.current : true
+              }
+              data-testid="inventory-health-legal-drawer"
+            />
+          )}
 
-          {/* Human-Approved TK 2294 Draft Provision PeekSheet */}
+          {/* Human-Approved Draft Provision PeekSheet */}
           <PeekSheet
             open={provisionSheetOpen}
             onClose={handleCloseProvisionSheet}
             peekId="inventory-provision-2294"
-            title={t('provision.sheetTitle')}
-            description={t('provision.sheetIntro')}
+            title={t(isGlobal ? 'intl.provision.sheetTitle' : 'provision.sheetTitle')}
+            description={
+              isGlobal
+                ? t('intl.provision.sheetIntro', { currency: bookCurrency })
+                : t('provision.sheetIntro')
+            }
             closeLabel={root('common.close')}
             finalFocus={() =>
               provisionTriggerRef.current?.isConnected ? provisionTriggerRef.current : true
@@ -2069,7 +2800,13 @@ export function InventoryHealthWorkbench({
               {sheetCreatedProposalId ? (
                 <Alert role="status" data-testid="inventory-health-provision-created">
                   <AlertDescription className="space-y-2">
-                    <p>{t('provision.proposalCreatedMessage')}</p>
+                    <p>
+                      {t(
+                        isGlobal
+                          ? 'intl.provision.proposalCreatedMessage'
+                          : 'provision.proposalCreatedMessage',
+                      )}
+                    </p>
                     <div>
                       <Link
                         to="/$slug/inbox/$id"
@@ -2092,7 +2829,13 @@ export function InventoryHealthWorkbench({
                       </dd>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <dt className="text-muted-foreground">{t('provision.current2294Label')}</dt>
+                      <dt className="text-muted-foreground">
+                        {t(
+                          isGlobal
+                            ? 'intl.provision.currentBalanceLabel'
+                            : 'provision.current2294Label',
+                        )}
+                      </dt>
                       <dd className="font-semibold text-foreground">
                         <MoneyText>
                           {formatMoney(data.provisionHint.existing2294Balance, locale, bookCurrency)}
@@ -2108,17 +2851,28 @@ export function InventoryHealthWorkbench({
                   </dl>
 
                   <div className="space-y-1.5">
-                    <Label htmlFor={targetInputId}>{t('provision.targetInputLabel')}</Label>
+                    <Label htmlFor={targetInputId}>
+                      {isGlobal || provisionMinorUnits > 0
+                        ? t('intl.provision.targetInputLabel', { currency: bookCurrency })
+                        : t('provision.targetInputLabel')}
+                    </Label>
                     <Input
                       id={targetInputId}
                       type="text"
-                      inputMode="numeric"
+                      inputMode={provisionMinorUnits > 0 ? 'decimal' : 'numeric'}
                       className="min-h-11"
                       disabled={requestMutation.isPending}
-                      placeholder={t('provision.targetInputPlaceholder')}
+                      placeholder={
+                        provisionMinorUnits > 0
+                          ? t('intl.provision.targetInputPlaceholderDecimal')
+                          : isGlobal
+                            ? t('intl.provision.targetInputPlaceholderWhole')
+                            : t('provision.targetInputPlaceholder')
+                      }
                       value={targetProvisionInput}
                       onChange={(e) => {
                         setTargetProvisionInput(e.target.value);
+                        setTargetInputLocale(locale);
                         setSubmitIdempotencyKey(crypto.randomUUID());
                         setSubmitError(null);
                       }}
@@ -2135,7 +2889,7 @@ export function InventoryHealthWorkbench({
                       data-testid="inventory-health-target-provision-input"
                     />
                     <p id={`${targetInputId}-hint`} className="text-xs text-muted-foreground">
-                      {t('provision.targetInputHint')}
+                      {t(isGlobal ? 'intl.provision.targetInputHint' : 'provision.targetInputHint')}
                     </p>
                   </div>
 
@@ -2163,7 +2917,30 @@ export function InventoryHealthWorkbench({
                       id={`${targetInputId}-error`}
                       data-testid="inventory-health-draft-error"
                     >
-                      {t(`provision.draftErrors.${draftResult.reason}`)}
+                      {draftResult.reason === 'invalid_amount'
+                        ? provisionMinorUnits > 0
+                          ? t('intl.provision.draftErrors.invalid_amount_decimal', {
+                              currency: bookCurrency,
+                              decimals: String(provisionMinorUnits),
+                            })
+                          : isGlobal
+                            ? t('intl.provision.draftErrors.invalid_amount_whole', {
+                                currency: bookCurrency,
+                              })
+                            : t('provision.draftErrors.invalid_amount')
+                        : draftResult.reason === 'no_change'
+                          ? t(
+                              isGlobal
+                                ? 'intl.provision.draftErrors.no_change'
+                                : 'provision.draftErrors.no_change',
+                            )
+                          : draftResult.reason === 'negative_2294_anomaly'
+                            ? t(
+                                isGlobal
+                                  ? 'intl.provision.draftErrors.negative_2294_anomaly'
+                                  : 'provision.draftErrors.negative_2294_anomaly',
+                              )
+                            : t(`provision.draftErrors.${draftResult.reason}`)}
                     </ErrorText>
                   )}
 
@@ -2183,7 +2960,11 @@ export function InventoryHealthWorkbench({
                           className={WRAP_BADGE_CLASS}
                           data-testid="inventory-health-draft-direction-badge"
                         >
-                          {t(`provision.direction.${validBalancedDraft.direction}`)}
+                          {t(
+                            isGlobal
+                              ? `intl.provision.direction.${validBalancedDraft.direction}`
+                              : `provision.direction.${validBalancedDraft.direction}`,
+                          )}
                         </Badge>
                       </div>
 
@@ -2205,7 +2986,9 @@ export function InventoryHealthWorkbench({
                           className="text-xs"
                           data-testid="inventory-health-draft-lines"
                         >
-                          <caption className="sr-only">{t('provision.previewCaption')}</caption>
+                          <caption className="sr-only">
+                            {t(isGlobal ? 'intl.provision.previewCaption' : 'provision.previewCaption')}
+                          </caption>
                           <TableHeader className="bg-muted/40">
                             <TableRow>
                               <TableHead scope="col">{t('provision.columns.account')}</TableHead>
@@ -2250,7 +3033,11 @@ export function InventoryHealthWorkbench({
 
                       {validBalancedDraft.roundedToWholeVnd && (
                         <p className="text-xs text-muted-foreground">
-                          {t('provision.roundedToWholeVndNote')}
+                          {isGlobal || provisionMinorUnits > 0
+                            ? t('intl.provision.roundedToBookCurrencyNote', {
+                                currency: bookCurrency,
+                              })
+                            : t('provision.roundedToWholeVndNote')}
                         </p>
                       )}
                     </div>
