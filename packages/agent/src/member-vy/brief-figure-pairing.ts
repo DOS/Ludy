@@ -359,7 +359,11 @@ function claimReadings(peeled: string): string[] {
 }
 // The quote is compared with both spellings of "hóa"/"hoá" read as one, as the shapes read them (the claim wordings take either).
 const foldTone = (text: string): string => text.replace(/o\u00e1/gu, '\u00f3a');
-function codeCountClaim(sentenceText: string): CodeCountClaim | null {
+// (#11910) The characters that stand where a blank or nothing stands in a sentence: format characters (a zero width joiner, a soft hyphen, a bidi mark), the filler letters (U+115F, U+1160, U+3164, U+FFA0) and the braille blank U+2800.
+// `\s` reads none of them, so "Còn 2 hóa đơn chưa quá hạn\u200d." was no claim wording and kept the verdict of the reader of dev.
+const CLAIM_INVISIBLE = /[\p{Cf}\u115f\u1160\u3164\uffa0\u2800]/u;
+const CLAIM_INVISIBLE_ALL = new RegExp(CLAIM_INVISIBLE.source, 'gu');
+function claimOf(sentenceText: string): CodeCountClaim | null {
   // A claim wording is short: a long text is no claim (and is not read, which bounds the work). The length is that of the text after NFC with its blanks collapsed and trimmed (the reading of dev, `checkSentenceBase`), so padding with any blank cannot hide a claim.
   if (safeNormalize(sentenceText, 'NFC').replace(/\s+/gu, ' ').trim().length > 240) return null;
   const quote = peelClaim(sentenceText);
@@ -370,28 +374,97 @@ function codeCountClaim(sentenceText: string): CodeCountClaim | null {
   }
   return null;
 }
+// The claim a sentence writes, read as it is and, when it holds one of the invisible characters, also with them as nothing and as blanks, each with its own length bound (so padding with them hides nothing): a claim is never kept by this reader, so
+// reading more sentences as claims only drops. At most three readings, each linear.
+function codeCountClaim(sentenceText: string): CodeCountClaim | null {
+  const plain = claimOf(sentenceText);
+  if (plain !== null || !CLAIM_INVISIBLE.test(sentenceText)) return plain;
+  return claimOf(sentenceText.replace(CLAIM_INVISIBLE_ALL, '')) ?? claimOf(sentenceText.replace(CLAIM_INVISIBLE_ALL, ' '));
+}
 const claimWord = (alternatives: string): RegExp => new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(?:${alternatives})(?![\\p{L}\\p{N}\\p{M}])`, 'u');
 // A word before the quote, in its clause, that makes it a thing said under a negation, a condition, a doubt or of another party; a word after it that makes it the condition of a consequence or a question.
-const QUOTE_NEGATED_BEFORE = claimWord(
-  "không|chẳng|chả|đừng|chưa chắc|chưa rõ|chưa hẳn|chưa biết|chưa xác nhận|nếu|giả sử|giả như|giả dụ|trừ khi|hễ|miễn là|liệu|khác|sai|nhầm|not|no|never|if|unless|whether|other|wrong|cannot|\\p{L}+n['\u2019]t",
-);
-const QUOTE_CONSEQUENCE_AFTER = claimWord('thì|then|hay không|phải không|đúng không|or not');
+const QUOTE_NEGATED_WORDS =
+  "không|chẳng|chả|đừng|chưa chắc|chưa rõ|chưa hẳn|chưa biết|chưa xác nhận|nếu|giả sử|giả như|giả dụ|trừ khi|hễ|miễn là|liệu|khác|sai|nhầm|not|no|never|if|unless|whether|other|wrong|cannot|\\p{L}+n['\u2019]t";
+const QUOTE_NEGATED_BEFORE = claimWord(QUOTE_NEGATED_WORDS);
+const QUOTE_CONSEQUENCE_WORDS = 'thì|then|hay không|phải không|đúng không|or not';
+const QUOTE_CONSEQUENCE_AFTER = claimWord(QUOTE_CONSEQUENCE_WORDS);
+// (#11910) The same lists read over the WHOLE clause, once for the line, with a combining mark allowed after the word ("Không\u0301 đúng là còn 2 ...", "thì\u0301": the word of the list with a mark after it is the word, and the plain list above reads whole words with no mark).
+// The two lists above stay as they were (a window of CLAUSE_WINDOW characters); the verdict is the one of either, so the whole-clause reading only ever drops more.
+const claimWordLoose = (alternatives: string): RegExp => new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(?:${alternatives})(?![\\p{L}\\p{N}])`, 'gu');
+const QUOTE_NEGATED_BEFORE_ALL = claimWordLoose(QUOTE_NEGATED_WORDS);
+const QUOTE_CONSEQUENCE_AFTER_ALL = claimWordLoose(QUOTE_CONSEQUENCE_WORDS);
+// A question mark that CLAUSE_END does not know ends no clause (a new clause end would split a clause and let a negation fall out of the quote's clause, a keep): it makes the clause it stands in a question. "¿" opens one, the others close one.
+const QUESTION_OPEN = /\u00bf/gu;
+const QUESTION_CLOSE = /[\u061f\ufe56\u2047]/gu;
+type Span = { readonly start: number; readonly end: number };
+// The line with its stray marks off: a combining mark that stands alone is dropped, and a letter that is a base with a mark (the NFC form of "g" and U+0301 is the letter "ǵ") is read as its base, unless it is a letter of Vietnamese ("không" + U+0301 composes to "khônǵ", which is no word of
+// the list, and the mark hides the guard word). `at[i]` is where the character i of the text stands in the line (one more entry for the end), so a span found in the text is a span of the line. Linear (the NFD form of a character is looked up once).
+const VI_BASES = new Set('àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ');
+function withoutStrayMarks(line: string): { text: string; at: number[] } {
+  const baseOf = new Map<string, string>();
+  let text = '';
+  const at: number[] = [];
+  for (let i = 0; i < line.length; ) {
+    const code = line.codePointAt(i) as number;
+    const ch = String.fromCodePoint(code);
+    const next = i + ch.length;
+    if (/^\p{M}$/u.test(ch)) {
+      i = next;
+      continue;
+    }
+    let kept = ch;
+    if (code >= 0xc0 && !VI_BASES.has(ch)) {
+      let base = baseOf.get(ch);
+      if (base === undefined) {
+        base = (safeNormalize(ch, 'NFD').match(/^\P{M}/u)?.[0]) ?? ch;
+        baseOf.set(ch, base);
+      }
+      kept = base;
+    }
+    for (let k = 0; k < kept.length; k += 1) at.push(i);
+    text += kept;
+    i = next;
+  }
+  at.push(line.length);
+  return { text, at };
+}
+const spansOf = (re: RegExp, line: string): Span[] => {
+  const { text, at } = withoutStrayMarks(line);
+  return [...text.matchAll(re)].map((found) => ({ start: at[found.index ?? 0] as number, end: at[(found.index ?? 0) + found[0].length] as number }));
+};
+// Whether a span lies in [from, to]; `ptr` only moves forward with `from` (the clause start and the quote end only move forward along the line), so the spans of a line are read once.
+function spanIn(spans: ReadonlyArray<Span>, ptr: { i: number }, from: number, to: number): boolean {
+  while (ptr.i < spans.length && spans[ptr.i]!.start < from) ptr.i += 1;
+  return ptr.i < spans.length && spans[ptr.i]!.end <= to;
+}
 // A clause ends at a stop, a comma, a semicolon, a colon, a mark of question or exclamation, a bracket or a bar (a decimal point or comma between two digits is none).
 const CLAUSE_END = /(?<![\p{N}])[,.]|[,.](?![\p{N}])|[;:!?\u2026\u3002\uff0c\uff1b\uff01\uff1f()[\]{}|]/gu;
 // How far from the quote a word is looked for in its clause: a clause longer than this is read by its last (before) and first (after) characters only, which bounds the work for each quote whatever the line.
 const CLAUSE_WINDOW = 200;
 // Whether the quote at `at` in the line is said plainly: the clause before it holds no negation or condition, the clause after it no consequence word and no question, and no combining mark follows it. `ends` are the clause ends of the whole line in
 // order (read once for the line), `from` is where to look for the first one that is not before `at`: the pointer only moves forward with the quote, so the line is read once.
-function quotedPlainly(line: string, ends: ReadonlyArray<{ readonly at: number; readonly length: number }>, state: { before: number; after: number }, at: number, quote: string): boolean {
+type QuoteSpans = {
+  readonly negated: ReadonlyArray<Span>;
+  readonly consequence: ReadonlyArray<Span>;
+  readonly open: ReadonlyArray<Span>;
+  readonly close: ReadonlyArray<Span>;
+  readonly ptr: { negated: { i: number }; consequence: { i: number }; open: { i: number }; close: { i: number } };
+};
+function quotedPlainly(line: string, ends: ReadonlyArray<{ readonly at: number; readonly length: number }>, state: { before: number; after: number }, spans: QuoteSpans, at: number, quote: string): boolean {
   while (state.before < ends.length && ends[state.before]!.at + ends[state.before]!.length <= at) state.before += 1;
   const clauseStart = state.before === 0 ? 0 : ends[state.before - 1]!.at + ends[state.before - 1]!.length;
   if (QUOTE_NEGATED_BEFORE.test(line.slice(Math.max(clauseStart, at - CLAUSE_WINDOW), at))) return false;
+  // (#11910) A negation, a condition or a question mark that opens the clause, ANYWHERE in the clause before the quote (more than CLAUSE_WINDOW characters away too).
+  if (spanIn(spans.negated, spans.ptr.negated, clauseStart, at) || spanIn(spans.open, spans.ptr.open, clauseStart, at)) return false;
   const quoteEnd = at + quote.length;
   state.after = Math.max(state.after, state.before);
   while (state.after < ends.length && ends[state.after]!.at < quoteEnd) state.after += 1;
   const end = state.after < ends.length ? ends[state.after]! : null;
   const clause = line.slice(quoteEnd, Math.min(end === null ? line.length : end.at, quoteEnd + CLAUSE_WINDOW));
   if (QUOTE_CONSEQUENCE_AFTER.test(clause)) return false;
+  // (#11910) The same after the quote, over the whole clause: a consequence word, or a question mark of the other scripts that closes it.
+  const clauseEnd = end === null ? line.length : end.at;
+  if (spanIn(spans.consequence, spans.ptr.consequence, quoteEnd, clauseEnd) || spanIn(spans.close, spans.ptr.close, quoteEnd, clauseEnd)) return false;
   return end === null || (line[end.at] !== '?' && line[end.at] !== '\uff1f');
 }
 const WORD_OR_MARK = /[\p{L}\p{N}\p{M}]/u;
@@ -401,10 +474,17 @@ function quotedIn(line: string, quote: string): boolean {
   if (at === -1) return false;
   const ends = [...line.matchAll(CLAUSE_END)].map((found) => ({ at: found.index ?? 0, length: found[0].length }));
   const state = { before: 0, after: 0 };
+  const spans: QuoteSpans = {
+    negated: spansOf(QUOTE_NEGATED_BEFORE_ALL, line),
+    consequence: spansOf(QUOTE_CONSEQUENCE_AFTER_ALL, line),
+    open: spansOf(QUESTION_OPEN, line),
+    close: spansOf(QUESTION_CLOSE, line),
+    ptr: { negated: { i: 0 }, consequence: { i: 0 }, open: { i: 0 }, close: { i: 0 } },
+  };
   for (; at !== -1; at = line.indexOf(quote, at + 1)) {
     const before = at === 0 ? '' : (line[at - 1] as string);
     const after = line[at + quote.length] ?? '';
-    if (!WORD_OR_MARK.test(before) && !WORD_OR_MARK.test(after) && quotedPlainly(line, ends, state, at, quote)) return true;
+    if (!WORD_OR_MARK.test(before) && !WORD_OR_MARK.test(after) && quotedPlainly(line, ends, state, spans, at, quote)) return true;
   }
   return false;
 }
