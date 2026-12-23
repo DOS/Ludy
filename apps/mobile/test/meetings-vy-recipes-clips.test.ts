@@ -24,6 +24,7 @@ import {
   foldMobileRecipeText,
   getBuiltInMobileVyRecipes,
   loadCustomMobileVyRecipes,
+  loadCustomMobileVyRecipesResult,
   mergeMobileVyRecipes,
   MOBILE_VY_CUSTOM_RECIPES_MAX,
   MOBILE_VY_RECIPE_PROMPT_MAX,
@@ -244,27 +245,57 @@ describe('Mobile Vy Recipes catalog, validation, and slash filtering (#12058)', 
     }
 
     expect(await saveCustomMobileVyRecipes(kv, scopeA, longRecipes)).toBe(true);
-    // Should chunk when exceeding 1600 UTF-8 bytes
-    expect(map.has(`${keyA}.0`)).toBe(true);
-    expect(await loadCustomMobileVyRecipes(kv, scopeA)).toHaveLength(MOBILE_VY_CUSTOM_RECIPES_MAX);
-    // Strict tenant & user isolation
-    expect(await loadCustomMobileVyRecipes(kv, scopeB)).toEqual([]);
+    // Should chunk under generation 1 when exceeding 1600 UTF-8 bytes
+    expect(map.has(`${keyA}.g1.0`)).toBe(true);
+    const loadedA = await loadCustomMobileVyRecipesResult(kv, scopeA);
+    expect(loadedA.ok).toBe(true);
+    if (loadedA.ok) {
+      expect(loadedA.recipes).toHaveLength(MOBILE_VY_CUSTOM_RECIPES_MAX);
+    }
+    // Strict tenant & user isolation (absent scope returns ok: true, recipes: [])
+    expect(await loadCustomMobileVyRecipesResult(kv, scopeB)).toEqual({ ok: true, recipes: [] });
     expect(await loadCustomMobileVyRecipes(kv, scopeC)).toEqual([]);
+
+    // Atomic chunked save rollback: a mid-write kv.set failure keeps generation 1 readable intact
+    let setCalls = 0;
+    const partialFailKv: KeyValue = {
+      get: (key) => kv.get(key),
+      set: async (key, value) => {
+        setCalls += 1;
+        if (setCalls >= 2) {
+          throw new Error('simulated mid-write keychain failure');
+        }
+        await kv.set(key, value);
+      },
+      remove: (key) => kv.remove(key),
+    };
+    const updatedLong = longRecipes.map((item, idx) =>
+      idx === 0 ? { ...item, prompt: `Cập nhật mới: ${item.prompt.slice(0, 180)}` } : item,
+    );
+    expect(await saveCustomMobileVyRecipes(partialFailKv, scopeA, updatedLong)).toBe(false);
+    const afterFailedWrite = await loadCustomMobileVyRecipesResult(kv, scopeA);
+    expect(afterFailedWrite.ok).toBe(true);
+    if (afterFailedWrite.ok) {
+      expect(afterFailedWrite.recipes).toHaveLength(MOBILE_VY_CUSTOM_RECIPES_MAX);
+      expect(afterFailedWrite.recipes[0]?.prompt).toBe(longRecipes[0]?.prompt);
+    }
 
     // Fail-closed when envelope scope does not match (simulated key collision)
     map.set(keyB!, JSON.stringify({ v: 1, scope: 'https://api.example.test:org-alpha:user-1', items: [{ slug: 'leak', label: 'Leak', prompt: 'Should never load across tenant.' }] }));
+    expect(await loadCustomMobileVyRecipesResult(kv, scopeB)).toEqual({ ok: false });
     expect(await loadCustomMobileVyRecipes(kv, scopeB)).toEqual([]);
 
-    // Corrupt JSON returns [] safely
+    // Corrupt JSON returns { ok: false } safely so callers never overwrite saved data
     map.set(keyC!, '{not-valid-json');
+    expect(await loadCustomMobileVyRecipesResult(kv, scopeC)).toEqual({ ok: false });
     expect(await loadCustomMobileVyRecipes(kv, scopeC)).toEqual([]);
 
-    // Saving empty list clears base key + chunks
+    // Saving empty list clears base key + generation chunks
     expect(await saveCustomMobileVyRecipes(kv, scopeA, [])).toBe(true);
     expect(map.has(keyA!)).toBe(false);
-    expect(map.has(`${keyA}.0`)).toBe(false);
+    expect(map.has(`${keyA}.g1.0`)).toBe(false);
 
-    // Storage exceptions fail safely
+    // Storage exceptions return { ok: false } and save returns false
     const failingKv: KeyValue = {
       get: async () => {
         throw new Error('keychain locked');
@@ -276,6 +307,7 @@ describe('Mobile Vy Recipes catalog, validation, and slash filtering (#12058)', 
         throw new Error('keychain locked');
       },
     };
+    expect(await loadCustomMobileVyRecipesResult(failingKv, scopeA)).toEqual({ ok: false });
     expect(await loadCustomMobileVyRecipes(failingKv, scopeA)).toEqual([]);
     expect(await saveCustomMobileVyRecipes(failingKv, scopeA, longRecipes.slice(0, 1))).toBe(false);
   });
@@ -285,6 +317,7 @@ describe('Mobile bounded Audio Clip range, ADR-0047 deep-link, and bound evaluat
   const meetingUuid = '11111111-1111-4111-8111-111111111111';
   const otherMeetingUuid = '22222222-2222-4222-8222-222222222222';
   const highlightUuid = '33333333-3333-4333-8333-333333333333';
+  const segmentUuid = '44444444-4444-4444-8444-444444444444';
 
   it('resolves non-zero bounded clip ranges using transcript segment ends or +15s fallback clamped to duration', () => {
     const withSegEnd = resolveMobileHighlightClipRange({
@@ -347,6 +380,24 @@ describe('Mobile bounded Audio Clip range, ADR-0047 deep-link, and bound evaluat
       `https://app.ludy.vn/acme-vn/meetings/${meetingUuid}?tab=transcript&clip=65-80&hl=${highlightUuid}`,
     );
     expect(url).not.toMatch(/ticket|media_ticket|token|signature|sig=|auth=/i);
+
+    const withSeg = buildMobileClipDeepLinkUrl({
+      serverUrl: 'https://app.ludy.vn',
+      orgSlug: 'acme-vn',
+      meetingId: meetingUuid,
+      startSeconds: 65,
+      endSeconds: 80,
+      highlightId: highlightUuid,
+      segmentId: segmentUuid,
+      policy,
+    });
+    expect(withSeg).toBe(
+      `https://app.ludy.vn/acme-vn/meetings/${meetingUuid}?tab=transcript&clip=65-80&hl=${highlightUuid}&seg=${segmentUuid}`,
+    );
+    const parsedWithSeg = new URL(withSeg!);
+    expect(parsedWithSeg.searchParams.get('seg')).toBe(segmentUuid);
+    const webRouterSrc = readFileSync(join(MOBILE_ROOT, '../app/src/router.tsx'), 'utf8');
+    expect(webRouterSrc).toContain('typeof search.seg === \'string\'');
 
     const withoutHl = buildMobileClipDeepLinkUrl({
       serverUrl: 'https://app.ludy.vn',
@@ -525,6 +576,7 @@ describe('Mobile static invariants and i18n parity for #12058', () => {
   it('maintains vi/en i18n parity with identical placeholders and zero em/en dashes for all #12058 keys', () => {
     const keys = [
       'meetings.detail.audio.clipActiveLabel',
+      'meetings.detail.audio.clipPausedLabel',
       'meetings.detail.audio.clipLoop',
       'meetings.detail.audio.clipLoopOnA11y',
       'meetings.detail.audio.clipLoopOffA11y',

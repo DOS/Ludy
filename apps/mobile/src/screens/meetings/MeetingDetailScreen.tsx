@@ -2422,6 +2422,24 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     if (!audioTarget) return;
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const latestSnapshot = scopeAudioSnapshotForMeeting(activeAudioPort.snapshot(), meetingId);
+    const shouldSeekClip =
+      activeClip !== null &&
+      activeClip.meetingId.trim().toLowerCase() === meetingId.trim().toLowerCase() &&
+      (latestSnapshot.currentSeconds < activeClip.startSeconds ||
+        latestSnapshot.currentSeconds >= activeClip.endSeconds ||
+        latestSnapshot.didJustFinish);
+    if (shouldSeekClip && activeClip) {
+      clipBoundGuardRef.current = null;
+      clipSeekPendingRef.current = true;
+      void activeAudioPort.seekAndPlay(activeClip.startSeconds, audioTarget).then((outcome) => {
+        if (!outcome.ok) {
+          clipSeekPendingRef.current = false;
+        }
+        handleAudioActionOutcome(outcome, activeScope, startEpoch);
+      });
+      return;
+    }
     void activeAudioPort.play({ target: audioTarget, autoplay: true }).then((outcome) => {
       handleAudioActionOutcome(outcome, activeScope, startEpoch);
     });
@@ -5707,6 +5725,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               }
               activeClipHighlightId={
                 activeClip &&
+                audioSnapshot.status === 'playing' &&
                 activeClip.meetingId.trim().toLowerCase() === meetingId.trim().toLowerCase()
                   ? (activeClip.highlightId ?? null)
                   : null

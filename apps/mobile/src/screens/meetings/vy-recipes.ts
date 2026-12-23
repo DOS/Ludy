@@ -474,7 +474,12 @@ interface StoredRecipesEnvelope {
   scope: string;
   items?: StoredCustomRecipeRow[];
   chunks?: number;
+  gen?: number;
 }
+
+export type CustomRecipesLoadResult =
+  | { readonly ok: true; readonly recipes: MobileVyRecipe[] }
+  | { readonly ok: false };
 
 const utf8Encoder = new TextEncoder();
 
@@ -531,41 +536,68 @@ function sanitizeStoredCustomRows(rows: unknown): MobileVyRecipe[] {
   return out;
 }
 
+function chunkKeyFor(baseKey: string, index: number, gen?: number): string {
+  return typeof gen === 'number' && Number.isInteger(gen) && gen > 0
+    ? `${baseKey}.g${gen}.${index}`
+    : `${baseKey}.${index}`;
+}
+
+async function cleanupOldChunkKeys(
+  kv: KeyValue,
+  baseKey: string,
+  prevGen: number | null,
+  prevChunks: number,
+  skipGen: number | null,
+): Promise<void> {
+  if (prevGen !== null && prevGen !== skipGen) {
+    const count = Math.min(MAX_RECIPE_CHUNKS, Math.max(prevChunks, 0));
+    for (let i = 0; i < count; i += 1) {
+      await kv.remove(chunkKeyFor(baseKey, i, prevGen)).catch(() => undefined);
+    }
+  }
+  for (let i = 0; i < MAX_RECIPE_CHUNKS; i += 1) {
+    await kv.remove(chunkKeyFor(baseKey, i)).catch(() => undefined);
+  }
+}
+
 /**
  * Loads personal custom Vy Recipes for one `${serverUrl}:${orgSlug}:${userId}` scope from KeyValue
- * storage with fail-closed scope verification and safe error handling.
+ * storage with fail-closed scope verification, distinguishing genuinely empty storage (`ok: true`)
+ * from unreadable/corrupt storage (`ok: false`) so callers never overwrite saved recipes on error.
  */
-export async function loadCustomMobileVyRecipes(
+export async function loadCustomMobileVyRecipesResult(
   kv: KeyValue | null | undefined,
   scope: MobileVyRecipeScope,
-): Promise<MobileVyRecipe[]> {
-  if (!kv) return [];
+): Promise<CustomRecipesLoadResult> {
+  if (!kv) return { ok: false };
   const canonicalScope = normalizeMobileVyRecipeScope(scope);
   const baseKey = buildMobileVyRecipeStorageKey(scope);
-  if (!canonicalScope || !baseKey) return [];
+  if (!canonicalScope || !baseKey) return { ok: false };
 
   let raw: string | null;
   try {
     raw = await kv.get(baseKey);
   } catch {
-    return [];
+    return { ok: false };
   }
-  if (!raw) return [];
+  if (raw === null || raw === '') {
+    return { ok: true, recipes: [] };
+  }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return [];
+    return { ok: false };
   }
-  if (!parsed || typeof parsed !== 'object') return [];
+  if (!parsed || typeof parsed !== 'object') return { ok: false };
   const env = parsed as Partial<StoredRecipesEnvelope>;
   if (env.v !== RECIPE_STORAGE_VERSION || env.scope !== canonicalScope) {
-    return [];
+    return { ok: false };
   }
 
   if (Array.isArray(env.items)) {
-    return sanitizeStoredCustomRows(env.items);
+    return { ok: true, recipes: sanitizeStoredCustomRows(env.items) };
   }
 
   if (
@@ -574,30 +606,45 @@ export async function loadCustomMobileVyRecipes(
     env.chunks > 0 &&
     env.chunks <= MAX_RECIPE_CHUNKS
   ) {
+    const gen =
+      typeof env.gen === 'number' && Number.isInteger(env.gen) && env.gen > 0 ? env.gen : undefined;
     const parts: string[] = [];
     for (let i = 0; i < env.chunks; i += 1) {
       try {
-        const chunk = await kv.get(`${baseKey}.${i}`);
-        if (typeof chunk !== 'string') return [];
+        const chunk = await kv.get(chunkKeyFor(baseKey, i, gen));
+        if (typeof chunk !== 'string') return { ok: false };
         parts.push(chunk);
       } catch {
-        return [];
+        return { ok: false };
       }
     }
     try {
       const inner = JSON.parse(parts.join('')) as unknown;
-      return sanitizeStoredCustomRows(inner);
+      if (!Array.isArray(inner)) return { ok: false };
+      return { ok: true, recipes: sanitizeStoredCustomRows(inner) };
     } catch {
-      return [];
+      return { ok: false };
     }
   }
 
-  return [];
+  return { ok: false };
+}
+
+/**
+ * Convenience wrapper returning loaded custom recipes or `[]` when empty or unreadable.
+ */
+export async function loadCustomMobileVyRecipes(
+  kv: KeyValue | null | undefined,
+  scope: MobileVyRecipeScope,
+): Promise<MobileVyRecipe[]> {
+  const result = await loadCustomMobileVyRecipesResult(kv, scope);
+  return result.ok ? result.recipes : [];
 }
 
 /**
  * Persists up to 10 personal custom Vy Recipes for one `${serverUrl}:${orgSlug}:${userId}` scope
- * into KeyValue storage (chunked under 1600 UTF-8 bytes per key when needed) with safe error handling.
+ * into KeyValue storage using generation-keyed atomic chunk switching (under 1600 UTF-8 bytes per
+ * key) so a mid-write error never corrupts previously committed chunks.
  */
 export async function saveCustomMobileVyRecipes(
   kv: KeyValue | null | undefined,
@@ -609,6 +656,38 @@ export async function saveCustomMobileVyRecipes(
   const baseKey = buildMobileVyRecipeStorageKey(scope);
   if (!canonicalScope || !baseKey) return false;
 
+  let prevGen: number | null = null;
+  let prevChunks = 0;
+  try {
+    const existingRaw = await kv.get(baseKey);
+    if (existingRaw) {
+      const existingParsed = JSON.parse(existingRaw) as Partial<StoredRecipesEnvelope>;
+      if (
+        existingParsed &&
+        typeof existingParsed === 'object' &&
+        existingParsed.v === RECIPE_STORAGE_VERSION &&
+        existingParsed.scope === canonicalScope
+      ) {
+        if (
+          typeof existingParsed.gen === 'number' &&
+          Number.isInteger(existingParsed.gen) &&
+          existingParsed.gen > 0
+        ) {
+          prevGen = existingParsed.gen;
+        }
+        if (
+          typeof existingParsed.chunks === 'number' &&
+          Number.isInteger(existingParsed.chunks) &&
+          existingParsed.chunks > 0
+        ) {
+          prevChunks = Math.min(MAX_RECIPE_CHUNKS, existingParsed.chunks);
+        }
+      }
+    }
+  } catch {
+    // Best-effort read of previous generation metadata for cleanup.
+  }
+
   const cleaned = sanitizeStoredCustomRows(recipes);
   const rows: StoredCustomRecipeRow[] = cleaned.map((r) => ({
     slug: r.slug,
@@ -619,9 +698,7 @@ export async function saveCustomMobileVyRecipes(
   if (rows.length === 0) {
     try {
       await kv.remove(baseKey);
-      for (let i = 0; i < MAX_RECIPE_CHUNKS; i += 1) {
-        await kv.remove(`${baseKey}.${i}`).catch(() => undefined);
-      }
+      await cleanupOldChunkKeys(kv, baseKey, prevGen, prevChunks, null);
       return true;
     } catch {
       return false;
@@ -635,35 +712,42 @@ export async function saveCustomMobileVyRecipes(
   };
   const inlineSerialized = JSON.stringify(inlinePayload);
 
-  try {
-    if (utf8Encoder.encode(inlineSerialized).length <= MAX_RECIPE_CHUNK_BYTES) {
+  if (utf8Encoder.encode(inlineSerialized).length <= MAX_RECIPE_CHUNK_BYTES) {
+    try {
       await kv.set(baseKey, inlineSerialized);
-      for (let i = 0; i < MAX_RECIPE_CHUNKS; i += 1) {
-        await kv.remove(`${baseKey}.${i}`).catch(() => undefined);
-      }
+      await cleanupOldChunkKeys(kv, baseKey, prevGen, prevChunks, null);
       return true;
-    }
-
-    const chunks = splitIntoUtf8Chunks(JSON.stringify(rows), MAX_RECIPE_CHUNK_BYTES);
-    if (chunks.length > MAX_RECIPE_CHUNKS) {
+    } catch {
       return false;
     }
+  }
+
+  const chunks = splitIntoUtf8Chunks(JSON.stringify(rows), MAX_RECIPE_CHUNK_BYTES);
+  if (chunks.length > MAX_RECIPE_CHUNKS) {
+    return false;
+  }
+  const nextGen = (prevGen ?? 0) + 1;
+  let writtenChunks = 0;
+  try {
     for (let i = 0; i < chunks.length; i += 1) {
       const chunk = chunks[i];
       if (chunk === undefined) return false;
-      await kv.set(`${baseKey}.${i}`, chunk);
+      await kv.set(chunkKeyFor(baseKey, i, nextGen), chunk);
+      writtenChunks = i + 1;
     }
     const manifest: StoredRecipesEnvelope = {
       v: RECIPE_STORAGE_VERSION,
       scope: canonicalScope,
       chunks: chunks.length,
+      gen: nextGen,
     };
     await kv.set(baseKey, JSON.stringify(manifest));
-    for (let i = chunks.length; i < MAX_RECIPE_CHUNKS; i += 1) {
-      await kv.remove(`${baseKey}.${i}`).catch(() => undefined);
-    }
+    await cleanupOldChunkKeys(kv, baseKey, prevGen, prevChunks, nextGen);
     return true;
   } catch {
+    for (let i = 0; i < writtenChunks; i += 1) {
+      await kv.remove(chunkKeyFor(baseKey, i, nextGen)).catch(() => undefined);
+    }
     return false;
   }
 }

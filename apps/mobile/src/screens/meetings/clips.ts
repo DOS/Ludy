@@ -200,6 +200,8 @@ export function formatMobileClipRangeLabel(range: Pick<MobileAudioClipRange, 'st
 /**
  * Builds an authorized in-org deep-link URL for a meeting highlight clip:
  * `${serverUrl}/${orgSlug}/meetings/${meetingId}?tab=transcript&clip=${start}-${end}&hl=${id}`
+ * When `segmentId` is a valid UUID, appends `&seg=${segmentId}` so the existing web meeting
+ * route (`validateSearch` reading `?seg=`) immediately scrolls to and marks the anchor line.
  * Strictly adheres to ADR-0047: never embeds media tickets, tokens, or unauthenticated media URLs.
  */
 export function buildMobileClipDeepLinkUrl(input: {
@@ -209,6 +211,7 @@ export function buildMobileClipDeepLinkUrl(input: {
   readonly startSeconds: number;
   readonly endSeconds: number;
   readonly highlightId?: string | null;
+  readonly segmentId?: string | null;
   readonly policy?: ServerPolicy;
 }): string | null {
   if (!input || typeof input !== 'object') return null;
@@ -228,11 +231,14 @@ export function buildMobileClipDeepLinkUrl(input: {
   const rawHl = typeof input.highlightId === 'string' ? input.highlightId.trim().toLowerCase() : '';
   const safeHl = rawHl !== '' && isValidUuid(rawHl) ? rawHl : null;
 
+  const rawSeg = typeof input.segmentId === 'string' ? input.segmentId.trim().toLowerCase() : '';
+  const safeSeg = rawSeg !== '' && isValidUuid(rawSeg) ? rawSeg : null;
+
   const encodedOrg = encodeURIComponent(input.orgSlug);
-  const query = safeHl
-    ? `tab=transcript&clip=${start}-${end}&hl=${safeHl}`
-    : `tab=transcript&clip=${start}-${end}`;
-  const candidate = `${origin}/${encodedOrg}/meetings/${rawMeetingId}?${query}`;
+  const params = [`tab=transcript`, `clip=${start}-${end}`];
+  if (safeHl) params.push(`hl=${safeHl}`);
+  if (safeSeg) params.push(`seg=${safeSeg}`);
+  const candidate = `${origin}/${encodedOrg}/meetings/${rawMeetingId}?${params.join('&')}`;
 
   let parsed: URL;
   try {

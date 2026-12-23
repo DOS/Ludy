@@ -631,7 +631,11 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
     }
   }
 
-  async function handleCopyClipLink(item: MeetingHighlight, clipRange: MobileAudioClipRange) {
+  async function handleCopyClipLink(
+    item: MeetingHighlight,
+    clipRange: MobileAudioClipRange,
+    firstSegmentId?: string | null,
+  ) {
     if (
       !mountedRef.current ||
       copyingRef.current ||
@@ -651,6 +655,7 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
       startSeconds: clipRange.startSeconds,
       endSeconds: clipRange.endSeconds,
       highlightId: item.id,
+      segmentId: firstSegmentId ?? null,
       policy: serverPolicy,
     });
     if (!clipUrl) return;
@@ -1108,6 +1113,7 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
                 startSeconds: clipRange.startSeconds,
                 endSeconds: clipRange.endSeconds,
                 highlightId: item.id,
+                segmentId: lines[0]?.id ?? null,
                 policy: serverPolicy,
               });
               const showPlayClip = canPlayAudio && typeof onPlayClip === 'function';
@@ -1240,7 +1246,7 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
                           })}
                           busy={isCopying && copyingKind === 'clip-link'}
                           disabled={copyingId !== null || removingId !== null}
-                          onPress={() => void handleCopyClipLink(item, clipRange)}
+                          onPress={() => void handleCopyClipLink(item, clipRange, lines[0]?.id ?? null)}
                         />
                       ) : null}
                       {lines.length > 0 ? (

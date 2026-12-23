@@ -418,9 +418,13 @@ export function AudioMiniPlayerCard(props: AudioMiniPlayerCardProps) {
               flex: 1,
             }}
           >
-            {t('meetings.detail.audio.clipActiveLabel', {
-              range: formatMobileClipRangeLabel(scopedActiveClip),
-            })}
+            {effectiveSnapshot.status === 'playing'
+              ? t('meetings.detail.audio.clipActiveLabel', {
+                  range: formatMobileClipRangeLabel(scopedActiveClip),
+                })
+              : t('meetings.detail.audio.clipPausedLabel', {
+                  range: formatMobileClipRangeLabel(scopedActiveClip),
+                })}
           </Text>
           <View style={[styles.actionsRow, { gap: 6, alignItems: 'center' }]}>
             <Pressable
