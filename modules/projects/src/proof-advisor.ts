@@ -326,6 +326,7 @@ interface RawRevisionRow {
 interface RawPinRow {
   id: string;
   revision_id: string;
+  revision_no: number;
   pin_no: number;
   page_no: number;
   body: string;
@@ -400,10 +401,11 @@ function buildDeterministicClustersAndProposals(args: {
 }): {
   clusters: ProjectProofAdvisorCluster[];
   proposals: ProjectProofAdvisorTaskProposal[];
+  omittedOpenPinCount: number;
 } {
   const { locale, proofCode, pins } = args;
   if (pins.length === 0) {
-    return { clusters: [], proposals: [] };
+    return { clusters: [], proposals: [], omittedOpenPinCount: 0 };
   }
 
   const buckets: PinClusterBucket[] = [];
@@ -465,10 +467,50 @@ function buildDeterministicClustersAndProposals(args: {
     return (a.pins[0]?.pinNo ?? 0) - (b.pins[0]?.pinNo ?? 0);
   });
 
+  const keptBuckets = sortedBuckets.slice(0, PROJECT_PROOF_ADVISOR_CLUSTERS_MAX);
+  const overflowBuckets = sortedBuckets.slice(PROJECT_PROOF_ADVISOR_CLUSTERS_MAX);
+  let omittedOpenPinCount = 0;
+
+  if (overflowBuckets.length > 0 && keptBuckets.length > 0) {
+    const overflowPins = overflowBuckets
+      .flatMap((b) => b.pins)
+      .sort((a, b) => {
+        if ((a.status === 'open' ? 0 : 1) !== (b.status === 'open' ? 0 : 1)) {
+          return a.status === 'open' ? -1 : 1;
+        }
+        return a.pageNo - b.pageNo || a.pinNo - b.pinNo;
+      });
+
+    for (const pin of overflowPins) {
+      let target: PinClusterBucket | null = null;
+      for (const candidate of keptBuckets) {
+        if (candidate.pins.length >= PROJECT_PROOF_ADVISOR_PINS_PER_GROUP_MAX) continue;
+        if (candidate.changeKind !== pin.changeKind) continue;
+        if (!target || candidate.pins.length < target.pins.length) {
+          target = candidate;
+        }
+      }
+      if (!target) {
+        for (const candidate of keptBuckets) {
+          if (candidate.pins.length >= PROJECT_PROOF_ADVISOR_PINS_PER_GROUP_MAX) continue;
+          if (!target || candidate.pins.length < target.pins.length) {
+            target = candidate;
+          }
+        }
+      }
+      if (target) {
+        target.pins.push(pin);
+        target.pageNos.add(pin.pageNo);
+      } else if (pin.status === 'open') {
+        omittedOpenPinCount += 1;
+      }
+    }
+  }
+
   const clusters: ProjectProofAdvisorCluster[] = [];
   const proposals: ProjectProofAdvisorTaskProposal[] = [];
 
-  for (const bucket of sortedBuckets.slice(0, PROJECT_PROOF_ADVISOR_CLUSTERS_MAX)) {
+  for (const bucket of keptBuckets) {
     const idx = clusters.length + 1;
     const orderedPins = [...bucket.pins].sort((a, b) => a.pinNo - b.pinNo);
     const openPins = orderedPins.filter((p) => p.status === 'open');
@@ -557,7 +599,7 @@ function buildDeterministicClustersAndProposals(args: {
     }
   }
 
-  return { clusters, proposals };
+  return { clusters, proposals, omittedOpenPinCount };
 }
 
 function buildDeterministicSummary(args: {
@@ -566,8 +608,10 @@ function buildDeterministicSummary(args: {
   stats: ProjectProofAdvisorStats;
   clusterCount: number;
   hasScopeChange: boolean;
+  omittedOpenPinCount: number;
 }): string {
-  const { locale, proofCode, stats, clusterCount, hasScopeChange } = args;
+  const { locale, proofCode, stats, clusterCount, hasScopeChange, omittedOpenPinCount } = args;
+  const coveredOpenPinCount = Math.max(0, stats.openPinCount - omittedOpenPinCount);
   if (stats.totalPinCount === 0) {
     return locale === 'en'
       ? `Proof ${proofCode} currently has 0 markup pins across ${stats.revisionCount} revision(s).`
@@ -578,6 +622,12 @@ function buildDeterministicSummary(args: {
       ? `Proof ${proofCode} has ${stats.resolvedPinCount} resolved pin(s) and 0 open pins across ${stats.revisionCount} revision(s), ready for manager sign-off review.`
       : `Bản duyệt ${proofCode} đã xử lý ${stats.resolvedPinCount} ghim và còn 0 ghim mở trên ${stats.revisionCount} phiên bản, sẵn sàng rà soát duyệt.`;
   }
+  const omittedNote =
+    omittedOpenPinCount > 0
+      ? locale === 'en'
+        ? ` (${omittedOpenPinCount} additional open pin(s) exceed group caps)`
+        : ` (còn ${omittedOpenPinCount} ghim mở vượt giới hạn nhóm)`
+      : '';
   const scopeNote = hasScopeChange
     ? locale === 'en'
       ? ' Potential scope-change items require manager confirmation.'
@@ -585,8 +635,8 @@ function buildDeterministicSummary(args: {
     : '';
   return sliceUtf16Safe(
     locale === 'en'
-      ? `Consolidated ${stats.openPinCount} open pin(s) and ${stats.resolvedPinCount} resolved pin(s) on ${proofCode} into ${clusterCount} topic group(s) (${stats.unlinkedOpenPinCount} unlinked open pin(s)).${scopeNote}`
-      : `Đã gom ${stats.openPinCount} ghim đang mở và ${stats.resolvedPinCount} ghim đã xử lý trên ${proofCode} thành ${clusterCount} nhóm nội dung (${stats.unlinkedOpenPinCount} ghim mở chưa gắn công việc).${scopeNote}`,
+      ? `Consolidated ${coveredOpenPinCount} open pin(s) and ${stats.resolvedPinCount} resolved pin(s) on ${proofCode} into ${clusterCount} topic group(s) (${stats.unlinkedOpenPinCount} unlinked open pin(s))${omittedNote}.${scopeNote}`
+      : `Đã gom ${coveredOpenPinCount} ghim đang mở và ${stats.resolvedPinCount} ghim đã xử lý trên ${proofCode} thành ${clusterCount} nhóm nội dung (${stats.unlinkedOpenPinCount} ghim mở chưa gắn công việc)${omittedNote}.${scopeNote}`,
     500,
   );
 }
@@ -597,8 +647,10 @@ function buildDeterministicClientReply(args: {
   stats: ProjectProofAdvisorStats;
   clusterCount: number;
   hasScopeChange: boolean;
+  omittedOpenPinCount: number;
 }): string {
-  const { locale, proofCode, stats, clusterCount, hasScopeChange } = args;
+  const { locale, proofCode, stats, clusterCount, hasScopeChange, omittedOpenPinCount } = args;
+  const coveredOpenPinCount = Math.max(0, stats.openPinCount - omittedOpenPinCount);
   if (locale === 'en') {
     if (stats.totalPinCount === 0) {
       return sliceUtf16Safe(
@@ -616,7 +668,7 @@ function buildDeterministicClientReply(args: {
       ? ' A few items appear to extend beyond the current agreed scope; we will confirm scope and schedule adjustments with you before proceeding on those items.'
       : '';
     return sliceUtf16Safe(
-      `Thank you for your feedback on proof ${proofCode}. We have reviewed and grouped ${stats.openPinCount} open comment(s) into ${clusterCount} focus area(s) for our team to update in the next revision.${scopeLine} We will notify you as soon as the updated revision is ready for review.`,
+      `Thank you for your feedback on proof ${proofCode}. We have reviewed and grouped ${coveredOpenPinCount} open comment(s) into ${clusterCount} focus area(s) for our team to update in the next revision.${scopeLine} We will notify you as soon as the updated revision is ready for review.`,
       1200,
     );
   }
@@ -636,7 +688,7 @@ function buildDeterministicClientReply(args: {
     ? ' Một số yêu cầu có dấu hiệu mở rộng ngoài phạm vi hiện tại; đội ngũ sẽ trao đổi xác nhận phạm vi và tiến độ với Quý khách trước khi triển khai.'
     : '';
   return sliceUtf16Safe(
-    `Cảm ơn Quý khách đã gửi góp ý cho bản duyệt ${proofCode}. Đội ngũ đã tổng hợp ${stats.openPinCount} điểm cần chỉnh sửa thành ${clusterCount} nhóm nội dung để cập nhật ở phiên bản tiếp theo.${scopeLine} Chúng tôi sẽ gửi lại phiên bản hoàn thiện để Quý khách kiểm tra trong thời gian sớm nhất.`,
+    `Cảm ơn Quý khách đã gửi góp ý cho bản duyệt ${proofCode}. Đội ngũ đã tổng hợp ${coveredOpenPinCount} điểm cần chỉnh sửa thành ${clusterCount} nhóm nội dung để cập nhật ở phiên bản tiếp theo.${scopeLine} Chúng tôi sẽ gửi lại phiên bản hoàn thiện để Quý khách kiểm tra trong thời gian sớm nhất.`,
     1200,
   );
 }
@@ -647,13 +699,19 @@ function buildDeterministicHighlights(args: {
   stats: ProjectProofAdvisorStats;
   flags: readonly ProjectProofAdvisorFlagCode[];
   proposalCount: number;
+  omittedOpenPinCount: number;
 }): string[] {
-  const { locale, proofCode, stats, flags, proposalCount } = args;
+  const { locale, proofCode, stats, flags, proposalCount, omittedOpenPinCount } = args;
   const out: string[] = [];
   if (locale === 'en') {
     out.push(
       `Proof ${proofCode}: ${stats.openPinCount} open / ${stats.totalPinCount} total pin(s) across ${stats.revisionCount} revision(s).`,
     );
+    if (omittedOpenPinCount > 0) {
+      out.push(
+        `${omittedOpenPinCount} additional open pin(s) exceeded per-group display limits; review remaining pins directly on the proof.`,
+      );
+    }
     if (stats.clientTaintedPinCount > 0) {
       out.push(
         `${stats.clientTaintedPinCount} external client pin(s) are marked as untrusted input and require manager review.`,
@@ -674,6 +732,11 @@ function buildDeterministicHighlights(args: {
     out.push(
       `Bản duyệt ${proofCode}: ${stats.openPinCount} ghim đang mở / ${stats.totalPinCount} tổng ghim trên ${stats.revisionCount} phiên bản.`,
     );
+    if (omittedOpenPinCount > 0) {
+      out.push(
+        `Còn ${omittedOpenPinCount} ghim mở vượt giới hạn nhóm hiển thị; vui lòng kiểm tra trực tiếp trên bản duyệt.`,
+      );
+    }
     if (stats.clientTaintedPinCount > 0) {
       out.push(
         `Có ${stats.clientTaintedPinCount} ghim góp ý từ khách hàng bên ngoài, được gắn nhãn dữ liệu cần quản lý kiểm duyệt.`,
@@ -701,7 +764,7 @@ export const projectProofAdvisorSource = defineQuery({
   handler: async (ctx, input): Promise<ProjectProofAdvisorSource> => {
     const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
-    assertCanManage(project, ctx.actor);
+    assertCanManage(ctx, project, userId);
 
     const locale: 'vi' | 'en' = input.locale ?? 'vi';
     const asOfDate = vietnamTodayIso();
@@ -755,7 +818,7 @@ export const projectProofAdvisorSource = defineQuery({
       }
     }
 
-    const [revisionRows, pinRows, aiAccess, aiMeta] = await Promise.all([
+    const [revisionRows, totalRevisionCount, pinRows, aiAccess, aiMeta] = await Promise.all([
       (async () => {
         let q = ctx.trx
           .selectFrom('ludy_projects.project_deliverable_proof_revision')
@@ -773,31 +836,52 @@ export const projectProofAdvisorSource = defineQuery({
       })(),
       (async () => {
         let q = ctx.trx
-          .selectFrom('ludy_projects.project_deliverable_proof_pin')
-          .select([
-            'id',
-            'revision_id',
-            'pin_no',
-            'page_no',
-            'body',
-            'author_kind',
-            'author_name',
-            'status',
-            'resolved_by',
-            'linked_task_id',
-            'tainted',
-            'created_by',
-          ])
+          .selectFrom('ludy_projects.project_deliverable_proof_revision')
+          .select(sql<string>`count(*)::text`.as('cnt'))
           .where('org_id', '=', ctx.orgId)
           .where('project_id', '=', project.id)
           .where('proof_id', '=', proofRow.id);
         if (input.revisionId) {
-          q = q.where('revision_id', '=', input.revisionId);
+          q = q.where('id', '=', input.revisionId);
+        }
+        const row = await q.executeTakeFirst();
+        return Number(row?.cnt ?? 0);
+      })(),
+      (async () => {
+        let q = ctx.trx
+          .selectFrom('ludy_projects.project_deliverable_proof_pin as p')
+          .innerJoin('ludy_projects.project_deliverable_proof_revision as r', (join) =>
+            join
+              .onRef('r.org_id', '=', 'p.org_id')
+              .onRef('r.project_id', '=', 'p.project_id')
+              .onRef('r.proof_id', '=', 'p.proof_id')
+              .onRef('r.id', '=', 'p.revision_id'),
+          )
+          .select([
+            'p.id as id',
+            'p.revision_id as revision_id',
+            'r.revision_no as revision_no',
+            'p.pin_no as pin_no',
+            'p.page_no as page_no',
+            'p.body as body',
+            'p.author_kind as author_kind',
+            'p.author_name as author_name',
+            'p.status as status',
+            'p.resolved_by as resolved_by',
+            'p.linked_task_id as linked_task_id',
+            'p.tainted as tainted',
+            'p.created_by as created_by',
+          ])
+          .where('p.org_id', '=', ctx.orgId)
+          .where('p.project_id', '=', project.id)
+          .where('p.proof_id', '=', proofRow.id);
+        if (input.revisionId) {
+          q = q.where('p.revision_id', '=', input.revisionId);
         }
         return (await q
-          .orderBy(sql`CASE WHEN status = 'open' THEN 0 ELSE 1 END`, 'asc')
-          .orderBy('page_no', 'asc')
-          .orderBy('pin_no', 'asc')
+          .orderBy(sql`CASE WHEN p.status = 'open' THEN 0 ELSE 1 END`, 'asc')
+          .orderBy('p.page_no', 'asc')
+          .orderBy('p.pin_no', 'asc')
           .limit(PROJECT_PROOF_ADVISOR_PINS_SCAN_MAX)
           .execute()) as RawPinRow[];
       })(),
@@ -862,10 +946,8 @@ export const projectProofAdvisorSource = defineQuery({
     }
 
     const visibleTaskIdSet = new Set(linkedTaskRows.map((t) => t.id));
-    const revisionNoById = new Map<string, number>();
     const revisions: ProjectProofAdvisorRevisionSource[] = revisionRows.map((r) => {
       const revNo = Number(r.revision_no);
-      revisionNoById.set(r.id, revNo);
       return {
         id: r.id,
         revisionNo: revNo,
@@ -913,7 +995,7 @@ export const projectProofAdvisorSource = defineQuery({
       return {
         id: row.id,
         revisionId: row.revision_id,
-        revisionNo: revisionNoById.get(row.revision_id) ?? proof.currentRevisionNo,
+        revisionNo: Number(row.revision_no),
         pinNo: Number(row.pin_no),
         pageNo: Number(row.page_no),
         body: cleanBody,
@@ -940,7 +1022,7 @@ export const projectProofAdvisorSource = defineQuery({
     const unlinkedOpenPinCount = openPins.filter((p) => p.linkedTaskId === null).length;
 
     const stats: ProjectProofAdvisorStats = {
-      revisionCount: revisions.length,
+      revisionCount: totalRevisionCount,
       totalPinCount: pins.length,
       openPinCount: openPins.length,
       resolvedPinCount,
@@ -949,12 +1031,15 @@ export const projectProofAdvisorSource = defineQuery({
       linkedTaskCount: linkedTasks.length,
     };
 
-    const { clusters: deterministicClusters, proposals: deterministicTaskProposals } =
-      buildDeterministicClustersAndProposals({
-        locale,
-        proofCode: proof.code,
-        pins,
-      });
+    const {
+      clusters: deterministicClusters,
+      proposals: deterministicTaskProposals,
+      omittedOpenPinCount,
+    } = buildDeterministicClustersAndProposals({
+      locale,
+      proofCode: proof.code,
+      pins,
+    });
 
     const distinctPinRevisions = new Set(pins.map((p) => p.revisionId));
     const hasScopeChange = openPins.some((p) => p.changeKind === 'scope_change');
@@ -987,6 +1072,7 @@ export const projectProofAdvisorSource = defineQuery({
       stats,
       clusterCount: deterministicClusters.length,
       hasScopeChange,
+      omittedOpenPinCount,
     });
     const deterministicClientReplyDraft = buildDeterministicClientReply({
       locale,
@@ -994,6 +1080,7 @@ export const projectProofAdvisorSource = defineQuery({
       stats,
       clusterCount: deterministicClusters.length,
       hasScopeChange,
+      omittedOpenPinCount,
     });
     const deterministicHighlights = buildDeterministicHighlights({
       locale,
@@ -1001,6 +1088,7 @@ export const projectProofAdvisorSource = defineQuery({
       stats,
       flags: verifiedFlagCodes,
       proposalCount: deterministicTaskProposals.length,
+      omittedOpenPinCount,
     });
 
     return {
@@ -1065,7 +1153,7 @@ export const projectProofApplyProposal = defineCommand({
 
     const initialPins = await ctx.trx
       .selectFrom('ludy_projects.project_deliverable_proof_pin')
-      .select(['id', 'linked_task_id'])
+      .select(['id', 'status', 'linked_task_id'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', initialProject.id)
       .where('proof_id', '=', initialProof.id)
@@ -1078,6 +1166,22 @@ export const projectProofApplyProposal = defineCommand({
         'Không tìm thấy ghim góp ý này trong bản duyệt',
       );
     }
+    if (initialPins.some((p) => p.status !== 'open')) {
+      throw new DomainError(
+        'PROJECT_PROOF_PIN_ALREADY_RESOLVED',
+        409,
+        'Một hoặc nhiều ghim trong đề xuất đã được xử lý, vui lòng tải lại bản duyệt',
+      );
+    }
+    const initialUnlinkedCount = initialPins.filter((p) => p.linked_task_id === null).length;
+    if (initialUnlinkedCount === 0) {
+      throw new DomainError(
+        'PROJECT_PROOF_PIN_TASK_ALREADY_LINKED',
+        409,
+        'Các ghim trong đề xuất này đã được gắn công việc trước đó',
+      );
+    }
+    const initialLinkedTaskByPin = new Map(initialPins.map((p) => [p.id, p.linked_task_id]));
 
     // Always mark tasks created from @Vy proof proposals as tainted=true so AI-authored and
     // client-portal feedback text never bypasses tainted-run R1+ guardrails.
@@ -1138,7 +1242,7 @@ export const projectProofApplyProposal = defineCommand({
 
     const lockedPins = await ctx.trx
       .selectFrom('ludy_projects.project_deliverable_proof_pin')
-      .select(['id', 'linked_task_id'])
+      .select(['id', 'status', 'linked_task_id'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('proof_id', '=', proof.id)
@@ -1153,24 +1257,39 @@ export const projectProofApplyProposal = defineCommand({
         'Không tìm thấy ghim góp ý này trong bản duyệt',
       );
     }
+    if (lockedPins.some((p) => p.status !== 'open')) {
+      throw new DomainError(
+        'PROJECT_PROOF_PIN_ALREADY_RESOLVED',
+        409,
+        'Một hoặc nhiều ghim trong đề xuất đã được xử lý, vui lòng tải lại bản duyệt',
+      );
+    }
 
     const unlinkedPinIds = lockedPins
       .filter((p) => p.linked_task_id === null)
       .map((p) => p.id);
-
-    if (unlinkedPinIds.length > 0) {
-      await ctx.trx
-        .updateTable('ludy_projects.project_deliverable_proof_pin')
-        .set({
-          linked_task_id: created.taskId,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('project_id', '=', project.id)
-        .where('proof_id', '=', proof.id)
-        .where('id', 'in', unlinkedPinIds)
-        .execute();
+    const linkStateChanged = lockedPins.some(
+      (p) => (initialLinkedTaskByPin.get(p.id) ?? null) !== p.linked_task_id,
+    );
+    if (unlinkedPinIds.length === 0 || linkStateChanged) {
+      throw new DomainError(
+        'PROJECT_PROOF_PIN_TASK_ALREADY_LINKED',
+        409,
+        'Trạng thái liên kết ghim đã thay đổi, vui lòng tải lại bản duyệt trước khi thử lại',
+      );
     }
+
+    await ctx.trx
+      .updateTable('ludy_projects.project_deliverable_proof_pin')
+      .set({
+        linked_task_id: created.taskId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('proof_id', '=', proof.id)
+      .where('id', 'in', unlinkedPinIds)
+      .execute();
 
     ctx.audit({
       projectId: project.id,

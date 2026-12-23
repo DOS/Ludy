@@ -349,6 +349,23 @@ describe('projectProofAdvisor (Wave 38A Slice 3)', () => {
     expect(verifyProjectProofAdvisorOutput(bad, input)).toBeNull();
   });
 
+  it('rejects AI clusters that omit any open pin from the target proof', async () => {
+    const input = makeProofInput();
+    const incomplete = makeValidModelOutput();
+    // Omit open PIN_1 from all clusters
+    incomplete.clusters = [incomplete.clusters[0]!];
+    expect(verifyProjectProofAdvisorOutput(incomplete, input)).toBeNull();
+
+    const res = await runProjectProofAdvisor(input, {
+      generate: async () => ({
+        output: incomplete,
+        usage: { inputTokens: 80, outputTokens: 40 },
+      }),
+    });
+    expect(res.mode).toBe('deterministic');
+    expect(res.fallbackReason).toBe('refused');
+  });
+
   it('rejects taskProposals when openPinCount is 0', () => {
     const input = makeProofInput({
       pins: [makeProofInput().pins[2]!],

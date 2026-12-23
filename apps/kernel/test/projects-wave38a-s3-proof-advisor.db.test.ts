@@ -779,5 +779,109 @@ suite('Projects Wave 38A Slice 3: Metered @Vy Proof Feedback Consolidation Advis
     for (const row of taskCheck.pins) {
       expect(row.linked_task_id).toBe(applied.taskId);
     }
+
+    // 7b. Stale proposal detection: resolved pin or already-linked pins reject with 409 and create zero tasks
+    const taskCountBeforeConflicts = (await countRows()).tasks;
+    await expect(
+      exec<ProjectProofApplyProposalResult>(
+        orgId,
+        owner.userId,
+        'projects.proof.apply_proposal',
+        {
+          projectId: proj.projectId,
+          proofId,
+          title: 'Cannot apply proposal containing a resolved pin',
+          priority: 'low',
+          pinIds: [pin4.pin.id],
+        },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'PROJECT_PROOF_PIN_ALREADY_RESOLVED' });
+
+    await expect(
+      exec<ProjectProofApplyProposalResult>(
+        orgId,
+        owner.userId,
+        'projects.proof.apply_proposal',
+        {
+          projectId: proj.projectId,
+          proofId,
+          title: 'Cannot re-apply proposal whose pins are already linked',
+          priority: 'high',
+          pinIds: [pin2.pin.id, pin3.pin.id],
+        },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'PROJECT_PROOF_PIN_TASK_ALREADY_LINKED' });
+    expect((await countRows()).tasks).toBe(taskCountBeforeConflicts);
+
+    // 8. Overflow consolidation: >8 distinct pages merge cleanly into <=8 clusters without dropping open pins
+    const overflowProof = await exec<ProjectProofMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.proof.create',
+      {
+        projectId: proj.projectId,
+        title: 'Catalog 10 trang kiem tra gom nhom',
+        deliverableKind: 'document',
+      },
+    );
+    const overflowRevId = randomUUID();
+    const overflowRev = await exec<ProjectProofRevisionUploadResult>(
+      orgId,
+      owner.userId,
+      'projects.proof.revision_add',
+      {
+        revisionId: overflowRevId,
+        projectId: proj.projectId,
+        proofId: overflowProof.proof.id,
+        filename: 'catalog-10p.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 4096,
+        sha256: sha256Hex('catalog-10p'),
+        storageKey: `projects/${orgId}/${overflowRevId}`,
+        pageCount: 10,
+      },
+    );
+    const overflowPinIds: string[] = [];
+    const distinctBodies = [
+      'Refine typography alpha banner',
+      'Adjust contrast bravo sidebar',
+      'Correct spelling charlie caption',
+      'Reposition icon delta ribbon',
+      'Tighten padding echo footer',
+      'Balance margin foxtrot gallery',
+      'Brighten border golf badge',
+      'Sharpen logo hotel watermark',
+      'Enlarge spacing india callout',
+      'Align whitespace juliet header',
+    ];
+    for (let page = 1; page <= 10; page += 1) {
+      const createdPin = await exec<ProjectProofPinMutateResult>(
+        orgId,
+        owner.userId,
+        'projects.proof.pin_create',
+        {
+          projectId: proj.projectId,
+          proofId: overflowProof.proof.id,
+          revisionId: overflowRev.revision.id,
+          pageNo: page,
+          xPct: '25.0000',
+          yPct: '25.0000',
+          body: distinctBodies[page - 1]!,
+        },
+      );
+      overflowPinIds.push(createdPin.pin.id);
+    }
+    const overflowSource = await query<ProjectProofAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.proof.advisor_source',
+      { projectId: proj.projectId, proofId: overflowProof.proof.id, locale: 'en' },
+    );
+    expect(overflowSource.stats.openPinCount).toBe(10);
+    expect(overflowSource.deterministicClusters.length).toBeLessThanOrEqual(8);
+    const clusteredOverflowPinIds = overflowSource.deterministicClusters.flatMap((c) => c.pinIds);
+    expect(clusteredOverflowPinIds.sort()).toEqual([...overflowPinIds].sort());
+    const proposedOverflowPinIds = overflowSource.deterministicTaskProposals.flatMap((p) => p.pinIds);
+    expect(proposedOverflowPinIds.sort()).toEqual([...overflowPinIds].sort());
   }, 60_000);
 });
