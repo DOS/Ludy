@@ -266,9 +266,16 @@ describe('procedure polarity: a rule and its exception said in one line (#12055,
     });
   }
 
-  it('reads the whole text when the list of lines is empty, never as nothing to read', () => {
-    expect(obligationInverted('Không được bỏ qua quy tắc hai người ký.', 'Không cần hai người ký.', [])).toBe(true);
-    expect(obligationInverted('Never skip the two-person signature rule.', 'No need for two signatures.', [])).toBe(true);
+  it('reads the lines of the cited text apart when no list of lines is given or the list is empty (the review of #12144)', () => {
+    // A rule and an unrelated waiver on the NEXT line that shares one content word with the step: one line each, so the waiver backs nothing, whichever way the lines are passed.
+    const rule = 'Không được bỏ qua quy tắc hai người ký.';
+    const other = 'Khách không cần ký nhận hàng.';
+    const step = 'Không cần hai người ký.';
+    expect(obligationInverted(`${rule}\n${other}`, step)).toBe(true);
+    expect(obligationInverted(`${rule}\n${other}`, step, [])).toBe(true);
+    expect(obligationInverted(`${rule}\n${other}`, step, [rule, other])).toBe(true);
+    expect(obligationInverted(rule, step, [])).toBe(true);
+    expect(obligationInverted('Never skip the two-person signature rule.\nSignature on the delivery note is optional.', 'No need for two signatures.', [])).toBe(true);
   });
 
   it('reads the segments of a cited second one by one, and the text as one line without them', () => {
