@@ -487,7 +487,7 @@ describe('Fixed Assets regime & currency parity (#12202)', () => {
         'USD',
       );
       expect(formHtml).toContain('USD');
-      expect(formHtml).toContain('inputmode="decimal"');
+      expect(formHtml).toContain('inputMode="decimal"');
       expect(formHtml).not.toMatch(/Circular 45|Thông tư 45|TT45|VND|\b(?:211|214|242)\b/);
 
       const endHtml = render(<EndPanel asset={usdAsset} slug="acme" isGlobalOrg onClose={() => undefined} />, locale, 'USD');
@@ -668,10 +668,10 @@ describe('Employee Advances regime & currency parity (#12202)', () => {
     expect(
       resolveDefaultClaimExpenseAccount(
         [
-          { code: '152', name: 'Nguyên vật liệu' },
-          { code: '242', name: 'Chi phí trả trước' },
-          { code: '6421', name: 'Chi phí bán hàng' },
-          { code: '6422', name: 'Chi phí quản lý' },
+          { code: '152' },
+          { code: '242' },
+          { code: '6421' },
+          { code: '6422' },
         ],
         'tt133',
       ),
@@ -789,7 +789,7 @@ describe('Employee Advances regime & currency parity (#12202)', () => {
         'USD',
       );
       expect(advanceSheetHtml).toContain('USD');
-      expect(advanceSheetHtml).toContain('inputmode="decimal"');
+      expect(advanceSheetHtml).toContain('inputMode="decimal"');
       expect(advanceSheetHtml).toContain('1010');
       expect(advanceSheetHtml).not.toMatch(/TK\s*141|111\*|112\*|\bVND\b/);
 
@@ -1055,11 +1055,16 @@ describe('Employee Advances regime & currency parity (#12202)', () => {
       const openClaimBtn = container.querySelector('[data-testid="open-new-claim-btn"]');
       expect(openClaimBtn).not.toBeNull();
       await act(async () => {
-        openClaimBtn!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+        openClaimBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      // Let booksRegime.effective and accounts.list settle after anySheetOpen enables them.
+      await act(async () => {
         await flushMicrotasks();
       });
 
-      const selects = container.querySelectorAll('select');
+      const claimSheet = container.querySelector('[data-testid="new-claim-sheet"]');
+      expect(claimSheet).not.toBeNull();
+      const selects = claimSheet!.querySelectorAll('select');
       const expenseSelect = selects.find((el) => el.options.some((opt) => opt.value === '5000'));
       const payoutSelect = selects.find((el) => el.options.some((opt) => opt.value === '1015'));
       expect(expenseSelect).toBeDefined();
@@ -1068,20 +1073,21 @@ describe('Employee Advances regime & currency parity (#12202)', () => {
       await act(async () => {
         setDomSelectValue(expenseSelect!, '5000');
         setDomSelectValue(payoutSelect!, '1015');
-        await flushMicrotasks();
       });
       expect(expenseSelect!.value).toBe('5000');
       expect(payoutSelect!.value).toBe('1015');
 
       // Change claim date: booksRegime.effective resolves immediately while accounts.list stays pending.
-      const dateInput = container.querySelector('input[type="date"]');
+      const dateInput = claimSheet!.querySelector('input[type="date"]');
       expect(dateInput).not.toBeNull();
       await act(async () => {
         setDomInputValue(dateInput!, '2026-10-15');
+      });
+      await act(async () => {
         await flushMicrotasks();
       });
 
-      const submitBtn = container.querySelector('[data-testid="claim-submit-approval"]');
+      const submitBtn = claimSheet!.querySelector('[data-testid="claim-submit-approval"]');
       expect(submitBtn?.disabled).toBe(true);
       expect(resolveNewDateAccounts).not.toBeNull();
 
@@ -1091,7 +1097,7 @@ describe('Employee Advances regime & currency parity (#12202)', () => {
         await flushMicrotasks();
       });
 
-      const selectsAfter = container.querySelectorAll('select');
+      const selectsAfter = claimSheet!.querySelectorAll('select');
       const expenseAfter = selectsAfter.find((el) => el.options.some((opt) => opt.value === '5000'));
       const payoutAfter = selectsAfter.find((el) => el.options.some((opt) => opt.value === '1015'));
       expect(submitBtn?.disabled).toBe(false);
