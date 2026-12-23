@@ -99,6 +99,15 @@ export {
   type McpWakeTargetRow,
 } from './mcp-wake.ts';
 export { conversationProposalCommands, requireApprover } from './engage-proposals.ts';
+export {
+  checkReplyItemFigures,
+  detectStockAvailabilityPromise,
+  evaluateReplyItemGrounding,
+  hasStockQuantityOrPriceCue,
+  type ReplyItemFigureCheckResult,
+  type ReplyItemGroundingOutcome,
+  type VerifiedReplyItemSource,
+} from './reply-item-check.ts';
 export { memberProfiles, type MemberProfile } from './profiles.ts';
 export {
   COWORKER_ENTITLEMENT_STATUSES,

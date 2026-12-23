@@ -36,6 +36,7 @@ import { verifiedZaloSharedPhones } from './booking-zns.ts';
 import { base as dealBase, loadStages, view as dealView } from './deals.ts';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
 import { loadQuote, quoteBase, quoteSummaryView } from './quotes.ts';
+import { loadLastSoldPrices } from './item-prices.ts';
 import { buyerOf, loadDeliveries as loadOrderDeliveries, loadLines as loadOrderLines, orderNotFound } from './sales-orders.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -1198,4 +1199,140 @@ export const mcpDealContext = defineQuery({
   },
 });
 
-export const mcpCrmQueries = [mcpDeals, mcpDeal, mcpDealContext, mcpQuotes, mcpQuote, mcpQuotePresets, mcpSalesOrders, mcpSalesOrder, mcpBookings, mcpBookingSlots];
+export const MCP_ITEMS_LIST_DEFAULT = 25;
+export const MCP_ITEMS_LIST_MAX = 50;
+
+export const zMcpItemsListInput = z.strictObject({
+  q: z.string().trim().max(100).optional().describe('Optional case-insensitive filter matching item SKU (code) or name.'),
+  limit: z.number().int().min(1).max(MCP_ITEMS_LIST_MAX).default(MCP_ITEMS_LIST_DEFAULT).describe(`How many active items to return (1 to ${MCP_ITEMS_LIST_MAX}, default ${MCP_ITEMS_LIST_DEFAULT}).`),
+  cursor: z.strictObject({ sku: z.string().min(1).max(80), id: zId }).optional().describe('The `next` cursor from the previous page.'),
+});
+
+export interface McpItemRow {
+  id: string;
+  sku: string;
+  name: string;
+  unit: string;
+  onHand: string;
+  onHandAsOf: string;
+  stockStatusNote: 'on_hand_now';
+  lastSoldPrice: string | null;
+  currency: string | null;
+  tainted: true;
+}
+
+export interface McpItemsList {
+  financeEnabled: boolean;
+  asOf: string;
+  stockStatusNote: 'on_hand_now';
+  items: McpItemRow[];
+  next: { sku: string; id: string } | null;
+  tainted: true;
+}
+
+interface FinanceStockPortResult {
+  items: Array<{
+    id: string;
+    sku: string;
+    name: string;
+    unit: string;
+    onHand: string;
+    nameUnique: boolean;
+    tainted: true;
+  }>;
+  asOf: string;
+  next: { sku: string; id: string } | null;
+  tainted: true;
+}
+
+const isFinanceOffError = (error: unknown): boolean =>
+  error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED');
+
+/**
+ * `ludy_items_list`: customer-facing item catalog with provisional on-hand stock and last sold unit price (#6821, ADR-0050 A3).
+ * Gated strictly to company grants of owner/admin holding `ludy.engage.write`. Queries Finance via `ctx.query('finance.mcp.stock_items', ...)`
+ * only when Finance is installed and enabled (gracefully returning `financeEnabled: false` and empty `items` when off), enriches with CRM
+ * `lastSoldPrice` from confirmed sales orders / quotes, and NEVER exposes cost price, purchase price, COGS, or profit margin.
+ */
+export const mcpItemsList = defineQuery({
+  name: 'crm.mcp.items_list',
+  input: zMcpItemsListInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpItemsList> => {
+    requireMcpGrant(ctx, { companyOnly: true, scope: 'ludy.engage.write' });
+    const nowIso = new Date().toISOString();
+    const financeOn = ctx.installed('finance') && (ctx.appEnabled ? await ctx.appEnabled('finance') : true);
+    if (!financeOn) {
+      return {
+        financeEnabled: false,
+        asOf: nowIso,
+        stockStatusNote: 'on_hand_now',
+        items: [],
+        next: null,
+        tainted: true,
+      };
+    }
+
+    let stockRes: Awaited<ReturnType<QueryContext['query']>>;
+    try {
+      stockRes = await ctx.query<FinanceStockPortResult>('finance.mcp.stock_items', input);
+    } catch (error) {
+      if (isFinanceOffError(error)) {
+        return {
+          financeEnabled: false,
+          asOf: nowIso,
+          stockStatusNote: 'on_hand_now',
+          items: [],
+          next: null,
+          tainted: true,
+        };
+      }
+      throw error;
+    }
+
+    if (stockRes.status !== 'ok') {
+      return {
+        financeEnabled: false,
+        asOf: nowIso,
+        stockStatusNote: 'on_hand_now',
+        items: [],
+        next: null,
+        tainted: true,
+      };
+    }
+
+    const stock = stockRes.value as FinanceStockPortResult;
+    const prices = await loadLastSoldPrices(
+      ctx,
+      stock.items.map((item) => ({ id: item.id, name: item.name, unit: item.unit, nameUnique: item.nameUnique })),
+    );
+
+    const items: McpItemRow[] = stock.items.map((item) => {
+      const sold = prices.get(item.id);
+      return {
+        id: item.id,
+        sku: plainLine(item.sku, 80),
+        name: plainLine(item.name, 200),
+        unit: plainLine(item.unit, 40),
+        onHand: item.onHand,
+        onHandAsOf: stock.asOf,
+        stockStatusNote: 'on_hand_now',
+        lastSoldPrice: sold ? sold.unitPrice : null,
+        currency: sold ? plainLine(sold.currency, 10) : null,
+        tainted: true,
+      };
+    });
+
+    return {
+      financeEnabled: true,
+      asOf: stock.asOf,
+      stockStatusNote: 'on_hand_now',
+      items,
+      next: stock.next,
+      tainted: true,
+    };
+  },
+});
+
+export const mcpCrmQueries = [mcpDeals, mcpDeal, mcpDealContext, mcpItemsList, mcpQuotes, mcpQuote, mcpQuotePresets, mcpSalesOrders, mcpSalesOrder, mcpBookings, mcpBookingSlots];
