@@ -673,6 +673,42 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
       ),
     ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
 
+    // Sales order and project acceptance envelopes (direct and duplicated) are also refused with 409.
+    for (const kind of ['crm_order', 'project_acceptance'] as const) {
+      const kindPdf = await ingestPdf(ownerA, orgA, `${kind}-pdf`);
+      const kindEnv = await runtime.execute<{ envelopeId: string }>(
+        'sign.envelope.create',
+        {
+          title: `Generated ${kind}`,
+          sourceKind: kind,
+          sourceId: randomUUID(),
+          sourceFileId: kindPdf.fileId,
+          routingMode: 'parallel',
+        },
+        { actor: asUser(ownerA), orgId: orgA },
+      );
+      await expect(
+        runtime.execute(
+          'sign.template.create_from_envelope',
+          { envelopeId: kindEnv.envelopeId },
+          { actor: asUser(ownerA), orgId: orgA },
+        ),
+      ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
+
+      const dupKindEnv = await runtime.execute<{ envelopeId: string }>(
+        'sign.envelope.create',
+        { title: `Copied ${kind}`, sourceKind: 'standalone', sourceFileId: kindPdf.fileId, routingMode: 'parallel' },
+        { actor: asUser(ownerA), orgId: orgA },
+      );
+      await expect(
+        runtime.execute(
+          'sign.template.create_from_envelope',
+          { envelopeId: dupKindEnv.envelopeId },
+          { actor: asUser(ownerA), orgId: orgA },
+        ),
+      ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
+    }
+
     // Externally archived signed contracts (direct and duplicated sharing the file) are refused with 409.
     const extPdf = await ingestPdf(ownerA, orgA, 'external-signed-contract');
     const extRes = await adminPool!.query<{ id: string }>(

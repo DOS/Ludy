@@ -6162,11 +6162,15 @@ export const templateCreateFromEnvelope = defineCommand({
       );
     }
 
-    if (env.source_kind === 'crm_quote') {
+    if (
+      env.source_kind === 'crm_quote' ||
+      env.source_kind === 'crm_order' ||
+      env.source_kind === 'project_acceptance'
+    ) {
       throw new DomainError(
         'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
         409,
-        'Quote-generated envelopes contain deal-specific customer values in the PDF and cannot be converted into reusable templates',
+        'Envelopes generated from quotes, orders, or project acceptances contain customer-specific values in the PDF and cannot be converted into reusable templates',
       );
     }
 
@@ -6380,11 +6384,12 @@ export const templateCreateFromEnvelope = defineCommand({
     const seedFileIds = Array.from(new Set(docSeeds.map((s) => s.fileId)));
     const seedSha256s = Array.from(new Set(docSeeds.map((s) => s.sourceSha256)));
     if (seedFileIds.length > 0) {
+      const restrictedKinds = ['external_archived', 'crm_quote', 'crm_order', 'project_acceptance'] as const;
       const restrictedDirect = await ctx.trx
         .selectFrom('ludy_sign.envelope')
         .select(['source_kind'])
         .where('org_id', '=', ctx.orgId)
-        .where('source_kind', 'in', ['external_archived', 'crm_quote'])
+        .where('source_kind', 'in', restrictedKinds)
         .where('source_file_id', 'in', seedFileIds)
         .limit(1)
         .executeTakeFirst();
@@ -6397,22 +6402,22 @@ export const templateCreateFromEnvelope = defineCommand({
             )
             .select(['e.source_kind'])
             .where('ed.org_id', '=', ctx.orgId)
-            .where('e.source_kind', 'in', ['external_archived', 'crm_quote'])
+            .where('e.source_kind', 'in', restrictedKinds)
             .where('ed.file_id', 'in', seedFileIds)
             .limit(1)
             .executeTakeFirst();
       if (restrictedDoc) {
-        if (restrictedDoc.source_kind === 'crm_quote') {
+        if (restrictedDoc.source_kind === 'external_archived') {
           throw new DomainError(
-            'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
+            'SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED',
             409,
-            'Quote-generated envelopes contain deal-specific customer values in the PDF and cannot be converted into reusable templates',
+            'Externally archived signed contracts already contain baked-in signatures and cannot be converted into reusable templates',
           );
         }
         throw new DomainError(
-          'SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED',
+          'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
           409,
-          'Externally archived signed contracts already contain baked-in signatures and cannot be converted into reusable templates',
+          'Envelopes generated from quotes, orders, or project acceptances contain customer-specific values in the PDF and cannot be converted into reusable templates',
         );
       }
     }

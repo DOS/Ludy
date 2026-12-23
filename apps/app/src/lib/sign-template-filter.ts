@@ -268,6 +268,8 @@ const EXCLUDED_TEMPLATE_SOURCE_KINDS: ReadonlySet<string> = new Set([
   'meeting_minutes',
   'external_archived',
   'crm_quote',
+  'crm_order',
+  'project_acceptance',
 ]);
 
 /**

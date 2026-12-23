@@ -48302,7 +48302,7 @@ export const vi = {
       SIGN_ENVELOPE_NOT_ACTIVE: 'Hồ sơ ký này hiện không ở trạng thái chờ ký',
       SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED: 'Hợp đồng đã ký từ bên ngoài không thể lưu thành mẫu dùng lại',
       SIGN_DOCX_MERGE_PENDING: 'Tài liệu Word đang được trộn dữ liệu, vui lòng nhân bản từ mẫu gốc',
-      SIGN_MERGED_ENVELOPE_CONTAINS_VALUES: 'Hồ sơ tạo từ trộn mẫu Word đã chứa dữ liệu đối tác trong PDF, hãy nhân bản từ mẫu gốc',
+      SIGN_MERGED_ENVELOPE_CONTAINS_VALUES: 'Tài liệu PDF đã chứa dữ liệu riêng của khách hàng hoặc dữ liệu trộn nên không thể lưu thành mẫu dùng lại',
       SIGN_ENVELOPE_EXTERNAL_ARCHIVED: 'Hợp đồng đã ký ngoài không hỗ trợ niêm phong điện tử của Ludy',
       SIGN_ENVELOPE_NOT_COMPLETED: 'Chỉ niêm phong được hồ sơ đã hoàn tất ký',
       SIGN_ENVELOPE_NOT_DECLINED: 'Chỉ xác nhận được hồ sơ ký đang ở trạng thái bị từ chối',

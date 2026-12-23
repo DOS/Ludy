@@ -48276,7 +48276,7 @@ export const en = {
       SIGN_ENVELOPE_NOT_ACTIVE: 'This signing envelope is not currently awaiting signatures.',
       SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED: 'Externally archived signed contracts cannot be converted into reusable templates.',
       SIGN_DOCX_MERGE_PENDING: 'Word merge is still in progress; duplicate the source template instead.',
-      SIGN_MERGED_ENVELOPE_CONTAINS_VALUES: 'Envelopes generated from Word merge templates contain filled counterparty values in the PDF; duplicate the source template instead.',
+      SIGN_MERGED_ENVELOPE_CONTAINS_VALUES: 'This PDF already contains customer-specific or merged values and cannot be saved as a reusable template.',
       SIGN_ENVELOPE_EXTERNAL_ARCHIVED: 'Externally signed archived PDFs cannot be sealed by Ludy.',
       SIGN_ENVELOPE_NOT_COMPLETED: 'Only completed envelopes can be sealed.',
       SIGN_ENVELOPE_NOT_DECLINED: 'Only declined signing envelopes can be acknowledged.',
