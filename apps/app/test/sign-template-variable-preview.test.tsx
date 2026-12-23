@@ -161,13 +161,47 @@ describe('template-variable-preview pure helper (#12292)', () => {
     expect(rendered.unresolvedVariables).toEqual(['constructor', 'valueof']);
   });
 
-  it('does not misclassify amount-in-words or day-count variables as numeric amount or calendar date', () => {
-    const vars = extractTemplateVariables('{{so_tien_bang_chu}} {{so_ngay}}');
-    expect(vars.map((v) => v.format)).toEqual(['text', 'text']);
+  it('does not misclassify amount-in-words, day-count, adjustment prose, or company_address/representative', () => {
+    const vars = extractTemplateVariables(
+      '{{so_tien_bang_chu}} {{so_ngay}} {{dieu_chinh_gia_tri}} {{company_address}} {{company_representative}}',
+    );
+    const byName = Object.fromEntries(vars.map((v) => [v.name, v]));
+    expect(byName.so_tien_bang_chu?.format).toBe('text');
+    expect(byName.so_ngay?.format).toBe('text');
+    expect(byName.dieu_chinh_gia_tri?.format).toBe('text');
+    expect(byName.company_address?.labelVi).toBe('Địa chỉ');
+    expect(byName.company_address?.sampleValueVi).toContain('Nguyễn Huệ');
+    expect(byName.company_representative?.labelVi).toBe('Người đại diện');
 
     const res = validateTemplateVariableValues(vars, {
       so_tien_bang_chu: 'Năm mươi triệu đồng chẵn',
       so_ngay: '30',
+      dieu_chinh_gia_tri: 'Điều chỉnh giảm 10% theo phụ lục 01',
+      company_address: '123 Nguyễn Huệ, Q.1, TP.HCM',
+      company_representative: 'Trần Thị Bình',
+    });
+    expect(res.valid).toBe(true);
+  });
+
+  it('ignores Ludy signing anchor tags and reserved DOCX tag keys while preserving them verbatim in preview', () => {
+    const source =
+      'Bên B: {{company_name}} | Ký tên: {{signature, r1}} | Ngày ký: {{date, r1}} | {{signature}} | {{signature_r1}}';
+    expect(detectMalformedTemplateTags(source)).toEqual([]);
+    const vars = extractTemplateVariables(source, ['signature', 'date_r1', 'mst']);
+    expect(vars.map((v) => v.name)).toEqual(['company_name', 'mst']);
+
+    const rendered = renderTemplatePreviewText(source, { company_name: 'Công ty TNHH Minh Anh' });
+    expect(rendered.renderedText).toContain('{{signature, r1}}');
+    expect(rendered.renderedText).toContain('{{date, r1}}');
+    expect(rendered.renderedText).toContain('{{signature}}');
+    expect(rendered.unresolvedVariables).toEqual([]);
+  });
+
+  it('accepts Vietnamese đồng currency and parenthetical VAT/zero notes in amount values', () => {
+    const vars = extractTemplateVariables('{{gia_tri_hop_dong}} {{so_tien_con_lai}}');
+    const res = validateTemplateVariableValues(vars, {
+      gia_tri_hop_dong: '86.400.000 đồng (đã bao gồm thuế GTGT 8%)',
+      so_tien_con_lai: '0 VND (đã thanh toán đủ 100%)',
     });
     expect(res.valid).toBe(true);
   });

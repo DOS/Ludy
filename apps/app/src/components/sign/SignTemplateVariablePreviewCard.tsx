@@ -322,6 +322,8 @@ export function SignTemplateVariablePreviewCard({
               >
                 {variables.map((variable) => {
                   const inputId = `${panelId}-var-${variable.name}`;
+                  const labelId = `${inputId}-label`;
+                  const keyBadgeId = `${inputId}-key`;
                   const hintId = `${inputId}-hint`;
                   const errorId = `${inputId}-error`;
                   const issue = Object.hasOwn(validation.issuesByVariable, variable.name)
@@ -338,10 +340,10 @@ export function SignTemplateVariablePreviewCard({
                   return (
                     <div key={variable.name} className="space-y-1.5 rounded-md border border-border p-3">
                       <div className="flex flex-wrap items-center justify-between gap-1">
-                        <Label htmlFor={inputId} className="text-xs font-semibold text-foreground">
+                        <Label id={labelId} htmlFor={inputId} className="text-xs font-semibold text-foreground">
                           {labelText}
                         </Label>
-                        <Badge variant="outline" className="font-mono text-xs">
+                        <Badge id={keyBadgeId} variant="outline" className="font-mono text-xs">
                           {`{{${variable.name}}}`}
                         </Badge>
                       </div>
@@ -351,6 +353,7 @@ export function SignTemplateVariablePreviewCard({
                         className="min-h-11"
                         value={currentValue}
                         placeholder={placeholderText}
+                        aria-labelledby={`${labelId} ${keyBadgeId}`}
                         aria-invalid={issue ? true : undefined}
                         aria-describedby={issue ? `${hintId} ${errorId}` : hintId}
                         onChange={(e) => handleValueChange(variable.name, e.target.value)}
@@ -362,7 +365,7 @@ export function SignTemplateVariablePreviewCard({
                       {issue ? (
                         <p
                           id={errorId}
-                          role="alert"
+                          role={issue.code === 'required_missing' ? undefined : 'alert'}
                           className="text-xs font-medium text-destructive"
                           data-testid={`sign-tpl-var-error-${variable.name}`}
                         >

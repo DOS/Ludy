@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure deterministic template placeholder detector, malformed-tag scanner, Vietnam format validator,
 // and live preview renderer for eSign Template Detail (#12292). Client-side only, zero persistence, 100% AI-off.
-import { SIGN_DOCX_VAR_KEY_PATTERN } from '@ludy/kernel-contract';
+import { SIGN_DOCX_VAR_KEY_PATTERN, isReservedSignDocxTagKey } from '@ludy/kernel-contract';
 
 export type TemplatePreviewLocale = 'vi' | 'en';
 
@@ -75,6 +75,8 @@ export interface TemplatePreviewRenderResult {
 }
 
 const TABLE_LOOP_MARKER_INNER_RE = /^[#/][a-z0-9_]{1,64}$/;
+const SIGNING_ANCHOR_TAG_INNER_RE =
+  /^(?:signature|sig|initial|initials|stamp|date|text|checkbox|check|dropdown|select|radio|attachment|file)\s*,\s*r\d+(?:\s*,[^}]*)?$/i;
 const VN_MST_10_RE = /^\d{10}$/;
 const VN_MST_13_HYPHEN_RE = /^\d{10}-\d{3}$/;
 const VN_MST_13_COMPACT_RE = /^\d{13}$/;
@@ -206,14 +208,15 @@ function inferFormatKind(name: string): TemplateVariableFormatKind {
   if (hasAnyToken(tokens, ['email', 'mail'])) {
     return 'email';
   }
-  // Exclude prose / duration fields before date and numeric-amount inference.
+  // Exclude prose / duration / adjustment fields before date and numeric-amount inference.
   if (
     lower.includes('bang_chu') ||
     lower.includes('in_words') ||
     lower.includes('as_words') ||
     lower.includes('so_ngay') ||
     lower.includes('day_count') ||
-    lower.includes('duration_days')
+    lower.includes('duration_days') ||
+    lower.startsWith('dieu_chinh')
   ) {
     return 'text';
   }
@@ -311,17 +314,6 @@ function inferVariableMetadata(name: string): VariableMetadataPreset {
     };
   }
 
-  if (lower.includes('company') || lower.includes('ten_cong_ty') || lower === 'org_name') {
-    return {
-      labelVi: 'Tên công ty',
-      labelEn: 'Company name',
-      format: 'text',
-      sampleValueVi: 'Công ty TNHH Minh Anh',
-      sampleValueEn: 'Minh Anh Co., Ltd.',
-      hintVi: baseHint.hintVi,
-      hintEn: baseHint.hintEn,
-    };
-  }
   if (
     lower.includes('customer_name') ||
     lower.includes('client_name') ||
@@ -395,6 +387,17 @@ function inferVariableMetadata(name: string): VariableMetadataPreset {
       hintEn: baseHint.hintEn,
     };
   }
+  if (lower.includes('company') || lower.includes('ten_cong_ty') || lower === 'org_name') {
+    return {
+      labelVi: 'Tên công ty',
+      labelEn: 'Company name',
+      format: 'text',
+      sampleValueVi: 'Công ty TNHH Minh Anh',
+      sampleValueEn: 'Minh Anh Co., Ltd.',
+      hintVi: baseHint.hintVi,
+      hintEn: baseHint.hintEn,
+    };
+  }
 
   const humanized = humanizeVariableName(name);
   return {
@@ -419,7 +422,7 @@ function clipSnippet(raw: string, maxLen = 40): string {
 }
 
 interface ScannedToken {
-  readonly kind: 'valid' | 'loop_marker' | 'malformed';
+  readonly kind: 'valid' | 'loop_marker' | 'signing_tag' | 'malformed';
   readonly start: number;
   readonly end: number;
   readonly name?: string | undefined;
@@ -547,6 +550,17 @@ function scanTemplateText(text: string): ScannedToken[] {
         continue;
       }
 
+      if (SIGNING_ANCHOR_TAG_INNER_RE.test(inner.trim()) || isReservedSignDocxTagKey(inner)) {
+        tokens.push({
+          kind: 'signing_tag',
+          start: i,
+          end,
+          name: inner,
+        });
+        i = end;
+        continue;
+      }
+
       if (!SIGN_DOCX_VAR_KEY_PATTERN.test(inner)) {
         tokens.push({
           kind: 'malformed',
@@ -616,7 +630,7 @@ export function extractTemplateVariables(
   const mergeSet = new Set<string>();
   if (declaredMergeVariables) {
     for (const rawName of declaredMergeVariables) {
-      if (!SIGN_DOCX_VAR_KEY_PATTERN.test(rawName)) continue;
+      if (!SIGN_DOCX_VAR_KEY_PATTERN.test(rawName) || isReservedSignDocxTagKey(rawName)) continue;
       mergeSet.add(rawName);
       if (!seen.has(rawName)) {
         seen.add(rawName);
@@ -723,8 +737,11 @@ function isValidFormatValue(format: TemplateVariableFormatKind, rawValue: string
     }
     case 'amount': {
       if (trimmed.startsWith('-')) return false;
-      const stripped = trimmed.replace(/(?:vnd|vnđ|đ|usd|\$)/gi, '').trim();
-      if (!stripped || !/[1-9]/.test(stripped)) return false;
+      const withoutParenNote = trimmed.replace(/\s*\([^()]*\)\s*$/, '').trim();
+      const stripped = withoutParenNote
+        .replace(/(?:đồng|dong|vnd|vnđ|đ|usd|\$)/gi, '')
+        .trim();
+      if (!stripped || !/\d/.test(stripped)) return false;
       return /^[0-9.,\s]+$/.test(stripped);
     }
     case 'text':
