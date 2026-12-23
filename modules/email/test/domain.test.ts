@@ -4,16 +4,21 @@
 import { describe, expect, it } from 'vitest';
 import { readDomain } from '../src/check.ts';
 import {
+  BYO_PROVIDER_SPF_INCLUDE,
   DNS_UNAVAILABLE_LIMIT_SECONDS,
   FAILING_HOLD_LIMIT_SECONDS,
   dnsNames,
+  effectiveSpfInclude,
+  effectiveSpfOk,
   evaluateReads,
   expectedRecords,
+  hasPendingSpfRecheck,
   marketingEligible,
   nextStatus,
   normalizeDomain,
   resolveFrom,
   setSpfInclude,
+  spfCheckedIncludeToken,
   type DnsTxtReader,
   type DomainEvaluation,
   type DomainFacts,
@@ -357,5 +362,167 @@ describe('readDomain', () => {
       expect(await readDomain(reader({}, asked), { ...facts, domain: bad }), bad).toMatchObject({ unavailable: true });
     }
     expect(asked).toEqual([]);
+  });
+
+  it('derives effective SPF include per active BYO provider and overrides global MAIL_SPF_INCLUDE in readDomain and expectedRecords (#12104)', async () => {
+    setSpfInclude('spf.global.test');
+    try {
+      expect(BYO_PROVIDER_SPF_INCLUDE).toEqual({
+        ses: 'amazonses.com',
+        postmark: 'spf.mtasv.net',
+        resend: null,
+      });
+      expect(effectiveSpfInclude('ses')).toBe('amazonses.com');
+      expect(effectiveSpfInclude('postmark')).toBe('spf.mtasv.net');
+      expect(effectiveSpfInclude('resend')).toBeNull();
+      expect(effectiveSpfInclude(null)).toBe('spf.global.test');
+
+      expect(expectedRecords(facts, effectiveSpfInclude('ses'))[1]?.value).toBe('v=spf1 include:amazonses.com ~all');
+      expect(expectedRecords(facts, effectiveSpfInclude('postmark'))[1]?.value).toBe('v=spf1 include:spf.mtasv.net ~all');
+      expect(expectedRecords(facts, effectiveSpfInclude('resend'))[1]?.value).toBe('v=spf1 include:<your sending provider> ~all');
+      expect(expectedRecords(facts, effectiveSpfInclude(null))[1]?.value).toBe('v=spf1 include:spf.global.test ~all');
+
+      const names = dnsNames(facts.domain, facts.dkimSelector);
+      // SPF-only SES domain passes when TXT SPF matches amazonses.com even though global MAIL_SPF_INCLUDE differs.
+      const sesEval = await readDomain(
+        reader({
+          [names.verify]: allGood.verify,
+          [names.spf]: ok('v=spf1 include:amazonses.com ~all'),
+          [names.dkim]: none,
+          [names.dmarc]: allGood.dmarc,
+        }),
+        facts,
+        effectiveSpfInclude('ses'),
+      );
+      expect(sesEval).toMatchObject({ txtOk: true, spfOk: true, dkimOk: false, dmarcPresent: true, unavailable: false });
+
+      // SPF-only Postmark domain passes with spf.mtasv.net even when global MAIL_SPF_INCLUDE differs.
+      const postmarkEval = await readDomain(
+        reader({
+          [names.verify]: allGood.verify,
+          [names.spf]: ok('v=spf1 include:spf.mtasv.net ~all'),
+          [names.dkim]: none,
+          [names.dmarc]: allGood.dmarc,
+        }),
+        facts,
+        effectiveSpfInclude('postmark'),
+      );
+      expect(postmarkEval).toMatchObject({ txtOk: true, spfOk: true, dkimOk: false, dmarcPresent: true, unavailable: false });
+
+      // Resend has null root SPF include: an SPF-only domain with a valid authorizing SPF record does not fail on global MAIL_SPF_INCLUDE,
+      // and a DKIM-verified domain with no root SPF record stays proven.
+      const resendSpfOnly = await readDomain(
+        reader({
+          [names.verify]: allGood.verify,
+          [names.spf]: ok('v=spf1 ip4:203.0.113.5 ~all'),
+          [names.dkim]: none,
+          [names.dmarc]: allGood.dmarc,
+        }),
+        facts,
+        effectiveSpfInclude('resend'),
+      );
+      expect(resendSpfOnly).toMatchObject({ txtOk: true, spfOk: true, dkimOk: false, dmarcPresent: true, unavailable: false });
+
+      const resendDkimOnly = await readDomain(
+        reader({
+          [names.verify]: allGood.verify,
+          [names.spf]: none,
+          [names.dkim]: allGood.dkim,
+          [names.dmarc]: allGood.dmarc,
+        }),
+        facts,
+        effectiveSpfInclude('resend'),
+      );
+      expect(resendDkimOnly).toMatchObject({ txtOk: true, spfOk: false, dkimOk: true, dmarcPresent: true, unavailable: false });
+
+      // Platform fallback (no BYO provider) still checks against global MAIL_SPF_INCLUDE.
+      const platformFallback = await readDomain(
+        reader({
+          [names.verify]: allGood.verify,
+          [names.spf]: ok('v=spf1 include:spf.global.test ~all'),
+          [names.dkim]: none,
+          [names.dmarc]: allGood.dmarc,
+        }),
+        facts,
+        effectiveSpfInclude(null),
+      );
+      expect(platformFallback).toMatchObject({ txtOk: true, spfOk: true, dkimOk: false, dmarcPresent: true, unavailable: false });
+
+      const platformMismatch = await readDomain(
+        reader({
+          [names.verify]: allGood.verify,
+          [names.spf]: ok('v=spf1 include:amazonses.com ~all'),
+          [names.dkim]: none,
+          [names.dmarc]: allGood.dmarc,
+        }),
+        facts,
+        effectiveSpfInclude(null),
+      );
+      expect(platformMismatch).toMatchObject({ txtOk: true, spfOk: false, dkimOk: false, unavailable: false });
+    } finally {
+      setSpfInclude(null);
+    }
+  });
+});
+
+describe('effectiveSpfOk (#12104)', () => {
+  const checkedAt = new Date('2026-12-23T12:00:00Z');
+
+  it('normalizes effective include tokens and invalidates stale SPF checks across provider transitions', () => {
+    expect(spfCheckedIncludeToken(null)).toBe('');
+    expect(spfCheckedIncludeToken('AmazonSES.com')).toBe('amazonses.com');
+
+    // Never checked or null spf_ok always returns null.
+    expect(effectiveSpfOk({ checkedAt: null, spfOk: true, spfCheckedInclude: 'amazonses.com', effectiveInclude: 'amazonses.com', hasByoProvider: true })).toBeNull();
+    expect(effectiveSpfOk({ checkedAt, spfOk: null, spfCheckedInclude: 'amazonses.com', effectiveInclude: 'amazonses.com', hasByoProvider: true })).toBeNull();
+
+    // Exact match (case-insensitive) preserves spfOk; mismatch returns null (pending recheck).
+    expect(effectiveSpfOk({ checkedAt, spfOk: true, spfCheckedInclude: 'AmazonSES.com', effectiveInclude: 'amazonses.com', hasByoProvider: true })).toBe(true);
+    expect(effectiveSpfOk({ checkedAt, spfOk: false, spfCheckedInclude: 'amazonses.com', effectiveInclude: 'amazonses.com', hasByoProvider: true })).toBe(false);
+    expect(effectiveSpfOk({ checkedAt, spfOk: true, spfCheckedInclude: 'spf.global.test', effectiveInclude: 'amazonses.com', hasByoProvider: true })).toBeNull();
+    expect(effectiveSpfOk({ checkedAt, spfOk: true, spfCheckedInclude: 'amazonses.com', effectiveInclude: 'spf.mtasv.net', hasByoProvider: true })).toBeNull();
+    expect(effectiveSpfOk({ checkedAt, spfOk: true, spfCheckedInclude: 'amazonses.com', effectiveInclude: 'spf.global.test', hasByoProvider: false })).toBeNull();
+
+    // Empty-string sentinel represents checked against null effective include (Resend or unset MAIL_SPF_INCLUDE).
+    expect(effectiveSpfOk({ checkedAt, spfOk: true, spfCheckedInclude: '', effectiveInclude: null, hasByoProvider: true })).toBe(true);
+    expect(effectiveSpfOk({ checkedAt, spfOk: true, spfCheckedInclude: '', effectiveInclude: 'amazonses.com', hasByoProvider: true })).toBeNull();
+    expect(effectiveSpfOk({ checkedAt, spfOk: true, spfCheckedInclude: 'spf.global.test', effectiveInclude: null, hasByoProvider: true })).toBeNull();
+
+    // Legacy rows (spfCheckedInclude === null) remain valid on platform mode, but require recheck once a BYO provider is connected.
+    expect(effectiveSpfOk({ checkedAt, spfOk: true, spfCheckedInclude: null, effectiveInclude: 'spf.global.test', hasByoProvider: false })).toBe(true);
+    expect(effectiveSpfOk({ checkedAt, spfOk: true, spfCheckedInclude: null, effectiveInclude: null, hasByoProvider: false })).toBe(true);
+    expect(effectiveSpfOk({ checkedAt, spfOk: true, spfCheckedInclude: null, effectiveInclude: 'amazonses.com', hasByoProvider: true })).toBeNull();
+    expect(effectiveSpfOk({ checkedAt, spfOk: true, spfCheckedInclude: null, effectiveInclude: null, hasByoProvider: true })).toBeNull();
+  });
+
+  it('detects pending SPF recheck only when a verified DMARC-ready SPF-only domain awaits a non-null include', () => {
+    const spfOnlySes = {
+      status: 'verified' as const,
+      checkedAt,
+      spfOk: true,
+      spfCheckedInclude: 'amazonses.com',
+      dkimOk: false,
+      dmarcPresent: true,
+    };
+    const dkimReady = {
+      status: 'verified' as const,
+      checkedAt,
+      spfOk: false,
+      spfCheckedInclude: 'amazonses.com',
+      dkimOk: true,
+      dmarcPresent: true,
+    };
+
+    // Switching from SES to Postmark on an SPF-only domain defers until recheck completes.
+    expect(hasPendingSpfRecheck([spfOnlySes], 'spf.mtasv.net', true)).toBe(true);
+    // Switching from SES to Resend (null include) cannot restore marketing via SPF alone -> false.
+    expect(hasPendingSpfRecheck([spfOnlySes], null, true)).toBe(false);
+    // Already matching include -> already marketingEligible, not pending.
+    expect(hasPendingSpfRecheck([spfOnlySes], 'amazonses.com', true)).toBe(false);
+    // Another DKIM-verified domain makes the org already marketingEligible -> not pending.
+    expect(hasPendingSpfRecheck([spfOnlySes, dkimReady], 'spf.mtasv.net', true)).toBe(false);
+    // Missing DMARC or failing domain -> not pending.
+    expect(hasPendingSpfRecheck([{ ...spfOnlySes, dmarcPresent: false }], 'spf.mtasv.net', true)).toBe(false);
+    expect(hasPendingSpfRecheck([{ ...spfOnlySes, status: 'failing' }], 'spf.mtasv.net', true)).toBe(false);
   });
 });

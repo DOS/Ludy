@@ -49723,7 +49723,10 @@ export const en = {
         record_health: 'Record an email provider connection check result',
         sealed_get: 'Read sealed email provider credentials for an owner action',
       },
-      sender: { from: 'Look up the sender address a mail may go out from' },
+      sender: {
+        from: 'Look up the sender address a mail may go out from',
+        marketing_spf_pending: 'Check whether a marketing email is waiting for SPF re-verification after a provider change',
+      },
       sender_domain: {
         add: 'Add a domain the organization sends email from',
         check: 'Ask for a new DNS check of a sender domain',

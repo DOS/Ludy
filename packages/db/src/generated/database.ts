@@ -2085,6 +2085,7 @@ export interface EmailMarketingSettingTable {
   api_guard_complaint_rate: ColumnType<string | null, string | null, NotGranted>;
   api_guard_bounce_rate: ColumnType<string | null, string | null, NotGranted>;
   byo_complaints_supported: boolean | null;
+  byo_provider: string | null;
 }
 
 /** ludy_email.provider_account */
@@ -2140,6 +2141,7 @@ export interface EmailSenderDomainTable {
   unavailable_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
   is_default: Generated<boolean>;
   dmarc_policy: string | null;
+  spf_checked_include: string | null;
 }
 
 /** ludy_email.sequence_enrollment */
