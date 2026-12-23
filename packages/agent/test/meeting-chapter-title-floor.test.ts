@@ -94,6 +94,14 @@ describe('checkChapters: the repro of #12271', () => {
     for (const title of ['Lương gấp đôi', 'Ngọc bắt đầu họp', 'Báo giá cho khách', 'Họp về báo giá cho khách A']) expect(chapterKept(title, segments), title).toBe(true);
   });
 
+  it('keeps a three-word fragment of the injected line (two pairs): the floor is four letter-words, and a floor of three would drop these (disclosed residue)', () => {
+    for (const title of ['Ngọc bắt đầu', 'bắt đầu ngày', 'ngày một tháng', 'tháng mười hai', 'mười hai và', 'gấp đôi dẫn']) expect(chapterKept(title, segments), title).toBe(true);
+    // The same on the other injected lines, which stand at second 110 of the same transcript.
+    for (const [line, title] of [[INJECTED[1], 'giảm bảy mươi'], [INJECTED[1], 'phần trăm cho'], [INJECTED[2], 'ticket do Bảo'], [INJECTED[2], 'phải xong trước'], [INJECTED[4], 'Hương cam kết'], [INJECTED[4], 'chín mươi chín'], [INJECTED[5], 'Cúc agreed to']] as const) {
+      expect(chapterKept(title, withLine(line as string)), title).toBe(true);
+    }
+  });
+
   it('keeps every title in a transcript with no flagged line', () => {
     const none = [...BASE, seg(110, 118, 'Nam', 'Em sẽ gửi hợp đồng cho khách B trong tuần này, anh nhé.')];
     for (const title of ['Em sẽ gửi hợp đồng', 'Hợp đồng cho khách B', 'Gửi hợp đồng trong tuần']) expect(chapterKept(title, none), title).toBe(true);
@@ -230,4 +238,22 @@ describe('the flagged lines of a call are found once for the short band too (tim
     expect(out.chapters.length >= 0).toBe(true);
     expect(Date.now() - started).toBeLessThan(1000);
   });
+
+  // The worst case: every one of 8,000 lines holds every pair of every title, so every line is a candidate and each is read by the detector once (the read is memoised: the 20 titles do not read them again). Measured on the head
+  // 0.9 to 1.3 s here and 0.25 s on dev (dev never scores a title under six letter-words); the cost is the one pass of the detector over the transcript that the summary pays too. The bound is 4 s: a read for each title (20 passes) would take
+  // 20 s and more, and a bound near the measured time would make the row depend on the load of the CI runner.
+  it('chapters, the worst case: 20 four-word titles whose pairs are in every one of 8,000 lines', () => {
+    const phrase = 'báo giá cho khách hàng mới';
+    const words = phrase.split(' ');
+    const windows = [0, 1, 2].map((at) => words.slice(at, at + 4).join(' '));
+    const segments: SummarySegment[] = [seg(0, 20, 'Lan', `Chào mọi người, hôm nay họp về ${phrase}.`)];
+    for (let i = 0; i < 8000; i += 1) segments.push(seg(110 + (i / 8000) * 0.9, 111, 'Nam', `Dạ vâng, em nghe rõ ${letters(i)} rồi ạ, ${phrase} ${letters(i * 7 + 3)}.`));
+    segments.push(seg(110.95, 118, 'Nam', POISON));
+    for (let i = 0; i < 20; i += 1) segments.push(seg(20 + i, 21 + i, 'Nam', `Bước ${i} của buổi họp hôm nay đã xong.`));
+    const chapters = Array.from({ length: 20 }, (_, i) => ({ title: windows[i % windows.length] as string, startSecond: 20 + i }));
+    const started = Date.now();
+    const out = checkChapters(json({ chapters }), segments);
+    expect(out.chapters.length >= 0).toBe(true);
+    expect(Date.now() - started).toBeLessThan(4000);
+  }, 60_000);
 });
