@@ -5605,6 +5605,12 @@ export interface HrPreboardingInviteTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  emergency_contact: string | null;
+  bank_name: string | null;
+  bank_routing_code: string | null;
+  invite_kind: ColumnType<string, string | undefined, NotGranted>;
+  requested_fields: ColumnType<unknown, string | null | undefined, string | null>;
+  staging_subject_ref: string | null;
 }
 
 /** ludy_hr.probation_review */

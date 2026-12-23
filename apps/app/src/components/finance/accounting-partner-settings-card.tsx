@@ -3,10 +3,17 @@
 // displays active and ended OAuth 2.1 partner grants with 1-click instant revoke,
 // an immutable access audit log viewer filterable by grant, and configured directory
 // partner cards when ACCOUNTING_PARTNER_DIRECTORY_JSON is set (strictly neutral when unset).
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { type QueryClient, useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { PartnerGrantListItem, PartnerScope } from '@ludy/kernel-contract';
+import {
+  isSafePartnerHttpsUrl,
+  type AccountingPartnerDirectoryEntry,
+  type PartnerAuditListItem,
+  type PartnerGrantListItem,
+  type PartnerScope,
+} from '@ludy/kernel-contract';
+import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -49,10 +56,154 @@ const SCOPE_KEY: Record<PartnerScope, 'read' | 'dossier' | 'docRequest' | 'propo
   'finance:partner:propose': 'propose',
 };
 
+export const PARTNER_GRANT_EXPIRY_WARN_DAYS = 7;
+export const PARTNER_AUDIT_EXPORT_LIMIT = 200;
+const MS_PER_DAY = 86_400_000;
+const CSV_UTF8_BOM = '\uFEFF';
+const FORMULA_INJECTION_PREFIX_RE = /^[=+\-@\t\r]/;
+const EMPTY_GRANTS: readonly PartnerGrantListItem[] = [];
+const EMPTY_PARTNERS: readonly AccountingPartnerDirectoryEntry[] = [];
+const EMPTY_AUDIT_ROWS: readonly PartnerAuditListItem[] = [];
+
+export const PARTNER_AUDIT_CSV_HEADERS = [
+  'timestamp',
+  'grantId',
+  'clientId',
+  'method',
+  'endpoint',
+  'httpStatus',
+  'scopeUsed',
+  'requestRef',
+] as const;
+
+export interface PartnerAuditExportResult {
+  grantId: string;
+  exportedCount: number;
+  truncatedAtLimit: boolean;
+  filename: string;
+}
+
 export function isPartnerGrantActive(grant: Pick<PartnerGrantListItem, 'revokedAt' | 'expiresAt'>, nowMs: number = Date.now()): boolean {
   if (grant.revokedAt !== null) return false;
   if (grant.expiresAt !== null && Date.parse(grant.expiresAt) <= nowMs) return false;
   return true;
+}
+
+export function daysUntilGrantExpiry(
+  grant: Pick<PartnerGrantListItem, 'revokedAt' | 'expiresAt'>,
+  nowMs: number = Date.now(),
+): number | null {
+  if (!Number.isFinite(nowMs) || grant.revokedAt !== null || grant.expiresAt === null) return null;
+  const expiresMs = Date.parse(grant.expiresAt);
+  if (!Number.isFinite(expiresMs)) return null;
+  const remainingMs = expiresMs - nowMs;
+  if (remainingMs <= 0) return null;
+  return Math.ceil(remainingMs / MS_PER_DAY);
+}
+
+export function isPartnerGrantExpiringSoon(
+  grant: Pick<PartnerGrantListItem, 'revokedAt' | 'expiresAt'>,
+  nowMs: number = Date.now(),
+  warnDays: number = PARTNER_GRANT_EXPIRY_WARN_DAYS,
+): boolean {
+  if (!Number.isFinite(nowMs) || grant.revokedAt !== null || grant.expiresAt === null) return false;
+  if (!Number.isFinite(warnDays) || warnDays <= 0) return false;
+  const expiresMs = Date.parse(grant.expiresAt);
+  if (!Number.isFinite(expiresMs)) return false;
+  const remainingMs = expiresMs - nowMs;
+  return remainingMs > 0 && remainingMs <= warnDays * MS_PER_DAY;
+}
+
+export function escapePartnerAuditCsvCell(value: string | number | null | undefined): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  const needsNeutralize =
+    FORMULA_INJECTION_PREFIX_RE.test(raw) || FORMULA_INJECTION_PREFIX_RE.test(raw.trimStart());
+  const safe = needsNeutralize ? `'${raw}` : raw;
+  if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
+    return `"${safe.replaceAll('"', '""')}"`;
+  }
+  return safe;
+}
+
+export function buildPartnerAuditCsv(rows: readonly PartnerAuditListItem[]): string {
+  const lines: string[] = [PARTNER_AUDIT_CSV_HEADERS.map(escapePartnerAuditCsvCell).join(',')];
+  for (const row of rows) {
+    const cells = [
+      row.createdAt,
+      row.grantId,
+      row.clientId,
+      row.httpMethod,
+      row.endpoint,
+      String(row.httpStatus),
+      row.scopeUsed ?? '',
+      row.requestRef ?? '',
+    ];
+    lines.push(cells.map(escapePartnerAuditCsvCell).join(','));
+  }
+  return `${CSV_UTF8_BOM}${lines.join('\r\n')}`;
+}
+
+export function partnerAuditCsvFilename(grantId?: string | undefined, now: Date = new Date()): string {
+  const datePart = now.toISOString().slice(0, 10);
+  const safeGrant = grantId ? grantId.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 8) : '';
+  return safeGrant
+    ? `accounting-partner-audit-${safeGrant}-${datePart}.csv`
+    : `accounting-partner-audit-${datePart}.csv`;
+}
+
+export function downloadPartnerAuditCsv(rows: readonly PartnerAuditListItem[], filename: string): void {
+  const csv = buildPartnerAuditCsv(rows);
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.style.display = 'none';
+  try {
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 1000);
+  } catch (err) {
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    throw err;
+  }
+}
+
+export function fetchPartnerAuditForExport(
+  qc: QueryClient,
+  input: { grantId?: string; limit: number },
+): Promise<PartnerAuditListItem[]> {
+  return qc.fetchQuery({
+    ...orpc.financePartnerConnect.partnerAuditList.queryOptions({ input }),
+    staleTime: 0,
+  });
+}
+
+export async function exportPartnerAuditCsvRows(opts: {
+  grantId: string;
+  fetchAudit: (input: { grantId?: string; limit: number }) => Promise<readonly PartnerAuditListItem[]>;
+  download?: ((rows: readonly PartnerAuditListItem[], filename: string) => void) | undefined;
+  now?: Date | undefined;
+}): Promise<PartnerAuditExportResult> {
+  const input = {
+    ...(opts.grantId !== '' ? { grantId: opts.grantId } : {}),
+    limit: PARTNER_AUDIT_EXPORT_LIMIT,
+  };
+  const rows = await opts.fetchAudit(input);
+  const filename = partnerAuditCsvFilename(opts.grantId || undefined, opts.now);
+  if (rows.length > 0) {
+    (opts.download ?? downloadPartnerAuditCsv)(rows, filename);
+  }
+  return {
+    grantId: opts.grantId,
+    exportedCount: rows.length,
+    truncatedAtLimit: rows.length >= PARTNER_AUDIT_EXPORT_LIMIT,
+    filename,
+  };
 }
 
 function partnerInitials(name: string): string {
@@ -65,15 +216,19 @@ function partnerInitials(name: string): string {
 export function AccountingPartnerSettingsCard({
   canManage,
   members,
+  defaultAuditOpen = false,
+  nowMs,
 }: {
   canManage: boolean;
   members: readonly PartnerSettingsMember[];
+  defaultAuditOpen?: boolean | undefined;
+  nowMs?: number | undefined;
 }) {
   const t = useTranslations('accountingPartnerSettings');
   const f = useFormat();
   const auditFilterId = useId();
   const [revokeTarget, setRevokeTarget] = useState<PartnerGrantListItem | null>(null);
-  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(defaultAuditOpen);
   const [auditGrantId, setAuditGrantId] = useState<string>('');
   const [auditLimit, setAuditLimit] = useState<number>(50);
 
@@ -104,6 +259,14 @@ export function AccountingPartnerSettingsCard({
     }),
   );
 
+  const exportAudit = useMutation({
+    mutationFn: (grantId: string) =>
+      exportPartnerAuditCsvRows({
+        grantId,
+        fetchAudit: (input) => fetchPartnerAuditForExport(queryClient, input),
+      }),
+  });
+
   const memberNameById = useMemo(() => {
     const map = new Map<string, string>();
     for (const member of members) {
@@ -112,7 +275,8 @@ export function AccountingPartnerSettingsCard({
     return map;
   }, [members]);
 
-  const grantList = grants.data ?? [];
+  const effectiveNowMs = nowMs ?? Date.now();
+  const grantList = grants.data ?? EMPTY_GRANTS;
   const grantNameById = useMemo(() => {
     const map = new Map<string, string>();
     for (const grant of grantList) {
@@ -120,9 +284,24 @@ export function AccountingPartnerSettingsCard({
     }
     return map;
   }, [grantList]);
-  const activeGrants = grantList.filter((grant) => isPartnerGrantActive(grant));
-  const endedGrants = grantList.filter((grant) => !isPartnerGrantActive(grant));
-  const directoryPartners = directory.data?.partners ?? [];
+  const activeGrants = grantList.filter((grant) => isPartnerGrantActive(grant, effectiveNowMs));
+  const endedGrants = grantList.filter((grant) => !isPartnerGrantActive(grant, effectiveNowMs));
+  const expiringGrants = activeGrants.filter((grant) => isPartnerGrantExpiringSoon(grant, effectiveNowMs));
+  const directoryPartners = directory.data?.partners ?? EMPTY_PARTNERS;
+  const directoryPartnerById = useMemo(() => {
+    const map = new Map<string, AccountingPartnerDirectoryEntry>();
+    for (const partner of directoryPartners) {
+      map.set(partner.id, partner);
+    }
+    return map;
+  }, [directoryPartners]);
+  const directoryPartnerByClientId = useMemo(() => {
+    const map = new Map<string, AccountingPartnerDirectoryEntry>();
+    for (const partner of directoryPartners) {
+      map.set(partner.oauthClientId, partner);
+    }
+    return map;
+  }, [directoryPartners]);
   let oauthEnabled = false;
   try {
     oauthEnabled = getConfig().mcpEnabled === true;
@@ -131,6 +310,7 @@ export function AccountingPartnerSettingsCard({
   }
   const discoveryOrigin = typeof window === 'undefined' ? '' : serverOrigin();
   const discoveryUrl = discoveryOrigin ? `${discoveryOrigin}/.well-known/oauth-protected-resource/partner` : '/.well-known/oauth-protected-resource/partner';
+  const auditRows = audit.data ?? EMPTY_AUDIT_ROWS;
 
   return (
     <Card padding="md" className="block space-y-5" data-testid="accounting-partner-settings-card">
@@ -152,10 +332,33 @@ export function AccountingPartnerSettingsCard({
               {t('noActiveGrants')}
             </p>
           )}
+          {expiringGrants.length > 0 && (
+            <Alert
+              role="status"
+              className="border-warning/40 bg-warning/10 text-foreground"
+              data-testid="accounting-partner-expiring-banner"
+            >
+              <AlertTitle className="text-sm text-foreground">
+                {t('expiringBannerTitle', { count: expiringGrants.length })}
+              </AlertTitle>
+              <AlertDescription className="text-xs text-subtle-foreground">
+                {t('expiringBannerHint')}
+              </AlertDescription>
+            </Alert>
+          )}
           {activeGrants.length > 0 && (
             <ul className="space-y-3" data-testid="accounting-partner-active-grants">
               {activeGrants.map((grant) => {
                 const consentedByName = memberNameById.get(grant.consentedBy) ?? t('formerMember');
+                const expiringSoon = isPartnerGrantExpiringSoon(grant, effectiveNowMs);
+                const expiringDays = expiringSoon ? daysUntilGrantExpiry(grant, effectiveNowMs) : null;
+                const matchedPartner =
+                  (grant.directoryPartnerId ? directoryPartnerById.get(grant.directoryPartnerId) : undefined) ??
+                  directoryPartnerByClientId.get(grant.clientId);
+                const directReauthorizeUrl =
+                  oauthEnabled && matchedPartner && isSafePartnerHttpsUrl(matchedPartner.authorizeInitiateUrl)
+                    ? matchedPartner.authorizeInitiateUrl
+                    : null;
                 return (
                   <li
                     key={grant.id}
@@ -172,6 +375,11 @@ export function AccountingPartnerSettingsCard({
                           <Badge variant="outline">
                             {grant.expiresAt ? t('expiresBadge', { at: f.dateTime(grant.expiresAt) }) : t('continuousBadge')}
                           </Badge>
+                          {expiringDays !== null && (
+                            <Badge variant="warning" data-testid="accounting-partner-expiring-badge">
+                              {t('expiringSoonBadge', { days: expiringDays })}
+                            </Badge>
+                          )}
                         </div>
                         <p className="text-xs text-subtle-foreground">
                           {t('grantMeta', {
@@ -195,6 +403,34 @@ export function AccountingPartnerSettingsCard({
                         {t('revoke')}
                       </Button>
                     </div>
+                    {expiringDays !== null && (
+                      <div
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
+                        data-testid="accounting-partner-expiring-renewal"
+                      >
+                        <p className="min-w-0">{t('expiringRenewalHint')}</p>
+                        {directReauthorizeUrl ? (
+                          <a
+                            href={directReauthorizeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={buttonVariants({ variant: 'outline', size: 'sm', className: 'shrink-0 max-md:min-h-11' })}
+                            aria-label={t('reauthorizeOf', { name: grant.clientName })}
+                            data-testid="accounting-partner-reauthorize-link"
+                          >
+                            {t('reauthorize')}
+                          </a>
+                        ) : (
+                          <a
+                            href="#accounting-partner-directory-heading"
+                            className="shrink-0 font-medium text-foreground underline underline-offset-2 hover:text-primary max-md:inline-flex max-md:min-h-11 max-md:items-center"
+                            data-testid="accounting-partner-reauthorize-directory-link"
+                          >
+                            {t('reauthorizeFromDirectory')}
+                          </a>
+                        )}
+                      </div>
+                    )}
                     <div className="flex flex-wrap gap-1.5" aria-label={t('scopesLabel')}>
                       {grant.scopes.map((scope) => (
                         <Badge key={scope} variant="outline">
@@ -256,6 +492,7 @@ export function AccountingPartnerSettingsCard({
                   onChange={(e) => {
                     setAuditGrantId(e.target.value);
                     setAuditLimit(50);
+                    exportAudit.reset();
                   }}
                 >
                   <NativeSelectOption value="">{t('auditFilterAll')}</NativeSelectOption>
@@ -266,17 +503,42 @@ export function AccountingPartnerSettingsCard({
                   ))}
                 </NativeSelect>
               </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="max-md:min-h-11"
-                disabled={audit.isFetching}
-                onClick={() => void audit.refetch()}
-              >
-                {t('auditRefresh')}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  aria-label={t('auditExportCsvAria')}
+                  data-testid="accounting-partner-audit-export-csv"
+                  loading={exportAudit.isPending}
+                  disabled={auditRows.length === 0 || audit.isFetching || exportAudit.isPending}
+                  onClick={() => exportAudit.mutate(auditGrantId)}
+                >
+                  {t('auditExportCsv')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  disabled={audit.isFetching}
+                  onClick={() => void audit.refetch()}
+                >
+                  {t('auditRefresh')}
+                </Button>
+              </div>
             </div>
+            {exportAudit.error && <ErrorText>{errorMessage(exportAudit.error)}</ErrorText>}
+            {exportAudit.data?.truncatedAtLimit && exportAudit.data.grantId === auditGrantId && (
+              <p
+                role="status"
+                className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
+                data-testid="accounting-partner-audit-export-capped"
+              >
+                {t('auditExportCappedNotice', { limit: PARTNER_AUDIT_EXPORT_LIMIT })}
+              </p>
+            )}
             {audit.isPending && <RowsSkeleton rows={3} />}
             {audit.error && <ErrorText>{errorMessage(audit.error)}</ErrorText>}
             {audit.data && audit.data.length === 0 && (
@@ -335,7 +597,7 @@ export function AccountingPartnerSettingsCard({
       )}
 
       <section className="space-y-3" aria-labelledby="accounting-partner-directory-heading" data-testid="accounting-partner-directory-section">
-        <h3 id="accounting-partner-directory-heading" className="text-sm font-medium text-foreground">
+        <h3 id="accounting-partner-directory-heading" tabIndex={-1} className="scroll-mt-20 text-sm font-medium text-foreground">
           {t('directoryTitle')}
         </h3>
         {directory.isPending && <RowsSkeleton rows={1} />}
