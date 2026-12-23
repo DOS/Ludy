@@ -10,7 +10,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { AiActionButton } from '../ai-action-button.tsx';
-import { ProposalSurface } from '../proposal-surface.tsx';
+import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { ErrorText } from '../ui.tsx';
 import { errorMessage, queryClient } from '../../lib/api.ts';
 import { signApi } from '../../lib/sign-api.ts';
@@ -71,7 +71,7 @@ export function EnvelopeChangeRequestsCard(props: EnvelopeChangeRequestsCardProp
         setSummaryNotice(null);
       } else if (res.ai === 'off') {
         setSummaryText(null);
-        setSummaryNotice(t('aiOffNotice', { coworker: 'Vy' }));
+        setSummaryNotice(t('aiOffNotice'));
       } else if (res.ai === 'budget') {
         setSummaryText(null);
         setSummaryNotice(t('aiBudgetNotice'));
@@ -141,9 +141,7 @@ export function EnvelopeChangeRequestsCard(props: EnvelopeChangeRequestsCardProp
                   onClick={() => summarizeMutation.mutate()}
                   data-testid="change-requests-ai-summary-btn"
                 >
-                  {summarizeMutation.isPending
-                    ? t('summarizingButton', { coworker: 'Vy' })
-                    : t('summarizeButton', { coworker: 'Vy' })}
+                  {summarizeMutation.isPending ? t('summarizingButton') : t('summarizeButton')}
                 </AiActionButton>
                 {summaryNotice ? (
                   <p className="text-xs text-muted-foreground" data-testid="change-requests-ai-notice">
@@ -151,12 +149,23 @@ export function EnvelopeChangeRequestsCard(props: EnvelopeChangeRequestsCardProp
                   </p>
                 ) : null}
                 {summaryText ? (
-                  <ProposalSurface
-                    title={t('summaryTitle', { coworker: 'Vy' })}
-                    hint={t('summaryAdvisoryHint')}
-                    coworker="Vy"
-                    onDismiss={() => setSummaryText(null)}
-                  >
+                  <ProposalSurface className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <CoworkerAttribution coworker="gm" />
+                        <p className="text-xs font-medium text-foreground">{t('summaryTitle')}</p>
+                        <p className="text-xs text-muted-foreground">{t('summaryAdvisoryHint')}</p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="min-h-11 sm:min-h-8"
+                        onClick={() => setSummaryText(null)}
+                      >
+                        {t('dismissButton')}
+                      </Button>
+                    </div>
                     <p className="whitespace-pre-wrap text-xs text-foreground">{summaryText}</p>
                   </ProposalSurface>
                 ) : null}

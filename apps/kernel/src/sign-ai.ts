@@ -188,6 +188,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'draftPostSealSummary'
       | 'summarizeAuditReadiness'
       | 'draftNegotiationReply'
+      | 'summarizeChangeRequests'
       | 'checkBulkList'
       | 'checkApprovalBrief'
       | 'draftInvite'

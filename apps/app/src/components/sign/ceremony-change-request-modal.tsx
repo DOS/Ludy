@@ -150,7 +150,7 @@ export function CeremonyChangeRequestModal(props: CeremonyChangeRequestModalProp
               onClick={() => onOpenChange(false)}
               disabled={submitting}
             >
-              {t('cancelButton')}
+              {common('cancel')}
             </Button>
             <Button
               type="submit"

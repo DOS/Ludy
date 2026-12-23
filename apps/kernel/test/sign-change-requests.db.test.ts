@@ -29,8 +29,9 @@ import {
 } from '@ludy/kernel-runtime';
 import { signCommands, signQueries } from '@ludy/mod-sign';
 import { AVAILABLE_MODULES } from '../src/config.ts';
+import { DraftBudget } from '../src/draft-budget.ts';
 import { orgPurgeCommand } from '../src/org-purge.ts';
-import { createSignAi, summarizeSignChangeRequests } from '../src/sign-ai.ts';
+import { signAi, summarizeSignChangeRequests } from '../src/sign-ai.ts';
 import { runSignChangeRequest, type SignBilling } from '../src/sign-link.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -462,7 +463,7 @@ suite('eSign Wave 38B counterparty clause change-requests on PostgreSQL 17 (#118
     ).rejects.toThrow(DomainError);
 
     // AI Playbook summary is forbidden on hr_contract and returns ai: 'off' cleanly when AI is disabled.
-    const aiOff = createSignAi(null);
+    const aiOff = signAi(null, new DraftBudget({ perOrgPerMinute: 10, maxConcurrent: 2 }));
     await expect(
       summarizeSignChangeRequests({
         ai: aiOff,
@@ -582,9 +583,13 @@ suite('eSign Wave 38B counterparty clause change-requests on PostgreSQL 17 (#118
     });
     expect(reqA.status).toBe('ok');
 
-    // Simulate delegation A -> B on the same signer row.
+    // Simulate delegation A -> B on the same signer row (revoke A's active token first per signing_token_active_signer_uq).
     const tokenB = (randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '')).slice(0, 43);
     const tokenBHash = sha256Hex(tokenB);
+    await adminSql(
+      `UPDATE ludy_sign.signing_token SET revoked_at = now() WHERE org_id = $1 AND id = $2`,
+      [orgId, seeded.tokenId],
+    );
     await adminSql(
       `UPDATE ludy_sign.signer
          SET delegated_from_name = name,
