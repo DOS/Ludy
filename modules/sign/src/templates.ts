@@ -2088,16 +2088,7 @@ export const templateCreate = defineCommand({
           const clonedOptions = parseFieldOptions(f.options_json);
           const clonedCondition = parseFieldCondition(f.condition_json);
           const clonedFormula = parseFieldFormula(f.formula_json);
-          const clonedValidationRaw = parseFieldValidation(f.validation_json);
-        const clonedValidation =
-          clonedValidationRaw && clonedValidationRaw.hint
-            ? {
-                ...clonedValidationRaw,
-                ...(sanitizeFieldLabel(clonedValidationRaw.hint)
-                  ? { hint: sanitizeFieldLabel(clonedValidationRaw.hint)! }
-                  : { hint: undefined }),
-              }
-            : clonedValidationRaw;
+          const clonedValidation = parseFieldValidation(f.validation_json);
           return [
             {
               org_id: ctx.orgId,
