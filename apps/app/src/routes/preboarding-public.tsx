@@ -210,6 +210,9 @@ function PreboardingPublicSession({ token }: { token: string }) {
     portalBadge: string;
   } | null>(null);
 
+  const showField = (field: HrPreboardingRequestableField, alreadyOnFile: boolean | undefined) =>
+    isFieldRequested(field) && (!alreadyOnFile || showAlreadyFilled);
+
   useEffect(() => {
     if (data?.displayName && !prefilledNameDone && !displayName) {
       setDisplayName(data.displayName);
@@ -230,9 +233,9 @@ function PreboardingPublicSession({ token }: { token: string }) {
                 ...(d.birthDate.trim() ? { birthDate: d.birthDate.trim() } : {}),
               }));
 
-      const bankRequested = isFieldRequested('bankPayout');
+      const bankActive = showField('bankPayout', existingFlags?.hasBankPayout);
       const globalBankPayload =
-        bankRequested && isGlobal && bankAccount.trim() && (bankName.trim() || bankRoutingCode.trim())
+        bankActive && isGlobal && bankAccount.trim() && (bankName.trim() || bankRoutingCode.trim())
           ? {
               ...(bankName.trim() ? { bankName: bankName.trim() } : {}),
               ...(bankRoutingCode.trim() ? { bankRoutingCode: bankRoutingCode.trim() } : {}),
@@ -240,7 +243,7 @@ function PreboardingPublicSession({ token }: { token: string }) {
             }
           : {};
       const vnBankPayload =
-        bankRequested && !isGlobal && bankCode.trim() && bankAccount.trim()
+        bankActive && !isGlobal && bankCode.trim() && bankAccount.trim()
           ? { bankCode: bankCode.trim(), bankAccount: bankAccount.trim() }
           : {};
 
@@ -252,15 +255,15 @@ function PreboardingPublicSession({ token }: { token: string }) {
           : HR_PREBOARDING_PDPL_NOTICE_VERSION,
         displayName: displayName.trim(),
         ...(email.trim() ? { email: email.trim() } : {}),
-        ...(isFieldRequested('phone') && phone.trim() ? { phone: phone.trim() } : {}),
-        ...(isFieldRequested('address') && address.trim() ? { address: address.trim() } : {}),
-        ...(isFieldRequested('emergencyContact') && emergencyContact.trim()
+        ...(showField('phone', existingFlags?.hasPhone) && phone.trim() ? { phone: phone.trim() } : {}),
+        ...(showField('address', existingFlags?.hasAddress) && address.trim() ? { address: address.trim() } : {}),
+        ...(showField('emergencyContact', existingFlags?.hasEmergencyContact) && emergencyContact.trim()
           ? { emergencyContact: emergencyContact.trim() }
           : {}),
-        ...(isFieldRequested('birthDate') && birthDate.trim() ? { birthDate: birthDate.trim() } : {}),
-        ...(isFieldRequested('nationalId') && nationalId.trim() ? { nationalId: nationalId.trim() } : {}),
-        ...(isFieldRequested('taxCode') && taxCode.trim() ? { taxCode: taxCode.trim() } : {}),
-        ...(!isGlobal && isFieldRequested('insuranceNumber') && insuranceNumber.trim()
+        ...(showField('birthDate', existingFlags?.hasBirthDate) && birthDate.trim() ? { birthDate: birthDate.trim() } : {}),
+        ...(showField('nationalId', existingFlags?.hasNationalId) && nationalId.trim() ? { nationalId: nationalId.trim() } : {}),
+        ...(showField('taxCode', existingFlags?.hasTaxCode) && taxCode.trim() ? { taxCode: taxCode.trim() } : {}),
+        ...(!isGlobal && showField('insuranceNumber', existingFlags?.hasInsuranceNumber) && insuranceNumber.trim()
           ? { insuranceNumber: insuranceNumber.trim() }
           : {}),
         ...vnBankPayload,
@@ -326,27 +329,6 @@ function PreboardingPublicSession({ token }: { token: string }) {
     }
   };
 
-  const toggleAlreadyFilled = () => {
-    setShowAlreadyFilled((currentlyShown) => {
-      if (currentlyShown && existingFlags) {
-        if (existingFlags.hasPhone) setPhone('');
-        if (existingFlags.hasBirthDate) setBirthDate('');
-        if (existingFlags.hasNationalId) setNationalId('');
-        if (existingFlags.hasAddress) setAddress('');
-        if (existingFlags.hasEmergencyContact) setEmergencyContact('');
-        if (existingFlags.hasTaxCode) setTaxCode('');
-        if (existingFlags.hasInsuranceNumber) setInsuranceNumber('');
-        if (existingFlags.hasBankPayout) {
-          setBankCode('');
-          setBankName('');
-          setBankRoutingCode('');
-          setBankAccount('');
-        }
-      }
-      return !currentlyShown;
-    });
-  };
-
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -354,17 +336,15 @@ function PreboardingPublicSession({ token }: { token: string }) {
       setFormError(t('displayNameRequired'));
       return;
     }
-    if (isFieldRequested('bankPayout')) {
+    if (showField('bankPayout', existingFlags?.hasBankPayout)) {
       if (isGlobal) {
         const hasBankIdentifier = bankName.trim() !== '' || bankRoutingCode.trim() !== '';
         const hasAccount = bankAccount.trim() !== '';
         if (hasBankIdentifier !== hasAccount) {
-          if (existingFlags?.hasBankPayout) setShowAlreadyFilled(true);
           setFormError(t('globalBankPairRequired'));
           return;
         }
       } else if ((bankCode.trim() !== '') !== (bankAccount.trim() !== '')) {
-        if (existingFlags?.hasBankPayout) setShowAlreadyFilled(true);
         setFormError(t('bankPairRequired'));
         return;
       }
@@ -492,8 +472,6 @@ function PreboardingPublicSession({ token }: { token: string }) {
   const progressTotal = trackedFieldItems.length;
   const progressPercent = progressTotal > 0 ? Math.round((progressDone / progressTotal) * 100) : 0;
   const alreadyFilledItems = trackedFieldItems.filter((item) => item.alreadyOnFile);
-  const showField = (field: HrPreboardingRequestableField, alreadyOnFile: boolean | undefined) =>
-    isFieldRequested(field) && (!alreadyOnFile || showAlreadyFilled);
 
   const renderFieldLabel = (htmlFor: string, text: string, alreadyOnFile: boolean | undefined) => (
     <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -576,7 +554,7 @@ function PreboardingPublicSession({ token }: { token: string }) {
                 size="sm"
                 className={PHONE_TARGET}
                 aria-expanded={showAlreadyFilled}
-                onClick={toggleAlreadyFilled}
+                onClick={() => setShowAlreadyFilled((currentlyShown) => !currentlyShown)}
                 data-testid="preboarding-public-toggle-filled"
               >
                 {showAlreadyFilled ? t('hideAlreadyFilledButton') : t('showAlreadyFilledButton')}

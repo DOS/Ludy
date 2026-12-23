@@ -489,8 +489,8 @@ const {
 } = await import('../src/routes/hr-employees.tsx');
 const {
   EditForm,
-  blankEditEmployee,
-  buildEditPatch,
+  blankEditDraft,
+  buildEditPayload,
   globalBankCodeOk,
 } = await import('../src/components/hr/hr-employee-peek-sheet.tsx');
 const { HrEmployeeSelfOnboardingPanel } = await import('../src/components/hr/hr-employee-self-onboarding-panel.tsx');
@@ -606,6 +606,12 @@ describe('HR Stage 41 S41-3: Quick-Add + Magic Link, Missing-Docs Badges, Peek P
   let dom: ReturnType<typeof createScopedDomHarness> | null = null;
   let root: ReturnType<typeof createRoot> | null = null;
   const originalFetch = globalThis.fetch;
+  let savedGlobals: Array<{ target: object; key: string; desc: PropertyDescriptor | undefined }> = [];
+
+  function stubProperty(target: object, key: string, value: unknown): void {
+    savedGlobals.push({ target, key, desc: Object.getOwnPropertyDescriptor(target, key) });
+    Object.defineProperty(target, key, { value, configurable: true, writable: true });
+  }
 
   beforeEach(() => {
     setActiveLocale('en');
@@ -632,23 +638,36 @@ describe('HR Stage 41 S41-3: Quick-Add + Magic Link, Missing-Docs Badges, Peek P
         root?.unmount();
       });
       root = null;
+      dom?.setMountedRoot(null);
     }
     if (dom) {
       await dom.teardownScopedDom();
       dom = null;
     }
+    for (let i = savedGlobals.length - 1; i >= 0; i -= 1) {
+      const entry = savedGlobals[i]!;
+      if (entry.desc) Object.defineProperty(entry.target, entry.key, entry.desc);
+      else delete (entry.target as Record<string, unknown>)[entry.key];
+    }
+    savedGlobals = [];
     globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
   });
 
-  function mount(ui: ReactNode) {
+  function mount(ui: ReactNode, opts?: { location?: { pathname: string; search: string; hash: string; origin: string }; history?: { replaceState: ReturnType<typeof vi.fn> } }) {
     dom = createScopedDomHarness();
-    dom.installScopedDom();
-    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
-    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
-    const container = dom.document.createElement('div');
-    dom.document.body.appendChild(container);
+    const body = dom.installScopedDom();
+    const doc = globalThis.document as unknown as Record<string, unknown>;
+    doc.oninput = null;
+    doc.onchange = null;
+    doc.querySelector = (selector: string) => body.querySelector(selector);
+    doc.querySelectorAll = (selector: string) => body.querySelectorAll(selector);
+    if (opts?.location) stubProperty(globalThis, 'location', opts.location);
+    if (opts?.history) stubProperty(globalThis, 'history', opts.history);
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
     act(() => {
       root?.render(
         <QueryClientProvider client={testState.queryClient}>
@@ -718,7 +737,7 @@ describe('HR Stage 41 S41-3: Quick-Add + Magic Link, Missing-Docs Badges, Peek P
               hasWorkPermitNumber: false,
             }}
             departments={[]}
-            draft={{ ...blankEditEmployee(), account: 'US99887766', bank: 'bofaus3n' }}
+            draft={{ ...blankEditDraft(), account: 'US99887766', bank: 'bofaus3n' }}
             onChange={() => undefined}
             pending={false}
             onSubmit={() => undefined}
@@ -729,15 +748,15 @@ describe('HR Stage 41 S41-3: Quick-Add + Magic Link, Missing-Docs Badges, Peek P
     );
     expect(editHtml).toContain('data-testid="hr-edit-global-bank-code"');
     expect(editHtml).toContain('data-testid="hr-edit-clear-bank"');
-    expect(buildEditPatch({ ...blankEditEmployee(), account: 'US99887766', bank: 'bofaus3n' })).toMatchObject({
+    expect(buildEditPayload(EMP_1_ID, { ...blankEditDraft(), account: 'US99887766', bank: 'bofaus3n' })).toMatchObject({
       accountNumber: 'US99887766',
       bankCode: 'BOFAUS3N',
     });
     expect(
-      buildEditPatch({
-        ...blankEditEmployee(),
+      buildEditPayload(EMP_1_ID, {
+        ...blankEditDraft(),
         account: 'US99887766',
-        clear: { ...blankEditEmployee().clear, bank: true },
+        clear: { ...blankEditDraft().clear, bank: true },
       }),
     ).toMatchObject({
       accountNumber: 'US99887766',
@@ -762,19 +781,17 @@ describe('HR Stage 41 S41-3: Quick-Add + Magic Link, Missing-Docs Badges, Peek P
       .mockResolvedValueOnce(createdLink);
 
     const onSaved = vi.fn();
-    const container = mount(<AddForm isGlobalOrg={true} orgSlug="demo-org" onClose={() => undefined} onSaved={onSaved} />);
-    Object.defineProperty(globalThis, 'localStorage', {
-      value: { setItem: localSetSpy, getItem: vi.fn(), removeItem: vi.fn() },
-      configurable: true,
+    const container = mount(<AddForm isGlobalOrg={true} orgSlug="demo-org" onClose={() => undefined} onSaved={onSaved} />, {
+      location: {
+        pathname: '/demo-org/hr/employees',
+        search: '',
+        hash: '',
+        origin: 'https://app.ludy.so',
+      },
     });
-    Object.defineProperty(globalThis, 'sessionStorage', {
-      value: { setItem: sessionSetSpy, getItem: vi.fn(), removeItem: vi.fn() },
-      configurable: true,
-    });
-    Object.defineProperty(globalThis.navigator, 'clipboard', {
-      value: { writeText: clipboardWriteSpy },
-      configurable: true,
-    });
+    stubProperty(globalThis, 'localStorage', { setItem: localSetSpy, getItem: vi.fn(), removeItem: vi.fn() });
+    stubProperty(globalThis, 'sessionStorage', { setItem: sessionSetSpy, getItem: vi.fn(), removeItem: vi.fn() });
+    stubProperty(globalThis.navigator, 'clipboard', { writeText: clipboardWriteSpy });
 
     const nameInput = container.querySelector('#hr-add-name')!;
     const wageInput = container.querySelector('#hr-add-wage')!;
@@ -845,18 +862,13 @@ describe('HR Stage 41 S41-3: Quick-Add + Magic Link, Missing-Docs Badges, Peek P
     expect(readInitialOnboardingFilter('?onboarding=pending')).toBe('pending');
     expect(readInitialOnboardingFilter('?onboarding=other')).toBe('');
 
-    const container = mount(<HrEmployeesPage />);
-    Object.defineProperty(globalThis.window, 'location', {
-      value: {
+    const container = mount(<HrEmployeesPage />, {
+      location: {
         pathname: '/demo-org/hr/employees',
         search: '?missing=payroll_blocking',
         hash: '',
         origin: 'https://app.ludy.so',
       },
-      configurable: true,
-    });
-    await act(async () => {
-      for (const listener of testState.routerResolvedListeners) listener();
     });
     await waitUntil(
       () => container.querySelector('[data-testid="hr-employee-completeness-badge"]') !== null,
@@ -1181,6 +1193,7 @@ describe('HR Stage 41 S41-3: Quick-Add + Magic Link, Missing-Docs Badges, Peek P
     await act(async () => {
       root?.unmount();
       root = null;
+      dom?.setMountedRoot(null);
     });
     await act(async () => {
       resolveInFlightApprove?.({ inviteId: INVITE_SUBMITTED_ID, employeeId: EMP_1_ID, status: 'approved' });
@@ -1240,35 +1253,15 @@ describe('HR Stage 41 S41-3: Quick-Add + Magic Link, Missing-Docs Badges, Peek P
       return new Response('{}', { status: 404 });
     }) as typeof fetch;
 
-    dom = createScopedDomHarness();
-    dom.installScopedDom();
     const replaceStateSpy = vi.fn();
-    Object.defineProperty(globalThis.window, 'location', {
-      value: {
+    const container = mount(<PreboardingPublicPage />, {
+      location: {
         pathname: '/-/preboard',
         search: '',
         hash: `#${VALID_TOKEN}`,
         origin: 'https://app.ludy.so',
       },
-      configurable: true,
-    });
-    Object.defineProperty(globalThis.window, 'history', {
-      value: { replaceState: replaceStateSpy },
-      configurable: true,
-    });
-    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
-    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
-    const container = dom.document.createElement('div');
-    dom.document.body.appendChild(container);
-    root = createRoot(container as unknown as Element);
-    act(() => {
-      root?.render(
-        <QueryClientProvider client={testState.queryClient}>
-          <I18nProvider>
-            <PreboardingPublicPage />
-          </I18nProvider>
-        </QueryClientProvider>,
-      );
+      history: { replaceState: replaceStateSpy },
     });
 
     await waitUntil(
@@ -1293,11 +1286,18 @@ describe('HR Stage 41 S41-3: Quick-Add + Magic Link, Missing-Docs Badges, Peek P
     expect(container.querySelector('[data-testid="preboarding-global-bank-routing"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="preboarding-emergency-contact"]')).not.toBeNull();
 
-    // Toggle reveals already-filled fields.
+    // Toggle reveals already-filled fields; collapsing again excludes any hidden draft from submit.
     await act(async () => {
       clickNode(container.querySelector('[data-testid="preboarding-public-toggle-filled"]')!);
     });
     expect(container.querySelector('[data-testid="preboarding-phone"]')).not.toBeNull();
+    await act(async () => {
+      setInputValue(container.querySelector('[data-testid="preboarding-phone"]')!, '+1 555-9999');
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="preboarding-public-toggle-filled"]')!);
+    });
+    expect(container.querySelector('[data-testid="preboarding-phone"]')).toBeNull();
 
     // Fill Global fields and submit.
     await act(async () => {
@@ -1332,6 +1332,7 @@ describe('HR Stage 41 S41-3: Quick-Add + Magic Link, Missing-Docs Badges, Peek P
       bankAccount: 'US0099887766',
       emergencyContact: 'Casey Brooks +1 555-0144',
     });
+    expect(submittedPayloads[0]?.phone).toBeUndefined();
     expect(submittedPayloads[0]?.insuranceNumber).toBeUndefined();
     expect(HR_PREBOARDING_PDPL_NOTICE_VERSION).toBe('2026-pdpl-v1');
 
