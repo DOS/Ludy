@@ -918,6 +918,7 @@ function ClientHandoverTabPanel({
   const [editorMode, setEditorMode] = useState<'edit' | 'preview'>('edit');
   const [printOpen, setPrintOpen] = useState(initialPrintOpen);
   const [publishConfirmOpen, setPublishConfirmOpen] = useState(false);
+  const [requireZeroCriticalSnags, setRequireZeroCriticalSnags] = useState(true);
 
   const defaultPortalLinkId = useMemo(() => {
     const snapLinkId = pack.snapshot.portal.activeLinkId;
@@ -1034,6 +1035,8 @@ function ClientHandoverTabPanel({
 
   const milestoneStats = useMemo(() => summarizeHandoverMilestones(pack.snapshot), [pack.snapshot]);
   const billed = useMemo(() => resolveHandoverBilledTotal(pack.snapshot.budget), [pack.snapshot.budget]);
+  const snapshotSnags = pack.snapshot.snags ?? null;
+  const openCriticalSnagCount = snapshotSnags?.openCriticalSnagCount ?? 0;
   const formatDay = (iso: string) => f.date(vietnamToday(new Date(iso)));
 
   const summaryLength = effectiveSummaryForSave.trim().length;
@@ -1092,6 +1095,7 @@ function ClientHandoverTabPanel({
       projectId: project.id,
       packId: pack.id,
       portalLinkId: selectedPortalLink.id,
+      requireZeroCriticalSnags,
       ...(trimmedTitle ? { title: trimmedTitle } : {}),
       idempotencyKey: crypto.randomUUID(),
     });
@@ -1163,6 +1167,21 @@ function ClientHandoverTabPanel({
           )}
         </div>
       </div>
+
+      {openCriticalSnagCount > 0 && (
+        <Alert
+          className="border-destructive/40 bg-destructive/10"
+          role="alert"
+          data-testid="handover-critical-snags-banner"
+        >
+          <AlertDescription className="text-xs font-medium text-foreground">
+            {t('snagReadinessBanner', {
+              count: openCriticalSnagCount,
+              open: snapshotSnags?.openSnagCount ?? openCriticalSnagCount,
+            })}
+          </AlertDescription>
+        </Alert>
+      )}
 
       {pack.snapshot.retainer?.configured && (
         <div
@@ -1322,32 +1341,47 @@ function ClientHandoverTabPanel({
           </div>
 
           {!isPublished && canManage && (
-            livePortalLinks.length > 0 ? (
-              <div className="space-y-1.5">
-                <Label htmlFor={portalSelectId}>{t('portalLinkLabel')}</Label>
-                <NativeSelect
-                  id={portalSelectId}
-                  value={selectedPortalLinkId}
-                  onChange={(e) => setSelectedPortalLinkId(e.target.value)}
-                  disabled={publishMutation.isPending}
-                  className="w-full [&>select]:min-h-11"
-                  data-testid="handover-portal-link-select"
+            <div className="space-y-2">
+              {livePortalLinks.length > 0 ? (
+                <div className="space-y-1.5">
+                  <Label htmlFor={portalSelectId}>{t('portalLinkLabel')}</Label>
+                  <NativeSelect
+                    id={portalSelectId}
+                    value={selectedPortalLinkId}
+                    onChange={(e) => setSelectedPortalLinkId(e.target.value)}
+                    disabled={publishMutation.isPending}
+                    className="w-full [&>select]:min-h-11"
+                    data-testid="handover-portal-link-select"
+                  >
+                    {livePortalLinks.map((link) => (
+                      <NativeSelectOption key={link.id} value={link.id}>
+                        {link.label}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+              ) : (
+                <p
+                  className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+                  data-testid="handover-no-portal-link-hint"
                 >
-                  {livePortalLinks.map((link) => (
-                    <NativeSelectOption key={link.id} value={link.id}>
-                      {link.label}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
+                  {t('portalNoActiveLinkHint')}
+                </p>
+              )}
+
+              <div className="space-y-1 rounded-md border border-border bg-muted/20 px-3 py-2">
+                <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-xs font-medium text-foreground">
+                  <Checkbox
+                    data-testid="handover-require-zero-critical-snags-toggle"
+                    checked={requireZeroCriticalSnags}
+                    disabled={publishMutation.isPending}
+                    onCheckedChange={(checked) => setRequireZeroCriticalSnags(checked === true)}
+                  />
+                  <span>{t('requireZeroCriticalSnagsLabel')}</span>
+                </label>
+                <p className="text-xs text-muted-foreground">{t('requireZeroCriticalSnagsHint')}</p>
               </div>
-            ) : (
-              <p
-                className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
-                data-testid="handover-no-portal-link-hint"
-              >
-                {t('portalNoActiveLinkHint')}
-              </p>
-            )
+            </div>
           )}
 
           {isPublished && (
