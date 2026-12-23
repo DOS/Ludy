@@ -300,60 +300,88 @@ describe('app-rail-pins', () => {
     unsubscribe();
   });
 
-  it('serializes rapid edits, queues pre-hydration edits, guards org switches, and retries dirty saves (#12196)', async () => {
+  it('serializes rapid edits, queues idempotent pre-hydration edits, guards A->null->B switches, flushes on return, and retries dirty saves (#12196)', async () => {
     const scopeA = { orgId: 'org-a', userId: 'user-1' };
     const scopeB = { orgId: 'org-b', userId: 'user-1' };
-    const resolvers: Array<(v: { pinnedPaths: string[]; updatedAt: string }) => void> = [];
-    const sentPayloads: string[][] = [];
-    const savedCallbacks: Array<{ scopeKey: string; paths: string[] }> = [];
+    const deferreds: Array<{
+      resolve: (v: { pinnedPaths: string[]; updatedAt: string }) => void;
+      reject: (e: Error) => void;
+    }> = [];
+    const sentPayloads: Array<{ slug: string; paths: string[] }> = [];
+    const savedCallbacks: Array<{ scopeKey: string; slug: string; paths: string[] }> = [];
 
     const controller = createAppRailPinSyncController({
-      saveToServer: (paths) => {
-        sentPayloads.push(paths);
-        return new Promise((resolve) => {
-          resolvers.push(resolve);
+      saveToServer: (slug, paths) => {
+        sentPayloads.push({ slug, paths });
+        return new Promise((resolve, reject) => {
+          deferreds.push({ resolve, reject });
         });
       },
-      onServerSaved: (scopeKey, saved) => {
-        savedCallbacks.push({ scopeKey, paths: saved.pinnedPaths });
+      onServerSaved: (scopeKey, slug, saved) => {
+        savedCallbacks.push({ scopeKey, slug, paths: saved.pinnedPaths });
       },
     });
 
-    // 1. Pre-hydration edit on a new device queues on top of hydrated server pins instead of clobbering them.
+    // 1. Pre-hydration toggle on a new device queues idempotent 'pin' intent so replaying on server data that already has it never inverts.
     controller.setActiveScope('user-1:org-a');
-    controller.applyEdit(scopeA, 'user-1:org-a', { type: 'toggle', to: '/$slug/deals' });
-    expect(sentPayloads).toEqual([]); // Not sent before hydration!
-    controller.onServerData(scopeA, 'user-1:org-a', {
+    controller.applyEdit(scopeA, 'user-1:org-a', 'org-a', { type: 'toggle', to: '/$slug/tasks' });
+    controller.applyEdit(scopeA, 'user-1:org-a', 'org-a', { type: 'toggle', to: '/$slug/deals' });
+    expect(sentPayloads).toEqual([]);
+    controller.onServerData(scopeA, 'user-1:org-a', 'org-a', {
       pinnedPaths: ['/$slug/tasks', '/$slug/future-screen'],
       updatedAt: '2026-12-23T00:00:00.000Z',
     });
     expect(readAppRailPins(scopeA)).toEqual(['/$slug/tasks', '/$slug/deals']);
-    // Unknown server path '/$slug/future-screen' is preserved in the save payload!
-    expect(sentPayloads).toEqual([['/$slug/tasks', '/$slug/deals', '/$slug/future-screen']]);
+    expect(sentPayloads).toEqual([{ slug: 'org-a', paths: ['/$slug/tasks', '/$slug/deals', '/$slug/future-screen'] }]);
 
-    // 2. Rapid edits while a save is in flight coalesce into one follow-up save (never concurrent out-of-order).
-    controller.applyEdit(scopeA, 'user-1:org-a', { type: 'toggle', to: '/$slug/inbox' });
-    controller.applyEdit(scopeA, 'user-1:org-a', { type: 'reorder', to: '/$slug/inbox', direction: 'up' });
-    expect(sentPayloads).toHaveLength(1); // Still only 1 in flight!
+    // 2. Rapid edits while save is in flight coalesce into one pending save.
+    controller.applyEdit(scopeA, 'user-1:org-a', 'org-a', { type: 'toggle', to: '/$slug/inbox' });
+    controller.applyEdit(scopeA, 'user-1:org-a', 'org-a', { type: 'reorder', to: '/$slug/inbox', direction: 'up' });
+    expect(sentPayloads).toHaveLength(1);
 
-    resolvers.shift()!({ pinnedPaths: sentPayloads[0]!, updatedAt: '2026-12-23T00:00:01.000Z' });
+    // 3. Switching A -> null -> B before A's save resolves prevents A from flushing into B or publishing to B's cache.
+    controller.setActiveScope(null);
+    deferreds.shift()!.resolve({ pinnedPaths: sentPayloads[0]!.paths, updatedAt: '2026-12-23T00:00:01.000Z' });
     await Promise.resolve();
     await Promise.resolve();
-    expect(sentPayloads).toHaveLength(2);
-    expect(sentPayloads[1]).toEqual(['/$slug/tasks', '/$slug/inbox', '/$slug/deals', '/$slug/future-screen']);
+    expect(savedCallbacks).toEqual([]);
+    expect(sentPayloads).toHaveLength(1); // Did NOT flush while activeScope is null.
 
-    // 3. Switching to org B before org A's save resolves prevents org A from polluting org B's cache.
     controller.setActiveScope('user-1:org-b');
-    resolvers.shift()!({ pinnedPaths: sentPayloads[1]!, updatedAt: '2026-12-23T00:00:02.000Z' });
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(savedCallbacks).toEqual([{ scopeKey: 'user-1:org-a', paths: sentPayloads[0]! }]);
-
-    // Org B hydrates independently even while org A had saves.
-    controller.onServerData(scopeB, 'user-1:org-b', {
+    controller.onServerData(scopeB, 'user-1:org-b', 'org-b', {
       pinnedPaths: ['/$slug/contacts'],
       updatedAt: '2026-12-23T00:00:00.000Z',
     });
     expect(readAppRailPins(scopeB)).toEqual(['/$slug/contacts']);
+
+    // 4. Returning to A flushes the stranded pending payload cleanly with org-a's slug.
+    controller.setActiveScope('user-1:org-a');
+    controller.onServerData(scopeA, 'user-1:org-a', 'org-a', {
+      pinnedPaths: ['/$slug/tasks', '/$slug/deals'],
+      updatedAt: '2026-12-23T00:00:01.000Z',
+    });
+    expect(sentPayloads).toHaveLength(2);
+    expect(sentPayloads[1]).toEqual({
+      slug: 'org-a',
+      paths: ['/$slug/tasks', '/$slug/inbox', '/$slug/deals', '/$slug/future-screen'],
+    });
+
+    // 5. Failed save marks scope dirty in localStorage and retries on next onServerData instead of overwriting with stale server data.
+    deferreds.shift()!.reject(new Error('503 Service Unavailable'));
+    await Promise.resolve();
+    await Promise.resolve();
+    controller.onServerData(scopeA, 'user-1:org-a', 'org-a', {
+      pinnedPaths: ['/$slug/tasks'],
+      updatedAt: '2026-12-23T00:00:01.000Z',
+    });
+    expect(sentPayloads).toHaveLength(3);
+    expect(sentPayloads[2]).toEqual({
+      slug: 'org-a',
+      paths: ['/$slug/tasks', '/$slug/inbox', '/$slug/deals'],
+    });
+    deferreds.shift()!.resolve({ pinnedPaths: sentPayloads[2]!.paths, updatedAt: '2026-12-23T00:00:03.000Z' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(savedCallbacks).toEqual([{ scopeKey: 'user-1:org-a', slug: 'org-a', paths: sentPayloads[2]!.paths }]);
   });
 });

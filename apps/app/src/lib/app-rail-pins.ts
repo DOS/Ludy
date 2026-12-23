@@ -413,6 +413,7 @@ export function useAppRailPins(
 
 export type AppRailPinEditOp =
   | { type: 'toggle'; to: NavItem['to'] }
+  | { type: 'pin'; to: NavItem['to'] }
   | { type: 'unpin'; to: NavItem['to'] }
   | { type: 'reorder'; to: NavItem['to']; direction: 'up' | 'down'; visiblePaths?: ReadonlySet<string> | undefined };
 
@@ -423,8 +424,8 @@ export interface AppRailPinSyncSaved {
 
 export interface AppRailPinSyncControllerOptions {
   maxServerPaths?: number | undefined;
-  saveToServer: (pinnedPaths: string[]) => Promise<AppRailPinSyncSaved>;
-  onServerSaved?: ((scopeKey: string, saved: AppRailPinSyncSaved) => void) | undefined;
+  saveToServer: (slug: string, pinnedPaths: string[]) => Promise<AppRailPinSyncSaved>;
+  onServerSaved?: ((scopeKey: string, slug: string, saved: AppRailPinSyncSaved) => void) | undefined;
 }
 
 interface ScopeSyncState {
@@ -433,11 +434,51 @@ interface ScopeSyncState {
   inFlight: boolean;
   dirty: boolean;
   pendingPayload: string[] | null;
+  pendingSlug: string | null;
   queuedOps: AppRailPinEditOp[];
   unknownServerPaths: string[];
 }
 
+function dirtyStorageKey(scope: AppRailPinsScope): string | null {
+  const base = appRailPinsStorageKey(scope);
+  return base ? `${base}:dirty` : null;
+}
+
+function readDirtyFlag(scope: AppRailPinsScope): boolean {
+  const key = dirtyStorageKey(scope);
+  if (!key) return false;
+  const store = scope.storage ?? browserStorageOrNull();
+  if (!store) return false;
+  try {
+    return store.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeDirtyFlag(scope: AppRailPinsScope, dirty: boolean): void {
+  const key = dirtyStorageKey(scope);
+  if (!key) return;
+  const store = scope.storage ?? browserStorageOrNull();
+  if (!store) return;
+  try {
+    if (dirty) {
+      store.setItem(key, '1');
+    } else if (typeof store.removeItem === 'function') {
+      store.removeItem(key);
+    } else {
+      store.setItem(key, '0');
+    }
+  } catch {
+    // Ignore storage quota / private mode errors.
+  }
+}
+
 function applyPinEditOp(list: readonly NavItem['to'][], op: AppRailPinEditOp): NavItem['to'][] {
+  if (op.type === 'pin') {
+    if (!isCanonicalPinnablePath(op.to)) return [...list];
+    return list.includes(op.to) ? [...list] : [...list, op.to];
+  }
   if (op.type === 'toggle') {
     if (!isCanonicalPinnablePath(op.to)) return [...list];
     return list.includes(op.to) ? list.filter((item) => item !== op.to) : [...list, op.to];
@@ -463,28 +504,30 @@ function applyPinEditOp(list: readonly NavItem['to'][], op: AppRailPinEditOp): N
 
 /**
  * Coordinates optimistic localStorage updates with serialized, per-scope Postgres sync (#12196):
+ * - Binds every save explicitly to its org `slug` and only flushes/publishes when that scope is active
+ *   (never flushing or publishing when `activeScopeKey` is `null` or another org).
  * - At most one `set` request in flight per user+org scope (coalescing rapid edits so older
  *   requests can never overwrite newer ones in Postgres).
  * - Edits triggered before initial `navPrefs.get` hydration are applied optimistically locally
- *   and queued to replay on top of the hydrated server list so a new device never clobbers
- *   existing server pins.
+ *   and queued as idempotent intents (`pin`/`unpin`/`reorder`) to replay on top of the hydrated list.
  * - Preserves unknown server paths (from newer client builds during rolling deploys) when saving.
- * - Tracks failed saves as dirty per scope and retries on subsequent hydration/online events.
+ * - Persists failed-save dirty state per scope in localStorage and retries on hydration / reconnect.
  */
 export function createAppRailPinSyncController(options: AppRailPinSyncControllerOptions) {
   const maxServerPaths = options.maxServerPaths ?? 50;
   const states = new Map<string, ScopeSyncState>();
   let activeScopeKey: string | null = null;
 
-  const getState = (scopeKey: string): ScopeSyncState => {
+  const getState = (scopeKey: string, scope?: AppRailPinsScope): ScopeSyncState => {
     let state = states.get(scopeKey);
     if (!state) {
       state = {
         hydrated: false,
         migrated: false,
         inFlight: false,
-        dirty: false,
+        dirty: scope ? readDirtyFlag(scope) : false,
         pendingPayload: null,
+        pendingSlug: null,
         queuedOps: [],
         unknownServerPaths: [],
       };
@@ -505,37 +548,42 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
     return combined;
   };
 
-  const flushScope = (scopeKey: string): void => {
-    const state = getState(scopeKey);
+  const flushScope = (scope: AppRailPinsScope, scopeKey: string, slug: string): void => {
+    const state = getState(scopeKey, scope);
     if (state.inFlight || state.pendingPayload === null) return;
-    if (activeScopeKey !== null && activeScopeKey !== scopeKey) return;
+    if (activeScopeKey !== scopeKey) return;
     const payload = state.pendingPayload;
+    const targetSlug = state.pendingSlug ?? slug;
     state.pendingPayload = null;
+    state.pendingSlug = null;
     state.inFlight = true;
     void options
-      .saveToServer(payload)
+      .saveToServer(targetSlug, payload)
       .then((saved) => {
         state.dirty = false;
-        if (activeScopeKey === null || activeScopeKey === scopeKey) {
-          options.onServerSaved?.(scopeKey, saved);
+        writeDirtyFlag(scope, false);
+        if (activeScopeKey === scopeKey) {
+          options.onServerSaved?.(scopeKey, targetSlug, saved);
         }
       })
       .catch(() => {
-        // Offline / transient network error: mark dirty so next hydration or reconnect retries.
+        // Offline / transient network error: persist dirty flag so reload, refetch, or reconnect retries.
         state.dirty = true;
+        writeDirtyFlag(scope, true);
       })
       .finally(() => {
         state.inFlight = false;
-        if (state.pendingPayload !== null && (activeScopeKey === null || activeScopeKey === scopeKey)) {
-          flushScope(scopeKey);
+        if (state.pendingPayload !== null && activeScopeKey === scopeKey) {
+          flushScope(scope, scopeKey, targetSlug);
         }
       });
   };
 
-  const enqueueSave = (scopeKey: string, localPins: readonly NavItem['to'][]): void => {
-    const state = getState(scopeKey);
+  const enqueueSave = (scope: AppRailPinsScope, scopeKey: string, slug: string, localPins: readonly NavItem['to'][]): void => {
+    const state = getState(scopeKey, scope);
     state.pendingPayload = buildServerPayload(localPins, state.unknownServerPaths);
-    flushScope(scopeKey);
+    state.pendingSlug = slug;
+    flushScope(scope, scopeKey, slug);
   };
 
   return {
@@ -543,17 +591,21 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
       activeScopeKey = scopeKey;
     },
 
-    onServerData(scope: AppRailPinsScope, scopeKey: string, data: AppRailPinSyncSaved): void {
-      const state = getState(scopeKey);
+    onServerData(scope: AppRailPinsScope, scopeKey: string, slug: string, data: AppRailPinSyncSaved): void {
+      const state = getState(scopeKey, scope);
       const unknown = data.pinnedPaths.filter((p) => !isCanonicalPinnablePath(p));
       state.unknownServerPaths = Array.from(new Set(unknown));
 
-      if (state.inFlight || state.pendingPayload !== null) return;
+      if (state.inFlight) return;
+      if (state.pendingPayload !== null) {
+        flushScope(scope, scopeKey, slug);
+        return;
+      }
 
-      // If a previous save failed while offline, retry local state before letting stale server data overwrite it.
+      // If a previous save failed while offline (or before reload), retry local state before letting stale server data overwrite it.
       if (state.dirty) {
         state.hydrated = true;
-        enqueueSave(scopeKey, readAppRailPins(scope));
+        enqueueSave(scope, scopeKey, slug, readAppRailPins(scope));
         return;
       }
 
@@ -566,7 +618,7 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
           let next: NavItem['to'][] = [...base];
           for (const op of ops) next = applyPinEditOp(next, op);
           const merged = replaceAppRailPins(scope, next);
-          enqueueSave(scopeKey, merged);
+          enqueueSave(scope, scopeKey, slug, merged);
         }
         return;
       }
@@ -576,43 +628,55 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
       if (state.queuedOps.length > 0) {
         state.queuedOps.splice(0);
         state.migrated = true;
-        enqueueSave(scopeKey, readAppRailPins(scope));
+        enqueueSave(scope, scopeKey, slug, readAppRailPins(scope));
         return;
       }
       if (!state.migrated) {
         state.migrated = true;
         const localPins = readAppRailPins(scope);
         if (localPins.length > 0) {
-          enqueueSave(scopeKey, localPins);
+          enqueueSave(scope, scopeKey, slug, localPins);
         }
       }
     },
 
-    applyEdit(scope: AppRailPinsScope, scopeKey: string, op: AppRailPinEditOp): readonly NavItem['to'][] {
-      const state = getState(scopeKey);
+    applyEdit(scope: AppRailPinsScope, scopeKey: string, slug: string, op: AppRailPinEditOp): readonly NavItem['to'][] {
+      const state = getState(scopeKey, scope);
       const prev = readAppRailPins(scope);
       const next =
         op.type === 'toggle'
           ? toggleAppRailPin(scope, op.to)
-          : op.type === 'unpin'
-            ? unpinAppRailItem(scope, op.to)
-            : reorderAppRailPin(scope, op.to, op.direction, op.visiblePaths);
+          : op.type === 'pin'
+            ? prev.includes(op.to)
+              ? prev
+              : toggleAppRailPin(scope, op.to)
+            : op.type === 'unpin'
+              ? unpinAppRailItem(scope, op.to)
+              : reorderAppRailPin(scope, op.to, op.direction, op.visiblePaths);
 
       if (next.length === prev.length && next.every((item, idx) => item === prev[idx])) {
         return next;
       }
       if (!state.hydrated) {
-        state.queuedOps.push(op);
+        // Resolve toggle into an idempotent pin/unpin intent so replay on top of hydrated server data never inverts.
+        const resolvedOp: AppRailPinEditOp =
+          op.type === 'toggle' ? { type: next.includes(op.to) ? 'pin' : 'unpin', to: op.to } : op;
+        state.queuedOps.push(resolvedOp);
         return next;
       }
-      enqueueSave(scopeKey, next);
+      enqueueSave(scope, scopeKey, slug, next);
       return next;
     },
 
-    retryDirty(scope: AppRailPinsScope, scopeKey: string): void {
-      const state = getState(scopeKey);
-      if (state.dirty && !state.inFlight) {
-        enqueueSave(scopeKey, readAppRailPins(scope));
+    retryDirty(scope: AppRailPinsScope, scopeKey: string, slug: string): void {
+      const state = getState(scopeKey, scope);
+      if (state.inFlight) return;
+      if (state.pendingPayload !== null) {
+        flushScope(scope, scopeKey, slug);
+        return;
+      }
+      if (state.dirty) {
+        enqueueSave(scope, scopeKey, slug, readAppRailPins(scope));
       }
     },
   };

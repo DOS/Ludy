@@ -27,7 +27,7 @@ import { normalizeOrgCurrency, OrgCurrencyProvider, useFormat, useLocaleSetting 
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { useAnimatedPresence } from '../lib/animated-presence.ts';
 
-import { client, orpc } from '../lib/api.ts';
+import { clientForOrg, orpc } from '../lib/api.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { reconcileShellCacheUser } from '../lib/shell-cache.ts';
@@ -463,8 +463,15 @@ export function OrgLayout() {
   if (!pinSyncRef.current) {
     pinSyncRef.current = createAppRailPinSyncController({
       maxServerPaths: MAX_MEMBER_NAV_PINNED_PATHS,
-      saveToServer: (paths) => client.navPrefs.set({ pinnedPaths: paths }),
-      onServerSaved: (_scopeKey, saved) => {
+      saveToServer: async (targetSlug, paths) => {
+        if (getCurrentOrg() === targetSlug) {
+          await activeQueryClientRef.current.cancelQueries({ queryKey: orpc.navPrefs.get.queryKey() });
+        }
+        return clientForOrg(targetSlug).navPrefs.set({ pinnedPaths: paths });
+      },
+      onServerSaved: (_scopeKey, targetSlug, saved) => {
+        if (getCurrentOrg() !== targetSlug) return;
+        void activeQueryClientRef.current.cancelQueries({ queryKey: orpc.navPrefs.get.queryKey() });
         activeQueryClientRef.current.setQueryData(orpc.navPrefs.get.queryKey(), saved);
       },
     });
@@ -472,28 +479,28 @@ export function OrgLayout() {
   pinSyncRef.current.setActiveScope(pinScopeKey);
   useEffect(() => {
     if (!pinScope || !pinScopeKey || !navPrefsQuery.data || navPrefsQuery.isPlaceholderData) return;
-    pinSyncRef.current?.onServerData(pinScope, pinScopeKey, navPrefsQuery.data);
-  }, [pinScope, pinScopeKey, navPrefsQuery.data, navPrefsQuery.isPlaceholderData]);
+    pinSyncRef.current?.onServerData(pinScope, pinScopeKey, slug, navPrefsQuery.data);
+  }, [pinScope, pinScopeKey, slug, navPrefsQuery.data, navPrefsQuery.dataUpdatedAt, navPrefsQuery.isPlaceholderData]);
   useEffect(() => {
     if (!pinScope || !pinScopeKey) return;
-    const onOnline = () => pinSyncRef.current?.retryDirty(pinScope, pinScopeKey);
+    const onOnline = () => pinSyncRef.current?.retryDirty(pinScope, pinScopeKey, slug);
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
-  }, [pinScope, pinScopeKey]);
+  }, [pinScope, pinScopeKey, slug]);
   const pinnedNavItems = useMemo(() => resolvePinnedNavItems(pinnedPaths, NAV), [pinnedPaths, NAV]);
   const pinnedPathSet = useMemo(() => new Set<string>(pinnedPaths), [pinnedPaths]);
   const visiblePinnedPathSet = useMemo(() => new Set<string>(pinnedNavItems.map((item) => item.to)), [pinnedNavItems]);
   const handleTogglePin = (to: NavItem['to']) => {
     if (!pinScope || !pinScopeKey) return;
-    pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, { type: 'toggle', to });
+    pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, slug, { type: 'toggle', to });
   };
   const handleUnpinItem = (to: NavItem['to']) => {
     if (!pinScope || !pinScopeKey) return;
-    pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, { type: 'unpin', to });
+    pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, slug, { type: 'unpin', to });
   };
   const handleReorderPin = (to: NavItem['to'], direction: 'up' | 'down') => {
     if (!pinScope || !pinScopeKey) return;
-    pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, { type: 'reorder', to, direction, visiblePaths: visiblePinnedPathSet });
+    pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, slug, { type: 'reorder', to, direction, visiblePaths: visiblePinnedPathSet });
   };
   const recentScope = useMemo(
     () => ({ orgId: orgIdHere, userId: userIdHere }),
