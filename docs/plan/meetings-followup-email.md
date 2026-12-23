@@ -69,7 +69,7 @@ Three ways to get the addresses, from the smallest:
 3. The recorder edits, ticks "Tôi đã đọc" for Vy's words, ticks each external address, and clicks send. The server rebuilds the facts, runs the guards again, checks the limits and the suppression list, and queues the mail (`meetings.followup`).
 4. Replies come back to Hộp thư when the deployment receives mail (Reply-To), and L38 shows who answered.
 
-**Why the recap stays code-built.** A model that writes the facts can carry a transcript's injected line into a mail that leaves the company. Keeping the facts a list built from published, redacted rows is what makes the mail safe to send to a guest. A longer AI-written paragraph is possible (the guards of `meeting-followup-note.ts` exist) but adds the one risk this feature has; this note does not propose it for the first slices.
+**Why the recap stays code-built.** A model that writes the facts can carry a transcript's injected line into a mail that leaves the company. Keeping the facts a list built from published, redacted rows is what makes the mail safe to send to a guest. A longer AI-written recap is possible (the guards of `meeting-followup-note.ts` exist) but adds the one risk this feature has, so it is the last slice (S7) and optional: the first slices keep the facts code-built.
 
 ## 6. AI off, fail closed, PII, opt-out
 
@@ -88,9 +88,10 @@ Three ways to get the addresses, from the smallest:
 | S4 | Keep the raw invite addresses per meeting: migration, RLS, erase and retention hooks, personal-data registry, the sync call | M to L, protected path (migrations) | owner (retention), a lawyer's answer on third-party addresses, calendar scope (#3171, #3172) |
 | S5 | The dialog fills the attendees from S4; the send refuses a meeting whose consent policy forbids sharing outside the org | S to M | S4 |
 | S6 | Opt-out line in the footer and the reply "stop" to suppression | S to M | inbound mail on the deployment for the reply path |
-| S7 | Only if the owner picks B: the approval queue variant (ADR, proposal kind, approver rule, `ENGAGE_PROPOSALS` and the policy function, step-up) | L, Platform, protected paths | owner decision, a new ADR |
+| S7 | A fuller recap: one plain-language paragraph written by the recorder's own Vy from the PUBLISHED minutes only (summary lines, decisions, action item titles; never a transcript line, a draft or a note), through the AI budget meter, checked by the guards of `meeting-followup-note.ts` (no address, link, phone, figure, date or name that is not in the source) and by the send's re-check, shown to the recorder who ticks "Tôi đã đọc"; with AI off or a failed check the code-built list stays | M (a feature key in `meter.ts` and both member-Vy tables, the prompt, the guards, tests, a measurement on the gold minutes) | the owner's yes that a model-written paragraph may leave the company; no secret |
+| S8 | Only if the owner picks B: the approval queue variant (ADR, proposal kind, approver rule, `ENGAGE_PROPOSALS` and the policy function, step-up) | L, Platform, protected paths | owner decision, a new ADR |
 
-S2, S3 and S6 are independent and need nothing from the owner; S4 and S5 are the part the owner asked for and wait on S1.
+S2, S3 and S6 are independent and need nothing from the owner; S4 and S5 are the part the owner asked for and wait on S1; S7 waits on the owner's yes; S8 exists only under B.
 
 ## What needs a person (does not block S2 and S3)
 
