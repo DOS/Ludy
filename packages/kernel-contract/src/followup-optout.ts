@@ -114,8 +114,19 @@ const SIGNATURE_LINE_MAX = 60;
 
 // A closing word, then at most a name or a device after it ("thanks an", "best regards nguyen van a", "sent from my iphone"): a longer line is a sentence.
 const CLOSING_TAIL_WORDS_MAX = 4;
-// The closings that name a device or a mail client ("sent from my iphone", "gửi từ iPhone của tôi"): their tail is words of a sentence by nature ("my", "tôi"), so it is not read against the sentence words.
+// The closings that name a device or a mail client ("sent from my iphone", "gửi từ iPhone của tôi"): their tail is words of a sentence by nature ("my", "tôi"), so it is not read against the sentence words. It is read against the words of a
+// device or a mail client instead (#12198): after "sent from", "get outlook" or "gửi từ" only those words may follow, so "Sent from cancel the deal" is no signature. A device or client the list does not know is a miss, never a false stop.
 const DEVICE_CLOSINGS = new Set(['sent from', 'get outlook', 'gui tu']);
+const DEVICE_WORDS = new Set([
+  // the glue of "sent from my iPhone", "Get Outlook for iOS", "Yahoo Mail on Android", "Gửi từ iPhone của tôi"
+  'my', 'the', 'a', 'on', 'for', 'via', 'using', 'with', 'cua', 'toi', 'minh', 'em', 'anh', 'chi',
+  // devices and platforms
+  'iphone', 'ipad', 'ipod', 'ios', 'android', 'samsung', 'galaxy', 'pixel', 'huawei', 'xiaomi', 'oppo', 'vivo', 'nokia', 'blackberry', 'windows', 'mac', 'macbook', 'laptop', 'computer', 'tablet', 'phone', 'smartphone', 'mobile', 'device', 'watch',
+  // mail clients and services
+  'outlook', 'gmail', 'yahoo', 'mail', 'email', 'app', 'zimbra', 'thunderbird', 'spark', 'superhuman',
+  // Vietnamese: điện thoại, di động, máy tính, bảng, thiết bị
+  'dien', 'thoai', 'di', 'dong', 'may', 'tinh', 'bang', 'thiet', 'bi',
+]);
 function closing(line: string): boolean {
   const folded = fold(key(line));
   return CLOSINGS.some((word) => {
@@ -123,7 +134,8 @@ function closing(line: string): boolean {
     if (!folded.startsWith(`${word} `)) return false;
     const tail = folded.slice(word.length + 1).split(' ');
     // A name or a short thanks after the closing word, never a sentence ("thanks dừng dự án luôn", "thanks halt it all").
-    return tail.length <= CLOSING_TAIL_WORDS_MAX && (DEVICE_CLOSINGS.has(word) || !tail.some((w) => SENTENCE_WORDS.has(w)));
+    if (tail.length > CLOSING_TAIL_WORDS_MAX) return false;
+    return DEVICE_CLOSINGS.has(word) ? tail.every((w) => DEVICE_WORDS.has(w)) : !tail.some((w) => SENTENCE_WORDS.has(w));
   });
 }
 
@@ -131,7 +143,7 @@ function closing(line: string): boolean {
 // second sentence under a closing ("Thanks" then "stop the project") stops nothing. A real name that holds one ("Dũng") is a miss, never a false stop. The check does not read capitals: a reply typed in upper or lower case reads the same.
 const SENTENCE_WORDS = new Set([
   'i', 'me', 'my', 'we', 'you', 'your', 'the', 'is', 'are', 'was', 'be', 'to', 'it', 'this', 'that', 'please', 'pls', 'plz', 'stop', 'mean', 'call', 'back', 'not', 'no', 'do', 'dont', 'cant', 'can', 'will', 'want', 'need', 'but', 'now', 'today', 'tomorrow', 'project', 'unsubscribe', 'remove',
-  'halt', 'cancel', 'pause', 'terminate', 'suspend', 'abort', 'quit', 'revoke', 'withdraw', 'delete', 'kill', 'end', 'huy', 'dung', 'ngung', 'khong', 'chua', 'hay', 'toi', 'minh', 'xin', 'muon', 'nhe', 'nha', 'duoc', 'du', 'lai', 'gui', 'nhan', 'thu', 'viec', 'cho', 'dau', 'roi', 'va',
+  'halt', 'cancel', 'pause', 'postpone', 'freeze', 'defer', 'delay', 'terminate', 'suspend', 'abort', 'quit', 'revoke', 'withdraw', 'delete', 'kill', 'end', 'huy', 'dung', 'ngung', 'khong', 'chua', 'hay', 'toi', 'minh', 'xin', 'muon', 'nhe', 'nha', 'duoc', 'du', 'lai', 'gui', 'nhan', 'thu', 'viec', 'cho', 'dau', 'roi', 'va',
 ]);
 const PHONE_LINE = /^(?:(?:tel|phone|mobile|zalo|sđt|đt|dt)\s*[:.]?\s*)?\+?[\d\s().-]{6,20}$/iu;
 const NAME_WORDS_MAX = 5;
@@ -143,7 +155,10 @@ function signatureLine(line: string): boolean {
   if (closing(text) || PHONE_LINE.test(text)) return true;
   if (/[.!?;:@/\\]/u.test(text)) return false;
   const words = fold(text.toLowerCase()).replace(/[,'’]/gu, ' ').split(/\s+/u).filter((w) => w !== '');
-  return words.length > 0 && words.length <= NAME_WORDS_MAX && !words.some((w) => SENTENCE_WORDS.has(w));
+  // "hoãn" (postpone, a tilde) folds to the same letters as the given name "Hoàn" (a grave accent) (#12198). With its tilde it is the instruction, anywhere in the line; written without marks ("hoan hop dong") it is read as the instruction too,
+  // except at the end of the line, where a Vietnamese name has its given name ("Nguyễn Văn Hoàn", "Hoan"): a name with it in the middle ("Phạm Hoàn Kiếm") is a miss, never a false stop.
+  if (/ho\u00e3n/u.test(text.toLowerCase().normalize('NFC'))) return false;
+  return words.length > 0 && words.length <= NAME_WORDS_MAX && !words.some((w, at) => SENTENCE_WORDS.has(w) || (w === 'hoan' && at < words.length - 1));
 }
 
 /**
