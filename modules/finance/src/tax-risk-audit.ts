@@ -1017,7 +1017,7 @@ export async function readCitDecree441Candidates(
     const hasVerifiedBankSettlement =
       docSettlements.paidByCheck.has(d.id) || (totalDec.greaterThan(0) && settledDec.greaterThanOrEqualTo(totalDec));
     const unpaidDec = Decimal.max(money(0), totalDec.minus(settledDec));
-    const apEligibleAmount = d.has_live_je ? Decimal.min(unpaidDec, money(d.credit_331_amount)) : unpaidDec;
+    const apEligibleAmount = d.has_live_je ? Decimal.min(unpaidDec, money(d.credit_331_amount)) : money(0);
     const isForm01TndnDocument = d.invoice_number.trim() === '' && money(d.vat_amount).isZero();
     const series = d.invoice_series.trim();
     const num = d.invoice_number.trim();

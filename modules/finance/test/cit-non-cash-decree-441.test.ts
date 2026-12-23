@@ -770,6 +770,34 @@ describe('Decree 441 AP cash voucher dedup scoping and keyset pagination (#12060
     expect(resolved.get('cv-mixed')).toBe('5500000');
     expect(resolved.get('cv-before-late-posting')).toBe('6000000');
     expect(resolved.has('cv-on-late-posting')).toBe(false);
+
+    // Explicit document_id link still deduplicates even if the document's JE was later revised (postingDate > voucherDate)
+    // and numeric JSON amounts are parsed safely.
+    const revisedLinks = extractCitDecree441SettlementLinks({
+      invoiceAllocations: [{ documentId: 'doc-revised', amount: 6000000 }],
+    });
+    const revisedResolved = resolveCitDecree441VoucherPurchaseAmounts({
+      flaggedDocs: [
+        {
+          documentId: 'doc-revised',
+          partyId: 'supplier-f',
+          invoiceDate: '2026-12-02',
+          postingDate: '2026-12-10',
+          apDedupBudget: '6000000',
+        },
+      ],
+      vouchers: [
+        {
+          voucherId: 'cv-explicit-before-revision',
+          voucherDate: '2026-12-05',
+          partyId: 'supplier-f',
+          debitPurchaseAmount: '0',
+          debit331Amount: '6000000',
+          settlementLinks: revisedLinks,
+        },
+      ],
+    });
+    expect(revisedResolved.has('cv-explicit-before-revision')).toBe(false);
   });
 
   it('paginates cleanly beyond 1,000 rows without truncation and flags exact hardCap overflow', async () => {

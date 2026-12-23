@@ -436,8 +436,14 @@ const POSITIVE_VND_AMOUNT_RE = /^[0-9]{1,15}(?:\.[0-9]{1,4})?$/;
 const POSITIVE_FX_VND_RE = /^[0-9]+(?:\.[0-9]+)?$/;
 
 function parsePositiveAmount(raw: unknown, pattern: RegExp): Money | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
+  const str =
+    typeof raw === 'string'
+      ? raw
+      : typeof raw === 'number' && Number.isFinite(raw)
+        ? String(raw)
+        : null;
+  if (str === null) return null;
+  const trimmed = str.trim();
   if (!pattern.test(trimmed)) return null;
   const dec = money(trimmed);
   return dec.greaterThan(0) ? canonical(dec) : null;
@@ -535,7 +541,7 @@ export function resolveCitDecree441VoucherPurchaseAmounts(input: {
 
   const byDocId = new Map<string, MutableDoc>();
   const byParty = new Map<string, MutableDoc[]>();
-  const byPartyDate = new Map<string, MutableDoc[]>();
+  const byPartyDateAmount = new Map<string, { docs: MutableDoc[]; cursor: number }>();
 
   for (const doc of input.flaggedDocs) {
     const budget = Decimal.max(money(0), money(doc.apDedupBudget));
@@ -557,18 +563,18 @@ export function resolveCitDecree441VoucherPurchaseAmounts(input: {
       const list = byParty.get(partyKey);
       if (list) list.push(state);
       else byParty.set(partyKey, [state]);
-      const dayKey = `${partyKey}\0${effectiveDate}`;
-      const dayList = byPartyDate.get(dayKey);
-      if (dayList) dayList.push(state);
-      else byPartyDate.set(dayKey, [state]);
+      const amtKey = `${partyKey}\0${effectiveDate}\0${canonical(budget)}`;
+      const bucket = byPartyDateAmount.get(amtKey);
+      if (bucket) bucket.docs.push(state);
+      else byPartyDateAmount.set(amtKey, { docs: [state], cursor: 0 });
     }
   }
 
   for (const list of byParty.values()) {
     list.sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate) || a.documentId.localeCompare(b.documentId));
   }
-  for (const dayList of byPartyDate.values()) {
-    dayList.sort((a, b) => a.documentId.localeCompare(b.documentId));
+  for (const bucket of byPartyDateAmount.values()) {
+    bucket.docs.sort((a, b) => a.documentId.localeCompare(b.documentId));
   }
 
   const sortedVouchers = input.vouchers
@@ -601,10 +607,11 @@ export function resolveCitDecree441VoucherPurchaseAmounts(input: {
         if (!linkAmt.greaterThan(0)) continue;
         allocatedAcrossAllDocs = allocatedAcrossAllDocs.plus(linkAmt);
         const doc = byDocId.get(link.documentId.trim().toLowerCase());
+        // Explicit documentId links (invoiceAllocations, feeSettlement, fx_settlements) were already
+        // date-validated at approval time, so honor them even if the document's JE was later revised.
         if (
           doc &&
           doc.remaining.greaterThan(0) &&
-          doc.effectiveDate <= v.voucherDate &&
           (doc.partyKey === null || voucherPartyKey === null || doc.partyKey === voucherPartyKey)
         ) {
           const consumed = Decimal.min(linkAmt, doc.remaining);
@@ -642,7 +649,8 @@ export function resolveCitDecree441VoucherPurchaseAmounts(input: {
   }
 
   // Pass 2: Unlinked Dr 331 vouchers (or unallocated remainders) match chronologically against
-  // same-party flagged documents with effectiveDate <= voucherDate (exact same-day bucket first, then O(N+M) FIFO cursor).
+  // same-party flagged documents with effectiveDate <= voucherDate (O(1) amortized same-day exact-amount
+  // bucket cursor first, then O(N+M) FIFO cursor).
   const fifoCursorByParty = new Map<string, number>();
 
   for (const v of sortedVouchers) {
@@ -654,11 +662,13 @@ export function resolveCitDecree441VoucherPurchaseAmounts(input: {
 
     let deducted = deductedByVoucher.get(v.voucherId) ?? money(0);
 
-    const sameDayDocs = byPartyDate.get(`${voucherPartyKey}\0${v.voucherDate}`);
+    const amtBucket = byPartyDateAmount.get(`${voucherPartyKey}\0${v.voucherDate}\0${canonical(remainingToMatch)}`);
     let matchedExactSameDay = false;
-    if (sameDayDocs) {
-      for (const doc of sameDayDocs) {
-        if (doc.remaining.equals(remainingToMatch)) {
+    if (amtBucket) {
+      while (amtBucket.cursor < amtBucket.docs.length) {
+        const doc = amtBucket.docs[amtBucket.cursor];
+        amtBucket.cursor += 1;
+        if (doc && doc.remaining.equals(remainingToMatch)) {
           doc.remaining = money(0);
           deducted = deducted.plus(remainingToMatch);
           remainingToMatch = money(0);

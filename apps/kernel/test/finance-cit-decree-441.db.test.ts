@@ -696,7 +696,7 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
            )
            SELECT
              $1::uuid, t.voucher_id, $2::uuid, 'cash_payment', t.num, t.v_date, '1111', $3::uuid, 'Chi phi van phong nho', '10000'::numeric, $4::uuid
-           FROM pg_catalog.unnest($5::uuid[], $6::int[], $7::date[]) AS t(voucher_id, num, v_date)`,
+           FROM UNNEST($5::uuid[], $6::int[], $7::date[]) AS t(voucher_id, num, v_date)`,
           [orgId, companyEntity, bulkCorpVendorId, owner, bulkVoucherIds, bulkVoucherNums, bulkVoucherDates],
         );
         await c.query(
@@ -705,16 +705,16 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
            )
            SELECT
              $1::uuid, t.entry_id, t.v_date, 'Chi phi van phong nho', 'finance.cash_voucher', t.voucher_id, $2::uuid
-           FROM pg_catalog.unnest($3::uuid[], $4::uuid[], $5::date[]) AS t(voucher_id, entry_id, v_date)`,
+           FROM UNNEST($3::uuid[], $4::uuid[], $5::date[]) AS t(voucher_id, entry_id, v_date)`,
           [orgId, companyEntity, bulkVoucherIds, bulkVoucherEntryIds, bulkVoucherDates],
         );
         await c.query(
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
            SELECT $1::uuid, entry_id, 1, '642', '10000'::numeric, '0'::numeric, $2::uuid
-           FROM pg_catalog.unnest($3::uuid[]) AS t(entry_id)
+           FROM UNNEST($3::uuid[]) AS t(entry_id)
            UNION ALL
            SELECT $1::uuid, entry_id, 2, '1111', '0'::numeric, '10000'::numeric, $2::uuid
-           FROM pg_catalog.unnest($3::uuid[]) AS t(entry_id)`,
+           FROM UNNEST($3::uuid[]) AS t(entry_id)`,
           [orgId, companyEntity, bulkVoucherEntryIds],
         );
 
@@ -776,7 +776,7 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
            SELECT
              $1::uuid, t.doc_id, $2::uuid, 'purchase', $3::uuid, '', t.inv_no, t.inv_date,
              'VND', t.amt, '0'::numeric, t.amt, 'TM', $4::uuid
-           FROM pg_catalog.unnest($5::uuid[], $6::text[], $7::date[], $8::numeric[]) AS t(doc_id, inv_no, inv_date, amt)`,
+           FROM UNNEST($5::uuid[], $6::text[], $7::date[], $8::numeric[]) AS t(doc_id, inv_no, inv_date, amt)`,
           [orgId, companyEntity, page2DocSellerId, owner, bulkDocIds, bulkDocInvNos, bulkDocDates, bulkDocAmounts],
         );
         await c.query(
@@ -785,16 +785,16 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
            )
            SELECT
              $1::uuid, t.entry_id, t.inv_date, 'Mua hang bang ke 01/TNDN', 'finance.purchase_document', t.doc_id, $2::uuid
-           FROM pg_catalog.unnest($3::uuid[], $4::uuid[], $5::date[]) AS t(doc_id, entry_id, inv_date)`,
+           FROM UNNEST($3::uuid[], $4::uuid[], $5::date[]) AS t(doc_id, entry_id, inv_date)`,
           [orgId, companyEntity, bulkDocIds, bulkDocEntryIds, bulkDocDates],
         );
         await c.query(
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
            SELECT $1::uuid, t.entry_id, 1, '152', t.amt, '0'::numeric, NULL::uuid, $2::uuid
-           FROM pg_catalog.unnest($3::uuid[], $4::numeric[]) AS t(entry_id, amt)
+           FROM UNNEST($3::uuid[], $4::numeric[]) AS t(entry_id, amt)
            UNION ALL
            SELECT $1::uuid, t.entry_id, 2, '331', '0'::numeric, t.amt, $5::uuid, $2::uuid
-           FROM pg_catalog.unnest($3::uuid[], $4::numeric[]) AS t(entry_id, amt)`,
+           FROM UNNEST($3::uuid[], $4::numeric[]) AS t(entry_id, amt)`,
           [orgId, companyEntity, bulkDocEntryIds, bulkDocAmounts, page2DocSellerId],
         );
 
