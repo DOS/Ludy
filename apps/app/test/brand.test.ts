@@ -4,7 +4,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createTranslator } from 'use-intl/core';
+import { createTranslator, useTranslations } from 'use-intl';
 import { COWORKERS, DEFAULT_BRAND, brandCatalog, brandFileName, brandName, setBrandName, withBrand } from '../src/i18n/brand.ts';
 import { LOCALES } from '../src/i18n/locale.ts';
 import { SOURCE_CATALOGS, catalog, translator, translatorFor } from '../src/i18n/runtime.ts';
@@ -267,6 +267,25 @@ describe('brand name (#1040)', () => {
       realT('journal.exportFile');
       // @ts-expect-error {brand} must not be passed on the full app catalog
       realT('common.serverUnreachable', { brand: 'Ludy' });
+
+      // #11923: useTranslations enforces strict namespace, key, ICU, and lazy branded-token types without TS2589.
+      const tCommon = useTranslations('common');
+      const tJournal = useTranslations('journal');
+      const tRoot = useTranslations();
+      tCommon('error');
+      tCommon('serverUnreachable');
+      tJournal('exportFile', { org: 'acme' });
+      tRoot('common.reload');
+      // @ts-expect-error unknown namespace must fail typecheck
+      useTranslations('nonExistentNamespaceForTypeTest');
+      // @ts-expect-error unknown key in namespace must fail typecheck
+      tCommon('nonExistentKeyForTypeTest');
+      // @ts-expect-error plain message in namespace must reject unexpected args
+      tCommon('error', { extra: 'x' });
+      // @ts-expect-error {brand} is stripped lazily and must not be passed to useTranslations
+      tCommon('serverUnreachable', { brand: 'Ludy' });
+      // @ts-expect-error missing required {org} arg in namespace must fail typecheck
+      tJournal('exportFile');
     };
     expect(typeof compileTimeRejections).toBe('function');
   });
