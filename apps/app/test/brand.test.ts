@@ -279,6 +279,9 @@ describe('brand name (#1040)', () => {
       tRoot('common.reload');
       const unionCommittedKey: 'noCap' | 'capCurrency' = 'noCap' as 'noCap' | 'capCurrency';
       tCommitted(unionCommittedKey, { currency: 'VND' });
+      const unionNs: 'vendors' | 'customers' | 'contacts' = 'vendors' as 'vendors' | 'customers' | 'contacts';
+      const tParty = useTranslations(unionNs);
+      tParty('merged', { name: 'Acme' });
       // @ts-expect-error unknown namespace must fail typecheck
       useTranslations('nonExistentNamespaceForTypeTest');
       // @ts-expect-error unknown key in namespace must fail typecheck

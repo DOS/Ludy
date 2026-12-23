@@ -98,7 +98,9 @@ type FastNamespacedValue<
   TranslatorMessages extends Record<string, unknown>,
   Namespace extends FastNamespaceKeys<TranslatorMessages>,
   TargetKey extends string,
-> = FastNestedValueOf<NamespaceSubtree<TranslatorMessages, Namespace>, TargetKey>;
+> = [Namespace] extends [never]
+  ? FastNestedValueOf<TranslatorMessages, TargetKey>
+  : FastNestedValueOf<TranslatorMessages, `${Namespace}.${TargetKey}`>;
 
 type Prettify<T> = { [K in keyof T]: T[K] } & {};
 type OnlyOptional<T> = Partial<T> extends T ? true : false;
