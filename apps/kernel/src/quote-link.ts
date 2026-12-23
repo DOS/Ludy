@@ -243,6 +243,9 @@ export async function quoteAcceptPublic(
   });
   if (!res) return null;
   if (!res.ok) {
+    if (res.code === 'QUOTE_REVISION_REQUESTED') {
+      throw new DomainError('QUOTE_REVISION_REQUESTED', 409, res.message);
+    }
     const status = res.httpStatus === 409 || res.httpStatus === 410 || res.httpStatus === 422 ? res.httpStatus : 400;
     throw new QuoteAcceptError(res.code, status, res.message);
   }

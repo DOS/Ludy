@@ -36,7 +36,7 @@ ALTER TABLE ludy_crm.quote
     customer_response_note IS NULL
     OR (
       pg_catalog.length(customer_response_note) <= 500
-      AND customer_response_note !~ E'[\\x01-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]'
+      AND customer_response_note !~ '[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]'
     )
   );
 
@@ -833,7 +833,7 @@ BEGIN
       pg_catalog.btrim(
         pg_catalog.regexp_replace(
           pg_catalog.replace(pg_catalog.replace(COALESCE(p_note, ''), E'\r\n', E'\n'), E'\r', E'\n'),
-          E'[\\x01-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]',
+          '[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]',
           '',
           'g'
         )
@@ -847,7 +847,10 @@ BEGIN
   IF v_quote.customer_response_at IS NOT NULL THEN
     IF v_idem IS NOT NULL
        AND (p_note IS NULL OR pg_catalog.length(p_note) <= 1000)
-       AND v_quote.status = CASE WHEN v_quote.customer_response_action = 'decline' THEN 'declined' ELSE 'sent' END
+       AND (
+         (v_quote.customer_response_action = 'decline' AND v_quote.status = 'declined')
+         OR (v_quote.customer_response_action = 'request_revision' AND v_quote.status = 'sent')
+       )
        AND v_quote.customer_response_idempotency_key = v_idem
        AND v_quote.customer_response_action = p_action
        AND v_quote.customer_response_reason_code = p_reason_code

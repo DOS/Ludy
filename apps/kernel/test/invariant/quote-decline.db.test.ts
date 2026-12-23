@@ -850,11 +850,11 @@ suite('public quote customer decline and revision request invariants on PostgreS
 
     // Closing a deal also clears crm.quoteRevisionRequested so lost deals do not stay pinned on Home.
     const qRevClosed = await o.makeSentWithLink();
-    await quoteDeclinePublic(rt, {
-      token: qRevClosed.link.token,
-      action: 'request_revision',
-      reasonCode: 'timeline',
-    });
+    const sqlScrub = await appPool.query<{ res: { ok: boolean; note: string | null } | null }>(
+      "SELECT ludy_crm.quote_link_decline($1, 'request_revision', 'timeline', $2, NULL) AS res",
+      [qRevClosed.link.token, 'Need\u0007 update\u001f please'],
+    );
+    expect(sqlScrub.rows[0]?.res).toMatchObject({ ok: true, note: 'Need update please' });
     const todayBeforeClose = await o.query<TodayItem[]>(o.memberA, 'crm.today', {});
     expect(todayBeforeClose.some((item) => item.id === `quote-revision-requested:${qRevClosed.quote.id}`)).toBe(true);
     await admin((c) => c.query('UPDATE ludy_crm.deal SET closed_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, qRevClosed.deal.id]));
