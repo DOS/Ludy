@@ -238,11 +238,17 @@ function isRangeToken(token: string): boolean {
 // Such a token is kept as digits, so the number is read as one run (a harmless line with a code of this shape ahead of a range is left out: the fail-safe side).
 const PHONE_START_BEFORE = /(?:^|[^\d])(?:\+?84[ .-]?(?:\(\d{1,2}\)|\d{1,2})|\+?84|0[ .-]?\d{1,3}|0)[ .-]$/u;
 
-function withoutTokens(text: string, isToken: (token: string) => boolean, amountGuard = false): string {
+// A currency unit or sign right after a range (a blank, a bracket or a colon may come first): "15.10.2026-20.10.2026 USD", "1.5-15.10.2026 triệu", "5-15.10.2026$", "5-15.10.2026 (USD)". "đồng bộ" (sync) is no unit here, so a range then "đồng bộ dữ liệu" is still a date and a sentence.
+const UNIT_AFTER_RANGE = new RegExp(`^\\s*(?:[$€₫£¥]|[(\\[]?\\s*${UNIT.replace('đồng(?!\\s+ý)', 'đồng(?!\\s+(?:ý|bộ))')}${WORD_END})`, 'iu');
+
+function withoutTokens(text: string, isToken: (token: string) => boolean, amountGuard = false, isRange?: (token: string) => boolean): string {
   return text.replace(DIGIT_RUN, (token, offset: number) => {
     if (!isToken(token)) return token;
     const before = text.slice(Math.max(0, offset - 12), offset);
-    return PHONE_START_BEFORE.test(before) || (amountGuard && AMOUNT_START_BEFORE.test(before)) ? token : ' ';
+    if (PHONE_START_BEFORE.test(before) || (amountGuard && AMOUNT_START_BEFORE.test(before))) return token;
+    // (#12253) A RANGE with a currency unit right after it is kept as digits, so the unit is read next to its figure as it was before the range was taken out (a single full date still goes: "20.10.2026 USD" is a date, as on dev).
+    if (isRange?.(token) && UNIT_AFTER_RANGE.test(text.slice(offset + token.length, offset + token.length + 16))) return token;
+    return ' ';
   });
 }
 
@@ -276,7 +282,7 @@ function holdsContactOrAmount(text: string): boolean {
   return (['NFC', 'NFKC'] as const).some((form) => {
     const plain = seen.normalize(form).replace(DIGIT_MARKS, '$1');
     // Only a date with its whole year is never an amount: 5/10/20 or 1.5-2.5 can be days or prices, and the unit after them tells.
-    if (CONTACT_OR_AMOUNT.test(withoutTokens(plain, (token) => isFullDateToken(token) || isFullRangeToken(token), true))) return true;
+    if (CONTACT_OR_AMOUNT.test(withoutTokens(plain, (token) => isFullDateToken(token) || isFullRangeToken(token), true, (token) => !isFullDateToken(token)))) return true;
     // A phone number is also written with other dashes and with its prefix in brackets. A date or a range is not one.
     const joined = plain.replace(DASHES, '-').replace(PHONE_PREFIX, '$1');
     const rest = withoutTokens(joined, (token) => isDateToken(token) || isRangeToken(token));

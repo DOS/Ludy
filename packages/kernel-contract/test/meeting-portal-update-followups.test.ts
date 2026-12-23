@@ -108,6 +108,25 @@ describe('a figure glued to a date or a range is never taken for a date (review 
     }
   });
 
+  // (Codex review of #12253) A date range with a currency unit right after it is a figure's tail as it was on dev (the unit read next to the range), not a date: "Giá 1.5-15.10.2026 USD".
+  it('leaves out a date range with a currency unit or sign right after it, in every form', () => {
+    const ranges = ['1.5-15.10.2026', '5-15.10.2026', '12-15.10.2026', '15.10.2026-20.10.2026', '15.10-20.10.2026', '15.10.2026/16.10.2026', '15.10.2026/20.10.2026-25.10.2026', '2026-10-20/2026-10-25'];
+    const units = [' USD', ' usd', '$', ' €', ' (USD)', ' [vnd]', ' triệu', ' tr', '%', ' đồng', ' k', ' (k)', ' nghìn', ' million'];
+    for (const range of ranges) for (const unit of units) for (const prefix of ['Giá ', 'Giá $ ', 'Giá USD ', '']) {
+      const line = `${prefix}${range}${unit}`;
+      expect(isLeftOut(line), line).toBe(true);
+    }
+  });
+
+  it('keeps a date range that a word follows, "đồng bộ" and words that only start like a unit included', () => {
+    const ranges = ['15.10.2026-20.10.2026', '15.10.2026/16.10.2026', '12-15.10.2026', '15.10-20.10.2026'];
+    for (const range of ranges) for (const tail of [' đồng bộ dữ liệu', ' đồng bộ', ' trước giờ họp', ' theo kế hoạch', ' kế hoạch', ' triển khai', ' xong', ' họp lại', ' tối thiểu']) {
+      const line = `Hạn ${range}${tail}`;
+      expect(isKept(line), line).toBe(true);
+    }
+    expect(isKept('Giá 15.10.2026 USD')).toBe(true);
+  });
+
   it('still keeps a date range or a pair of dates that no figure touches', () => {
     for (const line of ['Hạn 15.10.2026/16.10.2026', 'Hạn 15.10.2026-20.10.2026', 'Hạn 12-15.10.2026', 'Hạn 15.10-20.10.2026', 'Hạn 15.10.2026/20.10.2026-25.10.2026', 'Hạn 15.10.2026/15.10.2026 đồng bộ dữ liệu']) expect(isKept(line), line).toBe(true);
   });
