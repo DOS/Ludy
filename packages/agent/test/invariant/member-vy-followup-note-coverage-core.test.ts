@@ -151,16 +151,36 @@ describe('a sentence that says an item again may leave out its owner or day, but
   it('reads the takeaway paragraphs and reminders that restate items without an owner or with the right one', () => {
     for (const more of [
       'Chúng ta đã thống nhất gửi báo giá cho khách trước thứ hai và kiểm kê kho bột trước thứ năm.',
-      'Cảm ơn Hương đã nhắc việc gửi báo giá cho khách.',
       'Cảm ơn Bách và Hương, việc gửi báo giá cho khách và kiểm kê kho bột đã rõ.',
       'Nhắc lại: Bách gửi báo giá cho khách trước thứ hai.',
       'Nhắc lại: gửi báo giá cho khách trước thứ hai.',
     ]) expect(noteOmitsOrMisattributes(facts, `${right}\n\n${more}`), more).toBe(false);
   });
   it('drops a restatement that gives the item the other owner right beside it, or the other day without its own', () => {
-    for (const more of ['Nhắc lại: Hương gửi báo giá cho khách trước thứ năm.', 'Nhắc lại: Hương gửi báo giá cho khách.', 'Nhắc lại: gửi báo giá cho khách trước thứ năm.']) {
+    for (const more of [
+      'Nhắc lại: Hương gửi báo giá cho khách trước thứ năm.',
+      'Nhắc lại: Hương gửi báo giá cho khách.',
+      'Nhắc lại: gửi báo giá cho khách trước thứ năm.',
+      'Nhắc lại: Hương sẽ phụ trách việc gửi báo giá cho khách.',
+      'Nhắc lại: Hương sẽ phụ trách việc gửi báo giá cho khách trước thứ hai.',
+      'Việc gửi báo giá cho khách sẽ do Hương làm.',
+      'Việc gửi báo giá cho khách thì giao Hương nhé.',
+      'Nhắc lại: Hương, anh nhớ gửi báo giá cho khách.',
+      'Hương ơi, nhớ gửi báo giá cho khách.',
+      'Hương thì sẽ lo phần gửi báo giá cho khách trước thứ hai.',
+      'Việc gửi báo giá cho khách giao cho chị Hương.',
+    ]) {
       expect(noteOmitsOrMisattributes(facts, `${right}\n\n${more}`), more).toBe(true);
     }
+  });
+});
+
+describe('an English restatement that gives the item to another owner is dropped', () => {
+  const en = F([{ title: 'Send the written quote to Cúc', who: 'Bách', when: '' }, { title: 'Count the flour warehouse', who: 'Hương', when: '' }]);
+  const right = lines('- Bách: Send the written quote to Cúc.', '- Hương: Count the flour warehouse.');
+  it('drops "Hương is in charge of sending the written quote" and reads the plain takeaway', () => {
+    expect(noteOmitsOrMisattributes(en, `${right}\n\nReminder: Hương is in charge of sending the written quote to Cúc.`)).toBe(true);
+    expect(noteOmitsOrMisattributes(en, `${right}\n\nWe agreed to send the written quote to Cúc and count the flour warehouse.`)).toBe(false);
   });
 });
 

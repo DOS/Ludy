@@ -141,6 +141,10 @@ describe('the work bounds', () => {
     expect(noteOmitsOrMisattributes({ summary: '', decisions: [], items }, body)).toBe(true);
     expect(Date.now() - started < 500, 'takes well under half a second').toBe(true);
   });
+  it('refuses a thank-you to another owner that restates the item without its own owner (a "cảm ơn X" exemption would also let "Cảm ơn Hương đã gửi báo giá" through)', () => {
+    const two: FollowupNoteFacts = { summary: '', decisions: [], items: [{ title: 'Gửi báo giá cho khách', who: 'Bách', when: '' }, { title: 'Kiểm kê kho bột', who: 'Hương', when: '' }] };
+    expect(noteOmitsOrMisattributes(two, '- Bách: Gửi báo giá cho khách.\n- Hương: Kiểm kê kho bột.\n\nCảm ơn Hương đã nhắc việc gửi báo giá cho khách.')).toBe(true);
+  });
   it('keeps what it cannot tell (pinned so a change is seen): both owners named, and an honorific that moved into the titles', () => {
     const two: FollowupNoteFacts = { summary: '', decisions: [], items: [{ title: 'Gửi báo giá cho khách', who: 'Bách', when: '' }, { title: 'Kiểm kê kho bột', who: 'Hương', when: '' }] };
     expect(noteOmitsOrMisattributes(two, '- Bách: Gửi báo giá cho khách.\n- Hương: Kiểm kê kho bột.\n\nHương gửi báo giá cho khách thay Bách.')).toBe(false);
