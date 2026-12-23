@@ -422,4 +422,65 @@ describe('AppRail', () => {
     expect(drawerHtml).toContain('data-testid="rail-vy-link"');
     expect(drawerHtml).toContain('min-h-[44px] min-w-[44px]');
   });
+
+  it('renders top-level Inbox link with live aggregated badge and exclusive aria-current on /inbox (#11990)', () => {
+    mockCollapsed = false;
+    mockPathname = '/acme/inbox';
+    const html = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        currentAppId={'finance' as AppId}
+        badges={{ inbox: 7 }}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+      />,
+    );
+    expect(html).toContain('data-testid="rail-inbox-link"');
+    expect(html).toContain('href="/acme/inbox"');
+    expect(html).toContain('<span class="sr-only"> (7)</span>');
+    expect(html).toContain('data-testid="rail-inbox-badge"');
+    expect(html).toMatch(/<a[^>]*href="\/acme\/inbox"[^>]*aria-current="page"[^>]*data-testid="rail-inbox-link"/);
+    // Active-state exclusivity: Inbox is active, Finance is not also aria-current="page".
+    const activeCount = (html.match(/aria-current="page"/g) || []).length;
+    expect(activeCount).toBe(1);
+
+    // Collapsed 72px desktop rail renders stacked label under icon via RailItemBody (#11989 + #11990).
+    mockCollapsed = true;
+    const collapsedHtml = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        currentAppId={'finance' as AppId}
+        badges={{ inbox: 7 }}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+      />,
+    );
+    expect(collapsedHtml).toContain('md:w-[72px]');
+    expect(collapsedHtml).toContain('data-testid="rail-inbox-link"');
+    expect(collapsedHtml).toContain('<span class="w-full truncate text-center text-xs leading-4 font-medium">inboxRail</span>');
+    expect(collapsedHtml).toContain('-top-1 left-3');
+
+    mockCollapsed = false;
+    mockPathname = '/acme/tasks';
+    const drawerHtml = renderToStaticMarkup(
+      <AppRail
+        variant="drawer"
+        slug="acme"
+        apps={mockApps}
+        currentAppId={'teamwork' as AppId}
+        badges={{ inbox: '99+' }}
+        appDots={{}}
+        onNavigate={vi.fn()}
+        canUseVy={true}
+        gmName="Vy"
+      />,
+    );
+    expect(drawerHtml).toContain('data-testid="rail-inbox-link"');
+    expect(drawerHtml).toContain('aria-label="inboxRail (99+)"');
+    expect(drawerHtml).toContain('min-h-[44px] min-w-[44px]');
+  });
 });
