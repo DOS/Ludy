@@ -105,6 +105,7 @@ import {
   computeFileSha256Hex,
   decodeBase64ToBlob,
   filterManagerialPnlRows,
+  isAuditDecree441Truncated,
   pairTotalDiffAmount,
   resolveMonthEndHubMonth,
   resolveMonthEndHubTab,
@@ -895,6 +896,7 @@ function HardBlockerStrip({
 
 function LySummaryCard({
   audit,
+  decree441Truncated = false,
   filingStatus,
   summaryData,
   aiStatus,
@@ -903,6 +905,7 @@ function LySummaryCard({
   onSelectTab,
 }: {
   audit: TaxRiskAuditOut | undefined;
+  decree441Truncated?: boolean | undefined;
   filingStatus: TaxFilingLifecycleState | null;
   summaryData: FinanceMonthEndSummaryOut | undefined;
   aiStatus: 'unknown' | 'ready' | 'off' | 'budgetStop';
@@ -911,7 +914,12 @@ function LySummaryCard({
   onSelectTab: (tab: MonthEndHubTab) => void;
 }) {
   const t = useTranslations('financeMonthEndHub.ly');
-  const aiAllowed = aiStatus !== 'off' && aiStatus !== 'budgetStop';
+  const hasFindings = Boolean(
+    audit && (audit.counts.high > 0 || audit.counts.medium > 0 || audit.counts.low > 0),
+  );
+  // Suppress server summaries when a zero-finding scan is truncated so the brief never claims the period is clean or ready to lock.
+  const partialScanClean = decree441Truncated && !hasFindings;
+  const aiAllowed = aiStatus !== 'off' && aiStatus !== 'budgetStop' && !partialScanClean;
   const effectiveSummary = aiAllowed ? summaryData : undefined;
   const aiUsed = effectiveSummary?.ai === 'used' && !effectiveSummary.fallback;
 
@@ -928,24 +936,34 @@ function LySummaryCard({
         ? t('budgetStopSource')
         : t('fallbackSource');
 
-  const summaryText = aiUsed
-    ? effectiveSummary.summary
-    : effectiveSummary && effectiveSummary.summary.trim().length > 0
+  const summaryText = partialScanClean
+    ? t('fallbackSummaryPartialScan')
+    : aiUsed
       ? effectiveSummary.summary
-      : !audit || (audit.counts.high === 0 && audit.counts.medium === 0 && audit.counts.low === 0)
-        ? t('fallbackSummaryClean')
-        : t('fallbackSummaryIssues', {
-            high: String(audit.counts.high),
-            medium: String(audit.counts.medium),
-            low: String(audit.counts.low),
-          });
+      : effectiveSummary && effectiveSummary.summary.trim().length > 0
+        ? effectiveSummary.summary
+        : !hasFindings
+          ? t('fallbackSummaryClean')
+          : t('fallbackSummaryIssues', {
+              high: String(audit?.counts.high ?? 0),
+              medium: String(audit?.counts.medium ?? 0),
+              low: String(audit?.counts.low ?? 0),
+            });
+
+  const serverActionsSafe =
+    effectiveSummary &&
+    effectiveSummary.topActions.length > 0 &&
+    !(decree441Truncated && effectiveSummary.topActions.every((a) => a.actionKey === 'lock_period'));
 
   const renderedActions: ReadonlyArray<{ actionKey: MonthEndActionKey; reason: string }> =
-    effectiveSummary && effectiveSummary.topActions.length > 0
+    serverActionsSafe
       ? effectiveSummary.topActions
       : fallbackActions.map((a) => ({
           actionKey: a.actionKey,
-          reason: t(`actionLabels.${a.actionKey}`),
+          reason:
+            a.actionKey === 'cit_deductibility_provisional' && decree441Truncated && a.findingCount === 0
+              ? t('actionLabels.cit_decree441_partial_scan')
+              : t(`actionLabels.${a.actionKey}`),
         }));
 
   return (
@@ -2623,14 +2641,7 @@ export function MonthEndHubView({
   }, [activeTab, isGlobalOrg, orgMatchesSlug, orgQuery.isPending]);
 
   const audit = crossAuditQuery.data;
-  const auditDecree441Truncated = Boolean(
-    !isGlobalOrg &&
-      audit &&
-      (audit.decree441Truncated || audit.decree441Scan?.truncated) &&
-      audit.pairs.some(
-        (pair) => pair.key === 'cit_deductibility_provisional' && pair.status !== 'not_applicable',
-      ),
-  );
+  const auditDecree441Truncated = !isGlobalOrg && isAuditDecree441Truncated(audit);
   const pnl = managerialPnlQuery.data;
   const receipts = receiptsQuery.data;
   const checklist = checklistQuery.data;
@@ -2962,6 +2973,7 @@ export function MonthEndHubView({
 
       <LySummaryCard
         audit={audit}
+        decree441Truncated={auditDecree441Truncated}
         filingStatus={filingStatus}
         summaryData={shouldQuerySummary && !summaryQuery.isFetching && !summaryQuery.isError ? summaryQuery.data : undefined}
         aiStatus={ai.status}

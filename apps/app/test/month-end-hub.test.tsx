@@ -443,6 +443,23 @@ describe('month-end-hub pure helpers', () => {
     };
     const actions = buildDeterministicMonthEndActions(cleanAudit, 'receipt_stored');
     expect(actions.map((a) => a.actionKey)).toEqual(['lock_period']);
+
+    // Truncated Pair 7 scan must recommend manual CIT/Decree 441 review instead of locking the period (#12113).
+    const truncatedCleanAudit: TaxRiskAuditOut = {
+      ...cleanAudit,
+      pairs: [
+        ...cleanAudit.pairs,
+        {
+          key: 'cit_deductibility_provisional',
+          status: 'clean',
+          highestSeverity: null,
+          findings: [],
+        },
+      ],
+      decree441Truncated: true,
+    };
+    const truncatedActions = buildDeterministicMonthEndActions(truncatedCleanAudit, 'receipt_stored');
+    expect(truncatedActions.map((a) => a.actionKey)).toEqual(['cit_deductibility_provisional']);
   });
 
   it('sums pair finding amounts with decimal.js precision and keeps unattributed rows pinned at bottom when sorting', () => {
@@ -936,13 +953,25 @@ describe('MonthEndHubView rendering', () => {
       const statBandVi = /<[^>]*data-testid="stat-risk-band"[^>]*>[^<]*</.exec(viHtml)?.[0] ?? '';
       expect(statBandVi).toContain('data-partial-scan="true"');
       expect(statBandVi).toContain('Quét chưa đủ');
+      // LySummaryCard never contradicts Pair 7 by claiming all pairs are clean or recommending lock_period
+      const summaryVi = /<p[^>]*data-testid="month-end-ly-summary-text"[^>]*>[\s\S]*?<\/p>/.exec(viHtml)?.[0] ?? '';
+      expect(summaryVi).toContain('Quét NĐ 441 chạm giới hạn 10.000 chứng từ');
+      expect(summaryVi).not.toContain('Tất cả 6 nhóm kiểm tra đều khớp');
+      expect(viHtml).toContain('data-testid="month-end-top-action-cit_deductibility_provisional"');
+      expect(viHtml).not.toContain('data-testid="month-end-top-action-lock_period"');
       expect(viHtml).not.toContain('data-testid="cross-audit-decree441-export-csv"');
       expect(viHtml).not.toMatch(/Hỏi\s+Ly|Hoi\s+Ly|Ask\s+Ly/i);
 
       const enHtml = await renderHub({
         locale: 'en',
         initialTab: 'cross_audit',
-        aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+        aiMeter: { aiOn: true, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+        summary: {
+          ai: 'used',
+          summary: 'All 6 cross-audit pairs are clean.',
+          topActions: [{ actionKey: 'lock_period', reason: 'Lock period now.' }],
+          fallback: false,
+        },
         audit: auditVariant,
       });
       const pair7En = enHtml.slice(enHtml.indexOf('data-testid="cross-audit-pair-cit_deductibility_provisional"'));
@@ -952,6 +981,11 @@ describe('MonthEndHubView rendering', () => {
       const statBandEn = /<[^>]*data-testid="stat-risk-band"[^>]*>[^<]*</.exec(enHtml)?.[0] ?? '';
       expect(statBandEn).toContain('data-partial-scan="true"');
       expect(statBandEn).toContain('Partial scan');
+      const summaryEn = /<p[^>]*data-testid="month-end-ly-summary-text"[^>]*>[\s\S]*?<\/p>/.exec(enHtml)?.[0] ?? '';
+      expect(summaryEn).toContain('Decree 441 scan hit the 10,000-record cap');
+      expect(summaryEn).not.toContain('All 6 cross-audit pairs are clean');
+      expect(enHtml).toContain('data-testid="month-end-top-action-cit_deductibility_provisional"');
+      expect(enHtml).not.toContain('data-testid="month-end-top-action-lock_period"');
       expect(enHtml).not.toMatch(/Hỏi\s+Ly|Hoi\s+Ly|Ask\s+Ly/i);
     }
 
