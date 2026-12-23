@@ -171,6 +171,15 @@ describe('hasSecondaryNav (#4519)', () => {
     expect(rail.hasSecondaryNav(null, apps, '/acme/vy')).toBe(false);
     expect(rail.hasSecondaryNav(null, apps, '/acme/vy/threads/1')).toBe(false);
     expect(rail.hasSecondaryNav(null, apps, '/o/acme/vy')).toBe(false);
+    expect(rail.isSocialInboxPath('/acme/social/inbox')).toBe(true);
+    expect(rail.isSocialInboxPath('/o/acme/social/inbox')).toBe(true);
+    expect(rail.isSocialInboxPath('/acme/contacts')).toBe(false);
+    expect(rail.hasSecondaryNav('crm', apps, '/acme/social/inbox')).toBe(false);
+    expect(rail.hasSecondaryNav('crm', apps, '/acme/social/inbox', true)).toBe(false);
+    expect(rail.hasSecondaryNav('crm', apps, '/acme/social/inbox', false)).toBe(true);
+    expect(rail.hasSecondaryNav('crm', apps, '/o/acme/social/inbox')).toBe(false);
+    expect(rail.hasSecondaryNav('crm', apps, '/o/acme/social/inbox', false)).toBe(true);
+    expect(rail.hasSecondaryNav('crm', apps, '/acme/contacts')).toBe(true);
     expect(isFullBleedWorkspacePath('/acme/vy')).toBe(true);
     expect(isFullBleedWorkspacePath('/acme/vy/')).toBe(true);
     expect(isFullBleedWorkspacePath('/acme/vy/threads/1')).toBe(true);

@@ -8,6 +8,7 @@ import { expect, test } from '@playwright/test';
 import { exec } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openApp } from '../lib/app-nav.ts';
+import { openMenu } from '../lib/finance-nav.ts';
 
 test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
 
@@ -19,12 +20,11 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
   await signInNewUser(page, newEmail('quote-slice'));
   const slug = await createOrg(page, 'Công ty Cả Luồng Báo Giá');
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Khách hàng ABC', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
-  const nav = page.getByRole('navigation', { name: 'Menu chính' });
   const dealCard = () => page.getByTestId('deal-card').filter({ hasText: 'Gói kế toán năm' });
 
   await test.step('a deal for the customer', async () => {
     await openApp(page, 'CRM');
-    await nav.getByRole('link', { name: 'Deals' }).click();
+    await openMenu(page, 'Deals');
     await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
     await page.getByRole('button', { name: 'Thêm deal' }).click();
     const form = page.getByRole('form', { name: 'Thêm deal' });

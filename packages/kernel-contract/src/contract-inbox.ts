@@ -86,6 +86,8 @@ import {
   zConversationBulkResult,
   zConversationCounted,
   zConversationCounts,
+  zConversationInboxFacets,
+  zConversationInboxFacetsInput,
   zConversationPostCounted,
   zConversationPostCounts,
   zConversationDetail,
@@ -499,6 +501,7 @@ export const inboxContractParts = {
     list: oc.input(zConversationList).output(zConversationListed),
     avatars: oc.input(zConversationAvatars).output(zConversationAvatarsResult),
     counts: oc.input(zConversationCounts).output(zConversationCounted),
+    inboxFacets: oc.input(zConversationInboxFacetsInput).output(zConversationInboxFacets),
     // The comment threads still New under each of the posts a screen shows, in one read (#3298).
     postCounts: oc.input(zConversationPostCounts).output(zConversationPostCounted),
     get: oc.input(zConversationGet).output(zConversationDetail),

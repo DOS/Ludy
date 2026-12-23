@@ -4,7 +4,7 @@
 // hide a comment, note). Social passes the comment kind (the comment inbox, and the threads under one post); Service will
 // pass the direct kind. What a viewer may read is the database's decision, not this screen's: a thread the reader may not
 // read is simply not in the list. A reply carries the last message its sender saw, so a newer one asks them to read it first.
-import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
@@ -2335,6 +2335,7 @@ export function ConversationThread({
   onGone,
   onErased,
   onOpenConversation,
+  headerActions,
   showErase = false,
   paused = false,
   verifyOnMount = false,
@@ -2343,6 +2344,7 @@ export function ConversationThread({
   onGone: () => void;
   onErased?: () => void;
   onOpenConversation?: ((id: string) => void) | undefined;
+  headerActions?: ReactNode;
   showErase?: boolean;
   paused?: boolean;
   verifyOnMount?: boolean;
@@ -2587,6 +2589,7 @@ export function ConversationThread({
                   {/* A one-person org has no one else to hand a thread to (#3637), so the control appears with two members or more, or when the thread already has someone in charge (who can then be changed or cleared). */}
                   {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} userId={userId} />}
                   {canWriteThread && <ResolveButton conversation={c} userId={userId} />}
+                  {headerActions}
                   <DropdownMenu>
                     <DropdownMenuTrigger
                       render={
