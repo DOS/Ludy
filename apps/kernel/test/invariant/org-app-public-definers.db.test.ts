@@ -154,6 +154,30 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#11836 (Wave 37C Step 0b for #11829: public client portal warranty defect photo commit definer gated by org_app_on(org_id, projects), allow_defect_intake, optional OTP, and publicPageAllowed)',
     expires: '2027-07-31',
   },
+  // #11935 (Batch 92 main Step 0): public CRM quote decline and revision request definer enforcing org_app_on(org_id, 'crm') + publicPageAllowed in quote-link.ts.
+  {
+    fn: 'ludy_crm.quote_link_decline(text,text,text,text,text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'quote-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11935 (Batch 92 main Step 0: public CRM quote decline and revision request definer gated by org_app_on(org_id, crm) and publicPageAllowed)',
+    expires: '2027-07-31',
+  },
+  // #11871 (Wave 38B Slice 108, Batch 92 main Step 0): public eSign counterparty clause change-request definer enforcing org_app_on(org_id, 'sign') + resolvePublicToken in sign-link.ts.
+  {
+    fn: 'ludy_sign.public_submit_change_request(text,integer,text,text)',
+    app: 'sign',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'sign-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11871 (Wave 38B Slice 108 Batch 92 main Step 0: public eSign clause change-request definer gated by org_app_on(org_id, sign) and resolvePublicToken)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
