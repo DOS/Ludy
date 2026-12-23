@@ -309,10 +309,18 @@ export const emailProviderConfigure = defineCommand({
         sesConfigurationSet !== existing.ses_configuration_set ||
         postmarkMessageStream !== existing.postmark_message_stream ||
         postmarkBroadcastStream !== existing.postmark_broadcast_stream;
+      const webhookChanged =
+        input.webhookAction === 'set' ||
+        input.webhookConfigured !== existing.webhook_configured ||
+        sesSnsTopicArn !== existing.ses_sns_topic_arn ||
+        postmarkWebhookSecretHeader !== existing.postmark_webhook_secret_header;
+      // A webhook edit repairs nothing about sending, so it keeps an auth_error pause and its cause (#12233). Saving
+      // again with nothing changed still resumes: the *_RESAVE_REQUIRED test results ask the owner for exactly that.
+      const keepAuthPause = existing.status === 'auth_error' && webhookChanged && !outboundDeliveryChanged;
       saved = (await ctx.trx
         .updateTable('ludy_email.provider_account')
         .set({
-          status: 'active',
+          status: keepAuthPause ? existing.status : 'active',
           webhook_configured: input.webhookConfigured,
           masked_key_hint: input.maskedKeyHint,
           credential_generation: outboundDeliveryChanged ? existing.credential_generation + 1 : existing.credential_generation,
@@ -322,10 +330,10 @@ export const emailProviderConfigure = defineCommand({
           postmark_message_stream: postmarkMessageStream,
           postmark_broadcast_stream: postmarkBroadcastStream,
           postmark_webhook_secret_header: postmarkWebhookSecretHeader,
-          last_health_check_at: null,
-          last_health_check_status: 'untested',
-          last_error_code: null,
-          last_error_at: null,
+          last_health_check_at: keepAuthPause ? existing.last_health_check_at : null,
+          last_health_check_status: keepAuthPause ? existing.last_health_check_status : 'untested',
+          last_error_code: keepAuthPause ? existing.last_error_code : null,
+          last_error_at: keepAuthPause ? existing.last_error_at : null,
           updated_by: ctx.actor.userId,
           updated_at: ctx.now,
         })

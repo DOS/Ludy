@@ -1240,6 +1240,41 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     expect(resendMissingSecond.code).toBe('RESEND_DOMAIN_NOT_VERIFIED');
     expect(resendMissingSecond.account.status).toBe('auth_error');
 
+    // A webhook-only edit changes nothing about sending, so it keeps the auth_error pause and its cause (#12233).
+    const reconfigureResend = (input: { apiKey?: string; webhookSecret?: string; clearWebhookSecret?: boolean }) =>
+      configureEmailProviderAccount({
+        runtime: api,
+        broker: vault1,
+        orgId: resendPausedOrg.orgId,
+        actor: asFreshOwner(resendPausedOrg.owner),
+        input: { provider: 'resend', ...input, idempotencyKey: randomUUID() },
+        apiBaseUrl: 'https://api.ludy.test',
+      });
+    const pausedView = {
+      status: 'auth_error',
+      lastErrorCode: resendMissingSecond.account.lastErrorCode,
+      lastErrorAt: resendMissingSecond.account.lastErrorAt,
+      lastHealthCheckStatus: resendMissingSecond.account.lastHealthCheckStatus,
+    };
+    expect(pausedView.lastErrorCode).not.toBeNull();
+    const webhookSet = await reconfigureResend({ webhookSecret: `whsec_${randomBytes(24).toString('base64')}` });
+    expect(webhookSet).toMatchObject({ ...pausedView, webhookConfigured: true });
+    const webhookCleared = await reconfigureResend({ clearWebhookSecret: true });
+    expect(webhookCleared).toMatchObject({ ...pausedView, webhookConfigured: false });
+    // Saving again with nothing changed is the owner's resume (*_RESAVE_REQUIRED), and so is a new key, with a webhook edit too.
+    expect(await reconfigureResend({})).toMatchObject({ status: 'active', lastErrorCode: null });
+    await worker.execute(
+      'email.provider.record_auth_failure',
+      { accountId: resendPausedCfg.id, code: 'RESEND_403' },
+      { actor: { type: 'system', component: 'test.mail' }, orgId: resendPausedOrg.orgId },
+    );
+    expect(
+      await reconfigureResend({
+        apiKey: `re_rotated_${randomBytes(8).toString('hex')}`,
+        webhookSecret: `whsec_${randomBytes(24).toString('base64')}`,
+      }),
+    ).toMatchObject({ status: 'active', lastErrorCode: null, webhookConfigured: true });
+
     // Reject partial Postmark Basic Auth updates (username without password) instead of pairing new+old.
     await expect(
       configureEmailProviderAccount({

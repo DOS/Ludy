@@ -248,6 +248,43 @@ suite('queued mail (#548)', () => {
     expect(await runMailJob(deps(resend.mailer), { orgId, messageId: news })).toEqual({ action: 'none', reason: 'MARKETING_NOT_REPEATED' });
   });
 
+  // #12233: after a switch of the platform's provider, begin refuses the old provider's ambiguous mail and leaves it as it is, so the scan must not
+  // offer it: 200 such rows would fill every pass.
+  it('does not offer an ambiguous mail of the previous platform provider, which would fill the pass', async () => {
+    const legacy = await queue('nha-cung-cap-cu@example.vn');
+    const current = await queue('nha-cung-cap-moi@example.vn');
+    const ses = { ...scripted([{ status: 'unknown', code: 'http_502' }]).mailer, name: 'ses' };
+    expect(await runMailJob(deps(ses), { orgId, messageId: legacy })).toMatchObject({ outcome: 'ambiguous' });
+    const lost = scripted([{ status: 'unknown', code: 'http_502' }], 'idempotent');
+    expect(await runMailJob(deps(lost.mailer), { orgId, messageId: current })).toMatchObject({ outcome: 'ambiguous' });
+    await backdate("UPDATE ludy_kernel.mail_message SET updated_at = now() - interval '10 minutes' WHERE id = ANY ($1)", [[legacy, current]]);
+    // The oldest due mail of the database, so a pass of one row shows whether it takes the place of another.
+    await backdate("UPDATE ludy_kernel.mail_message SET created_at = now() - interval '2 days' WHERE id = $1", [legacy]);
+
+    const resend = scripted([], 'idempotent');
+    const due = (await sweep(resend.mailer)).map((j) => j.data.messageId);
+    expect(due).toContain(current);
+    expect(due).not.toContain(legacy);
+    expect(await runMailJob(deps(resend.mailer), { orgId, messageId: legacy })).toEqual({ action: 'none', reason: 'PROVIDER_CHANGED' });
+    expect(resend.sent).toHaveLength(0);
+
+    const first = async (provider: string) => {
+      const client = await workerPool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query("SELECT pg_catalog.set_config('ludy.platform_mail_provider', $1, true)", [provider]);
+        return (await client.query<{ message_id: string }>('SELECT message_id FROM ludy_kernel.mail_queued_due(1, 600, true)')).rows.map((r) => r.message_id);
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+    };
+    expect(await first('resend')).not.toContain(legacy);
+    // The provider it was sent through, and a worker of the previous release (which names none), still find it.
+    expect(await first('ses')).toEqual([legacy]);
+    expect(await first('')).toEqual([legacy]);
+  });
+
   // A quote's PDF (#2695) is rendered by the template at each send and is bytes: a transient refusal inside one attempt and a second attempt after an
   // unknown outcome both carry the same bytes, and the mail is sent once.
   it('carries a bytes attachment, the same bytes, through a retry inside an attempt and through a second attempt', async () => {

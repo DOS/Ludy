@@ -184,12 +184,13 @@ export async function sweepMail(
       SELECT
         pg_catalog.set_config('ludy.byo_broker_ready', ${byoBrokerReady ? 'true' : 'false'}, true) AS broker_ready,
         pg_catalog.set_config('ludy.byo_openable_keys', ${openableKeyIds !== null ? JSON.stringify(openableKeyIds) : ''}, true) AS openable_keys,
-        pg_catalog.set_config('ludy.global_spf_include', ${globalSpfToken}, true) AS spf_include
+        pg_catalog.set_config('ludy.global_spf_include', ${globalSpfToken}, true) AS spf_include,
+        pg_catalog.set_config('ludy.platform_mail_provider', ${mailer.name}, true) AS platform_provider
     )
     SELECT m.org_id, m.message_id, m.stream, m.state, m.attempts
     FROM _cfg
     CROSS JOIN LATERAL ludy_kernel.mail_queued_due(
-      CASE WHEN _cfg.broker_ready IS NOT NULL AND _cfg.openable_keys IS NOT NULL AND _cfg.spf_include IS NOT NULL THEN ${SWEEP_LIMIT}::int ELSE ${SWEEP_LIMIT}::int END,
+      CASE WHEN _cfg.broker_ready IS NOT NULL AND _cfg.openable_keys IS NOT NULL AND _cfg.spf_include IS NOT NULL AND _cfg.platform_provider IS NOT NULL THEN ${SWEEP_LIMIT}::int ELSE ${SWEEP_LIMIT}::int END,
       ${MAIL_STALE_SECONDS}::int,
       ${repeatable}::boolean
     ) AS m`.execute(workerDb);
