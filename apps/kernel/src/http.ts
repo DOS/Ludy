@@ -12716,7 +12716,32 @@ export function createHttpApp(deps: HttpDeps) {
       }
       return c.body(manifest, 200, { 'content-type': 'application/manifest+json', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' });
     });
-    app.use('/assets/*', serveStatic({ root }));
+    const serveAssets = serveStatic({ root });
+    // Serve content-hashed build outputs under /assets/h/ with a one-year immutable cache header on 200 responses
+    // only (#12173). Fixed-name /assets/* files stay revalidated, and missing /assets/* files return 404 instead of
+    // falling through to the SPA index.html shell (never caching a 404 or error with immutable).
+    app.use('/assets/*', async (c, next) => {
+      let fellThrough = false;
+      const response = await serveAssets(c, async () => {
+        fellThrough = true;
+      });
+      if (fellThrough || !response) {
+        if (c.req.method === 'GET' || c.req.method === 'HEAD') {
+          return c.notFound();
+        }
+        return next();
+      }
+      if (c.req.path.startsWith('/assets/h/') && response.status === 200) {
+        const headers = new Headers(response.headers);
+        headers.set('cache-control', 'public, max-age=31536000, immutable');
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        });
+      }
+      return response;
+    });
     app.use('/favicon.svg', serveStatic({ root }));
     const indexPath = join(config.WEB_DIST, 'index.html');
     const authOriginUrl = publicAuthUrl(config);

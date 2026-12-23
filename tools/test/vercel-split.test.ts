@@ -40,7 +40,45 @@ describe('apps/app/vercel.json', () => {
     expect(rule?.destination).toBe('/index.html');
     const re = new RegExp(`^${rule?.source}$`);
     for (const path of ['/', '/o/acme/inbox', '/-/review', '/login', '/channels/oauth/meta/callback']) expect(re.test(path), path).toBe(true);
-    for (const path of ['/assets/index-abc.js', '/assets/sw.js', '/favicon.svg']) expect(re.test(path), path).toBe(false);
+    for (const path of ['/assets/h/index-abc.js', '/assets/index-abc.js', '/assets/sw.js', '/favicon.svg']) expect(re.test(path), path).toBe(false);
+  });
+
+  it('sets immutable one-year Cache-Control only on hashed /assets/h/* build outputs (#12173)', () => {
+    const immutableRules = vercel.headers.filter((rule) =>
+      rule.headers.some((h) => h.key.toLowerCase() === 'cache-control' && h.value.includes('immutable')),
+    );
+    expect(immutableRules).toHaveLength(1);
+    const rule = immutableRules[0]!;
+    expect(rule.source).toBe('/assets/h/(.*)');
+    expect(rule.headers.find((h) => h.key.toLowerCase() === 'cache-control')?.value).toBe('public, max-age=31536000, immutable');
+
+    const match = new RegExp(`^${rule.source}$`);
+    for (const hashed of ['/assets/h/index-DpyCznnu.js', '/assets/h/vendor-react-Cusp8cfq.js', '/assets/h/index-abc123.css', '/assets/h/inter-abc123.woff2']) {
+      expect(match.test(hashed), hashed).toBe(true);
+    }
+    for (const unhashed of [
+      '/',
+      '/index.html',
+      '/assets/sw.js',
+      '/assets/theme-boot.js',
+      '/assets/manifest.webmanifest',
+      '/assets/connect-meta.json',
+      '/assets/icon-192.png',
+      '/assets/icon-512.png',
+      '/assets/icon-maskable-512.png',
+      '/favicon.svg',
+    ]) {
+      expect(match.test(unhashed), unhashed).toBe(false);
+    }
+
+    const connectMetaRule = vercel.headers.find((r) => r.source === '/assets/connect-meta.json');
+    expect(connectMetaRule?.headers.find((h) => h.key.toLowerCase() === 'cache-control')?.value).toBe('public, max-age=300');
+
+    const viteConfig = readFileSync(root('apps/app/vite.config.ts'), 'utf8');
+    expect(viteConfig).toContain("assetsDir: 'assets/h'");
+    expect(viteConfig).toContain("entryFileNames: 'assets/h/[name]-[hash].js'");
+    expect(viteConfig).toContain("chunkFileNames: 'assets/h/[name]-[hash].js'");
+    expect(viteConfig).toContain("assetFileNames: 'assets/h/[name]-[hash][extname]'");
   });
 
   it('runs the ignore step that keeps Production off plain merges', () => {
