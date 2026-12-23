@@ -1188,6 +1188,22 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     );
     expect(staleGenFail.recorded).toBe(false);
 
+    // SES keeps no webhook secret, so its webhook edit is the SNS topic: that keeps the pause, an unchanged save resumes (#12233).
+    const reconfigureSes = (input: { sesSnsTopicArn?: string }) =>
+      configureEmailProviderAccount({
+        runtime: api,
+        broker: vault1,
+        orgId: sesOrg.orgId,
+        actor: asFreshOwner(sesOrg.owner),
+        input: { provider: 'ses', sesRegion: 'ap-southeast-1', ...input, idempotencyKey: randomUUID() },
+        apiBaseUrl: 'https://api.ludy.test',
+      });
+    expect(await reconfigureSes({ sesSnsTopicArn: 'arn:aws:sns:ap-southeast-1:123456789012:ludy-events' })).toMatchObject({
+      status: 'auth_error',
+      lastErrorCode: 'SES_403',
+    });
+    expect(await reconfigureSes({})).toMatchObject({ status: 'active', lastErrorCode: null });
+
     // Verify send-only Resend test while paused in auth_error also preserves status + original lastErrorCode.
     const resendPausedOrg = await makeOrg();
     const resendPausedCfg = await configureEmailProviderAccount({
@@ -1254,6 +1270,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       status: 'auth_error',
       lastErrorCode: resendMissingSecond.account.lastErrorCode,
       lastErrorAt: resendMissingSecond.account.lastErrorAt,
+      lastHealthCheckAt: resendMissingSecond.account.lastHealthCheckAt,
       lastHealthCheckStatus: resendMissingSecond.account.lastHealthCheckStatus,
     };
     expect(pausedView.lastErrorCode).not.toBeNull();

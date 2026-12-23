@@ -391,7 +391,8 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
   const resolved = await resolveOrgMailer(deps, job.orgId, job.messageId);
   // Intentional pause-and-resume (mirroring mailHeld and api_guard_paused_at): leave email.* rows queued
   // while BYO is in auth_error, missing a verified domain, or facing broker/key skew rather than falling back
-  // to platform credentials or burning recipients; configure/disconnect immediately resumes mail_queued_due.
+  // to platform credentials or burning recipients; disconnect or configure resumes
+  // mail_queued_due at once, but a webhook-only edit keeps an auth_error pause (#12233).
   // Non-email.* templates (e.g. hr.payslip_email) always resolve to 'platform' and are never paused here.
   if (resolved.kind === 'byo_paused') {
     return { action: 'none', reason: resolved.reason };
