@@ -5,6 +5,8 @@
 // messages for the accountant or the counterparty, and a deterministic handoff note that works with AI off.
 // Every user-controlled string is cleaned of control characters and HTML-escaped before it enters the print document,
 // and the verify link is only ever built from the certificate code through buildPublicVerifyUrl.
+import { buildVerifyQrUrl } from '../features/sign/verify-fragment.ts';
+import { safeQrSvgPath } from './qr-svg.ts';
 import { buildPublicVerifyUrl } from './sign-hash.ts';
 
 export type CompletionLocale = 'vi' | 'en';
@@ -56,6 +58,7 @@ export interface CompletionCertificateData {
   certificateSha256: string | null;
   certificateCode: string | null;
   verifyUrl: string | null;
+  verifyQrUrl: string | null;
   signers: CompletionSignerRow[];
   /** Participants with the signer role only; approvers are counted apart. */
   totalSigners: number;
@@ -282,14 +285,22 @@ export function buildCompletionCertificateData(input: {
   origin?: string | undefined;
 }): CompletionCertificateData {
   const rows = buildCompletionSignerRows(input.signers, input.locale);
+  const resolvedOrigin =
+    input.origin !== undefined
+      ? input.origin
+      : typeof window !== 'undefined'
+        ? (window.location?.origin ?? '')
+        : '';
+  const sealedSha256 = normalizeCompletionSha256(input.envelope.sealedSha256);
   return {
     envelopeId: cleanCompletionLine(input.envelope.id, 64),
     title: cleanCompletionLine(input.envelope.title, TITLE_MAX_LENGTH),
     completedAtLabel: formatCompletionTimestamp(input.envelope.completedAt, input.locale),
-    sealedSha256: normalizeCompletionSha256(input.envelope.sealedSha256),
+    sealedSha256,
     certificateSha256: normalizeCompletionSha256(input.envelope.certificateSha256),
     certificateCode: normalizeCompletionCertificateCode(input.envelope.certificateCode),
     verifyUrl: buildCompletionVerifyUrl(input.envelope.certificateCode, input.origin),
+    verifyQrUrl: buildVerifyQrUrl(resolvedOrigin, sealedSha256),
     signers: rows,
     totalSigners: rows.filter((r) => r.action === 'sign').length,
     signedCount: rows.filter((r) => r.action === 'sign' && r.signed).length,
@@ -548,6 +559,7 @@ interface PrintCopy {
   sealedHash: string;
   certificateHash: string;
   verifyLink: string;
+  verifyQrLink: string;
   scanHint: string;
   signersHeading: string;
   colName: string;
@@ -564,6 +576,7 @@ interface PrintCopy {
   approvedCell: (time: string) => string;
   printHint: string;
   footer: string;
+  legalFraming: string;
   issuedBy: (org: string) => string;
 }
 
@@ -579,7 +592,8 @@ const PRINT_COPY: Record<CompletionLocale, PrintCopy> = {
     sealedHash: 'SHA-256 bản PDF đã niêm phong',
     certificateHash: 'SHA-256 chứng thư hoàn tất',
     verifyLink: 'Link tra cứu xác thực',
-    scanHint: 'Quét mã QR để kiểm tra bản PDF đã niêm phong.',
+    verifyQrLink: 'Link QR đối chiếu SHA-256',
+    scanHint: 'Quét mã QR để tự điền mã SHA-256 và đối chiếu bản PDF ngoại tuyến.',
     signersHeading: 'Các bên ký',
     participantsHeading: 'Các bên ký và duyệt',
     colName: 'Họ tên',
@@ -596,6 +610,8 @@ const PRINT_COPY: Record<CompletionLocale, PrintCopy> = {
     printHint: 'Bấm Ctrl+P (hoặc Chia sẻ, In trên điện thoại) để in hoặc lưu PDF.',
     footer:
       'Trang này chỉ tóm tắt dữ liệu xác thực. Bản có giá trị là file PDF đã niêm phong; đối chiếu mã băm SHA-256 hoặc quét mã QR để kiểm tra.',
+    legalFraming:
+      'Khung pháp lý: Xác nhận điện tử theo Khoản 4 Điều 22 Luật Giao dịch điện tử 20/2023/QH15; không phải chữ ký số từ tổ chức chứng thực CA/CeCA được cấp phép.',
     issuedBy: (org) => `Đơn vị phát hành: ${org}`,
   },
   en: {
@@ -609,7 +625,8 @@ const PRINT_COPY: Record<CompletionLocale, PrintCopy> = {
     sealedHash: 'Sealed PDF SHA-256',
     certificateHash: 'Completion certificate SHA-256',
     verifyLink: 'Verification link',
-    scanHint: 'Scan the QR code to check the sealed PDF.',
+    verifyQrLink: 'QR SHA-256 verification link',
+    scanHint: 'Scan the QR code to pre-fill the SHA-256 hash and check the PDF offline.',
     signersHeading: 'Signers',
     participantsHeading: 'Signers and approvers',
     colName: 'Name',
@@ -626,6 +643,8 @@ const PRINT_COPY: Record<CompletionLocale, PrintCopy> = {
     printHint: 'Press Ctrl+P (or Share, Print on a phone) to print or save as PDF.',
     footer:
       'This page only summarizes verification data. The sealed PDF is the document of record; compare the SHA-256 hash or scan the QR code to check it.',
+    legalFraming:
+      'Legal framing: Electronic confirmation under Art. 22.4 of Vietnam Law on Electronic Transactions 20/2023/QH15; not a digital signature from a licensed CA/CeCA.',
     issuedBy: (org) => `Issued by: ${org}`,
   },
 };
@@ -689,7 +708,17 @@ export function buildCompletionCertificatePrintHtml(input: {
         : `<span class="break-words">${escapeWithSoftBreaks(v)}</span>`
       : na;
   const org = cleanCompletionLine(input.orgName, ORG_MAX_LENGTH);
-  const qrMarkup = data.verifyUrl ? buildCompletionQrSvgMarkup(input.qr) : '';
+  const qrTargetUrl = data.verifyQrUrl ?? data.verifyUrl;
+  const resolvedQr =
+    input.qr !== undefined
+      ? input.qr
+      : qrTargetUrl
+        ? (() => {
+            const generated = safeQrSvgPath(qrTargetUrl, 4);
+            return generated.ok ? { viewBox: generated.viewBox, d: generated.d } : null;
+          })()
+        : null;
+  const qrMarkup = qrTargetUrl ? buildCompletionQrSvgMarkup(resolvedQr) : '';
   const shown = data.signers.slice(0, COMPLETION_PRINT_MAX_SIGNER_ROWS);
   const hidden = data.signers.length - shown.length;
   const links = (input.stylesheetHrefs ?? [])
@@ -732,8 +761,8 @@ h1 { font-size: 17px; margin: 0 0 2px; }
 .facts { flex: 1; border-collapse: collapse; width: 100%; table-layout: fixed; }
 .facts th { text-align: left; width: 34%; opacity: 0.8; font-weight: 600; padding: 4px 8px 4px 0; vertical-align: top; }
 .facts td { padding: 4px 0; overflow-wrap: anywhere; }
-.qr { width: 150px; flex-shrink: 0; text-align: center; font-size: 12px; opacity: 0.9; }
-.qr svg { color: CanvasText; }
+.qr { width: 156px; flex-shrink: 0; text-align: center; font-size: 11px; opacity: 0.95; padding: 6px; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: 6px; background: Canvas; }
+.qr svg { color: CanvasText; display: block; margin: 0 auto 4px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; word-break: break-all; }
 .na { opacity: 0.6; font-style: italic; }
 h2 { font-size: 14px; margin: 16px 0 4px; }
@@ -742,7 +771,8 @@ table.signers { width: 100%; border-collapse: collapse; table-layout: fixed; }
 table.signers th, table.signers td { border: 1px solid color-mix(in srgb, currentColor 22%, transparent); padding: 4px 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 table.signers th { background: color-mix(in srgb, currentColor 6%, transparent); }
 .more { opacity: 0.8; margin-top: 4px; }
-.footer { margin-top: 16px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); opacity: 0.8; font-size: 12px; }
+.footer { margin-top: 14px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); opacity: 0.85; font-size: 11px; }
+.legal { margin: 6px 0 0; }
 .hint { border: 1px dashed color-mix(in srgb, currentColor 35%, transparent); padding: 6px 8px; margin-bottom: 10px; font-size: 12px; }
 @media print { body { padding: 0; } .hint { display: none; } }
 </style>
@@ -761,6 +791,7 @@ table.signers th { background: color-mix(in srgb, currentColor 6%, transparent);
 <tr><th class="${factTh}">${esc(copy.sealedHash)}</th><td class="py-1">${value(data.sealedSha256, true)}</td></tr>
 <tr><th class="${factTh}">${esc(copy.certificateHash)}</th><td class="py-1">${value(data.certificateSha256, true)}</td></tr>
 <tr><th class="${factTh}">${esc(copy.verifyLink)}</th><td class="py-1">${value(data.verifyUrl, true)}</td></tr>
+${data.verifyQrUrl ? `<tr><th class="${factTh}">${esc(copy.verifyQrLink)}</th><td class="py-1">${value(data.verifyQrUrl, true)}</td></tr>` : ''}
 </tbody>
 </table>
 ${qrMarkup ? `<div class="qr w-36 shrink-0 text-center">${qrMarkup}<div>${esc(copy.scanHint)}</div></div>` : ''}
@@ -772,7 +803,7 @@ ${qrMarkup ? `<div class="qr w-36 shrink-0 text-center">${qrMarkup}<div>${esc(co
 <tbody>${signerRows}</tbody>
 </table>
 ${hidden > 0 ? `<p class="more mt-1 text-muted-foreground">${esc(copy.moreSigners(hidden))}</p>` : ''}
-<div class="footer mt-4 border-t border-border pt-2 text-muted-foreground">${org ? `${esc(copy.issuedBy(org))}<br>` : ''}${esc(copy.footer)}</div>
+<div class="footer mt-4 border-t border-border pt-2 text-muted-foreground">${org ? `${esc(copy.issuedBy(org))}<br>` : ''}${esc(copy.footer)}<p class="legal mt-1.5">${esc(copy.legalFraming)}</p></div>
 </body>
 </html>`;
 }

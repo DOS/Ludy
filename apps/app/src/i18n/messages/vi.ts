@@ -56368,6 +56368,13 @@ export const vi = {
       vyNoteDisclaimer: 'Bản nháp gợi ý từ Vy, người dùng kiểm tra và tự gửi cho đối tác.',
       partnerNoteWithTitle: 'Tài liệu "{title}" (mã {code}) đã niêm phong trên Ludy.\nMở {url} chọn PDF để kiểm tra SHA-256 không cần đăng nhập.',
       partnerNoteWithoutTitle: 'Tài liệu mã chứng chỉ {code} đã niêm phong trên Ludy.\nMở {url} chọn PDF để kiểm tra SHA-256 không cần đăng nhập.',
+      qrSha256Banner: 'Đang đối chiếu với mã SHA-256 từ mã QR: {short}...',
+      qrSha256Hint: 'Chọn hoặc kéo thả tệp PDF bên dưới để đối chiếu tự động hoàn toàn ngoại tuyến.',
+      qrSha256Clear: 'Bỏ mã QR',
+      qrMatchExact: 'Khớp hoàn toàn',
+      qrMatchMismatch: 'Không khớp',
+      qrMatchExactDetail: 'Mã SHA-256 của tệp PDF khớp chính xác 100% với mã QR từ phiếu bàn giao.',
+      qrMatchMismatchDetail: 'Mã SHA-256 của tệp PDF không khớp với mã QR. Tệp có thể đã bị chỉnh sửa hoặc là bản khác.',
     },
     verifyVisual: {
       stepsAriaLabel: 'Quy trình xác minh PDF ngoại tuyến 3 bước',

@@ -56342,6 +56342,13 @@ export const en = {
       vyNoteDisclaimer: 'Draft suggested by Vy. Review and send manually to your partner.',
       partnerNoteWithTitle: 'Document "{title}" (code {code}) is sealed on Ludy.\nOpen {url} and drop the PDF to verify SHA-256 with no login.',
       partnerNoteWithoutTitle: 'Document with certificate {code} is sealed on Ludy.\nOpen {url} and drop the PDF to verify SHA-256 with no login.',
+      qrSha256Banner: 'Comparing against SHA-256 from QR code: {short}...',
+      qrSha256Hint: 'Drop or select a PDF below to compare automatically 100% offline.',
+      qrSha256Clear: 'Clear QR hash',
+      qrMatchExact: 'Exact match',
+      qrMatchMismatch: 'Mismatch',
+      qrMatchExactDetail: 'The local PDF SHA-256 matches the handover slip QR code 100% identically.',
+      qrMatchMismatchDetail: 'The local PDF SHA-256 does not match the QR code. The file may have been altered or is a different PDF.',
     },
     verifyVisual: {
       stepsAriaLabel: '3-step offline PDF verification flow',
