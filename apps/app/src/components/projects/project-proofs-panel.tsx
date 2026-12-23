@@ -140,6 +140,7 @@ function ProofMetadataDialog({
   onSaved,
 }: ProofMetadataDialogProps) {
   const t = useTranslations('projects.proofs');
+  const tc = useTranslations('common');
   const titleId = useId();
   const descId = useId();
   const kindId = useId();
@@ -230,7 +231,7 @@ function ProofMetadataDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg" data-testid="proof-metadata-dialog">
+      <DialogContent closeLabel={tc('close')} className="sm:max-w-lg" data-testid="proof-metadata-dialog">
         <DialogHeader>
           <DialogTitle>{mode === 'create' ? t('dialogs.createTitle') : t('dialogs.editTitle')}</DialogTitle>
           <DialogDescription>
@@ -352,6 +353,7 @@ export function ProjectProofsPanel({
   doApiFetch,
 }: ProjectProofsPanelProps) {
   const t = useTranslations('projects.proofs');
+  const tc = useTranslations('common');
   const locale = useLocale() as Locale;
   const f = useFormat();
   const qc = useQueryClient();
@@ -1799,7 +1801,7 @@ export function ProjectProofsPanel({
           if (!open) setArchiveTarget(null);
         }}
       >
-        <DialogContent className="sm:max-w-md" data-testid="proof-archive-dialog">
+        <DialogContent closeLabel={tc('close')} className="sm:max-w-md" data-testid="proof-archive-dialog">
           <DialogHeader>
             <DialogTitle>{t('dialogs.archiveTitle')}</DialogTitle>
             <DialogDescription>

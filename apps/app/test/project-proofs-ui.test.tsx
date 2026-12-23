@@ -13,7 +13,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   PORTAL_SESSION_HEADER,
   PORTAL_TOKEN_HEADER,
@@ -347,9 +347,24 @@ const wrap = (locale: 'vi' | 'en', node: ReactNode) => (
   </QueryClientProvider>
 );
 
-async function flushAsync(turns = 6): Promise<void> {
+const asFetch = (
+  fn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
+): typeof fetch => fn as unknown as typeof fetch;
+
+async function flushAsync(turns = 4): Promise<void> {
   for (let i = 0; i < turns; i += 1) {
+    await new Promise<void>((resolveTimer) => setTimeout(resolveTimer, 0));
     await Promise.resolve();
+  }
+}
+
+async function waitForAct(check: () => boolean, maxTicks = 25): Promise<void> {
+  for (let i = 0; i < maxTicks; i += 1) {
+    if (check()) return;
+    await act(async () => {
+      await new Promise<void>((resolveTimer) => setTimeout(resolveTimer, 0));
+      await Promise.resolve();
+    });
   }
 }
 
@@ -797,13 +812,13 @@ describe('Wave 38A Slice 2: authenticated & public portal proofing API helpers',
 
     const okFile = await portalProofFile(
       { token: PORTAL_TOKEN, revisionId: REV_2_ID, sessionToken: 'otp-sess-1' },
-      async (url, init) => {
+      asFetch(async (url, init) => {
         requests.push({ url: String(url), init });
         return new Response(new Blob(['png-data'], { type: 'image/png' }), {
           status: 200,
           headers: { 'content-type': 'image/png' },
         });
-      },
+      }),
     );
     expect(okFile.kind).toBe('ok');
     expect(requests[0]?.url).toBe('https://api.ludy.test/api/projects/portal/proof/file');
@@ -818,21 +833,23 @@ describe('Wave 38A Slice 2: authenticated & public portal proofing API helpers',
     // 401 OTP required
     const otpFile = await portalProofFile(
       { token: PORTAL_TOKEN, revisionId: REV_2_ID },
-      async () =>
+      asFetch(async () =>
         new Response(JSON.stringify({ code: 'PORTAL_OTP_REQUIRED', message: 'OTP required' }), {
           status: 401,
         }),
+      ),
     );
     expect(otpFile).toEqual({ kind: 'otpRequired' });
 
     // 415 unsupported MIME
     const badMime = await portalProofFile(
       { token: PORTAL_TOKEN, revisionId: REV_2_ID },
-      async () =>
+      asFetch(async () =>
         new Response(new Blob(['<svg/>'], { type: 'image/svg+xml' }), {
           status: 200,
           headers: { 'content-type': 'image/svg+xml' },
         }),
+      ),
     );
     expect(badMime).toEqual({ kind: 'unsupportedType' });
 
@@ -848,7 +865,7 @@ describe('Wave 38A Slice 2: authenticated & public portal proofing API helpers',
         body: 'Chỉnh màu logo đậm hơn',
         authorName: 'Chị Lan',
       },
-      async (url, init) => {
+      asFetch(async (url, init) => {
         expect(String(url)).toBe('https://api.ludy.test/api/projects/portal/proof/pin');
         expect(String(url)).not.toContain(PORTAL_TOKEN);
         expect(init?.method).toBe('POST');
@@ -873,7 +890,7 @@ describe('Wave 38A Slice 2: authenticated & public portal proofing API helpers',
           }),
           { status: 201, headers: { 'content-type': 'application/json' } },
         );
-      },
+      }),
     );
     expect(pinRes.kind).toBe('ok');
 
@@ -889,10 +906,11 @@ describe('Wave 38A Slice 2: authenticated & public portal proofing API helpers',
         body: 'Overflow',
         authorName: 'Lan',
       },
-      async () =>
+      asFetch(async () =>
         new Response(JSON.stringify({ code: 'PROJECT_PROOF_PINS_MAX', message: 'Max pins' }), {
           status: 422,
         }),
+      ),
     );
     expect(pinMax.kind).toBe('limitReached');
 
@@ -905,7 +923,7 @@ describe('Wave 38A Slice 2: authenticated & public portal proofing API helpers',
         decision: 'approved',
         decidedByName: 'Chị Lan',
       },
-      async (url, init) => {
+      asFetch(async (url, init) => {
         expect(String(url)).toBe('https://api.ludy.test/api/projects/portal/proof/decide');
         expect(String(url)).not.toContain(PORTAL_TOKEN);
         expect(init?.method).toBe('POST');
@@ -914,7 +932,7 @@ describe('Wave 38A Slice 2: authenticated & public portal proofing API helpers',
           JSON.stringify({ code: 'PROJECT_PROOF_REVISION_STALE', message: 'Stale' }),
           { status: 409 },
         );
-      },
+      }),
     );
     expect(staleRes.kind).toBe('staleRevision');
   });
@@ -1034,8 +1052,12 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
           />,
         ),
       );
-      await flushAsync();
     });
+    await waitForAct(
+      () =>
+        createdUrls.length >= 1 &&
+        container.querySelector('[data-testid="studio-proof-canvas-image"]') !== null,
+    );
 
     expect(createdUrls).toHaveLength(1);
     expect(mockApiFetch).toHaveBeenCalledTimes(1);
@@ -1047,8 +1069,10 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
         bubbles: true,
         cancelable: true,
       });
-      await flushAsync();
     });
+    await waitForAct(
+      () => createdUrls.length >= 2 && revokedUrls.includes('blob:ludy-proof-1'),
+    );
     expect(revokedUrls).toContain('blob:ludy-proof-1');
     expect(createdUrls).toHaveLength(2);
 
@@ -1059,8 +1083,12 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
         bubbles: true,
         cancelable: true,
       });
-      await flushAsync();
     });
+    await waitForAct(
+      () =>
+        createdUrls.length >= 3 &&
+        container.querySelector('[data-testid="studio-proof-canvas-image"]') !== null,
+    );
 
     // 2. Open Create Proof dialog & submit
     await act(async () => {
@@ -1267,8 +1295,8 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
           />,
         ),
       );
-      await flushAsync(8);
     });
+    await waitForAct(() => container.querySelector('[data-testid="studio-decision-note"]') !== null);
 
     // Arm Approve and type a decision note against v2
     const noteEl = container.querySelector('[data-testid="studio-decision-note"]');
@@ -1299,8 +1327,8 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
         bubbles: true,
         cancelable: true,
       });
-      await flushAsync(8);
     });
+    await waitForAct(() => uploadedPaths.length === 1 && releaseDetailRef.fn !== null);
 
     expect(uploadedPaths).toHaveLength(1);
     expect(container.querySelector('[data-testid="studio-decision-confirm"]')).toBeNull();
@@ -1311,8 +1339,12 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
     expect(releaseDetailRef.fn).not.toBeNull();
     await act(async () => {
       releaseDetailRef.fn?.();
-      await flushAsync(8);
     });
+    await waitForAct(
+      () =>
+        container.querySelector('[data-testid="proof-rev-btn-v3"]') !== null &&
+        container.querySelector('[data-testid="studio-decision-bar"]') !== null,
+    );
 
     expect(container.querySelector('[data-testid="proof-rev-btn-v3"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="studio-decision-bar"]')).not.toBeNull();
@@ -1432,16 +1464,18 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
           />,
         ),
       );
-      await flushAsync(8);
     });
+    await waitForAct(
+      () => container.querySelector('[data-testid="proofs-filter-status-draft"]') !== null,
+    );
 
     // Filter to 'draft'
     const draftFilterBtn = container.querySelector('[data-testid="proofs-filter-status-draft"]');
     expect(draftFilterBtn).not.toBeNull();
     await act(async () => {
       draftFilterBtn!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
-      await flushAsync(8);
     });
+    await waitForAct(() => container.querySelector('[data-testid="proof-upload-input"]') !== null);
 
     // Upload a revision on Proof 1 (moves Proof 1 to in_review); list refetch returns [proof2Draft]
     // before Proof 1 detail refetch completes, auto-selecting Proof 2.
@@ -1452,12 +1486,16 @@ describe('Wave 38A Slice 2: ProjectProofsPanel SSR & mounted DOM flows', () => {
         new File(['png-v2'], 'tang-1-v2.png', { type: 'image/png' }),
       ];
       uploadInput!.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
-      await flushAsync(10);
     });
+    await waitForAct(
+      () =>
+        container.querySelector('[data-testid="studio-proof-canvas-image"]') !== null &&
+        container.textContent.includes('tang-2-v1.png'),
+    );
     if (releaseDetail1Ref.fn) {
       await act(async () => {
         releaseDetail1Ref.fn?.();
-        await flushAsync(6);
+        await flushAsync(4);
       });
     }
 
@@ -1572,7 +1610,7 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
     const onOtpRequired = vi.fn();
     const calledUrls: string[] = [];
 
-    const mockFetch: typeof fetch = vi.fn(async (input, init) => {
+    const mockFetch: typeof fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       calledUrls.push(url);
       expect(url).not.toContain(PORTAL_TOKEN);
@@ -1648,8 +1686,12 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
           />,
         ),
       );
-      await flushAsync();
     });
+    await waitForAct(
+      () =>
+        createdUrls.length >= 1 &&
+        container.querySelector('[data-testid="portal-proof-canvas-image"]') !== null,
+    );
 
     expect(calledUrls).toContain('https://api.ludy.test/api/projects/portal/proof/file');
     expect(createdUrls).toHaveLength(1);
@@ -1738,8 +1780,8 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
           />,
         ),
       );
-      await flushAsync();
     });
+    await waitForAct(() => onOtpRequired.mock.calls.length >= 1);
     expect(onOtpRequired).toHaveBeenCalledTimes(1);
   });
 
@@ -1811,7 +1853,10 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
             testIdPrefix="pdf-test-canvas"
           />,
         );
-        await flushAsync(8);
+      });
+      await waitForAct(() => rpcState.pdfRenderPages.includes(page));
+      await act(async () => {
+        await flushAsync(2);
       });
     };
 
@@ -1861,7 +1906,7 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
       currentRevisionNo: 1,
     });
 
-    const multiFetch: typeof fetch = vi.fn(async (input) => {
+    const multiFetch: typeof fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith('/api/projects/portal/proof/file')) {
         return new Response(new Blob(['png'], { type: 'image/png' }), {
@@ -1991,8 +2036,8 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
           />,
         ),
       );
-      await flushAsync();
     });
+    await waitForAct(() => loadedRevisionIds.includes(REV_2_ID));
 
     // Submit Approve against v2 -> server replies 409 PROJECT_PROOF_REVISION_STALE
     await act(async () => {
@@ -2048,8 +2093,8 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
           />,
         ),
       );
-      await flushAsync();
     });
+    await waitForAct(() => loadedRevisionIds.includes(REV_3_ID));
 
     expect(loadedRevisionIds).toContain(REV_3_ID);
     // Keep stale warning visible after jump so the client knows their prior decision was not recorded,
