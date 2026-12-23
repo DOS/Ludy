@@ -135,7 +135,10 @@ export interface ProjectSnagsWarrantyPanelProps {
   initialWarrantiesData?: ProjectWarrantyListResult | undefined;
   initialSummaryData?: ProjectWarrantySummaryResult | undefined;
   initialPortalLinks?: readonly ProjectPortalLinkItem[] | undefined;
+  initialWorkOrderStatusById?: Readonly<Record<string, string>> | undefined;
 }
+
+const SNAGS_PAGE_LIMIT = 100;
 
 function addMonthsToIsoDate(isoDate: string, months: number): string {
   const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
@@ -248,6 +251,13 @@ function SnagFormDialog({
     mode === 'edit' &&
     !canManage &&
     (initialSnag?.warrantyId !== null || initialSnag?.origin === 'portal_defect');
+  const selectableWarranties = useMemo(
+    () =>
+      warranties.filter(
+        (w) => w.status !== 'voided' || (mode === 'edit' && initialSnag?.warrantyId === w.id),
+      ),
+    [warranties, mode, initialSnag?.warrantyId],
+  );
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -271,6 +281,8 @@ function SnagFormDialog({
     }
 
     if (!initialSnag) return;
+    const initialWarrantyId = initialSnag.warrantyId ?? '';
+    const warrantyChanged = warrantyId !== initialWarrantyId;
     updateMutation.mutate({
       projectId,
       snagId: initialSnag.id,
@@ -278,7 +290,7 @@ function SnagFormDialog({
       ...(!severityLockedForNonManager ? { severity } : {}),
       location: location.trim() ? location.trim() : null,
       description: description.trim() ? description.trim() : null,
-      ...(!warrantyLockedForNonManager ? { warrantyId: warrantyId || null } : {}),
+      ...(!warrantyLockedForNonManager && warrantyChanged ? { warrantyId: warrantyId || null } : {}),
       coverageVerdict,
       assigneeUserId: assigneeUserId || null,
       dueOn: dueOn.trim() ? dueOn.trim() : null,
@@ -371,9 +383,10 @@ function SnagFormDialog({
                 className="w-full [&>select]:min-h-11"
               >
                 <NativeSelectOption value="">{t('snags.form.warrantyNoneOption')}</NativeSelectOption>
-                {warranties.map((w) => (
+                {selectableWarranties.map((w) => (
                   <NativeSelectOption key={w.id} value={w.id}>
                     {w.code} - {w.title}
+                    {w.status === 'voided' ? ` (${t('warranty.displayStatus.voided')})` : ''}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
@@ -990,6 +1003,7 @@ function WarrantyFormDialog({
     }
     setValidationError(null);
 
+    const trimmedMaintenanceNextDueOn = maintenanceNextDueOn.trim();
     if (mode === 'create') {
       createMutation.mutate({
         projectId,
@@ -1003,7 +1017,11 @@ function WarrantyFormDialog({
         retentionCurrency,
         retentionReleaseDueOn: retentionReleaseDueOn.trim() ? retentionReleaseDueOn.trim() : null,
         maintenanceCadence,
-        maintenanceNextDueOn: maintenanceNextDueOn.trim() ? maintenanceNextDueOn.trim() : null,
+        ...(maintenanceCadence === 'none'
+          ? { maintenanceNextDueOn: null }
+          : trimmedMaintenanceNextDueOn
+            ? { maintenanceNextDueOn: trimmedMaintenanceNextDueOn }
+            : {}),
         note: note.trim() ? note.trim() : null,
         idempotencyKey: crypto.randomUUID(),
       });
@@ -1011,6 +1029,10 @@ function WarrantyFormDialog({
     }
 
     if (!initialWarranty) return;
+    const omitMaintenanceDueForDefault =
+      maintenanceCadence !== 'none' &&
+      initialWarranty.maintenanceCadence === 'none' &&
+      !trimmedMaintenanceNextDueOn;
     updateMutation.mutate({
       projectId,
       warrantyId: initialWarranty.id,
@@ -1030,7 +1052,11 @@ function WarrantyFormDialog({
           }
         : {}),
       maintenanceCadence,
-      maintenanceNextDueOn: maintenanceNextDueOn.trim() ? maintenanceNextDueOn.trim() : null,
+      ...(maintenanceCadence === 'none'
+        ? { maintenanceNextDueOn: null }
+        : omitMaintenanceDueForDefault
+          ? {}
+          : { maintenanceNextDueOn: trimmedMaintenanceNextDueOn || null }),
       status,
       note: note.trim() ? note.trim() : null,
       idempotencyKey: crypto.randomUUID(),
@@ -1191,9 +1217,13 @@ function WarrantyFormDialog({
                 data-testid="warranty-form-cadence"
                 value={maintenanceCadence}
                 disabled={isPending}
-                onChange={(e) =>
-                  setMaintenanceCadence(e.target.value as ProjectWarrantyMaintenanceCadence)
-                }
+                onChange={(e) => {
+                  const next = e.target.value as ProjectWarrantyMaintenanceCadence;
+                  setMaintenanceCadence(next);
+                  if (next === 'none') {
+                    setMaintenanceNextDueOn('');
+                  }
+                }}
                 className="w-full [&>select]:min-h-11"
               >
                 {PROJECT_WARRANTY_MAINTENANCE_CADENCES.map((cadence) => (
@@ -1210,7 +1240,7 @@ function WarrantyFormDialog({
                 id={`${idPrefix}-maint-due`}
                 data-testid="warranty-form-maintenance-due"
                 type="date"
-                disabled={isPending}
+                disabled={isPending || maintenanceCadence === 'none'}
                 value={maintenanceNextDueOn}
                 onChange={(e) => setMaintenanceNextDueOn(e.target.value)}
                 className="min-h-11"
@@ -1490,7 +1520,7 @@ function MarkRetentionStatusDialog({
 
   const [targetStatus, setTargetStatus] = useState<RetentionMarkTarget>(
     warranty.retentionStatus === 'released'
-      ? 'released'
+      ? 'held'
       : warranty.retentionStatus === 'forfeited'
         ? 'forfeited'
         : 'released',
@@ -1627,6 +1657,7 @@ export function ProjectSnagsWarrantyPanel({
   initialWarrantiesData,
   initialSummaryData,
   initialPortalLinks,
+  initialWorkOrderStatusById,
 }: ProjectSnagsWarrantyPanelProps) {
   const t = useTranslations('projects.snagsWarranty');
   const locale = useLocale() as Locale;
@@ -1654,14 +1685,37 @@ export function ProjectSnagsWarrantyPanel({
   const [transitioningSnagId, setTransitioningSnagId] = useState<string | null>(null);
   const [linkingSnagId, setLinkingSnagId] = useState<string | null>(null);
   const [spawningWarrantyId, setSpawningWarrantyId] = useState<string | null>(null);
+  const [extraSnags, setExtraSnags] = useState<ProjectSnagItem[]>([]);
+  const [loadingMoreSnags, setLoadingMoreSnags] = useState(false);
+  const [loadMoreSnagsError, setLoadMoreSnagsError] = useState<unknown>(null);
 
   const projectIdRef = useRef(projectId);
   projectIdRef.current = projectId;
+  const mountedRef = useRef(true);
+  const paginationEpochRef = useRef(0);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const resetSnagPagination = () => {
+    paginationEpochRef.current += 1;
+    setExtraSnags([]);
+    setLoadingMoreSnags(false);
+    setLoadMoreSnagsError(null);
+  };
+
+  useEffect(() => {
+    paginationEpochRef.current += 1;
     setStatusFilter('all');
     setSeverityFilter('all');
     setOriginFilter('all');
+    setExtraSnags([]);
+    setLoadingMoreSnags(false);
+    setLoadMoreSnagsError(null);
     setSnagDialog(null);
     setDeleteSnagTarget(null);
     setLinkTaskTarget(null);
@@ -1681,7 +1735,7 @@ export function ProjectSnagsWarrantyPanel({
       ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
       ...(severityFilter !== 'all' ? { severity: severityFilter } : {}),
       ...(originFilter !== 'all' ? { origin: originFilter } : {}),
-      limit: 100,
+      limit: SNAGS_PAGE_LIMIT,
       offset: 0,
     }),
     [projectId, statusFilter, severityFilter, originFilter],
@@ -1722,7 +1776,16 @@ export function ProjectSnagsWarrantyPanel({
   const effectiveCanWrite = canWrite && !isArchived;
   const effectiveCanManage = (warrantiesData?.canManage ?? canManage) && !isArchived;
 
-  const allSnags = snagsData?.items ?? [];
+  const allSnags = useMemo(() => {
+    const firstPage = snagsData?.items ?? [];
+    if (extraSnags.length === 0) return firstPage;
+    const seen = new Set(firstPage.map((item) => item.id));
+    return [...firstPage, ...extraSnags.filter((item) => !seen.has(item.id))];
+  }, [snagsData?.items, extraSnags]);
+
+  const totalSnags = snagsData?.total ?? allSnags.length;
+  const hasMoreSnags = allSnags.length < totalSnags;
+
   // Apply client-side filtering as well when initialSnagsData is injected in tests.
   const visibleSnags = useMemo(() => {
     if (initialSnagsData === undefined) return allSnags;
@@ -1733,6 +1796,79 @@ export function ProjectSnagsWarrantyPanel({
       return true;
     });
   }, [allSnags, initialSnagsData, statusFilter, severityFilter, originFilter]);
+
+  const hasAnyLinkedWorkOrder = useMemo(
+    () => visibleSnags.some((item) => item.linkedWorkOrderId !== null),
+    [visibleSnags],
+  );
+
+  const cancelledWorkOrdersQuery = useQuery({
+    ...orpc.projects.workOrders.list.queryOptions({
+      input: { projectId, status: 'cancelled', limit: 100, offset: 0 },
+    }),
+    enabled:
+      initialWorkOrderStatusById === undefined &&
+      effectiveCanManage &&
+      hasAnyLinkedWorkOrder,
+    staleTime: 60_000,
+    retry: false,
+    placeholderData: keepPrev,
+  });
+
+  const cancelledWorkOrderIds = useMemo(() => {
+    const set = new Set<string>();
+    if (initialWorkOrderStatusById !== undefined) {
+      for (const [id, status] of Object.entries(initialWorkOrderStatusById)) {
+        if (status === 'cancelled') set.add(id);
+      }
+      return set;
+    }
+    for (const item of cancelledWorkOrdersQuery.data?.items ?? []) {
+      if (item.status === 'cancelled') set.add(item.id);
+    }
+    return set;
+  }, [initialWorkOrderStatusById, cancelledWorkOrdersQuery.data?.items]);
+
+  const handleLoadMoreSnags = async () => {
+    if (loadingMoreSnags || !hasMoreSnags) return;
+    const epoch = paginationEpochRef.current;
+    const originOrg = captureCurrentOrg();
+    const originProjectId = projectIdRef.current;
+    const originCacheEpoch = getCacheEpoch(qc);
+    setLoadingMoreSnags(true);
+    setLoadMoreSnagsError(null);
+    try {
+      const nextPage = await qc.fetchQuery(
+        orpc.projects.snags.list.queryOptions({
+          input: {
+            ...snagsQueryInput,
+            offset: allSnags.length,
+          },
+        }),
+      );
+      if (
+        !mountedRef.current ||
+        paginationEpochRef.current !== epoch ||
+        !isSameOrgContext(originOrg) ||
+        originProjectId !== projectIdRef.current ||
+        originCacheEpoch !== getCacheEpoch(qc)
+      ) {
+        return;
+      }
+      setExtraSnags((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        return [...prev, ...nextPage.items.filter((item) => !seen.has(item.id))];
+      });
+    } catch (err) {
+      if (mountedRef.current && paginationEpochRef.current === epoch) {
+        setLoadMoreSnagsError(err);
+      }
+    } finally {
+      if (mountedRef.current && paginationEpochRef.current === epoch) {
+        setLoadingMoreSnags(false);
+      }
+    }
+  };
 
   const snagSummary = snagsData?.summary ?? {
     total: 0,
@@ -1760,6 +1896,7 @@ export function ProjectSnagsWarrantyPanel({
     );
 
   const invalidateSnags = () => {
+    resetSnagPagination();
     void qc.invalidateQueries({ queryKey: orpc.projects.snags.key() });
     void qc.invalidateQueries({ queryKey: orpc.projects.warranties.key() });
     void qc.invalidateQueries({ queryKey: orpc.projects.handoverPack.key() });
@@ -1890,6 +2027,7 @@ export function ProjectSnagsWarrantyPanel({
 
   const panelError =
     snagsQuery.error ??
+    loadMoreSnagsError ??
     warrantiesQuery.error ??
     summaryQuery.error ??
     transitionSnagMutation.error ??
@@ -1903,7 +2041,11 @@ export function ProjectSnagsWarrantyPanel({
   return (
     <div className="space-y-5" data-testid="project-snags-warranty-panel">
       {/* KPI Summary Strip */}
-      <section aria-label={t('kpi.sectionAria')} className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <section
+        aria-label={t('kpi.sectionAria')}
+        className="grid grid-cols-2 gap-3 lg:grid-cols-4"
+        data-testid="snags-warranty-kpi-strip"
+      >
         <Card data-testid="snag-kpi-open">
           <CardContent className="space-y-1 p-4">
             <p className="text-xs text-muted-foreground">{t('kpi.openSnagsLabel')}</p>
@@ -1993,7 +2135,10 @@ export function ProjectSnagsWarrantyPanel({
                 id="snag-filter-status"
                 data-testid="snag-filter-status"
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as 'all' | ProjectSnagStatus)}
+                onChange={(e) => {
+                  resetSnagPagination();
+                  setStatusFilter(e.target.value as 'all' | ProjectSnagStatus);
+                }}
                 className="w-full [&>select]:min-h-11"
               >
                 <NativeSelectOption value="all">{t('snags.filters.allStatuses')}</NativeSelectOption>
@@ -2013,7 +2158,10 @@ export function ProjectSnagsWarrantyPanel({
                 id="snag-filter-severity"
                 data-testid="snag-filter-severity"
                 value={severityFilter}
-                onChange={(e) => setSeverityFilter(e.target.value as 'all' | ProjectSnagSeverity)}
+                onChange={(e) => {
+                  resetSnagPagination();
+                  setSeverityFilter(e.target.value as 'all' | ProjectSnagSeverity);
+                }}
                 className="w-full [&>select]:min-h-11"
               >
                 <NativeSelectOption value="all">{t('snags.filters.allSeverities')}</NativeSelectOption>
@@ -2033,7 +2181,10 @@ export function ProjectSnagsWarrantyPanel({
                 id="snag-filter-origin"
                 data-testid="snag-filter-origin"
                 value={originFilter}
-                onChange={(e) => setOriginFilter(e.target.value as 'all' | ProjectSnagOrigin)}
+                onChange={(e) => {
+                  resetSnagPagination();
+                  setOriginFilter(e.target.value as 'all' | ProjectSnagOrigin);
+                }}
                 className="w-full [&>select]:min-h-11"
               >
                 <NativeSelectOption value="all">{t('snags.filters.allOrigins')}</NativeSelectOption>
@@ -2278,7 +2429,7 @@ export function ProjectSnagsWarrantyPanel({
                         </>
                       ) : null}
 
-                      {snag.linkedWorkOrderId ? (
+                      {snag.linkedWorkOrderId && !cancelledWorkOrderIds.has(snag.linkedWorkOrderId) ? (
                         <Badge
                           variant="secondary"
                           className="min-h-8 px-2.5 text-xs"
@@ -2287,19 +2438,34 @@ export function ProjectSnagsWarrantyPanel({
                           <ProjectIcon name="wrench" className="mr-1.5 size-3.5" />
                           {t('snags.workOrderLinkedBadge')}
                         </Badge>
-                      ) : effectiveCanManage ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="min-h-11"
-                          data-testid={`snag-dispatch-wo-btn-${snag.id}`}
-                          onClick={() => setDispatchWoTarget(snag)}
-                        >
-                          <ProjectIcon name="wrench" className="mr-1.5 size-4" />
-                          {t('snags.dispatchWorkOrderBtn')}
-                        </Button>
-                      ) : null}
+                      ) : (
+                        <>
+                          {snag.linkedWorkOrderId && cancelledWorkOrderIds.has(snag.linkedWorkOrderId) && (
+                            <Badge
+                              variant="outline"
+                              className="min-h-8 px-2.5 text-xs"
+                              data-testid={`snag-wo-cancelled-badge-${snag.id}`}
+                            >
+                              {t('snags.workOrderCancelledBadge')}
+                            </Badge>
+                          )}
+                          {effectiveCanManage && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="min-h-11"
+                              data-testid={`snag-dispatch-wo-btn-${snag.id}`}
+                              onClick={() => setDispatchWoTarget(snag)}
+                            >
+                              <ProjectIcon name="wrench" className="mr-1.5 size-4" />
+                              {snag.linkedWorkOrderId
+                                ? t('snags.redispatchWorkOrderBtn')
+                                : t('snags.dispatchWorkOrderBtn')}
+                            </Button>
+                          )}
+                        </>
+                      )}
 
                       {effectiveCanWrite && (
                         <Button
@@ -2332,6 +2498,29 @@ export function ProjectSnagsWarrantyPanel({
                   </article>
                 );
               })}
+
+              {hasMoreSnags && (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2"
+                  data-testid="snags-pagination-bar"
+                >
+                  <p className="text-xs text-muted-foreground tabular-nums">
+                    {t('snags.showingCount', { shown: allSnags.length, total: totalSnags })}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11"
+                    loading={loadingMoreSnags}
+                    disabled={loadingMoreSnags}
+                    data-testid="snags-load-more-btn"
+                    onClick={() => void handleLoadMoreSnags()}
+                  >
+                    {loadingMoreSnags ? t('snags.loadingMoreBtn') : t('snags.loadMoreBtn')}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </CardContent>
@@ -2477,7 +2666,9 @@ export function ProjectSnagsWarrantyPanel({
                           <ProjectIcon name="file" className="mr-1.5 size-4" />
                           {t('warranty.printQrBtn')}
                         </Button>
-                        {effectiveCanManage && warranty.status !== 'voided' && (
+                        {effectiveCanManage &&
+                          warranty.status !== 'voided' &&
+                          warranty.status !== 'closed' && (
                           <Button
                             type="button"
                             size="sm"
@@ -2499,7 +2690,7 @@ export function ProjectSnagsWarrantyPanel({
                             {t('warranty.spawnMaintenanceBtn')}
                           </Button>
                         )}
-                        {effectiveCanManage && (
+                        {effectiveCanManage && warranty.status !== 'voided' && (
                           <Button
                             type="button"
                             size="sm"
@@ -2595,7 +2786,7 @@ export function ProjectSnagsWarrantyPanel({
                             )}
                             {hasRetentionAmount &&
                               warranty.status !== 'voided' &&
-                              warranty.retentionStatus !== 'release_proposed' && (
+                              warranty.retentionStatus !== 'forfeited' && (
                               <Button
                                 type="button"
                                 size="sm"
@@ -2671,6 +2862,7 @@ export function ProjectSnagsWarrantyPanel({
           onSuccess={() => {
             setDispatchWoTarget(null);
             invalidateSnags();
+            void qc.invalidateQueries({ queryKey: orpc.projects.workOrders.key() });
           }}
         />
       )}

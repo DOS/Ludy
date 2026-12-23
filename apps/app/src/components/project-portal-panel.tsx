@@ -1149,7 +1149,7 @@ export function ProjectPortalPanelView({
                           disabled={
                             !canMutateActive ||
                             !canManageProject ||
-                            projectVisibility === 'private' ||
+                            (projectVisibility === 'private' && !activeLink.allowDefectIntake) ||
                             updateLink.isPending
                           }
                           onCheckedChange={(checked) => {

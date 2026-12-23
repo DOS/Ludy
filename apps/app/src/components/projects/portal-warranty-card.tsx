@@ -56,7 +56,8 @@ import { SafeRoadmapMarkdown } from '../roadmap-markdown.tsx';
 import { ErrorText } from '../ui.tsx';
 
 export interface PortalWarrantyCardProps {
-  warrantyCard: ProjectPortalPublicWarrantyCard;
+  warrantyCard: ProjectPortalPublicWarrantyCard | null;
+  allowDefectIntake?: boolean | undefined;
   defectTickets: readonly ProjectPortalPublicDefectTicket[];
   token: string;
   defaultReporterName?: string | undefined;
@@ -71,6 +72,7 @@ export interface PortalWarrantyCardProps {
 
 export function PortalWarrantyCard({
   warrantyCard,
+  allowDefectIntake,
   defectTickets,
   token,
   defaultReporterName = '',
@@ -82,6 +84,8 @@ export function PortalWarrantyCard({
   onRefresh,
   doFetch,
 }: PortalWarrantyCardProps) {
+  const warranties = useMemo(() => warrantyCard?.warranties ?? [], [warrantyCard?.warranties]);
+  const effectiveAllowDefectIntake = allowDefectIntake ?? warrantyCard?.allowDefectIntake ?? false;
   const t = useTranslations('projects.portal.public.warranty');
   const locale = useLocale() as Locale;
   const f = useFormat();
@@ -111,7 +115,7 @@ export function PortalWarrantyCard({
 
   const [localTickets, setLocalTickets] = useState<ProjectPortalPublicDefectTicket[]>([]);
   const [selectedWarrantyId, setSelectedWarrantyId] = useState<string>(
-    () => warrantyCard.warranties[0]?.id ?? '',
+    () => warranties[0]?.id ?? '',
   );
   const [title, setTitle] = useState('');
   const [severity, setSeverity] = useState<ProjectSnagSeverity>('major');
@@ -142,7 +146,7 @@ export function PortalWarrantyCard({
     submittingRef.current = false;
     uploadingTicketRef.current = null;
     setLocalTickets([]);
-    setSelectedWarrantyId(warrantyCard.warranties[0]?.id ?? '');
+    setSelectedWarrantyId(warranties[0]?.id ?? '');
     setTitle('');
     setSeverity('major');
     setLocation('');
@@ -160,15 +164,15 @@ export function PortalWarrantyCard({
   useEffect(() => {
     if (
       selectedWarrantyId &&
-      !warrantyCard.warranties.some((w) => w.id === selectedWarrantyId)
+      !warranties.some((w) => w.id === selectedWarrantyId)
     ) {
-      setSelectedWarrantyId(warrantyCard.warranties[0]?.id ?? '');
+      setSelectedWarrantyId(warranties[0]?.id ?? '');
     }
-  }, [selectedWarrantyId, warrantyCard.warranties]);
+  }, [selectedWarrantyId, warranties]);
 
   const warrantyTitleById = useMemo(
-    () => new Map<string, string>(warrantyCard.warranties.map((w) => [w.id, `${w.code} - ${w.title}`])),
-    [warrantyCard.warranties],
+    () => new Map<string, string>(warranties.map((w) => [w.id, `${w.code} - ${w.title}`])),
+    [warranties],
   );
 
   const mergedTickets = useMemo(() => {
@@ -227,7 +231,7 @@ export function PortalWarrantyCard({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!warrantyCard.allowDefectIntake || submittingRef.current) return;
+    if (!effectiveAllowDefectIntake || submittingRef.current) return;
 
     const trimmedTitle = title.trim();
     if (!trimmedTitle) {
@@ -454,25 +458,27 @@ export function PortalWarrantyCard({
       aria-label={t('sectionAria')}
       data-testid="client-portal-warranty-section"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="space-y-0.5">
-          <h2 className="text-sm font-semibold text-foreground">{t('heading')}</h2>
-          <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
-        </div>
-        <Badge variant="outline" className="tabular-nums">
-          {t('certificateCountBadge', { count: warrantyCard.warranties.length })}
-        </Badge>
-      </div>
+      {warrantyCard !== null && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <h2 className="text-sm font-semibold text-foreground">{t('heading')}</h2>
+              <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
+            </div>
+            <Badge variant="outline" className="tabular-nums">
+              {t('certificateCountBadge', { count: warranties.length })}
+            </Badge>
+          </div>
 
-      {warrantyCard.warranties.length === 0 ? (
-        <Card data-testid="portal-warranty-empty">
-          <CardContent className="p-4 text-xs text-muted-foreground">
-            {t('emptyWarranties')}
-          </CardContent>
-        </Card>
-      ) : (
-        <div className="space-y-3" data-testid="portal-warranty-certificates-list">
-          {warrantyCard.warranties.map((warranty) => {
+          {warranties.length === 0 ? (
+            <Card data-testid="portal-warranty-empty">
+              <CardContent className="p-4 text-xs text-muted-foreground">
+                {t('emptyWarranties')}
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="space-y-3" data-testid="portal-warranty-certificates-list">
+              {warranties.map((warranty) => {
             const { state: displayState, daysRemaining } = deriveWarrantyDisplayState(warranty);
             return (
               <Card key={warranty.id} data-testid={`portal-warranty-cert-${warranty.id}`}>
@@ -537,10 +543,12 @@ export function PortalWarrantyCard({
               </Card>
             );
           })}
-        </div>
+            </div>
+          )}
+        </>
       )}
 
-      {warrantyCard.allowDefectIntake && (
+      {effectiveAllowDefectIntake && (
         <Card data-testid="portal-defect-intake-card">
           <CardContent className="space-y-3 p-4">
             <div className="space-y-0.5">
@@ -576,7 +584,7 @@ export function PortalWarrantyCard({
               className="space-y-3"
               data-testid="portal-defect-form"
             >
-              {warrantyCard.warranties.length > 0 && (
+              {warranties.length > 0 && (
                 <div className="space-y-1.5">
                   <Label htmlFor={warrantySelectId}>{t('form.warrantyLabel')}</Label>
                   <NativeSelect
@@ -588,7 +596,7 @@ export function PortalWarrantyCard({
                     className="w-full [&>select]:min-h-11"
                   >
                     <NativeSelectOption value="">{t('form.warrantyGeneralOption')}</NativeSelectOption>
-                    {warrantyCard.warranties.map((w) => (
+                    {warranties.map((w) => (
                       <NativeSelectOption key={w.id} value={w.id}>
                         {w.code} - {w.title}
                       </NativeSelectOption>
@@ -809,7 +817,7 @@ export function PortalWarrantyCard({
                           : ''}
                       </span>
                     </div>
-                  ) : warrantyCard.allowDefectIntake ? (
+                  ) : effectiveAllowDefectIntake ? (
                     <div className="space-y-1.5 pt-1">
                       <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent">
                         <ProjectIcon name="upload" className="size-3.5" />

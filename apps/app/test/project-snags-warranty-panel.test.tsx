@@ -36,7 +36,9 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const rpcState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
   queryPaths: [] as string[],
+  snagsListInputs: [] as Array<Record<string, unknown>>,
   snagsList: [] as ProjectSnagItem[],
+  snagsPage2List: [] as ProjectSnagItem[],
   warrantiesList: [] as ProjectWarrantyItem[],
   warrantySummary: null as ProjectWarrantySummaryResult | null,
   portalLinks: [] as ProjectPortalLinkItem[],
@@ -205,7 +207,29 @@ vi.mock('../src/lib/api.ts', async () => {
               queryKey: ['orpc', ...path, args?.input ?? {}],
               queryFn: async () => {
                 if (fullPath === 'projects.snags.list') {
+                  const inputObj = (args?.input ?? {}) as Record<string, unknown>;
+                  rpcState.snagsListInputs.push(inputObj);
+                  const offset = typeof inputObj.offset === 'number' ? inputObj.offset : 0;
+                  if (offset > 0) {
+                    return sampleSnagListResult(rpcState.snagsPage2List);
+                  }
                   return sampleSnagListResult(rpcState.snagsList);
+                }
+                if (fullPath === 'projects.workOrders.list') {
+                  return {
+                    projectId: PROJECT_ID,
+                    items: [],
+                    total: 0,
+                    summary: {
+                      totalCount: 0,
+                      openCount: 0,
+                      submittedCount: 0,
+                      acceptedCount: 0,
+                      agreedTotalByCurrency: {},
+                      acceptedTotalByCurrency: {},
+                    },
+                    financeEnabled: false,
+                  };
                 }
                 if (fullPath === 'projects.warranties.list') {
                   return sampleWarrantyListResult(rpcState.warrantiesList);
@@ -722,7 +746,9 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     domHarness = createScopedDomHarness();
     rpcState.queryClient.clear();
     rpcState.queryPaths = [];
+    rpcState.snagsListInputs = [];
     rpcState.snagsList = [sampleSnag()];
+    rpcState.snagsPage2List = [];
     rpcState.warrantiesList = [sampleWarranty()];
     rpcState.warrantySummary = sampleWarrantySummary();
     rpcState.portalLinks = [samplePortalLink()];
@@ -948,6 +974,172 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     });
     expect(rpcState.spawnMaintenanceCalls).toHaveLength(1);
     expect(rpcState.spawnMaintenanceCalls[0]?.warrantyId).toBe(WAR_2_ID);
+  });
+
+  it('allows marking retention on release_proposed (executed -> released and rejected -> held), hides invalid voided/closed actions, and supports cancelled work-order re-dispatch', async () => {
+    const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    const WO_CANCELLED_ID = '00000000-0000-4000-8000-000000000777';
+    const WAR_VOIDED_ID = '00000000-0000-4000-8000-000000000888';
+    const WAR_CLOSED_ID = '00000000-0000-4000-8000-000000000889';
+    const SNAG_EXTRA_ID = '00000000-0000-4000-8000-000000000999';
+
+    const proposedWarranty = sampleWarranty({
+      id: WAR_1_ID,
+      code: 'WAR-001',
+      status: 'active',
+      retentionAmount: '50000000.00',
+      retentionCurrency: 'VND',
+      retentionStatus: 'release_proposed',
+      retentionFinanceProposalId: '00000000-0000-4000-8000-000000000666',
+    });
+    const voidedWarranty = sampleWarranty({
+      id: WAR_VOIDED_ID,
+      code: 'WAR-002',
+      title: 'Phiếu bảo hành đã hủy',
+      status: 'voided',
+      retentionAmount: '10000000.00',
+      retentionStatus: 'held',
+    });
+    const closedWarranty = sampleWarranty({
+      id: WAR_CLOSED_ID,
+      code: 'WAR-003',
+      title: 'Phiếu bảo hành đã đóng',
+      status: 'closed',
+      retentionAmount: '10000000.00',
+      retentionStatus: 'forfeited',
+    });
+    const snagOnVoided = sampleSnag({
+      id: SNAG_1_ID,
+      code: 'SNAG-001',
+      title: 'Lỗi gắn phiếu hủy',
+      warrantyId: WAR_VOIDED_ID,
+      linkedWorkOrderId: WO_CANCELLED_ID,
+    });
+    const page2Snag = sampleSnag({
+      id: SNAG_EXTRA_ID,
+      seqNo: 2,
+      code: 'SNAG-002',
+      title: 'Mục lỗi trang 2',
+    });
+    rpcState.snagsPage2List = [page2Snag];
+
+    const pagedList: ProjectSnagListResult = {
+      ...sampleSnagListResult([snagOnVoided]),
+      total: 2,
+    };
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectSnagsWarrantyPanel
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Nhà xưởng A"
+            projectStatus="active"
+            projectCurrency="VND"
+            canWrite={true}
+            canManage={true}
+            currentUserId={USER_1_ID}
+            initialSnagsData={pagedList}
+            initialWarrantiesData={sampleWarrantyListResult(
+              [proposedWarranty, voidedWarranty, closedWarranty],
+              true,
+            )}
+            initialSummaryData={sampleWarrantySummary()}
+            initialWorkOrderStatusById={{ [WO_CANCELLED_ID]: 'cancelled' }}
+          />,
+        ),
+      );
+      await flushAsync();
+    });
+
+    // 1. Voided warranty hides edit & spawn maintenance; closed warranty hides spawn maintenance & forfeited hides mark retention
+    expect(container.querySelector(`[data-testid="warranty-edit-btn-${WAR_VOIDED_ID}"]`)).toBeNull();
+    expect(container.querySelector(`[data-testid="warranty-spawn-maintenance-btn-${WAR_VOIDED_ID}"]`)).toBeNull();
+    expect(container.querySelector(`[data-testid="warranty-spawn-maintenance-btn-${WAR_CLOSED_ID}"]`)).toBeNull();
+    expect(container.querySelector(`[data-testid="warranty-mark-retention-btn-${WAR_CLOSED_ID}"]`)).toBeNull();
+
+    // 2. release_proposed exposes Mark retention button and supports both executed -> released and rejected -> held
+    const markBtn = container.querySelector(`[data-testid="warranty-mark-retention-btn-${WAR_1_ID}"]`);
+    expect(markBtn).not.toBeNull();
+    await act(async () => {
+      markBtn!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+    const markSelect = container.querySelector('[data-testid="warranty-mark-retention-select"]');
+    expect(markSelect).not.toBeNull();
+    await act(async () => {
+      markSelect!.closest('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+    expect(rpcState.retentionStatusCalls).toHaveLength(1);
+    expect(rpcState.retentionStatusCalls[0]?.retentionStatus).toBe('released');
+
+    // Re-open and mark back to 'held' (rejected proposal path)
+    await act(async () => {
+      container.querySelector(`[data-testid="warranty-mark-retention-btn-${WAR_1_ID}"]`)!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    const markSelect2 = container.querySelector('[data-testid="warranty-mark-retention-select"]');
+    await act(async () => {
+      setFakeInputValue(markSelect2!, 'held');
+      await flushAsync();
+    });
+    await act(async () => {
+      markSelect2!.closest('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+    expect(rpcState.retentionStatusCalls).toHaveLength(2);
+    expect(rpcState.retentionStatusCalls[1]?.retentionStatus).toBe('held');
+
+    // 3. Edit snag linked to voided warranty omits unchanged warrantyId
+    await act(async () => {
+      container.querySelector(`[data-testid="snag-edit-btn-${SNAG_1_ID}"]`)!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    const editTitleInput = container.querySelector('[data-testid="snag-form-title"]');
+    expect(editTitleInput).not.toBeNull();
+    await act(async () => {
+      setFakeInputValue(editTitleInput!, 'Lỗi gắn phiếu hủy - đã sửa tiêu đề');
+      await flushAsync();
+    });
+    await act(async () => {
+      editTitleInput!.closest('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+    expect(rpcState.snagUpdateCalls).toHaveLength(1);
+    expect(rpcState.snagUpdateCalls[0]?.title).toBe('Lỗi gắn phiếu hủy - đã sửa tiêu đề');
+    expect('warrantyId' in (rpcState.snagUpdateCalls[0] ?? {})).toBe(false);
+
+    // 4. Cancelled linked work order shows cancelled badge + re-dispatch button
+    expect(container.querySelector(`[data-testid="snag-wo-cancelled-badge-${SNAG_1_ID}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-testid="snag-dispatch-wo-btn-${SNAG_1_ID}"]`)).not.toBeNull();
+
+    // 5. Snags pagination renders load-more bar when total > items.length and loads page 2
+    const loadMoreBtn = container.querySelector('[data-testid="snags-load-more-btn"]');
+    expect(loadMoreBtn).not.toBeNull();
+    await act(async () => {
+      loadMoreBtn!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      await flushAsync(8);
+    });
+    expect(rpcState.snagsListInputs.some((input) => input.offset === 1)).toBe(true);
+    expect(container.querySelector(`[data-testid="snag-row-${SNAG_EXTRA_ID}"]`)).not.toBeNull();
   });
 
   it('renders ProjectWarrantyQrStickerDialog with pure SVG QR path, hides internal retention/notes, and handles missing portal links', () => {

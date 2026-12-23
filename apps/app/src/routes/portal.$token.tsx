@@ -899,9 +899,12 @@ export function PublicPortalView({
             />
           )}
 
-          {openView.warrantyCard && (
+          {(Boolean(openView.warrantyCard) ||
+            Boolean(openView.allowDefectIntake) ||
+            (openView.defectTickets?.length ?? 0) > 0) && (
             <PortalWarrantyCard
-              warrantyCard={openView.warrantyCard}
+              warrantyCard={openView.warrantyCard ?? null}
+              allowDefectIntake={Boolean(openView.allowDefectIntake)}
               defectTickets={openView.defectTickets ?? []}
               token={token}
               defaultReporterName={feedbackAuthor}

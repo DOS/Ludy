@@ -495,12 +495,41 @@ describe('Wave 37C Slice 2: PortalWarrantyCard, PublicPortalView, and Portal Adm
       wrap(
         'vi',
         <PublicPortalView
-          state={{ kind: 'ok', view: makeOpenPortalView({ warrantyCard: null, defectTickets: [] }) }}
+          state={{
+            kind: 'ok',
+            view: makeOpenPortalView({
+              warrantyCard: null,
+              allowDefectIntake: false,
+              defectTickets: [],
+            }),
+          }}
           token={VALID_TOKEN}
         />,
       ),
     );
     expect(withoutWarrantyHtml).not.toContain('data-testid="client-portal-warranty-section"');
+
+    // Intake-only link (showWarrantyCard=false -> warrantyCard=null, allowDefectIntake=true) still renders form & tickets
+    const intakeOnlyHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <PublicPortalView
+          state={{
+            kind: 'ok',
+            view: makeOpenPortalView({
+              warrantyCard: null,
+              allowDefectIntake: true,
+              defectTickets: [makeTicket()],
+            }),
+          }}
+          token={VALID_TOKEN}
+        />,
+      ),
+    );
+    expect(intakeOnlyHtml).toContain('data-testid="client-portal-warranty-section"');
+    expect(intakeOnlyHtml).toContain('data-testid="portal-defect-form"');
+    expect(intakeOnlyHtml).toContain('SNAG-001');
+    expect(intakeOnlyHtml).not.toContain('data-testid="portal-warranty-certificates-list"');
   });
 
   it('submits a defect ticket through PortalWarrantyCard and updates the rendered ticket list', async () => {
@@ -608,8 +637,9 @@ describe('Wave 37C Slice 2: PortalWarrantyCard, PublicPortalView, and Portal Adm
     expect(defectToggle).not.toBeNull();
     expect(container.querySelector('[data-testid="portal-defect-intake-private-hint"]')).toBeNull();
 
-    // Private project disables defect intake toggle and displays hint
-    const privateHtml = renderToStaticMarkup(
+    // Private project disables unchecked defect intake toggle and displays hint,
+    // while allowing a previously-enabled intake toggle to be turned off
+    const privateUncheckedHtml = renderToStaticMarkup(
       wrap(
         'vi',
         <ProjectPortalPanelView
@@ -618,13 +648,46 @@ describe('Wave 37C Slice 2: PortalWarrantyCard, PublicPortalView, and Portal Adm
           projectStatus="active"
           projectVisibility="private"
           slug="demo-org"
-          data={data}
+          data={{
+            ...data,
+            links: [makeAdminLink({ allowDefectIntake: false })],
+          }}
           isPending={false}
           error={null}
           tasks={[]}
         />,
       ),
     );
-    expect(privateHtml).toContain('data-testid="portal-defect-intake-private-hint"');
+    expect(privateUncheckedHtml).toContain('data-testid="portal-defect-intake-private-hint"');
+    const uncheckedTag = privateUncheckedHtml.match(
+      /<input[^>]*data-testid="portal-allow-defect-intake-toggle"[^>]*>/,
+    );
+    expect(uncheckedTag?.[0]).toContain('disabled');
+
+    const privateCheckedHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectPortalPanelView
+          projectId={PROJECT_1}
+          projectName="Dự án riêng tư"
+          projectStatus="active"
+          projectVisibility="private"
+          slug="demo-org"
+          data={{
+            ...data,
+            links: [makeAdminLink({ allowDefectIntake: true })],
+          }}
+          isPending={false}
+          error={null}
+          tasks={[]}
+        />,
+      ),
+    );
+    expect(privateCheckedHtml).toContain('data-testid="portal-defect-intake-private-hint"');
+    const checkedTag = privateCheckedHtml.match(
+      /<input[^>]*data-testid="portal-allow-defect-intake-toggle"[^>]*>/,
+    );
+    expect(checkedTag?.[0]).toBeTruthy();
+    expect(checkedTag?.[0]).not.toContain('disabled');
   });
 });
