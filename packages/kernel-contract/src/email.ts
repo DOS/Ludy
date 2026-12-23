@@ -3376,6 +3376,7 @@ export const zEmailSequenceEnrollFromLandingPageInput = z.strictObject({
   consentedAt: z.iso.datetime({ offset: true }),
   pageSlug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$/),
   pageTitle: z.string().trim().min(1).max(120),
+  reconcileOnly: z.boolean().optional(),
 });
 export type EmailSequenceEnrollFromLandingPageInput = z.infer<typeof zEmailSequenceEnrollFromLandingPageInput>;
 

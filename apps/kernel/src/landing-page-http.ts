@@ -203,6 +203,7 @@ function normalizeEmailOptIn(raw: unknown): boolean {
 function validateAgainstFields(
   fields: LandingPageFormFields,
   data: { name: string | null; email: string | null; phone: string | null; company: string | null; note: string | null },
+  wantsEmailOptIn: boolean,
 ): void {
   if (fields.name === 'required' && !data.name) {
     throw new DomainError('VALIDATION', 422, 'Vui lòng nhập họ và tên');
@@ -212,6 +213,9 @@ function validateAgainstFields(
   }
   if (fields.email === 'required' && !data.email) {
     throw new DomainError('VALIDATION', 422, 'Vui lòng nhập địa chỉ email');
+  }
+  if (wantsEmailOptIn && !data.email) {
+    throw new DomainError('VALIDATION', 422, 'Vui lòng nhập địa chỉ email để đăng ký nhận email tiếp thị');
   }
   if (fields.company === 'required' && !data.company) {
     throw new DomainError('VALIDATION', 422, 'Vui lòng nhập tên công ty');
@@ -277,7 +281,8 @@ export async function landingPageSubmit(
     company: fields.company === 'hidden' ? null : cleanSingleLine(r.company),
     note: fields.note === 'hidden' ? null : r.note || null,
   };
-  validateAgainstFields(fields, clean);
+  const wantsEmailOptIn = view.emailOptInEnabled && fields.email !== 'hidden' && normalizeEmailOptIn(r.emailMarketingConsent);
+  validateAgainstFields(fields, clean, wantsEmailOptIn);
 
   const payload = {
     pageId: r.pageId,
@@ -288,7 +293,7 @@ export async function landingPageSubmit(
     company: clean.company,
     note: clean.note,
     consentVersion: r.consentVersion,
-    emailMarketingConsent: view.emailOptInEnabled && normalizeEmailOptIn(r.emailMarketingConsent),
+    emailMarketingConsent: wantsEmailOptIn,
     utmSource: sanitizeUtmToken(r.utmSource || r.utm_source),
     utmMedium: sanitizeUtmToken(r.utmMedium || r.utm_medium),
     utmCampaign: sanitizeUtmToken(r.utmCampaign || r.utm_campaign),
@@ -467,9 +472,10 @@ ${view.offerNote ? `<p class="offer-note">${escapeHtml(view.offerNote)}</p>` : '
     ? `<input type="hidden" name="referrerHost" value="${escapeHtml(state.referrerHost.slice(0, 253))}">`
     : '';
 
-  const emailConsentHtml = view.emailOptInEnabled
-    ? `<label class="consent"><input id="lp-email-consent" name="emailMarketingConsent" type="checkbox" value="on"${values.emailMarketingConsent ? ' checked' : ''}><span>${escapeHtml(view.emailConsentLabel || LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI)}</span></label>`
-    : '';
+  const emailConsentHtml =
+    view.emailOptInEnabled && fields.email !== 'hidden'
+      ? `<label class="consent"><input id="lp-email-consent" name="emailMarketingConsent" type="checkbox" value="on"${values.emailMarketingConsent ? ' checked' : ''}><span>${escapeHtml(view.emailConsentLabel || LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI)}</span></label>`
+      : '';
 
   const turnstileWidget = state.turnstileSiteKey
     ? `<div class="turnstile-wrap"><div class="cf-turnstile" data-sitekey="${escapeHtml(state.turnstileSiteKey)}"></div></div>`

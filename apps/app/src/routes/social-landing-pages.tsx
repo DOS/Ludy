@@ -805,7 +805,11 @@ function LandingPageEditor({
                       onChange={(e) => setFieldMode(fieldKey, e.target.value as LandingPageFieldMode)}
                     >
                       {LANDING_PAGE_FIELD_MODES.map((mode) => (
-                        <NativeSelectOption key={mode} value={mode}>
+                        <NativeSelectOption
+                          key={mode}
+                          value={mode}
+                          disabled={fieldKey === 'email' && mode === 'hidden' && Boolean(draft.emailSequenceId)}
+                        >
                           {t(`fieldMode.${mode}`)}
                         </NativeSelectOption>
                       ))}
@@ -884,7 +888,17 @@ function LandingPageEditor({
                   className="w-full"
                   disabled={disabled}
                   value={draft.emailSequenceId}
-                  onChange={(e) => setDraft((prev) => ({ ...prev, emailSequenceId: e.target.value }))}
+                  onChange={(e) => {
+                    const nextSequenceId = e.target.value;
+                    setDraft((prev) => ({
+                      ...prev,
+                      emailSequenceId: nextSequenceId,
+                      formFields:
+                        nextSequenceId && prev.formFields.email === 'hidden'
+                          ? { ...prev.formFields, email: 'optional' }
+                          : prev.formFields,
+                    }));
+                  }}
                 >
                   <NativeSelectOption value="">{t('emailSequenceNone')}</NativeSelectOption>
                   {activeSequences.map((seq) => (
@@ -1163,7 +1177,7 @@ export function SocialLandingPagesPage() {
       ) : (
         <div className="grid gap-4 lg:grid-cols-[17rem_1fr]">
           <Card className="block space-y-2 p-3">
-            <p className="px-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <p className="px-1 text-xs font-semibold text-muted-foreground">
               {t('listHeading')}
             </p>
             {pages.length === 0 ? (

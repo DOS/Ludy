@@ -2906,6 +2906,7 @@ export const emailSequenceEnrollFromLandingPage = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('contact_point_id', '=', cp.id)
         .where('topic_id', '=', sequence.topic_id)
+        .where('basis', '=', 'form')
         .where(sql<boolean>`evidence->>'messageId' = ${input.submissionId}`)
         .limit(1)
         .executeTakeFirst();
@@ -3009,6 +3010,16 @@ export const emailSequenceEnrollFromLandingPage = defineCommand({
 
     // Case 2: Unconfirmed or previously unsubscribed address -> genuine double opt-in (pending + confirm email).
     // Never mark an anonymous form submission as subscribed or override an opt-out without inbox confirmation.
+    if (input.reconcileOnly === true) {
+      return {
+        enrolled: false,
+        pendingConfirmation: true,
+        contactPointId: cp.id,
+        enrollmentId: null,
+        skippedReason: 'pending_confirmation',
+      };
+    }
+
     const priorForSubmission = await ctx.trx
       .selectFrom('ludy_email.consent_event')
       .select('id')

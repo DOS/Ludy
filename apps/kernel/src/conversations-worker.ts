@@ -394,27 +394,27 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             }
           }
         }
+        let alreadyLinkedEnrollmentId: string | null = null;
+        if (!failed && deps.runtime.installed('social')) {
+          const initialLink = await deps.runtime.execute<{ linked: boolean; emailEnrollmentId: string | null }>(
+            'social.landing_page.submission_link',
+            {
+              submissionId: leadInput.submissionId,
+              conversationId: done.conversationId,
+              partyId: done.partyId,
+              dealId,
+            },
+            { actor: SYSTEM, orgId },
+          );
+          alreadyLinkedEnrollmentId = initialLink.emailEnrollmentId;
+        }
         let emailContactPointId: string | null = null;
-        let emailEnrollmentId: string | null = null;
+        let emailEnrollmentId: string | null = alreadyLinkedEnrollmentId;
+        let emailPendingConfirmation = false;
         let emailFailedPermanent = false;
-        if (
-          !failed &&
-          leadInput.emailMarketingConsent &&
-          emailSequenceId &&
-          leadInput.email &&
-          done.partyId &&
-          deps.runtime.installed('email') &&
-          (await deps.runtime.appOn(orgId, 'email', { fresh: true }))
-        ) {
-          try {
-            const enrolled = await deps.runtime.execute<{
-              enrolled: boolean;
-              pendingConfirmation: boolean;
-              contactPointId: string | null;
-              enrollmentId: string | null;
-            }>(
-              'email.sequence.enroll_from_landing_page',
-              {
+        const emailEnrollArgs =
+          leadInput.emailMarketingConsent && emailSequenceId && leadInput.email && done.partyId
+            ? {
                 submissionId: leadInput.submissionId,
                 sequenceId: emailSequenceId,
                 partyId: done.partyId,
@@ -425,11 +425,25 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                 consentedAt: leadInput.consentedAt,
                 pageSlug: leadInput.slug,
                 pageTitle: leadInput.pageTitle,
-              },
-              { actor: SYSTEM, orgId, idempotencyKey: `lp-email:${leadInput.submissionId}` },
-            );
+              }
+            : null;
+        if (
+          !failed &&
+          !alreadyLinkedEnrollmentId &&
+          emailEnrollArgs &&
+          deps.runtime.installed('email') &&
+          (await deps.runtime.appOn(orgId, 'email', { fresh: true }))
+        ) {
+          try {
+            const enrolled = await deps.runtime.execute<{
+              enrolled: boolean;
+              pendingConfirmation: boolean;
+              contactPointId: string | null;
+              enrollmentId: string | null;
+            }>('email.sequence.enroll_from_landing_page', emailEnrollArgs, { actor: SYSTEM, orgId });
             emailContactPointId = enrolled.contactPointId;
             emailEnrollmentId = enrolled.enrollmentId;
+            emailPendingConfirmation = enrolled.pendingConfirmation;
           } catch (error) {
             const code = error instanceof DomainError ? error.code : 'EMAIL_ENROLL_ERROR';
             log(`landing page email sequence enrollment failed (${code})`);
@@ -441,7 +455,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
           }
         }
         if (!failed && deps.runtime.installed('social')) {
-          await deps.runtime.execute(
+          const linked = await deps.runtime.execute<{ linked: boolean; emailEnrollmentId: string | null }>(
             'social.landing_page.submission_link',
             {
               submissionId: leadInput.submissionId,
@@ -454,6 +468,38 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             },
             { actor: SYSTEM, orgId },
           );
+          if (emailPendingConfirmation && !linked.emailEnrollmentId && emailEnrollArgs && deps.runtime.installed('email')) {
+            // Reconcile the narrow race window where the visitor confirmed DOI between sending the confirmation
+            // mail and linking email_contact_point_id (so landing_page_subscription_sync missed this submission).
+            try {
+              const reconciled = await deps.runtime.execute<{
+                enrolled: boolean;
+                pendingConfirmation: boolean;
+                contactPointId: string | null;
+                enrollmentId: string | null;
+              }>(
+                'email.sequence.enroll_from_landing_page',
+                { ...emailEnrollArgs, reconcileOnly: true },
+                { actor: SYSTEM, orgId },
+              );
+              if (reconciled.enrollmentId) {
+                await deps.runtime.execute(
+                  'social.landing_page.submission_link',
+                  {
+                    submissionId: leadInput.submissionId,
+                    emailEnrollmentId: reconciled.enrollmentId,
+                  },
+                  { actor: SYSTEM, orgId },
+                );
+              }
+            } catch (error) {
+              const code = error instanceof DomainError ? error.code : 'EMAIL_ENROLL_RECONCILE_ERROR';
+              log(`landing page email sequence reconcile failed (${code})`);
+              if (!isPermanent(error)) {
+                failed = true;
+              }
+            }
+          }
         }
         if (!failed) await finishNotice(deps.workerDb, notice.seq);
       } catch (error) {

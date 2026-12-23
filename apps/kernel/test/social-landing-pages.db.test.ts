@@ -57,13 +57,13 @@ suite('campaign landing pages end-to-end CRM + Email DOI + Dy wake (#12123)', ()
     sessionId: randomUUID(),
   });
 
-  const asMcpCompany = (userId: string): UserActor => ({
+  const asMcpCompany = (userId: string, grantId: string): UserActor => ({
     type: 'user',
     userId,
     aal: 'aal1',
     mcp: {
-      grantId: randomUUID(),
-      clientId: 'test-dy-client',
+      grantId,
+      clientId: `client-${grantId}`,
       clientName: 'Dy Wake Test',
       scopes: ['ludy.read'],
       kind: 'company',
@@ -183,7 +183,7 @@ suite('campaign landing pages end-to-end CRM + Email DOI + Dy wake (#12123)', ()
       queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries, ...crmQueries, ...emailQueries],
     };
     rt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(registry);
-    workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
+    workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS, mcpEntry: 'worker' }).register(registry);
   });
 
   afterAll(async () => {
@@ -383,10 +383,46 @@ suite('campaign landing pages end-to-end CRM + Email DOI + Dy wake (#12123)', ()
     expect(dealRow.rows[0]?.pipeline_id).toBe(customPipeline.id);
     expect(dealRow.rows[0]?.stage_id).toBe(targetStage.id);
 
+    // Verify rejecting emailMarketingConsent without email (422) and rejecting hidden email field with sequence (422).
+    const rOptInNoEmail = await app.request(`/p/${slug}/submit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        pageId: page.id,
+        pageUpdatedAt: published.updatedAt,
+        name: 'Khách Quên Email',
+        phone: '0901234567',
+        consent: true,
+        consentVersion: LANDING_PAGE_CONSENT_VERSION,
+        emailMarketingConsent: true,
+      }),
+    });
+    expect(rOptInNoEmail.status).toBe(422);
+
+    await expect(
+      rt.execute(
+        'social.landing_page.update',
+        {
+          id: page.id,
+          formFields: { name: 'required', phone: 'required', email: 'hidden', company: 'optional', note: 'optional' },
+        },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
     // Verify Dy's wake read (`kernel.wake.leads`) sees the new landing-page lead conversations.
-    const wakeLeads = await rt.query<{
+    const dyGrantId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.agent_grant
+           (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+         VALUES ($1, $2, $3, $4, 'Dy Wake Test', 'client.example.com', $5::text[], $6, now(), now() + interval '30 days', $3, 'company', NULL)`,
+        [o.orgId, dyGrantId, o.owner, `client-${dyGrantId}`, ['ludy.read'], `oauth-${dyGrantId}`],
+      );
+    });
+    const wakeLeads = await workerRt.query<{
       leads: Array<{ id: string; since: string }>;
-    }>('kernel.wake.leads', {}, { actor: asMcpCompany(o.owner), orgId: o.orgId });
+    }>('kernel.wake.leads', {}, { actor: asMcpCompany(o.owner, dyGrantId), orgId: o.orgId });
     expect(wakeLeads.leads.map((l) => l.id)).toContain(optInSub!.conversationId);
 
     // Verify list summary aggregates conversion counts cleanly.
@@ -770,7 +806,7 @@ suite('campaign landing pages end-to-end CRM + Email DOI + Dy wake (#12123)', ()
 
     // Enable Wave D4 routing with round_robin fallback.
     await rt.execute(
-      'kernel.conversation.routing_settings_update',
+      'kernel.conversation.routing_settings_set',
       { routingEnabled: true, fallbackMode: 'round_robin', overdueReplyMinutes: null },
       { actor: asUser(o.owner), orgId: o.orgId },
     );

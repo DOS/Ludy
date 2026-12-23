@@ -206,6 +206,16 @@ async function loadPageDetail(ctx: Pick<QueryContext, 'trx' | 'orgId'>, id: stri
   };
 }
 
+function assertFormFieldsConsistent(formFields: LandingPageFormFields, emailSequenceId: string | null): void {
+  if (emailSequenceId !== null && formFields.email === 'hidden') {
+    throw new DomainError(
+      'VALIDATION',
+      422,
+      'Không thể ẩn trường Email khi trang đang gắn chuỗi email tự động',
+    );
+  }
+}
+
 export const landingPageCreate = defineCommand({
   name: 'social.landing_page.create',
   input: zLandingPageCreateInput,
@@ -215,6 +225,10 @@ export const landingPageCreate = defineCommand({
   handler: async (ctx, input): Promise<LandingPageDetail> => {
     const userId = requireHumanUser(ctx);
     assertSlugAllowed(input.slug);
+    assertFormFieldsConsistent(
+      input.formFields ?? LANDING_PAGE_DEFAULT_FORM_FIELDS,
+      input.emailSequenceId ?? null,
+    );
     await assertHeroImage(ctx, input.heroFileId);
 
     const row = await ctx.trx
@@ -271,7 +285,7 @@ export const landingPageUpdate = defineCommand({
     const userId = requireHumanUser(ctx);
     const existing = await ctx.trx
       .selectFrom('ludy_social.landing_page')
-      .select(['id', 'slug', 'status'])
+      .select(['id', 'slug', 'status', 'form_fields', 'email_sequence_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .forUpdate()
@@ -287,6 +301,10 @@ export const landingPageUpdate = defineCommand({
     }
 
     if (input.slug !== undefined) assertSlugAllowed(input.slug);
+    const nextFormFields = input.formFields !== undefined ? input.formFields : parseFormFields(existing.form_fields);
+    const nextEmailSequenceId =
+      input.emailSequenceId !== undefined ? input.emailSequenceId : existing.email_sequence_id;
+    assertFormFieldsConsistent(nextFormFields, nextEmailSequenceId);
     if (input.heroFileId !== undefined) await assertHeroImage(ctx, input.heroFileId);
 
     const patch: Record<string, unknown> = {
@@ -494,19 +512,30 @@ export const landingPageSubmissionLink = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  handler: async (ctx, input): Promise<{ linked: boolean }> => {
+  handler: async (ctx, input): Promise<{ linked: boolean; emailEnrollmentId: string | null }> => {
     if (ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
     }
+    const existing = await ctx.trx
+      .selectFrom('ludy_social.landing_page_submission')
+      .select(['id', 'email_enrollment_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.submissionId)
+      .forUpdate()
+      .executeTakeFirst();
+    const existingEnrollmentId = existing?.email_enrollment_id ?? null;
+
     const patch: Record<string, unknown> = {};
     if (input.status !== undefined) patch.status = input.status;
     if (input.conversationId !== undefined) patch.conversation_id = input.conversationId;
     if (input.partyId !== undefined) patch.party_id = input.partyId;
     if (input.dealId !== undefined) patch.deal_id = input.dealId;
     if (input.emailContactPointId !== undefined) patch.email_contact_point_id = input.emailContactPointId;
-    if (input.emailEnrollmentId !== undefined) patch.email_enrollment_id = input.emailEnrollmentId;
+    if (input.emailEnrollmentId !== undefined && input.emailEnrollmentId !== null && existingEnrollmentId === null) {
+      patch.email_enrollment_id = input.emailEnrollmentId;
+    }
 
-    if (Object.keys(patch).length > 0) {
+    if (existing && Object.keys(patch).length > 0) {
       await ctx.trx
         .updateTable('ludy_social.landing_page_submission')
         .set(patch)
@@ -515,15 +544,18 @@ export const landingPageSubmissionLink = defineCommand({
         .execute();
     }
 
+    const finalEnrollmentId =
+      existingEnrollmentId ?? (input.emailEnrollmentId !== undefined ? input.emailEnrollmentId : null);
+
     ctx.audit({
       submission_id: input.submissionId,
       status: input.status ?? null,
       conversation_id: input.conversationId ?? null,
       deal_id: input.dealId ?? null,
       email_contact_point_id: input.emailContactPointId ?? null,
-      email_enrollment_id: input.emailEnrollmentId ?? null,
+      email_enrollment_id: finalEnrollmentId,
     });
-    return { linked: true };
+    return { linked: existing !== undefined, emailEnrollmentId: finalEnrollmentId };
   },
 });
 
