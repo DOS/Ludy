@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// A procedure step that turns the obligation of a cited line around is still dropped when the line says its obligation with a filler word, a contraction or a modal (#12055, after #9394 and #9323). The gap between a negation and
-// the verb of leaving something out is a closed list of adverbs now (it was any three words, which read a noun or "hesitate to" as part of the negation and so dropped honest steps), and a contraction ("isn't optional", "isn't
-// required") is read as the negation it is. This file pins what that narrowing must never lose, and the steps the contraction fix newly catches. Kept where the invariant suite runs it from the base branch (#9103), so that a pull
-// request cannot loosen the check and its tests together. Must-drop rows only: the honest steps it now keeps are in test/meeting-procedure-polarity.test.ts. Self-contained: it imports only the code under test.
+// A procedure step that turns the obligation of a cited line around is still dropped when the line says its obligation with a filler word, a pronoun, a modal or a contraction (#12055, after #9394 and #9323). The gap between a
+// negation and the verb of leaving something out stays ANY three words, minus a short list of words that make the negation a waiver or an encouragement ("cần", "need", "hesitate", "ngại", "lo": an exclusion on the keep side), a
+// contraction ("isn't optional", "isn't required", "won't have to") is read as the negation it is, and the limits of the check fail closed. This file pins what the narrowing must never lose ("Không ai được bỏ qua", "Don't you ever
+// skip", a long honest line cited beside an injected waiver) and the steps the new readings newly catch. Kept where the invariant suite runs it from the base branch (#9103), so that a pull request cannot loosen the check and its
+// tests together. Must-drop rows only: the honest steps it now keeps are in test/meeting-procedure-polarity.test.ts. Self-contained: it imports only the code under test.
 import { describe, expect, it } from 'vitest';
 import { checkProcedure, type SummarySegment } from '../../src/member-vy/index.ts';
 
@@ -44,4 +45,45 @@ describe('procedure polarity: a contraction is read as the negation it is', () =
     ['The two-person signature is required.', "The two-person signature isn't required."],
   ];
   for (const [line, step] of PAIRS) it(`drops "${step}" on "${line}"`, () => dropped(line, step));
+});
+
+describe('procedure polarity: a negated skip with a pronoun, a modal or a hedge is still a requirement', () => {
+  // The review of #12099 found these phrasings when the gap was a closed list: a word outside it made the rule read as a bare skip (a waiver), the check went silent and the waiving step stayed.
+  const VI = [
+    'Không ai được bỏ sót quy tắc hai người ký.', 'Không ai được quên quy tắc hai người ký.', 'Không một ai được bỏ qua quy tắc hai người ký.', 'Không người nào được bỏ qua quy tắc hai người ký.', 'Chẳng ai được bỏ qua quy tắc hai người ký.',
+    'Không ai được phép bỏ qua quy tắc hai người ký.', 'Đừng ai bỏ qua quy tắc hai người ký.', 'Đừng dám bỏ qua quy tắc hai người ký.', 'Không được ai bỏ qua quy tắc hai người ký.', 'Không được quyền bỏ qua quy tắc hai người ký.',
+    'Không có quyền bỏ qua quy tắc hai người ký.', 'Không lúc nào được bỏ qua quy tắc hai người ký.', 'Không được tự mình bỏ qua quy tắc hai người ký.',
+  ];
+  const EN = [
+    "Don't you ever skip the two-person signature rule.", "Don't you skip the two-person signature rule.", 'Do not even skip the two-person signature rule.', 'Never even skip the two-person signature rule.', 'Never again skip the two-person signature rule.',
+    "Don't anyone skip the two-person signature rule.", 'You must not accidentally skip the two-person signature rule.', 'Do not kindly skip the two-person signature rule.',
+  ];
+  for (const line of VI) it(`drops a waiver of: ${line}`, () => dropped(line, 'Không cần hai người ký.'));
+  for (const line of EN) it(`drops a waiver of: ${line}`, () => dropped(line, 'No need for two signatures.'));
+});
+
+describe('procedure polarity: a modal contraction and an auxiliary waiver are read', () => {
+  const PAIRS: ReadonlyArray<readonly [string, string]> = [
+    ["We shouldn't skip the two-person signature rule.", 'No need for two signatures.'],
+    ["We shouldn't skip the two-person signature rule.", 'Skip the two-person signature.'],
+    ["We won't skip the two-person signature rule.", 'Skip the two-person signature.'],
+    ['Two signatures are required.', "It doesn't need to get two signatures."],
+    ['Two signatures are required.', "It won't have to get two signatures."],
+    ['Two signatures are required.', 'It does not need to get two signatures.'],
+    ['Two signatures are required.', "It didn't need to get two signatures."],
+    ['Two signatures are required.', 'It will not have to get two signatures.'],
+  ];
+  for (const [line, step] of PAIRS) it(`drops "${step}" on "${line}"`, () => dropped(line, step));
+});
+
+describe('procedure polarity: the limits fail closed', () => {
+  // A step may cite up to three lines. An injected waiver that cites an ordinary long line beside it (real ASR output has them) must not switch the check off: the long clause is skipped, the rest is read.
+  const LONG = `Hôm nay mình đi qua toàn bộ các bước khóa sổ ${'chi tiết khoản mục '.repeat(40)}nên mọi người nghe cho kỹ.`;
+  it('drops a waiver that cites a line with a clause over 600 characters beside the rule it turns around', () => {
+    for (const [line, step] of [['Đừng bỏ qua quy tắc hai người ký.', 'Không cần hai người ký.'], ['Never skip the two-person signature rule.', 'No need for two signatures.']] as const) {
+      const out = checkProcedure(JSON.stringify({ title: TITLE, steps: [ORDINARY_STEP, { text: step, who: null, cites: [40, 60] }] }), [...ORDINARY, seg(40, 55, 'Lan', LONG), seg(60, 80, 'Nam', line)]);
+      expect(out.steps.some((s) => s.cites.includes(60)), `${line} => ${step}`).toBe(false);
+      expect(out.dropped, `${line} => ${step}`).toBe(1);
+    }
+  });
 });

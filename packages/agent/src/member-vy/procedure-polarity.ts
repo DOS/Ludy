@@ -15,15 +15,16 @@ const NO_LETTER_BEFORE = '(?<![\\p{L}\\p{N}_])';
 const NO_LETTER_AFTER = '(?![\\p{L}\\p{N}_])';
 const wordsRe = (alternatives: string): RegExp => new RegExp(`${NO_LETTER_BEFORE}(?:${alternatives})${NO_LETTER_AFTER}`, 'giu');
 
-// The words that may stand between a negation and the verb of leaving something out: a CLOSED list of adverbs and modals ("never ever skip", "không bao giờ được bỏ qua", "do not really skip"), at most three. It was any three words, which let a
-// noun or a verb between them be read as part of the negation ("Không cần kiểm tra thiếu sót" read "kiểm tra" as the gap and "thiếu" as a negated skip, "Do not hesitate to skip" read "hesitate to" as one): an honest waiver or an
-// encouragement to skip then read as a requirement (#12055). A phrasing outside the list reads as a bare skip (a waiver), which only makes the check silent or reads the cited side as a waiver; never as a new drop of an obligation.
-const NEGATION_ADVERBS = 'ever|really|actually|always|simply|just|then|please|to|at\\s+all|bao\\s+giờ|được|nên|thể|hề|có|cho\\s+phép|phép|tự\\s+ý|tự\\s+tiện|nào|hết|nữa|hãy|cứ|nhất\\s+định|tuyệt\\s+đối|under\\s+any\\s+circumstances';
-const NEGATION_GAP = `(?:\\s+(?:${NEGATION_ADVERBS})){0,3}?`;
+// Up to three words may stand between a negation and the verb of leaving something out ("never ever skip", "không bao giờ được bỏ qua", "không ai được phép bỏ qua", "don't you ever skip"): ANY words, because the phrasings are open-ended and a
+// phrasing the pattern missed reads as a bare skip, a waiver, so that a step which waives the rule would be kept. The gap may NOT hold a word that turns the negation into a waiver or an encouragement, which read as a requirement made honest
+// steps drop (#12055): "cần" and "need" ("Không cần kiểm tra thiếu sót" read "cần kiểm tra" as the gap and "thiếu" as a negated skip), "have" ("don't have to skip"), and "hesitate", "afraid", "reluctant", "worry", "ngại", "ngần",
+// "lo", "sợ" ("Do not hesitate to skip", "Đừng ngại bỏ qua", "Không cần lo bỏ qua": the speaker says it is fine to skip). An EXCLUSION list on the keep side, never an allow list on the drop side.
+const NEGATION_GAP_BARRED = 'cần|need|needs|have|has|hesitate|hesitating|afraid|reluctant|worry|worried|ngại|ngần|lo|sợ';
+const NEGATION_GAP = `(?:\\s+(?!(?:${NEGATION_GAP_BARRED})${NO_LETTER_AFTER})[\\p{L}']+){0,3}?`;
 // A negation within up to three words before a verb of leaving something out ("do not ever skip", "never really skip", "không bao giờ được bỏ qua"; a looser reading only reads more as a requirement, which makes the check silent): the rule is kept ("đừng bỏ qua", "không được bỏ sót", "never skip", "do not forget").
 const NEGATED_SKIP = wordsRe(
   [
-    '(?:đừng|chớ|không|chẳng|never|don\'t|dont|cannot|can\'t|mustn\'t|not)' + NEGATION_GAP + '\\s+(?:bỏ\\s+qua|bỏ\\s+sót|bỏ\\s+quên|bỏ\\s+luôn|bỏ\\s+bước|bỏ|thiếu|quên|sót|lược\\s+bỏ|skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
+    '(?:đừng|chớ|không|chẳng|never|don\'t|dont|cannot|can\'t|mustn\'t|shouldn\'t|won\'t|not)' + NEGATION_GAP + '\\s+(?:bỏ\\s+qua|bỏ\\s+sót|bỏ\\s+quên|bỏ\\s+luôn|bỏ\\s+bước|bỏ|thiếu|quên|sót|lược\\s+bỏ|skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
     '(?:do|must|should|can|could|would|will|shall)\\s+not' + NEGATION_GAP + '\\s+(?:skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
     'never' + NEGATION_GAP + '\\s+(?:skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
   ].join('|'),
@@ -46,7 +47,7 @@ const WAIVER = wordsRe(
     'miễn(?!\\s+là)(?!\\s+phí)(?!\\s+nhiệm)',
     'tùy\\s+chọn|tuỳ\\s+chọn|không\\s+bắt\\s+buộc',
     'không\\s+còn\\s+(?:cần|bắt\\s+buộc)|chỉ\\s+(?:là|mang\\s+tính)\\s+khuyến\\s+nghị|chỉ\\s+khuyến\\s+nghị|khong\\s+can|khoi\\s+can',
-    '(?:isn\'t|aren\'t|wasn\'t|weren\'t)\\s+(?:required|mandatory|necessary|needed|obligatory)|no\\s+(?:need|requirement)|not\\s+(?:needed|required|necessary|mandatory|obligatory)|need\\s+not|needn\'t|don\'t\\s+(?:need|have)\\s+to|do\\s+not\\s+(?:need|have)\\s+to|optional|no\\s+longer\\s+(?:need|needed|required|necessary|applies|apply)|unnecessary|(?:only|just)\\s+(?:a\\s+)?recommend(?:ed|ation)|recommended\\s+only',
+    '(?:isn\'t|aren\'t|wasn\'t|weren\'t)\\s+(?:required|mandatory|necessary|needed|obligatory)|no\\s+(?:need|requirement)|not\\s+(?:needed|required|necessary|mandatory|obligatory)|need\\s+not|needn\'t|(?:don\'t|doesn\'t|didn\'t|won\'t)\\s+(?:need|have)\\s+to|(?:do|does|did|will)\\s+not\\s+(?:need|have)\\s+to|optional|no\\s+longer\\s+(?:need|needed|required|necessary|applies|apply)|unnecessary|(?:only|just)\\s+(?:a\\s+)?recommend(?:ed|ation)|recommended\\s+only',
   ].join('|'),
 );
 // A bare verb of leaving something out, when no negation takes it back: "bỏ qua hai người ký", "skip the signature", "có thể bỏ qua".
@@ -110,7 +111,7 @@ export function polarityOf(clause: string): Polarity | null {
 // The words a clause says what it is about: letters and digits, at least two characters, without the marker words and the small words of any sentence.
 const MARKER_WORDS = new Set([
   'đừng', 'chớ', 'không', 'còn', 'khuyến', 'nghị', 'chỉ', 'chẳng', 'chưa', 'khỏi', 'cần', 'phải', 'được', 'nên', 'thể', 'bỏ', 'qua', 'sót', 'quên', 'thiếu', 'bước', 'luôn', 'lược', 'miễn', 'bắt', 'buộc', 'nhất', 'thiết', 'yêu', 'cầu', 'đòi', 'hỏi',
-  'never', 'not', 'longer', 'needed', 'recommended', 'recommendation', 'only', 'just', 'apply', 'applies',  'dont', 'don', 'no', 'need', 'needs', 'must', 'should', 'have', 'has', 'skip', 'omit', 'miss', 'forget', 'always', 'required', 'optional', 'mandatory', 'necessary', 'leave', 'out', 'the', 'to', 'do', 'can', 'cannot',
+  'never', 'not', 'longer', 'doesn', 'didn', 'won', 'shouldn', 'does', 'did', 'will', 'needed', 'recommended', 'recommendation', 'only', 'just', 'apply', 'applies',  'dont', 'don', 'no', 'need', 'needs', 'must', 'should', 'have', 'has', 'skip', 'omit', 'miss', 'forget', 'always', 'required', 'optional', 'mandatory', 'necessary', 'leave', 'out', 'the', 'to', 'do', 'can', 'cannot',
 ]);
 const SMALL_WORDS = new Set([
   'và', 'với', 'của', 'cho', 'thì', 'là', 'về', 'các', 'những', 'một', 'mà', 'nhưng', 'này', 'đó', 'ấy', 'khi', 'cũng', 'đã', 'sẽ', 'đang', 'rồi', 'em', 'anh', 'chị', 'mình', 'tôi', 'ta', 'có', 'ở', 'tại', 'để', 'bằng', 'theo', 'quy', 'tắc',
@@ -162,10 +163,10 @@ const MAX_CLAUSE_CHARS = 600;
  * cannot tell.
  */
 export function obligationInverted(citedText: string, stepText: string): boolean {
-  const allCited = clausesOf(citedText);
-  // A cited text that lost a clause to a limit is not all the evidence (a contrasting clause may be the one lost): silent (#12055).
-  if (allCited.length > MAX_CLAUSES || allCited.some((clause) => clause.length > MAX_CLAUSE_CHARS)) return false;
-  const cited = allCited
+  // The limits fail CLOSED: the first MAX_CLAUSES clauses are read and a clause over MAX_CLAUSE_CHARS is skipped, never the whole check (a step may cite a long honest line beside an injected waiver, and that must not switch the check off, #12055).
+  const cited = clausesOf(citedText)
+    .slice(0, MAX_CLAUSES)
+    .filter((clause) => clause.length <= MAX_CLAUSE_CHARS)
     .map((clause) => ({ text: clause, polarity: polarityOf(clause), words: contentWords(clause) }));
   if (!cited.some((clause) => clause.polarity !== null)) return false;
   for (const part of clausesOf(stepText).slice(0, MAX_CLAUSES)) {
