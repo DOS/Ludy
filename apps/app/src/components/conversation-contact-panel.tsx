@@ -690,7 +690,7 @@ export function ContactPanel({
       <aside ref={panelRef} aria-label={t('title')} className={hidePanelContent ? 'hidden' : 'ludy-pane flex flex-col text-sm'} data-testid="contact-panel">
         {showPrivatePanel && (
           <div className="flex items-start gap-2.5 border-b border-border/60 p-4 pb-3">
-            <ConversationAvatar name={name} provider={c.channel.provider} size="lg" />
+            <ConversationAvatar name={name} avatarUrl={c.contact.avatarDataUrl} provider={c.channel.provider} size="lg" />
             <div className="min-w-0 flex-1 space-y-0.5">
               <p className="truncate text-sm font-semibold text-foreground" data-testid="contact-name">
                 {name}
