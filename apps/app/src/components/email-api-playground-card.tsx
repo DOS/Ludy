@@ -8,10 +8,14 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  EMAIL_API_MAX_TAGS,
   EMAIL_API_PLAYGROUND_TEST_SEND_HOURLY_CAP,
+  EMAIL_API_TAG_NAME_RE,
+  EMAIL_API_TAG_VALUE_RE,
   EMAIL_TEMPLATE_LOCALES,
   type EmailApiPlaygroundMode,
   type EmailApiPlaygroundPreviewInput,
+  type EmailApiTag,
   type EmailBlock,
   type EmailTemplateLocale,
   type EmailTemplateSummary,
@@ -30,6 +34,9 @@ import { Empty, ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import {
+  buildEmailApiBatchCurlSnippet,
+  buildEmailApiBatchPythonSnippet,
+  buildEmailApiBatchTypeScriptSnippet,
   buildEmailApiContactsCurlSnippet,
   buildEmailApiContactsPythonSnippet,
   buildEmailApiContactsTypeScriptSnippet,
@@ -42,6 +49,9 @@ import {
   buildEmailApiMessageStatusTypeScriptSnippet,
   buildEmailApiOpenApiUrl,
   buildEmailApiPythonSnippet,
+  buildEmailApiSuppressionsCurlSnippet,
+  buildEmailApiSuppressionsPythonSnippet,
+  buildEmailApiSuppressionsTypeScriptSnippet,
   buildEmailApiTypeScriptSnippet,
   buildPlaygroundSendPayload,
   buildWebhookHmacPythonSnippet,
@@ -218,6 +228,9 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
   const fromLocalPartId = `${baseId}-from-local`;
   const fromNameId = `${baseId}-from-name`;
   const replyToId = `${baseId}-reply-to`;
+  const sendAtId = `${baseId}-send-at`;
+  const tagNameId = `${baseId}-tag-name`;
+  const tagValueId = `${baseId}-tag-value`;
   const targetBaseUrlId = `${baseId}-target-base-url`;
   const targetBaseUrlHintId = `${baseId}-target-base-url-hint`;
   const targetBaseUrlErrorId = `${baseId}-target-base-url-error`;
@@ -239,6 +252,11 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
   const [fromLocalPart, setFromLocalPart] = useState('');
   const [fromName, setFromName] = useState('');
   const [replyTo, setReplyTo] = useState('');
+  const [sendAtInput, setSendAtInput] = useState('');
+  const [tags, setTags] = useState<EmailApiTag[]>([]);
+  const [tagNameDraft, setTagNameDraft] = useState('');
+  const [tagValueDraft, setTagValueDraft] = useState('');
+  const [tagError, setTagError] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [previewRequest, setPreviewRequest] = useState<EmailApiPlaygroundPreviewInput | null>(null);
   const [previewTab, setPreviewTab] = useState<PreviewTab>('formatted');
@@ -528,6 +546,39 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
     pingMutation.reset();
   };
 
+  const handleAddTag = () => {
+    const name = tagNameDraft.trim();
+    const value = tagValueDraft.trim();
+    if (tags.length >= EMAIL_API_MAX_TAGS) {
+      setTagError(t('tagMaxError', { max: String(EMAIL_API_MAX_TAGS) }));
+      return;
+    }
+    if (!EMAIL_API_TAG_NAME_RE.test(name) || !EMAIL_API_TAG_VALUE_RE.test(value)) {
+      setTagError(t('tagInvalidError'));
+      return;
+    }
+    if (tags.some((item) => item.name === name)) {
+      setTagError(t('tagDuplicateError'));
+      return;
+    }
+    setTags((prev) => [...prev, { name, value }]);
+    setTagNameDraft('');
+    setTagValueDraft('');
+    setTagError(null);
+  };
+
+  const handleRemoveTag = (name: string) => {
+    setTags((prev) => prev.filter((item) => item.name !== name));
+    setTagError(null);
+  };
+
+  const snippetSendAt = useMemo(() => {
+    const trimmed = sendAtInput.trim();
+    if (!trimmed) return undefined;
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+  }, [sendAtInput]);
+
   const snippetPayload = useMemo(
     () =>
       buildPlaygroundSendPayload({
@@ -543,6 +594,8 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
         fromLocalPart,
         fromName,
         replyTo,
+        sendAt: snippetSendAt,
+        tags,
       }),
     [
       mode,
@@ -556,6 +609,8 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
       fromLocalPart,
       fromName,
       replyTo,
+      snippetSendAt,
+      tags,
     ],
   );
 
@@ -606,6 +661,11 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
       if (snippetLanguage === 'typescript') return buildEmailApiTypeScriptSnippet({ origin: resolvedOrigin, payload: snippetPayload });
       return buildEmailApiPythonSnippet({ origin: resolvedOrigin, payload: snippetPayload });
     }
+    if (snippetWorkflow === 'batch') {
+      if (snippetLanguage === 'curl') return buildEmailApiBatchCurlSnippet({ origin: resolvedOrigin, payload: snippetPayload });
+      if (snippetLanguage === 'typescript') return buildEmailApiBatchTypeScriptSnippet({ origin: resolvedOrigin, payload: snippetPayload });
+      return buildEmailApiBatchPythonSnippet({ origin: resolvedOrigin, payload: snippetPayload });
+    }
     if (snippetWorkflow === 'status') {
       if (snippetLanguage === 'curl') return buildEmailApiMessageStatusCurlSnippet(resolvedOrigin);
       if (snippetLanguage === 'typescript') return buildEmailApiMessageStatusTypeScriptSnippet(resolvedOrigin);
@@ -615,6 +675,11 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
       if (snippetLanguage === 'curl') return buildEmailApiDiscoveryCurlSnippet(resolvedOrigin);
       if (snippetLanguage === 'typescript') return buildEmailApiDiscoveryTypeScriptSnippet(resolvedOrigin);
       return buildEmailApiDiscoveryPythonSnippet(resolvedOrigin);
+    }
+    if (snippetWorkflow === 'suppressions') {
+      if (snippetLanguage === 'curl') return buildEmailApiSuppressionsCurlSnippet(resolvedOrigin);
+      if (snippetLanguage === 'typescript') return buildEmailApiSuppressionsTypeScriptSnippet(resolvedOrigin);
+      return buildEmailApiSuppressionsPythonSnippet(resolvedOrigin);
     }
     if (snippetLanguage === 'curl') return buildEmailApiContactsCurlSnippet(resolvedOrigin);
     if (snippetLanguage === 'typescript') return buildEmailApiContactsTypeScriptSnippet(resolvedOrigin);
@@ -977,6 +1042,107 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
           </div>
         </div>
 
+        <div className="space-y-3 border-t border-border pt-3" data-testid="email-api-playground-v13-options">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label htmlFor={sendAtId} className="block text-xs font-medium text-foreground">
+                {t('sendAtLabel')}
+              </label>
+              <Input
+                id={sendAtId}
+                type="datetime-local"
+                className="min-h-11 font-mono text-xs"
+                aria-describedby={`${sendAtId}-hint`}
+                data-testid="email-api-playground-send-at"
+                value={sendAtInput}
+                onChange={(e) => setSendAtInput(e.target.value)}
+              />
+              <p id={`${sendAtId}-hint`} className="text-xs text-muted-foreground">{t('sendAtHint')}</p>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-foreground">
+                {t('tagsHeading', { count: String(tags.length), max: String(EMAIL_API_MAX_TAGS) })}
+              </p>
+              <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+                <div className="space-y-1">
+                  <label htmlFor={tagNameId} className="block text-xs text-muted-foreground">
+                    {t('tagNameLabel')}
+                  </label>
+                  <Input
+                    id={tagNameId}
+                    type="text"
+                    className="min-h-11 font-mono text-xs"
+                    aria-invalid={Boolean(tagError)}
+                    aria-describedby={tagError ? `${tagNameId}-error` : undefined}
+                    data-testid="email-api-playground-tag-name"
+                    placeholder={t('tagNamePlaceholder')}
+                    value={tagNameDraft}
+                    onChange={(e) => {
+                      setTagNameDraft(e.target.value);
+                      if (tagError) setTagError(null);
+                    }}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor={tagValueId} className="block text-xs text-muted-foreground">
+                    {t('tagValueLabel')}
+                  </label>
+                  <Input
+                    id={tagValueId}
+                    type="text"
+                    className="min-h-11 font-mono text-xs"
+                    aria-invalid={Boolean(tagError)}
+                    aria-describedby={tagError ? `${tagNameId}-error` : undefined}
+                    data-testid="email-api-playground-tag-value"
+                    placeholder={t('tagValuePlaceholder')}
+                    value={tagValueDraft}
+                    onChange={(e) => {
+                      setTagValueDraft(e.target.value);
+                      if (tagError) setTagError(null);
+                    }}
+                  />
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={TOUCH_BUTTON}
+                  data-testid="email-api-playground-tag-add"
+                  disabled={tags.length >= EMAIL_API_MAX_TAGS}
+                  onClick={handleAddTag}
+                >
+                  {t('tagAddButton')}
+                </Button>
+              </div>
+              {tagError && <p id={`${tagNameId}-error`} className="text-xs text-destructive" role="alert">{tagError}</p>}
+              {tags.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1" data-testid="email-api-playground-tags-list">
+                  {tags.map((tag) => (
+                    <span
+                      key={tag.name}
+                      className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/30 px-2 py-0.5 font-mono text-xs text-foreground"
+                    >
+                      {`${tag.name}=${tag.value}`}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="min-h-11 min-w-11 px-1.5 text-xs"
+                        aria-label={t('tagRemoveAriaLabel', { name: tag.name })}
+                        data-testid={`email-api-playground-tag-remove-${tag.name}`}
+                        onClick={() => handleRemoveTag(tag.name)}
+                      >
+                        ×
+                      </Button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
         {validationError && <ErrorText>{validationError}</ErrorText>}
         {previewQuery.error && <ErrorText>{errorMessage(previewQuery.error)}</ErrorText>}
         {testSendMutation.error && <ErrorText>{errorMessage(testSendMutation.error)}</ErrorText>}
@@ -1261,6 +1427,17 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
               <Button
                 type="button"
                 size="sm"
+                variant={snippetWorkflow === 'batch' ? 'default' : 'outline'}
+                className={TOUCH_BUTTON}
+                aria-pressed={snippetWorkflow === 'batch'}
+                data-testid="email-api-playground-workflow-batch"
+                onClick={() => setSnippetWorkflow('batch')}
+              >
+                {t('snippetWorkflowBatch')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
                 variant={snippetWorkflow === 'status' ? 'default' : 'outline'}
                 className={TOUCH_BUTTON}
                 aria-pressed={snippetWorkflow === 'status'}
@@ -1279,6 +1456,17 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
                 onClick={() => setSnippetWorkflow('discovery')}
               >
                 {t('snippetWorkflowDiscovery')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={snippetWorkflow === 'suppressions' ? 'default' : 'outline'}
+                className={TOUCH_BUTTON}
+                aria-pressed={snippetWorkflow === 'suppressions'}
+                data-testid="email-api-playground-workflow-suppressions"
+                onClick={() => setSnippetWorkflow('suppressions')}
+              >
+                {t('snippetWorkflowSuppressions')}
               </Button>
               <Button
                 type="button"
