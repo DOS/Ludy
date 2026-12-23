@@ -8164,9 +8164,24 @@ export const conversationProfileApply = defineCommand({
       ctx.audit({ identity_id: input.identityId, named: false, avatar_updated: false, retry: input.retry });
       return { named: false, avatarUpdated: false };
     }
+    const retryWindowElapsed =
+      existing.avatar_first_attempt_at !== null &&
+      ctx.now.getTime() - existing.avatar_first_attempt_at.getTime() >= AVATAR_TRANSIENT_RETRY_WINDOW_MS;
     if (input.retry) {
-      // Do not bump updated_at on transient retry; profile_requested_at already enforces the cooldown and keeps untouched identities ahead.
-      ctx.audit({ identity_id: input.identityId, named: false, avatar_updated: false, retry: true });
+      // Do not bump updated_at on transient retry; anchor avatar_first_attempt_at so persistent retryable adapter
+      // errors also stop retrying avatar backfill once the bounded 24h window elapses (#11991).
+      if (needsAvatar && (existing.avatar_first_attempt_at === null || retryWindowElapsed)) {
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_identity')
+          .set({
+            avatar_first_attempt_at: existing.avatar_first_attempt_at ?? ctx.now,
+            ...(retryWindowElapsed ? { avatar_synced_at: ctx.now } : {}),
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.identityId)
+          .execute();
+      }
+      ctx.audit({ identity_id: input.identityId, named: false, avatar_updated: false, retry: true, ...(needsAvatar && retryWindowElapsed ? { avatar_retry_expired: true } : {}) });
       return { named: false, avatarUpdated: false };
     }
     // A name the platform gave is kept only where there is none yet; verified raster avatars are stored when unsynced.
@@ -8176,9 +8191,6 @@ export const conversationProfileApply = defineCommand({
     const named = existing.display_name === null && input.displayName !== null;
     const nextAvatar = input.avatarDataUrl ?? null;
     const avatarUpdated = needsAvatar && nextAvatar !== null;
-    const retryWindowElapsed =
-      existing.avatar_first_attempt_at !== null &&
-      ctx.now.getTime() - existing.avatar_first_attempt_at.getTime() >= AVATAR_TRANSIENT_RETRY_WINDOW_MS;
     const deferAvatar = needsAvatar && !avatarUpdated && input.avatarRetry === true && !retryWindowElapsed;
     await ctx.trx
       .updateTable('ludy_kernel.conversation_identity')

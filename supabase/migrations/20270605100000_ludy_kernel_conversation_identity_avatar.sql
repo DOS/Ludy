@@ -43,8 +43,16 @@ END $$;
 
 GRANT UPDATE (avatar_data_url, avatar_synced_at, avatar_first_attempt_at) ON ludy_kernel.conversation_identity TO ludy_tenant;
 
+CREATE INDEX IF NOT EXISTS conversation_identity_name_due_idx
+  ON ludy_kernel.conversation_identity (org_id, provider, account_scope, profile_requested_at ASC NULLS FIRST, created_at, id)
+  WHERE display_name IS NULL
+    AND profile_checked_at IS NULL
+    AND erased_at IS NULL
+    AND external_user_id NOT LIKE 'commenter:%'
+    AND external_user_id !~ '^erased:k1:[0-9a-f]{64}$';
+
 CREATE INDEX IF NOT EXISTS conversation_identity_avatar_due_idx
-  ON ludy_kernel.conversation_identity (provider, profile_requested_at ASC NULLS FIRST, created_at, id)
+  ON ludy_kernel.conversation_identity (org_id, provider, account_scope, profile_requested_at ASC NULLS FIRST, created_at, id)
   WHERE avatar_synced_at IS NULL
     AND erased_at IS NULL
     AND external_user_id NOT LIKE 'commenter:%'
@@ -294,59 +302,146 @@ BEGIN
    ORDER BY c.history_synced_at NULLS FIRST, c.id
    LIMIT LEAST(GREATEST(p_limit, 1), 200))
   UNION ALL
-  (SELECT 'profile'::text, q.org_id, q.connection_id, q.identity_id
+  (SELECT 'profile'::text, d.org_id, d.connection_id, d.identity_id
    FROM (
-     SELECT i.org_id,
-            k.id AS connection_id,
-            i.id AS identity_id,
-            CASE WHEN i.display_name IS NULL AND i.profile_checked_at IS NULL THEN 0 ELSE 1 END AS prio,
-            i.profile_requested_at,
-            i.created_at,
-            pg_catalog.row_number() OVER (
-              PARTITION BY k.id
-              ORDER BY
-                CASE WHEN i.display_name IS NULL AND i.profile_checked_at IS NULL THEN 0 ELSE 1 END,
-                i.profile_requested_at ASC NULLS FIRST,
-                i.created_at ASC,
-                i.id ASC
-            ) AS conn_rn
-     FROM ludy_kernel.conversation_identity i
-     JOIN ludy_kernel.tenant t ON t.org_id = i.org_id AND t.status = 'active'
-     JOIN LATERAL (
-       SELECT src.channel_connection_id AS id
+     SELECT DISTINCT ON (s.org_id, s.identity_id)
+            s.org_id,
+            s.connection_id,
+            s.identity_id,
+            s.prio,
+            s.conn_rn,
+            s.profile_requested_at,
+            s.created_at
+     FROM (
+       SELECT cc.org_id,
+              cc.id AS connection_id,
+              p.identity_id,
+              p.prio,
+              p.conn_rn,
+              p.profile_requested_at,
+              p.created_at
        FROM (
-         SELECT c2.channel_connection_id, c2.updated_at AS activity_at
-         FROM ludy_kernel.conversation c2
-         WHERE c2.org_id = i.org_id AND c2.identity_id = i.id
-         UNION ALL
-         SELECT m2.channel_connection_id, m2.sent_at AS activity_at
-         FROM ludy_kernel.conversation_message m2
-         WHERE m2.org_id = i.org_id AND m2.author_identity_id = i.id
-       ) src
-       JOIN ludy_kernel.channel_connection cc
-         ON cc.org_id = i.org_id
-        AND cc.id = src.channel_connection_id
-        AND cc.status = 'active'
-        AND cc.provider = i.provider
-        AND (
-          i.account_scope = ''
-          OR COALESCE(NULLIF(pg_catalog.btrim(cc.external_account_id), ''), cc.id::text) = i.account_scope
-        )
-       ORDER BY src.activity_at DESC, src.channel_connection_id
-       LIMIT 1
-     ) k ON true
-     WHERE i.provider = ANY (p_profile_providers)
-       AND (
-         (i.display_name IS NULL AND i.profile_checked_at IS NULL)
-         OR i.avatar_synced_at IS NULL
-       )
-       AND i.erased_at IS NULL
-       AND i.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
-       AND i.external_user_id NOT LIKE 'commenter:%'
-       AND (i.profile_requested_at IS NULL OR i.profile_requested_at < pg_catalog.now() - interval '10 minutes')
-   ) q
-   WHERE q.conn_rn <= 5
-   ORDER BY q.prio, q.conn_rn, q.profile_requested_at ASC NULLS FIRST, q.created_at ASC, q.identity_id ASC
+         SELECT c.org_id,
+                c.id,
+                c.provider,
+                COALESCE(NULLIF(pg_catalog.btrim(c.external_account_id), ''), c.id::text) AS scope_key
+         FROM ludy_kernel.channel_connection c
+         JOIN ludy_kernel.tenant t ON t.org_id = c.org_id AND t.status = 'active'
+         WHERE c.status = 'active'
+           AND c.provider = ANY (p_profile_providers)
+       ) cc
+       CROSS JOIN LATERAL (
+         SELECT cand.identity_id,
+                cand.prio,
+                cand.profile_requested_at,
+                cand.created_at,
+                pg_catalog.row_number() OVER (
+                  ORDER BY cand.prio, cand.profile_requested_at ASC NULLS FIRST, cand.created_at ASC, cand.identity_id ASC
+                ) AS conn_rn
+         FROM (
+           (SELECT 0 AS prio, i.id AS identity_id, i.profile_requested_at, i.created_at
+            FROM ludy_kernel.conversation_identity i
+            WHERE i.org_id = cc.org_id
+              AND i.provider = cc.provider
+              AND i.account_scope = cc.scope_key
+              AND i.display_name IS NULL
+              AND i.profile_checked_at IS NULL
+              AND i.erased_at IS NULL
+              AND i.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
+              AND i.external_user_id NOT LIKE 'commenter:%'
+              AND (i.profile_requested_at IS NULL OR i.profile_requested_at < pg_catalog.now() - interval '10 minutes')
+              AND (
+                EXISTS (
+                  SELECT 1 FROM ludy_kernel.conversation c2
+                  WHERE c2.org_id = cc.org_id AND c2.identity_id = i.id AND c2.channel_connection_id = cc.id
+                )
+                OR EXISTS (
+                  SELECT 1 FROM ludy_kernel.conversation_message m2
+                  WHERE m2.org_id = cc.org_id AND m2.author_identity_id = i.id AND m2.channel_connection_id = cc.id
+                )
+              )
+            ORDER BY i.profile_requested_at ASC NULLS FIRST, i.created_at ASC, i.id ASC
+            LIMIT 5)
+           UNION ALL
+           (SELECT 0 AS prio, i.id AS identity_id, i.profile_requested_at, i.created_at
+            FROM ludy_kernel.conversation_identity i
+            WHERE i.org_id = cc.org_id
+              AND i.provider = cc.provider
+              AND i.account_scope = ''
+              AND i.display_name IS NULL
+              AND i.profile_checked_at IS NULL
+              AND i.erased_at IS NULL
+              AND i.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
+              AND i.external_user_id NOT LIKE 'commenter:%'
+              AND (i.profile_requested_at IS NULL OR i.profile_requested_at < pg_catalog.now() - interval '10 minutes')
+              AND (
+                EXISTS (
+                  SELECT 1 FROM ludy_kernel.conversation c2
+                  WHERE c2.org_id = cc.org_id AND c2.identity_id = i.id AND c2.channel_connection_id = cc.id
+                )
+                OR EXISTS (
+                  SELECT 1 FROM ludy_kernel.conversation_message m2
+                  WHERE m2.org_id = cc.org_id AND m2.author_identity_id = i.id AND m2.channel_connection_id = cc.id
+                )
+              )
+            ORDER BY i.profile_requested_at ASC NULLS FIRST, i.created_at ASC, i.id ASC
+            LIMIT 5)
+           UNION ALL
+           (SELECT 1 AS prio, i.id AS identity_id, i.profile_requested_at, i.created_at
+            FROM ludy_kernel.conversation_identity i
+            WHERE i.org_id = cc.org_id
+              AND i.provider = cc.provider
+              AND i.account_scope = cc.scope_key
+              AND i.avatar_synced_at IS NULL
+              AND NOT (i.display_name IS NULL AND i.profile_checked_at IS NULL)
+              AND i.erased_at IS NULL
+              AND i.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
+              AND i.external_user_id NOT LIKE 'commenter:%'
+              AND (i.profile_requested_at IS NULL OR i.profile_requested_at < pg_catalog.now() - interval '10 minutes')
+              AND (
+                EXISTS (
+                  SELECT 1 FROM ludy_kernel.conversation c2
+                  WHERE c2.org_id = cc.org_id AND c2.identity_id = i.id AND c2.channel_connection_id = cc.id
+                )
+                OR EXISTS (
+                  SELECT 1 FROM ludy_kernel.conversation_message m2
+                  WHERE m2.org_id = cc.org_id AND m2.author_identity_id = i.id AND m2.channel_connection_id = cc.id
+                )
+              )
+            ORDER BY i.profile_requested_at ASC NULLS FIRST, i.created_at ASC, i.id ASC
+            LIMIT 5)
+           UNION ALL
+           (SELECT 1 AS prio, i.id AS identity_id, i.profile_requested_at, i.created_at
+            FROM ludy_kernel.conversation_identity i
+            WHERE i.org_id = cc.org_id
+              AND i.provider = cc.provider
+              AND i.account_scope = ''
+              AND i.avatar_synced_at IS NULL
+              AND NOT (i.display_name IS NULL AND i.profile_checked_at IS NULL)
+              AND i.erased_at IS NULL
+              AND i.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
+              AND i.external_user_id NOT LIKE 'commenter:%'
+              AND (i.profile_requested_at IS NULL OR i.profile_requested_at < pg_catalog.now() - interval '10 minutes')
+              AND (
+                EXISTS (
+                  SELECT 1 FROM ludy_kernel.conversation c2
+                  WHERE c2.org_id = cc.org_id AND c2.identity_id = i.id AND c2.channel_connection_id = cc.id
+                )
+                OR EXISTS (
+                  SELECT 1 FROM ludy_kernel.conversation_message m2
+                  WHERE m2.org_id = cc.org_id AND m2.author_identity_id = i.id AND m2.channel_connection_id = cc.id
+                )
+              )
+            ORDER BY i.profile_requested_at ASC NULLS FIRST, i.created_at ASC, i.id ASC
+            LIMIT 5)
+         ) cand
+         ORDER BY cand.prio, cand.profile_requested_at ASC NULLS FIRST, cand.created_at ASC, cand.identity_id ASC
+         LIMIT 5
+       ) p
+     ) s
+     ORDER BY s.org_id, s.identity_id, s.prio, s.conn_rn, s.connection_id
+   ) d
+   ORDER BY d.prio, d.conn_rn, d.profile_requested_at ASC NULLS FIRST, d.created_at ASC, d.identity_id ASC
    LIMIT LEAST(GREATEST(p_limit, 1), 200));
 END $$;
 

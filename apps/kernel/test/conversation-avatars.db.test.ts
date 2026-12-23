@@ -529,6 +529,38 @@ suite('conversation customer avatars on PostgreSQL (#11991)', () => {
       { actor: asUser(expOrg.owner), orgId: expOrg.orgId },
     );
     expect(recoveredDetail.conversation.contact.avatarDataUrl).toBe(PNG_DATA_URL);
+
+    // 5. Persistent retryable adapter failure anchors avatar_first_attempt_at and stamps avatar_synced_at once 24h elapses.
+    const permRetryOrg = await makeOrg('zalo_oa');
+    await ingest(permRetryOrg, [makeEvent('z-5xx', '5xx-m1', 'Xin chào', 'Khách Lỗi 5xx')]);
+    const permRetryId = await identityOf(permRetryOrg, 'z-5xx');
+    await worker.execute(
+      'kernel.conversation.profile_apply',
+      { identityId: permRetryId, displayName: null, avatarDataUrl: null, retry: true },
+      { actor: SYSTEM, orgId: permRetryOrg.orgId },
+    );
+    const afterFirst5xx = await rows<{ avatar_first_attempt_at: Date | null; avatar_synced_at: Date | null }>(
+      'SELECT avatar_first_attempt_at, avatar_synced_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2',
+      [permRetryOrg.orgId, permRetryId],
+    );
+    expect(afterFirst5xx[0]?.avatar_first_attempt_at).not.toBeNull();
+    expect(afterFirst5xx[0]?.avatar_synced_at).toBeNull();
+
+    await rows(
+      `UPDATE ludy_kernel.conversation_identity SET avatar_first_attempt_at = now() - interval '25 hours' WHERE org_id = $1 AND id = $2`,
+      [permRetryOrg.orgId, permRetryId],
+    );
+    await worker.execute(
+      'kernel.conversation.profile_apply',
+      { identityId: permRetryId, displayName: null, avatarDataUrl: null, retry: true },
+      { actor: SYSTEM, orgId: permRetryOrg.orgId },
+    );
+    const afterWindow5xx = await rows<{ avatar_synced_at: Date | null }>(
+      'SELECT avatar_synced_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2',
+      [permRetryOrg.orgId, permRetryId],
+    );
+    expect(afterWindow5xx[0]?.avatar_synced_at).not.toBeNull();
+    expect((await dueConversationSync(workerDb, { history: [], profile: ['zalo_oa'] })).filter((j) => j.orgId === permRetryOrg.orgId)).toHaveLength(0);
   });
 
   it('clears avatar_data_url and avatar_synced_at on PDPL erase_contact and forbids mutating erased/tombstone rows', async () => {

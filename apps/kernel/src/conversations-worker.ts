@@ -1409,10 +1409,10 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
 
 // The work the relay hands out each pass (ludy_kernel.conversation_sync_due, the worker login's): which connections' history is due,
 // and which customers have no name yet, for the providers whose adapters can read them.
-export async function dueConversationSync(workerDb: Db, providers: { history: string[]; profile: string[] }): Promise<ConversationSyncJob[]> {
+export async function dueConversationSync(workerDb: Db, providers: { history: string[]; profile: string[] }, limit = 50): Promise<ConversationSyncJob[]> {
   if (providers.history.length === 0 && providers.profile.length === 0) return [];
   const { rows } = await sql<{ kind: string; org_id: string; connection_id: string; identity_id: string | null }>`
-    SELECT kind, org_id, connection_id, identity_id FROM ludy_kernel.conversation_sync_due(${providers.history}::text[], ${providers.profile}::text[], 60, 50)`.execute(workerDb);
+    SELECT kind, org_id, connection_id, identity_id FROM ludy_kernel.conversation_sync_due(${providers.history}::text[], ${providers.profile}::text[], 60, ${limit})`.execute(workerDb);
   return rows.map((r) => (r.kind === 'history' ? { orgId: r.org_id, connectionId: r.connection_id, action: 'history' as const } : { orgId: r.org_id, connectionId: r.connection_id, action: 'profile' as const, identityId: r.identity_id as string }));
 }
 

@@ -1598,7 +1598,8 @@ export function conversationDetailQueryOptions(conversationId: string, streamLiv
   };
 }
 
-const CONVERSATION_AVATAR_CACHE_MAX = 500;
+const CONVERSATION_AVATAR_CACHE_SOFT_MAX = 500;
+const CONVERSATION_AVATAR_CACHE_HARD_MAX = 2_000;
 const conversationAvatarCache = new Map<string, string>();
 
 function conversationAvatarCacheKey(orgKey: string, c: ConversationSummary): string | null {
@@ -1609,12 +1610,23 @@ function conversationAvatarCacheKey(orgKey: string, c: ConversationSummary): str
   return `${orgKey || c.channel.connectionId}:${id}:${ver}`;
 }
 
-function cacheConversationAvatar(key: string, dataUrl: string): void {
-  if (conversationAvatarCache.has(key)) conversationAvatarCache.delete(key);
-  else if (conversationAvatarCache.size >= CONVERSATION_AVATAR_CACHE_MAX) {
-    const oldest = conversationAvatarCache.keys().next().value;
-    if (oldest !== undefined) conversationAvatarCache.delete(oldest);
+function cacheConversationAvatar(key: string, dataUrl: string, activeKeys: ReadonlySet<string>): void {
+  if (conversationAvatarCache.has(key)) {
+    conversationAvatarCache.delete(key);
+    conversationAvatarCache.set(key, dataUrl);
+    return;
   }
+  const targetMax = Math.min(CONVERSATION_AVATAR_CACHE_HARD_MAX, Math.max(CONVERSATION_AVATAR_CACHE_SOFT_MAX, activeKeys.size));
+  if (conversationAvatarCache.size >= targetMax) {
+    // Evict only inactive entries first so loaded rows never thrash or flicker back to initials.
+    for (const candidate of conversationAvatarCache.keys()) {
+      if (!activeKeys.has(candidate)) {
+        conversationAvatarCache.delete(candidate);
+        if (conversationAvatarCache.size < targetMax) break;
+      }
+    }
+  }
+  if (conversationAvatarCache.size >= CONVERSATION_AVATAR_CACHE_HARD_MAX) return;
   conversationAvatarCache.set(key, dataUrl);
 }
 
@@ -1622,22 +1634,34 @@ function cacheConversationAvatar(key: string, dataUrl: string): void {
 // keeping `conversations.list` payloads tiny across 6s polls (#11991).
 function useConversationListAvatars(items: readonly ConversationSummary[], enabled: boolean): ConversationSummary[] {
   const orgKey = activeOrg() ?? '';
-  const { missingIds, missingKeyById, batchKey } = useMemo(() => {
+  const { missingIds, missingKeyById, activeKeys, batchKey } = useMemo(() => {
+    const active = new Set<string>();
     const keyById = new Map<string, string>();
     const ids: string[] = [];
     for (const c of items) {
+      const cacheKey = conversationAvatarCacheKey(orgKey, c);
+      if (cacheKey) active.add(cacheKey);
+    }
+    let cachedActiveCount = 0;
+    for (const key of active) {
+      if (conversationAvatarCache.has(key)) cachedActiveCount += 1;
+    }
+    const remainingBudget = Math.max(0, CONVERSATION_AVATAR_CACHE_HARD_MAX - cachedActiveCount);
+    const maxFetch = Math.min(CONVERSATION_AVATARS_BATCH_MAX, remainingBudget);
+    for (const c of items) {
+      if (ids.length >= maxFetch) break;
       if (c.contact.avatarDataUrl) continue;
       const id = c.contact.identityId;
       const cacheKey = conversationAvatarCacheKey(orgKey, c);
       if (!id || !cacheKey || conversationAvatarCache.has(cacheKey) || keyById.has(id)) continue;
       keyById.set(id, cacheKey);
       ids.push(id);
-      if (ids.length >= CONVERSATION_AVATARS_BATCH_MAX) break;
     }
     ids.sort();
     return {
       missingIds: ids,
       missingKeyById: keyById,
+      activeKeys: active,
       batchKey: ids.map((id) => keyById.get(id) ?? id).join('|'),
     };
   }, [items, orgKey]);
@@ -1658,9 +1682,9 @@ function useConversationListAvatars(items: readonly ConversationSummary[], enabl
     if (!avatars) return;
     for (const [id, dataUrl] of Object.entries(avatars)) {
       const cacheKey = missingKeyById.get(id);
-      if (cacheKey && dataUrl) cacheConversationAvatar(cacheKey, dataUrl);
+      if (cacheKey && dataUrl) cacheConversationAvatar(cacheKey, dataUrl, activeKeys);
     }
-  }, [fetched.data, missingKeyById]);
+  }, [fetched.data, missingKeyById, activeKeys]);
 
   return useMemo(() => {
     const fresh = fetched.data?.avatars;
