@@ -64,11 +64,11 @@ import {
   WORK_ORDER_VAT_RATES,
   acceptWorkOrderOnServer,
   auditWorkOrderSubmissionOnServer,
+  buildWorkOrderMismatchConfirmationKey,
   cashAdvanceProposalStatusLabelKey,
   cashAdvanceStatusLabelKey,
   cashAdvanceStatusTone,
   checkWorkOrderAmountMismatch,
-  compareDecimalStrings,
   computeWorkOrderVatAndGross,
   createCashAdvanceOnServer,
   createFieldOpsActionLock,
@@ -76,6 +76,7 @@ import {
   formatMoneyInputPrefill,
   formatQuantityCompact,
   formatQuantityInputPrefill,
+  isWorkOrderDetailAtLeastAsFresh,
   issueProjectMaterialOnServer,
   loadMaterialFinanceCatalogFromServer,
   loadProjectFieldOpsFromServer,
@@ -90,7 +91,9 @@ import {
   purgeFieldOpsCacheOnError,
   recordCashAdvanceReturnOnServer,
   requestWorkOrderRevisionOnServer,
+  reseedWorkOrderAcceptFormFromDetail,
   resolveEffectiveWorkOrderClaimedAmount,
+  resolveEffectiveWorkOrderRoundNo,
   returnProjectMaterialOnServer,
   settleCashAdvanceExpenseOnServer,
   sharedFieldOpsIdempotencyStore,
@@ -245,7 +248,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   const [woAcceptCreatePayable, setWoAcceptCreatePayable] = useState(true);
   const [woCreateVendorIfMissing, setWoCreateVendorIfMissing] = useState(true);
   const [woAcceptBillable, setWoAcceptBillable] = useState(false);
-  const [woConfirmAmountDiff, setWoConfirmAmountDiff] = useState(false);
+  const [woConfirmedMismatchKey, setWoConfirmedMismatchKey] = useState<string | null>(null);
   const [woDecisionNote, setWoDecisionNote] = useState('');
 
   // Cash Advance forms
@@ -308,6 +311,20 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   snapshotRef.current = snapshot;
   const expandedWoIdRef = useRef<string | null>(expandedWoId);
   expandedWoIdRef.current = expandedWoId;
+  const woAcceptAmountRef = useRef(woAcceptAmount);
+  woAcceptAmountRef.current = woAcceptAmount;
+  const woAcceptVatRef = useRef(woAcceptVat);
+  woAcceptVatRef.current = woAcceptVat;
+  const woAcceptCreatePayableRef = useRef(woAcceptCreatePayable);
+  woAcceptCreatePayableRef.current = woAcceptCreatePayable;
+  const woCreateVendorIfMissingRef = useRef(woCreateVendorIfMissing);
+  woCreateVendorIfMissingRef.current = woCreateVendorIfMissing;
+  const woFormDirtyRef = useRef({
+    amount: false,
+    vatRate: false,
+    createPayable: false,
+    createVendorIfMissing: false,
+  });
   const expandedCaIdRef = useRef<string | null>(expandedCaId);
   expandedCaIdRef.current = expandedCaId;
   const expandedMatIdRef = useRef<string | null>(expandedMatId);
@@ -508,7 +525,13 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     setWoAcceptCreatePayable(true);
     setWoCreateVendorIfMissing(true);
     setWoAcceptBillable(false);
-    setWoConfirmAmountDiff(false);
+    setWoConfirmedMismatchKey(null);
+    woFormDirtyRef.current = {
+      amount: false,
+      vatRate: false,
+      createPayable: false,
+      createVendorIfMissing: false,
+    };
     setWoDecisionNote('');
     setNewCaOpen(false);
     setCaRecipient('');
@@ -640,22 +663,24 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       return;
     }
     setExpandedWoId(wo.id);
+    woFormDirtyRef.current = {
+      amount: false,
+      vatRate: false,
+      createPayable: false,
+      createVendorIfMissing: false,
+    };
     // Always prefill the agreed contract amount (never the untrusted vendor claimed amount).
     setWoAcceptAmount(formatMoneyInputPrefill(wo.agreedAmount, wo.currency, locale));
     setWoAcceptVat(wo.vatRate);
     setWoAcceptCreatePayable(financeEnabled && wo.currency === 'VND');
     setWoCreateVendorIfMissing(!wo.hasVendorParty);
     setWoAcceptBillable(false);
-    setWoConfirmAmountDiff(false);
+    setWoConfirmedMismatchKey(null);
     setWoDecisionNote('');
 
     if (effectiveReadOnly) return;
     const targetProjectId = projectId;
     const seq = (woDetailSeqRef.current += 1);
-    const prevEffectiveClaimed = resolveEffectiveWorkOrderClaimedAmount(
-      wo,
-      woDetailById[wo.id] ?? null,
-    );
     setLoadingWoDetailId(wo.id);
     const res = await loadWorkOrderDetailFromServer({
       client,
@@ -668,17 +693,31 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     setLoadingWoDetailId((cur) => (cur === wo.id ? null : cur));
     if (res.ok) {
       const freshDetail = res.value.workOrder;
-      const nextEffectiveClaimed = resolveEffectiveWorkOrderClaimedAmount(wo, freshDetail);
+      const currentSnapshotWo =
+        snapshotRef.current?.workOrders.find((item) => item.id === wo.id) ?? wo;
+      const detailIsFresh = isWorkOrderDetailAtLeastAsFresh(currentSnapshotWo, freshDetail);
       setWoDetailById((prev) => ({ ...prev, [wo.id]: freshDetail }));
       setSnapshot((prev) => syncWorkOrderDetailIntoSnapshot(prev, freshDetail));
-      if (
-        expandedWoIdRef.current === wo.id &&
-        prevEffectiveClaimed !== nextEffectiveClaimed &&
-        (prevEffectiveClaimed === null ||
-          nextEffectiveClaimed === null ||
-          compareDecimalStrings(prevEffectiveClaimed, nextEffectiveClaimed, 4) !== 0)
-      ) {
-        setWoConfirmAmountDiff(false);
+      if (detailIsFresh && expandedWoIdRef.current === wo.id) {
+        const nextForm = reseedWorkOrderAcceptFormFromDetail(
+          {
+            amount: woAcceptAmountRef.current,
+            vatRate: woAcceptVatRef.current,
+            createPayable: woAcceptCreatePayableRef.current,
+            createVendorIfMissing: woCreateVendorIfMissingRef.current,
+          },
+          woFormDirtyRef.current,
+          freshDetail,
+          { financeEnabled: freshDetail.financeEnabled, locale },
+        );
+        if (!woFormDirtyRef.current.amount) setWoAcceptAmount(nextForm.amount);
+        if (!woFormDirtyRef.current.vatRate) setWoAcceptVat(nextForm.vatRate);
+        if (!woFormDirtyRef.current.createPayable) {
+          setWoAcceptCreatePayable(nextForm.createPayable);
+        }
+        if (!woFormDirtyRef.current.createVendorIfMissing) {
+          setWoCreateVendorIfMissing(nextForm.createVendorIfMissing);
+        }
       }
     } else if (res.kind !== 'offline') {
       handleActionFailure(res);
@@ -722,6 +761,9 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
       return;
     }
+    if (loadingWoDetailId === wo.id) {
+      return;
+    }
     const rawNet = woAcceptAmount.trim();
     if (!rawNet) {
       setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.validation.invalidAmount') });
@@ -736,16 +778,24 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       return;
     }
     const canonicalNet = amountCheck.value;
-    const effectiveClaimedAmount = resolveEffectiveWorkOrderClaimedAmount(
-      wo,
-      woDetailById[wo.id] ?? null,
-    );
+    const detail = woDetailById[wo.id] ?? null;
+    const effectiveClaimedAmount = resolveEffectiveWorkOrderClaimedAmount(wo, detail);
+    const effectiveRoundNo = resolveEffectiveWorkOrderRoundNo(wo, detail);
     const mismatch = checkWorkOrderAmountMismatch({
       agreedAmount: wo.agreedAmount,
       claimedAmount: effectiveClaimedAmount,
       acceptedAmount: canonicalNet,
     });
-    if (mismatch.hasMismatch && !woConfirmAmountDiff) {
+    const expectedMismatchKey = mismatch.hasMismatch
+      ? buildWorkOrderMismatchConfirmationKey({
+          workOrderId: wo.id,
+          roundNo: effectiveRoundNo,
+          agreedAmount: wo.agreedAmount,
+          claimedAmount: effectiveClaimedAmount,
+          acceptedAmount: canonicalNet,
+        })
+      : null;
+    if (mismatch.hasMismatch && woConfirmedMismatchKey !== expectedMismatchKey) {
       setFeedback({
         tone: 'warn',
         text: t('teamwork.fieldOps.wo.amountMismatchConfirmRequired'),
@@ -1475,11 +1525,9 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
           workOrders.map((wo) => {
             const isExpanded = expandedWoId === wo.id;
             const detail = woDetailById[wo.id] ?? null;
+            const detailLoading = loadingWoDetailId === wo.id;
             const effectiveClaimedAmount = resolveEffectiveWorkOrderClaimedAmount(wo, detail);
-            const effectiveRoundNo =
-              detail && detail.latestRoundNo > wo.latestRoundNo
-                ? detail.latestRoundNo
-                : wo.latestRoundNo;
+            const effectiveRoundNo = resolveEffectiveWorkOrderRoundNo(wo, detail);
             const rawAudit = woAuditById[wo.id] ?? null;
             const audit = rawAudit && rawAudit.roundNo === effectiveRoundNo ? rawAudit : null;
             const auditBusy = busyKeys.has(`wo:audit:${wo.id}`);
@@ -1500,6 +1548,17 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                     acceptedAmount: acceptAmountCheck.value,
                   })
                 : null;
+            const mismatchConfirmKey = amountMismatch?.hasMismatch
+              ? buildWorkOrderMismatchConfirmationKey({
+                  workOrderId: wo.id,
+                  roundNo: effectiveRoundNo,
+                  agreedAmount: wo.agreedAmount,
+                  claimedAmount: effectiveClaimedAmount,
+                  acceptedAmount: amountMismatch.acceptedAmount,
+                })
+              : null;
+            const isMismatchConfirmed =
+              mismatchConfirmKey !== null && woConfirmedMismatchKey === mismatchConfirmKey;
             const vatPreview =
               isExpanded && woAcceptAmount.trim().length > 0
                 ? computeWorkOrderVatAndGross(
@@ -1738,8 +1797,9 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                           ]}
                           value={woAcceptAmount}
                           onChangeText={(text) => {
+                            woFormDirtyRef.current.amount = true;
                             setWoAcceptAmount(text);
-                            setWoConfirmAmountDiff(false);
+                            setWoConfirmedMismatchKey(null);
                           }}
                           keyboardType="decimal-pad"
                           editable={!effectiveReadOnly && !acceptBusy}
@@ -1767,9 +1827,13 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                             </Banner>
                             <CheckboxRow
                               label={t('teamwork.fieldOps.wo.confirmAmountMismatchLabel')}
-                              checked={woConfirmAmountDiff}
-                              disabled={effectiveReadOnly || acceptBusy}
-                              onToggle={() => setWoConfirmAmountDiff((prev) => !prev)}
+                              checked={isMismatchConfirmed}
+                              disabled={effectiveReadOnly || acceptBusy || detailLoading}
+                              onToggle={() =>
+                                setWoConfirmedMismatchKey((prev) =>
+                                  prev === mismatchConfirmKey ? null : mismatchConfirmKey,
+                                )
+                              }
                             />
                           </View>
                         ) : null}
@@ -1784,7 +1848,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                               label={rate}
                               selected={woAcceptVat === rate}
                               disabled={effectiveReadOnly || acceptBusy}
-                              onPress={() => setWoAcceptVat(rate)}
+                              onPress={() => {
+                                woFormDirtyRef.current.vatRate = true;
+                                setWoAcceptVat(rate);
+                              }}
                             />
                           ))}
                         </View>
@@ -1804,7 +1871,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                             label={t('teamwork.fieldOps.wo.createPayableLabel')}
                             checked={woAcceptCreatePayable}
                             disabled={effectiveReadOnly || acceptBusy}
-                            onToggle={() => setWoAcceptCreatePayable((prev) => !prev)}
+                            onToggle={() => {
+                              woFormDirtyRef.current.createPayable = true;
+                              setWoAcceptCreatePayable((prev) => !prev);
+                            }}
                           />
                         ) : null}
 
@@ -1813,7 +1883,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                             label={t('teamwork.fieldOps.wo.createVendorIfMissingLabel')}
                             checked={woCreateVendorIfMissing}
                             disabled={effectiveReadOnly || acceptBusy}
-                            onToggle={() => setWoCreateVendorIfMissing((prev) => !prev)}
+                            onToggle={() => {
+                              woFormDirtyRef.current.createVendorIfMissing = true;
+                              setWoCreateVendorIfMissing((prev) => !prev);
+                            }}
                           />
                         ) : null}
 
@@ -1851,7 +1924,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                           <PrimaryButton
                             label={t('teamwork.fieldOps.wo.acceptAction')}
                             busy={acceptBusy}
-                            disabled={effectiveReadOnly || acceptBusy || reviseBusy}
+                            disabled={effectiveReadOnly || acceptBusy || reviseBusy || detailLoading}
                             onPress={() => confirmAcceptWorkOrder(wo)}
                           />
                           <DangerButton

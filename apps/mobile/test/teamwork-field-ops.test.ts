@@ -22,6 +22,7 @@ import {
 import {
   acceptWorkOrderOnServer,
   auditWorkOrderSubmissionOnServer,
+  buildWorkOrderMismatchConfirmationKey,
   checkWorkOrderAmountMismatch,
   compareDecimalStrings,
   computeWorkOrderVatAndGross,
@@ -45,7 +46,9 @@ import {
   purgeFieldOpsCacheOnError,
   recordCashAdvanceReturnOnServer,
   requestWorkOrderRevisionOnServer,
+  reseedWorkOrderAcceptFormFromDetail,
   resolveEffectiveWorkOrderClaimedAmount,
+  resolveEffectiveWorkOrderRoundNo,
   returnProjectMaterialOnServer,
   settleCashAdvanceExpenseOnServer,
   shouldRetainIdempotencyKeyAfterError,
@@ -841,6 +844,150 @@ describe('Pure BigInt decimal-string money & quantity arithmetic (#11749)', () =
       projectId: '01950000-0000-7000-8000-000000000599',
     });
     expect(crossProjectIgnored).toBe(synced);
+
+    // Status transition from sent -> submitted updates workOrdersSummary open/submitted counts and agreed total.
+    const sentSnapshot: CachedProjectFieldOpsSnapshot = {
+      ...baseSnapshot,
+      workOrders: [
+        {
+          ...baseSnapshot.workOrders[0]!,
+          status: 'sent',
+          agreedAmount: '15000000.0000',
+          vatRate: '10%',
+          latestRoundNo: 0,
+          latestClaimedAmount: null,
+          hasVendorParty: false,
+        },
+      ],
+      workOrdersSummary: {
+        totalCount: 1,
+        openCount: 1,
+        submittedCount: 0,
+        acceptedCount: 0,
+        agreedTotalByCurrency: { VND: '15000000.0000' },
+        acceptedTotalByCurrency: {},
+      },
+    };
+    const syncedFromSent = syncWorkOrderDetailIntoSnapshot(sentSnapshot, {
+      ...freshDetailPayload,
+      agreedAmount: '16000000.0000',
+      vatRate: '8%',
+      status: 'submitted',
+    });
+    expect(syncedFromSent?.workOrders[0]?.status).toBe('submitted');
+    expect(syncedFromSent?.workOrders[0]?.vatRate).toBe('8%');
+    expect(syncedFromSent?.workOrders[0]?.agreedAmount).toBe('16000000.0000');
+    expect(syncedFromSent?.workOrdersSummary.openCount).toBe(0);
+    expect(syncedFromSent?.workOrdersSummary.submittedCount).toBe(1);
+    expect(syncedFromSent?.workOrdersSummary.agreedTotalByCurrency['VND']).toBe('16000000');
+
+    // Re-seeding accept form from fresh detail updates untouched vatRate, agreedAmount, and vendor flags
+    // while preserving any field the manager already edited since opening.
+    const reseededClean = reseedWorkOrderAcceptFormFromDetail(
+      {
+        amount: '15000000',
+        vatRate: '10%',
+        createPayable: true,
+        createVendorIfMissing: true,
+      },
+      {
+        amount: false,
+        vatRate: false,
+        createPayable: false,
+        createVendorIfMissing: false,
+      },
+      {
+        agreedAmount: '16000000.0000',
+        currency: 'VND',
+        vatRate: '8%',
+        vendorPartyId: '01950000-0000-7000-8000-000000000999',
+      },
+      { financeEnabled: true, locale: 'vi' },
+    );
+    expect(reseededClean).toEqual({
+      amount: '16000000',
+      vatRate: '8%',
+      createPayable: true,
+      createVendorIfMissing: false,
+    });
+    const reseededDirty = reseedWorkOrderAcceptFormFromDetail(
+      {
+        amount: '15500000',
+        vatRate: '5%',
+        createPayable: false,
+        createVendorIfMissing: true,
+      },
+      {
+        amount: true,
+        vatRate: true,
+        createPayable: true,
+        createVendorIfMissing: false,
+      },
+      {
+        agreedAmount: '16000000.0000',
+        currency: 'VND',
+        vatRate: '8%',
+        vendorPartyId: '01950000-0000-7000-8000-000000000999',
+      },
+      { financeEnabled: true, locale: 'vi' },
+    );
+    expect(reseededDirty).toEqual({
+      amount: '15500000',
+      vatRate: '5%',
+      createPayable: false,
+      createVendorIfMissing: false,
+    });
+
+    // Mismatch confirmation key invalidates automatically whenever round, agreed, claimed, or accepted changes.
+    expect(resolveEffectiveWorkOrderRoundNo({ latestRoundNo: 1 }, freshDetailDesc)).toBe(2);
+    expect(
+      resolveEffectiveWorkOrderRoundNo(
+        { latestRoundNo: 2 },
+        { latestRoundNo: 1, submissions: [{ roundNo: 1, claimedAmount: '15000000' }] },
+      ),
+    ).toBe(2);
+    const keyBase = buildWorkOrderMismatchConfirmationKey({
+      workOrderId: WO_1_ID,
+      roundNo: 1,
+      agreedAmount: '15000000.0000',
+      claimedAmount: '18000000.0000',
+      acceptedAmount: '15000000',
+    });
+    const keyEquivalentDecimal = buildWorkOrderMismatchConfirmationKey({
+      workOrderId: WO_1_ID,
+      roundNo: 1,
+      agreedAmount: '15000000',
+      claimedAmount: '18000000',
+      acceptedAmount: '15000000.0000',
+    });
+    expect(keyEquivalentDecimal).toBe(keyBase);
+    expect(
+      buildWorkOrderMismatchConfirmationKey({
+        workOrderId: WO_1_ID,
+        roundNo: 2,
+        agreedAmount: '15000000.0000',
+        claimedAmount: '18000000.0000',
+        acceptedAmount: '15000000',
+      }),
+    ).not.toBe(keyBase);
+    expect(
+      buildWorkOrderMismatchConfirmationKey({
+        workOrderId: WO_1_ID,
+        roundNo: 1,
+        agreedAmount: '16000000.0000',
+        claimedAmount: '18000000.0000',
+        acceptedAmount: '15000000',
+      }),
+    ).not.toBe(keyBase);
+    expect(
+      buildWorkOrderMismatchConfirmationKey({
+        workOrderId: WO_1_ID,
+        roundNo: 1,
+        agreedAmount: '15000000.0000',
+        claimedAmount: '19000000.0000',
+        acceptedAmount: '15000000',
+      }),
+    ).not.toBe(keyBase);
   });
 
   it('validates Vietnamese VND thousands separators, currency-aware amounts, quantities, exchange rates, dates, and accounting codes strictly', () => {
@@ -1634,6 +1781,8 @@ describe('Wipe wiring, hygiene, touch targets, and VI/EN i18n parity (#11749)', 
     expect(sheetSrc).toContain('minHeight: 48');
     expect(sheetSrc).toContain('resolveEffectiveWorkOrderClaimedAmount');
     expect(sheetSrc).toContain('syncWorkOrderDetailIntoSnapshot');
+    expect(sheetSrc).toContain('reseedWorkOrderAcceptFormFromDetail');
+    expect(sheetSrc).toContain('buildWorkOrderMismatchConfirmationKey');
     expect(sheetSrc).not.toContain('wo.latestClaimedAmount');
 
     for (const src of [cacheSrc, modelSrc, sheetSrc]) {
