@@ -293,6 +293,42 @@ suite('keyset paging of the meetings linked to a target on PostgreSQL (#9579)', 
     expect(await refuses(query('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: d, onlyOpenItems: 'yes' }))).not.toBeNull();
   });
 
+  it('never lists the meeting of another org, with or without `onlyOpenItems`: each org sees only its own deal, and the other org\'s deal id lists nothing (#12260)', async () => {
+    const orgA = orgId;
+    const dA = await deal('recorder', await party('Công ty org A'));
+    const mA = await linkedMeeting('recorder', dA, 'Họp org A', dayOf(5000));
+    await openItem(mA.meetingId);
+    // A second org with the same setup: a deal, a linked meeting, an open item.
+    users.ownerB = await upsertIdentity(db, { issuer: 'paging', subject: 'ownerB', email: 'ownerb@paging.test', name: null });
+    const orgB = (await createOrg(rt, asUser('ownerB'), 'Paging B')).orgId;
+    let dB = '';
+    try {
+      orgId = orgB;
+      dB = await deal('ownerB', await party('Công ty org B'));
+      const mB = await linkedMeeting('ownerB', dB, 'Họp org B', dayOf(5001));
+      await openItem(mB.meetingId);
+    } finally {
+      orgId = orgA;
+    }
+    const titles = (rows: MeetingOfTarget[]) => rows.map((r) => r.title);
+    for (const onlyOpenItems of [true, false]) {
+      // Org A: its own deal lists its own meeting; org B's deal id lists nothing.
+      expect(titles(await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: dA, onlyOpenItems }))).toEqual(['Họp org A']);
+      expect(await query('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: dB, onlyOpenItems })).toEqual([]);
+    }
+    const timelineA = await query<CrmDealTimeline>('recorder', 'crm.deal.timeline', { dealId: dA, filter: 'tasks' });
+    expect(JSON.stringify(timelineA)).not.toContain('org B');
+    try {
+      orgId = orgB;
+      for (const onlyOpenItems of [true, false]) {
+        expect(titles(await query<MeetingOfTarget[]>('ownerB', 'meetings.link.by_target', { kind: 'deal', targetId: dB, onlyOpenItems }))).toEqual(['Họp org B']);
+        expect(await query('ownerB', 'meetings.link.by_target', { kind: 'deal', targetId: dA, onlyOpenItems })).toEqual([]);
+      }
+    } finally {
+      orgId = orgA;
+    }
+  });
+
   it('shows the one meeting with an open item under the tasks filter of a deal with 1,200 linked meetings, in one read (#12260)', async () => {
     const p = await party('Công ty 1.200 họp');
     const d = await deal('recorder', p);
