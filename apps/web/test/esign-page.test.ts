@@ -465,7 +465,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               `Pre-signing counterparty clause change-request thread without declining, 1-click Revise & Resend & metered ${N.gm} Playbook summary`,
               `Bulk Send Operations Console: per-recipient status, 1-click Retry Failed Only, Cancel Remaining Pending, formula-safe CSV & metered ${N.gm} anomaly summary`,
               'Bilingual VI/EN signer privacy reassurance badge on the public signing page',
-              `Deterministic purpose-bound watermarked CCCD/ID Audit PDF in dossier ZIP ($0 self-host) & metered sender-side ${N.gm} CCCD/MST check (no HR/meetings)`,
+              `Deterministic purpose-bound watermarked CCCD/ID Audit PDF in dossier ZIP (zero-cost self-host) & metered sender-side ${N.gm} CCCD/MST check (no HR/meetings)`,
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
