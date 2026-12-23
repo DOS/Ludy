@@ -2028,6 +2028,14 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                   {t('summary.replacedExcluded', { count: summary.replacedExcludedCount })}
                 </span>
               )}
+              {summary.pendingReplacementExcludedCount > 0 && (
+                <span
+                  data-testid="sales-invoices-summary-pending-replacement-note"
+                  className="text-subtle-foreground tabular-nums"
+                >
+                  {t('summary.pendingReplacementExcluded', { count: summary.pendingReplacementExcludedCount })}
+                </span>
+              )}
               {isTruncated && (
                 <span
                   data-testid="sales-invoices-summary-loaded-only"
@@ -2066,30 +2074,6 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                       </span>
                     )}
                     <dl className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                      {group.hasBreakdown && (
-                        <>
-                          <div className="flex items-baseline gap-1">
-                            <dt className="text-subtle-foreground">{t('summary.subtotal')}:</dt>
-                            <dd
-                              data-testid={`sales-invoices-summary-subtotal-${group.currency}`}
-                              className="font-medium text-foreground tabular-nums"
-                            >
-                              {f.money(group.subtotal, group.currency)}
-                            </dd>
-                          </div>
-                          <div className="flex items-baseline gap-1">
-                            <dt className="text-subtle-foreground">
-                              {isGlobalOrg ? t('summary.tax') : t('summary.vat')}:
-                            </dt>
-                            <dd
-                              data-testid={`sales-invoices-summary-vat-${group.currency}`}
-                              className="font-medium text-foreground tabular-nums"
-                            >
-                              {f.money(group.vatAmount, group.currency)}
-                            </dd>
-                          </div>
-                        </>
-                      )}
                       <div className="flex items-baseline gap-1">
                         <dt className="text-subtle-foreground">{t('summary.total')}:</dt>
                         <dd

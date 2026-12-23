@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { vietnamToday } from '@ludy/kernel-contract';
+import { vietnamToday, type EInvoiceDraftSummary } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
@@ -27,7 +27,6 @@ import {
   salesInvoicesCsvFilename,
   sanitizeSalesInvoicesCsvFilename,
   summarizeSalesInvoices,
-  type SalesInvoiceRegisterRow,
   type SalesInvoicesCsvLabels,
 } from '../src/lib/sales-invoices-csv.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -109,7 +108,7 @@ await bootstrapDom.teardownScopedDom();
 
 const { SalesInvoicesPage } = await import('../src/routes/sales-invoices.tsx');
 
-function makeDraft(overrides: Partial<SalesInvoiceRegisterRow> = {}): SalesInvoiceRegisterRow {
+function makeDraft(overrides: Partial<EInvoiceDraftSummary> = {}): EInvoiceDraftSummary {
   return {
     id: '00000000-0000-4000-8000-000000000101',
     state: 'draft',
@@ -272,64 +271,109 @@ afterEach(async () => {
 });
 
 describe('sales-invoices-csv pure filters, multi-currency decimal.js summary, and formula-safe CSV', () => {
-  it('detects needs-attention and correction invoices and counts quick filters accurately', () => {
-    const cleanDraft = makeDraft({ id: '00000000-0000-4000-8000-000000000001', issueCount: 0, correction: null });
-    const issueDraft = makeDraft({ id: '00000000-0000-4000-8000-000000000002', issueCount: 2, correction: null });
-    const adjustmentDraft = makeDraft({
+  it('detects needs-attention (validation issues, rejected/failed, draft errorCode, EOD failure) and corrections', () => {
+    const cleanDraft = makeDraft({
+      id: '00000000-0000-4000-8000-000000000001',
+      buyerName: 'Cong ty Minh Anh',
+      issueCount: 0,
+      correction: null,
+    });
+    const issueDraft = makeDraft({
+      id: '00000000-0000-4000-8000-000000000002',
+      buyerName: 'VNPT Telecom',
+      issueCount: 2,
+      correction: null,
+    });
+    const rejectedDraft = makeDraft({
       id: '00000000-0000-4000-8000-000000000003',
+      state: 'draft',
+      issueCount: 0,
+      errorCode: 'REJECTED_BY_TAX_AUTHORITY',
+    });
+    const failedInvoice = makeDraft({
+      id: '00000000-0000-4000-8000-000000000004',
+      state: 'failed',
+      issueCount: 0,
+      errorCode: 'PROVIDER_UNAVAILABLE',
+    });
+    const eodFailedInvoice = makeDraft({
+      id: '00000000-0000-4000-8000-000000000005',
+      state: 'issued',
+      issueCount: 0,
+      seriesSymbol: '1C26MAA',
+      seriesKind: 'cash_register',
+      eodTransmissionState: 'failed',
+    });
+    const adjustmentDraft = makeDraft({
+      id: '00000000-0000-4000-8000-000000000006',
       issueCount: 1,
       correction: { kind: 'adjustment', originalDraftId: '00000000-0000-4000-8000-000000000099' },
     });
     const replacementIssued = makeDraft({
-      id: '00000000-0000-4000-8000-000000000004',
+      id: '00000000-0000-4000-8000-000000000007',
       state: 'issued',
       issueCount: 0,
+      currency: 'USD',
       correction: { kind: 'replacement', originalDraftId: '00000000-0000-4000-8000-000000000098' },
     });
 
     expect(isSalesInvoiceNeedsAttention(cleanDraft)).toBe(false);
     expect(isSalesInvoiceNeedsAttention(issueDraft)).toBe(true);
+    expect(isSalesInvoiceNeedsAttention(rejectedDraft)).toBe(true);
+    expect(isSalesInvoiceNeedsAttention(failedInvoice)).toBe(true);
+    expect(isSalesInvoiceNeedsAttention(eodFailedInvoice)).toBe(true);
     expect(isSalesInvoiceCorrection(cleanDraft)).toBe(false);
     expect(isSalesInvoiceCorrection(adjustmentDraft)).toBe(true);
     expect(isSalesInvoiceCorrection(replacementIssued)).toBe(true);
 
-    const rows = [cleanDraft, issueDraft, adjustmentDraft, replacementIssued];
+    const rows = [
+      cleanDraft,
+      issueDraft,
+      rejectedDraft,
+      failedInvoice,
+      eodFailedInvoice,
+      adjustmentDraft,
+      replacementIssued,
+    ];
     expect(countSalesInvoiceQuickFilters(rows)).toEqual({
-      all: 4,
-      needs_attention: 2,
+      all: 7,
+      needs_attention: 5,
       corrections: 2,
     });
 
     // Composes quickFilter + state + query
     expect(
       filterSalesInvoices(rows, { quickFilter: 'needs_attention', state: 'draft', query: '' }).map((r) => r.id),
-    ).toEqual([issueDraft.id, adjustmentDraft.id]);
+    ).toEqual([issueDraft.id, rejectedDraft.id, adjustmentDraft.id]);
     expect(
       filterSalesInvoices(rows, { quickFilter: 'corrections', state: 'issued', query: '' }).map((r) => r.id),
+    ).toEqual([replacementIssued.id]);
+    // Substring "vn" must NOT match every VND row; only exact 3-letter currency code matches currency
+    expect(
+      filterSalesInvoices(rows, { quickFilter: 'all', state: 'all', query: 'vn' }).map((r) => r.id),
+    ).toEqual([issueDraft.id]);
+    expect(
+      filterSalesInvoices(rows, { quickFilter: 'all', state: 'all', query: 'usd' }).map((r) => r.id),
     ).toEqual([replacementIssued.id]);
     expect(
       filterSalesInvoices(rows, { quickFilter: 'all', state: 'all', query: '1c26taa', isGlobal: true }),
     ).toHaveLength(0);
   });
 
-  it('computes multi-currency decimal.js totals without float drift and excludes replaced invoices by default', () => {
-    const rows: SalesInvoiceRegisterRow[] = [
+  it('computes multi-currency decimal.js totals without float drift and avoids double-counting replaced or pending replacements', () => {
+    const rows: EInvoiceDraftSummary[] = [
       makeDraft({
         id: '00000000-0000-4000-8000-000000000011',
         state: 'issued',
         currency: 'USD',
-        subtotal: '0.1',
-        vatAmount: '0.01',
-        total: '0.11',
+        total: '0.1',
       }),
       makeDraft({
         id: '00000000-0000-4000-8000-000000000012',
         state: 'draft',
         currency: 'USD',
         issueCount: 1,
-        subtotal: '0.2',
-        vatAmount: '0.02',
-        total: '0.22',
+        total: '0.2',
       }),
       makeDraft({
         id: '00000000-0000-4000-8000-000000000013',
@@ -357,37 +401,42 @@ describe('sales-invoices-csv pure filters, multi-currency decimal.js summary, an
         total: '5000000',
         replaced: true,
       }),
+      // Unissued replacement draft whose original (0015) is still active in the same filtered list -> not double-counted
+      makeDraft({
+        id: '00000000-0000-4000-8000-000000000017',
+        state: 'draft',
+        currency: 'VND',
+        total: '888888',
+        correction: { kind: 'replacement', originalDraftId: '00000000-0000-4000-8000-000000000015' },
+      }),
     ];
 
     const summary = summarizeSalesInvoices(rows, { defaultCurrency: 'VND' });
-    expect(summary.count).toBe(6);
+    expect(summary.count).toBe(7);
     expect(summary.countedRows).toBe(5);
     expect(summary.replacedExcludedCount).toBe(1);
-    expect(summary.draftCount).toBe(2);
+    expect(summary.pendingReplacementExcludedCount).toBe(1);
+    expect(summary.draftCount).toBe(3);
     expect(summary.issuedCount).toBe(4);
     expect(summary.needsAttentionCount).toBe(1);
-    expect(summary.correctionCount).toBe(1);
+    expect(summary.correctionCount).toBe(2);
 
-    // Default currency (VND) sorted first, then EUR, USD alphabetically
+    // Default currency (VND) sorted first, then EUR, USD in ASCII order
     expect(summary.byCurrency.map((g) => g.currency)).toEqual(['VND', 'EUR', 'USD']);
     expect(summary.byCurrency[0]).toMatchObject({
       currency: 'VND',
       total: '999999999999999.25',
       replacedExcludedCount: 1,
-      hasBreakdown: false,
+      pendingReplacementExcludedCount: 1,
     });
     expect(summary.byCurrency[1]).toMatchObject({
       currency: 'EUR',
       total: '1000.25',
-      hasBreakdown: false,
     });
-    // Exact decimal.js: 0.1 + 0.2 === 0.3, 0.11 + 0.22 === 0.33 (never 0.30000000000000004)
+    // Exact decimal.js: 0.1 + 0.2 === 0.3 (never 0.30000000000000004)
     expect(summary.byCurrency[2]).toMatchObject({
       currency: 'USD',
-      subtotal: '0.3',
-      vatAmount: '0.03',
-      total: '0.33',
-      hasBreakdown: true,
+      total: '0.3',
     });
     expect(resolveSalesInvoiceCurrency(' usd ', 'VND')).toBe('USD');
     expect(resolveSalesInvoiceCurrency(undefined, 'EUR')).toBe('EUR');

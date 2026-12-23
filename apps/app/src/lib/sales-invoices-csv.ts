@@ -10,11 +10,6 @@ export const SALES_INVOICES_CSV_UTF8_BOM = '\uFEFF';
 export const SALES_INVOICE_QUICK_FILTERS = ['all', 'needs_attention', 'corrections'] as const;
 export type SalesInvoiceQuickFilter = (typeof SALES_INVOICE_QUICK_FILTERS)[number];
 
-export type SalesInvoiceRegisterRow = EInvoiceDraftSummary & {
-  subtotal?: string | null | undefined;
-  vatAmount?: string | null | undefined;
-};
-
 export interface SalesInvoiceQuickFilterCounts {
   all: number;
   needs_attention: number;
@@ -26,20 +21,19 @@ export interface SalesInvoiceCurrencySummary {
   count: number;
   countedRows: number;
   replacedExcludedCount: number;
+  pendingReplacementExcludedCount: number;
   draftCount: number;
   issuedCount: number;
   needsAttentionCount: number;
   correctionCount: number;
-  subtotal: string;
-  vatAmount: string;
   total: string;
-  hasBreakdown: boolean;
 }
 
 export interface SalesInvoicesSummary {
   count: number;
   countedRows: number;
   replacedExcludedCount: number;
+  pendingReplacementExcludedCount: number;
   draftCount: number;
   issuedCount: number;
   needsAttentionCount: number;
@@ -76,7 +70,7 @@ export interface SalesInvoicesCsvLabels {
 }
 
 export interface BuildSalesInvoicesCsvInput {
-  rows: readonly SalesInvoiceRegisterRow[];
+  rows: readonly EInvoiceDraftSummary[];
   defaultCurrency: string;
   isGlobal: boolean;
   isTruncated: boolean;
@@ -134,10 +128,20 @@ export function resolveSalesInvoiceCurrency(
   return 'VND';
 }
 
+/**
+ * True when an invoice requires human action before or after issuance:
+ * validation issues on a draft (`issueCount > 0`), provider/tax-authority rejection
+ * or failure (`state` is `failed`/`rejected`, or returned to `draft` with `errorCode`),
+ * or a failed cash-register end-of-day tax transmission.
+ */
 export function isSalesInvoiceNeedsAttention(
-  row: Pick<EInvoiceDraftSummary, 'issueCount'>,
+  row: Pick<EInvoiceDraftSummary, 'state' | 'issueCount' | 'errorCode' | 'eodTransmissionState'>,
 ): boolean {
-  return row.issueCount > 0;
+  if (row.issueCount > 0) return true;
+  if (row.state === 'failed' || row.state === 'rejected') return true;
+  if (row.state === 'draft' && row.errorCode !== null) return true;
+  if (row.state === 'issued' && row.eodTransmissionState === 'failed') return true;
+  return false;
 }
 
 export function isSalesInvoiceCorrection(
@@ -147,7 +151,10 @@ export function isSalesInvoiceCorrection(
 }
 
 export function countSalesInvoiceQuickFilters(
-  rows: readonly Pick<EInvoiceDraftSummary, 'issueCount' | 'correction'>[],
+  rows: readonly Pick<
+    EInvoiceDraftSummary,
+    'state' | 'issueCount' | 'errorCode' | 'eodTransmissionState' | 'correction'
+  >[],
 ): SalesInvoiceQuickFilterCounts {
   let needsAttention = 0;
   let corrections = 0;
@@ -165,7 +172,16 @@ export function countSalesInvoiceQuickFilters(
 export function filterSalesInvoices<
   T extends Pick<
     EInvoiceDraftSummary,
-    'state' | 'date' | 'buyerName' | 'seriesSymbol' | 'issuedNumber' | 'currency' | 'issueCount' | 'correction'
+    | 'state'
+    | 'date'
+    | 'buyerName'
+    | 'seriesSymbol'
+    | 'issuedNumber'
+    | 'currency'
+    | 'issueCount'
+    | 'errorCode'
+    | 'eodTransmissionState'
+    | 'correction'
   >,
 >(
   rows: readonly T[],
@@ -185,12 +201,13 @@ export function filterSalesInvoices<
     if (filters.quickFilter === 'corrections' && !isSalesInvoiceCorrection(row)) return false;
     if (filters.state !== 'all' && row.state !== filters.state) return false;
     if (term === '') return true;
+    // Match ISO currency only on exact 3-letter code so Vietnamese searches like "vn" (VNPT/VNG) do not match every VND row.
+    if (term.length === 3 && (row.currency ?? '').trim().toLowerCase() === term) return true;
     const haystack = [
       row.buyerName ?? '',
       filters.isGlobal ? '' : (row.seriesSymbol ?? ''),
       row.issuedNumber ?? '',
       row.date,
-      row.currency ?? '',
     ]
       .join(' ')
       .toLowerCase();
@@ -200,38 +217,44 @@ export function filterSalesInvoices<
 
 /**
  * Computes loaded filtered sales invoice totals strictly via decimal.js (zero JS float math),
- * grouped per currency with deterministic ordering (defaultCurrency first, then alphabetical).
- * Replaced invoices are excluded from monetary sums by default to avoid double-counting alongside
- * their replacement invoice, and disclosed via `replacedExcludedCount`.
+ * grouped per currency with deterministic ordering (defaultCurrency first, then ASCII alphabetical).
+ * Replaced originals and unissued replacement drafts whose original is also in the active set are
+ * excluded from monetary sums by default to prevent double-counting, and disclosed in counts.
  */
 export function summarizeSalesInvoices(
   rows: readonly Pick<
-    SalesInvoiceRegisterRow,
-    'state' | 'total' | 'currency' | 'issueCount' | 'correction' | 'replaced' | 'subtotal' | 'vatAmount'
+    EInvoiceDraftSummary,
+    'id' | 'state' | 'total' | 'currency' | 'issueCount' | 'errorCode' | 'eodTransmissionState' | 'correction' | 'replaced'
   >[],
   options: { defaultCurrency?: string | undefined; includeReplaced?: boolean | undefined } = {},
 ): SalesInvoicesSummary {
   const defaultCurrency = resolveSalesInvoiceCurrency(options.defaultCurrency, 'VND');
   const includeReplaced = options.includeReplaced === true;
 
+  const activeOriginalIds = new Set<string>();
+  if (!includeReplaced) {
+    for (const row of rows) {
+      if (!row.replaced) activeOriginalIds.add(row.id);
+    }
+  }
+
   interface Bucket {
     currency: string;
     count: number;
     countedRows: number;
     replacedExcludedCount: number;
+    pendingReplacementExcludedCount: number;
     draftCount: number;
     issuedCount: number;
     needsAttentionCount: number;
     correctionCount: number;
-    subtotal: DecimalInstance;
-    vatAmount: DecimalInstance;
     total: DecimalInstance;
-    hasBreakdown: boolean;
   }
 
   const buckets = new Map<string, Bucket>();
   let totalCountedRows = 0;
   let totalReplacedExcluded = 0;
+  let totalPendingReplacementExcluded = 0;
   let totalDraftCount = 0;
   let totalIssuedCount = 0;
   let totalNeedsAttention = 0;
@@ -246,14 +269,12 @@ export function summarizeSalesInvoices(
         count: 0,
         countedRows: 0,
         replacedExcludedCount: 0,
+        pendingReplacementExcludedCount: 0,
         draftCount: 0,
         issuedCount: 0,
         needsAttentionCount: 0,
         correctionCount: 0,
-        subtotal: new Decimal(0),
-        vatAmount: new Decimal(0),
         total: new Decimal(0),
-        hasBreakdown: true,
       };
       buckets.set(currency, bucket);
     }
@@ -281,21 +302,23 @@ export function summarizeSalesInvoices(
       continue;
     }
 
+    if (
+      !includeReplaced &&
+      row.state !== 'issued' &&
+      row.correction?.kind === 'replacement' &&
+      activeOriginalIds.has(row.correction.originalDraftId)
+    ) {
+      bucket.pendingReplacementExcludedCount += 1;
+      totalPendingReplacementExcluded += 1;
+      continue;
+    }
+
     bucket.countedRows += 1;
     totalCountedRows += 1;
 
     const totalDec = parseFiniteDecimal(row.total);
     if (totalDec !== null) {
       bucket.total = bucket.total.plus(totalDec);
-    }
-
-    const subDec = parseFiniteDecimal(row.subtotal);
-    const vatDec = parseFiniteDecimal(row.vatAmount);
-    if (subDec !== null && vatDec !== null) {
-      bucket.subtotal = bucket.subtotal.plus(subDec);
-      bucket.vatAmount = bucket.vatAmount.plus(vatDec);
-    } else {
-      bucket.hasBreakdown = false;
     }
   }
 
@@ -310,20 +333,19 @@ export function summarizeSalesInvoices(
       count: bucket.count,
       countedRows: bucket.countedRows,
       replacedExcludedCount: bucket.replacedExcludedCount,
+      pendingReplacementExcludedCount: bucket.pendingReplacementExcludedCount,
       draftCount: bucket.draftCount,
       issuedCount: bucket.issuedCount,
       needsAttentionCount: bucket.needsAttentionCount,
       correctionCount: bucket.correctionCount,
-      subtotal: toCanonicalDecimalString(bucket.subtotal),
-      vatAmount: toCanonicalDecimalString(bucket.vatAmount),
       total: toCanonicalDecimalString(bucket.total),
-      hasBreakdown: bucket.countedRows > 0 && bucket.hasBreakdown,
     }));
 
   return {
     count: rows.length,
     countedRows: totalCountedRows,
     replacedExcludedCount: totalReplacedExcluded,
+    pendingReplacementExcludedCount: totalPendingReplacementExcluded,
     draftCount: totalDraftCount,
     issuedCount: totalIssuedCount,
     needsAttentionCount: totalNeedsAttention,
