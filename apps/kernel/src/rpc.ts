@@ -600,6 +600,7 @@ import {
   analyzeSignPacketConsistency,
   askSignVault,
   checkSignBulkList,
+  summarizeSignBulkAnomalies,
   compareSignPdfVersions,
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
@@ -17832,10 +17833,25 @@ export function createRpcHandler(
       bulk: {
         create: os.sign.bulk.create.handler(signCommand('sign.bulk.create')),
         cancel: os.sign.bulk.cancel.handler(signCommand('sign.bulk.cancel')),
+        cancel_pending: os.sign.bulk.cancel_pending.handler(signCommand('sign.bulk.cancel_pending')),
         retry_failed: os.sign.bulk.retry_failed.handler(signCommand('sign.bulk.retry_failed')),
         mint_link: os.sign.bulk.mint_link.handler(signNoIdempotencyCommand('sign.bulk.mint_link')),
         list: os.sign.bulk.list.handler(signQuery('sign.bulk.list')),
         get: os.sign.bulk.get.handler(signQuery('sign.bulk.get')),
+        export_csv: os.sign.bulk.export_csv.handler(signQuery('sign.bulk.export_csv')),
+        anomaly_summary: os.sign.bulk.anomaly_summary.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            summarizeSignBulkAnomalies({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
         check_list: os.sign.bulk.check_list.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             checkSignBulkList({
