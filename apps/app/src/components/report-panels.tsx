@@ -312,7 +312,7 @@ export function SalesPanel({ slug }: { slug: string }) {
       {hasMultiplePipelines && (
         <NativeSelect
           size="sm"
-          aria-label={tDeals('pipeline.selectLabel')}
+          aria-label={tDeals('pipeline.switcherLabel')}
           data-testid="reports-sales-pipeline-select"
           value={scopedPipelineId ?? ''}
           onChange={(e) => setPickedPipelineId(e.target.value || null)}

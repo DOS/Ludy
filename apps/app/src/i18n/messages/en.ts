@@ -22848,7 +22848,7 @@ export const en = {
       savePipelineName: 'Save name',
       archivePipeline: 'Archive pipeline',
       archivePipelineTitle: 'Archive this pipeline?',
-      archivePipelineDescription: '"{name}" will be hidden from the pipeline switcher and new deals. Existing closed deals remain viewable. Pipelines with open deals cannot be archived.',
+      archivePipelineDescription: '"{name}" will be hidden from the pipeline switcher and new deals. Existing closed deals stay viewable.',
       archivePipelineYes: 'Archive',
       cannotArchiveDefault: 'The default pipeline cannot be archived.',
       archivedReadOnly: 'This pipeline is archived. Its stages are read-only.',

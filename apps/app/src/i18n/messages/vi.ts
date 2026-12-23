@@ -22869,7 +22869,7 @@ export const vi = {
       savePipelineName: 'Lưu tên',
       archivePipeline: 'Lưu trữ quy trình',
       archivePipelineTitle: 'Lưu trữ quy trình này?',
-      archivePipelineDescription: 'Quy trình "{name}" sẽ ẩn khỏi bộ chọn và không thể tạo deal mới. Các deal đã đóng vẫn xem được lịch sử. Quy trình đang còn deal mở sẽ không thể lưu trữ.',
+      archivePipelineDescription: 'Quy trình "{name}" sẽ ẩn khỏi bộ chọn và không tạo được deal mới. Deal đã đóng vẫn xem được lịch sử.',
       archivePipelineYes: 'Lưu trữ',
       cannotArchiveDefault: 'Không thể lưu trữ quy trình mặc định.',
       archivedReadOnly: 'Quy trình này đã lưu trữ. Các giai đoạn chỉ ở chế độ xem.',
