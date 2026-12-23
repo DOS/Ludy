@@ -6,7 +6,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import type { AccountingPartnerDirectory, PartnerGrantListItem } from '@ludy/kernel-contract';
+import type { AccountingPartnerDirectory, PartnerAuditListItem, PartnerGrantListItem } from '@ludy/kernel-contract';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const qcHolder = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
@@ -35,17 +37,27 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
-const { AccountingPartnerSettingsCard, isPartnerGrantActive } = await import(
-  '../src/components/finance/accounting-partner-settings-card.tsx'
-);
+const {
+  AccountingPartnerSettingsCard,
+  PARTNER_AUDIT_CSV_HEADERS,
+  buildPartnerAuditCsv,
+  daysUntilGrantExpiry,
+  escapePartnerAuditCsvCell,
+  isPartnerGrantActive,
+  isPartnerGrantExpiringSoon,
+  partnerAuditCsvFilename,
+} = await import('../src/components/finance/accounting-partner-settings-card.tsx');
 
 const MEMBERS = [{ userId: '00000000-0000-4000-8000-000000000001', displayName: 'Minh Owner', email: 'owner@acme.test' }];
 
 function renderCard(opts: {
   canManage: boolean;
   directory: AccountingPartnerDirectory;
-  grants?: PartnerGrantListItem[];
-  locale?: 'vi' | 'en';
+  grants?: PartnerGrantListItem[] | undefined;
+  audit?: PartnerAuditListItem[] | undefined;
+  defaultAuditOpen?: boolean | undefined;
+  nowMs?: number | undefined;
+  locale?: 'vi' | 'en' | undefined;
 }): string {
   const qc = qcHolder.current;
   qc.clear();
@@ -53,11 +65,19 @@ function renderCard(opts: {
   if (opts.grants) {
     qc.setQueryData(['financePartnerConnect', 'partnerGrantList'], opts.grants);
   }
+  if (opts.audit) {
+    qc.setQueryData(['financePartnerConnect', 'partnerAuditList'], opts.audit);
+  }
   const locale = opts.locale ?? 'vi';
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <IntlProvider locale={locale} messages={catalog(locale)}>
-        <AccountingPartnerSettingsCard canManage={opts.canManage} members={MEMBERS} />
+        <AccountingPartnerSettingsCard
+          canManage={opts.canManage}
+          members={MEMBERS}
+          defaultAuditOpen={opts.defaultAuditOpen}
+          nowMs={opts.nowMs}
+        />
       </IntlProvider>
     </QueryClientProvider>,
   );
@@ -217,5 +237,292 @@ describe('AccountingPartnerSettingsCard (#11761)', () => {
     } finally {
       configHolder.mcpEnabled = true;
     }
+  });
+
+  it('evaluates 7-day expiring-soon boundary logic accurately (#12016)', () => {
+    const now = Date.parse('2026-12-23T00:00:00Z');
+    const dayMs = 86_400_000;
+
+    // Continuous grant (expiresAt === null) never expires soon.
+    expect(daysUntilGrantExpiry({ revokedAt: null, expiresAt: null }, now)).toBeNull();
+    expect(isPartnerGrantExpiringSoon({ revokedAt: null, expiresAt: null }, now)).toBe(false);
+
+    // Revoked grant does not trigger expiring-soon even if expiresAt is within 7 days.
+    expect(
+      daysUntilGrantExpiry({ revokedAt: '2026-12-22T00:00:00Z', expiresAt: new Date(now + 2 * dayMs).toISOString() }, now),
+    ).toBeNull();
+    expect(
+      isPartnerGrantExpiringSoon({ revokedAt: '2026-12-22T00:00:00Z', expiresAt: new Date(now + 2 * dayMs).toISOString() }, now),
+    ).toBe(false);
+
+    // Already expired or exact boundary at 0 ms remaining.
+    expect(daysUntilGrantExpiry({ revokedAt: null, expiresAt: new Date(now - 1000).toISOString() }, now)).toBeNull();
+    expect(isPartnerGrantExpiringSoon({ revokedAt: null, expiresAt: new Date(now - 1000).toISOString() }, now)).toBe(false);
+    expect(daysUntilGrantExpiry({ revokedAt: null, expiresAt: new Date(now).toISOString() }, now)).toBeNull();
+    expect(isPartnerGrantExpiringSoon({ revokedAt: null, expiresAt: new Date(now).toISOString() }, now)).toBe(false);
+
+    // Invalid timestamp fails safe.
+    expect(daysUntilGrantExpiry({ revokedAt: null, expiresAt: 'not-a-date' }, now)).toBeNull();
+    expect(isPartnerGrantExpiringSoon({ revokedAt: null, expiresAt: 'not-a-date' }, now)).toBe(false);
+
+    // 1 ms remaining -> 1 day, expiring soon.
+    expect(daysUntilGrantExpiry({ revokedAt: null, expiresAt: new Date(now + 1).toISOString() }, now)).toBe(1);
+    expect(isPartnerGrantExpiringSoon({ revokedAt: null, expiresAt: new Date(now + 1).toISOString() }, now)).toBe(true);
+
+    // 3 days remaining -> 3 days, expiring soon.
+    expect(daysUntilGrantExpiry({ revokedAt: null, expiresAt: new Date(now + 3 * dayMs).toISOString() }, now)).toBe(3);
+    expect(isPartnerGrantExpiringSoon({ revokedAt: null, expiresAt: new Date(now + 3 * dayMs).toISOString() }, now)).toBe(true);
+
+    // Exact 7-day boundary -> 7 days, expiring soon.
+    expect(daysUntilGrantExpiry({ revokedAt: null, expiresAt: new Date(now + 7 * dayMs).toISOString() }, now)).toBe(7);
+    expect(isPartnerGrantExpiringSoon({ revokedAt: null, expiresAt: new Date(now + 7 * dayMs).toISOString() }, now)).toBe(true);
+
+    // 7 days + 1 ms -> 8 days, NOT expiring soon.
+    expect(daysUntilGrantExpiry({ revokedAt: null, expiresAt: new Date(now + 7 * dayMs + 1).toISOString() }, now)).toBe(8);
+    expect(isPartnerGrantExpiringSoon({ revokedAt: null, expiresAt: new Date(now + 7 * dayMs + 1).toISOString() }, now)).toBe(false);
+
+    // 30 days remaining -> 30 days, NOT expiring soon.
+    expect(daysUntilGrantExpiry({ revokedAt: null, expiresAt: new Date(now + 30 * dayMs).toISOString() }, now)).toBe(30);
+    expect(isPartnerGrantExpiringSoon({ revokedAt: null, expiresAt: new Date(now + 30 * dayMs).toISOString() }, now)).toBe(false);
+  });
+
+  it('builds UTF-8 BOM audit CSV with RFC 4180 quoting and formula-injection neutralization (#12016)', () => {
+    expect(escapePartnerAuditCsvCell('=CMD|"/C calc"!A0')).toBe('"\'=CMD|""/C calc""!A0"');
+    expect(escapePartnerAuditCsvCell('+1+1')).toBe("'+1+1");
+    expect(escapePartnerAuditCsvCell('-2+3')).toBe("'-2+3");
+    expect(escapePartnerAuditCsvCell('@SUM(A1:A2)')).toBe("'@SUM(A1:A2)");
+    expect(escapePartnerAuditCsvCell('\t=1+1')).toBe("'\t=1+1");
+    expect(escapePartnerAuditCsvCell('\r=1+1')).toBe('"\'\r=1+1"');
+    expect(escapePartnerAuditCsvCell('   =HYPERLINK("https://evil.test")')).toBe('"\'   =HYPERLINK(""https://evil.test"")"');
+    expect(escapePartnerAuditCsvCell('\n+SUM(1,2)')).toBe('"\'\n+SUM(1,2)"');
+    expect(escapePartnerAuditCsvCell('normal, "quoted"')).toBe('"normal, ""quoted"""');
+    expect(escapePartnerAuditCsvCell(null)).toBe('');
+
+    const rows: PartnerAuditListItem[] = [
+      {
+        id: '00000000-0000-4000-8000-000000000501',
+        grantId: '00000000-0000-4000-8000-000000000101',
+        clientId: '=evil-client',
+        scopeUsed: 'finance:partner:read',
+        httpMethod: 'GET',
+        endpoint: '/partner/v1/ledger,summary',
+        httpStatus: 200,
+        requestRef: '+req-ref-"01"',
+        createdAt: '2026-12-23T06:00:00Z',
+      },
+      {
+        id: '00000000-0000-4000-8000-000000000502',
+        grantId: '00000000-0000-4000-8000-000000000102',
+        clientId: 'safe-client',
+        scopeUsed: null,
+        httpMethod: 'POST',
+        endpoint: '/partner/v1/proposals',
+        httpStatus: 403,
+        requestRef: null,
+        createdAt: '2026-12-23T06:05:00Z',
+      },
+    ];
+
+    const csv = buildPartnerAuditCsv(rows);
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    const lines = csv.slice(1).split('\r\n');
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toBe(PARTNER_AUDIT_CSV_HEADERS.join(','));
+    expect(lines[1]).toBe(
+      '2026-12-23T06:00:00Z,00000000-0000-4000-8000-000000000101,\'=evil-client,GET,"/partner/v1/ledger,summary",200,finance:partner:read,"\'+req-ref-""01"""',
+    );
+    expect(lines[2]).toBe(
+      '2026-12-23T06:05:00Z,00000000-0000-4000-8000-000000000102,safe-client,POST,/partner/v1/proposals,403,,',
+    );
+
+    const fixedDate = new Date('2026-12-23T08:00:00Z');
+    expect(partnerAuditCsvFilename(undefined, fixedDate)).toBe('accounting-partner-audit-2026-12-23.csv');
+    expect(partnerAuditCsvFilename('00000000-0000-4000-8000-000000000101', fixedDate)).toBe(
+      'accounting-partner-audit-00000000-2026-12-23.csv',
+    );
+    expect(partnerAuditCsvFilename('../bad/path', fixedDate)).toBe('accounting-partner-audit-badpath-2026-12-23.csv');
+  });
+
+  it('renders 7-day expiring grant banner, warning badge, and renewal link only for active grants expiring within 7 days (#12016)', () => {
+    const now = Date.parse('2026-12-23T00:00:00Z');
+    const dayMs = 86_400_000;
+    const directory: AccountingPartnerDirectory = {
+      version: 1,
+      partners: [
+        {
+          id: 'example-cpa',
+          name: 'Example Accounting Partner',
+          tagline: 'Monthly bookkeeping and review',
+          description: 'Connect your books over OAuth 2.1.',
+          logoUrl: 'https://cdn.example.com/logo.svg',
+          websiteUrl: 'https://partner.example.com',
+          privacyUrl: 'https://partner.example.com/privacy',
+          supportUrl: 'https://partner.example.com/support',
+          oauthClientId: 'https://partner.example.com/oauth/client-metadata.json',
+          authorizeInitiateUrl: 'https://partner.example.com/connect/ludy',
+          localizationPacks: ['vn'],
+          countryCodes: ['VN'],
+          recommendedScopes: ['finance:partner:read'],
+          defaultDuration: '30d',
+          recommended: true,
+        },
+      ],
+    };
+
+    const expiringGrant: PartnerGrantListItem = {
+      id: '00000000-0000-4000-8000-000000000201',
+      consentedBy: MEMBERS[0]!.userId,
+      clientId: 'https://partner.example.com/oauth/client-metadata.json',
+      clientName: 'Example Accounting Partner',
+      directoryPartnerId: 'example-cpa',
+      scopes: ['finance:partner:read'],
+      createdAt: '2026-11-26T00:00:00Z',
+      expiresAt: new Date(now + 3 * dayMs).toISOString(),
+      lastUsedAt: null,
+      revokedAt: null,
+      revokedBy: null,
+    };
+
+    const continuousGrant: PartnerGrantListItem = {
+      id: '00000000-0000-4000-8000-000000000202',
+      consentedBy: MEMBERS[0]!.userId,
+      clientId: 'continuous-client',
+      clientName: 'Continuous Partner',
+      directoryPartnerId: null,
+      scopes: ['finance:partner:read'],
+      createdAt: '2026-11-01T00:00:00Z',
+      expiresAt: null,
+      lastUsedAt: null,
+      revokedAt: null,
+      revokedBy: null,
+    };
+
+    const enHtml = renderCard({
+      canManage: true,
+      directory,
+      grants: [expiringGrant, continuousGrant],
+      nowMs: now,
+      locale: 'en',
+    });
+    expect(enHtml).toContain('data-testid="accounting-partner-expiring-banner"');
+    expect(enHtml).toContain('1 accounting partner connection expires within 7 days');
+    expect(enHtml).toContain('data-testid="accounting-partner-expiring-badge"');
+    expect(enHtml).toContain('Expiring in 3 days');
+    expect(enHtml).toContain('data-testid="accounting-partner-reauthorize-link"');
+    expect(enHtml).toContain('href="https://partner.example.com/connect/ludy"');
+    expect(enHtml).toContain('aria-label="Re-authorize Example Accounting Partner"');
+    expect(enHtml).toContain('max-md:min-h-11');
+
+    const viHtml = renderCard({
+      canManage: true,
+      directory,
+      grants: [expiringGrant],
+      nowMs: now,
+      locale: 'vi',
+    });
+    expect(viHtml).toContain('Sắp hết hạn trong 3 ngày');
+    expect(viHtml).toContain('Cấp quyền lại cho Example Accounting Partner');
+
+    // When OAuth is disabled, do not expose authorizeInitiateUrl in renewal link.
+    configHolder.mcpEnabled = false;
+    try {
+      const disabledOauthHtml = renderCard({
+        canManage: true,
+        directory,
+        grants: [expiringGrant],
+        nowMs: now,
+        locale: 'en',
+      });
+      expect(disabledOauthHtml).toContain('data-testid="accounting-partner-expiring-badge"');
+      expect(disabledOauthHtml).toContain('data-testid="accounting-partner-reauthorize-directory-link"');
+      expect(disabledOauthHtml).toContain('href="#accounting-partner-directory-heading"');
+      expect(disabledOauthHtml).not.toContain('data-testid="accounting-partner-reauthorize-link"');
+      expect(disabledOauthHtml).not.toContain('https://partner.example.com/connect/ludy');
+    } finally {
+      configHolder.mcpEnabled = true;
+    }
+
+    // Continuous, >7d, expired, and revoked grants do not show expiring banner or badge.
+    const nonExpiringHtml = renderCard({
+      canManage: true,
+      directory: { version: 1, partners: [] },
+      grants: [
+        continuousGrant,
+        {
+          ...expiringGrant,
+          id: '00000000-0000-4000-8000-000000000203',
+          expiresAt: new Date(now + 10 * dayMs).toISOString(),
+        },
+        {
+          ...expiringGrant,
+          id: '00000000-0000-4000-8000-000000000204',
+          expiresAt: new Date(now - dayMs).toISOString(),
+        },
+        {
+          ...expiringGrant,
+          id: '00000000-0000-4000-8000-000000000205',
+          revokedAt: new Date(now - 3_600_000).toISOString(),
+          revokedBy: MEMBERS[0]!.userId,
+        },
+      ],
+      nowMs: now,
+      locale: 'en',
+    });
+    expect(nonExpiringHtml).not.toContain('data-testid="accounting-partner-expiring-banner"');
+    expect(nonExpiringHtml).not.toContain('data-testid="accounting-partner-expiring-badge"');
+    expect(nonExpiringHtml).not.toContain('data-testid="accounting-partner-expiring-renewal"');
+  });
+
+  it('renders accessible Export CSV button in Partner Access Audit disclosure with vi/en parity (#12016)', () => {
+    const auditRows: PartnerAuditListItem[] = [
+      {
+        id: '00000000-0000-4000-8000-000000000601',
+        grantId: '00000000-0000-4000-8000-000000000101',
+        clientId: 'partner-client',
+        scopeUsed: 'finance:partner:read',
+        httpMethod: 'GET',
+        endpoint: '/partner/v1/ledger',
+        httpStatus: 200,
+        requestRef: 'req-123',
+        createdAt: '2026-12-23T06:00:00Z',
+      },
+    ];
+
+    const populatedHtml = renderCard({
+      canManage: true,
+      directory: { version: 1, partners: [] },
+      grants: [],
+      audit: auditRows,
+      defaultAuditOpen: true,
+      locale: 'en',
+    });
+    const populatedExportButton =
+      populatedHtml.match(/<button[^>]*data-testid="accounting-partner-audit-export-csv"[^>]*>/)?.[0] ?? '';
+    expect(populatedExportButton).not.toBe('');
+    expect(populatedExportButton).toContain('aria-label="Export CSV of partner access audit log"');
+    expect(populatedExportButton).toContain('max-md:min-h-11');
+    expect(populatedExportButton).not.toContain('disabled');
+    expect(populatedHtml).toContain('Export CSV');
+
+    const emptyHtml = renderCard({
+      canManage: true,
+      directory: { version: 1, partners: [] },
+      grants: [],
+      audit: [],
+      defaultAuditOpen: true,
+      locale: 'vi',
+    });
+    const emptyExportButton =
+      emptyHtml.match(/<button[^>]*data-testid="accounting-partner-audit-export-csv"[^>]*>/)?.[0] ?? '';
+    expect(emptyExportButton).not.toBe('');
+    expect(emptyExportButton).toContain('disabled');
+    expect(emptyHtml).toContain('Xuất CSV');
+    expect(emptyHtml).not.toContain('Hỏi Ly');
+    expect(emptyHtml.toLowerCase()).not.toContain('an nhan');
+
+    // Bilingual vi/en key parity for accountingPartnerSettings.
+    expect(Object.keys(viMessages.accountingPartnerSettings).sort()).toEqual(
+      Object.keys(en.accountingPartnerSettings).sort(),
+    );
   });
 });
