@@ -606,6 +606,8 @@ async function hydrateContacts(
       .select(['to_hash', 'scope', 'reason'])
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', 'in', hashes)
+      // A follow-up email stop (scope `followup`, #12178) does not mark a contact as suppressed for marketing (#12195).
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .execute();
     for (const s of sups) {
@@ -1292,6 +1294,7 @@ async function classifyImportRows(
       .select(['to_hash', 'scope', 'reason'])
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', 'in', uniqueHashes)
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .execute();
     for (const s of sups) suppressedHashes.add(s.to_hash);
@@ -1702,6 +1705,8 @@ export const emailImportCommit = defineCommand({
           .select(['to_hash'])
           .where('org_id', '=', ctx.orgId)
           .where('to_hash', 'in', chunkUniqueHashes)
+          // A follow-up email stop (scope `followup`, #12178) is no bar to a marketing import (#12195).
+          .where('scope', '<>', 'followup')
           .where('lifted_at', 'is', null)
           .execute();
         for (const s of liveSups) liveSuppressedHashes.add(s.to_hash);
@@ -1719,6 +1724,8 @@ export const emailImportCommit = defineCommand({
             ])
             .where('org_id', '=', ctx.orgId)
             .where('to_hash', 'in', chunkUniqueHashes)
+            // The blocks a follow-up email stop made (last_blocked_at) are not a global block for the attestation (#12195).
+            .where('scope', '<>', 'followup')
             .where((eb) =>
               eb.or([
                 eb('reason', 'in', ['unsubscribe_all', 'complaint', 'hard_bounce']),
@@ -2711,6 +2718,8 @@ export const emailContactInvite = defineCommand({
       .select(['scope', 'reason'])
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', '=', toHash)
+      // A follow-up email stop (scope `followup`, #12178) is no bar to a marketing invitation (#12195).
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .execute();
 
