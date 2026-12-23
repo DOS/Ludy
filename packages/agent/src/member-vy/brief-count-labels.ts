@@ -681,6 +681,8 @@ const FAR_ADVERBS: ReadonlyArray<readonly string[]> = [['hien', 'tai'], ['tinh',
 // The kind of a party written in front of its name ("Khách sạn Biển Xanh", "Công ty Bột Sạch"): part of the party name, a closed list.
 const FAR_PARTY_KINDS: ReadonlyArray<readonly string[]> = [['khach', 'san'], ['cong', 'ty'], ['cua', 'hang'], ['nha', 'hang'], ['doanh', 'nghiep'], ['khach', 'hang'], ['nha', 'cung', 'cap'], ['tiem'], ['chi', 'nhanh']];
 const FAR_WORDS = new Set(['cua', 'co', 'con']);
+// (#12080) The state words that are written in capitals ("Hóa đơn ĐÃ GỬI ĐỦ còn 1 quá hạn.", "HOÀN TẤT", "PAID"). Such a word is no part of a party name, so RIGHT AFTER the head noun it ends the far noun instead of counting as a capitalised party word (after an adverb or anything else it is read as before). A closed list, compared on the WRITTEN form with its marks ("ĐÃ" is a state, "ĐÀ" of "ĐÀ NẴNG" is a name; "HỦY" is a state, "HUY" is a name), and "THANH" and "HOÀN" count only in the pairs "THANH TOÁN" and "HOÀN TẤT" (a name can hold "THANH" or "HOÀN"). Any other word in capitals ("FPT", "VNPT", "ACB") is a party name as before, so "Nghĩa vụ của FPT hiện có 2 quá hạn." still reads its far noun. Only the word right after the head noun is read that way, so a party named with a listed word further on ("của HUY HOÀNG", "Tiệm Bánh OK") stays a party.
+const SINGLE_STATE_CAPS: ReadonlySet<string> = new Set(['ĐÃ', 'GỬI', 'ĐỦ', 'XONG', 'KÝ', 'KÍ', 'DUYỆT', 'CHỜ', 'HẾT', 'HỦY', 'NHẬN', 'PAID', 'DONE', 'OK', 'SENT', 'VOID']);
 // The words that may follow "còn" as its verb in the stretch ("còn có", "còn tới", "còn đến").
 const FAR_CON_NEXT: ReadonlySet<string> = new Set(['co', 'toi', 'den']);
 const FAR_CON_PAIRS: ReadonlyArray<readonly string[]> = [['con', 'co'], ['con', 'toi'], ['con', 'den']];
@@ -727,7 +729,14 @@ function farSubjectsBefore(tokens: readonly Token[], text: string, i: number): S
     else if (verb !== undefined) k += verb.length;
     else if (kind !== undefined) k += kind.length;
     else if (FAR_WORDS.has(token.text)) k += 1;
-    else if (/^\p{Lu}/u.test(text.slice(token.start, token.end)) && phraseAt(tokens, k) === null) k += 1;
+    else if (/^\p{Lu}/u.test(text.slice(token.start, token.end)) && phraseAt(tokens, k) === null) {
+      // A state word in capitals is no party word: the far noun is not read through it (the clause is read as before the far noun), and only the word RIGHT AFTER the head noun: after "của", a party kind, an adverb or another party word it is part of the name ("Nghĩa vụ của DONE ...", "Nghĩa vụ của Công ty TNHH HUY HOÀNG ...").
+      const written = text.slice(token.start, token.end);
+      const nextWritten = k + 1 < i ? text.slice(tokens[k + 1]!.start, tokens[k + 1]!.end) : '';
+      const stateCaps = SINGLE_STATE_CAPS.has(written) || (written === 'THANH' && nextWritten === 'TOÁN') || (written === 'HOÀN' && nextWritten === 'TẤT');
+      if (k === at + hit.length && stateCaps) return [];
+      k += 1;
+    }
     else return [];
   }
   return [SUBJECT_OF_NOUN[phrase] as Subject];
