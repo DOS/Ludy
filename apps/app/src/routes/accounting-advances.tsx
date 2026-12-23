@@ -13,6 +13,7 @@ import {
   ADVANCE_REFUND_COMMAND,
   EMPLOYEE_ADVANCE_LINE_MAX,
   cashRootOf,
+  isCalendarDate,
   isInternationalRegime,
   vietnamToday,
   type AccountingRegime,
@@ -81,7 +82,7 @@ import {
 } from '../lib/accounting-advances.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
-import { canEnterVoucher, isVoucherAmount, minorUnitsOf } from '../lib/vouchers.ts';
+import { canEnterVoucher, isVoucherAmount, minorUnitsOf, reformatVoucherLineAmount } from '../lib/vouchers.ts';
 
 type WorkspaceTab = 'advances' | 'claims';
 
@@ -1182,6 +1183,7 @@ export function ReturnCashRefundSheet({
   accountsLoading = false,
   regime,
   defaultDate,
+  onDateChange,
   onCompleted,
 }: {
   open: boolean;
@@ -1191,6 +1193,7 @@ export function ReturnCashRefundSheet({
   accountsLoading?: boolean | undefined;
   regime?: AccountingRegime | undefined;
   defaultDate: string;
+  onDateChange?: ((date: string) => void) | undefined;
   onCompleted: (result: { advanceId: string; proposalId: string; remainingAmount: string; message: string }) => void;
 }) {
   const t = useTranslations('accountingAdvances');
@@ -1213,6 +1216,7 @@ export function ReturnCashRefundSheet({
 
   const wasOpenRef = useRef(false);
   const userEditedReceiptAccountRef = useRef(false);
+  const amountLocaleRef = useRef<Locale>(locale);
   const sessionIdRef = useRef(0);
   const formRef = useRef<HTMLFormElement | null>(null);
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
@@ -1228,8 +1232,10 @@ export function ReturnCashRefundSheet({
     if (!justOpened || !advance) return;
     sessionIdRef.current += 1;
     userEditedReceiptAccountRef.current = false;
+    amountLocaleRef.current = locale;
     const initialDate = defaultDate >= advance.advanceDate ? defaultDate : advance.advanceDate;
     setRefundDate(initialDate);
+    onDateChange?.(initialDate);
     setAmount(formatRefundDefaultAmount(advance.remainingAmount, advance.currency, locale));
     setReceiptAccount(resolveDefaultReceiptAccount(advance, cashBankAccounts, regime));
     setNote('');
@@ -1237,7 +1243,19 @@ export function ReturnCashRefundSheet({
     setSubmitError(null);
     setSubmitting(false);
     idempotencyKeyRef.current = crypto.randomUUID();
-  }, [open, advance, defaultDate, cashBankAccounts, locale, regime]);
+  }, [open, advance, defaultDate, cashBankAccounts, locale, regime, onDateChange]);
+
+  const currency = advance?.currency ?? 'VND';
+
+  useEffect(() => {
+    if (!open || amountLocaleRef.current === locale) return;
+    const fromLocale = amountLocaleRef.current;
+    setAmount((current) => {
+      const next = reformatVoucherLineAmount(current, fromLocale, locale, currency);
+      amountLocaleRef.current = next.amountLocale;
+      return next.amount;
+    });
+  }, [open, locale, currency]);
 
   useEffect(() => {
     if (!open || cashBankAccounts.length === 0) return;
@@ -1250,7 +1268,6 @@ export function ReturnCashRefundSheet({
     }
   }, [open, cashBankAccounts, receiptAccount, advance, regime]);
 
-  const currency = advance?.currency ?? 'VND';
   const minorUnits = minorUnitsOf(currency);
 
   const previewLines = useMemo(() => {
@@ -1427,7 +1444,9 @@ export function ReturnCashRefundSheet({
                     className="min-h-11"
                     value={refundDate}
                     onChange={(e) => {
-                      setRefundDate(e.target.value);
+                      const nextDate = e.target.value;
+                      setRefundDate(nextDate);
+                      if (isCalendarDate(nextDate)) onDateChange?.(nextDate);
                       idempotencyKeyRef.current = crypto.randomUUID();
                       clearFieldError('refundDate');
                     }}
@@ -1453,6 +1472,7 @@ export function ReturnCashRefundSheet({
                     className="min-h-11 tabular-nums"
                     value={amount}
                     onChange={(e) => {
+                      amountLocaleRef.current = locale;
                       setAmount(e.target.value);
                       idempotencyKeyRef.current = crypto.randomUUID();
                       clearFieldError('amount');
@@ -1626,6 +1646,7 @@ export function AccountingAdvancesPage() {
     open: boolean;
     advance: EmployeeAdvanceView | null;
   }>({ open: false, advance: null });
+  const [refundEffectiveDate, setRefundEffectiveDate] = useState(today);
   const [pendingRefundByAdvance, setPendingRefundByAdvance] = useState<
     Record<string, { proposalId: string; remainingAmount: string }>
   >({});
@@ -1696,9 +1717,12 @@ export function AccountingAdvancesPage() {
     staleTime: 60_000,
   });
 
+  const activeSheetDate =
+    refundSheetState.open && isCalendarDate(refundEffectiveDate) ? refundEffectiveDate : today;
+
   const booksRegimeQuery = useQuery({
     ...orpc.booksRegime.effective.queryOptions({
-      input: { ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}), date: today },
+      input: { ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}), date: activeSheetDate },
     }),
     enabled: entity.ready && canEdit && anySheetOpen,
     staleTime: 60_000,
@@ -1707,7 +1731,7 @@ export function AccountingAdvancesPage() {
 
   const accountsQuery = useQuery({
     ...orpc.accounts.list.queryOptions({
-      input: { ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}), date: today },
+      input: { ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}), date: activeSheetDate },
     }),
     enabled: entity.ready && canEdit && anySheetOpen,
     staleTime: 60_000,
@@ -2428,6 +2452,7 @@ export function AccountingAdvancesPage() {
         accountsLoading={accountsQuery.isPending || booksRegimeQuery.isPending}
         regime={regime}
         defaultDate={today}
+        onDateChange={setRefundEffectiveDate}
         onCompleted={({ advanceId, proposalId, remainingAmount, message }) => {
           setFeedbackError(null);
           setFeedbackNotice({ message, proposalId });

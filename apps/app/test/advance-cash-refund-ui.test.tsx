@@ -183,8 +183,10 @@ function findByTestId(root: FakeDomNode, testId: string): FakeDomNode | null {
   return findFirstNode(root, (n) => n.getAttribute('data-testid') === testId);
 }
 
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
 function setInputValue(node: FakeDomNode, value: string): void {
-  node.value = value;
+  valueSetter.call(node, value);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
   node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
