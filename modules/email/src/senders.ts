@@ -9,6 +9,7 @@
 //   when the org proves it controls the domain and SPF or DKIM is set, failing when a verified domain stops proving, pending while it never has.
 // - email.sender_domain.list: what the Email screen reads.
 // - email.sender.from: the From a mail of a stream may carry (domain.ts resolveFrom), for the other modules that send mail.
+// - email.sender.verified_domains: the names of the org's verified sender domains and nothing else, for the modules that must know which domains are the org's own (#12177).
 import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -943,6 +944,25 @@ export const emailSenderFrom = defineQuery({
   },
 });
 
+// The names of the org's verified sender domains, a small read for the modules that ask whether an address is the org's own (the follow-up email's external flag, #12177). Names only: no status detail, no DNS record, no key. A domain
+// that is not verified is not listed, so a name typed into the Email screen proves nothing until its check passes. Members read it like `email.sender.from`.
+export const emailSenderVerifiedDomains = defineQuery({
+  name: 'email.sender.verified_domains',
+  input: z.strictObject({}),
+  access: MEMBERS,
+  handler: async (ctx): Promise<{ domains: string[] }> => {
+    const rows = await ctx.trx
+      .selectFrom('ludy_email.sender_domain')
+      .select(['domain'])
+      .where('org_id', '=', ctx.orgId)
+      .where('status', '=', 'verified')
+      .orderBy('domain')
+      .limit(50)
+      .execute();
+    return { domains: rows.map((r) => r.domain) };
+  },
+});
+
 const zEmailMarketingSpfPendingInput = z.strictObject({ messageId: z.string().uuid() });
 
 // System-only guard called by the mail worker before transitioning a queued marketing mail to `sending`.
@@ -991,4 +1011,4 @@ export const senderCommands = [
   emailApiGuardEvaluate,
   emailApiGuardResume,
 ];
-export const senderQueries = [emailSenderDomainList, emailSenderFrom, emailDeliverabilityHealth, emailSenderMarketingSpfPending];
+export const senderQueries = [emailSenderDomainList, emailSenderFrom, emailSenderVerifiedDomains, emailDeliverabilityHealth, emailSenderMarketingSpfPending];
