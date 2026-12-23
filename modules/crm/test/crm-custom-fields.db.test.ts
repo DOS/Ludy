@@ -877,7 +877,7 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
     await exec(o, 'crm.custom_field.set_values', {
       entityType: 'contact',
       entityId: partyId,
-      values: [{ fieldId: cfContactPii.id, value: '079090001122' }],
+      values: [{ fieldId: cfContactPii.id, value: 'SYNTH-ID-001' }],
     });
 
     const contactPropId = randomUUID();
@@ -906,14 +906,14 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
           JSON.stringify({
             entityType: 'contact',
             entityId: partyId,
-            values: [{ fieldId: cfContactPii.id, value: '079090009999', citation: 'CCCD mới 079090009999' }],
+            values: [{ fieldId: cfContactPii.id, value: 'SYNTH-ID-002', citation: 'Mã hồ sơ mới SYNTH-ID-002' }],
           }),
           o.owner,
           dealPropId,
           JSON.stringify({
             entityType: 'deal',
             entityId: deal.id,
-            values: [{ fieldId: cfDealPii.id, value: '1903000111222', citation: 'STK 1903000111222' }],
+            values: [{ fieldId: cfDealPii.id, value: 'SYNTH-ACCT-001', citation: 'Mã tài khoản SYNTH-ACCT-001' }],
           }),
         ],
       );
@@ -951,5 +951,32 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
       expect(row.payload).toEqual({ erased: true });
       expect(row.decision_note).toBe('party erased');
     }
+
+    // Merged duplicate person: PII custom field values on the duplicate row are also found and erased when the kept party is erased.
+    const { partyId: keptId } = await exec<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Trần Khách Giữ',
+      email: 'kept-merge@example.test',
+    });
+    const { partyId: dupId } = await exec<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Trần Khách Trùng',
+      email: 'dup-other@example.test',
+    });
+    await exec(o, 'crm.custom_field.set_values', {
+      entityType: 'contact',
+      entityId: dupId,
+      values: [{ fieldId: cfContactPii.id, value: 'SYNTH-ID-003' }],
+    });
+    await exec(o, 'kernel.party.mark_duplicate', {
+      partyId: dupId,
+      keepId: keptId,
+    });
+    await exec(o, 'kernel.personal_data.erase', { value: 'kept-merge@example.test' });
+    const dupPiiLeft = await adminPool.query<{ c: string }>(
+      'SELECT count(*)::text AS c FROM ludy_crm.custom_field_value WHERE org_id = $1 AND entity_id = $2',
+      [o.orgId, dupId],
+    );
+    expect(dupPiiLeft.rows[0]?.c).toBe('0');
   });
 });

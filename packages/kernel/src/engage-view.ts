@@ -1068,8 +1068,18 @@ async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string
       const def = defById.get(row.field_id);
       let cur: string | null = null;
       if (row.text_value !== null) cur = row.text_value;
-      else if (row.numeric_value !== null) cur = row.numeric_value;
-      else if (row.date_value !== null) {
+      else if (row.numeric_value !== null) {
+        const rawNum = String(row.numeric_value);
+        if (!rawNum.includes('.')) {
+          cur = rawNum;
+        } else {
+          const trimmed =
+            def?.field_type === 'number'
+              ? rawNum.slice(0, rawNum.indexOf('.'))
+              : rawNum.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+          cur = trimmed === '-0' ? '0' : trimmed;
+        }
+      } else if (row.date_value !== null) {
         cur = row.date_value instanceof Date ? row.date_value.toISOString().slice(0, 10) : String(row.date_value).slice(0, 10);
       } else if (row.bool_value !== null) cur = row.bool_value ? 'true' : 'false';
       else if (row.option_key !== null) {

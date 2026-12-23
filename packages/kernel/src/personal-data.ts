@@ -5312,9 +5312,13 @@ async function findPersonalData(
            cfv.entity_type = 'contact'
            AND EXISTS (
              SELECT 1
-               FROM ludy_kernel.party p
-              WHERE p.org_id = cfv.org_id
-                AND p.id = cfv.entity_id
+               FROM ludy_kernel.party lp
+               JOIN ludy_kernel.party p
+                 ON p.org_id = lp.org_id
+                AND p.id = COALESCE(lp.duplicate_of, lp.id)
+              WHERE lp.org_id = cfv.org_id
+                AND lp.id = cfv.entity_id
+                AND lp.kind = 'person'
                 AND p.kind = 'person'
                 AND ${partySignalFilter}
            )
@@ -5324,9 +5328,13 @@ async function findPersonalData(
            AND EXISTS (
              SELECT 1
                FROM ludy_crm.deal d
-               JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
+               JOIN ludy_kernel.party lp ON lp.org_id = d.org_id AND lp.id = d.party_id
+               JOIN ludy_kernel.party p
+                 ON p.org_id = lp.org_id
+                AND p.id = COALESCE(lp.duplicate_of, lp.id)
               WHERE d.org_id = cfv.org_id
                 AND d.id = cfv.entity_id
+                AND lp.kind = 'person'
                 AND p.kind = 'person'
                 AND ${partySignalFilter}
            )
@@ -6378,7 +6386,9 @@ export const personalDataErase = defineCommand({
                AND cfv.entity_id IN (
                  SELECT lp.id
                    FROM ludy_kernel.party lp
-                  WHERE lp.org_id = cfv.org_id AND lp.id = ANY(${linkedPartyIds}::uuid[]) AND lp.kind = 'person'
+                  WHERE lp.org_id = cfv.org_id
+                    AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
+                    AND lp.kind = 'person'
                )
              )
              OR (
@@ -6387,7 +6397,9 @@ export const personalDataErase = defineCommand({
                  SELECT d.id
                    FROM ludy_crm.deal d
                    JOIN ludy_kernel.party lp ON lp.org_id = d.org_id AND lp.id = d.party_id
-                  WHERE d.org_id = cfv.org_id AND lp.id = ANY(${linkedPartyIds}::uuid[]) AND lp.kind = 'person'
+                  WHERE d.org_id = cfv.org_id
+                    AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
+                    AND lp.kind = 'person'
                )
              )
            )
@@ -6948,7 +6960,10 @@ export const personalDataErase = defineCommand({
          AND b.status = 'staged'
        ORDER BY b.id
        FOR UPDATE`.execute(ctx.trx);
-    const importMatch = sql<boolean>`(${match('email', 'r.email') ?? never} OR ${match('phone', 'r.phone') ?? never} OR ${match('tax_code', 'r.tax_code') ?? never} OR (r.custom_fields <> '{}'::jsonb AND ${freeTextMatch(probe, sql`r.custom_fields::text`)}))`;
+    const importCustomFieldsMatch = !shortNumber
+      ? sql<boolean>`(r.custom_fields <> '{}'::jsonb AND EXISTS (SELECT 1 FROM pg_catalog.jsonb_each_text(r.custom_fields) kv WHERE ${freeTextMatch(probe, sql.ref('kv.value'))}))`
+      : never;
+    const importMatch = sql<boolean>`(${match('email', 'r.email') ?? never} OR ${match('phone', 'r.phone') ?? never} OR ${match('tax_code', 'r.tax_code') ?? never} OR ${importCustomFieldsMatch})`;
     const { rows: staged } = await sql<{ batch_id: string; email: boolean; phone: boolean; tax_code: boolean; address: boolean; has_custom_fields: boolean }>`
       DELETE FROM ludy_crm.import_row r
        WHERE r.org_id = ${ctx.orgId}::uuid AND ${importMatch}
