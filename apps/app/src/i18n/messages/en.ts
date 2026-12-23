@@ -2987,7 +2987,7 @@ export const en = {
       projects_portal_reminder_pending: '{count, plural, one {# client portal reminder awaits} other {# client portal reminders await}} approval. Open the project to review and send.',
       series_open_items: 'Meeting soon: you still have {count, plural, one {# open item} other {# open items}} from the previous meeting. Open it to see them.',
       followup_stop_applied: 'Someone replied to your follow-up email asking to stop it. Follow-up emails to that address are stopped. Open the reply to read it.',
-      followup_stop_unverified: 'A reply to your follow-up email looks like a request to stop it, but the sender could not be verified, so nothing was stopped. If it is genuine, add the address to the suppression list. Open the reply to read it.',
+      followup_stop_unverified: 'A reply to your follow-up email looks like a request to stop it, but the sender could not be verified, so nothing was stopped. Add the address to the suppression list if it is genuine.',
       summary_ready: 'The minutes draft of a meeting you recorded is ready. Open the meeting to review and edit it.',
       tracker_alert: 'In the transcript of a new meeting: {words}. Open the meeting to read them.',
       tracker_alert_plain: 'A word you track is in the transcript of a new meeting. Open the meeting to read them.',

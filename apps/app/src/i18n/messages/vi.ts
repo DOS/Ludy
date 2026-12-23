@@ -3009,7 +3009,7 @@ export const vi = {
       projects_portal_reminder_pending: 'Có {count, plural, other {# nhắc nhở}} cổng khách hàng chờ duyệt gửi. Mở dự án để kiểm tra và gửi.',
       series_open_items: 'Sắp họp tiếp: bạn còn {count, plural, other {# việc}} dở từ buổi họp trước. Mở buổi họp trước để xem.',
       followup_stop_applied: 'Có người trả lời thư theo dõi của bạn và xin dừng nhận thư. Thư theo dõi tới địa chỉ đó đã được dừng. Mở thư trả lời để xem.',
-      followup_stop_unverified: 'Một thư trả lời thư theo dõi của bạn có vẻ xin dừng nhận thư nhưng chưa xác minh được người gửi, nên chưa dừng gì. Nếu đúng, hãy thêm địa chỉ vào danh sách chặn. Mở thư trả lời để xem.',
+      followup_stop_unverified: 'Thư trả lời thư theo dõi của bạn có vẻ xin dừng nhưng chưa xác minh được người gửi, nên chưa dừng. Hãy tự chặn địa chỉ nếu đúng.',
       summary_ready: 'Bản nháp biên bản của cuộc họp bạn ghi đã sẵn sàng. Mở cuộc họp để xem và chỉnh.',
       tracker_alert: 'Trong bản ghi một cuộc họp mới: {words}. Mở cuộc họp để đọc.',
       tracker_alert_plain: 'Từ khóa bạn theo dõi có trong bản ghi một cuộc họp mới. Mở cuộc họp để đọc.',
