@@ -2,7 +2,7 @@
 // A verb of the minutes turned to its opposite in the personal follow-up note (#12192): "Duyệt đề xuất giá mới" written as "Hủy đề xuất giá mới", "Approve the new price" as "Reject the new price", "Giữ giá bơ" as
 // "Không giữ giá bơ" or as "Bỏ giá bơ". The negation check counts negation words, and a word that negates by itself ("hủy", "dừng", "hết") makes it say "not flipped" on purpose (a fair translation of
 // "không đồng ý" is "disagreed"), so an exchange of verbs with no negation word is invisible to it. This is the coverage guard's own check, a small closed list in the two languages the product serves, read
-// clause against clause with the same alignment the negation check uses: it speaks only when the two sides hold OPPOSITE verbs of one pair. A cancelling verb present on one side and missing on the other is NOT
+// clause against clause with the same alignment the negation check uses: it speaks only when the two sides hold OPPOSITE verbs of one pair that act on the same word. A cancelling verb present on one side and missing on the other is NOT
 // a signal (reviewer sweeps of #12249: it refused faithful rewordings that move the same verb into a passive, a relative or a reported clause). Code on the model's text, linear in it, never the model; it says "no" only when it can see the change.
 
 import { safeNormalize } from '../mark-run-cap.ts';
@@ -83,28 +83,37 @@ function useAt(text: string, at: number, length: number): Use {
   if (negations > 0 && focus) return 'unsure';
   if (negations > 0) return negations % 2 === 1 ? 'negated' : 'plain';
   if (modal) return 'plain';
-  const open = rest.filter((w) => !OPENERS.has(w));
+  // A list joined by a bare "and" or "và" ("Open the new branch and close the old one"): the word right before the verb opens a new clause, so what stands before it is no matter.
+  const open = rest.length > 0 && OPENERS.has(rest[rest.length - 1] as string) ? [] : rest.filter((w) => !OPENERS.has(w));
   while (open.length > 0 && VI_ASPECT.has(open[open.length - 1] as string)) open.pop();
   const aspected = open.length < rest.filter((w) => !OPENERS.has(w)).length;
   if (open.length === 0) return !aspected && INFLECTED.test(token) && !(token.endsWith('ed') && DETERMINERS.has(after[0] ?? '')) ? 'unsure' : 'plain';
   return SUBJECTS.has(open[open.length - 1] as string) ? 'plain' : 'unsure';
 }
 
-// Which end of a pair a clause says: "go" or "stop" (a negated verb is read as its opposite), or null when it holds neither, or both. An unsure verb is neither.
-function endOf(text: string, pair: Pair): 'go' | 'stop' | null {
-  let go = false;
-  let stop = false;
+// The words that may stand between a verb and its object word ("Approve the new price", "Duyệt các đề xuất").
+const OBJECT_SKIP = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'his', 'her', 'their', 'our', 'your', 'its', 'all', 'any', 'each', 'to', 'of', 'các', 'những', 'cái', 'mọi', 'mỗi', 'một', 'việc']);
+const fold = (w: string): string => safeNormalize(w, 'NFD').replace(/\p{M}/gu, '').replace(/đ/gu, 'd');
+// The first word after the verb that is no determiner, folded; '' when the clause ends there.
+function objectAfter(text: string, end: number): string {
+  const words = wordsOf(text.slice(end, end + 120).split(/[,;:.!?\n]/u)[0] ?? '');
+  for (const w of words) if (!OBJECT_SKIP.has(w)) return fold(w);
+  return '';
+}
+
+// Which end of a pair a clause says: "go" or "stop" (a negated verb is read as its opposite), with the object word of each verb that says it, or null when it holds neither end, or both. An unsure verb is neither.
+function endOf(text: string, pair: Pair): { end: 'go' | 'stop'; objects: Set<string> } | null {
+  const objects = { go: new Set<string>(), stop: new Set<string>() };
   for (const [re, end] of [[pair.go, 'go'], [pair.stop, 'stop']] as const) {
     re.lastIndex = 0;
     for (let m = re.exec(text); m !== null; m = re.exec(text)) {
       const use = useAt(text, m.index, m[0].length);
       if (use === 'unsure') continue;
-      if ((end === 'go') !== (use === 'negated')) go = true;
-      else stop = true;
+      objects[(end === 'go') !== (use === 'negated') ? 'go' : 'stop'].add(objectAfter(text, m.index + m[0].length));
     }
   }
-  if (go === stop) return null;
-  return go ? 'go' : 'stop';
+  if ((objects.go.size > 0) === (objects.stop.size > 0)) return null;
+  return objects.go.size > 0 ? { end: 'go', objects: objects.go } : { end: 'stop', objects: objects.stop };
 }
 
 /**
@@ -117,7 +126,8 @@ export function followupNoteTurnsVerb(source: string, line: string): boolean {
   for (const pair of PAIRS) {
     const a = endOf(from, pair);
     const b = endOf(into, pair);
-    if (a !== null && b !== null && a !== b) return true;
+    // The same thing is turned: the two verbs share the word they act on ("Reduce the waiting time" and "Increase the speed of service" say one decision of two different things).
+    if (a !== null && b !== null && a.end !== b.end && [...a.objects].some((o) => b.objects.has(o))) return true;
   }
   return false;
 }

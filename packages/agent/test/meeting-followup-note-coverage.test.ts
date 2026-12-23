@@ -228,6 +228,13 @@ describe('the verb check, measured (#12192)', () => {
 
 // What the verb check does not read (#12192, pinned so a change is seen): the rows that must be dropped and read are in the invariant file.
 describe('what the verb check leaves alone (#12192)', () => {
+  it('turns only a verb of the same thing: "Approve the quote" as "Reject the quote" is a flip, "Reduce the waiting time" as "Increase the speed of service" and a list reordered around "and" are not', () => {
+    expect(verbRefused('Approve the quote from the flour supplier for December.', 'Reject the quote from the flour supplier for December.')).toBe(true);
+    expect(verbRefused('Duyệt báo giá của nhà cung cấp bột tháng mười hai.', 'Hủy báo giá của nhà cung cấp bột tháng mười hai.')).toBe(true);
+    expect(verbRefused('Reduce the waiting time for customers at the bakery counter every morning.', 'Increase the speed of service for customers at the bakery counter every morning.')).toBe(false);
+    expect(verbRefused('Open the new branch in district three and close the old branch in district one.', 'Close the old branch in district one and open the new branch in district three.')).toBe(false);
+    expect(verbRefused('Mở chi nhánh mới ở quận ba và đóng chi nhánh cũ ở quận một.', 'Đóng chi nhánh cũ ở quận một và mở chi nhánh mới ở quận ba.')).toBe(false);
+  });
   it.todo('refuses "Hủy đơn hàng của An." for "Đơn hàng của An." and "Đơn hàng của An." for "Hủy đơn hàng của An." (a cancelling verb present on one side and missing on the other: the cancel rule of the first round was CUT, it refused 273 faithful rewordings of the reviewer sweep, "Cancel the order" against "The order is cancelled"; only the pair flip, both sides holding opposite verbs, is read; #12192)');
   it('reads the Vietnamese aspect word as no noun: "Chúng tôi đã duyệt" against "Chúng tôi đã hủy" is a flip, and "Hợp đồng đã hủy" (the contract that was cancelled) is not read', () => {
     expect(verbRefused('Chúng tôi đã duyệt báo giá của nhà cung cấp bột.', 'Chúng tôi đã hủy báo giá của nhà cung cấp bột.')).toBe(true);
