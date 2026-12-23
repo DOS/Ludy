@@ -4040,8 +4040,8 @@ function ruleOf(code: KernelErrorCode, details: unknown): KernelErrorRule | null
 export function kernelErrorMessage(code: string, details: unknown, t: Translate, options: { server: string | null }): string | null {
   if (!isKernelErrorCode(code)) return null;
   if (options.server && !LIBRARY_CODES.has(code)) return options.server;
-  // Load the heavy kernelErrors catalog on demand (#12172); callers fall back to generic/server text until it resolves
-  // and re-render automatically when I18nProvider receives the merged chunk.
+  // Load the heavy kernelErrors catalog on demand (also warmed on idle after first render in main.tsx, #12172);
+  // callers fall back to generic/server text while the chunk is still in flight.
   if (!isLocaleChunkLoaded('kernel-errors')) {
     void ensureLocaleChunksLoaded(['kernel-errors']).catch(() => {});
     return null;

@@ -164,4 +164,16 @@ describe('i18n catalog chunk splitting (#12172)', () => {
     }
     expect([...new Set(gaps)]).toEqual([]);
   });
+
+  it('includes shared upload/download ClientError keys in both core and public-core', () => {
+    const viObj = vi as unknown as Record<string, unknown>;
+    const sharedInboxKeys = ['fileTooLarge', 'socialFileTooLarge', 'storageUploadFailed', 'storageDownloadFailed'];
+    for (const chunkId of ['core', 'public-core'] as const) {
+      const slice = extractChunkFromCatalog(viObj, chunkId);
+      const inbox = slice['inbox'] as Record<string, unknown> | undefined;
+      for (const key of sharedInboxKeys) {
+        expect(typeof inbox?.[key], `${chunkId} missing inbox.${key}`).toBe('string');
+      }
+    }
+  });
 });

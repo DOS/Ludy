@@ -52,6 +52,8 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
     partials: {
       // RecordingChip / RecordingHost mount at the root route and call useTranslations('meetings').
       meetings: { keys: ['chip'] },
+      // Shared upload/download ClientError keys in lib/api.ts and lib/sign-api.ts.
+      inbox: { keys: ['fileTooLarge', 'socialFileTooLarge', 'storageUploadFailed', 'storageDownloadFailed'] },
       // ClientError('FILE_TOO_LARGE') in lib/api.ts.
       kernelErrors: { nested: { codes: ['FILE_TOO_LARGE'] } },
     },
@@ -164,7 +166,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       meetings: { keys: ['chip'] },
       deals: { keys: ['preMeetingBrief'] },
       social: { keys: ['notifications', 'providerBioInquiry', 'providerSandbox'] },
-      inbox: { keys: ['fileTooLarge', 'socialFileTooLarge'] },
+      inbox: { keys: ['fileTooLarge', 'socialFileTooLarge', 'storageUploadFailed', 'storageDownloadFailed'] },
       kernelErrors: { nested: { codes: ['FILE_TOO_LARGE'] } },
     },
   },
