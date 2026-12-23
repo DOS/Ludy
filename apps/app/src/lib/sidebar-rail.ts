@@ -125,9 +125,16 @@ export function useSidebarCollapsed(): readonly [boolean, (next: boolean | ((pre
 
 const RAIL_ONLY_SCREENS = new Set(['messenger', 'vy']);
 
+/** Whether the current route is the Customer Inbox (`/$slug/social/inbox`), which renders its own Col 1 facet rail. */
+export function isSocialInboxPath(pathname: string): boolean {
+  const parsed = parseOrgPathname(pathname);
+  if (!parsed) return false;
+  return parsed.screen === 'social/inbox' || parsed.screen.startsWith('social/inbox/');
+}
+
 /** Whether the current route owns a secondary sidebar menu (an installed App with sub-navigation, or Settings). */
 export function hasSecondaryNav(app: AppId | null, apps: readonly InstalledApp[], pathname: string): boolean {
-  if (app === 'messenger' || isVyWorkspacePath(pathname)) return false;
+  if (app === 'messenger' || isVyWorkspacePath(pathname) || isSocialInboxPath(pathname)) return false;
   const firstSegment = parseOrgPathname(pathname)?.segments[0]?.toLowerCase();
   if (firstSegment && RAIL_ONLY_SCREENS.has(firstSegment)) return false;
   return (app !== null && apps.some((a) => a.id === app)) || isSettingsPath(pathname);

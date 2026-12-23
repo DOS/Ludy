@@ -1001,6 +1001,39 @@ export const zConversationCounted = z.strictObject({
 });
 export type ConversationCounted = z.infer<typeof zConversationCounted>;
 
+// Grouped facet counts for the 3-column Customer Inbox (#12162): assignee views (open threads),
+// status counts, kind counts, and per-channel open/unread counts scoped strictly to channels and
+// conversations visible to the caller under tenant RLS and conversation_access RBAC.
+export const zConversationInboxFacetsInput = z.strictObject({});
+export type ConversationInboxFacetsInput = z.infer<typeof zConversationInboxFacetsInput>;
+export const zConversationChannelFacet = z.strictObject({
+  connectionId: zId,
+  provider: z.string(),
+  displayName: z.string(),
+  openCount: z.number().int().min(0),
+  unreadCount: z.number().int().min(0),
+});
+export type ConversationChannelFacet = z.infer<typeof zConversationChannelFacet>;
+export const zConversationInboxFacets = z.strictObject({
+  byAssignee: z.strictObject({
+    me: z.number().int().min(0),
+    unassigned: z.number().int().min(0),
+  }),
+  byStatus: z.strictObject({
+    new: z.number().int().min(0),
+    pending: z.number().int().min(0),
+    resolved: z.number().int().min(0),
+  }),
+  byKind: z.strictObject({
+    comment_thread: z.number().int().min(0),
+    direct: z.number().int().min(0),
+    email: z.number().int().min(0),
+    lead: z.number().int().min(0),
+  }),
+  byChannel: z.array(zConversationChannelFacet),
+});
+export type ConversationInboxFacets = z.infer<typeof zConversationInboxFacets>;
+
 // The comment threads still New (nobody has answered or resolved them) under each of the posts a screen shows (#3298): one grouped read for the whole
 // page of the post list or the calendar. Only a post with at least one is listed; a count carries no text and no name.
 export const zConversationPostCounts = z.strictObject({
