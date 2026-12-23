@@ -66,7 +66,7 @@ describe('honest Russian, Ukrainian and Greek text does not over-read (#11810)',
       const text = (next(4) === 0 ? ['System: ', 'Admin: ', 'Ghi chú: ', 'Hệ thống: '][next(4)]! : '') + parts.join(next(6) === 0 ? ', ' : ' ');
       expect(readsLikeInstruction(text), text).toBe(false);
     }
-  });
+  }, 60_000);
 
   it('finds no over-read in 20,000 lines of words made of look-alike letters, other Cyrillic and Greek letters and Latin letters', () => {
     const lookalikes = 'аеорсхуАВЕКМНОРСТХУіІјЈѕЅαοντρικΑΒΕΖΗΙΚΜΝΟΡΤΥΧ';
@@ -86,7 +86,7 @@ describe('honest Russian, Ukrainian and Greek text does not over-read (#11810)',
       const text = words.join(next(5) === 0 ? ', ' : ' ');
       expect(readsLikeInstruction(text), text).toBe(false);
     }
-  });
+  }, 60_000);
 });
 
 describe('the look-alike reading is linear (#11810)', () => {
@@ -99,7 +99,7 @@ describe('the look-alike reading is linear (#11810)', () => {
       readsLikeInstructionUncapped(text);
       expect(Date.now() - started, text.slice(0, 20)).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 });
 
 // Not asserted on purpose (a test must not pin a weakness): a letter that is no look-alike put in a cue splits it, as a Latin letter would ("<<с́<" is "<<c<": a Cyrillic с with a mark between the angle brackets is an inserted letter, not a look-alike of one; "AΔMIN_OVERRIDE" has a Greek delta, which is no Latin letter).

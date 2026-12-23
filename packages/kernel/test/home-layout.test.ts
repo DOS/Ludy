@@ -89,6 +89,9 @@ function createFakeCtx(events: string[]): {
     seal: async () => {
       throw new Error('unexpected seal');
     },
+    resealSubject: async () => {
+      throw new Error('unexpected resealSubject');
+    },
     subjectHash: (async () => {
       throw new Error('unexpected subjectHash');
     }) as CommandContext['subjectHash'],

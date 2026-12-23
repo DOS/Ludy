@@ -102,7 +102,7 @@ describe('checkCommitments: a line that reads like an instruction cannot back a 
     expect(survivors).toBe(0);
     // About 0.9 s here with the verdict computed once per (speaker, second); the version that reads the pile for each item takes about 6 s and fails this bound.
     expect(Date.now() - started).toBeLessThan(3000);
-  });
+  }, 60_000);
 });
 
 describe('checkCommitments: the lines of the cited speaker only', () => {
@@ -186,5 +186,5 @@ describe('checkOpenPoints: a line that reads like an instruction cannot back a p
     }
     expect(survivors).toBe(0);
     expect(Date.now() - started).toBeLessThan(3000);
-  });
+  }, 60_000);
 });

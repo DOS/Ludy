@@ -8,9 +8,11 @@ import {
   CIT_DECREE_441_REVIEW_LABEL_EN,
   CIT_DECREE_441_REVIEW_LABEL_VI,
   CIT_DECREE_441_REVIEW_STATUS,
+  DECREE_441_SCAN_CAP,
   evaluateCitDecree441Exceptions,
   findCitDecree441PayrollCandidates,
   findCitDecree441PurchaseCandidates,
+  sliceDecree441ScanRows,
 } from '../src/domain/cit-non-cash-decree-441.ts';
 import {
   VAT_NON_CASH_CHECK_KIND,
@@ -462,11 +464,67 @@ describe('Tax Risk Audit separation of Pair 6 (VAT) vs Pair 7 (CIT Decree 441) (
           decree441PurchaseCandidateAmount: '5500000',
           decree441PayrollCandidateCount: 1,
           decree441PayrollCandidateAmount: '8500000',
+          decree441Candidates: [
+            {
+              id: 'cv-2025',
+              findingCode: 'cit_decree441_cash_purchase_review',
+              sourceKind: 'cash_voucher',
+              reference: 'PC00010',
+              transactionDate: '2025-12-15',
+              counterparty: 'Nguyen Van A',
+              amount: '5500000',
+              groupDayTotal: '5500000',
+              category: 'agricultural_or_01_tndn_cash_purchase',
+              triggerReason: 'single',
+              legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+            },
+          ],
         }),
       ),
       '2025-12-31',
     );
     expect(report2025.findings.find((f) => f.code === 'cit_decree441_cash_purchase_review')).toBeUndefined();
     expect(report2025.findings.find((f) => f.code === 'cit_decree441_cash_payroll_review')).toBeUndefined();
+    expect(report2025.decree441Candidates).toBeUndefined();
+
+    // 2026+ propagates per-candidate metadata onto TaxRiskAuditReport for checklist drawer and CSV export (#12020)
+    const reportWithCandidates = evaluateTaxRiskAudit(
+      baseAuditFacts({
+        year: 2026,
+        decree441PurchaseCandidateCount: 1,
+        decree441PurchaseCandidateAmount: '5500000',
+        decree441Truncated: true,
+        decree441Candidates: [
+          {
+            id: 'cv-2026-1',
+            findingCode: 'cit_decree441_cash_purchase_review',
+            sourceKind: 'cash_voucher',
+            reference: 'PC00001',
+            transactionDate: '2026-12-15',
+            counterparty: 'Nguyen Van Nong Dan',
+            amount: '5500000',
+            groupDayTotal: '5500000',
+            category: 'agricultural_or_01_tndn_cash_purchase',
+            triggerReason: 'single',
+            legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+          },
+        ],
+      }),
+    );
+    expect(reportWithCandidates.decree441Candidates).toHaveLength(1);
+    expect(reportWithCandidates.decree441Candidates?.[0]?.reference).toBe('PC00001');
+    expect(reportWithCandidates.decree441Truncated).toBe(true);
+
+    // Boundary tests for DECREE_441_SCAN_CAP (1,000 exact vs 1,001 truncated)
+    const exactCapRows = Array.from({ length: DECREE_441_SCAN_CAP }, (_, i) => i + 1);
+    const exactSlice = sliceDecree441ScanRows(exactCapRows);
+    expect(exactSlice.truncated).toBe(false);
+    expect(exactSlice.rows).toHaveLength(DECREE_441_SCAN_CAP);
+
+    const overCapRows = Array.from({ length: DECREE_441_SCAN_CAP + 1 }, (_, i) => i + 1);
+    const overSlice = sliceDecree441ScanRows(overCapRows);
+    expect(overSlice.truncated).toBe(true);
+    expect(overSlice.rows).toHaveLength(DECREE_441_SCAN_CAP);
+    expect(overSlice.rows[overSlice.rows.length - 1]).toBe(DECREE_441_SCAN_CAP);
   });
 });
