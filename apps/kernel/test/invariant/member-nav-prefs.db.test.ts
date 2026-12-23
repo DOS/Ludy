@@ -467,6 +467,10 @@ suite('invariant: member_nav_prefs security, RLS, CHECK, recipient stream, and o
         (e) => e.filter((x) => x.event === 'invalidate' && x.data.type === 'nav_prefs').length >= 1,
         5_000,
       );
+      const notifyDeadline = Date.now() + 2_000;
+      while (payloads.length === 0 && Date.now() < notifyDeadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
       expect(bobStream.events.some((x) => x.event === 'invalidate' && x.data.type === 'nav_prefs')).toBe(false);
       expect(payloads.length).toBeGreaterThanOrEqual(1);
       for (const p of payloads) {
