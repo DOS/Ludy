@@ -23,6 +23,7 @@ import {
   seekSecondsFromAccessibilityAction,
   seekSecondsFromTrackTap,
 } from './model.ts';
+import { formatMobileClipRangeLabel, type ActiveMobileAudioClip } from './clips.ts';
 import { scopeAudioSnapshotForMeeting } from './playback-sync.ts';
 
 const SEEK_TRACK_ACCESSIBILITY_ACTIONS: ReadonlyArray<{ readonly name: 'increment' | 'decrement' }> = [
@@ -252,6 +253,9 @@ export interface AudioMiniPlayerCardProps {
   onCycleRate: () => void;
   onToggleAutoFollow: () => void;
   onRetry: () => void;
+  activeClip?: ActiveMobileAudioClip | null;
+  onToggleClipLoop?: () => void;
+  onClearClip?: () => void;
 }
 
 export function AudioMiniPlayerCard(props: AudioMiniPlayerCardProps) {
@@ -269,6 +273,9 @@ export function AudioMiniPlayerCard(props: AudioMiniPlayerCardProps) {
     onCycleRate,
     onToggleAutoFollow,
     onRetry,
+    activeClip = null,
+    onToggleClipLoop,
+    onClearClip,
   } = props;
   const palette = usePalette();
   const trackWidthRef = useRef(0);
@@ -307,6 +314,18 @@ export function AudioMiniPlayerCard(props: AudioMiniPlayerCardProps) {
   }
 
   const effectiveSnapshot = scopeMiniPlayerSnapshot(snapshot, meetingId);
+  const normalizedCurrentMeeting = normalizeAudioMeetingId(meetingId);
+  const normalizedClipMeeting = normalizeAudioMeetingId(activeClip?.meetingId);
+  const scopedActiveClip =
+    activeClip &&
+    (!normalizedCurrentMeeting ||
+      (normalizedClipMeeting !== null &&
+        normalizedClipMeeting.toLowerCase() === normalizedCurrentMeeting.toLowerCase())) &&
+    Number.isFinite(activeClip.startSeconds) &&
+    Number.isFinite(activeClip.endSeconds) &&
+    activeClip.endSeconds > activeClip.startSeconds
+      ? activeClip
+      : null;
   const metrics = computeAudioMiniPlayerMetrics(effectiveSnapshot, durationHintSeconds);
   const {
     effectiveDuration,
@@ -371,6 +390,100 @@ export function AudioMiniPlayerCard(props: AudioMiniPlayerCardProps) {
               }}
             />
           ) : null}
+        </View>
+      ) : null}
+
+      {scopedActiveClip ? (
+        <View
+          accessibilityLiveRegion="polite"
+          style={[
+            styles.row,
+            {
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: palette.primary,
+              backgroundColor: palette.badgeBg,
+              gap: 8,
+            },
+          ]}
+        >
+          <Text
+            style={{
+              fontSize: 13,
+              fontWeight: '700',
+              fontVariant: ['tabular-nums'],
+              color: palette.badgeText,
+              flex: 1,
+            }}
+          >
+            {effectiveSnapshot.status === 'playing'
+              ? t('meetings.detail.audio.clipActiveLabel', {
+                  range: formatMobileClipRangeLabel(scopedActiveClip),
+                })
+              : t('meetings.detail.audio.clipPausedLabel', {
+                  range: formatMobileClipRangeLabel(scopedActiveClip),
+                })}
+          </Text>
+          <View style={[styles.actionsRow, { gap: 6, alignItems: 'center' }]}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                scopedActiveClip.loop
+                  ? t('meetings.detail.audio.clipLoopOnA11y')
+                  : t('meetings.detail.audio.clipLoopOffA11y')
+              }
+              accessibilityState={{ selected: scopedActiveClip.loop, disabled: controlsDisabled }}
+              disabled={controlsDisabled}
+              onPress={() => {
+                if (controlsDisabled) return;
+                onToggleClipLoop?.();
+              }}
+              style={{
+                minHeight: 48,
+                minWidth: 48,
+                paddingHorizontal: 10,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: scopedActiveClip.loop ? palette.primary : palette.border,
+                backgroundColor: scopedActiveClip.loop ? palette.primary : palette.background,
+                alignItems: 'center',
+                justifyContent: 'center',
+                opacity: controlsDisabled ? 0.55 : 1,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontWeight: '700',
+                  color: scopedActiveClip.loop ? palette.primaryText : palette.text,
+                }}
+              >
+                {t('meetings.detail.audio.clipLoop')}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('meetings.detail.audio.clipClearA11y')}
+              onPress={() => onClearClip?.()}
+              style={{
+                minHeight: 48,
+                minWidth: 48,
+                paddingHorizontal: 10,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: palette.border,
+                backgroundColor: palette.background,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text style={{ fontSize: 13, fontWeight: '600', color: palette.text }}>
+                {t('meetings.detail.audio.clipClear')}
+              </Text>
+            </Pressable>
+          </View>
         </View>
       ) : null}
 

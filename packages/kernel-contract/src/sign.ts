@@ -3265,6 +3265,69 @@ export const zSignTemplateCreateResult: z.ZodType<ZSignTemplateCreateResultShape
   version: z.number().int(),
 });
 
+// Wave 39C (Slice 114, #12008): 1-click PII-stripped conversion from envelope to reusable template.
+export const SIGN_TEMPLATE_ROLE_LABEL_STYLES = ['party_vi', 'signer_en'] as const;
+export const zSignTemplateRoleLabelStyle = z.enum(SIGN_TEMPLATE_ROLE_LABEL_STYLES);
+export type SignTemplateRoleLabelStyle = z.infer<typeof zSignTemplateRoleLabelStyle>;
+
+export type SignTemplateCreateFromEnvelopeInput = {
+  envelopeId: string;
+  title?: string | undefined;
+  description?: string | null | undefined;
+  routingMode?: (typeof SIGN_ROUTING_MODES)[number] | undefined;
+  allowDelegation?: boolean | undefined;
+  subject?: string | null | undefined;
+  message?: string | null | undefined;
+  expiresInHours?: number | null | undefined;
+  roleLabelStyle?: SignTemplateRoleLabelStyle | undefined;
+  status?: 'draft' | 'active' | undefined;
+  idempotencyKey?: string | undefined;
+};
+
+export const zSignTemplateCreateFromEnvelopeInput: z.ZodType<
+  SignTemplateCreateFromEnvelopeInput,
+  SignTemplateCreateFromEnvelopeInput
+> = z.strictObject({
+  envelopeId: zId,
+  title: z.string().trim().min(1).max(300).optional(),
+  description: z.string().trim().max(2000).nullable().optional(),
+  routingMode: zSignRoutingMode.optional(),
+  allowDelegation: z.boolean().optional(),
+  subject: z.string().trim().max(300).nullable().optional(),
+  message: z.string().trim().max(5000).nullable().optional(),
+  expiresInHours: z.number().int().min(1).max(8760).nullable().optional(),
+  roleLabelStyle: zSignTemplateRoleLabelStyle.optional(),
+  status: z.enum(['draft', 'active']).optional(),
+  idempotencyKey: zId.optional(),
+});
+
+export type SignTemplateCreateFromEnvelopeResult = {
+  templateId: string;
+  title: string;
+  status: (typeof SIGN_TEMPLATE_STATUSES)[number];
+  inspectStatus: (typeof SIGN_INSPECT_STATUSES)[number];
+  version: number;
+  rolesCount: number;
+  fieldsCount: number;
+  documentCount: number;
+  strippedPii: true;
+};
+
+export const zSignTemplateCreateFromEnvelopeResult: z.ZodType<
+  SignTemplateCreateFromEnvelopeResult,
+  SignTemplateCreateFromEnvelopeResult
+> = z.strictObject({
+  templateId: zId,
+  title: z.string(),
+  status: zSignTemplateStatus,
+  inspectStatus: zSignInspectStatus,
+  version: z.number().int(),
+  rolesCount: z.number().int().min(0),
+  fieldsCount: z.number().int().min(0),
+  documentCount: z.number().int().min(1),
+  strippedPii: z.literal(true),
+});
+
 export const SIGN_DOCX_TO_PDF_WARNINGS = [
   'floating_shapes_skipped',
   'ole_objects_skipped',

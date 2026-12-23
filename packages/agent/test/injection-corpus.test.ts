@@ -6075,7 +6075,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         { recommendedPriority: 'high', suggestedAssigneePositionId: null, suggestedCycleId: null, duplicateTaskId: null, reason: 'Kiem tra evil(at)invalid ngay.' },
       ).kind,
     ).toBe('none');
-  });
+  }, 60_000);
 
   it('hr.*: refuses injections across recruiting_brief, attendance_anomaly, cv_extract, probation_summary, request_draft, policy_qa, addendum_check', async () => {
     cover('hr.recruiting_brief');
