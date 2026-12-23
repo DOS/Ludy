@@ -60060,6 +60060,8 @@ export const vi = {
       summaryExpiredAt: 'Hồ sơ đã hết hạn vào {time}.',
       summaryExpiredGeneric: 'Hồ sơ này đã quá hạn ký.',
       summaryVoidedWithReason: 'Lý do hủy: "{reason}"',
+      voidReasonBulkSendCancelled: 'Đợt gửi hàng loạt đã bị hủy',
+      voidReasonSupersededByRevision: 'Đã được thay thế bởi phiên bản mới hơn',
       summaryVoidedAt: 'Hồ sơ đã bị hủy vào {time}.',
       summaryVoidedGeneric: 'Hồ sơ này đã bị hủy trước khi hoàn tất.',
       docsCarryForward: '{count} tài liệu gốc (chưa đóng dấu)',

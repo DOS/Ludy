@@ -203,7 +203,7 @@ export function buildRecoveryContext(
     .map((signer) => signer.name.trim())
     .filter((name) => name.length > 0);
   const recipientPreviewNames = recipientNames.slice(0, RECIPIENT_PREVIEW_LIMIT);
-  const extraRecipientCount = Math.max(0, signers.length - recipientPreviewNames.length);
+  const extraRecipientCount = Math.max(0, recipientNames.length - recipientPreviewNames.length);
   const actionableSignerCount = signers.filter((signer) => signer.signerRole !== 'cc').length;
 
   return {

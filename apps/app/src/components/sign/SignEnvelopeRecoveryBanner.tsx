@@ -195,7 +195,13 @@ export function SignEnvelopeRecoveryBanner({
       ? t('summaryExpiredAt', { time: stoppedTimeText })
       : t('summaryExpiredGeneric');
   } else if (context.reasonText) {
-    reasonSummaryText = t('summaryVoidedWithReason', { reason: context.reasonText });
+    const localizedVoidReason =
+      context.reasonText === 'bulk_send_cancelled'
+        ? t('voidReasonBulkSendCancelled')
+        : context.reasonText === 'Superseded by revision'
+          ? t('voidReasonSupersededByRevision')
+          : context.reasonText;
+    reasonSummaryText = t('summaryVoidedWithReason', { reason: localizedVoidReason });
   } else if (stoppedTimeText) {
     reasonSummaryText = t('summaryVoidedAt', { time: stoppedTimeText });
   } else {
@@ -309,27 +315,33 @@ export function SignEnvelopeRecoveryBanner({
         </div>
 
         {submitError ? (
-          <ErrorText data-testid="sign-recovery-error">{submitError}</ErrorText>
+          <div data-testid="sign-recovery-error">
+            <ErrorText>{submitError}</ErrorText>
+          </div>
         ) : null}
 
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
           <Button
             type="button"
-            className="h-auto min-h-11 whitespace-normal px-4 py-2"
+            className="h-auto min-h-11 whitespace-normal px-4 py-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
             loading={submitting}
+            focusableWhenDisabled
             aria-disabled={submitting || undefined}
             onClick={() => void handleRecoverClick()}
             data-testid="sign-recovery-create-draft-btn"
           >
-            {submitting ? t('recoveringButton') : t('recoverButton')}
+            {t('recoverButton')}
           </Button>
           {onCustomizeRecipients ? (
             <Button
               type="button"
               variant="outline"
-              className="h-auto min-h-11 whitespace-normal px-4 py-2"
-              disabled={submitting}
-              onClick={onCustomizeRecipients}
+              className="h-auto min-h-11 whitespace-normal px-4 py-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+              aria-disabled={submitting || undefined}
+              onClick={() => {
+                if (submitting) return;
+                onCustomizeRecipients();
+              }}
               data-testid="sign-recovery-customize-btn"
             >
               {t('customizeRecipientsButton')}

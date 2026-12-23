@@ -60034,6 +60034,8 @@ export const en = {
       summaryExpiredAt: 'This envelope expired on {time}.',
       summaryExpiredGeneric: 'This envelope has passed its signing deadline.',
       summaryVoidedWithReason: 'Void reason: "{reason}"',
+      voidReasonBulkSendCancelled: 'Bulk send batch was cancelled',
+      voidReasonSupersededByRevision: 'Superseded by a newer revision',
       summaryVoidedAt: 'This envelope was voided on {time}.',
       summaryVoidedGeneric: 'This envelope was voided before completion.',
       docsCarryForward: '{count} original unsealed doc(s)',

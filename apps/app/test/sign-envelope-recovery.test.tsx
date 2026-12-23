@@ -46,7 +46,7 @@ const SAMPLE_SIGNERS: readonly EnvelopeRecoverySignerLike[] = [
   {
     id: 's-1',
     name: 'Nguyễn Minh An',
-    email: 'an@acme.vn',
+    email: 'an@example.com',
     roleLabel: 'Bên A',
     signerRole: 'signer',
     status: 'signed',
@@ -54,7 +54,7 @@ const SAMPLE_SIGNERS: readonly EnvelopeRecoverySignerLike[] = [
   {
     id: 's-2',
     name: 'Trần Thu Hà',
-    email: 'ha@partner.vn',
+    email: 'ha@example.com',
     roleLabel: 'Bên B',
     signerRole: 'signer',
     status: 'declined',
@@ -64,7 +64,7 @@ const SAMPLE_SIGNERS: readonly EnvelopeRecoverySignerLike[] = [
   {
     id: 's-3',
     name: 'Lê Hoàng Nam',
-    email: 'nam@partner.vn',
+    email: 'nam@example.com',
     roleLabel: 'Kế toán',
     signerRole: 'cc',
     status: 'waiting',
@@ -380,6 +380,7 @@ describe('SignEnvelopeRecoveryBanner mounted DOM behavior (Wave 41D, Slice 125, 
       autoSend: false,
     });
     expect(recoverBtn?.getAttribute('aria-disabled')).toBe('true');
+    expect(recoverBtn?.getAttribute('disabled')).toBeNull();
 
     await act(async () => {
       resolveRecover?.();
@@ -455,6 +456,32 @@ describe('SignEnvelopeRecoveryBanner mounted DOM behavior (Wave 41D, Slice 125, 
 
     expect(textOf(findByTestId(container, 'sign-recovery-reason-summary'))).toContain(
       'Wrong unit price on line 2',
+    );
+
+    // System voidReason localized in VI
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <SignEnvelopeRecoveryBanner
+            orgSlug="acme"
+            envelopeId="env-void-sys-1"
+            envelopeTitle="Hợp đồng mẫu"
+            status="voided"
+            sourceKind="standalone"
+            role="member"
+            canDuplicate={true}
+            hasSourceDocument={true}
+            documentCount={1}
+            fieldCount={1}
+            signers={SAMPLE_SIGNERS.slice(0, 1)}
+            voidReason="bulk_send_cancelled"
+            onRecoverDraft={onRecoverDraft}
+          />
+        </IntlProvider>,
+      );
+    });
+    expect(textOf(findByTestId(container, 'sign-recovery-reason-summary'))).toContain(
+      'Đợt gửi hàng loạt đã bị hủy',
     );
 
     // Confidential hr_contract -> must render nothing
