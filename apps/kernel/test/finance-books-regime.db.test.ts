@@ -12,6 +12,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 import { contextToken } from './context-token.ts';
 
@@ -96,7 +97,7 @@ suite('finance books regime per legal entity (#1403)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
-    appPool = new pg.Pool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 });
+    appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 });
     kyselyPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 2 });
     db = createDb(kyselyPool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
@@ -127,10 +128,7 @@ suite('finance books regime per legal entity (#1403)', () => {
     await appPool?.end();
     await kyselyPool?.end();
     if (!ADMIN) return;
-    const root = new pg.Client({ connectionString: ADMIN });
-    await root.connect();
-    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await root.end();
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   it('seeds the TT99 chart, which every org reads and none writes, and whose codes never change', async () => {

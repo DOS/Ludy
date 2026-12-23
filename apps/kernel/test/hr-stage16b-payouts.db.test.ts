@@ -28,6 +28,7 @@ import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { contractorVietQrGet, hrCommands, hrQueries } from '@ludy/mod-hr';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { enterUser } from './context-token.ts';
+import { createTestDatabase, dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -146,9 +147,7 @@ suite('HR Stage 16B contractor payouts, 10%/20% PIT, VietQR & TT133/TT99 ledger 
   }
 
   beforeAll(async () => {
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`CREATE DATABASE ${dbName}`);
-    await rootPool.end();
+    await createTestDatabase(ADMIN as string, dbName);
 
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
@@ -178,9 +177,7 @@ suite('HR Stage 16B contractor payouts, 10%/20% PIT, VietQR & TT133/TT99 ledger 
   afterAll(async () => {
     await Promise.all([adminPool?.end(), appPool?.end()]);
     if (!ADMIN) return;
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await rootPool.end();
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   it('computes 0%/10%/20% PIT & split_payment_warning, enforces MFA approve/VietQR & isolation, and creates balanced TT133 proposals', async () => {

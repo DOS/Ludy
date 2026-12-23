@@ -43,6 +43,7 @@ import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { hashSigningToken, signCommands, signQueries } from '@ludy/mod-sign';
 import { AVAILABLE_MODULES } from '../src/config.ts';
 import { SIGN_ACTOR } from '../src/sign-worker.ts';
+import { dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -269,7 +270,7 @@ suite('SG2 Home contact attention signals and sign.signals.opened on PostgreSQL 
       return url.toString();
     };
     pool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 6 });
-    appPool = new pg.Pool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 });
+    appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 3 });
     workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 3 });
     db = createDb(pool);
 
@@ -293,10 +294,7 @@ suite('SG2 Home contact attention signals and sign.signals.opened on PostgreSQL 
     await appPool?.end();
     await workerPool?.end();
     if (!ADMIN) return;
-    const root = new pg.Client({ connectionString: ADMIN });
-    await root.connect();
-    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await root.end();
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   async function setupOrg() {
