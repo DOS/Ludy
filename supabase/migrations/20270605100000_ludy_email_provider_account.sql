@@ -731,7 +731,7 @@ BEGIN
       SELECT sd.domain
       FROM ludy_email.sender_domain sd
       WHERE sd.org_id = a.org_id AND sd.status = 'verified'
-      ORDER BY sd.verified_at ASC NULLS LAST, sd.id ASC
+      ORDER BY sd.is_default DESC, sd.verified_at DESC NULLS LAST, sd.created_at, sd.domain
       LIMIT 1
     ) AS default_sender_domain
   FROM ludy_kernel.mail_message m
@@ -972,7 +972,7 @@ TO ludy_worker;
 -- 6b. Restate ludy_kernel.mail_queued_due() for per-row ambiguous retry safety,
 --     same-account pinning, and BYO auth_error pause on email.* mail (#11940)
 -- ============================================================================
--- migration-lint: cross-module #11940 update ludy_kernel.mail_queued_due for per-row retry_safety, account-pinned ambiguous retries, and BYO auth_error pause on email.* rows
+-- migration-lint: cross-module #11940 update ludy_kernel.mail_queued_due for per-row retry_safety, account-pinned ambiguous retries, and BYO auth_error/broker pause on email.* rows
 CREATE OR REPLACE FUNCTION ludy_kernel.mail_queued_due(p_limit int, p_stale_seconds int, p_retry_ambiguous boolean)
 RETURNS TABLE (org_id uuid, message_id uuid, stream text, state text, attempts int)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -999,7 +999,10 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
           FROM ludy_email.provider_account pa
           WHERE pa.org_id = m.org_id
             AND pa.is_active IS TRUE
-            AND pa.status = 'auth_error'
+            AND (
+              pa.status = 'auth_error'
+              OR pg_catalog.current_setting('ludy.byo_broker_ready', true) = 'false'
+            )
             AND ludy_kernel.org_app_on(m.org_id, 'email')
         )
       )
@@ -1028,6 +1031,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       AND (
         (
           pa.id IS NOT NULL
+          AND COALESCE(pg_catalog.current_setting('ludy.byo_broker_ready', true), 'true') <> 'false'
           AND pa.status = 'active'
           AND pa.provider = 'resend'
           AND e.target = 'resend'

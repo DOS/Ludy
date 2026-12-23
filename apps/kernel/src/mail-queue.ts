@@ -13,7 +13,7 @@ import {
   type EmailByoProvider,
   type EmailProviderOutboundSecretPayload,
 } from '@ludy/kernel-contract';
-import { memberBriefingRuntime, DomainError, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import { CredentialError, memberBriefingRuntime, DomainError, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import {
   createPostmarkProvider,
   createResendProvider,
@@ -150,12 +150,28 @@ export async function mailHeld(db: Db): Promise<boolean> {
 }
 
 // One pass: queues the mail that is due and records the sends that lost their worker. Returns how many it queued.
-export async function sweepMail(boss: Sender, workerDb: Db, runtime: Runtime, mailer: MailProvider): Promise<number> {
+export async function sweepMail(
+  boss: Sender,
+  workerDb: Db,
+  runtime: Runtime,
+  mailer: MailProvider,
+  broker?: CredentialBroker | null,
+): Promise<number> {
   // The operator's mail switch (#886): nothing is queued while it is on; the mail stays queued and goes out after.
   if (await mailHeld(workerDb)) return 0;
   const repeatable = mailer.enabled && (mailer.sendRetrySafety === 'idempotent' || mailer.sendRetrySafety === 'safe');
-  const { rows } = await sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
-    SELECT org_id, message_id, stream, state, attempts FROM ludy_kernel.mail_queued_due(${SWEEP_LIMIT}::int, ${MAIL_STALE_SECONDS}::int, ${repeatable}::boolean)`.execute(workerDb);
+  const byoBrokerReady = broker === undefined ? true : Boolean(broker && broker.id !== 'none');
+  if (!byoBrokerReady) {
+    opsAlert('[mail] ALERT BYO email provider credential broker unavailable; skipping BYO email.* rows in sweep');
+  }
+  const { rows } = byoBrokerReady
+    ? await sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
+        SELECT org_id, message_id, stream, state, attempts FROM ludy_kernel.mail_queued_due(${SWEEP_LIMIT}::int, ${MAIL_STALE_SECONDS}::int, ${repeatable}::boolean)`.execute(workerDb)
+    : await workerDb.transaction().execute(async (trx) => {
+        await sql`SELECT pg_catalog.set_config('ludy.byo_broker_ready', 'false', true)`.execute(trx);
+        return sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
+          SELECT org_id, message_id, stream, state, attempts FROM ludy_kernel.mail_queued_due(${SWEEP_LIMIT}::int, ${MAIL_STALE_SECONDS}::int, ${repeatable}::boolean)`.execute(trx);
+      });
   let queued = 0;
   for (const row of rows) {
     if (row.state === 'stale') {
@@ -265,7 +281,13 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: s
       return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, accountUpdatedAt, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
     }
     secretPayload = parsed.data;
-  } catch {
+  } catch (error) {
+    // Key-rotation skew (worker does not yet hold the sealing key) is a server-side fault, not bad tenant credentials:
+    // pause without failing the mail or flipping provider_account.status to auth_error.
+    if (error instanceof CredentialError && /unknown key/i.test(error.message)) {
+      opsAlert(`[mail] ALERT BYO email provider sealing key ${row.key_id} unknown on worker; pausing BYO dispatch`);
+      return { kind: 'byo_paused', reason: 'BYO_KEY_UNKNOWN' };
+    }
     return { kind: 'byo_failed', accountId: row.account_id, credentialGeneration, accountUpdatedAt, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
   } finally {
     envelopeCopy.fill(0);

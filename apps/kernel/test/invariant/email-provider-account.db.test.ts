@@ -877,13 +877,27 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     expect(unentitledOutcome).toEqual({ action: 'recorded', outcome: 'failed', code: 'EMAIL_UNENTITLED' });
     expect(platformCalls).toEqual(['auth-user@example.test']);
 
-    // 5c. Missing worker broker is a server fault -> pauses BYO dispatch (BYO_BROKER_UNAVAILABLE) without
-    //     failing the mail or corrupting provider_account.status to auth_error.
+    // 5c. Missing worker broker or unknown sealing key (rotation skew) are server-side faults -> pause BYO
+    //     dispatch without failing the mail, corrupting status to auth_error, or starving mail_queued_due.
     const brokerMissingMsg = await worker.execute<{ id: string }>(
       'kernel.byo_test.queue',
       { stream: 'transactional', templateKey: 'email.test_byo', to: 'broker-missing@example.test' },
       { actor: asFreshOwner(sesOrg.owner), orgId: sesOrg.orgId },
     );
+    const sweptWithoutBroker: MailJob[] = [];
+    await sweepMail(
+      {
+        send: async (_q, data) => {
+          sweptWithoutBroker.push(data);
+        },
+      },
+      workerDb,
+      worker,
+      platformMailer,
+      null,
+    );
+    expect(sweptWithoutBroker.some((j) => j.messageId === brokerMissingMsg.id)).toBe(false);
+
     const brokerPausedOutcome = await runMailJob(
       {
         runtime: worker,
@@ -897,12 +911,43 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       { orgId: sesOrg.orgId, messageId: brokerMissingMsg.id },
     );
     expect(brokerPausedOutcome).toEqual({ action: 'none', reason: 'BYO_BROKER_UNAVAILABLE' });
+
+    const unknownKeyOutcome = await runMailJob(
+      {
+        runtime: worker,
+        mailer: platformMailer,
+        templates,
+        broker: vault2Only,
+        publicUrl: 'https://app.ludy.test',
+        bounceDomain: null,
+        workerDb,
+      },
+      { orgId: sesOrg.orgId, messageId: brokerMissingMsg.id },
+    );
+    expect(unknownKeyOutcome).toEqual({ action: 'none', reason: 'BYO_KEY_UNKNOWN' });
+
     const sesAfterMissingBroker = await api.query<EmailProviderGetResult>(
       'email.provider.get',
       {},
       { actor: asFreshOwner(sesOrg.owner), orgId: sesOrg.orgId },
     );
     expect(sesAfterMissingBroker.account?.status).toBe('active');
+
+    // Verify provider_account_worker_for_mail prioritizes is_default = true over an older verified domain.
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_email.sender_domain (org_id, domain, status, is_default, verify_token, dkim_selector, dkim_public_key, verified_at)
+         VALUES
+           ($1, 'older.example.test', 'verified', false, 'tok-old', 's1', 'k1', now() - interval '10 days'),
+           ($1, 'default.example.test', 'verified', true, 'tok-def', 's2', 'k2', now() - interval '1 day')`,
+        [sesOrg.orgId],
+      );
+    });
+    const workerLookupDomain = await workerPool.query<{ default_sender_domain: string | null }>(
+      'SELECT default_sender_domain FROM ludy_email.provider_account_worker_for_mail($1, $2)',
+      [sesOrg.orgId, brokerMissingMsg.id],
+    );
+    expect(workerLookupDomain.rows[0]?.default_sender_domain).toBe('default.example.test');
 
     // 5d. Rotating a Resend API key on the same account increments credential_generation so an ambiguous
     //     Resend send from generation 1 is never double-sent under the new key/team (ACCOUNT_CHANGED).

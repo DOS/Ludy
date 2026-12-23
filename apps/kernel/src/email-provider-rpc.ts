@@ -475,6 +475,7 @@ export async function testEmailProviderAccount(args: {
   actor: UserActor;
   idempotencyKey: string;
   apiBaseUrl: string;
+  beforeOutbound?: () => void;
   fetch?: typeof fetch;
 }): Promise<EmailProviderTestResult> {
   const broker = requireBroker(args.broker);
@@ -486,6 +487,9 @@ export async function testEmailProviderAccount(args: {
   if (!existing) {
     throw new DomainError('EMAIL_PROVIDER_NOT_FOUND', 404, 'Chưa có nhà cung cấp email riêng nào được kết nối');
   }
+  // Apply outbound rate limits strictly after owner + fresh MFA + active account checks succeed so unauthorized
+  // callers or stale-MFA retries cannot exhaust the org or process-wide test budget.
+  args.beforeOutbound?.();
 
   let payload: EmailProviderOutboundSecretPayload | null = null;
   let check: EmailProviderHealthCheckResult;
