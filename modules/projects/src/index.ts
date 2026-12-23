@@ -182,8 +182,10 @@ export {
   type ProjectProofRevisionDownloadMeta,
 };
 import {
+  projectProofAdvisorCommands,
   projectProofAdvisorQueries,
   projectProofAdvisorSource,
+  projectProofApplyProposal,
   stripProofAdvisorPii,
   type ProjectProofAdvisorLinkedTaskSource,
   type ProjectProofAdvisorPinSource,
@@ -192,8 +194,10 @@ import {
   type ProjectProofAdvisorSource,
 } from './proof-advisor.ts';
 export {
+  projectProofAdvisorCommands,
   projectProofAdvisorQueries,
   projectProofAdvisorSource,
+  projectProofApplyProposal,
   stripProofAdvisorPii,
   type ProjectProofAdvisorLinkedTaskSource,
   type ProjectProofAdvisorPinSource,
@@ -1467,6 +1471,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectSnagCommands,
   ...projectWarrantyCommands,
   ...projectProofCommands,
+  ...projectProofAdvisorCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [

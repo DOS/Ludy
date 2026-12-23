@@ -4995,6 +4995,7 @@ export function ProjectDetailView({
                     projectId={activeProjectId}
                     proof={activeProof}
                     canManage={project.canManage}
+                    disabled={project.status === 'archived'}
                     onReload={onReload}
                   />
                 </Suspense>

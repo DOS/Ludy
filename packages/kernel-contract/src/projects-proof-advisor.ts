@@ -139,3 +139,21 @@ export const zProjectProofAdvisorResult = z.strictObject({
   humanApprovalRequired: z.literal(true),
 });
 export type ProjectProofAdvisorResult = z.infer<typeof zProjectProofAdvisorResult>;
+
+export const zProjectProofApplyProposalInput = z.strictObject({
+  projectId: zId,
+  proofId: zId,
+  title: z.string().trim().min(1).max(300),
+  description: z.string().trim().max(10_000).optional(),
+  priority: zProjectProofAdvisorPriority.default('medium'),
+  pinIds: z.array(zId).min(1).max(PROJECT_PROOF_ADVISOR_PINS_PER_GROUP_MAX),
+  assigneePositionId: zId.nullable().optional(),
+});
+export type ProjectProofApplyProposalInput = z.input<typeof zProjectProofApplyProposalInput>;
+
+export const zProjectProofApplyProposalResult = z.strictObject({
+  taskId: zId,
+  linkedPinIds: z.array(zId).max(PROJECT_PROOF_ADVISOR_PINS_PER_GROUP_MAX),
+  tainted: z.literal(true),
+});
+export type ProjectProofApplyProposalResult = z.infer<typeof zProjectProofApplyProposalResult>;

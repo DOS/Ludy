@@ -54915,6 +54915,7 @@ export const vi = {
       },
       proof: {
         advisor_source: 'Tổng hợp dữ liệu bản duyệt, phiên bản và ghim góp ý đã lược bỏ PII cho tư vấn tổng hợp góp ý',
+        apply_proposal: 'Áp dụng đề xuất công việc từ tư vấn góp ý bản duyệt',
         archive: 'Lưu trữ bản duyệt bàn giao dự án',
         create: 'Tạo bản duyệt bàn giao dự án',
         decide: 'Ghi nhận quyết định duyệt hoặc yêu cầu chỉnh sửa bản bàn giao',

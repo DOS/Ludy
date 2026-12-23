@@ -665,6 +665,7 @@ export function verifyProjectProofAdvisorOutput(
   }
 
   const verifiedProposals: ProjectProofAdvisorTaskProposalAgent[] = [];
+  const usedProposalPinIds = new Set<string>();
   for (let i = 0; i < output.taskProposals.length; i += 1) {
     const raw = output.taskProposals[i];
     if (!raw || typeof raw !== 'object') return null;
@@ -680,10 +681,17 @@ export function verifyProjectProofAdvisorOutput(
     const seenPropPins = new Set<string>();
     const resolvedPins: ProjectProofAdvisorPinAgent[] = [];
     for (const pinId of raw.pinIds) {
-      if (typeof pinId !== 'string' || seenPropPins.has(pinId)) return null;
+      if (
+        typeof pinId !== 'string' ||
+        seenPropPins.has(pinId) ||
+        usedProposalPinIds.has(pinId)
+      ) {
+        return null;
+      }
       const pin = pinById.get(pinId);
-      if (!pin) return null;
+      if (!pin || pin.status !== 'open') return null;
       seenPropPins.add(pinId);
+      usedProposalPinIds.add(pinId);
       resolvedPins.push(pin);
     }
 

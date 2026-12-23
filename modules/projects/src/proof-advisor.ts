@@ -18,22 +18,32 @@ import {
   PROJECT_PROOF_ADVISOR_PROPOSALS_MAX,
   PROJECT_PROOF_ADVISOR_REVISIONS_SCAN_MAX,
   zProjectProofAdvisorInput,
+  zProjectProofApplyProposalInput,
   type ProjectProofAdvisorChangeKind,
   type ProjectProofAdvisorCluster,
   type ProjectProofAdvisorFlagCode,
   type ProjectProofAdvisorPriority,
   type ProjectProofAdvisorStats,
   type ProjectProofAdvisorTaskProposal,
+  type ProjectProofApplyProposalResult,
   type ProjectProofDecision,
   type ProjectProofKind,
   type ProjectProofPinAuthorKind,
   type ProjectProofPinStatus,
   type ProjectProofStatus,
 } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type QueryDef } from '@ludy/kernel-runtime';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  type CommandDef,
+  type QueryDef,
+} from '@ludy/kernel-runtime';
+import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { toDateString } from './expenses.ts';
+import { allocateProjectTaskNumber } from './github.ts';
 import { loadProjectsAiMeta } from './roadmap.ts';
-import { READERS, assertCanManage, loadProject, userOf } from './shared.ts';
+import { READERS, WRITERS, assertCanManage, assertNotArchived, loadProject, userOf } from './shared.ts';
 import { checkProjectsVyAccess } from './tasks-from-note.ts';
 
 const STEALTH_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]/gu;
@@ -143,7 +153,8 @@ export function stripProofAdvisorPii(
     const sorted = [...new Set(extraRedactTokens.map((t) => t.trim()).filter((t) => t.length >= 3))]
       .sort((a, b) => b.length - a.length);
     for (const token of sorted) {
-      const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(token)}(?![\\p{L}\\p{N}])`, 'giu');
+      const flags = !/[\s@./:]/.test(token) ? 'gu' : 'giu';
+      const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(token)}(?![\\p{L}\\p{N}])`, flags);
       text = text.replace(re, '[redacted-name]');
     }
   }
@@ -589,6 +600,12 @@ function buildDeterministicClientReply(args: {
 }): string {
   const { locale, proofCode, stats, clusterCount, hasScopeChange } = args;
   if (locale === 'en') {
+    if (stats.totalPinCount === 0) {
+      return sliceUtf16Safe(
+        `Proof ${proofCode} is ready for your review. No markup comments have been recorded yet. Please share any feedback directly on the proof or confirm your sign-off when ready.`,
+        1200,
+      );
+    }
     if (stats.openPinCount === 0) {
       return sliceUtf16Safe(
         `Thank you for reviewing proof ${proofCode}. All ${stats.resolvedPinCount} recorded markup point(s) have been addressed. Please review the latest revision and confirm your sign-off when ready.`,
@@ -600,6 +617,12 @@ function buildDeterministicClientReply(args: {
       : '';
     return sliceUtf16Safe(
       `Thank you for your feedback on proof ${proofCode}. We have reviewed and grouped ${stats.openPinCount} open comment(s) into ${clusterCount} focus area(s) for our team to update in the next revision.${scopeLine} We will notify you as soon as the updated revision is ready for review.`,
+      1200,
+    );
+  }
+  if (stats.totalPinCount === 0) {
+    return sliceUtf16Safe(
+      `Bản duyệt ${proofCode} đã sẵn sàng để Quý khách kiểm tra. Hiện chưa có điểm góp ý nào được ghi nhận. Kính mời Quý khách để lại góp ý trực tiếp trên bản duyệt hoặc xác nhận phê duyệt khi phù hợp.`,
       1200,
     );
   }
@@ -733,15 +756,21 @@ export const projectProofAdvisorSource = defineQuery({
     }
 
     const [revisionRows, pinRows, aiAccess, aiMeta] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_projects.project_deliverable_proof_revision')
-        .select(['id', 'revision_no', 'filename', 'page_count', 'notes', 'uploaded_by', 'created_at'])
-        .where('org_id', '=', ctx.orgId)
-        .where('project_id', '=', project.id)
-        .where('proof_id', '=', proofRow.id)
-        .orderBy('revision_no', 'desc')
-        .limit(PROJECT_PROOF_ADVISOR_REVISIONS_SCAN_MAX)
-        .execute() as Promise<RawRevisionRow[]>,
+      (async () => {
+        let q = ctx.trx
+          .selectFrom('ludy_projects.project_deliverable_proof_revision')
+          .select(['id', 'revision_no', 'filename', 'page_count', 'notes', 'uploaded_by', 'created_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('proof_id', '=', proofRow.id);
+        if (input.revisionId) {
+          q = q.where('id', '=', input.revisionId);
+        }
+        return (await q
+          .orderBy('revision_no', 'desc')
+          .limit(PROJECT_PROOF_ADVISOR_REVISIONS_SCAN_MAX)
+          .execute()) as RawRevisionRow[];
+      })(),
       (async () => {
         let q = ctx.trx
           .selectFrom('ludy_projects.project_deliverable_proof_pin')
@@ -776,13 +805,13 @@ export const projectProofAdvisorSource = defineQuery({
       loadProjectsAiMeta(ctx.trx, ctx.orgId),
     ]);
 
-    const linkedTaskIds = [
+    const allLinkedTaskIds = [
       ...new Set(
         pinRows
           .map((p) => p.linked_task_id)
           .filter((id): id is string => typeof id === 'string' && id.length > 0),
       ),
-    ].slice(0, PROJECT_PROOF_ADVISOR_LINKED_TASKS_SCAN_MAX);
+    ];
 
     const userIdsForRedaction = [
       ...new Set(
@@ -797,17 +826,17 @@ export const projectProofAdvisorSource = defineQuery({
     ];
 
     const [linkedTaskRows, memberProfileRows] = await Promise.all([
-      linkedTaskIds.length > 0
+      allLinkedTaskIds.length > 0
         ? (ctx.trx
             .selectFrom('ludy_projects.project_task as pt')
             .innerJoin('ludy_kernel.task as t', (join) =>
               join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'),
             )
-            .select(['t.id as id', 't.title as title', 't.status as status', 't.priority as priority'])
+            .select(['t.id as id', 't.title as title', 't.status as status', 'pt.priority as priority'])
             .where('pt.org_id', '=', ctx.orgId)
             .where('pt.project_id', '=', project.id)
-            .where('t.id', 'in', linkedTaskIds)
-            .limit(PROJECT_PROOF_ADVISOR_LINKED_TASKS_SCAN_MAX)
+            .where('t.id', 'in', allLinkedTaskIds)
+            .limit(PROJECT_PROOF_ADVISOR_PINS_SCAN_MAX)
             .execute() as Promise<RawLinkedTaskRow[]>)
         : Promise.resolve([] as RawLinkedTaskRow[]),
       userIdsForRedaction.length > 0
@@ -896,12 +925,14 @@ export const projectProofAdvisorSource = defineQuery({
       };
     });
 
-    const linkedTasks: ProjectProofAdvisorLinkedTaskSource[] = linkedTaskRows.map((row) => ({
-      id: row.id,
-      title: stripProofAdvisorPii(row.title, 160, dynamicRedactTokens) || 'Task',
-      status: row.status,
-      priority: row.priority,
-    }));
+    const linkedTasks: ProjectProofAdvisorLinkedTaskSource[] = linkedTaskRows
+      .slice(0, PROJECT_PROOF_ADVISOR_LINKED_TASKS_SCAN_MAX)
+      .map((row) => ({
+        id: row.id,
+        title: stripProofAdvisorPii(row.title, 160, dynamicRedactTokens) || 'Task',
+        status: row.status,
+        priority: row.priority,
+      }));
 
     const openPins = pins.filter((p) => p.status === 'open');
     const resolvedPinCount = pins.length - openPins.length;
@@ -943,7 +974,7 @@ export const projectProofAdvisorSource = defineQuery({
     if (stats.unlinkedOpenPinCount > 0) {
       verifiedFlagCodes.push('UNLINKED_OPEN_PINS');
     }
-    if (revisions.length >= 2 || distinctPinRevisions.size >= 2) {
+    if (!input.revisionId && distinctPinRevisions.size >= 2) {
       verifiedFlagCodes.push('MULTI_REVISION_FEEDBACK');
     }
     if (hasScopeChange) {
@@ -995,6 +1026,183 @@ export const projectProofAdvisorSource = defineQuery({
     };
   },
 });
+
+export const projectProofApplyProposal = defineCommand({
+  name: 'projects.proof.apply_proposal',
+  input: zProjectProofApplyProposalInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  target: (input) => ({ type: 'projects.project', id: input.projectId }),
+  handler: async (ctx, input): Promise<ProjectProofApplyProposalResult> => {
+    const userId = userOf(ctx.actor);
+    const uniquePinIds = [...new Set(input.pinIds)].sort();
+
+    // Canonical lock order: read unlocked before nested kernel.task.create_from_template,
+    // then lock project -> project_deliverable_proof -> project_deliverable_proof_pin (ordered by id)
+    // so any conflict rolls back atomically with zero orphan tasks.
+    const initialProject = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(initialProject);
+    assertCanManage(ctx, initialProject, userId);
+
+    const initialProof = await ctx.trx
+      .selectFrom('ludy_projects.project_deliverable_proof')
+      .select(['id', 'code', 'status', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', initialProject.id)
+      .where('id', '=', input.proofId)
+      .executeTakeFirst();
+    if (!initialProof) {
+      throw new DomainError(
+        'PROJECT_PROOF_NOT_FOUND',
+        404,
+        'Không tìm thấy bản duyệt bàn giao này trong dự án',
+      );
+    }
+    if (initialProof.status === 'archived' || initialProof.archived_at !== null) {
+      throw new DomainError('PROJECT_PROOF_ARCHIVED', 409, 'Bản duyệt bàn giao này đã được lưu trữ');
+    }
+
+    const initialPins = await ctx.trx
+      .selectFrom('ludy_projects.project_deliverable_proof_pin')
+      .select(['id', 'linked_task_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', initialProject.id)
+      .where('proof_id', '=', initialProof.id)
+      .where('id', 'in', uniquePinIds)
+      .execute();
+    if (initialPins.length !== uniquePinIds.length) {
+      throw new DomainError(
+        'PROJECT_PROOF_PIN_NOT_FOUND',
+        404,
+        'Không tìm thấy ghim góp ý này trong bản duyệt',
+      );
+    }
+
+    // Always mark tasks created from @Vy proof proposals as tainted=true so AI-authored and
+    // client-portal feedback text never bypasses tainted-run R1+ guardrails.
+    const created = await ctx.run<{ taskId: string }>('kernel.task.create_from_template', {
+      templateId: null,
+      title: sliceUtf16Safe(input.title, 300),
+      description: input.description ? sliceUtf16Safe(input.description, 10_000) : null,
+      due: null,
+      tainted: true,
+    });
+    if (input.assigneePositionId !== undefined && input.assigneePositionId !== null) {
+      await ctx.run('kernel.task.update', {
+        id: created.taskId,
+        assigneePositionId: input.assigneePositionId,
+      });
+    }
+
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+    assertCanManage(ctx, project, userId);
+
+    const columns = await loadProjectColumns(ctx.trx, ctx.orgId, project.id, false);
+    const columnId = columns.length > 0 ? resolveTaskColumnId(columns, null, 'todo') : null;
+    const taskNumber = await allocateProjectTaskNumber(ctx.trx, ctx.orgId, project.id, ctx.now);
+    await ctx.trx
+      .insertInto('ludy_projects.project_task')
+      .values({
+        org_id: ctx.orgId,
+        project_id: project.id,
+        task_id: created.taskId,
+        task_number: taskNumber,
+        column_id: columnId,
+        priority: input.priority,
+        issue_type: 'task',
+        added_by: userId,
+        created_at: ctx.now,
+      })
+      .execute();
+
+    const proof = await ctx.trx
+      .selectFrom('ludy_projects.project_deliverable_proof')
+      .select(['id', 'code', 'status', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.proofId)
+      .forShare()
+      .executeTakeFirst();
+    if (!proof) {
+      throw new DomainError(
+        'PROJECT_PROOF_NOT_FOUND',
+        404,
+        'Không tìm thấy bản duyệt bàn giao này trong dự án',
+      );
+    }
+    if (proof.status === 'archived' || proof.archived_at !== null) {
+      throw new DomainError('PROJECT_PROOF_ARCHIVED', 409, 'Bản duyệt bàn giao này đã được lưu trữ');
+    }
+
+    const lockedPins = await ctx.trx
+      .selectFrom('ludy_projects.project_deliverable_proof_pin')
+      .select(['id', 'linked_task_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('proof_id', '=', proof.id)
+      .where('id', 'in', uniquePinIds)
+      .orderBy('id', 'asc')
+      .forUpdate()
+      .execute();
+    if (lockedPins.length !== uniquePinIds.length) {
+      throw new DomainError(
+        'PROJECT_PROOF_PIN_NOT_FOUND',
+        404,
+        'Không tìm thấy ghim góp ý này trong bản duyệt',
+      );
+    }
+
+    const unlinkedPinIds = lockedPins
+      .filter((p) => p.linked_task_id === null)
+      .map((p) => p.id);
+
+    if (unlinkedPinIds.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_projects.project_deliverable_proof_pin')
+        .set({
+          linked_task_id: created.taskId,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('proof_id', '=', proof.id)
+        .where('id', 'in', unlinkedPinIds)
+        .execute();
+    }
+
+    ctx.audit({
+      projectId: project.id,
+      proofId: proof.id,
+      taskId: created.taskId,
+      pinIds: uniquePinIds,
+      linkedPinIds: unlinkedPinIds,
+      tainted: true,
+    });
+    await ctx.emit('projects.task.created', {
+      projectId: project.id,
+      taskId: created.taskId,
+      via: 'projects.proof_advisor_proposal',
+    });
+    await ctx.emit('projects.proof.proposal_applied', {
+      projectId: project.id,
+      proofId: proof.id,
+      taskId: created.taskId,
+      linkedPinIds: unlinkedPinIds,
+    });
+
+    return {
+      taskId: created.taskId,
+      linkedPinIds: unlinkedPinIds,
+      tainted: true,
+    };
+  },
+});
+
+export const projectProofAdvisorCommands: CommandDef<unknown, unknown>[] = [
+  projectProofApplyProposal as unknown as CommandDef<unknown, unknown>,
+];
 
 export const projectProofAdvisorQueries: QueryDef<unknown, unknown>[] = [
   projectProofAdvisorSource as unknown as QueryDef<unknown, unknown>,

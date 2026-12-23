@@ -41827,7 +41827,7 @@ export const en = {
       copiedReplyBtn: 'Copied',
       copiedReplyToast: 'Copied client reply draft to clipboard.',
       copyReplyFailed: 'Unable to copy automatically; select and copy the text manually.',
-      clientReplyNoAutoSendNote: 'Ludy never auto-sends client messages or emails; review and edit before sending.',
+      clientReplyNoAutoSendNote: 'Messages are never sent automatically; review and edit before sending to your client.',
       changeKinds: {
         minor_fix: 'Minor fix',
         revision_request: 'Revision request',
@@ -54889,6 +54889,7 @@ export const en = {
       },
       proof: {
         advisor_source: 'Gather PII-stripped deliverable proof, revision, and pin data for feedback consolidation advisor',
+        apply_proposal: 'Apply a proof advisor follow-up task proposal and link proof pins',
         archive: 'Archive a project deliverable proof',
         create: 'Create a project deliverable proof',
         decide: 'Record an approval or revision request on a deliverable proof',

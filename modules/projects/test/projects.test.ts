@@ -483,6 +483,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.set_owner',
       'projects.project.set_status',
       'projects.project.update',
+      'projects.proof.apply_proposal',
       'projects.proof.archive',
       'projects.proof.create',
       'projects.proof.decide',
@@ -871,6 +872,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.material.return' ||
         command.name === 'projects.snag.link_task' ||
         command.name === 'projects.proof.pin_link_task' ||
+        command.name === 'projects.proof.apply_proposal' ||
         command.name === 'projects.warranty.request_retention_release' ||
         command.name === 'projects.warranty.spawn_maintenance_task'
       ) {

@@ -175,6 +175,8 @@ import {
 import {
   zProjectProofAdvisorInput,
   zProjectProofAdvisorResult,
+  zProjectProofApplyProposalInput,
+  zProjectProofApplyProposalResult,
 } from './projects-proof-advisor.ts';
 import {
   zProjectCostControlAuditInput,
@@ -2521,6 +2523,9 @@ export const projectsContract = {
     advise: oc
       .input(zProjectProofAdvisorInput)
       .output(zProjectProofAdvisorResult),
+    applyProposal: oc
+      .input(zProjectProofApplyProposalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofApplyProposalResult),
   },
   costControl: {
     summary: oc

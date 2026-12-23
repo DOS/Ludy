@@ -105,10 +105,16 @@ export function ProjectProofVyCard({
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const liveUnlinkedPinIds = useMemo(
-    () => new Set(proof.pins.filter((p) => p.linkedTaskId === null).map((p) => p.id)),
-    [proof.pins],
-  );
+  const isReadOnly = isArchived || disabled;
+  const proposalIdempotencyKeysRef = useRef<Map<string, string>>(new Map());
+  const getProposalIdempotencyKey = (proposalId: string): string => {
+    const key = `${projectId}:${proofId}:${proposalId}`;
+    const existing = proposalIdempotencyKeysRef.current.get(key);
+    if (existing) return existing;
+    const created = newIdempotencyKey();
+    proposalIdempotencyKeysRef.current.set(key, created);
+    return created;
+  };
 
   const requestContextRef = useRef<{
     orgId: string | null;
@@ -159,6 +165,7 @@ export function ProjectProofVyCard({
           return;
         }
         setResult(data);
+        proposalIdempotencyKeysRef.current.clear();
         setReplyDraftText(data.clientReplyDraft);
         setSelectedProposalIds(
           data.taskProposals.filter((p) => p.unlinkedPinIds.length > 0).map((p) => p.id),
@@ -195,37 +202,22 @@ export function ProjectProofVyCard({
     mutationFn: async (proposalsToApply: readonly ProjectProofAdvisorTaskProposal[]) => {
       const appliedIds: string[] = [];
       for (const proposal of proposalsToApply) {
-        const unlinkedForProposal = proposal.unlinkedPinIds.filter((pid) =>
-          liveUnlinkedPinIds.has(pid),
-        );
-        if (unlinkedForProposal.length === 1 && proposal.pinIds.length === 1) {
-          await client.projects.proofs.pinLinkTask({
+        try {
+          await client.projects.proofs.applyProposal({
             projectId,
             proofId,
-            pinId: unlinkedForProposal[0]!,
-            idempotencyKey: newIdempotencyKey(),
-          });
-        } else {
-          const created = await client.projects.createTask({
-            projectId,
             title: proposal.title,
             description: proposal.description,
-            assigneePositionId: null,
             priority: proposal.priority,
-            issueType: 'task',
-            idempotencyKey: newIdempotencyKey(),
+            pinIds: proposal.pinIds,
+            idempotencyKey: getProposalIdempotencyKey(proposal.id),
           });
-          for (const pinId of unlinkedForProposal) {
-            await client.projects.proofs.pinLinkTask({
-              projectId,
-              proofId,
-              pinId,
-              taskId: created.taskId,
-              idempotencyKey: newIdempotencyKey(),
-            });
-          }
+          appliedIds.push(proposal.id);
+        } catch (err: unknown) {
+          throw Object.assign(err instanceof Error ? err : new Error(String(err)), {
+            appliedIds,
+          });
         }
-        appliedIds.push(proposal.id);
       }
       return appliedIds;
     },
@@ -242,11 +234,30 @@ export function ProjectProofVyCard({
       setActionNotice(t('appliedProposalsToast', { count: appliedIds.length }));
       onReload?.();
     },
-    onError: (err, _vars, ctx) => {
+    onError: async (err, _vars, ctx) => {
+      const partialApplied =
+        err && typeof err === 'object' && 'appliedIds' in err && Array.isArray(err.appliedIds)
+          ? (err.appliedIds as string[])
+          : [];
+      if (partialApplied.length > 0 && isSameOrgAndEpoch(ctx)) {
+        await queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
+      }
       if (isStaleWriteContext(ctx)) return;
+      if (partialApplied.length > 0) {
+        setAppliedProposalIds((prev) => [...new Set([...prev, ...partialApplied])]);
+        setSelectedProposalIds((prev) => prev.filter((id) => !partialApplied.includes(id)));
+        setConfirmApplyOpen(false);
+        setActionNotice(t('appliedProposalsToast', { count: partialApplied.length }));
+        onReload?.();
+      }
       setActionError(errorMessage(err));
     },
   });
+
+  const liveUnlinkedPinIds = useMemo(
+    () => new Set(proof.pins.filter((p) => p.linkedTaskId === null).map((p) => p.id)),
+    [proof.pins],
+  );
 
   const resetMutationsRef = useRef(() => {});
   resetMutationsRef.current = () => {
@@ -263,6 +274,7 @@ export function ProjectProofVyCard({
       seq: requestContextRef.current.seq + 1,
     };
     resetMutationsRef.current();
+    proposalIdempotencyKeysRef.current.clear();
     setResult(initialResult ?? null);
     setReplyDraftText(initialResult?.clientReplyDraft ?? '');
     setSelectedProposalIds(
@@ -304,7 +316,7 @@ export function ProjectProofVyCard({
   };
 
   const handleConfirmApplySelected = () => {
-    if (isArchived || actionableSelectedProposals.length === 0 || applyProposalsMutation.isPending) {
+    if (isReadOnly || actionableSelectedProposals.length === 0 || applyProposalsMutation.isPending) {
       return;
     }
     setActionError(null);
@@ -529,8 +541,8 @@ export function ProjectProofVyCard({
                             {t('pageBadge', { page: pageNo })}
                           </Badge>
                         ))}
-                        {cluster.pinNos.map((pinNo) => (
-                          <Badge key={`pin-${pinNo}`} variant="secondary">
+                        {cluster.pinNos.map((pinNo, idx) => (
+                          <Badge key={`pin-${cluster.pinIds[idx] ?? idx}`} variant="secondary">
                             #{pinNo}
                           </Badge>
                         ))}
@@ -557,7 +569,7 @@ export function ProjectProofVyCard({
                 <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                   {t('proposalsHeading', { count: result.taskProposals.length })}
                 </h4>
-                {result.taskProposals.length > 0 && !isArchived && (
+                {result.taskProposals.length > 0 && !isReadOnly && (
                   <Button
                     type="button"
                     size="sm"
@@ -577,7 +589,7 @@ export function ProjectProofVyCard({
                 )}
               </div>
 
-              {isArchived && result.taskProposals.length > 0 && (
+              {isReadOnly && result.taskProposals.length > 0 && (
                 <p className="text-xs text-muted-foreground">{t('archivedReadOnlyHint')}</p>
               )}
 
@@ -606,7 +618,7 @@ export function ProjectProofVyCard({
                             <Checkbox
                               id={checkboxId}
                               checked={isChecked}
-                              disabled={isArchived || isApplied || applyProposalsMutation.isPending}
+                              disabled={isReadOnly || isApplied || applyProposalsMutation.isPending}
                               onCheckedChange={(checked) =>
                                 handleToggleProposal(proposal.id, checked === true)
                               }
@@ -644,8 +656,8 @@ export function ProjectProofVyCard({
                                   {t('pageBadge', { page: pageNo })}
                                 </Badge>
                               ))}
-                              {proposal.pinNos.map((pinNo) => (
-                                <Badge key={`p-pin-${pinNo}`} variant="secondary">
+                              {proposal.pinNos.map((pinNo, idx) => (
+                                <Badge key={`p-pin-${proposal.pinIds[idx] ?? idx}`} variant="secondary">
                                   #{pinNo}
                                 </Badge>
                               ))}
@@ -663,7 +675,7 @@ export function ProjectProofVyCard({
                 </div>
               )}
 
-              {confirmApplyOpen && actionableSelectedProposals.length > 0 && (
+              {!isReadOnly && confirmApplyOpen && actionableSelectedProposals.length > 0 && (
                 <div
                   className="rounded-md border border-border bg-muted/40 p-3 space-y-2"
                   data-testid="proof-vy-confirm-apply-box"

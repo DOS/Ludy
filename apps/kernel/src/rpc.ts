@@ -16262,6 +16262,9 @@ export function createRpcHandler(
             );
           }),
         ),
+        applyProposal: os.projects.proofs.applyProposal.handler(
+          projectsCommand('projects.proof.apply_proposal'),
+        ),
       },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>

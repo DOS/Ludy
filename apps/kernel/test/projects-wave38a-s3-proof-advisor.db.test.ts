@@ -29,6 +29,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   zProjectProofAdvisorResult,
+  type ProjectProofApplyProposalResult,
   type ProjectProofMutateResult,
   type ProjectProofPinMutateResult,
   type ProjectProofRevisionUploadResult,
@@ -230,7 +231,7 @@ suite('Projects Wave 38A Slice 3: Metered @Vy Proof Feedback Consolidation Advis
         revisionId: rev1Id,
         projectId: proj.projectId,
         proofId,
-        filename: 'homepage-v1-secret@example.com.pdf',
+        filename: 'secret@example.com homepage-v1.pdf',
         contentType: 'application/pdf',
         sizeBytes: 2048,
         sha256: sha256Hex('rev1'),
@@ -327,7 +328,7 @@ suite('Projects Wave 38A Slice 3: Metered @Vy Proof Feedback Consolidation Advis
       projectId: proj.projectId,
       proofId,
       pinId: pin4.pin.id,
-      resolved: true,
+      status: 'resolved',
     });
 
     // Mark pin2 and pin3 as external tainted client pins via admin SQL (simulating public portal submit)
@@ -353,8 +354,9 @@ suite('Projects Wave 38A Slice 3: Metered @Vy Proof Feedback Consolidation Advis
     await exec(orgId, owner.userId, 'projects.proof.decide', {
       projectId: proj.projectId,
       proofId,
+      revisionId: rev2.revision.id,
       decision: 'changes_requested',
-      decisionNote: 'Khach de nghi dieu chinh theo gop y cua Le DeciderSecret',
+      decisionNote: 'Khach de nghi dieu chinh theo gop y cua Le Van DeciderSecret',
     });
 
     // 1. RBAC & tenancy enforcement
@@ -485,6 +487,8 @@ suite('Projects Wave 38A Slice 3: Metered @Vy Proof Feedback Consolidation Advis
     expect(cleanSource.stats.openPinCount).toBe(0);
     expect(cleanSource.verifiedFlagCodes).toContain('NO_OPEN_PINS');
     expect(cleanSource.deterministicTaskProposals).toEqual([]);
+    expect(cleanSource.deterministicClientReplyDraft).not.toContain('0 điểm');
+    expect(cleanSource.deterministicClientReplyDraft).not.toContain('All 0');
 
     // 4. Snapshot DB row counts before AI orchestrator runs to prove ZERO DB writes
     const countRows = async () =>
@@ -533,14 +537,14 @@ suite('Projects Wave 38A Slice 3: Metered @Vy Proof Feedback Consolidation Advis
               clusters: [
                 {
                   title: 'Chỉnh sửa bố cục và cỡ chữ trang 1',
-                  summary: 'Gom ghim #1 và #2 tại trang 1 về cỡ chữ, màu sắc và căn lề.',
+                  summary: 'Gom ghim #1 tại trang 1 trên 2 phiên bản về cỡ chữ, màu sắc và căn lề.',
                   changeKind: 'minor_fix' as const,
                   priority: 'medium' as const,
                   pinIds: [pin1.pin.id, pin2.pin.id],
                 },
                 {
                   title: 'Đề xuất bổ sung phạm vi trang 2',
-                  summary: 'Ghim #3 yêu cầu bổ sung tính năng đặt lịch và trang báo giá mới.',
+                  summary: 'Ghim #2 yêu cầu bổ sung tính năng đặt lịch và trang báo giá mới.',
                   changeKind: 'scope_change' as const,
                   priority: 'high' as const,
                   pinIds: [pin3.pin.id],
@@ -548,27 +552,27 @@ suite('Projects Wave 38A Slice 3: Metered @Vy Proof Feedback Consolidation Advis
               ],
               taskProposals: [
                 {
-                  title: `Cập nhật bố cục trang 1 cho ${input.proof.code} (#2)`,
+                  title: `Cập nhật bố cục trang 1 cho ${input.proof.code} (#1)`,
                   description: 'Điều chỉnh màu sắc và cỡ chữ phần đầu trang theo góp ý khách hàng.',
                   changeKind: 'minor_fix' as const,
                   priority: 'medium' as const,
                   pinIds: [pin2.pin.id],
-                  rationale: 'Ghim #2 từ khách hàng chưa liên kết công việc.',
+                  rationale: 'Ghim #1 từ khách hàng chưa liên kết công việc.',
                 },
                 {
-                  title: `Rà soát yêu cầu phát sinh trang 2 cho ${input.proof.code} (#3)`,
+                  title: `Rà soát yêu cầu phát sinh trang 2 cho ${input.proof.code} (#2)`,
                   description: 'Đánh giá yêu cầu bổ sung tính năng đặt lịch ngoài phạm vi ban đầu.',
                   changeKind: 'scope_change' as const,
                   priority: 'high' as const,
                   pinIds: [pin3.pin.id],
-                  rationale: 'Ghim #3 có dấu hiệu phát sinh phạm vi cần quản lý xác nhận.',
+                  rationale: 'Ghim #2 có dấu hiệu phát sinh phạm vi cần quản lý xác nhận.',
                 },
               ],
               clientReplyDraft: `Cảm ơn Quý khách đã gửi góp ý cho bản duyệt ${input.proof.code} (v${input.proof.currentRevisionNo}). Nhóm đã tổng hợp ${input.stats.openPinCount} ghim mở và sẽ xác nhận phần bổ sung phạm vi trước khi triển khai.`,
               verifiedFlagCodes: [...input.verifiedFlagCodes],
               highlights: [
                 `Bản duyệt ${input.proof.code} có ${input.stats.openPinCount} ghim đang mở trên 2 phiên bản.`,
-                `Ghim #3 có dấu hiệu phát sinh phạm vi cần xác nhận trước khi thực hiện.`,
+                `Ghim #2 có dấu hiệu phát sinh phạm vi cần xác nhận trước khi thực hiện.`,
               ],
             },
             usage: { inputTokens: 150, outputTokens: 110 },
@@ -591,8 +595,8 @@ suite('Projects Wave 38A Slice 3: Metered @Vy Proof Feedback Consolidation Advis
     expect(aiResult.notice).toBeNull();
     expect(recordedFeature).toBe('projects.proof_advisor');
     expect(aiResult.proofTitle).toBe(adminSource.displayProofTitle);
-    // Server-side rehydration verified
-    expect(aiResult.clusters[0]?.pinNos).toEqual([1, 2]);
+    // Server-side rehydration verified (pin1 is rev1 #1, pin2 is rev2 #1)
+    expect(aiResult.clusters[0]?.pinNos).toEqual([1, 1]);
     expect(aiResult.clusters[0]?.hasTaintedClientPin).toBe(true);
     expect(aiResult.taskProposals[0]?.unlinkedPinIds).toEqual([pin2.pin.id]);
     expect(aiResult.taskProposals[1]?.changeKind).toBe('scope_change');
@@ -722,8 +726,58 @@ suite('Projects Wave 38A Slice 3: Metered @Vy Proof Feedback Consolidation Advis
     expect(refusedRes.aiState).toBe('refused');
     expect(zProjectProofAdvisorResult.parse(refusedRes).tainted).toBe(true);
 
-    // 6. ZERO DB writes verified
+    // 6. ZERO DB writes verified during advisor read & AI orchestration
     const afterCounts = await countRows();
     expect(afterCounts).toEqual(beforeCounts);
+
+    // 7. Atomic projects.proof.apply_proposal creates tainted=true task and links all unlinked pins
+    await expect(
+      exec<ProjectProofApplyProposalResult>(
+        orgId,
+        member.userId,
+        'projects.proof.apply_proposal',
+        {
+          projectId: proj.projectId,
+          proofId,
+          title: 'Member cannot apply advisor proposal',
+          priority: 'medium',
+          pinIds: [pin2.pin.id, pin3.pin.id],
+        },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const applied = await exec<ProjectProofApplyProposalResult>(
+      orgId,
+      owner.userId,
+      'projects.proof.apply_proposal',
+      {
+        projectId: proj.projectId,
+        proofId,
+        title: 'Gom cap nhat bo cuc va pham vi tu de xuat @Vy',
+        description: 'Gom ghim #1 va #2 tren ban duyet PRF-001.',
+        priority: 'high',
+        pinIds: [pin2.pin.id, pin3.pin.id],
+      },
+    );
+    expect(applied.tainted).toBe(true);
+    expect(applied.linkedPinIds.sort()).toEqual([pin2.pin.id, pin3.pin.id].sort());
+
+    const taskCheck = await withAdmin(async (c) => {
+      const taskRes = await c.query<{ tainted: boolean; title: string }>(
+        `SELECT tainted, title FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+        [orgId, applied.taskId],
+      );
+      const pinRes = await c.query<{ id: string; linked_task_id: string | null }>(
+        `SELECT id, linked_task_id FROM ludy_projects.project_deliverable_proof_pin
+          WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [orgId, [pin2.pin.id, pin3.pin.id]],
+      );
+      return { task: taskRes.rows[0], pins: pinRes.rows };
+    });
+    expect(taskCheck.task?.tainted).toBe(true);
+    expect(taskCheck.pins).toHaveLength(2);
+    for (const row of taskCheck.pins) {
+      expect(row.linked_task_id).toBe(applied.taskId);
+    }
   }, 60_000);
 });

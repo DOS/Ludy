@@ -15,6 +15,7 @@ import {
   runProjectProofAdvisor,
   verifyProjectProofAdvisorOutput,
   withAiScope,
+  type AiMeter,
   type ProjectProofAdvisorAgentInput,
   type ProjectProofAdvisorModelOutput,
 } from '../src/index.ts';
@@ -426,6 +427,21 @@ describe('projectProofAdvisor (Wave 38A Slice 3)', () => {
       (m) => {
         m.summary = 'Đã phát hiện 99 ghim trên bản duyệt PRF-001.';
       },
+      // Proposal referencing a resolved pin
+      (m) => {
+        m.taskProposals[0]!.pinIds = [PIN_3];
+      },
+      // Two proposals reusing the same open pin
+      (m) => {
+        m.taskProposals.push({
+          title: 'Xử lý trùng ghim #1',
+          description: 'Tạo việc trùng cho ghim #1.',
+          changeKind: 'minor_fix',
+          priority: 'medium',
+          pinIds: [PIN_1],
+          rationale: 'Ghim #1 đã nằm ở đề xuất khác.',
+        });
+      },
     ];
 
     for (const mutate of cases) {
@@ -448,7 +464,7 @@ describe('projectProofAdvisor (Wave 38A Slice 3)', () => {
 
     const budgetRes = await runProjectProofAdvisor(input, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('org-1', 1000, 1000);
+        throw new AiBudgetExhaustedError('org', null);
       },
     });
     expect(budgetRes.mode).toBe('deterministic');
@@ -490,13 +506,13 @@ describe('projectProofAdvisor (Wave 38A Slice 3)', () => {
 
     try {
       const recorded: Array<{ feature: string; input: number; output: number }> = [];
-      const meter = {
-        check: async () => {},
-        record: async (entry: { feature: string; inputTokens: number; outputTokens: number }) => {
+      const meter: AiMeter = {
+        admit: async () => undefined,
+        record: async (call, usage) => {
           recorded.push({
-            feature: entry.feature,
-            input: entry.inputTokens,
-            output: entry.outputTokens,
+            feature: call.feature,
+            input: usage.inputTokens,
+            output: usage.outputTokens,
           });
         },
       };

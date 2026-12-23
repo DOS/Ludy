@@ -71,8 +71,12 @@ vi.mock('../src/lib/api.ts', async () => {
     state.mutationCalls.push({ route, input });
     const handler = state.mutationHandlers.get(route);
     if (handler) return handler(input);
-    if (route === 'projects.createTask') {
-      return Promise.resolve({ taskId: '99999999-9999-4999-8999-999999999991' });
+    if (route === 'projects.proofs.applyProposal') {
+      return Promise.resolve({
+        taskId: '99999999-9999-4999-8999-999999999991',
+        linkedPinIds: [],
+        tainted: true,
+      });
     }
     return Promise.resolve({});
   };
@@ -155,7 +159,6 @@ const REV_1 = '44444444-4444-4444-8444-444444444441';
 const PIN_1 = '55555555-5555-4555-8555-555555555551';
 const PIN_2 = '55555555-5555-4555-8555-555555555552';
 const PIN_3 = '55555555-5555-4555-8555-555555555553';
-const CREATED_TASK_ID = '99999999-9999-4999-8999-999999999991';
 
 function makePin(
   id: string,
@@ -195,6 +198,7 @@ function makeProofDetail(
     code?: string;
     status?: ProjectProofDetail['proof']['status'];
     pins?: ProjectProofPinItem[];
+    canManage?: boolean;
   } = {},
 ): ProjectProofDetail {
   const proofId = overrides.proofId ?? PROOF_A;
@@ -254,6 +258,7 @@ function makeProofDetail(
       },
     ],
     pins,
+    canManage: overrides.canManage ?? true,
   };
 }
 
@@ -431,6 +436,8 @@ describe('ProjectProofVyCard (#12230, Wave 38A Slice 3)', () => {
       ['aiMeter.en', en.aiMeter.features.projects_proof_advisor],
       ['cmd.vi', viMessages.commands.projects.proof.advisor_source],
       ['cmd.en', en.commands.projects.proof.advisor_source],
+      ['cmdApply.vi', viMessages.commands.projects.proof.apply_proposal],
+      ['cmdApply.en', en.commands.projects.proof.apply_proposal],
     ];
 
     for (const [key, val] of allStrings) {
@@ -585,9 +592,27 @@ describe('ProjectProofVyCard (#12230, Wave 38A Slice 3)', () => {
       await waitForAct(() => findByTestId(container, 'proof-vy-confirm-apply-box') !== null);
       expect(state.mutationCalls).toHaveLength(1);
 
-      // Confirm applies both proposals:
-      // - proposal-1 has 2 unlinked pins -> projects.createTask (assigneePositionId: null) + 2x projects.proofs.pinLinkTask with taskId
-      // - proposal-2 has 1 unlinked pin -> 1x projects.proofs.pinLinkTask without taskId
+      // Confirm applies both proposals atomically via projects.proofs.applyProposal:
+      // First attempt fails on proposal-2 mid-batch -> proposal-1 stays marked applied & triggers reload;
+      // retry sends ONLY proposal-2 with the exact same stable idempotencyKey!
+      let proposal2Attempts = 0;
+      const proposal2Keys: string[] = [];
+      state.mutationHandlers.set('projects.proofs.applyProposal', async (rawInput) => {
+        const inp = rawInput as { pinIds: string[]; idempotencyKey: string };
+        if (inp.pinIds.includes(PIN_3)) {
+          proposal2Attempts += 1;
+          proposal2Keys.push(inp.idempotencyKey);
+          if (proposal2Attempts === 1) {
+            throw new Error('TEMPORARY_NETWORK_ERROR');
+          }
+        }
+        return {
+          taskId: '99999999-9999-4999-8999-999999999991',
+          linkedPinIds: inp.pinIds,
+          tainted: true,
+        };
+      });
+
       const confirmBtn = findByTestId(container, 'proof-vy-confirm-apply-btn');
       expect(confirmBtn).not.toBeNull();
       await act(async () => {
@@ -596,44 +621,50 @@ describe('ProjectProofVyCard (#12230, Wave 38A Slice 3)', () => {
       await waitForAct(
         () =>
           findByTestId(container, 'proof-vy-proposal-applied-proposal-1') !== null &&
-          findByTestId(container, 'proof-vy-proposal-applied-proposal-2') !== null,
+          collectText(container).includes('TEMPORARY_NETWORK_ERROR'),
+      );
+      expect(findByTestId(container, 'proof-vy-proposal-applied-proposal-2')).toBeNull();
+      expect(reloadCount).toBe(1);
+
+      // Retry remaining proposal-2 only (proposal-1 must NOT be re-submitted)
+      const retryApplyTrigger = findByTestId(container, 'proof-vy-apply-selected-btn');
+      expect(retryApplyTrigger).not.toBeNull();
+      await act(async () => {
+        clickNode(retryApplyTrigger!);
+      });
+      await waitForAct(() => findByTestId(container, 'proof-vy-confirm-apply-btn') !== null);
+      const retryConfirmBtn = findByTestId(container, 'proof-vy-confirm-apply-btn');
+      await act(async () => {
+        clickNode(retryConfirmBtn!);
+      });
+      await waitForAct(
+        () => findByTestId(container, 'proof-vy-proposal-applied-proposal-2') !== null,
       );
 
       const writeCalls = state.mutationCalls.slice(1);
       expect(writeCalls.map((c) => c.route)).toEqual([
-        'projects.createTask',
-        'projects.proofs.pinLinkTask',
-        'projects.proofs.pinLinkTask',
-        'projects.proofs.pinLinkTask',
+        'projects.proofs.applyProposal',
+        'projects.proofs.applyProposal',
+        'projects.proofs.applyProposal',
       ]);
       expect(writeCalls[0]?.input).toMatchObject({
         projectId: PROJECT_A,
-        title: 'Cập nhật bố cục trang 1 cho PRF-001 (#1, #2)',
-        assigneePositionId: null,
-        priority: 'medium',
-        issueType: 'task',
-      });
-      expect(writeCalls[1]?.input).toMatchObject({
-        projectId: PROJECT_A,
         proofId: PROOF_A,
-        pinId: PIN_1,
-        taskId: CREATED_TASK_ID,
+        title: 'Cập nhật bố cục trang 1 cho PRF-001 (#1, #2)',
+        priority: 'medium',
+        pinIds: [PIN_1, PIN_2],
       });
       expect(writeCalls[2]?.input).toMatchObject({
         projectId: PROJECT_A,
         proofId: PROOF_A,
-        pinId: PIN_2,
-        taskId: CREATED_TASK_ID,
+        title: 'Đánh giá yêu cầu bổ sung trang 2 (#3)',
+        priority: 'high',
+        pinIds: [PIN_3],
       });
-      expect(writeCalls[3]?.input).toMatchObject({
-        projectId: PROJECT_A,
-        proofId: PROOF_A,
-        pinId: PIN_3,
-      });
-      expect(
-        (writeCalls[3]?.input as Record<string, unknown> | undefined)?.taskId,
-      ).toBeUndefined();
-      expect(reloadCount).toBe(1);
+      // Stable idempotency key reused on retry of proposal-2
+      expect(proposal2Keys).toHaveLength(2);
+      expect(proposal2Keys[0]).toBe(proposal2Keys[1]);
+      expect(reloadCount).toBe(2);
 
       // Copy client reply draft -> writes to clipboard (zero auto-send)
       const copyBtn = findByTestId(container, 'proof-vy-copy-reply-btn');
