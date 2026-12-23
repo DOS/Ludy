@@ -383,4 +383,14 @@ Small Vietnamese businesses rely heavily on word of mouth. Tracking who referred
 - **MCP and Dy:** `ludy_deal_create` and `ludy_deal_update` accept optional `referredByPartyId`. On any open deal where `referred_by_party_id` is empty, Dy may fill it via `ludy_deal_update` (marked `referredByOrigin: 'mcp'` and `tainted: true`, without modifying other columns or overwriting an existing referrer). When `engage.referral_won` fires (`crm.wake.referrals`, company grants alone, owner/admin access, excluding PDPL-erased referrers), Dy inspects the deal (`ludy_deal`) and referrer timeline (`ludy_party_timeline`) and proposes a personal thank-you via `ludy_conversation_reply` (`R2 external`) or a follow-up task via `ludy_conversation_follow_up` (`R1`) when no open thread exists. Nothing reaches anyone without a person's approval.
 - **AI off:** A person picks "Người giới thiệu" on the deal screen, sees the "Cảm ơn người giới thiệu" line on Home and the referral counts on the contact panel, and thanks the referrer by hand.
 
+## 14. Customer price and provisional stock lookup (`ludy_items_list`, #6821)
+
+Approved on 2026-12-06 (Engage PO popup; ADR-0050 A3 amendment; unblocked 2026-12-22): when customers ask "còn hàng không, giá bao nhiêu", Dy reads customer-facing item records through `ludy_items_list` (`crm.mcp.items_list`) and drafts a reply proposal via `ludy_conversation_reply`.
+
+- **Cross-module read boundary:** `crm.mcp.items_list` calls the narrow Finance MCP read port `finance.mcp.stock_items` via `ctx.query` only when Finance is installed and enabled (returning `financeEnabled: false` and an empty `items` array when off), never raw SQL against `ludy_finance.*`.
+- **Strict projection and grants:** Both queries require owner/admin company grants holding `ludy.engage.write` (read-only grants, member-bound grants, member/viewer roles, and browser sessions are refused). They project only `{ id, sku, name, unit, onHand, onHandAsOf, stockStatusNote: 'on_hand_now', lastSoldPrice, currency, tainted: true }`, with `onHand` and `lastSoldPrice` as decimal strings (never JS numbers) and zero cost price, purchase price, COGS, or profit margin.
+- **Deterministic reply approval card check:** Every numeric price/stock figure in an AI reply proposal citing items (`citedItemIds`, plus defense-in-depth on stock-quantity cues and active item mentions) is checked against authoritative `onHand` and `lastSoldPrice` values using `Decimal`. Any ungrounded figure or unconditional stock-availability promise ("đảm bảo còn hàng", "chắc chắn còn", etc.) displays a visible red flag on the Inbox approval card and blocks one-click approval (both in UI and on `kernel.conversation.reply_approved`).
+- **AI off:** Staff answer customer price and stock questions manually through `kernel.conversation.reply` as today.
+
+
 

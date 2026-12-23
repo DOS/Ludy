@@ -70,7 +70,6 @@ export const vi = {
       system: 'Theo hệ thống',
       light: 'Sáng',
       dark: 'Tối',
-
   },
     orgLeft: 'Chủ sở hữu tổ chức {org} đã thu hồi phiên đăng nhập này trong tổ chức đó, nên bạn đã rời khỏi tổ chức. Các tổ chức khác của bạn vẫn dùng bình thường.',
     peek: {
@@ -23585,7 +23584,6 @@ export const vi = {
     s2eNoAccounts: 'Không có số dư hay phát sinh tiền mặt, tiền gửi ngân hàng trong kỳ này.',
     unmappedGroupName: 'Chưa xếp nhóm',
     groupNames: { materials_goods: 'Nguyên liệu, vật liệu, hàng hóa', wages_insurance: 'Tiền lương, tiền công, bảo hiểm', depreciation: 'Khấu hao tài sản cố định', outside_services: 'Dịch vụ thuê ngoài', interest: 'Lãi vay', other: 'Chi phí khác' },
-
   },
   minutesTemplates: {
     title: 'Mẫu biên bản của công ty',
@@ -24555,7 +24553,6 @@ export const vi = {
       emptyHint: 'Kết nối ở màn Quảng cáo, số liệu sẽ hiện ở đây.',
     },
   },
-
   // Email (#540, email plan 3.4): the sender domains an org sends from.
   email: {
     title: 'Email Marketing',
@@ -27234,7 +27231,7 @@ export const vi = {
   memberRoles: {
     roles: {
       finance: {
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' }, chief_accountant: 'Kế toán trưởng', accountant: 'Kế toán viên', viewer: 'Xem số liệu kế toán', entity_chief_accountant: 'Kế toán trưởng của pháp nhân' },
+        chief_accountant: 'Kế toán trưởng', accountant: 'Kế toán viên', viewer: 'Xem số liệu kế toán', entity_chief_accountant: 'Kế toán trưởng của pháp nhân' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Nhân viên kinh doanh' },
       desk: { agent: 'Chăm sóc khách hàng' },
@@ -27243,7 +27240,6 @@ export const vi = {
     },
     hints: {
       finance: {
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
         chief_accountant: 'Duyệt các đề xuất ghi sổ, mở khóa tháng đã khóa sổ và đánh dấu đã nộp tờ khai GTGT, như chủ sở hữu.',
         accountant: 'Cho biết thành viên làm kế toán. Chưa thêm quyền nào ngoài quyền của vai trò cơ bản, trừ quyền làm việc với Vy nếu chủ sở hữu không từ chối.',
         viewer: 'Cho biết thành viên chỉ theo dõi số liệu kế toán. Chưa thêm quyền nào ngoài quyền của vai trò cơ bản.',
@@ -30611,6 +30607,8 @@ export const vi = {
       citationState: 'Tin nhắn của khách mà AI dẫn ra',
       recipientMismatch: 'Gửi tới địa chỉ khác',
       conversationMoved: 'Hội thoại đã có tin mới',
+      itemFiguresCheck: 'Đối chiếu giá và tồn kho',
+      stockPromiseFlag: 'Cam kết chắc chắn còn hàng',
       targetComment: 'Bình luận được trả lời riêng',
       noticeType: 'Loại thông báo',
       znsConsent: 'Đồng ý nhận Zalo của khách',
@@ -30700,6 +30698,13 @@ export const vi = {
       fill_evidence_missing: 'Không xuất hiện trong hội thoại: duyệt sẽ bị từ chối',
       fill_evidence_thread_missing: 'Không tìm thấy hội thoại: duyệt sẽ bị từ chối',
       conversationMoved: 'Có tin mới sau tin AI đã đọc nên duyệt sẽ bị từ chối. Hãy đọc tin mới, rồi trả lời hoặc nhờ AI soạn đề xuất mới.',
+      itemFiguresVerified: 'Đã khớp {count} số liệu với tồn kho hiện tại và giá bán gần nhất (tồn kho chỉ mang tính tạm thời lúc đọc).',
+      itemFiguresVerifiedWithItems: 'Đã khớp {count} số liệu ({items}) với tồn kho hiện tại và giá bán gần nhất (tồn kho là tạm thời lúc đọc).',
+      itemFiguresNoFigures: 'Không có số liệu giá hoặc tồn kho nào được đối chiếu trong bản nháp này.',
+      itemFiguresNoFiguresWithItems: 'Không có số liệu giá hoặc tồn kho nào được đối chiếu cho hàng hóa trích dẫn ({items}).',
+      itemFiguresMismatch: 'Số liệu chưa khớp nguồn ({tokens}) với tồn kho hiện tại hoặc giá bán gần nhất. Đã khóa duyệt một chạm.',
+      itemFiguresMissingSource: 'Không đối chiếu được hàng hóa trích dẫn từ dữ liệu kho Kế toán hiện tại. Đã khóa duyệt một chạm.',
+      stockPromiseFlag: 'Bản nháp có cam kết chắc chắn còn hàng ("{phrase}"). Tồn kho chỉ là tạm thời lúc đọc; đã khóa duyệt một chạm.',
       slot_campaign: 'Cả chiến dịch',
       slot_ad_set: 'Nhóm quảng cáo',
       slot_ad_1: 'Quảng cáo 1',
@@ -30732,6 +30737,7 @@ export const vi = {
     engageCoworkerBadge: 'Đề xuất từ đồng nghiệp AI',
     engageSubtitle: 'Đồng nghiệp AI của bạn đề nghị làm việc này. Chưa có gì xảy ra cho tới khi bạn duyệt; không ghi gì vào sổ sách.',
     engageWarning: 'Cảnh báo',
+    engageRedFlag: 'Cờ đỏ kiểm tra',
     engageOpenThread: 'Mở cuộc trò chuyện',
     engageApprove: {
       kernel_conversation_reply: 'Gửi trả lời',
@@ -30843,6 +30849,7 @@ export const vi = {
       lastSeenSeq: 'Tin nhắn cuối mà AI đã đọc (số thứ tự)',
       draftId: 'Bản nháp',
       savedReplyId: 'Mẫu trả lời',
+      citedItemIds: 'Hàng hóa trích dẫn',
       messageId: 'Tin nhắn',
       hidden: 'Việc làm với bình luận',
       quoteId: 'Báo giá',
@@ -31250,7 +31257,6 @@ export const vi = {
         session: { revoke: 'Đã đăng xuất một phiên đăng nhập' },
       },
       finance: {
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
         journal: { reverse: 'Đã đảo một bút toán' },
         journal_voucher: {
         record: 'Đã ghi sổ một phiếu kế toán' },
@@ -31304,7 +31310,6 @@ export const vi = {
         calendar_connection: 'Kết nối lịch',
       },
       finance: {
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
         document: 'Chứng từ',
         purchase_document: 'Hóa đơn mua vào',
         journal_entry: 'Bút toán',
@@ -41150,7 +41155,6 @@ export const vi = {
       dismissBtn: 'Hủy',
       stagedToast: 'Đã điền gợi ý từ {gm} vào thanh chọn hàng loạt. Hãy kiểm tra và bấm Áp dụng khi sẵn sàng.',
     },
-
   },
   tasks: {
     title: 'Việc nhóm',
@@ -46424,7 +46428,6 @@ export const vi = {
       HOUSEHOLD_RATE_MISSING: 'Chưa có tỷ lệ thuế cho một ngành nghề trong hồ sơ',
       HOUSEHOLD_SPLIT_INVALID: 'Cách chia doanh thu theo ngành nghề chưa hợp lệ: mỗi ngành một lần, không âm, tổng không vượt doanh thu trên sổ cái, và hộ chỉ có một ngành thì không cần chia',
       HOUSEHOLD_DEDUCTION_INVALID: 'Cách phân bổ mức trừ doanh thu miễn thuế TNCN chưa hợp lệ: mỗi ngành một lần, không âm, không vượt doanh thu dương lũy kế của ngành và tổng không vượt ngưỡng miễn thuế của năm',
-
       NOTE_NOT_FOUND: 'Không tìm thấy ghi chú này',
       NOTE_AUTHOR_ONLY: 'Chỉ người viết ghi chú mới làm được việc này; với ghi chú dùng chung, chủ sở hữu và quản trị viên được ghim, lưu trữ hoặc xóa',
       NOTE_IN_TRASH: 'Ghi chú đang ở thùng rác; hãy khôi phục trước',
@@ -48057,6 +48060,7 @@ export const vi = {
       CONVERSATION_MOVED: 'Hội thoại vừa có tin mới, hãy đọc lại trước khi trả lời',
       AVAILABILITY_PAST: 'Giờ quay lại phải ở tương lai',
       REPLY_NOT_SUPPORTED: 'Kênh này chưa hỗ trợ trả lời tại đây',
+      REPLY_ITEM_CHECK_FAILED: 'Số liệu giá hoặc tồn kho chưa khớp dữ liệu hàng hóa hiện tại hoặc có cam kết chắc chắn còn hàng',
       REPLY_PLACEHOLDER: 'Câu trả lời còn chỗ trống tên khách chưa điền, hãy sửa lại trước khi gửi',
       REPLY_TOO_LONG: 'Câu trả lời dài hơn giới hạn của kênh này',
       REPLY_WINDOW_CLOSED: 'Đã quá thời gian nền tảng cho phép trả lời cuộc trò chuyện này',
@@ -49235,6 +49239,9 @@ export const vi = {
       },
     },
     crm: {
+      items: {
+        last_sold_prices: 'Đọc giá bán gần nhất',
+      },
       booking: {
         brief_target: 'Kiểm tra quyền xem dữ kiện trước cuộc họp của một lịch hẹn',
         cancel: 'Hủy lịch hẹn',
@@ -49596,6 +49603,7 @@ export const vi = {
         summary: 'Xem tổng kết số liệu bán hàng theo tuần (thứ Hai đến Chủ nhật)',
       },
       mcp: {
+        items_list: 'Đọc danh sách hàng hóa, giá bán và tồn kho cho AI',
         deal_create: 'Cho ứng dụng AI tạo một deal bán hàng',
         deal_context: 'Cho ứng dụng AI công ty xem chi tiết deal, khách hàng, báo giá và hội thoại gần đây',
         deal_move: 'Cho ứng dụng AI chuyển một deal sang giai đoạn khác',
@@ -49639,6 +49647,7 @@ export const vi = {
       },
     },
     finance: {
+      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
       partner: {
         audit: {
           list: 'Xem nhật ký truy cập của đối tác kế toán',
@@ -49731,7 +49740,6 @@ export const vi = {
       ad_invoice: {
         posting_status: 'Xem trạng thái hạch toán của các hóa đơn quảng cáo',
       },
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
       sales_order: {
         period_activity: 'Đọc danh sách đơn hàng bán phát sinh hóa đơn hoặc thu tiền công nợ 131 trong kỳ',
         settlement: 'Xem chi tiết đơn hàng bán, các chứng từ thanh toán và số tiền còn thiếu',
@@ -49739,25 +49747,9 @@ export const vi = {
       customer: {
         brief_summary: 'Đọc công nợ phải thu và 3 hóa đơn bán ra gần nhất của khách hàng',
       },
-
-
-
-
-
-
-
-
-
       party: {
-
-
-
-
         balance_confirmation: 'Tạo biên bản đối chiếu công nợ với một khách hàng hoặc nhà cung cấp',
-
-
         invoice_summary: 'Đọc số hóa đơn mở, số tiền quá hạn và ngày hóa đơn, thanh toán gần nhất của khách hàng',
-
       },
       supplier: {
         brief_summary: 'Đọc công nợ phải trả và 3 hóa đơn mua vào gần nhất của nhà cung cấp',
@@ -50344,6 +50336,7 @@ export const vi = {
         list: 'Xem pháp nhân cho màn hình kế toán',
       },
       mcp: {
+        stock_items: 'Đọc tồn kho (nội bộ)',
         cash_forecast: 'Cho ứng dụng AI xem dự báo dòng tiền 30, 60 và 90 ngày',
         invoices: 'Cho ứng dụng AI xem danh sách hóa đơn đã ghi sổ',
         marketplace_order: 'Cho ứng dụng AI xem trạng thái và dòng hàng của một đơn sàn liên kết',
@@ -64075,5 +64068,4 @@ export const vi = {
     },
   },
 } as const;
-
 export type Messages = typeof vi;
