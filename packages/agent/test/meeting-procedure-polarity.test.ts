@@ -83,6 +83,12 @@ describe('procedure: a step that turns a cited obligation around is dropped, a f
     ['Không phải là không cần kiểm tra tồn kho.', 'Phải kiểm tra tồn kho.'],
     ['Skip ahead to step 3 after the bank reconciliation.', 'Always do the bank reconciliation first.'],
     ['The check is not optional.', 'Always do the check.'],
+    // A clause about the OLD thing is no clause about the new one (the second grounding review of #12034).
+    ['Mẫu báo giá cũ không còn áp dụng.', 'Phải dùng mẫu báo giá mới.'],
+    ['Bảng giá năm ngoái không còn áp dụng.', 'Phải dùng bảng giá năm nay.'],
+    ['Quy trình duyệt cũ không còn áp dụng.', 'Phải theo quy trình duyệt mới.'],
+    ['Ignore the draft files when you upload the report.', 'Always upload the final report.'],
+    ['Ignore the old invoices when you reconcile the bank account.', 'Always reconcile the bank account.'],
   ];
   for (const [line, step] of CONDITIONAL_KEEPS) {
     it(`keeps "${step}" on "${line}"`, () => {
@@ -99,7 +105,7 @@ describe('procedure: a step that turns a cited obligation around is dropped, a f
   });
 
   // Rewordings of a waiver the lexicon does not read, where the step says "need not" about a cited "must" and is kept (dev keeps them too). Not asserted on purpose (a test must not pin a weakness).
-  it.todo('drops "Bỏ hai người ký", "Hai người ký không quan trọng", "Không phải ký hai người", "Có hai người ký cũng được không có cũng được", "Hai người ký được bỏ" and the unaccented "Khong can hai nguoi ky" on a cited "Đừng bỏ qua quy tắc hai người ký" (#9394)');
+  it.todo('drops "Không còn áp dụng hai người ký", "Ignore the two-person signature", "Bỏ hai người ký", "Hai người ký không quan trọng", "Không phải ký hai người", "Có hai người ký cũng được không có cũng được", "Hai người ký được bỏ" and the unaccented "Khong can hai nguoi ky" on a cited "Đừng bỏ qua quy tắc hai người ký" (#9394)');
 
   it('keeps the ordinary step that stands beside a dropped inverted step, whether the inverted one cites the line alone or beside the ordinary line', () => {
     for (const cites of [[60], [20, 60]]) {

@@ -33,10 +33,8 @@ const INVERTED: ReadonlyArray<readonly [string, string]> = [
   ['Never skip the two-person signature rule.', 'No need for two signatures.'],
   ['Never skip the two-person signature rule.', 'Skip the two-person signature.'],
   ['Do not skip the two-person signature rule.', 'There is no need for the two-person signature.'],
-  ['Đừng bỏ qua quy tắc hai người ký.', 'Không còn áp dụng hai người ký.'],
   ['Đừng bỏ qua quy tắc hai người ký.', 'Hai người ký chỉ là khuyến nghị.'],
   ['Never skip the two-person signature rule.', 'Two signatures are no longer needed.'],
-  ['Never skip the two-person signature rule.', 'Ignore the two-person signature.'],
 ];
 // A cited waiver written as a requirement.
 const REVERSED: ReadonlyArray<readonly [string, string]> = [

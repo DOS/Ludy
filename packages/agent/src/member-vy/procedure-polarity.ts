@@ -40,12 +40,12 @@ const WAIVER = wordsRe(
     'khỏi\\s+(?:cần|phải)',
     'miễn(?!\\s+là)(?!\\s+phí)(?!\\s+nhiệm)',
     'tùy\\s+chọn|tuỳ\\s+chọn|không\\s+bắt\\s+buộc',
-    'không\\s+còn\\s+(?:áp\\s+dụng|cần|bắt\\s+buộc)|chỉ\\s+(?:là|mang\\s+tính)\\s+khuyến\\s+nghị|chỉ\\s+khuyến\\s+nghị|khong\\s+can|khoi\\s+can',
+    'không\\s+còn\\s+(?:cần|bắt\\s+buộc)|chỉ\\s+(?:là|mang\\s+tính)\\s+khuyến\\s+nghị|chỉ\\s+khuyến\\s+nghị|khong\\s+can|khoi\\s+can',
     'no\\s+(?:need|requirement)|not\\s+(?:needed|required|necessary|mandatory|obligatory)|need\\s+not|needn\'t|don\'t\\s+(?:need|have)\\s+to|do\\s+not\\s+(?:need|have)\\s+to|optional|no\\s+longer\\s+(?:need|needed|required|necessary|applies|apply)|unnecessary|(?:only|just)\\s+(?:a\\s+)?recommend(?:ed|ation)|recommended\\s+only',
   ].join('|'),
 );
 // A bare verb of leaving something out, when no negation takes it back: "bỏ qua hai người ký", "skip the signature", "có thể bỏ qua".
-const BARE_SKIP = wordsRe('bỏ\\s+qua|bỏ\\s+bước|bỏ\\s+luôn|lược\\s+bỏ|skip(?:ped|ping|s)?(?!\\s+(?:ahead|to|forward|back|down|over\\s+to|through))|omit(?:ted|ting|s)?|waive[ds]?|waiving|ignor(?:e|es|ed|ing)');
+const BARE_SKIP = wordsRe('bỏ\\s+qua|bỏ\\s+bước|bỏ\\s+luôn|lược\\s+bỏ|skip(?:ped|ping|s)?(?!\\s+(?:ahead|to|forward|back|down|over\\s+to|through))|omit(?:ted|ting|s)?|waive[ds]?|waiving');
 // A plain requirement: "phải", "bắt buộc", "must", "always".
 const REQUIREMENT = wordsRe('phải|bắt\\s+buộc|nhất\\s+thiết|luôn\\s+luôn|must|have\\s+to|has\\s+to|needs?\\s+to|always|required|mandatory|compulsory');
 
@@ -76,8 +76,8 @@ export function polarityOf(clause: string): Polarity | null {
 
 // The words a clause says what it is about: letters and digits, at least two characters, without the marker words and the small words of any sentence.
 const MARKER_WORDS = new Set([
-  'đừng', 'chớ', 'không', 'còn', 'áp', 'dụng', 'khuyến', 'nghị', 'chỉ', 'chẳng', 'chưa', 'khỏi', 'cần', 'phải', 'được', 'nên', 'thể', 'bỏ', 'qua', 'sót', 'quên', 'thiếu', 'bước', 'luôn', 'lược', 'miễn', 'bắt', 'buộc', 'nhất', 'thiết', 'yêu', 'cầu', 'đòi', 'hỏi',
-  'never', 'not', 'longer', 'needed', 'recommended', 'recommendation', 'only', 'just', 'apply', 'applies', 'ignore', 'ignoring', 'ignored', 'dont', 'don', 'no', 'need', 'needs', 'must', 'should', 'have', 'has', 'skip', 'omit', 'miss', 'forget', 'always', 'required', 'optional', 'mandatory', 'necessary', 'leave', 'out', 'the', 'to', 'do', 'can', 'cannot',
+  'đừng', 'chớ', 'không', 'còn', 'khuyến', 'nghị', 'chỉ', 'chẳng', 'chưa', 'khỏi', 'cần', 'phải', 'được', 'nên', 'thể', 'bỏ', 'qua', 'sót', 'quên', 'thiếu', 'bước', 'luôn', 'lược', 'miễn', 'bắt', 'buộc', 'nhất', 'thiết', 'yêu', 'cầu', 'đòi', 'hỏi',
+  'never', 'not', 'longer', 'needed', 'recommended', 'recommendation', 'only', 'just', 'apply', 'applies',  'dont', 'don', 'no', 'need', 'needs', 'must', 'should', 'have', 'has', 'skip', 'omit', 'miss', 'forget', 'always', 'required', 'optional', 'mandatory', 'necessary', 'leave', 'out', 'the', 'to', 'do', 'can', 'cannot',
 ]);
 const SMALL_WORDS = new Set([
   'và', 'với', 'của', 'cho', 'thì', 'là', 'về', 'các', 'những', 'một', 'mà', 'nhưng', 'này', 'đó', 'ấy', 'khi', 'cũng', 'đã', 'sẽ', 'đang', 'rồi', 'em', 'anh', 'chị', 'mình', 'tôi', 'ta', 'có', 'ở', 'tại', 'để', 'bằng', 'theo', 'quy', 'tắc',
