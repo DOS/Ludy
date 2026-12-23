@@ -8,7 +8,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { isGlobalPack, isInternationalRegime, vietnamToday, type BankAccountNumberView, type LegalEntity } from '@ludy/kernel-contract';
+import { isGlobalPack, vietnamToday, type BankAccountNumberView, type LegalEntity } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
@@ -107,7 +107,7 @@ export function AddBankNumberDialog({
     ...orpc.accounts.list.queryOptions({ input: { legalEntityId } }),
     enabled: switchedEntity,
   });
-  const effectiveAccounts = switchedEntity ? (entityChart.data ?? bankAccounts) : bankAccounts;
+  const effectiveAccounts = switchedEntity ? (entityChart.data ?? []) : bankAccounts;
   const choices = bankAccountChoices(
     effectiveAccounts,
     undefined,
@@ -201,7 +201,7 @@ export function AddBankNumberDialog({
             )}
           </Field>
         )}
-        {choices.length === 0 && (
+        {choices.length === 0 && !entityChart.isLoading && (
           <p className="text-xs text-subtle-foreground">
             {international ? t('noBankAccountsIntl') : t('noBankAccounts')}
           </p>
@@ -267,22 +267,12 @@ export function BankAccountNumbersCard({
     isGlobal !== undefined
       ? isGlobal && orgMatchesSlug
       : Boolean(org.data && orgMatchesSlug && isGlobalPack(org.data));
-  const numbers = useQuery({ ...orpc.bankAccountNumbers.list.queryOptions(), enabled: canManage });
-  const entities = useQuery({ ...orpc.legalEntities.list.queryOptions(), enabled: canManage });
+  const numbers = useQuery({ ...orpc.bankAccountNumbers.list.queryOptions(), enabled: canManage && orgMatchesSlug });
+  const entities = useQuery({ ...orpc.legalEntities.list.queryOptions(), enabled: canManage && orgMatchesSlug });
   const defaultEntity = (entities.data ?? []).find((e) => e.isDefault) ?? entities.data?.[0];
-  const booksEffective = useQuery({
-    ...orpc.booksRegime.effective.queryOptions({
-      input: defaultEntity?.id ? { legalEntityId: defaultEntity.id } : {},
-    }),
-    enabled: canManage && isGlobalOrg && orgMatchesSlug && !entities.isLoading,
-  });
-  const activeIntlRegime =
-    isGlobalOrg && booksEffective.data && isInternationalRegime(booksEffective.data.regime)
-      ? booksEffective.data.regime
-      : null;
   const explicitInternational =
-    isGlobal !== undefined || (org.data !== undefined && orgMatchesSlug)
-      ? isGlobalOrg || activeIntlRegime !== null
+    orgMatchesSlug && (isGlobal !== undefined || org.data !== undefined)
+      ? isGlobalOrg
       : undefined;
   const chart = useQuery({
     ...(isGlobalOrg
@@ -300,8 +290,11 @@ export function BankAccountNumbersCard({
   // Recording a number is the owners' and admins'; nobody else is told anything about it.
   if (!canManage) return null;
   // With several legal entities the same bank account code may carry numbers in each: the row says which entity.
-  const entityNames = new Map((entities.data ?? []).map((e) => [e.id, e.name] as const));
-  const loading = numbers.isLoading || chart.isLoading || entities.isLoading;
+  const scopedEntities = orgMatchesSlug ? (entities.data ?? []) : [];
+  const scopedNumbers = orgMatchesSlug ? (numbers.data ?? []) : [];
+  const scopedChart = orgMatchesSlug ? (chart.data ?? []) : [];
+  const entityNames = new Map(scopedEntities.map((e) => [e.id, e.name] as const));
+  const loading = !orgMatchesSlug || numbers.isLoading || chart.isLoading || entities.isLoading;
   const failure = numbers.error ?? chart.error ?? entities.error;
   return (
     <Card className="block p-4" role="region" aria-label={t('title')}>
@@ -313,11 +306,11 @@ export function BankAccountNumbersCard({
         <ErrorText>{errorMessage(failure)}</ErrorText>
       ) : (
         <>
-          {(numbers.data ?? []).length === 0 ? (
+          {scopedNumbers.length === 0 ? (
             <p className="mt-3 text-sm text-subtle-foreground">{t('none')}</p>
           ) : (
             <ul className="mt-3 divide-y">
-              {(numbers.data ?? []).map((n) => (
+              {scopedNumbers.map((n) => (
                 <li key={n.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
                   <p className="text-foreground">
                     <span className="font-mono">{n.accountNumber}</span> <span className="text-subtle-foreground">{t('on', { account: n.bankAccount })}</span>
@@ -369,9 +362,9 @@ export function BankAccountNumbersCard({
           {changing && <ChangeBankDialog number={changing} onClose={() => setChanging(null)} />}
           {adding && (
             <AddBankNumberDialog
-              bankAccounts={chart.data ?? []}
-              entities={entities.data ?? []}
-              numbers={numbers.data ?? []}
+              bankAccounts={scopedChart}
+              entities={scopedEntities}
+              numbers={scopedNumbers}
               international={explicitInternational}
               onClose={() => setAdding(false)}
             />

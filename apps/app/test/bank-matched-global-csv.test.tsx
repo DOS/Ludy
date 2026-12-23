@@ -209,13 +209,13 @@ function makeMatchedLine(overrides: Partial<BankMatchedLine> & { id: string }): 
       reference: `FT2612-${overrides.id}`,
       ambiguous: false,
       importId: '0190a000-0000-7000-8000-000000000010',
-      state: { status: 'posted', voucherId: `v-${overrides.id}`, code: `BC-2026-${overrides.id}` },
+      state: { status: 'matched', voucherId: `v-${overrides.id}`, code: `BC-2026-${overrides.id}` },
       ...overrides.line,
     },
     voucher: {
       id: `v-${overrides.id}`,
       code: `BC-2026-${overrides.id}`,
-      type: 'bank_receipt',
+      type: 'bank_credit',
       date: '2026-12-10',
       amount: '1500000.50',
       journalEntryId: `je-${overrides.id}`,
@@ -243,9 +243,9 @@ const SAMPLE_ITEMS: BankMatchedLine[] = [
       reference: 'FT-IN-001',
       ambiguous: false,
       importId: 'imp-1',
-      state: { status: 'posted', voucherId: 'v-001', code: 'BC-2026-001' },
+      state: { status: 'matched', voucherId: 'v-001', code: 'BC-2026-001' },
     },
-    voucher: { id: 'v-001', code: 'BC-2026-001', type: 'bank_receipt', date: '2026-12-05', amount: '1000000.10', journalEntryId: 'je-001' },
+    voucher: { id: 'v-001', code: 'BC-2026-001', type: 'bank_credit', date: '2026-12-05', amount: '1000000.10', journalEntryId: 'je-001' },
     party: { id: 'p-1', name: 'Công ty TNHH Minh Ánh' },
     approvedBy: { name: 'Đoàn Minh Tuấn' },
     matchedBy: { kind: 'suggested', reason: 'invoice', invoice: { series: '1C26T', number: '001' } },
@@ -262,9 +262,9 @@ const SAMPLE_ITEMS: BankMatchedLine[] = [
       reference: 'FT-OUT-002',
       ambiguous: false,
       importId: 'imp-1',
-      state: { status: 'posted', voucherId: 'v-002', code: 'BN-2026-002' },
+      state: { status: 'matched', voucherId: 'v-002', code: 'BN-2026-002' },
     },
-    voucher: { id: 'v-002', code: 'BN-2026-002', type: 'bank_payment', date: '2026-12-08', amount: '300000.05', journalEntryId: 'je-002' },
+    voucher: { id: 'v-002', code: 'BN-2026-002', type: 'bank_debit', date: '2026-12-08', amount: '300000.05', journalEntryId: 'je-002' },
     party: { id: 'p-2', name: 'Điện lực TP.HCM' },
     approvedBy: { name: 'Nguyễn Hải Yến' },
     matchedBy: { kind: 'manual' },
@@ -282,9 +282,9 @@ const SAMPLE_ITEMS: BankMatchedLine[] = [
       reference: 'FT-REV-003',
       ambiguous: false,
       importId: 'imp-1',
-      state: { status: 'posted', voucherId: 'v-003', code: 'BN-2026-003' },
+      state: { status: 'matched', voucherId: 'v-003', code: 'BN-2026-003' },
     },
-    voucher: { id: 'v-003', code: 'BN-2026-003', type: 'bank_payment', date: '2026-12-12', amount: '250000.00', journalEntryId: 'je-003' },
+    voucher: { id: 'v-003', code: 'BN-2026-003', type: 'bank_debit', date: '2026-12-12', amount: '250000.00', journalEntryId: 'je-003' },
     party: { id: 'p-3', name: 'Phạm Quốc Đạt' },
     approvedBy: { name: 'Trần Gia Bảo' },
     matchedBy: { kind: 'manual' },
@@ -525,7 +525,7 @@ describe('bank-matched-csv search, filters, decimal.js totals, and formula-safe 
     expect(sanitizeBankMatchedCsvFilename('..\\..\\bad\u202Ename\x00.csv')).toBe('badname.csv');
   });
 
-  it('defers URL.revokeObjectURL cleanup on CSV download and revokes immediately if click fails', () => {
+  it('defers URL.revokeObjectURL cleanup on CSV download and revokes immediately if click fails', async () => {
     vi.useFakeTimers();
     const dom = createScopedDomHarness();
     dom.installScopedDom();
@@ -580,7 +580,7 @@ describe('bank-matched-csv search, filters, decimal.js totals, and formula-safe 
     } finally {
       URL.createObjectURL = origCreateObjectUrl;
       URL.revokeObjectURL = origRevokeObjectUrl;
-      void dom.teardownScopedDom();
+      await dom.teardownScopedDom();
     }
   });
 });
@@ -635,14 +635,37 @@ describe('BankMatchedPage & BankAccountNumbersCard Global COA (1010) SSR and mou
     expect(vnHtml).not.toContain('1010 Bank Account');
   });
 
-  it('enforces org-switch slug guard when cached org slug mismatches active route slug', () => {
+  it('enforces org-switch slug guard when cached org slug mismatches active route slug (both Global -> VN and VN -> Global)', () => {
+    // Cached Global org while switched to a VN slug must not leak 1010 or old matched rows.
     testState.slug = 'vn-other';
     testState.org = { id: 'org-g', slug: 'global-co', name: 'Global Co', role: 'owner', localizationPack: 'global' };
     testState.qc.setQueryData(['org', 'get'], testState.org);
     testState.qc.setQueryData(['accounts', 'list', { legalEntityId: SAMPLE_ENTITY.id }], GLOBAL_CHART);
+    testState.qc.setQueryData(
+      ['bank', 'matched', { period: vietnamToday().slice(0, 7), legalEntityId: SAMPLE_ENTITY.id }],
+      testState.matched,
+    );
 
     const html = renderStatic(<BankMatchedPage />, 'en');
     expect(html).not.toContain('1010 Bank Account');
+    expect(html).not.toContain('BC-2026-001');
+    expect(html).toContain('data-testid="bank-matched-skeleton"');
+
+    // Cached VN org while switched to a Global slug must not leak 1121 or old VN matched rows.
+    testState.qc.clear();
+    testState.slug = 'global-new';
+    testState.org = { id: 'org-vn', slug: 'vn-co', name: 'VN Co', role: 'owner', localizationPack: 'vn' };
+    testState.qc.setQueryData(['org', 'get'], testState.org);
+    testState.qc.setQueryData(['accounts', 'list'], VN_CHART);
+    testState.qc.setQueryData(
+      ['bank', 'matched', { period: vietnamToday().slice(0, 7), legalEntityId: SAMPLE_ENTITY.id }],
+      testState.matched,
+    );
+
+    const vnToGlobalHtml = renderStatic(<BankMatchedPage />, 'en');
+    expect(vnToGlobalHtml).not.toContain('1121');
+    expect(vnToGlobalHtml).not.toContain('BC-2026-001');
+    expect(vnToGlobalHtml).toContain('data-testid="bank-matched-skeleton"');
   });
 
   it('AddBankNumberDialog & BankAccountNumbersCard list 1010 / 1010.USD for Global orgs and keep VN 112 unchanged', () => {
@@ -715,8 +738,10 @@ describe('BankMatchedPage & BankAccountNumbersCard Global COA (1010) SSR and mou
         click?: () => void;
       };
       if (tag.toLowerCase() === 'a') {
-        node.click = clickSpy;
-        downloadAnchors.push(node);
+        node.click = () => {
+          clickSpy();
+          downloadAnchors.push(node);
+        };
       }
       return node as unknown as HTMLElement;
     }) as typeof document.createElement);

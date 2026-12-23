@@ -7,7 +7,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useReducer, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { isGlobalPack, isInternationalRegime, vietnamToday, type BankFeedAccountView, type LegalEntity } from '@ludy/kernel-contract';
+import { isGlobalPack, vietnamToday, type BankFeedAccountView, type LegalEntity } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -923,22 +923,12 @@ export function BankFeedsCard({
         ? 5000
         : false),
   });
-  const connections = useQuery({ ...orpc.bankFeeds.connections.queryOptions(), enabled: canManage });
-  const entities = useQuery({ ...orpc.legalEntities.list.queryOptions(), enabled: canManage });
+  const connections = useQuery({ ...orpc.bankFeeds.connections.queryOptions(), enabled: canManage && orgMatchesSlug });
+  const entities = useQuery({ ...orpc.legalEntities.list.queryOptions(), enabled: canManage && orgMatchesSlug });
   const defaultEntity = (entities.data ?? []).find((e) => e.isDefault) ?? entities.data?.[0];
-  const booksEffective = useQuery({
-    ...orpc.booksRegime.effective.queryOptions({
-      input: defaultEntity?.id ? { legalEntityId: defaultEntity.id } : {},
-    }),
-    enabled: canManage && isGlobalOrg && orgMatchesSlug && !entities.isLoading,
-  });
-  const activeIntlRegime =
-    isGlobalOrg && booksEffective.data && isInternationalRegime(booksEffective.data.regime)
-      ? booksEffective.data.regime
-      : null;
   const explicitInternational =
-    isGlobal !== undefined || (org.data !== undefined && orgMatchesSlug)
-      ? isGlobalOrg || activeIntlRegime !== null
+    orgMatchesSlug && (isGlobal !== undefined || org.data !== undefined)
+      ? isGlobalOrg
       : undefined;
   const chart = useQuery({
     ...(isGlobalOrg
@@ -959,7 +949,11 @@ export function BankFeedsCard({
     ) : null;
   }
   // The rows start their forms from the chart and the entities, so wait for both.
-  const loading = connections.isLoading || accounts.isLoading || chart.isLoading || entities.isLoading;
+  const scopedConnections = orgMatchesSlug ? (connections.data ?? []) : [];
+  const scopedAccounts = orgMatchesSlug ? (accounts.data ?? []) : [];
+  const scopedChart = orgMatchesSlug ? (chart.data ?? []) : [];
+  const scopedEntities = orgMatchesSlug ? (entities.data ?? []) : [];
+  const loading = !orgMatchesSlug || connections.isLoading || accounts.isLoading || chart.isLoading || entities.isLoading;
   const failure = connections.error ?? accounts.error ?? chart.error ?? entities.error;
   // Read again only what failed, so the retry does not refetch what is already shown.
   const refetchAll = () => Promise.all([connections, accounts, chart, entities].filter((q) => q.error).map((q) => q.refetch()));
@@ -973,12 +967,12 @@ export function BankFeedsCard({
         <LoadError error={failure} refetch={refetchAll} isFetching={connections.isFetching || accounts.isFetching || chart.isFetching || entities.isFetching} />
       ) : (
         <>
-          {(connections.data ?? []).length === 0 ? (
+          {scopedConnections.length === 0 ? (
             <p className="mt-3 text-sm text-subtle-foreground">{t('noConnections')}</p>
           ) : (
             <ul className="mt-3 divide-y">
-              {(connections.data ?? []).map((c) => (
-                <ConnectionItem key={c.id} connection={c} mapped={mappedOf(accounts.data ?? [], c.id)} bankAccounts={chart.data ?? []} entities={entities.data ?? []} international={explicitInternational} />
+              {scopedConnections.map((c) => (
+                <ConnectionItem key={c.id} connection={c} mapped={mappedOf(scopedAccounts, c.id)} bankAccounts={scopedChart} entities={scopedEntities} international={explicitInternational} />
               ))}
             </ul>
           )}

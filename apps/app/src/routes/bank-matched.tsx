@@ -7,7 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { isGlobalPack, isInternationalRegime, vietnamToday, type BankMatchedLine } from '@ludy/kernel-contract';
+import { isGlobalPack, vietnamToday, type BankMatchedLine } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -184,18 +184,7 @@ export function BankMatchedPage() {
   const org = useQuery(orpc.org.get.queryOptions());
   const orgMatchesSlug = org.data?.slug === undefined || org.data.slug === slug;
   const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
-  const booksEffective = useQuery({
-    ...orpc.booksRegime.effective.queryOptions({
-      input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
-    }),
-    enabled: isGlobalOrg && entity.ready,
-  });
-  const activeIntlRegime =
-    isGlobalOrg && booksEffective.data && isInternationalRegime(booksEffective.data.regime)
-      ? booksEffective.data.regime
-      : null;
-  const explicitInternational =
-    org.data && orgMatchesSlug ? isGlobalOrg || activeIntlRegime !== null : undefined;
+  const explicitInternational = org.data && orgMatchesSlug ? isGlobalOrg : undefined;
   const accounts = useQuery({
     ...(isGlobalOrg
       ? orpc.accounts.list.queryOptions({
@@ -220,16 +209,25 @@ export function BankMatchedPage() {
     setExportedCount(null);
   }, [slug]);
 
+  // Reset selected bank account and export notice when switching legal entities within the org.
+  useEffect(() => {
+    setAccount('');
+    setExportedCount(null);
+  }, [entity.legalEntityId]);
+
+  const scopedAccounts = orgMatchesSlug ? (accounts.data ?? []) : [];
   const bankAccounts = useMemo(
     () =>
-      bankAccountChoices(accounts.data ?? [], account || null, {
+      bankAccountChoices(scopedAccounts, account || null, {
         international: explicitInternational,
         includeInactive: true,
       }),
-    [accounts.data, account, explicitInternational],
+    [scopedAccounts, account, explicitInternational],
   );
   const effectiveAccount =
-    account && (!accounts.data || bankAccounts.some((a) => a.code === account)) ? account : '';
+    orgMatchesSlug && account && (!accounts.data || bankAccounts.some((a) => a.code === account))
+      ? account
+      : '';
   const valid = /^\d{4}-\d{2}$/.test(month);
   const matched = useQuery({
     ...orpc.bank.matched.queryOptions({
@@ -241,8 +239,11 @@ export function BankMatchedPage() {
     }),
     enabled: entity.ready && valid && orgMatchesSlug,
   });
-  const canUndo = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
-  const items = matched.data?.items ?? [];
+  const canUndo =
+    orgMatchesSlug &&
+    (org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member');
+  const items = orgMatchesSlug ? (matched.data?.items ?? []) : [];
+  const isLoading = !orgMatchesSlug || matched.isLoading;
   const filteredItems = useMemo(
     () =>
       filterBankMatchedLines(items, {
@@ -312,7 +313,7 @@ export function BankMatchedPage() {
     }
   }
 
-  const liveStatusText = matched.data && !matched.isLoading
+  const liveStatusText = orgMatchesSlug && matched.data && !isLoading
     ? exportedCount !== null
       ? t('exportedStatus', { count: exportedCount })
       : t('liveSummary', {
@@ -338,7 +339,7 @@ export function BankMatchedPage() {
               variant="outline"
               size="sm"
               className="max-md:min-h-11 pointer-coarse:min-h-11"
-              disabled={matched.isLoading || filteredItems.length === 0}
+              disabled={isLoading || filteredItems.length === 0}
               aria-label={t('exportCsvAria', { count: filteredItems.length })}
               onClick={handleExportCsv}
               data-testid="bank-matched-export-csv"
@@ -451,12 +452,12 @@ export function BankMatchedPage() {
           </Button>
         )}
       </div>
-      {matched.data && !matched.isLoading && (
+      {orgMatchesSlug && matched.data && !isLoading && (
         <p className="sr-only" role="status" aria-live="polite" data-testid="bank-matched-live-status">
           {liveStatusText}
         </p>
       )}
-      {matched.data && !matched.isLoading && items.length > 0 && (
+      {orgMatchesSlug && matched.data && !isLoading && items.length > 0 && (
         <section
           aria-label={t('summaryLabel')}
           className="accounting-panel-reveal mb-4 rounded-lg border border-border bg-muted/25 px-4 py-3"
@@ -494,7 +495,7 @@ export function BankMatchedPage() {
           )}
         </section>
       )}
-      {matched.isLoading ? (
+      {isLoading ? (
         <div data-testid="bank-matched-skeleton">
           <TableSkeleton columns={8} rows={6} rowClassName="min-h-15 py-2" />
         </div>

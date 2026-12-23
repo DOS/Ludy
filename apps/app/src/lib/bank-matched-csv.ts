@@ -2,7 +2,7 @@
 // Vietnamese-diacritic-insensitive search, status/source filters, decimal.js inflow/outflow/net totals,
 // and formula-safe RFC 4180 CRLF UTF-8 BOM CSV audit export for Bank Matched (/$slug/bank/matched, #12296).
 import type { BankMatchedLine } from '@ludy/kernel-contract';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { sanitizeDownloadFilename } from './save-file.ts';
 
 export const BANK_MATCHED_CSV_UTF8_BOM = '\uFEFF';
@@ -73,6 +73,8 @@ const FORMULA_INJECTION_PREFIX_RE = /^[=+\-@\t\r]/;
 // before testing for spreadsheet formula triggers (=, +, -, @, \t, \r).
 const LEADING_WHITESPACE_AND_INVISIBLE_RE =
   /^[\s\p{Cf}\p{Cc}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180E\u2800\u3164\uFFA0]+/u;
+const INVISIBLE_FILENAME_CHARS_RE =
+  /[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]+/gu;
 const SAFE_SIGNED_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;
 const SAFE_PERIOD_RE = /^\d{4}-\d{2}$/;
 
@@ -142,7 +144,7 @@ export function filterBankMatchedLines(
   });
 }
 
-function parseFiniteDecimal(raw: string | null | undefined): Decimal | null {
+function parseFiniteDecimal(raw: string | null | undefined): DecimalValue | null {
   if (raw === null || raw === undefined) return null;
   const trimmed = raw.trim();
   if (trimmed === '' || !SAFE_SIGNED_DECIMAL_RE.test(trimmed)) return null;
@@ -154,7 +156,7 @@ function parseFiniteDecimal(raw: string | null | undefined): Decimal | null {
   }
 }
 
-function canonicalDecimalString(dec: Decimal): string {
+function canonicalDecimalString(dec: DecimalValue): string {
   return dec.isZero() ? '0' : dec.toFixed();
 }
 
@@ -309,7 +311,8 @@ export function sanitizeBankMatchedFilenameSegment(
   fallback: string,
   maxLength = 48,
 ): string {
-  const cleaned = normalizeBankMatchedSearchText(raw ?? '')
+  const withoutInvisible = (raw ?? '').replace(INVISIBLE_FILENAME_CHARS_RE, '');
+  const cleaned = normalizeBankMatchedSearchText(withoutInvisible)
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, maxLength)
