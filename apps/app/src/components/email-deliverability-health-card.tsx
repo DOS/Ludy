@@ -264,7 +264,9 @@ export function EmailDeliverabilityHealthView({
             ? t('guidance.ses')
             : data.provider.mailProvider === 'resend'
               ? t('guidance.resend')
-              : t('guidance.smtp')}
+              : data.provider.mailProvider === 'postmark'
+                ? t('guidance.postmark')
+                : t('guidance.smtp')}
         </p>
         {data.provider.spfInclude && (
           <p className="font-mono text-subtle-foreground">

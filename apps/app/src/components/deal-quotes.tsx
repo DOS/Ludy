@@ -652,6 +652,40 @@ export function QuoteEditor({
                 )}
               </section>
             )}
+            {!isDraft && quote.customerResponseAction && (
+              <section
+                className="space-y-1 rounded-lg border border-border bg-muted/40 p-3 text-sm"
+                data-testid="quote-customer-response-record"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-medium text-foreground">
+                    {quote.customerResponseAction === 'decline'
+                      ? t('editor.customerResponseDeclinedTitle')
+                      : t('editor.customerResponseRevisionTitle')}
+                  </p>
+                  <Badge variant="outline">{t('editor.customerResponseUntrustedBadge')}</Badge>
+                </div>
+                {quote.customerResponseReasonCode && (
+                  <p className="text-muted-foreground">
+                    {t('editor.customerResponseReason', {
+                      reason: t(`editor.customerResponseReasons.${quote.customerResponseReasonCode}`),
+                    })}
+                  </p>
+                )}
+                {quote.customerResponseAt && (
+                  <p className="text-muted-foreground">
+                    {t('editor.customerResponseAt', {
+                      time: formatDate(vietnamToday(new Date(quote.customerResponseAt)), locale),
+                    })}
+                  </p>
+                )}
+                {quote.customerResponseNote && (
+                  <p className="break-words whitespace-pre-line text-muted-foreground">
+                    {t('editor.customerResponseNote', { note: quote.customerResponseNote })}
+                  </p>
+                )}
+              </section>
+            )}
 
             {!readOnly && (
               <div className="space-y-3">
@@ -1135,6 +1169,7 @@ function QuoteRow({
   onCreateProject,
   confirmedOrder,
   heldLines,
+  hasActiveRevision = false,
   onAccepted,
   onOpen,
 }: {
@@ -1153,6 +1188,7 @@ function QuoteRow({
   onCreateProject: () => void;
   confirmedOrder?: Pick<SalesOrderSummary, 'id' | 'number'> | null | undefined;
   heldLines?: ReadonlyMap<number, 'draft' | 'issued'> | null | undefined;
+  hasActiveRevision?: boolean | undefined;
   onAccepted: (decided: QuoteDecided) => void;
   onOpen: () => void;
 }) {
@@ -1317,7 +1353,7 @@ function QuoteRow({
                     {decisionWords('decline')}
                   </DropdownMenuItem>
                 )}
-                {canEdit && (quote.status === 'sent' || quote.status === 'declined') && paymentStatus === 'unpaid' && (
+                {canEdit && !hasActiveRevision && (quote.status === 'sent' || quote.status === 'declined') && paymentStatus === 'unpaid' && (
                   <DropdownMenuItem onClick={() => revise.mutate({ quoteId: quote.id })}>{t('row.revise')}</DropdownMenuItem>
                 )}
                 {canManagePayment && paymentStatus === 'unpaid' && withFinance && quote.paymentCode && (
@@ -1364,6 +1400,51 @@ function QuoteRow({
           </div>
         </div>
       </div>
+      {quote.customerResponseAction && (
+        <section
+          className="space-y-1.5 rounded-md border border-border bg-muted/30 p-3 text-xs"
+          data-testid="quote-row-customer-response"
+        >
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <p className="text-sm font-medium text-foreground">
+                  {quote.customerResponseAction === 'decline'
+                    ? t('editor.customerResponseDeclinedTitle')
+                    : t('editor.customerResponseRevisionTitle')}
+                </p>
+                <Badge variant="outline">{t('editor.customerResponseUntrustedBadge')}</Badge>
+              </div>
+              {quote.customerResponseReasonCode && (
+                <p className="text-muted-foreground">
+                  {t('editor.customerResponseReason', {
+                    reason: t(`editor.customerResponseReasons.${quote.customerResponseReasonCode}`),
+                  })}
+                </p>
+              )}
+              {quote.customerResponseNote && (
+                <p className="break-words whitespace-pre-line text-muted-foreground">
+                  {t('editor.customerResponseNote', { note: quote.customerResponseNote })}
+                </p>
+              )}
+            </div>
+            {canEdit && !hasActiveRevision && (quote.status === 'sent' || quote.status === 'declined') && paymentStatus === 'unpaid' && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                loading={revise.isPending}
+                disabled={revise.isPending}
+                onClick={() => revise.mutate({ quoteId: quote.id })}
+                data-testid="quote-row-customer-response-revise"
+              >
+                {t('editor.customerResponseReviseCta')}
+              </Button>
+            )}
+          </div>
+        </section>
+      )}
       {(quote.status === 'sent' || quote.status === 'accepted') && paymentStatus === 'proposed' && (
         <ProposalSurface proposed className="space-y-2 p-3" data-testid="quote-payment-proposal">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -1681,6 +1762,7 @@ export function DealQuotes({
                 onCreateProject={() => setKickoffQuote(q)}
                 confirmedOrder={confirmedOrder}
                 heldLines={heldLinesForOrder(confirmedOrder)}
+                hasActiveRevision={quotes.data?.some((other) => other.revisesId === q.id && other.status !== 'superseded') ?? false}
                 onAccepted={handleQuoteAccepted}
                 onOpen={() => setOpenId(q.id)}
               />

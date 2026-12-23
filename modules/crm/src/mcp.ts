@@ -243,6 +243,10 @@ export interface McpQuoteFull extends McpQuote {
   acceptedByName: string | null;
   acceptedNote: string | null;
   acceptedAt: string | null;
+  customerResponseAction: 'decline' | 'request_revision' | null;
+  customerResponseReasonCode: 'price' | 'scope' | 'timeline' | 'other' | null;
+  customerResponseNote: string | null;
+  customerResponseAt: string | null;
   buyer: { name: string; taxCode: string | null } | null;
   lines: McpQuoteLine[];
 }
@@ -319,6 +323,10 @@ export const mcpQuote = defineQuery({
       acceptedByName: line(full.acceptedByName ?? null, TEXT_MAX),
       acceptedNote: line(full.acceptedNote ?? null, LONG_TEXT_MAX),
       acceptedAt: full.acceptedAt ?? null,
+      customerResponseAction: full.customerResponseAction ?? null,
+      customerResponseReasonCode: full.customerResponseReasonCode ?? null,
+      customerResponseNote: line(full.customerResponseNote ?? null, LONG_TEXT_MAX),
+      customerResponseAt: full.customerResponseAt ?? null,
       buyer: full.buyer === null ? null : { name: plainLine(full.buyer.name, TEXT_MAX), taxCode: line(full.buyer.taxCode, 30) },
       lines: full.lines.map((l) => ({
         lineNo: l.lineNo,

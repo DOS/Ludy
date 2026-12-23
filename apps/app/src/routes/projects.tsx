@@ -209,6 +209,11 @@ const LazyProjectPortalPanel = lazy(() =>
     default: m.ProjectPortalPanel,
   })),
 );
+const LazyProjectSnagsWarrantyPanel = lazy(() =>
+  import('../components/projects/project-snags-warranty-panel.tsx').then((m) => ({
+    default: m.ProjectSnagsWarrantyPanel,
+  })),
+);
 const LazyProjectPortalDocReminderVyCard = lazy(() =>
   import('../components/projects/project-portal-doc-reminder-vy-card.tsx').then((m) => ({
     default: m.ProjectPortalDocReminderVyCard,
@@ -2029,7 +2034,7 @@ export function ProjectDetailView({
   });
   const timeTasksQuery = useQuery({
     ...orpc.projects.board.queryOptions({ input: { projectId: id } }),
-    enabled: view === 'time' || view === 'portal',
+    enabled: view === 'time' || view === 'portal' || view === 'snags_warranty',
     retry: false,
   });
   const projectTriageBadgeQuery = useQuery(
@@ -3257,11 +3262,13 @@ export function ProjectDetailView({
             ? t('detail.viewAnalytics')
             : view === 'portal'
               ? t('detail.viewPortal')
-              : view === 'notes'
-                ? t('detail.viewNotes')
-                : view === 'automations'
-                  ? t('detail.viewAutomations')
-                  : t('detail.workItemsTab');
+              : view === 'snags_warranty'
+                ? t('detail.viewSnagsWarranty')
+                : view === 'notes'
+                  ? t('detail.viewNotes')
+                  : view === 'automations'
+                    ? t('detail.viewAutomations')
+                    : t('detail.workItemsTab');
 
   const filterPositions = seats.map((seat) => ({
     id: seat.id,
@@ -3517,7 +3524,11 @@ export function ProjectDetailView({
   const activeCustomFields = (board.customFields ?? []).filter((f) => f.archivedAt === null);
   const activeRollups = (board.customFieldRollups ?? []).filter((r) => r.count > 0);
   const isMoreTabActive =
-    view === 'triage' || view === 'analytics' || view === 'portal' || view === 'automations';
+    view === 'triage' ||
+    view === 'analytics' ||
+    view === 'portal' ||
+    view === 'snags_warranty' ||
+    view === 'automations';
   const moreTabBadgeCount =
     projectTriagePendingCount + (automationsTabEnabled ? pendingAutomationProposalsCount : 0);
   const handleExportCsv = () => {
@@ -3816,6 +3827,18 @@ export function ProjectDetailView({
                   >
                     <span>{t('detail.viewPortal')}</span>
                     {view === 'portal' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('snags_warranty')}
+                    data-testid="view-toggle-snags-warranty"
+                    aria-current={view === 'snags_warranty' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'snags_warranty' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewSnagsWarranty')}</span>
+                    {view === 'snags_warranty' && <ProjectIcon name="check" className="size-3.5" />}
                   </DropdownMenuItem>
                   {automationsTabEnabled && (
                     <DropdownMenuItem
@@ -4897,6 +4920,7 @@ export function ProjectDetailView({
               slug={slug}
               isOrgAdmin={currentOrgRole === 'owner' || currentOrgRole === 'admin'}
               projectBillingMode={project.billingMode ?? null}
+              projectVisibility={project.visibility}
               tasks={resolveTimeTabTasks({
                 boardFiltered,
                 boardTasks: board.tasks,
@@ -4908,6 +4932,34 @@ export function ProjectDetailView({
             />
           </Suspense>
         </div>
+      ) : view === 'snags_warranty' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectSnagsWarrantyPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            projectCurrency={
+              project.budgetCurrency === 'USD' || project.budgetCurrency === 'EUR'
+                ? project.budgetCurrency
+                : 'VND'
+            }
+            canWrite={project.canWrite}
+            canManage={project.canManage}
+            currentUserId={currentUserId}
+            tasks={resolveTimeTabTasks({
+              boardFiltered,
+              boardTasks: board.tasks,
+              unfilteredTasks: timeTasksQuery.data?.tasks,
+            })}
+            members={members}
+            onOpenTask={(taskId) => {
+              handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
+            }}
+            onOpenPortalTab={() => handleViewChange('portal')}
+          />
+        </Suspense>
       ) : view === 'automations' ? (
         <div className="mx-auto w-full max-w-5xl py-1" data-testid="project-automations-tab-panel">
           <Suspense fallback={<ListSkeleton rows={4} />}>

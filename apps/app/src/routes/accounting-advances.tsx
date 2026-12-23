@@ -1969,7 +1969,7 @@ export function AccountingAdvancesPage() {
       />
 
       {feedbackNotice && (
-        <div ref={noticeRef} tabIndex={-1} className="mb-4 outline-none" data-testid="advances-feedback-notice">
+        <div ref={noticeRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" data-testid="advances-feedback-notice">
           <Notice>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span>{feedbackNotice.message}</span>
@@ -1988,14 +1988,14 @@ export function AccountingAdvancesPage() {
         </div>
       )}
       {feedbackError && (
-        <div ref={errorRef} tabIndex={-1} className="mb-4 outline-none" data-testid="advances-feedback-error">
+        <div ref={errorRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" data-testid="advances-feedback-error">
           <ErrorText>{feedbackError}</ErrorText>
         </div>
       )}
 
       <StatStrip columns={4} className="mb-6" data-testid="advances-kpi-strip">
         <StatCard
-          className="min-w-0"
+          className="min-w-0 accounting-card-hover"
           label={t('kpis.openAdvances')}
           value={
             <span className="block break-words text-base sm:text-xl lg:text-2xl">
@@ -2006,21 +2006,21 @@ export function AccountingAdvancesPage() {
           data-testid="kpi-open-141"
         />
         <StatCard
-          className="min-w-0"
+          className="min-w-0 accounting-card-hover"
           label={t('kpis.overdue')}
           value={<span className="block text-base sm:text-xl lg:text-2xl">{kpis.overdueCount}</span>}
           hint={t('kpis.overdueHint')}
           data-testid="kpi-overdue-141"
         />
         <StatCard
-          className="min-w-0"
+          className="min-w-0 accounting-card-hover"
           label={t('kpis.pendingClaims')}
           value={<span className="block text-base sm:text-xl lg:text-2xl">{kpis.pendingClaimsCount}</span>}
           hint={t('kpis.pendingClaimsHint')}
           data-testid="kpi-pending-claims"
         />
         <StatCard
-          className="min-w-0"
+          className="min-w-0 accounting-card-hover"
           label={t('kpis.vatRisk')}
           value={<span className="block text-base sm:text-xl lg:text-2xl">{kpis.vatRiskCount}</span>}
           hint={t('kpis.vatRiskHint')}
@@ -2044,7 +2044,7 @@ export function AccountingAdvancesPage() {
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="advances" className="space-y-4">
+        <TabsContent value="advances" className="space-y-4 accounting-entry-reveal">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="w-full max-w-xs space-y-1">
               <Label htmlFor={advanceFilterId}>{t('filters.statusLabel')}</Label>
@@ -2073,7 +2073,7 @@ export function AccountingAdvancesPage() {
               isFetching={advancesQuery.isFetching}
             />
           ) : advancesQuery.isPending ? (
-            <TableSkeleton rows={4} />
+            <TableSkeleton columns={6} rows={5} rowClassName="min-h-11 py-2" />
           ) : filteredAdvances.length === 0 ? (
             <Empty
               title={t('empty.advancesTitle')}
@@ -2087,6 +2087,7 @@ export function AccountingAdvancesPage() {
               }
             />
           ) : (
+            <div className="accounting-table-region accounting-stacked-cv">
             <DataTable head={advancesHead} stacked>
               {filteredAdvances.map((adv) => {
                 const overdueFlag = adv.lyFlags.find((flag) => flag.code === 'overdue_advance_141');
@@ -2126,7 +2127,7 @@ export function AccountingAdvancesPage() {
                     </TableCell>
                     <TableCell data-label={t('fields.status')}>
                       <div className="flex flex-wrap items-center gap-1">
-                        <Badge variant={ADVANCE_STATUS_VARIANT[adv.status]}>
+                        <Badge variant={ADVANCE_STATUS_VARIANT[adv.status]} className="accounting-status-badge">
                           {t(`advanceStatus.${adv.status}`)}
                         </Badge>
                         {pendingRefundProposalId && (
@@ -2135,7 +2136,7 @@ export function AccountingAdvancesPage() {
                           </Badge>
                         )}
                         {overdueFlag && (
-                          <Badge variant="warning">
+                          <Badge variant="warning" className="accounting-status-badge">
                             {t('flags.overdueBadge', { days: String(overdueFlag.daysOverdue ?? 0) })}
                           </Badge>
                         )}
@@ -2251,10 +2252,11 @@ export function AccountingAdvancesPage() {
                 );
               })}
             </DataTable>
+            </div>
           )}
         </TabsContent>
 
-        <TabsContent value="claims" className="space-y-4">
+        <TabsContent value="claims" className="space-y-4 accounting-entry-reveal">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="w-full max-w-xs space-y-1">
               <Label htmlFor={claimFilterId}>{t('filters.statusLabel')}</Label>
@@ -2283,7 +2285,7 @@ export function AccountingAdvancesPage() {
               isFetching={claimsQuery.isFetching}
             />
           ) : claimsQuery.isPending ? (
-            <TableSkeleton rows={4} />
+            <TableSkeleton columns={6} rows={5} rowClassName="min-h-11 py-2" />
           ) : filteredClaims.length === 0 ? (
             <Empty
               title={t('empty.claimsTitle')}
@@ -2303,6 +2305,7 @@ export function AccountingAdvancesPage() {
               }
             />
           ) : (
+            <div className="accounting-table-region accounting-stacked-cv">
             <DataTable head={claimsHead} stacked>
               {filteredClaims.map((claim) => (
                 <TableRow key={claim.id} data-testid="claim-row">
@@ -2335,7 +2338,7 @@ export function AccountingAdvancesPage() {
                     </div>
                   </TableCell>
                   <TableCell data-label={t('fields.status')}>
-                    <Badge variant={CLAIM_STATUS_VARIANT[claim.status]}>
+                    <Badge variant={CLAIM_STATUS_VARIANT[claim.status]} className="accounting-status-badge">
                       {t(`claimStatus.${claim.status}`)}
                     </Badge>
                   </TableCell>
@@ -2408,6 +2411,7 @@ export function AccountingAdvancesPage() {
                 </TableRow>
               ))}
             </DataTable>
+            </div>
           )}
         </TabsContent>
       </Tabs>
