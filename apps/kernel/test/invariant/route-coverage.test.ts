@@ -246,6 +246,8 @@ const PUBLIC: Record<string, string> = {
     'public Projects subcontractor work order pending attachment removal (#11080, graduated from Step 0 #11199): DELETE with 43-char 256-bit capability token in x-work-order-token header (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + per-token-hash rate limits, no-store/no-referrer headers, and removes only unsubmitted pending attachments (submission_id IS NULL) via ludy_projects.work_order_public_delete_attachment before blob cleanup',
   '/api/public/sign/engagement':
     'public eSign privacy-preserving page-by-page signer engagement telemetry (#11285, Wave 37C Slice 105, graduated from Step 0b #11292): POST JSON with 43-char 256-bit signing token in body (never URL), enforces per-IP and per-token-hash rate limits, 2048B body cap, no-store/no-referrer headers, org_app_on(org_id, sign) + billing entitlement + passcode/OTP verification -> uniform opaque 204/404, and clamps page (1..500) and dwell (100..600000 ms) via ludy_sign.public_record_page_engagement',
+  '/api/public/sign/change-request':
+    'public eSign counterparty clause change-request submission before signing (#11871, Wave 38B Slice 108, graduated from Step 0 #11913): POST JSON with 43-char 256-bit signing token in body (never URL), enforces per-IP and per-token-hash rate limits, 8 KiB body cap, no-store/no-referrer headers, org_app_on(org_id, sign) + billing entitlement + passcode/OTP verification -> uniform opaque 404, sanitized bounded plain text (page_number, clause_excerpt, comment), and writes exclusively via ludy_sign.public_submit_change_request',
   '/.well-known/oauth-protected-resource/partner':
     'Accounting Partner Connect RFC 9728 protected resource metadata (#11699, graduated from Step 0 #11706, ADR-0070): static JSON naming the ${PUBLIC_URL}/partner/v1 resource, issuer, and PARTNER_OFFERED_SCOPES; no tenant data, no state',
   '/api/messenger/webhooks/:hookKey':
@@ -284,8 +286,6 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/public/sign/change-request':
-    'public eSign counterparty clause change-request submission before signing (#11871, Wave 38B Slice 108 Step 0): POST JSON with 43-char 256-bit signing token in body (never URL), enforces per-IP and per-token-hash rate limits, bounded body cap, no-store/no-referrer headers, org_app_on(org_id, sign) + billing entitlement + passcode/OTP verification -> uniform opaque 404, sanitized bounded plain text (page_number, clause_excerpt, comment), and writes exclusively via ludy_sign.public_submit_change_request',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

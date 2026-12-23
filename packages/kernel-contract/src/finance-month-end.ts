@@ -554,6 +554,7 @@ export const zOwnerTaxBriefOut = z.object({
   entityKind: z.enum(['company', 'household']),
   regime: z.enum(['tt133', 'tt99']),
   vat: z.object({
+    taxableBase: z.string().nullable().optional(),
     outputVat: z.string(),
     inputVat: z.string(),
     carriedIn: z.string(),
@@ -567,6 +568,7 @@ export const zOwnerTaxBriefOut = z.object({
     tt58PercentageMethod: z.literal(true).optional(),
     quarter: z.string().nullable(),
     ratePercent: z.string().nullable(),
+    taxableBase: z.string().nullable().optional(),
     estimatedQuarter: z.string(),
     ledger3334Balance: z.string(),
     payable: z.string(),
