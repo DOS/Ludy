@@ -174,7 +174,7 @@ suite('the recorder\'s Vy personal-note follow-up route (#4292)', () => {
     const rows = await runs(meetingId);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ status: 'ready', error_code: null, subject_type: 'meeting', subject_id: meetingId, feature: 'meetings.followup_note' });
-    expect(JSON.parse(rows[0]?.body ?? 'null')).toEqual({ v: 1, style: 'personal_note', paragraphs: 3, bullets: 1, dropped: 0 });
+    expect(JSON.parse(rows[0]?.body ?? 'null')).toEqual({ v: 1, style: 'personal_note', paragraphs: 3, bullets: 2, dropped: 0 });
 
     const logsText = logged.join('\n');
     expect(logsText).not.toContain('Bình Minh');

@@ -526,7 +526,7 @@ interface SaidItem {
 function unitHasWhen(unit: NoteUnit, item: SaidItem): boolean {
   if (item.when.trim() === '') return true;
   if (item.dates.length + item.dayWords.length > 0) {
-    return item.dates.every((d) => unit.days.some((k) => sameDay(d, k))) && item.dayWords.every((w) => dayPlaces(unit.unified, w).some((place) => !opposite(whenClassOf(item.when, w), place)));
+    return item.dates.every((d) => unit.days.some((k) => sameDay(d, k))) && item.dayWords.every((w) => dayPlaces(unit.unified, w).some((spot) => !opposite(whenClassOf(item.when, w), spot)));
   }
   return share([...new Set(wordsLower(item.when))], unit.words) >= FREE_WHEN_SHARE;
 }
@@ -542,10 +542,10 @@ function placeOf(unit: NoteUnit, words: readonly string[]): number | null {
   return at.length % 2 === 1 ? (at[mid] as number) : ((at[mid - 1] as number) + (at[mid] as number)) / 2;
 }
 // How far the nearest of these words is from a place; infinity when the sentence says none of them.
-function nearest(unit: NoteUnit, words: readonly string[], place: number): number {
+function nearest(unit: NoteUnit, words: readonly string[], spot: number): number {
   let best = Number.POSITIVE_INFINITY;
   unit.seq.forEach((w, n) => {
-    if (words.includes(w)) best = Math.min(best, Math.abs(n - place));
+    if (words.includes(w)) best = Math.min(best, Math.abs(n - spot));
   });
   return best;
 }
@@ -554,8 +554,8 @@ function nearest(unit: NoteUnit, words: readonly string[], place: number): numbe
 function stagedNearest(unit: NoteUnit, mine: SaidItem, other: SaidItem): boolean {
   // The item stands where the words of its title that the other title lacks stand ("the" in both titles says nothing of which one it is).
   const own = [...mine.title].filter((w) => !other.title.has(w));
-  const place = placeOf(unit, own.length > 0 ? own : [...mine.title]);
-  if (place === null) return true;
+  const spot = placeOf(unit, own.length > 0 ? own : [...mine.title]);
+  if (spot === null) return true;
   const parts: Array<[string[], string[]]> = [
     [mine.distinguishing, other.distinguishing],
     [wordsLower(mine.when), wordsLower(other.when)],
@@ -565,7 +565,7 @@ function stagedNearest(unit: NoteUnit, mine: SaidItem, other: SaidItem): boolean
     const ownWords = mineWords.filter((w) => !otherWords.includes(w));
     const foreign = otherWords.filter((w) => !mineWords.includes(w) && !mine.title.has(w));
     if (ownWords.length === 0 || foreign.length === 0) continue;
-    if (nearest(unit, ownWords, place) > nearest(unit, foreign, place)) return false;
+    if (nearest(unit, ownWords, spot) > nearest(unit, foreign, spot)) return false;
   }
   return true;
 }
