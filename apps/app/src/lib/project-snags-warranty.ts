@@ -66,7 +66,7 @@ export function deriveWarrantyDisplayState(
   }
   const diffDays = Math.round((endMs - todayMs) / MS_PER_DAY);
   if (warranty.status === 'expired' || diffDays < 0) {
-    return { state: 'expired', daysRemaining: diffDays };
+    return { state: 'expired', daysRemaining: diffDays < 0 ? diffDays : null };
   }
   if (diffDays <= WARRANTY_EXPIRING_SOON_DAYS) {
     return { state: 'expiring_soon', daysRemaining: diffDays };
@@ -214,7 +214,10 @@ export function plainWarrantyCoveragePreview(scopeMd: string | null | undefined,
     .replace(/!\[[^\]]*]\([^)]*\)/g, ' ')
     .replace(/\[([^\]]+)]\([^)]*\)/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
-    .replace(/[*_~>-]+/g, ' ')
+    .replace(/^\s*(?:[-*+]|>)\s+/gm, '')
+    .replace(/(\*\*|__|~~)/g, '')
+    .replace(/(^|\s)[*_]([^*_\n]+)[*_](?=\s|$|[.,;:!?])/g, '$1$2')
+    .replace(/[*~]+/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   if (cleaned.length <= maxLen) return cleaned;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Printable A6 / thermal-friendly QR Warranty Sticker Dialog (Wave 37C Slice 2, #11968).
-// Uses pure SVG path QR rendering via safeQrSvgPath (ZERO dangerouslySetInnerHTML, ZERO external packages).
+// Uses pure SVG path QR rendering via safeQrSvgPath (no raw HTML injection, zero external packages).
 // Strictly omits internal retention amounts/notes and never logs or exposes raw portal tokens in DOM attributes.
 import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
@@ -35,6 +35,8 @@ export interface ProjectWarrantyQrStickerDialogProps {
   projectName: string;
   warranty: ProjectWarrantyItem;
   portalLinks?: readonly ProjectPortalLinkItem[] | undefined;
+  portalLinksLoading?: boolean | undefined;
+  portalLinksError?: boolean | undefined;
   initialPortalUrl?: string | undefined;
   onOpenPortalTab?: (() => void) | undefined;
   onPrint?: (() => void) | undefined;
@@ -45,6 +47,8 @@ function ProjectWarrantyQrStickerDialogContent({
   projectName,
   warranty,
   portalLinks = [],
+  portalLinksLoading = false,
+  portalLinksError = false,
   initialPortalUrl = '',
   onOpenPortalTab,
   onPrint,
@@ -72,10 +76,11 @@ function ProjectWarrantyQrStickerDialogContent({
     () => normalizeWarrantyStickerPortalUrl(portalUrlDraft),
     [portalUrlDraft],
   );
-  const qr = useMemo(
-    () => (normalizedUrl ? safeQrSvgPath(normalizedUrl, 4) : null),
-    [normalizedUrl],
-  );
+  const qr = useMemo(() => {
+    if (!normalizedUrl) return null;
+    const res = safeQrSvgPath(normalizedUrl, 4);
+    return res.ok ? res : null;
+  }, [normalizedUrl]);
   const urlInvalid = portalUrlDraft.trim().length > 0 && normalizedUrl === null;
 
   const { state: displayState } = useMemo(
@@ -112,7 +117,16 @@ function ProjectWarrantyQrStickerDialogContent({
 
         <div className="space-y-4">
           <div className="space-y-2 print:hidden">
-            {!hasLivePortalLink ? (
+            {portalLinksLoading ? null : portalLinksError ? (
+              <Alert
+                className="border-warning/40 bg-warning/10"
+                data-testid="warranty-qr-portal-links-error-alert"
+              >
+                <AlertDescription className="text-xs">
+                  {t('qrSticker.portalLinksLoadError')}
+                </AlertDescription>
+              </Alert>
+            ) : !hasLivePortalLink ? (
               <Alert data-testid="warranty-qr-no-portal-link-alert">
                 <AlertDescription className="space-y-2 text-xs">
                   <p>{t('qrSticker.noPortalLinkGuidance')}</p>
@@ -243,9 +257,9 @@ function ProjectWarrantyQrStickerDialogContent({
                 <div>
                   <dt className="text-muted-foreground">{t('qrSticker.slaLabel')}</dt>
                   <dd className="font-medium text-foreground tabular-nums">
-                    {t('warranty.slaResponseShort', { hours: warranty.slaResponseHours })}
+                    {t('warranty.slaResponseShort', { hours: String(warranty.slaResponseHours) })}
                     {warranty.slaResolutionHours !== null
-                      ? ` · ${t('warranty.slaResolutionShort', { hours: warranty.slaResolutionHours })}`
+                      ? ` · ${t('warranty.slaResolutionShort', { hours: String(warranty.slaResolutionHours) })}`
                       : ''}
                   </dd>
                 </div>

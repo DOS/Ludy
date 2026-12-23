@@ -1176,10 +1176,12 @@ function ClientHandoverTabPanel({
         >
           <AlertDescription className="text-xs font-medium text-foreground">
             {t('snagReadinessBanner', {
-              count: openCriticalSnagCount,
-              unverified: Math.max(
-                openCriticalSnagCount,
-                (snapshotSnags?.openSnagCount ?? 0) + (snapshotSnags?.fixedSnagCount ?? 0),
+              count: String(openCriticalSnagCount),
+              unverified: String(
+                Math.max(
+                  openCriticalSnagCount,
+                  (snapshotSnags?.openSnagCount ?? 0) + (snapshotSnags?.fixedSnagCount ?? 0),
+                ),
               ),
             })}
           </AlertDescription>

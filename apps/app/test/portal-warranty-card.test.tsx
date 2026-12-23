@@ -159,9 +159,13 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 function setFakeInputValue(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
   fakeValueSetter.call(node, nextValue);
+  if (node.tagName === 'SELECT') {
+    node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    return;
+  }
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
-  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
 const bootstrapDom = createScopedDomHarness();

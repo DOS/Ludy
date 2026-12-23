@@ -471,7 +471,7 @@ export function PortalWarrantyCard({
               <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
             </div>
             <Badge variant="outline" className="tabular-nums">
-              {t('certificateCountBadge', { count: warranties.length })}
+              {t('certificateCountBadge', { count: String(warranties.length) })}
             </Badge>
           </div>
 
@@ -504,11 +504,11 @@ export function PortalWarrantyCard({
                           end: f.date(warranty.warrantyEndOn),
                         })}
                         {daysRemaining !== null && displayState === 'active'
-                          ? ` · ${t('daysRemaining', { days: daysRemaining })}`
+                          ? ` · ${t('daysRemaining', { days: String(daysRemaining) })}`
                           : daysRemaining !== null && displayState === 'expiring_soon'
-                            ? ` · ${t('daysRemaining', { days: daysRemaining })}`
+                            ? ` · ${t('daysRemaining', { days: String(daysRemaining) })}`
                             : daysRemaining !== null && displayState === 'expired'
-                              ? ` · ${t('daysExpired', { days: Math.abs(daysRemaining) })}`
+                              ? ` · ${t('daysExpired', { days: String(Math.abs(daysRemaining)) })}`
                               : ''}
                       </p>
                     </div>
@@ -522,11 +522,11 @@ export function PortalWarrantyCard({
 
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     <span className="tabular-nums">
-                      {t('slaResponse', { hours: warranty.slaResponseHours })}
+                      {t('slaResponse', { hours: String(warranty.slaResponseHours) })}
                     </span>
                     {warranty.slaResolutionHours !== null && (
                       <span className="tabular-nums">
-                        · {t('slaResolution', { hours: warranty.slaResolutionHours })}
+                        · {t('slaResolution', { hours: String(warranty.slaResolutionHours) })}
                       </span>
                     )}
                     {warranty.maintenanceCadence !== 'none' && (

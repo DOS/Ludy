@@ -1810,9 +1810,29 @@ export function ProjectSnagsWarrantyPanel({
   );
 
   const cancelledWorkOrdersQuery = useQuery({
-    ...orpc.projects.workOrders.list.queryOptions({
-      input: { projectId, status: 'cancelled', limit: 100, offset: 0 },
-    }),
+    queryKey: [...orpc.projects.workOrders.key(), 'cancelled-ids', projectId],
+    queryFn: async ({ signal }) => {
+      const pageSize = 100;
+      const maxScanned = 5000;
+      const collected: Array<{ id: string; status: string }> = [];
+      let offset = 0;
+      while (offset < maxScanned && !signal.aborted) {
+        const page = await qc.fetchQuery({
+          ...orpc.projects.workOrders.list.queryOptions({
+            input: { projectId, status: 'cancelled', limit: pageSize, offset },
+          }),
+          staleTime: 0,
+        });
+        for (const item of page.items) {
+          collected.push({ id: item.id, status: item.status });
+        }
+        if (page.items.length < pageSize || offset + page.items.length >= page.total) {
+          break;
+        }
+        offset += page.items.length;
+      }
+      return { items: collected };
+    },
     enabled:
       initialWorkOrderStatusById === undefined &&
       effectiveCanManage &&
@@ -1911,6 +1931,8 @@ export function ProjectSnagsWarrantyPanel({
   };
 
   const invalidateWarranties = () => {
+    resetSnagPagination();
+    void qc.invalidateQueries({ queryKey: orpc.projects.snags.key() });
     void qc.invalidateQueries({ queryKey: orpc.projects.warranties.key() });
     void qc.invalidateQueries({ queryKey: orpc.projects.handoverPack.key() });
     onWarrantyUpdated?.();
@@ -2059,7 +2081,7 @@ export function ProjectSnagsWarrantyPanel({
             <p className="text-2xl font-bold text-foreground tabular-nums">{openSnagCount}</p>
             {snagSummary.slaBreachedCount > 0 && (
               <Badge variant="destructive" className="tabular-nums">
-                {t('kpi.slaBreachedBadge', { count: snagSummary.slaBreachedCount })}
+                {t('kpi.slaBreachedBadge', { count: String(snagSummary.slaBreachedCount) })}
               </Badge>
             )}
           </CardContent>
@@ -2100,7 +2122,7 @@ export function ProjectSnagsWarrantyPanel({
               {snagSummary.verified}
             </p>
             <p className="text-xs text-muted-foreground tabular-nums">
-              {t('kpi.verifiedOutOf', { total: snagSummary.total })}
+              {t('kpi.verifiedOutOf', { total: String(snagSummary.total) })}
             </p>
           </CardContent>
         </Card>
@@ -2512,7 +2534,7 @@ export function ProjectSnagsWarrantyPanel({
                   data-testid="snags-pagination-bar"
                 >
                   <p className="text-xs text-muted-foreground tabular-nums">
-                    {t('snags.showingCount', { shown: allSnags.length, total: totalSnags })}
+                    {t('snags.showingCount', { shown: String(allSnags.length), total: String(totalSnags) })}
                   </p>
                   <Button
                     type="button"
@@ -2624,7 +2646,7 @@ export function ProjectSnagsWarrantyPanel({
                           </Badge>
                           {warranty.openSnagCount > 0 && (
                             <Badge variant="warning" className="tabular-nums">
-                              {t('warranty.openSnagsBadge', { count: warranty.openSnagCount })}
+                              {t('warranty.openSnagsBadge', { count: String(warranty.openSnagCount) })}
                             </Badge>
                           )}
                         </div>
@@ -2633,19 +2655,19 @@ export function ProjectSnagsWarrantyPanel({
                           {f.date(warranty.warrantyStartOn)} - {f.date(warranty.warrantyEndOn)}
                           {daysRemaining !== null &&
                           (displayState === 'active' || displayState === 'expiring_soon')
-                            ? ` · ${t('warranty.daysRemaining', { days: daysRemaining })}`
+                            ? ` · ${t('warranty.daysRemaining', { days: String(daysRemaining) })}`
                             : daysRemaining !== null && displayState === 'expired'
-                              ? ` · ${t('warranty.daysExpired', { days: Math.abs(daysRemaining) })}`
+                              ? ` · ${t('warranty.daysExpired', { days: String(Math.abs(daysRemaining)) })}`
                               : ''}
                         </p>
 
                         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                           <span className="tabular-nums">
-                            {t('warranty.slaResponseShort', { hours: warranty.slaResponseHours })}
+                            {t('warranty.slaResponseShort', { hours: String(warranty.slaResponseHours) })}
                           </span>
                           {warranty.slaResolutionHours !== null && (
                             <span className="tabular-nums">
-                              · {t('warranty.slaResolutionShort', { hours: warranty.slaResolutionHours })}
+                              · {t('warranty.slaResolutionShort', { hours: String(warranty.slaResolutionHours) })}
                             </span>
                           )}
                           {warranty.maintenanceCadence !== 'none' && (
@@ -2955,6 +2977,8 @@ export function ProjectSnagsWarrantyPanel({
           projectName={projectName}
           warranty={qrStickerWarranty}
           portalLinks={portalLinks}
+          portalLinksLoading={initialPortalLinks === undefined && portalLinksQuery.isPending}
+          portalLinksError={initialPortalLinks === undefined && Boolean(portalLinksQuery.error)}
           onOpenPortalTab={onOpenPortalTab}
         />
       )}

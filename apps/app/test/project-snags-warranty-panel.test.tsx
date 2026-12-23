@@ -374,9 +374,13 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 function setFakeInputValue(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
   fakeValueSetter.call(node, nextValue);
+  if (node.tagName === 'SELECT') {
+    node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    return;
+  }
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
-  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
 const bootstrapDom = createScopedDomHarness();
@@ -675,6 +679,10 @@ describe('Wave 37C Slice 2: Snags & Warranty helpers', () => {
       state: 'expired',
       daysRemaining: -3,
     });
+    expect(deriveWarrantyDisplayState({ status: 'expired', warrantyEndOn: '2027-06-01' }, '2026-12-23')).toEqual({
+      state: 'expired',
+      daysRemaining: null,
+    });
     expect(deriveWarrantyDisplayState({ status: 'voided', warrantyEndOn: '2027-06-01' }, '2026-12-23')).toEqual({
       state: 'voided',
       daysRemaining: null,
@@ -748,6 +756,9 @@ describe('Wave 37C Slice 2: Snags & Warranty helpers', () => {
     expect(normalizeWarrantyStickerPortalUrl('//evil.example/steal')).toBeNull();
     expect(plainWarrantyCoveragePreview('## **Bảo hành** _12 tháng_ [chi tiết](https://example.com)')).toBe(
       'Bảo hành 12 tháng chi tiết',
+    );
+    expect(plainWarrantyCoveragePreview('- **Bảo hành** 12-24 tháng (WAR-001)\n> Ghi chú')).toBe(
+      'Bảo hành 12-24 tháng (WAR-001) Ghi chú',
     );
   });
 });
@@ -856,7 +867,7 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
             canWrite={true}
             canManage={true}
             currentUserId={USER_1_ID}
-            members={[{ userId: USER_1_ID, displayName: 'Minh Kỹ Thuật', email: 'minh@demo.vn' }]}
+            members={[{ userId: USER_1_ID, displayName: 'Minh Kỹ Thuật', email: 'minh@example.com' }]}
             initialSnagsData={sampleSnagListResult([snag])}
             initialWarrantiesData={sampleWarrantyListResult([usdWarranty], true)}
             initialSummaryData={sampleWarrantySummary()}
@@ -1344,6 +1355,8 @@ describe('Wave 37C Slice 2: ProjectSnagsWarrantyPanel & QR Sticker & Handover Dr
     expect(KERNEL_ERROR_CODES).toContain('HANDOVER_PACK_CRITICAL_SNAGS_OPEN');
     expect(KERNEL_ERROR_CODES).toContain('PORTAL_DEFECT_PRIVATE_PROJECT_FORBIDDEN');
     expect(KERNEL_ERROR_CODES).toContain('PROJECT_WARRANTY_RATE_REQUIRED');
-    expect(KERNEL_ERROR_CODES).toContain('PROJECT_SNAG_VERIFY_FORBIDDEN');
+    expect(KERNEL_ERROR_CODES).toContain('PROJECT_SNAG_NOT_FOUND');
+    expect(KERNEL_ERROR_CODES).toContain('PROJECT_SNAG_WORK_ORDER_ALREADY_LINKED');
+    expect(KERNEL_ERROR_CODES).toContain('PROJECT_WARRANTY_VOIDED');
   });
 });
