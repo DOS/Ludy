@@ -723,8 +723,45 @@ describe('payroll budget & cash-outflow forecast calculator (Stage 39D, #11135)'
         revenueVnd: '0',
         targetPayrollPctOfRevenue: '30',
       });
+      expect(zeroRev.revenueVnd).toBe('0');
       expect(zeroRev.payrollPctOfRevenue).toBeNull();
+      expect(zeroRev.variancePctPoints).toBeNull();
       expect(zeroRev.exceedsTarget).toBe(false);
+
+      const negRev = calculatePayrollRevenueRatio({
+        payrollCostVnd: '50000000',
+        revenueVnd: '-100000000',
+        targetPayrollPctOfRevenue: '30',
+      });
+      expect(negRev.revenueVnd).toBe('-100000000');
+      expect(negRev.payrollPctOfRevenue).toBeNull();
+      expect(negRev.targetPayrollPctOfRevenue).toBe('30.00');
+      expect(negRev.variancePctPoints).toBeNull();
+      expect(negRev.exceedsTarget).toBe(false);
+
+      const negUsdRev = calculatePayrollRevenueRatio({
+        payrollCostVnd: '12000.00',
+        revenueVnd: '-25000.50',
+        targetPayrollPctOfRevenue: '25',
+        currency: 'USD',
+      });
+      expect(negUsdRev.revenueVnd).toBe('-25000.50');
+      expect(negUsdRev.payrollPctOfRevenue).toBeNull();
+      expect(negUsdRev.exceedsTarget).toBe(false);
+
+      const negZeroRev = calculatePayrollRevenueRatio({
+        payrollCostVnd: '50000000',
+        revenueVnd: '-0.2',
+      });
+      expect(negZeroRev.revenueVnd).toBe('0');
+      expect(negZeroRev.payrollPctOfRevenue).toBeNull();
+
+      expect(() =>
+        calculatePayrollRevenueRatio({
+          payrollCostVnd: '50000000',
+          revenueVnd: 'not-a-number',
+        }),
+      ).toThrow(/decimal amount/);
     });
   });
 });

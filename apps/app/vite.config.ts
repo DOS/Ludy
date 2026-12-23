@@ -1,7 +1,12 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 import { cspMeta } from './vite-csp.ts';
+import { i18nSplitPlugin } from './vite-i18n-split.ts';
+
+const appRootDir = path.dirname(fileURLToPath(import.meta.url));
 
 const api = process.env.LUDY_API_URL ?? 'http://localhost:8080';
 // The build this bundle ships with (#2261). On Vercel Production the release commit; the page compares it with the API's
@@ -44,7 +49,7 @@ function manualChunks(id: string): string | undefined {
 }
 
 export default defineConfig({
-  plugins: [browserLocaleCatalogPlugin(), react(), tailwindcss(), cspMeta(process.env)],
+  plugins: [browserLocaleCatalogPlugin(), i18nSplitPlugin(appRootDir), react(), tailwindcss(), cspMeta(process.env)],
   define: { 'import.meta.env.VITE_BUILD': JSON.stringify(build) },
   server: {
     port: 5173,

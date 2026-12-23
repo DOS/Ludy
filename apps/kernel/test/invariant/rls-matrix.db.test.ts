@@ -258,9 +258,7 @@ const PENDING_TABLES = new Set<string>([
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #12124 (Wave D4, Step 0): org-scoped deterministic Inbox smart routing rules and round-robin cursor state (user/system read; owner/admin or system write). Land before their migration.
-  'ludy_kernel.conversation_routing_cursor',
-  'ludy_kernel.conversation_routing_rule',
+  // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): external_mcp_action_proposal, external_mcp_server, external_mcp_server_secret (MACHINERY), and external_mcp_tool graduated to active RLS checks.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
@@ -7740,7 +7738,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12124 (Wave D4, Step 0): org-scoped deterministic round-robin cursor for Inbox smart routing (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12124 (Wave D4): org-scoped deterministic round-robin cursor for Inbox smart routing (user/system read; owner/admin or system write).
   'ludy_kernel.conversation_routing_cursor': {
     make: (o) => ({
       row: {
@@ -7751,7 +7749,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #12124 (Wave D4, Step 0): org-scoped deterministic Inbox smart routing rules (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12124 (Wave D4): org-scoped deterministic Inbox smart routing rules (user/system read; owner/admin or system write).
   'ludy_kernel.conversation_routing_rule': {
     make: (o) => ({
       row: {

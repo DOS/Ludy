@@ -9,7 +9,7 @@ import { useTranslations } from 'use-intl';
 import { BootFailed } from './components/boot-failed.tsx';
 import { brandName, setBrandName } from './i18n/brand.ts';
 import { I18nProvider } from './i18n/provider.tsx';
-import { ensureLocaleLoaded, isLocaleLoaded, startLocaleSync } from './i18n/runtime.ts';
+import { ensureLocaleChunksLoaded, ensureLocaleLoaded, isLocaleLoaded, startLocaleSync } from './i18n/runtime.ts';
 import { startThemeSync } from './lib/theme-runtime.ts';
 import { queryClient } from './lib/api.ts';
 import { bootApp } from './lib/app-boot.ts';
@@ -64,6 +64,16 @@ async function start() {
           </IconDefaults>
         </StrictMode>,
       );
+      // Warm the heavy kernelErrors catalog on idle after first render (outside initial boot budget) so coded API
+      // errors in toasts and form state have localized messages immediately (#12172).
+      const warmKernelErrors = () => {
+        void ensureLocaleChunksLoaded(['kernel-errors']).catch(() => {});
+      };
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(warmKernelErrors, { timeout: 2_000 });
+      } else {
+        setTimeout(warmKernelErrors, 150);
+      }
     },
     renderBootFailed: () => {
       if (!isLocaleLoaded()) {
