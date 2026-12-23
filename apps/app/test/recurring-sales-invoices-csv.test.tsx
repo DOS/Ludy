@@ -366,6 +366,36 @@ describe('Recurring Sales Invoices cadence filter and decimal.js MRR summary hel
       },
     ]);
 
+    // Exact half-minor-unit ROUND_HALF_UP boundary: summing before dividing by 12 avoids repeating-decimal truncation.
+    const halfBoundaryUsd = summarizeFilteredRecurringSchedules(
+      [
+        makeSchedule({ cadence: 'yearly', currency: 'USD', total: '100.01' }),
+        makeSchedule({ cadence: 'yearly', currency: 'USD', total: '100.01' }),
+        makeSchedule({ cadence: 'yearly', currency: 'USD', total: '100.04' }),
+      ],
+      'USD',
+    );
+    expect(halfBoundaryUsd.byCurrency).toEqual([
+      { currency: 'USD', scheduleCount: 3, cycleTotal: '300.06', estimatedMrr: '25.01' },
+    ]);
+
+    const halfBoundaryVnd = summarizeFilteredRecurringSchedules(
+      [
+        makeSchedule({ cadence: 'yearly', currency: '   ', total: '1' }),
+        makeSchedule({ cadence: 'yearly', currency: 'VND', total: '1' }),
+        makeSchedule({ cadence: 'yearly', currency: 'VND', total: '4' }),
+      ],
+      'VND',
+    );
+    expect(halfBoundaryVnd.byCurrency).toEqual([
+      { currency: 'VND', scheduleCount: 3, cycleTotal: '6', estimatedMrr: '1' },
+    ]);
+
+    // Whitespace-only schedule currency falls back to provided fallback currency rather than hardcoding VND.
+    expect(computeScheduleEstimatedMrr(makeSchedule({ currency: '   ', cadence: 'monthly', total: '12.34' }), 'USD')).toBe(
+      '12.34',
+    );
+
     expect(summarizeFilteredRecurringSchedules([], 'VND')).toEqual({
       scheduleCount: 0,
       byCurrency: [],
@@ -707,7 +737,7 @@ describe('RecurringSalesInvoicesPage cadence filter, filtered MRR strip, CSV exp
       const liveStatus = findByTestId(rootNode, 'recurring-sales-live-status')!;
       expect(liveStatus.getAttribute('role')).toBe('status');
       expect(liveStatus.getAttribute('aria-live')).toBe('polite');
-      expect(liveStatus.textContent).toContain('Exported 1 recurring schedules to CSV.');
+      expect(liveStatus.textContent).toContain('Exported 1 recurring schedule to CSV.');
 
       // 1-click reset clears status and cadence filters
       const clearBtn = findByTestId(rootNode, 'recurring-sales-clear-filters')!;

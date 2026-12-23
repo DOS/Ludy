@@ -170,7 +170,7 @@ export function buildRecurringSalesInvoicesCsv(input: BuildRecurringSalesInvoice
   const lines: string[] = [headerCells.map(escapeRecurringCsvTextCell).join(',')];
 
   for (const schedule of input.items) {
-    const currency = normalizeScheduleCurrency(schedule.currency || fallbackCurrency);
+    const currency = normalizeScheduleCurrency(schedule.currency, fallbackCurrency);
     const hasValidTotal = parseFiniteDecimal(schedule.total) !== null;
     const estimatedMrrCell = hasValidTotal
       ? formatRecurringCsvDecimalCell(computeScheduleEstimatedMrr(schedule, currency))

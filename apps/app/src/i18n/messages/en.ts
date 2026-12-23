@@ -65717,12 +65717,12 @@ export const en = {
       showing: 'Showing {shown} of {total} schedules',
       cycleTotal: 'Cycle total',
       estimatedMrr: 'Estimated MRR',
-      exported: 'Exported {count} recurring schedules to CSV.',
+      exported: 'Exported {count, plural, one {# recurring schedule} other {# recurring schedules}} to CSV.',
       mixedCurrencies: 'Grouped by currency',
     },
     csv: {
       export: 'Export CSV',
-      exportAria: 'Export {count} filtered recurring schedules to CSV',
+      exportAria: 'Export {count, plural, one {# filtered recurring schedule} other {# filtered recurring schedules}} to CSV',
       headers: {
         name: 'Schedule name',
         status: 'Status',

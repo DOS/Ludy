@@ -129,9 +129,11 @@ export function blankRecurringLine(isInternational = false): RecurringScheduleLi
   };
 }
 
-export function normalizeScheduleCurrency(currency: string | undefined): string {
+export function normalizeScheduleCurrency(currency: string | undefined, fallback = 'VND'): string {
   const code = currency?.trim().toUpperCase();
-  return code && code.length > 0 ? code : 'VND';
+  if (code && code.length > 0) return code;
+  const fallbackCode = fallback.trim().toUpperCase();
+  return fallbackCode.length > 0 ? fallbackCode : 'VND';
 }
 
 export function scheduleMinorUnits(currency: string | undefined): number {
@@ -297,7 +299,7 @@ export function computeScheduleEstimatedMrr(
   schedule: Pick<RecurringSalesInvoice, 'total' | 'cadence' | 'currency'>,
   fallbackCurrency = 'VND',
 ): string {
-  const currency = normalizeScheduleCurrency(schedule.currency || fallbackCurrency);
+  const currency = normalizeScheduleCurrency(schedule.currency, fallbackCurrency);
   const minor = scheduleMinorUnits(currency);
   const total = parseStrictDecimal(schedule.total);
   if (total === null) {
@@ -349,15 +351,23 @@ export function summarizeFilteredRecurringSchedules(
     {
       scheduleCount: number;
       cycleSum: InstanceType<typeof Decimal>;
-      mrrSum: InstanceType<typeof Decimal>;
+      monthlySum: InstanceType<typeof Decimal>;
+      quarterlySum: InstanceType<typeof Decimal>;
+      yearlySum: InstanceType<typeof Decimal>;
     }
   >();
 
   for (const item of items) {
-    const currency = normalizeScheduleCurrency(item.currency || primaryCurrency);
+    const currency = normalizeScheduleCurrency(item.currency, primaryCurrency);
     let bucket = buckets.get(currency);
     if (!bucket) {
-      bucket = { scheduleCount: 0, cycleSum: new Decimal(0), mrrSum: new Decimal(0) };
+      bucket = {
+        scheduleCount: 0,
+        cycleSum: new Decimal(0),
+        monthlySum: new Decimal(0),
+        quarterlySum: new Decimal(0),
+        yearlySum: new Decimal(0),
+      };
       buckets.set(currency, bucket);
     }
     bucket.scheduleCount += 1;
@@ -365,11 +375,11 @@ export function summarizeFilteredRecurringSchedules(
     if (total === null) continue;
     bucket.cycleSum = bucket.cycleSum.plus(total);
     if (item.cadence === 'monthly') {
-      bucket.mrrSum = bucket.mrrSum.plus(total);
+      bucket.monthlySum = bucket.monthlySum.plus(total);
     } else if (item.cadence === 'quarterly') {
-      bucket.mrrSum = bucket.mrrSum.plus(total.div(3));
+      bucket.quarterlySum = bucket.quarterlySum.plus(total);
     } else {
-      bucket.mrrSum = bucket.mrrSum.plus(total.div(12));
+      bucket.yearlySum = bucket.yearlySum.plus(total);
     }
   }
 
@@ -383,7 +393,14 @@ export function summarizeFilteredRecurringSchedules(
     const bucket = buckets.get(currency)!;
     const minor = scheduleMinorUnits(currency);
     const cycleRounded = bucket.cycleSum.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
-    const mrrRounded = bucket.mrrSum.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
+    // Combine exact monthly/quarterly/yearly sums before a single division by 12 so repeating
+    // decimals never truncate below exact half-minor-unit ROUND_HALF_UP boundaries.
+    const mrrExact = bucket.monthlySum
+      .times(12)
+      .plus(bucket.quarterlySum.times(4))
+      .plus(bucket.yearlySum)
+      .div(12);
+    const mrrRounded = mrrExact.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
     return {
       currency,
       scheduleCount: bucket.scheduleCount,

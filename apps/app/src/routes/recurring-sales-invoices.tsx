@@ -90,6 +90,7 @@ import {
 } from '../lib/recurring-sales-invoices.ts';
 
 const NUM = 'text-right tabular-nums';
+const EMPTY_SCHEDULES: readonly RecurringSalesInvoice[] = [];
 
 const KNOWN_DRAFT_STATES = new Set(['draft', 'submitting', 'pending', 'issued', 'rejected', 'failed'] as const);
 type KnownDraftState = 'draft' | 'submitting' | 'pending' | 'issued' | 'rejected' | 'failed';
@@ -399,7 +400,7 @@ export function RecurringSalesInvoicesPage() {
     deleteMutation.reset();
   };
 
-  // Clean state reset whenever the chosen legal entity changes.
+  // Clean state reset whenever the org slug or chosen legal entity changes.
   useEffect(() => {
     setFormOpen(false);
     setFormErrors({});
@@ -412,7 +413,7 @@ export function RecurringSalesInvoicesPage() {
     setSearchQuery('');
     setExportAnnouncement(null);
     resetMutationsRef.current();
-  }, [entity.legalEntityId]);
+  }, [slug, entity.legalEntityId]);
 
   useEffect(() => {
     if (feedbackNotice && noticeRef.current) {
@@ -437,7 +438,7 @@ export function RecurringSalesInvoicesPage() {
 
   const seriesList = isGlobalOrg ? [] : (seriesQuery.data ?? []);
   const defaultSeriesId = seriesList.find((s) => s.isDefault)?.id ?? seriesList[0]?.id ?? '';
-  const items = listQuery.data?.items ?? [];
+  const items = listQuery.data?.items ?? EMPTY_SCHEDULES;
   const summary = summaryQuery.data;
 
   const monthlyEstimatedVnd = useMemo(
@@ -472,7 +473,7 @@ export function RecurringSalesInvoicesPage() {
 
   useEffect(() => {
     setExportAnnouncement(null);
-  }, [statusFilter, cadenceFilter, searchQuery, slug, entity.legalEntityId, items.length]);
+  }, [statusFilter, cadenceFilter, searchQuery, slug, entity.legalEntityId, items]);
 
   const handleExportCsv = () => {
     if (visibleItems.length === 0) return;
@@ -520,7 +521,7 @@ export function RecurringSalesInvoicesPage() {
     });
     const exported = downloadRecurringSalesInvoicesCsv(filename, csv);
     if (exported) {
-      setExportAnnouncement(t('summary.exported', { count: String(visibleItems.length) }));
+      setExportAnnouncement(t('summary.exported', { count: visibleItems.length }));
     }
   };
   const formCurrency = formState.currency ?? bookCurrency;
@@ -815,7 +816,7 @@ export function RecurringSalesInvoicesPage() {
                     size="sm"
                     className="min-h-11 focus-visible:ring-2"
                     disabled={visibleItems.length === 0}
-                    aria-label={t('csv.exportAria', { count: String(visibleItems.length) })}
+                    aria-label={t('csv.exportAria', { count: visibleItems.length })}
                     onClick={handleExportCsv}
                     data-testid="recurring-sales-export-csv"
                   >
@@ -1025,7 +1026,7 @@ export function RecurringSalesInvoicesPage() {
                       </div>
                     </TableCell>
                     <TableCell data-label={t('table.amount')} className={NUM}>
-                      <MoneyText>{f.money(schedule.total, schedule.currency)}</MoneyText>
+                      <MoneyText>{f.money(schedule.total, schedule.currency?.trim() || undefined)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('table.status')}>
                       <Badge variant={recurringStatusBadgeVariant(schedule.status)} className="accounting-status-badge">
