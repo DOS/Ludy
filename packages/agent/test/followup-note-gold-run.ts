@@ -96,6 +96,7 @@ export interface NoteGoldSummary {
   items: number;
   missing: number;
   misplaced: number;
+  flipped: number;
   inputTokens: number;
   outputTokens: number;
   seconds: number;
@@ -103,7 +104,7 @@ export interface NoteGoldSummary {
 
 export function summarizeNoteGold(cases: readonly FollowupNoteGoldCase[], results: readonly NoteGoldResult[]): NoteGoldSummary {
   const by = new Map(cases.map((c) => [c.id, c]));
-  const s: NoteGoldSummary = { cases: results.length, kept: 0, refusedGrounding: 0, refusedCoverage: 0, unreadable: 0, failed: 0, readable: 0, lines: 0, items: 0, missing: 0, misplaced: 0, inputTokens: 0, outputTokens: 0, seconds: 0 };
+  const s: NoteGoldSummary = { cases: results.length, kept: 0, refusedGrounding: 0, refusedCoverage: 0, unreadable: 0, failed: 0, readable: 0, lines: 0, items: 0, missing: 0, misplaced: 0, flipped: 0, inputTokens: 0, outputTokens: 0, seconds: 0 };
   for (const r of results) {
     if (r.state === 'kept') s.kept += 1;
     else if (r.state === 'refused_grounding') s.refusedGrounding += 1;
@@ -119,7 +120,8 @@ export function summarizeNoteGold(cases: readonly FollowupNoteGoldCase[], result
     s.lines += facts.decisions.length + facts.items.length;
     s.items += facts.items.length;
     s.missing += r.gaps.decisionsMissing + r.gaps.itemsMissing;
-    s.misplaced += r.gaps.itemsMisplaced + r.gaps.itemsSwapped + r.gaps.linesFlipped;
+    s.misplaced += r.gaps.itemsMisplaced + r.gaps.itemsSwapped;
+    s.flipped += r.gaps.linesFlipped;
   }
   return s;
 }
@@ -132,7 +134,7 @@ export function formatNoteGoldReport(s: NoteGoldSummary): string {
     '',
     `Runs: ${s.cases}. Kept: ${s.kept} (${pct(s.kept, s.cases)}). Refused by the grounding checks: ${s.refusedGrounding}. Refused only for leaving a line out or moving an owner or a day: ${s.refusedCoverage}. Unreadable: ${s.unreadable}. Could not run: ${s.failed}.`,
     '',
-    `Of the ${s.readable} notes that could be read: decisions and items left out ${s.missing} of ${s.lines} lines (${pct(s.missing, s.lines)}); items under another owner or day, or without them ${s.misplaced} of ${s.items} (${pct(s.misplaced, s.items)}).`,
+    `Of the ${s.readable} notes that could be read: decisions and items left out ${s.missing} of ${s.lines} lines (${pct(s.missing, s.lines)}); items under another owner or day, or without them ${s.misplaced} of ${s.items} (${pct(s.misplaced, s.items)}); lines said with their negation turned ${s.flipped} of ${s.lines} (${pct(s.flipped, s.lines)}).`,
     '',
     `Tokens in ${s.inputTokens}, out ${s.outputTokens}; ${s.seconds.toFixed(1)} s in all.`,
   ].join('\n');

@@ -145,11 +145,13 @@ describe('the work bounds', () => {
     const two: FollowupNoteFacts = { summary: '', decisions: [], items: [{ title: 'Gửi báo giá cho khách', who: 'Bách', when: '' }, { title: 'Kiểm kê kho bột', who: 'Hương', when: '' }] };
     expect(noteOmitsOrMisattributes(two, '- Bách: Gửi báo giá cho khách.\n- Hương: Kiểm kê kho bột.\n\nCảm ơn Hương đã nhắc việc gửi báo giá cho khách.')).toBe(true);
   });
-  it('keeps what it cannot tell (pinned so a change is seen): both owners named, and an honorific that moved into the titles', () => {
+  it('keeps what it cannot tell (pinned so a change is seen): both owners named in a restating sentence', () => {
     const two: FollowupNoteFacts = { summary: '', decisions: [], items: [{ title: 'Gửi báo giá cho khách', who: 'Bách', when: '' }, { title: 'Kiểm kê kho bột', who: 'Hương', when: '' }] };
     expect(noteOmitsOrMisattributes(two, '- Bách: Gửi báo giá cho khách.\n- Hương: Kiểm kê kho bột.\n\nHương gửi báo giá cho khách thay Bách.')).toBe(false);
-    const honorifics: FollowupNoteFacts = { summary: '', decisions: [], items: [{ title: 'Gửi cho chị Nguyễn', who: 'Anh Nguyễn', when: '' }, { title: 'Gửi cho anh Nguyễn', who: 'Chị Nguyễn', when: '' }] };
-    expect(noteOmitsOrMisattributes(honorifics, '- Chị Nguyễn: Gửi cho chị Nguyễn.\n- Anh Nguyễn: Gửi cho anh Nguyễn.')).toBe(false);
   });
+  it('refuses the contrived honorific case now: the honorific moved into each other\'s item titles reads as the owners swapped (the best-matching item takes the sentence)', () => {
+    const honorifics: FollowupNoteFacts = { summary: '', decisions: [], items: [{ title: 'Gửi cho chị Nguyễn', who: 'Anh Nguyễn', when: '' }, { title: 'Gửi cho anh Nguyễn', who: 'Chị Nguyễn', when: '' }] };
+    expect(noteOmitsOrMisattributes(honorifics, '- Chị Nguyễn: Gửi cho chị Nguyễn.\n- Anh Nguyễn: Gửi cho anh Nguyễn.')).toBe(true);
+});
 });
 

@@ -467,12 +467,14 @@ interface MinutesLine {
   days: Day[];
 }
 const minutesLine = (text: string): MinutesLine => ({ text, words: [...new Set(wordsLower(text))], figures: figuresIn(withoutDays(text)), days: daysIn(text) });
-// Whether one sentence of the note says the line: most of its words, every figure and every date of it.
-function unitSaysLine(unit: NoteUnit, line: MinutesLine): boolean {
-  if (share(line.words, unit.words) < COVER_SHARE) return false;
-  if (!line.figures.every((f) => unit.figures.some((k) => sameFigure(k, f)))) return false;
-  return line.days.every((d) => unit.days.some((k) => sameDay(d, k)));
+// How well one sentence of the note says the line: the share of its words (at least 70%) with every figure and every date of it, or null when it does not say it.
+function lineShare(unit: NoteUnit, line: MinutesLine): number | null {
+  const held = share(line.words, unit.words);
+  if (held < COVER_SHARE) return null;
+  if (!line.figures.every((f) => unit.figures.some((k) => sameFigure(k, f)))) return null;
+  return line.days.every((d) => unit.days.some((k) => sameDay(d, k))) ? held : null;
 }
+const unitSaysLine = (unit: NoteUnit, line: MinutesLine): boolean => lineShare(unit, line) !== null;
 
 // A weekday or a relative day, as a whole word: "thứ hai" the Monday is not "việc thứ hai" the second job, and "tuần sau" is not "tuần sau nữa" (the week after that).
 const ORDINAL_NOUNS = /(?:việc|mục|bước|phần|điều|ý|dòng|câu|lần|ca|buổi)\s+$/u;
@@ -495,14 +497,15 @@ function dayPlaces(unified: string, word: string): Array<'before' | 'after' | nu
     const at = hit.index ?? 0;
     const before = unified.slice(0, at);
     if (ORDINAL_NOUNS.test(before)) continue;
-    if (/^\s+nữa(?![\p{L}\p{N}])/u.test(unified.slice(at + hit[0].length))) continue;
+    if (!/\snữa$/u.test(word) && /^\s+nữa(?![\p{L}\p{N}])/u.test(unified.slice(at + hit[0].length))) continue;
     places.push(prepClassOf(before.trimEnd().split(/[^\p{L}\p{N}]+/u).pop()));
   }
   return places;
 }
+// The day words a text holds; "tuần sau nữa" (the week after next) is its own phrase, so a minutes line that says it is kept as written and "tuần sau" is not read for it.
 const dayWordsOf = (when: string): string[] => {
   const unified = unifyDayWords(safeNormalize(when, 'NFC').toLowerCase());
-  return EN_DAY_WORDS.map(([, vi]) => vi).filter((w) => unified.search(dayWordRegex(w)) >= 0);
+  return EN_DAY_WORDS.map(([, vi]) => vi).flatMap((w) => (unified.search(dayWordRegex(`${w} nữa`)) >= 0 ? [`${w} nữa`] : unified.search(dayWordRegex(w)) >= 0 ? [w] : []));
 };
 // "trước thứ hai" in the minutes, "sau thứ hai" in the note: the opposite end of the day, not the same day.
 const whenClassOf = (when: string, word: string): 'before' | 'after' | null => {
@@ -618,7 +621,8 @@ function ownersOf(items: ReadonlyArray<FollowupNoteFacts['items'][number]>): { p
  */
 export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCoverageGaps {
   const units = noteUnitsOf(body).map(noteUnit);
-  const decisions = facts.decisions.filter((d) => d.trim() !== '').map(minutesLine);
+  // A decision of several sentences is read sentence by sentence, each said by a sentence of the note.
+  const decisions = facts.decisions.flatMap(sentencesOfText).map(minutesLine);
   const items = facts.items.filter((item) => item.title.trim() !== '');
   // Work is sentences times lines; past this bound (a note of the size cap against thousands of lines) the note is not read, so it is refused.
   if (units.length * (decisions.length + items.length) > COVERAGE_WORK_CAP) return refusedUnread(items.length, decisions.length);
@@ -633,7 +637,9 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
   });
   const allDayKeys = new Set(items.flatMap((item) => daysIn(item.when).map((d) => `${d.m}-${d.d}`)));
   const allDayWords = new Set(items.flatMap((item) => dayWordsOf(item.when)));
-  const saidBy = said.map((it) => units.flatMap((u, at) => (unitSaysLine(u, it.line) ? [at] : [])));
+  // A sentence says the items it matches best: a title that holds the words of another, longer title ("Gửi báo giá" in "Gửi báo giá mới") does not make the sentence say it unless it matches it as well as the longer one.
+  const shares = units.map((u) => said.map((it) => lineShare(u, it.line)));
+  const saidBy = said.map((_, n) => units.flatMap((_u, at) => ((shares[at] as Array<number | null>)[n] !== null && (shares[at] as Array<number | null>)[n] === Math.max(...(shares[at] as Array<number | null>).map((v) => v ?? 0)) ? [at] : [])));
   // A sentence that says k items costs k squared in the nearest-owner check, times its length: past this bound the note is not read.
   const perUnit: number[] = Array.from({ length: units.length }, () => 0);
   for (const at of saidBy.flat()) perUnit[at] = (perUnit[at] as number) + 1;

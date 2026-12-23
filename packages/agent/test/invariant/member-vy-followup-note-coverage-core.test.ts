@@ -210,3 +210,22 @@ describe('a day word is a whole word on the same side of the day', () => {
     expect(noteOmitsOrMisattributes(F(en), '- Bách send the quote after Monday.')).toBe(true);
   });
 });
+
+describe('a decision of several sentences, titles that hold each other, and a day that says "nữa"', () => {
+  it('reads a decision of two sentences copied, and drops one that loses a sentence', () => {
+    const decisions = ['Keep current pricing. Extend the trial period.'];
+    expect(noteOmitsOrMisattributes(F([], decisions), '- Keep current pricing. Extend the trial period.')).toBe(false);
+    expect(noteOmitsOrMisattributes(F([], decisions), '- Keep current pricing.')).toBe(true);
+  });
+  it('tells two items whose titles hold each other apart: the faithful lines are read and the owners swapped are dropped', () => {
+    const items: Item[] = [{ title: 'Gửi báo giá', who: 'Minh', when: '' }, { title: 'Gửi báo giá mới', who: 'Lan', when: '' }];
+    expect(noteOmitsOrMisattributes(F(items), lines('- Minh: Gửi báo giá.', '- Lan: Gửi báo giá mới.'))).toBe(false);
+    expect(noteOmitsOrMisattributes(F(items), lines('- Lan: Gửi báo giá.', '- Minh: Gửi báo giá mới.'))).toBe(true);
+  });
+  it('reads a day the minutes wrote as "tuần sau nữa" and drops it changed to "tuần sau" (and the other way)', () => {
+    const later: Item[] = [{ title: 'Gửi báo giá', who: 'Bách', when: 'tuần sau nữa' }];
+    expect(noteOmitsOrMisattributes(F(later), '- Bách gửi báo giá tuần sau nữa.')).toBe(false);
+    expect(noteOmitsOrMisattributes(F(later), '- Bách gửi báo giá tuần sau.')).toBe(true);
+  });
+});
+
