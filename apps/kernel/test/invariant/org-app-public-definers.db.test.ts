@@ -69,6 +69,40 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #11871 Step 0 -> Step 1 (eSign Wave 38B Slice 108): ludy_sign.public_submit_change_request(text,integer,text,text) graduated to CHECKED below.
   // #11935 (CRM public quote decline and revision request, graduated from Step 0 #11943): ludy_crm.quote_link_decline graduated to CHECKED below.
   // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): ludy_email.provider_account_webhook_lookup and provider_event_enqueue graduated to CHECKED below.
+  // #12051 (Projects Wave 38A Step 0): Client Portal visual deliverable proofing public definers enforcing org_app_on(org_id, 'projects') + publicPageAllowed in projects-portal.ts.
+  {
+    fn: 'ludy_projects.portal_proof_file(text,uuid,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12051 (Wave 38A Step 0: Client Portal visual proof revision file metadata definer enforcing org_app_on(org_id, projects), portal_visible = true, optional OTP verification, and publicPageAllowed in projects-portal.ts)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_projects.portal_proof_pin_create(text,uuid,uuid,integer,numeric,numeric,text,text,text,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12051 (Wave 38A Step 0: Client Portal visual proof coordinate pin creation definer enforcing org_app_on(org_id, projects), portal_visible = true, optional OTP verification, tainted = true, bounded caps, and publicPageAllowed in projects-portal.ts)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_projects.portal_proof_decide(text,uuid,uuid,text,text,text,text,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12051 (Wave 38A Step 0: Client Portal visual proof revision decision definer enforcing org_app_on(org_id, projects), portal_visible = true, revision-pinned approval or changes_requested, optional OTP verification, tainted = true, and publicPageAllowed in projects-portal.ts)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is

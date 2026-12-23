@@ -405,6 +405,64 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
       legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
     });
 
+    // Per-candidate details for checklist drawer and CSV export (#12020)
+    expect(report2026.decree441Candidates).toHaveLength(5);
+    expect(report2026.decree441Candidates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          findingCode: 'cit_decree441_cash_purchase_review',
+          sourceKind: 'cash_voucher',
+          reference: 'PC00001',
+          transactionDate: '2026-12-15',
+          counterparty: 'Nguyen Van Nong Dan',
+          amount: '3000000',
+          groupDayTotal: '5500000',
+          category: 'agricultural_or_01_tndn_cash_purchase',
+          triggerReason: 'same_day_total',
+        }),
+        expect.objectContaining({
+          findingCode: 'cit_decree441_cash_purchase_review',
+          sourceKind: 'cash_voucher',
+          reference: 'PC00002',
+          transactionDate: '2026-12-15',
+          counterparty: 'Nguyen Van Nong Dan',
+          amount: '2500000',
+          groupDayTotal: '5500000',
+          category: 'agricultural_or_01_tndn_cash_purchase',
+          triggerReason: 'same_day_total',
+        }),
+        expect.objectContaining({
+          findingCode: 'cit_decree441_cash_purchase_review',
+          sourceKind: 'purchase_document',
+          reference: '01/TNDN',
+          transactionDate: '2026-12-20',
+          counterparty: 'Ho Kinh Doanh Rau Cu',
+          amount: '6000000',
+          category: 'agricultural_or_01_tndn_cash_purchase',
+        }),
+        expect.objectContaining({
+          findingCode: 'cit_decree441_cash_purchase_review',
+          sourceKind: 'cash_voucher',
+          reference: 'PC00010',
+          transactionDate: '2026-12-12',
+          counterparty: 'Ho Kinh Doanh Tra Gop 331',
+          amount: '6000000',
+          category: 'agricultural_or_01_tndn_cash_purchase',
+          triggerReason: 'single',
+        }),
+        expect.objectContaining({
+          findingCode: 'cit_decree441_cash_payroll_review',
+          sourceKind: 'cash_voucher',
+          reference: 'PC00003',
+          transactionDate: '2026-12-25',
+          counterparty: 'Le Thi Nhan Vien',
+          amount: '7500000',
+          category: 'difficult_area_cash_payroll_bonus',
+          triggerReason: 'cash_payroll_bonus',
+        }),
+      ]),
+    );
+
     // Pre-2026 period does not trigger Decree 441 CIT findings
     const report2025 = await rt.query<TaxRiskAuditReport>(
       'finance.tax_risk_audit.period',
@@ -414,6 +472,7 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
     const p72025 = report2025.pairs.find((p) => p.key === 'cit_deductibility_provisional');
     expect(p72025?.findings.find((f) => f.code === 'cit_decree441_cash_purchase_review')).toBeUndefined();
     expect(p72025?.findings.find((f) => f.code === 'cit_decree441_cash_payroll_review')).toBeUndefined();
+    expect(report2025.decree441Candidates).toBeUndefined();
 
     // Household entity marks Pair 7 not_applicable
     const householdReport = await rt.query<TaxRiskAuditReport>(
@@ -422,6 +481,7 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
       { actor: asUser(owner), orgId },
     );
     expect(householdReport.pairs.find((p) => p.key === 'cit_deductibility_provisional')?.status).toBe('not_applicable');
+    expect(householdReport.decree441Candidates).toBeUndefined();
 
     // Tenant RLS isolation: other org sees zero Decree 441 findings
     const otherReport = await rt.query<TaxRiskAuditReport>(
@@ -431,5 +491,6 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
     );
     expect(otherReport.findings.find((f) => f.code === 'cit_decree441_cash_purchase_review')).toBeUndefined();
     expect(otherReport.findings.find((f) => f.code === 'cit_decree441_cash_payroll_review')).toBeUndefined();
+    expect(otherReport.decree441Candidates).toBeUndefined();
   });
 });

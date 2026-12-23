@@ -643,6 +643,13 @@ export interface CommandContext extends QueryContext {
   // none, and answers the text to store in the column at `place` (ADR-0017). Only a user's command seals (never an agent, the system or the worker); the
   // value is 1 byte to 4 KiB. Sealing is the command's own step, before its insert: no other path writes a sealed column.
   seal(ref: string, place: string, value: string): Promise<string>;
+  // Re-seals already-sealed values from `fromRef` to `toRef` inside the runtime without exposing plaintext to the command handler.
+  // Only a user's command may re-seal; both subject references and every place are validated, and every unwrapped data key is zeroed before returning.
+  resealSubject(
+    fromRef: string,
+    toRef: string,
+    items: readonly { sealed: string; place: string }[],
+  ): Promise<string[]>;
   // Computes HMAC-SHA256 hex of `value` under a purpose-derived key from the subject `ref`'s data key (`subject_key`).
   // By default (`create: true`), creates the subject's key if missing (user owner/admin/member only). With `{ create: false }`,
   // looks up an existing key without creating one and returns null when absent or shredded.
@@ -3306,6 +3313,13 @@ export class Runtime {
           refuseSealed('ctx.seal reference', ref);
           return aside(() => this.sealSubject(trx, base.orgId, base.actor, ref, place, value));
         }),
+      resealSubject: (fromRef, toRef, items) =>
+        pending(async () => {
+          refuseClosed('ctx.resealSubject');
+          refuseSealed('ctx.resealSubject fromRef', fromRef);
+          refuseSealed('ctx.resealSubject toRef', toRef);
+          return aside(() => this.resealSubjectItems(trx, base.orgId, base.actor, fromRef, toRef, items));
+        }),
       subjectHash: ((ref: string, purpose: string, value: string, options?: { create?: boolean }) =>
         pending(async () => {
           refuseClosed('ctx.subjectHash');
@@ -4123,6 +4137,53 @@ export class Runtime {
     if (!SUBJECT_REF.test(ref)) throw new Error('ctx.seal: the subject reference is malformed');
     if (!SEAL_PLACE.test(place)) throw new Error(`ctx.seal: ${place} is not a place`);
     return this.withEnsuredSubjectKey(vault, trx, orgId, ref, (dataKey, subjectId) => vault.seal(dataKey, orgId, subjectId, place, value));
+  }
+
+  // ctx.resealSubject: transfers sealed values from a staging subject ref to a target subject ref inside the runtime
+  // without exposing plaintext to command handlers, preserving `open_sensitive_only`.
+  private async resealSubjectItems(
+    trx: Transaction<Database>,
+    orgId: string,
+    actor: Actor,
+    fromRef: string,
+    toRef: string,
+    items: readonly { sealed: string; place: string }[],
+  ): Promise<string[]> {
+    const vault = this.subjectVaultFor(actor);
+    if (!SUBJECT_REF.test(fromRef) || !SUBJECT_REF.test(toRef)) {
+      throw new Error('ctx.resealSubject: the subject reference is malformed');
+    }
+    if (items.length === 0) return [];
+    const parsed = items.map((item) => {
+      const p = parseSealed(item.sealed);
+      if (!p) throw new Error('ctx.resealSubject: not a sealed value');
+      if (!SEAL_PLACE.test(item.place)) throw new Error(`ctx.resealSubject: ${item.place} is not a place`);
+      return { ...p, place: item.place };
+    });
+    const ids = [...new Set(parsed.map((p) => p.subjectId))];
+    const keys = new Map<string, { dataKey: Buffer; ref: string }>();
+    try {
+      const { rows } = await sql<{ id: string; key_id: string; wrapped_key: Buffer; ref: string }>`
+        SELECT id, key_id, wrapped_key, ref FROM ludy_kernel.subject_key_wrapped(${ids}::uuid[])
+      `.execute(trx);
+      for (const row of rows) {
+        keys.set(row.id, { dataKey: vault.unwrap(orgId, row.id, row.key_id, row.wrapped_key), ref: row.ref });
+      }
+      for (const p of parsed) {
+        const key = keys.get(p.subjectId);
+        if (!key) throw new SubjectKeyError('source subject key was erased');
+        if (key.ref !== fromRef) throw new SubjectKeyError('sealed value belongs to another subject');
+      }
+      return await this.withEnsuredSubjectKey(vault, trx, orgId, toRef, (destKey, destSubjectId) =>
+        parsed.map((p) => {
+          const src = keys.get(p.subjectId)!;
+          const plain = vault.open(src.dataKey, orgId, p.subjectId, p.place, p.packed);
+          return vault.seal(destKey, orgId, destSubjectId, p.place, plain);
+        }),
+      );
+    } finally {
+      for (const key of keys.values()) key.dataKey.fill(0);
+    }
   }
 
   // ctx.subjectHash: computes HMAC-SHA256 under a purpose-derived key from the subject's data key.

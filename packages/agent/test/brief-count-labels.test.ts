@@ -342,8 +342,9 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     expect(orphanSubjectsOf('quá hạn')).toEqual([]);
   });
 
-  // Known gap, the same on dev (#11407): a head noun that is not on the list leaves the count with the wide reading, so these are kept against [obligation, receivable]. Not asserted as wanted behaviour (not in the invariant file:
-  // a todo there fails the protected job for every later pull request).
+  // (#11407) These sentences were `it.todo` rows as a known gap. Against THIS pair (both kinds hold 1 overdue and 2 pending or open) dev already dropped every one of them: the number 2 is no overdue count of either fact, so no reading keeps it. They are real rows now.
+  // What stays open is the same sentences over facts that SPLIT the kinds (the obligation holds 1 overdue and the receivable 2: a count of obligations that only the receivable holds), for the known noun "nghĩa vụ" out of reach or cut off: #12015. The unknown nouns "công nợ" and "chứng từ" are head nouns now, as the counted noun right after a digit ("việc" is not one: it stays the fallback)
+  // (test/brief-count-labels-head-nouns.test.ts); "khoản", "đơn" and "hợp đồng" stay the fallback, pinned there.
   for (const text of [
     'Còn 2 khoản quá hạn.',
     'Còn 1 nghĩa vụ chờ, 2 quá hạn.',
@@ -352,7 +353,10 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     'Trong các nghĩa vụ của Tiệm Bánh Nắng Mai, còn 2 quá hạn.',
     'Nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn.',
     'Còn 2 quá hạn, để là nghĩa vụ.',
-  ]) it.todo(`${text} is dropped against an obligation and a receivable (a noun that is not on the list; #11407)`);
+  ]) it(`${text} is dropped against an obligation and a receivable that both hold 1 overdue (#11407)`, () => expect(paired(text, [OBLIGATION, RECEIVABLE])).toBe(false));
+
+  // The same sentences over facts that split the kinds (the obligation holds 1 overdue, the receivable 2), citing both or only the receivable: kept on dev, a known noun out of reach or cut off (#12015).
+  for (const text of ['Về nghĩa vụ, 2 quá hạn.', 'Trong các nghĩa vụ của Tiệm Bánh Nắng Mai, còn 2 quá hạn.', 'Còn 2 quá hạn, để là nghĩa vụ.', 'Còn 3 nghĩa vụ chờ và 2 quá hạn.']) it.todo(`${text} is dropped when the receivable holds the 2 overdue and the obligation 1 (#12015)`);
 
   // False drops (fail closed), tracked in #11539: an honest sentence that dev keeps.
   it('keeps "Có 1 nghĩa vụ xuất hóa đơn quá hạn." for an obligation line whose task is "Xuất hóa đơn": the count is of the noun next to the figure (#11539)', () => {

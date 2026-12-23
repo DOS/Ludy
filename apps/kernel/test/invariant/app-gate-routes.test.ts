@@ -224,6 +224,10 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/public/sign/change-request': { app: 'sign', gate: 'sql', why: '#11871 Wave 38B Slice 108 public clause change-request route (resolvePublicToken + ludy_sign.public_submit_change_request gate org_app_on + entitlement + passcode/OTP -> opaque 404)' },
   // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): per-org signed webhook route gated in SQL + runtime.appOn + entitledTo -> opaque 404.
   '/webhooks/mail/org/:provider/:webhookKey': { app: 'email', gate: 'sql', why: '#11940 (graduated from Step 0 #11996: ludy_email.provider_account_webhook_lookup + ludy_email.provider_event_enqueue + runtime.appOn(..., email) + entitledTo(..., email) gate org_app_on + entitlement -> opaque 404)' },
+  // #12051 (Projects Wave 38A Step 0): pending Slice 1 PR moves these 3 Client Portal visual proofing routes from 'pending' to 'sql'.
+  '/api/projects/portal/proof/file': { app: 'projects', gate: 'pending', why: '#12051 (Wave 38A Step 0: ludy_projects.public_page_org + runtime.appEntitled + portal_proof_file gate org_app_on + entitlement -> opaque 404)' },
+  '/api/projects/portal/proof/pin': { app: 'projects', gate: 'pending', why: '#12051 (Wave 38A Step 0: ludy_projects.public_page_org + runtime.appEntitled + portal_proof_pin_create gate org_app_on + entitlement -> opaque 404)' },
+  '/api/projects/portal/proof/decide': { app: 'projects', gate: 'pending', why: '#12051 (Wave 38A Step 0: ludy_projects.public_page_org + runtime.appEntitled + portal_proof_decide gate org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

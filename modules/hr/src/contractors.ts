@@ -30,6 +30,7 @@ import {
   assertLegalEntityAllowed,
   legalEntityScopeSql,
   requireKnownBankForOrg,
+  requireValidTaxCodeForOrg,
   resolveEntity,
   retentionEnds,
   userOf,
@@ -143,6 +144,7 @@ export const contractorCreate = defineCommand({
     if (input.bankCode !== undefined) {
       await requireKnownBankForOrg(ctx, input.bankCode);
     }
+    await requireValidTaxCodeForOrg(ctx, input.taxCode);
     const legalEntityId = await resolveEntity(ctx, input.legalEntityId);
     await assertLegalEntityAllowed(ctx, legalEntityId);
 
@@ -234,6 +236,7 @@ export const contractorUpdate = defineCommand({
     if (input.bankCode !== undefined) {
       await requireKnownBankForOrg(ctx, input.bankCode);
     }
+    await requireValidTaxCodeForOrg(ctx, input.taxCode);
     const contractor = await loadContractorForWrite(ctx, input.contractorId);
     if (
       contractor.status !== 'active' &&
