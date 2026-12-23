@@ -3,7 +3,7 @@
 // its lines (decimal arithmetic, never a typed total) and the checks Decree 254 Art. 10 and the provider's rules ask of it. Pure:
 // no database, no provider. A failed check is a code on a field; nothing is sent either way.
 import { nextStatutoryWorkingDay, type BuyerIdentityKind, type BuyerKind, type DraftIssue, type DraftIssueCode } from '@ludy/kernel-contract';
-import { computeLineTotals, isCalendarDate, money, normalizeVatRate, parseTaxCode, reducedRateApplies, sumLineTotals, tryComputeLineTotals } from '@ludy/l10n-vn';
+import { computeLineTotals, isCalendarDate, money, normalizeVatRate, parseTaxCode, parseVatRate, reducedRateApplies, sumLineTotals, tryComputeLineTotals } from '@ludy/l10n-vn';
 
 export { normalizeVatRate };
 
@@ -56,20 +56,43 @@ export interface ComputedDraft {
   total: string;
 }
 
+export interface DraftComputeOptions {
+  minorUnits?: number | undefined;
+}
+
+export interface DraftCheckOptions {
+  international?: boolean | undefined;
+}
+
 // The VAT rates and the rounding come from the one shared line-totals rule (@ludy/l10n-vn), which a quote uses too. Amounts of a
-// draft to the whole dong: each line is the quantity times the unit price and its VAT the rate of that amount, each rounded half
-// up; the totals are the sums of the rounded lines, so the invoice adds up as printed. Rejects malformed numeric amounts.
-export function computeDraft(lines: readonly DraftLineInput[]): ComputedDraft {
-  const computed: ComputedLine[] = lines.map((line) => ({ ...line, ...computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, vatRate: line.vatRate }) }));
+// draft round half up to `minorUnits` (0 for VND whole dong, 2 for USD/GBP/EUR/SGD); the totals are the sums of the rounded lines,
+// so the invoice adds up as printed. Rejects malformed numeric amounts.
+export function computeDraft(lines: readonly DraftLineInput[], options?: DraftComputeOptions): ComputedDraft {
+  const minorUnits = options?.minorUnits;
+  const computed: ComputedLine[] = lines.map((line) => ({
+    ...line,
+    ...computeLineTotals({
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+      vatRate: line.vatRate,
+      ...(minorUnits !== undefined ? { minorUnits } : {}),
+    }),
+  }));
   return { lines: computed, ...sumLineTotals(computed) };
 }
 
 // Live-typing preview variant used by the draft check endpoint while a person is editing fields: any line whose quantity or
 // unit price is empty or not yet a valid decimal previews as zero so checkDraft reports LINE_QUANTITY_INVALID / LINE_PRICE_INVALID.
 // Server persistence, issuance, and job verification paths must call strict computeDraft().
-export function computeDraftPreview(lines: readonly DraftLineInput[]): ComputedDraft {
+export function computeDraftPreview(lines: readonly DraftLineInput[], options?: DraftComputeOptions): ComputedDraft {
+  const minorUnits = options?.minorUnits;
   const computed: ComputedLine[] = lines.map((line) => {
-    const totals = tryComputeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, vatRate: line.vatRate });
+    const totals = tryComputeLineTotals({
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+      vatRate: line.vatRate,
+      ...(minorUnits !== undefined ? { minorUnits } : {}),
+    });
     if (totals !== null) return { ...line, ...totals };
     return { ...line, vatRate: normalizeVatRate(line.vatRate) ?? line.vatRate, amount: '0', vatAmount: '0' };
   });
@@ -112,9 +135,13 @@ const DECIMAL = /^\d{1,12}(\.\d{1,6})?$/;
 const SIGNED_DECIMAL = /^-?\d{1,12}(\.\d{1,6})?$/;
 const MAX_TOTAL_DIGITS = 15;
 
+const ISO_CURRENCY = /^[A-Z]{3}$/;
+const INTL_TAX_ID = /^[A-Za-z0-9][A-Za-z0-9\s-]{1,19}$/;
+
 // The checks. `today` is the date of the day (YYYY-MM-DD) in the org's calendar. A draft that fails any is saved all the same and
 // shown with its issues; only issuing (a later step) needs none.
-export function checkDraft(input: DraftInput, computed: ComputedDraft, today: string): DraftIssue[] {
+export function checkDraft(input: DraftInput, computed: ComputedDraft, today: string, options?: DraftCheckOptions): DraftIssue[] {
+  const international = options?.international === true;
   const issues: DraftIssue[] = [];
   const add = (field: string, code: DraftIssueCode) => issues.push({ field, code });
 
@@ -122,7 +149,7 @@ export function checkDraft(input: DraftInput, computed: ComputedDraft, today: st
   else if (!isCalendarDate(input.date)) add('date', 'DATE_INVALID');
   else if (input.date > today) add('date', 'DATE_FUTURE');
 
-  if (input.saleDate !== null) {
+  if (!international && input.saleDate !== null) {
     if (!isCalendarDate(input.saleDate)) add('saleDate', 'SALE_DATE_INVALID');
     else if (isCalendarDate(input.date) && input.saleDate > input.date) add('saleDate', 'SALE_DATE_AFTER_INVOICE');
     else if (isLateSale(input.saleDate, input.date) && !input.lateReason?.trim()) add('lateReason', 'LATE_REASON_REQUIRED');
@@ -130,11 +157,26 @@ export function checkDraft(input: DraftInput, computed: ComputedDraft, today: st
 
   if (input.rateDate != null && !isCalendarDate(input.rateDate)) add('rateDate', 'RATE_DATE_INVALID');
 
-  if (input.currency !== 'VND') add('currency', 'CURRENCY_UNSUPPORTED');
-  if (!input.seriesId) add('series', 'SERIES_REQUIRED');
+  if (international) {
+    if (!ISO_CURRENCY.test(input.currency)) add('currency', 'CURRENCY_UNSUPPORTED');
+  } else {
+    if (input.currency !== 'VND') add('currency', 'CURRENCY_UNSUPPORTED');
+    if (!input.seriesId) add('series', 'SERIES_REQUIRED');
+  }
 
   const buyer = input.buyer;
-  if (buyer.kind === 'business') {
+  if (international) {
+    if (buyer.kind === 'business') {
+      if (buyer.taxCode && !INTL_TAX_ID.test(buyer.taxCode.trim())) add('buyer.taxCode', 'BUYER_TAX_CODE_INVALID');
+      if (!buyer.name?.trim()) add('buyer.name', 'BUYER_NAME_REQUIRED');
+      if (!buyer.address?.trim()) add('buyer.address', 'BUYER_ADDRESS_REQUIRED');
+    } else if (buyer.kind === 'individual') {
+      if (!buyer.name?.trim()) add('buyer.name', 'BUYER_NAME_REQUIRED');
+      if (buyer.taxCode && !INTL_TAX_ID.test(buyer.taxCode.trim())) add('buyer.taxCode', 'BUYER_TAX_CODE_INVALID');
+    } else if (buyer.taxCode && !INTL_TAX_ID.test(buyer.taxCode.trim())) {
+      add('buyer.taxCode', 'BUYER_TAX_CODE_INVALID');
+    }
+  } else if (buyer.kind === 'business') {
     if (!buyer.taxCode) add('buyer.taxCode', 'BUYER_TAX_CODE_REQUIRED');
     else {
       const info = parseTaxCode(buyer.taxCode);
@@ -170,9 +212,15 @@ export function checkDraft(input: DraftInput, computed: ComputedDraft, today: st
     if (!line.description.trim()) add(at('description'), 'LINE_DESCRIPTION_REQUIRED');
     if (!DECIMAL.test(line.quantity) || money(line.quantity).lessThanOrEqualTo(0)) add(at('quantity'), 'LINE_QUANTITY_INVALID');
     if (input.adjustment ? !SIGNED_DECIMAL.test(line.unitPrice) || money(line.unitPrice).isZero() : !DECIMAL.test(line.unitPrice)) add(at('unitPrice'), 'LINE_PRICE_INVALID');
-    const rate = normalizeVatRate(line.vatRate);
-    if (rate === null) add(at('vatRate'), 'LINE_VAT_RATE_INVALID');
-    else if (rate === '8%' && rateDayKnown && !reducedRateApplies(rateDay)) add(at('vatRate'), 'LINE_VAT_RATE_REDUCED_OUTSIDE_PERIOD');
+    if (international) {
+      const parsed = parseVatRate(line.vatRate);
+      const valid = parsed.kind === 'percent' || parsed.kind === 'exempt' || (parsed.kind === 'other' && parsed.percent !== null);
+      if (!valid) add(at('vatRate'), 'LINE_VAT_RATE_INVALID');
+    } else {
+      const rate = normalizeVatRate(line.vatRate);
+      if (rate === null) add(at('vatRate'), 'LINE_VAT_RATE_INVALID');
+      else if (rate === '8%' && rateDayKnown && !reducedRateApplies(rateDay)) add(at('vatRate'), 'LINE_VAT_RATE_REDUCED_OUTSIDE_PERIOD');
+    }
   });
   if (money(computed.total).abs().toFixed(0).length > MAX_TOTAL_DIGITS) add('total', 'TOTAL_TOO_LARGE');
   return issues;

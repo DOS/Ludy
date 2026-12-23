@@ -45,7 +45,11 @@ import { formatSalesInvoicePrefillDescription, type SalesInvoiceHandoffSearch } 
 const CHECK_DEBOUNCE_MS = 300;
 const NUM = 'text-right tabular-nums';
 const VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
-const vatRateOptionsFor = (current: string): readonly string[] => (current === '' || (VAT_RATES as readonly string[]).includes(current) ? VAT_RATES : [...VAT_RATES, current]);
+const INTL_TAX_RATES = ['0%', '5%', '7%', '8%', '9%', '10%', '15%', '20%', 'KCT'] as const;
+const vatRateOptionsFor = (current: string, isInternational = false): readonly string[] => {
+  const base: readonly string[] = isInternational ? INTL_TAX_RATES : VAT_RATES;
+  return current === '' || base.includes(current) ? base : [...base, current];
+};
 const STATE_KEY = { draft: 'states.draft', submitting: 'states.submitting', pending: 'states.pending', issued: 'states.issued', rejected: 'states.rejected', failed: 'states.failed' } as const;
 
 interface LineState {
@@ -73,8 +77,8 @@ interface FormState {
   lines: LineState[];
 }
 
-const blankLine = (): LineState => ({ description: '', unit: '', quantity: '1', unitPrice: '', vatRate: '10%', ai: null });
-const blankForm = (seriesId: string): FormState => ({ draftId: null, buyerAi: false, date: vietnamToday(), saleDate: '', lateReason: '', seriesId, correction: null, buyer: { kind: 'business', partyId: null, taxCode: '', name: '', address: '', email: '', identityKind: '', identity: '', nationality: '' }, lines: [blankLine()] });
+const blankLine = (isInternational = false): LineState => ({ description: '', unit: '', quantity: '1', unitPrice: '', vatRate: isInternational ? '0%' : '10%', ai: null });
+const blankForm = (seriesId: string, isInternational = false): FormState => ({ draftId: null, buyerAi: false, date: vietnamToday(), saleDate: '', lateReason: '', seriesId, correction: null, buyer: { kind: 'business', partyId: null, taxCode: '', name: '', address: '', email: '', identityKind: '', identity: '', nationality: '' }, lines: [blankLine(isInternational)] });
 const quickRetailForm = (series: readonly { id: string; symbol: string; isDefault: boolean }[]): FormState => {
   const form = blankForm(quickRetailPresetSeriesId(series));
   return {
@@ -446,9 +450,18 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
     },
   });
   const checkPending = deferred !== form || check.isPlaceholderData;
-  const issues = check.data?.issues ?? [];
+  const rawIssues = check.data?.issues ?? [];
+  const issues = isInternational
+    ? rawIssues.filter(
+        (i) =>
+          i.code !== 'SERIES_REQUIRED' &&
+          i.code !== 'SALE_DATE_INVALID' &&
+          i.code !== 'SALE_DATE_AFTER_INVOICE' &&
+          i.code !== 'LATE_REASON_REQUIRED',
+      )
+    : rawIssues;
   // What cannot be stored yet (a date, a quantity or a price that is not a value): the rest is saved with its issues shown.
-  const unsaveable = issues.some((i) => (['DATE_REQUIRED', 'DATE_INVALID', 'SALE_DATE_INVALID', 'SALE_DATE_AFTER_INVOICE', 'RATE_DATE_INVALID', 'LINE_QUANTITY_INVALID', 'LINE_PRICE_INVALID', 'BUYER_NATIONALITY_REQUIRED', 'BUYER_NATIONALITY_INVALID'] as const).some((c) => c === i.code)) || check.data === undefined;
+  const unsaveable = rawIssues.some((i) => (['DATE_REQUIRED', 'DATE_INVALID', 'SALE_DATE_INVALID', 'SALE_DATE_AFTER_INVOICE', 'RATE_DATE_INVALID', 'LINE_QUANTITY_INVALID', 'LINE_PRICE_INVALID', 'BUYER_NATIONALITY_REQUIRED', 'BUYER_NATIONALITY_INVALID'] as const).some((c) => c === i.code)) || check.data === undefined;
   const bad = (field: string) => issues.some((i) => i.field === field);
   // The error of each of the two late-sale fields sits under it and is linked to it, and a field shows only its own (#3535).
   const saleDateIssue = issues.find((i) => i.field === 'saleDate');
@@ -649,7 +662,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
                   {isInternational ? t('intl.taxRate') : t('vatRate')}
                 </Label>
                 <NativeSelect id={`${id}-v${index}`} value={line.vatRate} aria-invalid={bad(at('vatRate'))} onChange={(e) => setLine(index, { vatRate: e.target.value })}>
-                  {vatRateOptionsFor(line.vatRate).map((r) => (
+                  {vatRateOptionsFor(line.vatRate, isInternational).map((r) => (
                     <NativeSelectOption key={r} value={r}>
                       {r === 'KCT' ? t('vatExempt') : r === 'KKKNT' ? t('vatUndeclared') : r.startsWith('KHAC:') ? t('vatOtherWithRate', { rate: r.slice(5) }) : r}
                     </NativeSelectOption>
@@ -671,7 +684,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
             </div>
           );
         })}
-        <Button variant="outline" size="sm" className="min-h-11 min-w-11" disabled={form.lines.length >= EINVOICE_DRAFT_MAX_LINES} onClick={() => setForm((s) => ({ ...s, lines: [...s.lines, blankLine()] }))} data-testid="invoice-add-line">
+        <Button variant="outline" size="sm" className="min-h-11 min-w-11" disabled={form.lines.length >= EINVOICE_DRAFT_MAX_LINES} onClick={() => setForm((s) => ({ ...s, lines: [...s.lines, blankLine(isInternational)] }))} data-testid="invoice-add-line">
           {t('addLine')}
         </Button>
       </div>
@@ -1459,7 +1472,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const seriesQuery = useQuery({ ...orpc.einvoice.series.list.queryOptions(), enabled: vnEinvoiceQueriesEnabled });
   // The Integrations section of Settings draws only where the deployment offers a provider or the sandbox, so the link to it does too (#3602).
   const providers = useQuery({ ...orpc.einvoice.providers.queryOptions(), enabled: vnEinvoiceQueriesEnabled });
-  const collectionAvailable = !isGlobalOrg && isPaymentCollectionConfigured();
+  const collectionAvailable = vnEinvoiceQueriesEnabled && isPaymentCollectionConfigured();
   const collectionIntents = useQuery({
     ...orpc.paymentCollection.listIntents.queryOptions({ input: { limit: 100 } }),
     enabled: collectionAvailable,
@@ -1583,7 +1596,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
     prefillDismissedKey !== activePrefillKey &&
     (isGlobalOrg || !seriesQuery.isPending) &&
     !(shouldLookupParty && prefillCustomersQuery.isPending);
-  const basePrefillForm = prefillActive ? blankForm(defaultSeries?.id ?? '') : null;
+  const basePrefillForm = prefillActive ? blankForm(defaultSeries?.id ?? '', isGlobalOrg) : null;
   const prefillBuyerName = prefill?.buyerName || prefilledCustomer?.name || '';
   const prefillBuyerTaxCode = prefill?.buyerTaxCode || prefilledCustomer?.taxCode || '';
   const hasPrefillBuyer = Boolean(prefilledCustomer || prefillBuyerName || prefillBuyerTaxCode);
@@ -1606,7 +1619,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             : {}),
           lines: [
             {
-              ...blankLine(),
+              ...blankLine(isGlobalOrg),
               description: prefillDescription,
               ...(prefill?.unit ? { unit: prefill.unit } : {}),
               ...(prefill?.quantity ? { quantity: showDecimal(prefill.quantity, locale) } : {}),
@@ -1630,7 +1643,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
     if (activePrefillKey) setPrefillDismissedKey(activePrefillKey);
     setEditingMode('standard');
     if (draftId === null) {
-      setEditing(blankForm(defaultSeries?.id ?? ''));
+      setEditing(blankForm(defaultSeries?.id ?? '', isGlobalOrg));
       return;
     }
     setEditing(fromDraft(await client.einvoice.drafts.get({ draftId }), locale));
@@ -1673,7 +1686,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
         }
       />
       {isGlobalOrg && <InternationalSalesInvoiceBanner slug={slug} regime={activeIntlRegime} />}
-      {!isGlobalOrg && series.length === 0 && !seriesQuery.isPending && (
+      {vnEinvoiceQueriesEnabled && series.length === 0 && !seriesQuery.isPending && (
         <Card className="accounting-panel-reveal mb-4 block p-4" data-testid="invoice-no-series">
           <p className="text-sm text-foreground">{t('noSeries')}</p>
           {/* The next step (#3602): the provider is connected in Cài đặt, section Kết nối; a deployment that runs the offline sandbox can also read its sample series. */}

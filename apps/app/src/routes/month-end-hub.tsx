@@ -2159,6 +2159,7 @@ export function InternationalMonthEndHubView({
                   <Link
                     to="/$slug/accounting"
                     params={{ slug }}
+                    hash="books"
                     className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
                     data-testid="intl-month-end-step-fx"
                   >
@@ -2392,9 +2393,9 @@ export function MonthEndHubView({
 
   // Keep URL query parameter in sync when switching tabs and clear stale tab hashes.
   useEffect(() => {
-    if (isGlobalOrg) return;
+    if (orgQuery.isPending || !orgMatchesSlug || isGlobalOrg) return;
     syncTabToUrl(activeTab, 'cross_audit', MONTH_END_HUB_TABS);
-  }, [activeTab, isGlobalOrg]);
+  }, [activeTab, isGlobalOrg, orgMatchesSlug, orgQuery.isPending]);
 
   const audit = crossAuditQuery.data;
   const pnl = managerialPnlQuery.data;

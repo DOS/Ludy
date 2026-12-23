@@ -104,6 +104,7 @@ vi.mock('../src/lib/org-modules.ts', () => ({
 const { InternationalMonthEndHubView, MonthEndHubView } = await import('../src/routes/month-end-hub.tsx');
 const { CoworkerBox, InternationalSalesInvoiceBanner, SalesInvoicesPage } = await import('../src/routes/sales-invoices.tsx');
 const { BankPage, InternationalBankCoaBanner, StatementImport } = await import('../src/routes/bank.tsx');
+const { BankInternalTransferLine } = await import('../src/components/bank-internal-transfer-line.tsx');
 
 const VN_JARGON =
   /(?:Thông tư\s*(?:133|200|99|91|94|80|103|45)|Circular\s*(?:133|200|99|91|94|80|103|45)|Nghị định\s*(?:123|70|181|441)|Decree\s*(?:123|70|181|441)|HTKK|01\/GTGT|01\/NTNN|04\/SS-HĐĐT|TK\s*111|TK\s*112|TK\s*131|TK\s*331|TK\s*511|\b1121\b|\bCQT\b|Vietcombank|Techcombank|\bVCB\b|\bTCB\b|\bACB\b|\bMB\b|Chờ cơ quan thuế|Waiting for the tax authority)/i;
@@ -225,6 +226,7 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
           expect(html).toContain('5000');
           expect(html).toContain('data-testid="intl-month-end-step-bank"');
           expect(html).toContain('data-testid="intl-month-end-step-fx"');
+          expect(html).toContain('/acme-global/accounting#books');
           expect(html).toContain('data-testid="intl-month-end-step-trial-balance"');
           expect(html).toContain('data-testid="intl-month-end-step-statements"');
           expect(html).toContain('data-testid="intl-month-end-export-xlsx"');
@@ -257,6 +259,32 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
       expect(nonOrgQueries.length).toBeGreaterThan(0);
       for (const q of nonOrgQueries) {
         expect(q.enabled).toBe(false);
+      }
+    });
+
+    it('renders unconfigured-standard fallback with Accounting Settings link when regime is null', async () => {
+      for (const locale of ['en', 'vi'] as const) {
+        const html = await renderInOrgRouter(
+          locale,
+          <>
+            <InternationalMonthEndHubView
+              slug="acme-global"
+              month="2026-05"
+              monthOptions={['2026-05']}
+              onMonthChange={() => undefined}
+              regime={null}
+              fiscalYearEndMonth={12}
+            />
+            <InternationalSalesInvoiceBanner slug="acme-global" regime={null} />
+            <InternationalBankCoaBanner slug="acme-global" regime={null} />
+          </>,
+          { path: '/acme-global/month-end' },
+        );
+        expect(html).toContain('data-testid="intl-month-end-configure-standard-link"');
+        expect(html).toContain('data-testid="sales-invoices-intl-settings-link"');
+        expect(html).toContain('/acme-global/settings/accounting#books-regime');
+        expect(html).not.toMatch(VN_JARGON);
+        expect(html).not.toMatch(COWORKER_CHAT_JARGON);
       }
     });
   });
@@ -447,23 +475,64 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
       );
 
       const html = await renderInOrgRouter('en', <BankPage />, {
-        path: '/acme-global/bank',
+        path: '/acme-global/bank?month=2026-05',
         currency: 'USD',
       });
       expect(html).toContain('data-testid="bank-intl-coa-banner"');
       expect(html).toContain('US GAAP');
       expect(html).toContain('1010 Cash in Bank');
+      expect(html).toContain('Wire from Northwind LLC');
+      expect(html).toContain('$500.00');
       expect(html).toContain('1000');
       expect(html).toContain('1100');
       expect(html).toContain('2000');
       expect(html).not.toMatch(VN_JARGON);
       expect(html).not.toMatch(COWORKER_CHAT_JARGON);
 
-      // VN-only VietQR signDepositMatches query is disabled for Global orgs.
+      // VN-only VietQR signDepositMatches query is disabled for Global orgs even with an active open inflow line.
       const signDepositQuery = testState.recordedQueries.find(
         (q) => Array.isArray(q.queryKey) && q.queryKey[0] === 'bank' && q.queryKey[1] === 'signDepositMatches',
       );
+      expect(signDepositQuery?.queryKey).toEqual(['bank', 'signDepositMatches', { bankLineIds: ['line-in-1'] }]);
       expect(signDepositQuery?.enabled).toBe(false);
+    });
+
+    it('renders 1000/1010 cash transfer badges in BankInternalTransferLine for Global orgs without 111/112', async () => {
+      for (const locale of ['en', 'vi'] as const) {
+        const html = await renderInOrgRouter(
+          locale,
+          <BankInternalTransferLine
+            line={{
+              id: 'line-cash-1',
+              date: '2026-05-12',
+              description: 'Cash deposit',
+              amount: '250.00',
+              balance: '1750.00',
+              reference: 'DEP-1',
+              ambiguous: false,
+              state: { status: 'open' },
+            }}
+            match={{
+              bankLineId: 'line-cash-1',
+              pairs: [],
+              cashTransfer: {
+                kind: 'cash_deposit',
+                counterAccount: '1000',
+                counterAccountName: 'Cash on Hand',
+                amount: '250.00',
+              },
+            }}
+            isInternational
+            onPreparePair={() => undefined}
+            onPrepareCash={() => undefined}
+          />,
+          { path: '/acme-global/bank?month=2026-05', currency: 'USD' },
+        );
+        expect(html).toContain('1000 -&gt; 1010');
+        expect(html).not.toContain('111');
+        expect(html).not.toContain('112');
+        expect(html).not.toMatch(VN_JARGON);
+      }
     });
 
     it('renders international empty-account state referencing 1010 (not 112/Vietcombank) when Global org has no 1010 yet', async () => {

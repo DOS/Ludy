@@ -881,7 +881,9 @@ export function BankPage() {
   const search: { account?: string; month?: string; docRequests?: 'open' } = useSearch({ strict: false });
   // The statement lines of the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
+  const todayYmd = vietnamToday();
   const org = useQuery(orpc.org.get.queryOptions());
+  const orgMatchesSlug = org.data?.slug === undefined || org.data.slug === slug;
   const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
   const booksEffective = useQuery({
     ...orpc.booksRegime.effective.queryOptions({
@@ -893,11 +895,14 @@ export function BankPage() {
     isGlobalOrg && booksEffective.data && isInternationalRegime(booksEffective.data.regime)
       ? booksEffective.data.regime
       : null;
-  const accounts = useQuery(
-    isGlobalOrg && entity.legalEntityId
-      ? orpc.accounts.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } })
-      : orpc.accounts.list.queryOptions(),
-  );
+  const accounts = useQuery({
+    ...(isGlobalOrg
+      ? orpc.accounts.list.queryOptions({
+          input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : { date: todayYmd },
+        })
+      : orpc.accounts.list.queryOptions()),
+    enabled: !org.isPending && orgMatchesSlug && entity.ready,
+  });
   // The org's bank accounts: under Vietnam regimes TT133 accounts under 112 (excluding the 112 group header);
   // under international regimes, account 1010 and its sub-accounts.
   const bankAccounts = useMemo(() => {
@@ -971,7 +976,7 @@ export function BankPage() {
   const openInflowLines = new Set(openInflowLineIds);
   const signDepositMatches = useQuery({
     ...orpc.bank.signDepositMatches.queryOptions({ input: { bankLineIds: openInflowLineIds } }),
-    enabled: !isGlobalOrg && openInflowLineIds.length > 0,
+    enabled: !org.isPending && orgMatchesSlug && !isGlobalOrg && openInflowLineIds.length > 0,
     staleTime: BANK_MATCH_STALE_TIME_MS,
   });
   const signDepositCandidatesByLine = new Map(
@@ -1049,7 +1054,6 @@ export function BankPage() {
       }
     }
   }
-  const todayYmd = vietnamToday();
 
   // The line whose voucher is being entered.
   const [entering, setEntering] = useState<BankLine | null>(null);
@@ -1798,6 +1802,7 @@ export function BankPage() {
                       <BankInternalTransferLine
                         line={line}
                         match={internalTransferByLine.get(line.id)}
+                        isInternational={isGlobalOrg}
                         onPreparePair={(pickedLine: BankLine, pair: BankInternalTransferCandidate) => {
                           setEntering(null);
                           setEnteringDeposit(null);
