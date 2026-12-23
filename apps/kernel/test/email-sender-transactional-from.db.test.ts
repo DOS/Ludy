@@ -56,7 +56,14 @@ const FOLLOWUP_PAYLOAD = {
 };
 // A stand-in for the sign mails: a display name only, no domain of its own, so there is no signature to wait for.
 const nameOnlyTemplate: MailTemplate = { render: async (input) => ({ subject: input.subject ?? 'Test', text: 'Xin chào', html: '<p>Xin chào</p>', fromName: 'Công ty hiển thị' }) };
-const TEMPLATES: MailTemplates = { 'meetings.followup': followupMailTemplate, 'email.test_transactional': emailStyleTemplate, 'sign.test_name_only': nameOnlyTemplate };
+// A template outside email.* that sets an address and no domain id: still gated (a later template could do it).
+const addressOnlyTemplate: MailTemplate = { render: async (input) => ({ subject: input.subject ?? 'Test', text: 'Xin chào', html: '<p>Xin chào</p>', fromName: 'Công ty địa chỉ', fromAddress: 'no-reply@address-only.example.com' }) };
+const TEMPLATES: MailTemplates = {
+  'meetings.followup': followupMailTemplate,
+  'email.test_transactional': emailStyleTemplate,
+  'sign.test_name_only': nameOnlyTemplate,
+  'x.test_address_only': addressOnlyTemplate,
+};
 
 suite('the meeting follow-up sender domain on PostgreSQL (#12170)', () => {
   const dbName = `ludy_test_followup_from_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -214,17 +221,15 @@ suite('the meeting follow-up sender domain on PostgreSQL (#12170)', () => {
       expect(await sender(a)).toBeNull();
     });
 
-    it('refuses every caller but the system: an owner, an MCP grant, an agent and a member Vy', async () => {
+    it('refuses every caller but the system: an owner and an MCP grant (an agent and a member Vy are refused by the unit test of the runtime rule)', async () => {
       const a = await newOwner('refuse');
       await verify(a, 'refuse.example.com');
       expect(await sender(a)).not.toBeNull();
       const callers: Array<[string, Actor]> = [
         ['an owner', asUser(a.userId)],
         ['an MCP grant', { ...asUser(a.userId), mcp: { grantId: randomUUID(), clientId: 'client', clientName: 'Test MCP', scopes: ['ludy.read'], kind: 'company' as const } }],
-        ['an agent', { type: 'agent', agentId: randomUUID(), runId: randomUUID() }],
-        ['a member Vy', { type: 'agent', agentId: randomUUID(), runId: randomUUID(), memberVy: true }],
       ];
-      for (const [who, actor] of callers) await expect(workerFrom(a, actor), who).rejects.toBeDefined();
+      for (const [who, actor] of callers) await expect(workerFrom(a, actor), who).rejects.toMatchObject({ code: 'FORBIDDEN' });
     });
 
     it('takes no input at all', async () => {
@@ -295,6 +300,45 @@ suite('the meeting follow-up sender domain on PostgreSQL (#12170)', () => {
       const { mailer, seen } = mailerOf('smtp');
       expect(await run(a, 'meetings.followup', mailer), 'no key row').toEqual({ action: 'recorded', outcome: 'sent', code: null });
       expect(seen, 'no key row').toEqual([{ signedBy: null }]);
+    });
+
+    it('sends the follow-up from the deployment sender when the key query throws or the broker cannot open the key, and an email.* template still fails as it did', async () => {
+      const a = await newOwner('keyfail');
+      await verify(a, 'keyfail.example.com');
+      // A connection that is closed: the key query throws.
+      const deadPool = createPool({ connectionString: adminUrl, max: 1 });
+      const deadDb = createDb(deadPool);
+      await deadPool.end();
+      const bound = (target: CredentialVault, key: string | symbol): unknown => {
+        const value: unknown = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      };
+      const brokenBroker = new Proxy(vault, {
+        get: (target, key) =>
+          key === 'open'
+            ? () => {
+                throw new Error('cannot open');
+              }
+            : bound(target, key),
+      });
+      for (const [why, extra] of [
+        ['the key query throws', { workerDb: deadDb }],
+        ['the broker cannot open the key', { broker: brokenBroker }],
+      ] as const) {
+        const followup = mailerOf('smtp');
+        expect(await run(a, 'meetings.followup', followup.mailer, extra), why).toEqual({ action: 'recorded', outcome: 'sent', code: null });
+        expect(followup.seen, why).toEqual([{ signedBy: null }]);
+        const campaign = mailerOf('smtp');
+        expect(await run(a, 'email.test_transactional', campaign.mailer, extra), `${why}, email.*`).toEqual({ action: 'recorded', outcome: 'failed', code: 'DKIM_KEY_OPEN_FAILED' });
+        expect(campaign.seen, `${why}, email.*`).toEqual([]);
+      }
+    });
+
+    it('drops a From address that is not backed by a signature, whatever template sets it', async () => {
+      const a = await newOwner('addronly');
+      const { mailer, seen } = mailerOf('smtp');
+      expect(await run(a, 'x.test_address_only', mailer)).toEqual({ action: 'recorded', outcome: 'sent', code: null });
+      expect(seen).toEqual([{ signedBy: null }]);
     });
 
     it('leaves a template that sets only a display name as it was: no domain is named, so nothing waits for a signature', async () => {

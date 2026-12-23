@@ -631,10 +631,10 @@ async function sendOne(
   const listUnsubscribe = payloadUnsub.list;
   const returnPath = mail.bounceToken ? bounceAddress(mail.bounceToken, deps.bounceDomain) : undefined;
   let dkim: OutboundMail['dkim'];
-  // A template outside the `email.*` family (the meeting follow-up) that names the org's own sender domain (it returns a senderDomainId) is only sent from it once a
+  // A template outside the `email.*` family (the meeting follow-up) that names its own sender (it returns a senderDomainId or a fromAddress) is only sent from it once a
   // DKIM signature is attached: an unsigned mail from a customer domain is a spoofing risk. On every unsigned path it falls back to the deployment sender. A template
-  // that sets only a display name (the sign mails) names no domain and is untouched.
-  const needsSignatureForOwnFrom = !mail.templateKey.startsWith('email.') && Boolean(content.senderDomainId);
+  // that sets only a display name (the sign mails) names no address and is untouched.
+  const needsSignatureForOwnFrom = !mail.templateKey.startsWith('email.') && Boolean(content.senderDomainId || content.fromAddress);
   if (effectiveMailer.name === 'smtp' && content.senderDomainId && content.dkimSelector && deps.workerDb && deps.broker && deps.broker.id !== 'none') {
     let sealed: { domain: string; key_id: string; envelope: Buffer } | undefined;
     try {
