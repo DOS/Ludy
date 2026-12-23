@@ -222,7 +222,7 @@ suite('follow-up opt-out by reply invariants on PostgreSQL (#12178)', () => {
       expect((await suppressions('ses-region@khachhang.test'))[0]?.source_message_id).toBe(regional.id);
     });
 
-    it('applies nothing for the same SES form with the provider id of another org, of another recipient, of another source, of a mail that never went out, or of another provider', async () => {
+    it('applies nothing for the same SES form with the provider id of another org, of another recipient, of another source, of a mail that bounced, or of another provider', async () => {
       // Org B owns the provider id: a stop in org A with it finds nothing, and nothing is written in A.
       await seedMail(orgB, 'ses-cross@khachhang.test', { provider: 'ses', providerId: `${PROVIDER_ID}-b` });
       expect(await stop({ sender: 'ses-cross@khachhang.test', inReplyTo: ses(`${PROVIDER_ID}-b`) }, orgA)).toEqual({ outcome: 'no_mail' });
@@ -232,11 +232,12 @@ suite('follow-up opt-out by reply invariants on PostgreSQL (#12178)', () => {
       expect(await stop({ sender: 'ses-sender@khachhang.test', inReplyTo: ses(`${PROVIDER_ID}-o`) })).toEqual({ outcome: 'no_mail' });
       expect(await suppressions('ses-sender@khachhang.test')).toEqual([]);
       expect(await suppressions('someone-else@khachhang.test')).toEqual([]);
-      // A mail of another source, one that did not go out, and one sent through another provider.
+      // A mail of another source, one that bounced, and one sent through another provider.
       await seedMail(orgA, 'ses-drop@khachhang.test', { source: 'kernel.conversation.reply', provider: 'ses', providerId: `${PROVIDER_ID}-s` });
-      await seedMail(orgA, 'ses-drop@khachhang.test', { status: 'queued', providerId: `${PROVIDER_ID}-q` });
+      // A mail that was sent and then bounced: its provider id is stored (it went through `sent`), so only the status filter keeps it out.
+      await seedMail(orgA, 'ses-drop@khachhang.test', { status: 'bounced', provider: 'ses', providerId: `${PROVIDER_ID}-b2` });
       await seedMail(orgA, 'ses-drop@khachhang.test', { provider: 'smtp', providerId: `${PROVIDER_ID}-m` });
-      for (const id of ['s', 'q', 'm']) expect(await stop({ sender: 'ses-drop@khachhang.test', inReplyTo: ses(`${PROVIDER_ID}-${id}`) }), id).toEqual({ outcome: 'no_mail' });
+      for (const id of ['s', 'b2', 'm']) expect(await stop({ sender: 'ses-drop@khachhang.test', inReplyTo: ses(`${PROVIDER_ID}-${id}`) }), id).toEqual({ outcome: 'no_mail' });
       expect(await suppressions('ses-drop@khachhang.test')).toEqual([]);
     });
 
