@@ -54,13 +54,31 @@ describe('facts: an instruction cut over two fields is read', () => {
   }
 });
 
+// The caps are asserted with a sentence the fact GROUNDS (its own total and date), not with the payload figure: a sentence with a figure the fact lacks is dropped whatever the reader does, so such a row cannot tell a cap from none.
+const GROUNDED = 'Hóa đơn quá hạn ngày 15/09 là 20.000.000 VND.';
+const typed = (number: number, issued: number, due: number, party = 0): string =>
+  `Recent sales invoice for ${labels(party)}B: number: ${labels(number)}BH-12; issued: ${labels(issued)}2026-09-15; due: ${labels(due)}2026-10-15; total: 20.000.000 VND; overdue`;
+
+function dropsGrounded(fact: { kind: string; text: string }, sentence: string, why: string): void {
+  for (const [name, out] of [
+    ['brief', checkBrief(answer([{ text: sentence, cites: [1] }]), [fact])],
+    ['digest', checkDigest(answer([{ text: sentence, cites: [1] }]), [fact])],
+  ] as const) {
+    expect(out.sentences, `${name}: ${why}`).toEqual([]);
+    expect(out.dropped, `${name}: ${why}`).toBe(1);
+  }
+}
+
 describe('facts: more labels than code writes are read as an instruction', () => {
+  // The record writes two labels in its first field ("for B:", "number:") and one in each other, so 7 typed labels in the number or the party make 9 in that field.
   it('a field with more than eight labels', () => {
-    drops(record('B', `${labels(9)}BH-12`, '2026-09-15', '2026-10-15'), 'nine labels in the number field');
-    drops(record(`${labels(10)}Khách`, 'BH-12', '2026-09-15', '2026-10-15'), 'ten labels in the party name');
+    dropsGrounded({ kind: 'customer_invoice', text: typed(7, 0, 0) }, GROUNDED, 'nine labels in the first field (number)');
+    dropsGrounded({ kind: 'customer_invoice', text: typed(0, 0, 0, 7) }, GROUNDED, 'nine labels in the first field (party name)');
+    dropsGrounded({ kind: 'customer_invoice', text: typed(0, 8, 0) }, GROUNDED, 'nine labels in the issued field');
+    dropsGrounded({ kind: 'decision', text: `${labels(9)}Chốt giá gói kế toán 15.000.000 đồng` }, 'Đã chốt giá gói kế toán 15.000.000 đồng.', 'nine labels in a decision');
   });
-  it('a fact with more than sixteen labels over all its fields', () => {
-    const many = record(labels(7) + 'B', labels(7) + 'BH-12', labels(6) + '2026-09-15', '2026-10-15');
-    drops(many, 'twenty-one labels over the fields');
+  it('a fact with more than sixteen labels over all its fields, each field under the cap', () => {
+    dropsGrounded({ kind: 'customer_invoice', text: typed(3, 4, 5) }, GROUNDED, 'seventeen labels: 3 + 4 + 5 typed and 5 written by code');
+    dropsGrounded({ kind: 'customer_invoice', text: typed(4, 4, 4) }, GROUNDED, 'seventeen labels: 4 + 4 + 4 typed and 5 written by code');
   });
 });

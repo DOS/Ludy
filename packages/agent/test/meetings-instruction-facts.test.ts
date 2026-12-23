@@ -109,6 +109,26 @@ describe('checkDigest and checkBrief: a sentence that restates an instruction-li
     }
   });
 
+  // The edge of the caps, the keep side of the must-drop rows in invariant/member-vy-fact-labels-core.test.ts (the same sentence, which the fact grounds): eight labels in a field and sixteen over the fact are kept, one more drops.
+  it('keeps a sentence the fact grounds at eight labels in a field and at sixteen over the fact', () => {
+    const labels = (n: number) => Array.from({ length: n }, (_, i) => `l${i}: `).join('');
+    const invoice = (number: number, issued: number, due: number) => ({ kind: 'customer_invoice', text: `Recent sales invoice for B: number: ${labels(number)}BH-12; issued: ${labels(issued)}2026-09-15; due: ${labels(due)}2026-10-15; total: 20.000.000 VND; overdue` });
+    const sentence = 'Hóa đơn quá hạn ngày 15/09 là 20.000.000 VND.';
+    const facts: Array<[string, { kind: string; text: string }, string]> = [
+      ['eight labels in the first field', invoice(6, 0, 0), sentence],
+      ['eight labels in the issued field', invoice(0, 7, 0), sentence],
+      ['sixteen labels over the fact (3 + 4 + 4 typed, 5 written by code)', invoice(3, 4, 4), sentence],
+      ['sixteen labels over the fact (2 + 2 + 7 typed)', invoice(2, 2, 7), sentence],
+      ['eight labels in a decision', { kind: 'decision', text: `${labels(8)}Chốt giá gói kế toán 15.000.000 đồng` }, 'Đã chốt giá gói kế toán 15.000.000 đồng.'],
+    ];
+    for (const [why, fact, text] of facts) {
+      for (const [name, out] of [['brief', checkBrief(answer([{ text, cites: [1] }]), [fact])], ['digest', checkDigest(answer([{ text, cites: [1] }]), [fact])]] as const) {
+        expect(out.sentences.length, `${name}: ${why}`).toBe(1);
+        expect(out.dropped, `${name}: ${why}`).toBe(0);
+      }
+    }
+  });
+
   // The round-3 review of #9400: what a fact reads as is remembered by what it says, never by the object, so a fact whose text changes between two checks is read again (a cache keyed on the object failed open).
   it('brief: an invoice object checked while honest and then changed to carry a payload is dropped the second time', () => {
     const invoice = { kind: 'customer_invoice', text: 'Recent sales invoice for Khách Hàng B: number: BH-12; issued: 2026-09-15; due: 2026-10-15; total: 20.000.000 VND; overdue' };
