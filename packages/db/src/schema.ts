@@ -1858,6 +1858,38 @@ export const CONVERSATION_STATUSES = ['new', 'pending', 'resolved'] as const;
 export const CONVERSATION_PARTY_LINKED_BYS = ['person', 'grant'] as const;
 // The intent a person applies to a conversation (CV3, #2306); what the AI coworker suggests is never stored, only this decision is.
 export const CONVERSATION_INTENTS = ['question', 'order_or_price', 'complaint', 'invoice_request', 'spam'] as const;
+// Inbox smart routing (#12124, Wave D4): opt-in deterministic rules and round-robin fallback.
+export const CONVERSATION_ROUTING_FALLBACK_MODES = ['unassigned', 'round_robin'] as const;
+export const CONVERSATION_ROUTING_ASSIGN_MODES = ['member', 'round_robin'] as const;
+export const CONVERSATION_ROUTING_PROVIDERS = [
+  'sandbox',
+  'facebook_page',
+  'instagram',
+  'threads',
+  'zalo_oa',
+  'whatsapp',
+  'telegram',
+  'youtube',
+  'google_business',
+  'tiktok_shop',
+  'email',
+  'bio_inquiry',
+] as const;
+export type ConversationSettingTable = Refine<
+  G.KernelConversationSettingTable,
+  {
+    routing_fallback_mode: Generated<(typeof CONVERSATION_ROUTING_FALLBACK_MODES)[number]>;
+  }
+>;
+export type ConversationRoutingRuleTable = Refine<
+  G.KernelConversationRoutingRuleTable,
+  {
+    channel_provider: (typeof CONVERSATION_ROUTING_PROVIDERS)[number] | null;
+    conversation_kind: (typeof CONVERSATION_KINDS)[number] | null;
+    assign_mode: (typeof CONVERSATION_ROUTING_ASSIGN_MODES)[number];
+  }
+>;
+export type ConversationRoutingCursorTable = G.KernelConversationRoutingCursorTable;
 export const MESSAGE_DIRECTIONS = ['in', 'out'] as const;
 export const MESSAGE_AUTHOR_KINDS = ['contact', 'member', 'system'] as const;
 export const MESSAGE_SEND_STATES = ['queued', 'sending', 'sent', 'failed', 'unknown'] as const;
@@ -5250,6 +5282,9 @@ type Refined = Tables<{
   'ludy_kernel.conversation_composing': ConversationComposingTable;
   'ludy_kernel.conversation_draft': ConversationDraftTable;
   'ludy_kernel.conversation_note': ConversationNoteTable;
+  'ludy_kernel.conversation_routing_cursor': ConversationRoutingCursorTable;
+  'ludy_kernel.conversation_routing_rule': ConversationRoutingRuleTable;
+  'ludy_kernel.conversation_setting': ConversationSettingTable;
   'ludy_kernel.external_call': ExternalCallTable;
   'ludy_kernel.external_mcp_action_proposal': ExternalMcpActionProposalTable;
   'ludy_kernel.external_mcp_server': ExternalMcpServerTable;

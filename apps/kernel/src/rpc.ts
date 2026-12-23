@@ -29,6 +29,7 @@ import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
 import { listeningHookKeyHash } from './social-listening-webhook.ts';
 import { runSocialListeningAiTriage } from './social-listening-ai.ts';
+import { runInboxWorkloadDigestAi } from './inbox-routing-ai.ts';
 import { getRuntimeExtractClient, runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill, runHrStaffExpenseOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
@@ -141,6 +142,8 @@ import {
   type SchedulingReader,
   type SocialListeningAiTriageCheckResult,
   type SocialListeningAiTriageInput,
+  type InboxBottleneckDigestCheckResult,
+  type InboxBottleneckDigestInput,
   type SocialWriter,
   type WriterChannel,
 } from '@ludy/agent';
@@ -857,6 +860,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     weekly?: (facts: WeeklyFacts) => Promise<WeeklyResult>;
     // Uy's structured triage for BYO social listening items (#9894), through the same endpoint and budget meter.
     triageListening?: (input: SocialListeningAiTriageInput) => Promise<SocialListeningAiTriageCheckResult>;
+    // Uy's PII-free Inbox workload bottleneck digest & routing proposals (#12124, Wave D4).
+    analyzeInboxBottlenecks?: (input: InboxBottleneckDigestInput) => Promise<InboxBottleneckDigestCheckResult>;
   };
 
 // A stored file as the vision reads take it: the row's reference, hash and recorded size.
@@ -8917,6 +8922,27 @@ export function createRpcHandler(
       zaloBroadcastDraftSave: os.conversations.zaloBroadcastDraftSave.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_draft_save', input, { actor, orgId }))),
       zaloBroadcastSend: os.conversations.zaloBroadcastSend.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_send', input, { actor, orgId }))),
       zaloBroadcastOptOutAdd: os.conversations.zaloBroadcastOptOutAdd.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_opt_out_add', input, { actor, orgId }))),
+      routingSettings: os.conversations.routingSettings.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.routing_settings', {}, { actor, orgId }))),
+      setRoutingSettings: os.conversations.setRoutingSettings.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.routing_settings_set', input, { actor, orgId }))),
+      routingRules: os.conversations.routingRules.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.routing_rules', {}, { actor, orgId }))),
+      createRoutingRule: os.conversations.createRoutingRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.routing_rule_create', input, { actor, orgId }))),
+      updateRoutingRule: os.conversations.updateRoutingRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.routing_rule_update', input, { actor, orgId }))),
+      deleteRoutingRule: os.conversations.deleteRoutingRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.routing_rule_delete', input, { actor, orgId }))),
+      reorderRoutingRules: os.conversations.reorderRoutingRules.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.routing_rule_reorder', input, { actor, orgId }))),
+      autoAssign: os.conversations.autoAssign.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.auto_assign', input, { actor, orgId }))),
+      workloadDigest: os.conversations.workloadDigest.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.workload_digest', input, { actor, orgId }))),
+      workloadDigestAi: os.conversations.workloadDigestAi.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          runInboxWorkloadDigestAi({
+            runtime,
+            orgId,
+            actor,
+            days: input.days ?? 7,
+            analyzer: socialWriter?.analyzeInboxBottlenecks ?? null,
+            budget: drafts,
+          }),
+        ),
+      ),
       sandboxComment: os.conversations.sandboxComment.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
           if (!channels?.sandbox) throw new DomainError('CHANNEL_PROVIDER_DISABLED', 404, 'Kênh thử nghiệm (sandbox) chưa được bật');
@@ -10638,10 +10664,21 @@ export function createRpcHandler(
                 summaryInput,
                 { actor, orgId },
               ),
-              runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+              runtime
+                .query<{ baseCurrency?: string; localizationPack?: 'vn' | 'global' }>('kernel.org.get', {}, { actor, orgId })
+                .catch(() => ({ baseCurrency: 'VND', localizationPack: 'vn' as const })),
             ]);
             const briefAi = await withKillSwitchOff(runtime, { actor, orgId }, financeRecurringSalesBriefAi);
-            return explainRecurringSalesBrief(briefAi, orgId, actor.userId, summary, lang ?? 'vi', Date.now, org?.baseCurrency ?? 'VND');
+            return explainRecurringSalesBrief(
+              briefAi,
+              orgId,
+              actor.userId,
+              summary,
+              lang ?? 'vi',
+              Date.now,
+              org?.baseCurrency ?? 'VND',
+              org?.localizationPack,
+            );
           }),
         ),
         create: os.einvoice.recurringSales.create.handler(({ context, input }) =>

@@ -471,6 +471,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_email_provider_account.sql',
       // #12078 (Projects Wave 38A Slice 1): org_purge restates the full table list adding ludy_projects.project_deliverable_proof_pin, project_deliverable_proof_revision, and project_deliverable_proof ahead of ludy_projects.project_task/project and unioning proof revision storage keys, preserving the meetings translation policy intact.
       'ludy_projects_deliverable_proofing.sql',
+      // #12124 (Wave D4 Inbox smart routing): org_purge restates the full table list adding ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule before channel_connection, preserving the meetings translation policy intact.
+      'ludy_kernel_conversation_routing.sql',
     ]);
   });
 });

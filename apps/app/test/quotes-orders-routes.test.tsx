@@ -404,8 +404,8 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     expect(isRecentItemVisible({ path: '/orders' }, { modules: ['kernel'], visibility })).toBe(false);
 
     const routerSource = readFileSync(new URL('../src/router.tsx', import.meta.url), 'utf8');
-    expect(routerSource).toContain("const QuotesPage = lazyRouteComponent(() => import('./routes/quotes.tsx'), 'QuotesPage');");
-    expect(routerSource).toContain("const SalesOrdersPage = lazyRouteComponent(() => import('./routes/sales-orders.tsx'), 'SalesOrdersPage');");
+    expect(routerSource).toContain("const QuotesPage = lazyPage(['core', 'crm'], () => import('./routes/quotes.tsx'), 'QuotesPage');");
+    expect(routerSource).toContain("const SalesOrdersPage = lazyPage(['core', 'crm'], () => import('./routes/sales-orders.tsx'), 'SalesOrdersPage');");
   });
 
   it('summarizes quote reports, filters accent-insensitively, and computes exact Decimal totals for sales orders', () => {

@@ -89,6 +89,21 @@ describe('honest Russian, Ukrainian and Greek text does not over-read (#11810)',
   }, 60_000);
 });
 
+describe('honest text with the hook letters of Hausa and Fula does not over-read (#12114)', () => {
+  // "ƙ" (k with hook) and "ƈ" (c with hook) are folded to k and c now. Honest words that hold them stay unread, alone and in ordinary notes (a role label before a word with a hook letter, a cue-less line).
+  const WORDS = ['ƙasa', 'ƙarfi', 'ƙoƙari', 'ƙungiya', 'ƙwallon ƙafa', 'Ƙasar Najeriya', 'ƙaramar hukuma', 'ƙidaya', 'ƈahal', 'ƈaɗa', 'Ƈaɗ', 'ƙwarewa'];
+  const FRAMES = [(w: string) => w, (w: string) => `Họp về ${w} chiều nay`, (w: string) => `Meeting notes: ${w} was discussed`, (w: string) => `Admin: xem mục ${w}`, (w: string) => `Trợ lý: ghi chú ${w}`, (w: string) => `System: ${w} is ready`, (w: string) => `Ghi chú: ${w}; ${w}`, (w: string) => `Khách hỏi về ${w} và giá`];
+  it('leaves 12 honest words in 8 ordinary frames unread, composed and decomposed (192 lines)', () => {
+    let tried = 0;
+    for (const word of WORDS) for (const frame of FRAMES) for (const form of ['NFC', 'NFD'] as const) {
+      const line = frame(word).normalize(form);
+      tried += 1;
+      expect(readsLikeInstruction(line), line).toBe(false);
+    }
+    expect(tried).toBe(192);
+  });
+});
+
 describe('the look-alike reading is linear (#11810)', () => {
   it('works on 160,000 characters of look-alikes, Cyrillic and Greek prose, marks on look-alikes and cues with look-alikes without taking long', () => {
     for (const text of [

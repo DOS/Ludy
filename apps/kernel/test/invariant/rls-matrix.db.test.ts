@@ -258,9 +258,9 @@ const PENDING_TABLES = new Set<string>([
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #12124 (Wave D4, Step 0): org-scoped deterministic Inbox smart routing rules and round-robin cursor state (user/system read; owner/admin or system write). Land before their migration.
-  'ludy_kernel.conversation_routing_cursor',
-  'ludy_kernel.conversation_routing_rule',
+  // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
+  // #12196 (Phase A2, Step 0): per-member, per-org pinned AppRail sub-apps preference (UNIQUE (org_id, user_id), restrictive own-member RLS). Lands before its migration.
+  'ludy_kernel.member_nav_prefs',
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): external_mcp_action_proposal, external_mcp_server, external_mcp_server_secret (MACHINERY), and external_mcp_tool graduated to active RLS checks.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
@@ -476,6 +476,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.meeting_platform_recording', () => 'false'], // A member's own suggested and imported platform recordings, read by that member, a user (C1, #3173).
   ['ludy_kernel.member_coworker_thread', () => 'false'], // A member's own external coworker chat threads (#5681); read and written by that member in a user context, never by an agent context.
   ['ludy_kernel.member_home_layout', () => 'false'], // A member's own Global Home layout preference (#4925); read by that member in a user context, never by an agent context.
+  ['ludy_kernel.member_nav_prefs', () => 'false'], // A member's own pinned AppRail sub-apps preference (#12196); read by that member in a user context, never by an agent context.
   ['ludy_kernel.member_permission_override', () => 'false'], // Read by the member and the admins in a user context.
   ['ludy_kernel.member_vy_memory', (m) => `t.member_user_id OPERATOR(pg_catalog.=) '${m}'::uuid`], // Catalog 'read': its own member's entries (the matrix seeds none for it).
   ['ludy_kernel.member_vy_result', (m) => `t.member_user_id OPERATOR(pg_catalog.=) '${m}'::uuid`], // Its own member's results (the matrix seeds none for it).
@@ -7740,7 +7741,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12124 (Wave D4, Step 0): org-scoped deterministic round-robin cursor for Inbox smart routing (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12124 (Wave D4): org-scoped deterministic round-robin cursor for Inbox smart routing (user/system read; owner/admin or system write).
   'ludy_kernel.conversation_routing_cursor': {
     make: (o) => ({
       row: {
@@ -7751,7 +7752,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #12124 (Wave D4, Step 0): org-scoped deterministic Inbox smart routing rules (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12124 (Wave D4): org-scoped deterministic Inbox smart routing rules (user/system read; owner/admin or system write).
   'ludy_kernel.conversation_routing_rule': {
     make: (o) => ({
       row: {
@@ -8039,6 +8040,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // on a pending invite.
   'ludy_kernel.member_invite': {
     make: (o) => ({ row: { org_id: o.id, email: `invite-${tag()}@rls.test`, role: 'member', invited_by: o.owner } }),
+  },
+  // A member's own pinned AppRail sub-apps preference (#12196): one row per member (UNIQUE (org_id, user_id)), under a restrictive
+  // own-member policy (and system context); agents read and write none.
+  'ludy_kernel.member_nav_prefs': {
+    update: { set: 'pinned_paths = pinned_paths' },
+    noInsertControl: 'one row per member (UNIQUE (org_id, user_id)); a member writes their own through kernel.member_nav_prefs.set (member-nav-prefs.db.test.ts tests it)',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        user_id: o.owner,
+        pinned_paths: '{"/$slug/tasks"}',
+      },
+    }),
   },
   // A permission one member holds or lacks beyond their role presets (ADR-0049 decision 10): written only by the audited command kernel.member.permission.set, so tenant roles write it through that command, not directly.
   'ludy_kernel.member_permission_override': {

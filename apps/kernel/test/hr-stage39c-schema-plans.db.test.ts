@@ -958,4 +958,256 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
       expect(left, tbl).toBe('0');
     }
   });
+
+  it('acquires employee advisory lock before FOR UPDATE in commissionPlanUpsert updates and L1 commissionStatementReject (#10953)', async () => {
+    const o = await setupMultiUserOrg();
+
+    async function runWithHeldEmployeeLock<T>(
+      employeeId: string,
+      action: () => Promise<T>,
+      assertWhileBlocked: (lockClient: pg.PoolClient) => Promise<void>,
+    ): Promise<T> {
+      const lockClient = await adminPool.connect();
+      let inTx = false;
+      let broken = false;
+      let settled = false;
+      let actionPromise: Promise<T> | undefined;
+      try {
+        await lockClient.query('BEGIN');
+        inTx = true;
+        const pidRes = await lockClient.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid');
+        const holderPid = pidRes.rows[0]!.pid;
+        const lockKey = `hr_emp_erase:${o.orgId.toLowerCase()}:${employeeId.toLowerCase()}`;
+        await lockClient.query(
+          'SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))',
+          [lockKey],
+        );
+
+        actionPromise = action();
+        actionPromise.then(
+          () => {
+            settled = true;
+          },
+          () => {
+            settled = true;
+          },
+        );
+
+        let waiterFound = false;
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline && !settled) {
+          const waitRes = await adminPool.query<{ pid: number }>(
+            `SELECT w.pid
+               FROM pg_catalog.pg_locks w
+               JOIN pg_catalog.pg_locks h
+                 ON h.database IS NOT DISTINCT FROM w.database
+                AND h.locktype = 'advisory'
+                AND h.classid = w.classid
+                AND h.objid = w.objid
+                AND h.objsubid = w.objsubid
+                AND h.granted = true
+              WHERE w.locktype = 'advisory'
+                AND w.granted = false
+                AND h.pid = $1
+              LIMIT 1`,
+            [holderPid],
+          );
+          if (waitRes.rows.length > 0) {
+            waiterFound = true;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+
+        expect(waiterFound).toBe(true);
+        await assertWhileBlocked(lockClient);
+
+        await lockClient.query('COMMIT');
+        inTx = false;
+        return await actionPromise;
+      } catch (err) {
+        if (inTx) {
+          await lockClient.query('ROLLBACK').catch(() => {
+            broken = true;
+          });
+          inTx = false;
+        }
+        if (actionPromise) {
+          await actionPromise.catch(() => {});
+        }
+        throw err;
+      } finally {
+        if (inTx) {
+          await lockClient.query('ROLLBACK').catch(() => {
+            broken = true;
+          });
+        }
+        lockClient.release(broken);
+      }
+    }
+
+    // 1. Create an employee-scoped commission plan for Rep A
+    const empPlan = await o.exec<HrCommissionPlanActionResult>(
+      o.owner,
+      'hr.commission.plan.upsert',
+      {
+        name: 'Chinh sach Rep A 3%',
+        presetKind: 'flat_rate',
+        flatRatePct: '3.000',
+        employeeId: o.empAId,
+      },
+    );
+    expect(empPlan.employeeId).toBe(o.empAId);
+
+    // 2. Updating the employee-scoped plan acquires empA's advisory lock BEFORE locking commission_plan FOR UPDATE
+    const updatedSameEmp = await runWithHeldEmployeeLock(
+      o.empAId,
+      () =>
+        o.exec<HrCommissionPlanActionResult>(o.owner, 'hr.commission.plan.upsert', {
+          planId: empPlan.planId,
+          name: 'Chinh sach Rep A 5%',
+          presetKind: 'flat_rate',
+          flatRatePct: '5.000',
+          employeeId: o.empAId,
+        }),
+      async (lockClient) => {
+        // Must succeed with NOWAIT because commissionPlanUpsert has NOT locked commission_plan yet
+        const planLock = await lockClient.query<{ id: string }>(
+          `SELECT id FROM ludy_hr.commission_plan WHERE org_id = $1 AND id = $2 FOR UPDATE NOWAIT`,
+          [o.orgId, empPlan.planId],
+        );
+        expect(planLock.rows).toHaveLength(1);
+      },
+    );
+    expect(updatedSameEmp.planId).toBe(empPlan.planId);
+    expect(updatedSameEmp.employeeId).toBe(o.empAId);
+
+    // 3. Re-scoping the plan from Rep A to Rep B locks old employee (empA) before commission_plan FOR UPDATE
+    const switchedToEmpB = await runWithHeldEmployeeLock(
+      o.empAId,
+      () =>
+        o.exec<HrCommissionPlanActionResult>(o.owner, 'hr.commission.plan.upsert', {
+          planId: empPlan.planId,
+          name: 'Chinh sach Rep B 4%',
+          presetKind: 'flat_rate',
+          flatRatePct: '4.000',
+          employeeId: o.empBId,
+        }),
+      async (lockClient) => {
+        const planLock = await lockClient.query<{ id: string }>(
+          `SELECT id FROM ludy_hr.commission_plan WHERE org_id = $1 AND id = $2 FOR UPDATE NOWAIT`,
+          [o.orgId, empPlan.planId],
+        );
+        expect(planLock.rows).toHaveLength(1);
+      },
+    );
+    expect(switchedToEmpB.planId).toBe(empPlan.planId);
+    expect(switchedToEmpB.employeeId).toBe(o.empBId);
+
+    // 4. Re-scoping from Rep B to org-wide (null employeeId) still locks old employee (empB) before FOR UPDATE
+    const switchedToOrg = await runWithHeldEmployeeLock(
+      o.empBId,
+      () =>
+        o.exec<HrCommissionPlanActionResult>(o.owner, 'hr.commission.plan.upsert', {
+          planId: empPlan.planId,
+          name: 'Chinh sach toan cong ty 3.5%',
+          presetKind: 'flat_rate',
+          flatRatePct: '3.500',
+          isDefault: true,
+        }),
+      async (lockClient) => {
+        const planLock = await lockClient.query<{ id: string }>(
+          `SELECT id FROM ludy_hr.commission_plan WHERE org_id = $1 AND id = $2 FOR UPDATE NOWAIT`,
+          [o.orgId, empPlan.planId],
+        );
+        expect(planLock.rows).toHaveLength(1);
+      },
+    );
+    expect(switchedToOrg.planId).toBe(empPlan.planId);
+    expect(switchedToOrg.employeeId).toBeNull();
+    expect(switchedToOrg.isDefault).toBe(true);
+
+    // 4b. Re-scoping from org-wide (null) back to Rep B locks target employee (empB) before FOR UPDATE
+    const switchedBackToEmpB = await runWithHeldEmployeeLock(
+      o.empBId,
+      () =>
+        o.exec<HrCommissionPlanActionResult>(o.owner, 'hr.commission.plan.upsert', {
+          planId: empPlan.planId,
+          name: 'Chinh sach Rep B 4.5%',
+          presetKind: 'flat_rate',
+          flatRatePct: '4.500',
+          employeeId: o.empBId,
+        }),
+      async (lockClient) => {
+        const planLock = await lockClient.query<{ id: string }>(
+          `SELECT id FROM ludy_hr.commission_plan WHERE org_id = $1 AND id = $2 FOR UPDATE NOWAIT`,
+          [o.orgId, empPlan.planId],
+        );
+        expect(planLock.rows).toHaveLength(1);
+      },
+    );
+    expect(switchedBackToEmpB.planId).toBe(empPlan.planId);
+    expect(switchedBackToEmpB.employeeId).toBe(o.empBId);
+    expect(switchedBackToEmpB.isDefault).toBe(false);
+
+    // 5. L1 department manager commissionStatementReject acquires employee advisory lock BEFORE
+    //    verifyL1CurrentDepartmentForReject (payroll_employee FOR UPDATE) and BEFORE locking the statement line
+    const draftLine = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-12',
+        employeeId: o.empAId,
+        sourceOrderNumber: 'SO-LOCK-10953-1',
+        grossRevenueVnd: '20000000',
+      },
+    );
+    expect(draftLine.status).toBe('draft');
+
+    const rejectedByL1 = await runWithHeldEmployeeLock(
+      o.empAId,
+      () =>
+        o.exec<HrCommissionStatementActionResult>(o.deptMgrA, 'hr.commission.statement.reject', {
+          lineId: draftLine.lineId,
+          decisionNote: 'Kiem tra khoa L1 #10953',
+        }),
+      async (lockClient) => {
+        const empLock = await lockClient.query<{ id: string }>(
+          `SELECT id FROM ludy_hr.payroll_employee WHERE org_id = $1 AND id = $2 FOR UPDATE NOWAIT`,
+          [o.orgId, o.empAId],
+        );
+        expect(empLock.rows).toHaveLength(1);
+        const lineLock = await lockClient.query<{ id: string }>(
+          `SELECT id FROM ludy_hr.commission_statement_line WHERE org_id = $1 AND id = $2 FOR UPDATE NOWAIT`,
+          [o.orgId, draftLine.lineId],
+        );
+        expect(lineLock.rows).toHaveLength(1);
+      },
+    );
+    expect(rejectedByL1.lineId).toBe(draftLine.lineId);
+    expect(rejectedByL1.status).toBe('rejected');
+
+    // 6. L1 department re-check remains enforced after acquiring the advisory lock:
+    //    if Rep A moves to Dept B, Dept A manager can no longer reject Rep A's draft line
+    const draftLine2 = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-12',
+        employeeId: o.empAId,
+        sourceOrderNumber: 'SO-LOCK-10953-2',
+        grossRevenueVnd: '15000000',
+      },
+    );
+    await o.exec(o.owner, 'hr.payroll.employee.edit', {
+      employeeId: o.empAId,
+      departmentId: o.deptBId,
+    });
+    await expect(
+      o.exec(o.deptMgrA, 'hr.commission.statement.reject', {
+        lineId: draftLine2.lineId,
+        decisionNote: 'Nhan vien da chuyen phong ban',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_COMMISSION_DEPARTMENT_FORBIDDEN', status: 403 });
+  });
 });

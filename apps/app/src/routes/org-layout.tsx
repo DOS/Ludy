@@ -31,7 +31,15 @@ import { orpc } from '../lib/api.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { reconcileShellCacheUser } from '../lib/shell-cache.ts';
-import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps } from '../lib/apps.ts';
+import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps, type NavItem } from '../lib/apps.ts';
+import {
+  clearAppRailPins,
+  reorderAppRailPin,
+  resolvePinnedNavItems,
+  toggleAppRailPin,
+  unpinAppRailItem,
+  useAppRailPins,
+} from '../lib/app-rail-pins.ts';
 import { getConfig } from '../lib/auth.ts';
 import { effectiveModules, installedItems } from '../lib/modules.ts';
 import { installedModules, setOrgModules, useModulesVersion } from '../lib/org-modules.ts';
@@ -140,7 +148,12 @@ export function OrgLayout() {
   const me = useQuery({ ...orpc.me.get.queryOptions(), staleTime: 60_000 });
   useEffect(() => {
     if (me.data?.userId) {
-      reconcileShellCacheUser(me.data.userId, { onUserSwitch: clearRecentItems });
+      reconcileShellCacheUser(me.data.userId, {
+        onUserSwitch: () => {
+          clearRecentItems();
+          clearAppRailPins();
+        },
+      });
     }
   }, [me.data?.userId]);
   // Hints of this org's changes (issue #69); the counts below poll only while the stream is down.
@@ -431,6 +444,23 @@ export function OrgLayout() {
   );
   const orgIdHere = org?.orgId;
   const userIdHere = me.data?.userId;
+  const pinScope = useMemo(
+    () => (me.isSuccess && orgIdHere && userIdHere ? { orgId: orgIdHere, userId: userIdHere } : null),
+    [me.isSuccess, orgIdHere, userIdHere],
+  );
+  const pinnedPaths = useAppRailPins(pinScope);
+  const pinnedNavItems = useMemo(() => resolvePinnedNavItems(pinnedPaths, NAV), [pinnedPaths, NAV]);
+  const pinnedPathSet = useMemo(() => new Set<string>(pinnedPaths), [pinnedPaths]);
+  const visiblePinnedPathSet = useMemo(() => new Set<string>(pinnedNavItems.map((item) => item.to)), [pinnedNavItems]);
+  const handleTogglePin = (to: NavItem['to']) => {
+    if (pinScope) toggleAppRailPin(pinScope, to);
+  };
+  const handleUnpinItem = (to: NavItem['to']) => {
+    if (pinScope) unpinAppRailItem(pinScope, to);
+  };
+  const handleReorderPin = (to: NavItem['to'], direction: 'up' | 'down') => {
+    if (pinScope) reorderAppRailPin(pinScope, to, direction, visiblePinnedPathSet);
+  };
   const recentScope = useMemo(
     () => ({ orgId: orgIdHere, userId: userIdHere }),
     [orgIdHere, userIdHere],
@@ -864,6 +894,8 @@ export function OrgLayout() {
       email={me.data?.email}
       mode={mode}
       isGlobalPack={isGlobalOrg}
+      pinnedPaths={pinnedPathSet}
+      onTogglePin={pinScope ? handleTogglePin : undefined}
       {...(mode === 'sidebar' ? { secondaryCollapsed: sidebarContentCollapsed, secondaryRef: secondarySidebarRef } : {})}
       onOpenPalette={() => {
         onNavigate?.();
@@ -954,9 +986,12 @@ export function OrgLayout() {
           variant="desktop"
           slug={slug}
           apps={apps}
+          pinnedItems={pinnedNavItems}
           currentAppId={screenApp ?? null}
-          badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
+          badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, socialNotifications: unread ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
           appDots={{ marketing: unread !== null }}
+          onUnpinItem={pinScope ? handleUnpinItem : undefined}
+          onReorderPin={pinScope ? handleReorderPin : undefined}
           canUseVy={canUseVy}
           gmName={gmName}
         />
@@ -985,8 +1020,9 @@ export function OrgLayout() {
                 variant="drawer"
                 slug={slug}
                 apps={apps}
+                pinnedItems={pinnedNavItems}
                 currentAppId={screenApp ?? null}
-                badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
+                badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, socialNotifications: unread ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
                 appDots={{ marketing: unread !== null }}
                 onNavigate={() => setMenuOpen(false)}
                 canUseVy={canUseVy}

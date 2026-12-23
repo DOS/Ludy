@@ -34,6 +34,7 @@ export * from './subject-key-reseal.ts';
 export * from './agents.ts';
 export * from './channels.ts';
 export * from './conversations.ts';
+export * from './conversation-routing.ts';
 export * from './conversations-away-reply.ts';
 export * from './timeline.ts';
 export * from './proposal-reminders.ts';

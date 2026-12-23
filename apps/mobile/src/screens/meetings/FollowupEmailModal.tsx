@@ -2647,6 +2647,23 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                           <Badge label={t('meetings.detail.followup.alreadySentBadge')} tone="warn" />
                         </View>
                       ) : null}
+                      {recipient.external === true ? (
+                        <View style={{ alignSelf: 'flex-start', paddingLeft: 32 }}>
+                          <Badge label={t('meetings.detail.followup.externalBadge')} tone="warn" />
+                        </View>
+                      ) : null}
+                      {selected && recipientClassification.outsiders.includes(recipient.email) ? (
+                        <View style={{ paddingLeft: 24 }}>
+                          <CheckboxRow
+                            label={t('meetings.detail.followup.confirmExternal', {
+                              email: sanitizeHermesDisplayLine(recipient.email) || recipient.email,
+                            })}
+                            checked={confirmedOutsiders.includes(recipient.email)}
+                            disabled={busy}
+                            onToggle={() => handleToggleOutsiderConfirm(recipient.email)}
+                          />
+                        </View>
+                      ) : null}
                     </View>
                   );
                 })}

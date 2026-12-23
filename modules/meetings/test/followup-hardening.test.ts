@@ -319,6 +319,13 @@ function createHarness(
           return { rows: (state.parties ?? []) as R[] };
         }
 
+        // The org's members, read to find its own mail domains for the external flag (#12169): the members the profiles below describe.
+        if (lower.includes('from "ludy_kernel"."tenant_member"')) {
+          events.push('read_org_members');
+          const profiles = state.memberProfiles ?? [{ user_id: RECORDER_ID }, { user_id: ATTENDEE_A_ID }];
+          return { rows: profiles.map((p) => ({ user_id: p.user_id })) as R[] };
+        }
+
         if (lower.includes('from "ludy_kernel"."tenant"')) {
           events.push('read_tenant');
           return { rows: [{ name: state.orgName ?? 'Cong ty Tien Phong' }] as R[] };
@@ -399,6 +406,8 @@ function createHarness(
       if (opts.onRun) return opts.onRun(name, input);
       return { runId: RUN_ID };
     },
+    // The lookup into another module (#12169: the org's verified sender domain): the email module is not installed in this harness, so its answer is the expected "not installed", and the member domains stand alone.
+    query: async (name: string) => ({ status: 'not_installed' as const, module: name.split('.')[0] ?? '' }),
   };
   if (!opts.omitNow) {
     baseCtx.now = opts.now ?? FIXED_NOW;

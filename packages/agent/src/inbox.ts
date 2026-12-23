@@ -3485,7 +3485,7 @@ export class InboxReader {
    * zero PII aggregate counts/VND totals only, quiet short-circuit when nothing is due/pending, strict output guard. */
   async recurringSalesBrief(facts: RecurringSalesBriefFacts, onUsage?: (usage: AiUsage) => void): Promise<RecurringSalesBriefResult> {
     if (recurringSalesBriefQuiet(facts)) return { kind: 'none', code: 'QUIET' };
-    const { output, usage } = await this.generateRecurringSalesBrief({ system: recurringSalesBriefInstructions(facts.language), prompt: recurringSalesBriefPrompt(facts) });
+    const { output, usage } = await this.generateRecurringSalesBrief({ system: recurringSalesBriefInstructions(facts.language, facts.localizationPack), prompt: recurringSalesBriefPrompt(facts) });
     if (usage) onUsage?.(usage);
     return checkRecurringSalesBrief(facts, output);
   }

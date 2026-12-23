@@ -552,6 +552,20 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   }, [covered]);
   // The Inbox's own channel filter lists the messaging-only channels too (WhatsApp never publishes, so every other list leaves it out).
   const channels = useQuery({ ...orpc.channels.list.queryOptions({ input: { includeMessaging: true } }), enabled: activated && !covered });
+  // Optional org-level overdue-reply highlight threshold (#12124, Wave D4; works 100% with AI off).
+  const routingSettings = useQuery({
+    ...orpc.conversations.routingSettings.queryOptions({ input: {} }),
+    enabled: activated && !covered,
+    staleTime: 60_000,
+  });
+  const overdueReplyMinutes = routingSettings.data?.overdueReplyMinutes ?? null;
+  const [overdueNowMs, setOverdueNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (overdueReplyMinutes === null || covered) return;
+    setOverdueNowMs(Date.now());
+    const id = window.setInterval(() => setOverdueNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, [overdueReplyMinutes, covered]);
   const streamLive = useStreamLive();
   const countsActive = activated && !covered;
   const refetchCountsRef = useRef<(() => Promise<unknown>) | null>(null);
@@ -1400,6 +1414,8 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                         key={c.id}
                         conversation={c}
                         open={c.id === openId}
+                        overdueReplyMinutes={overdueReplyMinutes}
+                        nowMs={overdueNowMs}
                         selectable={canWrite}
                         selected={isSelected}
                         selectionDisabled={bulkBusy || (!isSelected && selectedIds.size >= CONVERSATION_BULK_MAX)}

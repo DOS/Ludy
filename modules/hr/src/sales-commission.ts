@@ -877,26 +877,27 @@ export const commissionPlanUpsert = defineCommand({
       throw planInvalidRule(err instanceof Error ? err.message : 'invalid rule');
     }
 
-    let existingById: RawCommissionPlanRow | undefined;
+    let peekPlan: { id: string; legal_entity_id: string; employee_id: string | null } | undefined;
     if (input.planId) {
-      existingById = await ctx.trx
+      // Peek without locking first so employee lock(s) are always acquired BEFORE locking
+      // commission_plan FOR UPDATE (same lock order as employeeErase and statement commands).
+      peekPlan = await ctx.trx
         .selectFrom('ludy_hr.commission_plan')
-        .selectAll()
+        .select(['id', 'legal_entity_id', 'employee_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.planId)
-        .forUpdate()
         .executeTakeFirst();
-      if (!existingById) throw planNotFound();
-      if (input.legalEntityId && input.legalEntityId !== existingById.legal_entity_id) {
+      if (!peekPlan) throw planNotFound();
+      if (input.legalEntityId && input.legalEntityId !== peekPlan.legal_entity_id) {
         throw planNotFound();
       }
-      await assertLegalEntityAllowed(ctx, existingById.legal_entity_id);
+      await assertLegalEntityAllowed(ctx, peekPlan.legal_entity_id);
     }
 
-    const legalEntityId = existingById
-      ? existingById.legal_entity_id
+    const legalEntityId = peekPlan
+      ? peekPlan.legal_entity_id
       : await resolveEntity(ctx, input.legalEntityId);
-    if (!existingById) {
+    if (!peekPlan) {
       await assertLegalEntityAllowed(ctx, legalEntityId);
     }
     const departmentId = input.departmentId ?? null;
@@ -921,8 +922,20 @@ export const commissionPlanUpsert = defineCommand({
       }
     }
 
+    // Lock involved employee(s) in deterministic sorted order BEFORE acquiring FOR UPDATE on
+    // commission_plan so concurrent employeeErase / commissionStatementCreateManual never deadlock.
+    const lockEmployeeIds = [
+      ...new Set(
+        [peekPlan?.employee_id ?? null, employeeId]
+          .filter((id): id is string => id !== null)
+          .map((id) => id.toLowerCase()),
+      ),
+    ].sort();
+    for (const targetEmployeeId of lockEmployeeIds) {
+      await lockEmployeeErasure(ctx.trx, ctx.orgId, targetEmployeeId);
+    }
+
     if (employeeId !== null) {
-      await lockEmployeeErasure(ctx.trx, ctx.orgId, employeeId);
       const emp = await loadActiveEmployeeStatus(ctx.trx, ctx.orgId, employeeId);
       if (
         !emp ||
@@ -931,6 +944,24 @@ export const commissionPlanUpsert = defineCommand({
         emp.status !== 'active'
       ) {
         throw employeeInactive();
+      }
+    }
+
+    let existingById: { id: string; legal_entity_id: string } | undefined;
+    if (input.planId) {
+      existingById = await ctx.trx
+        .selectFrom('ludy_hr.commission_plan')
+        .select(['id', 'legal_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.planId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!existingById) throw planNotFound();
+      if (
+        existingById.legal_entity_id !== legalEntityId ||
+        (input.legalEntityId && input.legalEntityId !== existingById.legal_entity_id)
+      ) {
+        throw planNotFound();
       }
     }
 
@@ -1764,6 +1795,9 @@ export const commissionStatementReject = defineCommand({
       if (!peek.department_id || !managedSet.has(peek.department_id)) {
         throw departmentForbidden();
       }
+      // Acquire employee advisory lock BEFORE verifyL1CurrentDepartmentForReject
+      // (matching owner/admin branch and commissionStatementApprove / commissionStatementCreateManual).
+      await lockEmployeeErasure(ctx.trx, ctx.orgId, peek.employee_id);
       await verifyL1CurrentDepartmentForReject(
         ctx.trx,
         ctx.orgId,

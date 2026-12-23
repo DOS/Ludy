@@ -14,6 +14,7 @@ const cleanOptionalInvoiceText = (value: string | null): string | null => (value
 
 export * from './ads-campaign.ts';
 export * from './conversation.ts';
+export * from './inbox-routing-digest.ts';
 export * from './email.ts';
 export * from './email-reply-opt-out.ts';
 export * from './errors.ts';
