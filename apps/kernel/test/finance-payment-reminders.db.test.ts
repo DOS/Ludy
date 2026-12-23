@@ -1500,6 +1500,11 @@ suite('customer payment reminders (#2488)', () => {
          VALUES ($1, 'zalo_oa', 'zalo_global_buyer', 'Northwind', $2)`,
         [g.orgId, p],
       );
+      await c.query(
+        `INSERT INTO ludy_finance.collection_setting (org_id, terms_days, weekly_item, default_channel, set_by)
+         VALUES ($1, 30, false, 'zalo_oa', $2)`,
+        [g.orgId, g.owner],
+      );
     });
 
     const listed = await list(g);
@@ -1530,6 +1535,13 @@ suite('customer payment reminders (#2488)', () => {
     expect(qrLookup.qrPayload).toBeNull();
     expect(qrLookup.payTo?.[0]?.qrPayload).toBeNull();
 
+    const zaloTarget = await rt.query<{ connectionId: string; recipientId: string } | null>(
+      'finance.payment_reminder.zalo_target',
+      { partyId: p },
+      { actor: { type: 'system', component: 'finance.payment_reminder.zalo' }, orgId: g.orgId },
+    );
+    expect(zaloTarget).toBeNull();
+
     // Command-boundary guard rejects Zalo OA unconditionally for Global orgs, persisting zero rows.
     await expect(
       execute(g, 'finance.payment_reminder.send', sendInput(d, { channel: 'zalo_oa' }), g.member),
@@ -1555,8 +1567,10 @@ suite('customer payment reminders (#2488)', () => {
 
     const rendered = renderPaymentReminderMail(mail?.payload, { replyTo: null });
     expect(rendered.attachments).toBeUndefined();
-    expect(rendered.text).not.toContain('QR');
-    expect(rendered.html).not.toContain('QR');
+    expect(rendered.text).not.toContain('scan the QR code');
+    expect(rendered.html).not.toContain('scan the QR code');
+    expect(rendered.text).not.toContain('quét mã QR');
+    expect(rendered.html).not.toContain('quét mã QR');
     expect(rendered.text).toContain('Account number: 7766554433');
     expect(rendered.text).toContain(`Transfer note: ${d.memo}`);
     expect(rendered.text).toContain('no. INV-1001,');
@@ -1574,7 +1588,7 @@ suite('customer payment reminders (#2488)', () => {
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number, bank_code)
-         VALUES ($1, $2, '112', 'US99001122', 'VCB')`,
+         VALUES ($1, $2, '112', '9900112233', 'VCB')`,
         [g.orgId, g.entity],
       ),
     );

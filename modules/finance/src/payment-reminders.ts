@@ -449,7 +449,7 @@ function summary(
   currency: string,
   last: LastReminderInfo | undefined,
   zalo: ZaloAvailability,
-  localizationPack = 'vn',
+  localizationPack: 'vn' | 'global' = 'vn',
 ): PaymentReminderCustomer {
   const trueNoticeLevel: NoticeLevel | null = stage === 'overdue' ? (noticeLevel(invoices) as NoticeLevel) : null;
   const level: NoticeLevel = trueNoticeLevel ?? 1;
