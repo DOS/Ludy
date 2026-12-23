@@ -254,7 +254,7 @@ check_app_build_probe() {
     return 1
   fi
 
-  raw_assets="$(printf '%s' "$page" | grep -oE '(src|href)=["'\'']/assets/[A-Za-z0-9._-]+\.js["'\'']' | sed -E 's/^(src|href)=["'\'']//; s/["'\'']$//' || true)"
+  raw_assets="$(printf '%s' "$page" | grep -oE '(src|href)=["'\'']/assets/(h/)?[A-Za-z0-9._-]+\.js["'\'']' | sed -E 's/^(src|href)=["'\'']//; s/["'\'']$//' || true)"
   if [ -z "$raw_assets" ]; then
     CHECK_APP_OBSERVED='no script bundle in HTML'
     return 1
@@ -262,7 +262,7 @@ check_app_build_probe() {
 
   while IFS= read -r asset; do
     [ -n "$asset" ] || continue
-    [[ "$asset" =~ ^/assets/[A-Za-z0-9._-]+\.js$ ]] && [[ "$asset" != *..* ]] || continue
+    [[ "$asset" =~ ^/assets/(h/)?[A-Za-z0-9._-]+\.js$ ]] && [[ "$asset" != *..* ]] || continue
     if [ "$asset" = '/assets/theme-boot.js' ]; then
       boot_seen=1
       continue
@@ -281,7 +281,7 @@ check_app_build_probe() {
   while [ -n "$queued" ] && ((count < 50)); do
     asset="${queued%% *}"
     if [ "$asset" = "$queued" ]; then queued=''; else queued="${queued#* }"; fi
-    [[ "$asset" =~ ^/assets/[A-Za-z0-9._-]+\.js$ ]] && [[ "$asset" != *..* ]] || continue
+    [[ "$asset" =~ ^/assets/(h/)?[A-Za-z0-9._-]+\.js$ ]] && [[ "$asset" != *..* ]] || continue
     case " $seen " in *" $asset "*) continue ;; esac
     seen="${seen:+$seen }$asset"
     count=$((count + 1))
@@ -305,13 +305,13 @@ check_app_build_probe() {
       return 1
     fi
 
-    chunk_refs="$(grep -oE '(/|\./)?assets/[A-Za-z0-9._-]+\.js' "$jsfile" || true)"
+    chunk_refs="$(grep -oE '(/|\./)?assets/(h/)?[A-Za-z0-9._-]+\.js' "$jsfile" || true)"
     if [ -n "$chunk_refs" ]; then
       while IFS= read -r ref; do
         [ -n "$ref" ] || continue
         ref="${ref#./}"
         ref="/${ref#/}"
-        [[ "$ref" =~ ^/assets/[A-Za-z0-9._-]+\.js$ ]] && [[ "$ref" != *..* ]] || continue
+        [[ "$ref" =~ ^/assets/(h/)?[A-Za-z0-9._-]+\.js$ ]] && [[ "$ref" != *..* ]] || continue
         case " $seen $queued " in *" $ref "*) ;; *) queued="${queued:+$queued }$ref" ;; esac
       done <<<"$chunk_refs"
     fi
