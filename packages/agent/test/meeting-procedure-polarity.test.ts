@@ -20,7 +20,7 @@ const kept = (line: string, step: string): boolean => {
 describe('polarityOf: the obligation a clause says', () => {
   it('reads a negated skip and a plain requirement as REQUIRE', () => {
     for (const clause of ['Đừng bỏ qua quy tắc hai người ký', 'Không được thiếu hai người ký', 'Không bỏ sót hướng dẫn', 'Phải có hai người ký', 'Hai người ký là bắt buộc', 'Never skip the signature rule', 'Do not forget the signature', 'You must get two signatures']) {
-      expect(polarityOf(clause), clause).toBe('require');
+      expect(polarityOf(clause), clause).toBe('oblige');
     }
   });
   it('reads a waiver and a bare skip as WAIVE', () => {
@@ -110,9 +110,9 @@ describe('procedure: a step that turns a cited obligation around is dropped, a f
   }
 
   it('reads a double negation as a requirement and "skip ahead" as no waiver', () => {
-    expect(polarityOf('Không phải là không cần kiểm tra tồn kho')).toBe('require');
-    expect(polarityOf('Không thể không kiểm tra tồn kho')).toBe('require');
-    expect(polarityOf('The check is not optional')).toBe('require');
+    expect(polarityOf('Không phải là không cần kiểm tra tồn kho')).toBe('oblige');
+    expect(polarityOf('Không thể không kiểm tra tồn kho')).toBe('oblige');
+    expect(polarityOf('The check is not optional')).toBe('oblige');
     expect(polarityOf('Skip ahead to step 3 after the reconciliation')).toBe(null);
     expect(polarityOf('Skip to the end of the report')).toBe(null);
   });

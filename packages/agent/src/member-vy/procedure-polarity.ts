@@ -9,7 +9,7 @@
 // inverted" whenever it cannot tell. Linear in the two texts: no pattern backtracks, clauses are split by a scan.
 import { safeNormalize } from '../mark-run-cap.ts';
 
-type Polarity = 'require' | 'waive';
+type Polarity = 'oblige' | 'waive';
 
 const NO_LETTER_BEFORE = '(?<![\\p{L}\\p{N}_])';
 const NO_LETTER_AFTER = '(?![\\p{L}\\p{N}_])';
@@ -80,26 +80,26 @@ const foldQuotes = (text: string): string => text.replace(/[\u2018\u2019\u02bc\u
 /** The polarity of one clause, or null when it has none (no marker, or markers of both kinds). */
 export function polarityOf(clause: string): Polarity | null {
   let rest = foldQuotes(safeNormalize(clause, 'NFC').toLowerCase());
-  let require = false;
+  let obliges = false;
   let waive = false;
   // Longest and most specific first, each match blanked so a later pattern cannot read it again ("không bắt buộc" is a waiver, not the requirement "bắt buộc").
   const take = (pattern: RegExp, kind: Polarity): void => {
     pattern.lastIndex = 0;
     if (pattern.test(rest)) {
-      if (kind === 'require') require = true;
+      if (kind === 'oblige') obliges = true;
       else waive = true;
       pattern.lastIndex = 0;
       rest = rest.replace(pattern, ' ');
     }
   };
-  take(DOUBLE_NEGATION, 'require');
+  take(DOUBLE_NEGATION, 'oblige');
   rest = rest.replace(COPULA_NEGATION, ' ');
-  take(NEGATED_SKIP, 'require');
+  take(NEGATED_SKIP, 'oblige');
   take(WAIVER, 'waive');
   take(BARE_SKIP, 'waive');
-  take(REQUIREMENT, 'require');
-  if (require === waive) return null;
-  return require ? 'require' : 'waive';
+  take(REQUIREMENT, 'oblige');
+  if (obliges === waive) return null;
+  return obliges ? 'oblige' : 'waive';
 }
 
 // The words a clause says what it is about: letters and digits, at least two characters, without the marker words and the small words of any sentence.
@@ -174,7 +174,7 @@ export function obligationInverted(citedText: string, stepText: string): boolean
       for (const word of clause.words) if (said.has(word)) shared += 1;
       return shared >= MIN_SHARED && shared / said.size >= MIN_SHARE;
     });
-    const opposite: Polarity = polarity === 'require' ? 'waive' : 'require';
+    const opposite: Polarity = polarity === 'oblige' ? 'waive' : 'oblige';
     // Silent when a matching cited clause carries the other member of a contrast pair (old and new, last and this month).
     if (matching.some((clause) => contrastDiffers(clause.text, part))) continue;
     if (matching.length > 0 && matching.every((clause) => clause.polarity === opposite)) return true;
