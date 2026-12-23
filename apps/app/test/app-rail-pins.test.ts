@@ -339,11 +339,12 @@ describe('app-rail-pins', () => {
     controller.applyEdit(scopeA, 'user-1:org-a', 'org-a', { type: 'reorder', to: '/$slug/inbox', direction: 'up' });
     expect(sentPayloads).toHaveLength(1);
 
+    const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
     // 3. Switching A -> null -> B before A's save resolves prevents A from flushing into B or publishing to B's cache.
     controller.setActiveScope(null);
     deferreds.shift()!.resolve({ pinnedPaths: sentPayloads[0]!.paths, updatedAt: '2026-12-23T00:00:01.000Z' });
-    await Promise.resolve();
-    await Promise.resolve();
+    await flush();
     expect(savedCallbacks).toEqual([]);
     expect(sentPayloads).toHaveLength(1); // Did NOT flush while activeScope is null.
 
@@ -366,10 +367,9 @@ describe('app-rail-pins', () => {
       paths: ['/$slug/tasks', '/$slug/inbox', '/$slug/deals', '/$slug/future-screen'],
     });
 
-    // 5. Failed save marks scope dirty in localStorage and retries on next onServerData instead of overwriting with stale server data.
+    // 5. Failed save marks scope dirty in localStorage (preserving unknown server paths) and retries on next onServerData.
     deferreds.shift()!.reject(new Error('503 Service Unavailable'));
-    await Promise.resolve();
-    await Promise.resolve();
+    await flush();
     controller.onServerData(scopeA, 'user-1:org-a', 'org-a', {
       pinnedPaths: ['/$slug/tasks'],
       updatedAt: '2026-12-23T00:00:01.000Z',
@@ -377,15 +377,15 @@ describe('app-rail-pins', () => {
     expect(sentPayloads).toHaveLength(3);
     expect(sentPayloads[2]).toEqual({
       slug: 'org-a',
-      paths: ['/$slug/tasks', '/$slug/inbox', '/$slug/deals'],
+      paths: ['/$slug/tasks', '/$slug/inbox', '/$slug/deals', '/$slug/future-screen'],
     });
     deferreds.shift()!.resolve({ pinnedPaths: sentPayloads[2]!.paths, updatedAt: '2026-12-23T00:00:03.000Z' });
-    await Promise.resolve();
-    await Promise.resolve();
+    await flush();
     expect(savedCallbacks).toEqual([{ scopeKey: 'user-1:org-a', slug: 'org-a', paths: sentPayloads[2]!.paths }]);
   });
 
-  it('clears queuedOps on dirty retry and ignores late failures after clearAppRailPins (sign-out safety, #12196)', async () => {
+  it('persists unsent edits across reload (mid-save) and clears queuedOps on dirty retry without re-applying on sign-out (#12196)', async () => {
+    const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
     const scope = { orgId: 'org-c', userId: 'user-9' };
     const key = appRailPinsStorageKey(scope)!;
     const deferreds: Array<{
@@ -394,7 +394,7 @@ describe('app-rail-pins', () => {
     }> = [];
     const sent: string[][] = [];
 
-    // Seed persisted dirty payload from a prior failed save before reload.
+    // Seed persisted dirty payload from a prior failed/mid-flight save before reload.
     mockStorage.setItem(key, JSON.stringify({ version: 1, items: ['/$slug/tasks', '/$slug/deals'] }));
     mockStorage.setItem(`${key}:dirty`, JSON.stringify(['/$slug/tasks', '/$slug/deals']));
 
@@ -417,8 +417,7 @@ describe('app-rail-pins', () => {
     expect(sent).toEqual([['/$slug/deals', '/$slug/tasks']]);
 
     deferreds.shift()!.resolve({ pinnedPaths: ['/$slug/deals', '/$slug/tasks'], updatedAt: '2026-12-23T00:00:02.000Z' });
-    await Promise.resolve();
-    await Promise.resolve();
+    await flush();
 
     // Subsequent onServerData with the saved result must NOT replay the old reorder again.
     controller.onServerData(scope, 'user-9:org-c', 'org-c', {
@@ -428,13 +427,15 @@ describe('app-rail-pins', () => {
     expect(sent).toHaveLength(1);
     expect(readAppRailPins(scope)).toEqual(['/$slug/deals', '/$slug/tasks']);
 
-    // Start another save, then sign out (clearAppRailPins) before it rejects — must NOT write :dirty or wipe server on next sign-in.
+    // Reload mid-save: unsaved edit is already persisted in :dirty before request resolves, so a new controller retries it.
     controller.applyEdit(scope, 'user-9:org-c', 'org-c', { type: 'toggle', to: '/$slug/inbox' });
     expect(sent).toHaveLength(2);
+    expect(mockStorage.getItem(`${key}:dirty`)).toBe(JSON.stringify(['/$slug/deals', '/$slug/tasks', '/$slug/inbox']));
+
+    // Sign out (clearAppRailPins) while save is in flight — late rejection must NOT write :dirty or wipe server on next sign-in.
     clearAppRailPins();
     deferreds.shift()!.reject(new Error('401 during sign-out'));
-    await Promise.resolve();
-    await Promise.resolve();
+    await flush();
     expect(mockStorage.getItem(`${key}:dirty`)).toBeNull();
 
     // On next sign-in, server data hydrates cleanly without pushing [].

@@ -576,33 +576,40 @@ export function createAppRailPinSyncController(options: AppRailPinSyncController
     state.inFlight = true;
     void options
       .saveToServer(targetSlug, payload)
-      .then((saved) => {
-        if (gen !== clearGeneration) return;
-        state.dirtyPayload = null;
-        writeDirtyPayload(scope, null);
-        if (activeScopeKey === scopeKey) {
-          options.onServerSaved?.(scopeKey, targetSlug, saved);
-        }
-      })
-      .catch(() => {
-        if (gen !== clearGeneration) return;
-        // Offline / transient network error: persist exact unsaved payload so reload, refetch, or reconnect retries safely.
-        state.dirtyPayload = payload;
-        writeDirtyPayload(scope, payload);
-      })
-      .finally(() => {
-        if (gen !== clearGeneration) return;
-        state.inFlight = false;
-        if (state.pendingPayload !== null && activeScopeKey === scopeKey) {
-          flushScope(scope, scopeKey, targetSlug);
-        }
-      });
+      .then(
+        (saved) => {
+          if (gen !== clearGeneration) return;
+          state.inFlight = false;
+          if (state.pendingPayload === null) {
+            state.dirtyPayload = null;
+            writeDirtyPayload(scope, null);
+          } else {
+            state.dirtyPayload = state.pendingPayload;
+            writeDirtyPayload(scope, state.pendingPayload);
+          }
+          if (activeScopeKey === scopeKey) {
+            options.onServerSaved?.(scopeKey, targetSlug, saved);
+            if (state.pendingPayload !== null) {
+              flushScope(scope, scopeKey, targetSlug);
+            }
+          }
+        },
+        () => {
+          if (gen !== clearGeneration) return;
+          state.inFlight = false;
+          const retryPayload = state.pendingPayload ?? payload;
+          state.dirtyPayload = retryPayload;
+          writeDirtyPayload(scope, retryPayload);
+        },
+      );
   };
 
   const enqueuePayload = (scope: AppRailPinsScope, scopeKey: string, slug: string, payload: string[]): void => {
     const state = getState(scopeKey, scope);
     state.pendingPayload = payload;
     state.pendingSlug = slug;
+    state.dirtyPayload = payload;
+    writeDirtyPayload(scope, payload);
     flushScope(scope, scopeKey, slug);
   };
 

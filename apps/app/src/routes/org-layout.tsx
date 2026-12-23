@@ -479,6 +479,7 @@ export function OrgLayout() {
   pinSyncRef.current.setActiveScope(pinScopeKey);
   useEffect(() => {
     if (!pinScope || !pinScopeKey || !navPrefsQuery.data || navPrefsQuery.isPlaceholderData) return;
+    if (getCurrentOrg() !== slug) return;
     pinSyncRef.current?.onServerData(pinScope, pinScopeKey, slug, navPrefsQuery.data);
   }, [pinScope, pinScopeKey, slug, navPrefsQuery.data, navPrefsQuery.dataUpdatedAt, navPrefsQuery.isPlaceholderData]);
   useEffect(() => {
