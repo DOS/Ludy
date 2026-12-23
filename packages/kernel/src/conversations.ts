@@ -23,6 +23,7 @@ import {
   BIO_INQUIRY_PROVIDER,
   CONVERSATION_CALL_STALE_MS,
   CONVERSATION_DRAFT_MAX,
+  CONVERSATION_PROVIDER_RULES,
   CONVERSATION_FACEBOOK_DIRECT_MAX,
   CONVERSATION_INSTAGRAM_DIRECT_MAX,
   CONVERSATION_PREVIEW_CHARS,
@@ -77,6 +78,9 @@ import {
   zConversationAttachmentSource,
   zConversationCounted,
   zConversationCounts,
+  zConversationInboxFacets,
+  zConversationInboxFacetsInput,
+  type ConversationInboxFacets,
   zConversationPostCounted,
   zConversationPostCounts,
   zConversationDraftDiscard,
@@ -3608,6 +3612,140 @@ export const conversationCounts = defineQuery({
       counted.unread += Number(row.unread);
     }
     return zConversationCounted.parse(counted);
+  },
+});
+
+// Grouped facet counts for the 3-column Customer Inbox (#12162) in a single SQL query:
+// - ludy_kernel.conversation is filtered by tenant RLS and ludy_kernel.conversation_access(kind, channel_connection_id, false).
+// - ludy_kernel.channel_connection is filtered by tenant RLS and explicit ludy_kernel.conversation_access(..., ch.id, false)
+//   so a member never sees counts or metadata for private channels outside their channel_access or direct-only channels
+//   when lacking kernel.conversation.direct.read.
+export const conversationInboxFacets = defineQuery({
+  name: 'kernel.conversation.inbox_facets',
+  input: zConversationInboxFacetsInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<ConversationInboxFacets> => {
+    const me = viewerOf(ctx);
+    const conversationProviders = Object.keys(CONVERSATION_PROVIDER_RULES);
+    const summaryFilters = [sql`true`];
+    if (input.kind) summaryFilters.push(sql`kind = ${input.kind}`);
+    if (input.connectionId) summaryFilters.push(sql`channel_connection_id = ${input.connectionId}::uuid`);
+    const channelFilters = input.kind ? sql`vc.kind = ${input.kind}` : sql`true`;
+    const assigneeScope = input.status ? sql`status = ${input.status}` : sql`is_open`;
+    const { rows } = await sql<{
+      assignee_me: number;
+      assignee_unassigned: number;
+      status_new: number;
+      status_pending: number;
+      status_resolved: number;
+      kind_comment_thread: number;
+      kind_direct: number;
+      kind_email: number;
+      kind_lead: number;
+      by_channel: unknown;
+    }>`
+      WITH visible_channels AS (
+        SELECT ch.id, ch.provider, ch.display_name
+        FROM ludy_kernel.channel_connection ch
+        WHERE ch.org_id = ${ctx.orgId}::uuid
+          AND ch.status <> 'revoked'
+          AND ch.provider = ANY(${conversationProviders}::text[])
+          AND CASE
+            WHEN ch.provider IN ('zalo_oa', 'whatsapp', 'telegram', 'tiktok_shop', 'bio_inquiry')
+              THEN ludy_kernel.conversation_access('direct', ch.id, false)
+            WHEN ch.provider = 'email'
+              THEN ludy_kernel.conversation_access('email', ch.id, false)
+            ELSE ludy_kernel.conversation_access('comment_thread', ch.id, false)
+              OR ludy_kernel.conversation_access('direct', ch.id, false)
+          END
+      ),
+      visible_conv AS (
+        SELECT
+          c.channel_connection_id,
+          c.status,
+          c.kind,
+          c.assignee_user_id,
+          (c.status <> 'resolved') AS is_open,
+          (c.last_seq > COALESCE(r.last_read_seq, 0)) AS is_unread
+        FROM ludy_kernel.conversation c
+        LEFT JOIN ludy_kernel.conversation_read r
+          ON r.org_id = c.org_id
+          AND r.conversation_id = c.id
+          AND r.user_id = ${me}::uuid
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND ludy_kernel.conversation_access(c.kind, c.channel_connection_id, false)
+      ),
+      summary AS (
+        SELECT
+          count(*) FILTER (WHERE ${assigneeScope} AND assignee_user_id = ${me}::uuid)::int AS assignee_me,
+          count(*) FILTER (WHERE ${assigneeScope} AND assignee_user_id IS NULL)::int AS assignee_unassigned,
+          count(*) FILTER (WHERE status = 'new')::int AS status_new,
+          count(*) FILTER (WHERE status = 'pending')::int AS status_pending,
+          count(*) FILTER (WHERE status = 'resolved')::int AS status_resolved,
+          count(*) FILTER (WHERE kind = 'comment_thread')::int AS kind_comment_thread,
+          count(*) FILTER (WHERE kind = 'direct')::int AS kind_direct,
+          count(*) FILTER (WHERE kind = 'email')::int AS kind_email,
+          count(*) FILTER (WHERE kind = 'lead')::int AS kind_lead
+        FROM visible_conv
+        WHERE ${sql.join(summaryFilters, sql` AND `)}
+      ),
+      channel_agg AS (
+        SELECT
+          vc.channel_connection_id AS id,
+          count(*) FILTER (WHERE vc.is_open)::int AS open_count,
+          count(*) FILTER (WHERE vc.is_open AND vc.is_unread)::int AS unread_count
+        FROM visible_conv vc
+        WHERE ${channelFilters}
+        GROUP BY vc.channel_connection_id
+      )
+      SELECT
+        s.assignee_me,
+        s.assignee_unassigned,
+        s.status_new,
+        s.status_pending,
+        s.status_resolved,
+        s.kind_comment_thread,
+        s.kind_direct,
+        s.kind_email,
+        s.kind_lead,
+        COALESCE(
+          (
+            SELECT jsonb_agg(
+              jsonb_build_object(
+                'connectionId', ch.id,
+                'provider', ch.provider,
+                'displayName', ch.display_name,
+                'openCount', COALESCE(ca.open_count, 0),
+                'unreadCount', COALESCE(ca.unread_count, 0)
+              )
+              ORDER BY ch.display_name ASC, ch.id ASC
+            )
+            FROM visible_channels ch
+            LEFT JOIN channel_agg ca ON ca.id = ch.id
+          ),
+          '[]'::jsonb
+        ) AS by_channel
+      FROM summary s`.execute(ctx.trx);
+    const row = rows[0];
+    const byChannelRaw = Array.isArray(row?.by_channel) ? row.by_channel : [];
+    return zConversationInboxFacets.parse({
+      byAssignee: {
+        me: Number(row?.assignee_me ?? 0),
+        unassigned: Number(row?.assignee_unassigned ?? 0),
+      },
+      byStatus: {
+        new: Number(row?.status_new ?? 0),
+        pending: Number(row?.status_pending ?? 0),
+        resolved: Number(row?.status_resolved ?? 0),
+      },
+      byKind: {
+        comment_thread: Number(row?.kind_comment_thread ?? 0),
+        direct: Number(row?.kind_direct ?? 0),
+        email: Number(row?.kind_email ?? 0),
+        lead: Number(row?.kind_lead ?? 0),
+      },
+      byChannel: byChannelRaw,
+    });
   },
 });
 
@@ -9734,6 +9872,7 @@ export function buildConversationQueries(options: ConversationQuotaOptions & { n
     conversationAvailability,
     conversationToday,
     conversationCounts,
+    conversationInboxFacets,
     conversationPostCounts,
     conversationGet,
     conversationLeadExists,
