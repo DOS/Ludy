@@ -464,7 +464,7 @@ const ORG_TEXT_STRIP = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180
 const ORG_LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 // (#11635) NFC last, as the contract's `cleanTemplateText` does: text typed with the marks apart (NFD) reads and counts like the composed text, so the caps are in the same code points as on the server.
 function orgText(raw: string, max: number): string {
-  const cleaned = raw.replace(ORG_LONE_SURROGATE, ' ').replace(ORG_TEXT_STRIP, ' ').replace(/\s+/gu, ' ').trim().normalize('NFC');
+  const cleaned = safeNormalize(raw.replace(ORG_LONE_SURROGATE, ' ').replace(ORG_TEXT_STRIP, ' ').replace(/\s+/gu, ' ').trim(), 'NFC');
   return JSON.stringify(Array.from(cleaned).slice(0, max).join(''));
 }
 /** The sections as the system instruction lists them: a built-in template's keys with its own titles and hints; an organization's template only the keys, then a line that its labels are data. */
