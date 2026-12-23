@@ -57701,6 +57701,18 @@ export const vi = {
       downloadAttachment: 'Tải tệp',
       eventsHeading: 'Nhật ký kiểm toán',
       inPersonHostBadge: 'Ký tại quầy',
+      timelineFilterLabel: 'Lọc nhật ký kiểm toán',
+      timelineCategories: {
+        all: 'Tất cả',
+        signing_otp: 'Ký & OTP',
+        comments_revisions: 'Góp ý & sửa đổi',
+        payment_seal: 'Thanh toán & niêm phong',
+      },
+      copyTimelineSummary: 'Sao chép tóm tắt lịch sử',
+      timelineSummaryCopied: 'Đã sao chép tóm tắt lịch sử.',
+      timelineSummaryCopyFailed: 'Không thể sao chép vào bộ nhớ tạm. Vui lòng thử lại hoặc kiểm tra quyền trình duyệt.',
+      timelineCategoryEmpty: 'Không có sự kiện nào trong mục này.',
+      timelineResetFilter: 'Xem tất cả sự kiện',
       events: {
         signer_auto_reminded: 'Đã gửi nhắc tự động theo lịch',
         reminder_schedule_updated: 'Đã cập nhật lịch nhắc tự động',
