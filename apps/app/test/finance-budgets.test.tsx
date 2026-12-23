@@ -18,15 +18,23 @@ import type {
   RecurringExpenseTemplateView,
 } from '@ludy/kernel-contract';
 import {
+  BUDGET_CSV_UTF8_BOM,
   blankRecurringTemplateDraft,
+  budgetStatusToCsvCode,
+  budgetVsActualCsvFilename,
+  buildBudgetVsActualCsv,
   canGenerateRecurringDrafts,
   clampProgressPercent,
+  countBudgetRowsByFilter,
   eligibleTemplatesForDraftGeneration,
+  escapeBudgetCsvDecimalCell,
+  escapeBudgetCsvTextCell,
   filterBudgetRows,
   isBudgetManagerRole,
   isNegativeDecimal,
   isValidBudgetAmount,
   isValidPositiveAmount,
+  neutralizeBudgetCsvText,
   normalizeBudgetAmount,
   sumDecimalStrings,
   validateRecurringTemplateDraft,
@@ -57,7 +65,7 @@ vi.mock('../src/components/entity-switcher.tsx', () => ({
   useChosenEntity: () => ({ ready: true, legalEntityId: '0190a000-0000-7000-8000-000000000001' }),
 }));
 
-const { BudgetKpiStrip, BudgetVsActualTable } = await import('../src/routes/finance-budgets.tsx');
+const { BudgetKpiStrip, BudgetVarianceFilterPills, BudgetVsActualTable } = await import('../src/routes/finance-budgets.tsx');
 const { LyBudgetAlertView, RecurringExpensesPanel } = await import('../src/components/finance-budgets-panels.tsx');
 const { catalog } = await import('../src/i18n/runtime.ts');
 const { vi: viMessages } = await import('../src/i18n/messages/vi.ts');
@@ -253,6 +261,112 @@ describe('finance-budgets pure helpers', () => {
       '0190a000-0000-7000-8000-000000000103',
     ]);
   });
+
+  it('computes live filter counts matching filterBudgetRows for every variance filter', () => {
+    const counts = countBudgetRowsByFilter(SAMPLE_ROWS);
+    expect(counts).toEqual({ all: 3, flagged: 2, over: 1 });
+    expect(counts.all).toBe(filterBudgetRows(SAMPLE_ROWS, 'all').length);
+    expect(counts.flagged).toBe(filterBudgetRows(SAMPLE_ROWS, 'flagged').length);
+    expect(counts.over).toBe(filterBudgetRows(SAMPLE_ROWS, 'over').length);
+    expect(countBudgetRowsByFilter([])).toEqual({ all: 0, flagged: 0, over: 0 });
+    expect(countBudgetRowsByFilter([SAMPLE_ROWS[0]!])).toEqual({ all: 1, flagged: 0, over: 0 });
+  });
+
+  it('neutralizes CSV formula injection while preserving exact canonical decimal strings', () => {
+    expect(budgetStatusToCsvCode('ok')).toBe('on_track');
+    expect(budgetStatusToCsvCode('warning')).toBe('warning');
+    expect(budgetStatusToCsvCode('over')).toBe('over_budget');
+
+    expect(neutralizeBudgetCsvText('=SUM(A1:A2)')).toBe("'=SUM(A1:A2)");
+    expect(neutralizeBudgetCsvText('+1+1')).toBe("'+1+1");
+    expect(neutralizeBudgetCsvText('-CMD()')).toBe("'-CMD()");
+    expect(neutralizeBudgetCsvText('@IMPORTXML()')).toBe("'@IMPORTXML()");
+    expect(neutralizeBudgetCsvText('\t=1+1')).toBe("'\t=1+1");
+    expect(neutralizeBudgetCsvText('\r=1+1')).toBe("'\r=1+1");
+    expect(neutralizeBudgetCsvText('   =2+2')).toBe("'   =2+2");
+    expect(neutralizeBudgetCsvText('\n=1+1')).toBe("'\n=1+1");
+    expect(neutralizeBudgetCsvText('\u200B=HYPERLINK("x")')).toBe("'\u200B=HYPERLINK(\"x\")");
+    expect(escapeBudgetCsvTextCell('text;=1+1')).toBe('"text;=1+1"');
+    expect(escapeBudgetCsvTextCell('Điện, nước, internet')).toBe('"Điện, nước, internet"');
+
+    // Canonical decimals (including negative variance and high-precision amounts > MAX_SAFE_INTEGER) stay exact.
+    expect(escapeBudgetCsvDecimalCell('20000000')).toBe('20000000');
+    expect(escapeBudgetCsvDecimalCell('-1200000')).toBe('-1200000');
+    expect(escapeBudgetCsvDecimalCell('-1200000.50')).toBe('-1200000.50');
+    expect(escapeBudgetCsvDecimalCell('999999999999999.1234')).toBe('999999999999999.1234');
+    expect(escapeBudgetCsvDecimalCell(null)).toBe('');
+    // Non-decimal formula strings in decimal cells fall back to neutralization.
+    expect(escapeBudgetCsvDecimalCell('-1+1')).toBe("'-1+1");
+    expect(escapeBudgetCsvDecimalCell('=SUM(A1:A2)')).toBe("'=SUM(A1:A2)");
+    expect(escapeBudgetCsvDecimalCell('+100')).toBe("'+100");
+  });
+
+  it('builds a UTF-8 BOM Budget vs Actual CSV matching the active filter with exact decimals and formula safety', () => {
+    const headers = enMessages.financeBudgets.csv.headers;
+    const categoryNames = enMessages.financeBudgets.categories;
+
+    const fullCsv = buildBudgetVsActualCsv({
+      period: '2026-12',
+      currency: 'vnd',
+      rows: SAMPLE_ROWS,
+      headers,
+      categoryNames,
+    });
+    expect(fullCsv.startsWith(BUDGET_CSV_UTF8_BOM)).toBe(true);
+    const lines = fullCsv.slice(1).trimEnd().split('\r\n');
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toBe(
+      'Period,Category code,Account codes,Category name,Currency,Budgeted amount,Actual spend,Variance amount,Utilization (%),Status',
+    );
+    expect(lines[1]).toBe('2026-12,rent,6422,Rent & Premises,VND,20000000,12000000,8000000,60.0,on_track');
+    expect(lines[2]).toBe('2026-12,ads,6421,Advertising & Marketing,VND,10000000,8600000,1400000,86.0,warning');
+    expect(lines[3]).toBe('2026-12,logistics,64217,Logistics & Delivery,VND,5000000,6200000,-1200000,124.0,over_budget');
+
+    // Filtered export matches active filter rows only.
+    const overRows = filterBudgetRows(SAMPLE_ROWS, 'over');
+    const overCsv = buildBudgetVsActualCsv({
+      period: '2026-12',
+      currency: 'VND',
+      rows: overRows,
+      headers,
+      categoryNames,
+    });
+    const overLines = overCsv.slice(1).trimEnd().split('\r\n');
+    expect(overLines).toHaveLength(2);
+    expect(overLines[1]).toContain(',logistics,');
+    expect(overLines[1]).toContain(',over_budget');
+
+    // Preserves > MAX_SAFE_INTEGER decimal strings, null utilization, and neutralizes malicious category/prefix payloads.
+    const trickyRows: readonly ExpenseBudgetCategoryRow[] = [
+      {
+        category: 'utilities',
+        budget: '999999999999999.1234',
+        actual: '999999999999999.5678',
+        remaining: '-0.4444',
+        percentUsed: null,
+        status: 'over',
+        source: 'manual',
+        defaultBudget: '0',
+        accountPrefixes: ['=64227', '+6428'],
+      },
+    ];
+    const trickyCsv = buildBudgetVsActualCsv({
+      period: '2026-12',
+      currency: 'USD',
+      rows: trickyRows,
+      headers,
+      categoryNames: { utilities: '=HYPERLINK("https://evil.example","Click")' },
+    });
+    expect(trickyCsv).toContain('"\'=64227; +6428"');
+    expect(trickyCsv).toContain('"\'=HYPERLINK(""https://evil.example"",""Click"")"');
+    expect(trickyCsv).toContain(',USD,999999999999999.1234,999999999999999.5678,-0.4444,,over_budget');
+
+    // Filename sanitization and filter suffix.
+    expect(budgetVsActualCsvFilename('2026-12', 'all', 'cong-ty-abc')).toBe('cong-ty-abc-budgets-2026-12.csv');
+    expect(budgetVsActualCsvFilename('2026-12', 'over', 'Công Ty A')).toBe('cong-ty-a-budgets-2026-12-over.csv');
+    expect(budgetVsActualCsvFilename('2026-12', 'flagged')).toBe('budgets-2026-12-flagged.csv');
+    expect(budgetVsActualCsvFilename('../bad', 'all', '../evil')).toBe('evil-budgets-export.csv');
+  });
 });
 
 describe('Budget vs Actual UI components', () => {
@@ -278,6 +392,41 @@ describe('Budget vs Actual UI components', () => {
       'en',
     );
     expect(viewerHtml).not.toContain('data-testid="budget-edit-rent"');
+  });
+
+  it('renders variance filter pills with live counts, aria-pressed, >=44px mobile target, and empty-state reset', async () => {
+    const counts = countBudgetRowsByFilter(SAMPLE_ROWS);
+    const enHtml = await renderHtml(
+      <BudgetVarianceFilterPills value="flagged" counts={counts} onChange={() => {}} />,
+      'en',
+    );
+    expect(enHtml).toContain('role="group"');
+    expect(enHtml).toContain('data-testid="budgets-filter-all"');
+    expect(enHtml).toContain('data-testid="budgets-filter-flagged"');
+    expect(enHtml).toContain('data-testid="budgets-filter-over"');
+    expect(enHtml).toContain('Near limit (&gt;= 80%)');
+    expect(enHtml).toContain('Over budget (&gt; 100%)');
+    expect(enHtml).toContain('data-testid="budgets-filter-count-all">3<');
+    expect(enHtml).toContain('data-testid="budgets-filter-count-flagged">2<');
+    expect(enHtml).toContain('data-testid="budgets-filter-count-over">1<');
+    expect(enHtml).toContain('aria-pressed="true"');
+    expect(enHtml).toContain('aria-pressed="false"');
+    expect(enHtml).toContain('max-md:min-h-11');
+    expect(enHtml.toLowerCase()).not.toContain('ask ly');
+
+    const viHtml = await renderHtml(
+      <div>
+        <BudgetVarianceFilterPills value="over" counts={{ all: 3, flagged: 1, over: 0 }} onChange={() => {}} />
+        <BudgetVsActualTable rows={[]} canManage={true} onEdit={() => {}} onResetFilter={() => {}} />
+      </div>,
+      'vi',
+    );
+    expect(viHtml).toContain('Tiệm cận (&gt;= 80%)');
+    expect(viHtml).toContain('Vượt ngân sách (&gt; 100%)');
+    expect(viHtml).toContain('data-testid="budgets-filter-count-over">0<');
+    expect(viHtml).toContain('data-testid="budgets-empty-reset"');
+    expect(viHtml).toContain('Không có nhóm chi phí nào khớp bộ lọc');
+    expect(viHtml.toLowerCase()).not.toContain('hỏi ly');
   });
 
   it('renders Ly budget alert with coworker attribution and deterministic fallback when AI is off', async () => {
