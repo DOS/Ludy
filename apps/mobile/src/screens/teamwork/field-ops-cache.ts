@@ -64,6 +64,7 @@ export interface CachedFieldOpsWorkOrder {
   latestClaimedAmount: string | null;
   pitReminderRequired: boolean;
   hasVendorParty: boolean;
+  budgetLineId?: string | null;
   updatedAt: string;
 }
 
@@ -101,6 +102,7 @@ export interface CachedFieldOpsCashAdvance {
   unbridgedCashReturnCount: number;
   hasRecipientParty: boolean;
   canManage: boolean;
+  budgetLineId?: string | null;
   updatedAt: string;
 }
 
@@ -132,6 +134,7 @@ export interface CachedFieldOpsMaterial {
   status: CachedMaterialStatus;
   returnCount: number;
   canManage: boolean;
+  budgetLineId?: string | null;
   updatedAt: string;
 }
 
@@ -436,6 +439,9 @@ function sanitizeWorkOrder(raw: unknown): CachedFieldOpsWorkOrder | null {
     latestClaimedAmount: sanitizeNullableDecimal(item.latestClaimedAmount),
     pitReminderRequired: item.pitReminderRequired === true,
     hasVendorParty: item.hasVendorParty === true,
+    budgetLineId: isNonEmptyString(item.budgetLineId)
+      ? item.budgetLineId.trim().slice(0, 128)
+      : null,
     updatedAt: isNonEmptyString(item.updatedAt) ? item.updatedAt.trim().slice(0, 40) : '',
   };
 }
@@ -513,6 +519,9 @@ function sanitizeCashAdvance(raw: unknown): CachedFieldOpsCashAdvance | null {
     unbridgedCashReturnCount: nonNegInt(item.unbridgedCashReturnCount),
     hasRecipientParty: item.hasRecipientParty === true,
     canManage: item.canManage === true,
+    budgetLineId: isNonEmptyString(item.budgetLineId)
+      ? item.budgetLineId.trim().slice(0, 128)
+      : null,
     updatedAt: isNonEmptyString(item.updatedAt) ? item.updatedAt.trim().slice(0, 40) : '',
   };
 }
@@ -576,6 +585,9 @@ function sanitizeMaterial(raw: unknown): CachedFieldOpsMaterial | null {
     status: item.status as CachedMaterialStatus,
     returnCount: nonNegInt(item.returnCount),
     canManage: item.canManage === true,
+    budgetLineId: isNonEmptyString(item.budgetLineId)
+      ? item.budgetLineId.trim().slice(0, 128)
+      : null,
     updatedAt: isNonEmptyString(item.updatedAt) ? item.updatedAt.trim().slice(0, 40) : '',
   };
 }

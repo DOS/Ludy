@@ -19,6 +19,7 @@ import { HR_STAFF_EXPENSES_MESSAGES } from './screens/hr/i18n-staff-expenses.ts'
 import { HR_TEAM_MESSAGES } from './screens/hr/i18n-team.ts';
 import { HR_TRIPS_ADVANCE_MESSAGES } from './screens/hr/i18n-trips-advance.ts';
 import { MESSENGER_MESSAGES_EN, MESSENGER_MESSAGES_VI } from './screens/messenger/i18n-messenger.ts';
+import { TEAMWORK_BOQ_MESSAGES } from './screens/teamwork/i18n-boq.ts';
 import { TEAMWORK_MESSAGES_EN, TEAMWORK_MESSAGES_VI } from './screens/teamwork/i18n-teamwork.ts';
 import {
   SNAGS_WARRANTY_MESSAGES_EN,
@@ -2794,6 +2795,7 @@ const vi = {
   ...HR_ATTENDANCE_PAY_MESSAGES.vi,
   ...TEAMWORK_MESSAGES_VI,
   ...SNAGS_WARRANTY_MESSAGES_VI,
+  ...TEAMWORK_BOQ_MESSAGES.vi,
   ...VY_MESSAGES_VI,
   ...MESSENGER_MESSAGES_VI,
 } as const;
@@ -5564,6 +5566,7 @@ const en: Record<MessageKey, string> = {
   ...HR_ATTENDANCE_PAY_MESSAGES.en,
   ...TEAMWORK_MESSAGES_EN,
   ...SNAGS_WARRANTY_MESSAGES_EN,
+  ...TEAMWORK_BOQ_MESSAGES.en,
   ...VY_MESSAGES_EN,
   ...MESSENGER_MESSAGES_EN,
 };
