@@ -340,6 +340,8 @@ export function CrmCustomFieldsSection({
                 {visibleSuggestions.map((item) => {
                   const def = definitionById.get(item.fieldId);
                   if (!def) return null;
+                  const formattedCurrent =
+                    item.currentValue !== null ? displayValueOf(def, item.currentValue, fmtOpts) : null;
                   const formattedVal = displayValueOf(def, item.proposedValue, fmtOpts);
                   return (
                     <li
@@ -350,6 +352,14 @@ export function CrmCustomFieldsSection({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="min-w-0">
                           <span className="text-xs font-medium text-muted-foreground">{def.name}: </span>
+                          {formattedCurrent !== null ? (
+                            <>
+                              <span className="text-sm text-muted-foreground line-through">{formattedCurrent}</span>
+                              <span className="mx-1 text-xs text-muted-foreground" aria-hidden="true">
+                                →
+                              </span>
+                            </>
+                          ) : null}
                           <span className="text-sm font-semibold text-foreground">{formattedVal}</span>
                         </div>
                         <div className="flex items-center gap-1">

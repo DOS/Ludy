@@ -65248,7 +65248,7 @@ export const en = {
       suggestButton: 'Suggest fill with {sales}',
       suggestLoading: '{sales} is reading notes and conversations...',
       suggestBadge: 'Untrusted suggestion from {sales}',
-      suggestSummary: '{sales} suggests filling {count} empty field(s) from existing records. Nothing changes until you click Apply.',
+      suggestSummary: '{sales} suggests filling or updating {count} field(s) from existing records. Nothing changes until you click Apply.',
       suggestCitationLabel: 'Cited source',
       suggestSource: {
         conversation: 'Conversation',

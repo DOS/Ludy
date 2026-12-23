@@ -845,4 +845,111 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
     );
     expect(stagedLeft.rows[0]?.c).toBe('0');
   }, 60_000);
+
+  it('erases PII custom fields and sweeps fill_approved proposals for a documented person matched only by a contact point', async () => {
+    const o = await createTestOrg();
+    const cfContactPii = await exec<CrmCustomFieldDefinition>(o, 'crm.custom_field.create', {
+      entityType: 'contact',
+      name: 'CCCD khách hàng',
+      fieldType: 'text',
+      dataClass: 'pii',
+    });
+    const cfDealPii = await exec<CrmCustomFieldDefinition>(o, 'crm.custom_field.create', {
+      entityType: 'deal',
+      name: 'Số tài khoản cá nhân',
+      fieldType: 'text',
+      dataClass: 'pii',
+    });
+    const stages = await query<{ stages: PipelineStage[] }>(o, 'crm.pipeline.list', {});
+    const stageId = stages.stages[0]!.id;
+
+    // Create a person with NO email/phone/address on party, linked ONLY via contact_point,
+    // and referenced on a purchase_document so PDPL erasure keeps the party row (documentedCpPartyIds) with erased_at NULL.
+    const { partyId } = await exec<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Nguyễn Văn Sổ Sách',
+    });
+    const deal = await exec<Deal>(o, 'crm.deal.create', {
+      title: 'Cơ hội khách trên sổ sách',
+      stageId,
+      partyId,
+    });
+    await exec(o, 'crm.custom_field.set_values', {
+      entityType: 'contact',
+      entityId: partyId,
+      values: [{ fieldId: cfContactPii.id, value: '079090001122' }],
+    });
+
+    const contactPropId = randomUUID();
+    const dealPropId = randomUUID();
+    const c = await adminPool.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query("SET LOCAL session_replication_role = 'replica'");
+      await c.query(
+        `INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value_norm)
+         VALUES ($1, $2, 'email', 'doc-cp-only@example.test')`,
+        [o.orgId, partyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total)
+         VALUES ($1, $2, 'C26TAA', '901', '2026-09-01', 100, 10, 110)`,
+        [o.orgId, partyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, title, payload, eligible_approvers, authors, status)
+         VALUES ($1, $2, 'crm.custom_field.fill', 'crm.custom_field.fill_approved', 'Đề xuất điền trường tùy chỉnh', $3::jsonb, ARRAY[$4]::uuid[], '[]'::jsonb, 'pending'),
+                ($1, $5, 'crm.custom_field.fill', 'crm.custom_field.fill_approved', 'Đề xuất điền trường tùy chỉnh', $6::jsonb, ARRAY[$4]::uuid[], '[]'::jsonb, 'pending')`,
+        [
+          o.orgId,
+          contactPropId,
+          JSON.stringify({
+            entityType: 'contact',
+            entityId: partyId,
+            values: [{ fieldId: cfContactPii.id, value: '079090009999', citation: 'CCCD mới 079090009999' }],
+          }),
+          o.owner,
+          dealPropId,
+          JSON.stringify({
+            entityType: 'deal',
+            entityId: deal.id,
+            values: [{ fieldId: cfDealPii.id, value: '1903000111222', citation: 'STK 1903000111222' }],
+          }),
+        ],
+      );
+      await c.query('COMMIT');
+    } catch (error) {
+      await c.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      c.release();
+    }
+
+    await exec(o, 'kernel.personal_data.erase', { value: 'doc-cp-only@example.test' });
+
+    // Party row stays kept for books (erased_at NULL), while PII custom field values and BOTH pending proposals are erased & rejected.
+    const partyAfter = await adminPool.query<{ name: string; erased_at: Date | null }>(
+      'SELECT name, erased_at FROM ludy_kernel.party WHERE org_id = $1 AND id = $2',
+      [o.orgId, partyId],
+    );
+    expect(partyAfter.rows[0]?.name).toBe('Nguyễn Văn Sổ Sách');
+    expect(partyAfter.rows[0]?.erased_at).toBeNull();
+
+    const piiLeft = await adminPool.query<{ c: string }>(
+      'SELECT count(*)::text AS c FROM ludy_crm.custom_field_value WHERE org_id = $1 AND entity_id = $2',
+      [o.orgId, partyId],
+    );
+    expect(piiLeft.rows[0]?.c).toBe('0');
+
+    const propsAfter = await adminPool.query<{ id: string; status: string; payload: unknown; decision_note: string | null }>(
+      'SELECT id, status, payload, decision_note FROM ludy_kernel.proposal WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id',
+      [o.orgId, [contactPropId, dealPropId]],
+    );
+    expect(propsAfter.rows).toHaveLength(2);
+    for (const row of propsAfter.rows) {
+      expect(row.status).toBe('rejected');
+      expect(row.payload).toEqual({ erased: true });
+      expect(row.decision_note).toBe('party erased');
+    }
+  });
 });

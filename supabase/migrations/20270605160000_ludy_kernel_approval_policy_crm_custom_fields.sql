@@ -154,15 +154,57 @@ BEGIN
                     THEN NOT EXISTS (
                       SELECT 1 FROM ludy_kernel.party pt0
                       INNER JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
-                      WHERE pt0.org_id = v_org AND pt0.id = (pg_catalog.lower(p.payload ->> 'entityId'))::uuid AND pt.erased_at IS NULL
+                      WHERE pt0.org_id = v_org
+                        AND pt0.id = (pg_catalog.lower(p.payload ->> 'entityId'))::uuid
+                        AND pt.erased_at IS NULL
+                        AND NOT (
+                          pt.kind = 'person'
+                          AND pt.email IS NULL
+                          AND pt.phone IS NULL
+                          AND pt.address IS NULL
+                          AND pt.tax_code IS NULL
+                          AND pt.job_title IS NULL
+                          AND pt.website IS NULL
+                          AND EXISTS (
+                            SELECT 1 FROM ludy_kernel.contact_point cp
+                            WHERE cp.org_id = pt.org_id AND cp.party_id = pt.id AND cp.erased_at IS NOT NULL
+                          )
+                          AND NOT EXISTS (
+                            SELECT 1 FROM ludy_kernel.contact_point cp
+                            WHERE cp.org_id = pt.org_id AND cp.party_id = pt.id AND cp.erased_at IS NULL
+                          )
+                        )
                     )
                   WHEN p.payload ->> 'entityType' = 'deal'
                     THEN NOT EXISTS (
                       SELECT 1 FROM ludy_crm.deal d
                       LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = d.org_id AND pt0.id = d.party_id
                       LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
-                      WHERE d.org_id = v_org AND d.id = (pg_catalog.lower(p.payload ->> 'entityId'))::uuid
-                        AND (d.party_id IS NULL OR pt.erased_at IS NULL)
+                      WHERE d.org_id = v_org
+                        AND d.id = (pg_catalog.lower(p.payload ->> 'entityId'))::uuid
+                        AND (
+                          d.party_id IS NULL
+                          OR (
+                            pt.erased_at IS NULL
+                            AND NOT (
+                              pt.kind = 'person'
+                              AND pt.email IS NULL
+                              AND pt.phone IS NULL
+                              AND pt.address IS NULL
+                              AND pt.tax_code IS NULL
+                              AND pt.job_title IS NULL
+                              AND pt.website IS NULL
+                              AND EXISTS (
+                                SELECT 1 FROM ludy_kernel.contact_point cp
+                                WHERE cp.org_id = pt.org_id AND cp.party_id = pt.id AND cp.erased_at IS NOT NULL
+                              )
+                              AND NOT EXISTS (
+                                SELECT 1 FROM ludy_kernel.contact_point cp
+                                WHERE cp.org_id = pt.org_id AND cp.party_id = pt.id AND cp.erased_at IS NULL
+                              )
+                            )
+                          )
+                        )
                     )
                   ELSE false
                 END

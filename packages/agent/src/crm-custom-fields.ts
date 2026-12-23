@@ -303,8 +303,11 @@ function extractIsoDatesFromCitation(citation: string): Set<string> {
   for (const match of citation.matchAll(/(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?!\d)/g)) {
     addDate(match[3]!, match[2]!, match[1]!);
   }
-  // Vietnamese written dates: ngày D tháng M năm YYYY (folded to ASCII without diacritics)
-  const folded = foldNorm(citation);
+  // Vietnamese written dates: ngày D tháng M năm YYYY (strip diacritics here only so foldNorm stays exact for text/citation grounding)
+  const folded = foldNorm(citation)
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/đ/g, 'd');
   for (const match of folded.matchAll(
     /(?<![\p{L}\p{N}])ngay\s+(\d{1,2})\s+thang\s+(\d{1,2})(?:\s*,?\s*nam|\s*\/)\s*(\d{4})(?!\d)/gu,
   )) {

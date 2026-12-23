@@ -65254,7 +65254,7 @@ export const vi = {
       suggestButton: 'Gợi ý điền từ {sales}',
       suggestLoading: '{sales} đang đọc ghi chú và hội thoại...',
       suggestBadge: 'Đề xuất chưa tin cậy từ {sales}',
-      suggestSummary: '{sales} gợi ý điền {count} trường còn trống từ dữ liệu hiện có. Chưa có thay đổi nào cho tới khi bạn bấm Áp dụng.',
+      suggestSummary: '{sales} gợi ý điền hoặc cập nhật {count} trường từ dữ liệu hiện có. Chưa có thay đổi nào cho tới khi bạn bấm Áp dụng.',
       suggestCitationLabel: 'Nguồn trích dẫn',
       suggestSource: {
         conversation: 'Hội thoại',

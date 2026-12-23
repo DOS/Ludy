@@ -6636,7 +6636,7 @@ export const personalDataErase = defineCommand({
     // Any engage proposals referencing an erased party or erased booking (such as crm.booking.create_approved and
     // crm.booking.rebook_invite_approved, whose payloads may hold a free-text note): blank their payloads and reject
     // pending ones via the definer sweep (#6604, #8185).
-    if (partyIdList.length > 0 || forgottenCpPartyIds.length > 0 || bookings.length > 0) {
+    if (partyIdList.length > 0 || forgottenCpPartyIds.length > 0 || documentedCpPartyIds.length > 0 || bookings.length > 0) {
       const { rows: swept } = await sql<{ n: number }>`SELECT ludy_kernel.engage_proposal_erase_gone() AS n`.execute(ctx.trx);
       const erasedProposals = Number(swept[0]?.n ?? 0);
       if (erasedProposals > 0) add('ludy_kernel.proposal.payload', erasedProposals);
