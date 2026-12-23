@@ -1934,8 +1934,26 @@ export interface PostMeetingHubDataResult {
   hasHrCard: boolean;
 }
 
-// Builds the unified Post-Meeting Command Center input strictly from already-loaded results and
-// passive cache observers (enabled: false -> zero duplicate network RPCs and zero module-off fetches).
+const POST_HUB_ZALO_HANDLED_KEY = 'meetings.postHub.zaloHandled' as const;
+
+export function markPostHubZaloHandled(meetingId: string): void {
+  queryClient.setQueryData([POST_HUB_ZALO_HANDLED_KEY, meetingId], true);
+}
+
+export function isZaloActionTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  let cur = target as { getAttribute?: (name: string) => string | null; parentNode?: unknown } | null;
+  while (cur) {
+    const tid = cur.getAttribute?.('data-testid');
+    if (tid === 'meeting-zalo-open' || tid === 'meeting-zalo-copy') return true;
+    cur = (cur.parentNode as typeof cur) ?? null;
+  }
+  return false;
+}
+
+// Builds the unified Post-Meeting Command Center input strictly from already-loaded results,
+// passive cache observers (zero duplicate/sensitive network fetches), and shared MutationCache
+// completion tracking so inline and header hubs stay in sync across tabs.
 export function usePostMeetingHubData({
   meetingId,
   title = '',
@@ -1957,7 +1975,6 @@ export function usePostMeetingHubData({
   const hasPublishedResult = published !== null;
   const hasPublishedAny = hasPublishedResult || items.some((i) => i.stage === 'published');
   const hasPublishedSummary = hasSummaryText(published);
-  const canQueryChatPreview = Boolean(isRecorder && hasPublishedAny && orgRole && orgRole !== 'viewer');
 
   const summaryStatusQuery = useQuery({
     ...orpc.meetings.results.summaryStatus.queryOptions({ input: { meetingId } }),
@@ -1988,21 +2005,24 @@ export function usePostMeetingHubData({
     ...orpc.meetings.chat.channels.queryOptions({ input: {} }),
     enabled: false,
   });
-  // Fetch once per published meeting for non-viewer recorders (deduplicated across header + inline hub via READ_ONCE).
-  const chatPreviewQuery = useQuery({
-    ...orpc.meetings.chat.preview.queryOptions({ input: { meetingId } }),
-    ...READ_ONCE,
-    retry: false,
-    enabled: canQueryChatPreview,
+  const zaloHandledQuery = useQuery<boolean>({
+    queryKey: [POST_HUB_ZALO_HANDLED_KEY, meetingId],
+    queryFn: () => false,
+    enabled: false,
   });
-  const [chatStatusPosted, setChatStatusPosted] = useState(false);
+  // Read chat.preview and chat.status strictly through QueryCache notifications (never mounting a
+  // useQuery observer on sensitive chat.preview, so no phantom audit rows are written on page load
+  // and ChatBody's gcTime: 0 fresh-preview behavior stays intact).
+  const [chatCacheState, setChatCacheState] = useState<{ hasPreviewChannels: boolean; hasSent: boolean }>({
+    hasPreviewChannels: false,
+    hasSent: false,
+  });
   useEffect(() => {
-    setChatStatusPosted(false);
-    if (!canQueryChatPreview || typeof queryClient.getQueryCache !== 'function') return;
+    setChatCacheState({ hasPreviewChannels: false, hasSent: false });
+    if (!isRecorder || !hasPublishedAny || typeof queryClient.getQueryCache !== 'function') return;
     const cache = queryClient.getQueryCache();
     const statusBaseKey = orpc.meetings.chat.status.key();
-    const terminalStates = new Set(['sent', 'failed', 'dropped', 'ambiguous']);
-    const lastChannelState = new Map<string, string>();
+    const previewBaseKey = orpc.meetings.chat.preview.key();
     const keyPartMatches = (expected: unknown, actual: unknown): boolean => {
       if (expected === actual) return true;
       if (Array.isArray(expected) && Array.isArray(actual) && expected.length === actual.length) {
@@ -2010,50 +2030,114 @@ export function usePostMeetingHubData({
       }
       return false;
     };
-    const readMeetingStatus = (
-      queryKey: readonly unknown[],
-      data: unknown,
-    ): { channelId: string; state: string } | null => {
-      if (!Array.isArray(statusBaseKey) || queryKey.length <= statusBaseKey.length) return null;
-      for (let i = 0; i < statusBaseKey.length; i += 1) {
-        if (!keyPartMatches(statusBaseKey[i], queryKey[i])) return null;
+    const matchesBaseForMeeting = (baseKey: unknown, queryKey: readonly unknown[]): boolean => {
+      if (!Array.isArray(baseKey) || queryKey.length <= baseKey.length) return false;
+      for (let i = 0; i < baseKey.length; i += 1) {
+        if (!keyPartMatches(baseKey[i], queryKey[i])) return false;
       }
-      const tail = queryKey[statusBaseKey.length] as
-        | { meetingId?: unknown; channelId?: unknown; input?: { meetingId?: unknown; channelId?: unknown } | undefined }
+      const tail = queryKey[baseKey.length] as
+        | { meetingId?: unknown; input?: { meetingId?: unknown } | undefined }
         | undefined;
-      const keyMeetingId = tail?.meetingId ?? tail?.input?.meetingId;
-      if (keyMeetingId !== meetingId) return null;
-      const rawChannelId = tail?.channelId ?? tail?.input?.channelId;
-      const channelId = typeof rawChannelId === 'string' && rawChannelId !== '' ? rawChannelId : '__default__';
-      const state = (data as { state?: unknown } | undefined)?.state;
-      if (typeof state !== 'string' || state === '') return null;
-      return { channelId, state };
+      return (tail?.meetingId ?? tail?.input?.meetingId) === meetingId;
     };
-    const recomputePostedFromCache = () => {
+    const recomputeChatState = () => {
+      let hasPreviewChannels = false;
       let hasSent = false;
-      for (const entry of cache.findAll({ queryKey: statusBaseKey })) {
-        const parsed = readMeetingStatus(entry.queryKey, entry.state.data);
-        if (!parsed) continue;
-        lastChannelState.set(parsed.channelId, parsed.state);
-        if (parsed.state === 'sent') hasSent = true;
+      for (const entry of cache.findAll({ queryKey: previewBaseKey })) {
+        if (!matchesBaseForMeeting(previewBaseKey, entry.queryKey)) continue;
+        const channels = (entry.state.data as { channels?: ReadonlyArray<{ last?: unknown }> } | undefined)?.channels;
+        if (Array.isArray(channels) && channels.length > 0) {
+          hasPreviewChannels = true;
+          if (channels.some((ch) => ch.last === 'sent')) hasSent = true;
+        }
       }
-      setChatStatusPosted(hasSent);
+      for (const entry of cache.findAll({ queryKey: statusBaseKey })) {
+        if (!matchesBaseForMeeting(statusBaseKey, entry.queryKey)) continue;
+        const status = (entry.state.data as { state?: unknown } | undefined)?.state;
+        if (status === 'sent') hasSent = true;
+      }
+      setChatCacheState((prev) =>
+        prev.hasPreviewChannels === hasPreviewChannels && prev.hasSent === hasSent
+          ? prev
+          : { hasPreviewChannels, hasSent },
+      );
     };
-    recomputePostedFromCache();
-    const unsubscribe = cache.subscribe((event) => {
-      if (event.type !== 'updated') return;
-      const parsed = readMeetingStatus(event.query.queryKey, event.query.state.data);
-      if (!parsed) return;
-      const prev = lastChannelState.get(parsed.channelId);
-      recomputePostedFromCache();
-      if (prev !== parsed.state && terminalStates.has(parsed.state)) {
-        void queryClient.invalidateQueries({
-          queryKey: orpc.meetings.chat.preview.key({ input: { meetingId } }),
-        });
+    recomputeChatState();
+    return cache.subscribe((event) => {
+      if (event.type !== 'updated' && event.type !== 'removed') return;
+      const qk = event.query.queryKey;
+      if (matchesBaseForMeeting(statusBaseKey, qk) || matchesBaseForMeeting(previewBaseKey, qk)) {
+        recomputeChatState();
       }
     });
-    return unsubscribe;
-  }, [canQueryChatPreview, meetingId]);
+  }, [isRecorder, hasPublishedAny, meetingId]);
+
+  // Track in-session completion of Tier 2 handoff mutations (deal confirm, portal draft save,
+  // follow-up email send) via TanStack Query's shared MutationCache so both inline and header hubs
+  // immediately reflect completion and refresh follow-up replies without altering child card APIs.
+  const [completedMutations, setCompletedMutations] = useState<{
+    dealUpdated: boolean;
+    portalUpdated: boolean;
+    followupSent: boolean;
+  }>({ dealUpdated: false, portalUpdated: false, followupSent: false });
+  useEffect(() => {
+    setCompletedMutations({ dealUpdated: false, portalUpdated: false, followupSent: false });
+    if (typeof queryClient.getMutationCache !== 'function') return;
+    const mutationCache = queryClient.getMutationCache();
+    let invalidatedFollowupReplies = false;
+    const scanMutations = () => {
+      let dealUpdated = false;
+      let portalUpdated = false;
+      let followupSent = false;
+      for (const mutation of mutationCache.getAll()) {
+        if (mutation.state.status !== 'success') continue;
+        const vars = mutation.state.variables as Record<string, unknown> | undefined;
+        const data = mutation.state.data as Record<string, unknown> | undefined;
+        if (!vars || typeof vars !== 'object') continue;
+        if (
+          vars.meetingId === meetingId &&
+          typeof vars.dealId === 'string' &&
+          typeof vars.minutesKey === 'string' &&
+          typeof data?.taskId === 'string'
+        ) {
+          dealUpdated = true;
+        }
+        if (
+          vars.sourceMeetingId === meetingId &&
+          typeof vars.portalLinkId === 'string' &&
+          typeof vars.projectId === 'string'
+        ) {
+          portalUpdated = true;
+        }
+        if (
+          vars.meetingId === meetingId &&
+          typeof data?.queued === 'number' &&
+          data.queued > 0
+        ) {
+          followupSent = true;
+        }
+      }
+      if (followupSent && !invalidatedFollowupReplies) {
+        invalidatedFollowupReplies = true;
+        void queryClient.invalidateQueries({
+          queryKey: orpc.meetings.followup.replies.key({ input: { meetingId } }),
+        });
+      }
+      setCompletedMutations((prev) =>
+        prev.dealUpdated === dealUpdated &&
+        prev.portalUpdated === portalUpdated &&
+        prev.followupSent === followupSent
+          ? prev
+          : { dealUpdated, portalUpdated, followupSent },
+      );
+    };
+    scanMutations();
+    return mutationCache.subscribe((event) => {
+      if (event.type === 'updated' && event.mutation.state.status === 'success') {
+        scanMutations();
+      }
+    });
+  }, [meetingId]);
   const followupRepliesQuery = useQuery({
     ...orpc.meetings.followup.replies.queryOptions({ input: { meetingId } }),
     enabled: false,
@@ -2150,11 +2234,12 @@ export function usePostMeetingHubData({
   const canEmailFollowup =
     isRecorder &&
     (hasPublishedAny || (!unread && (draft !== null || items.some((i) => i.stage === 'draft'))));
-  const followupSent = Boolean(
-    followupRepliesQuery.data && followupRepliesQuery.data.recipients.length > 0,
-  );
+  const followupSent =
+    completedMutations.followupSent ||
+    Boolean(followupRepliesQuery.data && followupRepliesQuery.data.recipients.length > 0);
 
   const hasZaloModules = modules.includes('crm') && modules.includes('social');
+  const zaloSent = zaloHandledQuery.data === true;
   const canZaloSend = Boolean(
     isRecorder &&
       hasPublishedAny &&
@@ -2163,13 +2248,11 @@ export function usePostMeetingHubData({
       meetingLinksQuery.data?.some((link) => link.kind === 'party'),
   );
 
-  const chatPreviewChannels = chatPreviewQuery.data?.channels ?? [];
-  const chatPosted =
-    chatStatusPosted || chatPreviewChannels.some((channel) => channel.last === 'sent');
+  const chatPosted = chatCacheState.hasSent;
   const hasChatWebhook = Boolean(
     isRecorder &&
       hasPublishedAny &&
-      ((chatChannelsQuery.data?.channels.length ?? 0) > 0 || chatPreviewChannels.length > 0),
+      ((chatChannelsQuery.data?.channels.length ?? 0) > 0 || chatCacheState.hasPreviewChannels),
   );
 
   const minutesLinkData = minutesLinkQuery.data;
@@ -2226,9 +2309,10 @@ export function usePostMeetingHubData({
       cleanPersonalTodoOverlapCount,
       hasDealLink,
       dealUpdateAvailable,
-      dealUpdated: false,
+      dealUpdated: completedMutations.dealUpdated,
       hasProjectPortal,
       portalDraftAvailable,
+      portalUpdated: completedMutations.portalUpdated,
       hasNextMeeting,
       nextMeetingScheduled,
       hasPayPromise,
@@ -2238,6 +2322,7 @@ export function usePostMeetingHubData({
       canEmailFollowup,
       followupSent,
       canZaloSend,
+      zaloSent,
       minutesLinkEnabled,
       minutesLinkCount,
       minutesEsignEnabled,
@@ -2260,8 +2345,10 @@ export function usePostMeetingHubData({
       cleanPersonalTodoOverlapCount,
       hasDealLink,
       dealUpdateAvailable,
+      completedMutations.dealUpdated,
       hasProjectPortal,
       portalDraftAvailable,
+      completedMutations.portalUpdated,
       hasNextMeeting,
       nextMeetingScheduled,
       hasPayPromise,
@@ -2271,6 +2358,7 @@ export function usePostMeetingHubData({
       canEmailFollowup,
       followupSent,
       canZaloSend,
+      zaloSent,
       minutesLinkEnabled,
       minutesLinkCount,
       minutesEsignEnabled,
@@ -3242,7 +3330,13 @@ function MeetingResultsPanel({
               )}
               {/* B5 (#3169): only a published result can be offered to a customer, and only the lines the recorder ticks; the draft is never read here. */}
               {canShowZalo && (
-                <div id="handoff-zalo" className="meetings-handoff-anchor empty:hidden">
+                <div
+                  id="handoff-zalo"
+                  className="meetings-handoff-anchor empty:hidden"
+                  onClick={(e) => {
+                    if (isZaloActionTarget(e.target)) markPostHubZaloHandled(meetingId);
+                  }}
+                >
                   <MeetingZalo meetingId={meetingId} title={title} summary={published?.summary ?? null} decisions={published?.decisions ?? []} items={items.filter((i) => i.stage === 'published')} />
                 </div>
               )}

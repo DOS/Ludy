@@ -34,8 +34,9 @@ const state = vi.hoisted(() => ({
   fromMeetingActionItemCalls: [] as Array<Record<string, unknown>>,
   invalidatedKeys: [] as unknown[],
   sheetOnOpenChange: null as ((open: boolean) => void) | null,
-  chatPreviewResponse: null as Record<string, unknown> | null,
-  chatPreviewFetchCount: 0,
+  dealConfirmCalls: [] as Array<Record<string, unknown>>,
+  portalSaveCalls: [] as Array<Record<string, unknown>>,
+  followupSendCalls: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('../src/lib/api-base.ts', () => ({
@@ -75,13 +76,7 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'queryOptions') {
           return (opts?: { input?: Record<string, unknown> }) => ({
             queryKey: opts?.input !== undefined && Object.keys(opts.input).length > 0 ? [...path, opts.input] : path,
-            queryFn: async () => {
-              if (path.join('.') === 'meetings.chat.preview' && state.chatPreviewResponse !== null) {
-                state.chatPreviewFetchCount += 1;
-                return state.chatPreviewResponse;
-              }
-              return new Promise(() => undefined);
-            },
+            queryFn: async () => new Promise(() => undefined),
           });
         }
         if (prop === 'key' || prop === 'queryKey') {
@@ -109,6 +104,23 @@ vi.mock('../src/lib/api.ts', async () => {
                   revision: 1,
                 })),
               };
+            }
+            if (route === 'meetings.dealUpdate.confirm') {
+              state.dealConfirmCalls.push(payload);
+              return {
+                dealId: payload.dealId ?? DEAL_ID,
+                taskId: 'task-deal-1',
+                noteSaved: true,
+                remindersClosed: 0,
+              };
+            }
+            if (route === 'projects.portal.updateSaveDraft') {
+              state.portalSaveCalls.push(payload);
+              return { updateId: 'portal-upd-1', status: 'draft' };
+            }
+            if (route === 'meetings.followup.send') {
+              state.followupSendCalls.push(payload);
+              return { queued: 2 };
             }
             return {};
           };
@@ -540,8 +552,10 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
     state.fromMeetingActionItemCalls = [];
     state.invalidatedKeys = [];
     state.sheetOnOpenChange = null;
-    state.chatPreviewResponse = null;
-    state.chatPreviewFetchCount = 0;
+    state.dealConfirmCalls = [];
+    state.portalSaveCalls = [];
+    state.followupSendCalls = [];
+    state.client.getMutationCache().clear();
   });
 
   afterEach(async () => {
@@ -891,7 +905,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
     expect(html).not.toContain('data-testid="post-hub-review-chat_post"');
   });
 
-  it('loads meetings.chat.preview on cold cache for a non-admin recorder, surfaces chat_post, and marks it done when chat.status settles', async () => {
+  it('tracks chat_post via QueryCache without fetching sensitive chat.preview and keeps queued->failed pending until sent', async () => {
     state.modules = ['kernel', 'meetings', 'notes'];
     seedRichPublishedCache({ includeSecondaryHandoffs: false });
     state.client.setQueryData(['org', 'get'], {
@@ -922,25 +936,18 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
       enabled: true,
       items: [{ id: 'ml-1', state: 'live' }],
     });
-    state.chatPreviewResponse = {
-      meetingId: MEETING_ID,
-      factsKey: 'a'.repeat(64),
-      message: { title: 'Họp chốt kế hoạch quý 1', summary: 'Tóm tắt', decisions: [], items: [] },
-      tooLong: false,
-      link: null,
+    const channelId = '11111111-1111-4111-8111-111111111119';
+    state.client.setQueryData(['meetings', 'chat', 'channels'], {
       channels: [
         {
-          id: '11111111-1111-4111-8111-111111111119',
+          id: channelId,
           kind: 'slack',
           label: '#sales',
           host: 'hooks.slack.com',
-          last: 'none',
-          lastAt: null,
-          needsTick: false,
+          createdAt: '2026-12-01T00:00:00.000Z',
         },
       ],
-      postsLeft: 5,
-    };
+    });
 
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
@@ -963,15 +970,19 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
         </QueryClientProvider>,
       );
       await Promise.resolve();
-      await Promise.resolve();
     });
 
-    expect(state.chatPreviewFetchCount).toBe(1);
+    // No QueryObserver is mounted on sensitive meetings.chat.preview (preserves ChatBody gcTime: 0).
+    expect(
+      state.client
+        .getQueryCache()
+        .findAll({ queryKey: ['meetings', 'chat', 'preview'] })
+        .every((q) => q.getObserversCount() === 0),
+    ).toBe(true);
     expect(container.querySelector('[data-testid="post-hub-review-chat_post"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="post-hub-all-done"]')).toBeNull();
 
-    // A queued post that fails must stay pending (never falsely mark chat_post or allDone) and invalidate preview.
-    const channelId = '11111111-1111-4111-8111-111111111119';
+    // A queued post that fails must stay pending (never falsely mark chat_post or allDone).
     await act(async () => {
       state.client.setQueryData(['meetings', 'chat', 'status', { meetingId: MEETING_ID, channelId }], {
         state: 'queued',
@@ -987,10 +998,8 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
         code: 'CHANNEL_SERVER_ERROR',
       });
       await Promise.resolve();
-      await Promise.resolve();
     });
     expect(container.querySelector('[data-testid="post-hub-all-done"]')).toBeNull();
-    expect(state.invalidatedKeys.some((key) => JSON.stringify(key).includes('preview'))).toBe(true);
 
     // Once PostOutcome polls meetings.chat.status and observes 'sent', chat_post transitions to done.
     await act(async () => {
@@ -999,10 +1008,105 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
         code: null,
       });
       await Promise.resolve();
-      await Promise.resolve();
     });
 
     expect(container.querySelector('[data-testid="post-hub-all-done"]')).not.toBeNull();
+  });
+
+  it('marks deal_update, portal_update, and email_followup done in both inline and header hubs when their mutations succeed', async () => {
+    state.modules = ['kernel', 'meetings', 'notes', 'crm', 'projects'];
+    seedRichPublishedCache({ includeSecondaryHandoffs: true });
+    state.client.setQueryData(
+      ['meetings', 'results', 'get', { meetingId: MEETING_ID }],
+      makePublishedResults({
+        items: [makeActionItem(CLEAN_ITEM_ID, { status: 'accepted', clean: false })],
+      }),
+    );
+    state.client.setQueryData(['notes', 'meetingHandoffState', { meetingId: MEETING_ID }], {
+      summaryNoteId: 'note-saved-1',
+      summaryNoteRevision: 1,
+      summaryNoteDocKind: 'note',
+      summaryNoteSopStatus: null,
+      summaryNoteReviewDueOn: null,
+      actionItemTodos: [],
+    });
+    state.client.setQueryData(['meetings', 'next', 'status', { meetingId: MEETING_ID }], {
+      meetingId: MEETING_ID,
+      title: 'Họp rà soát',
+      startMinute: 540,
+      lengthMinutes: 45,
+      agenda: [],
+      candidates: [],
+      suggestions: [],
+    });
+    state.client.setQueryData(['meetings', 'payPromise', 'check', { meetingId: MEETING_ID }], {
+      meetingId: MEETING_ID,
+      parties: [],
+      proposal: null,
+    });
+    state.client.setQueryData(['meetings', 'links', 'list', { meetingId: MEETING_ID }], []);
+    state.client.setQueryData(['meetings', 'minutesLink', 'list', { meetingId: MEETING_ID }], {
+      enabled: true,
+      items: [{ id: 'ml-1', state: 'live' }],
+    });
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+            <MeetingDetailPage />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="post-hub-all-done"]')).toBeNull();
+
+    // Simulate successful dealUpdate.confirm, portal updateSaveDraft, and followup.send mutations in the shared MutationCache.
+    await act(async () => {
+      const mDeal = state.client.getMutationCache().build(state.client, {
+        mutationFn: async (v: Record<string, unknown>) => ({
+          dealId: v.dealId,
+          taskId: 'task-deal-1',
+          noteSaved: true,
+          remindersClosed: 0,
+        }),
+      });
+      await mDeal.execute({ meetingId: MEETING_ID, dealId: DEAL_ID, minutesKey: 'mk-1' });
+
+      const mPortal = state.client.getMutationCache().build(state.client, {
+        mutationFn: async (_v: Record<string, unknown>) => ({ updateId: 'portal-upd-1', status: 'draft' }),
+      });
+      await mPortal.execute({
+        sourceMeetingId: MEETING_ID,
+        portalLinkId: PORTAL_LINK_ID,
+        projectId: PROJECT_ID,
+      });
+
+      const mFollowup = state.client.getMutationCache().build(state.client, {
+        mutationFn: async (_v: Record<string, unknown>) => ({ queued: 2 }),
+      });
+      await mFollowup.execute({ meetingId: MEETING_ID, epoch: 0, orgScope: 'acme' });
+      await Promise.resolve();
+    });
+
+    // Inline hub reaches allDone and invalidates followup.replies.
+    expect(container.querySelector('[data-testid="post-hub-all-done"]')).not.toBeNull();
+    expect(state.invalidatedKeys.some((key) => JSON.stringify(key).includes('replies'))).toBe(true);
+
+    // Header trigger reflects 0 remaining (all done) as well.
+    const hubTrigger = container.querySelector('[data-testid="post-meeting-hub-trigger"]');
+    await act(async () => {
+      clickNode(hubTrigger);
+    });
+    const hubSheet = container.querySelector('[data-testid="post-meeting-hub-sheet"]');
+    expect(hubSheet?.querySelector('[data-testid="post-hub-all-done"]')).not.toBeNull();
   });
 
   it('omits header PostMeetingHubTrigger when the hub model is empty', async () => {

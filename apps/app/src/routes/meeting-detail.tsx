@@ -24,6 +24,8 @@ import { PostMeetingHubTrigger } from '../components/meeting-post-hub.tsx';
 import {
   MeetingResults,
   isMeetingResultsAccessRevokedError,
+  isZaloActionTarget,
+  markPostHubZaloHandled,
   memberLabel,
   usePostMeetingHubBatchCallbacks,
   usePostMeetingHubData,
@@ -1521,18 +1523,25 @@ export function MeetingDetailPage() {
                 className="max-md:min-h-11"
               />
               {canQuickShare && resultsData && (
-                <MeetingQuickShareSheet
-                  open={quickShareOpenTab !== null}
-                  onOpenChange={(next) => {
-                    if (!next) setQuickShareOpenTab(null);
+                <div
+                  className="contents"
+                  onClick={(e) => {
+                    if (isZaloActionTarget(e.target)) markPostHubZaloHandled(id);
                   }}
-                  meetingId={id}
-                  slug={slug}
-                  title={meeting.title}
-                  language={meeting.language}
-                  results={resultsData}
-                  initialTab={quickShareOpenTab ?? 'email'}
-                />
+                >
+                  <MeetingQuickShareSheet
+                    open={quickShareOpenTab !== null}
+                    onOpenChange={(next) => {
+                      if (!next) setQuickShareOpenTab(null);
+                    }}
+                    meetingId={id}
+                    slug={slug}
+                    title={meeting.title}
+                    language={meeting.language}
+                    results={resultsData}
+                    initialTab={quickShareOpenTab ?? 'email'}
+                  />
+                </div>
               )}
               {orgQuery.data?.role && orgQuery.data.role !== 'viewer' && installedModules().includes('projects') && (
                 <Button
