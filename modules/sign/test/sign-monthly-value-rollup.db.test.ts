@@ -135,35 +135,25 @@ suite('eSign #12136 monthly contract value and deposit rollup on PostgreSQL 17',
 
     const manifests = [kernelManifest.tables, signManifest.tables];
     const db = createDb(appPool);
-    runtime = new Runtime(db, {
-      commands: [...kernelCommands, ...signCommands],
-      queries: [...kernelQueries, ...signQueries],
-      manifests,
+    runtime = new Runtime(db, { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
+
+    ownerA = await upsertIdentity(db, {
+      issuer: 's12136',
+      subject: `owner-a-${randomUUID()}`,
+      email: `owner-a-${randomUUID()}@example.com`,
+      name: 'Owner A',
+    });
+    ownerB = await upsertIdentity(db, {
+      issuer: 's12136',
+      subject: `owner-b-${randomUUID()}`,
+      email: `owner-b-${randomUUID()}@example.com`,
+      name: 'Owner B',
     });
 
-    const userA = await upsertIdentity(db, {
-      email: `owner-a-12136@example.com`,
-      displayName: 'Owner A',
-    });
-    const userB = await upsertIdentity(db, {
-      email: `owner-b-12136@example.com`,
-      displayName: 'Owner B',
-    });
-    ownerA = userA.id;
-    ownerB = userB.id;
-
-    const createdA = await createOrg(db, {
-      slug: `org-a-12136-${randomUUID().slice(0, 8)}`,
-      name: 'Org A 12136',
-      ownerUserId: ownerA,
-    });
-    const createdB = await createOrg(db, {
-      slug: `org-b-12136-${randomUUID().slice(0, 8)}`,
-      name: 'Org B 12136',
-      ownerUserId: ownerB,
-    });
-    orgA = createdA.id;
-    orgB = createdB.id;
+    orgA = (await createOrg(runtime, asUser(ownerA), 'Org A 12136')).orgId;
+    orgB = (await createOrg(runtime, asUser(ownerB), 'Org B 12136')).orgId;
   }, 120_000);
 
   afterAll(async () => {
