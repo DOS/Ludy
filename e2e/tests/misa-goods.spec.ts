@@ -58,6 +58,7 @@ test('set the MISA codes of a stock account, book a stock line, and export it in
     await page.getByLabel('Tài khoản nợ cho dòng 1').selectOption('156');
     await page.getByRole('button', { name: 'Lưu chỉnh sửa' }).click();
     await expect(page.getByRole('button', { name: 'Lưu chỉnh sửa' })).toHaveCount(0);
+    await expect(page.getByRole('row').filter({ hasText: 'Cước dịch vụ internet' }).getByText('Người dùng chọn')).toBeVisible();
     await confirmUnverifiedSignature(page);
     await page.getByRole('button', { name: 'Duyệt và ghi sổ' }).click();
     await expect(page.getByText('Việc này cần xác thực hai lớp.')).toBeVisible();
