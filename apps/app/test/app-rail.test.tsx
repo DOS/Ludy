@@ -549,12 +549,12 @@ describe('AppRail', () => {
 
     // i18n keys present in both vi and en.
     for (const { nav } of [viMessages, en]) {
-      expect(nav.pinnedSectionLabel).toBeTruthy();
-      expect(nav.pinToSidebar).toBeTruthy();
-      expect(nav.unpinFromSidebar).toBeTruthy();
-      expect(nav.movePinUp).toBeTruthy();
-      expect(nav.movePinDown).toBeTruthy();
-      expect(nav.pinItemActions).toContain('{name}');
+      expect(nav.pinMenu.sectionLabel).toBeTruthy();
+      expect(nav.pinMenu.pin).toBeTruthy();
+      expect(nav.pinMenu.unpin).toBeTruthy();
+      expect(nav.pinMenu.moveUp).toBeTruthy();
+      expect(nav.pinMenu.moveDown).toBeTruthy();
+      expect(nav.pinMenu.actions).toContain('{name}');
     }
   });
 });

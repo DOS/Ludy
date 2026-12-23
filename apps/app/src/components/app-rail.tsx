@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import {
@@ -109,7 +109,6 @@ function PinnedRailItem({
 }) {
   const t = useTranslations('nav');
   const [menuOpen, setMenuOpen] = useState(false);
-  const hostRef = useRef<HTMLDivElement>(null);
   const label = t(MENU_JOB_NAME[item.label] ?? item.label);
   const hasBadge = badge != null && badge !== 0 && badge !== '';
   const fullAriaLabel = hasBadge ? `${label} (${badge})` : label;
@@ -121,7 +120,6 @@ function PinnedRailItem({
 
   return (
     <div
-      ref={hostRef}
       data-testid={`rail-pinned-item-${item.label}`}
       className={cn('group/pin relative shrink-0', isDrawer ? 'flex justify-center' : 'w-full')}
     >
@@ -192,7 +190,7 @@ function PinnedRailItem({
             type="button"
             data-rail-item-action="true"
             data-testid={`rail-pin-actions-${item.label}`}
-            aria-label={t('pinItemActions', { name: label })}
+            aria-label={t('pinMenu.actions', { name: label })}
             className={cn(
               'absolute z-10 flex items-center justify-center rounded-md bg-sidebar/90 text-muted-foreground opacity-0 transition-opacity hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none group-hover/pin:opacity-100 group-focus-within/pin:opacity-100 data-popup-open:opacity-100 motion-reduce:transition-none',
               layout === 'stacked' ? 'top-0.5 right-0.5 size-5' : 'top-1/2 right-1 size-6 -translate-y-1/2',
@@ -200,7 +198,7 @@ function PinnedRailItem({
           >
             <MoreHorizontalIcon className="size-3.5" />
           </DropdownMenuTrigger>
-          <DropdownMenuContent container={hostRef} side="right" align="start" sideOffset={6} className="w-44 min-w-44">
+          <DropdownMenuContent side="right" align="start" sideOffset={6} className="w-44 min-w-44">
             {onReorderPin && (
               <>
                 <DropdownMenuItem
@@ -209,7 +207,7 @@ function PinnedRailItem({
                   onClick={() => onReorderPin(item.to, 'up')}
                 >
                   <ProjectIcon name="arrowUp" className="size-3.5" />
-                  {t('movePinUp')}
+                  {t('pinMenu.moveUp')}
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   disabled={!canMoveDown}
@@ -217,7 +215,7 @@ function PinnedRailItem({
                   onClick={() => onReorderPin(item.to, 'down')}
                 >
                   <ProjectIcon name="arrowDown" className="size-3.5" />
-                  {t('movePinDown')}
+                  {t('pinMenu.moveDown')}
                 </DropdownMenuItem>
               </>
             )}
@@ -228,7 +226,7 @@ function PinnedRailItem({
                 onClick={() => onUnpinItem(item.to)}
               >
                 <NavIcon name="close" className="size-3.5" />
-                {t('unpinFromSidebar')}
+                {t('pinMenu.unpin')}
               </DropdownMenuItem>
             )}
           </DropdownMenuContent>
@@ -401,7 +399,7 @@ export function AppRail({
         {pinnedItems.length > 0 && (
           <div
             role="group"
-            aria-label={t('pinnedSectionLabel')}
+            aria-label={t('pinMenu.sectionLabel')}
             data-testid="rail-pinned-section"
             className={cn(
               'my-1 flex shrink-0 flex-col border-y border-sidebar-border/60 py-1',
@@ -409,8 +407,8 @@ export function AppRail({
             )}
           >
             {layout === 'row' && (
-              <p aria-hidden="true" className="px-2.5 pt-0.5 pb-0.5 text-[11px] font-medium text-subtle-foreground">
-                {t('pinnedSectionLabel')}
+              <p aria-hidden="true" className="px-2.5 pt-0.5 pb-0.5 text-xs font-medium text-subtle-foreground">
+                {t('pinMenu.sectionLabel')}
               </p>
             )}
             {pinnedItems.map((item, index) => (
@@ -474,7 +472,6 @@ export function AppRail({
                       }
                       event.preventDefault();
                       void navigate({ to: a.home, params: { slug } });
-                      onNavigate?.();
                     }}
                     className={cn(
                       'group relative flex shrink-0 items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',

@@ -304,7 +304,7 @@ function NavItemPinMenu({
         <DropdownMenuTrigger
           type="button"
           data-testid={`nav-pin-trigger-${labelKey}`}
-          aria-label={t('pinItemActions', { name: itemLabel })}
+          aria-label={t('pinMenu.actions', { name: itemLabel })}
           className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none data-popup-open:opacity-100 md:size-6 md:min-h-0 md:min-w-0 md:opacity-0 md:group-hover/nav-item:opacity-100 md:group-focus-within/nav-item:opacity-100 motion-reduce:transition-none"
         >
           <MoreHorizontalIcon className="size-3.5" />
@@ -321,7 +321,7 @@ function NavItemPinMenu({
             onClick={() => onTogglePin(itemTo)}
           >
             <NavIcon name={pinned ? 'close' : 'add'} className="size-3.5" />
-            {pinned ? t('unpinFromSidebar') : t('pinToSidebar')}
+            {pinned ? t('pinMenu.unpin') : t('pinMenu.pin')}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
