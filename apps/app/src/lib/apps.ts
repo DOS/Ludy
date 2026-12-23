@@ -322,7 +322,6 @@ export interface InstalledApp {
 
 export const VN_ONLY_SHELL_ROUTES: ReadonlySet<string> = new Set([
   '/$slug/vat',
-  '/$slug/accounting/tax-calendar',
   '/$slug/accounting/fct',
   '/$slug/accounting/form-01-tndn',
   '/$slug/accounting/month-end',
