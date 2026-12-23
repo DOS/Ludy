@@ -89,6 +89,8 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.file_unreadable', { filename: n.detail.filename ?? '' });
       case 'kernel.conversation_new':
         return t('text.conversation_new');
+      case 'kernel.conversation_note_mention':
+        return t('text.conversation_note_mention');
       case 'kernel.task_assigned':
         return t('text.task_assigned', { title: taskTitleText({ title: n.detail.title ?? '', tainted: n.tainted }) });
       case 'kernel.task_rerouted':
@@ -310,6 +312,8 @@ export function useNotificationTitle() {
         return titles('kernel_ai_budget');
       case 'kernel.conversation_new':
         return titles('kernel_conversation_new');
+      case 'kernel.conversation_note_mention':
+        return titles('kernel_conversation_note_mention');
       case 'kernel.channel_expired':
         return titles('kernel_channel_expired');
       case 'kernel.telegram_chat_displaced':

@@ -173,6 +173,12 @@ import {
   zProjectWarrantyAdvisorResult,
 } from './projects-warranty-advisor.ts';
 import {
+  zProjectProofAdvisorInput,
+  zProjectProofAdvisorResult,
+  zProjectProofApplyProposalInput,
+  zProjectProofApplyProposalResult,
+} from './projects-proof-advisor.ts';
+import {
   zProjectCostControlAuditInput,
   zProjectCostControlAuditResult,
   zProjectCostControlSummaryResult,
@@ -2514,6 +2520,12 @@ export const projectsContract = {
     archive: oc
       .input(zProjectProofArchiveInput.extend({ idempotencyKey: zId }))
       .output(zProjectProofArchiveResult),
+    advise: oc
+      .input(zProjectProofAdvisorInput)
+      .output(zProjectProofAdvisorResult),
+    applyProposal: oc
+      .input(zProjectProofApplyProposalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofApplyProposalResult),
   },
   costControl: {
     summary: oc

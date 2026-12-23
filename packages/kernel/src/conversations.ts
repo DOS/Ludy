@@ -103,6 +103,7 @@ import {
   zConversationList,
   zConversationMarkRead,
   zConversationNoteAdd,
+  CONVERSATION_NOTE_MENTIONS_MAX,
   zConversationFollowUp,
   CONVERSATION_TASKS_MAX,
   CONVERSATION_TASK_TITLE_CHANNEL_CHARS,
@@ -247,6 +248,7 @@ export const SYNC_QUEUED = 'kernel.conversation.sync_queued';
 export const ATTACHMENT_QUEUED = 'kernel.conversation.attachment_queued';
 export const ATTACHMENT_AI_QUEUED = 'kernel.conversation.attachment_ai_queued';
 export const DRAFT_QUEUED = 'kernel.conversation.draft_queued';
+export const CONVERSATION_NOTE_MENTIONED = 'kernel.conversation.note_mentioned';
 
 const requireUser = (ctx: Pick<CommandContext, 'actor'>): string => {
   if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
@@ -4014,7 +4016,7 @@ export const conversationGet = defineQuery({
     }
     const notes = await ctx.trx
       .selectFrom('ludy_kernel.conversation_note')
-      .select(['id', 'author_user_id', 'body', 'created_at', 'actor_origin', 'tainted'])
+      .select(['id', 'author_user_id', 'body', 'created_at', 'actor_origin', 'tainted', 'mentioned_user_ids'])
       .where('org_id', '=', ctx.orgId)
       .where('conversation_id', '=', input.conversationId)
       .orderBy('created_at')
@@ -4204,7 +4206,15 @@ export const conversationGet = defineQuery({
           templateKind: m.template_kind === 'zalo_share_info' ? ('zalo_share_info' as const) : null,
           privateReplyConversationId: m.external_message_id ? (privateReplies.get(m.external_message_id) ?? null) : null,
         })),
-      notes: notes.map((n) => ({ id: n.id, authorUserId: n.author_user_id, body: n.body, createdAt: n.created_at.toISOString(), actorOrigin: n.actor_origin as 'ui' | 'mcp', tainted: n.tainted })),
+      notes: notes.map((n) => ({
+        id: n.id,
+        authorUserId: n.author_user_id,
+        body: n.body,
+        createdAt: n.created_at.toISOString(),
+        actorOrigin: n.actor_origin as 'ui' | 'mcp',
+        tainted: n.tainted,
+        ...(n.mentioned_user_ids && n.mentioned_user_ids.length > 0 ? { mentionedUserIds: n.mentioned_user_ids } : {}),
+      })),
       parentId,
       reply: { allowed: reason === null, reason },
       hideAllowed,
@@ -6247,6 +6257,98 @@ export const conversationBulkAssign = defineCommand({
   },
 });
 
+// Filters requested @mention user IDs to active same-org members who have read access to the
+// conversation's kind and channel under conversation_access rules (#12218).
+// Owner/admin/system callers evaluate member_has_permission directly (covering role assignments,
+// permission overrides, and viewer demotion). Regular member callers cannot query another user via
+// member_has_permission, so they evaluate role assignments here and notificationDispatch (system)
+// re-verifies with member_has_permission before sending any notification.
+export async function filterReadableMentionUserIds(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'actor' | 'role'>,
+  conversation: { kind: string; channel_connection_id: string },
+  requestedUserIds: readonly string[],
+): Promise<string[]> {
+  const deduped = [...new Set(requestedUserIds.map((id) => id.toLowerCase()))].slice(0, CONVERSATION_NOTE_MENTIONS_MAX);
+  if (deduped.length === 0) return [];
+  const canQueryMemberPermission = ctx.actor.type === 'system' || ctx.role === 'owner' || ctx.role === 'admin';
+  const isCommentThread = conversation.kind === 'comment_thread';
+  if (canQueryMemberPermission) {
+    const { rows } = await sql<{ id: string }>`
+      SELECT u.id
+      FROM unnest(${deduped}::uuid[]) WITH ORDINALITY AS u(id, ord)
+      JOIN ludy_kernel.tenant_member m
+        ON m.org_id = ${ctx.orgId}::uuid
+       AND m.user_id = u.id
+      WHERE m.role IN ('owner', 'admin')
+         OR (
+           m.role IN ('member', 'viewer')
+           AND (
+             ${isCommentThread}
+             OR COALESCE(ludy_kernel.member_has_permission(m.org_id, m.user_id, 'kernel.conversation.direct.read'), false)
+           )
+           AND (
+             NOT EXISTS (
+               SELECT 1
+               FROM ludy_kernel.channel_access ca
+               WHERE ca.org_id = m.org_id
+                 AND ca.user_id = m.user_id
+             )
+             OR EXISTS (
+               SELECT 1
+               FROM ludy_kernel.channel_access ca
+               WHERE ca.org_id = m.org_id
+                 AND ca.user_id = m.user_id
+                 AND ca.channel_connection_id = ${conversation.channel_connection_id}::uuid
+             )
+           )
+         )
+      ORDER BY u.ord`.execute(ctx.trx);
+    return rows.map((r) => r.id);
+  }
+  const { rows } = await sql<{ id: string }>`
+    SELECT u.id
+    FROM unnest(${deduped}::uuid[]) WITH ORDINALITY AS u(id, ord)
+    JOIN ludy_kernel.tenant_member m
+      ON m.org_id = ${ctx.orgId}::uuid
+     AND m.user_id = u.id
+    WHERE m.role IN ('owner', 'admin')
+       OR (
+         m.role IN ('member', 'viewer')
+         AND (
+           ${isCommentThread}
+           OR (
+             m.role = 'member'
+             AND EXISTS (
+               SELECT 1
+               FROM ludy_kernel.role_assignment ra
+               JOIN ludy_kernel.role_permission rp ON rp.role_key = ra.role_key
+               WHERE ra.org_id = m.org_id
+                 AND ra.user_id = m.user_id
+                 AND ra.legal_entity_id IS NULL
+                 AND rp.permission = 'kernel.conversation.direct.read'
+             )
+           )
+         )
+         AND (
+           NOT EXISTS (
+             SELECT 1
+             FROM ludy_kernel.channel_access ca
+             WHERE ca.org_id = m.org_id
+               AND ca.user_id = m.user_id
+           )
+           OR EXISTS (
+             SELECT 1
+             FROM ludy_kernel.channel_access ca
+             WHERE ca.org_id = m.org_id
+               AND ca.user_id = m.user_id
+               AND ca.channel_connection_id = ${conversation.channel_connection_id}::uuid
+           )
+         )
+       )
+    ORDER BY u.ord`.execute(ctx.trx);
+  return rows.map((r) => r.id);
+}
+
 export const conversationNoteAdd = defineCommand({
   name: 'kernel.conversation.note',
   input: zConversationNoteAdd,
@@ -6258,13 +6360,29 @@ export const conversationNoteAdd = defineCommand({
     const me = requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
     await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
+    const mentionedUserIds = await filterReadableMentionUserIds(ctx, conversation, input.mentionedUserIds ?? []);
     const note = await ctx.trx
       .insertInto('ludy_kernel.conversation_note')
-      .values({ org_id: ctx.orgId, conversation_id: conversation.id, author_user_id: me, body: input.body, created_at: ctx.now })
+      .values({
+        org_id: ctx.orgId,
+        conversation_id: conversation.id,
+        author_user_id: me,
+        body: input.body,
+        mentioned_user_ids: mentionedUserIds,
+        created_at: ctx.now,
+      })
       .returning('id')
       .executeTakeFirstOrThrow();
-    // The note's text is private to the thread: the audit row holds its id and length only.
-    ctx.audit({ conversation_id: conversation.id, note_id: note.id, length: input.body.length });
+    const notifyTargets = mentionedUserIds.filter((userId) => userId !== me);
+    if (notifyTargets.length > 0) {
+      await ctx.emit(CONVERSATION_NOTE_MENTIONED, {
+        conversationId: conversation.id,
+        noteId: note.id,
+        mentionedUserIds: notifyTargets,
+      });
+    }
+    // The note's text is private to the thread: the audit row holds ids, length and mention count only.
+    ctx.audit({ conversation_id: conversation.id, note_id: note.id, length: input.body.length, mention_count: mentionedUserIds.length });
     return { noteId: note.id };
   },
 });
