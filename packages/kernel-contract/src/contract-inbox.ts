@@ -151,7 +151,6 @@ import {
   zConversationRoutingRuleUpdate,
   zConversationRoutingRuleView,
   zConversationRoutingSettings,
-  zConversationRoutingSettingsSet,
   zConversationWorkloadDigest,
   zConversationWorkloadDigestAiResult,
   zConversationWorkloadDigestInput,
@@ -582,7 +581,7 @@ export const inboxContractParts = {
     zaloBroadcastOptOutAdd: oc.input(zZaloBroadcastOptOutAdd).output(z.strictObject({ optedOut: z.literal(true) })),
     // Smart routing & team auto-assignment rules + Uy workload bottleneck digest (#12124, Wave D4).
     routingSettings: oc.input(z.strictObject({})).output(zConversationRoutingSettings),
-    setRoutingSettings: oc.input(zConversationRoutingSettingsSet).output(zConversationRoutingSettings),
+    setRoutingSettings: oc.input(zConversationRoutingSettings).output(zConversationRoutingSettings),
     routingRules: oc.input(z.strictObject({})).output(zConversationRoutingRuleList),
     createRoutingRule: oc.input(zConversationRoutingRuleCreate).output(zConversationRoutingRuleView),
     updateRoutingRule: oc.input(zConversationRoutingRuleUpdate).output(zConversationRoutingRuleView),

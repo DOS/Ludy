@@ -5,18 +5,6 @@
 // AI_FEATURES['social.inbox_bottleneck_digest'].
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import {
-  CONVERSATION_KINDS,
-  CONVERSATION_ROUTING_ASSIGN_MODES,
-  CONVERSATION_ROUTING_NAME_MAX,
-  CONVERSATION_ROUTING_PROVIDERS,
-  ROUTING_PROPOSAL_ACTIONS,
-  type ConversationKind,
-  type ConversationRoutingAssignMode,
-  type ConversationRoutingFallbackMode,
-  type ConversationRoutingProvider,
-  type RoutingProposalAction,
-} from '@ludy/kernel-contract';
 import { draftLinksOutside } from './conversation.ts';
 import { chatModel, type AiConfig } from './index.ts';
 import {
@@ -30,6 +18,32 @@ import {
   hasUngroundedMoneyOrScaleWords,
 } from './injection-guards.ts';
 import { EMPTY_TOOLSET_HASH, hashPrompt, metered, type AiUsageSink } from './meter.ts';
+
+const CONVERSATION_KINDS = ['comment_thread', 'direct', 'email', 'lead'] as const;
+const CONVERSATION_ROUTING_PROVIDERS = [
+  'sandbox',
+  'facebook_page',
+  'instagram',
+  'threads',
+  'zalo_oa',
+  'whatsapp',
+  'telegram',
+  'youtube',
+  'google_business',
+  'tiktok_shop',
+  'email',
+  'bio_inquiry',
+] as const;
+const CONVERSATION_ROUTING_ASSIGN_MODES = ['member', 'round_robin'] as const;
+const CONVERSATION_ROUTING_FALLBACK_MODES = ['unassigned', 'round_robin'] as const;
+const ROUTING_PROPOSAL_ACTIONS = ['create_rule', 'enable_round_robin_fallback'] as const;
+const CONVERSATION_ROUTING_NAME_MAX = 120;
+
+type ConversationKind = (typeof CONVERSATION_KINDS)[number];
+type ConversationRoutingProvider = (typeof CONVERSATION_ROUTING_PROVIDERS)[number];
+type ConversationRoutingAssignMode = (typeof CONVERSATION_ROUTING_ASSIGN_MODES)[number];
+type ConversationRoutingFallbackMode = (typeof CONVERSATION_ROUTING_FALLBACK_MODES)[number];
+type RoutingProposalAction = (typeof ROUTING_PROPOSAL_ACTIONS)[number];
 
 export const INBOX_BOTTLENECK_SUMMARY_MAX = 400;
 export const INBOX_BOTTLENECK_BULLET_MAX = 300;
@@ -170,7 +184,7 @@ export function buildInboxBottleneckPrompt(input: InboxBottleneckDigestInput): I
       ? ['  (no eligible members)']
       : input.members.map(
           (m) =>
-            `  - ${m.alias}: available=${m.available}, open=${m.openCount}, new=${m.newCount}, overdue=${m.overdueCount}, replied=${m.repliedCount}, medianFirstReplyMin=${m.medianFirstReplyMinutes ?? 'none'}, loadSharePct=${m.sharePercent}`,
+            `  - ${m.alias}: available=${m.available ? 'yes' : 'no'}, open=${m.openCount}, new=${m.newCount}, overdue=${m.overdueCount}, replied=${m.repliedCount}, medianFirstReplyMin=${m.medianFirstReplyMinutes ?? 'none'}, loadSharePct=${m.sharePercent}`,
         );
   const channelLines =
     input.channels.length === 0

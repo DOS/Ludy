@@ -58,7 +58,10 @@ export function ConversationRoutingCard({ members }: { members: readonly Routing
   const settingsQuery = useQuery(orpc.conversations.routingSettings.queryOptions({ input: {} }));
   const rulesQuery = useQuery(orpc.conversations.routingRules.queryOptions({ input: {} }));
   const channelsQuery = useQuery(orpc.channels.list.queryOptions({ input: { includeMessaging: true } }));
-  const digestQuery = useQuery(orpc.conversations.workloadDigest.queryOptions({ input: { days: 7 } }));
+  const digestQuery = useQuery({
+    ...orpc.conversations.workloadDigest.queryOptions({ input: { days: 7 } }),
+    refetchInterval: 60_000,
+  });
 
   const [routingEnabled, setRoutingEnabled] = useState(false);
   const [fallbackMode, setFallbackMode] = useState<ConversationRoutingFallbackMode>('unassigned');
@@ -167,7 +170,6 @@ export function ConversationRoutingCard({ members }: { members: readonly Routing
       await client.conversations.updateRoutingRule({
         id: rule.id,
         name: rule.name,
-        priority: rule.priority,
         enabled: !rule.enabled,
         channelProvider: rule.channelProvider,
         channelConnectionId: rule.channelConnectionId,
@@ -227,6 +229,7 @@ export function ConversationRoutingCard({ members }: { members: readonly Routing
       if (!isSameOrgEpoch(org, orgEpoch)) return;
       setUyResult(res);
       setApprovedProposalIdx([]);
+      void queryClient.invalidateQueries({ queryKey: digestKey });
     },
   });
 
@@ -384,7 +387,10 @@ export function ConversationRoutingCard({ members }: { members: readonly Routing
 
         {overdueInvalid && (
           <ErrorText>
-            {t('routing.overdueInvalid', { min: OVERDUE_REPLY_MINUTES_MIN, max: OVERDUE_REPLY_MINUTES_MAX })}
+            {t('routing.overdueInvalid', {
+              min: String(OVERDUE_REPLY_MINUTES_MIN),
+              max: String(OVERDUE_REPLY_MINUTES_MAX),
+            })}
           </ErrorText>
         )}
         {saveSettings.error && <ErrorText>{errorMessage(saveSettings.error)}</ErrorText>}
@@ -610,7 +616,7 @@ export function ConversationRoutingCard({ members }: { members: readonly Routing
                       {rule.assignMode === 'member' && rule.assigneeUserId
                         ? t('routing.assignToMember', { name: memberNameOf(rule.assigneeUserId) })
                         : rule.poolUserIds.length > 0
-                          ? t('routing.assignRoundRobinPool', { count: rule.poolUserIds.length })
+                          ? t('routing.assignRoundRobinPool', { count: String(rule.poolUserIds.length) })
                           : t('routing.assignRoundRobinAll')}
                     </Badge>
                   </div>
@@ -679,7 +685,9 @@ export function ConversationRoutingCard({ members }: { members: readonly Routing
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-medium text-foreground">{t('routing.digestTitle')}</h3>
-              <p className="text-xs text-muted-foreground">{t('routing.digestHint', { days: digest.windowDays })}</p>
+              <p className="text-xs text-muted-foreground">
+                {t('routing.digestHint', { days: String(digest.windowDays) })}
+              </p>
             </div>
             <Button
               type="button"
@@ -711,7 +719,7 @@ export function ConversationRoutingCard({ members }: { members: readonly Routing
               <div className="text-xs text-muted-foreground">{t('routing.metricMedianReply')}</div>
               <div className="text-base font-semibold tabular-nums text-foreground">
                 {digest.medianFirstReplyMinutes !== null
-                  ? t('routing.minutesValue', { minutes: digest.medianFirstReplyMinutes })
+                  ? t('routing.minutesValue', { minutes: String(digest.medianFirstReplyMinutes) })
                   : t('routing.noData')}
               </div>
             </div>
@@ -728,12 +736,12 @@ export function ConversationRoutingCard({ members }: { members: readonly Routing
                     </span>
                     <span className="text-muted-foreground tabular-nums">
                       {t('routing.memberRowStats', {
-                        open: m.openCount,
-                        share: m.sharePercent,
-                        overdue: m.overdueCount,
+                        open: String(m.openCount),
+                        share: String(m.sharePercent),
+                        overdue: String(m.overdueCount),
                         median:
                           m.medianFirstReplyMinutes !== null
-                            ? t('routing.minutesValue', { minutes: m.medianFirstReplyMinutes })
+                            ? t('routing.minutesValue', { minutes: String(m.medianFirstReplyMinutes) })
                             : t('routing.noData'),
                       })}
                     </span>

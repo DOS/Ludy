@@ -12,7 +12,7 @@ import {
   zConversationRoutingRuleDelete,
   zConversationRoutingRuleReorder,
   zConversationRoutingRuleUpdate,
-  zConversationRoutingSettingsSet,
+  zConversationRoutingSettings,
   zConversationWorkloadDigestInput,
   type ConversationAutoAssigned,
   type ConversationKind,
@@ -63,6 +63,7 @@ export interface RoutingMatchTarget {
 /** Normalizes text for deterministic Vietnamese diacritic-insensitive keyword matching (no regex, no ReDoS). */
 export function normalizeRoutingText(value: string): string {
   return value
+    .slice(0, 10_000)
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
@@ -629,7 +630,7 @@ export const conversationRoutingSettings = defineQuery({
 
 export const conversationRoutingSettingsSet = defineCommand({
   name: 'kernel.conversation.routing_settings_set',
-  input: zConversationRoutingSettingsSet,
+  input: zConversationRoutingSettings,
   risk: 'R1',
   sideEffect: 'internal',
   access: ADMINS,
@@ -873,6 +874,9 @@ export const conversationRoutingRuleReorder = defineCommand({
       .selectFrom('ludy_kernel.conversation_routing_rule')
       .select('id')
       .where('org_id', '=', ctx.orgId)
+      .orderBy('priority', 'asc')
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
       .execute();
     const existingIds = new Set(current.map((r) => r.id));
     for (const id of input.ruleIds) {

@@ -1868,7 +1868,6 @@ export type ConversationRoutingRuleTable = Refine<
   {
     channel_provider: (typeof CONVERSATION_ROUTING_PROVIDERS)[number] | null;
     conversation_kind: (typeof CONVERSATION_KINDS)[number] | null;
-    intent: (typeof CONVERSATION_INTENTS)[number] | null;
     assign_mode: (typeof CONVERSATION_ROUTING_ASSIGN_MODES)[number];
   }
 >;

@@ -1879,9 +1879,6 @@ export const zConversationRoutingSettings = z.strictObject({
 });
 export type ConversationRoutingSettings = z.infer<typeof zConversationRoutingSettings>;
 
-export const zConversationRoutingSettingsSet = zConversationRoutingSettings;
-export type ConversationRoutingSettingsSet = z.infer<typeof zConversationRoutingSettingsSet>;
-
 const zRoutingKeyword = z.string().trim().min(1).max(CONVERSATION_ROUTING_KEYWORD_MAX).refine(noNul, 'NUL character');
 const zRoutingKeywords = z
   .array(zRoutingKeyword)
