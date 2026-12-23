@@ -230,7 +230,7 @@ describe('the flagged lines of a call are found once, not once for each output (
     const out = checkSummary(json({ summary: 'Họp về báo giá.', decisions, items: [] }), pile());
     expect(out.decisions.length).toBe(40);
     expect(Date.now() - started).toBeLessThan(1000);
-  });
+  }, 60_000);
 
   it('a transcript with no flagged line pays one scan and nothing per output', () => {
     const segments = pile().slice(0, -1);

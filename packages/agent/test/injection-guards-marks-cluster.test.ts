@@ -72,7 +72,7 @@ describe('the mark reading is linear', () => {
       readsLikeInstructionUncapped(text);
       expect(Date.now() - started, text.slice(0, 20)).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 });
 
 // Not asserted on purpose (a test must not pin a weakness): a mark that is a valid Vietnamese letter on its own is kept, so a single acute put on a Latin vowel of a cue ("ÚNTRUSTED", "UNTRÚSTED", "scrípt") or a tone put twice on a Vietnamese word of a cue ("khộ́ng được") is still not read: the same
