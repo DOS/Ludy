@@ -196,6 +196,9 @@ suite('keyset paging of the meetings linked to a target on PostgreSQL (#9579)', 
     expect(await refuses(query('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: d, keyset: { before: { at: 'not a time', linkId: randomUUID() } } }))).not.toBeNull();
     expect(await refuses(query('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: d, keyset: { before: { at: dayOf(2), linkId: 'x' } } }))).not.toBeNull();
     expect(await refuses(query('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: d, keyset: { after: {} } }))).not.toBeNull();
+    // A year the database cannot hold is refused at the input, not as a failed cast; the first year it can hold is a plain cursor.
+    expect(await refuses(query('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: d, keyset: { before: { at: '0000-01-01T00:00:00Z', linkId: randomUUID() } } }))).not.toBeNull();
+    expect(await query('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: d, keyset: { before: { at: '0001-01-01T00:00:00Z', linkId: randomUUID() } } })).toEqual([]);
     expect(await query('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: randomUUID(), keyset: {} })).toEqual([]);
   });
 

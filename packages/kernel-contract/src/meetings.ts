@@ -1568,12 +1568,20 @@ export const MEETING_LINK_PAGE = 50;
 // Keyset paging for a caller that lists past the first page (#9579: the CRM deal timeline). Without `keyset` the answer is the newest MEETING_LINK_PAGE rows in the order below, as before. With it the rows are
 // ordered by (the meeting's day, the link id) descending, both unique together, so a page boundary never splits a tie; `before` is the (sortAt, linkId) of the last row of the previous page, and every row of
 // a keyset answer carries its `sortAt`. The meetings the viewer may not read are not rows on any page, so a page is never short because of them.
-export const zMeetingsOfTargetCursor = z.strictObject({ at: z.iso.datetime(), linkId: zId });
+// `at` is cast to timestamptz by the query, so it carries the same range guard as the other keyset cursors of this file (`afterStartedAt`): year 0000 would pass the format and fail the cast.
+export const zMeetingsOfTargetCursor = z.strictObject({
+  at: z.iso
+    .datetime()
+    .max(64)
+    .refine((v) => PG_TIMESTAMPTZ_RANGE.test(v), 'Timestamp must be within PostgreSQL timestamptz range (year >= 0001)'),
+  linkId: zId,
+});
 export type MeetingsOfTargetCursor = z.infer<typeof zMeetingsOfTargetCursor>;
 export const zMeetingsOfTargetInput = z.strictObject({
   kind: zMeetingLinkKind,
   targetId: zId,
   limit: z.number().int().min(1).max(MEETING_LINK_PAGE).optional(),
+  // An empty `keyset: {}` is a mode switch, not a no-op: the first page of a keyset listing (link-id tiebreak, `sortAt` on every row). Omit the field for the unchanged answer.
   keyset: z.strictObject({ before: zMeetingsOfTargetCursor.optional() }).optional(),
 });
 export type MeetingsOfTargetInput = z.infer<typeof zMeetingsOfTargetInput>;
@@ -1590,7 +1598,7 @@ export const zMeetingOfTarget = z.strictObject({
   decisions: z.number().int().min(0).optional(),
   openItems: z.number().int().min(0).optional(),
   // Only in a keyset answer (#9579): the meeting's day in UTC with microseconds, `coalesce(started_at, created_at)`, the key the order and `before` use.
-  sortAt: z.string().optional(),
+  sortAt: z.iso.datetime().optional(),
 });
 export type MeetingOfTarget = z.infer<typeof zMeetingOfTarget>;
 

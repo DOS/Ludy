@@ -36,8 +36,8 @@ import { closeNextSteps } from './next-steps.ts';
 
 type Reader = QueryContext | CommandContext;
 
-// The most keyset pages of a deal's linked meetings one timeline page reads when a filter drops rows (the tasks filter keeps only meetings with an open item): 40 pages of 50 meetings.
-const AI_MEETING_PAGES_MAX = 40;
+// The most keyset pages of a deal's linked meetings one timeline page reads when a filter drops rows (the tasks filter keeps only meetings with an open item): 20 pages of 50 meetings, so a request costs at most about 80 statements.
+const AI_MEETING_PAGES_MAX = 20;
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
