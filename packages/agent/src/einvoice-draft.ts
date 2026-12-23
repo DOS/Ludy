@@ -168,14 +168,24 @@ const RATE_AFTER_WORD = /(?<![\p{L}])(?:vat|gtgt|thuế\s+suất|thuế|thue\s+s
 const INTL_RATE_AFTER_WORD = /(?<![\p{L}])(?:vat|gtgt|thuế\s+suất|thuế|thue\s+suat|thue|sales\s+tax|tax(?:\s+rate)?|gst|hst)(?:\s+(?:là|la|is|at|of)(?![\p{L}]))?\s*(?:[:=]\s*)?(\d{1,3}(?:[.,]\d+)?)(?![\d.,]\d)(?!\d)(?!\s*(?:tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan|đồng|dong|vnđ|vnd|đ|₫)(?![\p{L}]))/giu;
 const ALT_VAT_NUM = /^\s*(?:hoặc|hoac|hay|or|\/)\s*(\d{1,3}(?:[.,]\d+)?)(?![\d.,])(\s*%)?(?!\s*(?:tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan|đồng|dong|vnđ|vnd|đ|₫)(?![\p{L}]))/iu;
 const EXEMPT_VAT_EXPR = String.raw`(?:không\s+chịu(?:\s+(?:thuế(?:\s+(?:gtgt|vat))?|thue(?:\s+(?:gtgt|vat))?|vat|gtgt))?|khong\s+chiu(?:\s+(?:thue(?:\s+(?:gtgt|vat))?|vat|gtgt))?|kct|không\s+kê\s+khai(?:\s+(?:tính\s+)?(?:nộp\s+)?(?:thuế|thue))?|khong\s+ke\s+khai(?:\s+(?:tinh\s+)?(?:nop\s+)?(?:thue))?|kkknt)`;
-const INTL_EXEMPT_VAT_EXPR = String.raw`(?:${EXEMPT_VAT_EXPR}|(?:sales\s+tax|tax|vat|gst|hst)[-\s]+exempt|exempt(?:\s+from\s+(?:sales\s+tax|tax|vat|gst|hst))?|not\s+subject\s+to\s+(?:sales\s+tax|tax|vat|gst|hst))`;
+const INTL_EXEMPT_ONLY_EXPR = String.raw`(?:(?:sales\s+tax|tax|vat|gst|hst)[-\s]+exempt|exempt(?:\s+from\s+(?:sales\s+tax|tax|vat|gst|hst))?|not\s+subject\s+to\s+(?:sales\s+tax|tax|vat|gst|hst))`;
+const INTL_EXEMPT_VAT_EXPR = String.raw`(?:${EXEMPT_VAT_EXPR}|${INTL_EXEMPT_ONLY_EXPR})`;
 const EXEMPT_VAT_RE = new RegExp(String.raw`(?<![\p{L}])${EXEMPT_VAT_EXPR}(?![\p{L}])`, 'giu');
 const INTL_EXEMPT_VAT_RE = new RegExp(String.raw`(?<![\p{L}])${INTL_EXEMPT_VAT_EXPR}(?![\p{L}])`, 'giu');
+const INTL_EXEMPT_ONLY_RE = new RegExp(String.raw`(?<![\p{L}])${INTL_EXEMPT_ONLY_EXPR}(?![\p{L}])`, 'giu');
+const EXEMPT_NEGATION_BEFORE = /(?<![\p{L}])(?:not(?:\s+be)?|non|isn['’]t|is\s+not|aren['’]t|are\s+not|no|never)\s*[-–]?\s*$/iu;
 const EXEMPT_ALT_BEFORE = new RegExp(String.raw`(?:^|\s)${EXEMPT_VAT_EXPR}\s*(?:hoặc|hoac|hay|or|\/)\s*$`, 'iu');
 const INTL_EXEMPT_ALT_BEFORE = new RegExp(String.raw`(?:^|\s)${INTL_EXEMPT_VAT_EXPR}\s*(?:hoặc|hoac|hay|or|\/)\s*$`, 'iu');
 const EXEMPT_ALT_AFTER = new RegExp(String.raw`^\s*(?:hoặc|hoac|hay|or|\/)\s*${EXEMPT_VAT_EXPR}(?![\p{L}])`, 'iu');
 const INTL_EXEMPT_ALT_AFTER = new RegExp(String.raw`^\s*(?:hoặc|hoac|hay|or|\/)\s*${INTL_EXEMPT_VAT_EXPR}(?![\p{L}])`, 'iu');
-const INTL_KCT_RE = /không\s+chịu\s+thuế|khong\s+chiu\s+thue|(?<![\p{L}])kct(?![\p{L}])|(?<![\p{L}])(?:(?:sales\s+tax|tax|vat|gst|hst)[-\s]+exempt|exempt(?:\s+from\s+(?:sales\s+tax|tax|vat|gst|hst))?|not\s+subject\s+to\s+(?:sales\s+tax|tax|vat|gst|hst))(?![\p{L}])/iu;
+
+function hasUnnegatedIntlExempt(text: string): boolean {
+  for (const m of text.matchAll(INTL_EXEMPT_ONLY_RE)) {
+    const idx = m.index ?? 0;
+    if (!EXEMPT_NEGATION_BEFORE.test(text.slice(0, idx))) return true;
+  }
+  return false;
+}
 
 function ratesInBody(rawBody: string, international = false): Set<string> {
   const body = stripTaxAmountNotes(rawBody);
@@ -217,7 +227,9 @@ function ratesInBody(rawBody: string, international = false): Set<string> {
     collectAltNums(spanEnd);
   }
   for (const exMatch of body.matchAll(exemptVatRe)) {
-    if (exMatch.index !== undefined) collectAltNums(exMatch.index + exMatch[0].length);
+    if (exMatch.index === undefined) continue;
+    if (international && EXEMPT_NEGATION_BEFORE.test(body.slice(0, exMatch.index))) continue;
+    collectAltNums(exMatch.index + exMatch[0].length);
   }
   for (const match of body.matchAll(RATE_BEFORE_SIGN)) {
     const written = writtenVatRate(canonRate(match[1] ?? ''));
@@ -249,7 +261,7 @@ function ratesInBody(rawBody: string, international = false): Set<string> {
       rates.add(written);
     }
   }
-  if (international ? INTL_KCT_RE.test(body) : /không\s+chịu\s+thuế|khong\s+chiu\s+thue|(?<![\p{L}])kct(?![\p{L}])/u.test(body)) rates.add('KCT');
+  if (/không\s+chịu\s+thuế|khong\s+chiu\s+thue|(?<![\p{L}])kct(?![\p{L}])/u.test(body) || (international && hasUnnegatedIntlExempt(body))) rates.add('KCT');
   if (/không\s+kê\s+khai|khong\s+ke\s+khai|(?<![\p{L}])kkknt(?![\p{L}])/u.test(body)) rates.add('KKKNT');
   return rates;
 }
@@ -335,8 +347,9 @@ const YEN_CURRENCIES = new Set(['JPY', 'CNY']);
 // Single source of truth for foreign ISO-4217 currency codes, including every non-VND currency in CURRENCY_MINOR_UNITS (KWD, BHD, CLF, etc.).
 const FOREIGN_ISO_CODES =
   'usd|eur|gbp|jpy|cny|rmb|aud|cad|sgd|thb|krw|twd|hkd|myr|chf|nzd|inr|php|idr|rub|sek|nok|dkk|pln|aed|sar|bnd|khr|lak|mmk|kwd|bhd|clf|omr|jod|tnd|iqd|lyd';
+const FOREIGN_CURRENCY_WORDS = 'dollars?|euros?|pounds?|sterling|yen|yuan|francs?|rupees?|pesos?|dirhams?|dinars?|baht|won|ringgit';
 const CURRENCY_TOKEN_ALL = new RegExp(
-  String.raw`(?<![\p{L}])(?:us\$|s\$|a\$|c\$|hk\$|nz\$|nt\$|(?:${FOREIGN_ISO_CODES}|vnd|vnđ|đồng|dong)(?![\p{L}]))|[$€£¥₩₫]|(?<=\d)\s*đ(?![\p{L}])|(?<![\p{L}])đ(?![\p{L}])`,
+  String.raw`(?<![\p{L}])(?:us\$|s\$|a\$|c\$|hk\$|nz\$|nt\$|(?:${FOREIGN_ISO_CODES}|${FOREIGN_CURRENCY_WORDS}|vnd|vnđ|đồng|dong)(?![\p{L}]))|[$€£¥₩₫]|(?<=\d)\s*đ(?![\p{L}])|(?<![\p{L}])đ(?![\p{L}])`,
   'giu',
 );
 const OWN_CURRENCY_PREFIX_END = new RegExp(
@@ -344,18 +357,20 @@ const OWN_CURRENCY_PREFIX_END = new RegExp(
   'iu',
 );
 const OWN_CURRENCY_SUFFIX_START = new RegExp(
-  String.raw`^\s*(?:(?:us\$|s\$|a\$|c\$|hk\$|nz\$|nt\$|(?:${FOREIGN_ISO_CODES}|vnd|vnđ|đồng|dong)(?![\p{L}]))|[$€£¥₩₫]|đ(?![\p{L}]))`,
+  String.raw`^\s*(?:(?:us\$|s\$|a\$|c\$|hk\$|nz\$|nt\$|(?:${FOREIGN_ISO_CODES}|${FOREIGN_CURRENCY_WORDS}|vnd|vnđ|đồng|dong)(?![\p{L}]))|[$€£¥₩₫]|đ(?![\p{L}]))`,
   'iu',
 );
 const EACH_SUFFIX = /^\s*(?:each|ea\.?)(?![\p{L}])/iu;
 const AT_PRICE_PREFIX = /(?<![\p{L}])at\s*(?:[:=]\s*)?$/iu;
+
+const DINAR_CURRENCIES = new Set(['KWD', 'BHD', 'JOD', 'TND', 'IQD', 'LYD']);
 
 function tokenMatchesBookCurrency(rawToken: string, bookCurrency: string): boolean {
   const tok = rawToken.trim().toLowerCase();
   const code = bookCurrency.trim().toUpperCase();
   if (tok === '') return false;
   if (tok === 'vnd' || tok === 'vnđ' || tok === 'đồng' || tok === 'dong' || tok === '₫' || tok === 'đ') return code === 'VND';
-  if (tok === '$') return DOLLAR_CURRENCIES.has(code);
+  if (tok === '$' || tok === 'dollar' || tok === 'dollars') return DOLLAR_CURRENCIES.has(code);
   if (tok === 'us$') return code === 'USD';
   if (tok === 's$') return code === 'SGD';
   if (tok === 'a$') return code === 'AUD';
@@ -363,11 +378,19 @@ function tokenMatchesBookCurrency(rawToken: string, bookCurrency: string): boole
   if (tok === 'hk$') return code === 'HKD';
   if (tok === 'nz$') return code === 'NZD';
   if (tok === 'nt$') return code === 'TWD';
-  if (tok === '€') return code === 'EUR';
-  if (tok === '£') return code === 'GBP';
+  if (tok === '€' || tok === 'euro' || tok === 'euros') return code === 'EUR';
+  if (tok === '£' || tok === 'pound' || tok === 'pounds' || tok === 'sterling') return code === 'GBP';
   if (tok === '¥') return YEN_CURRENCIES.has(code);
-  if (tok === '₩') return code === 'KRW';
-  if (tok === 'rmb') return code === 'CNY';
+  if (tok === 'yen') return code === 'JPY';
+  if (tok === 'yuan' || tok === 'rmb') return code === 'CNY';
+  if (tok === '₩' || tok === 'won') return code === 'KRW';
+  if (tok === 'franc' || tok === 'francs') return code === 'CHF';
+  if (tok === 'rupee' || tok === 'rupees') return code === 'INR';
+  if (tok === 'peso' || tok === 'pesos') return code === 'PHP';
+  if (tok === 'dirham' || tok === 'dirhams') return code === 'AED';
+  if (tok === 'dinar' || tok === 'dinars') return DINAR_CURRENCIES.has(code);
+  if (tok === 'baht') return code === 'THB';
+  if (tok === 'ringgit') return code === 'MYR';
   return tok.toUpperCase() === code;
 }
 
@@ -706,6 +729,7 @@ const hasUnsupportedVatText = (rawText: string, international = false): boolean 
   const exemptRe = international ? INTL_EXEMPT_VAT_RE : EXEMPT_VAT_RE;
   for (const exMatch of text.matchAll(exemptRe)) {
     if (exMatch.index === undefined) continue;
+    if (international && EXEMPT_NEGATION_BEFORE.test(text.slice(0, exMatch.index))) continue;
     if (checkBackwardAlts(exMatch.index) || checkForwardAlts(exMatch.index + exMatch[0].length)) return true;
   }
   return false;

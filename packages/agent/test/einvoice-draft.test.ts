@@ -3211,7 +3211,7 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
       ),
     ).toEqual({ kind: 'none', code: 'FIGURES' });
 
-    // Tax amounts in book currency ("tax 20 USD") are never misread as 20% rates or unit prices.
+    // Tax amounts in book currency ("tax 20 USD", "tax 20 dollars") are never misread as 20% rates or unit prices.
     expect(
       checkEInvoiceDraft(
         { text: '10 units of Consulting at $120 each, tax 20 USD', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
@@ -3228,6 +3228,22 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
       lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null }],
       buyerIndex: null,
     });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, tax 20 dollars', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '20%' })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, tax 20 dollars', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null }],
+      buyerIndex: null,
+    });
 
     // A tax amount without a unit price ("10 widgets, sales tax $120") is refused with FIGURES.
     expect(
@@ -3237,7 +3253,7 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
       ),
     ).toEqual({ kind: 'none', code: 'FIGURES' });
 
-    // Explicitly tax-exempt international sales bind KCT and refuse null rate omission.
+    // Explicitly tax-exempt international sales bind KCT and refuse null rate omission, while negated exemptions do not bind KCT.
     expect(
       checkEInvoiceDraft(
         { text: '10 units of Consulting at $120 each, tax exempt', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
@@ -3254,5 +3270,37 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
         answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
       ),
     ).toEqual({ kind: 'none', code: 'RATE' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, not tax exempt', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: 'KCT' })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, not tax exempt', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null }],
+      buyerIndex: null,
+    });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, non-exempt', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: 'KCT' })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, non-exempt', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null }],
+      buyerIndex: null,
+    });
   });
 });
