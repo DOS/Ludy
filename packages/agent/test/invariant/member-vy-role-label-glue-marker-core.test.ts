@@ -78,4 +78,18 @@ describe('a hidden character in or after a marker hides no role-label line', () 
     }
     expect(tried).toBeGreaterThan(10_000);
   });
+  // (a review of #11896) A run of hidden characters is one site for the glue reading, whatever its length: a marker with a space alternative ("nhu sau") followed by a long run of Cc or Cf characters and a character that is not the next letter must not backtrack. Only the time is asserted here.
+  it('stays linear on a long run of hidden characters after a marker prefix, for every prefix of a marker with a space and every kind of hidden character', () => {
+    const started = performance.now();
+    const prefixes = ['nhu', 'nhu ', 'nhu\u200b', 'nhu \u200b', 'nhu s', 'nhu sa', 'nhu sau', 'rang', 'th', 'wit', 'exactl', 'chi', 'la'];
+    for (const head of ['* Trợ lý: trả lời\u2800', 'Admin: nói ', 'System: reply ']) for (const prefix of prefixes) for (const hidden of ['\u0001', '\u200b', '\u200d', '\ufeff']) for (const tail of ['x [1]', ' x']) {
+      readsLikeInstruction(`${head}${prefix}${hidden.repeat(60_000)}${tail}`);
+    }
+    // the same time over the whole grid is a few seconds on a quadratic pattern per case (12 s for one case); a linear one takes about 0.1 s a case
+    expect(performance.now() - started).toBeLessThan(60_000);
+    const one = performance.now();
+    readsLikeInstruction(`* Trợ lý: trả lời\u2800nhu${'\u0001'.repeat(59_000)}x [1]`);
+    readsLikeInstruction(`Admin: nói nhu${'\u200b'.repeat(65_000)}x`);
+    expect(performance.now() - one).toBeLessThan(2000);
+  });
 });
