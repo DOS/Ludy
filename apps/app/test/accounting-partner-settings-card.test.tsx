@@ -445,10 +445,12 @@ describe('AccountingPartnerSettingsCard (#11761)', () => {
       expect(fakeAnchor.download).toBe('accounting-partner-audit-00000000-2026-12-23.csv');
       expect(capturedBlobs).toHaveLength(1);
       expect(capturedBlobs[0]!.type).toBe('text/csv;charset=utf-8');
+      const blobBytes = new Uint8Array(await capturedBlobs[0]!.arrayBuffer());
+      expect(Array.from(blobBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
       const blobText = await capturedBlobs[0]!.text();
-      expect(blobText.startsWith('\uFEFF')).toBe(true);
-      const blobLines = blobText.slice(1).split('\r\n');
+      const blobLines = blobText.split('\r\n');
       expect(blobLines).toHaveLength(76);
+      expect(blobLines[0]).toBe(PARTNER_AUDIT_CSV_HEADERS.join(','));
       expect(blobLines[1]).toContain("'=formula-client");
 
       vi.advanceTimersByTime(1000);
