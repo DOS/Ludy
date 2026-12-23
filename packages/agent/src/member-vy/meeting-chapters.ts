@@ -15,6 +15,7 @@ import { linkGuardFor } from './link-guard.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
 import { safeNormalize } from '../mark-run-cap.ts';
 import { RESTATEMENT_TITLE_MIN_PAIRS, restatementGuard } from './flagged-restatement.ts';
+import { spelledFigureGuard } from './spelled-figures.ts';
 
 export const CHAPTER_LIMITS = {
   // Equal to CHAPTERS_MAX and CHAPTER_TITLE_MAX of the contract (this package cannot import it): the module's schema refuses more.
@@ -115,6 +116,8 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
   // The figures the meeting says (the speakers' words, not the clock of the lines).
   const transcriptText = segments.map((s) => s.text).join('\n');
   const known = new Set(numbersIn(transcriptText));
+  // A figure written in words that the transcript does not hold (#12272).
+  const foreignSpelled = spelledFigureGuard(transcriptText);
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(transcriptText);
   // A link the model made up (#9002): a bare domain or an IP is no "hasContact" match. A chapter title almost never needs a domain, and anyone who spoke one could otherwise launder it into a title, so the only words
   // a title may write a link from are the glossary's (the org's own terms, as the brief, the decisions and the answers across meetings read them), never the transcript. Built once for the whole answer.
@@ -171,6 +174,7 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
       title.includes('@') ||
       digits >= 8 ||
       figures.some((n) => !known.has(n)) ||
+      foreignSpelled(title) ||
       headingAddsName(addsName, title) ||
       restates(title) ||
       // Read as the model wrote it: spelling a glossary term in capitals can make a two-word heading look like Title Case ("Chốt crove" becomes "Chốt Crove"), and that is the glossary's capital, not style.
