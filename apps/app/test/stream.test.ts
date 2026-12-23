@@ -364,6 +364,19 @@ describe('invalidateHint', () => {
     expect(qc.getQueryState(org)?.isInvalidated).toBe(false);
   });
 
+  it('nav_prefs: invalidates only navPrefs.get (#12196)', async () => {
+    const qc = new QueryClient();
+    const navPrefs = orpc.navPrefs.get.queryKey();
+    const me = orpc.me.get.queryKey();
+    const org = orpc.org.get.queryKey();
+    const seed = (key: QueryKey) => qc.setQueryData(key, {});
+    for (const key of [navPrefs, me, org]) seed(key);
+    await invalidateHint(qc, { type: 'nav_prefs', id: P1 });
+    expect(qc.getQueryState(navPrefs)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(me)?.isInvalidated).toBe(false);
+    expect(qc.getQueryState(org)?.isInvalidated).toBe(false);
+  });
+
   it('org_apps: invalidates both org.apps and overview.homeLayout.get (#4925)', async () => {
     const qc = new QueryClient();
     const orgApps = orpc.org.apps.queryKey();
