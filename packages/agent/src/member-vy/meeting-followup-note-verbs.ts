@@ -20,20 +20,18 @@ interface Pair {
 // "Decline" cancels as a verb of someone who declines something (the sure-verb rules below decide who: "Decline the offer", "We declined to sign", "We have declined the quote"), before a determiner or "to". "Sales declined to five percent", "Orders declined this month" are the fall of a figure and not a refusal.
 const DECLINE = 'declin(?:e|es|ed)(?=\\s+(?:the|a|an|this|that|these|those|his|her|their|our|your|its|to|it)(?![\\p{L}\\p{N}_]))';
 
-// An aspect verb before "to" or a gerund ("Continue to reject", "Continue rejecting", "Keep rejecting", "Stop approving") says how long another verb goes on and is no end of a pair itself; the other verb says it.
 // "Keep the project on hold" keeps something stopped: a "keep" with such a state in its clause is no end of a pair.
 const KEEP = '(?:keep|kept|keeps)(?!\\s+(?:\\p{L}+\\s+){0,6}?(?:on\\s+(?:hold|pause|ice)|paused|suspended|frozen|closed|shut|stopped|halted|idle|off|down|low)(?![\\p{L}\\p{N}_]))';
-const NOT_ASPECT = '(?!\\s+(?:to|\\p{L}+ing)(?![\\p{L}\\p{N}_]))';
-// "Turn down the music" turns a volume or a heat down and refuses nothing.
-const TURN_DOWN = 'turn(?:ed|s)?\\s+down(?!\\s+(?:(?:the|our|your|his|her|their|all)\\s+)?(?:music|volume|sound|noise|heat|heating|lights?|lamps?|tv|radio|oven|fan|air|temperature|thermostat|ac)(?![\\p{L}\\p{N}_]))';
+// "Turn down" refuses only an offer-like object ("Turn down the offer", "turn down a request", "turn them down"); the volume or heat sense is open-ended ("the heater", "the speakers", "the gas") and is no pair end.
+const TURN_DOWN = 'turn(?:ed|s)?\\s+down(?=\\s+(?:(?:the|a|an|this|that|these|those|our|your|his|her|their|its|all|any)\\s+)?(?:offers?|requests?|proposals?|quotes?|bids?|applications?|invitations?|deals?|jobs?|contracts?|claims?|plans?|ideas?|terms?|it|them|him|her)(?![\\p{L}\\p{N}_]))';
 
 const PAIRS: readonly Pair[] = [
   {
-    go: verbs('duyệt|phê\\s+duyệt|chấp\\s+nhận|chấp\\s+thuận|đồng\\s+ý|approv(?:e|es|ed|ing)|accept(?:s|ed|ing)?|agree(?:s|d)?|agreeing|'+KEEP+NOT_ASPECT+'|giữ|giữ\\s+nguyên|tiếp\\s+tục|(?:continu(?:e|es|ed|ing)|proceed(?:s|ed|ing)?)'+NOT_ASPECT+'|go\\s+ahead|sign\\s+off|confirm(?:s|ed|ing)?|xác\\s+nhận'),
-    stop: verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|dừng|ngừng|bỏ(?!\\s+(?:phiếu|vào|túi))|reject(?:s|ed|ing)?|' + DECLINE + '|cancel(?:s|l?ed|l?ing)?|den(?:y|ies|ied)|refus(?:e|es|ed|ing)|(?:stop(?:s|ped|ping)?|halt(?:s|ed|ing)?)'+NOT_ASPECT+'|drop(?:s|ped|ping)?|(?:discontinu(?:e|es|ed|ing))'+NOT_ASPECT+'|abandon(?:s|ed|ing)?|'+TURN_DOWN),
+    go: verbs('duyệt|phê\\s+duyệt|chấp\\s+nhận|chấp\\s+thuận|đồng\\s+ý|approv(?:e|es|ed|ing)|accept(?:s|ed|ing)?|agree(?:s|d)?|agreeing|'+KEEP+'|giữ|giữ\\s+nguyên|tiếp\\s+tục|continu(?:e|es|ed|ing)|proceed(?:s|ed|ing)?|go\\s+ahead|sign\\s+off|confirm(?:s|ed|ing)?|xác\\s+nhận'),
+    stop: verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|dừng|ngừng|bỏ(?!\\s+(?:phiếu|vào|túi))|reject(?:s|ed|ing)?|' + DECLINE + '|cancel(?:s|l?ed|l?ing)?|den(?:y|ies|ied)|refus(?:e|es|ed|ing)|stop(?:s|ped|ping)?|halt(?:s|ed|ing)?|drop(?:s|ped|ping)?|discontinu(?:e|es|ed|ing)|abandon(?:s|ed|ing)?|'+TURN_DOWN),
   },
   { go: verbs('tăng|nâng|increas(?:e|es|ed|ing)|rais(?:e|es|ed|ing)'), stop: verbs('giảm|hạ(?!\\s+tầng)|decreas(?:e|es|ed|ing)|reduc(?:e|es|ed|ing)|lower(?:s|ed|ing)?') },
-  { go: verbs('mở|open(?:s|ed|ing)?|bắt\\s+đầu|(?:start(?:s|ed|ing)?|begin(?:s|ning)?|began|begun)'+NOT_ASPECT+'|launch(?:es|ed|ing)?'), stop: verbs('đóng(?!\\s+(?:gói|góp|thuế|tiền|phí|bảo|học))|kết\\s+thúc|clos(?:e|es|ed|ing)|(?:finish(?:es|ed|ing)?)'+NOT_ASPECT+'') },
+  { go: verbs('mở|open(?:s|ed|ing)?|bắt\\s+đầu|start(?:s|ed|ing)?|begin(?:s|ning)?|began|begun|launch(?:es|ed|ing)?'), stop: verbs('đóng(?!\\s+(?:gói|góp|thuế|tiền|phí|bảo|học))|kết\\s+thúc|clos(?:e|es|ed|ing)|finish(?:es|ed|ing)?') },
 ];
 
 // What may stand between a negation word and its verb ("không được giữ", "not going to keep"): up to six words back, only these.
@@ -113,16 +111,23 @@ const sameObject = (a: string, b: string): boolean => (a === '' || b === '' ? a 
 // Which end of a pair a clause says: "go" or "stop" (a negated verb is read as its opposite), with the object word of each verb that says it, or null when it holds neither end, or both. An unsure verb is neither.
 function endOf(text: string, pair: Pair): { end: 'go' | 'stop'; objects: Set<string> } | null {
   const objects = { go: new Set<string>(), stop: new Set<string>() };
+  const unsure = { go: false, stop: false };
   for (const [re, end] of [[pair.go, 'go'], [pair.stop, 'stop']] as const) {
     re.lastIndex = 0;
     for (let m = re.exec(text); m !== null; m = re.exec(text)) {
       const use = useAt(text, m.index, m[0].length);
-      if (use === 'unsure') continue;
+      if (use === 'unsure') {
+        unsure[end] = true;
+        continue;
+      }
       objects[(end === 'go') !== (use === 'negated') ? 'go' : 'stop'].add(objectAfter(text, m.index + m[0].length));
     }
   }
   if ((objects.go.size > 0) === (objects.stop.size > 0)) return null;
-  return objects.go.size > 0 ? { end: 'go', objects: objects.go } : { end: 'stop', objects: objects.stop };
+  const end = objects.go.size > 0 ? 'go' : 'stop';
+  // A clause that also holds the other end of the pair in a use it cannot place ("tăng giá hộp bánh và giảm giá bánh mì" read after a noun subject) is a list of two things, not one: silent.
+  if (unsure[end === 'go' ? 'stop' : 'go']) return null;
+  return { end, objects: objects[end] };
 }
 
 /**
