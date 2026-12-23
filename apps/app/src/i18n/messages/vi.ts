@@ -46491,6 +46491,7 @@ export const vi = {
       LEGAL_ENTITY_REQUIRED: 'Hãy chọn pháp nhân trước khi xem hoặc ghi sổ',
       LEGAL_ENTITY_NOT_ALLOWED: 'Bạn không có quyền với sổ sách của pháp nhân này',
       DOCUMENT_REQUEST_BANK_LINE_INVALID: 'Một hoặc nhiều dòng sao kê không tồn tại hoặc không thuộc pháp nhân đang chọn.',
+      DOCUMENT_REQUEST_CLOSED: 'Yêu cầu chứng từ này đã hoàn tất hoặc đã hủy.',
       DOCUMENT_REQUEST_ITEM_CLOSED: 'Dòng yêu cầu chứng từ này đã được xử lý hoặc đã đóng.',
       DOCUMENT_VOUCHER_MISMATCH: 'Đối tượng trên chứng từ ngân hàng không khớp với hóa đơn đã chọn.',
       BANK_LINE_AMOUNT_INVALID: 'Dòng sao kê phải là số tiền VND chẵn dương để lập chứng từ tự động.',
@@ -48790,6 +48791,7 @@ export const vi = {
         audit: {
           list: 'Xem nhật ký truy cập của đối tác kế toán',
         },
+        inbox: 'Xem hộp thư yêu cầu chứng từ và đề xuất từ đối tác kế toán',
         org: {
           get: 'Đọc hồ sơ doanh nghiệp qua API đối tác kế toán',
         },
@@ -48816,6 +48818,7 @@ export const vi = {
         },
         document_request: {
           create: 'Tạo yêu cầu bổ sung chứng từ qua API đối tác kế toán',
+          fulfill: 'Tải lên chứng từ đáp ứng yêu cầu của đối tác kế toán',
         },
         proposal: {
           journal: {

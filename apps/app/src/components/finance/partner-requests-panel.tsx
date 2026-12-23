@@ -428,7 +428,7 @@ export function PartnerRequestsPanel({
           <div className="space-y-5">
             {data.documentRequests.length > 0 && (
               <div className="space-y-2.5" data-testid="partner-inbox-doc-requests-section">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   {t('documentRequestsHeading')}
                 </h3>
                 <ul className="space-y-3">
@@ -447,7 +447,7 @@ export function PartnerRequestsPanel({
 
             {data.proposals.length > 0 && (
               <div className="space-y-2.5" data-testid="partner-inbox-proposals-section">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   {t('proposalsHeading')}
                 </h3>
                 <ul className="space-y-2.5">

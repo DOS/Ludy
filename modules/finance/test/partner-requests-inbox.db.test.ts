@@ -192,7 +192,7 @@ suite('Accounting Partner Connect Finance Inbox DB integration (#11953)', () => 
         grantId: grantA.grantId,
         clientId: grantA.clientId,
         orgId: orgA.orgId,
-        scopes: ['finance:partner:read', 'finance:partner:doc-request', 'finance:partner:propose'],
+        scopes: ['finance:partner:read', 'finance:partner:doc-request', 'finance:partner:propose'] as const,
       },
     };
 

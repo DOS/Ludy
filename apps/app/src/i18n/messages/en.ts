@@ -46466,6 +46466,7 @@ export const en = {
       LEGAL_ENTITY_REQUIRED: 'Choose a legal entity before viewing or posting to the books.',
       LEGAL_ENTITY_NOT_ALLOWED: "You don't have access to this legal entity's books.",
       DOCUMENT_REQUEST_BANK_LINE_INVALID: 'One or more bank statement lines do not exist or do not belong to the selected legal entity.',
+      DOCUMENT_REQUEST_CLOSED: 'This document request has already been completed or cancelled.',
       DOCUMENT_REQUEST_ITEM_CLOSED: 'This document request item has already been resolved or closed.',
       DOCUMENT_VOUCHER_MISMATCH: 'The bank voucher party does not match the selected invoice.',
       BANK_LINE_AMOUNT_INVALID: 'Bank statement line must be a positive whole-dong amount to create a voucher automatically.',
@@ -48765,6 +48766,7 @@ export const en = {
         audit: {
           list: 'View accounting partner access audit log',
         },
+        inbox: 'View incoming accounting partner requests and proposals inbox',
         org: {
           get: 'Read organization profile via accounting partner API',
         },
@@ -48791,6 +48793,7 @@ export const en = {
         },
         document_request: {
           create: 'Create a document request via accounting partner API',
+          fulfill: 'Attach a supporting document to fulfill an accounting partner request',
         },
         proposal: {
           journal: {
