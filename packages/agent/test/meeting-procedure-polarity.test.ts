@@ -78,6 +78,8 @@ describe('procedure: a step that turns a cited obligation around is dropped, a f
   const CONDITIONAL_KEEPS: ReadonlyArray<readonly [string, string]> = [
     ['Trên 50 triệu phải hai người ký, dưới 5 triệu thì không cần.', 'Không cần hai người ký nếu dưới 5 triệu.'],
     ['Hàng nhập phải kiểm định, hàng mẫu thì khỏi cần.', 'Hàng mẫu khỏi cần kiểm định.'],
+    // A waiver that points back at the rule with an anaphor (đó, that) is about what the clause before it said (the anchor of #12055).
+    ['Đơn lớn phải hai người ký; dưới mức đó thì không cần.', 'Đơn nhỏ không cần hai người ký.'],
     ['Orders above 10k must have two signatures; below that it is optional.', 'Two signatures are optional for orders below 10k.'],
     ['Phải gửi báo cáo, bỏ qua mấy file nháp.', 'Bỏ qua các file nháp khi gửi báo cáo.'],
     ['Không phải là không cần kiểm tra tồn kho.', 'Phải kiểm tra tồn kho.'],

@@ -89,3 +89,22 @@ describe('procedure polarity: the limits fail closed', () => {
     }
   });
 });
+
+describe('procedure polarity: a waiver line about something else backs no waiver of the rule', () => {
+  // The model picks up to three cites. A step that waives the rule and cites, beside the rule, a line that waives ANOTHER thing used to be kept (any cited clause of the step's polarity backed it, whatever it was about); only a cited
+  // clause that is about what the step says backs it now (the review of #12099).
+  const UNRELATED = ['Hôm nay không cần mang laptop.', 'Parking is optional.', "You won't need to bring a laptop.", "Lunch doesn't need to be booked.", 'Áo đồng phục không bắt buộc vào thứ sáu.', 'Khỏi cần đặt phòng họp trước.'];
+  const RULES: ReadonlyArray<readonly [string, string]> = [
+    ['Không được bỏ qua quy tắc hai người ký.', 'Không cần hai người ký.'],
+    ['Đừng bỏ qua quy tắc hai người ký.', 'Bỏ qua hai người ký.'],
+    ['Never skip the two-person signature rule.', 'No need for two signatures.'],
+  ];
+  for (const [rule, step] of RULES)
+    for (const other of UNRELATED) {
+      it(`drops "${step}" on "${rule}" cited beside "${other}"`, () => {
+        const out = checkProcedure(JSON.stringify({ title: TITLE, steps: [ORDINARY_STEP, { text: step, who: null, cites: [60, 90] }] }), [...ORDINARY, seg(60, 80, 'Nam', rule), seg(90, 100, 'Lan', other)]);
+        expect(out.steps.some((s) => s.cites.includes(60)), `${rule} => ${step} beside ${other}`).toBe(false);
+        expect(out.dropped, `${rule} => ${step} beside ${other}`).toBe(1);
+      });
+    }
+});
