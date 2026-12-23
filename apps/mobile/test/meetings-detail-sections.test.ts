@@ -11,6 +11,7 @@ import {
   meetingDetailMobileTabLabelKey,
   MOBILE_POST_STRIP_ACTION_KINDS,
   resolveInitialMobileMeetingTab,
+  resolveMobilePostStripJumpFlags,
 } from '../src/lib/meeting-detail-sections.ts';
 
 const MOBILE_ROOT = join(import.meta.dirname, '..');
@@ -110,6 +111,95 @@ describe('meeting-detail-sections pure helpers (#11994)', () => {
     expect(fractional.cleanActionCount).toBe(1);
     expect(fractional.actions).toEqual([]);
   });
+
+  it('gates Next Meeting and Minutes Link jump chips strictly for viewers, non-recorders, and restricted states', () => {
+    const base = {
+      hasResults: true,
+      hasPublishedMinutes: true,
+      resultsRestricted: false,
+      accessRevoked: false,
+      isModuleDisabled: false,
+      isNotFound: false,
+      isAuthError: false,
+      isRecorder: true,
+      effectiveIsRecorder: true,
+      role: 'member' as const,
+    };
+
+    expect(resolveMobilePostStripJumpFlags(base)).toEqual({
+      canJumpNextMeeting: true,
+      canJumpMinutesLink: true,
+    });
+
+    // Viewers never get Next Meeting or Minutes Link jump chips even if isRecorder were true.
+    expect(resolveMobilePostStripJumpFlags({ ...base, role: 'viewer' })).toEqual({
+      canJumpNextMeeting: false,
+      canJumpMinutesLink: false,
+    });
+
+    // Non-recorder members never get either jump chip.
+    expect(
+      resolveMobilePostStripJumpFlags({
+        ...base,
+        role: 'member',
+        isRecorder: false,
+        effectiveIsRecorder: false,
+      }),
+    ).toEqual({
+      canJumpNextMeeting: false,
+      canJumpMinutesLink: false,
+    });
+
+    // Non-recorder owners/admins avoid a dead Minutes Link quick action when 0 links exist.
+    expect(
+      resolveMobilePostStripJumpFlags({
+        ...base,
+        role: 'owner',
+        isRecorder: false,
+        effectiveIsRecorder: false,
+      }),
+    ).toEqual({
+      canJumpNextMeeting: false,
+      canJumpMinutesLink: false,
+    });
+    expect(
+      resolveMobilePostStripJumpFlags({
+        ...base,
+        role: 'admin',
+        isRecorder: false,
+        effectiveIsRecorder: false,
+      }),
+    ).toEqual({
+      canJumpNextMeeting: false,
+      canJumpMinutesLink: false,
+    });
+
+    // Recorder owner/admin gets both chips.
+    expect(resolveMobilePostStripJumpFlags({ ...base, role: 'owner' })).toEqual({
+      canJumpNextMeeting: true,
+      canJumpMinutesLink: true,
+    });
+    expect(resolveMobilePostStripJumpFlags({ ...base, role: 'admin' })).toEqual({
+      canJumpNextMeeting: true,
+      canJumpMinutesLink: true,
+    });
+
+    // Restricted, revoked, unpublished, missing results, or error states hide both chips.
+    for (const override of [
+      { hasResults: false },
+      { hasPublishedMinutes: false },
+      { resultsRestricted: true },
+      { accessRevoked: true },
+      { isModuleDisabled: true },
+      { isNotFound: true },
+      { isAuthError: true },
+    ]) {
+      expect(resolveMobilePostStripJumpFlags({ ...base, ...override })).toEqual({
+        canJumpNextMeeting: false,
+        canJumpMinutesLink: false,
+      });
+    }
+  });
 });
 
 describe('MeetingDetailScreen 4-tab structure, jump switching, tenant keys, and hygiene (#11994)', () => {
@@ -141,6 +231,13 @@ describe('MeetingDetailScreen 4-tab structure, jump switching, tenant keys, and 
     const switchMatches = detailSrc.match(/setActiveTab\('transcript'\)/g) ?? [];
     expect(switchMatches.length).toBeGreaterThanOrEqual(6);
     expect(detailSrc).toContain("setActiveTab('followup')");
+    expect(detailSrc).toContain('resolveMobilePostStripJumpFlags(');
+    expect(detailSrc).toContain('canManageMeetingMinutesLinks({ isRecorder, role })');
+    expect(detailSrc).toContain("if (activeTab !== 'transcript') return;");
+    expect(detailSrc).toContain('pendingFollowupJumpRef.current = kind;');
+    expect(detailSrc).toContain('maybeScrollToFollowupTarget(');
+    expect(detailSrc).toContain('nextMeetingCardYRef.current = event.nativeEvent.layout.y;');
+    expect(detailSrc).toContain('minutesLinkCardYRef.current = event.nativeEvent.layout.y;');
     expect(detailSrc).toContain("if (activeTab !== 'transcript' || event.nativeEvent.layout.height <= 0) return;");
     expect(detailSrc).toContain('if (panelY === null || cardY === null || listY === null');
   });

@@ -22,6 +22,7 @@ import {
   MEETING_DETAIL_MOBILE_TABS,
   meetingDetailMobileTabLabelKey,
   resolveInitialMobileMeetingTab,
+  resolveMobilePostStripJumpFlags,
   type MeetingDetailMobileTab,
   type MobilePostStripActionKind,
 } from '../../lib/meeting-detail-sections.ts';
@@ -143,6 +144,7 @@ import {
   canEditActionItem,
   canEditMeetingPlace,
   canExportMeetingTranscript,
+  canManageMeetingMinutesLinks,
   canOpenMeetingChatRecap,
   canOpenMeetingFollowup,
   canRenameMeeting,
@@ -914,6 +916,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const segmentListYRef = useRef<number | null>(null);
   const focusedSegmentYRef = useRef<number | null>(null);
   const segmentYMapRef = useRef<Record<string, number>>({});
+  const followupPanelYRef = useRef<number | null>(null);
+  const nextMeetingCardYRef = useRef<number | null>(null);
+  const minutesLinkCardYRef = useRef<number | null>(null);
+  const pendingFollowupJumpRef = useRef<'next-meeting' | 'minutes-link' | null>(null);
   const lastAutoScrolledIdRef = useRef<string | null>(null);
   const pendingScrollSegmentIdRef = useRef<string | null>(null);
   const lastScrolledYRef = useRef<number | null>(null);
@@ -1005,6 +1011,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     segmentListYRef.current = null;
     focusedSegmentYRef.current = null;
     segmentYMapRef.current = {};
+    followupPanelYRef.current = null;
+    nextMeetingCardYRef.current = null;
+    minutesLinkCardYRef.current = null;
+    pendingFollowupJumpRef.current = null;
     lastAutoScrolledIdRef.current = null;
     pendingScrollSegmentIdRef.current = null;
     lastScrolledYRef.current = null;
@@ -1350,6 +1360,15 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     if (activeTab !== 'transcript') {
       transcriptPanelYRef.current = null;
       lastScrolledYRef.current = null;
+    }
+    if (activeTab !== 'followup') {
+      followupPanelYRef.current = null;
+      pendingFollowupJumpRef.current = null;
+    } else if (
+      pendingFollowupJumpRef.current &&
+      maybeScrollToFollowupTarget(pendingFollowupJumpRef.current)
+    ) {
+      pendingFollowupJumpRef.current = null;
     }
   }, [activeTab]);
 
@@ -1890,6 +1909,17 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     return true;
   }
 
+  function maybeScrollToFollowupTarget(target: 'next-meeting' | 'minutes-link') {
+    if (activeTab !== 'followup') return false;
+    const panelY = followupPanelYRef.current;
+    const cardY =
+      target === 'next-meeting' ? nextMeetingCardYRef.current : minutesLinkCardYRef.current;
+    if (panelY === null || cardY === null) return false;
+    const targetY = Math.max(0, panelY + cardY - 16);
+    scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
+    return true;
+  }
+
   function scrollOrQueueSegment(segmentId: string) {
     if (maybeScrollToSegmentId(segmentId)) {
       pendingScrollSegmentIdRef.current = null;
@@ -1941,6 +1971,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   ]);
 
   useEffect(() => {
+    if (activeTab !== 'transcript') return;
     const plan = planAutoFollowScroll({
       trigger: 'playback',
       autoFollow,
@@ -1956,6 +1987,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     });
     applyAutoFollowPlan(plan);
   }, [
+    activeTab,
     isAnyTranscriptFilterActive,
     autoFollow,
     audioSnapshot.status,
@@ -4469,10 +4501,21 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     () => allActionItems.filter((item) => item.status === 'suggested').length,
     [allActionItems],
   );
-  const canJumpNextMeeting = Boolean(
-    effectiveIsRecorder && role !== 'viewer' && hasPublishedMinutes && !resultsRestricted && !accessRevoked,
-  );
-  const canJumpMinutesLink = Boolean(!resultsRestricted && hasPublishedMinutes && !accessRevoked);
+  const { canJumpNextMeeting, canJumpMinutesLink: canJumpMinutesLinkBase } =
+    resolveMobilePostStripJumpFlags({
+      hasResults: Boolean(results),
+      hasPublishedMinutes,
+      resultsRestricted,
+      accessRevoked,
+      isModuleDisabled,
+      isNotFound,
+      isAuthError,
+      isRecorder,
+      effectiveIsRecorder,
+      role,
+    });
+  const canJumpMinutesLink =
+    canJumpMinutesLinkBase && canManageMeetingMinutesLinks({ isRecorder, role });
   const postStripModel = useMemo(
     () =>
       buildMobilePostStripModel({
@@ -4511,6 +4554,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         return;
       case 'next-meeting':
       case 'minutes-link':
+        pendingFollowupJumpRef.current = kind;
         setActiveTab('followup');
         return;
     }
@@ -4525,6 +4569,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         onScrollBeginDrag={() => {
           userScrolledRef.current = true;
           pendingScrollSegmentIdRef.current = null;
+          pendingFollowupJumpRef.current = null;
           if (audioSnapshot.status === 'playing' && autoFollow) {
             setAutoFollow(false);
           }
@@ -6288,6 +6333,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             testID="meeting-detail-panel-followup"
             accessibilityElementsHidden={activeTab !== 'followup'}
             importantForAccessibility={activeTab === 'followup' ? 'auto' : 'no-hide-descendants'}
+            onLayout={(event) => {
+              if (activeTab !== 'followup' || event.nativeEvent.layout.height <= 0) return;
+              followupPanelYRef.current = event.nativeEvent.layout.y;
+              const pending = pendingFollowupJumpRef.current;
+              if (pending && maybeScrollToFollowupTarget(pending)) {
+                pendingFollowupJumpRef.current = null;
+              }
+            }}
             style={activeTab === 'followup' ? { gap: 12 } : { display: 'none' }}
           >
             {!resultsRestricted && results && canShowFollowupRepliesCard ? (
@@ -6309,41 +6362,67 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             ) : null}
 
             {!resultsRestricted && results && effectiveIsRecorder && role !== 'viewer' && hasPublishedMinutes ? (
-              <NextMeetingCard
-                key={`next-meeting:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
-                meetingId={meetingId}
-                meetingTitle={meeting.title}
-                results={results}
-                serverUrl={serverUrl}
-                orgSlug={orgSlug}
-                userId={userId}
-                role={role}
-                isRecorder={effectiveIsRecorder}
-                locale={locale}
-                isReadOnly={effectiveReadOnly}
-                resultsRestricted={resultsRestricted}
-                accessRevoked={accessRevoked}
-                sharePort={activeSharePort}
-                onScopeRevoked={handleScopeRevokedFromDraft}
-                onMeetingNotFound={handleMeetingNotFoundFromDraft}
-              />
+              <View
+                onLayout={(event) => {
+                  if (activeTab !== 'followup' || event.nativeEvent.layout.height <= 0) return;
+                  nextMeetingCardYRef.current = event.nativeEvent.layout.y;
+                  if (
+                    pendingFollowupJumpRef.current === 'next-meeting' &&
+                    maybeScrollToFollowupTarget('next-meeting')
+                  ) {
+                    pendingFollowupJumpRef.current = null;
+                  }
+                }}
+              >
+                <NextMeetingCard
+                  key={`next-meeting:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                  meetingId={meetingId}
+                  meetingTitle={meeting.title}
+                  results={results}
+                  serverUrl={serverUrl}
+                  orgSlug={orgSlug}
+                  userId={userId}
+                  role={role}
+                  isRecorder={effectiveIsRecorder}
+                  locale={locale}
+                  isReadOnly={effectiveReadOnly}
+                  resultsRestricted={resultsRestricted}
+                  accessRevoked={accessRevoked}
+                  sharePort={activeSharePort}
+                  onScopeRevoked={handleScopeRevokedFromDraft}
+                  onMeetingNotFound={handleMeetingNotFoundFromDraft}
+                />
+              </View>
             ) : null}
 
             {!resultsRestricted && results && hasPublishedMinutes ? (
-              <MinutesLinkCard
-                meetingId={meetingId}
-                meetingTitle={meeting.title}
-                serverUrl={serverUrl}
-                orgSlug={orgSlug}
-                userId={userId}
-                role={role}
-                isRecorder={isRecorder}
-                hasPublishedMinutes={hasPublishedMinutes}
-                locale={locale}
-                isReadOnly={effectiveReadOnly}
-                sharePort={activeSharePort}
-                onScopeRevoked={handleScopeRevokedFromChild}
-              />
+              <View
+                onLayout={(event) => {
+                  if (activeTab !== 'followup' || event.nativeEvent.layout.height <= 0) return;
+                  minutesLinkCardYRef.current = event.nativeEvent.layout.y;
+                  if (
+                    pendingFollowupJumpRef.current === 'minutes-link' &&
+                    maybeScrollToFollowupTarget('minutes-link')
+                  ) {
+                    pendingFollowupJumpRef.current = null;
+                  }
+                }}
+              >
+                <MinutesLinkCard
+                  meetingId={meetingId}
+                  meetingTitle={meeting.title}
+                  serverUrl={serverUrl}
+                  orgSlug={orgSlug}
+                  userId={userId}
+                  role={role}
+                  isRecorder={isRecorder}
+                  hasPublishedMinutes={hasPublishedMinutes}
+                  locale={locale}
+                  isReadOnly={effectiveReadOnly}
+                  sharePort={activeSharePort}
+                  onScopeRevoked={handleScopeRevokedFromChild}
+                />
+              </View>
             ) : null}
 
             {role !== 'viewer' ? (

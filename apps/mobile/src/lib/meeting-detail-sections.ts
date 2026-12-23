@@ -60,6 +60,48 @@ export interface MobilePostStripModel {
   actions: readonly MobilePostStripAction[];
 }
 
+export type MobileMeetingRole = 'owner' | 'admin' | 'member' | 'viewer';
+
+export interface MobilePostStripJumpFlagsInput {
+  hasResults: boolean;
+  hasPublishedMinutes: boolean;
+  resultsRestricted: boolean;
+  accessRevoked: boolean;
+  isModuleDisabled?: boolean;
+  isNotFound?: boolean;
+  isAuthError?: boolean;
+  isRecorder: boolean;
+  effectiveIsRecorder: boolean;
+  role: MobileMeetingRole;
+}
+
+export interface MobilePostStripJumpFlags {
+  canJumpNextMeeting: boolean;
+  canJumpMinutesLink: boolean;
+}
+
+export function resolveMobilePostStripJumpFlags(
+  input: MobilePostStripJumpFlagsInput,
+): MobilePostStripJumpFlags {
+  const canBaseJump =
+    input.hasResults &&
+    input.hasPublishedMinutes &&
+    !input.resultsRestricted &&
+    !input.accessRevoked &&
+    !input.isModuleDisabled &&
+    !input.isNotFound &&
+    !input.isAuthError &&
+    input.role !== 'viewer';
+
+  return {
+    canJumpNextMeeting: canBaseJump && input.effectiveIsRecorder,
+    // Recorder-only quick-action jump guarantees MinutesLinkCard renders even when zero links
+    // exist yet (viewers and non-recorder members cannot manage links; non-recorder owners/admins
+    // only see MinutesLinkCard when existing links are present and can access it in Follow-up).
+    canJumpMinutesLink: canBaseJump && input.isRecorder,
+  };
+}
+
 export function resolveInitialMobileMeetingTab(
   initialSegmentId: string | null | undefined,
 ): MeetingDetailMobileTab {
