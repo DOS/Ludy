@@ -623,6 +623,7 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
           cancelledCount: 0,
           syncedCount: 0,
           unsyncedApprovedCount: 0,
+          eligibleRevenueVnd: '0',
           grossCommissionVnd: '0',
           totalClawbackVnd: '0',
           rawNetVnd: '0',

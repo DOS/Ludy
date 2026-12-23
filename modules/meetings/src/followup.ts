@@ -23,7 +23,9 @@ import {
   followupAddress,
   followupBilingualFixedWords,
   followupClean,
+  followupIsExternalAddress,
   followupNoteProblem,
+  followupOwnDomainsOf,
   followupSubjectProblem,
   followupWordsProblem,
   zFollowupDraft,
@@ -365,6 +367,38 @@ async function memberProfiles(trx: Trx, userIds: readonly string[]): Promise<Arr
   return rows.map((p) => ({ userId: p.user_id, email: p.email, name: p.display_name ?? p.email.split('@')[0] ?? '' }));
 }
 
+// The most members read to find the org's own mail domains: a small org has a handful, and the answer is the distinct domains of the members' addresses (#12169).
+const OWN_DOMAIN_MEMBER_LIMIT = 1000;
+
+// The org's own mail domains for the external flag (#12169), the one function the draft and the send both call:
+// - the domains of the addresses of the members who are NOT `viewer` (owner, admin, editor, member), chosen in SQL. A viewer is how a contractor or a client is let in to read, so a viewer on agency.example does not make that
+//   domain the org's own. A person added with the full `member` role does count: that is the org's own choice of who is inside;
+// - plus the domain its transactional mail leaves from, when the org has a verified sender domain (the email module's own answer, `email.sender.from`: a verified sender domain, the default first).
+// Free mail is never one (a member's gmail address makes no own domain), and neither is a bare public suffix (com.vn). A deployment without the email module, or a refusal of that query (a DomainError: the module is off for the org,
+// the actor has no access), leaves the sender domain out, and an address on a domain left out is flagged as outside: the safe side. Any other failure (a SQL error aborts the transaction, so a swallowed one would only break the
+// next statement) is not caught here and surfaces, so the send fails closed. Domains only, never an address, go back to the caller.
+async function internalDomains(ctx: { trx: Trx; orgId: string; query: QueryContext['query'] }): Promise<string[]> {
+  const members = await ctx.trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select('user_id')
+    .where('org_id', '=', ctx.orgId)
+    .where('role', '<>', 'viewer')
+    .orderBy('created_at')
+    .orderBy('user_id')
+    .limit(OWN_DOMAIN_MEMBER_LIMIT)
+    .execute();
+  const profiles = await memberProfiles(ctx.trx, members.map((m) => m.user_id));
+  const addresses = profiles.map((p) => p.email);
+  try {
+    const from = await ctx.query<{ ok: boolean; domain: string | null }>('email.sender.from', { stream: 'transactional' });
+    if (from.status === 'ok' && from.value.ok && from.value.domain) addresses.push(`sender@${from.value.domain}`);
+  } catch (error) {
+    // No sender domain to add: the members' domains stand alone. Only the module's own refusal is read this way.
+    if (!(error instanceof DomainError)) throw error;
+  }
+  return followupOwnDomainsOf(addresses);
+}
+
 interface Candidate {
   kind: 'attendee' | 'party';
   id: string;
@@ -547,7 +581,9 @@ export const followupDraft = defineQuery({
     const lang = resolved.lang;
     const suggested = (await candidates(ctx.trx, ctx.orgId, input.meetingId, userId, resolved.stage)).slice(0, FOLLOWUP_RECIPIENTS_MAX);
     const sent = await alreadySentTo(ctx, input.meetingId, suggested.map((c) => c.email));
-    const recipients: FollowupRecipient[] = suggested.map((c) => ({ kind: c.kind, id: c.id, name: c.name, email: c.email, alreadySent: sent.has(c.email) }));
+    // The recipients on a domain outside the org are flagged (#12169): the dialog asks the recorder's tick for each, as the send does.
+    const orgDomains = await internalDomains(ctx);
+    const recipients: FollowupRecipient[] = suggested.map((c) => ({ kind: c.kind, id: c.id, name: c.name, email: c.email, alreadySent: sent.has(c.email), external: followupIsExternalAddress(c.email, orgDomains) }));
     return zFollowupDraft.parse({
       meetingId: input.meetingId,
       lang,
@@ -561,6 +597,7 @@ export const followupDraft = defineQuery({
       facts: resolved.facts,
       words: resolved.secondary ? followupBilingualFixedWords(day) : followupFixedWords(lang, day),
       recipients,
+      internalDomains: orgDomains,
       sendsLeft: Math.max(0, FOLLOWUP_SENDS_PER_MEETING_PER_DAY - (await sendsToday(ctx, input.meetingId, cutoff))),
     });
   },
@@ -749,13 +786,25 @@ export const followupSend = defineCommand({
     }
     if (addresses.length > FOLLOWUP_RECIPIENTS_MAX) throw new DomainError('TOO_MANY_RECIPIENTS', 422, `Một thư cảm ơn gửi tối đa cho ${FOLLOWUP_RECIPIENTS_MAX} người`);
     // Anyone who is not a suggested recipient for this stage (and not the recorder) is flagged: the recorder ticks each such address before the send.
-    const known = new Set((await candidates(ctx.trx, ctx.orgId, input.meetingId, userId, input.stage)).map((c) => c.email));
+    const suggestedNow = await candidates(ctx.trx, ctx.orgId, input.meetingId, userId, input.stage);
+    const known = new Set(suggestedNow.map((c) => c.email));
+    // A contact linked to the meeting (a person the recorder linked on purpose) is exempt from the domain rule and keeps no tick, but carries the "external" label in the dialog; a contact that is also a reader is read as a reader (#12169).
+    const attendees = new Set(suggestedNow.filter((c) => c.kind === 'attendee').map((c) => c.email));
+    const linkedContacts = new Set(suggestedNow.filter((c) => c.kind === 'party' && !attendees.has(c.email)).map((c) => c.email));
     const confirmed = new Set(input.confirmedOutsiders.map((a) => followupAddress(a)).filter((a): a is string => a !== null));
     const own = (await memberProfiles(ctx.trx, [userId])).map((p) => followupAddress(p.email));
-    const outsiders = addresses.filter((a) => !known.has(a) && !own.includes(a));
+    // (#12169) A reader on a domain outside the org's own, or on free mail, needs the tick like an address typed or taken from the invite: the flag is the domain's as well as the meeting's, decided here whatever the client sent. The recorder's own
+    // address and the contacts linked to the meeting need none.
+    const orgDomains = await internalDomains(ctx);
+    const notInMeeting = addresses.filter((a) => !own.includes(a) && !linkedContacts.has(a) && !known.has(a));
+    // A reader the meeting knows but whose domain is outside: counted apart, so `outsiders` keeps its meaning (not in the meeting).
+    const domainFlagged = addresses.filter((a) => !own.includes(a) && !linkedContacts.has(a) && known.has(a) && followupIsExternalAddress(a, orgDomains));
+    const outsiders = [...notInMeeting, ...domainFlagged];
     const unconfirmed = outsiders.filter((a) => !confirmed.has(a));
     if (unconfirmed.length > 0) {
-      throw new DomainError('RECIPIENT_NOT_CONFIRMED', 409, 'Có người nhận không thuộc cuộc họp này; hãy đánh dấu từng địa chỉ để xác nhận', undefined, { audit: { outsiders: unconfirmed.length } });
+      // Counts only: those not in the meeting, and the rest (readers flagged by their domain).
+      const unconfirmedNotInMeeting = notInMeeting.filter((a) => !confirmed.has(a));
+      throw new DomainError('RECIPIENT_NOT_CONFIRMED', 409, 'Có người nhận ngoài cuộc họp hoặc ngoài tên miền của tổ chức; hãy đánh dấu từng địa chỉ để xác nhận', undefined, { audit: { outsiders: unconfirmedNotInMeeting.length, domainFlagged: unconfirmed.length - unconfirmedNotInMeeting.length } });
     }
 
     const batches = await sendsToday(ctx, input.meetingId, cutoff);
@@ -812,7 +861,8 @@ export const followupSend = defineCommand({
       meetingId: input.meetingId,
       batchId,
       recipientCount: addresses.length,
-      outsiders: outsiders.length,
+      outsiders: notInMeeting.length,
+      domainFlagged: domainFlagged.length,
       repeated: repeats.size,
       queued,
       suppressed,

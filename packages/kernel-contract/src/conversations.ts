@@ -1001,6 +1001,43 @@ export const zConversationCounted = z.strictObject({
 });
 export type ConversationCounted = z.infer<typeof zConversationCounted>;
 
+// Grouped facet counts for the 3-column Customer Inbox (#12162): assignee views (open threads),
+// status counts, kind counts, and per-channel open/unread counts scoped strictly to channels and
+// conversations visible to the caller under tenant RLS and conversation_access RBAC.
+export const zConversationInboxFacetsInput = z.strictObject({
+  status: zConversationStatus.optional(),
+  kind: zConversationKind.optional(),
+  connectionId: zId.optional(),
+});
+export type ConversationInboxFacetsInput = z.infer<typeof zConversationInboxFacetsInput>;
+export const zConversationChannelFacet = z.strictObject({
+  connectionId: zId,
+  provider: z.string(),
+  displayName: z.string(),
+  openCount: z.number().int().min(0),
+  unreadCount: z.number().int().min(0),
+});
+export type ConversationChannelFacet = z.infer<typeof zConversationChannelFacet>;
+export const zConversationInboxFacets = z.strictObject({
+  byAssignee: z.strictObject({
+    me: z.number().int().min(0),
+    unassigned: z.number().int().min(0),
+  }),
+  byStatus: z.strictObject({
+    new: z.number().int().min(0),
+    pending: z.number().int().min(0),
+    resolved: z.number().int().min(0),
+  }),
+  byKind: z.strictObject({
+    comment_thread: z.number().int().min(0),
+    direct: z.number().int().min(0),
+    email: z.number().int().min(0),
+    lead: z.number().int().min(0),
+  }),
+  byChannel: z.array(zConversationChannelFacet),
+});
+export type ConversationInboxFacets = z.infer<typeof zConversationInboxFacets>;
+
 // The comment threads still New (nobody has answered or resolved them) under each of the posts a screen shows (#3298): one grouped read for the whole
 // page of the post list or the calendar. Only a post with at least one is listed; a count carries no text and no name.
 export const zConversationPostCounts = z.strictObject({
@@ -1832,3 +1869,236 @@ export const zConversationCampaignReplyRecordedEvent = z.strictObject({
   campaignMailMessageId: zId,
 });
 export type ConversationCampaignReplyRecordedEvent = z.infer<typeof zConversationCampaignReplyRecordedEvent>;
+
+// Smart routing & team auto-assignment rules, optional overdue-reply threshold, and Uy workload bottleneck digest (#12124, Wave D4).
+// Auto-assignment is OFF by default so 1-person OPCs need zero setup; routing is 100% deterministic (0 model calls per message).
+export const CONVERSATION_ROUTING_PROVIDERS = [
+  'sandbox',
+  'facebook_page',
+  'instagram',
+  'threads',
+  'zalo_oa',
+  'whatsapp',
+  'telegram',
+  'youtube',
+  'google_business',
+  'tiktok_shop',
+  'email',
+  'bio_inquiry',
+] as const;
+export type ConversationRoutingProvider = (typeof CONVERSATION_ROUTING_PROVIDERS)[number];
+export const CONVERSATION_ROUTING_ASSIGN_MODES = ['member', 'round_robin'] as const;
+export type ConversationRoutingAssignMode = (typeof CONVERSATION_ROUTING_ASSIGN_MODES)[number];
+export const CONVERSATION_ROUTING_FALLBACK_MODES = ['unassigned', 'round_robin'] as const;
+export type ConversationRoutingFallbackMode = (typeof CONVERSATION_ROUTING_FALLBACK_MODES)[number];
+export const CONVERSATION_ROUTING_RULES_MAX = 50;
+export const CONVERSATION_ROUTING_NAME_MAX = 120;
+export const CONVERSATION_ROUTING_KEYWORDS_MAX = 20;
+export const CONVERSATION_ROUTING_KEYWORD_MAX = 60;
+export const CONVERSATION_ROUTING_POOL_MAX = 50;
+export const OVERDUE_REPLY_MINUTES_MIN = 5;
+export const OVERDUE_REPLY_MINUTES_MAX = 10_080;
+export const OVERDUE_REPLY_DEFAULT_MINUTES = 30;
+export const WORKLOAD_DIGEST_DAYS_DEFAULT = 7;
+export const WORKLOAD_DIGEST_DAYS_MIN = 1;
+export const WORKLOAD_DIGEST_DAYS_MAX = 30;
+export const ROUTING_PROPOSAL_ACTIONS = ['create_rule', 'enable_round_robin_fallback'] as const;
+export type RoutingProposalAction = (typeof ROUTING_PROPOSAL_ACTIONS)[number];
+
+export const zConversationRoutingProvider = z.enum(CONVERSATION_ROUTING_PROVIDERS);
+export const zConversationRoutingAssignMode = z.enum(CONVERSATION_ROUTING_ASSIGN_MODES);
+export const zConversationRoutingFallbackMode = z.enum(CONVERSATION_ROUTING_FALLBACK_MODES);
+
+export const zConversationRoutingSettings = z.strictObject({
+  routingEnabled: z.boolean(),
+  fallbackMode: zConversationRoutingFallbackMode,
+  overdueReplyMinutes: z.number().int().min(OVERDUE_REPLY_MINUTES_MIN).max(OVERDUE_REPLY_MINUTES_MAX).nullable(),
+});
+export type ConversationRoutingSettings = z.infer<typeof zConversationRoutingSettings>;
+
+const zRoutingKeyword = z.string().trim().min(1).max(CONVERSATION_ROUTING_KEYWORD_MAX).refine(noNul, 'NUL character');
+const zRoutingKeywords = z
+  .array(zRoutingKeyword)
+  .max(CONVERSATION_ROUTING_KEYWORDS_MAX)
+  .transform((items) => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of items) {
+      const key = item.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+    }
+    return out;
+  });
+
+const zRoutingPool = z
+  .array(zId)
+  .max(CONVERSATION_ROUTING_POOL_MAX)
+  .transform((items) => [...new Set(items)]);
+
+export const zConversationRoutingRuleView = z.strictObject({
+  id: zId,
+  name: z.string(),
+  priority: z.number().int(),
+  enabled: z.boolean(),
+  channelProvider: zConversationRoutingProvider.nullable(),
+  channelConnectionId: zId.nullable(),
+  conversationKind: zConversationKind.nullable(),
+  keywordTags: z.array(z.string()),
+  assignMode: zConversationRoutingAssignMode,
+  assigneeUserId: zId.nullable(),
+  poolUserIds: z.array(zId),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ConversationRoutingRuleView = z.infer<typeof zConversationRoutingRuleView>;
+
+export const zConversationRoutingRuleList = z.strictObject({
+  rules: z.array(zConversationRoutingRuleView),
+});
+export type ConversationRoutingRuleList = z.infer<typeof zConversationRoutingRuleList>;
+
+const routingRuleModeRefinement = (
+  value: { assignMode: ConversationRoutingAssignMode; assigneeUserId: string | null },
+  ctx: z.RefinementCtx,
+) => {
+  if (value.assignMode === 'member' && value.assigneeUserId === null) {
+    ctx.addIssue({ code: 'custom', path: ['assigneeUserId'], message: 'assigneeUserId is required when assignMode is member' });
+  }
+  if (value.assignMode === 'round_robin' && value.assigneeUserId !== null) {
+    ctx.addIssue({ code: 'custom', path: ['assigneeUserId'], message: 'assigneeUserId must be null when assignMode is round_robin' });
+  }
+};
+
+export const zConversationRoutingRuleCreate = z
+  .strictObject({
+    name: z.string().trim().min(1).max(CONVERSATION_ROUTING_NAME_MAX).refine(noNul, 'NUL character'),
+    priority: z.number().int().min(0).max(10_000).optional(),
+    enabled: z.boolean().default(true),
+    channelProvider: zConversationRoutingProvider.nullable().default(null),
+    channelConnectionId: zId.nullable().default(null),
+    conversationKind: zConversationKind.nullable().default(null),
+    keywordTags: zRoutingKeywords.default([]),
+    assignMode: zConversationRoutingAssignMode,
+    assigneeUserId: zId.nullable().default(null),
+    poolUserIds: zRoutingPool.default([]),
+  })
+  .superRefine(routingRuleModeRefinement);
+export type ConversationRoutingRuleCreateInput = z.input<typeof zConversationRoutingRuleCreate>;
+
+export const zConversationRoutingRuleUpdate = z
+  .strictObject({
+    id: zId,
+    name: z.string().trim().min(1).max(CONVERSATION_ROUTING_NAME_MAX).refine(noNul, 'NUL character'),
+    priority: z.number().int().min(0).max(10_000).optional(),
+    enabled: z.boolean(),
+    channelProvider: zConversationRoutingProvider.nullable(),
+    channelConnectionId: zId.nullable(),
+    conversationKind: zConversationKind.nullable(),
+    keywordTags: zRoutingKeywords,
+    assignMode: zConversationRoutingAssignMode,
+    assigneeUserId: zId.nullable(),
+    poolUserIds: zRoutingPool,
+  })
+  .superRefine(routingRuleModeRefinement);
+export type ConversationRoutingRuleUpdateInput = z.input<typeof zConversationRoutingRuleUpdate>;
+
+export const zConversationRoutingRuleDelete = z.strictObject({ id: zId });
+export type ConversationRoutingRuleDeleteInput = z.infer<typeof zConversationRoutingRuleDelete>;
+
+export const zConversationRoutingRuleReorder = z.strictObject({
+  ruleIds: z
+    .array(zId)
+    .min(1)
+    .max(CONVERSATION_ROUTING_RULES_MAX)
+    .refine((ids) => new Set(ids).size === ids.length, 'Duplicate ruleIds'),
+});
+export type ConversationRoutingRuleReorderInput = z.infer<typeof zConversationRoutingRuleReorder>;
+
+export const zConversationAutoAssign = z.strictObject({
+  conversationId: zId,
+  force: z.boolean().optional(),
+});
+export type ConversationAutoAssignInput = z.infer<typeof zConversationAutoAssign>;
+
+export const zConversationAutoAssigned = z.strictObject({
+  conversationId: zId,
+  assigned: z.boolean(),
+  assigneeUserId: zId.nullable(),
+  matchedRuleId: zId.nullable(),
+  strategy: z.enum(['rule_member', 'rule_round_robin', 'fallback_round_robin', 'none']),
+  skippedReason: z.enum(['disabled', 'already_assigned', 'manual_override', 'no_eligible_member', 'no_match']).nullable(),
+});
+export type ConversationAutoAssigned = z.infer<typeof zConversationAutoAssigned>;
+
+export const zConversationWorkloadDigestInput = z.strictObject({
+  days: z.number().int().min(WORKLOAD_DIGEST_DAYS_MIN).max(WORKLOAD_DIGEST_DAYS_MAX).default(WORKLOAD_DIGEST_DAYS_DEFAULT),
+});
+export type ConversationWorkloadDigestInput = z.input<typeof zConversationWorkloadDigestInput>;
+
+export const zWorkloadMemberStat = z.strictObject({
+  userId: zId,
+  displayName: z.string(),
+  available: z.boolean(),
+  openCount: z.number().int().min(0),
+  newCount: z.number().int().min(0),
+  overdueCount: z.number().int().min(0),
+  repliedCount: z.number().int().min(0),
+  medianFirstReplyMinutes: z.number().int().min(0).nullable(),
+  sharePercent: z.number().int().min(0).max(100),
+});
+export type WorkloadMemberStat = z.infer<typeof zWorkloadMemberStat>;
+
+export const zWorkloadChannelStat = z.strictObject({
+  provider: z.string(),
+  openCount: z.number().int().min(0),
+  unassignedCount: z.number().int().min(0),
+  overdueCount: z.number().int().min(0),
+  medianFirstReplyMinutes: z.number().int().min(0).nullable(),
+});
+export type WorkloadChannelStat = z.infer<typeof zWorkloadChannelStat>;
+
+export const zConversationWorkloadDigest = z.strictObject({
+  windowDays: z.number().int().min(WORKLOAD_DIGEST_DAYS_MIN).max(WORKLOAD_DIGEST_DAYS_MAX),
+  generatedAt: z.string(),
+  routingEnabled: z.boolean(),
+  fallbackMode: zConversationRoutingFallbackMode,
+  overdueReplyMinutes: z.number().int().min(OVERDUE_REPLY_MINUTES_MIN).max(OVERDUE_REPLY_MINUTES_MAX).nullable(),
+  activeRuleCount: z.number().int().min(0),
+  totalOpen: z.number().int().min(0),
+  totalNew: z.number().int().min(0),
+  totalUnassigned: z.number().int().min(0),
+  totalOverdue: z.number().int().min(0),
+  medianFirstReplyMinutes: z.number().int().min(0).nullable(),
+  members: z.array(zWorkloadMemberStat),
+  channels: z.array(zWorkloadChannelStat),
+});
+export type ConversationWorkloadDigest = z.infer<typeof zConversationWorkloadDigest>;
+
+export const zConversationRoutingProposal = z.strictObject({
+  action: z.enum(ROUTING_PROPOSAL_ACTIONS),
+  title: z.string().min(1).max(140),
+  reason: z.string().min(1).max(400),
+  suggestedRule: z
+    .strictObject({
+      name: z.string().min(1).max(CONVERSATION_ROUTING_NAME_MAX),
+      channelProvider: zConversationRoutingProvider.nullable(),
+      conversationKind: zConversationKind.nullable(),
+      assignMode: zConversationRoutingAssignMode,
+      assigneeUserId: zId.nullable(),
+      poolUserIds: z.array(zId).max(CONVERSATION_ROUTING_POOL_MAX),
+    })
+    .nullable(),
+});
+export type ConversationRoutingProposal = z.infer<typeof zConversationRoutingProposal>;
+
+export const zConversationWorkloadDigestAiResult = z.strictObject({
+  status: z.enum(['ok', 'ai_off', 'budget_exceeded', 'unavailable']),
+  tainted: z.literal(true),
+  summary: z.string().nullable(),
+  bottlenecks: z.array(z.string().max(300)).max(5),
+  proposals: z.array(zConversationRoutingProposal).max(3),
+  reasonCode: z.string().nullable(),
+});
+export type ConversationWorkloadDigestAiResult = z.infer<typeof zConversationWorkloadDigestAiResult>;

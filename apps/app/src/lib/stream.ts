@@ -231,7 +231,15 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
     case 'conversation_message': {
       const options = query.queryKey[1] as { input?: { conversationId?: unknown; olderPage?: unknown } } | undefined;
       if (path === 'conversations.list') return options?.input?.olderPage === undefined;
-      if (path === 'conversations.counts' || path === 'conversations.postCounts' || path === 'conversations.youtubeComments') return true;
+      if (
+        path === 'conversations.counts' ||
+        path === 'conversations.inboxFacets' ||
+        path === 'conversations.postCounts' ||
+        path === 'conversations.youtubeComments' ||
+        path === 'conversations.workloadDigest'
+      ) {
+        return true;
+      }
       if (path === 'crm.deals.timeline') {
         if (id === STREAM_HINT_MANY_ID) return true;
         const cached = query.state.data as DealTimelineCacheData | undefined;

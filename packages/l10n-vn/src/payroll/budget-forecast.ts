@@ -323,17 +323,20 @@ function invalid(what: string): PayrollRefusedError {
   return new PayrollRefusedError('invalid_input', `invalid payroll budget input: ${what}`);
 }
 
-function parseNonNegative(name: string, value: string | undefined, required = false): Decimal {
+function parseSignedDecimal(name: string, value: string | undefined, required = false): Decimal {
   if (required && (value === undefined || value.trim() === '')) {
     throw invalid(`${name} is required`);
   }
   if (value === undefined || value.trim() === '') return ZERO;
-  let parsed: Decimal;
   try {
-    parsed = money(value);
+    return money(value);
   } catch {
     throw invalid(`${name} is not a decimal amount`);
   }
+}
+
+function parseNonNegative(name: string, value: string | undefined, required = false): Decimal {
+  const parsed = parseSignedDecimal(name, value, required);
   if (parsed.isNegative()) throw invalid(`${name} must not be negative`);
   return parsed;
 }
@@ -1232,7 +1235,7 @@ export function calculateBudgetVariance(input: BudgetVarianceInput): BudgetVaria
 export function calculatePayrollRevenueRatio(input: PayrollRevenueRatioInput): PayrollRevenueRatioResult {
   const { roundAmt, fmtAmt } = resolveCurrencyScale(input.currency);
   const payrollCost = roundAmt(parseNonNegative('payrollCostVnd', input.payrollCostVnd, true));
-  const revenue = roundAmt(parseNonNegative('revenueVnd', input.revenueVnd, true));
+  const revenue = roundAmt(parseSignedDecimal('revenueVnd', input.revenueVnd, true));
   const target =
     input.targetPayrollPctOfRevenue !== undefined && input.targetPayrollPctOfRevenue !== null
       ? parseNonNegative('targetPayrollPctOfRevenue', input.targetPayrollPctOfRevenue)
@@ -1241,10 +1244,10 @@ export function calculatePayrollRevenueRatio(input: PayrollRevenueRatioInput): P
     throw invalid('targetPayrollPctOfRevenue must not exceed 100');
   }
 
-  if (revenue.isZero()) {
+  if (revenue.lessThanOrEqualTo(ZERO)) {
     return {
       payrollCostVnd: fmtAmt(payrollCost),
-      revenueVnd: '0',
+      revenueVnd: revenue.isZero() ? '0' : fmtAmt(revenue),
       payrollPctOfRevenue: null,
       targetPayrollPctOfRevenue: target !== null ? pct2(target) : null,
       variancePctPoints: null,

@@ -5,6 +5,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLinkItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -38,6 +39,7 @@ import {
   type NavMessage,
   type SettingsNavItem,
 } from '../lib/apps.ts';
+import { isCanonicalPinnablePath } from '../lib/app-rail-pins.ts';
 import { installedItems } from '../lib/modules.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
@@ -99,6 +101,7 @@ import { StatusLink } from './status-link.tsx';
 import { SupportLink } from './support-link.tsx';
 import { EntitySwitcher } from './entity-switcher.tsx';
 import { QuickCreateMenu } from './quick-create-menu.tsx';
+import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { ThemeSwitcher } from './theme-switcher.tsx';
 import { Logo } from './ui.tsx';
 
@@ -211,6 +214,8 @@ export interface ShellNavProps {
   secondaryCollapsed?: boolean;
   secondaryRef?: Ref<HTMLDivElement>;
   isGlobalPack?: boolean | undefined;
+  pinnedPaths?: ReadonlySet<string> | undefined;
+  onTogglePin?: ((to: NavItem['to']) => void) | undefined;
 }
 
 export type ClickModifierEvent = Pick<
@@ -267,6 +272,63 @@ const sidebarRowClass = (active: boolean) =>
     active ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
   );
 
+function NavItemPinMenu({
+  itemTo,
+  itemLabel,
+  labelKey,
+  pinned,
+  isDrawer,
+  onTogglePin,
+  children,
+}: {
+  itemTo: NavItem['to'];
+  itemLabel: string;
+  labelKey: string;
+  pinned: boolean;
+  isDrawer: boolean;
+  onTogglePin: (to: NavItem['to']) => void;
+  children: (props: { onContextMenu: (event: ReactMouseEvent<HTMLAnchorElement>) => void }) => ReactNode;
+}) {
+  const t = useTranslations('nav');
+  const [open, setOpen] = useState(false);
+  const hostRef = useRef<HTMLDivElement>(null);
+  return (
+    <div ref={hostRef} className="group/nav-item relative flex min-w-0 flex-1 items-center">
+      {children({
+        onContextMenu: (event) => {
+          event.preventDefault();
+          setOpen(true);
+        },
+      })}
+      <DropdownMenu open={open} onOpenChange={setOpen}>
+        <DropdownMenuTrigger
+          type="button"
+          data-testid={`nav-pin-trigger-${labelKey}`}
+          aria-label={t('pinMenu.actions', { name: itemLabel })}
+          className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none data-popup-open:opacity-100 md:size-6 md:min-h-0 md:min-w-0 md:opacity-0 md:group-hover/nav-item:opacity-100 md:group-focus-within/nav-item:opacity-100 motion-reduce:transition-none"
+        >
+          <MoreHorizontalIcon className="size-3.5" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          {...(isDrawer ? { container: hostRef } : {})}
+          side="right"
+          align="start"
+          sideOffset={4}
+          className="w-48 min-w-48"
+        >
+          <DropdownMenuItem
+            data-testid={`nav-pin-toggle-${labelKey}`}
+            onClick={() => onTogglePin(itemTo)}
+          >
+            <NavIcon name={pinned ? 'close' : 'add'} className="size-3.5" />
+            {pinned ? t('pinMenu.unpin') : t('pinMenu.pin')}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
 // What the desktop 240px single-column sidebar and mobile phone drawer hold (#1245, #1528, #4926, #7958, #7972):
 // Desktop (>= md) renders a unified 240px column with the App Switcher at top, contextual 2-level submenus (or direct
 // App links on Overview/Notifications/Personal Data) in the middle, and bottom-pinned `Cài đặt` at the foot.
@@ -296,6 +358,8 @@ export function ShellNav({
   secondaryCollapsed = false,
   secondaryRef,
   isGlobalPack = false,
+  pinnedPaths,
+  onTogglePin,
 }: ShellNavProps) {
   const t = useTranslations('nav');
   const tp = useTranslations('palette');
@@ -636,7 +700,9 @@ export function ShellNav({
         { key: 'today', label: t('myWorkSidebar.today'), icon: 'calendar' },
         { key: 'upcoming', label: t('myWorkSidebar.upcoming'), icon: 'clock' },
       ];
-      const rootLink = (
+      const itemDisplayLabel = t(IN_MENU_LABEL[item.label as NavLabel] ?? item.label);
+      const canPin = Boolean(onTogglePin) && isCanonicalPinnablePath(item.to);
+      const buildRootLink = (onContextMenu?: (event: ReactMouseEvent<HTMLAnchorElement>) => void) => (
         <Link
           to={item.to}
           params={{ slug }}
@@ -645,6 +711,7 @@ export function ShellNav({
             markPendingPath(resolveRoutePath(item.to), event);
             onNavigate?.();
           }}
+          onContextMenu={onContextMenu}
           className={cn(
             'flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8 md:py-1',
             isCurrent && !hasActiveNestedChild
@@ -657,10 +724,25 @@ export function ShellNav({
           {...(isCurrent && !activeProjectId && !hasActiveMyWorkChild && !hasActiveNotesChild ? { 'aria-current': 'page' as const } : {})}
         >
           <NavIcon name={menuIcon(item.label)} className={cn('size-4 shrink-0', isCurrent && 'text-primary')} />
-          <span className="min-w-0 flex-1 truncate">{t(IN_MENU_LABEL[item.label as NavLabel] ?? item.label)}</span>
+          <span className="min-w-0 flex-1 truncate">{itemDisplayLabel}</span>
           {badge ? <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{badge}</span> : null}
         </Link>
       );
+      const rootLink =
+        canPin && onTogglePin ? (
+          <NavItemPinMenu
+            itemTo={item.to as NavItem['to']}
+            itemLabel={itemDisplayLabel}
+            labelKey={item.label}
+            pinned={Boolean(pinnedPaths?.has(item.to))}
+            isDrawer={isDrawer}
+            onTogglePin={onTogglePin}
+          >
+            {({ onContextMenu }) => buildRootLink(onContextMenu)}
+          </NavItemPinMenu>
+        ) : (
+          buildRootLink()
+        );
 
       type FinanceChildEntry = {
         key: string;

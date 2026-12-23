@@ -339,4 +339,109 @@ describe('the report panels', () => {
     client.current.setQueryData(['ads', 'accounts', null], []);
     expect(render(<AdsPanel slug="acme" />)).toContain(T.ads.empty);
   });
+
+  it('scopes both board and analytics to the sole active (default) pipeline so archived-pipeline deals do not skew analytics (#12026)', () => {
+    const solePipelineId = '01900000-0000-7000-8000-000000000501';
+    client.current.setQueryData(['crm', 'pipeline', 'list', {}], [
+      {
+        id: solePipelineId,
+        name: 'Quy trình chính',
+        isDefault: true,
+        position: 1,
+        archivedAt: null,
+        openDealCount: 1,
+        stageCount: 3,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+      },
+    ]);
+    client.current.setQueryData(['crm', 'deals', 'board', { pipelineId: solePipelineId }], {
+      pipelineId: solePipelineId,
+      currency: 'VND',
+      columns: [
+        { stage: stage('s1', 'Mới', 'open', 1), count: 1, total: '1000000', cards: [], truncated: false },
+        { stage: stage('s2', 'Thắng', 'won', 2), count: 1, total: '2000000', cards: [], truncated: false },
+      ],
+    });
+    client.current.setQueryData(['crm', 'deals', 'analytics', { days: 90, pipelineId: solePipelineId }], {
+      days: 90,
+      pipelineId: solePipelineId,
+      totalDeals: 2,
+      totalAmount: '3000000',
+      openCount: 1,
+      openAmount: '1000000',
+      wonCount: 1,
+      wonAmount: '2000000',
+      lostCount: 0,
+      lostAmount: '0',
+      winRatePct: 100,
+      avgCycleDays: 5,
+      funnel: [
+        { stageId: 's1', pipelineId: solePipelineId, name: 'Mới', kind: 'open', position: 1, currentCount: 1, currentAmount: '1000000', reachedCount: 2, reachedAmount: '3000000', conversionFromPrevPct: 100, conversionFromTopPct: 100 },
+      ],
+      lostReasons: [{ reason: 'Chỉ thuộc quy trình chính', category: 'other', count: 1, amount: '500000', sharePct: 100 }],
+    });
+    // Poison unscoped analytics cache representing an archived second pipeline's deals in range.
+    client.current.setQueryData(['crm', 'deals', 'analytics', { days: 90 }], {
+      days: 90,
+      pipelineId: null,
+      totalDeals: 9,
+      totalAmount: '99000000',
+      openCount: 1,
+      openAmount: '1000000',
+      wonCount: 8,
+      wonAmount: '98000000',
+      lostCount: 0,
+      lostAmount: '0',
+      winRatePct: 100,
+      avgCycleDays: 20,
+      funnel: [],
+      lostReasons: [{ reason: 'Từ quy trình đã lưu trữ', category: 'other', count: 1, amount: '98000000', sharePct: 100 }],
+    });
+
+    const html = render(<SalesPanel slug="acme" />);
+    // Single active pipeline keeps the header clean without a pipeline switcher.
+    expect(html).not.toContain('data-testid="reports-sales-pipeline-select"');
+    // Both board and analytics read the sole active pipeline's scoped query keys.
+    expect(html).toContain(formatMoney('2000000', activeLocale()));
+    expect(html).toContain('Chỉ thuộc quy trình chính');
+    expect(html).not.toContain('Từ quy trình đã lưu trữ');
+    expect(html).not.toContain(formatMoney('99000000', activeLocale()));
+  });
+
+  it('shows pipeline switcher when 2+ active pipelines exist and scopes both board and analytics to the default pipeline (#12026)', () => {
+    const pl1 = '01900000-0000-7000-8000-000000000511';
+    const pl2 = '01900000-0000-7000-8000-000000000512';
+    client.current.setQueryData(['crm', 'pipeline', 'list', {}], [
+      { id: pl1, name: 'Bán lẻ', isDefault: true, position: 1, archivedAt: null, openDealCount: 1, stageCount: 3, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' },
+      { id: pl2, name: 'Bán sỉ B2B', isDefault: false, position: 2, archivedAt: null, openDealCount: 1, stageCount: 3, createdAt: '2026-12-02T00:00:00Z', updatedAt: '2026-12-02T00:00:00Z' },
+    ]);
+    client.current.setQueryData(['crm', 'deals', 'board', { pipelineId: pl1 }], {
+      pipelineId: pl1,
+      currency: 'VND',
+      columns: [{ stage: stage('s1', 'Mới', 'open', 1), count: 1, total: '4000000', cards: [], truncated: false }],
+    });
+    client.current.setQueryData(['crm', 'deals', 'analytics', { days: 90, pipelineId: pl1 }], {
+      days: 90,
+      pipelineId: pl1,
+      totalDeals: 1,
+      totalAmount: '4000000',
+      openCount: 1,
+      openAmount: '4000000',
+      wonCount: 0,
+      wonAmount: '0',
+      lostCount: 0,
+      lostAmount: '0',
+      winRatePct: null,
+      avgCycleDays: null,
+      funnel: [],
+      lostReasons: [],
+    });
+
+    const html = render(<SalesPanel slug="acme" />);
+    expect(html).toContain('data-testid="reports-sales-pipeline-select"');
+    expect(html).toContain('Bán lẻ');
+    expect(html).toContain('Bán sỉ B2B');
+    expect(html).toContain(formatMoney('4000000', activeLocale()));
+  });
 });

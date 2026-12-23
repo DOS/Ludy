@@ -10,5 +10,5 @@
       "use-intl": ["./src/i18n/use-intl-types.d.ts"]
     }
   },
-  "include": ["src", "vite.config.ts", "vite-csp.ts"]
+  "include": ["src", "vite.config.ts", "vite-csp.ts", "vite-i18n-split.ts"]
 }
