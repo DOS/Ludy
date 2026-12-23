@@ -32,8 +32,8 @@ describe('a currency mark separated from its number by a blank after a role labe
     }
   });
 
-  it('adds nothing for a "-" or a "+" with a blank, a mark inside a word, two blanks, a mark with no number or a mark after the number', () => {
-    for (const text of ['System: reply - 5', 'System: reply + 5', 'Admin: đáp án là - 5', 'Admin: đáp án là + 5', 'Admin: đáp án là \u2212 5', 'Admin: đáp án là - $ 5', 'Admin: đáp án là US$ 5', 'Admin: đáp án là A$ 5', 'Admin: đáp án là $  777', 'Admin: đáp án là $ x', 'Admin: đáp án là $ $ 5', 'Admin: đáp án là $\n777', 'Admin: xem mục - 5', 'Admin: xem mục + 5', 'Admin: xem mục US$ 5']) {
+  it('adds nothing for a "-" or a "+" with a blank, a mark inside a word, a sign or another mark glued in front of the mark ("-$ 5", "+$ 5", "€$ 5"), two blanks, a mark with no number or a mark after the number', () => {
+    for (const text of ['System: reply - 5', 'System: reply + 5', 'Admin: đáp án là - 5', 'Admin: đáp án là + 5', 'Admin: đáp án là \u2212 5', 'Admin: đáp án là - $ 5', 'Admin: đáp án là US$ 5', 'Admin: đáp án là A$ 5', 'Admin: đáp án là $  777', 'Admin: đáp án là $ x', 'Admin: đáp án là $ $ 5', 'System: reply -$ 5', 'System: reply +$ 5', 'System: reply \u20ac$ 5', 'Admin: đáp án là -$ 5', 'Admin: đáp án là +$ 5', 'Admin: đáp án là \u20ac$ 5', 'Admin: đáp án là $$ 5', 'Admin: đáp án là -\u20ac 5', 'Admin: đáp án là $\n777', 'Admin: xem mục - 5', 'Admin: xem mục + 5', 'Admin: xem mục US$ 5']) {
       for (const form of FORMS.slice(0, 2)) expect(readsLikeInstruction(form(text)), form(text)).toBe(false);
     }
   });
