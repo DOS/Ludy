@@ -49613,7 +49613,10 @@ export const vi = {
         record_health: 'Ghi nhận kết quả kiểm tra kết nối nhà cung cấp email',
         sealed_get: 'Đọc thông tin nhà cung cấp email đã niêm phong cho thao tác của chủ sở hữu',
       },
-      sender: { from: 'Tra địa chỉ gửi mà một thư được phép dùng' },
+      sender: {
+        from: 'Tra địa chỉ gửi mà một thư được phép dùng',
+        marketing_spf_pending: 'Kiểm tra thư tiếp thị đang chờ xác minh lại tên miền gửi sau khi đổi nhà cung cấp email',
+      },
       sender_domain: {
         add: 'Thêm tên miền mà tổ chức gửi thư từ đó',
         check: 'Yêu cầu kiểm tra lại DNS của một tên miền gửi thư',

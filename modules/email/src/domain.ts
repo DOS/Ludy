@@ -3,7 +3,7 @@
 // org publishes, how what a lookup found is judged, which status follows, and which From address a mail may carry. No I/O: the worker
 // reads DNS through a DnsTxtReader and the commands store what these functions decide.
 import { domainToASCII } from 'node:url';
-import { EMAIL_DOMAIN_STATUSES, EMAIL_RECORD_PURPOSES, type EmailDmarcPolicy, type EmailDomainStatus, type EmailRecordPurpose } from '@ludy/kernel-contract';
+import { EMAIL_DOMAIN_STATUSES, EMAIL_RECORD_PURPOSES, type EmailByoProvider, type EmailDmarcPolicy, type EmailDomainStatus, type EmailRecordPurpose } from '@ludy/kernel-contract';
 
 // What the DNS check reads. A lookup answers its TXT values, an empty list for "no such record" (NXDOMAIN or no data), or `ok: false` when the
 // resolver itself did not answer (a timeout, SERVFAIL): the check then says nothing about the domain and keeps its status.
@@ -69,6 +69,88 @@ export function setSpfInclude(value: string | null): void {
 }
 export function spfIncludeOf(): string | null {
   return spfInclude;
+}
+
+// SPF include mechanism for each per-org BYO email provider (#11940, #12104):
+// - Amazon SES: amazonses.com
+// - Postmark: spf.mtasv.net
+// - Resend: null (Resend authenticates via its return-path subdomain send.<domain> rather than a root SPF include)
+export const BYO_PROVIDER_SPF_INCLUDE: Readonly<Record<EmailByoProvider, string | null>> = {
+  ses: 'amazonses.com',
+  postmark: 'spf.mtasv.net',
+  resend: null,
+};
+
+// Effective SPF include for an org: the active BYO provider's include when connected, else the deployment fallback (MAIL_SPF_INCLUDE).
+export function effectiveSpfInclude(byoProvider: EmailByoProvider | null, fallback: string | null = spfInclude): string | null {
+  return byoProvider !== null ? BYO_PROVIDER_SPF_INCLUDE[byoProvider] : fallback;
+}
+
+// Canonical token stored in ludy_email.sender_domain.spf_checked_include for an effective SPF include:
+// '' represents null (Resend BYO or unset global MAIL_SPF_INCLUDE), while non-empty lowercase strings
+// identify the exact include mechanism that was verified. SQL NULL means unchecked or pre-migration legacy.
+export function spfCheckedIncludeToken(include: string | null): string {
+  return include === null ? '' : include.toLowerCase();
+}
+
+export interface EffectiveSpfOkInput {
+  checkedAt: Date | string | null;
+  spfOk: boolean | null;
+  spfCheckedInclude: string | null;
+  effectiveInclude: string | null;
+  hasByoProvider: boolean;
+}
+
+// Whether a stored spf_ok reading still applies to the org's current effective SPF include.
+// Returns null (pending recheck) when never checked, when spf_ok is null, when the check ran against
+// a different include (after connecting, switching, or disconnecting a BYO provider), or when a legacy
+// row (spf_checked_include === null) is viewed under an active BYO provider.
+export function effectiveSpfOk(input: EffectiveSpfOkInput): boolean | null {
+  if (input.checkedAt === null || input.spfOk === null) return null;
+  if (input.spfCheckedInclude !== null) {
+    return input.spfCheckedInclude.toLowerCase() === spfCheckedIncludeToken(input.effectiveInclude)
+      ? input.spfOk
+      : null;
+  }
+  return input.hasByoProvider ? null : input.spfOk;
+}
+
+export interface SpfRecheckRow {
+  status: SenderDomainStatus;
+  checkedAt: Date | string | null;
+  spfOk: boolean | null;
+  spfCheckedInclude: string | null;
+  dkimOk: boolean | null;
+  dmarcPresent: boolean | null;
+}
+
+// True when marketing currently has no eligible domain ONLY because at least one verified DMARC-ready
+// domain with a prior passing SPF check is awaiting re-evaluation against the org's new non-null SPF include.
+// When effectiveInclude is null (Resend BYO or unset MAIL_SPF_INCLUDE), SPF alone cannot restore marketing
+// eligibility, so callers must not defer waiting for an SPF recheck.
+export function hasPendingSpfRecheck(
+  rows: readonly SpfRecheckRow[],
+  effectiveInclude: string | null,
+  hasByoProvider: boolean,
+): boolean {
+  if (effectiveInclude === null) return false;
+  let hasPending = false;
+  for (const r of rows) {
+    const spfOk = effectiveSpfOk({
+      checkedAt: r.checkedAt,
+      spfOk: r.spfOk,
+      spfCheckedInclude: r.spfCheckedInclude,
+      effectiveInclude,
+      hasByoProvider,
+    });
+    if (marketingEligible({ status: r.status, spfOk, dkimOk: r.dkimOk, dmarcPresent: r.dmarcPresent }, effectiveInclude)) {
+      return false;
+    }
+    if (r.status === 'verified' && r.dmarcPresent === true && r.spfOk === true && spfOk === null) {
+      hasPending = true;
+    }
+  }
+  return hasPending;
 }
 
 export interface DomainFacts {
