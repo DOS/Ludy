@@ -694,16 +694,17 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
   };
   decisions.forEach((decision, d) => {
     const saying = units.flatMap((u, at) => ((decisionShares[at] as Array<number | null>)[d] !== null ? [at] : []));
-    if (saying.length === 0) {
-      gaps.decisionsMissing += 1;
-      return;
-    }
-    // The negation is read only in a sentence that is about this decision and not a closer one ("Gửi báo giá cho khách An" and "Không gửi báo giá cho khách Bình" are two decisions, not one turned around).
+    // The sentences that are about this decision and not about a closer one ("Gửi báo giá cho khách An" and "Không gửi báo giá cho khách Bình" are two decisions): a decision none of them says is missing, and its
+    // negation is read in these alone.
     const about = saying.filter((at) => {
       const row = decisionShares[at] as Array<number | null>;
       const mine = row[d] as number;
       return mine >= (decisionBest[at] as number) || !(decisionCandidates[at] as number[]).some((e) => e !== d && (row[e] as number) > mine && decisionsCompete(d, e));
     });
+    if (about.length === 0) {
+      gaps.decisionsMissing += 1;
+      return;
+    }
     if (about.some((at) => followupNoteFlipsNegation(decision.text, (units[at] as NoteUnit).text))) flippedLines.add(`d:${d}`);
   });
   items.forEach((item, n) => {

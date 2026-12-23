@@ -164,5 +164,9 @@ describe('the work bounds', () => {
     expect(noteOmitsOrMisattributes({ summary: '', decisions, items: [] }, body)).toBe(true);
     expect(Date.now() - started < 1_000, 'takes well under a second').toBe(true);
   });
+  it('refuses a faithful note that opens the first item with a lead-in phrase before a second item in the same sentence (the nearest-owner check reads distances; pinned so a change is seen)', () => {
+    const two: FollowupNoteFacts = { summary: '', decisions: [], items: [{ title: 'Gửi báo giá cho khách', who: 'Bách', when: '' }, { title: 'Kiểm kê kho bột', who: 'Hương', when: '' }] };
+    expect(noteOmitsOrMisattributes(two, '- Bách sẽ phụ trách việc gửi báo giá cho khách, còn Hương kiểm kê kho bột.')).toBe(true);
+  });
 });
 

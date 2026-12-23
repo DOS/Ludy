@@ -240,5 +240,9 @@ describe('only titles and decisions that compete for a sentence are told apart',
     expect(noteOmitsOrMisattributes(F([], decisions), lines('- Gửi báo giá cho khách An.', '- Không gửi báo giá cho khách Bình.'))).toBe(false);
     expect(noteOmitsOrMisattributes(F([], decisions), lines('- Gửi báo giá cho khách An.', '- Gửi báo giá cho khách Bình.'))).toBe(true);
   });
+  it('drops a note that leaves out one of two decisions that share most of their words', () => {
+    const decisions = ['Gửi báo giá cho khách An.', 'Không gửi báo giá cho khách Bình.'];
+    expect(noteOmitsOrMisattributes(F([], decisions), '- Gửi báo giá cho khách An.')).toBe(true);
+    expect(noteOmitsOrMisattributes(F([], decisions), '- Không gửi báo giá cho khách Bình.')).toBe(true);
+  });
 });
-
