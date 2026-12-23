@@ -1583,16 +1583,44 @@ suite('customer payment reminders (#2488)', () => {
     expect(rendered.html).not.toContain('ký hiệu -');
   });
 
-  it('supports US GAAP Global USD reminders on 1100/1010 without VietQR, Zalo OA, or blank series (#12295)', async () => {
+  it('supports US GAAP Global USD reminders on 1100/1010 with named receipts and without VietQR, Zalo OA, or blank series (#12295)', async () => {
     const g = await globalOrg('USD');
     await execute(g, 'finance.books.configure_global', { legalEntityId: g.entity, regime: 'us_gaap', fiscalYearEndMonth: 12 });
     const p = await customer(g, 'Acme International LLC', 'billing@acme-intl.test');
-    const docId = await sale(g, p, 'INV-USD-1', dated(20), '1250.5', undefined, g.entity, undefined, {
+    const docOld = await sale(g, p, 'INV-USD-1', dated(20), '1250.5', undefined, g.entity, undefined, {
       series: '',
       currency: 'USD',
       receivableAccount: '1100',
       revenueAccount: '4000',
     });
+    const docNew = await sale(g, p, 'INV-USD-2', dated(5), '750', undefined, g.entity, undefined, {
+      series: '',
+      currency: 'USD',
+      receivableAccount: '1100',
+      revenueAccount: '4000',
+    });
+    // Customer pays the newer invoice by name on US GAAP account 1100; only the older invoice must remain overdue.
+    const receiptReq = await execute<{ proposalId: string }>(
+      g,
+      'kernel.proposal.request',
+      {
+        command: 'finance.voucher.record',
+        input: {
+          type: 'cash_receipt',
+          date: TODAY,
+          cashAccount: '1000',
+          partyId: p,
+          description: 'Receipt for INV-USD-2',
+          lines: [{ account: '1100', amount: '750' }],
+          invoiceAllocations: [{ documentId: docNew, amount: '750' }],
+          legalEntityId: g.entity,
+        },
+      },
+      g.member,
+    );
+    const receiptDetail = await query<{ revision: number }>(g, 'kernel.inbox.get', { id: receiptReq.proposalId });
+    await execute(g, 'kernel.proposal.approve', { id: receiptReq.proposalId, revision: receiptDetail.revision });
+
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number, bank_code)
@@ -1604,7 +1632,7 @@ suite('customer payment reminders (#2488)', () => {
 
     const listed = await list(g);
     expect(listed.currency).toBe('USD');
-    expect(listed.customers.map((c) => [c.partyId, c.total, c.lang])).toEqual([[p, '1250.5', 'en']]);
+    expect(listed.customers.map((c) => [c.partyId, c.invoiceCount, c.total, c.level, c.lang])).toEqual([[p, 1, '1250.5', 2, 'en']]);
     const weeklyBefore = (await query<Array<{ count?: number; title: { key: string } }>>(g, 'finance.today', {})).filter(
       (i) => i.title.key === 'financeRemindersDue',
     );
@@ -1612,12 +1640,16 @@ suite('customer payment reminders (#2488)', () => {
 
     const d = await draft(g, p);
     expect(d).toMatchObject({ currency: 'USD', lang: 'en', level: 2, total: '1250.5', defaultChannel: 'email', zaloAvailable: false });
+    expect(d.invoices.map((i) => [i.number, i.amountDue])).toEqual([['INV-USD-1', '1250.5']]);
     expect(d.payTo[0]).toMatchObject({ bank: 'Cash in Bank', number: '9900112233', qr: null });
 
-    const qrLookup = await query<PaymentReminderVietQr>(g, 'finance.payment_reminder.vietqr', { documentId: docId });
-    expect(qrLookup.amountDue).toBe('1250.5');
-    expect(qrLookup.qrPayload).toBeNull();
-    expect(qrLookup.payTo?.[0]).toMatchObject({ bank: 'Cash in Bank', number: '9900112233', qrPayload: null });
+    const qrOld = await query<PaymentReminderVietQr>(g, 'finance.payment_reminder.vietqr', { documentId: docOld });
+    expect(qrOld.amountDue).toBe('1250.5');
+    expect(qrOld.qrPayload).toBeNull();
+    expect(qrOld.payTo?.[0]).toMatchObject({ bank: 'Cash in Bank', number: '9900112233', qrPayload: null });
+    const qrNew = await query<PaymentReminderVietQr>(g, 'finance.payment_reminder.vietqr', { documentId: docNew });
+    expect(qrNew.amountDue).toBe('0');
+    expect(qrNew.qrPayload).toBeNull();
 
     await expect(execute(g, 'finance.payment_reminder.send', sendInput(d, { channel: 'zalo_oa' }), g.member)).rejects.toMatchObject({
       code: 'ZALO_OA_VN_ONLY',
@@ -1635,6 +1667,7 @@ suite('customer payment reminders (#2488)', () => {
     expect(rendered.text).toContain('Bank: Cash in Bank');
     expect(rendered.text).toContain('Total: 1,250.5 USD');
     expect(rendered.text).toContain('no. INV-USD-1,');
+    expect(rendered.text).not.toContain('INV-USD-2');
     expect(rendered.text).not.toContain('series -');
     expect(rendered.html).not.toContain('series -');
   });

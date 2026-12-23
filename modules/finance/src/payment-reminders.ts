@@ -215,8 +215,8 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     shownInvoiceRows.map((r) => r.id),
     bounds?.entriesTo,
   );
-  // A Vietnamese dong invoice that a receipt in force names (the bank line's voucher keeps the invoice the matcher found, #6770) is taken as paid by it before the oldest-first rule runs on what is left.
-  const named = await namedReceiptsByDocument(ctx, shownInvoiceRows.map((r) => r.id), bounds?.entriesTo);
+  // A book-currency invoice that a receipt in force names (the bank line's voucher keeps the invoice the matcher found, #6770) is taken as paid by it before the oldest-first rule runs on what is left.
+  const named = await namedReceiptsByDocument(ctx, shownInvoiceRows.map((r) => r.id), bounds?.entriesTo, bounds?.accountPrefix);
   // Grouped once by customer (not filtered per customer), and cut to the bound.
   const invoices = new Map<string, typeof invoiceRows>();
   for (const row of shownInvoiceRows) {
@@ -444,7 +444,7 @@ export async function bookCurrency(ctx: QueryContext): Promise<string> {
 }
 
 // The entity's receivable account prefix on `date`: 1100 under international regimes (US GAAP, UK GAAP, IFRS for SMEs), else 131.
-async function receivableAccountPrefix(ctx: QueryContext, entity: string, date: string): Promise<string> {
+export async function receivableAccountPrefix(ctx: QueryContext, entity: string, date: string): Promise<string> {
   const { regime } = await effectiveBooksRegime(ctx, entity, date);
   return isInternationalRegime(regime) ? accountFor(regime, 'accounts_receivable') : RECEIVABLE_ACCOUNT;
 }
