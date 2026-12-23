@@ -91,10 +91,11 @@ function isStalledOver48h(
 }
 
 function hasChangeRequested(
-  item: Pick<SignEnvelopeSummary, 'id' | 'approvalStatus'>,
+  item: Pick<SignEnvelopeSummary, 'id' | 'status' | 'approvalStatus'>,
   changeRequestedEnvelopeIds?: ReadonlySet<string>,
 ): boolean {
-  return item.approvalStatus === 'changes_requested' || Boolean(changeRequestedEnvelopeIds?.has(item.id));
+  const isDraftChangesRequested = item.status === 'draft' && item.approvalStatus === 'changes_requested';
+  return isDraftChangesRequested || Boolean(changeRequestedEnvelopeIds?.has(item.id));
 }
 
 function hasDepositPending(

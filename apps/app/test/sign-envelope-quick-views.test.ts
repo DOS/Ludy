@@ -115,6 +115,16 @@ describe('envelope-quick-views pure helper (#12132)', () => {
         expiresAt: null,
         approvalStatus: 'changes_requested',
       }),
+      // Voided draft that previously had changes_requested must NOT be counted
+      makeEnvelope({
+        id: 'env-voided-changes',
+        title: 'Voided Vendor Draft',
+        status: 'voided',
+        sentAt: null,
+        expiresAt: null,
+        voidedAt: isoOffset(-5),
+        approvalStatus: 'changes_requested',
+      }),
       // Completed envelope waiting on deposit reconciliation
       makeEnvelope({
         id: 'env-deposit',
@@ -150,7 +160,7 @@ describe('envelope-quick-views pure helper (#12132)', () => {
 
     const counts = computeEnvelopeQuickViewCounts(envelopes, options);
     expect(counts).toEqual({
-      all: 7,
+      all: 8,
       awaiting: 5,
       stalled: 2,
       change_requested: 1,
@@ -551,5 +561,16 @@ describe('SignEnvelopesPage quick-view chip bar DOM & URL sync (#12132)', () => 
     expect(window.location.search).toBe('');
     expect(second.container.textContent).toContain('Stalled HR Contract');
     expect(second.container.textContent).toContain('Expiring Minutes');
+  });
+
+  it('preserves ?tab=waiting&view=signers without colliding with quick-view chips', async () => {
+    const fixture = buildDomFixtureEnvelopes();
+    mockEnvelopesState.items = fixture.items;
+    mockEnvelopesState.deposits = fixture.deposits;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = await mountPage(qc, '?tab=waiting&view=signers', 'vi');
+    expect(byTestId(container, 'sign-quick-views-bar')).toBeNull();
+    expect(window.location.search).toBe('?tab=waiting&view=signers');
   });
 });

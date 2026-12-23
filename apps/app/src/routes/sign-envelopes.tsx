@@ -951,9 +951,11 @@ export function syncWorkspaceFiltersToUrl(filters: {
   else url.searchParams.delete('starred');
   if (filters.stuckOnly) url.searchParams.set('stuck48h', '1');
   else url.searchParams.delete('stuck48h');
+  const isAnalyticalTab =
+    filters.tab === 'renewals' || filters.tab === 'counterparties' || filters.tab === 'receivables';
   if (filters.tab === 'waiting' && filters.waitingView === 'signers') {
     url.searchParams.set('view', 'signers');
-  } else if (filters.quickView && filters.quickView !== 'all') {
+  } else if (!isAnalyticalTab && filters.quickView && filters.quickView !== 'all') {
     url.searchParams.set('view', filters.quickView);
   } else {
     url.searchParams.delete('view');
@@ -4334,7 +4336,10 @@ export function SignEnvelopesPage() {
         onToggleStuckOnly={() => {
           setStuckOnly((prev) => {
             const next = !prev;
-            if (next && tab === 'renewals') setTab('all');
+            if (next) {
+              setQuickView('all');
+              if (tab === 'renewals') setTab('all');
+            }
             return next;
           });
         }}
@@ -4874,10 +4879,19 @@ export function SignEnvelopesPage() {
               />
             </Suspense>
           ) : null}
-          {envelopesQuery.isLoading ? <TableSkeleton columns={5} rows={4} /> : null}
+          {envelopesQuery.isLoading || (quickView === 'deposit_pending' && renewalsQuery.isLoading) ? (
+            <TableSkeleton columns={5} rows={4} />
+          ) : null}
           {envelopesQuery.isError ? <ErrorText>{errorMessage(envelopesQuery.error)}</ErrorText> : null}
+          {!envelopesQuery.isError && quickView === 'deposit_pending' && renewalsQuery.isError ? (
+            <ErrorText>{errorMessage(renewalsQuery.error)}</ErrorText>
+          ) : null}
 
-          {!envelopesQuery.isLoading && !envelopesQuery.isError && displayedEnvelopes.length === 0 ? (
+          {!envelopesQuery.isLoading &&
+          !(quickView === 'deposit_pending' && renewalsQuery.isLoading) &&
+          !envelopesQuery.isError &&
+          !(quickView === 'deposit_pending' && renewalsQuery.isError) &&
+          displayedEnvelopes.length === 0 ? (
             overviewEnvelopes.length === 0 && !hasListSubFilter && tab === 'all' && quickView === 'all' ? (
               <SignEmptyOnboarding
                 slug={slug}
