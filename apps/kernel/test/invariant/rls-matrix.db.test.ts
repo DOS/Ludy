@@ -198,6 +198,9 @@ const PENDING_TABLES = new Set<string>([
   // #9795 Step 0 (#9801) -> Step 1 (WhatsApp Business outbound templates): ludy_crm.party_whatsapp_consent, ludy_crm.whatsapp_template, ludy_crm.whatsapp_template_config, and ludy_crm.whatsapp_template_send graduated to active RLS checks.
   // #9188 Step 0 (#9944) -> Step 1: ludy_crm.deal_stage_history graduated to active RLS and APPEND_ONLY checks.
   // #10368 (External Email API v1 Slice 1, graduated from Step 0 #10378): ludy_email.api_daily_usage graduated to active MACHINERY RLS checks.
+  // #12122 (Wave D2, step 0): tenant-scoped CRM custom field definitions (with explicit PDPL data_class) and typed entity values (with human/ai_accepted provenance). Land before their migration.
+  'ludy_crm.custom_field_definition',
+  'ludy_crm.custom_field_value',
   // #11938 (step 0): the sales pipelines of an org (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls), each owning its own ludy_crm.pipeline_stage rows. Lands before its migration.
   'ludy_crm.pipeline',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
@@ -259,6 +262,11 @@ const PENDING_TABLES = new Set<string>([
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
+  // #12124 (Wave D4, Batch 93 main Step 0): org-scoped deterministic Inbox smart routing rules and round-robin cursor state (user/system read; owner/admin or system write). Land before their migration.
+  'ludy_kernel.conversation_routing_cursor',
+  'ludy_kernel.conversation_routing_rule',
+  // #12196 (Phase A2, Step 0): per-member, per-org pinned AppRail sub-apps preference (UNIQUE (org_id, user_id), restrictive own-member RLS). Lands before its migration.
+  'ludy_kernel.member_nav_prefs',
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): external_mcp_action_proposal, external_mcp_server, external_mcp_server_secret (MACHINERY), and external_mcp_tool graduated to active RLS checks.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
@@ -293,6 +301,10 @@ const PENDING_TABLES = new Set<string>([
   // #11385 Step 0 (#11384) -> Slice 1 (Wave 36C): ludy_projects.project_cash_advance, project_cash_advance_settlement, project_material_issue, and project_material_return graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11763 Step 0 (#11746) -> Slice 1 (Wave 37A): ludy_projects.project_budget_line graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11829 Step 0 (#11799) -> Slice 1 (Wave 37C): ludy_projects.project_snag and ludy_projects.project_warranty graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_warranty).
+  // #12078 (Wave 38A Slice 1, Batch 93 main Step 0): visual deliverable proofing tables under #2604 project_visibility + user/system read + briefing_sealed_closed. Land before their migration.
+  'ludy_projects.project_deliverable_proof',
+  'ludy_projects.project_deliverable_proof_pin',
+  'ludy_projects.project_deliverable_proof_revision',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -308,6 +320,9 @@ const PENDING_TABLES = new Set<string>([
   // #7835 Step 0 -> #7840 (eSign Wave 4B Slice 30; Refs #3318): ludy_sign.envelope_installment graduated to active RLS checks.
   // #8318 Step 0 -> Step 1: ludy_social.occasion_off graduated to active RLS checks (NO_UPDATE: insert and delete only).
   // #9894 Step 0 (#10002) -> Slice 1: ludy_social.listening_item, ludy_social.listening_source, and ludy_social.listening_source_secret graduated to active RLS checks.
+  // #12123 (Wave D3, Step 0): one-page campaign landing pages (/p/<slug>) and PII-free submission consent/attribution linkage. Land before their tables.
+  'ludy_social.landing_page',
+  'ludy_social.landing_page_submission',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -457,6 +472,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.conversation_message', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_note', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_read', () => 'false'], // Per member.
+  ['ludy_kernel.conversation_routing_cursor', () => 'false'], // Inbox smart routing round-robin cursor (#12124); read in user and system contexts only, agent contexts read none.
+  ['ludy_kernel.conversation_routing_rule', () => 'false'], // Inbox smart routing rules (#12124); read in user and system contexts only, agent contexts read none.
   ['ludy_kernel.external_mcp_action_proposal', () => 'false'], // External MCP action proposals (#11758); read in user and system contexts only, agent contexts read none.
   ['ludy_kernel.external_mcp_server', () => 'false'], // Org external Remote MCP servers (#11758); read in user and system contexts only, agent contexts read none.
   ['ludy_kernel.external_mcp_tool', () => 'false'], // Cached external Remote MCP tool schemas (#11758); read in user and system contexts only, agent contexts read none.
@@ -471,6 +488,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.meeting_platform_recording', () => 'false'], // A member's own suggested and imported platform recordings, read by that member, a user (C1, #3173).
   ['ludy_kernel.member_coworker_thread', () => 'false'], // A member's own external coworker chat threads (#5681); read and written by that member in a user context, never by an agent context.
   ['ludy_kernel.member_home_layout', () => 'false'], // A member's own Global Home layout preference (#4925); read by that member in a user context, never by an agent context.
+  ['ludy_kernel.member_nav_prefs', () => 'false'], // A member's own pinned AppRail sub-apps preference (#12196); read by that member in a user context, never by an agent context.
   ['ludy_kernel.member_permission_override', () => 'false'], // Read by the member and the admins in a user context.
   ['ludy_kernel.member_vy_memory', (m) => `t.member_user_id OPERATOR(pg_catalog.=) '${m}'::uuid`], // Catalog 'read': its own member's entries (the matrix seeds none for it).
   ['ludy_kernel.member_vy_result', (m) => `t.member_user_id OPERATOR(pg_catalog.=) '${m}'::uuid`], // Its own member's results (the matrix seeds none for it).
@@ -563,6 +581,9 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_comms_read', () => 'false'], // Projects Comms Wave 15G (#7715 / #7716 / #7717); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_comms_thread', () => 'false'], // Projects Comms Wave 15G (#7715 / #7716 / #7717); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_custom_field', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6620, ADR-0066); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_deliverable_proof', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-project visual deliverable proof headers, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_deliverable_proof_pin', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-revision visual proofing markup pins, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_deliverable_proof_revision', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-proof file revisions, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_expense', () => 'false'], // Projects Wave 25 Slice 1 (#9539 / #9538); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal_link', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
@@ -999,6 +1020,8 @@ const NO_UPDATE = new Set<string>([
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
 const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
+  'ludy_kernel.conversation_routing_cursor',
+  'ludy_kernel.conversation_routing_rule',
   'ludy_kernel.external_mcp_server',
   'ludy_kernel.external_mcp_tool',
   'ludy_projects.portal_csat_rating',
@@ -1015,6 +1038,9 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_comms_read',
   'ludy_projects.project_comms_thread',
   'ludy_projects.project_custom_field',
+  'ludy_projects.project_deliverable_proof',
+  'ludy_projects.project_deliverable_proof_pin',
+  'ludy_projects.project_deliverable_proof_revision',
   'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
   'ludy_projects.project_handover_pack',
@@ -1070,6 +1096,8 @@ const USER_OWNED_WRITE_TABLES = new Set<string>([
 // Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose rows are org-scoped (no project_id) and writable only by org owner/admin (or system, #9476).
 const ORG_ADMIN_WRITE_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
+  'ludy_kernel.conversation_routing_cursor',
+  'ludy_kernel.conversation_routing_rule',
   'ludy_kernel.external_mcp_server',
   'ludy_kernel.external_mcp_tool',
   'ludy_projects.project_meta_field',
@@ -1078,6 +1106,8 @@ const ORG_ADMIN_WRITE_TABLES = new Set<string>([
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_crm.enrichment_connector', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_kernel.conversation_routing_cursor', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_kernel.conversation_routing_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.external_mcp_server', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.external_mcp_tool', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.portal_csat_rating', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1094,6 +1124,9 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_comms_read', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_comms_thread', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_custom_field', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_deliverable_proof', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_deliverable_proof_pin', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_deliverable_proof_revision', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_expense', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_goal_link', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_handover_pack', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1435,6 +1468,14 @@ const socialListeningSourceRow = (o: { id: string; owner: string }) => ({
   updated_by: o.owner,
 });
 const socialBioPageRow = (o: { id: string; owner: string }) => ({ org_id: o.id, id: randomUUID(), slug: `rls-${tag()}`, title: 'RLS matrix bio', created_by: o.owner });
+const socialLandingPageRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  slug: `rls-lp-${tag()}`,
+  title: 'RLS matrix landing page',
+  headline: 'RLS matrix headline',
+  created_by: o.owner,
+});
 const socialIdeaRow = (o: { id: string; owner: string }) => ({ org_id: o.id, id: randomUUID(), title: 'RLS matrix idea', stage: 'new', created_by: o.owner });
 const socialReviewLinkRow = (o: { id: string; owner: string }) => {
   const post = socialPostRow(o);
@@ -1477,6 +1518,8 @@ let bankAccountNumber = 0;
 let stagePosition = 1;
 // Position 1 is left to the org's default pipeline, which seeding a stage may create (#11938).
 let pipelinePosition = 2;
+// Each CRM custom field definition takes the next display position (#12122).
+let customFieldPosition = 1;
 // A staged import row's number is unique per batch (#2229): each factory row takes the next one.
 let importRowNo = 1;
 // An org's weekly digest is marked sent once per ISO week (#1104): each row its own year.
@@ -1798,6 +1841,39 @@ const projectsMaterialIssueRow = (o: { id: string; owner: string }, projectId: s
   note: 'RLS matrix material issue',
   created_by: o.owner,
 });
+const projectsDeliverableProofRow = (o: { id: string; owner: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  seq_no: 1,
+  code: 'PRF-001',
+  title: 'RLS matrix deliverable proof',
+  status: 'in_review',
+  portal_visible: 'false',
+  tainted: 'false',
+  created_by: o.owner,
+});
+const projectsDeliverableProofRevisionRow = (
+  o: { id: string; owner: string },
+  projectId: string,
+  proofId: string,
+) => {
+  const id = randomUUID();
+  return {
+    org_id: o.id,
+    id,
+    project_id: projectId,
+    proof_id: proofId,
+    revision_no: 1,
+    filename: 'proof-v1.png',
+    content_type: 'image/png',
+    size_bytes: 1024,
+    sha256: hex64(),
+    storage_key: `projects/${o.id}/${id}`,
+    page_count: 1,
+    uploaded_by: o.owner,
+  };
+};
 const projectsTaskSetup = (o: { id: string; owner: string }) => {
   const project = projectsProjectRow(o);
   const task = { org_id: o.id, id: randomUUID(), title: 'RLS matrix task', source: 'human', created_by_type: 'user' };
@@ -2547,6 +2623,59 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         created_by_user_id: o.owner,
       },
     }),
+    update: { set: 'updated_at = updated_at' },
+  },
+  // #12122 (Wave D2, step 0): tenant-scoped CRM custom field definition for contacts, companies, and deals with explicit PDPL data_class (`internal` or `pii`). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.custom_field_definition': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        entity_type: 'company',
+        key: `rls_cf_${tag()}`,
+        name: `RLS field ${tag()}`,
+        field_type: 'text',
+        data_class: 'internal',
+        position: customFieldPosition++,
+        created_by: o.owner,
+      },
+    }),
+    update: { set: 'name = name' },
+  },
+  // #12122 (Wave D2, step 0): typed CRM custom field values on contacts, companies, and deals with provenance (`human` | `ai_accepted`). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.custom_field_value': {
+    make: (o) => {
+      const fieldId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_crm.custom_field_definition',
+            values: {
+              org_id: o.id,
+              id: fieldId,
+              entity_type: 'company',
+              key: `rls_cfv_${tag()}`,
+              name: `RLS value field ${tag()}`,
+              field_type: 'text',
+              data_class: 'internal',
+              position: customFieldPosition++,
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          field_id: fieldId,
+          entity_type: 'company',
+          entity_id: o.party,
+          party_id: o.party,
+          text_value: 'RLS matrix custom value',
+          source: 'human',
+          updated_by: o.owner,
+        },
+      };
+    },
     update: { set: 'updated_at = updated_at' },
   },
   // A deal of the CRM pipeline (#2225): on a party of the org and in an open stage made for the row. Tenant roles write
@@ -7632,6 +7761,32 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #12124 (Wave D4, Batch 93 main Step 0): org-scoped deterministic round-robin cursor for Inbox smart routing (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.conversation_routing_cursor': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        key: `rule:${tag()}`,
+        last_user_id: o.owner,
+      },
+    }),
+  },
+  // #12124 (Wave D4, Batch 93 main Step 0): org-scoped deterministic Inbox smart routing rules (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.conversation_routing_rule': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `Routing rule ${tag()}`,
+        priority: 100,
+        enabled: 'true',
+        assign_mode: 'round_robin',
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+  },
   // The org's one row of conversation settings (CV6, #2305): how long a thread is kept after its last message. Org-wide, so no entity.
   // Tenant roles update the retention and who set it only (a column grant), so the update probes assign the retention to itself.
   'ludy_kernel.conversation_setting': {
@@ -7905,6 +8060,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // on a pending invite.
   'ludy_kernel.member_invite': {
     make: (o) => ({ row: { org_id: o.id, email: `invite-${tag()}@rls.test`, role: 'member', invited_by: o.owner } }),
+  },
+  // A member's own pinned AppRail sub-apps preference (#12196): one row per member (UNIQUE (org_id, user_id)), under a restrictive
+  // own-member policy (and system context); agents read and write none.
+  'ludy_kernel.member_nav_prefs': {
+    update: { set: 'pinned_paths = pinned_paths' },
+    noInsertControl: 'one row per member (UNIQUE (org_id, user_id)); a member writes their own through kernel.member_nav_prefs.set (member-nav-prefs.db.test.ts tests it)',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        user_id: o.owner,
+        pinned_paths: '{"/$slug/tasks"}',
+      },
+    }),
   },
   // A permission one member holds or lacks beyond their role presets (ADR-0049 decision 10): written only by the audited command kernel.member.permission.set, so tenant roles write it through that command, not directly.
   'ludy_kernel.member_permission_override': {
@@ -9958,6 +10126,65 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 38A Step 0 (#12051): per-project visual deliverable proof header under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_deliverable_proof': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix deliverable proof updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsDeliverableProofRow(o, project.id),
+      };
+    },
+  },
+  // Projects Wave 38A Step 0 (#12051): per-revision coordinate markup pin under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_deliverable_proof_pin': {
+    update: { set: 'body = body', blindSet: "body = 'RLS matrix proof pin updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const proof = projectsDeliverableProofRow(o, project.id);
+      const revision = projectsDeliverableProofRevisionRow(o, project.id, proof.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_deliverable_proof', values: proof },
+          { table: 'ludy_projects.project_deliverable_proof_revision', values: revision },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          proof_id: proof.id,
+          revision_id: revision.id,
+          pin_no: 1,
+          page_no: 1,
+          x_pct: '50.0000',
+          y_pct: '50.0000',
+          body: 'RLS matrix proof pin',
+          author_kind: 'member',
+          author_name: 'RLS matrix reviewer',
+          status: 'open',
+          tainted: 'false',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // Projects Wave 38A Step 0 (#12051): per-proof deliverable file revision under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_deliverable_proof_revision': {
+    update: { set: 'filename = filename', blindSet: "filename = 'proof-v1-updated.png'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const proof = projectsDeliverableProofRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_deliverable_proof', values: proof },
+        ],
+        row: projectsDeliverableProofRevisionRow(o, project.id, proof.id),
+      };
+    },
+  },
   // Projects Wave 25 Slice 1 (#9539, Refs #9538): per-project non-labor expenses under #2604 project_visibility + user/system read + project_owner_write_allowed; Step 0 (#9544) graduated to active RLS checks.
   'ludy_projects.project_expense': {
     update: { set: 'note = note', blindSet: "note = 'RLS matrix expense'" },
@@ -11601,6 +11828,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   'ludy_social.label': { make: (o) => ({ row: socialLabelRow(o) }) },
+  // #12123 (Wave D3, Step 0): one-page campaign landing page (/p/<slug>) and PII-free submission consent/attribution record; land in PENDING_TABLES before their migration.
+  'ludy_social.landing_page': { make: (o) => ({ row: socialLandingPageRow(o) }) },
+  'ludy_social.landing_page_submission': {
+    make: (o) => {
+      const page = socialLandingPageRow(o);
+      return {
+        setup: [{ table: 'ludy_social.landing_page', values: page }],
+        row: { org_id: o.id, id: randomUUID(), page_id: page.id, consent_version: 'v1-draft-pending-62' },
+      };
+    },
+  },
   // A link's preview card (#641), cached per org and URL: asked for by a member, filled in by the worker.
   'ludy_social.link_preview': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), url: `https://example.com/rls-${tag()}`, url_sha256: hex64(), status: 'pending', requested_at: new Date().toISOString() } }),
@@ -14006,6 +14244,9 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...(table === 'ludy_projects.project_budget_line' && 'code' in baseRow ? { code: `BOQ-${String(++freshSeqNo).padStart(2, '0')}` } : {}),
               ...(table === 'ludy_projects.project_snag' && 'code' in baseRow ? { code: `SNAG-${String('seq_no' in baseRow ? freshSeqNo : ++freshSeqNo).padStart(3, '0')}` } : {}),
               ...(table === 'ludy_projects.project_warranty' && 'code' in baseRow ? { code: `WAR-${String('seq_no' in baseRow ? freshSeqNo : ++freshSeqNo).padStart(3, '0')}` } : {}),
+              ...(table === 'ludy_projects.project_deliverable_proof' && 'code' in baseRow ? { code: `PRF-${String('seq_no' in baseRow ? freshSeqNo : ++freshSeqNo).padStart(3, '0')}` } : {}),
+              ...(table === 'ludy_projects.project_deliverable_proof_revision' && 'revision_no' in baseRow ? { revision_no: ++freshSeqNo } : {}),
+              ...(table === 'ludy_projects.project_deliverable_proof_pin' && 'pin_no' in baseRow ? { pin_no: ++freshSeqNo } : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),
               ...(extra?.goalId ? { goal_id: extra.goalId } : {}),

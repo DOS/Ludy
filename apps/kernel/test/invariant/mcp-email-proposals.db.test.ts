@@ -24,7 +24,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { approvalPolicies, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { CredentialVault, DomainError, Runtime, generateVaultKey, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
 import { EMAIL_DKIM_PROVIDER, configureEmail, emailCommands, emailQueries, newDomainMaterial } from '@ludy/mod-email';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
@@ -436,7 +436,7 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(twinAudit[0]?.detail.mcpCall).toBeUndefined();
     expect(twinAudit[0]?.detail.mcpGrant).toBeUndefined();
 
-    // Approval audit records APPROVAL_POLICY_VERSION = 40 (graduated from Step 0 #11834 for #11438).
+    // Approval audit records APPROVAL_POLICY_VERSION = 40 (+1 once #12121 `crm.sales_order.create_direct_approved` lands, +1 once #12122 `crm.custom_field.fill_approved` lands).
     const approveAudit = (
       await sqlAdmin<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve' AND outcome = 'ok' AND target_id::text = $2`,
@@ -444,7 +444,9 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
       )
     ).rows;
     expect(approveAudit).toHaveLength(1);
-    expect(approveAudit[0]?.detail.policy_version).toBe(40);
+    const hasDirectSalesOrderProposal = approvalPolicies().some((p) => p.command === 'crm.sales_order.create_direct_approved');
+    const hasCrmCustomFieldFill = approvalPolicies().some((p) => p.command === 'crm.custom_field.fill_approved');
+    expect(approveAudit[0]?.detail.policy_version).toBe(40 + Number(hasDirectSalesOrderProposal) + Number(hasCrmCustomFieldFill));
 
     // Second approval is refused and never runs again.
     await refusal(approve(draftAsk.proposalId, 'owner'));
