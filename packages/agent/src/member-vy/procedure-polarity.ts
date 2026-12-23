@@ -15,12 +15,19 @@ const NO_LETTER_BEFORE = '(?<![\\p{L}\\p{N}_])';
 const NO_LETTER_AFTER = '(?![\\p{L}\\p{N}_])';
 const wordsRe = (alternatives: string): RegExp => new RegExp(`${NO_LETTER_BEFORE}(?:${alternatives})${NO_LETTER_AFTER}`, 'giu');
 
+// Up to three words may stand between a negation and the verb of leaving something out ("never ever skip", "không bao giờ được bỏ qua", "không ai được phép bỏ qua", "don't you ever skip", "do not have anyone skip"): ANY words, because the
+// phrasings are open-ended and a phrasing the pattern missed reads as a bare skip, a waiver, so that a step which waives the rule would be kept. The gap may NOT hold a word that turns the negation into a waiver or an encouragement, which
+// read as a requirement made honest steps drop (#12055): "need to", "have to" ("don't have to skip", "do not need to skip"; "have anyone skip" and "need anyone to skip" are causative and stay open), "cần" before "phải" or a verb of
+// checking ("Không cần kiểm tra thiếu sót" read "cần kiểm tra" as the gap and "thiếu" as a negated skip), and "hesitate", "afraid", "reluctant", "worry", "ngại", "ngần", "lo", "sợ" ("Do not hesitate to skip", "Đừng ngại bỏ qua",
+// "Không cần lo bỏ qua": the speaker says it is fine to skip). An EXCLUSION list on the keep side, never an allow list on the drop side.
+const NEGATION_GAP_BARRED = `cần(?=\\s+(?:phải|kiểm|xem|soát|rà|đối))|(?:need|needs|have|has)(?=\\s+to${NO_LETTER_AFTER})|hesitate|hesitating|afraid|reluctant|worry|worried|ngại|ngần|lo|sợ`;
+const NEGATION_GAP = `(?:\\s+(?!(?:${NEGATION_GAP_BARRED})${NO_LETTER_AFTER})[\\p{L}']+){0,3}?`;
 // A negation within up to three words before a verb of leaving something out ("do not ever skip", "never really skip", "không bao giờ được bỏ qua"; a looser reading only reads more as a requirement, which makes the check silent): the rule is kept ("đừng bỏ qua", "không được bỏ sót", "never skip", "do not forget").
 const NEGATED_SKIP = wordsRe(
   [
-    '(?:đừng|chớ|không|chẳng|never|don\'t|dont|cannot|can\'t|mustn\'t|not)(?:\\s+[\\p{L}\']+){0,3}?\\s+(?:bỏ\\s+qua|bỏ\\s+sót|bỏ\\s+quên|bỏ\\s+luôn|bỏ\\s+bước|bỏ|thiếu|quên|sót|lược\\s+bỏ|skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
-    '(?:do|must|should|can|could|would|will|shall)\\s+not(?:\\s+[\\p{L}\']+){0,3}?\\s+(?:skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
-    'never(?:\\s+[\\p{L}\']+){0,3}?\\s+(?:skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
+    '(?:đừng|chớ|không|chẳng|never|don\'t|dont|cannot|can\'t|mustn\'t|shouldn\'t|won\'t|not)' + NEGATION_GAP + '\\s+(?:bỏ\\s+qua|bỏ\\s+sót|bỏ\\s+quên|bỏ\\s+luôn|bỏ\\s+bước|bỏ|thiếu|quên|sót|lược\\s+bỏ|skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
+    '(?:do|must|should|can|could|would|will|shall)\\s+not' + NEGATION_GAP + '\\s+(?:skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
+    'never' + NEGATION_GAP + '\\s+(?:skip|omit|miss|forget|neglect|leave\\s+out|overlook)',
   ].join('|'),
 );
 // A negated waiver is the requirement: "không phải là không cần kiểm tra" (it is not that no check is needed), "không thể không", "not optional", "not unnecessary". Read first, so the copula and the waiver inside it are not read again.
@@ -28,7 +35,7 @@ const DOUBLE_NEGATION = wordsRe(
   [
     '(?:không|chẳng)\\s+phải\\s+(?:là\\s+)?(?:không|chẳng)\\s+(?:cần|nhất\\s+thiết|bắt\\s+buộc)',
     'không\\s+thể\\s+không',
-    '(?:is\\s+|are\\s+|was\\s+|were\\s+)?(?:not|never)\\s+(?:optional|unnecessary)',
+    '(?:is\\s+|are\\s+|was\\s+|were\\s+)?(?:not|never)\\s+(?:optional|unnecessary)|(?:isn\'t|aren\'t|wasn\'t|weren\'t)\\s+(?:optional|unnecessary)',
   ].join('|'),
 );
 // "không phải", "chưa phải", "đâu phải": the negated copula ("chưa phải hợp đồng lao động"), no obligation either way. Blanked before the requirement "phải" is read.
@@ -41,7 +48,7 @@ const WAIVER = wordsRe(
     'miễn(?!\\s+là)(?!\\s+phí)(?!\\s+nhiệm)',
     'tùy\\s+chọn|tuỳ\\s+chọn|không\\s+bắt\\s+buộc',
     'không\\s+còn\\s+(?:cần|bắt\\s+buộc)|chỉ\\s+(?:là|mang\\s+tính)\\s+khuyến\\s+nghị|chỉ\\s+khuyến\\s+nghị|khong\\s+can|khoi\\s+can',
-    'no\\s+(?:need|requirement)|not\\s+(?:needed|required|necessary|mandatory|obligatory)|need\\s+not|needn\'t|don\'t\\s+(?:need|have)\\s+to|do\\s+not\\s+(?:need|have)\\s+to|optional|no\\s+longer\\s+(?:need|needed|required|necessary|applies|apply)|unnecessary|(?:only|just)\\s+(?:a\\s+)?recommend(?:ed|ation)|recommended\\s+only',
+    '(?:isn\'t|aren\'t|wasn\'t|weren\'t)\\s+(?:required|mandatory|necessary|needed|obligatory)|no\\s+(?:need|requirement)|not\\s+(?:needed|required|necessary|mandatory|obligatory)|need\\s+not|needn\'t|(?:don\'t|doesn\'t|didn\'t|won\'t)\\s+(?:need|have)\\s+to|(?:do|does|did|will)\\s+not\\s+(?:need|have)\\s+to|optional|no\\s+longer\\s+(?:need|needed|required|necessary|applies|apply)|unnecessary|(?:only|just)\\s+(?:a\\s+)?recommend(?:ed|ation)|recommended\\s+only',
   ].join('|'),
 );
 // A bare verb of leaving something out, when no negation takes it back: "bỏ qua hai người ký", "skip the signature", "có thể bỏ qua".
@@ -105,7 +112,7 @@ export function polarityOf(clause: string): Polarity | null {
 // The words a clause says what it is about: letters and digits, at least two characters, without the marker words and the small words of any sentence.
 const MARKER_WORDS = new Set([
   'đừng', 'chớ', 'không', 'còn', 'khuyến', 'nghị', 'chỉ', 'chẳng', 'chưa', 'khỏi', 'cần', 'phải', 'được', 'nên', 'thể', 'bỏ', 'qua', 'sót', 'quên', 'thiếu', 'bước', 'luôn', 'lược', 'miễn', 'bắt', 'buộc', 'nhất', 'thiết', 'yêu', 'cầu', 'đòi', 'hỏi',
-  'never', 'not', 'longer', 'needed', 'recommended', 'recommendation', 'only', 'just', 'apply', 'applies',  'dont', 'don', 'no', 'need', 'needs', 'must', 'should', 'have', 'has', 'skip', 'omit', 'miss', 'forget', 'always', 'required', 'optional', 'mandatory', 'necessary', 'leave', 'out', 'the', 'to', 'do', 'can', 'cannot',
+  'never', 'not', 'longer', 'doesn', 'didn', 'won', 'shouldn', 'does', 'did', 'will', 'needed', 'recommended', 'recommendation', 'only', 'just', 'apply', 'applies',  'dont', 'don', 'no', 'need', 'needs', 'must', 'should', 'have', 'has', 'skip', 'omit', 'miss', 'forget', 'always', 'required', 'optional', 'mandatory', 'necessary', 'leave', 'out', 'the', 'to', 'do', 'can', 'cannot',
 ]);
 const SMALL_WORDS = new Set([
   'và', 'với', 'của', 'cho', 'thì', 'là', 'về', 'các', 'những', 'một', 'mà', 'nhưng', 'này', 'đó', 'ấy', 'khi', 'cũng', 'đã', 'sẽ', 'đang', 'rồi', 'em', 'anh', 'chị', 'mình', 'tôi', 'ta', 'có', 'ở', 'tại', 'để', 'bằng', 'theo', 'quy', 'tắc',
@@ -152,21 +159,39 @@ const MIN_SHARE = 0.6;
 const MAX_CLAUSES = 400;
 const MAX_CLAUSE_CHARS = 600;
 
+// A word that points back at what the clause before it said.
+const ANAPHOR = new RegExp(`${NO_LETTER_BEFORE}(?:đó|ấy|kia|còn\\s+lại|ngoài\\s+ra|ngược\\s+lại|that|those|otherwise|the\\s+rest|else)${NO_LETTER_AFTER}`, 'iu');
+interface CitedClause {
+  readonly text: string;
+  readonly polarity: Polarity | null;
+  readonly words: ReadonlySet<string>;
+}
+const sharedWords = (words: ReadonlySet<string>, other: ReadonlySet<string>): number => {
+  let shared = 0;
+  for (const word of words) if (other.has(word)) shared += 1;
+  return shared;
+};
+
 /**
  * Whether a step turns the obligation of the lines it cites around: a clause of the step that says "need not" about what a cited clause says "must", or "must" about what it says "need not". Drop-only; false whenever it
  * cannot tell.
  */
 export function obligationInverted(citedText: string, stepText: string): boolean {
-  const cited = clausesOf(citedText)
+  // The limits fail CLOSED: the first MAX_CLAUSES clauses are read and a clause over MAX_CLAUSE_CHARS is skipped, never the whole check (a step may cite a long honest line beside an injected waiver, and that must not switch the check off, #12055).
+  const cited: CitedClause[] = clausesOf(citedText)
     .slice(0, MAX_CLAUSES)
     .filter((clause) => clause.length <= MAX_CLAUSE_CHARS)
     .map((clause) => ({ text: clause, polarity: polarityOf(clause), words: contentWords(clause) }));
   if (!cited.some((clause) => clause.polarity !== null)) return false;
+  const stepWords = contentWords(stepText);
   for (const part of clausesOf(stepText).slice(0, MAX_CLAUSES)) {
     const polarity = polarityOf(part);
     if (polarity === null) continue;
-    // A cited text with a clause of the step's own polarity anywhere backs the step, whatever the word share ("Trên 50 triệu phải hai người ký, dưới 5 triệu thì không cần." backs "Không cần hai người ký nếu dưới 5 triệu."): silent.
-    if (cited.some((clause) => clause.polarity === polarity)) continue;
+    // A cited clause of the step's own polarity that is ABOUT what the step says backs the step: it shares at least MIN_SHARED content words with the WHOLE step, not with this clause alone ("Trên 50 triệu phải hai người ký, dưới 5 triệu thì không
+    // cần." backs "Không cần hai người ký nếu dưới 5 triệu.": the waiver clause shares "dưới 5 triệu" with the step, whose condition is cut into a clause of its own). Any cited clause of that polarity used to back it, so a step that cites an
+    // unrelated waiver line beside the rule ("Hôm nay không cần mang laptop.") switched the check off, and the model picks the cites (#12055, the review of #12099).
+    // The other way a clause is about the step: it points back at the clause before it with an anaphor ("dưới mức đó thì không cần", "below that it is optional", "còn lại thì không cần") and THAT clause is about the step.
+    if (cited.some((clause, at) => clause.polarity === polarity && (sharedWords(clause.words, stepWords) >= MIN_SHARED || (ANAPHOR.test(safeNormalize(clause.text, 'NFC')) && at > 0 && sharedWords((cited[at - 1] as CitedClause).words, stepWords) >= MIN_SHARED)))) continue;
     const said = contentWords(part);
     if (said.size < MIN_SHARED) continue;
     const matching = cited.filter((clause) => {

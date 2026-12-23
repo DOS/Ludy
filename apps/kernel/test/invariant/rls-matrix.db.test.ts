@@ -258,6 +258,9 @@ const PENDING_TABLES = new Set<string>([
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
+  // #12124 (Wave D4, Step 0): org-scoped deterministic Inbox smart routing rules and round-robin cursor state (user/system read; owner/admin or system write). Land before their migration.
+  'ludy_kernel.conversation_routing_cursor',
+  'ludy_kernel.conversation_routing_rule',
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): external_mcp_action_proposal, external_mcp_server, external_mcp_server_secret (MACHINERY), and external_mcp_tool graduated to active RLS checks.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
@@ -460,6 +463,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.conversation_message', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_note', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_read', () => 'false'], // Per member.
+  ['ludy_kernel.conversation_routing_cursor', () => 'false'], // Inbox smart routing round-robin cursor (#12124); read in user and system contexts only, agent contexts read none.
+  ['ludy_kernel.conversation_routing_rule', () => 'false'], // Inbox smart routing rules (#12124); read in user and system contexts only, agent contexts read none.
   ['ludy_kernel.external_mcp_action_proposal', () => 'false'], // External MCP action proposals (#11758); read in user and system contexts only, agent contexts read none.
   ['ludy_kernel.external_mcp_server', () => 'false'], // Org external Remote MCP servers (#11758); read in user and system contexts only, agent contexts read none.
   ['ludy_kernel.external_mcp_tool', () => 'false'], // Cached external Remote MCP tool schemas (#11758); read in user and system contexts only, agent contexts read none.
@@ -1005,6 +1010,8 @@ const NO_UPDATE = new Set<string>([
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
 const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
+  'ludy_kernel.conversation_routing_cursor',
+  'ludy_kernel.conversation_routing_rule',
   'ludy_kernel.external_mcp_server',
   'ludy_kernel.external_mcp_tool',
   'ludy_projects.portal_csat_rating',
@@ -1079,6 +1086,8 @@ const USER_OWNED_WRITE_TABLES = new Set<string>([
 // Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose rows are org-scoped (no project_id) and writable only by org owner/admin (or system, #9476).
 const ORG_ADMIN_WRITE_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
+  'ludy_kernel.conversation_routing_cursor',
+  'ludy_kernel.conversation_routing_rule',
   'ludy_kernel.external_mcp_server',
   'ludy_kernel.external_mcp_tool',
   'ludy_projects.project_meta_field',
@@ -1087,6 +1096,8 @@ const ORG_ADMIN_WRITE_TABLES = new Set<string>([
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_crm.enrichment_connector', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_kernel.conversation_routing_cursor', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_kernel.conversation_routing_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.external_mcp_server', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.external_mcp_tool', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.portal_csat_rating', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -7676,6 +7687,32 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), conversation_id: thread, user_id: o.owner },
       };
     },
+  },
+  // #12124 (Wave D4, Step 0): org-scoped deterministic round-robin cursor for Inbox smart routing (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.conversation_routing_cursor': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        key: `rule:${tag()}`,
+        last_user_id: o.owner,
+      },
+    }),
+  },
+  // #12124 (Wave D4, Step 0): org-scoped deterministic Inbox smart routing rules (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.conversation_routing_rule': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `Routing rule ${tag()}`,
+        priority: 100,
+        enabled: 'true',
+        assign_mode: 'round_robin',
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
   },
   // The org's one row of conversation settings (CV6, #2305): how long a thread is kept after its last message. Org-wide, so no entity.
   // Tenant roles update the retention and who set it only (a column grant), so the update probes assign the retention to itself.

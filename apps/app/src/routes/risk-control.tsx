@@ -15,6 +15,7 @@ import {
   RISK_CONTROL_HIGH_VALUE_THRESHOLD_VND,
   RISK_CONTROL_LEGACY_HIGH_VALUE_THRESHOLD_VND,
   RISK_CONTROL_THRESHOLD_EFFECTIVE_DATE,
+  TAX_RISK_PAIR_KEY_VALUES,
   type Decree441FindingCodeContract,
   type FinanceRiskControlSummary,
   type RiskControlSeverity,
@@ -34,7 +35,6 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
@@ -53,7 +53,7 @@ import {
   SupplierRiskPanel,
   type LegalCitationSelection,
 } from '../components/finance/supplier-risk-panel.tsx';
-import { Empty, LoadError, MoneyText, PageCanvas, PageHeader } from '../components/ui.tsx';
+import { CardSkeleton, Empty, LoadError, MoneyText, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
@@ -63,7 +63,7 @@ import { dispatchOpenVyDrawer } from '../lib/home-vy.ts';
 import { closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
 import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../lib/stream-hook.ts';
 
-const LINK_CLASS = 'inline-flex min-h-11 max-w-full items-center text-sm font-medium text-link whitespace-normal break-words hover:underline';
+const LINK_CLASS = 'inline-flex min-h-11 max-w-full items-center rounded-sm text-sm font-medium text-link whitespace-normal break-words hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 const WRAP_BADGE_CLASS = 'h-auto max-w-full whitespace-normal text-left leading-snug';
 
 const KNOWN_FINDING_CODES = new Set<string>([
@@ -391,7 +391,7 @@ export function RiskControlView({ slug }: { slug: string }) {
             ) : summaryQuery.isPending ? (
               '...'
             ) : summary ? (
-              <Badge variant={statusBadgeVariant(summary.status)}>{t(`status.${summary.status}`)}</Badge>
+              <Badge variant={statusBadgeVariant(summary.status)} className="accounting-status-badge">{t(`status.${summary.status}`)}</Badge>
             ) : (
               t('kpi.errorValue')
             )
@@ -455,7 +455,7 @@ export function RiskControlView({ slug }: { slug: string }) {
       </StatStrip>
 
       {!hasSummaryError && summary?.truncated ? (
-        <Alert className="mb-4 border-warning/40 bg-warning/10 text-foreground" data-testid="risk-control-truncated-warning">
+        <Alert className="accounting-panel-reveal mb-4 border-warning/40 bg-warning/10 text-foreground" data-testid="risk-control-truncated-warning">
           <AlertTitle>{t('truncation.title')}</AlertTitle>
           <AlertDescription className="space-y-1 text-foreground">
             {summary.purchaseInvoicesTruncated ? (
@@ -481,7 +481,7 @@ export function RiskControlView({ slug }: { slug: string }) {
       ) : null}
 
       {hasSummaryError ? (
-        <div className="mb-4">
+        <div className="accounting-panel-reveal mb-4">
           <LoadError
             error={summaryQuery.error}
             refetch={() => void summaryQuery.refetch()}
@@ -491,7 +491,7 @@ export function RiskControlView({ slug }: { slug: string }) {
       ) : null}
 
       {hasAuditError ? (
-        <div className="mb-4">
+        <div className="accounting-panel-reveal mb-4">
           <LoadError
             error={crossAuditQuery.error}
             refetch={() => void crossAuditQuery.refetch()}
@@ -557,10 +557,7 @@ export function RiskControlView({ slug }: { slug: string }) {
             </Link>
           </div>
           {summaryQuery.isPending ? (
-            <div className="space-y-2">
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-10 w-full" />
-            </div>
+            <TableSkeleton columns={6} rows={2} />
           ) : !hasSummaryError && summary ? (
             summary.duplicateInvoices.length === 0 ? (
               summary.purchaseInvoicesTruncated ? (
@@ -575,6 +572,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                 <Empty title={t('sections.duplicates.emptyTitle')} hint={t('sections.duplicates.emptyBody')} />
               )
             ) : (
+              <div className="accounting-table-region">
               <Table
                 container={{ tabIndex: 0, role: 'region', 'aria-labelledby': duplicatesHeadingId }}
                 data-testid="risk-control-duplicates-table"
@@ -604,12 +602,13 @@ export function RiskControlView({ slug }: { slug: string }) {
                         ) : null}
                       </TableCell>
                       <TableCell>
-                        <Badge variant={severityBadgeVariant(group.severity)}>{t(`severity.${group.severity}`)}</Badge>
+                        <Badge variant={severityBadgeVariant(group.severity)} className="accounting-status-badge">{t(`severity.${group.severity}`)}</Badge>
                       </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
+              </div>
             )
           ) : null}
         </Card>
@@ -665,10 +664,7 @@ export function RiskControlView({ slug }: { slug: string }) {
             </Link>
           </div>
           {summaryQuery.isPending ? (
-            <div className="space-y-2">
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-10 w-full" />
-            </div>
+            <TableSkeleton columns={5} rows={2} />
           ) : !hasSummaryError && summary ? (
             summary.highValueMissingTaxCode.length === 0 ? (
               summary.purchaseInvoicesTruncated ? (
@@ -687,6 +683,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                 />
               )
             ) : (
+              <div className="accounting-table-region">
               <Table
                 container={{ tabIndex: 0, role: 'region', 'aria-labelledby': missingTaxCodeHeadingId }}
                 data-testid="risk-control-missing-mst-table"
@@ -728,12 +725,13 @@ export function RiskControlView({ slug }: { slug: string }) {
                         ) : null}
                       </TableCell>
                       <TableCell>
-                        <Badge variant={severityBadgeVariant(item.severity)}>{t(`severity.${item.severity}`)}</Badge>
+                        <Badge variant={severityBadgeVariant(item.severity)} className="accounting-status-badge">{t(`severity.${item.severity}`)}</Badge>
                       </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
+              </div>
             )
           ) : null}
         </Card>
@@ -764,7 +762,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                 })}
               </p>
               {!hasSummaryError && summary?.staleProposalsTruncated ? (
-                <p className="mt-1 text-xs text-warning" role="status">
+                <p className="mt-1 text-xs text-warning" role="status" aria-live="polite">
                   {t('sections.staleProposals.truncatedNote', {
                     scanned: String(summary.scannedStaleProposals),
                     total: String(summary.totalStaleProposals),
@@ -783,14 +781,12 @@ export function RiskControlView({ slug }: { slug: string }) {
             </Link>
           </div>
           {summaryQuery.isPending ? (
-            <div className="space-y-2">
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-10 w-full" />
-            </div>
+            <TableSkeleton columns={4} rows={2} />
           ) : !hasSummaryError && summary ? (
             summary.stalePendingProposals.length === 0 ? (
               <Empty title={t('sections.staleProposals.emptyTitle')} hint={t('sections.staleProposals.emptyBody')} />
             ) : (
+              <div className="accounting-table-region">
               <Table
                 container={{ tabIndex: 0, role: 'region', 'aria-labelledby': staleProposalsHeadingId }}
                 data-testid="risk-control-stale-proposals-table"
@@ -811,18 +807,19 @@ export function RiskControlView({ slug }: { slug: string }) {
                       <TableCell className="font-mono text-xs">{item.command}</TableCell>
                       <TableCell>{t('table.daysOld', { days: String(item.ageDays) })}</TableCell>
                       <TableCell>
-                        <Badge variant={severityBadgeVariant(item.severity)}>{t(`severity.${item.severity}`)}</Badge>
+                        <Badge variant={severityBadgeVariant(item.severity)} className="accounting-status-badge">{t(`severity.${item.severity}`)}</Badge>
                       </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
+              </div>
             )
           ) : null}
         </Card>
 
         {/* Section 4: 6-pair Tax Risk Cross-Audit */}
-        <Card className="p-4" data-testid="risk-control-cross-audit-card">
+        <Card className="accounting-below-fold p-4" data-testid="risk-control-cross-audit-card">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-2">
@@ -862,10 +859,10 @@ export function RiskControlView({ slug }: { slug: string }) {
             </div>
           </div>
           {crossAuditQuery.isPending ? (
-            <div className="space-y-2">
-              <Skeleton className="h-12 w-full" />
-              <Skeleton className="h-12 w-full" />
-              <Skeleton className="h-12 w-full" />
+            <div className="grid gap-3 md:grid-cols-2" data-testid="risk-control-cross-audit-skeleton">
+              {TAX_RISK_PAIR_KEY_VALUES.map((key) => (
+                <CardSkeleton key={key} className="min-h-[102px]" />
+              ))}
             </div>
           ) : !hasAuditError && audit ? (
             <div className="grid gap-3 md:grid-cols-2">
@@ -915,8 +912,9 @@ export function RiskControlView({ slug }: { slug: string }) {
                     </div>
                     {pairDecree441Truncated ? (
                       <p
-                        className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs text-foreground"
+                        className="accounting-panel-reveal rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs text-foreground"
                         role="status"
+                        aria-live="polite"
                         data-testid="risk-control-decree441-truncated-note"
                       >
                         {t('sections.crossAudit.decree441TruncatedNote')}

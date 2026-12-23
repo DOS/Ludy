@@ -24,6 +24,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -34,6 +35,7 @@ import { DecimalInput } from '../components/decimal-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import {
+  CardSkeleton,
   DataTable,
   Empty,
   ErrorText,
@@ -44,6 +46,7 @@ import {
   PageCanvas,
   PageHeader,
   PeekSheet,
+  RowsSkeleton,
   TableSkeleton,
   fieldErrorId,
   focusFirstInvalid,
@@ -445,7 +448,7 @@ export function RecurringSalesInvoicesPage() {
       </div>
 
       {feedbackNotice && (
-        <div ref={noticeRef} tabIndex={-1} className="mb-4 outline-none" role="status" data-testid="recurring-sales-notice">
+        <div ref={noticeRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" role="status" aria-live="polite" data-testid="recurring-sales-notice">
           <Notice>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span>{feedbackNotice.text}</span>
@@ -453,7 +456,7 @@ export function RecurringSalesInvoicesPage() {
                 <Link
                   to="/$slug/sales-invoices"
                   params={{ slug }}
-                  className="text-link underline underline-offset-2"
+                  className="inline-flex min-h-11 items-center rounded-sm text-link underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   data-testid="recurring-sales-notice-drafts-link"
                 >
                   {t('actions.viewGeneratedDraft')}
@@ -465,7 +468,7 @@ export function RecurringSalesInvoicesPage() {
       )}
 
       {feedbackError && (
-        <div ref={errorRef} tabIndex={-1} className="mb-4 outline-none" role="alert" data-testid="recurring-sales-error">
+        <div ref={errorRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" role="alert" data-testid="recurring-sales-error">
           <ErrorText>{feedbackError}</ErrorText>
         </div>
       )}
@@ -477,9 +480,21 @@ export function RecurringSalesInvoicesPage() {
           isFetching={listQuery.isFetching}
         />
       ) : listQuery.isPending || summaryQuery.isPending ? (
-        <TableSkeleton rows={5} columns={5} />
+        // The KPI strip, the filter card (the search wraps under the buttons on a phone) and the table, near the heights they load into.
+        <div data-testid="recurring-sales-skeleton">
+          <StatStrip columns={4} className="mb-6">
+            {[0, 1, 2, 3].map((i) => (
+              <CardSkeleton key={i} className="min-h-[110px]" />
+            ))}
+          </StatStrip>
+          <Skeleton className="mb-4 h-[124px] w-full rounded-xl sm:h-[76px]" />
+          <TableSkeleton columns={5} rows={5} rowClassName="min-h-15 py-2" />
+        </div>
       ) : (
         <>
+          <p className="sr-only" role="status" aria-live="polite" data-testid="recurring-sales-live-status">
+            {`${t(`filters.${statusFilter}`)}: ${String(visibleItems.length)}`}
+          </p>
           {/* Top 4 StatStrip KPIs (responsive 360px typography & min-w-0 per Audit R8) */}
           <StatStrip columns={4} className="mb-6" data-testid="recurring-sales-kpis">
             <StatCard
@@ -495,7 +510,7 @@ export function RecurringSalesInvoicesPage() {
               })}
               active={statusFilter === 'active'}
               onClick={() => setStatusFilter((cur) => (cur === 'active' ? 'all' : 'active'))}
-              className="min-w-0"
+              className="accounting-card-hover min-w-0"
               data-testid="recurring-sales-kpi-active"
             />
             <StatCard
@@ -554,7 +569,7 @@ export function RecurringSalesInvoicesPage() {
             <ProposalSurface
               as="section"
               proposed={briefAiUsed}
-              className="mb-6"
+              className="accounting-panel-reveal mb-6"
               data-testid="recurring-sales-ly-brief"
               data-ai-mode={briefAiUsed ? 'ai' : 'fallback'}
             >
@@ -671,6 +686,7 @@ export function RecurringSalesInvoicesPage() {
               }
             />
           ) : (
+            <div className="accounting-table-region accounting-stacked-cv">
             <DataTable
               stacked
               head={[
@@ -712,7 +728,7 @@ export function RecurringSalesInvoicesPage() {
                       <MoneyText>{f.money(schedule.total)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('table.status')}>
-                      <Badge variant={recurringStatusBadgeVariant(schedule.status)}>
+                      <Badge variant={recurringStatusBadgeVariant(schedule.status)} className="accounting-status-badge">
                         {t(`status.${schedule.status}`)}
                       </Badge>
                     </TableCell>
@@ -801,6 +817,7 @@ export function RecurringSalesInvoicesPage() {
                 );
               })}
             </DataTable>
+            </div>
           )}
         </>
       )}
@@ -842,7 +859,7 @@ export function RecurringSalesInvoicesPage() {
             <div
               ref={formErrorRef}
               tabIndex={-1}
-              className="outline-none"
+              className="accounting-panel-reveal outline-none"
               role="alert"
               data-testid="recurring-sales-form-error"
             >
@@ -1295,7 +1312,7 @@ export function RecurringSalesInvoicesPage() {
             isFetching={detailQuery.isFetching}
           />
         ) : detailQuery.isPending || !detailQuery.data ? (
-          <TableSkeleton rows={3} columns={2} />
+          <RowsSkeleton rows={3} className="mt-0" />
         ) : detailQuery.data.runs.length === 0 ? (
           <Empty title={t('history.emptyTitle')} hint={t('history.emptyHint')} compact />
         ) : (
@@ -1311,7 +1328,7 @@ export function RecurringSalesInvoicesPage() {
                     {run.billingPeriod}
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant={recurringRunStatusBadgeVariant(run.status)}>
+                    <Badge variant={recurringRunStatusBadgeVariant(run.status)} className="accounting-status-badge">
                       {t(`history.runStatus.${run.status}`)}
                     </Badge>
                     {run.einvoiceDraftState && (

@@ -11,15 +11,25 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 import {
+  buildPaymentRemindersCsv,
+  classifyReminderAgingBucket,
+  downloadPaymentRemindersCsv,
+  escapeReminderCsvDecimalCell,
   filterReminderCustomers,
+  filterRemindersByAgingBucket,
   isWithinRepeatGuard,
   mapSendStatusToOutcomeState,
+  neutralizeReminderCsvText,
   oneLine,
+  PAYMENT_REMINDERS_CSV_UTF8_BOM,
+  paymentRemindersCsvFilename,
+  resolveCustomerDefaultChannel,
   resolveCustomerStage,
   resolveDisplayTransferTag,
   resolveDraftStage,
   resolveEffectiveChannel,
   resolveSendSubject,
+  summarizeReminderAgingBuckets,
   sumMoneyStrings,
 } from '../src/lib/payment-reminders.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -56,7 +66,7 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
-const { CustomerTermsSection, DraftCard, SettingsCard } = await import('../src/routes/payment-reminders.tsx');
+const { AgingBucketStrip, CustomerTermsSection, DraftCard, SettingsCard } = await import('../src/routes/payment-reminders.tsx');
 
 const KEY = ['paymentReminders', 'customer', 'list'] as const;
 
@@ -782,5 +792,308 @@ describe('Wave 63c DraftCard channel fallback, AI-off gating, VietQR LDY preview
     for (const [, value] of [...viEntries, ...enEntries]) {
       expect(value).not.toMatch(/[\u2013\u2014]/);
     }
+  });
+});
+
+describe('Payment Reminders overdue aging buckets & formula-safe CSV export (#12110)', () => {
+  const sampleCustomer = (overrides: Partial<PaymentReminderCustomer>): PaymentReminderCustomer => ({
+    partyId: '0195a1b2-c3d4-7000-8000-000000000201',
+    name: 'Công ty An Khang',
+    email: 'ketoan@example.com',
+    level: 1,
+    lang: 'vi',
+    invoiceCount: 1,
+    daysOverdue: 15,
+    total: '1000000',
+    foreignTotals: [],
+    hasForeignCurrency: false,
+    allForeignAmounts: false,
+    other: '0',
+    lastReminder: null,
+    stage: 'overdue',
+    noticeLevel: 1,
+    zaloAvailable: false,
+    zaloUnavailableReason: null,
+    ...overrides,
+  });
+
+  it('classifies aging bucket boundaries deterministically and excludes non-overdue customers', () => {
+    expect(classifyReminderAgingBucket(-3)).toBeNull();
+    expect(classifyReminderAgingBucket(0)).toBeNull();
+    expect(classifyReminderAgingBucket(1)).toBe('1_30d');
+    expect(classifyReminderAgingBucket(30)).toBe('1_30d');
+    expect(classifyReminderAgingBucket(31)).toBe('31_60d');
+    expect(classifyReminderAgingBucket(60)).toBe('31_60d');
+    expect(classifyReminderAgingBucket(61)).toBe('61_90d');
+    expect(classifyReminderAgingBucket(90)).toBe('61_90d');
+    expect(classifyReminderAgingBucket(91)).toBe('over_90d');
+    expect(classifyReminderAgingBucket(365)).toBe('over_90d');
+    expect(classifyReminderAgingBucket(Number.NaN)).toBeNull();
+    expect(classifyReminderAgingBucket(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(classifyReminderAgingBucket(null)).toBeNull();
+    expect(classifyReminderAgingBucket(undefined)).toBeNull();
+
+    expect(classifyReminderAgingBucket(sampleCustomer({ stage: 'pre_due_3d', daysOverdue: -2 }))).toBeNull();
+    expect(classifyReminderAgingBucket(sampleCustomer({ stage: 'due', daysOverdue: 0 }))).toBeNull();
+    expect(classifyReminderAgingBucket(sampleCustomer({ stage: 'due', daysOverdue: 15 }))).toBeNull();
+    expect(classifyReminderAgingBucket(sampleCustomer({ stage: undefined, daysOverdue: 31 }))).toBe('31_60d');
+  });
+
+  it('filters customers by aging bucket and summarizes exact decimal.js bucket totals', () => {
+    const preDue = sampleCustomer({ partyId: '0195a1b2-c3d4-7000-8000-000000000201', stage: 'pre_due_3d', daysOverdue: -2, total: '500000' });
+    const due = sampleCustomer({ partyId: '0195a1b2-c3d4-7000-8000-000000000202', stage: 'due', daysOverdue: 0, total: '750000' });
+    const b1a = sampleCustomer({ partyId: '0195a1b2-c3d4-7000-8000-000000000203', daysOverdue: 1, total: '0.1' });
+    const b1b = sampleCustomer({ partyId: '0195a1b2-c3d4-7000-8000-000000000204', daysOverdue: 30, total: '0.2' });
+    const b2 = sampleCustomer({ partyId: '0195a1b2-c3d4-7000-8000-000000000205', daysOverdue: 31, total: '1000000000000.12' });
+    const b3 = sampleCustomer({ partyId: '0195a1b2-c3d4-7000-8000-000000000206', daysOverdue: 90, total: '0.34' });
+    const b4 = sampleCustomer({ partyId: '0195a1b2-c3d4-7000-8000-000000000207', daysOverdue: 91, total: '2500000.50', zaloAvailable: true });
+    const malformed = sampleCustomer({ partyId: '0195a1b2-c3d4-7000-8000-000000000208', daysOverdue: 45, total: 'NaN' });
+    const all = [preDue, due, b1a, b1b, b2, b3, b4, malformed];
+
+    expect(filterRemindersByAgingBucket(all, 'all')).toHaveLength(8);
+    expect(filterRemindersByAgingBucket(all, '1_30d').map((c) => c.partyId)).toEqual([b1a.partyId, b1b.partyId]);
+    expect(filterRemindersByAgingBucket(all, '31_60d').map((c) => c.partyId)).toEqual([b2.partyId, malformed.partyId]);
+    expect(filterRemindersByAgingBucket(all, '61_90d').map((c) => c.partyId)).toEqual([b3.partyId]);
+    expect(filterRemindersByAgingBucket(all, 'over_90d').map((c) => c.partyId)).toEqual([b4.partyId]);
+
+    expect(
+      filterReminderCustomers(all, { stage: 'all', channel: 'zalo_oa', agingBucket: 'over_90d', search: '' }).map((c) => c.partyId),
+    ).toEqual([b4.partyId]);
+    expect(
+      filterReminderCustomers(all, { stage: 'pre_due_3d', channel: 'all', agingBucket: '1_30d', search: '' }),
+    ).toHaveLength(0);
+
+    const summary = summarizeReminderAgingBuckets(all);
+    expect(summary.allOverdueCount).toBe(6);
+    expect(summary.buckets['1_30d']).toEqual({ bucket: '1_30d', count: 2, total: '0.3' });
+    expect(summary.buckets['31_60d']).toEqual({ bucket: '31_60d', count: 2, total: '1000000000000.12' });
+    expect(summary.buckets['61_90d']).toEqual({ bucket: '61_90d', count: 1, total: '0.34' });
+    expect(summary.buckets.over_90d).toEqual({ bucket: 'over_90d', count: 1, total: '2500000.5' });
+    expect(summary.allOverdueTotal).toBe('1000002500001.26');
+  });
+
+  it('neutralizes formula injection payloads raw and after leading whitespace or invisible chars', () => {
+    for (const payload of [
+      '=SUM(A1:A5)',
+      '+cmd|"/C calc"!A0',
+      '-1+1',
+      '@HYPERLINK("https://evil.example")',
+      '\t=1+1',
+      '\r=1+1',
+      '   =1+1',
+      '\u200B=1+1',
+      '\uFEFF+1+1',
+      '\u202E-1+1',
+      '\u3164@SUM(A1)',
+      '\0=1+1',
+    ]) {
+      expect(neutralizeReminderCsvText(payload)).toBe(`'${payload}`);
+    }
+    expect(neutralizeReminderCsvText('Công ty An Khang')).toBe('Công ty An Khang');
+    expect(neutralizeReminderCsvText('')).toBe('');
+
+    expect(escapeReminderCsvDecimalCell('1500000.50')).toBe('1500000.50');
+    expect(escapeReminderCsvDecimalCell('-3')).toBe('-3');
+    expect(escapeReminderCsvDecimalCell('=SUM(A1)')).toBe("'=SUM(A1)");
+    expect(escapeReminderCsvDecimalCell('+100')).toBe("'+100");
+  });
+
+  it('builds RFC 4180 UTF-8 BOM CSV with canonical decimals, Vietnam date formatting, channel/status logic, and formula safety', () => {
+    const c1 = sampleCustomer({
+      partyId: '0195a1b2-c3d4-7000-8000-000000000301',
+      name: '=HYPERLINK("http://evil","Click, now")',
+      email: 'a@example.com',
+      daysOverdue: 45,
+      invoiceCount: 2,
+      total: '1000000.10',
+      other: '250000.20',
+      // 18:00 UTC on Dec 22 is 01:00 ICT on Dec 23 in Vietnam (UTC+7).
+      lastReminder: { at: '2026-12-22T18:00:00Z', level: 2, stage: 'overdue', channel: 'email' },
+      zaloAvailable: false,
+    });
+    const c2 = sampleCustomer({
+      partyId: '0195a1b2-c3d4-7000-8000-000000000302',
+      name: 'Công ty "Bình Minh", TNHH',
+      email: null,
+      stage: 'pre_due_3d',
+      daysOverdue: -2,
+      invoiceCount: 1,
+      total: '500000',
+      other: '0',
+      lastReminder: { at: '2026-12-10', level: 1, stage: 'pre_due_3d', channel: 'zalo_oa' },
+      zaloAvailable: true,
+    });
+    const c3 = sampleCustomer({
+      partyId: '0195a1b2-c3d4-7000-8000-000000000303',
+      name: ' \u200B+Evil',
+      email: null,
+      stage: 'overdue',
+      daysOverdue: 95,
+      invoiceCount: 3,
+      total: '3000000',
+      other: '0',
+      lastReminder: null,
+      zaloAvailable: false,
+    });
+
+    expect(resolveCustomerDefaultChannel(c1, 'zalo_oa')).toBe('email');
+    expect(resolveCustomerDefaultChannel(c2, 'email')).toBe('zalo_oa');
+    expect(resolveCustomerDefaultChannel(c3, 'email')).toBe('none');
+
+    const csv = buildPaymentRemindersCsv({
+      customers: [c1, c2, c3],
+      currency: 'vnd',
+      today: '2026-12-23',
+      defaultChannel: 'email',
+      headers: en.paymentReminders.exportCsv.headers,
+    });
+
+    expect(csv.startsWith(PAYMENT_REMINDERS_CSV_UTF8_BOM)).toBe(true);
+    expect(csv.endsWith('\r\n')).toBe(true);
+    const lines = csv.slice(1, -2).split('\r\n');
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toBe('Customer,Customer ID,Email,Stage,Aging bucket,Invoices,Days overdue,Overdue amount,Stage + uninvoiced balance,Currency,Default channel,Last reminded,Status');
+    // Formula payload neutralized with leading quote, RFC 4180 double-quote escaping, and UTC->Vietnam date conversion.
+    expect(lines[1]).toBe(`"'=HYPERLINK(""http://evil"",""Click, now"")",${c1.partyId},a@example.com,overdue,31_60d,2,45,1000000.10,1250000.3,VND,email,2026-12-23,repeat_guard`);
+    // Pre-due customer has overdueAmount 0, stage + uninvoiced balance 500000, date-only preserved, zalo_oa channel.
+    expect(lines[2]).toBe(`"Công ty ""Bình Minh"", TNHH",${c2.partyId},,pre_due_3d,,1,-2,0,500000,VND,zalo_oa,2026-12-10,ready`);
+    // Masked formula payload neutralized, channel none, ready status.
+    expect(lines[3]).toBe(`' \u200B+Evil,${c3.partyId},,overdue,over_90d,3,95,3000000,3000000,VND,none,,ready`);
+  });
+
+  it('sanitizes exported CSV filenames and triggers Blob download safely', () => {
+    expect(
+      paymentRemindersCsvFilename('2026-12-23', { stage: 'overdue', agingBucket: 'over_90d', channel: 'zalo_oa' }, 'Công ty Đa Nẵng / ../evil'),
+    ).toBe('cong-ty-da-nang-evil-payment-reminders-2026-12-23-overdue-90d-plus-zalo-oa.csv');
+    expect(paymentRemindersCsvFilename('not-a-date', {}, '')).toBe('payment-reminders-export.csv');
+
+    const prevDocument = globalThis.document;
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    const origSetTimeout = globalThis.setTimeout;
+    const createdBlobs: Blob[] = [];
+    const revokedUrls: string[] = [];
+    const scheduled: Array<() => void> = [];
+    let clicked = false;
+    let appended = false;
+    let removed = false;
+    const fakeLink = {
+      href: '',
+      download: '',
+      rel: '',
+      style: { display: '' },
+      click: () => {
+        clicked = true;
+      },
+      remove: () => {
+        removed = true;
+      },
+    };
+
+    try {
+      (globalThis as unknown as { document?: unknown }).document = undefined;
+      expect(downloadPaymentRemindersCsv('test.csv', '\uFEFFa,b\r\n')).toBe(false);
+
+      (globalThis as unknown as { document?: unknown }).document = {
+        createElement: (tag: string) => {
+          expect(tag).toBe('a');
+          return fakeLink;
+        },
+        body: {
+          appendChild: (node: unknown) => {
+            expect(node).toBe(fakeLink);
+            appended = true;
+          },
+        },
+      };
+      URL.createObjectURL = ((blob: Blob) => {
+        createdBlobs.push(blob);
+        return 'blob:reminder-csv-test';
+      }) as typeof URL.createObjectURL;
+      URL.revokeObjectURL = ((url: string) => {
+        revokedUrls.push(url);
+      }) as typeof URL.revokeObjectURL;
+      globalThis.setTimeout = ((fn: () => void) => {
+        scheduled.push(fn);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      }) as typeof setTimeout;
+
+      const ok = downloadPaymentRemindersCsv('../evil\u202E.csv', '\uFEFFa,b\r\n');
+      expect(ok).toBe(true);
+      expect(appended).toBe(true);
+      expect(clicked).toBe(true);
+      expect(removed).toBe(true);
+      expect(fakeLink.href).toBe('blob:reminder-csv-test');
+      expect(fakeLink.download).toBe('evil.csv');
+      expect(fakeLink.rel).toBe('noopener noreferrer');
+      expect(fakeLink.style.display).toBe('none');
+      expect(createdBlobs).toHaveLength(1);
+      expect(createdBlobs[0]?.type).toBe('text/csv;charset=utf-8');
+      expect(scheduled).toHaveLength(1);
+      scheduled[0]?.();
+      expect(revokedUrls).toEqual(['blob:reminder-csv-test']);
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+      (globalThis as unknown as { document?: unknown }).document = prevDocument;
+    }
+  });
+
+  it('renders AgingBucketStrip with aria-pressed, >= 44px mobile touch targets, bilingual labels, truncation notice, and AI-off support', () => {
+    client.current.clear();
+    client.current.setQueryData(['ai', 'meter'], { aiOn: false, state: 'ok', resetAt: null, percent: null });
+    const summary = summarizeReminderAgingBuckets([
+      sampleCustomer({ partyId: '0195a1b2-c3d4-7000-8000-000000000401', daysOverdue: 10, total: '1000000' }),
+      sampleCustomer({ partyId: '0195a1b2-c3d4-7000-8000-000000000402', daysOverdue: 45, total: '2000000' }),
+      sampleCustomer({ partyId: '0195a1b2-c3d4-7000-8000-000000000403', daysOverdue: 75, total: '3000000' }),
+      sampleCustomer({ partyId: '0195a1b2-c3d4-7000-8000-000000000404', daysOverdue: 120, total: '4000000' }),
+    ]);
+
+    const renderStrip = (activeBucket: 'all' | '1_30d' | '31_60d' | '61_90d' | 'over_90d', locale: 'vi' | 'en', truncated = false) => {
+      setActiveLocale(locale);
+      try {
+        return renderToStaticMarkup(
+          <QueryClientProvider client={client.current}>
+            <I18nProvider>
+              <AgingBucketStrip summary={summary} currency="VND" activeBucket={activeBucket} onSelect={() => undefined} truncated={truncated} />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      } finally {
+        setActiveLocale('vi');
+      }
+    };
+
+    const viHtml = renderStrip('31_60d', 'vi', true);
+    expect(viHtml).toContain('data-testid="reminder-aging-strip"');
+    expect(viHtml).toContain('role="group"');
+    expect(viHtml).toContain('data-testid="reminder-aging-bucket-all"');
+    expect(viHtml).toContain('data-testid="reminder-aging-bucket-1_30d"');
+    expect(viHtml).toContain('data-testid="reminder-aging-bucket-31_60d"');
+    expect(viHtml).toContain('data-testid="reminder-aging-bucket-61_90d"');
+    expect(viHtml).toContain('data-testid="reminder-aging-bucket-over_90d"');
+    expect(viHtml).toContain('aria-pressed="true"');
+    expect(viHtml).toContain('aria-pressed="false"');
+    expect(viHtml).toContain('max-md:min-h-11');
+    expect(viHtml).toContain('1-30 ngày');
+    expect(viHtml).toContain('31-60 ngày');
+    expect(viHtml).toContain('61-90 ngày');
+    expect(viHtml).toContain('Trên 90 ngày');
+    expect(viHtml).toContain('Nhóm theo hóa đơn quá hạn lâu nhất');
+    expect(viHtml).toContain('Tính trên 200 khách ưu tiên đầu tiên');
+    expect(viHtml).toContain('4 khách quá hạn');
+    expect(viHtml).not.toContain('Hỏi Ly');
+
+    const enHtml = renderStrip('over_90d', 'en', false);
+    expect(enHtml).toContain('Overdue aging buckets');
+    expect(enHtml).toContain('Grouped by oldest overdue invoice');
+    expect(enHtml).not.toContain('First 200 priority customers only');
+    expect(enHtml).toContain('1-30 days');
+    expect(enHtml).toContain('31-60 days');
+    expect(enHtml).toContain('61-90 days');
+    expect(enHtml).toContain('90+ days');
+    expect(enHtml).toContain('4 overdue customers');
+    expect(enHtml).not.toContain('Ask Ly');
   });
 });
