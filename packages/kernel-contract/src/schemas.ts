@@ -1207,6 +1207,8 @@ export const zEngageProposalAbout = z.object({
     'orderItems',
     'orderTotal',
     'orderStockLinks',
+    'customFieldTarget',
+    'customFieldUpdates',
   ]),
   value: z.string(),
 });

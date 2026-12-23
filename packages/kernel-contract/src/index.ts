@@ -234,6 +234,7 @@ export * from './statements-htkk.ts';
 export * from './brand.ts';
 export * from './calendar.ts';
 export * from './crm.ts';
+export * from './crm-custom-fields.ts';
 export * from './hr.ts';
 export * from './hr-leave.ts';
 export * from './hr-attendance.ts';

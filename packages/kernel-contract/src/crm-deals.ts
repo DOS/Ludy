@@ -3,6 +3,7 @@
 // ordered stages and the deals that sit in them. The amount is a decimal string, never a number; a deal's status is its
 // stage's kind.
 import { z } from 'zod';
+import { zCrmCustomFieldImportCells, zCrmCustomFieldRejectedCell } from './crm-custom-fields.ts';
 import { zFilterAstShape, zSavedViewSortShape } from './saved-view.ts';
 import { zBaseCurrency, zId, zLocalDate } from './schemas.ts';
 
@@ -649,6 +650,7 @@ export const zDealImportRowInput = z.strictObject({
   contactEmail: zDealImportCell(320).nullable().optional(),
   contactPhone: zDealImportCell(60).nullable().optional(),
   ownerName: zDealImportCell(320).nullable().optional(),
+  customFields: zCrmCustomFieldImportCells.optional(),
 });
 export type DealImportRowInput = z.infer<typeof zDealImportRowInput>;
 
@@ -681,6 +683,7 @@ export const zDealImportCsvResult = z.strictObject({
   duplicateRows: z.number().int().min(0),
   errorRows: z.number().int().min(0),
   rows: z.array(zDealImportRowResult),
+  customFieldRejects: z.array(zCrmCustomFieldRejectedCell).optional(),
 });
 export type DealImportCsvResult = z.infer<typeof zDealImportCsvResult>;
 
