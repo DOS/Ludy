@@ -112,8 +112,10 @@ const READY_DIRECT_VIEW: Extract<PublicDirectSignViewState, { state: 'ready' }> 
 describe('Wave 39A: Public signing ceremony & direct link field progress pill and jump-nav (#12006)', () => {
   let harness: ReturnType<typeof createScopedDomHarness> | null = null;
   let root: ReturnType<typeof createRoot> | null = null;
+  const origScrollIntoView = (FakeDomNode.prototype as unknown as { scrollIntoView?: unknown }).scrollIntoView;
 
   afterEach(async () => {
+    (FakeDomNode.prototype as unknown as { scrollIntoView?: unknown }).scrollIntoView = origScrollIntoView;
     if (root) {
       await act(async () => {
         root?.unmount();
@@ -263,6 +265,162 @@ describe('Wave 39A: Public signing ceremony & direct link field progress pill an
     const overlayField = byTestId(container, 'ceremony-overlay-field-f-p1-text');
     expect(overlayField?.getAttribute('data-missing-highlight')).toBe('true');
     expect(overlayField?.getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('ignores Alt+N while signature pad is open and does not skip field B after completing field A', async () => {
+    harness = createScopedDomHarness();
+    harness.installScopedDom();
+    const container = harness.document.createElement('div');
+    harness.document.body.appendChild(container);
+    root = createRoot(container as unknown as Element);
+
+    const onOpenPad = vi.fn();
+    const scrollSpy = vi.fn();
+    (FakeDomNode.prototype as unknown as { scrollIntoView: typeof scrollSpy }).scrollIntoView = scrollSpy;
+
+    const threeFields: PublicSignField[] = [
+      {
+        id: 'f-a',
+        fieldType: 'text',
+        pageNumber: 1,
+        xNorm: 0.1,
+        yNorm: 0.1,
+        wNorm: 0.24,
+        hNorm: 0.05,
+        label: 'Trường A',
+        required: true,
+      },
+      {
+        id: 'f-b',
+        fieldType: 'text',
+        pageNumber: 1,
+        xNorm: 0.1,
+        yNorm: 0.3,
+        wNorm: 0.24,
+        hNorm: 0.05,
+        label: 'Trường B',
+        required: true,
+      },
+      {
+        id: 'f-c',
+        fieldType: 'signature',
+        pageNumber: 1,
+        xNorm: 0.1,
+        yNorm: 0.6,
+        wNorm: 0.24,
+        hNorm: 0.08,
+        label: 'Chữ ký C',
+        required: true,
+      },
+    ];
+
+    const viewWithThree: Extract<PublicSignViewState, { state: 'ready' }> = {
+      ...READY_CEREMONY_VIEW,
+      pageCount: 1,
+      fields: threeFields,
+    };
+
+    // 1) With padFieldId open, Alt+N must be ignored
+    await act(async () => {
+      root?.render(
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <SignCeremonyReadyView
+            viewState={viewWithThree}
+            pdfBytes={null}
+            loadingPdf={false}
+            pdfError={null}
+            viewerRenderError={null}
+            pageNumber={1}
+            scale={1}
+            answers={{ 'f-a': { valueText: 'Xong A' } }}
+            activeFieldId="f-b"
+            hasStartedGuided={true}
+            consentChecked={false}
+            canSubmit={false}
+            submitting={false}
+            submitError={null}
+            declineOpen={false}
+            declineReason=""
+            declining={false}
+            declineError={null}
+            padFieldId="f-c"
+            onPageChange={() => {}}
+            onScaleChange={() => {}}
+            onRenderStatusChange={() => {}}
+            onJumpToNext={() => {}}
+            onOpenPad={onOpenPad}
+            onUpdateAnswer={() => {}}
+            onConsentChange={() => {}}
+            onSubmit={() => {}}
+            onDeclineOpenChange={() => {}}
+            onDeclineReasonChange={() => {}}
+            onDeclineSubmit={() => {}}
+          />
+        </IntlProvider>,
+      );
+    });
+
+    await act(async () => {
+      (globalThis.window as unknown as { dispatchEvent: (e: unknown) => void }).dispatchEvent({
+        type: 'keydown',
+        altKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        key: 'n',
+        code: 'KeyN',
+        preventDefault: vi.fn(),
+      });
+    });
+
+    expect(onOpenPad).not.toHaveBeenCalled();
+    expect(byTestId(container, 'ceremony-field-nav-status')?.textContent).toBe('');
+
+    // 2) With pad closed and field A completed (activeFieldId auto-advanced to f-b), Next targets f-b (not f-c)
+    await act(async () => {
+      root?.render(
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <SignCeremonyReadyView
+            viewState={viewWithThree}
+            pdfBytes={null}
+            loadingPdf={false}
+            pdfError={null}
+            viewerRenderError={null}
+            pageNumber={1}
+            scale={1}
+            answers={{ 'f-a': { valueText: 'Xong A' } }}
+            activeFieldId="f-b"
+            hasStartedGuided={true}
+            consentChecked={false}
+            canSubmit={false}
+            submitting={false}
+            submitError={null}
+            declineOpen={false}
+            declineReason=""
+            declining={false}
+            declineError={null}
+            padFieldId={null}
+            onPageChange={() => {}}
+            onScaleChange={() => {}}
+            onRenderStatusChange={() => {}}
+            onJumpToNext={() => {}}
+            onOpenPad={onOpenPad}
+            onUpdateAnswer={() => {}}
+            onConsentChange={() => {}}
+            onSubmit={() => {}}
+            onDeclineOpenChange={() => {}}
+            onDeclineReasonChange={() => {}}
+            onDeclineSubmit={() => {}}
+          />
+        </IntlProvider>,
+      );
+    });
+
+    const jumpBtn = byTestId(container, 'ceremony-jump-next');
+    await act(async () => {
+      jumpBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(byTestId(container, 'ceremony-field-nav-status')?.textContent).toContain('Trường B');
+    expect(onOpenPad).not.toHaveBeenCalled();
   });
 
   it('renders sticky progress pill and jump-nav on /-/sign/d and announces missing count on submit', async () => {

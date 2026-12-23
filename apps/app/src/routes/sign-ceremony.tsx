@@ -1273,6 +1273,11 @@ export function SignCeremonyPage() {
   }, [token, inPersonMode, viewState?.state, pdfRendered, pageNumber]);
 
   const readyFields = useMemo(() => (viewState?.state === 'ready' ? viewState.fields : []), [viewState]);
+  const readyDocs = useMemo(
+    () => (viewState?.state === 'ready' ? (viewState.documents ?? []) : []),
+    [viewState],
+  );
+  const readyDoc1Id = readyDocs[0]?.id ?? null;
   const readyDependencyValues = viewState?.state === 'ready' ? viewState.dependencyValues : undefined;
   const readyLogicEval = useMemo(
     () => evaluateCeremonyFieldLogic(readyFields, answers, readyDependencyValues),
@@ -1572,12 +1577,6 @@ export function SignCeremonyPage() {
     }
   };
 
-  const readyDocs = useMemo(
-    () => (viewState?.state === 'ready' ? (viewState.documents ?? []) : []),
-    [viewState],
-  );
-  const readyDoc1Id = readyDocs[0]?.id ?? null;
-
   const handleSelectDocument = useCallback(
     async (docKey: string, nextPage = 1) => {
       if (!token || viewState?.state !== 'ready') return;
@@ -1626,40 +1625,7 @@ export function SignCeremonyPage() {
   );
 
   const handleJumpToNext = () => {
-    const nextField =
-      findNextIncompleteField(visibleReadyFields, answers, activeFieldId, {
-        logicEval: readyLogicEval,
-        documents: readyDocs,
-        doc1Id: readyDoc1Id,
-      }) ?? incompleteRequired[0];
-    if (!nextField) return;
     setHasStartedGuided(true);
-    setActiveFieldId(nextField.id);
-    const targetDoc =
-      readyDocs.find((d) => d.id === (nextField.documentId ?? readyDoc1Id ?? null)) ?? readyDocs[0] ?? null;
-    const targetDocKey = targetDoc?.id ?? 'doc-1';
-    if (targetDocKey !== activeDocKey) {
-      void handleSelectDocument(targetDocKey, nextField.pageNumber);
-    } else {
-      setPageNumber(nextField.pageNumber);
-    }
-    const overlayEl = overlayFieldRefs.current[nextField.id];
-    const cardEl = fieldCardRefs.current[nextField.id];
-    if (overlayEl) {
-      overlayEl.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-    } else {
-      cardEl?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-    }
-    if (nextField.fieldType === 'signature' || nextField.fieldType === 'initials' || nextField.fieldType === 'stamp') {
-      setPadFieldId(nextField.id);
-    } else {
-      const inputEl = document.getElementById(
-        nextField.fieldType === 'checkbox'
-          ? `ceremony-field-checkbox-${nextField.id}`
-          : `ceremony-field-input-${nextField.id}`,
-      );
-      inputEl?.focus();
-    }
   };
 
   const handleSubmit = async () => {
@@ -2736,6 +2702,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const [uncontrolledHasStarted, setUncontrolledHasStarted] = useState(false);
   const [uncontrolledValidationTriggered, setUncontrolledValidationTriggered] = useState(false);
   const [consentHighlighted, setConsentHighlighted] = useState(false);
+  const [lastJumpedFieldId, setLastJumpedFieldId] = useState<string | null>(null);
   const [fieldNavAnnouncement, setFieldNavAnnouncement] = useState('');
   const consentHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -2785,6 +2752,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     (completedIds: readonly string[]) => {
       const doneSet = new Set(completedIds);
       const next = incompleteRequired.find((f) => !doneSet.has(f.id));
+      setLastJumpedFieldId(null);
       setResolvedActiveFieldId(next?.id ?? null);
     },
     [incompleteRequired, setResolvedActiveFieldId],
@@ -2871,14 +2839,22 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     }, 2500);
   };
 
-  const triggerGuidedJump = () => {
-    const nextField =
-      findNextIncompleteField(visibleFields, answers, resolvedActiveFieldId, {
+  const nextIncompleteField = useMemo(
+    () =>
+      findNextIncompleteField(visibleFields, answers, lastJumpedFieldId, {
         logicEval,
         documents: packetDocuments,
         doc1Id,
-      }) ?? incompleteRequired[0];
+      }) ??
+      incompleteRequired[0] ??
+      null,
+    [visibleFields, answers, lastJumpedFieldId, logicEval, packetDocuments, doc1Id, incompleteRequired],
+  );
+
+  const triggerGuidedJump = () => {
+    const nextField = nextIncompleteField;
     if (!nextField) return;
+    setLastJumpedFieldId(nextField.id);
     const label = nextField.label || tField(`types.${nextField.fieldType}`);
     setFieldNavAnnouncement(
       t('jumpNextRequiredAnnouncement', {
@@ -2897,7 +2873,18 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   useEffect(() => {
     if (isApproverCeremony) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!isAltNShortcut(event)) return;
+      if (event.defaultPrevented || !isAltNShortcut(event)) return;
+      if (
+        props.padFieldId !== null ||
+        props.declineOpen ||
+        Boolean(props.delegateOpen) ||
+        mobileTermsOpen ||
+        draftPreviewOpen ||
+        changeRequestOpen ||
+        Boolean(props.commentsOpen)
+      ) {
+        return;
+      }
       if (requiredFieldProgress.remaining === 0 && incompleteRequired.length === 0) return;
       event.preventDefault();
       triggerGuidedJumpRef.current();
@@ -2906,13 +2893,23 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isApproverCeremony, requiredFieldProgress.remaining, incompleteRequired.length]);
+  }, [
+    isApproverCeremony,
+    props.padFieldId,
+    props.declineOpen,
+    props.delegateOpen,
+    props.commentsOpen,
+    mobileTermsOpen,
+    draftPreviewOpen,
+    changeRequestOpen,
+    requiredFieldProgress.remaining,
+    incompleteRequired.length,
+  ]);
 
   const handleGuidedFinishClick = () => {
     handleSubmitValidationAttempt();
   };
 
-  const nextIncompleteField = incompleteRequired[0] ?? null;
   const nextIncompleteLabel = nextIncompleteField
     ? nextIncompleteField.label || tField(`types.${nextIncompleteField.fieldType}`)
     : '';

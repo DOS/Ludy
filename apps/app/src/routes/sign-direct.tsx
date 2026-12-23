@@ -565,78 +565,88 @@ export function SignDirectReadyView({
   const effectiveEmailValue =
     emailLocked && viewState.verifiedEmail ? viewState.verifiedEmail : email;
 
-  const { directNavFields, directNavAnswers } = useMemo(() => {
+  const { directNavFields, blockingNavFields, directNavAnswers } = useMemo(() => {
     const navFields: PublicSignNavField[] = [];
+    const blockingFields: PublicSignNavField[] = [];
     const navAnswers: Record<string, CeremonyFieldAnswer> = {};
+    let seq = 0;
 
-    navFields.push({
+    const nameField: PublicSignNavField = {
       id: 'direct-recipient-name',
       fieldType: 'text',
       required: true,
       pageNumber: 1,
-      yNorm: 0.05,
+      yNorm: (seq += 1),
       xNorm: 0,
       label: t('nameLabel'),
-    });
+    };
+    navFields.push(nameField);
+    blockingFields.push(nameField);
     navAnswers['direct-recipient-name'] = { valueText: name };
 
     if (viewState.emailRequired) {
-      navFields.push({
+      const emailField: PublicSignNavField = {
         id: 'direct-recipient-email',
         fieldType: 'text',
         required: true,
         pageNumber: 1,
-        yNorm: 0.05,
-        xNorm: 0.5,
+        yNorm: (seq += 1),
+        xNorm: 0,
         label: t('emailLabel'),
-      });
+      };
+      navFields.push(emailField);
+      blockingFields.push(emailField);
       navAnswers['direct-recipient-email'] = { valueText: effectiveEmailValue };
     }
 
-    intakeSchema.forEach((field, idx) => {
+    intakeSchema.forEach((field) => {
       const inputId = `direct-intake-${field.key}`;
       const effectivelyRequired = field.required || mergeVarSet.has(field.key);
       const mappedType =
         field.type === 'date' ? 'date' : field.type === 'number' ? 'number' : 'text';
-      navFields.push({
+      const item: PublicSignNavField = {
         id: inputId,
         fieldType: mappedType,
         required: effectivelyRequired,
         pageNumber: 1,
-        yNorm: 0.15 + idx * 0.03,
-        xNorm: idx % 2 === 0 ? 0 : 0.5,
+        yNorm: (seq += 1),
+        xNorm: 0,
         label: field.label,
-      });
+      };
+      navFields.push(item);
+      blockingFields.push(item);
       const currentVal =
         intakeValues && Object.hasOwn(intakeValues, field.key) ? (intakeValues[field.key] ?? '') : '';
       navAnswers[inputId] = { valueText: currentVal };
     });
 
-    mergeVars.forEach((varKey, idx) => {
+    mergeVars.forEach((varKey) => {
       const inputId = `direct-merge-var-${varKey}`;
-      navFields.push({
+      const item: PublicSignNavField = {
         id: inputId,
         fieldType: 'text',
         required: true,
         pageNumber: 1,
-        yNorm: 0.45 + idx * 0.03,
-        xNorm: idx % 2 === 0 ? 0 : 0.5,
+        yNorm: (seq += 1),
+        xNorm: 0,
         label: formatDirectMergeVarLabel(varKey),
-      });
+      };
+      navFields.push(item);
+      blockingFields.push(item);
       const currentVal =
         mergeValues && Object.hasOwn(mergeValues, varKey) ? (mergeValues[varKey] ?? '') : '';
       navAnswers[inputId] = { valueText: currentVal };
     });
 
-    formFields.forEach((field, idx) => {
+    formFields.forEach((field) => {
       const inputId = `direct-form-field-${field.id}`;
       navFields.push({
         id: inputId,
         fieldType: field.fieldType,
         required: Boolean(field.required),
         pageNumber: 1,
-        yNorm: 0.7 + idx * 0.02,
-        xNorm: idx % 2 === 0 ? 0 : 0.5,
+        yNorm: (seq += 1),
+        xNorm: 0,
         label: field.label || formatDirectMergeVarLabel(field.fieldKey || field.fieldType),
         ...(field.options ? { options: field.options } : {}),
       });
@@ -650,7 +660,11 @@ export function SignDirectReadyView({
       };
     });
 
-    return { directNavFields: navFields, directNavAnswers: navAnswers };
+    return {
+      directNavFields: navFields,
+      blockingNavFields: blockingFields,
+      directNavAnswers: navAnswers,
+    };
   }, [
     t,
     name,
@@ -668,6 +682,10 @@ export function SignDirectReadyView({
   const directProgress = useMemo(
     () => getRequiredFieldProgress(directNavFields, directNavAnswers),
     [directNavFields, directNavAnswers],
+  );
+  const blockingDirectProgress = useMemo(
+    () => getRequiredFieldProgress(blockingNavFields, directNavAnswers),
+    [blockingNavFields, directNavAnswers],
   );
 
   const jumpToDirectField = useCallback((target: PublicSignNavField) => {
@@ -713,16 +731,17 @@ export function SignDirectReadyView({
   }, [directProgress.remaining, handleJumpToNextDirectField]);
 
   const handleDirectFormSubmit = (event: React.FormEvent<HTMLFormElement>) => {
-    if (directProgress.remaining > 0 && directProgress.firstIncompleteField) {
-      jumpToDirectField(directProgress.firstIncompleteField);
+    if (blockingDirectProgress.remaining > 0 && blockingDirectProgress.firstIncompleteField) {
+      jumpToDirectField(blockingDirectProgress.firstIncompleteField);
       setFieldNavAnnouncement(
-        tCeremony('submitMissingAnnouncement', { count: String(directProgress.remaining) }),
+        tCeremony('submitMissingAnnouncement', { count: String(blockingDirectProgress.remaining) }),
       );
     }
     onStart(event);
   };
 
   const markFieldTouched = (key: string) => {
+    setHighlightedFieldId(null);
     setTouchedFields((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
   };
 
