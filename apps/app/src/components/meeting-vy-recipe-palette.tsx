@@ -22,7 +22,7 @@ import {
   readCustomVyRecipesResult,
   resolveSlashCommandInput,
   resolveVyRecipePrompt,
-  resolveVyRecipeScopeKey,
+  resolveVyRecipeScopeState,
   safeQueryKey,
   validateCustomRecipeInput,
   vyRecipeStorageKey,
@@ -53,10 +53,10 @@ export function useVyRecipeScopeKey(options: {
   readonly readMeQueryKey: () => readonly unknown[] | undefined;
   readonly fallbackOrgSlug?: string | null | undefined;
   readonly explicitScopeKey?: string | null | undefined;
-}): string {
+}): { readonly scopeKey: string; readonly provisional: boolean } {
   const orgQueryKey = safeQueryKey(options.readOrgQueryKey);
   const meQueryKey = safeQueryKey(options.readMeQueryKey);
-  const currentScope = resolveVyRecipeScopeKey({
+  const current = resolveVyRecipeScopeState({
     queryClient: options.queryClient,
     orgQueryKey,
     meQueryKey,
@@ -71,7 +71,8 @@ export function useVyRecipeScopeKey(options: {
     meQueryKey,
     fallbackOrgSlug: options.fallbackOrgSlug,
     explicitScopeKey: options.explicitScopeKey,
-    currentScope,
+    currentScope: current.scopeKey,
+    currentProvisional: current.provisional,
   });
   useEffect(() => {
     latestRef.current = {
@@ -80,7 +81,8 @@ export function useVyRecipeScopeKey(options: {
       meQueryKey,
       fallbackOrgSlug: options.fallbackOrgSlug,
       explicitScopeKey: options.explicitScopeKey,
-      currentScope,
+      currentScope: current.scopeKey,
+      currentProvisional: current.provisional,
     };
   });
 
@@ -99,27 +101,29 @@ export function useVyRecipeScopeKey(options: {
     if (!cache || typeof cache.subscribe !== 'function') return;
     const sync = () => {
       const snap = latestRef.current;
-      const nextScope = resolveVyRecipeScopeKey({
+      const next = resolveVyRecipeScopeState({
         queryClient: snap.queryClient,
         orgQueryKey: snap.orgQueryKey,
         meQueryKey: snap.meQueryKey,
         fallbackOrgSlug: snap.fallbackOrgSlug,
         explicitScopeKey: snap.explicitScopeKey,
       });
-      if (nextScope !== snap.currentScope) {
-        snap.currentScope = nextScope;
+      if (next.scopeKey !== snap.currentScope || next.provisional !== snap.currentProvisional) {
+        snap.currentScope = next.scopeKey;
+        snap.currentProvisional = next.provisional;
         setCacheTick((t) => t + 1);
       }
     };
     sync();
     return cache.subscribe(sync);
-  }, [options.queryClient, options.explicitScopeKey, currentScope]);
+  }, [options.queryClient, options.explicitScopeKey, current.scopeKey, current.provisional]);
 
-  return currentScope;
+  return current;
 }
 
 export interface UseVyRecipesOptions {
   readonly scopeKey: string;
+  readonly provisionalScope?: boolean | undefined;
   readonly resetKey?: string | undefined;
   readonly text: string;
   readonly disabled: boolean;
@@ -159,6 +163,7 @@ export interface UseVyRecipesResult {
 
 export function useVyRecipes({
   scopeKey,
+  provisionalScope = false,
   resetKey,
   text,
   disabled,
@@ -168,8 +173,15 @@ export function useVyRecipes({
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const listboxId = useId();
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
+  const [prevProvisionalScope, setPrevProvisionalScope] = useState(provisionalScope);
   const [prevResetKey, setPrevResetKey] = useState(resetKey);
   const [customRecipes, setCustomRecipes] = useState<VyRecipe[]>(() => readCustomVyRecipes(scopeKey));
+  const [provisionalSaves, setProvisionalSaves] = useState<VyRecipe[]>([]);
+  const [pendingMigration, setPendingMigration] = useState<{
+    readonly fromScopeKey: string;
+    readonly toScopeKey: string;
+    readonly merged: VyRecipe[];
+  } | null>(null);
   const [dismissedSlashText, setDismissedSlashText] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [prevSlashQuery, setPrevSlashQuery] = useState<string | null>(null);
@@ -177,22 +189,58 @@ export function useVyRecipes({
   const [storageUnavailable, setStorageUnavailable] = useState(false);
 
   // Reload personal recipes and reset ephemeral UI state synchronously on org/user scope change.
+  // When upgrading from a cold-load provisional scope (`<slug>:anon`) to the settled `<orgId>:<userId>`
+  // on the same screen (`resetKey === prevResetKey`), preserve recipes created in this session.
   if (scopeKey !== prevScopeKey) {
+    const isSameScreenResolution =
+      resetKey === prevResetKey && prevProvisionalScope && !provisionalScope && provisionalSaves.length > 0;
+    const targetStored = readCustomVyRecipes(scopeKey);
+    if (isSameScreenResolution) {
+      const seen = new Set(targetStored.map((r) => r.slug));
+      const merged = [...targetStored];
+      for (const saved of provisionalSaves) {
+        if (merged.length >= VY_RECIPE_MAX_CUSTOM) break;
+        if (seen.has(saved.slug)) continue;
+        seen.add(saved.slug);
+        merged.push(saved);
+      }
+      setCustomRecipes(merged);
+      setPendingMigration({ fromScopeKey: prevScopeKey, toScopeKey: scopeKey, merged });
+    } else {
+      setCustomRecipes(targetStored);
+      setManagerOpen(false);
+    }
+    setProvisionalSaves([]);
     setPrevScopeKey(scopeKey);
+    setPrevProvisionalScope(provisionalScope);
     setPrevResetKey(resetKey);
-    setCustomRecipes(readCustomVyRecipes(scopeKey));
     setDismissedSlashText(null);
     setActiveIndex(0);
     setPrevSlashQuery(null);
-    setManagerOpen(false);
     setStorageUnavailable(false);
+  } else if (provisionalScope !== prevProvisionalScope) {
+    setPrevProvisionalScope(provisionalScope);
+    if (!provisionalScope && provisionalSaves.length > 0) {
+      setProvisionalSaves([]);
+    }
   } else if (resetKey !== prevResetKey) {
     setPrevResetKey(resetKey);
+    setProvisionalSaves([]);
     setDismissedSlashText(null);
     setActiveIndex(0);
     setPrevSlashQuery(null);
     setManagerOpen(false);
   }
+
+  useEffect(() => {
+    if (!pendingMigration) return;
+    const persisted = writeCustomVyRecipes(pendingMigration.toScopeKey, pendingMigration.merged);
+    if (persisted) {
+      writeCustomVyRecipes(pendingMigration.fromScopeKey, []);
+    }
+    setStorageUnavailable(!persisted);
+    setPendingMigration(null);
+  }, [pendingMigration]);
 
   const slashQuery = parseSlashQuery(text);
   const currentQuery = slashQuery ? slashQuery.query : null;
@@ -219,6 +267,11 @@ export function useVyRecipes({
   );
   const clampedActiveIndex = matches.length > 0 ? Math.min(Math.max(0, activeIndex), matches.length - 1) : 0;
 
+  const textRef = useRef(text);
+  useEffect(() => {
+    textRef.current = text;
+  }, [text]);
+
   useEffect(() => {
     if (!paletteOpen || typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
       return;
@@ -228,7 +281,7 @@ export function useVyRecipes({
       const target = event.target as Node | null;
       if (!container || !target) return;
       if (typeof container.contains === 'function' && container.contains(target)) return;
-      setDismissedSlashText(text);
+      setDismissedSlashText(textRef.current);
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('touchstart', handleOutside, { passive: true });
@@ -238,7 +291,7 @@ export function useVyRecipes({
       document.removeEventListener('touchstart', handleOutside);
       document.removeEventListener('focusin', handleOutside);
     };
-  }, [paletteOpen, containerRef, text]);
+  }, [paletteOpen, containerRef]);
 
   // Keep personal custom recipes synced when another browser tab updates the same storage key.
   useEffect(() => {
@@ -323,6 +376,9 @@ export function useVyRecipes({
     }
     const next = [...base, result.recipe];
     setCustomRecipes(next);
+    if (provisionalScope) {
+      setProvisionalSaves((prev) => [...prev.filter((r) => r.slug !== result.recipe.slug), result.recipe]);
+    }
     const persisted = writeCustomVyRecipes(scopeKey, next);
     setStorageUnavailable(!persisted);
     return result;
@@ -333,6 +389,9 @@ export function useVyRecipes({
     const base = latest.ok && !storageUnavailable ? latest.recipes : customRecipes;
     const next = base.filter((recipe) => recipe.slug !== slug);
     setCustomRecipes(next);
+    if (provisionalScope) {
+      setProvisionalSaves((prev) => prev.filter((r) => r.slug !== slug));
+    }
     const persisted = writeCustomVyRecipes(scopeKey, next);
     setStorageUnavailable(!persisted);
   };
@@ -412,7 +471,7 @@ export function VyRecipePalette({
   return (
     <div
       data-testid={`${testIdPrefix}-recipe-palette`}
-      className="absolute left-0 right-0 z-20 mt-1 rounded-md border border-border bg-popover p-1.5 text-popover-foreground shadow-md"
+      className="absolute left-0 right-0 z-20 mt-1 rounded-md border border-border bg-popover p-1.5 text-popover-foreground shadow-sm"
     >
       <p className="px-2 py-0.5 text-xs text-muted-foreground">{ta('recipes.paletteHint')}</p>
       {matches.length === 0 ? (
@@ -688,6 +747,7 @@ export function VyRecipeBar({
               </Label>
               <Input
                 id={slugId}
+                type="text"
                 value={slugDraft}
                 maxLength={VY_RECIPE_SLUG_MAX + 1}
                 placeholder={ta('recipes.slugPlaceholder')}
@@ -708,6 +768,7 @@ export function VyRecipeBar({
               </Label>
               <Input
                 id={labelId}
+                type="text"
                 value={labelDraft}
                 maxLength={VY_RECIPE_LABEL_MAX}
                 placeholder={ta('recipes.labelPlaceholder')}

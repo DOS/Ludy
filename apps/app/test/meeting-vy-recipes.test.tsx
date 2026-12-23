@@ -209,6 +209,7 @@ const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'valu
 
 function typeField(node: FakeDomNode | null, nextValue: string): void {
   if (!node) throw new Error('missing input or textarea');
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
   valueSetter.call(node, nextValue);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
@@ -342,6 +343,13 @@ describe('meeting-vy-recipes pure engine (#12056)', () => {
     // Surrogate pair integrity: never ends on a lone high surrogate.
     const lastCode = resolvedOverMax.charCodeAt(resolvedOverMax.length - 1);
     expect(lastCode >= 0xd800 && lastCode <= 0xdbff).toBe(false);
+
+    // Near-300-char custom prompt still keeps trailing user focus text within ASK_QUESTION_MAX.
+    const fullLengthRecipe = { prompt: 'Tóm tắt báo giá '.padEnd(ASK_QUESTION_MAX, 'a') };
+    const resolvedFullWithFocus = resolveVyRecipePrompt(fullLengthRecipe, 'khách A');
+    expect(resolvedFullWithFocus.length).toBeGreaterThanOrEqual(ASK_QUESTION_MIN);
+    expect(resolvedFullWithFocus.length).toBeLessThanOrEqual(ASK_QUESTION_MAX);
+    expect(resolvedFullWithFocus.endsWith('khách A')).toBe(true);
 
     expect(resolveSlashCommandInput('/tomtat', viRecipes)).toBe(viRecipes[0]!.prompt);
     expect(resolveSlashCommandInput('/summary khách B', viRecipes)).toBe(`${viRecipes[0]!.prompt} khách B`);
@@ -691,13 +699,14 @@ describe('Vy Recipes StrictMode DOM integration on Ask Vy surfaces (#12056)', ()
 
     // Focus leaving the container (focusin outside) closes the palette without clearing textarea.
     const outsideFocusNode = new FakeDomNode(1, 'button');
-    const docListeners = (document as unknown as { _listeners: Map<string, Set<{ fn: (e: unknown) => void }>> })
-      ._listeners;
-    await act(async () => {
-      for (const entry of docListeners.get('focusin') ?? []) {
-        entry.fn({ target: outsideFocusNode });
-      }
-    });
+    document.body.appendChild(outsideFocusNode as unknown as Node);
+    try {
+      await act(async () => {
+        outsideFocusNode.dispatchEvent({ type: 'focusin', bubbles: true, cancelable: true });
+      });
+    } finally {
+      document.body.removeChild(outsideFocusNode as unknown as Node);
+    }
     expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')).toBeNull();
     expect((textarea as FakeDomNode).value).toBe('/');
 
@@ -707,11 +716,14 @@ describe('Vy Recipes StrictMode DOM integration on Ask Vy surfaces (#12056)', ()
     });
     expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')).not.toBeNull();
     const outsideNode = new FakeDomNode(1, 'div');
-    await act(async () => {
-      for (const entry of docListeners.get('mousedown') ?? []) {
-        entry.fn({ target: outsideNode });
-      }
-    });
+    document.body.appendChild(outsideNode as unknown as Node);
+    try {
+      await act(async () => {
+        outsideNode.dispatchEvent({ type: 'mousedown', bubbles: true, cancelable: true });
+      });
+    } finally {
+      document.body.removeChild(outsideNode as unknown as Node);
+    }
     expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')).toBeNull();
     expect((textarea as FakeDomNode).value).toBe('/viec');
   });
@@ -885,6 +897,38 @@ describe('Vy Recipes StrictMode DOM integration on Ask Vy surfaces (#12056)', ()
       await flushMicrotasks();
     });
     expect(container.querySelector('[data-testid="meeting-ask-recipe-chip-hopdong"]')).not.toBeNull();
+  });
+
+  it('migrates custom recipes saved during cold-load provisional scope into the settled org+user scope', async () => {
+    const { container, render } = mountStrict(<MeetingAsk slug="org-a" />, 'vi');
+    await render();
+
+    // Save a custom recipe before org.get and me.get settle (scope is provisional `org-a:anon`).
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="meeting-ask-recipe-manage-toggle"]'));
+    });
+    await act(async () => {
+      typeField(container.querySelector('[data-testid="meeting-ask-recipe-slug-input"]'), 'nhapnhanh');
+      typeField(container.querySelector('[data-testid="meeting-ask-recipe-label-input"]'), 'Nhập nhanh');
+      typeField(
+        container.querySelector('[data-testid="meeting-ask-recipe-prompt-input"]'),
+        'Tóm tắt các hạng mục nhập hàng và thời hạn giao.',
+      );
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="meeting-ask-recipe-save"]'));
+    });
+    expect(container.querySelector('[data-testid="meeting-ask-recipe-chip-nhapnhanh"]')).not.toBeNull();
+
+    // Once org.get and me.get settle on the same screen, the newly created recipe migrates to `org-uuid-42:user-uuid-7`.
+    await act(async () => {
+      rpcState.client.setQueryData(['org', 'get'], { orgId: 'org-uuid-42', slug: 'org-a' });
+      rpcState.client.setQueryData(['me', 'get'], { userId: 'user-uuid-7' });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="meeting-ask-recipe-chip-nhapnhanh"]')).not.toBeNull();
+    expect(readCustomVyRecipes('org-uuid-42:user-uuid-7').map((r) => r.slug)).toEqual(['nhapnhanh']);
+    expect(readCustomVyRecipes('org-a:anon')).toEqual([]);
   });
 
   it('preserves recipes saved in another mounted instance/tab and syncs via storage events', async () => {

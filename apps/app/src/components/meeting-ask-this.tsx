@@ -407,7 +407,7 @@ export function MeetingAskThis({
     }
   };
 
-  const derivedScopeKey = useVyRecipeScopeKey({
+  const derivedScope = useVyRecipeScopeKey({
     queryClient,
     readOrgQueryKey: () => orpc.org.get.queryOptions().queryKey,
     readMeQueryKey: () => orpc.me.get.queryOptions().queryKey,
@@ -416,7 +416,8 @@ export function MeetingAskThis({
   });
 
   const recipes = useVyRecipes({
-    scopeKey: derivedScopeKey,
+    scopeKey: derivedScope.scopeKey,
+    provisionalScope: derivedScope.provisional,
     resetKey: `${meetingId}:${hasTranscript ? '1' : '0'}`,
     text,
     disabled: isAskPending,

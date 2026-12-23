@@ -17,7 +17,6 @@ export const BUILTIN_VY_RECIPE_IDS = Object.freeze([
   'followup',
   'questions',
 ] as const);
-export type BuiltinVyRecipeId = (typeof BUILTIN_VY_RECIPE_IDS)[number];
 
 export const VY_RECIPE_MAX_CUSTOM = 10;
 export const VY_RECIPE_SLUG_MIN = 2;
@@ -198,7 +197,7 @@ const BUILTIN_VI: readonly VyRecipe[] = Object.freeze([
     aliases: Object.freeze(['summary']),
     label: 'Tóm tắt chính',
     description: 'Tóm tắt nội dung chính, kết quả và điểm cần chú ý',
-    prompt: 'Tóm tắt nội dung chính, kết quả quan trọng và các điểm cần lưu ý sau cuộc họp này.',
+    prompt: 'Tóm tắt nội dung chính, kết quả quan trọng và các điểm cần lưu ý từ nội dung đã trao đổi.',
     builtin: true,
   }),
   Object.freeze({
@@ -300,7 +299,7 @@ const BUILTIN_EN: readonly VyRecipe[] = Object.freeze([
     aliases: Object.freeze(['ruiro']),
     label: 'Risks & objections',
     description: 'Delivery risks, blockers, and customer objections',
-    prompt: 'Identify risks, delivery blockers, and customer objections raised in the meeting.',
+    prompt: 'Identify risks, delivery blockers, and customer objections raised in the discussion.',
     builtin: true,
   }),
   Object.freeze({
@@ -350,26 +349,28 @@ export function parseSlashQuery(text: unknown): SlashRecipeQuery | null {
  * Exact and prefix slug matches rank ahead of label and description matches.
  */
 export function filterVyRecipes(recipes: readonly VyRecipe[], query: string): readonly VyRecipe[] {
-  if (!Array.isArray(recipes) || recipes.length === 0) return [];
+  const list: readonly VyRecipe[] = Array.isArray(recipes) ? recipes : [];
+  if (list.length === 0) return [];
   const clean = typeof query === 'string' ? foldForMatch(stripUnsafeChars(query)).trim() : '';
-  if (clean === '') return [...recipes];
+  if (clean === '') return [...list];
   const tokens = clean.split(/\s+/).filter(Boolean);
   // If the first token is an exact slash slug or alias followed by trailing focus text (e.g. `/tomtat khách A`),
   // match that recipe directly so Enter/Tab runs it with the trailing context instead of showing "no matches".
   if (tokens.length > 1) {
     const firstTokenSlug = sanitizeRecipeSlug(tokens[0] ?? '');
     if (firstTokenSlug !== '') {
-      const exactFirst = recipes.find(
-        (recipe) => recipe.slug === firstTokenSlug || recipe.aliases.some((alias) => alias === firstTokenSlug),
+      const exactFirst = list.find(
+        (recipe: VyRecipe) =>
+          recipe.slug === firstTokenSlug || recipe.aliases.some((alias: string) => alias === firstTokenSlug),
       );
       if (exactFirst) return [exactFirst];
     }
   }
   const scored: Array<{ recipe: VyRecipe; rank: number; index: number }> = [];
-  for (let index = 0; index < recipes.length; index += 1) {
-    const recipe = recipes[index];
+  for (let index = 0; index < list.length; index += 1) {
+    const recipe = list[index];
     if (!recipe) continue;
-    const slugs = [recipe.slug, ...recipe.aliases].map((s) => foldForMatch(s));
+    const slugs = [recipe.slug, ...recipe.aliases].map((s: string) => foldForMatch(s));
     const labelFold = foldForMatch(recipe.label);
     const haystack = `${slugs.join(' ')} ${labelFold} ${foldForMatch(recipe.description)}`;
     if (!tokens.every((token) => haystack.includes(token))) continue;
@@ -385,7 +386,7 @@ export function filterVyRecipes(recipes: readonly VyRecipe[], query: string): re
 
 /**
  * Resolves a recipe into an Ask Vy question string strictly bounded to ASK_QUESTION_MIN..ASK_QUESTION_MAX,
- * optionally appending extra user focus text while preserving safe UTF-16 boundaries.
+ * optionally appending extra user focus text while preserving safe UTF-16 boundaries and keeping trailing focus text.
  */
 export function resolveVyRecipePrompt(
   recipe: Pick<VyRecipe, 'prompt'>,
@@ -394,7 +395,18 @@ export function resolveVyRecipePrompt(
   const base = clampRecipePrompt(recipe.prompt);
   const extra = sanitizeRecipeText(extraContext ?? '', ASK_QUESTION_MAX);
   if (extra === '') return base;
-  return clampRecipePrompt(`${base} ${extra}`);
+  const combined = `${base} ${extra}`;
+  if (combined.length <= ASK_QUESTION_MAX) {
+    return clampRecipePrompt(combined);
+  }
+  // Reserve room for trailing user focus text so near-300-char custom prompts never silently drop it.
+  const maxExtraLength = ASK_QUESTION_MAX - ASK_QUESTION_MIN - 1;
+  const keptExtra = clampUtf16Safe(extra, maxExtraLength);
+  if (keptExtra === '') return base;
+  const remainingForBase = ASK_QUESTION_MAX - keptExtra.length - 1;
+  if (remainingForBase <= 0) return clampRecipePrompt(keptExtra);
+  const trimmedBase = clampUtf16Safe(base, remainingForBase);
+  return clampRecipePrompt(trimmedBase !== '' ? `${trimmedBase} ${keptExtra}` : keptExtra);
 }
 
 /**
@@ -497,18 +509,18 @@ export function safeQueryKey(read: () => readonly unknown[] | undefined): readon
 }
 
 /**
- * Derives an org+user scope key safely from cached TanStack Query data without firing RPCs or throwing
- * under SSR or minimal unit-test mocks.
+ * Derives an org+user scope key and whether it is still provisional (waiting on `org.get` or `me.get` cache),
+ * without firing RPCs or throwing under SSR or minimal unit-test mocks.
  */
-export function resolveVyRecipeScopeKey(options: {
+export function resolveVyRecipeScopeState(options: {
   readonly queryClient?: QueryDataReader | null | undefined;
   readonly orgQueryKey?: readonly unknown[] | null | undefined;
   readonly meQueryKey?: readonly unknown[] | null | undefined;
   readonly fallbackOrgSlug?: string | null | undefined;
   readonly explicitScopeKey?: string | null | undefined;
-}): string {
+}): { readonly scopeKey: string; readonly provisional: boolean } {
   if (typeof options.explicitScopeKey === 'string' && options.explicitScopeKey.trim() !== '') {
-    return options.explicitScopeKey.trim();
+    return { scopeKey: options.explicitScopeKey.trim(), provisional: false };
   }
   const fallbackSlug =
     typeof options.fallbackOrgSlug === 'string' && options.fallbackOrgSlug.trim() !== ''
@@ -516,6 +528,8 @@ export function resolveVyRecipeScopeKey(options: {
       : null;
   let orgPart: unknown = fallbackSlug;
   let userPart: unknown = null;
+  let hasResolvedOrgId = false;
+  let hasResolvedUserId = false;
   const getQueryData = options.queryClient?.getQueryData;
   if (typeof getQueryData === 'function') {
     if (Array.isArray(options.orgQueryKey)) {
@@ -530,6 +544,7 @@ export function resolveVyRecipeScopeKey(options: {
         if (orgMatchesFallback) {
           if (typeof orgData?.orgId === 'string' && orgData.orgId.trim() !== '') {
             orgPart = orgData.orgId;
+            hasResolvedOrgId = true;
           } else if (orgSlug !== null) {
             orgPart = orgSlug;
           }
@@ -545,15 +560,34 @@ export function resolveVyRecipeScopeKey(options: {
           | undefined;
         if (typeof meData?.userId === 'string' && meData.userId.trim() !== '') {
           userPart = meData.userId;
+          hasResolvedUserId = true;
         } else if (typeof meData?.id === 'string' && meData.id.trim() !== '') {
           userPart = meData.id;
+          hasResolvedUserId = true;
         }
       } catch {
         // Ignore minimal test-client errors and fall back to anon user segment.
       }
     }
   }
-  return buildVyRecipeScopeKey(orgPart, userPart);
+  return {
+    scopeKey: buildVyRecipeScopeKey(orgPart, userPart),
+    provisional: !(hasResolvedOrgId && hasResolvedUserId),
+  };
+}
+
+/**
+ * Derives an org+user scope key safely from cached TanStack Query data without firing RPCs or throwing
+ * under SSR or minimal unit-test mocks.
+ */
+export function resolveVyRecipeScopeKey(options: {
+  readonly queryClient?: QueryDataReader | null | undefined;
+  readonly orgQueryKey?: readonly unknown[] | null | undefined;
+  readonly meQueryKey?: readonly unknown[] | null | undefined;
+  readonly fallbackOrgSlug?: string | null | undefined;
+  readonly explicitScopeKey?: string | null | undefined;
+}): string {
+  return resolveVyRecipeScopeState(options).scopeKey;
 }
 
 function defaultStorage(): StorageLike | null {

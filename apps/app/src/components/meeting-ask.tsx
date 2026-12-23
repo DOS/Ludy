@@ -485,7 +485,7 @@ export function MeetingAsk({ slug }: { slug: string }) {
     }
   };
 
-  const recipeScopeKey = useVyRecipeScopeKey({
+  const recipeScope = useVyRecipeScopeKey({
     queryClient,
     readOrgQueryKey: () => orpc.org.get.queryOptions().queryKey,
     readMeQueryKey: () => orpc.me.get.queryOptions().queryKey,
@@ -493,7 +493,8 @@ export function MeetingAsk({ slug }: { slug: string }) {
   });
 
   const recipes = useVyRecipes({
-    scopeKey: recipeScopeKey,
+    scopeKey: recipeScope.scopeKey,
+    provisionalScope: recipeScope.provisional,
     resetKey: slug,
     text,
     disabled: isPendingReq,

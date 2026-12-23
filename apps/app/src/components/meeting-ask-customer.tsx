@@ -333,7 +333,7 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
     }
   };
 
-  const recipeScopeKey = useVyRecipeScopeKey({
+  const recipeScope = useVyRecipeScopeKey({
     queryClient,
     readOrgQueryKey: () => orpc.org.get.queryOptions().queryKey,
     readMeQueryKey: () => orpc.me.get.queryOptions().queryKey,
@@ -341,7 +341,8 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
   });
 
   const recipes = useVyRecipes({
-    scopeKey: recipeScopeKey,
+    scopeKey: recipeScope.scopeKey,
+    provisionalScope: recipeScope.provisional,
     resetKey: targetKey,
     text,
     disabled: isBusy,
