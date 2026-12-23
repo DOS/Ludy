@@ -6823,6 +6823,8 @@ export interface KernelMailMessageTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  scheduled_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  tags: ColumnType<unknown, string | undefined, NotGranted>;
 }
 
 /** ludy_kernel.mail_suppression */

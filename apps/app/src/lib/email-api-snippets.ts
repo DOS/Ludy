@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Dynamic curl, TypeScript fetch, Python, discovery, contacts/automation, and HMAC webhook verification
-// snippet helpers for the External Email API v1.2 Playground (#10764, #10874, #11196).
+// Dynamic curl, TypeScript fetch, Python, batch, status/cancel, discovery, suppressions, contacts/automation,
+// and HMAC webhook verification snippet helpers for the External Email API v1.3 Playground (#10764, #10874, #11196, #11819).
 // Never embeds raw secrets or hardcoded deployment domains.
-import type { EmailApiPlaygroundMode, EmailBlock, EmailTemplateLocale } from '@ludy/kernel-contract';
+import {
+  EMAIL_API_MAX_TAGS,
+  EMAIL_API_TAG_NAME_RE,
+  EMAIL_API_TAG_VALUE_RE,
+  type EmailApiPlaygroundMode,
+  type EmailApiTag,
+  type EmailBlock,
+  type EmailTemplateLocale,
+} from '@ludy/kernel-contract';
 import { serverOrigin } from './api-base.ts';
 
 const TEMPLATE_VAR_RE = /\{\{([a-zA-Z0-9_]{1,40})\}\}/g;
 const FALLBACK_ORIGIN = 'https://api.example.com';
 
-export type EmailApiSnippetWorkflow = 'send' | 'status' | 'discovery' | 'contacts';
+export type EmailApiSnippetWorkflow = 'send' | 'batch' | 'status' | 'discovery' | 'suppressions' | 'contacts';
 export type EmailApiSnippetLanguage = 'curl' | 'typescript' | 'python';
 export type WebhookVerifySnippetRuntime = 'node' | 'webcrypto' | 'python';
 
@@ -36,6 +44,8 @@ export interface PlaygroundSnippetInput {
   fromLocalPart?: string | undefined;
   fromName?: string | undefined;
   replyTo?: string | undefined;
+  sendAt?: string | undefined;
+  tags?: readonly EmailApiTag[] | undefined;
 }
 
 function isLocalHostname(hostname: string): boolean {
@@ -165,6 +175,30 @@ export function buildPlaygroundSendPayload(input: PlaygroundSnippetInput): Recor
   const replyTo = input.replyTo?.trim();
   if (replyTo) payload['replyTo'] = replyTo;
 
+  const sendAt = input.sendAt?.trim();
+  if (sendAt) payload['sendAt'] = sendAt;
+
+  if (input.tags && input.tags.length > 0) {
+    const cleanTags: EmailApiTag[] = [];
+    const seenNames = new Set<string>();
+    for (const tag of input.tags) {
+      const name = tag.name.trim();
+      const value = tag.value.trim();
+      if (
+        cleanTags.length < EMAIL_API_MAX_TAGS &&
+        EMAIL_API_TAG_NAME_RE.test(name) &&
+        EMAIL_API_TAG_VALUE_RE.test(value) &&
+        !seenNames.has(name)
+      ) {
+        seenNames.add(name);
+        cleanTags.push({ name, value });
+      }
+    }
+    if (cleanTags.length > 0) {
+      payload['tags'] = cleanTags;
+    }
+  }
+
   if (input.mode === 'template') {
     const slug = input.templateSlug?.trim();
     const id = input.templateId?.trim();
@@ -282,32 +316,131 @@ export function buildEmailApiPythonSnippet(opts: {
   ].join('\n');
 }
 
-/** Generates a dynamic curl snippet for GET /api/v1/email/messages/:id (scope: email:read). */
+/** Generates a dynamic curl snippet for POST /api/v1/email/send-batch (1..100 items, scope: email:send). */
+export function buildEmailApiBatchCurlSnippet(opts: {
+  origin: string;
+  payload: Record<string, unknown>;
+  idempotencyKey?: string | undefined;
+}): string {
+  const origin = resolveEmailApiOrigin(opts.origin);
+  const idemKey = cleanIdempotencyKey(opts.idempotencyKey ?? 'batch-orders-2026-001');
+  const secondItem: Record<string, unknown> = {
+    ...opts.payload,
+    to: 'second-recipient@example.com',
+  };
+  const body = JSON.stringify({ items: [opts.payload, secondItem] }, null, 2);
+  return [
+    '# Send 1 to 100 transactional emails in one idempotent batch (scope: email:send)',
+    `curl -X POST ${shellSingleQuote(`${origin}/api/v1/email/send-batch`)} \\`,
+    '  -H "Authorization: Bearer $LUDY_API_KEY" \\',
+    '  -H "Content-Type: application/json" \\',
+    `  -H ${shellSingleQuote(`Idempotency-Key: ${idemKey}`)} \\`,
+    `  --data-raw ${shellSingleQuote(body)}`,
+  ].join('\n');
+}
+
+/** Generates a dynamic TypeScript fetch snippet for POST /api/v1/email/send-batch (scope: email:send). */
+export function buildEmailApiBatchTypeScriptSnippet(opts: {
+  origin: string;
+  payload: Record<string, unknown>;
+  idempotencyKey?: string | undefined;
+}): string {
+  const origin = resolveEmailApiOrigin(opts.origin);
+  const idemKey = cleanIdempotencyKey(opts.idempotencyKey ?? 'batch-orders-2026-001');
+  const secondItem: Record<string, unknown> = {
+    ...opts.payload,
+    to: 'second-recipient@example.com',
+  };
+  const bodyLines = JSON.stringify({ items: [opts.payload, secondItem] }, null, 2)
+    .split('\n')
+    .map((line, index) => (index === 0 ? line : `  ${line}`))
+    .join('\n');
+  return [
+    `const response = await fetch(${JSON.stringify(`${origin}/api/v1/email/send-batch`)}, {`,
+    "  method: 'POST',",
+    '  headers: {',
+    "    Authorization: `Bearer ${process.env.LUDY_API_KEY}`,",
+    "    'Content-Type': 'application/json',",
+    `    'Idempotency-Key': ${JSON.stringify(idemKey)},`,
+    '  },',
+    `  body: JSON.stringify(${bodyLines}),`,
+    '});',
+    '',
+    'const { results, accepted, scheduled, suppressed, failed } = await response.json();',
+  ].join('\n');
+}
+
+/** Generates a dynamic Python stdlib snippet for POST /api/v1/email/send-batch (scope: email:send). */
+export function buildEmailApiBatchPythonSnippet(opts: {
+  origin: string;
+  payload: Record<string, unknown>;
+  idempotencyKey?: string | undefined;
+}): string {
+  const origin = resolveEmailApiOrigin(opts.origin);
+  const idemKey = cleanIdempotencyKey(opts.idempotencyKey ?? 'batch-orders-2026-001');
+  const secondItem: Record<string, unknown> = {
+    ...opts.payload,
+    to: 'second-recipient@example.com',
+  };
+  const payloadJson = JSON.stringify({ items: [opts.payload, secondItem] }, null, 2);
+  return [
+    'import json',
+    'import os',
+    'import urllib.request',
+    '',
+    `payload = json.loads(${JSON.stringify(payloadJson)})`,
+    'req = urllib.request.Request(',
+    `    ${JSON.stringify(`${origin}/api/v1/email/send-batch`)},`,
+    '    data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),',
+    '    method="POST",',
+    '    headers={',
+    '        "Authorization": f"Bearer {os.environ[\'LUDY_API_KEY\']}",',
+    '        "Content-Type": "application/json",',
+    `        "Idempotency-Key": ${JSON.stringify(idemKey)},`,
+    '    },',
+    ')',
+    'with urllib.request.urlopen(req, timeout=15) as resp:',
+    '    batch = json.loads(resp.read().decode("utf-8"))',
+  ].join('\n');
+}
+
+/** Generates a dynamic curl snippet for GET /api/v1/email/messages/:id and POST /cancel. */
 export function buildEmailApiMessageStatusCurlSnippet(origin: string): string {
   const base = resolveEmailApiOrigin(origin);
   return [
-    '# Check delivery status and mail events for an API-sent message (scope: email:read)',
+    '# Check delivery status, tags, scheduledAt, and mail events (scope: email:read)',
     `curl -sS ${shellSingleQuote(`${base}/api/v1/email/messages/<message_id>`)} \\`,
+    '  -H "Authorization: Bearer $LUDY_API_KEY"',
+    '',
+    '# Cancel a still-scheduled message before sendAt (scope: email:send, returns 409 if already sent)',
+    `curl -sS -X POST ${shellSingleQuote(`${base}/api/v1/email/messages/<message_id>/cancel`)} \\`,
     '  -H "Authorization: Bearer $LUDY_API_KEY"',
   ].join('\n');
 }
 
-/** Generates a dynamic TypeScript fetch snippet for GET /api/v1/email/messages/:id (scope: email:read). */
+/** Generates a dynamic TypeScript fetch snippet for GET /api/v1/email/messages/:id and POST /cancel. */
 export function buildEmailApiMessageStatusTypeScriptSnippet(origin: string): string {
   const base = resolveEmailApiOrigin(origin);
   return [
     "const messageId = '<message_id>';",
-    `const response = await fetch(\`${base}/api/v1/email/messages/\${encodeURIComponent(messageId)}\`, {`,
-    '  headers: {',
-    "    Authorization: `Bearer ${process.env.LUDY_API_KEY}`,",
-    '  },',
-    '});',
+    'const authHeaders = { Authorization: `Bearer ${process.env.LUDY_API_KEY}` };',
     '',
+    `const response = await fetch(\`${base}/api/v1/email/messages/\${encodeURIComponent(messageId)}\`, {`,
+    '  headers: authHeaders,',
+    '});',
     'const { message } = await response.json();',
+    '',
+    '// Cancel before sendAt while message.status === "scheduled" (scope: email:send)',
+    "if (message.status === 'scheduled') {",
+    `  await fetch(\`${base}/api/v1/email/messages/\${encodeURIComponent(messageId)}/cancel\`, {`,
+    "    method: 'POST',",
+    '    headers: authHeaders,',
+    '  });',
+    '}',
   ].join('\n');
 }
 
-/** Generates a dynamic Python stdlib snippet for GET /api/v1/email/messages/:id (scope: email:read). */
+/** Generates a dynamic Python stdlib snippet for GET /api/v1/email/messages/:id and POST /cancel. */
 export function buildEmailApiMessageStatusPythonSnippet(origin: string): string {
   const base = resolveEmailApiOrigin(origin);
   return [
@@ -317,13 +450,58 @@ export function buildEmailApiMessageStatusPythonSnippet(origin: string): string 
     'import urllib.request',
     '',
     'message_id = "<message_id>"',
-    `url = ${JSON.stringify(`${base}/api/v1/email/messages/`)} + urllib.parse.quote(message_id, safe="")`,
+    'headers = {"Authorization": f"Bearer {os.environ[\'LUDY_API_KEY\']}"}',
+    `base_url = ${JSON.stringify(`${base}/api/v1/email/messages/`)} + urllib.parse.quote(message_id, safe="")`,
+    'req = urllib.request.Request(base_url, headers=headers)',
+    'with urllib.request.urlopen(req, timeout=15) as resp:',
+    '    message = json.loads(resp.read().decode("utf-8"))["message"]',
+    '',
+    '# Cancel before sendAt while status == "scheduled" (scope: email:send)',
+    'if message.get("status") == "scheduled":',
+    '    cancel_req = urllib.request.Request(f"{base_url}/cancel", method="POST", headers=headers)',
+    '    with urllib.request.urlopen(cancel_req, timeout=15) as cancel_resp:',
+    '        cancelled = json.loads(cancel_resp.read().decode("utf-8"))["message"]',
+  ].join('\n');
+}
+
+/** Generates a dynamic curl snippet for GET /api/v1/email/suppressions (scope: email:read). */
+export function buildEmailApiSuppressionsCurlSnippet(origin: string): string {
+  const base = resolveEmailApiOrigin(origin);
+  return [
+    '# List active org suppressions with masked hash prefixes (scope: email:read, never leaks raw PII)',
+    `curl -sS ${shellSingleQuote(`${base}/api/v1/email/suppressions?limit=25&offset=0`)} \\`,
+    '  -H "Authorization: Bearer $LUDY_API_KEY"',
+  ].join('\n');
+}
+
+/** Generates a dynamic TypeScript fetch snippet for GET /api/v1/email/suppressions (scope: email:read). */
+export function buildEmailApiSuppressionsTypeScriptSnippet(origin: string): string {
+  const base = resolveEmailApiOrigin(origin);
+  return [
+    `const response = await fetch(${JSON.stringify(`${base}/api/v1/email/suppressions?limit=25&offset=0`)}, {`,
+    '  headers: {',
+    "    Authorization: `Bearer ${process.env.LUDY_API_KEY}`,",
+    '  },',
+    '});',
+    '',
+    'const { suppressions, total } = await response.json();',
+  ].join('\n');
+}
+
+/** Generates a dynamic Python stdlib snippet for GET /api/v1/email/suppressions (scope: email:read). */
+export function buildEmailApiSuppressionsPythonSnippet(origin: string): string {
+  const base = resolveEmailApiOrigin(origin);
+  return [
+    'import json',
+    'import os',
+    'import urllib.request',
+    '',
     'req = urllib.request.Request(',
-    '    url,',
+    `    ${JSON.stringify(`${base}/api/v1/email/suppressions?limit=25&offset=0`)},`,
     '    headers={"Authorization": f"Bearer {os.environ[\'LUDY_API_KEY\']}"},',
     ')',
     'with urllib.request.urlopen(req, timeout=15) as resp:',
-    '    message = json.loads(resp.read().decode("utf-8"))["message"]',
+    '    data = json.loads(resp.read().decode("utf-8"))',
   ].join('\n');
 }
 
