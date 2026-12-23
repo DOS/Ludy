@@ -328,9 +328,9 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
       ).status,
     ).toBe(422);
 
-    // Valid VN submission succeeds with ZERO HR_PREBOARDING_SUBJECT_KEY_CONFLICT despite existing employee subject_key!
-    // Also submits an unrequested nationalId to verify approve respects requestedFields and does not overwrite it.
-    const submitRes = await postSubmit({
+    // Public submit rejects unrequested optional/sensitive fields fail-closed BEFORE sealing or saving (#12236),
+    // leaving the invite pending and creating zero staging subject_key rows.
+    const unrequestedSubmit = await postSubmit({
       token: invite.token,
       pdplConsentAccepted: true,
       pdplNoticeVersion: '2026-pdpl-v1',
@@ -343,6 +343,52 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
       insuranceNumber: '7909600123',
       bankCode: 'VCB',
       bankAccount: '0071001234567',
+    });
+    expect(unrequestedSubmit.status).toBe(422);
+    expect(await unrequestedSubmit.json()).toMatchObject({ code: 'VALIDATION' });
+    const afterRejectedSubmit = await withAdmin(async (c) => {
+      const inv = await c.query<{
+        status: string;
+        birth_date: Date | null;
+        address: string | null;
+        national_id_sealed: string | null;
+        tax_code_sealed: string | null;
+        staging_subject_ref: string | null;
+      }>(
+        `SELECT status, birth_date, address, national_id_sealed, tax_code_sealed, staging_subject_ref
+           FROM ludy_hr.preboarding_invite
+          WHERE org_id = $1 AND id = $2`,
+        [o.orgId, invite.inviteId],
+      );
+      const sk = await c.query<{ ref: string }>(
+        `SELECT ref FROM ludy_kernel.subject_key WHERE org_id = $1 AND ref = $2`,
+        [o.orgId, `preboarding_invite:${invite.inviteId}`],
+      );
+      return { inv: inv.rows[0], stagingKeys: sk.rows };
+    });
+    expect(afterRejectedSubmit.inv).toEqual({
+      status: 'pending',
+      birth_date: null,
+      address: null,
+      national_id_sealed: null,
+      tax_code_sealed: null,
+      staging_subject_ref: null,
+    });
+    expect(afterRejectedSubmit.stagingKeys).toEqual([]);
+
+    // Valid VN submission with only requestedFields succeeds with ZERO HR_PREBOARDING_SUBJECT_KEY_CONFLICT
+    // despite existing employee subject_key (empty dependents array is treated cleanly as omitted).
+    const submitRes = await postSubmit({
+      token: invite.token,
+      pdplConsentAccepted: true,
+      pdplNoticeVersion: '2026-pdpl-v1',
+      displayName: 'Le Thi SelfOnboard',
+      emergencyContact: 'Le Van Anh - 0900000111',
+      taxCode: '8123456789',
+      insuranceNumber: '7909600123',
+      bankCode: 'VCB',
+      bankAccount: '0071001234567',
+      dependents: [],
     });
     expect(submitRes.status).toBe(200);
     const submitBody = (await submitRes.json()) as HrPublicPreboardingSubmitResult;
@@ -650,14 +696,107 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
     expect(benAfter.latestSelfOnboardingStatus).toBe('approved');
   });
 
-  it('enforces requestedFields when creating new employees from candidate invites in approve and candidate.hire', async () => {
+  it('enforces requestedFields at public submit (fail-closed before sealing) and as defense-in-depth in approve and candidate.hire', async () => {
     const o = await setupOrg();
     const { postSubmit } = makeHttp(o);
 
+    // 0) Non-sensitive-only requestedFields rejects unsolicited sensitive PII and creates zero subject_key rows.
+    const contactOnlyInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
+      inviteKind: 'candidate',
+      requestedFields: ['emergencyContact'],
+    });
+    const unsolicitedBankRes = await postSubmit({
+      token: contactOnlyInvite.token,
+      pdplConsentAccepted: true,
+      pdplNoticeVersion: '2026-pdpl-v1',
+      displayName: 'Nguyen Van Contact Only',
+      emergencyContact: 'Nguyen Emergency - 0900000999',
+      bankCode: 'VCB',
+      bankAccount: '0071009998887',
+    });
+    expect(unsolicitedBankRes.status).toBe(422);
+    expect(await unsolicitedBankRes.json()).toMatchObject({ code: 'VALIDATION' });
+
+    const unsolicitedDepsRes = await postSubmit({
+      token: contactOnlyInvite.token,
+      pdplConsentAccepted: true,
+      pdplNoticeVersion: '2026-pdpl-v1',
+      displayName: 'Nguyen Van Contact Only',
+      emergencyContact: 'Nguyen Emergency - 0900000999',
+      dependents: [{ fullName: 'Unsolicited Child', relationship: 'child', birthDate: '2022-01-01' }],
+    });
+    expect(unsolicitedDepsRes.status).toBe(422);
+    expect(await unsolicitedDepsRes.json()).toMatchObject({ code: 'VALIDATION' });
+
+    expect(
+      (
+        await postSubmit({
+          token: contactOnlyInvite.token,
+          pdplConsentAccepted: true,
+          pdplNoticeVersion: '2026-pdpl-v1',
+          displayName: 'Nguyen Van Contact Only',
+          emergencyContact: 'Nguyen Emergency - 0900000999',
+        })
+      ).status,
+    ).toBe(200);
+
+    const contactOnlyCheck = await withAdmin(async (c) => {
+      const sk = await c.query<{ ref: string }>(
+        `SELECT ref FROM ludy_kernel.subject_key WHERE org_id = $1 AND ref = ANY($2::text[])`,
+        [o.orgId, [`employee:${contactOnlyInvite.inviteId}`, `preboarding_invite:${contactOnlyInvite.inviteId}`]],
+      );
+      const inv = await c.query<{
+        national_id_sealed: string | null;
+        tax_code_sealed: string | null;
+        bank_account_sealed: string | null;
+        dependents_json: unknown;
+      }>(
+        `SELECT national_id_sealed, tax_code_sealed, bank_account_sealed, dependents_json
+           FROM ludy_hr.preboarding_invite
+          WHERE org_id = $1 AND id = $2`,
+        [o.orgId, contactOnlyInvite.inviteId],
+      );
+      return { keys: sk.rows, inv: inv.rows[0] };
+    });
+    expect(contactOnlyCheck.keys).toEqual([]);
+    expect(contactOnlyCheck.inv).toEqual({
+      national_id_sealed: null,
+      tax_code_sealed: null,
+      bank_account_sealed: null,
+      dependents_json: null,
+    });
+
     // 1) Legacy/candidate invite (employeeId omitted, staging_subject_ref null) via hr.preboarding.invite.approve.
-    const candInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
+    const candRestrictedInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
       inviteKind: 'candidate',
       requestedFields: ['taxCode', 'emergencyContact'],
+    });
+    // Public submit rejects unrequested CCCD/bank/insurance/profile fields before sealing or persisting.
+    expect(
+      (
+        await postSubmit({
+          token: candRestrictedInvite.token,
+          pdplConsentAccepted: true,
+          pdplNoticeVersion: '2026-pdpl-v1',
+          displayName: 'Tran Van Candidate Filter',
+          birthDate: '1995-03-14',
+          phone: '0900000333',
+          address: 'District 1, Ho Chi Minh City',
+          emergencyContact: 'Tran Emergency - 0900000777',
+          nationalId: '079095000888',
+          taxCode: '8111222333',
+          insuranceNumber: '7909500888',
+          bankCode: 'VCB',
+          bankAccount: '0071009998887',
+        })
+      ).status,
+    ).toBe(422);
+
+    // Defense-in-depth check: submit an unrestricted invite so all sealed PII columns (national_id_sealed,
+    // insurance_number_sealed, bank_account_sealed) are genuinely populated in SubjectVault, then narrow
+    // requested_fields to simulate a legacy pre-fix submitted row before hr.preboarding.invite.approve.
+    const candInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
+      inviteKind: 'candidate',
     });
     expect(
       (
@@ -678,6 +817,15 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
         })
       ).status,
     ).toBe(200);
+
+    await withAdmin((c) =>
+      c.query(
+        `UPDATE ludy_hr.preboarding_invite
+            SET requested_fields = '["taxCode","emergencyContact"]'::jsonb
+          WHERE org_id = $1 AND id = $2`,
+        [o.orgId, candInvite.inviteId],
+      ),
+    );
 
     const approved = await o.exec<HrPreboardingInviteApproveResult>(o.admin, 'hr.preboarding.invite.approve', {
       inviteId: candInvite.inviteId,
@@ -717,10 +865,37 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
       email: 'handover.filter@hr.test',
       phone: '0900000444',
     });
-    const hireInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
+    const hireRestrictedInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
       candidateId: cand.candidateId,
       inviteKind: 'candidate',
       requestedFields: ['taxCode', 'emergencyContact'],
+    });
+    expect(
+      (
+        await postSubmit({
+          token: hireRestrictedInvite.token,
+          pdplConsentAccepted: true,
+          pdplNoticeVersion: '2026-pdpl-v1',
+          displayName: 'Pham Thi Handover Filter',
+          birthDate: '1994-11-02',
+          phone: '0900000555',
+          address: 'District 7, Ho Chi Minh City',
+          emergencyContact: 'Pham Emergency - 0900000666',
+          nationalId: '079094000999',
+          taxCode: '8444555666',
+          insuranceNumber: '7909400999',
+          bankCode: 'VCB',
+          bankAccount: '0071007776665',
+        })
+      ).status,
+    ).toBe(422);
+    await o.exec(o.admin, 'hr.preboarding.invite.revoke', { inviteId: hireRestrictedInvite.inviteId });
+
+    // Submit an unrestricted invite with all sealed + plaintext fields populated, then narrow
+    // requested_fields to verify candidate.hire also filters sealed and plaintext columns as defense-in-depth.
+    const hireInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
+      candidateId: cand.candidateId,
+      inviteKind: 'candidate',
     });
     expect(
       (
@@ -741,6 +916,15 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
         })
       ).status,
     ).toBe(200);
+
+    await withAdmin((c) =>
+      c.query(
+        `UPDATE ludy_hr.preboarding_invite
+            SET requested_fields = '["taxCode","emergencyContact"]'::jsonb
+          WHERE org_id = $1 AND id = $2`,
+        [o.orgId, hireInvite.inviteId],
+      ),
+    );
 
     const hired = await o.exec<HrCandidateHireResult>(o.admin, 'hr.recruiting.candidate.hire', {
       candidateId: cand.candidateId,
