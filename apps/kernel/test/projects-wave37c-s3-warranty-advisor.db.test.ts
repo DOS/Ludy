@@ -559,6 +559,55 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       adminSource.deterministicDispatchRecommendations[0]?.targetId,
     );
 
+    // 4h. Unlinked unrelated defect (electrical defect when only active warranty is waterproofing) -> needs_inspection
+    const snagUnlinkedUnrelated = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: proj.projectId,
+        title: 'Chay cau dao tong va o cam phong ky thuat',
+        description: 'Aptomat nhay lien tuc khi bat dieu hoa tang 3.',
+        severity: 'major',
+      },
+    );
+    const unlinkedUnrelatedSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: proj.projectId, snagId: snagUnlinkedUnrelated.snag.id, locale: 'vi' },
+    );
+    expect(unlinkedUnrelatedSource.deterministicCoverageVerdict).toBe('needs_inspection');
+    expect(unlinkedUnrelatedSource.deterministicOutOfWarrantyQuoteLines.length).toBeGreaterThan(0);
+
+    // 4i. Renewed warranty matching an expired linked warranty's trade -> rematches conservatively to needs_inspection
+    const renewedPlumbingWarranty = await exec<ProjectWarrantyMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.warranty.create',
+      {
+        projectId: proj.projectId,
+        title: 'Gia han bao hanh he thong dien nuoc',
+        scopeMd: 'He thong ong nuoc va van khoa tang 1 den tang 3.',
+        warrantyStartOn: shiftVnDate(-29),
+        warrantyEndOn: shiftVnDate(335),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '0.0000',
+        retentionCurrency: 'VND',
+      },
+    );
+    const renewedSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: proj.projectId, snagId: snagExpired.snag.id, locale: 'vi' },
+    );
+    expect(renewedSource.deterministicMatchedWarrantyId).toBe(renewedPlumbingWarranty.warranty.id);
+    expect(renewedSource.deterministicCoverageVerdict).toBe('needs_inspection');
+    expect(renewedSource.verifiedFlagCodes).toContain('WITHIN_WARRANTY_WINDOW');
+    expect(renewedSource.verifiedFlagCodes).toContain('WARRANTY_EXPIRED');
+
     // 5. Snapshot DB counts before AI orchestrator runs to prove ZERO DB writes
     const countRows = async () =>
       withAdmin(async (c) => {

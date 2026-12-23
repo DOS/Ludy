@@ -739,7 +739,9 @@ export function ProjectWarrantyVyCard({
                       </Button>
                     </div>
                   </div>
-                  {result.matchedWarrantyId && result.matchedWarrantyCode ? (
+                  {result.matchedWarrantyId &&
+                  result.matchedWarrantyCode &&
+                  result.verifiedFlagCodes.includes('WITHIN_WARRANTY_WINDOW') ? (
                     <label className="flex items-center gap-2 text-xs text-muted-foreground">
                       <Checkbox
                         checked={alsoLinkWarranty}

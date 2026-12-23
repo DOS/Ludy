@@ -343,9 +343,21 @@ function buildDeterministicRationale(args: {
   verdict: ProjectWarrantyAdvisorVerdict;
   matchedWarranty: ProjectWarrantyAdvisorWarrantySnapshot | null;
   rematchedFromVoidedOrClosed?: boolean;
+  rematchedFromExpired?: ProjectWarrantyAdvisorWarrantySnapshot | null;
+  inferredMatchLacksScopeEvidence?: boolean;
   flags: readonly ProjectWarrantyAdvisorFlagCode[];
 }): string {
-  const { locale, snagCode, reportedOn, verdict, matchedWarranty, rematchedFromVoidedOrClosed, flags } = args;
+  const {
+    locale,
+    snagCode,
+    reportedOn,
+    verdict,
+    matchedWarranty,
+    rematchedFromVoidedOrClosed,
+    rematchedFromExpired,
+    inferredMatchLacksScopeEvidence,
+    flags,
+  } = args;
   const hasOutOfScope = flags.includes('OUT_OF_SCOPE_SIGNAL');
   const hasSlaBreach = flags.includes('SLA_BREACHED');
 
@@ -363,11 +375,17 @@ function buildDeterministicRationale(args: {
       }
       return `Project has no warranty covering defect ${snagCode} as of report date ${reportedOn}. Paid remediation requires a client-approved quote or change order.`;
     }
+    if (matchedWarranty && rematchedFromExpired) {
+      return `Defect ${snagCode} (reported ${reportedOn}) is linked to expired warranty ${rematchedFromExpired.code} (ended ${rematchedFromExpired.warrantyEndOn}), but active renewal warranty ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}) matches its trade scope; inspect on site and confirm relinking.`;
+    }
     if (matchedWarranty && rematchedFromVoidedOrClosed) {
       return `Defect ${snagCode} (reported ${reportedOn}) was linked to a voided or closed warranty, but active warranty ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}) covers the report date; verify scope on site and confirm relinking.`;
     }
     if (matchedWarranty && hasOutOfScope) {
       return `Defect ${snagCode} (reported ${reportedOn}) is within warranty ${matchedWarranty.code} window (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}), but contains potential out-of-scope damage signals requiring on-site inspection before confirming coverage.`;
+    }
+    if (matchedWarranty && inferredMatchLacksScopeEvidence) {
+      return `Active warranty ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}) covers report date ${reportedOn}, but defect ${snagCode} has no clear scope overlap with that warranty; verify coverage on site before confirming.`;
     }
     return `Defect ${snagCode} requires on-site technical inspection to confirm warranty eligibility against project scope before dispatching paid work.`;
   }
@@ -385,11 +403,17 @@ function buildDeterministicRationale(args: {
     }
     return `Dự án chưa có phiếu bảo hành còn hiệu lực cho lỗi ${snagCode} tại ngày ghi nhận ${reportedOn}. Cần lập báo giá phát sinh để khách hàng phê duyệt trước khi thi công.`;
   }
+  if (matchedWarranty && rematchedFromExpired) {
+    return `Lỗi ${snagCode} (ghi nhận ngày ${reportedOn}) đang gắn phiếu đã hết hạn ${rematchedFromExpired.code} (${rematchedFromExpired.warrantyEndOn}), nhưng phiếu gia hạn ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) còn hiệu lực và khớp hạng mục; cần kiểm tra phạm vi và xác nhận liên kết lại.`;
+  }
   if (matchedWarranty && rematchedFromVoidedOrClosed) {
     return `Phiếu bảo hành cũ gắn với lỗi ${snagCode} (ghi nhận ngày ${reportedOn}) đã đóng hoặc hủy, nhưng phiếu thay thế ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) còn hiệu lực tại ngày ghi nhận; cần kiểm tra phạm vi và xác nhận liên kết lại.`;
   }
   if (matchedWarranty && hasOutOfScope) {
     return `Lỗi ${snagCode} (ghi nhận ngày ${reportedOn}) nằm trong thời hạn phiếu ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) nhưng có dấu hiệu hư hỏng ngoài phạm vi bảo hành; cần kiểm tra thực tế trước khi kết luận.`;
+  }
+  if (matchedWarranty && inferredMatchLacksScopeEvidence) {
+    return `Phiếu bảo hành ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) còn hiệu lực tại ngày ghi nhận ${reportedOn}, nhưng mô tả lỗi ${snagCode} chưa khớp rõ phạm vi phiếu này; cần kiểm tra thực tế trước khi xác nhận bảo hành.`;
   }
   return `Lỗi ${snagCode} cần kỹ thuật kiểm tra thực tế và đối chiếu phạm vi nghiệm thu trước khi xác nhận bảo hành hay báo giá phát sinh.`;
 }
@@ -715,30 +739,55 @@ export const projectWarrantyAdvisorSource = defineQuery({
       snagRow.resolution_note,
     ];
 
+    const warrantyScopeScore = (w: ProjectWarrantyAdvisorWarrantySnapshot): number =>
+      tokenOverlapScore(snagTokens, tokenizeKeywords(`${w.title} ${w.scopeSummary ?? ''}`));
+
+    const activeInWindow = warranties.filter((w) => w.inDateWindow);
     let matchedWarranty: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
     let linkedVoidedOrClosed: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
+    let rematchedFromExpired: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
+    let matchNeedsScopeEvidence = false;
+
     if (snag.linkedWarrantyId) {
       const linked = warranties.find((w) => w.id === snag.linkedWarrantyId) ?? null;
       if (linked && (linked.status === 'voided' || linked.status === 'closed')) {
         linkedVoidedOrClosed = linked;
+      } else if (linked && linked.expiredAsOfToday) {
+        // If an expired linked warranty has an active renewal matching the defect trade at least
+        // as closely as the expired warranty, rematch conservatively for inspection instead of
+        // assuming out_of_warranty.
+        const linkedScore = warrantyScopeScore(linked);
+        let bestRenewal: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
+        let bestRenewalScore = 0;
+        for (const candidate of activeInWindow) {
+          const candScore = warrantyScopeScore(candidate);
+          if (candScore > 0 && candScore >= linkedScore && candScore > bestRenewalScore) {
+            bestRenewal = candidate;
+            bestRenewalScore = candScore;
+          }
+        }
+        if (bestRenewal) {
+          matchedWarranty = bestRenewal;
+          rematchedFromExpired = linked;
+        } else {
+          matchedWarranty = linked;
+        }
       } else {
         matchedWarranty = linked;
+        // Portal defect intake auto-links the latest-ending active warranty without scope checking.
+        if (snag.origin === 'portal_defect') {
+          matchNeedsScopeEvidence = true;
+        }
       }
     }
     if (!matchedWarranty && warranties.length > 0) {
-      const activeInWindow = warranties.filter((w) => w.inDateWindow);
       if (activeInWindow.length > 0) {
         matchedWarranty = activeInWindow.reduce((best, candidate) => {
-          const bestScore = tokenOverlapScore(
-            snagTokens,
-            tokenizeKeywords(`${best.title} ${best.scopeSummary ?? ''}`),
-          );
-          const candScore = tokenOverlapScore(
-            snagTokens,
-            tokenizeKeywords(`${candidate.title} ${candidate.scopeSummary ?? ''}`),
-          );
-          return candScore > bestScore ? candidate : best;
+          return warrantyScopeScore(candidate) > warrantyScopeScore(best) ? candidate : best;
         }, activeInWindow[0]!);
+        if (!linkedVoidedOrClosed) {
+          matchNeedsScopeEvidence = true;
+        }
       } else if (linkedVoidedOrClosed) {
         matchedWarranty = linkedVoidedOrClosed;
       } else {
@@ -750,13 +799,21 @@ export const projectWarrantyAdvisorSource = defineQuery({
     const rematchedFromVoidedOrClosed = Boolean(
       linkedVoidedOrClosed && matchedWarranty && matchedWarranty.id !== linkedVoidedOrClosed.id,
     );
+    const inferredMatchLacksScopeEvidence = Boolean(
+      matchNeedsScopeEvidence &&
+        matchedWarranty?.inDateWindow &&
+        warrantyScopeScore(matchedWarranty) === 0,
+    );
 
     const flags: ProjectWarrantyAdvisorFlagCode[] = [];
-    const anyActiveInWindow = warranties.some((w) => w.inDateWindow);
+    const anyActiveInWindow = activeInWindow.length > 0;
     if (matchedWarranty?.inDateWindow) {
       flags.push('WITHIN_WARRANTY_WINDOW');
       if (rematchedFromVoidedOrClosed) {
         flags.push('WARRANTY_VOIDED_OR_CLOSED');
+      }
+      if (rematchedFromExpired) {
+        flags.push('WARRANTY_EXPIRED');
       }
     } else if (matchedWarranty && (matchedWarranty.status === 'voided' || matchedWarranty.status === 'closed')) {
       flags.push('WARRANTY_VOIDED_OR_CLOSED');
@@ -784,7 +841,10 @@ export const projectWarrantyAdvisorSource = defineQuery({
       deterministicCoverageVerdict = 'out_of_warranty';
     } else if (matchedWarranty.inDateWindow) {
       deterministicCoverageVerdict =
-        rematchedFromVoidedOrClosed || flags.includes('OUT_OF_SCOPE_SIGNAL')
+        rematchedFromVoidedOrClosed ||
+        rematchedFromExpired !== null ||
+        inferredMatchLacksScopeEvidence ||
+        flags.includes('OUT_OF_SCOPE_SIGNAL')
           ? 'needs_inspection'
           : 'in_warranty';
     } else if (
@@ -911,6 +971,8 @@ export const projectWarrantyAdvisorSource = defineQuery({
       verdict: deterministicCoverageVerdict,
       matchedWarranty,
       rematchedFromVoidedOrClosed,
+      rematchedFromExpired,
+      inferredMatchLacksScopeEvidence,
       flags,
     });
     const deterministicClientReplyDraft = buildDeterministicClientReply({

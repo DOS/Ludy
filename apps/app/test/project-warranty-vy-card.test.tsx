@@ -500,7 +500,7 @@ describe('ProjectWarrantyVyCard (#11969, Wave 37C Slice 3)', () => {
     expect(disabledApplyBtn?.disabled).toBe(true);
     expect(findByTestId(container, 'warranty-vy-needs-inspection-note')).not.toBeNull();
 
-    // 2. Standalone Apply verdict omits warrantyId by default; opt-in checkbox includes warrantyId
+    // 2. Standalone Apply verdict omits warrantyId by default and hides relink checkbox on expired/voided warranties
     await renderStandalone(makeOutOfWarrantyResult());
     const applyBtn = findByTestId(container, 'warranty-vy-apply-verdict-btn');
     expect(applyBtn?.disabled).toBe(false);
@@ -508,6 +508,7 @@ describe('ProjectWarrantyVyCard (#11969, Wave 37C Slice 3)', () => {
       clickNode(applyBtn!);
     });
     expect(findByTestId(container, 'warranty-vy-confirm-verdict-bar')).not.toBeNull();
+    expect(findByTestId(container, 'warranty-vy-also-link-warranty-checkbox')).toBeNull();
     const confirmVerdictBtn = findByTestId(container, 'warranty-vy-confirm-verdict-submit');
     await act(async () => {
       clickNode(confirmVerdictBtn!);
@@ -522,8 +523,15 @@ describe('ProjectWarrantyVyCard (#11969, Wave 37C Slice 3)', () => {
     });
     expect('warrantyId' in (firstUpdateCall!.input as Record<string, unknown>)).toBe(false);
 
-    // Re-open confirmation and opt in to linking the matched warranty
+    // For an active in-window warranty (WITHIN_WARRANTY_WINDOW), opt-in relink checkbox is shown and passes warrantyId
     state.mutationCalls = [];
+    await renderStandalone(
+      makeOutOfWarrantyResult({
+        coverageVerdict: 'in_warranty',
+        verifiedFlagCodes: ['WITHIN_WARRANTY_WINDOW'],
+        outOfWarrantyQuoteLines: [],
+      }),
+    );
     await act(async () => {
       clickNode(findByTestId(container, 'warranty-vy-apply-verdict-btn')!);
     });
@@ -540,9 +548,12 @@ describe('ProjectWarrantyVyCard (#11969, Wave 37C Slice 3)', () => {
     expect(secondUpdateCall?.input).toMatchObject({
       projectId: PROJECT_A,
       snagId: SNAG_A,
-      coverageVerdict: 'billable_change',
+      coverageVerdict: 'covered',
       warrantyId: WAR_1,
     });
+
+    // Re-render out-of-warranty result for Change Order standalone test
+    await renderStandalone(makeOutOfWarrantyResult());
 
     // 3. Standalone Change Order requires explicit manager-entered billable amount and omits internal cost from description
     state.mutationCalls = [];
