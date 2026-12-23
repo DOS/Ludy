@@ -757,6 +757,11 @@ function OrderRow({
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-semibold text-foreground">{order.number}</span>
             <Badge variant={confirmed ? 'success' : 'destructive'}>{t(`status.${order.status}`)}</Badge>
+            {!order.quoteNumber && order.sourceChannel && (
+              <Badge variant="outline" data-testid="order-source-channel">
+                {t(`sourceChannel.${order.sourceChannel}`)}
+              </Badge>
+            )}
             {confirmed && settlement && <OrderSettlementChip settlement={settlement} />}
           </div>
           <p className="text-xs text-muted-foreground">
@@ -971,7 +976,7 @@ export function DealOrders({
   const signByOrderId = new Map((signEnvelopes?.data?.items ?? []).map((item) => [item.sourceId, item] as const));
   const acceptedQuoteIds =
     quoteEnvelopesByQuoteId === undefined && signEnabled
-      ? [...new Set((orders.data ?? []).filter((o) => Boolean(o.acceptedEnvelopeId) && Boolean(o.quoteId)).map((o) => o.quoteId))]
+      ? [...new Set((orders.data ?? []).flatMap((o) => (o.acceptedEnvelopeId && o.quoteId ? [o.quoteId] : [])))]
       : [];
   const acceptedQuoteChunks: string[][] = [];
   for (let i = 0; i < acceptedQuoteIds.length; i += SIGN_BY_SOURCE_MAX) {

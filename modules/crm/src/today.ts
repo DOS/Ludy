@@ -194,12 +194,12 @@ export const crmToday = defineQuery({
             ) THEN o.id END)::text AS delivered_unmarked_orders
         FROM ludy_crm.sales_order_shipment s
         JOIN ludy_crm.sales_order o ON o.org_id = s.org_id AND o.id = s.order_id
-        JOIN ludy_crm.deal d ON d.org_id = o.org_id AND d.id = o.deal_id
+        LEFT JOIN ludy_crm.deal d ON d.org_id = o.org_id AND d.id = o.deal_id
         WHERE s.org_id = ${ctx.orgId}::uuid
           AND s.carrier = 'ghn'
           AND s.status IN ('delivery_failed', 'delivered')
           AND o.status = 'confirmed'
-          AND (${isManager}::boolean OR d.owner_user_id = ${me}::uuid)`.execute(ctx.trx);
+          AND (${isManager}::boolean OR COALESCE(d.owner_user_id, o.created_by) = ${me}::uuid)`.execute(ctx.trx);
       const counts = shipmentCounts.rows[0];
       const failedCount = Number(counts?.failed_orders ?? 0);
       const deliveredUnmarkedCount = Number(counts?.delivered_unmarked_orders ?? 0);

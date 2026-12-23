@@ -282,6 +282,22 @@ export const zEmailFrom = z.strictObject({
 });
 export type EmailFrom = z.infer<typeof zEmailFrom>;
 
+// The From of a transactional mail of another module that is sent by the mail worker (the meeting follow-up, #12170): the org's own verified domain with its DKIM
+// selector, or null when the mail goes from the deployment's own sender (the org has no verified domain), which is what it did before.
+export const zEmailTransactionalFromInput = z.strictObject({});
+export const zEmailTransactionalFrom = z.strictObject({
+  sender: z
+    .strictObject({
+      address: z.string(),
+      name: z.string(),
+      domain: z.string(),
+      senderDomainId: z.string(),
+      dkimSelector: z.string(),
+    })
+    .nullable(),
+});
+export type EmailTransactionalFrom = z.infer<typeof zEmailTransactionalFrom>;
+
 // Contacts, consent ledger, topics, hosted signup forms, and CSV import (#542, email plan sections 3.6 and 3.12).
 export const EMAIL_CONSENT_ACTIONS = ['opt_in', 'confirm', 'opt_out'] as const;
 export type EmailConsentAction = (typeof EMAIL_CONSENT_ACTIONS)[number];

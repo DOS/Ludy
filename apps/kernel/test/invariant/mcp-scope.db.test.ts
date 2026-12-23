@@ -465,7 +465,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'email.sequence.create_approved': 'ludy.engage.write',
     'email.sequence.pause_approved': 'ludy.engage.write',
     'email.campaign.pause_approved': 'ludy.engage.write',
-    // #12121 (Step 0): proposal-only twin for Dy to propose creating a direct Sales Order from an Inbox conversation (without a quote); runs only from an approved proposal, as the approver.
+    // #12121 (graduated from Step 0 #12139): proposal-only twin for Dy to propose creating a direct Sales Order from an Inbox conversation (without a quote); runs only from an approved proposal, as the approver.
     'crm.sales_order.create_direct_approved': 'ludy.engage.write',
     // #12122 (Wave D2, Step 0): proposal-only twin for Dy to propose filling CRM custom field values on a contact, company, or deal with source citations; runs only from an approved proposal, as the approver, and never silently overwrites human-verified values.
     'crm.custom_field.fill_approved': 'ludy.engage.write',

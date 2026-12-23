@@ -14,7 +14,10 @@ import {
   CRM_QUOTE_SELF_ACCEPTED_EVENT,
   CRM_SALES_ORDER_COMMISSION_FACTS_MAX,
   CURRENCY_MINOR_UNITS,
+  QUOTE_DEFAULT_VAT,
+  QUOTE_VAT_RATE_MAX,
   SALES_ORDER_PAGE_SIZE,
+  SALES_ORDER_SOURCE_CHANNELS,
   vietnamToday,
   zId,
   zQuoteAccept,
@@ -23,10 +26,12 @@ import {
   zQuoteSelfAcceptedEventPayload,
   zSalesOrderCancel,
   zSalesOrderCommissionFactsQuery,
+  zSalesOrderCreateDirect,
   zSalesOrderDeliver,
   zSalesOrderListQuery,
   zSalesOrderRef,
   zSalesOrderUndeliver,
+  type DirectOrderLineInput,
   type OrderLineInvoiceStates,
   type QuoteAcceptedVia,
   type QuoteCustomerResponseAction,
@@ -40,16 +45,18 @@ import {
   type SalesOrderDeliveryChanged,
   type SalesOrderHandoff,
   type SalesOrderPage,
+  type SalesOrderSourceChannel,
   type SalesOrderStatus,
   type SalesOrderSummary,
   type SignEnvelopeBySourceItem,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { Decimal, money, sumLineTotals, type DecimalValue } from '@ludy/l10n-vn';
+import { computeLineTotals, Decimal, money, normalizeVatRate, sumLineTotals, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { z } from 'zod';
 import { ORDER_ZNS_AUTO_TRIGGER_EVENT } from './order-zns.ts';
 import { getAttestedSentQuoteLogoPdf } from './quote-pdf.ts';
+import { resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
 import { logoFileOf } from './quotes.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -265,6 +272,8 @@ export const quoteAccept = defineCommand({
         vat_amount: quote.vat_amount,
         total: quote.total,
         accepted_via: input.acceptedVia ?? null,
+        conversation_id: null,
+        source_channel: null,
         created_by: userId,
       })
       .execute()
@@ -490,6 +499,8 @@ async function ensurePublicAcceptedSalesOrder(
       vat_amount: totals.vatAmount,
       total: totals.total,
       accepted_via: 'public_link',
+      conversation_id: null,
+      source_channel: null,
       created_by: ownerUserId,
     })
     .execute();
@@ -821,6 +832,407 @@ export const quotePublicAcceptRecover = defineCommand({
   },
 });
 
+const MAX_DIRECT_AMOUNT_DIGITS = 16;
+const SOURCE_CHANNEL_SET = new Set<string>(SALES_ORDER_SOURCE_CHANNELS);
+
+interface DirectOrderLineRow {
+  line_no: number;
+  kind: 'item' | 'text';
+  description: string;
+  unit: string | null;
+  quantity: string | null;
+  unit_price: string | null;
+  discount_percent: string;
+  vat_rate: string | null;
+  amount: string;
+  vat_amount: string;
+  stock_item_id: string | null;
+}
+
+function computeDirectOrderRows(
+  lines: readonly DirectOrderLineInput[],
+  currency: string,
+  defaultVat: string,
+): { rows: DirectOrderLineRow[]; subtotal: string; vatAmount: string; total: string } {
+  const minorUnits = CURRENCY_MINOR_UNITS[currency] ?? 0;
+  const rows: DirectOrderLineRow[] = lines.map((line, idx) => {
+    const lineNo = idx + 1;
+    if (line.kind === 'text') {
+      return {
+        line_no: lineNo,
+        kind: 'text',
+        description: line.description,
+        unit: null,
+        quantity: null,
+        unit_price: null,
+        discount_percent: '0',
+        vat_rate: null,
+        amount: '0',
+        vat_amount: '0',
+        stock_item_id: null,
+      };
+    }
+    if (money(line.quantity).lessThanOrEqualTo(0) || money(line.unitPrice).lessThanOrEqualTo(0)) {
+      throw new DomainError('ORDER_LINE_INVALID', 422, `Dòng ${lineNo}: số lượng và đơn giá phải lớn hơn 0`);
+    }
+    const discount = line.discountPercent ?? '0';
+    if (money(discount).greaterThan(100)) {
+      throw new DomainError('ORDER_LINE_INVALID', 422, `Dòng ${lineNo}: giảm giá không được quá 100%`);
+    }
+    const rawVat = line.vatRate ?? defaultVat;
+    const rate = normalizeVatRate(rawVat);
+    if (rate === null || rate.length > QUOTE_VAT_RATE_MAX) {
+      throw new DomainError('ORDER_VAT_RATE_INVALID', 422, `Dòng ${lineNo}: thuế suất không hợp lệ`);
+    }
+    const totals = computeLineTotals({
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+      discountPercent: discount,
+      vatRate: rate,
+      minorUnits,
+    });
+    if (money(totals.amount).toFixed(0).length > MAX_DIRECT_AMOUNT_DIGITS) {
+      throw new DomainError('ORDER_TOTAL_TOO_LARGE', 422, 'Số tiền của đơn hàng quá lớn');
+    }
+    return {
+      line_no: lineNo,
+      kind: 'item',
+      description: line.description,
+      unit: line.unit ?? null,
+      quantity: line.quantity,
+      unit_price: line.unitPrice,
+      discount_percent: discount,
+      vat_rate: totals.vatRate,
+      amount: totals.amount,
+      vat_amount: totals.vatAmount,
+      stock_item_id: line.stockItemId ?? null,
+    };
+  });
+  const sums = sumLineTotals(rows.filter((r) => r.kind === 'item').map((r) => ({ amount: r.amount, vatAmount: r.vat_amount })));
+  if (money(sums.total).toFixed(0).length > MAX_DIRECT_AMOUNT_DIGITS) {
+    throw new DomainError('ORDER_TOTAL_TOO_LARGE', 422, 'Số tiền của đơn hàng quá lớn');
+  }
+  if (!money(sums.total).greaterThan(0)) {
+    throw new DomainError('ORDER_TOTAL_INVALID', 422, 'Tổng tiền đơn hàng phải lớn hơn 0');
+  }
+  return { rows, ...sums };
+}
+
+const clipBuyerText = (value: string | null | undefined, max: number, min = 1): string | null => {
+  const trimmed = value?.trim() ?? '';
+  if (trimmed === '') return null;
+  const clipped = Array.from(trimmed).slice(0, max).join('').trim();
+  return clipped.length >= min ? clipped : null;
+};
+
+// Mirrors ludy_kernel.phone_key(text) / packages/kernel/src/parties.ts so +84/84/0 and punctuation compare equal.
+function canonicalPhoneKey(raw: string): string | null {
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (digits === '') return null;
+  const intl = /^\s*\+/.test(raw) || digits.startsWith('00');
+  const d = digits.startsWith('00') ? digits.slice(2) : digits;
+  if (d === '') return null;
+  if (d.startsWith('84') && (intl || d.length === 11 || d.length === 12)) {
+    return `0${d.slice(2).replace(/^0/, '')}`;
+  }
+  return d;
+}
+
+// Direct Sales Order from Inbox / Chat Commerce (Wave D1, #12121):
+// A person creates a confirmed sales order directly from an Inbox conversation (or contact) without a prior quote
+// or deal. Auto-creates and links a person contact via kernel.party.create + kernel.conversation.link_contact when
+// the conversation has no linked contact yet; allocates the gapless DH-YYYY-NNNN series number; emits zero-PII
+// audit, party activity, and optional ZNS order-confirmation trigger.
+export const salesOrderCreateDirect = defineCommand({
+  name: 'crm.sales_order.create_direct',
+  input: zSalesOrderCreateDirect,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  handler: async (ctx, input): Promise<SalesOrder> => {
+    const userId = userOf(ctx.actor);
+    const today = vietnamToday(ctx.now);
+    const orderDate = input.orderDate ?? today;
+    if (!validDate(orderDate) || orderDate > today) {
+      throw new DomainError('ORDER_DATE_INVALID', 422, 'Ngày đơn hàng không hợp lệ');
+    }
+
+    let partyId: string | null = input.partyId ?? null;
+    let sourceChannel: SalesOrderSourceChannel | null = null;
+    let autoCreatedParty = false;
+    let conversationDisplayName: string | null = null;
+    let conversationHasLinkedParty = false;
+
+    if (input.conversationId) {
+      const convPeek = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select(['id', 'identity_id', 'kind', 'channel_connection_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.conversationId)
+        .executeTakeFirst();
+      if (!convPeek) {
+        throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
+      }
+      const writeAccess = await sql<{ ok: boolean }>`
+        SELECT (ludy_kernel.conversation_access(${convPeek.kind}, ${convPeek.channel_connection_id}::uuid, true)
+                OR ludy_kernel.ctx_mcp_engage_write()) AS ok`.execute(ctx.trx);
+      if (!writeAccess.rows[0]?.ok) {
+        throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền thao tác trên cuộc trò chuyện này');
+      }
+      // Lock the target conversation and matching same-kind verified sibling threads in deterministic id order
+      // (matching kernel.conversation.link_contact) so concurrent direct orders on an unlinked thread serialize
+      // before deciding whether to auto-create a new CRM contact.
+      const locked = await sql<{
+        id: string;
+        party_id: string | null;
+        identity_id: string | null;
+        kind: string;
+        channel_connection_id: string;
+        provider: string | null;
+        display_name: string | null;
+      }>`
+        WITH locked AS MATERIALIZED (
+          SELECT c.id, c.party_id, c.identity_id, c.kind, c.channel_connection_id
+          FROM ludy_kernel.conversation c
+          WHERE c.org_id = ${ctx.orgId}::uuid
+            AND (
+              c.id = ${convPeek.id}::uuid
+              OR (
+                ${convPeek.identity_id !== null}
+                AND c.identity_id = ${convPeek.identity_id}::uuid
+                AND c.kind = ${convPeek.kind}
+                AND c.sender_unverified = false
+              )
+            )
+          ORDER BY c.id
+          FOR UPDATE OF c
+        )
+        SELECT l.id, l.party_id, l.identity_id, l.kind, l.channel_connection_id, cc.provider, ci.display_name
+        FROM locked l
+        LEFT JOIN ludy_kernel.channel_connection cc
+          ON cc.org_id = ${ctx.orgId}::uuid AND cc.id = l.channel_connection_id
+        LEFT JOIN ludy_kernel.conversation_identity ci
+          ON ci.org_id = ${ctx.orgId}::uuid AND ci.id = l.identity_id
+        WHERE l.id = ${convPeek.id}::uuid
+        LIMIT 1`.execute(ctx.trx);
+      const conv = locked.rows[0];
+      if (!conv) {
+        throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
+      }
+      if (
+        conv.identity_id !== convPeek.identity_id ||
+        conv.kind !== convPeek.kind ||
+        conv.channel_connection_id !== convPeek.channel_connection_id
+      ) {
+        throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
+      }
+      if (conv.provider && SOURCE_CHANNEL_SET.has(conv.provider)) {
+        sourceChannel = conv.provider as SalesOrderSourceChannel;
+      }
+      conversationDisplayName = conv.display_name?.trim() || null;
+      if (conv.party_id) {
+        conversationHasLinkedParty = true;
+        if (partyId && partyId !== conv.party_id) {
+          throw new DomainError('CONVERSATION_PARTY_MISMATCH', 422, 'Cuộc trò chuyện này đã được gắn với một khách hàng khác');
+        }
+        partyId = conv.party_id;
+      }
+    }
+
+    if (!partyId) {
+      const buyerNameForCreate = clipBuyerText(input.buyerName ?? conversationDisplayName, 400);
+      if (!buyerNameForCreate) {
+        throw new DomainError('BUYER_NAME_REQUIRED', 422, 'Cần nhập tên khách hàng để tạo đơn hàng');
+      }
+      const createdParty = await ctx.run<{ partyId: string; version: number }>('kernel.party.create', {
+        kind: 'person',
+        name: buyerNameForCreate,
+        phone: input.buyerPhone ?? null,
+        address: input.buyerAddress ?? null,
+        email: input.buyerEmail ?? null,
+      });
+      partyId = createdParty.partyId;
+      autoCreatedParty = true;
+      if (input.conversationId && !conversationHasLinkedParty) {
+        await ctx.run<{ conversationId: string }>('kernel.conversation.link_contact', {
+          conversationId: input.conversationId,
+          partyId,
+        });
+      }
+    } else if (input.conversationId && !conversationHasLinkedParty) {
+      const existingParty = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select(['id', 'erased_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', partyId)
+        .executeTakeFirst();
+      if (!existingParty || existingParty.erased_at !== null) {
+        throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy khách hàng này');
+      }
+      await ctx.run<{ conversationId: string }>('kernel.conversation.link_contact', {
+        conversationId: input.conversationId,
+        partyId,
+      });
+    }
+
+    const party = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'name', 'phone', 'tax_code', 'address', 'email', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', partyId)
+      .executeTakeFirst();
+    if (!party || party.erased_at !== null) {
+      throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy khách hàng này');
+    }
+    if (!autoCreatedParty && input.buyerPhone !== undefined && input.buyerPhone !== null) {
+      const inputPhoneKey = canonicalPhoneKey(input.buyerPhone);
+      const partyPhoneKey = party.phone ? canonicalPhoneKey(party.phone) : null;
+      const samePhone =
+        input.buyerPhone === party.phone ||
+        (inputPhoneKey !== null && partyPhoneKey !== null && inputPhoneKey === partyPhoneKey);
+      if (!samePhone) {
+        throw new DomainError(
+          'BUYER_PHONE_CONTACT_EXISTS',
+          422,
+          'Liên hệ đã tồn tại; hãy cập nhật số điện thoại trên hồ sơ liên hệ thay vì nhập qua đơn hàng',
+        );
+      }
+    }
+
+    if (input.dealId) {
+      const deal = await ctx.trx
+        .selectFrom('ludy_crm.deal')
+        .select(['id', 'party_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.dealId)
+        .executeTakeFirst();
+      if (!deal) {
+        throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
+      }
+      if (deal.party_id !== party.id) {
+        throw new DomainError('DEAL_PARTY_MISMATCH', 422, 'Cơ hội này thuộc về khách hàng khác');
+      }
+    }
+
+    const issuerEntityId = await resolveQuoteIssuerEntityId(ctx);
+    if (!issuerEntityId) {
+      throw new DomainError('ISSUER_ENTITY_MISSING', 422, 'Doanh nghiệp chưa có pháp nhân phát hành; hãy thiết lập trong Cài đặt');
+    }
+
+    const [tenant, quoteSetting] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['base_currency', 'localization_pack'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_crm.quote_setting')
+        .select(['default_vat'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+    ]);
+    const currency = (input.currency ?? tenant?.base_currency ?? 'VND').trim().toUpperCase();
+    const currencyExists = await ctx.trx
+      .selectFrom('ludy_kernel.currency')
+      .select(['code'])
+      .where('code', '=', currency)
+      .executeTakeFirst();
+    if (!currencyExists) {
+      throw new DomainError('CURRENCY_INVALID', 422, 'Đơn vị tiền tệ không hợp lệ');
+    }
+    const defaultVat = quoteSetting?.default_vat ?? (tenant?.localization_pack === 'global' ? '0%' : QUOTE_DEFAULT_VAT);
+    const computed = computeDirectOrderRows(input.lines, currency, defaultVat);
+
+    const buyerName = clipBuyerText(input.buyerName ?? party.name, 400);
+    if (!buyerName) {
+      throw new DomainError('BUYER_NAME_REQUIRED', 422, 'Cần nhập tên khách hàng để tạo đơn hàng');
+    }
+    const buyerTaxCode = clipBuyerText(party.tax_code, 20);
+    const buyerAddress = input.buyerAddress !== undefined ? clipBuyerText(input.buyerAddress, 500) : clipBuyerText(party.address, 500);
+    const buyerEmail = input.buyerEmail !== undefined ? clipBuyerText(input.buyerEmail, 254, 3) : clipBuyerText(party.email, 254, 3);
+    const acceptedVia = input.acceptedVia ?? (input.conversationId ? 'chat' : null);
+
+    const orderId = randomUUID();
+    const allocated = await ctx.numbering.allocate({
+      legalEntityId: issuerEntityId,
+      docType: 'crm.sales_order',
+      documentDate: orderDate,
+      targetType: 'crm.sales_order',
+      targetId: orderId,
+    });
+    const year = /^\d{4}/.test(allocated.periodKey) ? allocated.periodKey.slice(0, 4) : orderDate.slice(0, 4);
+    const number = `DH-${year}-${String(allocated.number).padStart(4, '0')}`;
+
+    await ctx.trx
+      .insertInto('ludy_crm.sales_order')
+      .values({
+        org_id: ctx.orgId,
+        id: orderId,
+        quote_id: null,
+        deal_id: input.dealId ?? null,
+        party_id: party.id,
+        issuer_entity_id: issuerEntityId,
+        number,
+        order_date: orderDate,
+        currency,
+        buyer_name: buyerName,
+        buyer_tax_code: buyerTaxCode,
+        buyer_address: buyerAddress,
+        buyer_email: buyerEmail,
+        subtotal: computed.subtotal,
+        vat_amount: computed.vatAmount,
+        total: computed.total,
+        accepted_via: acceptedVia,
+        conversation_id: input.conversationId ?? null,
+        source_channel: sourceChannel,
+        created_by: userId,
+      })
+      .execute()
+      .catch((error: unknown) => {
+        const { code, constraint } = error as { code?: string; constraint?: string };
+        if (code === '23505' && constraint === 'sales_order_number_uq') {
+          throw new DomainError('ORDER_NUMBER_TAKEN', 409, 'Số đơn hàng này đã có; hãy thử lại');
+        }
+        throw error;
+      });
+
+    await ctx.trx
+      .insertInto('ludy_crm.sales_order_line')
+      .values(
+        computed.rows.map((l) => ({
+          org_id: ctx.orgId,
+          order_id: orderId,
+          line_no: l.line_no,
+          kind: l.kind,
+          description: l.description,
+          unit: l.unit,
+          quantity: l.quantity,
+          unit_price: l.unit_price,
+          discount_percent: l.discount_percent,
+          vat_rate: l.vat_rate,
+          amount: l.amount,
+          vat_amount: l.vat_amount,
+          stock_item_id: l.stock_item_id,
+        })),
+      )
+      .execute();
+
+    ctx.audit({
+      orderId,
+      partyId: party.id,
+      ...(input.dealId ? { dealId: input.dealId } : {}),
+      ...(input.conversationId ? { conversationId: input.conversationId } : {}),
+      ...(sourceChannel ? { sourceChannel } : {}),
+      ...(acceptedVia ? { acceptedVia } : {}),
+      lineCount: computed.rows.length,
+      autoCreatedParty,
+    });
+    await ctx.activity('kernel.party', party.id, 'order.created_direct', 'Tạo đơn hàng trực tiếp');
+    await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
+    return loadOrder(ctx, orderId);
+  },
+});
+
 // ---------------------------------------------------------------------------------------------------------------
 // Reading
 // ---------------------------------------------------------------------------------------------------------------
@@ -828,8 +1240,8 @@ export const quotePublicAcceptRecover = defineCommand({
 interface OrderRow {
   id: string;
   number: string;
-  quote_id: string;
-  deal_id: string;
+  quote_id: string | null;
+  deal_id: string | null;
   party_id: string;
   buyer_name: string;
   order_date: Date | string;
@@ -841,18 +1253,20 @@ interface OrderRow {
   version: number;
   confirmed_at: Date | string;
   cancelled_at: Date | string | null;
-  deal_title: string;
+  deal_title: string | null;
   quote_number: string | null;
   accepted_via: string | null;
   accepted_envelope_id: string | null;
+  conversation_id: string | null;
+  source_channel: string | null;
   line_count: number;
 }
 
 function base(ctx: Reader) {
   return ctx.trx
     .selectFrom('ludy_crm.sales_order as o')
-    .innerJoin('ludy_crm.deal as d', (j) => j.onRef('d.org_id', '=', 'o.org_id').onRef('d.id', '=', 'o.deal_id'))
-    .innerJoin('ludy_crm.quote as q', (j) => j.onRef('q.org_id', '=', 'o.org_id').onRef('q.id', '=', 'o.quote_id'))
+    .leftJoin('ludy_crm.deal as d', (j) => j.onRef('d.org_id', '=', 'o.org_id').onRef('d.id', '=', 'o.deal_id'))
+    .leftJoin('ludy_crm.quote as q', (j) => j.onRef('q.org_id', '=', 'o.org_id').onRef('q.id', '=', 'o.quote_id'))
     .select([
       'o.id',
       'o.number',
@@ -867,6 +1281,8 @@ function base(ctx: Reader) {
       'o.vat_amount',
       'o.total',
       'o.accepted_via',
+      'o.conversation_id',
+      'o.source_channel',
       'o.version',
       'o.confirmed_at',
       'o.cancelled_at',
@@ -900,6 +1316,8 @@ function summary(r: OrderRow): SalesOrderSummary {
     cancelledAt: r.cancelled_at === null ? null : iso(r.cancelled_at),
     acceptedVia: r.accepted_via as QuoteAcceptedVia | null,
     acceptedEnvelopeId: r.accepted_envelope_id,
+    conversationId: r.conversation_id,
+    sourceChannel: r.source_channel as SalesOrderSourceChannel | null,
   };
 }
 
@@ -972,6 +1390,8 @@ async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrder> {
     currency: row.currency,
     buyer: buyerOf({ buyer_name: row.buyer_name, buyer_tax_code: extra.buyer_tax_code, buyer_address: extra.buyer_address, buyer_email: extra.buyer_email }),
     acceptedVia: (row.accepted_via as QuoteAcceptedVia | null) ?? null,
+    conversationId: row.conversation_id ?? null,
+    sourceChannel: (row.source_channel as SalesOrderSourceChannel | null) ?? null,
     cancelReason: extra.cancel_reason,
     lines: await loadLines(ctx, orderId),
     deliveries: await loadDeliveries(ctx, orderId),
@@ -994,6 +1414,7 @@ export const salesOrderList = defineQuery({
     let q = base(ctx);
     if (input.dealId) q = q.where('o.deal_id', '=', input.dealId);
     if (input.partyId) q = q.where('o.party_id', '=', input.partyId);
+    if (input.conversationId) q = q.where('o.conversation_id', '=', input.conversationId);
     if (input.status) q = q.where('o.status', '=', input.status);
     if (input.cursor) q = q.where(sql<boolean>`(o.created_at, o.id) < (${new Date(input.cursor.createdAt)}::timestamptz, ${input.cursor.id}::uuid)`);
     const rows = await q.select('o.created_at').orderBy('o.created_at', 'desc').orderBy('o.id', 'desc').limit(limit + 1).execute();
@@ -1430,7 +1851,7 @@ export const salesOrderCommissionFacts = defineQuery({
     const limit = Math.min(input.limit ?? CRM_SALES_ORDER_COMMISSION_FACTS_MAX, CRM_SALES_ORDER_COMMISSION_FACTS_MAX);
     let q = ctx.trx
       .selectFrom('ludy_crm.sales_order as o')
-      .innerJoin('ludy_crm.deal as d', (j) => j.onRef('d.org_id', '=', 'o.org_id').onRef('d.id', '=', 'o.deal_id'))
+      .leftJoin('ludy_crm.deal as d', (j) => j.onRef('d.org_id', '=', 'o.org_id').onRef('d.id', '=', 'o.deal_id'))
       .select([
         'o.id',
         'o.number',
@@ -1518,5 +1939,5 @@ export const salesOrderCommissionFacts = defineQuery({
   },
 });
 
-export const salesOrderCommands = [quoteAccept, quoteDecline, quotePublicAcceptFinalize, quotePublicAcceptRecover, quotePublicDeclineFinalize, salesOrderCancel, salesOrderDeliver, salesOrderUndeliver];
+export const salesOrderCommands = [quoteAccept, quoteDecline, quotePublicAcceptFinalize, quotePublicAcceptRecover, quotePublicDeclineFinalize, salesOrderCreateDirect, salesOrderCancel, salesOrderDeliver, salesOrderUndeliver];
 export const salesOrderQueries = [salesOrderGet, salesOrderList, dealSalesOrders, salesOrderHandoff, salesOrderCommissionFacts];

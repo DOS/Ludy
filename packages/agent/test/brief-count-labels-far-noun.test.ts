@@ -119,14 +119,69 @@ describe('not built (#12080)', () => {
   it.todo('(#12080) "Hóa đơn ĐÃ GỬI ĐỦ còn 1 quá hạn." over an obligation that holds 1 overdue: the all-caps words are read as a party name, so the honest sentence is dropped (the far noun counts capitalised words); an all-caps word that follows a party kind only would keep it, and lose the catch of "Nghĩa vụ của FPT hiện có 2 quá hạn."');
 });
 
-// Measured and closed by the strict shape (the security review of #12025): these were dropped by the first rule, with their honest neighbours, and are read as on dev now. They stay `it.todo`; a later design with its own measurement may take them.
-describe('closed by the strict shape (#12015)', () => {
-  it.todo('(#12015) "Tổng hợp nghĩa vụ của công ty Bột Sạch tháng mười hiện còn 2 quá hạn." over the receivable that holds 2: the noun is not the first word and a month stands between; read as on dev (kept)');
-  it.todo('(#12015) "Hóa đơn theo hợp đồng bơ sáu tháng với Tiệm Bánh Nắng Mai hiện có 1 quá hạn." over the obligation that holds 1: a contract and a preposition stand between; read as on dev (kept)');
+// (#12015) The shapes that the strict shape of #12025 left out and a later design takes: "Tổng hợp" before the noun, a period of time ("tháng mười", "quý hai") after the party, and "theo hợp đồng <name> với <party>". The honest counts over the fact that holds them are kept; what must be dropped is in test/invariant/member-vy-figure-far-time-contract-core.test.ts.
+describe('the noun after "tổng hợp", a period of time or a contract still says what the count is of (#12015)', () => {
+  it('keeps the honest counts over the fact that holds them', () => {
+    const rows: ReadonlyArray<readonly [string, string]> = [
+      ['Tổng hợp nghĩa vụ của công ty Bột Sạch tháng mười hiện còn 1 quá hạn.', OBLIGATION(3, 1)],
+      ['Tổng hợp hóa đơn của Khách sạn Biển Xanh quý hai tính đến nay còn 2 quá hạn.', RECEIVABLE(5, 2)],
+      ['Tổng hợp nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', OBLIGATION(3, 1)],
+      ['Tổng hợp hóa đơn tháng này của Khách sạn Biển Xanh hiện có 2 quá hạn.', RECEIVABLE(5, 2)],
+      ['Hóa đơn tháng mười còn 2 quá hạn.', RECEIVABLE(5, 2)],
+      ['Nghĩa vụ quý hai hiện còn có 1 quá hạn.', OBLIGATION(3, 1)],
+      ['Hóa đơn theo hợp đồng bơ sáu tháng với Tiệm Bánh Nắng Mai hiện có 2 quá hạn.', RECEIVABLE(5, 2)],
+      ['Nghĩa vụ theo hợp đồng giao bơ với Công ty Bột Sạch tính đến nay còn 1 quá hạn.', OBLIGATION(3, 1)],
+      ['Nghĩa vụ theo hợp đồng Bơ Sáu Tháng với Khách sạn Biển Xanh hiện còn 1 quá hạn.', OBLIGATION(3, 1)],
+    ];
+    for (const [text, fact] of rows) for (const form of both(text)) expect(paired(form, [fact]), form).toBe(true);
+  });
+  it('keeps the honest counts of the shapes that are read as before: a wording, a mark or no name in the contract', () => {
+    const rows: ReadonlyArray<readonly [string, string]> = [
+      ['Hóa đơn theo hợp đồng hóa đơn điện tử với Tiệm Bánh hiện có 2 quá hạn.', RECEIVABLE(5, 2)],
+      ['Nghĩa vụ theo hợp đồng đã ký với Tiệm Bánh hiện có 1 quá hạn.', OBLIGATION(3, 1)],
+      ['Nghĩa vụ theo hợp đồng bơ với Tiệm Bánh đã gửi, hiện còn 1 quá hạn.', OBLIGATION(3, 1)],
+      ['Nghĩa vụ theo hợp đồng với Tiệm Bánh hiện có 1 quá hạn.', OBLIGATION(3, 1)],
+    ];
+    for (const [text, fact] of rows) for (const form of both(text)) expect(paired(form, [fact]), form).toBe(true);
+  });
+});
+
+// (#12015, the grounding review of the first head) "Tổng hợp" opens a bare list of nouns like "Về" and "Các" do: "Tổng hợp nghĩa vụ và hóa đơn ..." holds two head nouns, so the clause after "và" is read as on dev. These are honest and dev keeps them; the plain form below is honest and dev dropped it (a justified new keep: the list is bare, so the other noun of the list may be the one the count is of).
+describe('"tổng hợp" before a list of nouns joined by "và" is read as on dev for the clause after it (#12015)', () => {
+  it('keeps the honest counts of a list of nouns after "tổng hợp"', () => {
+    const rows: ReadonlyArray<readonly [string, string]> = [
+      ['Tổng hợp nghĩa vụ và hóa đơn theo hợp đồng bơ sáu tháng với Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', OBLIGATION(3, 1)],
+      ['Tổng hợp hóa đơn và nghĩa vụ của Khách sạn Biển Xanh tháng mười hiện còn 2 quá hạn.', RECEIVABLE(5, 2)],
+      ['Tổng hợp hóa đơn và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', OBLIGATION(3, 1)],
+      ['Tổng hợp nghĩa vụ và hóa đơn của Khách sạn Biển Xanh tháng mười hiện còn 2 quá hạn.', RECEIVABLE(5, 2)],
+      // The plain form: dev dropped this honest sentence, the list is bare so it is kept.
+      ['Tổng hợp nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.', OBLIGATION(3, 1)],
+      // The other openers of the far noun ("Trong các", "Riêng") are leads of a bare list too, the same as "Về" and "Các".
+      ['Trong các hóa đơn và nghĩa vụ của Khách sạn Biển Xanh tháng mười hiện có 1 quá hạn.', RECEIVABLE(5, 1)],
+      ['Riêng nghĩa vụ và hóa đơn theo hợp đồng bơ sáu tháng với Tiệm Bánh Nắng Mai hiện còn 1 quá hạn.', OBLIGATION(3, 1)],
+    ];
+    for (const [text, fact] of rows) for (const form of both(text)) expect(paired(form, [fact]), form).toBe(true);
+  });
+  it('still drops a clause after "và" that follows a state and not a bare list of nouns', () => {
+    for (const form of both('Tổng hợp đã ký và nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 quá hạn.')) expect(paired(form, [RECEIVABLE(5, 1)]), form).toBe(false);
+  });
+});
+
+// (#12015, the Gemini review) The words after a unit of time that name the next or the last one ("tháng tới", "quý ngoái") are on the list, like "tháng này" and "tuần trước".
+describe('"tới" and "ngoái" after a unit of time are on the list of time words (#12015)', () => {
+  it('keeps the honest counts and drops the one of the wrong kind', () => {
+    for (const text of ['Tổng hợp hóa đơn của Khách sạn Biển Xanh tháng tới hiện còn 2 quá hạn.', 'Hóa đơn của Khách sạn Biển Xanh quý ngoái hiện có 2 quá hạn.', 'Tổng hợp hóa đơn của Khách sạn Biển Xanh tuần tới tính đến nay còn 2 quá hạn.']) {
+      for (const form of both(text)) expect(paired(form, [RECEIVABLE(5, 2)]), form).toBe(true);
+    }
+    for (const text of ['Tổng hợp hóa đơn của Khách sạn Biển Xanh tháng tới hiện còn 1 quá hạn.', 'Hóa đơn của Khách sạn Biển Xanh quý ngoái hiện có 1 quá hạn.']) {
+      for (const form of both(text)) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(false);
+    }
+  });
 });
 
 // Measured and not built, by decision of the Meetings PO (the comment on #12015): each closes the shapes of the issue but drops an honest sentence that dev keeps.
 describe('not built (#12015)', () => {
+  it.todo('(#12015) with BOTH facts cited and the count that only the obligation holds, the party-named form "Nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn." is kept (the party names the fact) while the adjacent form "Còn 2 nghĩa vụ quá hạn." is dropped (it does not say which fact it counts): the leftover of the far reading, 8 of 16 wrong nghĩa vụ sentences of each shape, the same as on dev for "Nghĩa vụ của X hiện có K quá hạn."');
   it.todo('(#12015) a noun in an earlier CLAUSE as the topic of the count, "Về nghĩa vụ, 2 quá hạn.", "Trong các nghĩa vụ của X, còn 2 quá hạn." (topic carry): closes the two shapes, but drops "Hóa đơn đã gửi đủ, còn 1 quá hạn." over an obligation (the leading noun is not the count\'s kind); 0 loss on the gold sentences, the test files and the corpus');
   it.todo('(#12015) the subject of the count before it for a second count after "và", "Còn 3 nghĩa vụ chờ và 2 quá hạn." (inherit): closes the shape, but drops 4 corpus lines when the party is named in the first clause and a second fact is cited, "Khách sạn Biển Xanh còn 2 hóa đơn mở, 1 quá hạn."');
 });
@@ -139,6 +194,9 @@ describe('the readings stay linear', () => {
         `${'hóa đơn '.repeat(Math.floor(size / 16))}${'của khách '.repeat(Math.floor(size / 20))}hiện có 2 quá hạn.`,
         `Nghĩa vụ ${Array.from({ length: Math.floor(size / 40) }, () => 'của Tiệm Bánh Nắng Mai hiện có 1 quá hạn').join(' ')}.`,
         `Nghĩa vụ ${'của Bột Sạch '.repeat(Math.floor(size / 28))}${Array.from({ length: Math.floor(size / 80) }, () => 'hiện còn 1 quá hạn').join(' ')}.`,
+        `Tổng hợp nghĩa vụ ${'của Tiệm Bánh tháng mười quý hai '.repeat(Math.floor(size / 34))}hiện còn 1 quá hạn.`,
+        `Nghĩa vụ ${'theo hợp đồng bơ sáu tháng với Tiệm Bánh '.repeat(Math.floor(size / 42))}hiện có 1 quá hạn.`,
+        `Nghĩa vụ ${Array.from({ length: Math.floor(size / 70) }, () => 'theo hợp đồng bơ với Tiệm Bánh tháng mười hiện có 1 quá hạn').join(' ')}.`,
       ]) {
         const started = performance.now();
         paired(text, [OBLIGATION(3, 1), RECEIVABLE(5, 2)]);

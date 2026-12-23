@@ -122,7 +122,7 @@ export function QuoteStockPicker({
   onInsert,
 }: {
   quoteId?: string | undefined;
-  partyId: string;
+  partyId?: string | undefined;
   currency?: string | undefined;
   room: number;
   onInsert: (item: QuoteStockCatalogItem) => void;
@@ -152,7 +152,7 @@ export function QuoteStockPicker({
     ...orpc.crm.quotes.stockCatalog.queryOptions({
       input: {
         ...(quoteId ? { quoteId } : {}),
-        partyId,
+        ...(partyId ? { partyId } : {}),
         ...(parsedCurrency.success ? { currency: parsedCurrency.data } : {}),
         ...(debouncedSearch ? { search: debouncedSearch } : {}),
         limit: QUOTE_STOCK_CATALOG_PAGE_SIZE,
