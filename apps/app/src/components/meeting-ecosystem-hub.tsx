@@ -10,6 +10,7 @@ import {
   CRM_ACTIVITY_NEXT_STEP_MAX,
   CRM_ACTIVITY_SUMMARY_MAX,
   CRM_ACTIVITY_TITLE_MAX,
+  QUOTE_TEXT_MAX,
   SIGN_STARTER_TEMPLATE_KINDS,
   type ActionItemView,
   type MeetingLink,
@@ -32,8 +33,9 @@ import {
   PROJECT_TASK_TITLE_MAX_CHARS,
   buildContractCrmContacts,
   buildMeetingEcosystemHubModel,
-  dueDateToIsoDatetime,
   normalizeDealAmountInput,
+  normalizeIsoDay,
+  resolveCrmCarePartyOptions,
   safeReadInstalledModules,
   sanitizeEcosystemMultiline,
   sanitizeEcosystemText,
@@ -59,6 +61,7 @@ export interface MeetingEcosystemHubProps {
   orgRole: string | null | undefined;
   orgName?: string | undefined;
   results: MeetingResults | undefined;
+  onOpenActionItems?: (() => void) | undefined;
 }
 
 const EMPTY_LINKS: readonly MeetingLink[] = [];
@@ -111,6 +114,7 @@ export function MeetingEcosystemHub({
   orgRole,
   orgName = '',
   results,
+  onOpenActionItems,
 }: MeetingEcosystemHubProps) {
   const t = useTranslations('meetings.ecosystemHub');
   const navigate = useNavigate();
@@ -156,6 +160,8 @@ export function MeetingEcosystemHub({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   // --- Card 1: Draft Quote / Quick Deal state ---
+  // Customer-facing quote notes ALWAYS start empty so internal or draft meeting remarks never leak onto a quote.
+  const [quoteNotes, setQuoteNotes] = useState('');
   const [quickDealOpen, setQuickDealOpen] = useState(false);
   const [quickDealPartyId, setQuickDealPartyId] = useState('');
   const [quickDealTitle, setQuickDealTitle] = useState(() => sanitizeEcosystemText(meetingTitle, DEAL_TITLE_MAX_CHARS));
@@ -237,7 +243,12 @@ export function MeetingEcosystemHub({
       slug: string;
       meetingId: string;
       cacheEpoch: number;
-    }): Promise<{ dealId: string; quoteId: string | null; quoteFailedMessage: string | null }> => {
+    }): Promise<{
+      dealId: string;
+      addedLink: MeetingLink | null;
+      quoteId: string | null;
+      quoteFailedMessage: string | null;
+    }> => {
       const deal = await orpc.crm.deals.create.call({
         partyId: vars.partyId,
         title: vars.title,
@@ -245,30 +256,21 @@ export function MeetingEcosystemHub({
         expectedClose: null,
       });
 
+      let addedLink: MeetingLink | null = null;
       if (vars.isRecorder) {
         try {
-          const addedLink = await orpc.meetings.links.add.call({
+          addedLink = await orpc.meetings.links.add.call({
             meetingId: vars.meetingId,
             kind: 'deal',
             targetId: deal.id,
           });
-          if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
-            queryClient.setQueryData<MeetingLink[]>(
-              orpc.meetings.links.list.queryOptions({ input: { meetingId: vars.meetingId } }).queryKey,
-              (prev) => {
-                const list = Array.isArray(prev) ? prev : [];
-                if (list.some((item) => item.kind === 'deal' && item.targetId === deal.id)) return list;
-                return [...list.filter((item) => item.kind !== 'deal'), addedLink];
-              },
-            );
-          }
         } catch {
           // Non-fatal: the CRM deal was created cleanly; linking to the meeting can be retried from Links.
         }
       }
 
       if (!vars.createQuote) {
-        return { dealId: deal.id, quoteId: null, quoteFailedMessage: null };
+        return { dealId: deal.id, addedLink, quoteId: null, quoteFailedMessage: null };
       }
 
       try {
@@ -277,9 +279,9 @@ export function MeetingEcosystemHub({
           lines: [],
           ...(vars.notes ? { notes: vars.notes } : {}),
         });
-        return { dealId: deal.id, quoteId: quote.id, quoteFailedMessage: null };
+        return { dealId: deal.id, addedLink, quoteId: quote.id, quoteFailedMessage: null };
       } catch (err) {
-        return { dealId: deal.id, quoteId: null, quoteFailedMessage: errorMessage(err) };
+        return { dealId: deal.id, addedLink, quoteId: null, quoteFailedMessage: errorMessage(err) };
       }
     },
     onMutate: () => {
@@ -289,6 +291,19 @@ export function MeetingEcosystemHub({
     },
     onSuccess: (res, vars) => {
       if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
+        // Update the cached meeting link only after the whole deal + optional quote sequence settles
+        // so the card cannot switch to the linked-deal button while quotes.save is still in flight.
+        if (res.addedLink) {
+          const linkToInsert = res.addedLink;
+          queryClient.setQueryData<MeetingLink[]>(
+            orpc.meetings.links.list.queryOptions({ input: { meetingId: vars.meetingId } }).queryKey,
+            (prev) => {
+              const list = Array.isArray(prev) ? prev : [];
+              if (list.some((item) => item.kind === 'deal' && item.targetId === res.dealId)) return list;
+              return [...list.filter((item) => item.kind !== 'deal'), linkToInsert];
+            },
+          );
+        }
         void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.links.list.key({ input: { meetingId: vars.meetingId } }) });
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.links.suggest.key({ input: { meetingId: vars.meetingId } }) });
@@ -398,19 +413,34 @@ export function MeetingEcosystemHub({
         });
         return { mode: 'attached' as const, itemId: vars.item.id };
       }
+      const singlePosition = vars.item.positions.length === 1 ? vars.item.positions[0] : undefined;
+      if (!singlePosition) {
+        throw new Error(t('projectTasks.needsAssigneeHint'));
+      }
       const cleanTitle = sanitizeEcosystemText(vars.item.title, PROJECT_TASK_TITLE_MAX_CHARS);
       if (!cleanTitle) {
         throw new Error(t('projectTasks.emptyTitleError'));
       }
-      const due = dueDateToIsoDatetime(vars.item.whenDate);
-      await orpc.projects.createTask.call({
-        projectId: vars.projectId,
+      // Accept the action item first so `taskId` is recorded permanently on the meeting item
+      // (preventing duplicate tasks across reloads, redactions, other readers, or later accepts).
+      const accepted = await orpc.meetings.actionItems.accept.call({
+        itemId: vars.item.id,
+        confirmed: true,
         title: cleanTitle,
-        assigneePositionId: null,
-        ...(due ? { due } : {}),
+        due: normalizeIsoDay(vars.item.whenDate),
+        positionId: singlePosition.id,
+        ...(vars.item.updatedAt ? { basedOn: vars.item.updatedAt } : {}),
+      });
+      if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.get.key({ input: { meetingId: vars.meetingId } }) });
+        void queryClient.invalidateQueries({ queryKey: orpc.tasks.key() });
+      }
+      await orpc.projects.addTask.call({
+        projectId: vars.projectId,
+        taskId: accepted.taskId,
         idempotencyKey: vars.idempotencyKey,
       });
-      return { mode: 'created' as const, itemId: vars.item.id };
+      return { mode: 'accepted_and_attached' as const, itemId: vars.item.id };
     },
     onMutate: (vars) => {
       setProjectError(null);
@@ -423,7 +453,8 @@ export function MeetingEcosystemHub({
         void queryClient.invalidateQueries({ queryKey: orpc.projects.get.key({ input: { id: vars.projectId } }) });
         void queryClient.invalidateQueries({ queryKey: orpc.projects.board.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.projects.list.key() });
-        if (res.mode === 'created') {
+        if (res.mode === 'accepted_and_attached') {
+          void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.get.key({ input: { meetingId: vars.meetingId } }) });
           void queryClient.invalidateQueries({ queryKey: orpc.tasks.key() });
         }
       }
@@ -433,7 +464,8 @@ export function MeetingEcosystemHub({
         next.add(res.itemId);
         return next;
       });
-      const msg = res.mode === 'attached' ? t('projectTasks.attachedToast') : t('projectTasks.createdToast');
+      const msg =
+        res.mode === 'attached' ? t('projectTasks.attachedToast') : t('projectTasks.acceptedAndAttachedToast');
       setStatusMessage(msg);
       toast(msg, 'success');
     },
@@ -481,9 +513,9 @@ export function MeetingEcosystemHub({
     }
   }, [careExpanded]);
 
-  // Lazy lookup of the linked deal ONLY when expanded (CRM Care) or opening Contract Drafter and no direct party link exists.
-  const needsDealPartyLookup =
-    (careExpanded || drafterOpen) && modules.crm && model.targets.parties.length === 0 && model.targets.deal !== null;
+  // Lazy lookup of the linked deal whenever CRM Care is expanded or Contract Drafter is opened.
+  // Always resolves the deal's true customer partyId so CRM Care defaults to it and never sends a mismatched (partyId, dealId) pair.
+  const needsDealPartyLookup = (careExpanded || drafterOpen) && modules.crm && model.targets.deal !== null;
   const linkedDealQuery = useQuery({
     ...orpc.crm.deals.get.queryOptions({
       input: { dealId: model.targets.deal?.targetId ?? '00000000-0000-0000-0000-000000000000' },
@@ -523,11 +555,28 @@ export function MeetingEcosystemHub({
     [model.targets.parties, partySearchQuery.data, linkedDealQuery.data, t],
   );
 
+  const carePartyOptions = useMemo(
+    () =>
+      resolveCrmCarePartyOptions({
+        dealParty: linkedDealQuery.data
+          ? { id: linkedDealQuery.data.partyId, name: linkedDealQuery.data.partyName }
+          : null,
+        linkedParties: model.targets.parties,
+        fallbackLabel: t('unnamedRecord'),
+      }),
+    [linkedDealQuery.data, model.targets.parties, t],
+  );
+
   const effectiveCarePartyId = useMemo(() => {
-    if (model.targets.parties.some((p) => p.targetId === carePartyId)) return carePartyId;
-    if (model.targets.parties[0]?.targetId) return model.targets.parties[0].targetId;
-    return linkedDealQuery.data?.partyId ?? '';
-  }, [model.targets.parties, carePartyId, linkedDealQuery.data?.partyId]);
+    if (carePartyOptions.some((p) => p.id === carePartyId)) return carePartyId;
+    if (linkedDealQuery.data?.partyId) return linkedDealQuery.data.partyId;
+    return carePartyOptions[0]?.id ?? '';
+  }, [carePartyOptions, carePartyId, linkedDealQuery.data?.partyId]);
+
+  const effectiveCareDealId = useMemo(() => {
+    if (!model.targets.deal || !linkedDealQuery.data) return null;
+    return linkedDealQuery.data.partyId === effectiveCarePartyId ? model.targets.deal.targetId : null;
+  }, [model.targets.deal, linkedDealQuery.data, effectiveCarePartyId]);
 
   const createCareActivityMutation = useMutation({
     mutationFn: async (vars: {
@@ -603,12 +652,13 @@ export function MeetingEcosystemHub({
       setQuoteError(t('quote.dealAmountInvalidError'));
       return;
     }
+    const cleanQuoteNotes = sanitizeEcosystemMultiline(quoteNotes, QUOTE_TEXT_MAX);
     quickDealMutation.mutate({
       partyId: effectiveQuickDealPartyId,
       title: cleanTitle,
       amount: normalizedAmount,
       createQuote: quickDealCreateQuote,
-      notes: model.quoteNotesPreview,
+      notes: cleanQuoteNotes,
       isRecorder,
       slug,
       meetingId,
@@ -619,6 +669,7 @@ export function MeetingEcosystemHub({
   const handleCareSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (createCareActivityMutation.isPending) return;
+    if (needsDealPartyLookup && linkedDealQuery.isPending) return;
     if (!effectiveCarePartyId) {
       setCareError(t('crmCare.partyRequiredError'));
       return;
@@ -635,11 +686,11 @@ export function MeetingEcosystemHub({
       setCareError(t('crmCare.nextStepRequiredForTaskError'));
       return;
     }
-    const cleanDue = dueDateToIsoDatetime(careDueOn) !== undefined ? careDueOn.trim() : '';
+    const cleanDue = normalizeIsoDay(careDueOn) ?? '';
 
     createCareActivityMutation.mutate({
       partyId: effectiveCarePartyId,
-      dealId: model.targets.deal?.targetId ?? null,
+      dealId: effectiveCareDealId,
       title: cleanTitle,
       summary: cleanSummary,
       nextStepText: cleanNextStep,
@@ -655,10 +706,12 @@ export function MeetingEcosystemHub({
     switch (card.id) {
       case 'quote': {
         const linkedDeal = model.targets.deal;
+        const quoteNotesId = `${idPrefix}-quote-notes`;
         const quickDealTitleId = `${idPrefix}-quick-deal-title`;
         const quickDealAmountId = `${idPrefix}-quick-deal-amount`;
         const quickDealPartySelectId = `${idPrefix}-quick-deal-party`;
         const quickDealQuoteCheckboxId = `${idPrefix}-quick-deal-quote-cb`;
+        const quoteBusy = createDraftQuoteMutation.isPending || quickDealMutation.isPending;
 
         return (
           <div
@@ -680,13 +733,34 @@ export function MeetingEcosystemHub({
               </div>
             </div>
 
-            {model.quoteNotesPreview !== '' && (
-              <p
-                className="line-clamp-2 rounded-md bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground"
-                data-testid="ecosystem-quote-preview"
-              >
-                {model.quoteNotesPreview}
-              </p>
+            {(linkedDeal || quickDealOpen) && (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label htmlFor={quoteNotesId}>{t('quote.notesLabel')}</Label>
+                  {model.publishedQuoteNotesSuggestion !== '' && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      className="max-md:min-h-11"
+                      disabled={quoteBusy}
+                      onClick={() => setQuoteNotes(model.publishedQuoteNotesSuggestion)}
+                      data-testid="ecosystem-quote-fill-notes"
+                    >
+                      {t('quote.fillFromPublishedButton')}
+                    </Button>
+                  )}
+                </div>
+                <Textarea
+                  id={quoteNotesId}
+                  rows={2}
+                  value={quoteNotes}
+                  placeholder={t('quote.notesPlaceholder')}
+                  disabled={quoteBusy}
+                  onChange={(e) => setQuoteNotes(e.target.value)}
+                  data-testid="ecosystem-quote-notes"
+                />
+              </div>
             )}
 
             {quoteError && <ErrorText>{quoteError}</ErrorText>}
@@ -711,11 +785,11 @@ export function MeetingEcosystemHub({
                   size="sm"
                   className="max-md:min-h-11"
                   loading={createDraftQuoteMutation.isPending}
-                  disabled={createDraftQuoteMutation.isPending}
+                  disabled={quoteBusy}
                   onClick={() =>
                     createDraftQuoteMutation.mutate({
                       dealId: linkedDeal.targetId,
-                      notes: model.quoteNotesPreview,
+                      notes: sanitizeEcosystemMultiline(quoteNotes, QUOTE_TEXT_MAX),
                       slug,
                       meetingId,
                       cacheEpoch: getCacheEpoch(queryClient),
@@ -963,6 +1037,7 @@ export function MeetingEcosystemHub({
                     {model.context.syncableActionItems.map((item) => {
                       const alreadyLinked =
                         syncedItemIds.has(item.id) || (item.taskId !== null && taskIdsInLinkedProject.has(item.taskId));
+                      const canAcceptDirectly = item.taskId === null && item.positions.length === 1;
                       const isThisPending = syncProjectTaskMutation.isPending && syncingItemId === item.id;
                       const displayTitle = sanitizeEcosystemText(item.title, PROJECT_TASK_TITLE_MAX_CHARS) || t('unnamedRecord');
                       return (
@@ -981,7 +1056,7 @@ export function MeetingEcosystemHub({
                             <Badge variant="secondary" data-testid={`ecosystem-project-task-synced-${item.id}`}>
                               {t('projectTasks.syncedBadge')}
                             </Badge>
-                          ) : (
+                          ) : item.taskId !== null || canAcceptDirectly ? (
                             <Button
                               type="button"
                               size="sm"
@@ -1001,8 +1076,23 @@ export function MeetingEcosystemHub({
                               }
                               data-testid={`ecosystem-project-task-action-${item.id}`}
                             >
-                              {item.taskId ? t('projectTasks.attachButton') : t('projectTasks.createButton')}
+                              {item.taskId ? t('projectTasks.attachButton') : t('projectTasks.acceptAndAttachButton')}
                             </Button>
+                          ) : onOpenActionItems ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="max-md:min-h-11"
+                              onClick={onOpenActionItems}
+                              data-testid={`ecosystem-project-task-confirm-${item.id}`}
+                            >
+                              {t('projectTasks.confirmInSummaryButton')}
+                            </Button>
+                          ) : (
+                            <Badge variant="outline" data-testid={`ecosystem-project-task-needs-assignee-${item.id}`}>
+                              {t('projectTasks.needsAssigneeHint')}
+                            </Badge>
                           )}
                         </li>
                       );
@@ -1066,7 +1156,7 @@ export function MeetingEcosystemHub({
                 className="space-y-3 rounded-md border border-border/80 bg-muted/20 p-3"
                 data-testid="ecosystem-crm-care-form"
               >
-                {model.targets.parties.length > 1 && (
+                {carePartyOptions.length > 1 && (
                   <div className="space-y-1">
                     <Label htmlFor={carePartySelectId}>{t('crmCare.partyLabel')}</Label>
                     <NativeSelect
@@ -1077,12 +1167,17 @@ export function MeetingEcosystemHub({
                       className="w-full text-xs max-md:min-h-11"
                       data-testid="ecosystem-crm-care-party"
                     >
-                      {model.targets.parties.map((party) => (
-                        <NativeSelectOption key={party.targetId} value={party.targetId}>
-                          {sanitizeEcosystemText(party.label) || t('unnamedRecord')}
+                      {carePartyOptions.map((party) => (
+                        <NativeSelectOption key={party.id} value={party.id}>
+                          {party.label}
                         </NativeSelectOption>
                       ))}
                     </NativeSelect>
+                    {model.targets.deal && linkedDealQuery.data && effectiveCareDealId === null && (
+                      <p className="text-xs text-muted-foreground" data-testid="ecosystem-crm-care-deal-omitted-hint">
+                        {t('crmCare.dealMismatchHint')}
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -1177,7 +1272,7 @@ export function MeetingEcosystemHub({
                     size="sm"
                     className="max-md:min-h-11"
                     loading={createCareActivityMutation.isPending}
-                    disabled={createCareActivityMutation.isPending || !effectiveCarePartyId}
+                    disabled={createCareActivityMutation.isPending || !effectiveCarePartyId || (needsDealPartyLookup && linkedDealQuery.isPending)}
                     data-testid="ecosystem-crm-care-submit"
                   >
                     {t('crmCare.saveButton')}

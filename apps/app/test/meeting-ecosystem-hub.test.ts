@@ -22,7 +22,9 @@ import {
   extractLinkedTargets,
   matchStarterContractKind,
   normalizeDealAmountInput,
+  normalizeIsoDay,
   normalizeSignalCorpus,
+  resolveCrmCarePartyOptions,
   safeReadInstalledModules,
   sanitizeEcosystemMultiline,
   sanitizeEcosystemText,
@@ -222,7 +224,20 @@ describe('meeting-ecosystem-hub pure helpers (#12115)', () => {
       expect(quoteCard?.recommended).toBe(false);
       expect(contractCard?.recommended).toBe(false);
       expect(model.contractSignalMatched).toBe(false);
-      expect(model.quoteNotesPreview).not.toContain('Ban nhap bi mat');
+      expect(model.publishedQuoteNotesSuggestion).toBe('');
+    });
+
+    it('never leaks unpublished recorder draft text into publishedQuoteNotesSuggestion', () => {
+      const recorderModel = buildMeetingEcosystemHubModel({
+        title: 'Họp nội bộ báo giá',
+        results: draftAndPublishedResults,
+        links: [makeLink({ kind: 'deal', targetId: DEAL_ID, label: 'Deal A' })],
+        isRecorder: true,
+        role: 'owner',
+        modules: ALL_MODULES,
+      });
+      // Even the recorder must not get private draft text suggested for customer-facing quote notes.
+      expect(recorderModel.publishedQuoteNotesSuggestion).toBe('');
     });
   });
 
@@ -395,20 +410,26 @@ describe('meeting-ecosystem-hub pure helpers (#12115)', () => {
       expect(sanitizeEcosystemMultiline(dirty)).toBe('Dòng 1\nDòng 2');
     });
 
-    it('validates and normalizes decimal deal amounts without floating-point coercion', () => {
+    it('validates and normalizes Vietnamese and English decimal deal amounts without floating-point coercion', () => {
       expect(normalizeDealAmountInput('')).toBe('0');
       expect(normalizeDealAmountInput('   ')).toBe('0');
       expect(normalizeDealAmountInput('15000000')).toBe('15000000');
+      expect(normalizeDealAmountInput('15.000.000')).toBe('15000000');
+      expect(normalizeDealAmountInput('1500,50')).toBe('1500.50');
+      expect(normalizeDealAmountInput('1.234,50')).toBe('1234.50');
       expect(normalizeDealAmountInput('15,000,000.50')).toBe('15000000.50');
       expect(normalizeDealAmountInput('15 000 000')).toBe('15000000');
       expect(normalizeDealAmountInput('-100')).toBeNull();
-      expect(normalizeDealAmountInput('12.345')).toBeNull();
+      expect(normalizeDealAmountInput('12.3456')).toBeNull();
+      expect(normalizeDealAmountInput('1.234,567')).toBeNull();
       expect(normalizeDealAmountInput('1e6')).toBeNull();
       expect(normalizeDealAmountInput('abc')).toBeNull();
       expect(normalizeDealAmountInput('1234567890123456789')).toBeNull();
     });
 
-    it('converts valid YYYY-MM-DD dates to ISO-8601 UTC datetimes and rejects invalid calendar dates', () => {
+    it('validates ISO calendar dates and converts valid YYYY-MM-DD dates to ISO-8601 UTC datetimes', () => {
+      expect(normalizeIsoDay('2026-12-25')).toBe('2026-12-25');
+      expect(normalizeIsoDay('2026-02-30')).toBeNull();
       expect(dueDateToIsoDatetime('2026-12-25')).toBe('2026-12-25T10:00:00.000Z');
       expect(dueDateToIsoDatetime('2026-02-30')).toBeUndefined();
       expect(dueDateToIsoDatetime('2026-13-01')).toBeUndefined();
@@ -417,7 +438,7 @@ describe('meeting-ecosystem-hub pure helpers (#12115)', () => {
       expect(dueDateToIsoDatetime(null)).toBeUndefined();
     });
 
-    it('builds bounded quote notes and CRM care prefills with sanitized text', () => {
+    it('builds bounded published-only quote note suggestions and CRM care prefills with sanitized text', () => {
       const longTitle = 'T'.repeat(CRM_ACTIVITY_TITLE_MAX + 50);
       const longNextStep = 'N'.repeat(CRM_ACTIVITY_NEXT_STEP_MAX + 50);
       const prefill = buildCrmCareActivityPrefill({
@@ -437,12 +458,23 @@ describe('meeting-ecosystem-hub pure helpers (#12115)', () => {
       expect(prefill.nextStepDueOn).toBe('');
 
       const notes = buildDraftQuoteNotes({
-        title: 'Họp báo giá',
-        summary: 'S'.repeat(QUOTE_TEXT_MAX + 200),
-        decisions: ['Giảm 5%'],
-        actionItems: [],
+        publishedSummary: 'S'.repeat(QUOTE_TEXT_MAX + 200),
+        publishedDecisions: ['Giảm 5%'],
       });
       expect(notes.length).toBeLessThanOrEqual(QUOTE_TEXT_MAX);
+
+      const partyOptions = resolveCrmCarePartyOptions({
+        dealParty: { id: PARTY_ID_2, name: 'Khach Deal B' },
+        linkedParties: [
+          makeLink({ kind: 'party', targetId: PARTY_ID_1, label: 'Khach Link A' }),
+          makeLink({ kind: 'party', targetId: PARTY_ID_2, label: 'Khach Deal B duplicate' }),
+        ],
+        fallbackLabel: 'Chua dat ten',
+      });
+      expect(partyOptions).toEqual([
+        { id: PARTY_ID_2, label: 'Khach Deal B' },
+        { id: PARTY_ID_1, label: 'Khach Link A' },
+      ]);
     });
 
     it('merges linked parties, lazy CRM search enrichment, and deal party without duplicates', () => {

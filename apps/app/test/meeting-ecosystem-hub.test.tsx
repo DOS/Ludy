@@ -19,13 +19,17 @@ const DEAL_ID = '11111111-1111-4111-8111-111111111111';
 const CREATED_DEAL_ID = '11111111-1111-4111-8111-111111111199';
 const QUOTE_ID = '99999999-9999-4999-8999-999999999999';
 const PARTY_ID = '22222222-2222-4222-8222-222222222222';
+const OTHER_PARTY_ID = '22222222-2222-4222-8222-222222222299';
+const POSITION_ID = '33333333-3333-4333-8333-333333333333';
 const PROJECT_ID = '44444444-4444-4444-8444-444444444444';
 const TASK_ID_LINKED = '55555555-5555-4555-8555-555555555551';
 const TASK_ID_UNLINKED = '55555555-5555-4555-8555-555555555552';
+const TASK_ID_ACCEPTED_NEW = '55555555-5555-4555-8555-555555555553';
 const ITEM_ID_LINKED = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
 const ITEM_ID_ACCEPTED = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
 const ITEM_ID_PUBLISHED = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3';
 const ITEM_ID_DRAFT_SUGGESTED = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4';
+const ITEM_ID_NEEDS_ASSIGNEE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5';
 const ENVELOPE_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 
 const state = vi.hoisted(() => ({
@@ -44,10 +48,10 @@ const state = vi.hoisted(() => ({
     'crm.deals.get': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
     'crm.parties.search': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
     'crm.activities.create': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
+    'meetings.actionItems.accept': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
     'meetings.links.add': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
     'projects.taskProjects': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
     'projects.addTask': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
-    'projects.createTask': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
   },
 }));
 
@@ -133,8 +137,10 @@ vi.mock('../src/lib/api.ts', async () => {
                 createdAt: '2026-12-23T10:00:00.000Z',
               };
             }
+            if (route === 'meetings.actionItems.accept') {
+              return { itemId: payload.itemId, taskId: TASK_ID_ACCEPTED_NEW };
+            }
             if (route === 'projects.addTask') return { projectId: payload.projectId, taskId: payload.taskId, added: true };
-            if (route === 'projects.createTask') return { projectId: payload.projectId, taskId: '66666666-6666-4666-8666-666666666666' };
             if (route === 'crm.activities.create') return { id: '77777777-7777-4777-8777-777777777777' };
             return {};
           };
@@ -251,6 +257,14 @@ function setInputValue(node: FakeDomNode, nextValue: string): void {
   if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
   fakeValueSetter.call(node, nextValue);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+function setSelectValue(node: FakeDomNode, nextValue: string): void {
+  for (const opt of node.querySelectorAll('option')) {
+    opt.selected = opt.value === nextValue;
+  }
+  fakeValueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
 function clickNode(node: FakeDomNode): void {
@@ -382,8 +396,17 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
             stage: 'published',
             status: 'suggested',
             taskId: null,
+            positions: [{ id: POSITION_ID, title: 'Quan ly du an' }],
             title: 'Tao bao cao khoi dong',
             whenDate: '2026-12-25',
+          }),
+          makeItem({
+            id: ITEM_ID_NEEDS_ASSIGNEE,
+            stage: 'published',
+            status: 'suggested',
+            taskId: null,
+            positions: [],
+            title: 'Viec chua ro nguoi phu trach',
           }),
           makeItem({
             id: ITEM_ID_DRAFT_SUGGESTED,
@@ -474,7 +497,7 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     expect(throwingRender.container.querySelector('[data-testid="meeting-ecosystem-hub"]')).toBeNull();
   });
 
-  it('creates a Draft Quote in 1 click when a Deal is linked and navigates to deals route with deal & quote params', async () => {
+  it('creates a Draft Quote with empty notes by default (never leaking internal text) and supports explicit opt-in from published summary', async () => {
     seedCachedLinks([makeLink({ id: 'l1', kind: 'deal', targetId: DEAL_ID, label: 'Goi ERP Q1' })]);
     const { container } = renderHub();
 
@@ -484,20 +507,31 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
 
     expect(state.calls).toHaveLength(1);
     expect(state.calls[0]?.route).toBe('crm.quotes.save');
-    expect(state.calls[0]?.input).toMatchObject({
+    // Notes are omitted by default so internal remarks are never printed on customer quotes unexpectedly.
+    expect(state.calls[0]?.input).toEqual({
       dealId: DEAL_ID,
       lines: [],
     });
-    expect(String(state.calls[0]?.input.notes)).toContain('Chốt báo giá');
     expect(state.navigateCalls).toContainEqual({
       to: '/$slug/deals',
       params: { slug: 'acme' },
       search: { deal: DEAL_ID, quote: QUOTE_ID },
     });
     expect(container.querySelector('[data-testid="ecosystem-hub-live-status"]')?.textContent).not.toBe('');
+
+    // Explicit opt-in populates the editable textarea from published summary only, then saves the reviewed notes.
+    state.calls = [];
+    const fillBtn = container.querySelector('[data-testid="ecosystem-quote-fill-notes"]')!;
+    act(() => clickNode(fillBtn));
+    await flushAsync();
+    const notesField = container.querySelector('[data-testid="ecosystem-quote-notes"]')!;
+    expect(notesField.value).toContain('Khách hàng đề nghị gửi báo giá');
+    act(() => clickNode(createBtn));
+    await flushAsync();
+    expect(state.calls[0]?.input.notes).toContain('Khách hàng đề nghị gửi báo giá');
   });
 
-  it('supports Quick Deal + Draft Quote when only a Party is linked, skips links.add for non-recorder, and recovers on partial quote failure', async () => {
+  it('supports Quick Deal + Draft Quote with Vietnamese amount formatting, skips links.add for non-recorder, and recovers on partial quote failure', async () => {
     seedCachedLinks([makeLink({ id: 'l1', kind: 'party', targetId: PARTY_ID, label: 'Cong ty Minh Anh' })]);
     const { container } = renderHub({ isRecorder: true });
 
@@ -514,10 +548,10 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     await flushAsync();
     expect(state.calls).toEqual([]);
 
-    // Valid submission creates deal -> links to meeting (recorder) -> creates draft quote -> navigates.
+    // Valid Vietnamese grouped decimal amount ("25.000.000,50") creates deal -> links to meeting -> creates draft quote.
     act(() => {
       setInputValue(titleInput, 'Goi trien khai 2026');
-      setInputValue(amountInput, '25,000,000');
+      setInputValue(amountInput, '25.000.000,50');
     });
     act(() => submitForm(form));
     await flushAsync();
@@ -526,7 +560,7 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     expect(state.calls[0]?.input).toEqual({
       partyId: PARTY_ID,
       title: 'Goi trien khai 2026',
-      amount: '25000000',
+      amount: '25000000.50',
       expectedClose: null,
     });
     expect(state.calls[1]?.input).toEqual({
@@ -540,7 +574,7 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
       search: { deal: CREATED_DEAL_ID, quote: QUOTE_ID },
     });
 
-    // Non-recorder skips meetings.links.add, and quote failure surfaces fallback link to the created deal.
+    // Non-recorder skips meetings.links.add, and quote failure closes quick-deal form & shows fallback link to created deal.
     state.calls = [];
     state.navigateCalls = [];
     state.handlers['crm.quotes.save'] = async () => {
@@ -553,6 +587,7 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     await flushAsync();
 
     expect(state.calls.map((c) => c.route)).toEqual(['crm.deals.create', 'crm.quotes.save']);
+    expect(nonRec.container.querySelector('[data-testid="ecosystem-quick-deal-form"]')).toBeNull();
     const fallbackLink = nonRec.container.querySelector('[data-testid="ecosystem-quote-open-created-deal"]');
     expect(fallbackLink).not.toBeNull();
     expect(fallbackLink?.getAttribute('href')).toContain(CREATED_DEAL_ID);
@@ -589,9 +624,10 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     });
   });
 
-  it('lazily checks linked project tasks, attaches accepted task via addTask, and creates published item via createTask with stable idempotencyKey', async () => {
+  it('lazily checks linked project tasks, attaches accepted task via addTask, accepts & attaches single-seat item via actionItems.accept, and guides unpositioned item to Summary', async () => {
     seedCachedLinks([makeLink({ id: 'l1', kind: 'project', targetId: PROJECT_ID, label: 'Trien khai ERP' })]);
-    const { container } = renderHub();
+    const onOpenActionItems = vi.fn();
+    const { container } = renderHub({ onOpenActionItems });
     await flushAsync();
 
     expect(state.queryFnsCalled).toEqual([]);
@@ -621,24 +657,39 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     expect(String(addCall?.input.idempotencyKey)).toMatch(/^[0-9a-f-]{36}$/i);
     expect(container.querySelector(`[data-testid="ecosystem-project-task-synced-${ITEM_ID_ACCEPTED}"]`)).not.toBeNull();
 
-    // Create new task for published item without taskId.
+    // Accept single-seat published item via meetings.actionItems.accept then attach via projects.addTask (never orphan projects.createTask).
+    state.calls = [];
     act(() => clickNode(container.querySelector(`[data-testid="ecosystem-project-task-action-${ITEM_ID_PUBLISHED}"]`)!));
     await flushAsync();
 
-    const createCall = state.calls.find((c) => c.route === 'projects.createTask');
-    expect(createCall?.input).toMatchObject({
-      projectId: PROJECT_ID,
+    expect(state.calls.map((c) => c.route)).toEqual(['meetings.actionItems.accept', 'projects.addTask']);
+    expect(state.calls[0]?.input).toEqual({
+      itemId: ITEM_ID_PUBLISHED,
+      confirmed: true,
       title: 'Tao bao cao khoi dong',
-      assigneePositionId: null,
-      due: '2026-12-25T10:00:00.000Z',
+      due: '2026-12-25',
+      positionId: POSITION_ID,
+      basedOn: '2026-12-23T08:00:00.000Z',
     });
-    expect(String(createCall?.input.idempotencyKey)).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(state.calls[1]?.input).toMatchObject({
+      projectId: PROJECT_ID,
+      taskId: TASK_ID_ACCEPTED_NEW,
+    });
     expect(container.querySelector(`[data-testid="ecosystem-project-task-synced-${ITEM_ID_PUBLISHED}"]`)).not.toBeNull();
+
+    // Unpositioned item directs the user to Summary tab instead of creating an orphan task.
+    const confirmBtn = container.querySelector(`[data-testid="ecosystem-project-task-confirm-${ITEM_ID_NEEDS_ASSIGNEE}"]`)!;
+    expect(confirmBtn).not.toBeNull();
+    act(() => clickNode(confirmBtn));
+    expect(onOpenActionItems).toHaveBeenCalledTimes(1);
   });
 
-  it('lazily resolves party from linked deal for CRM Care Activity, saves via crm.activities.create, and resets state on redaction key remount', async () => {
-    // Only deal is linked (no direct party link) so crm.deals.get must run lazily on expand.
-    seedCachedLinks([makeLink({ id: 'l1', kind: 'deal', targetId: DEAL_ID, label: 'Goi ERP Q1' })]);
+  it('resolves deal customer even when a different party is linked, omits dealId on mismatch, and resets state on redaction key remount', async () => {
+    // Meeting has a linked deal (whose customer is PARTY_ID) AND a DIFFERENT linked contact (OTHER_PARTY_ID).
+    seedCachedLinks([
+      makeLink({ id: 'l1', kind: 'party', targetId: OTHER_PARTY_ID, label: 'Doi tac khac' }),
+      makeLink({ id: 'l2', kind: 'deal', targetId: DEAL_ID, label: 'Goi ERP Q1' }),
+    ]);
     const { container, rerender } = renderHub({ hubKey: 'ecosystem-hub-m1-0' });
     await flushAsync();
 
@@ -647,23 +698,47 @@ describe('<MeetingEcosystemHub /> mounted flows (#12115)', () => {
     act(() => clickNode(container.querySelector('[data-testid="ecosystem-crm-care-toggle"]')!));
     await flushAsync();
 
+    // Must lazily fetch crm.deals.get even though OTHER_PARTY_ID was already linked.
     expect(state.queryFnsCalled.some((q) => q.route === 'crm.deals.get')).toBe(true);
-    expect(container.querySelector('[data-testid="ecosystem-crm-care-form"]')).not.toBeNull();
+    const partySelect = container.querySelector('[data-testid="ecosystem-crm-care-party"]')!;
+    expect(partySelect).not.toBeNull();
+    // Defaults to the linked deal's customer (PARTY_ID).
+    expect(partySelect.value).toBe(PARTY_ID);
 
-    const form = container.querySelector('[data-testid="ecosystem-crm-care-form"]')!;
-    act(() => submitForm(form));
+    // Switching to OTHER_PARTY_ID must show the mismatch hint and OMIT dealId to avoid 422 ACTIVITY_DEAL_PARTY_MISMATCH.
+    act(() => setSelectValue(partySelect, OTHER_PARTY_ID));
+    await flushAsync();
+    expect(container.querySelector('[data-testid="ecosystem-crm-care-deal-omitted-hint"]')).not.toBeNull();
+
+    act(() => submitForm(container.querySelector('[data-testid="ecosystem-crm-care-form"]')!));
     await flushAsync();
 
-    const actCall = state.calls.find((c) => c.route === 'crm.activities.create');
-    expect(actCall?.input).toMatchObject({
-      partyId: PARTY_ID,
-      dealId: DEAL_ID,
+    const mismatchCall = state.calls.find((c) => c.route === 'crm.activities.create');
+    expect(mismatchCall?.input).toMatchObject({
+      partyId: OTHER_PARTY_ID,
       kind: 'meeting',
       title: 'Chốt báo giá và ký NDA dự án ERP',
       nextStepText: 'Viec da dong bo san',
       nextStepDueOn: '2026-12-25',
     });
+    expect(mismatchCall?.input.dealId).toBeUndefined();
     expect(container.querySelector('[data-testid="ecosystem-crm-care-saved-badge"]')).not.toBeNull();
+
+    // Re-opening and selecting the deal's own customer (PARTY_ID) attaches dealId cleanly.
+    state.calls = [];
+    act(() => clickNode(container.querySelector('[data-testid="ecosystem-crm-care-toggle"]')!));
+    await flushAsync();
+    act(() => setSelectValue(container.querySelector('[data-testid="ecosystem-crm-care-party"]')!, PARTY_ID));
+    await flushAsync();
+    act(() => submitForm(container.querySelector('[data-testid="ecosystem-crm-care-form"]')!));
+    await flushAsync();
+
+    const matchedCall = state.calls.find((c) => c.route === 'crm.activities.create');
+    expect(matchedCall?.input).toMatchObject({
+      partyId: PARTY_ID,
+      dealId: DEAL_ID,
+      kind: 'meeting',
+    });
 
     // Remounting with a new key (simulating redactedEpoch increment in MeetingDetailPage) clears saved & expanded state.
     rerender({ hubKey: 'ecosystem-hub-m1-1' });

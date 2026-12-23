@@ -2047,6 +2047,7 @@ export function MeetingDetailPage() {
               orgRole={orgQuery.data?.role}
               orgName={orgQuery.data?.name}
               results={resultsData}
+              onOpenActionItems={() => selectTab('summary')}
             />
             <div
               role="group"

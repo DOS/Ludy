@@ -6,12 +6,15 @@ import {
   CRM_ACTIVITY_NEXT_STEP_MAX,
   CRM_ACTIVITY_SUMMARY_MAX,
   CRM_ACTIVITY_TITLE_MAX,
+  ITEM_TITLE_MAX,
   QUOTE_TEXT_MAX,
+  zDealAmount,
   type ActionItemView,
   type MeetingLink,
   type MeetingResults,
   type SignStarterTemplateKind,
 } from '@ludy/kernel-contract';
+import { parseDealAmountInput } from './deal-board.ts';
 import type { SignCrmAutofillContact } from './sign-crm-autofill.ts';
 
 export const ECOSYSTEM_HUB_CARD_ORDER = ['quote', 'contract', 'project_tasks', 'crm_care'] as const;
@@ -26,8 +29,15 @@ export interface EcosystemHubModules {
 export interface VisibleMeetingEcosystemContext {
   summary: string;
   decisions: readonly string[];
+  publishedSummary: string;
+  publishedDecisions: readonly string[];
   syncableActionItems: readonly ActionItemView[];
   allVisibleActionItems: readonly ActionItemView[];
+}
+
+export interface CrmCarePartyOption {
+  id: string;
+  label: string;
 }
 
 export interface LinkedMeetingEcosystemTargets {
@@ -50,7 +60,7 @@ export interface MeetingEcosystemHubModel {
   cards: readonly EcosystemHubCardModel[];
   matchedContractKind: SignStarterTemplateKind;
   contractSignalMatched: boolean;
-  quoteNotesPreview: string;
+  publishedQuoteNotesSuggestion: string;
   crmCarePrefill: CrmCareActivityPrefill;
   isEmpty: boolean;
 }
@@ -78,8 +88,7 @@ const UNSAFE_DISPLAY_RE =
 const VARIATION_SELECTORS_RE = /[\uFE00-\uFE0F]/gu;
 const WHITESPACE_RUN_RE = /\s+/gu;
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
-const DEAL_AMOUNT_RE = /^\d{1,18}(?:\.\d{1,2})?$/;
-export const PROJECT_TASK_TITLE_MAX_CHARS = 300;
+export const PROJECT_TASK_TITLE_MAX_CHARS = ITEM_TITLE_MAX;
 export const DEAL_TITLE_MAX_CHARS = 200;
 export const CARE_SUMMARY_PREVIEW_MAX_CHARS = 1500;
 export const PROJECT_TASK_LOOKUP_MAX = 200;
@@ -167,10 +176,17 @@ export function selectVisibleMeetingEcosystemContext(
     return {
       summary: '',
       decisions: [],
+      publishedSummary: '',
+      publishedDecisions: [],
       syncableActionItems: [],
       allVisibleActionItems: [],
     };
   }
+
+  const publishedSummary = sanitizeEcosystemMultiline(results.published?.summary ?? '');
+  const publishedDecisions = (results.published?.decisions ?? [])
+    .map((d) => sanitizeEcosystemText(d))
+    .filter((d) => d !== '');
 
   const activeResult = results.published ?? (isRecorder ? results.draft : null);
   const summary = sanitizeEcosystemMultiline(activeResult?.summary ?? '');
@@ -194,6 +210,8 @@ export function selectVisibleMeetingEcosystemContext(
   return {
     summary,
     decisions,
+    publishedSummary,
+    publishedDecisions,
     syncableActionItems,
     allVisibleActionItems,
   };
@@ -396,37 +414,26 @@ export function matchStarterContractKind(corpus: string): {
   return { kind: 'service_agreement', matched: false, hits: [] };
 }
 
+/**
+ * Builds an opt-in customer-facing draft quote note suggestion strictly from PUBLISHED meeting results.
+ * Never pulls unpublished recorder drafts so private notes cannot leak onto customer-facing quotes.
+ */
 export function buildDraftQuoteNotes(input: {
-  title: string;
-  summary: string;
-  decisions: readonly string[];
-  actionItems: readonly ActionItemView[];
+  publishedSummary: string;
+  publishedDecisions: readonly string[];
 }): string {
   const parts: string[] = [];
-  const cleanTitle = sanitizeEcosystemText(input.title, 200);
-  if (cleanTitle) {
-    parts.push(cleanTitle);
-  }
-  const cleanSummary = sanitizeEcosystemMultiline(input.summary, 900);
+  const cleanSummary = sanitizeEcosystemMultiline(input.publishedSummary, 900);
   if (cleanSummary) {
     parts.push(cleanSummary);
   }
-  if (input.decisions.length > 0) {
-    const decisionLines = input.decisions
+  if (input.publishedDecisions.length > 0) {
+    const decisionLines = input.publishedDecisions
       .slice(0, 5)
       .map((d) => `- ${sanitizeEcosystemText(d, 200)}`)
       .filter((line) => line.length > 2);
     if (decisionLines.length > 0) {
       parts.push(decisionLines.join('\n'));
-    }
-  }
-  if (parts.length <= 1 && input.actionItems.length > 0) {
-    const itemLines = input.actionItems
-      .slice(0, 3)
-      .map((item) => `- ${sanitizeEcosystemText(item.title, 180)}`)
-      .filter((line) => line.length > 2);
-    if (itemLines.length > 0) {
-      parts.push(itemLines.join('\n'));
     }
   }
   return sanitizeEcosystemMultiline(parts.join('\n\n'), QUOTE_TEXT_MAX);
@@ -467,29 +474,70 @@ export function buildCrmCareActivityPrefill(input: {
   };
 }
 
-/** Validates and normalizes a decimal amount string for `crm.deals.create` without using JS floats. */
+/**
+ * Validates and normalizes Vietnamese (`15.000.000`, `1500,50`, `1.234,50`) and English (`15,000,000.50`)
+ * deal amount strings using the shared deal-board parser and `zDealAmount`, with zero JS float arithmetic.
+ */
 export function normalizeDealAmountInput(raw: string): string | null {
-  const stripped = raw.trim().replace(/[\s,_]+/g, '');
-  if (stripped === '') return '0';
-  if (!DEAL_AMOUNT_RE.test(stripped)) return null;
-  return stripped;
+  const parsed = parseDealAmountInput(raw);
+  const checked = zDealAmount.safeParse(parsed);
+  return checked.success ? checked.data : null;
 }
 
-/** Converts a YYYY-MM-DD local date into a valid ISO-8601 UTC datetime for `projects.createTask.due`. */
-export function dueDateToIsoDatetime(whenDate: string | null | undefined): string | undefined {
-  if (typeof whenDate !== 'string') return undefined;
+/** Validates a real calendar `YYYY-MM-DD` date string (rejecting impossible dates such as `2026-02-30`). */
+export function normalizeIsoDay(whenDate: string | null | undefined): string | null {
+  if (typeof whenDate !== 'string') return null;
   const trimmed = whenDate.trim();
-  if (!ISO_DAY_RE.test(trimmed)) return undefined;
+  if (!ISO_DAY_RE.test(trimmed)) return null;
   const [yStr, mStr, dStr] = trimmed.split('-');
   const y = Number(yStr);
   const m = Number(mStr);
   const d = Number(dStr);
   const check = new Date(Date.UTC(y, m - 1, d));
   if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) {
-    return undefined;
+    return null;
   }
+  return trimmed;
+}
+
+/** Converts a YYYY-MM-DD local date into a valid ISO-8601 UTC datetime. */
+export function dueDateToIsoDatetime(whenDate: string | null | undefined): string | undefined {
+  const validDay = normalizeIsoDay(whenDate);
+  if (!validDay) return undefined;
   // 10:00Z equals 17:00 Asia/Ho_Chi_Minh (end of business day in Vietnam).
-  return `${trimmed}T10:00:00.000Z`;
+  return `${validDay}T10:00:00.000Z`;
+}
+
+/**
+ * Resolves CRM Care Activity contact choices, prioritizing the linked deal's customer first
+ * so the form defaults to a valid `(partyId, dealId)` pair and never triggers 422 `ACTIVITY_DEAL_PARTY_MISMATCH`.
+ */
+export function resolveCrmCarePartyOptions(input: {
+  dealParty: { id: string; name: string } | null | undefined;
+  linkedParties: readonly MeetingLink[];
+  fallbackLabel: string;
+}): CrmCarePartyOption[] {
+  const out: CrmCarePartyOption[] = [];
+  const seen = new Set<string>();
+
+  if (input.dealParty && input.dealParty.id) {
+    seen.add(input.dealParty.id);
+    out.push({
+      id: input.dealParty.id,
+      label: sanitizeEcosystemText(input.dealParty.name) || input.fallbackLabel,
+    });
+  }
+
+  for (const link of input.linkedParties) {
+    if (seen.has(link.targetId)) continue;
+    seen.add(link.targetId);
+    out.push({
+      id: link.targetId,
+      label: sanitizeEcosystemText(link.label) || input.fallbackLabel,
+    });
+  }
+
+  return out;
 }
 
 /** Builds CRM contact options for `<ContractDrafterDialog>` from linked meeting parties + optional lazy lookups. */
@@ -600,11 +648,9 @@ export function buildMeetingEcosystemHubModel(input: MeetingEcosystemHubInput): 
     return orderIndex(a.id) - orderIndex(b.id);
   });
 
-  const quoteNotesPreview = buildDraftQuoteNotes({
-    title: input.title,
-    summary: context.summary,
-    decisions: context.decisions,
-    actionItems: context.allVisibleActionItems,
+  const publishedQuoteNotesSuggestion = buildDraftQuoteNotes({
+    publishedSummary: context.publishedSummary,
+    publishedDecisions: context.publishedDecisions,
   });
 
   const crmCarePrefill = buildCrmCareActivityPrefill({
@@ -622,7 +668,7 @@ export function buildMeetingEcosystemHubModel(input: MeetingEcosystemHubInput): 
     cards,
     matchedContractKind: contractMatch.kind,
     contractSignalMatched: contractMatch.matched,
-    quoteNotesPreview,
+    publishedQuoteNotesSuggestion,
     crmCarePrefill,
     isEmpty: cards.length === 0,
   };
