@@ -1022,7 +1022,7 @@ export function VoucherFormPanel({
         </label>
       ) : (
         <div>
-          <Button type="button" variant="ghost" size="sm" onClick={() => setDetails(true)}>
+          <Button type="button" variant="ghost" size="sm" className="min-h-11 md:min-h-8" onClick={() => setDetails(true)}>
             {t('form.moreDetails')}
           </Button>
         </div>
@@ -1139,7 +1139,7 @@ export function VouchersPage() {
           <div className="flex flex-wrap gap-2">
             {/* One menu for the four MISA exports, so "Lập chứng từ" is the one button beside it (#3601). */}
             <Menu>
-              <MenuTrigger render={<Button size="lg" variant="outline" loading={exportMisa.isPending} disabled={exportMisa.isPending} />}>
+              <MenuTrigger render={<Button size="lg" variant="outline" className="min-h-11 md:min-h-10" loading={exportMisa.isPending} disabled={exportMisa.isPending} />}>
                 {t('exportMenu')}
                 <MenuChevron />
               </MenuTrigger>
@@ -1153,7 +1153,7 @@ export function VouchersPage() {
               </MenuContent>
             </Menu>
             {allowed && (
-              <Button size="lg" onClick={() => setEntering(true)}>
+              <Button size="lg" className="min-h-11 md:min-h-10" onClick={() => setEntering(true)}>
                 {t('new')}
               </Button>
             )}
@@ -1170,9 +1170,21 @@ export function VouchersPage() {
           <ErrorText>{errorMessage(exportMisa.error)}</ErrorText>
         </div>
       )}
-      {entering && <VoucherFormPanel slug={slug} onClose={() => setEntering(false)} />}
-      {lyPrefill && <VoucherFormPanel slug={slug} copy={lyPrefill} onClose={() => setLyPrefill(null)} />}
-      {copying && <VoucherCopyPanel key={copying.id} slug={slug} voucher={copying} onClose={() => setCopying(null)} />}
+      {entering && (
+        <div className="accounting-panel-reveal">
+          <VoucherFormPanel slug={slug} onClose={() => setEntering(false)} />
+        </div>
+      )}
+      {lyPrefill && (
+        <div className="accounting-panel-reveal">
+          <VoucherFormPanel slug={slug} copy={lyPrefill} onClose={() => setLyPrefill(null)} />
+        </div>
+      )}
+      {copying && (
+        <div className="accounting-panel-reveal">
+          <VoucherCopyPanel key={copying.id} slug={slug} voucher={copying} onClose={() => setCopying(null)} />
+        </div>
+      )}
       <ExportTemplateDrawer
         open={templateDrawerOpen}
         onOpenChange={setTemplateDrawerOpen}
@@ -1185,14 +1197,14 @@ export function VouchersPage() {
       <MisaCheckPanel formats={['misa_sme_cash_receipts', 'misa_sme_cash_payments', 'misa_sme_bank_credits', 'misa_sme_bank_debits']} from={from} to={to} legalEntityId={entity.legalEntityId} />
       {/* The accounts a voucher is entered against are the chart of accounts of Settings (#3589). */}
       <p className="mb-3 text-sm">
-        <Link to="/$slug/settings/accounting" params={{ slug }} hash="chart-of-accounts" className="text-link hover:underline">
+        <Link to="/$slug/settings/accounting" params={{ slug }} hash="chart-of-accounts" className="inline-flex min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0">
           {t('accountsLink')}
         </Link>
       </p>
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('filterType')}</span>
-          <NativeSelect className="mt-1 w-48" value={type} onChange={(e) => setType(e.target.value as VoucherType | '')}>
+          <NativeSelect className="mt-1 min-h-11 w-48 md:min-h-9" value={type} onChange={(e) => setType(e.target.value as VoucherType | '')}>
             <NativeSelectOption value="">{t('allTypes')}</NativeSelectOption>
             {VOUCHER_TYPES.map((v) => (
               <NativeSelectOption key={v} value={v}>
@@ -1203,22 +1215,22 @@ export function VouchersPage() {
         </label>
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('from')}</span>
-          <DateInput value={from} onChange={setFrom} className="mt-1 w-44" />
+          <DateInput value={from} onChange={setFrom} className="mt-1 min-h-11 w-44 md:min-h-9" />
         </label>
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('to')}</span>
-          <DateInput value={to} onChange={setTo} className="mt-1 w-44" />
+          <DateInput value={to} onChange={setTo} className="mt-1 min-h-11 w-44 md:min-h-9" />
         </label>
       </div>
       {vouchers.isPending ? (
-        <TableSkeleton columns={5} />
+        <TableSkeleton columns={7} rows={6} />
       ) : vouchers.error && rows.length === 0 ? (
         <LoadError error={vouchers.error} refetch={vouchers.refetch} isFetching={vouchers.isFetching} />
       ) : rows.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
         <>
-          <div className="ludy-cv-section">
+          <div className="ludy-cv-section accounting-table-region accounting-stacked-cv">
             <DataTable
             stacked
             numeric={[5]}
@@ -1252,9 +1264,9 @@ export function VouchersPage() {
                 </TableCell>
                 <TableCell data-label={t('columns.status')}>
                   {v.reversal ? (
-                    <Badge variant="warning">{t('reversed', { date: f.date(v.reversal.entryDate) })}</Badge>
+                    <Badge variant="warning" className="accounting-status-badge">{t('reversed', { date: f.date(v.reversal.entryDate) })}</Badge>
                   ) : (
-                    <Badge variant="success">{t('posted')}</Badge>
+                    <Badge variant="success" className="accounting-status-badge">{t('posted')}</Badge>
                   )}
                   {v.journalEntryId && (
                     <Link to="/$slug/journal" params={{ slug }} hash={`entry-${v.journalEntryId}`} className="mt-1 block text-xs text-link hover:underline max-sm:flex max-sm:w-fit">
@@ -1289,8 +1301,8 @@ export function VouchersPage() {
           )}
           {vouchers.hasNextPage && (
             <div className="mt-3 flex flex-wrap items-center gap-3">
-              <p className="text-xs text-muted-foreground">{t('more', { count: rows.length })}</p>
-              <Button variant="outline" size="sm" disabled={vouchers.isFetchingNextPage} onClick={() => void vouchers.fetchNextPage()}>
+              <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{t('more', { count: rows.length })}</p>
+              <Button variant="outline" size="sm" className="min-h-11 md:min-h-8" disabled={vouchers.isFetchingNextPage} onClick={() => void vouchers.fetchNextPage()}>
                 {t('loadMore')}
               </Button>
             </div>

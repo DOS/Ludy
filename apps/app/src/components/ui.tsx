@@ -339,19 +339,19 @@ export function Spinner({
 
 // While a table loads (DESIGN.md §4.3 and §5.3, #1379): the table's card, its header strip and rows of its own height,
 // so the page does not jump when the rows arrive. The region says it is busy; the bars say nothing to screen readers.
-export function TableSkeleton({ columns = 4, rows = 5 }: { columns?: number; rows?: number }) {
+export function TableSkeleton({ columns = 4, rows = 5, className }: { columns?: number; rows?: number; className?: string }) {
   const t = useTranslations('common');
   const cells = Array.from({ length: columns }, (_, i) => i);
   return (
-    <div aria-busy="true" className="overflow-hidden rounded-xl border bg-card">
+    <div aria-busy="true" className={cn('overflow-hidden rounded-xl border bg-card accounting-shimmer', className)}>
       <span className="sr-only">{t('loading')}</span>
-      <div className="flex h-9 items-center gap-6 bg-muted px-3">
+      <div className="flex h-10 items-center gap-6 bg-muted px-3">
         {cells.map((i) => (
           <Skeleton key={i} className="h-3 flex-1 bg-background/70" />
         ))}
       </div>
       {Array.from({ length: rows }, (_, r) => (
-        <div key={r} className="flex h-9 items-center gap-6 border-t px-3">
+        <div key={r} className="flex min-h-11 items-center gap-6 border-t px-3 py-2">
           {cells.map((i) => (
             // The first column holds a name, the others shorter values: the bars follow that shape.
             <Skeleton key={i} className={cn('h-3.5', i === 0 ? 'flex-[2]' : 'flex-1')} />
@@ -411,13 +411,13 @@ export function PageSkeleton({ body = 'table', columns }: { body?: 'table' | 'li
 }
 
 // While the rows of a settings card load: the card's divided rows, a name on the left and a value on the right.
-export function RowsSkeleton({ rows = 3 }: { rows?: number }) {
+export function RowsSkeleton({ rows = 3, className }: { rows?: number; className?: string }) {
   const t = useTranslations('common');
   return (
-    <div aria-busy="true" className="mt-3 divide-y">
+    <div aria-busy="true" className={cn('mt-3 divide-y accounting-shimmer', className)}>
       <span className="sr-only">{t('loading')}</span>
       {Array.from({ length: rows }, (_, r) => (
-        <div key={r} className="flex items-center gap-6 py-3">
+        <div key={r} className="flex min-h-11 items-center gap-6 py-3">
           <Skeleton className="h-3.5 w-1/3" />
           <Skeleton className="ml-auto h-3 w-1/5" />
         </div>

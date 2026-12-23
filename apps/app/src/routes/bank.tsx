@@ -257,6 +257,7 @@ export function StatementImportPreview({
       )}
       <SkippedStatementRowsAlert rows={skippedRows} count={skippedRowCount} testId="bank-skipped-rows" />
       {/* Left as a table on a phone: the preview lists up to PREVIEW_ROWS rows, which as cards would be a very long scroll before the Import button (#6192). */}
+      <div className="accounting-table-region">
       <DataTable numeric={[4, 5, 6]} head={[t('columns.row'), t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('columns.status')]}>
         {shownRows.map((row) => {
           const out = row.amount?.startsWith('-') ?? false;
@@ -272,7 +273,7 @@ export function StatementImportPreview({
               <TableCell>
                 {row.status ? (
                   <>
-                    <Badge variant={STATUS_VARIANT[row.status]}>{t(`status.${row.status}`)}</Badge>
+                    <Badge variant={STATUS_VARIANT[row.status]} className="accounting-status-badge">{t(`status.${row.status}`)}</Badge>
                     {row.clash && <p className="mt-1 text-xs text-subtle-foreground">{t('clash', { date: f.date(row.clash.date), amount: f.money(row.clash.amount) })}</p>}
                   </>
                 ) : (
@@ -283,6 +284,7 @@ export function StatementImportPreview({
           );
         })}
       </DataTable>
+      </div>
       {data.rows.length > shownRows.length && <p className="text-xs text-subtle-foreground">{t('moreRows', { count: data.rows.length - shownRows.length })}</p>}
       <StickyActionBar
         ref={importBarRef}
@@ -291,7 +293,7 @@ export function StatementImportPreview({
         data-testid="bank-import-action-bar"
         status={!data.ok ? <span className="text-destructive">{t('fixRows')}</span> : t('importReady', { count: toStore })}
         actions={
-          <Button loading={importing} size="lg" disabled={!data.ok || toStore === 0 || importing} onClick={onImport}>
+          <Button loading={importing} size="lg" className="min-h-11 md:min-h-10" disabled={!data.ok || toStore === 0 || importing} onClick={onImport}>
             {t('import', { count: toStore })}
           </Button>
         }
@@ -584,7 +586,7 @@ function LinkVoucherPanel({ line, onClose }: { line: BankLine; onClose: () => vo
   const vouchers = list.data?.vouchers ?? [];
 
   return (
-    <Card className="mb-6 p-4" data-testid="bank-link-voucher-panel">
+    <Card className="mb-6 p-4 accounting-panel-reveal" data-testid="bank-link-voucher-panel">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold text-foreground">{t('linkPanel.title')}</h2>
@@ -592,7 +594,7 @@ function LinkVoucherPanel({ line, onClose }: { line: BankLine; onClose: () => vo
             {t('linkPanel.subtitle', { date: f.date(line.date), amount: f.money(line.amount.replace(/^-/, '')) })}
           </p>
         </div>
-        <Button type="button" variant="ghost" size="sm" className="pointer-coarse:min-h-11" onClick={onClose}>
+        <Button type="button" variant="ghost" size="sm" className="max-md:min-h-11 pointer-coarse:min-h-11" onClick={onClose}>
           {t('linkPanel.close')}
         </Button>
       </div>
@@ -624,7 +626,7 @@ function LinkVoucherPanel({ line, onClose }: { line: BankLine; onClose: () => vo
                 type="button"
                 variant="outline"
                 size="sm"
-                className="pointer-coarse:min-h-11"
+                className="max-md:min-h-11 pointer-coarse:min-h-11"
                 loading={linkingId === v.id}
                 disabled={linkingId !== null && linkingId !== v.id}
                 onClick={() => void doLink(v.id)}
@@ -674,7 +676,7 @@ function LineState({
     const linkId = line.state.linkId;
     return (
       <div className="flex flex-wrap items-center gap-1.5">
-        <Badge variant="success">{line.state.code}</Badge>
+        <Badge variant="success" className="accounting-status-badge">{line.state.code}</Badge>
         {canEnter && linkId ? (
           <ConfirmDialog
             destructive
@@ -708,7 +710,7 @@ function LineState({
       // The proposal waiting for a person, in its chip (DESIGN.md §4.4, #2000); the chip is the link that opens it.
       <Badge
         variant="proposal"
-        className="hover:underline max-md:h-auto max-md:min-h-11 pointer-coarse:h-auto pointer-coarse:min-h-11"
+        className="accounting-status-badge hover:underline max-md:h-auto max-md:min-h-11 pointer-coarse:h-auto pointer-coarse:min-h-11"
         render={<Link to="/$slug/inbox/$id" params={{ slug, id: line.state.proposalId }} />}
       >
         {t('state.proposed')}
@@ -722,7 +724,7 @@ function LineState({
         type="button"
         variant="outline"
         size="sm"
-        className="pointer-coarse:min-h-11"
+        className="max-md:min-h-11 pointer-coarse:min-h-11"
         aria-label={t('makeVoucherFor', { date: f.date(line.date), amount: f.money(line.amount.replace(/^-/, '')) })}
         onClick={onEnter}
       >
@@ -732,7 +734,7 @@ function LineState({
         type="button"
         variant="ghost"
         size="sm"
-        className="pointer-coarse:min-h-11"
+        className="max-md:min-h-11 pointer-coarse:min-h-11"
         aria-label={t('linkVoucherFor', { date: f.date(line.date), amount: f.money(line.amount.replace(/^-/, '')) })}
         onClick={onLink}
       >
@@ -765,7 +767,7 @@ function BalanceCheckCard({ check }: { check: BankAccountBalanceCheck }) {
           <h2 className="text-sm font-semibold text-foreground">{t('balanceCheck.title')}</h2>
           <p className="text-xs text-subtle-foreground">{t('balanceCheck.asOf', { date: f.date(check.asOfDate) })}</p>
         </div>
-        <Badge variant={check.matched ? 'success' : 'warning'} data-testid="bank-balance-check-status">
+        <Badge variant={check.matched ? 'success' : 'warning'} className="accounting-status-badge" data-testid="bank-balance-check-status">
           {check.matched ? t('balanceCheck.matched') : t('balanceCheck.mismatched')}
         </Badge>
       </div>
@@ -1208,7 +1210,7 @@ export function BankPage() {
         }
       />
       {accounts.isLoading ? (
-        <TableSkeleton columns={5} />
+        <TableSkeleton columns={7} rows={6} />
       ) : accounts.error ? (
         <LoadError error={accounts.error} refetch={accounts.refetch} isFetching={accounts.isFetching} />
       ) : account === null ? (
@@ -1217,7 +1219,7 @@ export function BankPage() {
           hint={t('noAccountsHint')}
           action={
             canManageAccounts ? (
-              <Link to="/$slug/settings/connections" params={{ slug }} hash="bank-account-numbers" className={buttonVariants({ variant: 'outline' })}>
+              <Link to="/$slug/settings/connections" params={{ slug }} hash="bank-account-numbers" className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 md:min-h-9')}>
                 {t('openSettings')}
               </Link>
             ) : undefined
@@ -1245,17 +1247,27 @@ export function BankPage() {
           {canImport && /^\d{4}-\d{2}$/.test(month) && (
             <BankMatchGroups key={`${account}:${month}`} slug={slug} bankAccount={account} month={month} canApprove={canApproveProposals(org.data?.role, org.data?.permissions)} />
           )}
-          {entering && <LineVoucher key={entering.id} slug={slug} line={entering} onClose={() => setEntering(null)} />}
+          {entering && (
+            <div className="accounting-panel-reveal">
+              <LineVoucher key={entering.id} slug={slug} line={entering} onClose={() => setEntering(null)} />
+            </div>
+          )}
           {linking && <LinkVoucherPanel key={`link:${linking.id}`} line={linking} onClose={() => setLinking(null)} />}
-          {enteringDeposit && <VoucherFormPanel key={`deposit:${enteringDeposit.line.id}`} slug={slug} onClose={() => setEnteringDeposit(null)} fromLine={enteringDeposit} />}
+          {enteringDeposit && (
+            <div className="accounting-panel-reveal">
+              <VoucherFormPanel key={`deposit:${enteringDeposit.line.id}`} slug={slug} onClose={() => setEnteringDeposit(null)} fromLine={enteringDeposit} />
+            </div>
+          )}
           {enteringTransfer && (
-            <VoucherFormPanel
-              key={`transfer:${enteringTransfer.fromLine.line.id}:${enteringTransfer.counterBankLine?.id ?? 'cash'}`}
-              slug={slug}
-              onClose={() => setEnteringTransfer(null)}
-              fromLine={enteringTransfer.fromLine}
-              {...(enteringTransfer.counterBankLine ? { initialCounterBankLine: enteringTransfer.counterBankLine } : {})}
-            />
+            <div className="accounting-panel-reveal">
+              <VoucherFormPanel
+                key={`transfer:${enteringTransfer.fromLine.line.id}:${enteringTransfer.counterBankLine?.id ?? 'cash'}`}
+                slug={slug}
+                onClose={() => setEnteringTransfer(null)}
+                fromLine={enteringTransfer.fromLine}
+                {...(enteringTransfer.counterBankLine ? { initialCounterBankLine: enteringTransfer.counterBankLine } : {})}
+              />
+            </div>
           )}
           <Card className="overflow-hidden gap-0 py-0">
             <CardHeader className="flex flex-wrap items-center justify-between gap-2 border-b py-3">
@@ -1285,7 +1297,7 @@ export function BankPage() {
                   <div className="flex flex-wrap items-end gap-3">
                     <label className="text-xs">
                       <span className="text-subtle-foreground">{t('account')}</span>
-                      <NativeSelect aria-label={t('account')} className="mt-1 w-80 max-w-full" value={account} onChange={(e) => setPicked(e.target.value)}>
+                      <NativeSelect aria-label={t('account')} className="mt-1 min-h-11 w-80 max-w-full md:min-h-9" value={account} onChange={(e) => setPicked(e.target.value)}>
                         {bankAccounts.map((a) => (
                           <NativeSelectOption key={a.code} value={a.code}>
                             {`${a.code} ${a.name}${a.active ? '' : ` (${t('inactive')})`}`}
@@ -1295,13 +1307,13 @@ export function BankPage() {
                     </label>
                     <label className="text-xs">
                       <span className="text-subtle-foreground">{t('month')}</span>
-                      <DateInput kind="month" aria-label={t('month')} className="mt-1 w-44" value={month} onChange={setMonth} />
+                      <DateInput kind="month" aria-label={t('month')} className="mt-1 min-h-11 w-44 md:min-h-9" value={month} onChange={setMonth} />
                     </label>
                     <label className="text-xs">
                       <span className="text-subtle-foreground">{t('filterStatus')}</span>
                       <NativeSelect
                         aria-label={t('filterStatus')}
-                        className="mt-1 w-40"
+                        className="mt-1 min-h-11 w-40 md:min-h-9"
                         value={lineStatusFilter}
                         onChange={(e) => setLineStatusFilter(e.target.value as 'all' | 'open' | 'matched')}
                       >
@@ -1370,7 +1382,7 @@ export function BankPage() {
             />
             {lines.isLoading ? (
               <div className="p-4">
-                <TableSkeleton columns={5} />
+                <TableSkeleton columns={canImport ? 8 : 7} rows={6} />
               </div>
             ) : lines.error ? (
               <div className="p-4">
@@ -1385,11 +1397,12 @@ export function BankPage() {
                 <Empty title={confidenceFilter !== 'all' ? t('confidenceFilter.empty') : t('emptyFiltered')} compact />
               </div>
             ) : lines.data ? (
-              <div className="[&>div]:rounded-none [&>div]:border-0">
+              <div className="accounting-table-region accounting-stacked-cv [&>div]:rounded-none [&>div]:border-0">
                 {queuedFeeProposal && (
                   <div
-                    className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 p-4 text-sm"
+                    className="accounting-panel-reveal flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 p-4 text-sm"
                     role="status"
+                    aria-live="polite"
                     data-testid="bank-fee-settlement-queued-banner"
                   >
                     <p className="min-w-0 flex-1 text-foreground">
@@ -1423,7 +1436,7 @@ export function BankPage() {
                 {rotatedLink && (
                   <div
                     ref={rotatedLinkBannerRef}
-                    className="space-y-2 border-b border-border bg-muted/40 p-4"
+                    className="accounting-panel-reveal space-y-2 border-b border-border bg-muted/40 p-4"
                     data-testid="bank-rotated-link-banner"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2">
