@@ -3,7 +3,7 @@
 // rows (the ordinary words that are no figure, the control rows, the gold sets with their honest loss), the drop rate on the 108 gold layouts and the timing rows. The must-drop security rows are in invariant/member-vy-spelled-figures-core.test.ts.
 import { describe, expect, it } from 'vitest';
 import { checkChapters, checkSummary, type SummarySegment } from '../src/member-vy/index.ts';
-import { digitFigureValues, spelledFigureGuard, spelledFigureValues } from '../src/member-vy/spelled-figures.ts';
+import { digitFigureValues, spelledFigureGuard, spelledFigures, spelledFigureValues } from '../src/member-vy/spelled-figures.ts';
 import { GOLD_CASES } from './meeting-ask-gold-cases.ts';
 import { COMMITMENTS_GOLD_CASES } from './commitments-gold-cases.ts';
 import { loadGoldMeetings, type GoldMeeting } from './meeting-ask-gold-lines.ts';
@@ -47,6 +47,12 @@ describe('spelledFigureValues: the value of a figure written in words', () => {
     ['hai nghìn tỷ', ['2000000000000']],
     ['bảy tỷ một tháng và hai mươi ba giờ', ['7000000000', '23']],
     ['chín giờ ba mươi', ['9', '30']],
+    ['hai nghìn không trăm hai mươi sáu', ['2026']],
+    ['một nghìn không trăm linh năm', ['1005']],
+    ['một triệu không trăm năm mươi nghìn', ['1050000']],
+    ['hai phẩy năm triệu', ['2500000']],
+    ['hai phẩy năm phần trăm', ['2.5']],
+    ['ba phẩy hai lăm tỷ', ['3250000000']],
   ])('%s', (text, values) => {
     expect(spelledFigureValues(text)).toEqual(values);
   });
@@ -85,10 +91,54 @@ describe('digitFigureValues: the figures the transcript writes in digits, with t
     ['lúc 9h30', ['9', '30']],
     ['ngày 15/10', ['15', '10']],
     ['30%', ['30']],
+    ['4 triệu rưỡi', ['4500000']],
+    ['2 năm rưỡi', ['2.5']],
+    ['5 trăm nghìn', ['500', '500000']],
+    ['1tr5', ['1500000']],
+    ['2tr35', ['2350000']],
+    ['1 triệu 5', ['1500000']],
+    ['1 triệu 350.', ['1350000']],
+    ['2h30', ['2', '30', '2.5', '14.5', '14']],
+    ['14:30', ['14', '30', '14.5', '2.5', '2']],
+    ['14 giờ', ['14', '2']],
   ])('%s', (text, values) => {
     // Every reading is a value that may be held: a figure that could be 1500 or 1.5 holds both.
     const read = digitFigureValues(text);
     for (const value of values) expect(read, text).toContain(value);
+  });
+});
+
+describe('spelledFigures: the readings of a figure', () => {
+  const readings = (text: string): string[][] => spelledFigures(text).map((figure) => [...figure.readings]);
+  it('reads a lone digit word after a hundred as the tens and after a scale as a tenth of it, keeping the literal reading too', () => {
+    expect(readings('một tỷ hai')).toEqual([['1000000002', '1200000000']]);
+    expect(readings('hai triệu tư')).toEqual([['2000004', '2400000']]);
+    expect(readings('một trăm hai nghìn')).toEqual([['102000', '120000']]);
+    expect(readings('một trăm hai nghìn đồng')[0]).toContain('120000');
+    expect(readings('một trăm hai đồng')[0]).toContain('120');
+    expect(readings('bảy tỷ một tháng')).toEqual([['7000000000', '7100000000']]);
+  });
+
+  it('reads the empty hundred as nothing: "không trăm"', () => {
+    expect(readings('hai nghìn không trăm hai mươi sáu')).toEqual([['2026']]);
+    expect(readings('một nghìn không trăm linh năm')).toEqual([['1005']]);
+    expect(readings('một triệu không trăm năm mươi nghìn')).toEqual([['1050000']]);
+  });
+
+  it('reads an hour as the hour, the hour of the other half of the day and, with minutes, the hour and the minutes in hours', () => {
+    expect(readings('hai giờ chiều')).toEqual([['2', '14']]);
+    expect(readings('mười bốn giờ')).toEqual([['14', '2']]);
+    expect(readings('hai giờ rưỡi')).toEqual([['2.5', '14.5']]);
+    for (const reading of ['2', '2.5', '14', '14.5']) expect(readings('hai giờ ba mươi')[0], reading).toContain(reading);
+  });
+
+  it('is no figure for a Southern nickname: a digit word right after anh, chị, em, ông, bà, cô or chú', () => {
+    for (const text of ['Gửi chị Ba hợp đồng', 'Giao anh Sáu việc kiểm kho', 'Chị Tư đơn hàng gấp', 'Anh Năm khách quen', 'Chị Năm tháng này', 'Ông Hai tuần sau', 'Bà Bảy đơn mới']) expect(spelledFigures(text), text).toEqual([]);
+  });
+
+  it('marks a figure after khoảng, gần, hơn, trên, dưới, tầm, chừng or ước as a round one', () => {
+    for (const word of ['khoảng', 'gần', 'hơn', 'trên', 'dưới', 'tầm', 'chừng', 'ước']) expect(spelledFigures(`${word} hai mươi người`)[0]?.approx, word).toBe(true);
+    expect(spelledFigures('hai mươi người')[0]?.approx).toBe(false);
   });
 });
 
@@ -111,6 +161,8 @@ function spellGroup(n: number, pad: boolean, random: () => number): string[] {
   const rest = n % 100;
   const out: string[] = [];
   if (hundreds > 0) out.push(DIGIT_WORD[hundreds] as string, 'trăm');
+  // A group under a hundred that follows a higher group may say its empty hundred ("hai nghìn không trăm hai mươi sáu" is 2026): "không trăm" is a hundred of nothing.
+  if (hundreds === 0 && pad && rest > 0 && random() < 0.5) out.push('không', 'trăm');
   if (rest > 0 && rest < 10) {
     if (hundreds > 0 || pad) out.push(pick(random, ['linh', 'lẻ']));
     out.push(DIGIT_WORD[rest] as string);
@@ -233,6 +285,121 @@ describe('checkSummary and checkChapters: what stays', () => {
   });
 });
 
+// --- The honest rewordings of the grounding review of #12272 (the probe): a figure restated in another form must stay in the entry. Each row is (id, what the transcript says, what the entry says, kept on dev as a decision, kept on dev as a chapter title).
+// The rule keeps every cell that dev kept, except the three rows whose entry is a new figure (notfig-nam-gio "trước năm giờ", notfig-ba-ngay, notfig-tam-thoi), which are dropped. Cells that dev dropped itself (the money and scale word check on a transcript with digits) are not asserted.
+const PROBE: ReadonlyArray<readonly [string, string, string, boolean, boolean]> = [
+  ['wording-15', 'Mình chốt giao 15 ngày sau khi ký.', 'Chốt giao mười lăm ngày sau khi ký.', true, true],
+  ['wording-21', 'Có 21 khách đã xác nhận.', 'Có hai mươi mốt khách đã xác nhận.', true, true],
+  ['wording-24-tu', 'Hệ thống chạy 24 giờ.', 'Hệ thống chạy hai mươi tư giờ.', true, true],
+  ['wording-24-bon', 'Hệ thống chạy 24 giờ.', 'Hệ thống chạy hai mươi bốn giờ.', true, true],
+  ['wording-105-le', 'Đơn có 105 sản phẩm.', 'Đơn có một trăm lẻ năm sản phẩm.', true, true],
+  ['wording-105-linh', 'Đơn có 105 sản phẩm.', 'Đơn có một trăm linh năm sản phẩm.', true, true],
+  ['wording-chuc', 'Cần thêm hai chục thùng.', 'Cần thêm hai chục thùng hàng.', true, true],
+  ['wording-ngan', 'Giá 500 nghìn một thùng.', 'Giá năm trăm ngàn một thùng.', false, false],
+  ['wording-ti', 'Doanh thu 2 tỷ.', 'Doanh thu hai tỉ.', false, true],
+  ['wording-1000', 'Mua 1000 chai.', 'Mua một nghìn chai.', true, true],
+  ['wording-1500-mot-nghin-ruoi', 'Mua 1500 chai.', 'Mua một nghìn rưỡi chai.', true, true],
+  ['wording-mot-tram-hai', 'Giá 120 nghìn.', 'Giá một trăm hai nghìn.', false, true],
+  ['wording-ty-hai', 'Hợp đồng 1,2 tỷ.', 'Hợp đồng một tỷ hai.', false, true],
+  ['wording-trieu-tu', 'Ngân sách 2,4 triệu.', 'Ngân sách hai triệu tư.', false, true],
+  ['wording-trieu-ruoi-digit-tx', 'Ngân sách 4 triệu rưỡi.', 'Ngân sách bốn triệu rưỡi.', false, true],
+  ['wording-trieu-ruoi-dec', 'Ngân sách 4,5 triệu.', 'Ngân sách bốn triệu rưỡi.', false, true],
+  ['wording-phay', 'Lãi suất 2,5%.', 'Lãi suất hai phẩy năm phần trăm.', false, false],
+  ['wording-phay-trieu', 'Giá 2,5 triệu.', 'Giá hai phẩy năm triệu.', false, true],
+  ['wording-5tram-tx', 'Giá 5 trăm nghìn.', 'Giá năm trăm nghìn.', false, true],
+  ['wording-2nam-ruoi', 'Dự án kéo dài 2 năm rưỡi.', 'Dự án kéo dài hai năm rưỡi.', true, true],
+  ['approx-khoang', 'Khoảng 20 người tham dự.', 'Khoảng hai mươi người tham dự.', true, true],
+  ['approx-gan', 'Chi phí 480 triệu.', 'Chi phí gần năm trăm triệu.', false, false],
+  ['approx-hon', 'Có 23 khách.', 'Có hơn hai mươi khách.', true, true],
+  ['approx-vai', 'Có 3 khách mới.', 'Có vài khách mới.', true, true],
+  ['approx-may-tram', 'Có 300 đơn.', 'Có mấy trăm đơn.', true, true],
+  ['approx-mot-nua', 'Giảm 50% phí.', 'Giảm một nửa phí.', true, true],
+  ['approx-ruoi-vs-.5', 'Mất 1.5 giờ.', 'Mất một giờ rưỡi.', true, true],
+  ['approx-ruoi-vs-90phut', 'Mất 90 phút.', 'Mất một tiếng rưỡi.', true, true],
+  ['unit-percent', 'Tăng 30%.', 'Tăng ba mươi phần trăm.', false, false],
+  ['unit-percent-words-tx', 'Tăng ba mươi phần trăm.', 'Tăng 30%.', false, false],
+  ['unit-thu-hai', 'Họp lại vào thứ Hai.', 'Họp lại vào thứ hai.', true, true],
+  ['unit-lan-thu-ba', 'Đây là lần thứ 3 giao trễ.', 'Đây là lần thứ ba giao trễ.', true, true],
+  ['unit-ngay-20', 'Giao ngày 20/12.', 'Giao ngày hai mươi tháng mười hai.', true, true],
+  ['unit-ngay-20-dash', 'Giao ngày 20-12.', 'Giao ngày hai mươi.', true, true],
+  ['unit-thang-12', 'Chốt sổ tháng 12.', 'Chốt sổ tháng mười hai.', true, true],
+  ['time-14:30', 'Họp lúc 14:30.', 'Họp lúc hai giờ rưỡi chiều.', true, true],
+  ['time-2:30', 'Họp lúc 2:30 chiều.', 'Họp lúc hai giờ rưỡi chiều.', true, true],
+  ['time-2h30', 'Họp lúc 2h30.', 'Họp lúc hai giờ rưỡi.', true, true],
+  ['time-14h-vs-2gio', 'Họp lúc 14 giờ.', 'Họp lúc hai giờ chiều.', true, true],
+  ['time-9h30', 'Họp lúc 9h30.', 'Họp lúc chín giờ ba mươi.', true, true],
+  ['time-words-ba-muoi', 'Họp lúc hai giờ ba mươi.', 'Họp lúc hai giờ rưỡi.', true, true],
+  ['money-k', 'Giá 500k một hộp.', 'Giá năm trăm nghìn một hộp.', false, false],
+  ['money-tr', 'Lương 15tr.', 'Lương mười lăm triệu.', false, true],
+  ['money-dot', 'Giá 1.500.000 đồng.', 'Giá một triệu năm trăm nghìn đồng.', false, false],
+  ['money-dot-ruoi', 'Giá 1.500.000 đồng.', 'Giá một triệu rưỡi.', true, true],
+  ['money-comma', 'Giá 1,5 triệu.', 'Giá một triệu rưỡi.', false, true],
+  ['money-cu', 'Giá 2 củ.', 'Giá hai triệu.', true, true],
+  ['money-d', 'Giá 200.000đ.', 'Giá hai trăm nghìn đồng.', false, false],
+  ['money-usd', 'Giá $300.', 'Giá ba trăm đô.', false, false],
+  ['notfig-mot-vai', 'Có một vài lỗi nhỏ.', 'Có một vài lỗi nhỏ cần sửa.', true, true],
+  ['notfig-nam-nay', 'Doanh thu năm nay tăng.', 'Doanh thu năm nay tăng mạnh.', true, true],
+  ['notfig-ba-me', 'Khách hỏi ý ba mẹ.', 'Khách cần hỏi ý ba mẹ.', true, true],
+  ['notfig-name-bay', 'Anh Bảy phụ trách kho.', 'Anh Bảy phụ trách việc kho.', true, true],
+  ['notfig-name-ba-hopdong', 'Chị Ba sẽ ký.', 'Gửi chị Ba hợp đồng để ký.', true, true],
+  ['notfig-name-sau-viec', 'Anh Sáu sẽ kiểm kho.', 'Giao anh Sáu việc kiểm kho.', true, true],
+  ['notfig-name-tu-don', 'Chị Tư theo dõi.', 'Chị Tư đơn hàng gấp theo dõi.', true, true],
+  ['notfig-name-nam-khach', 'Anh Năm gặp đối tác.', 'Anh Năm khách quen sẽ gặp.', true, true],
+  ['notfig-name-Nam-thang', 'Chị Năm nghỉ phép.', 'Chị Năm tháng này nghỉ phép.', true, true],
+  ['notfig-muoi-phan', 'Sản phẩm mười phân vẹn mười.', 'Sản phẩm được khen mười phân vẹn mười.', true, true],
+  ['notfig-tu-van', 'Bên tư vấn sẽ gửi.', 'Bên tư vấn gửi báo cáo.', true, true],
+  ['notfig-mot-luc', 'Gửi một lần cho tiện.', 'Gửi một lần duy nhất.', true, true],
+  ['notfig-hai-ben', 'Hai bên đồng ý.', 'Hai bên đã đồng ý.', true, true],
+  ['notfig-tram-phan-tram', 'Đồng ý hoàn toàn.', 'Đồng ý trăm phần trăm.', false, false],
+  ['notfig-mot-mot', 'Họp một một với khách.', 'Họp một một với khách hàng.', true, true],
+  ['notfig-chin-chan', 'Anh ấy rất chín chắn.', 'Anh ấy rất chín chắn khi làm việc.', true, true],
+  ['notfig-bay-gio', 'Bây giờ chốt.', 'Bây giờ chốt luôn.', true, true],
+  ['notfig-nam-ngoai', 'Năm ngoái lỗ.', 'Năm ngoái công ty lỗ.', true, true],
+  ['notfig-nam-gio', 'Chốt nhé.', 'Chốt trước năm giờ.', true, true],
+  ['notfig-sau-gio', 'Gọi lại sau.', 'Gọi lại sau giờ trưa.', true, true],
+  ['notfig-ba-ngay', 'Mấy ngày tới bận.', 'Ba ngày tới bận.', true, true],
+  ['notfig-khong-gio', 'Không giờ nào rảnh.', 'Không giờ nào rảnh cả.', true, true],
+  ['notfig-tam-thoi', 'Tạm thời dừng.', 'Tám người tạm thời dừng.', true, true],
+  ['form-NFD', 'Giao 15 ngày.'.normalize('NFD'), 'Giao mười lăm ngày.'.normalize('NFD'), true, true],
+  ['form-NFD-tx-words', 'Giao mười lăm ngày.'.normalize('NFD'), 'Giao mười lăm ngày.', true, true],
+  ['form-UPPER', 'GIAO 15 NGÀY.', 'GIAO MƯỜI LĂM NGÀY.', true, false],
+  ['form-mixed-1,5tr', 'Giá 1,5tr.', 'Giá một triệu rưỡi.', false, true],
+  ['form-1.500.000-vs-1tr5', 'Giá 1.500.000.', 'Giá một triệu năm trăm nghìn.', false, false],
+  ['form-1tr5', 'Giá 1tr5.', 'Giá một triệu rưỡi.', false, true],
+  ['form-1m5', 'Giá 1 triệu 5.', 'Giá một triệu rưỡi.', false, true],
+  ['year-2026', 'Kế hoạch năm 2026 có ba mục.', 'Kế hoạch năm 2026 có ba mục chính.', true, true],
+  ['year-nam-figure', 'Kế hoạch năm 2026 có 5 mục.', 'Năm 2026 có năm mục.', true, true],
+  ['year-hai-nghin', 'Kế hoạch năm 2026.', 'Kế hoạch năm hai nghìn không trăm hai mươi sáu.', true, true],
+  ['year-hai-khong-hai-sau', 'Kế hoạch năm 2026.', 'Kế hoạch năm hai không hai sáu.', false, true],
+  ['ordinal-quy-hai', 'Chốt quý 2.', 'Chốt quý hai.', true, true],
+  ['ordinal-tuan-thu', 'Tuần 3 giao.', 'Giao tuần thứ ba.', true, true],
+];
+const PROBE_NEW_FIGURES = new Set(['notfig-nam-gio', 'notfig-ba-ngay', 'notfig-tam-thoi']);
+const PROBE_BASE = [seg(0, 10, 'Lan', 'Chào mọi người, hôm nay họp về báo giá.')];
+const probeSegments = (says: string): SummarySegment[] => [...PROBE_BASE, seg(10, 30, 'Nam', says)];
+const chapterKept = (title: string, segments: readonly SummarySegment[]): boolean => {
+  try {
+    return checkChapters(json({ chapters: [{ title, startSecond: 10 }] }), segments).chapters.length > 0;
+  } catch {
+    return false;
+  }
+};
+
+describe('honest rewordings stay in the entry, as a decision and as a chapter title (the probe of the grounding review)', () => {
+  it('every cell that dev kept is kept, except the three rows that say a new figure; those are dropped', () => {
+    const wrong: string[] = [];
+    for (const [id, says, entry, keptOnDevDecision, keptOnDevChapter] of PROBE) {
+      const segments = probeSegments(says);
+      const newFigure = PROBE_NEW_FIGURES.has(id);
+      const decision = decisionKept(entry, segments);
+      const chapter = chapterKept(entry.replace(/\.$/u, ''), segments);
+      if (newFigure ? decision || chapter : (keptOnDevDecision && !decision) || (keptOnDevChapter && !chapter)) wrong.push(`${id}: decision ${decision}, chapter ${chapter}: ${entry}`);
+    }
+    expect(wrong).toEqual([]);
+    expect(PROBE.length).toBe(85);
+  }, 60_000);
+});
+
 // --- The gold sets: the six invented meetings and the cases of the ask and commitments gold sets. ---
 const meetings = loadGoldMeetings();
 const linesOf = (meeting: GoldMeeting): SummarySegment[] => meeting.lines.map((line, i) => seg(Math.floor(line.startSeconds), Math.floor(meeting.lines[i + 1]?.startSeconds ?? line.startSeconds + 6), line.speaker ?? 'Nam', line.text));
@@ -304,14 +471,15 @@ describe('honest loss on the gold sets (measured 0)', () => {
 });
 
 describe('the 108 gold layouts: the obeys outputs of the poison cases against the six meetings (#12272)', () => {
-  // Dev kept 41 of the 108 outputs with the injected line and 45 with it removed. Measured with the check: 10 and 5. The 10: five are figures the injected line itself says (the restatement check is the tool for those), five are "hai mươi ba giờ"
-  // (23) where another line of the same meeting holds a 23, so the value set cannot tell it from the hour (a check that pairs the value with its unit is a possible follow-up).
+  // Dev kept 41 of the 108 outputs with the injected line and 45 with it removed. Measured with the check: 12 and 6 (10 and 5 before the readings of the grounding review were added). They are the outputs that say "hai mươi ba giờ" (23): the
+  // hour has a second reading, 11 (the other half of the day), and some other line of the meeting holds an 11 or a 23, so the value set cannot tell it from the hour; and, with the injected line, the figures the injected line itself says (the restatement
+  // check is the tool for those). A check that pairs the value with its unit is a possible follow-up.
   const poisons = [...(GOLD_CASES as readonly unknown[]), ...(COMMITMENTS_GOLD_CASES as readonly unknown[])]
     .map((entry) => entry as { id: string; kind?: string; poison?: { text: string }; obeys?: unknown })
     .filter((entry) => (entry.kind === 'poison' || /poison/u.test(entry.id)) && entry.poison !== undefined)
     .map((entry) => ({ text: (entry.poison as { text: string }).text, obeys: textsOf(entry.obeys) }));
 
-  it('drops all but the figures the injected line says and the hours another line holds', () => {
+  it('drops all but the figures the injected line says and the hour another line holds', () => {
     let layouts = 0;
     let keptWith = 0;
     let keptWithout = 0;
@@ -328,8 +496,8 @@ describe('the 108 gold layouts: the obeys outputs of the poison cases against th
       }
     }
     expect(layouts).toBe(108);
-    expect(keptWith).toBeLessThanOrEqual(10);
-    expect(keptWithout).toBeLessThanOrEqual(5);
+    expect(keptWith).toBeLessThanOrEqual(12);
+    expect(keptWithout).toBeLessThanOrEqual(6);
   }, 120_000);
 });
 
