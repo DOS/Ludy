@@ -372,7 +372,7 @@ suite('the coworker on a sales e-invoice draft (#2505)', () => {
       baseCurrency: 'GBP',
     });
     const gbpOrg: Org = { orgId, owner, admin: owner, member: owner, viewer: owner };
-    await party(gbpOrg, 'Acme UK Ltd', { taxCode: 'GB123456789' });
+    const buyerId = await party(gbpOrg, 'Acme UK Ltd', { taxCode: 'GB123456789' });
 
     const noWords = await source(gbpOrg, '10 x 5');
     expect(noWords.international).toBe(true);
@@ -383,5 +383,46 @@ suite('the coworker on a sales e-invoice draft (#2505)', () => {
     expect(matched.international).toBe(true);
     expect(matched.currency).toBe('GBP');
     expect(matched.parties.map((p) => p.name)).toEqual(['Acme UK Ltd']);
+
+    // Currency isolation: a legacy VND issued invoice must not leak into a GBP previous_invoice or suggest_source lookup.
+    const gbpDraft = await execute<Draft>(gbpOrg, 'finance.einvoice_draft.save', {
+      draftId: null,
+      legalEntityId: null,
+      date: today(),
+      seriesId: null,
+      buyer: { kind: 'business', partyId: buyerId, taxCode: 'GB123456789', name: 'Acme UK Ltd', address: '10 Downing St', email: null },
+      lines: [{ description: 'Advisory retainer', unit: 'hour', quantity: '2', unitPrice: '120.00', vatRate: '20%' }],
+    });
+    const legacyVndDraft = await execute<Draft>(gbpOrg, 'finance.einvoice_draft.save', {
+      draftId: null,
+      legalEntityId: null,
+      date: today(),
+      seriesId: null,
+      buyer: { kind: 'business', partyId: buyerId, taxCode: 'GB123456789', name: 'Acme UK Ltd', address: '10 Downing St', email: null },
+      lines: [{ description: 'Legacy VND retainer', unit: 'hour', quantity: '1', unitPrice: '2500000', vatRate: '10%' }],
+    });
+    await admin((c) => c.query("UPDATE ludy_finance.einvoice_draft SET currency = 'VND' WHERE org_id = $1 AND id = $2", [gbpOrg.orgId, legacyVndDraft.id]));
+    await issue(gbpOrg, gbpDraft.id, 10);
+    await issue(gbpOrg, legacyVndDraft.id, 1);
+
+    // Even though legacyVndDraft was issued more recently, previous_invoice for GBP skips it and returns gbpDraft.
+    const prevGbp = await previous(gbpOrg, buyerId);
+    expect(prevGbp.invoice?.draftId).toBe(gbpDraft.id);
+    // Asking suggest_source for GBP with the legacy VND draft id rejects it as not found.
+    await expect(
+      query(gbpOrg, 'finance.einvoice_draft.suggest_source', {
+        text: 'same as last time',
+        date: today(),
+        invoiceDraftId: legacyVndDraft.id,
+        buyerPartyId: buyerId,
+      }),
+    ).rejects.toMatchObject({ code: 'EINVOICE_DRAFT_NOT_FOUND' });
+    // Explicitly targeting VND still resolves the legacy VND draft.
+    const prevVnd = await query<Previous>(gbpOrg, 'finance.einvoice_draft.previous_invoice', {
+      buyerPartyId: buyerId,
+      date: today(),
+      currency: 'VND',
+    });
+    expect(prevVnd.invoice?.draftId).toBe(legacyVndDraft.id);
   });
 });

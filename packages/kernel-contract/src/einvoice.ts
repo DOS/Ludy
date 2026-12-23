@@ -537,7 +537,12 @@ export type EInvoiceSuggested = z.infer<typeof zEInvoiceSuggested>;
 // date of the new invoice allows (`vatAllowed`; a rate that is not is the person's to choose, never carried silently). Only an invoice that was issued, in the books of an entity the caller may
 // see; none gives `invoice: null`. The buyer's name, tax code, address and email are the party record's now (#2883), the invoice's own where the record has none; `legalEntityId` names the form's
 // entity (the default one when omitted) and only that entity's invoices count.
-export const zEInvoicePreviousInput = z.strictObject({ buyerPartyId: zId, date: zLocalDate, legalEntityId: zId.optional() });
+export const zEInvoicePreviousInput = z.strictObject({
+  buyerPartyId: zId,
+  date: zLocalDate,
+  legalEntityId: zId.optional(),
+  currency: z.string().trim().length(3).optional(),
+});
 export const zEInvoicePrevious = z.strictObject({
   invoice: z
     .strictObject({

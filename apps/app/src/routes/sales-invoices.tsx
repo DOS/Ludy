@@ -46,9 +46,10 @@ const CHECK_DEBOUNCE_MS = 300;
 const NUM = 'text-right tabular-nums';
 const VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
 const INTL_TAX_RATES = ['0%', '5%', '7%', '8%', '9%', '10%', '15%', '20%', 'KCT'] as const;
-const vatRateOptionsFor = (current: string, isInternational = false): readonly string[] => {
+const vatRateOptionsFor = (current: string | null | undefined, isInternational = false): readonly string[] => {
   const base: readonly string[] = isInternational ? INTL_TAX_RATES : VAT_RATES;
-  return current === '' || base.includes(current) ? base : [...base, current];
+  const safeCurrent = typeof current === 'string' ? current : '';
+  return safeCurrent === '' || base.includes(safeCurrent) ? base : [...base, safeCurrent];
 };
 const STATE_KEY = { draft: 'states.draft', submitting: 'states.submitting', pending: 'states.pending', issued: 'states.issued', rejected: 'states.rejected', failed: 'states.failed' } as const;
 
@@ -101,8 +102,8 @@ export const fromDraft = (d: EInvoiceDraft, locale: Locale): FormState => ({
   lines: d.lines.map((l) => ({ description: l.description, unit: l.unit ?? '', quantity: showDecimal(l.quantity, locale), unitPrice: showDecimal(l.unitPrice, locale), vatRate: l.vatRate, ai: null })),
 });
 const orNull = (value: string): string | null => (value.trim() === '' ? null : value.trim());
-const normalizeVatRateToSend = (rate: string): string => {
-  const trimmed = rate.trim();
+const normalizeVatRateToSend = (rate: string | null | undefined): string => {
+  const trimmed = typeof rate === 'string' ? rate.trim() : '';
   const lower = trimmed.toLowerCase().replace(/\s+/g, ' ');
   if (lower === 'exempt' || lower === 'not subject to tax' || lower === 'không chịu thuế' || lower === 'khong chiu thue') return 'KCT';
   if (lower === 'not declared' || lower === 'không kê khai' || lower === 'khong ke khai') return 'KKKNT';
@@ -159,13 +160,13 @@ export function applySuggestion(s: FormState, proposal: EInvoiceSuggested, local
 
 /** The "previous invoice" source of the draft form (#2721): a person picks a customer, sees the last invoice issued to them, and either copies its lines (by code, works with AI off) or lets the coworker
  * read those lines together with the text. Reading goes through the person's own finance permission; nothing is saved or issued here. */
-function PreviousInvoice({ date, legalEntityId, onCopy, onPicked }: { date: string; legalEntityId: string | undefined; onCopy: (invoice: NonNullable<EInvoicePrevious['invoice']>) => { added: number; rateChanged: number }; onPicked: (source: { draftId: string; buyerPartyId: string } | null) => void }) {
+function PreviousInvoice({ date, legalEntityId, currency, onCopy, onPicked }: { date: string; legalEntityId: string | undefined; currency?: string | null | undefined; onCopy: (invoice: NonNullable<EInvoicePrevious['invoice']>) => { added: number; rateChanged: number }; onPicked: (source: { draftId: string; buyerPartyId: string } | null) => void }) {
   const t = useTranslations('salesInvoices.ai.previous');
   const f = useFormat();
   const [customerId, setCustomerId] = useState('');
   const [copied, setCopied] = useState<{ draftId: string; count: number; rateChanged: number } | null>(null);
   const customers = useQuery(orpc.parties.customers.queryOptions({ input: {} }));
-  const previous = useQuery({ ...orpc.einvoice.drafts.previousInvoice.queryOptions({ input: { buyerPartyId: customerId, date, ...(legalEntityId ? { legalEntityId } : {}) } }), enabled: customerId !== '' && date !== '' });
+  const previous = useQuery({ ...orpc.einvoice.drafts.previousInvoice.queryOptions({ input: { buyerPartyId: customerId, date, ...(legalEntityId ? { legalEntityId } : {}), ...(currency ? { currency } : {}) } }), enabled: customerId !== '' && date !== '' });
   const invoice = previous.data?.invoice ?? null;
   // The coworker reads the invoice only while it is the one on screen.
   const draftId = customerId !== '' && invoice ? invoice.draftId : null;
@@ -486,7 +487,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
       (['DATE_REQUIRED', 'DATE_INVALID', 'SALE_DATE_INVALID', 'SALE_DATE_AFTER_INVOICE', 'RATE_DATE_INVALID', 'LINE_QUANTITY_INVALID', 'LINE_PRICE_INVALID', 'BUYER_NATIONALITY_REQUIRED', 'BUYER_NATIONALITY_INVALID'] as const).some((c) => c === i.code),
     ) ||
     form.lines.some((l) => {
-      const rate = l.vatRate.trim();
+      const rate = typeof l.vatRate === 'string' ? l.vatRate.trim() : '';
       return rate === '' || rate.length > 20;
     }) ||
     check.data === undefined;
@@ -588,6 +589,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
       <PreviousInvoice
         date={form.saleDate || form.date}
         legalEntityId={legalEntityId}
+        currency={form.currency}
         onPicked={setSourceInvoice}
         onCopy={(invoice) => {
           // The counts come from the form as it is now; the form itself changes through the updater, so a proposal that lands in the same tick is not overwritten.
@@ -702,7 +704,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
                   <Input
                     id={`${id}-v${index}`}
                     list={`${id}-intl-tax-rates`}
-                    value={line.vatRate}
+                    value={line.vatRate ?? ''}
                     maxLength={20}
                     placeholder="0%"
                     aria-invalid={bad(at('vatRate'))}
@@ -710,7 +712,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
                     data-testid={`invoice-line-tax-rate-${index}`}
                   />
                 ) : (
-                  <NativeSelect id={`${id}-v${index}`} value={line.vatRate} aria-invalid={bad(at('vatRate'))} onChange={(e) => setLine(index, { vatRate: e.target.value })}>
+                  <NativeSelect id={`${id}-v${index}`} value={line.vatRate ?? ''} aria-invalid={bad(at('vatRate'))} onChange={(e) => setLine(index, { vatRate: e.target.value })}>
                     {vatRateOptionsFor(line.vatRate, false).map((r) => (
                       <NativeSelectOption key={r} value={r}>
                         {r === 'KCT' ? t('vatExempt') : r === 'KKKNT' ? t('vatUndeclared') : r.startsWith('KHAC:') ? t('vatOtherWithRate', { rate: r.slice(5) }) : r}
@@ -1741,7 +1743,11 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
           </div>
         }
       />
-      {isGlobalOrg && <InternationalSalesInvoiceBanner slug={slug} regime={activeIntlRegime} />}
+      {isGlobalOrg && booksEffective.error && !booksEffective.data ? (
+        <LoadError error={booksEffective.error} refetch={booksEffective.refetch} isFetching={booksEffective.isFetching} />
+      ) : (
+        isGlobalOrg && !booksEffective.isPending && <InternationalSalesInvoiceBanner slug={slug} regime={activeIntlRegime} />
+      )}
       {vnEinvoiceQueriesEnabled && series.length === 0 && !seriesQuery.isPending && (
         <Card className="accounting-panel-reveal mb-4 block p-4" data-testid="invoice-no-series">
           <p className="text-sm text-foreground">{t('noSeries')}</p>

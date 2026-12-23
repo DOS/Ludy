@@ -47625,6 +47625,7 @@ export const en = {
       PARTY_TAGS_LIMIT: 'A contact or company can hold at most 50 tags.',
       PARTY_TAG_INVALID: 'Tag is invalid (must be non-empty, without control characters, and at most 50 characters).',
       EINVOICE_DISABLED: 'The offline e-invoice provider is not switched on.',
+      EINVOICE_VN_ONLY: 'Vietnam tax-authority e-invoice submission is available only for Vietnam organizations.',
       EINVOICE_DRAFT_NOT_FOUND: 'This invoice draft was not found.',
       EINVOICE_NOT_DRAFT: 'This invoice has already been sent and can no longer be edited or deleted.',
       EINVOICE_NOTICE_NOT_FOUND: 'This recorded error was not found.',

@@ -47651,6 +47651,7 @@ export const vi = {
       PARTY_TAGS_LIMIT: 'Một liên hệ hoặc công ty chỉ lưu tối đa 50 thẻ.',
       PARTY_TAG_INVALID: 'Thẻ không hợp lệ (không để trống, không chứa ký tự điều khiển và dài tối đa 50 ký tự).',
       EINVOICE_DISABLED: 'Nhà cung cấp hóa đơn điện tử thử nghiệm chưa được bật.',
+      EINVOICE_VN_ONLY: 'Gửi hóa đơn điện tử cơ quan thuế chỉ áp dụng cho tổ chức Việt Nam.',
       EINVOICE_DRAFT_NOT_FOUND: 'Không tìm thấy bản nháp hóa đơn này.',
       EINVOICE_NOT_DRAFT: 'Hóa đơn này đã được gửi đi, không sửa hoặc xóa được nữa.',
       EINVOICE_NOTICE_NOT_FOUND: 'Không tìm thấy sai sót đã ghi nhận này.',

@@ -110,6 +110,8 @@ const VN_JARGON =
   /(?:Thông tư\s*(?:133|200|99|91|94|80|103|45)|Circular\s*(?:133|200|99|91|94|80|103|45)|Nghị định\s*(?:123|70|181|441)|Decree\s*(?:123|70|181|441)|HTKK|01\/GTGT|01\/NTNN|04\/SS-HĐĐT|TK\s*111|TK\s*112|TK\s*131|TK\s*331|TK\s*511|\b1121\b|\bCQT\b|Vietcombank|Techcombank|\bVCB\b|\bTCB\b|\bACB\b|\bMB\b|Chờ cơ quan thuế|Waiting for the tax authority)/i;
 const COWORKER_CHAT_JARGON = /(?:hỏi\s+ly|ask\s+ly)/i;
 const VENDOR_BRANDING = /(?:An\s*Nh[aâ]n|\bDOS\b)/;
+// Strip HTML markup/attributes (such as Tailwind class="mb-4") before matching VN_JARGON against rendered text.
+const visibleText = (html: string): string => html.replace(/<[^>]+>/g, ' ');
 
 const SAMPLE_DRAFT: EInvoiceDraftSummary = {
   id: '0190a000-0000-7000-8000-000000000201',
@@ -233,7 +235,7 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
           expect(html).toContain('data-testid="intl-month-end-export-xlsx"');
           expect(html).toContain('data-testid="intl-month-end-ai-off-note"');
           expect(html).toContain('min-h-11');
-          expect(html).not.toMatch(VN_JARGON);
+          expect(visibleText(html)).not.toMatch(VN_JARGON);
           expect(html).not.toMatch(COWORKER_CHAT_JARGON);
           expect(html).not.toMatch(VENDOR_BRANDING);
         }
@@ -284,7 +286,7 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
         expect(html).toContain('data-testid="intl-month-end-configure-standard-link"');
         expect(html).toContain('data-testid="sales-invoices-intl-settings-link"');
         expect(html).toContain('/acme-global/settings/accounting#books-regime');
-        expect(html).not.toMatch(VN_JARGON);
+        expect(visibleText(html)).not.toMatch(VN_JARGON);
         expect(html).not.toMatch(COWORKER_CHAT_JARGON);
       }
     });
@@ -306,7 +308,7 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
           expect(html).toContain('4000');
           expect(html).toContain('1010');
           expect(html).toContain('min-h-11');
-          expect(html).not.toMatch(VN_JARGON);
+          expect(visibleText(html)).not.toMatch(VN_JARGON);
           expect(html).not.toMatch(COWORKER_CHAT_JARGON);
           expect(html).not.toMatch(VENDOR_BRANDING);
         }
@@ -357,7 +359,7 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
       expect(html).not.toContain('data-testid="invoice-eod-badge"');
       expect(html).not.toContain('data-testid="invoice-notice-open"');
       expect(html).not.toContain('data-testid="invoice-correct-adjustment"');
-      expect(html).not.toMatch(VN_JARGON);
+      expect(visibleText(html)).not.toMatch(VN_JARGON);
       expect(html).not.toMatch(COWORKER_CHAT_JARGON);
 
       // VN-only e-invoice status, series, and providers queries are disabled for Global orgs.
@@ -418,7 +420,7 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
           { path: '/acme-global/sales-invoices' },
         );
         expect(html).not.toMatch(COWORKER_CHAT_JARGON);
-        expect(html).not.toMatch(VN_JARGON);
+        expect(visibleText(html)).not.toMatch(VN_JARGON);
       }
     });
   });
@@ -440,7 +442,7 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
           expect(html).toContain('1100');
           expect(html).toContain('2000');
           expect(html).toContain('min-h-11');
-          expect(html).not.toMatch(VN_JARGON);
+          expect(visibleText(html)).not.toMatch(VN_JARGON);
           expect(html).not.toMatch(COWORKER_CHAT_JARGON);
           expect(html).not.toMatch(VENDOR_BRANDING);
         }
@@ -497,7 +499,7 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
       expect(html).toContain('1000');
       expect(html).toContain('1100');
       expect(html).toContain('2000');
-      expect(html).not.toMatch(VN_JARGON);
+      expect(visibleText(html)).not.toMatch(VN_JARGON);
       expect(html).not.toMatch(COWORKER_CHAT_JARGON);
 
       // VN-only VietQR signDepositMatches query is disabled for Global orgs even with an active open inflow line.
@@ -515,6 +517,7 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
           <BankInternalTransferLine
             line={{
               id: 'line-cash-1',
+              importId: 'imp-1',
               date: '2026-05-12',
               description: 'Cash deposit',
               amount: '250.00',
@@ -542,7 +545,7 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
         expect(html).toContain('1000 -&gt; 1010');
         expect(html).not.toContain('111');
         expect(html).not.toContain('112');
-        expect(html).not.toMatch(VN_JARGON);
+        expect(visibleText(html)).not.toMatch(VN_JARGON);
       }
     });
 
@@ -563,7 +566,7 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
       const html = await renderInOrgRouter('en', <BankPage />, { path: '/acme-global/bank', currency: 'GBP' });
       expect(html).toContain('1010');
       expect(html).toContain('data-testid="bank-intl-open-accounting-settings"');
-      expect(html).not.toMatch(VN_JARGON);
+      expect(visibleText(html)).not.toMatch(VN_JARGON);
     });
 
     it('never falls back to Vietnam 112 accounts when a Global org has not configured an international standard yet', async () => {
@@ -587,7 +590,7 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
       expect(html).toContain('data-testid="bank-intl-open-accounting-settings"');
       expect(html).not.toContain('data-testid="bank-import-card"');
       expect(html).not.toContain('1121');
-      expect(html).not.toMatch(VN_JARGON);
+      expect(visibleText(html)).not.toMatch(VN_JARGON);
     });
 
     it('keeps Vietnam TT133 BankPage 1121 Vietcombank accounts and VCB/TCB/ACB/MB import copy intact', async () => {
@@ -611,7 +614,7 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
         <StatementImport bankAccount="1010" slug="acme-global" isInternational onImported={() => undefined} />,
         { path: '/acme-global/bank', currency: 'USD' },
       );
-      expect(intlImportHtml).not.toMatch(VN_JARGON);
+      expect(visibleText(intlImportHtml)).not.toMatch(VN_JARGON);
     });
   });
 

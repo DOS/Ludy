@@ -55,7 +55,7 @@ const plain = (value: string): string => money(value).toFixed();
 
 // The lines of an invoice to `buyerPartyId` that was issued, in the books of `entity` (the row policies of the draft tables also decide what the caller sees), or null. Another org's invoice, a draft
 // that was not issued, another buyer's and another entity's are all the same answer: none.
-async function issuedLines(ctx: Ctx, draftId: string, buyerPartyId: string, entity: string): Promise<SourceLine[] | null> {
+async function issuedLines(ctx: Ctx, draftId: string, buyerPartyId: string, entity: string, expectedCurrency: string): Promise<SourceLine[] | null> {
   const draft = await ctx.trx
     .selectFrom('ludy_finance.einvoice_draft')
     .select('id')
@@ -64,6 +64,7 @@ async function issuedLines(ctx: Ctx, draftId: string, buyerPartyId: string, enti
     .where('state', '=', 'issued')
     .where('buyer_party_id', '=', buyerPartyId)
     .where('legal_entity_id', '=', entity)
+    .where('currency', '=', expectedCurrency)
     .executeTakeFirst();
   if (!draft) return null;
   const rows = await ctx.trx
@@ -122,7 +123,7 @@ export const einvoiceDraftSuggestSource = defineQuery({
     let invoice: EInvoiceSuggestSource['invoice'] = null;
     if (input.invoiceDraftId !== undefined && input.buyerPartyId !== undefined) {
       const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-      const lines = await issuedLines(ctx, input.invoiceDraftId, input.buyerPartyId, entity);
+      const lines = await issuedLines(ctx, input.invoiceDraftId, input.buyerPartyId, entity, currency);
       if (lines === null) throw new DomainError('EINVOICE_DRAFT_NOT_FOUND', 404, 'Không tìm thấy hóa đơn này');
       const allowed = international ? null : salesVatRatesOn(input.date);
       invoice = { text: invoiceSourceText(lines, allowed), lines: invoiceSourceLines(lines, allowed) };
@@ -164,6 +165,15 @@ export const einvoicePreviousInvoice = defineQuery({
   input: zEInvoicePreviousInput,
   access: EDITORS,
   handler: async (ctx, input): Promise<EInvoicePrevious> => {
+    const locale = await orgLocale(ctx);
+    const international = isGlobalPack({ localizationPack: locale.localizationPack });
+    const requestedCurrency = input.currency?.trim().toUpperCase();
+    const targetCurrency =
+      international && requestedCurrency && requestedCurrency in CURRENCY_MINOR_UNITS
+        ? requestedCurrency
+        : international
+          ? locale.baseCurrency
+          : 'VND';
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
     const draft = await ctx.trx
       .selectFrom('ludy_finance.einvoice_draft')
@@ -172,6 +182,7 @@ export const einvoicePreviousInvoice = defineQuery({
       .where('buyer_party_id', '=', input.buyerPartyId)
       .where('legal_entity_id', '=', entity)
       .where('state', '=', 'issued')
+      .where('currency', '=', targetCurrency)
       .orderBy('issued_at', 'desc')
       .orderBy('id', 'desc')
       .limit(1)
@@ -194,8 +205,6 @@ export const einvoicePreviousInvoice = defineQuery({
       const value = fresh?.trim() ?? '';
       return value !== '' && value.length <= max ? value : held;
     };
-    const locale = await orgLocale(ctx);
-    const international = isGlobalPack({ localizationPack: locale.localizationPack });
     const allowed = international ? null : salesVatRatesOn(input.date);
     const date = typeof draft.invoice_date === 'string' ? draft.invoice_date : new Date(draft.invoice_date).toISOString().slice(0, 10);
     return {
