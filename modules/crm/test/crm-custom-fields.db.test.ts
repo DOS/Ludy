@@ -472,6 +472,28 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
     expect(filled?.source).toBe('ai_accepted');
     expect(filled?.humanVerifiedAt).toBeNull();
 
+    // A follow-up proposal overwriting an existing unverified value shows `current -> new` in the inbox card.
+    const updateProposal = await exec<{ proposalId: string }>(
+      o,
+      'crm.custom_field.fill_approved',
+      {
+        payload: {
+          entityType: 'deal',
+          entityId: targetDealId,
+          values: [{ fieldId: cfDealNote.id, value: 'Khách dời triển khai sang tháng 4', citation: 'Tin nhắn mới của khách' }],
+        },
+      },
+      mcpActor,
+    );
+    const updateInbox = await query<{ engage: { about: Array<{ label: string; value: string }> } | null }>(
+      o,
+      'kernel.inbox.get',
+      { id: updateProposal.proposalId },
+      asUser(o.admin),
+    );
+    const updateLine = updateInbox.engage?.about.find((a) => a.label === 'customFieldUpdates')?.value ?? '';
+    expect(updateLine).toContain('Khách cần triển khai tháng 3 -> Khách dời triển khai sang tháng 4');
+
     // Proposal targeting an already human-verified field must fail approval with 409 VERIFIED_VALUE_PROTECTED.
     const verifiedProposal = await exec<{ proposalId: string }>(
       o,
@@ -600,5 +622,149 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
     const valsLeft = await adminPool.query<{ c: string }>('SELECT count(*)::text AS c FROM ludy_crm.custom_field_value WHERE org_id = $1', [o.orgId]);
     expect(defsLeft.rows[0]?.c).toBe('0');
     expect(valsLeft.rows[0]?.c).toBe('0');
+  });
+
+  it('refuses custom field writes on deals with an erased party and serializes against concurrent erase and kind changes', async () => {
+    const o = await createTestOrg();
+    const cfContact = await exec<CrmCustomFieldDefinition>(o, 'crm.custom_field.create', {
+      entityType: 'contact',
+      name: 'Ghi chú nội bộ',
+      fieldType: 'text',
+      dataClass: 'pii',
+    });
+    const cfDeal = await exec<CrmCustomFieldDefinition>(o, 'crm.custom_field.create', {
+      entityType: 'deal',
+      name: 'Thông tin hợp đồng',
+      fieldType: 'text',
+      dataClass: 'pii',
+    });
+    const stages = await query<{ stages: PipelineStage[] }>(o, 'crm.pipeline.list', {});
+    const stageId = stages.stages[0]!.id;
+
+    // 1. Deal whose linked party has been erased must refuse new custom field values (409 PARTY_ERASED).
+    const { partyId: erasedPartyId } = await exec<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Nguyễn Văn Xóa',
+      email: 'deal-erased@example.test',
+    });
+    const deal = await exec<Deal>(o, 'crm.deal.create', {
+      title: 'Cơ hội gắn khách bị xóa',
+      stageId,
+      partyId: erasedPartyId,
+    });
+    await exec(o, 'kernel.personal_data.erase', { value: 'deal-erased@example.test' });
+    await expectDomainError(
+      exec(o, 'crm.custom_field.set_values', {
+        entityType: 'deal',
+        entityId: deal.id,
+        values: [{ fieldId: cfDeal.id, value: 'Không được lưu sau khi xóa' }],
+      }),
+      'PARTY_ERASED',
+      409,
+    );
+
+    // 2. Two-connection lock check: set_values blocks on party FOR SHARE while an erase UPDATE is uncommitted,
+    // then sees erased_at IS NOT NULL once committed and fails with 404 PARTY_NOT_FOUND without inserting a row.
+    const { partyId: raceEraseId } = await exec<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Trần Thị Đua Xóa',
+      email: 'race-erase@example.test',
+    });
+    const blockerErase = await adminPool.connect();
+    let eraseTxOpen = false;
+    try {
+      await blockerErase.query('BEGIN');
+      eraseTxOpen = true;
+      await blockerErase.query(
+        `UPDATE ludy_kernel.party SET erased_at = now(), name = 'Erased' WHERE org_id = $1 AND id = $2`,
+        [o.orgId, raceEraseId],
+      );
+      let settled = false;
+      const writeOutcome = exec(o, 'crm.custom_field.set_values', {
+        entityType: 'contact',
+        entityId: raceEraseId,
+        values: [{ fieldId: cfContact.id, value: 'PII sau xóa' }],
+      }).then(
+        () => {
+          settled = true;
+          return { ok: true as const };
+        },
+        (error: unknown) => {
+          settled = true;
+          return { ok: false as const, error };
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(settled).toBe(false);
+      await blockerErase.query('COMMIT');
+      eraseTxOpen = false;
+      const res = await writeOutcome;
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.error).toBeInstanceOf(DomainError);
+        expect((res.error as DomainError).code).toBe('PARTY_NOT_FOUND');
+        expect((res.error as DomainError).status).toBe(404);
+      }
+    } finally {
+      if (eraseTxOpen) await blockerErase.query('ROLLBACK').catch(() => {});
+      blockerErase.release();
+    }
+    const eraseRows = await adminPool.query<{ c: string }>(
+      'SELECT count(*)::text AS c FROM ludy_crm.custom_field_value WHERE org_id = $1 AND entity_id = $2',
+      [o.orgId, raceEraseId],
+    );
+    expect(eraseRows.rows[0]?.c).toBe('0');
+
+    // 3. Two-connection lock check: set_values blocks on party FOR SHARE while a kind change is uncommitted,
+    // then sees kind = 'organization' once committed and fails with 404 PARTY_NOT_FOUND without orphaning a row.
+    const { partyId: raceKindId } = await exec<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Lê Đổi Loại',
+      email: 'race-kind@example.test',
+    });
+    const blockerKind = await adminPool.connect();
+    let kindTxOpen = false;
+    try {
+      await blockerKind.query('BEGIN');
+      kindTxOpen = true;
+      await blockerKind.query(
+        `UPDATE ludy_kernel.party SET kind = 'organization' WHERE org_id = $1 AND id = $2`,
+        [o.orgId, raceKindId],
+      );
+      let settled = false;
+      const writeOutcome = exec(o, 'crm.custom_field.set_values', {
+        entityType: 'contact',
+        entityId: raceKindId,
+        values: [{ fieldId: cfContact.id, value: 'Orphaned contact value' }],
+      }).then(
+        () => {
+          settled = true;
+          return { ok: true as const };
+        },
+        (error: unknown) => {
+          settled = true;
+          return { ok: false as const, error };
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(settled).toBe(false);
+      await blockerKind.query('COMMIT');
+      kindTxOpen = false;
+      const res = await writeOutcome;
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.error).toBeInstanceOf(DomainError);
+        expect((res.error as DomainError).code).toBe('PARTY_NOT_FOUND');
+        expect((res.error as DomainError).status).toBe(404);
+      }
+    } finally {
+      if (kindTxOpen) await blockerKind.query('ROLLBACK').catch(() => {});
+      blockerKind.release();
+    }
+    const kindRows = await adminPool.query<{ c: string }>(
+      'SELECT count(*)::text AS c FROM ludy_crm.custom_field_value WHERE org_id = $1 AND entity_id = $2',
+      [o.orgId, raceKindId],
+    );
+    expect(kindRows.rows[0]?.c).toBe('0');
   });
 });

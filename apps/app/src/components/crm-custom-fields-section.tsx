@@ -7,10 +7,9 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
-  CRM_CUSTOM_FIELD_DECIMAL_RE,
-  CRM_CUSTOM_FIELD_NUMBER_RE,
   CRM_CUSTOM_FIELD_TEXT_MAX,
   isCalendarDate,
+  parseCustomFieldCsvCell,
   type CrmCustomFieldDefinition,
   type CrmCustomFieldEntityType,
   type CrmCustomFieldScalarValue,
@@ -169,18 +168,19 @@ export function CrmCustomFieldsSection({
         continue;
       }
       if (def.fieldType === 'number') {
-        if (!CRM_CUSTOM_FIELD_NUMBER_RE.test(raw)) {
+        const parsed = parseCustomFieldCsvCell(def, raw);
+        if (!parsed.ok) {
           nextErrors[def.id] = t('detail.invalidNumber');
           continue;
         }
-        payload.push({ fieldId: def.id, value: raw });
+        payload.push({ fieldId: def.id, value: parsed.value });
       } else if (def.fieldType === 'decimal') {
-        const normalized = raw.replace(',', '.');
-        if (!CRM_CUSTOM_FIELD_DECIMAL_RE.test(normalized)) {
+        const parsed = parseCustomFieldCsvCell(def, raw);
+        if (!parsed.ok) {
           nextErrors[def.id] = t('detail.invalidDecimal');
           continue;
         }
-        payload.push({ fieldId: def.id, value: normalized });
+        payload.push({ fieldId: def.id, value: parsed.value });
       } else if (def.fieldType === 'date') {
         if (!isCalendarDate(raw)) {
           nextErrors[def.id] = t('detail.invalidDate');

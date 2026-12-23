@@ -146,24 +146,43 @@ async function assertEntityExists(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   entityType: CrmCustomFieldEntityType,
   entityId: string,
+  lockForShare = false,
 ): Promise<{ id: string; label: string; partyId: string | null }> {
   if (entityType === 'deal') {
-    const deal = await ctx.trx
+    let dealQ = ctx.trx
       .selectFrom('ludy_crm.deal')
       .select(['id', 'title', 'party_id'])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', entityId)
-      .executeTakeFirst();
+      .where('id', '=', entityId);
+    if (lockForShare) dealQ = dealQ.forShare();
+    const deal = await dealQ.executeTakeFirst();
     if (!deal) throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
+    if (deal.party_id !== null && lockForShare) {
+      const linkedParty = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select(['id', 'erased_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', deal.party_id)
+        .forShare()
+        .executeTakeFirst();
+      if (linkedParty && linkedParty.erased_at !== null) {
+        throw new DomainError(
+          'PARTY_ERASED',
+          409,
+          'Khách hàng gắn với cơ hội này đã bị xóa dữ liệu cá nhân',
+        );
+      }
+    }
     return { id: deal.id, label: deal.title, partyId: deal.party_id };
   }
   const expectedKind = entityType === 'company' ? 'organization' : 'person';
-  const party = await ctx.trx
+  let partyQ = ctx.trx
     .selectFrom('ludy_kernel.party')
     .select(['id', 'kind', 'name', 'duplicate_of', 'erased_at'])
     .where('org_id', '=', ctx.orgId)
-    .where('id', '=', entityId)
-    .executeTakeFirst();
+    .where('id', '=', entityId);
+  if (lockForShare) partyQ = partyQ.forShare();
+  const party = await partyQ.executeTakeFirst();
   if (!party || party.duplicate_of !== null || party.erased_at !== null || party.kind !== expectedKind) {
     throw new DomainError(
       'PARTY_NOT_FOUND',
@@ -532,7 +551,7 @@ export const crmCustomFieldSetValues = defineCommand({
   target: (input) => ({ type: input.entityType === 'deal' ? 'crm.deal' : 'kernel.party', id: input.entityId }),
   handler: async (ctx, input): Promise<CrmCustomFieldValuesGetOutput> => {
     const userId = userOf(ctx.actor);
-    await assertEntityExists(ctx, input.entityType, input.entityId);
+    await assertEntityExists(ctx, input.entityType, input.entityId, true);
 
     const seenIds = new Set<string>();
     for (const item of input.values) {
@@ -1207,6 +1226,7 @@ export interface CsvCustomFieldRowAssignment {
 export interface CsvCustomFieldApplyResult {
   written: number;
   updatedEntityIds: Set<string>;
+  updatedRowNos: Set<number>;
   rejected: CrmCustomFieldRejectedCell[];
 }
 
@@ -1216,8 +1236,9 @@ export async function applyCsvCustomFieldValues(
   assignments: readonly CsvCustomFieldRowAssignment[],
 ): Promise<CsvCustomFieldApplyResult> {
   const updatedEntityIds = new Set<string>();
+  const updatedRowNos = new Set<number>();
   const rejected: CrmCustomFieldRejectedCell[] = [];
-  if (assignments.length === 0) return { written: 0, updatedEntityIds, rejected };
+  if (assignments.length === 0) return { written: 0, updatedEntityIds, updatedRowNos, rejected };
   const entityTypes = [...new Set(assignments.map((a) => a.entityType))];
   const defs = await ctx.trx
     .selectFrom('ludy_crm.custom_field_definition')
@@ -1266,7 +1287,9 @@ export async function applyCsvCustomFieldValues(
     updated_at: Date;
   };
   const fillEmptyByKey = new Map<string, InsertRow>();
+  const fillEmptyRowNoByKey = new Map<string, number>();
   const upsertByKey = new Map<string, InsertRow>();
+  const upsertRowNoByKey = new Map<string, number>();
 
   for (const item of assignments) {
     for (const [fieldId, rawCell] of Object.entries(item.cells)) {
@@ -1308,9 +1331,13 @@ export async function applyCsvCustomFieldValues(
       };
       const rowKey = `${row.entity_type}:${row.entity_id}:${row.field_id}`;
       if (item.fillEmptyOnly) {
-        if (!fillEmptyByKey.has(rowKey)) fillEmptyByKey.set(rowKey, row);
+        if (!fillEmptyByKey.has(rowKey)) {
+          fillEmptyByKey.set(rowKey, row);
+          fillEmptyRowNoByKey.set(rowKey, item.rowNo);
+        }
       } else {
         upsertByKey.set(rowKey, row);
+        upsertRowNoByKey.set(rowKey, item.rowNo);
       }
     }
   }
@@ -1338,7 +1365,11 @@ export async function applyCsvCustomFieldValues(
         })),
       )
       .execute();
-    for (const r of chunk) updatedEntityIds.add(r.entity_id);
+    for (const r of chunk) {
+      updatedEntityIds.add(r.entity_id);
+      const rn = upsertRowNoByKey.get(`${r.entity_type}:${r.entity_id}:${r.field_id}`);
+      if (rn !== undefined) updatedRowNos.add(rn);
+    }
     written += chunk.length;
   }
   for (let i = 0; i < fillEmptyRows.length; i += CHUNK) {
@@ -1347,12 +1378,16 @@ export async function applyCsvCustomFieldValues(
       .insertInto('ludy_crm.custom_field_value')
       .values(chunk)
       .onConflict((oc) => oc.columns(['org_id', 'field_id', 'entity_type', 'entity_id']).doNothing())
-      .returning('entity_id')
+      .returning(['entity_type', 'entity_id', 'field_id'])
       .execute();
-    for (const r of inserted) updatedEntityIds.add(r.entity_id);
+    for (const r of inserted) {
+      updatedEntityIds.add(r.entity_id);
+      const rn = fillEmptyRowNoByKey.get(`${r.entity_type}:${r.entity_id}:${r.field_id}`);
+      if (rn !== undefined) updatedRowNos.add(rn);
+    }
     written += inserted.length;
   }
-  return { written, updatedEntityIds, rejected };
+  return { written, updatedEntityIds, updatedRowNos, rejected };
 }
 
 export const crmCustomFieldCommands = [

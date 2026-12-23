@@ -1039,20 +1039,61 @@ async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string
     .map((e) => (e && typeof e === 'object' ? idOf((e as Record<string, unknown>).fieldId) : null))
     .filter((id): id is string => id !== null);
   if (fieldIds.length > 0) {
-    const { rows: defs } = await sql<{ id: string; name: string }>`
-      SELECT id, name
+    const { rows: defs } = await sql<{
+      id: string;
+      name: string;
+      field_type: string;
+      options: Array<{ key: string; label: string }> | null;
+    }>`
+      SELECT id, name, field_type, options
       FROM ludy_crm.custom_field_definition
       WHERE org_id = ${orgId}::uuid AND id = ANY(${fieldIds}::uuid[])`.execute(trx);
-    const nameById = new Map(defs.map((d) => [d.id, d.name]));
+    const { rows: existing } = await sql<{
+      field_id: string;
+      text_value: string | null;
+      numeric_value: string | null;
+      date_value: string | Date | null;
+      bool_value: boolean | null;
+      option_key: string | null;
+    }>`
+      SELECT field_id, text_value, numeric_value, date_value, bool_value, option_key
+      FROM ludy_crm.custom_field_value
+      WHERE org_id = ${orgId}::uuid
+        AND entity_type = ${entityType}
+        AND entity_id = ${entityId}::uuid
+        AND field_id = ANY(${fieldIds}::uuid[])`.execute(trx);
+    const defById = new Map(defs.map((d) => [d.id, d]));
+    const currentByFieldId = new Map<string, string>();
+    for (const row of existing) {
+      const def = defById.get(row.field_id);
+      let cur: string | null = null;
+      if (row.text_value !== null) cur = row.text_value;
+      else if (row.numeric_value !== null) cur = row.numeric_value;
+      else if (row.date_value !== null) {
+        cur = row.date_value instanceof Date ? row.date_value.toISOString().slice(0, 10) : String(row.date_value).slice(0, 10);
+      } else if (row.bool_value !== null) cur = row.bool_value ? 'true' : 'false';
+      else if (row.option_key !== null) {
+        const opt = Array.isArray(def?.options) ? def.options.find((o) => o.key === row.option_key) : undefined;
+        cur = opt ? opt.label : row.option_key;
+      }
+      if (cur !== null) currentByFieldId.set(row.field_id, cur);
+    }
     const summaryParts: string[] = [];
     for (const raw of entries.slice(0, 10)) {
       if (!raw || typeof raw !== 'object') continue;
       const item = raw as Record<string, unknown>;
       const fid = idOf(item.fieldId);
-      const label = (fid ? nameById.get(fid) : null) ?? fid ?? 'field';
-      const val = typeof item.value === 'boolean' ? (item.value ? 'true' : 'false') : String(item.value ?? '');
+      const def = fid ? defById.get(fid) : undefined;
+      const label = def?.name ?? fid ?? 'field';
+      let val = typeof item.value === 'boolean' ? (item.value ? 'true' : 'false') : String(item.value ?? '');
+      if (def?.field_type === 'select' && typeof item.value === 'string' && Array.isArray(def.options)) {
+        const opt = def.options.find((o) => o.key === item.value);
+        if (opt) val = opt.label;
+      }
+      const cur = fid ? currentByFieldId.get(fid) : undefined;
+      const change = cur !== undefined ? `${cur} -> ${val}` : val;
       const cite = typeof item.citation === 'string' ? item.citation.trim() : '';
-      summaryParts.push(cite ? `${label}: ${val} ("${cite.slice(0, 80)}")` : `${label}: ${val}`);
+      summaryParts.push(cite ? `${label}: ${change} ("${cite.slice(0, 80)}")` : `${label}: ${change}`);
     }
     if (summaryParts.length > 0) {
       const MAX_SUMMARY = 7200;

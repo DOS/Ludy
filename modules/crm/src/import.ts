@@ -719,6 +719,11 @@ export const importCommit = defineCommand({
       }
     }
     const customFieldAssignments: CsvCustomFieldRowAssignment[] = [];
+    const cfOnlyDuplicates: Array<{
+      assignment: CsvCustomFieldRowAssignment;
+      partyId: string;
+      reason: ImportReason;
+    }> = [];
     const customFieldRejects: Array<{ rowNo: number; fieldId: string; code: string }> = [];
     // The companies of the file go first, so a person's row that names one finds it made, wherever it stands in the file.
     const ordered = [...live.filter((c) => c.kind === 'organization'), ...live.filter((c) => c.kind !== 'organization')];
@@ -827,21 +832,18 @@ export const importCommit = defineCommand({
           }
           const rowCf = customFieldsByRowNo.get(c.rowNo);
           if (rowCf) {
-            const cfOnly = await applyCsvCustomFieldValues(ctx, userId, [
-              {
+            cfOnlyDuplicates.push({
+              assignment: {
                 rowNo: c.rowNo,
                 entityType: locked.kind === 'organization' ? 'company' : 'contact',
                 entityId: locked.id,
                 cells: rowCf,
                 fillEmptyOnly: true,
               },
-            ]);
-            if (cfOnly.rejected.length > 0) customFieldRejects.push(...cfOnly.rejected);
-            if (cfOnly.updatedEntityIds.has(locked.id)) {
-              updated++;
-              await ctx.activity('kernel.party', locked.id, 'party.import_filled', 'Bổ sung thông tin từ tệp');
-              continue;
-            }
+              partyId: locked.id,
+              reason: v.reason ?? 'DUPLICATE_IN_FILE',
+            });
+            continue;
           }
         }
       }
@@ -850,6 +852,22 @@ export const importCommit = defineCommand({
     if (customFieldAssignments.length > 0) {
       const cfBatch = await applyCsvCustomFieldValues(ctx, userId, customFieldAssignments);
       if (cfBatch.rejected.length > 0) customFieldRejects.push(...cfBatch.rejected);
+    }
+    if (cfOnlyDuplicates.length > 0) {
+      const cfOnlyBatch = await applyCsvCustomFieldValues(
+        ctx,
+        userId,
+        cfOnlyDuplicates.map((entry) => entry.assignment),
+      );
+      if (cfOnlyBatch.rejected.length > 0) customFieldRejects.push(...cfOnlyBatch.rejected);
+      for (const entry of cfOnlyDuplicates) {
+        if (cfOnlyBatch.updatedRowNos.has(entry.assignment.rowNo)) {
+          updated++;
+          await ctx.activity('kernel.party', entry.partyId, 'party.import_filled', 'Bổ sung thông tin từ tệp');
+        } else {
+          skipped.push({ rowNo: entry.assignment.rowNo, reason: entry.reason });
+        }
+      }
     }
     customFieldRejects.sort((a, b) => a.rowNo - b.rowNo);
     skipped.sort((a, b) => a.rowNo - b.rowNo);
