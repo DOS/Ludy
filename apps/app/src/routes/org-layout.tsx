@@ -34,12 +34,8 @@ import { reconcileShellCacheUser } from '../lib/shell-cache.ts';
 import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps, type NavItem } from '../lib/apps.ts';
 import {
   clearAppRailPins,
-  readAppRailPins,
-  reorderAppRailPin,
-  replaceAppRailPins,
+  createAppRailPinSyncController,
   resolvePinnedNavItems,
-  toggleAppRailPin,
-  unpinAppRailItem,
   useAppRailPins,
 } from '../lib/app-rail-pins.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -452,67 +448,52 @@ export function OrgLayout() {
     () => (me.isSuccess && orgIdHere && userIdHere ? { orgId: orgIdHere, userId: userIdHere } : null),
     [me.isSuccess, orgIdHere, userIdHere],
   );
+  const pinScopeKey = pinScope ? `${pinScope.userId}:${pinScope.orgId}` : null;
   const pinnedPaths = useAppRailPins(pinScope);
   const navPrefsQuery = useQuery({
     ...orpc.navPrefs.get.queryOptions(),
     enabled: Boolean(pinScope),
     staleTime: 60_000,
     placeholderData: keepPreviousOrgData,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
-  const navPrefsSaveSeqRef = useRef(0);
-  const navPrefsInFlightRef = useRef(0);
-  const navPrefsMigratedScopeRef = useRef<string | null>(null);
-  const syncPinsToServer = (nextPins: readonly NavItem['to'][], scopeKeyAtCall: string) => {
-    const seq = ++navPrefsSaveSeqRef.current;
-    navPrefsInFlightRef.current += 1;
-    const bounded = [...nextPins].slice(0, MAX_MEMBER_NAV_PINNED_PATHS);
-    void client.navPrefs
-      .set({ pinnedPaths: bounded })
-      .then((saved) => {
-        if (seq === navPrefsSaveSeqRef.current && `${userIdHere ?? ''}:${orgIdHere ?? ''}` === scopeKeyAtCall) {
-          activeQueryClient.setQueryData(orpc.navPrefs.get.queryKey(), saved);
-        }
-      })
-      .catch(() => {
-        // Offline / transient network error: keep optimistic localStorage state intact.
-      })
-      .finally(() => {
-        navPrefsInFlightRef.current = Math.max(0, navPrefsInFlightRef.current - 1);
-      });
-  };
+  const activeQueryClientRef = useRef(activeQueryClient);
+  activeQueryClientRef.current = activeQueryClient;
+  const pinSyncRef = useRef<ReturnType<typeof createAppRailPinSyncController> | null>(null);
+  if (!pinSyncRef.current) {
+    pinSyncRef.current = createAppRailPinSyncController({
+      maxServerPaths: MAX_MEMBER_NAV_PINNED_PATHS,
+      saveToServer: (paths) => client.navPrefs.set({ pinnedPaths: paths }),
+      onServerSaved: (_scopeKey, saved) => {
+        activeQueryClientRef.current.setQueryData(orpc.navPrefs.get.queryKey(), saved);
+      },
+    });
+  }
+  pinSyncRef.current.setActiveScope(pinScopeKey);
   useEffect(() => {
-    if (!pinScope || !navPrefsQuery.data || navPrefsQuery.isPlaceholderData) return;
-    if (navPrefsInFlightRef.current > 0) return;
-    const scopeKey = `${pinScope.userId}:${pinScope.orgId}`;
-    if (navPrefsQuery.data.updatedAt !== null) {
-      replaceAppRailPins(pinScope, navPrefsQuery.data.pinnedPaths);
-      navPrefsMigratedScopeRef.current = scopeKey;
-      return;
-    }
-    if (navPrefsMigratedScopeRef.current === scopeKey) return;
-    navPrefsMigratedScopeRef.current = scopeKey;
-    const localPins = readAppRailPins(pinScope);
-    if (localPins.length > 0) {
-      syncPinsToServer(localPins, scopeKey);
-    }
-  }, [pinScope, navPrefsQuery.data, navPrefsQuery.isPlaceholderData]); // oxlint-disable-line react-hooks/exhaustive-deps
+    if (!pinScope || !pinScopeKey || !navPrefsQuery.data || navPrefsQuery.isPlaceholderData) return;
+    pinSyncRef.current?.onServerData(pinScope, pinScopeKey, navPrefsQuery.data);
+  }, [pinScope, pinScopeKey, navPrefsQuery.data, navPrefsQuery.isPlaceholderData]);
+  useEffect(() => {
+    if (!pinScope || !pinScopeKey) return;
+    const onOnline = () => pinSyncRef.current?.retryDirty(pinScope, pinScopeKey);
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [pinScope, pinScopeKey]);
   const pinnedNavItems = useMemo(() => resolvePinnedNavItems(pinnedPaths, NAV), [pinnedPaths, NAV]);
   const pinnedPathSet = useMemo(() => new Set<string>(pinnedPaths), [pinnedPaths]);
   const visiblePinnedPathSet = useMemo(() => new Set<string>(pinnedNavItems.map((item) => item.to)), [pinnedNavItems]);
   const handleTogglePin = (to: NavItem['to']) => {
-    if (!pinScope) return;
-    const next = toggleAppRailPin(pinScope, to);
-    syncPinsToServer(next, `${pinScope.userId}:${pinScope.orgId}`);
+    if (!pinScope || !pinScopeKey) return;
+    pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, { type: 'toggle', to });
   };
   const handleUnpinItem = (to: NavItem['to']) => {
-    if (!pinScope) return;
-    const next = unpinAppRailItem(pinScope, to);
-    syncPinsToServer(next, `${pinScope.userId}:${pinScope.orgId}`);
+    if (!pinScope || !pinScopeKey) return;
+    pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, { type: 'unpin', to });
   };
   const handleReorderPin = (to: NavItem['to'], direction: 'up' | 'down') => {
-    if (!pinScope) return;
-    const next = reorderAppRailPin(pinScope, to, direction, visiblePinnedPathSet);
-    syncPinsToServer(next, `${pinScope.userId}:${pinScope.orgId}`);
+    if (!pinScope || !pinScopeKey) return;
+    pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, { type: 'reorder', to, direction, visiblePaths: visiblePinnedPathSet });
   };
   const recentScope = useMemo(
     () => ({ orgId: orgIdHere, userId: userIdHere }),

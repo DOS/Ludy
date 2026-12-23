@@ -53450,6 +53450,10 @@ export const en = {
           list: 'List member roles',
         },
       },
+      member_nav_prefs: {
+        get: 'Read pinned sidebar sub-apps',
+        set: 'Save pinned sidebar sub-apps',
+      },
       native_push: {
         devices: 'List mobile native push devices',
         record: 'Record mobile native push delivery outcome',

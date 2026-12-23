@@ -479,11 +479,26 @@ suite('invariant: member_nav_prefs security, RLS, CHECK, recipient stream, and o
     }
 
     // org_purge deletes member_nav_prefs rows cleanly.
+    const dayMs = 24 * 60 * 60 * 1000;
     await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [created.orgId]);
       await c.query(
-        `UPDATE ludy_kernel.tenant SET status = 'offboarding', offboarding_at = pg_catalog.now() - interval '30 days' WHERE org_id = $1`,
-        [created.orgId],
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
+        [
+          created.orgId,
+          new Date(Date.now() - 36 * dayMs),
+          alice.userId,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
       );
+      await c.query('COMMIT');
     });
     const purgeClient = createDbClient({ connectionString: workerUrl }, dbIds);
     await purgeClient.connect();
@@ -491,7 +506,7 @@ suite('invariant: member_nav_prefs security, RLS, CHECK, recipient stream, and o
       await purgeClient.query('BEGIN');
       await purgeClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [created.orgId]);
       const res = await purgeClient.query<{ outcome: string; counts: { deleted?: Record<string, number> } }>(
-        'SELECT outcome, counts FROM ludy_kernel.org_purge(0)',
+        'SELECT outcome, counts FROM ludy_kernel.org_purge(30)',
       );
       await purgeClient.query('COMMIT');
       expect(res.rows[0]?.outcome).toBe('ok');

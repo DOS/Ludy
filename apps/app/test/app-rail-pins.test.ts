@@ -10,6 +10,7 @@ import {
   APP_RAIL_PINS_STORAGE_PREFIX,
   appRailPinsStorageKey,
   clearAppRailPins,
+  createAppRailPinSyncController,
   isCanonicalPinnablePath,
   readAppRailPins,
   reorderAppRailPin,
@@ -297,5 +298,62 @@ describe('app-rail-pins', () => {
     expect(replaceAppRailPins(scope, [])).toEqual([]);
     expect(listener).toHaveBeenCalledTimes(2);
     unsubscribe();
+  });
+
+  it('serializes rapid edits, queues pre-hydration edits, guards org switches, and retries dirty saves (#12196)', async () => {
+    const scopeA = { orgId: 'org-a', userId: 'user-1' };
+    const scopeB = { orgId: 'org-b', userId: 'user-1' };
+    const resolvers: Array<(v: { pinnedPaths: string[]; updatedAt: string }) => void> = [];
+    const sentPayloads: string[][] = [];
+    const savedCallbacks: Array<{ scopeKey: string; paths: string[] }> = [];
+
+    const controller = createAppRailPinSyncController({
+      saveToServer: (paths) => {
+        sentPayloads.push(paths);
+        return new Promise((resolve) => {
+          resolvers.push(resolve);
+        });
+      },
+      onServerSaved: (scopeKey, saved) => {
+        savedCallbacks.push({ scopeKey, paths: saved.pinnedPaths });
+      },
+    });
+
+    // 1. Pre-hydration edit on a new device queues on top of hydrated server pins instead of clobbering them.
+    controller.setActiveScope('user-1:org-a');
+    controller.applyEdit(scopeA, 'user-1:org-a', { type: 'toggle', to: '/$slug/deals' });
+    expect(sentPayloads).toEqual([]); // Not sent before hydration!
+    controller.onServerData(scopeA, 'user-1:org-a', {
+      pinnedPaths: ['/$slug/tasks', '/$slug/future-screen'],
+      updatedAt: '2026-12-23T00:00:00.000Z',
+    });
+    expect(readAppRailPins(scopeA)).toEqual(['/$slug/tasks', '/$slug/deals']);
+    // Unknown server path '/$slug/future-screen' is preserved in the save payload!
+    expect(sentPayloads).toEqual([['/$slug/tasks', '/$slug/deals', '/$slug/future-screen']]);
+
+    // 2. Rapid edits while a save is in flight coalesce into one follow-up save (never concurrent out-of-order).
+    controller.applyEdit(scopeA, 'user-1:org-a', { type: 'toggle', to: '/$slug/inbox' });
+    controller.applyEdit(scopeA, 'user-1:org-a', { type: 'reorder', to: '/$slug/inbox', direction: 'up' });
+    expect(sentPayloads).toHaveLength(1); // Still only 1 in flight!
+
+    resolvers.shift()!({ pinnedPaths: sentPayloads[0]!, updatedAt: '2026-12-23T00:00:01.000Z' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sentPayloads).toHaveLength(2);
+    expect(sentPayloads[1]).toEqual(['/$slug/tasks', '/$slug/inbox', '/$slug/deals', '/$slug/future-screen']);
+
+    // 3. Switching to org B before org A's save resolves prevents org A from polluting org B's cache.
+    controller.setActiveScope('user-1:org-b');
+    resolvers.shift()!({ pinnedPaths: sentPayloads[1]!, updatedAt: '2026-12-23T00:00:02.000Z' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(savedCallbacks).toEqual([{ scopeKey: 'user-1:org-a', paths: sentPayloads[0]! }]);
+
+    // Org B hydrates independently even while org A had saves.
+    controller.onServerData(scopeB, 'user-1:org-b', {
+      pinnedPaths: ['/$slug/contacts'],
+      updatedAt: '2026-12-23T00:00:00.000Z',
+    });
+    expect(readAppRailPins(scopeB)).toEqual(['/$slug/contacts']);
   });
 });

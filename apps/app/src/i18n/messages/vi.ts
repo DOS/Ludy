@@ -53476,6 +53476,10 @@ export const vi = {
           list: 'Xem vai trò của thành viên',
         },
       },
+      member_nav_prefs: {
+        get: 'Xem ứng dụng đã ghim trên thanh bên',
+        set: 'Lưu ứng dụng đã ghim trên thanh bên',
+      },
       native_push: {
         devices: 'Xem thiết bị nhận thông báo đẩy di động',
         record: 'Ghi kết quả gửi thông báo đẩy di động',
