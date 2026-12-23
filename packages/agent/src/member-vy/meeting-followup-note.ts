@@ -430,6 +430,140 @@ function everyOwnerSwapped(holders: readonly FactsLine[], itemLines: readonly Fa
   });
 }
 
+// What the note must keep of the minutes (#12183): every decision and every action item, each item with its owner and its day in the same sentence or bullet line. A note that drops a
+// commitment, or hands it to the wrong person or the wrong day, has every figure and date of the minutes (so the set checks above pass it) and reads as a complete follow-up to the guest.
+// Linear in the note and the facts, no model call, and it only ever refuses: the recorder keeps the structured layout, which lists every line of the minutes by construction.
+const COVER_SHARE = 0.7;
+const FREE_WHEN_SHARE = 0.5;
+const COVERAGE_WORK_CAP = 400_000;
+const noteUnitsOf = (body: string): string[] =>
+  body
+    .split(/(?<=[.!?。])\s+|\n+/u)
+    .map((part) => part.replace(/^[\s\-*•#>]+/u, '').trim())
+    .filter((part) => part !== '');
+const share = (wanted: readonly string[], held: ReadonlySet<string>): number => (wanted.length === 0 ? 1 : wanted.filter((w) => held.has(w)).length / wanted.length);
+
+interface NoteUnit {
+  // The words of the sentence in order (a word once per place it stands), and the same as a set.
+  seq: string[];
+  words: Set<string>;
+  figures: Figure[];
+  days: Day[];
+  unified: string;
+}
+function noteUnit(text: string): NoteUnit {
+  const unified = unifyDayWords(safeNormalize(text, 'NFC').toLowerCase());
+  const seq = wordsLower(text);
+  return { seq, words: new Set(seq), figures: figuresIn(withoutDays(text)), days: daysIn(text), unified };
+}
+// Whether one sentence of the note says the line: most of its words, every figure and every date of it.
+function unitSaysLine(unit: NoteUnit, line: string): boolean {
+  if (share([...new Set(wordsLower(line))], unit.words) < COVER_SHARE) return false;
+  if (!figuresIn(withoutDays(line)).every((f) => unit.figures.some((k) => sameFigure(k, f)))) return false;
+  return daysIn(line).every((d) => unit.days.some((k) => sameDay(d, k)));
+}
+// The item's day, as the minutes wrote it: a date, a weekday or a relative day must be said; a free phrase ("chiều mai") needs half of its words.
+function unitHasWhen(unit: NoteUnit, when: string): boolean {
+  if (when.trim() === '') return true;
+  const dates = daysIn(when);
+  const dayWords = EN_DAY_WORDS.map(([, vi]) => vi).filter((w) => unifyDayWords(safeNormalize(when, 'NFC').toLowerCase()).includes(w));
+  if (dates.length + dayWords.length > 0) return dates.every((d) => unit.days.some((k) => sameDay(d, k))) && dayWords.every((w) => unit.unified.includes(w));
+  return share([...new Set(wordsLower(when))], unit.words) >= FREE_WHEN_SHARE;
+}
+function unitHasOwner(unit: NoteUnit, who: string): boolean {
+  const owner = ownerWords(who);
+  return owner.length === 0 || owner.some((w) => unit.words.has(w));
+}
+
+// Where a line stands in a sentence: the median place of the first time each of its words is said (a word the sentence lacks does not count); null when none is there.
+function placeOf(unit: NoteUnit, words: readonly string[]): number | null {
+  const at = words.map((w) => unit.seq.indexOf(w)).filter((n) => n >= 0);
+  if (at.length === 0) return null;
+  // The median, so one word of the title that the sentence also says elsewhere (a name that is the other item's owner) does not move the item.
+  at.sort((a, b) => a - b);
+  const mid = at.length >> 1;
+  return at.length % 2 === 1 ? (at[mid] as number) : ((at[mid - 1] as number) + (at[mid] as number)) / 2;
+}
+// How far the nearest of these words is from a place; infinity when the sentence says none of them.
+function nearest(unit: NoteUnit, words: readonly string[], place: number): number {
+  let best = Number.POSITIVE_INFINITY;
+  unit.seq.forEach((w, n) => {
+    if (words.includes(w)) best = Math.min(best, Math.abs(n - place));
+  });
+  return best;
+}
+interface SaidItem {
+  title: string[];
+  owner: string[];
+  when: string[];
+}
+const saidItemOf = (item: FollowupNoteFacts['items'][number]): SaidItem => ({ title: [...new Set(wordsLower(item.title))], owner: ownerWords(item.who), when: [...new Set(wordsLower(item.when))] });
+// When one sentence says two items, an owner or a day must stand nearer its own item than the other item's: "Hương gửi báo giá, còn Bách kiểm kê kho" with the owners the other way round is the wrong person
+// for both, though each name and each day is in the sentence. Only the words the two items do not share are compared; silent when either item's words are not there to compare.
+function stagedNearest(unit: NoteUnit, mine: SaidItem, other: SaidItem): boolean {
+  // The item stands where the words of its title that the other title lacks stand ("the" in both titles says nothing of which one it is).
+  const own = mine.title.filter((w) => !other.title.includes(w));
+  const place = placeOf(unit, own.length > 0 ? own : mine.title);
+  if (place === null) return true;
+  for (const key of ['owner', 'when'] as const) {
+    // A name that the item's own title says ("báo chị Hương") is no mark of the other item's owner.
+    const own = mine[key].filter((w) => !other[key].includes(w));
+    const foreign = other[key].filter((w) => !mine[key].includes(w) && !mine.title.includes(w));
+    if (own.length === 0 || foreign.length === 0) continue;
+    if (nearest(unit, own, place) > nearest(unit, foreign, place)) return false;
+  }
+  return true;
+}
+
+/** How the note falls short of the minutes, counted by line: the decisions and items it does not say, the items it says without their owner or day, the items it hands to another item's owner or day. */
+export interface NoteCoverageGaps {
+  decisionsMissing: number;
+  itemsMissing: number;
+  itemsMisplaced: number;
+  itemsSwapped: number;
+}
+
+/**
+ * What the note leaves out of the minutes or puts in the wrong place (#12183). A decision or an item title is said by a sentence (or a bullet line) that holds at least 70% of its words and all of its
+ * figures and dates. An item is misplaced when no sentence that says it also holds its owner and its day, and swapped when one does but, in a sentence that says two items, an owner or a day stands nearer
+ * the other item. Linear in the note and the facts; the draft refuses a note with any gap.
+ */
+export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCoverageGaps {
+  const units = noteUnitsOf(body).map(noteUnit);
+  const gaps: NoteCoverageGaps = { decisionsMissing: 0, itemsMissing: 0, itemsMisplaced: 0, itemsSwapped: 0 };
+  const decisions = facts.decisions.filter((d) => d.trim() !== '');
+  const items = facts.items.filter((item) => item.title.trim() !== '');
+  // Work is sentences times lines; past this bound (a note of the size cap against thousands of lines) the note is not read and counts as saying nothing, so it is refused.
+  if (units.length * (decisions.length + items.length) > COVERAGE_WORK_CAP) return { decisionsMissing: decisions.length, itemsMissing: items.length, itemsMisplaced: 0, itemsSwapped: 0 };
+  for (const decision of decisions) {
+    if (!units.some((u) => unitSaysLine(u, decision))) gaps.decisionsMissing += 1;
+  }
+  // Which sentences say each item, read once.
+  const saidBy = items.map((item) => new Set(units.flatMap((u, at) => (unitSaysLine(u, item.title) ? [at] : []))));
+  const said = items.map(saidItemOf);
+  items.forEach((item, n) => {
+    const saying = [...(saidBy[n] as Set<number>)];
+    if (saying.length === 0) {
+      gaps.itemsMissing += 1;
+      return;
+    }
+    const placed = saying.filter((at) => unitHasOwner(units[at] as NoteUnit, item.who) && unitHasWhen(units[at] as NoteUnit, item.when));
+    if (placed.length === 0) {
+      gaps.itemsMisplaced += 1;
+      return;
+    }
+    const kept = placed.some((at) => items.every((_, m) => m === n || !(saidBy[m] as Set<number>).has(at) || stagedNearest(units[at] as NoteUnit, said[n] as SaidItem, said[m] as SaidItem)));
+    if (!kept) gaps.itemsSwapped += 1;
+  });
+  return gaps;
+}
+
+/** Whether the note falls short of the minutes in any way `noteCoverageGaps` counts. Silent for facts with no decisions and no items. */
+export function noteOmitsOrMisattributes(facts: FollowupNoteFacts, body: string): boolean {
+  const gaps = noteCoverageGaps(facts, body);
+  return gaps.decisionsMissing + gaps.itemsMissing + gaps.itemsMisplaced + gaps.itemsSwapped > 0;
+}
+
 // "hôm nay" and "today" in a note are the day of the meeting, which the note is written after; they promise nothing, so they are not read as a day word the facts must hold.
 const MEETING_DAY_WORDS = /(?<![\p{L}\p{N}])(?:hôm nay|hom nay|today)(?![\p{L}\p{N}])/giu;
 
@@ -496,6 +630,7 @@ function buildSystemInstruction(language: 'vi' | 'en', nonce: string): string {
     'You are the meeting recorder\'s personal assistant Vy. You write a warm, concise personal follow-up email note after a meeting, which the recorder will review and edit before sending.',
     `Write in ${LANGUAGE[language]}.`,
     'Write like a real person sending a thoughtful note (not a dry minutes dump): start with a warm greeting that names nobody (one note goes to every recipient; name a person only when the facts name them) and a thank-you paragraph highlighting key takeaways, include concise "- " bullet points for agreed points, decisions, or next steps when present, and end with a brief warm closing inviting a reply.',
+    'COVERAGE RULES: Say every decision and every action item of the facts. Write each action item in its own sentence or bullet together with its owner and its date when the facts give them (never in an earlier or later sentence), and never give an owner or a date to a different item. A note that leaves one out or moves an owner or a date to another item is refused whole.',
     'Write plain text only: no markdown headings (#), no bold/italic markers (** or *), no HTML, no emoji spam, and no signature block with contact info.',
     'STRICT GROUNDING RULES: Only state facts, names, numbers, amounts, and dates explicitly present in the provided summary, decisions, and action items. Copy every figure, amount, and date in its exact form without inventing, rounding, summing, or estimating. Do not use numbered lists (1., 2.) unless those numbers are in the facts; use "- " for bullets.',
     'NEVER write any URL, website domain, email address, phone number, or 8+-digit number. NEVER write the organization name if it contains numbers or links.',
@@ -551,5 +686,7 @@ export async function draftFollowupPersonalNote(input: MeetingFollowupNoteInput,
     ports,
   );
   const answer = checkFollowupPersonalNote(revealPrivateText(out.text), input.facts, [input.orgName]);
+  // The note must keep every decision and every action item with its owner and day (#12183): a note that drops or misplaces one is refused whole and the recorder keeps the structured layout.
+  if (noteOmitsOrMisattributes(input.facts, answer.body)) throw new FollowupNoteError('FOLLOWUP_NOTE_REFUSED');
   return { answer, usage: out.usage };
 }

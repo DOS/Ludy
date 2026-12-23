@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The personal-note follow-up keeps every line of the minutes (#12183): the draft refuses a note that leaves out a decision or an action item, or says an item without its owner or day; the prompt asks for it;
+// and the honest losses of the guard (a rewrite it cannot tell from a dropped line) are pinned here so a change to them is seen. The must-drop and must-read rows of the guard itself are the invariant file
+// test/invariant/member-vy-followup-note-coverage-core.test.ts.
+import { describe, expect, it } from 'vitest';
+import {
+  FollowupNoteError,
+  bindPorts,
+  draftFollowupPersonalNote,
+  noKnowledge,
+  noteOmitsOrMisattributes,
+  type FollowupNoteFacts,
+  type MemberRef,
+  type ModelPort,
+  type Ports,
+} from '../src/member-vy/index.ts';
+
+const MEMBER: MemberRef = { orgId: 'org-1', memberUserId: 'recorder-1' };
+const FACTS: FollowupNoteFacts = {
+  summary: 'Họp tuần về giá bơ và giao hàng Tết.',
+  decisions: ['Giữ giá bơ 192.000 đồng một ký đến hết tháng năm.', 'Thuê xe tải của anh Bách để giao hàng Tết.'],
+  items: [
+    { title: 'Gửi báo giá bằng văn bản cho chị Cúc', who: 'Bách', when: 'trước thứ hai' },
+    { title: 'Kiểm kê kho bột', who: 'Hương', when: 'trước thứ năm' },
+  ],
+};
+const FAITHFUL = [
+  'Chào mọi người,',
+  '',
+  'Cảm ơn mọi người đã dành thời gian cho cuộc họp. Dưới đây là những điều đã thống nhất:',
+  '- Giữ giá bơ 192.000 đồng một ký đến hết tháng năm.',
+  '- Thuê xe tải của anh Bách để giao hàng Tết.',
+  '',
+  'Việc cần làm:',
+  '- Bách: Gửi báo giá bằng văn bản cho chị Cúc trước thứ hai.',
+  '- Hương: Kiểm kê kho bột trước thứ năm.',
+  '',
+  'Hẹn gặp lại.',
+].join('\n');
+
+function fakeModel(answer: string) {
+  const seen: Array<{ system: string; user: string; feature?: string | undefined }> = [];
+  const model: ModelPort = {
+    generate: async (_who, prompt) => {
+      seen.push(prompt);
+      return { text: JSON.stringify({ body: answer }), usage: { inputTokens: 100, outputTokens: 50 } };
+    },
+  };
+  const ports: Ports = { model, memory: { read: async () => [], write: async () => ({ id: 'x' }), forget: async () => undefined }, knowledge: noKnowledge };
+  return { ports, seen };
+}
+const draftCode = async (note: string): Promise<string | null> => {
+  try {
+    await draftFollowupPersonalNote({ language: 'vi', orgName: 'Công ty Test', facts: FACTS }, bindPorts(MEMBER, fakeModel(note).ports));
+    return null;
+  } catch (error) {
+    return error instanceof FollowupNoteError ? error.code : 'OTHER';
+  }
+};
+
+describe('draftFollowupPersonalNote keeps every line of the minutes (#12183)', () => {
+  it('returns a note that says every decision and every item with its owner and day', async () => {
+    expect(await draftCode(FAITHFUL)).toBe(null);
+  });
+  it('refuses a note without a decision, without an item, with an owner swapped or a day swapped, or without an owner', async () => {
+    const lines: Array<[string, string]> = [
+      ['no decision', FAITHFUL.replace('- Thuê xe tải của anh Bách để giao hàng Tết.\n', '')],
+      ['no item', FAITHFUL.replace('- Hương: Kiểm kê kho bột trước thứ năm.\n', '')],
+      ['owners swapped', FAITHFUL.replace('- Bách: Gửi báo giá', '- Hương: Gửi báo giá').replace('- Hương: Kiểm kê', '- Bách: Kiểm kê')],
+      ['days swapped', FAITHFUL.replace('cho chị Cúc trước thứ hai', 'cho chị Cúc trước thứ năm').replace('kho bột trước thứ năm', 'kho bột trước thứ hai')],
+      ['no owner', FAITHFUL.replace('- Bách: Gửi báo giá', '- Gửi báo giá')],
+    ];
+    for (const [name, note] of lines) expect(await draftCode(note), name).toBe('FOLLOWUP_NOTE_REFUSED');
+  });
+  it('asks the model for it', async () => {
+    const fake = fakeModel(FAITHFUL);
+    await draftFollowupPersonalNote({ language: 'vi', orgName: 'Công ty Test', facts: FACTS }, bindPorts(MEMBER, fake.ports));
+    expect(fake.seen[0]?.system.includes('COVERAGE RULES')).toBe(true);
+  });
+});
+
+// What the guard cannot tell from a dropped line. Each is refused, the recorder keeps the structured layout (which lists every line of the minutes by construction).
+describe('the honest losses of the guard', () => {
+  const lose = (note: string) => noteOmitsOrMisattributes(FACTS, note);
+  it('refuses an owner named in the sentence before the item', () => {
+    expect(lose(['Chào mọi người,', '', ...FACTS.decisions.map((d) => `- ${d}`), '', 'Bách phụ trách việc sau. Gửi báo giá bằng văn bản cho chị Cúc trước thứ hai. Hương phụ trách việc sau. Kiểm kê kho bột trước thứ năm.'].join('\n'))).toBe(true);
+  });
+  it('refuses a decision cut short to under 70% of its words, and keeps one cut a little', () => {
+    expect(lose(FAITHFUL.replace('- Thuê xe tải của anh Bách để giao hàng Tết.', '- Thuê xe tải.'))).toBe(true);
+    expect(lose(FAITHFUL.replace('- Thuê xe tải của anh Bách để giao hàng Tết.', '- Thuê xe tải của anh Bách để giao hàng.'))).toBe(false);
+  });
+  it('refuses an item whose title is reworded to under 70% of its words', () => {
+    expect(lose(FAITHFUL.replace('Kiểm kê kho bột', 'Rà soát kho bột'))).toBe(true);
+  });
+  it('refuses a note in another language than the minutes', () => {
+    expect(lose('Hello everyone,\n\n- Keep the butter price at 192,000 VND per kg.\n- Rent the truck from Bách.\n- Bách: send the written quote to Cúc before Monday.\n- Hương: count the flour warehouse before Thursday.')).toBe(true);
+  });
+  it('does not read a note against thousands of lines: past the work bound the note counts as saying nothing and is refused', () => {
+    const items = Array.from({ length: 1_200 }, (_, i) => ({ title: `Gửi báo giá số ${i}`, who: 'Bách', when: '' }));
+    const body = Array.from({ length: 450 }, (_, i) => `- Bách gửi báo giá số ${i}.`).join('\n');
+    const started = Date.now();
+    expect(noteOmitsOrMisattributes({ summary: '', decisions: [], items }, body)).toBe(true);
+    expect(Date.now() - started < 2_000).toBe(true);
+  });
+});

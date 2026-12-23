@@ -25,7 +25,8 @@ const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.
 const suite = ADMIN ? describe : describe.skip;
 
 const SECRET_SUMMARY = 'Chốt gói thử 2 tuần tại xưởng Bình Minh.';
-const SECRET_NOTE = 'Chào An,\n\nCảm ơn bạn đã trao đổi về gói thử 2 tuần tại xưởng Bình Minh.\n- An gửi lịch triển khai trước thứ sáu\n\nNếu cần chỉnh gì, bạn nhắn lại giúp mình nhé.';
+// The note says the minutes' one decision and its one action item with owner and day (#12183: a note that leaves one out is refused).
+const SECRET_NOTE = 'Chào An,\n\nCảm ơn bạn đã trao đổi về gói thử 2 tuần tại xưởng Bình Minh.\n- Giữ tiến độ.\n- An gửi lịch triển khai trước thứ sáu.\n\nNếu cần chỉnh gì, bạn nhắn lại giúp mình nhé.';
 
 suite('the recorder\'s Vy personal-note follow-up route (#4292)', () => {
   const dbName = `ludy_test_followup_note_route_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -296,7 +297,7 @@ suite('the recorder\'s Vy personal-note follow-up route (#4292)', () => {
     });
 
     const enNote =
-      'Hello An,\n\nThank you for discussing the 2 weeks trial at Binh Minh workshop.\n- Send rollout schedule by Friday\n\nPlease reply if anything needs adjusting.';
+      'Hello An,\n\nThank you for discussing the 2 weeks trial at Binh Minh workshop.\n- Keep schedule.\n- An will send rollout schedule by Friday.\n\nPlease reply if anything needs adjusting.';
     const out = await runMeetingFollowupNote(
       deps({ model: fakeModel(JSON.stringify({ body: enNote })) }),
       orgId,
