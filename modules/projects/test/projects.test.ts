@@ -716,6 +716,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.get',
       'projects.project.list',
       'projects.project.titles',
+      'projects.proof.advisor_source',
       'projects.proof.get',
       'projects.proof.list',
       'projects.proof.revision_download_meta',

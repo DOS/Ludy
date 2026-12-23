@@ -215,6 +215,11 @@ const LazyProjectProofsPanel = lazy(() =>
     default: m.ProjectProofsPanel,
   })),
 );
+const LazyProjectProofVyCard = lazy(() =>
+  import('../components/projects/project-proof-vy-card.tsx').then((m) => ({
+    default: m.ProjectProofVyCard,
+  })),
+);
 const LazyProjectSnagsWarrantyPanel = lazy(() =>
   import('../components/projects/project-snags-warranty-panel.tsx').then((m) => ({
     default: m.ProjectSnagsWarrantyPanel,
@@ -4983,6 +4988,18 @@ export function ProjectDetailView({
               handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
             }}
             onOpenPortalTab={() => handleViewChange('portal')}
+            advisorSlot={({ projectId: activeProjectId, proof: activeProof, onReload }) =>
+              project.canManage && activeProof ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectProofVyCard
+                    projectId={activeProjectId}
+                    proof={activeProof}
+                    canManage={project.canManage}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
           />
         </Suspense>
       ) : view === 'snags_warranty' ? (

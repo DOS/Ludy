@@ -182,6 +182,26 @@ export {
   type ProjectProofRevisionDownloadMeta,
 };
 import {
+  projectProofAdvisorQueries,
+  projectProofAdvisorSource,
+  stripProofAdvisorPii,
+  type ProjectProofAdvisorLinkedTaskSource,
+  type ProjectProofAdvisorPinSource,
+  type ProjectProofAdvisorProofSource,
+  type ProjectProofAdvisorRevisionSource,
+  type ProjectProofAdvisorSource,
+} from './proof-advisor.ts';
+export {
+  projectProofAdvisorQueries,
+  projectProofAdvisorSource,
+  stripProofAdvisorPii,
+  type ProjectProofAdvisorLinkedTaskSource,
+  type ProjectProofAdvisorPinSource,
+  type ProjectProofAdvisorProofSource,
+  type ProjectProofAdvisorRevisionSource,
+  type ProjectProofAdvisorSource,
+};
+import {
   projectChangeOrderApply,
   projectChangeOrderCancel,
   projectChangeOrderCommands,
@@ -1539,6 +1559,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectSnagQueries,
   ...projectWarrantyQueries,
   ...projectProofQueries,
+  ...projectProofAdvisorQueries,
   ...projectWarrantyAdvisorQueries,
   ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,
